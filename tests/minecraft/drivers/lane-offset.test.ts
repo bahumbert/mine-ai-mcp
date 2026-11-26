@@ -24,7 +24,11 @@ const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), ".
 /** A lane's z offset (`LANE_SPACING` 512) and an x offset no lane has, so a driver that forgets or doubles either axis is seen. */
 const SIDEWAYS = arenaFrame({ x: 64, z: 1536 });
 /** Physical waits have their own tests (boat cancellation) or real-server scenario (cleanup preemption); coordinates use arenaPoint. */
-const OWN_TEST = new Set(["cancel-mid-ride.ts", "cancel-after-get-off.ts", "life-saving-cleanup.ts", "lava-pool-region.ts", "hostile-boat.ts", "combat-margin.ts", "zombie-hit-formula.ts", "pacing-target.ts", "mining-body-edge.ts"]);
+const OWN_TEST = new Set([
+  "cancel-mid-ride.ts", "cancel-after-get-off.ts", "life-saving-cleanup.ts", "lava-pool-region.ts", "hostile-boat.ts",
+  "combat-margin.ts", "zombie-hit-formula.ts", "pacing-target.ts", "mining-body-edge.ts",
+  "roofed-dive-witness.ts", // roofed-dive-witness.test.ts exercises the framed packets and moving follow-up.
+]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */
 const RESUME_FIXTURE = new Set(["scenarios/combat/evade-stationary-shooter-detour.yaml", "scenarios/combat/evade-stationary-shooter-no-cover.yaml"]);
 /** Wall-clock waits of a driver's params, cut to nothing: the census reads what the driver asks, not how long it waits. */
@@ -204,6 +208,11 @@ const driversThatMoved = new Set<string>();
 
 test("both resume YAMLs are handed to the framed resume fixture", () => {
   assert.deepEqual(scenarios.filter(({ name }) => RESUME_FIXTURE.has(name)).map(({ name }) => name).sort(), [...RESUME_FIXTURE].sort());
+});
+
+test("only the short roofed dive is handed to its framed witness test", () => {
+  assert.deepEqual(scenarios.filter(({ driver }) => path.basename(driver) === "roofed-dive-witness.ts").map(({ name }) => name),
+    ["scenarios/pathfinder/roofed-dive-fails-back.yaml"]);
 });
 
 for (const { file, driver, run, name } of scenarios.filter(({ driver, name }) => !OWN_TEST.has(path.basename(driver)) && !RESUME_FIXTURE.has(name))) {
