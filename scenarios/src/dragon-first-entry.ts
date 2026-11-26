@@ -13,7 +13,7 @@ import { declareProductiveProgress } from "../../tests/minecraft/drivers/product
 import { openRuntime, type Runtime } from "./runtime.ts";
 import type { MineAiScenario, MineAiScenarioPreparation } from "./scenario-client.ts";
 import { recordSourceIdentity } from "./source-identity.ts";
-import { clearCrystals, confirmEndObjective, fightPerches, type CrystalShortfall, type EndActionCall } from "./ender-dragon.ts";
+import { clearCrystals, confirmEndObjective, fightPerches, requireLiveEndPlayer, type CrystalShortfall, type EndActionCall } from "./ender-dragon.ts";
 import { recordedLoadoutSchema, restoreRecordedLoadout } from "./recorded-loadout.ts";
 
 const paramsSchema = z.object({
@@ -101,6 +101,7 @@ async function callFirstEntryAction(name: string, input: unknown, options: First
     until: () => !runtime.status().busy, stoppedMs: ACTION_STOPPED_MS, signal,
   });
   if (ready !== "until") throw new Error(`Runtime remained busy: ${JSON.stringify({ end: ready, ...elapsed() })}`);
+  if (name === "destroy_end_crystal") requireLiveEndPlayer(bot);
   const action = runtime.actions.find(a => a.name === name);
   if (!action) throw new Error(`Missing action ${name}`);
   const start = snapshot();

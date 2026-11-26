@@ -5,7 +5,7 @@ import path from "node:path";
 import { z } from "zod";
 import { endCombatActionResultSchema } from "../../src/actions/end-combat-result.ts";
 import { dragonPhase, entityHealth } from "../../src/world/end-fight.ts";
-import { readDragonClouds } from "../../src/world/dragon-hazards.ts";
+import { readDragonClouds, readDragonCloudHazards } from "../../src/world/dragon-hazards.ts";
 import { openRuntime, wearArmor } from "./runtime.ts";
 import type { MineAiScenario, MineAiScenarioPreparation } from "./scenario-client.ts";
 import { recordSourceIdentity } from "./source-identity.ts";
@@ -117,6 +117,39 @@ async function refillForCrystal(bot: Bot, refill: CrystalRefill | undefined, sho
   return carriedCount(bot, shortfall.name) > carried ? null : refusal;
 }
 
+/** Read only the complete named-cloud clauses from a staircase route refusal. */
+export function parseCrystalRouteClouds(error: string): readonly number[] | null {
+  if (!error.startsWith("[CRYSTAL_STAIRCASE_INCOMPLETE]") || !/; refused at \{"x":-?\d+,"y":-?\d+,"z":-?\d+\}:/u.test(error)) return null;
+  const clauses = [...error.matchAll(/Dragon breath #(\d+) at (-?\d+\.\d), (-?\d+\.\d), (-?\d+\.\d) \(radius (\d+\.\d)\) meets the staircase's work box\./gu)];
+  if (!clauses.length || clauses.length !== (error.match(/Dragon breath #/gu)?.length ?? 0)) return null;
+  return [...new Set(clauses.map(match => Number(match[1])))].sort((a, b) => a - b);
+}
+
+interface CrystalWork {
+  readonly entity: Bot["entity"];
+  readonly weapon: "bow" | "melee";
+  unfilledRefusal: string | null;
+  deferred?: { readonly ids: readonly number[]; readonly stamp: string; readonly error: string };
+}
+
+/** Observe only a refusal's named cloud geometry, including an explicitly missing cloud. */
+function crystalCloudStamp(bot: Bot, ids: readonly number[]): string {
+  const clouds = readDragonCloudHazards(bot);
+  return JSON.stringify(ids.map(id => {
+    const cloud = clouds.find(candidate => candidate.id === id);
+    return cloud ? [id, ...[cloud.x, cloud.y, cloud.z, cloud.radius].map(value => value.toFixed(1))] : [id, "missing"];
+  }));
+}
+
+/** Prefer untouched work, then the first changed entry in deferred FIFO order. */
+function selectCrystalWork(bot: Bot, pending: readonly CrystalWork[]): CrystalWork {
+  const eligible = pending.find(target => !target.deferred) ?? pending.find(target =>
+    target.deferred && crystalCloudStamp(bot, target.deferred.ids) !== target.deferred.stamp);
+  if (eligible) return eligible;
+  throw new Error("All outstanding crystals remain cloud-blocked; inspect or clear their named obstructions: " +
+    pending.map(target => `${target.entity.id} at ${JSON.stringify(target.entity.position)}: ${target.deferred!.error}`).join("\n"));
+}
+
 /** Shared by crystal-only and full fights. Replay callers can resupply before each tower. */
 export async function clearCrystals(bot: Bot, call: EndActionCall, strategy: CrystalStrategy,
   beforeCrystal?: CrystalRefill, signal?: AbortSignal, approach: CrystalApproach = "staircase"): Promise<void> {
@@ -124,24 +157,37 @@ export async function clearCrystals(bot: Bot, call: EndActionCall, strategy: Cry
     .map(entity => ({ entity, caged: crystalIsCaged(bot, entity) }));
   if (targets.length !== 10) throw new Error("Expected ten observed crystals, found " + targets.length);
   targets.sort((a, b) => (strategy === "mixed" ? Number(a.caged) - Number(b.caged) : 0) || a.entity.position.y - b.entity.position.y);
-  for (const { entity, caged } of targets) {
+  const pending: CrystalWork[] = targets.map(({ entity, caged }) => ({ entity, unfilledRefusal: null,
+    weapon: strategy === "mixed" ? (caged ? "melee" : "bow") : strategy }));
+  let hasDeferred = false;
+  while (pending.length) {
     signal?.throwIfAborted();
+    if (hasDeferred) requireLiveEndPlayer(bot);
+    const target = selectCrystalWork(bot, pending);
+    const { entity, weapon } = target;
     await beforeCrystal?.(null);
-    let unfilledRefusal: string | null = null;
-    const weapon = strategy === "mixed" ? (caged ? "melee" : "bow") : strategy;
     for (;;) {
       signal?.throwIfAborted();
+      if (hasDeferred) requireLiveEndPlayer(bot);
       const observed = Object.values(bot.entities).find(candidate => candidate.isValid && candidate.name === "end_crystal" && candidate.position.distanceTo(entity.position) < 2);
+      if (!observed && target.deferred) throw new Error(`Deferred crystal ${entity.id} is missing without observed destruction`);
       if (!observed) { await bot.waitForTicks(20); continue; }
       const output = await call("destroy_end_crystal", { entity_id: observed.id, weapon, approach });
       const receipt = endCombatActionResultSchema.parse(output.result);
       // A failed descent does not resurrect the crystal. The action retains
       // its native destruction observation independently of route success.
-      if (receipt.combat.outcome === "crystal_destroyed" || output.request?.evidence?.completion.observed === true) break;
+      if (receipt.combat.outcome === "crystal_destroyed" || output.request?.evidence?.completion.observed === true) {
+        pending.splice(pending.indexOf(target), 1); break;
+      }
       const refusal = receipt.status === "failed" ? receipt.error : undefined;
+      const ids = weapon === "melee" && approach === "staircase" && refusal ? parseCrystalRouteClouds(refusal) : null;
+      if (ids && refusal) {
+        target.deferred = { ids, stamp: crystalCloudStamp(bot, ids), error: refusal };
+        pending.splice(pending.indexOf(target), 1); pending.push(target); hasDeferred = true; break;
+      }
       const shortfall = refusal ? parseShortfall(refusal) : null;
       if (refusal && shortfall) {
-        unfilledRefusal = await refillForCrystal(bot, beforeCrystal, shortfall, refusal, unfilledRefusal);
+        target.unfilledRefusal = await refillForCrystal(bot, beforeCrystal, shortfall, refusal, target.unfilledRefusal);
         continue;
       }
       if (receipt.combat.outcome === "shot_missed") continue;
@@ -238,6 +284,8 @@ export const run: MineAiScenario = async context => {
     signal.throwIfAborted();
     for (let t = 0; t < params.call_gap_ticks; t++) { signal.throwIfAborted(); await bot.waitForTicks(1); }
     while (runtime.status().busy) { signal.throwIfAborted(); await bot.waitForTicks(1); }
+    signal.throwIfAborted();
+    if (name === "destroy_end_crystal") requireLiveEndPlayer(bot);
     const action = runtime.actions.find(a => a.name === name);
     if (!action) throw new Error("Missing action " + name);
     const at = monotonicNow();
