@@ -4,7 +4,7 @@
  * and reads in its own lane (plan 2026-10-23-shared-scenario-server T3).
  */
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,8 @@ import { temporaryBotData } from "../../../src/test-support/bot-data.ts";
 import { ZERO_ARENA, arenaActionInput, arenaFrame, type ArenaFrame } from "../arena/frame.ts";
 import type { ScenarioContext, ScenarioRun } from "../scenario.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
+import { FRESH_SERVER_GAMERULES } from "../arena/gamerule-defaults.ts";
+import { placeScenario, runsOurClientHost } from "../shared/placement.ts";
 
 // check-reads: tests/minecraft/scenarios/**/*.yaml, tests/minecraft/templates/**/*.yaml
 const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -186,12 +188,39 @@ const shifted = (calls: readonly Recorded[], frame: ArenaFrame): Recorded[] =>
  * The cost is in the drivers' own `@aibengineering/mine-ai-mcp` imports (10 drivers); naming `src/actions/*\/contract.ts`
  * there instead would touch them all and is left open.
  */
+const loaded = await Promise.all(yamlFilesUnder(path.join(MINECRAFT_DIR, "scenarios"))
+  .map(async file => ({ file, scenario: await loadScenario(file) })));
+const dedicated = "scenarios/pathfinder/dry-eyed-unknown-air.yaml";
+const discovered: string[] = [];
+// Classify every entry before importing any driver: the standalone client has no run(context) export.
+const framed = loaded.flatMap(({ file, scenario }) => {
+  const name = path.relative(MINECRAFT_DIR, file).replaceAll("\\", "/");
+  if (name === dedicated) {
+    discovered.push(name);
+    assert.equal(scenario.client.command, "bun", name);
+    assert.deepEqual(scenario.client.args, ["dry-eyed-unknown-air-client.ts"], name);
+    assert.ok(scenario.client.cwd, name);
+    const resolved = path.resolve(scenario.client.cwd, scenario.client.args[0]!);
+    assert.doesNotThrow(() => realpathSync(resolved), name);
+    assert.equal(realpathSync(resolved), realpathSync(path.join(MINECRAFT_DIR, "dry-eyed-unknown-air-client.ts")), name);
+    const placement = placeScenario(scenario, FRESH_SERVER_GAMERULES);
+    assert.equal(placement.kind, "own", name);
+    assert.equal(scenario.tags.includes("exclusive"), false, name);
+    assert.ok(placement.kind === "own");
+    assert.equal(placement.exclusive, undefined, name);
+    assert.match(placement.reason, /does not read the arena frame \(MINE_AI_ARENA\): its coordinates would stay at offset zero/u);
+    return [];
+  }
+  assert.equal(runsOurClientHost(scenario), true, `${name}: unrecognized or malformed client entry`);
+  const driver = scenario.client.args.find(arg => arg.startsWith("drivers/"));
+  assert.ok(driver, `${name}: framed client is missing its driver entry`);
+  return [{ file, driver, name }];
+});
+assert.deepEqual(discovered, [dedicated], "the dedicated client must be present exactly once");
 const scenarios = await Promise.all(
-  yamlFilesUnder(path.join(MINECRAFT_DIR, "scenarios")).map(async (file) => {
-    const scenario = await loadScenario(file);
-    const driver = scenario.client.args.find((arg) => arg.startsWith("drivers/"))!;
+  framed.map(async ({ file, driver, name }) => {
     const { run } = (await import(path.join(MINECRAFT_DIR, driver))) as { run: ScenarioRun };
-    return { file, driver, run, name: path.relative(MINECRAFT_DIR, file) };
+    return { file, driver, run, name };
   }),
 );
 
