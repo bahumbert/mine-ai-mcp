@@ -105,7 +105,7 @@ test("with nothing carried, the plan names the wood the explored world has", asy
     craftingRecipe("stick", 4, { birch_planks: 2 }),
   ]);
   const request = parseViewCraftingRequirementsRequest({ items: [{ item_name: "stick", count: 4 }] });
-  const seen = (item: string) => (item === "birch_log" ? 7 : 0);
+  const seen = (item: string) => ({ count: item === "birch_log" ? 7 : 0, nearest: null });
   assert.deepEqual((await viewCraftingRequirements(bot, request, {}, seen)).requirements.plan?.requiredMaterials, [{ item: "birch_log", count: 1 }]);
 });
 

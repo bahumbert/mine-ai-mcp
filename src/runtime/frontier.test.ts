@@ -386,13 +386,13 @@ test("an item is as seen as the most-seen block it is gathered from: loaded bloc
   const chunks: Record<string, number> = { oak_log: 12 };
   const frontier = { chunksWithMaterial: (material: string) => chunks[material] ?? 0 };
   const seen = seenInWorld(seeingBot({ stone: 500 }), frontier);
-  assert.equal(seen("oak_log"), 12);
+  assert.deepEqual(seen("oak_log"), { count: 12, nearest: null });
   // Near blocks are counted up to the cap.
-  assert.equal(seen("cobblestone"), SEEN_CAP);
-  assert.equal(seen("pale_oak_log"), 0);
+  assert.equal(seen("cobblestone").count, SEEN_CAP);
+  assert.deepEqual(seen("pale_oak_log"), { count: 0, nearest: null });
   // Deepslate is neither near nor recorded: cobbled_deepslate is unseen, though stone is common.
-  assert.equal(seen("cobbled_deepslate"), 0);
-  assert.equal(seenInWorld(seeingBot({ deepslate: 5 }), frontier)("cobbled_deepslate"), 5);
+  assert.equal(seen("cobbled_deepslate").count, 0);
+  assert.equal(seenInWorld(seeingBot({ deepslate: 5 }), frontier)("cobbled_deepslate").count, 5);
 });
 
 test("the planner's repeated questions scan the loaded blocks once while the bot stays put, and again after the TTL or a move", () => {
@@ -400,10 +400,10 @@ test("the planner's repeated questions scan the loaded blocks once while the bot
   const bot = seeingBot({ oak_log: 3 }, scans);
   let clock = 1_000;
   const seen = seenInWorld(bot, { chunksWithMaterial: () => 0 }, () => clock);
-  assert.equal(seen("oak_log"), 3);
+  assert.equal(seen("oak_log").count, 3);
   const afterFirst = scans.count;
   assert.ok(afterFirst > 0);
-  for (let call = 0; call < 20; call += 1) assert.equal(seen("oak_log"), 3);
+  for (let call = 0; call < 20; call += 1) assert.equal(seen("oak_log").count, 3);
   assert.equal(scans.count, afterFirst, "answers are kept");
 
   clock += SEEN_TTL_MS + 1;
@@ -416,9 +416,21 @@ test("the planner's repeated questions scan the loaded blocks once while the bot
   assert.ok(scans.count > afterTtl, "scanned again after a move");
 });
 
-test("a scan for a block kind absent from every loaded section reads no block", () => {
-  const bot = seeingBot({ oak_log: 3 });
-  assert.equal(seenInWorld(bot, { chunksWithMaterial: () => 0 })("pale_oak_log"), 0);
+test("nearest is the scan's distance from floored feet", () => {
+  const { bot, world } = createFakeBot({ position: new Vec3(8.9, 8.5, 8.1), groundY: null, loadedColumns: [[0, 0]] });
+  world.setCell(new Vec3(11, 12, 8), "stone");
+  assert.equal(seenInWorld(bot, { chunksWithMaterial: () => 0 })("cobblestone").nearest, 5);
+});
+
+test("a dimension change rescans", () => {
+  const scans = { count: 0 };
+  const bot = seeingBot({ stone: 3 }, scans);
+  const seen = seenInWorld(bot, { chunksWithMaterial: () => 0 });
+  seen("cobblestone");
+  const before = scans.count;
+  bot.game.dimension = "the_nether";
+  seen("cobblestone");
+  assert.ok(scans.count > before);
 });
 
 type RingMember = "C" | "N" | "E" | "S" | "W";

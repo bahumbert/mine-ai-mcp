@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import type { SeenSource } from "../../runtime/frontier.js";
 import { planCraftingFromInventory, type CraftTarget } from "../../utils/craft-plan.js";
 import { unknownItemAnswer } from "../../world/mob-drops.js";
 import { defineAction, type ActionContext } from "../action.js";
@@ -30,7 +31,7 @@ export async function viewCraftingRequirements(
   bot: Bot,
   request: ViewCraftingRequirementsRequest,
   context: ActionContext,
-  seen?: (item: string) => number,
+  seen?: (item: string) => SeenSource,
 ): Promise<ViewCraftingRequirementsResult> {
   context.signal?.throwIfAborted();
   const targets: CraftTarget[] = [];
@@ -85,7 +86,7 @@ export function formatViewCraftingRequirementsResult(result: ViewCraftingRequire
   return lines.join("\n");
 }
 
-export function createViewCraftingRequirementsAction(bot: Bot, seen?: (item: string) => number) {
+export function createViewCraftingRequirementsAction(bot: Bot, seen?: (item: string) => SeenSource) {
   return defineAction({
     name: VIEW_CRAFTING_REQUIREMENTS,
     description: VIEW_CRAFTING_REQUIREMENTS_DESCRIPTION,

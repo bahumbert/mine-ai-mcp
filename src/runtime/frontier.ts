@@ -105,6 +105,11 @@ export const SEEN_CAP = 64;
 export const SEEN_TTL_MS = 20_000;
 export const SEEN_MOVED = 8;
 
+export interface SeenSource {
+  readonly count: number;
+  readonly nearest: number | null;
+}
+
 /**
  * How much of an item the explored world has, for the crafting planner's ties: over the blocks it is gathered from,
  * the most of the loaded blocks of that kind within {@link SEEN_RADIUS} of the bot (up to {@link SEEN_CAP}) or the
@@ -116,39 +121,46 @@ export function seenInWorld(
   bot: Bot,
   frontier: Pick<SessionFrontier, "chunksWithMaterial">,
   now: () => number = monotonicNow,
-): (item: string) => number {
-  let byBlock = new Map<string, number>();
+): (item: string) => SeenSource {
+  let byBlock = new Map<string, SeenSource>();
   let askedAt = Number.NEGATIVE_INFINITY;
   let askedFrom: Vec3 | null = null;
+  let askedDimension: string | null = null;
   // The planner asks for every wood kind of every recipe, and the brain asks again within seconds: the answers are
   // kept while the bot stays about where it was (run 12: 70 of 86 runtime stalls were this scan, 0.4-0.5 s a call).
   const refresh = (): Vec3 | null => {
     const position = bot.entity?.position ?? null;
     const moved = position !== null && askedFrom !== null && position.distanceTo(askedFrom) > SEEN_MOVED;
-    if (moved || now() - askedAt > SEEN_TTL_MS) {
+    if (moved || bot.game.dimension !== askedDimension || now() - askedAt > SEEN_TTL_MS) {
       byBlock = new Map();
       askedAt = now();
       askedFrom = position?.clone() ?? null;
+      askedDimension = bot.game.dimension;
     }
     return position;
   };
-  const blockSeen = (block: string, position: Vec3 | null): number => {
+  const blockSeen = (block: string, position: Vec3 | null): SeenSource => {
     let seen = byBlock.get(block);
     if (seen === undefined) {
       const definition = bot.registry.blocksByName[block];
       let near = 0;
+      let nearest: number | null = null;
       if (definition !== undefined && position !== null) {
         const stateIds = new Set<number>();
         for (let stateId = definition.minStateId!; stateId <= definition.maxStateId!; stateId += 1) stateIds.add(stateId);
-        near = findLoadedBlockPositions(bot, { center: position, radius: SEEN_RADIUS, stateIds, limit: SEEN_CAP }).length;
+        const positions = findLoadedBlockPositions(bot, { center: position, radius: SEEN_RADIUS, stateIds, limit: SEEN_CAP });
+        near = positions.length;
+        if (positions[0]) nearest = positions[0].distanceTo(position.floored());
       }
-      byBlock.set(block, (seen = Math.max(near, frontier.chunksWithMaterial(block))));
+      byBlock.set(block, (seen = { count: Math.max(near, frontier.chunksWithMaterial(block)), nearest }));
     }
     return seen;
   };
   return (item) => {
     const position = refresh();
-    return Math.max(0, ...sourcesOf(item, bot.version).map(({ block }) => blockSeen(block, position)));
+    const sources = sourcesOf(item, bot.version).map(({ block }) => blockSeen(block, position));
+    const distances = sources.flatMap(({ nearest }) => nearest === null ? [] : [nearest]);
+    return { count: Math.max(0, ...sources.map(({ count }) => count)), nearest: distances.length ? Math.min(...distances) : null };
   };
 }
 

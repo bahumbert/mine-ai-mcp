@@ -1,5 +1,6 @@
 import { craftCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
+import type { SeenSource } from "../../runtime/frontier.js";
 import { observeInventoryProgress } from "../progress.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import {
@@ -301,7 +302,7 @@ async function craftBatch(
   context: ActionContext,
   progress: CraftProgress,
   providedTable?: WorldBlock,
-  seen?: (item: string) => number,
+  seen?: (item: string) => SeenSource,
 ): Promise<CraftItemResult> {
   context.signal?.throwIfAborted();
   const { items, requestedItems, unknownItems } = resolveCraftTargets(bot, request, progress);
@@ -354,7 +355,7 @@ export function beginCraftItem(
   navigation: NavigationRuntime,
   request: CraftItemRequest,
   observe: ObserveRequest,
-  seen?: (item: string) => number,
+  seen?: (item: string) => SeenSource,
   operations: WorkstationOperations = workstationOperations(bot, navigation),
 ): (context: ActionContext) => Promise<CraftItemResult> {
   observeInventoryProgress({ observeProgress: observe }, bot, request.items, () => "crafting", "All requested net item gains are still carried after crafting and workstation cleanup.");
@@ -400,7 +401,7 @@ export async function craftItem(
   navigation: NavigationRuntime,
   request: CraftItemRequest,
   context: ActionContext,
-  seen?: (item: string) => number,
+  seen?: (item: string) => SeenSource,
 ): Promise<CraftItemResult> {
   return beginCraftItem(bot, navigation, request, context.observeProgress ?? (() => {}), seen)(context);
 }
@@ -442,7 +443,7 @@ export function formatCraftItemResult(result: CraftItemResult): string {
   return lines.join("\n");
 }
 
-export function createCraftItemAction(bot: Bot, navigation: NavigationRuntime, seen?: (item: string) => number) {
+export function createCraftItemAction(bot: Bot, navigation: NavigationRuntime, seen?: (item: string) => SeenSource) {
   return defineAction({
     checkpointSchema: craftCheckpointSchema,
     name: CRAFT_ITEM,
