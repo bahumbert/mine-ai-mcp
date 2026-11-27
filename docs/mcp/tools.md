@@ -395,10 +395,10 @@ location. Primary arguments are `x`, `z`, optional feet coordinate `y` (omit to
 target ground level), acceptance `range`, `scaffold` to allow block placement,
 and `build` to deliberately scaffold into mid-air. Success proves the bot's
 feet arrived within the specified range of the destination.
-When digging is enabled, loss of the starting best pickaxe, shovel, or axe
-harvest capability stops at Pathfinder's safe cancellation point and returns
-`partial` with `[TOOL_TIER_LOST]`. Reissue the same request to continue with the
-remaining tool; `navigate` has no continuation flag.
+When digging is enabled, the route continues after a pickaxe, shovel, or axe
+tool tier is lost. The result reports each loss and the remaining tool in
+`navigation.toolsLost`. If progress slows to a crawl, the slow-walk window
+ends the route with `[NAVIGATION_SLOW]`.
 
 Routes never set off across deep open water (water at least three deep, nine or more blocks across both ways: the
 sea, wide lakes; rivers and coasts are swum), for every action that moves the bot; a bot already out on it swims
