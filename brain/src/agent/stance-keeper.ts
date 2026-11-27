@@ -1,6 +1,6 @@
 // Keeps the model's chosen combat stance as standing runtime policy, between steps only.
 import { isDeepStrictEqual } from "node:util";
-import { configuredCombat, describeStance, findStance, prefersRangedOf, wantedCombat, type CombatStance, type CombatStanceView } from "../combat-stances.ts";
+import { configuredCombat, describeStance, findStance, wantedCombat, type CombatStance, type CombatStanceView } from "../combat-stances.ts";
 import { combatCallError, stanceErrorKind } from "../combat-policy.ts";
 import { promptFact } from "../condition.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
@@ -43,7 +43,6 @@ export class StanceKeeper {
     this.#stance = stance;
   }
   get chosen(): string { return this.#stance.name; }
-  get prefersRanged(): boolean { return prefersRangedOf(this.#stance); }
   setStart(name: string): boolean {
     const stance = findStance(this.host.stances, name);
     if (!stance) return false;
@@ -60,7 +59,7 @@ export class StanceKeeper {
     const inForce = wanted !== null && refused === null && isDeepStrictEqual(wanted.combat, configured);
     if (inForce && policy) this.#revisions.set(policy.revision, this.chosen);
     return { name: this.chosen, inForce, refused, configured: configured as CombatStanceView["configured"],
-      prefersRanged: this.prefersRanged, fights: this.host.fights?.() ?? null };
+      fights: this.host.fights?.() ?? null };
   }
 
   /** Recover the queue tail while preserving this operation's rejection for its caller. */

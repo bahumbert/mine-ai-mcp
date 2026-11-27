@@ -144,7 +144,6 @@ const stanceView = (view: Partial<CombatStanceView> = {}): CombatStanceView => (
   refused: null,
   configured: { engagement: "defend_only", engage_min_health: 16, critical_health: 12, prefer_ranged: true },
   fights: null,
-  prefersRanged: true,
   ...view,
 });
 const fightGear = { melee: "iron_sword", bow: "bow", arrows: 3, shield: "shield" } as const;

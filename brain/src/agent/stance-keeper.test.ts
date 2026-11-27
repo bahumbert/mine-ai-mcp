@@ -29,7 +29,7 @@ test("default policy and a hunt's effective bow suppression require no standing 
   assert.equal(keeper.stanceAt("r1"), "balanced");
   assert.equal(keeper.stanceAt("unseen"), null);
   assert.deepEqual(keeper.view(runtime.snapshot), { name: "balanced", inForce: true, configured: defaults, refused: null,
-    prefersRanged: false, fights: "last 1 fights: other stance fled 1, lost 0 health" });
+    fights: "last 1 fights: other stance fled 1, lost 0 health" });
 });
 
 test("a stance sends the complete combat part once, survives death, and repairs a host restart", async () => {
@@ -47,7 +47,7 @@ test("a stance sends the complete combat part once, survives death, and repairs 
   runtime.snapshot = { ...runtime.snapshot, policy: { ...runtime.snapshot.policy!, revision: "restart", combatSet: {} } };
   assert.equal(await keeper.keep(runtime.snapshot), "sent");
   assert.deepEqual(journal.at(-1), { kind: "combat_stance", name: "defend_and_run", by: "reapplied", applied: true, refused: null });
-  assert.equal(keeper.view(runtime.snapshot).prefersRanged, true);
+  assert.equal(keeper.view(runtime.snapshot).configured?.prefer_ranged, true);
 });
 
 test("session values do not count as standing, and switching restores omitted fields to defaults", async () => {
@@ -274,7 +274,6 @@ test("unknown choices and recalled names preserve the current stance; details in
   assert.deepEqual(notes, []);
   assert.equal(keeper.chosen, "balanced");
   assert.equal(keeper.setStart("defend_and_run"), true);
-  assert.equal(keeper.prefersRanged, true);
   const applied = await keeper.choose("balanced");
   assert.match(applied.detail, /already in force:.*; last 1 fights:/u);
   assert.equal(keeper.view(runtime.snapshot).inForce, true);

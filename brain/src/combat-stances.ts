@@ -18,7 +18,6 @@ export interface CombatStanceView {
   readonly refused: string | null;
   readonly configured: Readonly<Record<string, StanceValue>> | null;
   readonly fights: string | null;
-  readonly prefersRanged: boolean;
 }
 
 /** The persona's own stances as `stancesOf` reads them: only the field `combatStances` is needed. */

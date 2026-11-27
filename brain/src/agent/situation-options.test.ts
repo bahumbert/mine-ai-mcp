@@ -447,7 +447,7 @@ test("the Weigh line holds five entries: boldness, gear, health, food, whose wor
   assert.equal(v.weigh[1], "gear: melee iron_sword, shield; risk with this gear 53% (100% = no gear)");
 });
 
-const stanceView = (facts: Partial<CombatStanceView> = {}): CombatStanceView => ({ name: "balanced", inForce: true, refused: null, configured: null, fights: null, prefersRanged: false, ...facts });
+const stanceView = (facts: Partial<CombatStanceView> = {}): CombatStanceView => ({ name: "balanced", inForce: true, refused: null, configured: null, fights: null, ...facts });
 const reflexLabel = "change how your fight reflex acts";
 
 test("low health and respawn offer the fight reflex option with its form, name and fights", () => {

@@ -254,7 +254,6 @@ test("the worst respawn menu keeps the fight reflex option with its stance and f
     refused: "the health rule: recover_to_health below engage_min_health",
     configured: { engagement: "defend_only", engage_min_health: 16, critical_health: 12, prefer_ranged: true },
     fights: "last 8 fights: zombie won, skeleton lost",
-    prefersRanged: true,
   };
   const options = situationWorst(view).view.options;
   assert.equal(options.length, 5);
@@ -264,7 +263,7 @@ test("the worst respawn menu keeps the fight reflex option with its stance and f
 });
 
 test("the stance of the input reaches the condition line of work, goal and chat prompts", () => {
-  const view: CombatStanceView = { name: "defend_and_run", inForce: true, refused: null, configured: { engagement: "defend_only" }, fights: null, prefersRanged: false };
+  const view: CombatStanceView = { name: "defend_and_run", inForce: true, refused: null, configured: { engagement: "defend_only" }, fights: null };
   for (const parts of [workParts({ ...workP50(), combatStance: view }), goalParts({ ...goalP50(), combatStance: view }), chatParts({ ...chatP50(), combatStance: view }, true)]) {
     assert.match(part(parts, "condition").render(0), /combat stance defend_and_run: fights only what attacks it;/u);
   }

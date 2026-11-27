@@ -176,7 +176,7 @@ test("own-goal preparation applies settings before building the goal input", asy
   await pickOwnObjective(agent["ownObjective"]);
   assert.equal(input?.snapshot.policy?.revision, "r1++");
   assert.equal(input?.combatStance?.inForce, true);
-  assert.equal(input?.snapshot.combatStance?.prefersRanged, true);
+  assert.equal(input?.snapshot.combatStance?.configured?.prefer_ranged, true);
 });
 
 for (const scenario of ["archer", "low arrows", "enough arrows", "melee", "old runtime", "arrow only"] as const) {
