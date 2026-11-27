@@ -169,5 +169,12 @@ A persona may pin its own models (`"models": {"chat": "...", "planner": "..."}`)
 | `src/body.ts` | Owns the bot's single foreground slot: serialises actions; speech runs beside them at a typing pace |
 | `src/runtime-client.ts` | Typed MCP client for one bot |
 | `src/chat-model.ts` | OpenAI-compatible `/chat/completions` client |
+| `src/combat-stances.ts` | Combat stances as data: built-ins, persona stances, name lookup, merge over the live defaults, the words the model reads |
+
+Combat stances (`src/combat-stances.ts`): a stance is a name and the combat policy fields it sets; unnamed fields keep the
+live defaults. `balanced` names only what the runtime defaults already are. `describeStance` writes the words the model
+reads, in a fixed order (the `short` form keeps engagement, engage_min_health, critical_health and prefer_ranged); a
+field the brain does not know is written as `<field> <value>`. `wantedCombat` reports fields the live defaults lack
+(`unknown`) and a merged `recover_to_health` below `engage_min_health` (`invalid`).
 
 Tests: `bun test ./brain` (scripted fake models and a fake runtime, no server, no LLM).
