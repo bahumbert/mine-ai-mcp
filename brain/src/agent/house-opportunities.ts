@@ -3,6 +3,7 @@ import type { Activity } from "../activities.ts";
 import { BUILD_ROLES, shortfall } from "../building/blueprint.ts";
 import { improvement, temporaryRoles } from "../building/materials.ts";
 import { chooseSite, planHouse, styleOrDefault } from "../building/plan.ts";
+import { caringNeeds, type WeightedNeed } from "../caring.ts";
 import { findOpportunities, type Opportunity, type OpportunityFacts, type Shortfall } from "../opportunities.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -12,7 +13,7 @@ import type { GameFacts } from "./game-facts.ts";
 const MAX_CARRIED_BLOCKS = 5;
 
 /** What the opportunities are worked out from: what the agent knows, the game facts, the runtime, the persona's style. */
-interface OpportunitySource {
+export interface OpportunitySource {
   readonly memory: AgentMemory;
   readonly facts: GameFacts;
   readonly runtime: BotRuntime;
@@ -21,7 +22,7 @@ interface OpportunitySource {
 }
 
 /** Things that could use doing now (the tasks a character looks for); the goal tier decides what to make of them. */
-export async function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[]): Promise<Opportunity[]> {
+export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
   const { memory } = source;
   const ownHome = memory.places.some((place) => place.own === true);
   const unfinished = memory.building.unfinished;
@@ -39,7 +40,16 @@ export async function opportunitiesFor(source: OpportunitySource, snapshot: BotS
   } catch (error) {
     source.log(`could not work out what a house of its own needs: ${String(error)}`);
   }
-  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished, ownHome, houseShortfall: houseShortfallFacts, smallHouse, carriedBlocks: carriedBlockFacts, temporaryHouse }, drawn);
+  const houseFacts = { houseShortfall: houseShortfallFacts, smallHouse, carriedBlocks: carriedBlockFacts, temporaryHouse };
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, ranged: null }, weight), houseFacts };
+}
+
+type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carriedBlocks" | "temporaryHouse">;
+
+/** Reuse the house and caring facts gathered before the activity draw. */
+export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts }): Opportunity[] {
+  const { memory } = source;
+  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, ownHome: memory.places.some((place) => place.own === true), ...caring.houseFacts }, drawn, caring.needs);
 }
 
 /** What the style's small house is made of: its cells per role (air excluded), in the order of the roles. */

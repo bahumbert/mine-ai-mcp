@@ -5,7 +5,7 @@ import { createFakeClock, flush, type FakeClock } from "../../../src/test-suppor
 import { Agent } from "../agent.ts";
 import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
-import { recall } from "../memory.ts";
+import { memoryNote, recall } from "../memory.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { planFollowStep } from "../skills/follow.ts";
@@ -90,6 +90,88 @@ const FETCH = { step: { skill: "get_items", items: [{ item: "oak_log", count: 2 
 const COLLECT = { step: { skill: "collect_block", block: "oak_log", count: 16 } };
 
 const DIRT = { step: { skill: "collect_block", block: "dirt", count: 2 } };
+
+test("a bare-handed bot can draw caring and journals its needs", async (t) => {
+  const runtime = new FakeRuntime();
+  const { events, planner } = journaledAgent(t, runtime, { goal: "live well", skills: ["eat"] });
+  planner.reply({ objective: "find a weapon" });
+  await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
+  const own = events.find((event) => event.kind === "objective" && event.event === "own");
+  assert.ok(own?.kind === "objective");
+  assert.ok(own.chances?.some((entry) => entry.activity === "caring"));
+  assert.ok(own.caring?.some((need) => need.kind === "weapon" && need.shown));
+  assert.match(planner.requests[0]?.[1]?.content ?? "", /- \(caring\) no weapon/u);
+});
+
+test("a caring hater still sees starving food before other hints", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, food: 5 };
+  const { planner } = agentFor(t, runtime, { goal: "live well", preferences: { loves: "mining", likes: "building", dislikes: "farming", hates: "caring" } });
+  planner.reply({ objective: "find food" });
+  await until(() => planner.requests.length > 0);
+  const prompt = planner.requests[0]?.[1]?.content ?? "";
+  assert.match(prompt, /- \(caring\) you carry no food; your hunger is 5\/20: you are starving/u);
+  assert.equal((prompt.match(/- \(caring\)/gu) ?? []).length, 1);
+});
+
+test("the objective journal keeps finite, rounded and hidden caring needs", async (t) => {
+  for (const weight of [Number.MAX_VALUE, 3.14159]) {
+    const runtime = new FakeRuntime();
+    const settings = testPersona().settings;
+    const { events, planner } = journaledAgent(t, runtime, { goal: "live well", preferences: { loves: "caring", likes: "building", dislikes: "farming", hates: "mining" }, settings: { ...settings, feelingMultipliers: { ...settings.feelingMultipliers, loves: weight } } });
+    planner.reply({ objective: "find a weapon" });
+    await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
+    const own = events.find((event) => event.kind === "objective" && event.event === "own");
+    assert.ok(own?.kind === "objective" && own.caring && own.caring.length > 0);
+    assert.ok(own.caring.every((need) => Number.isFinite(need.weighted)));
+    if (weight === 3.14159) assert.deepEqual(own.caring, [{ kind: "weapon", weighted: 2.2, shown: true }, { kind: "tools", weighted: 1.57, shown: true }, { kind: "food", weighted: 1.1, shown: false }, { kind: "home", weighted: 0.94, shown: false }, { kind: "bed", weighted: 0.94, shown: false }]);
+  }
+});
+
+test("an order supersedes a held goal answer without journaling or pushing it", async (t) => {
+  const runtime = new FakeRuntime();
+  const h = journaledAgent(t, runtime, { goal: "live well" });
+  const releaseGoal = h.planner.hold();
+  const releaseWork = h.action.hold();
+  h.planner.reply({ objective: "obsolete goal" });
+  h.chat.reply({ say: "Sure.", route: "act", request: "collect dirt" }, { say: "Done." });
+  h.action.reply(DIRT, { done: "collected dirt" });
+  try {
+    await until(() => h.planner.requests.length === 1);
+    await h.agent.handle(say("Steve", "collect dirt"));
+    releaseGoal();
+    await until(() => h.action.requests.length === 1);
+    assert.equal(h.events.some((event) => event.kind === "objective" && event.event === "own"), false);
+    assert.equal(h.agent["stack"].some((work) => work.objective.text === "obsolete goal"), false);
+    releaseWork();
+    await until(() => h.events.some((event) => event.kind === "objective" && event.event === "finished" && event.requester === "Steve"));
+  } finally { releaseGoal(); releaseWork(); }
+});
+
+test("a bot with its basics and a home has no caring in the draw", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "place", place: { name: "home", detail: "home", own: true } })];
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_sword", count: 1, families: ["sword"] }, { name: "wooden_pickaxe", count: 1, families: ["pickaxe"] }, { name: "wooden_axe", count: 1, families: ["axe"] }, { name: "red_bed", count: 1, families: ["bed"] }, { name: "bread", count: 4 }], foods: [{ name: "bread", count: 4, points: 5, saturation: 6 }] };
+  const { events, planner } = journaledAgent(t, runtime, { goal: "live well", skills: ["eat"] });
+  planner.reply({ objective: "rest" });
+  await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
+  const own = events.find((event) => event.kind === "objective" && event.event === "own");
+  assert.ok(own?.kind === "objective");
+  assert.deepEqual(own.caring, []);
+  assert.equal(own.chances?.some((entry) => entry.activity === "caring"), false);
+});
+
+test("a failed house read still sends basic needs and logs the failure", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 1 }] };
+  runtime.blockKinds = async () => { throw new Error("house lookup failed"); };
+  const logs: string[] = [];
+  const { planner } = agentFor(t, runtime, { goal: "live well" }, { log: (line) => logs.push(line) });
+  planner.reply({ objective: "find a weapon" });
+  await until(() => planner.requests.length > 0);
+  assert.match(planner.requests[0]?.[1]?.content ?? "", /Basics you still lack: a weapon, tools\./u);
+  assert.ok(logs.some((line) => line.includes("house lookup failed")));
+});
 
 test("house steps retain caring only for a caring build and carry their purpose to the next step", async (t) => {
   for (const [work, skill, expected] of [["caring", "build", "caring"], ["crafting", "build", "building"], ["caring", "improve_house", "building"]] as const) {

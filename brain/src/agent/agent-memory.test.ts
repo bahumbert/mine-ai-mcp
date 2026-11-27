@@ -211,9 +211,7 @@ test("the goal tier sees what could use doing and how the last hour went, time r
   assert.match(request, /How you spent the last hour: mining 30 min, farming 12 min, building 4 min\./u);
   // The ones for the activities drawn come first (a random draw here), so the order is not asserted.
   assert.match(request, /Things that could use doing, by what they are for: \n- \(/u);
-  assert.match(request, /- \(crafting\) your stone_pickaxe has 5 uses left/u);
-  assert.match(request, /- \(farming, hunting, cooking\) you carry no food; your hunger is 15\/20/u);
-  assert.match(request, /- \(building\) you have no house of your own yet/u);
+  assert.match(request, /- \(caring\) your stone_pickaxe has 5 uses left/u);
   // A house's materials are for building; each says the work get_items would do for it: logs are cut, stairs crafted.
   assert.match(request, /- \(building\) a house of your own needs [^\n]*20 more oak_log \(cutting wood\)/u);
   assert.match(request, /- \(building\) a house of your own needs [^\n]*spruce_stairs[^\n]*\(crafting\)/u);
@@ -311,9 +309,9 @@ test("an activity the last hour went to for is less likely, by purpose: cutting 
   assert.deepEqual(own.drawn?.[0], "farming");
   const chance = (activity: string) => own.chances?.find((entry) => entry.activity === activity)?.chance ?? NaN;
   assert.ok(Math.abs(chance("building") / chance("farming") - 1 / 1.5) < 1e-9);
-  // Ten available activities: building 1, farming 1.5, mining (hated) 0.3, seven neutral at 1 (woodcutting among them: the
+  // Eleven available activities: building 1, farming 1.5, mining (hated) 0.3, eight neutral at 1 (woodcutting among them: the
   // logs were cut for building, so they did not count against it).
-  assert.ok(Math.abs(chance("farming") - 1.5 / 9.8) < 1e-9);
+  assert.ok(Math.abs(chance("farming") - 1.5 / 10.8) < 1e-9);
 });
 
 test("only what a skill of the persona can do is drawn, and an animal in sight makes hunting available", async (t) => {
@@ -329,14 +327,14 @@ test("only what a skill of the persona can do is drawn, and an animal in sight m
 
 test("with no house the goal tier is told what a small one takes and which full blocks she carries", async (t) => {
   const runtime = new FakeRuntime();
-  runtime.notBlocks = new Set(["bread"]);
-  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 150 }, { name: "cobblestone", count: 64 }, { name: "oak_door", count: 1 }, { name: "bread", count: 3 }] };
+  runtime.notBlocks = new Set(["bread", "wooden_sword", "wooden_pickaxe", "wooden_axe", "red_bed"]);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 150 }, { name: "cobblestone", count: 64 }, { name: "oak_door", count: 1 }, { name: "bread", count: 4 }, { name: "wooden_sword", count: 1, families: ["sword"] }, { name: "wooden_pickaxe", count: 1, families: ["pickaxe"] }, { name: "wooden_axe", count: 1, families: ["axe"] }, { name: "red_bed", count: 1, families: ["bed"] }], foods: [{ name: "bread", count: 4, points: 5, saturation: 6 }] };
   runtime.recipes = { spruce_stairs: { makes: 4, needs: [{ item: "spruce_planks", count: 6 }] } };
   const { planner } = agentFor(t, runtime, { goal: "live well", style: "medieval" });
   planner.reply({ objective: "rest a while" });
   await until(() => planner.requests.length === 1);
   const request = planner.requests[0]?.[1]?.content ?? "";
-  assert.match(request, /- \(building\) you have no house of your own yet; a small house takes 16 foundation, 9 floor, 27 wall, [^\n]*; build can use other blocks per role: you carry 150 dirt, 64 cobblestone\n/u);
+  assert.match(request, /- \(caring\) you have no house of your own yet; a small house takes 16 foundation, 9 floor, 27 wall, [^\n]*; build can use other blocks per role: you carry 150 dirt, 64 cobblestone\n/u);
 });
 
 test("a temporary own house is a home: the goal tier sees what is temporary and what improving it needs", async (t) => {

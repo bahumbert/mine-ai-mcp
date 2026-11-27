@@ -1,11 +1,8 @@
 // Picks the character's own objective from its goal when no order or work is on the stack.
-import { activityChances, availableActivities, drawTwo } from "../activity-draw.ts";
 import type { AgentOptions } from "../agent.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import { personaSkills } from "../persona.ts";
-import { lastOfPlay, minutesByActivity, minutesByPurpose } from "../time-spent.ts";
 import type { AgentMemory } from "./agent-memory.ts";
-import { opportunitiesFor } from "./house-opportunities.ts";
+import { prepareGoalInput } from "./goal-input.ts";
 import type { GameFacts } from "./game-facts.ts";
 import type { SituationDecisions } from "./situation-host.ts";
 import type { StepGuards } from "./step-guards.ts";
@@ -39,17 +36,10 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   const snapshot = await runtime.status();
   host.situations.observe(snapshot);
   host.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow());
-  const hour = lastOfPlay(host.memory.times);
-  const time = minutesByActivity(hour);
-  // What it feels like doing now (spec 2026-10-09-activity-draw): two activities drawn by their chances, which count
-  // the hour's time spent *for* each, not the kind of work the body did.
-  const spent = new Map(minutesByPurpose(hour).map(({ activity, minutes }) => [activity, minutes]));
-  const chances = activityChances(availableActivities(personaSkills(persona), snapshot), persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
-  const drawn = drawTwo(chances, host.options.random ?? Math.random);
-  const opportunities = await opportunitiesFor({ memory: host.memory, facts: host.facts, runtime, style: persona.style, log }, snapshot, drawn);
+  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, log }, snapshot, persona, host.options.random ?? Math.random);
   let chosen: Awaited<ReturnType<typeof mind.chooseObjective>>;
   try {
-    chosen = await mind.chooseObjective({ persona, snapshot, places: host.memory.knownPlaces(), areas: [...host.memory.areas], lately: [...host.memory.lately], lastFailed: host.lastFailed(), opportunities, time, drawn, chances }, host.runSignal());
+    chosen = await mind.chooseObjective({ persona, snapshot, places: host.memory.knownPlaces(), areas: [...host.memory.areas], lately: [...host.memory.lately], lastFailed: host.lastFailed(), ...prepared }, host.runSignal());
   } catch (error) {
     await host.situations.settled();
     if (host.runSignal().aborted || host.stack.length > 0) return true;
@@ -63,7 +53,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   if (host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   log(`own objective: ${JSON.stringify(text)}${purpose === null ? " (no kind of work named for it)" : ` (for ${purpose})`}`);
   host.stack.push(newWork({ text, requester: null, purpose }));
-  host.options.journal?.({ kind: "objective", event: "own", text, requester: null, opportunities, time, purpose, drawn, chances: chances.slice(0, TOP_CHANCES) });
+  host.options.journal?.({ kind: "objective", event: "own", text, requester: null, opportunities: prepared.opportunities, time: prepared.time, purpose, drawn: prepared.drawn, chances: prepared.chances.slice(0, TOP_CHANCES), caring: caring.map(({ kind, weighted, shown }) => ({ kind, weighted: weighted > Number.MAX_VALUE / 100 ? weighted : Math.round(weighted * 100) / 100, shown })) });
   host.journalState(null);
   return true;
 }
