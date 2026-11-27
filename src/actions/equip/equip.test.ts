@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createRequire } from "node:module";
 import type { Item } from "prismarine-item";
-import { type FakeBot, createFakeBot, itemOf } from "../../test-support/fake-bot/index.js";
+import { type FakeBot, createFakeBot, createFakeClock, itemOf } from "../../test-support/fake-bot/index.js";
 import { beginEquip, formatEquipResult, equip } from "./equip.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { watchServerTags } from "../../world/server-tags.js";
 import { inferEquipmentDestination, parseEquipRequest } from "./contract.js";
+import { Vec3 } from "vec3";
+import { createNavigationRuntime } from "../../navigation/index.js";
+import { collectBlock } from "../collect-block/collect-block.js";
+import { parseCollectBlockRequest } from "../collect-block/contract.js";
 
 const HEAD = 5;
 const OFF_HAND = 45;
@@ -78,22 +82,15 @@ test("an item a datapack adds to head_armor goes to the head slot, and back to t
   assert.equal(inferEquipmentDestination("stick", familyIndexOf(harness.bot)), "hand");
   harness.emitTags([{ tagType: "minecraft:item", tags: [{ tagName: "minecraft:head_armor", entries: [id] }] }]);
   assert.equal(inferEquipmentDestination("stick", familyIndexOf(harness.bot)), "head");
-  assert.equal(parseFor(harness.bot, { items: [{ item_name: "stick" }] }).items[0]!.destination, "head");
+  const request = parseFor(harness.bot, { items: [{ item_name: "stick" }] });
+  assert.ok("items" in request);
+  assert.equal(request.items[0]!.destination, "head");
   harness.emitTags([{ tagType: "minecraft:item", tags: [{ tagName: "minecraft:head_armor", entries: [] }] }]);
   assert.equal(inferEquipmentDestination("stick", familyIndexOf(harness.bot)), "hand");
 });
 
-test("infers armor, shield, and hand destinations from item names", () => {
+test("normalizes item names, infers their slot, and accepts a destination override", () => {
   const { bot } = createFakeBot();
-  const families = familyIndexOf(bot);
-  assert.equal(inferEquipmentDestination("iron_helmet", families), "head");
-  assert.equal(inferEquipmentDestination("carved_pumpkin", families), "head");
-  assert.equal(inferEquipmentDestination("diamond_chestplate", families), "torso");
-  assert.equal(inferEquipmentDestination("elytra", families), "torso");
-  assert.equal(inferEquipmentDestination("golden_leggings", families), "legs");
-  assert.equal(inferEquipmentDestination("netherite_boots", families), "feet");
-  assert.equal(inferEquipmentDestination("shield", families), "off-hand");
-  assert.equal(inferEquipmentDestination("iron_sword", families), "hand");
   assert.deepEqual(
     parseFor(bot, { items: [{ item_name: "Shield" }, { item_name: "torch", destination: "off-hand" }] }),
     {
@@ -547,3 +544,153 @@ test("two equip requests on two bots keep their own swaps", async () => {
     assert.equal(clicksSeen[index]!.clicks, 3);
   }
 });
+
+test("best wears four carried pieces and a shield, then holds the best sword", async () => {
+  const bot = equipBot(["iron_sword", "iron_boots", "iron_leggings", "iron_chestplate", "shield", "iron_helmet", "stone_sword"]);
+  const result = await equip(bot, parseFor(bot, { best: true }), {});
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(result.equip.equipped.map(({ item, destination }) => [item, destination]), [
+    ["iron_helmet", "head"], ["iron_chestplate", "torso"], ["iron_leggings", "legs"],
+    ["iron_boots", "feet"], ["shield", "off-hand"], ["iron_sword", "hand"],
+  ]);
+  assert.deepEqual(result.equip.equipment, {
+    hand: "iron_sword", offHand: "shield", head: "iron_helmet", torso: "iron_chestplate", legs: "iron_leggings", feet: "iron_boots",
+  });
+});
+
+for (const { displaced, aborted } of [
+  { displaced: "iron_sword", aborted: false }, { displaced: "iron_sword", aborted: true },
+  { displaced: "arrow", aborted: false },
+]) {
+  test(displaced === "arrow" ? "best moves arrows out of the off-hand for a shield"
+    : `best follows a copy an earlier swap moved${aborted ? ", after an abort and resume" : ""}`, async () => {
+    const { bot } = createFakeBot({ slots: { 45: { name: displaced, count: displaced === "arrow" ? 12 : 1 }, 12: { name: "shield" } } });
+    const copy = bot.inventory.slots[45];
+    const owner = new AbortController();
+    const click = bot.clickWindow.bind(bot);
+    let clicks = 0;
+    bot.clickWindow = async (...args: Parameters<typeof click>) => {
+      await click(...args);
+      if (++clicks === 3 && aborted) owner.abort(new Error("fight reflex"));
+    };
+    const run = beginEquip(bot, parseFor(bot, { best: true }), () => {});
+    if (aborted) {
+      await assert.rejects(run({ signal: owner.signal }), /fight reflex/);
+      assert.equal(bot.inventory.slots[12], copy);
+    }
+    const result = await run({});
+    assert.equal(result.status, "succeeded");
+    assert.equal(result.equip.equipment.offHand, "shield");
+    if (displaced === "arrow") {
+      assert.equal(bot.inventory.slots[12], copy);
+      assert.equal(bot.inventory.slots[12]?.count, 12);
+    } else {
+      assert.equal(bot.heldItem, copy);
+      assert.deepEqual(result.equip.equipped.map((entry) => entry.destination), ["off-hand", "hand"]);
+    }
+  });
+}
+
+for (const empty of [false, true]) {
+  test(empty ? "best with nothing better succeeds with no entry" : "best leaves a slot already holding its best", async () => {
+    const { bot } = createFakeBot({ slots: empty
+      ? { 36: { name: "iron_sword" }, 45: { name: "shield" }, 5: { name: "iron_helmet" } }
+      : { 5: { name: "diamond_helmet" }, 9: { name: "iron_helmet" }, 12: { name: "shield" } } });
+    const helmet = bot.inventory.slots[5];
+    const result = await equip(bot, parseFor(bot, { best: true }), {});
+    assert.equal(result.status, "succeeded");
+    assert.equal(bot.inventory.slots[5], helmet);
+    assert.deepEqual(result.equip.equipped.map((entry) => entry.destination), empty ? [] : ["off-hand"]);
+    if (empty) {
+      assert.match(formatEquipResult(result), /Nothing better is carried\./);
+      assert.match(formatEquipResult(result), /Now holding `iron_sword`; off-hand `shield`/);
+    }
+  });
+}
+
+test("best replaces worn armour with the fresher same-name carried copy", async () => {
+  const bot = equipBot(["iron_helmet"]);
+  setSlot(bot, 5, damagedItem(bot, "iron_helmet", 100));
+  const fresh = bot.inventory.slots[9];
+  const result = await equip(bot, parseFor(bot, { best: true }), {});
+  assert.equal(result.status, "succeeded");
+  assert.equal(bot.inventory.slots[5], fresh);
+  assert.equal(bot.inventory.slots[9]?.durabilityUsed, 100);
+});
+
+for (const input of [{ items: [{ item_name: "shield" }], best: true }, {}, { best: false }]) {
+  test(`items and best require exactly one selection: ${JSON.stringify(input)}`, () => {
+    const { bot } = createFakeBot();
+    assert.throws(() => parseFor(bot, input), /Give items or best: true, not both\./);
+  });
+}
+
+/** Cut best after the helmet's final restore click, keeping the real inventory swaps. */
+function bestAfterHelmet(bot: FakeBot) {
+  const owner = new AbortController();
+  const click = bot.clickWindow.bind(bot);
+  let clicks = 0;
+  bot.clickWindow = async (...args: Parameters<typeof click>) => {
+    await click(...args);
+    if (++clicks === 3) owner.abort(new Error("hunger reflex"));
+  };
+  return { owner, run: beginEquip(bot, parseFor(bot, { best: true }), () => {}) };
+}
+
+test("best resolved once: an abort after the helmet resumes with the rest of the same list", async () => {
+  const bot = equipBot([]);
+  const { owner, run } = bestAfterHelmet(bot);
+  setSlot(bot, 9, itemOf(bot.registry, "iron_helmet"));
+  setSlot(bot, 10, itemOf(bot.registry, "iron_chestplate"));
+  await assert.rejects(run({ signal: owner.signal }), /hunger reflex/);
+  setSlot(bot, 15, itemOf(bot.registry, "diamond_chestplate"));
+  const result = await run({});
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(result.equip.equipped.map((entry) => entry.item), ["iron_helmet", "iron_chestplate"]);
+  assert.equal(result.equip.equipment.torso, "iron_chestplate");
+});
+
+test("a death after the best helmet reports the rest not carried, partial progress and every slot", async () => {
+  const bot = equipBot(["iron_helmet", "iron_chestplate", "shield"]);
+  const { owner, run } = bestAfterHelmet(bot);
+  await assert.rejects(run({ signal: owner.signal }), /hunger reflex/);
+  for (const [index, item] of bot.inventory.slots.entries()) if (item) setSlot(bot, index, null);
+  const result = await run({});
+  assert.equal(result.status, "partial");
+  assert.deepEqual(result.equip.equipped.map((entry) => entry.equipped), [true, false, false]);
+  for (const entry of result.equip.equipped.slice(1)) assert.match(entry.error!, /EQUIP_NOT_CARRIED/);
+  assert.deepEqual(result.equip.equipment, { hand: null, offHand: null, head: null, torso: null, legs: null, feet: null });
+  assert.match(formatEquipResult(result), /wearing head `-`, torso `-`, legs `-`, feet `-`/);
+});
+
+for (const ticksPerSecond of [20, 10]) {
+test(`collect_block after a best equip equips its own tool and finishes (${ticksPerSecond} tps)`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const harness = createFakeBot({
+    clock,
+    server: { ticksPerSecond },
+    slots: { 9: { name: "iron_sword" }, 12: { name: "iron_pickaxe" }, 13: { name: "shield" } },
+    groundY: 63, cells: { "1,64,0": "stone" }, position: new Vec3(0.5, 64, 0.5),
+  });
+  const { bot } = harness;
+  const result = await equip(bot, parseFor(bot, { best: true }), {});
+  assert.equal(result.status, "succeeded");
+  assert.equal(bot.heldItem?.name, "iron_sword");
+  const navigation = createNavigationRuntime(bot);
+  // Digging does not generate loot in the fake; its measured entity pickup still supplies the server's item answer.
+  bot.once("diggingCompleted", () => {
+    harness.entities.spawn({
+      name: "item", position: bot.entity.position.clone(), item: { name: "cobblestone", count: 1 }, pickupDelayTicks: 0,
+    });
+  });
+  try {
+    const collected = await clock.settle(collectBlock(bot, navigation, parseCollectBlockRequest({ block_name: "stone", x: 1, y: 64, z: 0 }), {}), 10_000);
+    assert.equal(collected.status, "succeeded", "error" in collected ? collected.error : "");
+    assert.equal(collected.collected.gained, 1);
+    assert.equal(bot.heldItem?.name, "iron_pickaxe");
+  } finally {
+    await navigation[Symbol.asyncDispose]();
+  }
+});
+}

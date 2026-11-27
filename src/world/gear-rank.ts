@@ -73,7 +73,8 @@ export function bestGear(bot: Bot, data: GearData, carried: readonly Item[]): Re
   for (const slot of GEAR_SLOTS) {
     const held = seatOf(bot, slot);
     const seed: { item: Item | null; sourceSlot: number | null } =
-      held.item !== null && (slot !== "hand" || fitsSlot(held.item, slot)) ? held : { item: null, sourceSlot: null };
+      held.item !== null && ((slot !== "hand" && slot !== "off-hand") || fitsSlot(held.item, slot))
+        ? held : { item: null, sourceSlot: null };
     let best: { item: Item | null; sourceSlot: number | null } = seed;
     let replaced = false;
     const seen = new Set<number>(seed.sourceSlot === null ? [] : [seed.sourceSlot]);

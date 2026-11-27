@@ -1001,6 +1001,17 @@ and anything else to the hand unless told otherwise. The result reports what
 every equipment slot holds afterwards. Defined in
 [src/actions/equip/contract.ts](../../src/actions/equip/contract.ts).
 
+Instead of `items`, pass `{"best":true}` to wear the best carried armor in
+head, torso, legs, and feet order, then put the best shield in the off-hand and
+hold the best melee weapon. Ranking uses the game's measured armor points,
+toughness, and damage per second, with remaining durability breaking ties.
+Slots already holding their best are left alone. The selected list is resolved
+once on the first attempt, and its copies are followed through earlier swaps
+and reflex resumes. Finished entries remain in the report; the slot summary
+always shows current equipment, including after a death. With nothing better,
+the action succeeds with no entries and says `Nothing better is carried.`
+Give either `items` or `best: true`; giving both or neither is refused.
+
 To choose one copy, read the inventory slots and durability in `view_status`
 and pass `source_slot`, for example
 `{"items":[{"item_name":"shield","source_slot":24}]}`. The slot is checked when

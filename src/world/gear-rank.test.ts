@@ -155,6 +155,18 @@ test("shield: the one with more durability left", () => {
   assert.ok(compareGear(index, data, "off-hand", stack(bot, "shield", 300), stack(bot, "shield", 10)) > 0);
 });
 
+test("bestGear: a sword in the off-hand never displaces a carried shield or becomes off-hand gear", () => {
+  const { bot, inventory } = createFakeBot({ slots: { 45: { name: "iron_sword" }, 12: { name: "shield" } } });
+  const data = gearDataFor(VERSION);
+  assert.deepEqual(bestGear(bot, data, bot.inventory.items())["off-hand"], {
+    item: bot.inventory.slots[12], sourceSlot: 12, better: true,
+  });
+  inventory.tossStack(bot.inventory.slots[12]!);
+  assert.deepEqual(bestGear(bot, data, bot.inventory.items())["off-hand"], {
+    item: null, sourceSlot: null, better: false,
+  });
+});
+
 test("bestGear: an item exactly as strong as the bare hand is not gear for the hand", () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();

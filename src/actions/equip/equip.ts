@@ -6,6 +6,8 @@ import type { ObserveRequest } from "../../session/request.js";
 import { raceSignal } from "../../utils/index.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { itemVariantKey } from "../../world/item-variant.js";
+import { bestGear, gearDataFor } from "../../world/gear-rank.js";
+import { readCombatItems } from "../../survival/weapons/equipment.js";
 import {
   equipAnnotations,
   equipOutcomes,
@@ -18,6 +20,7 @@ import {
   type EquipmentDestination,
   type EquipmentSlots,
   type EquipRequest,
+  type EquipRequestItem,
   type EquipResult,
 } from "./contract.js";
 
@@ -116,16 +119,61 @@ export function equipmentSlots(bot: Bot): EquipmentSlots {
 }
 
 type EquipEntry = EquipEvidence["equipped"][number];
-type RequestedEquip = EquipRequest["items"][number];
+type RequestedEquip = EquipRequestItem;
 
 /** What an equip request keeps across the attempts a reflex splits it into. */
 interface EquipProgress {
+  /** Best mode resolves only when its first attempt starts. */
+  requested?: readonly RequestedEquip[];
   /** Source-slot items a finished swap put in their destination, by request index: their source slot now holds another item. */
   readonly swapped: Map<number, EquipEntry>;
   /** A source-slot item's properties, kept before its swap so a swap cut short is recognised in the destination. */
   readonly selected: Map<number, SelectedEquip>;
   /** The entries of the attempt running (or last run), read by the progress observer. */
   attempt: EquipEntry[];
+}
+
+/** Resolve the best carried copies once, in wearing order, before any swap can move them. */
+function resolveBest(bot: Bot, progress: EquipProgress): readonly RequestedEquip[] {
+  const best = bestGear(bot, gearDataFor(bot.version), readCombatItems(bot));
+  const destinations: readonly EquipmentDestination[] = ["head", "torso", "legs", "feet", "off-hand", "hand"];
+  const requested: RequestedEquip[] = [];
+  for (const destination of destinations) {
+    const choice = best[destination];
+    if (!choice.better || !choice.item) continue;
+    progress.selected.set(requested.length, { properties: itemProperties(choice.item) });
+    requested.push({ itemName: choice.item.name, destination });
+  }
+  return requested;
+}
+
+/** Prefer unchanged properties over another copy with more wear; a reflex may have worn the selected copy. */
+function findSelectedSlot(bot: Bot, kept: ReturnType<typeof itemProperties>): number {
+  const slots = bot.inventory.slots;
+  const exact = slots.findIndex((_item, slot) => slot >= 5 && slot <= 45 && sourceStillSelected(bot, slot, kept));
+  return exact !== -1 ? exact : slots.findIndex((item, slot) => slot >= 5 && slot <= 45 && sameCopy(item, kept));
+}
+
+/** Follow a best entry's copy wherever preceding swaps left it; completed entries stay in the report. */
+async function equipBestCopy(
+  bot: Bot, requested: RequestedEquip, index: number, progress: EquipProgress, signal: AbortSignal | undefined,
+): Promise<EquipEntry> {
+  const done = progress.swapped.get(index);
+  if (done) return done;
+  const kept = progress.selected.get(index)!.properties;
+  const sourceSlot = findSelectedSlot(bot, kept);
+  if (sourceSlot === -1) return { item: requested.itemName, destination: requested.destination, equipped: false,
+    error: equipOutcomes.notCarried(requested.itemName) };
+  try {
+    return await equipRequested(bot, { ...requested, sourceSlot }, index, progress, signal);
+  } catch (cause) {
+    // A confirmed swap still counts if a reflex aborts before raceSignal returns (D5, 2026-11-27).
+    if (signal?.aborted && isSelectedObserved(bot, sourceSlot, requested.destination, kept)) {
+      progress.swapped.set(index, { item: requested.itemName, destination: requested.destination, sourceSlot,
+        durabilityUsed: equippedItem(bot, requested.destination)!.durabilityUsed ?? null, equipped: true });
+    }
+    throw cause;
+  }
 }
 
 /** Equip one requested item (or find it already done) and say how it went. */
@@ -184,20 +232,23 @@ async function equipRequested(
  * another item now), and every other item is looked at again, so the attempt after a reflex does what is left.
  */
 export function beginEquip(bot: Bot, request: EquipRequest, observe: ObserveRequest): RequestExecution<EquipResult> {
-  const progress: EquipProgress = { swapped: new Map(), selected: new Map(), attempt: [] };
+  const progress: EquipProgress = { swapped: new Map(), selected: new Map(), attempt: [],
+    requested: "items" in request ? request.items : undefined };
   observe(() => ({
     baseline: null,
     checkpoint: { phase: "equipping", completed: progress.attempt.filter((entry) => entry.equipped).length,
-      requested: request.items.length, equipment: { ...equipmentSlots(bot) } },
-    completion: { kind: "current", observed: progress.attempt.length === request.items.length && progress.attempt.every((entry) => entry.equipped),
+      requested: progress.requested?.length ?? 0, equipment: { ...equipmentSlots(bot) } },
+    completion: { kind: "current", observed: progress.requested !== undefined && progress.attempt.length === progress.requested.length && progress.attempt.every((entry) => entry.equipped),
       owes: "Every requested equipment operation confirmed in its destination slot." },
   }));
   return async (context) => {
+    context.signal?.throwIfAborted();
+    progress.requested ??= resolveBest(bot, progress);
     const equipped: EquipEntry[] = [];
     progress.attempt = equipped;
-    for (const [index, requested] of request.items.entries()) {
+    for (const [index, requested] of progress.requested.entries()) {
       context.signal?.throwIfAborted();
-      equipped.push(await equipRequested(bot, requested, index, progress, context.signal));
+      equipped.push(await ("best" in request ? equipBestCopy : equipRequested)(bot, requested, index, progress, context.signal));
     }
     const evidence: EquipEvidence = { equipped, equipment: equipmentSlots(bot) };
     const failed = equipped.filter((entry) => !entry.equipped).length;
@@ -222,6 +273,7 @@ export function formatEquipResult(result: EquipResult): string {
       ? `- Equipped **${entry.item}** in ${entry.destination}${entry.sourceSlot === undefined ? "" : ` from slot ${entry.sourceSlot}${entry.durabilityUsed == null ? "" : ` (${entry.durabilityUsed} durability used)`}`}.`
       : `- Could not equip **${entry.item}** in ${entry.destination}: ${entry.error ?? "unknown"}`,
   );
+  if (equip.equipped.length === 0) lines.push("Nothing better is carried.");
   const slots = equip.equipment;
   lines.push(
     "",
