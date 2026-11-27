@@ -27,6 +27,7 @@ interface MineBlacklist {
 /** Keep the caller's scan order, policy refusals, and optional cost weighting together. */
 export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineBlacklist): MineScan {
   request.targetCost?.beginScan();
+  const targetCost = request.targetCost?.enabled?.() === false ? undefined : request.targetCost;
   const feet = bot.entity?.position ?? new Vec3(0, 64, 0);
   // A named cell must not disappear behind the general scan's nearest matches.
   // Otherwise consider every loaded match, as the public block view does:
@@ -36,7 +37,7 @@ export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineB
     : findLoadedBlockPositions(bot, {
         center: feet,
         stateIds: request.matchingStateIds,
-        limit: request.targetCost ? WEIGHED_SCAN_LIMIT : 256,
+        limit: targetCost ? WEIGHED_SCAN_LIMIT : 256,
       });
   const blocks: MineBlockTarget[] = [];
   const rejections = new Map<string, number>();
@@ -70,7 +71,7 @@ export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineB
       continue;
     }
     blocks.push(target);
-    if (!request.targetCost && blocks.length === MAX_MINE_TARGETS) break;
+    if (!targetCost && blocks.length === MAX_MINE_TARGETS) break;
   }
 
   const drops = Object.values(bot.entities ?? {})
@@ -81,5 +82,5 @@ export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineB
     .filter((entity) => !blacklist.dropEntities.has(entity.id) && !request.ignoredDropIds?.has(entity.id))
     .map((entity) => ({ position: entity.position.floored(), kind: "drop" as const, entityId: entity.id }));
 
-  return { ...scanTargets(blocks, drops, feet, request.targetCost, MAX_MINE_TARGETS), rejections, underWaterRejections };
+  return { ...scanTargets(blocks, drops, feet, targetCost, MAX_MINE_TARGETS), rejections, underWaterRejections };
 }

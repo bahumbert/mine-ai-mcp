@@ -150,7 +150,7 @@ export interface MineRequest extends DropLossObserver {
   /** Synchronous observer of each changed target set, including refreshes during a route. */
   readonly onTargets?: (targets: readonly MineTarget[]) => void;
   /** Optional per-scan cost budget and additional target distance; absent preserves the legacy scan. */
-  readonly targetCost?: { beginScan(): void; cost(position: BlockPosition): number | null };
+  readonly targetCost?: { beginScan(): void; enabled?(): boolean; cost(position: BlockPosition): number | null };
   /** Every actual scan, including unchanged target sets and candidates passed over by weighing. */
   readonly onScan?: (scan: MineScan) => void;
   /** Preserve observed matching-block removals even when this attempt is cancelled. */
