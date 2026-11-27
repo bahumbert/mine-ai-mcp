@@ -101,6 +101,38 @@ test("own-goal preparation applies settings before building the goal input", asy
   assert.equal(input?.snapshot.combatStance?.prefersRanged, true);
 });
 
+for (const scenario of ["archer", "low arrows", "enough arrows", "melee", "old runtime", "arrow only"] as const) {
+  test(`goal ranged sources: ${scenario} uses only needed named lookups`, async () => {
+    const runtime = stanceRuntime();
+    const items = scenario === "old runtime" ? undefined : { bow: scenario === "arrow only" ? null : "bow", arrow: "arrow" };
+    runtime.snapshot = { ...runtime.snapshot, combat: { melee: null, bow: scenario === "enough arrows" || scenario === "low arrows" ? "bow" : null, arrows: scenario === "enough arrows" ? 16 : scenario === "low arrows" ? 15 : 0, shield: null, ...(items && { rangedItems: items }) } };
+    runtime.recipes = { bow: { makes: 1, needs: [{ item: "stick", count: 1 }] }, arrow: { makes: 1, needs: [{ item: "flint", count: 1 }] } };
+    runtime.mobDrops = { arrow: [{ mob: "skeleton", chance: 0.5, hostile: true }] };
+    const recipes: string[] = [], drops: string[] = [];
+    const craft = runtime.craftingNeeds.bind(runtime), mobs = runtime.mobSources.bind(runtime);
+    runtime.craftingNeeds = async (items, prefer) => { recipes.push(...items.map(({ item }) => item)); return craft(items, prefer); };
+    runtime.mobSources = async (items) => { drops.push(...items); return mobs(items); };
+    let input: GoalInput | undefined;
+    const mind = scriptedMind().mind;
+    mind.chooseObjective = async (value) => { input = value; return { text: "live well", purpose: null }; };
+    const stance = scenario === "melee" ? "stand_and_fight" : "defend_and_run";
+    const persona = testPersona({ goal: "live well", settings: { ...testPersona().settings, combatStance: stance } });
+    const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {} });
+    const host = agent["ownObjective"];
+    const keep = host.keepSettings.bind(host);
+    host.keepSettings = async (snapshot) => ({ ...await keep(snapshot), combatStance: undefined });
+    await pickOwnObjective(host);
+    const lookupRecipes = recipes.filter((item) => item === "bow" || item === "arrow");
+    assert.deepEqual(lookupRecipes, scenario === "archer" || scenario === "low arrows" ? ["bow", "arrow"] : scenario === "arrow only" ? ["arrow"] : []);
+    assert.deepEqual(drops.filter((item) => item === "arrow"), scenario === "archer" || scenario === "low arrows" || scenario === "arrow only" ? ["arrow"] : []);
+    const ranged = input?.opportunities.find((item) => item.text.includes("stance prefers ranged"));
+    assert.equal(Boolean(ranged), scenario === "archer" || scenario === "old runtime" || scenario === "arrow only");
+    if (scenario === "archer") assert.match(ranged!.text, /get_items bow \(from stick\).*arrows.*from flint.*skeleton/u);
+    if (scenario === "low arrows") assert.ok(input?.opportunities.some((item) => /your bow has 15 arrows; get_items arrow.*flint.*skeleton/u.test(item.text)));
+    if (scenario === "old runtime" || scenario === "arrow only") assert.doesNotMatch(ranged!.text, /get_items (?:null|undefined)/u);
+  });
+}
+
 test("startup and later stance choices publish fresh state before another step", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
@@ -423,16 +455,17 @@ test("eating during building records caring time without changing the objective 
   } finally { await stop(); }
 });
 
-for (const scenario of ["first sword", "food cooking", "house planks", "second sword", "split stacks", "no after read"] as const) {
+for (const scenario of ["first sword", "food cooking", "house planks", "second sword", "split stacks", "no after read", "archer arrow"] as const) {
   test(`caring errand accounting: ${scenario} preserves both span and objective purposes`, async () => {
     const clock = createFakeClock({ mode: "mocked" });
     using _timers = clock.install();
-    const runtime = new FakeRuntime();
+    const runtime = scenario === "archer arrow" ? stanceRuntime() : new FakeRuntime();
     runtime.simulateInventory = true;
-    runtime.recipes = { wooden_sword: { makes: 1, needs: [{ item: "oak_planks", count: 2 }, { item: "stick", count: 1 }] }, oak_planks: { makes: 4, needs: [{ item: "oak_log", count: 1 }] } };
+    runtime.recipes = { wooden_sword: { makes: 1, needs: [{ item: "oak_planks", count: 2 }, { item: "stick", count: 1 }] }, oak_planks: { makes: 4, needs: [{ item: "oak_log", count: 1 }] }, arrow: { makes: 1, needs: [{ item: "stick", count: 1 }] } };
     runtime.smelting = { cooked_beef: ["beef"] };
     runtime.snapshot = { ...runtime.snapshot, food: 14, foods: [{ name: "beef", count: 1, points: 3, saturation: 1.8 }], inventory: [{ name: "oak_log", count: 4 }, { name: "stick", count: 1 }, { name: "beef", count: 1 }, { name: "coal", count: 1 }, { name: "furnace", count: 1 }, { name: "wooden_pickaxe", count: 1 }] };
     if (scenario === "second sword") runtime.addItem("wooden_sword", 1);
+    if (scenario === "archer arrow") runtime.snapshot = { ...runtime.snapshot, combat: { melee: null, bow: null, arrows: 0, shield: null } };
     if (scenario === "split stacks") {
       runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory, { name: "bread", count: 2, families: ["food"] }, { name: "bread", count: 1, families: ["food"] }], foods: [{ name: "bread", count: 3, points: 5, saturation: 6 }, ...runtime.snapshot.foods] };
       assert.ok(findCaringNeeds({ snapshot: runtime.snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null }).some((need) => need.kind === "food"), "the unchanged food stacks answer an existing need only if they actually grow");
@@ -448,14 +481,14 @@ for (const scenario of ["first sword", "food cooking", "house planks", "second s
     runtime.succeedEffects.smelt_item = () => {
       runtime.snapshot = { ...runtime.snapshot, inventory: runtime.snapshot.inventory.map((stack) => stack.name === "cooked_beef" ? { ...stack, families: ["food"] } : stack), foods: [{ name: "cooked_beef", count: 1, points: 8, saturation: 12.8 }] };
     };
-    const item = scenario === "house planks" || scenario === "split stacks" ? "oak_planks" : "wooden_sword";
+    const item = scenario === "house planks" || scenario === "split stacks" ? "oak_planks" : scenario === "archer arrow" ? "arrow" : "wooden_sword";
     const step: Step = scenario === "food cooking" ? { skill: "get_items", items: [{ item: "cooked_beef", count: 1 }] } : { skill: "craft_item", item, count: 1 };
     const tool = scenario === "food cooking" ? "smelt_item" : "craft_item";
     const objectivePurpose = scenario === "first sword" ? "crafting" : "building";
     // Synthetic runtime latency makes this span durable; it is not a crafting/cooking speed claim.
     runtime.durations[tool] = 6_000;
     // An extra skill status read must not end the outage before accounting (gear-first T8, 2026-11-27).
-    const { agent, chat, action, stop } = clockedJournaledAgent(clock, runtime, { preferences: { loves: "caring", likes: "building", dislikes: "mining", hates: "farming" } }, {
+    const { agent, chat, action, stop } = clockedJournaledAgent(clock, runtime, { preferences: { loves: "caring", likes: "building", dislikes: "mining", hates: "farming" }, ...(scenario === "archer arrow" && { settings: { ...testPersona().settings, combatStance: "defend_and_run" } }) }, {
       journal: (event) => { events.push(event); if (event.kind === "step") unreadable = false; },
     });
     try {
@@ -468,7 +501,7 @@ for (const scenario of ["first sword", "food cooking", "house planks", "second s
       assert.equal(errand.outcome, "done");
       assert.equal(errand.purpose, objectivePurpose);
       assert.equal(steps[1]!.purpose, objectivePurpose, "the following ordinary step keeps the objective purpose");
-      const purpose = scenario === "first sword" || scenario === "food cooking" ? "caring" : "building";
+      const purpose = scenario === "first sword" || scenario === "food cooking" || scenario === "archer arrow" ? "caring" : "building";
       if (scenario === "no after read") {
         assert.deepEqual(errand.times, []);
         assert.equal(recall(runtime.notes.map((note) => note.context), { places: 0, lately: 0, farms: 0, times: 10 }).times.length, 0);

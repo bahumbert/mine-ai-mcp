@@ -14,7 +14,7 @@ test("bare hands produce ordered basics and delayed home needs", () => {
 
 test("weapon follows combat, danger and old family data", () => {
   const base = facts();
-  assert.equal(need({ ...base, prefersRanged: true }, "weapon").length, 1);
+  assert.equal(need({ ...base, prefersRanged: true }, "weapon").length, 0);
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, clock: { phase: "day", minutesUntilChange: 3 } } }, "weapon")[0]?.urgency, 0.9);
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, clock: { phase: "day", minutesUntilChange: 3.1 } } }, "weapon")[0]?.urgency, 0.7);
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, inventory: [{ name: "tool", count: 1, families: ["axe"] }] } }, "weapon").length, 0);
@@ -27,6 +27,20 @@ test("weapon follows combat, danger and old family data", () => {
   const partial = { ...base.snapshot, combat: armed, inventory: [{ name: "tool", count: 1, families: ["pickaxe"] }] };
   assert.equal(need({ ...base, snapshot: partial }, "tools")[0]?.text, "no axe: stone and logs break slowly by hand; get_items makes them");
   assert.equal(need(facts(snapshotWith([{ name: "old", count: 1 }])), "weapon").length, 1);
+});
+
+test("ranged needs distinguish missing bow, low arrows and sufficient arrows", () => {
+  const base = facts();
+  const combat = { melee: null, bow: null, arrows: 0, shield: null };
+  const ranged = { bow: { item: "bow-item", ingredients: ["wood", "string"] }, arrow: { item: "arrow-item", ingredients: ["flint", "stick"], droppedBy: ["skeleton"] }, arrows: 0 };
+  const archer = { ...base, prefersRanged: true, ranged, snapshot: { ...base.snapshot, combat } };
+  assert.deepEqual(need(archer, "ranged")[0], { kind: "ranged", urgency: 0.7, basic: true, text: "no bow: your stance prefers ranged; get_items bow-item (from wood, string); arrows (you carry 0) from flint, stick, or dropped by skeleton" });
+  const low = { ...archer, snapshot: { ...archer.snapshot, combat: { ...combat, bow: "bow-item", arrows: 15 } } };
+  assert.deepEqual(need(low, "ranged")[0], { kind: "ranged", urgency: 0.5, basic: false, text: "your bow-item has 15 arrows; get_items arrow-item (from flint, stick), or dropped by skeleton" });
+  assert.equal(need({ ...low, snapshot: { ...low.snapshot, combat: { ...low.snapshot.combat, arrows: 16 } } }, "ranged").length, 0);
+  assert.equal(need({ ...archer, ranged: null }, "ranged")[0]?.text, "no bow: your stance prefers ranged; arrows (you carry 0)");
+  assert.equal(need({ ...archer, snapshot: { ...archer.snapshot, clock: { phase: "night", minutesUntilChange: 5 } } }, "ranged")[0]?.urgency, 0.9);
+  assert.equal(need({ ...archer, prefersRanged: false }, "ranged").length, 0);
 });
 
 test("food urgency respects hunger and carried points boundaries", () => {
@@ -113,7 +127,7 @@ test("gearCraftable fires gear_craftable 0.6 by day, 0.8 at night", () => {
   assert.equal(need(withClock({ phase: "day", minutesUntilChange: 3 }), "gear_craftable")[0]?.urgency, 0.8);
   assert.equal(need(withClock({ phase: "night", minutesUntilChange: 8 }), "gear_craftable")[0]?.urgency, 0.8);
   assert.equal(need(withClock({ phase: "day", minutesUntilChange: 8 }, [{ name: "mob", count: 1, distance: 4, hostile: true }]), "gear_craftable")[0]?.urgency, 0.8);
-  assert.equal(need(withClock({ phase: "day", minutesUntilChange: 8 }), "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_chestplate; get_items makes them");
+  assert.deepEqual(need(withClock({ phase: "day", minutesUntilChange: 8 }), "gear_craftable")[0], { kind: "gear_craftable", urgency: 0.6, basic: false, text: "you can craft better gear from what you carry: iron_chestplate; get_items makes them" });
 });
 
 test("the hand entry is left out of gear_craftable while the weapon need is found", () => {
@@ -137,13 +151,3 @@ test("gear_craftable keeps all six craftable entries, not only four", () => {
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable: [...gearCraftable] } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_helmet, iron_chestplate, iron_leggings, iron_boots, iron_shovel, diamond_helmet (needs a crafting table); get_items makes them");
 });
 
-test("a table entry says (needs a crafting table)", () => {
-  const base = facts();
-  const gearCraftable = [{ slot: "torso" as const, item: "iron_chestplate", table: true }, { slot: "legs" as const, item: "iron_leggings", table: false }];
-  assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_chestplate (needs a crafting table), iron_leggings; get_items makes them");
-});
-
-test("gear_craftable is not a basic", () => {
-  const base = facts();
-  assert.deepEqual(need({ ...base, snapshot: { ...base.snapshot, gearCraftable: [{ slot: "torso", item: "iron_chestplate", table: false }] } }, "gear_craftable")[0], { kind: "gear_craftable", urgency: 0.6, basic: false, text: "you can craft better gear from what you carry: iron_chestplate; get_items makes them" });
-});

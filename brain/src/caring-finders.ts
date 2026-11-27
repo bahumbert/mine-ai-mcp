@@ -5,17 +5,19 @@ import type { BotSnapshot } from "./runtime-client.ts";
 
 export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "home" | "bed";
 export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean }
+export interface RangedSources { readonly bow: { readonly item: string; readonly ingredients: readonly string[] } | null; readonly arrow: { readonly item: string; readonly ingredients: readonly string[]; readonly droppedBy: readonly string[] } | null; readonly arrows: number }
+export const ARROWS_LOW = 16;
 export interface CaringFacts {
   readonly snapshot: BotSnapshot;
   readonly ownHome: boolean;
   readonly unfinished: boolean;
   readonly smallHouse: OpportunityFacts["smallHouse"];
   readonly carriedBlocks: OpportunityFacts["carriedBlocks"];
-  readonly ranged: null;
+  readonly ranged: RangedSources | null;
   readonly prefersRanged?: boolean;
 }
 export type CaringFinder = (facts: CaringFacts & { readonly basicsFired: boolean }) => readonly CaringNeed[];
-const URGENCY = { toolWear: 0.6, weaponNight: 0.9, weapon: 0.7, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, homeAfterBasics: 0.45, homeBeforeBasics: 0.3 } as const;
+const URGENCY = { toolWear: 0.6, weaponNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, homeAfterBasics: 0.45, homeBeforeBasics: 0.3 } as const;
 
 /** The weapon's night terms: night, 3 minutes or less to night, or a hostile in sight (estimates). */
 function nightDanger(snapshot: BotSnapshot): boolean {
@@ -29,11 +31,26 @@ const wornTools: CaringFinder = ({ snapshot }) => snapshot.inventory.flatMap(({ 
     ? [{ kind: "tool_wear", urgency: URGENCY.toolWear, text: `your ${name} has ${durability.remaining} uses left`, basic: false }] : []);
 
 /** The reflex's melee weapon and the danger around it. */
-const weapon: CaringFinder = ({ snapshot }) => {
+const weapon: CaringFinder = ({ snapshot, prefersRanged }) => {
+  if (prefersRanged) return [];
   const { combat, inventory } = snapshot;
   if (combat ? combat.melee !== null : carriesFamily(inventory, "sword") || carriesFamily(inventory, "axe")) return [];
   const bow = combat?.bow && combat.arrows === 0 ? `; your ${combat.bow} has no arrows` : "";
   return [{ kind: "weapon", urgency: nightDanger(snapshot) ? URGENCY.weaponNight : URGENCY.weapon, basic: true, text: `no weapon: your fight reflex fights bare-handed; get_items makes a sword or an axe from what you carry${bow}` }];
+};
+
+/** The ranged supplies a stance needs, with sources only when known. */
+const ranged: CaringFinder = ({ snapshot, prefersRanged, ranged: sources }) => {
+  if (!prefersRanged) return [];
+  const bow = snapshot.combat?.bow ?? null;
+  const arrows = snapshot.combat?.arrows ?? 0;
+  if (bow !== null && arrows >= ARROWS_LOW) return [];
+  const ingredients = sources?.arrow?.ingredients.length ? ` from ${sources.arrow.ingredients.join(", ")}` : "";
+  const drops = sources?.arrow?.droppedBy.length ? `, or dropped by ${sources.arrow.droppedBy.join(", ")}` : "";
+  const arrowItem = sources?.arrow ? `get_items ${sources.arrow.item}${sources.arrow.ingredients.length ? ` (from ${sources.arrow.ingredients.join(", ")})` : ""}` : "arrows";
+  const bowItem = sources?.bow ? `; get_items ${sources.bow.item}${sources.bow.ingredients.length ? ` (from ${sources.bow.ingredients.join(", ")})` : ""}` : "";
+  const text = bow === null ? `no bow: your stance prefers ranged${bowItem}; arrows (you carry ${arrows})${ingredients}${drops}` : `your ${bow} has ${arrows} arrows; ${arrowItem}${drops}`;
+  return [{ kind: "ranged", urgency: bow === null ? (nightDanger(snapshot) ? URGENCY.weaponNight : URGENCY.weapon) : URGENCY.lowArrows, basic: bow === null, text }];
 };
 
 /** Missing first tools, using the runtime's families. */
@@ -90,7 +107,7 @@ const bed: CaringFinder = (facts) => {
 };
 
 /** Finders in tie-break order; the two home finders stay last (findCaringNeeds splits on them). */
-export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, tools, food, armour, gearCraftable, home, bed];
+export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, home, bed];
 
 /** Find basic needs before assigning the home needs' urgency. */
 export function findCaringNeeds(facts: CaringFacts): CaringNeed[] {

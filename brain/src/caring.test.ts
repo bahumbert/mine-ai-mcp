@@ -1,10 +1,35 @@
 // Tests persona-weighted caring needs and their presentation.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { basicsMissing, caringAnswer, caringHints, caringNeeds, caringWeight, type CaringFacts } from "./caring.ts";
+import { basicsMissing, caringAnswer, caringHints, caringNeeds, caringWeight, rangedSources, type CaringFacts } from "./caring.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
-import { testPersona } from "./testing.ts";
+import { FakeRuntime, testPersona } from "./testing.ts";
 import { personaSchema, type Preferences } from "./persona.ts";
+
+test("ranged sources preserve available recipes and likely mob drops when one lookup fails", async () => {
+  const runtime = new FakeRuntime();
+  runtime.craftingNeeds = async ([item]) => {
+    if (item?.item === "bow-item") throw new Error("unavailable");
+    return { status: "ready", missing: [], inputs: ["stick", "flint"] };
+  };
+  runtime.mobDrops = { "arrow-item": [{ mob: "first", chance: 0.5, hostile: true }, { mob: "rare", chance: 0.49, hostile: false }, { mob: "last", chance: 1, hostile: true }] };
+  const snapshot = { ...snapshotWith([]), combat: { melee: null, bow: null, arrows: 3, shield: null, rangedItems: { bow: "bow-item", arrow: "arrow-item" } } };
+  assert.deepEqual(await rangedSources(runtime, snapshot), { bow: { item: "bow-item", ingredients: [] }, arrow: { item: "arrow-item", ingredients: ["stick", "flint"], droppedBy: ["first", "last"] }, arrows: 3 });
+  assert.equal(await rangedSources(runtime, { ...snapshot, combat: { ...snapshot.combat, rangedItems: undefined } }), null);
+});
+
+test("an archer's bow and arrows answer the missing ranged basic, but not a melee need", () => {
+  const before = { ...snapshotWith([]), combat: { melee: null, bow: null, arrows: 0, shield: null } };
+  const facts = { snapshot: before, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, prefersRanged: true };
+  assert.ok(basicsMissing(caringNeeds(facts, 1)).includes("a bow and arrows"));
+  for (const family of ["bow", "arrow"]) {
+    const after = { inventory: [{ name: "new item", count: 1, families: [family] }] };
+    assert.equal(caringAnswer(before, after, true), true, family);
+    assert.equal(caringAnswer(before, after, false), false, family);
+  }
+  const armed = { ...before, combat: { ...before.combat, bow: "bow", arrows: 16 } };
+  assert.equal(caringAnswer(armed, { inventory: [{ name: "arrow", count: 1, families: ["arrow"] }] }, true), false);
+});
 
 const facts = (snapshot = snapshotWith([])): CaringFacts => ({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null });
 const preferences: Preferences = { loves: "caring", likes: "farming", dislikes: "mining", hates: "building" };

@@ -1,13 +1,25 @@
 // Weights caring needs for the goal prompt and attributes gains that answer them.
 import { SLOT_OF_FAMILY } from "#src/actions/equip/contract.js";
 import { feelingOf } from "./activity-draw.ts";
-import { findCaringNeeds, type CaringFacts, type CaringKind, type CaringNeed } from "./caring-finders.ts";
+import { findCaringNeeds, type CaringFacts, type CaringKind, type CaringNeed, type RangedSources } from "./caring-finders.ts";
 import { carried } from "./gathering/stacks.ts";
+import { huntSources } from "./gathering/how-to-get.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { Persona } from "./persona.ts";
-import type { BotSnapshot } from "./runtime-client.ts";
+import type { BotRuntime, BotSnapshot } from "./runtime-client.ts";
 
 export * from "./caring-finders.ts";
+
+/** Look up each named ranged item independently so one failed source leaves the others usable. */
+export async function rangedSources(runtime: BotRuntime, snapshot: BotSnapshot): Promise<RangedSources | null> {
+  const combat = snapshot.combat;
+  const items = combat?.rangedItems;
+  if (!combat || !items) return null;
+  const ingredients = async (item: string) => (await runtime.craftingNeeds([{ item, count: 1 }]).catch(() => null))?.inputs ?? [];
+  const bow = items.bow === null ? null : { item: items.bow, ingredients: await ingredients(items.bow) };
+  const arrow = items.arrow === null ? null : { item: items.arrow, ingredients: await ingredients(items.arrow), droppedBy: (await huntSources(runtime, items.arrow)).map((source) => source.mob) };
+  return { bow, arrow, arrows: combat.arrows };
+}
 
 export interface WeightedNeed extends CaringNeed { readonly weighted: number; readonly shown: boolean }
 export const CARING_SHOWN = 2;
