@@ -418,8 +418,7 @@ location. Primary arguments are `x`, `z`, optional feet coordinate `y` (omit to
 target ground level), acceptance `range`, `scaffold` to allow block placement,
 and `build` to deliberately scaffold into mid-air. Success proves the bot's
 feet arrived within the specified range of the destination.
-When digging is enabled, the route continues after a pickaxe, shovel, or axe
-tool tier is lost. The result reports each loss and the remaining tool in
+When digging is enabled, the route continues after a selected tool's tier is lost (pickaxe, shovel, axe, hoe, sword). The result reports each loss and the remaining tool in
 `navigation.toolsLost`. If progress slows to a crawl, the slow-walk window
 ends the route with `[NAVIGATION_SLOW]`.
 

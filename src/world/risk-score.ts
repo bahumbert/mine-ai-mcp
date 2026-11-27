@@ -1,4 +1,4 @@
-/** The persona's risk trait, ordered from low to high. */
+/** The persona's risk trait, ordered from low to high; shown to the model as a fact in a situation event (spec 2026-11-15-p4-18 D7), never turned into a sentence. */
 export const BOLDNESS = ["cautious", "steady", "bold"] as const;
 export type Boldness = (typeof BOLDNESS)[number];
 

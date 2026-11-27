@@ -181,10 +181,14 @@ export const collectBlockInputSchema = z
       .describe("Keep the run within this many blocks (horizontal) of where it starts: farther blocks are never targeted and it does not explore. Omit for no bound."),
     max_breaks: z.number().int().min(1).max(MAX_COLLECT_BREAKS).optional()
       .describe("Break at most this many blocks, however rare the drop: the run then stops with what it gained. Omit to let the drop chance set the budget."),
-    cave_caution: z.number().min(0).max(1).optional(),
-    cave_boldness: z.enum(BOLDNESS).optional(),
-    for_item: z.string().regex(/^[a-z0-9_]+$/u, "a Minecraft id such as oak_log").optional(),
-    allow_same_need: z.boolean().default(true),
+    cave_caution: z.number().min(0).max(1).optional()
+      .describe("Numeric cave caution (0 to 1) that ranks known cave targets against distance and weighs cave-only breaks. Not with cave_boldness."),
+    cave_boldness: z.enum(BOLDNESS).optional()
+      .describe("Cave caution inherited from the persona and gear, as night caution does: cautious, steady or bold."),
+    for_item: z.string().regex(/^[a-z0-9_]+$/u, "a Minecraft id such as oak_log").optional()
+      .describe("The recipe result the same-need search serves, such as oak_log. Omit to consider all interchangeable recipes."),
+    allow_same_need: z.boolean().default(true)
+      .describe("While weighing caves, when every candidate of the asked kind is known to be in a cave, also search for blocks whose drops serve the same recipe need. Set false when the item itself is the goal."),
   })
   .superRefine((value, context) => {
     const coordinates = [value.x, value.y, value.z].filter((coordinate) => coordinate !== undefined).length;
