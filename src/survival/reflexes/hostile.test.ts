@@ -3577,3 +3577,49 @@ test(`a navigate returned stalled inside its second reflex fight leaves the refl
   for (const event of ["physicsTick", "time", "entityGone", "death"]) assert.equal(added(event), 0, event);
 });
 
+// The durable receipt names the revision its response was admitted under, read back from the survival_outcome stream (plan 2026-11-08-p4-06d 2d0).
+for (const ticksPerSecond of [20, 10]) test(`the encounter receipt on the stream names the policy revision its response was admitted under (${ticksPerSecond} tps)`, async () => {
+  await using fixture = occupiedHideJourney(ticksPerSecond, "fight");
+  using _clock = fixture.clock.install();
+  await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+    changes: { navigation: { hostile_avoidance_multiplier: 2 } }, lifetime: { kind: "session" }, reason: "Move the revision before the response" });
+  const admitted = fixture.controller.policy.snapshot().revision;
+  const output = await fixture.clock.settle(fixture.runner.run(fixture.action, {}), 15_000);
+  const receipts = encounterReceipts(fixture.data);
+  assert.equal(receipts.length, 1, JSON.stringify(output.result));
+  assert.equal(receipts[0]!.policyRevision, admitted);
+});
+
+// A stance change cancels the live fight through the policy watcher: its receipt keeps the revision it was admitted under, and the next fight records the new one (plan 2026-11-08-p4-06d 2d0).
+for (const ticksPerSecond of [20, 10]) test(`a stance change cancels a live fight; its receipt keeps the admitted revision and the next fight names the new one (${ticksPerSecond} tps)`, async () => {
+  const stance: { first: boolean; edit: (() => Promise<unknown>) | null } = { first: true, edit: null };
+  await using fixture = occupiedHideJourney(ticksPerSecond, "fight", { engage: async (id, signal) => {
+    if (!stance.first) return died(id);
+    stance.first = false;
+    // The edit's watcher cancels this fight, and the cancel waits for it to return: both are awaited together.
+    const aborted = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    // The edit is fired, not awaited: its watcher cancels this fight and waits for it to return (a wait here deadlocks).
+    stance.edit!().catch(() => undefined);
+    await aborted;
+    return died(id);
+  } });
+  using _clock = fixture.clock.install();
+  const added = listenersAddedSince(fixture.bot);
+  stance.edit = () => fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+    changes: { combat: { melee: false } }, lifetime: { kind: "session" }, reason: "Stance change during the fight" });
+  const admitted = fixture.controller.policy.snapshot().revision;
+  const first = await fixture.clock.settle(fixture.runner.run(fixture.action, {}), 15_000);
+  const changed = fixture.controller.policy.snapshot().revision;
+  assert.notEqual(changed, admitted, "the stance edit moved the revision");
+  const cancelled = encounterReceipts(fixture.data);
+  assert.equal(cancelled.length, 1, JSON.stringify(first.result));
+  assert.equal(cancelled[0]!.policyRevision, admitted, "the cancelled fight keeps the revision it was admitted under");
+  // T6: past the old deadline the cancelled fight writes nothing more: the live reflex may answer the blaze again, but
+  // only under the revision current after the edit, never under the admitted one.
+  await fixture.clock.advance(2 * GOAL_FIGHT_TICKS * 1_000 / ticksPerSecond, 1_000);
+  const after = encounterReceipts(fixture.data);
+  assert.equal(after.filter((receipt) => receipt.policyRevision === admitted).length, 1, "no second receipt under the admitted revision");
+  for (const receipt of after.slice(1)) assert.equal(receipt.policyRevision, changed, "a later response names the revision then current");
+  for (const event of ["physicsTick", "time", "entityGone"]) assert.equal(added(event), 0, event);
+});
+

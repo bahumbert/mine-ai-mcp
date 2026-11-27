@@ -25,6 +25,8 @@ export interface EncounterEvidence {
   readonly projectileGuards: number;
   /** Explosions the server announced while the response held the body. */
   readonly explosions: number;
+  /** The policy revision the response was admitted under (its `policy.snapshot().revision` at entry, never a later one). */
+  readonly policyRevision?: string;
 }
 export type FightResponseResult = EncounterEvidence & {
   readonly response: "fight";
