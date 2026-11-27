@@ -157,3 +157,72 @@ test("every persona file in the private catalog states its boldness itself, one 
     assert.ok(BOLDNESS_VALUES.includes((await loadPersona(file)).boldness), file);
   }
 });
+
+/** A persona fixture with its own combat stances and, optionally, its start stance; the safe parse only. */
+function personaWithStances(combatStances: Record<string, Record<string, unknown>>, combatStance?: string) {
+  return personaSchema.safeParse({ ...fixtureBase, combatStances, ...(combatStance === undefined ? {} : { settings: { combatStance } }) });
+}
+
+/** `count` stance fields named field01..fieldNN, each a number. */
+function fields(count: number): Record<string, number> {
+  return Object.fromEntries(Array.from({ length: count }, (_, index) => [`field${String(index + 1).padStart(2, "0")}`, 1]));
+}
+
+/** `count` own stances named own1..ownN, each one field. */
+function stances(count: number): Record<string, Record<string, unknown>> {
+  return Object.fromEntries(Array.from({ length: count }, (_, index) => [`own${index + 1}`, { hide: "never" }]));
+}
+
+test("a persona with no stance fields starts balanced", () => {
+  const parsed = personaSchema.parse(fixtureBase);
+  assert.equal(parsed.combatStances, undefined);
+  assert.equal(parsed.settings.combatStance, "balanced");
+});
+
+test("a persona's own stance parses and its start stance may name it", () => {
+  const parsed = personaWithStances({ brawler: { engage_min_health: 14, recover_to_health: 18 } }, "brawler");
+  assert.equal(parsed.success, true);
+  assert.equal(parsed.data?.settings.combatStance, "brawler");
+});
+
+test("a start stance naming no stance is refused; a built-in or its normalised name is accepted", () => {
+  assert.equal(personaWithStances({}, "ghost").success, false, "unknown start");
+  assert.equal(personaWithStances({}, "defend_and_run").success, true, "built-in start");
+  assert.equal(personaWithStances({}, "DefendAndRun").success, true, "normalised built-in start");
+});
+
+test("six own stances are accepted, seven are refused", () => {
+  assert.equal(personaWithStances(stances(6)).success, true, "six");
+  assert.equal(personaWithStances(stances(7)).success, false, "seven");
+});
+
+test("twenty fields in one stance are accepted, twenty-one are refused", () => {
+  assert.equal(personaWithStances({ brawler: fields(20) }).success, true, "twenty");
+  assert.equal(personaWithStances({ brawler: fields(21) }).success, false, "twenty-one");
+});
+
+test("a stance name of 2 or 24 characters is accepted, 1 or 25 refused", () => {
+  const name = (length: number) => `a${"b".repeat(length - 1)}`;
+  assert.equal(personaWithStances({ [name(2)]: { hide: "never" } }).success, true, "2 characters");
+  assert.equal(personaWithStances({ [name(24)]: { hide: "never" } }).success, true, "24 characters");
+  assert.equal(personaWithStances({ [name(1)]: { hide: "never" } }).success, false, "1 character");
+  assert.equal(personaWithStances({ [name(25)]: { hide: "never" } }).success, false, "25 characters");
+});
+
+test("a stance name must be lower-case snake case starting with a letter", () => {
+  assert.equal(personaWithStances({ brawler_x: { hide: "never" } }).success, true, "snake case");
+  assert.equal(personaWithStances({ Brawler: { hide: "never" } }).success, false, "capital letter");
+  assert.equal(personaWithStances({ "1brawler": { hide: "never" } }).success, false, "digit first");
+  assert.equal(personaWithStances({ "brawler-x": { hide: "never" } }).success, false, "hyphen");
+});
+
+test("two own stances equal after normalisation are refused", () => {
+  assert.equal(personaWithStances({ defend_run: { hide: "never" }, defendrun: { hide: "never" } }).success, false, "defend_run and defendrun");
+  assert.equal(personaWithStances({ balanced: { hide: "never" } }).success, true, "a built-in name is replaced, not a duplicate");
+});
+
+test("a stance naming engage_min_health above recover_to_health is refused; equal or below is accepted", () => {
+  assert.equal(personaWithStances({ brawler: { engage_min_health: 14, recover_to_health: 13 } }).success, false, "recover below engage");
+  assert.equal(personaWithStances({ brawler: { engage_min_health: 14, recover_to_health: 14 } }).success, true, "recover equal to engage");
+  assert.equal(personaWithStances({ brawler: { engage_min_health: 14, recover_to_health: 18 } }).success, true, "recover above engage");
+});

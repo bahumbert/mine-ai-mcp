@@ -147,7 +147,14 @@ MINE_AI_LLM_REASONING_EFFORT=none   # thinking models: "none" turns thinking off
 ```
 
 A persona may pin its own models (`"models": {"chat": "...", "planner": "..."}`); `--chat-model`,
-`--action-model` and `--planner-model` override everything. `--known-names Opus,...` lists people the agents are talked to who are not players here, so a line opening with one of those names and a comma is read as spoken to them. `bun run brain --help` lists all of it.
+`--action-model` and `--planner-model` override everything.
+
+A persona may give its own combat stances (`"combatStances": {"brawler": {"engage_min_health": 14, "recover_to_health": 18}}`):
+at most 6, each at most 20 fields, names of 2 to 24 characters from lower-case letters, digits and `_` (a letter first),
+no two equal after dropping `_` and case; `recover_to_health` must not be below `engage_min_health` when both are set.
+A stance of a built-in name (`stand_and_fight`, `balanced`, `defend_and_run`) replaces it. `settings.combatStance`
+names the stance it starts with (default `balanced`; a built-in or its own). The brain checks only the shape of each
+value (a string, number, boolean, or `{dig, place}` object); the runtime checks which field names and values are valid when a stance is applied. `--known-names Opus,...` lists people the agents are talked to who are not players here, so a line opening with one of those names and a comma is read as spoken to them. `bun run brain --help` lists all of it.
 
 ## Layout
 
