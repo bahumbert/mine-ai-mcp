@@ -79,6 +79,8 @@ export class FakeRuntime implements BotRuntime {
   refuseNext: Extract<ForegroundState, { state: "refused" }> | null = null;
   /** The next call of that tool fails once with this error, after `effect` (what it got done before failing). */
   failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
+  /** A one-call success with structured runtime evidence; its effect supplies any world or inventory changes. */
+  succeedNext: Partial<Record<ForegroundTool, { readonly result: Readonly<Record<string, unknown>>; readonly effect?: () => void }>> = {};
   /** What a tool does to the fake world when a call of it settles as succeeded (a shelter test moves the bot down on each dig). */
   succeedEffects: Partial<Record<ForegroundTool, (input: Readonly<Record<string, unknown>>) => void>> = {};
   /** Recipes known to the fake crafting planner; items without one are uncraftable. */
@@ -574,6 +576,12 @@ export class FakeRuntime implements BotRuntime {
     if (failure !== undefined) {
       const result = this.failureResults[action.tool];
       return { state: "settled", actionId, status: "failed", error: failure, ...(result !== undefined && { result }) };
+    }
+    const success = this.succeedNext[action.tool];
+    if (success !== undefined) {
+      delete this.succeedNext[action.tool];
+      success.effect?.();
+      return { state: "settled", actionId, status: "succeeded", error: null, result: success.result };
     }
     this.applyEffects(action.tool, action.input);
     this.succeedEffects[action.tool]?.(action.input);

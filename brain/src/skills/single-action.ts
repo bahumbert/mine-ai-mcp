@@ -1,19 +1,21 @@
 // The skills that are one body action: go_to, collect_block, eat, equip, sleep, hunt, and `once`, which runs them.
 import type { Step } from "../actions.ts";
 import { FETCH_RANGE, notNear } from "../gathering/fetch-farther.ts";
+import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import type { ForegroundTool } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { GO_TO_RANGE } from "./positions.ts";
 
-export async function once(context: SkillContext, tool: ForegroundTool, input: Record<string, unknown>, rationale: string, doneDetail: string): Promise<SkillResult> {
+export async function once(context: SkillContext, tool: ForegroundTool, input: Record<string, unknown>, rationale: string, doneDetail: string, extra?: (result: unknown) => readonly string[]): Promise<SkillResult> {
   const outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
-  if (outcome.status === "succeeded") return { status: "done", detail: doneDetail };
-  return { status: "failed", detail: outcome.error ?? `${tool} ${outcome.status}` };
+  const parts = extra?.(outcome.result) ?? [];
+  if (outcome.status === "succeeded") return { status: "done", detail: [doneDetail, ...parts].join("; ") };
+  return { status: "failed", detail: [outcome.error ?? `${tool} ${outcome.status}`, ...parts].join("; ") };
 }
 
 export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string): Promise<SkillResult> {
-  return await once(context, "navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE }, why, `reached ${step.x} ${step.y} ${step.z}`);
+  return await once(context, "navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE }, why, `reached ${step.x} ${step.y} ${step.z}`, (result) => lostTools(result).map(lostToolDetail));
 }
 
 export async function collectBlock(context: SkillContext, step: Extract<Step, { skill: "collect_block" }>, why: string): Promise<SkillResult> {

@@ -112,15 +112,15 @@ export function stationRange(inventory: Stacks, block: "crafting_table" | "furna
  * {@link STATION_RANGE_NONE_CARRIED} when she carries none); where it stands, or null when none is that close or the
  * way there fails (then a carried one is set down as before).
  */
-export async function walkToStation(context: Pick<GatherContext, "runtime" | "body" | "signal">, block: "crafting_table" | "furnace"): Promise<Position | null> {
+export async function walkToStation(context: Pick<GatherContext, "runtime" | "body" | "signal" | "wear">, block: "crafting_table" | "furnace"): Promise<Position | null> {
   const { inventory } = await context.runtime.status();
   const found = await placedStation(context.runtime, block, stationRange(inventory, block));
   if (found === undefined) return null;
   // Coordinates only: the result is spread into `navigate` and `smelt_item` inputs, which refuse unknown keys (live
   // 2026-10-03: the block's `name` made every walk to a crafting table fail validation).
   const station = { x: found.x, y: found.y, z: found.z };
-  const outcome = await context.body.act("navigate", { ...station, range: 2 }, `Walk to the ${block.replaceAll("_", " ")} close by to use it.`, { signal: context.signal });
-  return outcome.status === "succeeded" ? station : null;
+  const refused = await act(context, "navigate", { ...station, range: 2 }, `Walk to the ${block.replaceAll("_", " ")} close by to use it.`);
+  return refused === null ? station : null;
 }
 
 /** The nearest placed `block` within `range` blocks of her; undefined when none is that close. */
