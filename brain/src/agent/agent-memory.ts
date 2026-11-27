@@ -63,6 +63,8 @@ export class AgentMemory {
   /** The areas it never digs or places blocks in (ADR-012), kept in step with the skills that change them. */
   readonly areas: ProtectedArea[] = [];
   readonly building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  /** The combat stance last chosen before this brain started (null: none was noted); the agent starts with it. */
+  combatStance: string | null = null;
   /** The unfinished house as last saved to memory, to save it again only when it changed. */
   private savedUnfinished = "null";
   /** When old activity notes were last deleted. */
@@ -186,6 +188,7 @@ export class AgentMemory {
       for (const time of recalled.times) this.spent(time, false);
       this.building.unfinished = recalled.unfinished;
       this.savedUnfinished = JSON.stringify(recalled.unfinished);
+      this.combatStance = recalled.combatStance;
       const house = recalled.unfinished === null ? "" : `, an unfinished ${recalled.unfinished.kind}`;
       this.options.log(`remembers ${recalled.places.length} place(s), ${recalled.farms.length} farm(s), ${recalled.lately.length} own objective(s)${house}`);
     } catch (error) {
@@ -227,6 +230,11 @@ export class AgentMemory {
         if (outcome.status !== "succeeded") this.options.log(`could not save a memory (${outcome.status}): ${outcome.error ?? ""}`);
       })
       .catch((error: unknown) => this.options.log(`could not save a memory: ${String(error)}`));
+  }
+
+  /** Saves the combat stance the model chose, so the next brain starts with it. */
+  noteCombatStance(name: string): void {
+    this.memorize({ kind: "combat_stance", name });
   }
 
   /** Saves the unfinished house to memory when it differs from the last saved one. */

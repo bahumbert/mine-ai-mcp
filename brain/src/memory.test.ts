@@ -133,3 +133,35 @@ test("all but the newest shelter note are found to forget, whatever other notes 
   assert.deepEqual(staleShelterNotes([row(1, 0)]), []);
   assert.match(shelterNotesQuery("Ayla"), /bot_id = 'Ayla' AND substr\(context, 1, \d+\) = 'brain memory: shelter ' ORDER BY note_id DESC/u);
 });
+
+test("a chosen combat stance is remembered as a sentence and as data the brain reads back", () => {
+  const { note, context } = memoryNote({ kind: "combat_stance", name: "defend_and_run" });
+  assert.equal(note, "I chose combat stance defend_and_run.");
+  assert.equal(context, `brain memory: combat_stance ${JSON.stringify({ kind: "combat_stance", name: "defend_and_run" })}`);
+  assert.equal(recall([context], LIMITS).combatStance, "defend_and_run");
+  assert.match(recallQuery("Ayla", LIMITS), /brain memory: combat_stance ' ORDER BY note_id DESC LIMIT 1\)/u);
+  // The latest wins: the query returns newest first.
+  const older = memoryNote({ kind: "combat_stance", name: "balanced" }).context;
+  const newer = memoryNote({ kind: "combat_stance", name: "defend_and_run" }).context;
+  assert.equal(recall([newer, older], LIMITS).combatStance, "defend_and_run");
+  assert.equal(recall([], LIMITS).combatStance, null);
+});
+
+test("a corrupt combat stance note is skipped and leaves the other memories intact", () => {
+  const corrupt = [
+    'brain memory: combat_stance {"kind":"combat_stance","name":""}',
+    "brain memory: combat_stance {not json",
+  ];
+  const farmContext = memoryNote({ kind: "farm", farm: farm() }).context;
+  const placeContext = memoryNote({ kind: "place", place: { name: "the lake", detail: "north of spawn" } }).context;
+  const house = { kind: "small medieval house", site: { door: { x: 1, y: 64, z: 2 }, facing: "north" as const }, part: 2 };
+  const houseContext = memoryNote({ kind: "unfinished_house", house }).context;
+  const time = { activity: "farming" as const, ended: "2026-10-03T12:00:00.000Z", minutes: 2.5 };
+  const timeContext = memoryNote({ kind: "activity_time", time }).context;
+  const recalled = recall([...corrupt, farmContext, placeContext, houseContext, timeContext], LIMITS);
+  assert.equal(recalled.combatStance, null);
+  assert.deepEqual(recalled.farms, [farm()]);
+  assert.deepEqual(recalled.places, [{ name: "the lake", detail: "north of spawn" }]);
+  assert.deepEqual(recalled.unfinished, house);
+  assert.deepEqual(recalled.times, [time]);
+});

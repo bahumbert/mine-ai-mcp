@@ -184,6 +184,42 @@ for (const interruption of ["goal order", "goal stop", "goal preparation stop", 
  */
 const SLICE_MS = 1;
 
+test("a stance chosen before a restart is restored by the next brain start; an unknown recalled name logs and uses the start stance", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = stanceRuntime();
+  const first = clockedJournaledAgent(clock, runtime, {}, { log: () => undefined });
+  try {
+    await untilInSlices(clock, () => first.events.some((event) => event.kind === "combat_stance" && event.by === "start"));
+    await settleInSlices(clock, first.agent["stanceKeeper"].choose("defend_and_run"));
+    await untilInSlices(clock, () => runtime.notes.some((note) => note.note === "I chose combat stance defend_and_run."));
+  } finally {
+    await first.stop();
+  }
+  // The runtime is back on its defaults: only the restored start stance can put defend_and_run in force again.
+  runtime.snapshot = { ...runtime.snapshot, policy: { ...runtime.snapshot.policy!, revision: "runtime-restart", combatSet: {} } };
+  const edits = runtime.combatEdits.length;
+  const logs: string[] = [];
+  const second = clockedJournaledAgent(clock, runtime, {}, { log: (line) => logs.push(line) });
+  try {
+    await untilInSlices(clock, () => logs.some((line) => line.startsWith("listening as")));
+    assert.equal(runtime.combatEdits.length, edits + 1);
+    assert.deepEqual(second.events.find((event) => event.kind === "combat_stance"), { kind: "combat_stance", name: "defend_and_run", by: "start", applied: true, refused: null });
+  } finally {
+    await second.stop();
+  }
+  runtime.notes.push({ note: "I chose combat stance no_such_stance.", context: 'brain memory: combat_stance {"kind":"combat_stance","name":"no_such_stance"}' });
+  const logsThird: string[] = [];
+  const third = clockedJournaledAgent(clock, runtime, {}, { log: (line) => logsThird.push(line) });
+  try {
+    await untilInSlices(clock, () => logsThird.some((line) => line.startsWith("listening as")));
+    assert.ok(logsThird.some((line) => line.includes("no_such_stance")), "the unknown name is logged");
+    assert.deepEqual(third.events.find((event) => event.kind === "combat_stance"), { kind: "combat_stance", name: "balanced", by: "start", applied: true, refused: null });
+  } finally {
+    await third.stop();
+  }
+});
+
 /** `promise` on the installed clock, in 1 ms slices; `maxMs` of clock is a hang guard (an operation with no bound of its own). */
 function settleInSlices<T>(clock: FakeClock, promise: Promise<T>, maxMs = 20_000): Promise<T> {
   return clock.settle(promise, maxMs, SLICE_MS);
