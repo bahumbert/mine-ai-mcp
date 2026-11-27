@@ -1,5 +1,6 @@
 import { describeActivity, type Activity } from "./activities.ts";
 import { caringHints, type WeightedNeed } from "./caring.ts";
+import { FIRST_TOOL_FAMILIES } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
 import type { KnownFarm } from "./memory.ts";
 import { describeNearTend, ripeInNearMinutes, type Near } from "./farming/growth.ts";
@@ -150,7 +151,7 @@ function temporaryHouse(facts: OpportunityFacts): Opportunity[] {
 }
 
 /** The tools every player makes first; any tier counts (`wooden_sword`, `iron_pickaxe`, ...). */
-const FIRST_TOOLS = ["sword", "pickaxe", "axe"] as const;
+const FIRST_TOOLS = ["sword", ...FIRST_TOOL_FAMILIES] as const;
 
 /**
  * The gear she has, once she has tools at all (owner, 2026-10-07: Vex carried 100 raw iron and fought with a stone

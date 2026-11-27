@@ -1,7 +1,13 @@
 // Tests persona-weighted caring needs and their presentation.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { basicsMissing, caringAnswer, caringHints, caringNeeds, caringWeight, rangedSources, type CaringFacts } from "./caring.ts";
+import { ANSWERED_BY, basicsMissing, caringAnswer, caringHints, caringNeeds, caringWeight, rangedSources, type CaringFacts } from "./caring.ts";
+import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES } from "./caring-finders.ts";
+
+test("the answer vocabulary reads the named families, so each family is written once", () => {
+  assert.deepEqual(ANSWERED_BY.weapon, WEAPON_FAMILIES);
+  assert.deepEqual(ANSWERED_BY.tools, FIRST_TOOL_FAMILIES);
+});
 import { snapshotWith } from "./prompt-fixtures.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
 import { personaSchema, type Preferences } from "./persona.ts";

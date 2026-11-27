@@ -1,9 +1,14 @@
 // Tests raw caring needs before persona weighting.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findCaringNeeds, type CaringFacts } from "./caring-finders.ts";
+import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, type CaringFacts } from "./caring-finders.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
+
+test("the weapon and first-tool families are named once, in the order the finders read them", () => {
+  assert.deepEqual(WEAPON_FAMILIES, ["sword", "axe"]);
+  assert.deepEqual(FIRST_TOOL_FAMILIES, ["pickaxe", "axe"]);
+});
 
 const facts = (snapshot = snapshotWith([])): CaringFacts => ({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null });
 const need = (f: CaringFacts, kind: string) => findCaringNeeds(f).filter((entry) => entry.kind === kind);

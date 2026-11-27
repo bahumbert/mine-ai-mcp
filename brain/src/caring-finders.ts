@@ -6,7 +6,22 @@ import type { BotSnapshot } from "./runtime-client.ts";
 export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "home" | "bed";
 export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean }
 export interface RangedSources { readonly bow: { readonly item: string; readonly ingredients: readonly string[] } | null; readonly arrow: { readonly item: string; readonly ingredients: readonly string[]; readonly droppedBy: readonly string[] } | null; readonly arrows: number }
+/** A bow with fewer arrows than this needs more (estimate). */
 export const ARROWS_LOW = 16;
+/** The families a melee weapon is carried as. */
+export const WEAPON_FAMILIES = ["sword", "axe"] as const;
+/** The first tools a player makes by hand (unverified: the break-speed claim for stone and logs has no measurement or Mineflayer line cited). */
+export const FIRST_TOOL_FAMILIES = ["pickaxe", "axe"] as const;
+/** A tool with this share of its uses left or fewer is nearly worn out. */
+const WORN_SHARE = 0.1;
+/** ... or with this many uses left or fewer, whatever its tier. */
+const WORN_USES = 16;
+/** Hunger points of food carried that count as enough for now: a full bar. (unverified: an estimate of a Minecraft day's needs for a working player; the model sees the numbers and decides.) */
+const ENOUGH_FOOD_POINTS = 20;
+/** Hunger at or under this is starving: sprinting stops at 6 (unverified: the game's sprint rule, no measurement or Mineflayer line cited). */
+const STARVING = 6;
+/** Hunger at or under this is hungry with little food carried (estimate). */
+const HUNGRY = 14;
 export interface CaringFacts {
   readonly snapshot: BotSnapshot;
   readonly ownHome: boolean;
@@ -17,6 +32,7 @@ export interface CaringFacts {
   readonly prefersRanged?: boolean;
 }
 export type CaringFinder = (facts: CaringFacts & { readonly basicsFired: boolean }) => readonly CaringNeed[];
+/** Hint weights, estimates tuned from runs. */
 const URGENCY = { toolWear: 0.6, weaponNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, homeAfterBasics: 0.45, homeBeforeBasics: 0.3 } as const;
 
 /** The weapon's night terms: night, 3 minutes or less to night, or a hostile in sight (estimates). */
@@ -27,14 +43,14 @@ function nightDanger(snapshot: BotSnapshot): boolean {
 
 /** One need for each tool near its end of life. */
 const wornTools: CaringFinder = ({ snapshot }) => snapshot.inventory.flatMap(({ name, durability }) =>
-  durability && durability.remaining <= Math.max(16, durability.maximum * 0.1)
+  durability && durability.remaining <= Math.max(WORN_USES, durability.maximum * WORN_SHARE)
     ? [{ kind: "tool_wear", urgency: URGENCY.toolWear, text: `your ${name} has ${durability.remaining} uses left`, basic: false }] : []);
 
 /** The reflex's melee weapon and the danger around it. */
 const weapon: CaringFinder = ({ snapshot, prefersRanged }) => {
   if (prefersRanged) return [];
   const { combat, inventory } = snapshot;
-  if (combat ? combat.melee !== null : carriesFamily(inventory, "sword") || carriesFamily(inventory, "axe")) return [];
+  if (combat ? combat.melee !== null : WEAPON_FAMILIES.some((family) => carriesFamily(inventory, family))) return [];
   const bow = combat?.bow && combat.arrows === 0 ? `; your ${combat.bow} has no arrows` : "";
   return [{ kind: "weapon", urgency: nightDanger(snapshot) ? URGENCY.weaponNight : URGENCY.weapon, basic: true, text: `no weapon: your fight reflex fights bare-handed; get_items makes a sword or an axe from what you carry${bow}` }];
 };
@@ -55,19 +71,19 @@ const ranged: CaringFinder = ({ snapshot, prefersRanged, ranged: sources }) => {
 
 /** Missing first tools, using the runtime's families. */
 const tools: CaringFinder = ({ snapshot }) => {
-  const missing = ["pickaxe", "axe"].filter((family) => !carriesFamily(snapshot.inventory, family));
+  const missing = FIRST_TOOL_FAMILIES.filter((family) => !carriesFamily(snapshot.inventory, family));
   return missing.length ? [{ kind: "tools", urgency: URGENCY.tools, basic: true, text: `${missing.map((name) => `no ${name}`).join(", ")}: stone and logs break slowly by hand; get_items makes them` }] : [];
 };
 
 /** Food carried and animals visible, with the existing opportunity wording. */
 const food: CaringFinder = ({ snapshot }) => {
   const points = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
-  if (points >= 20) return [];
+  if (points >= ENOUGH_FOOD_POINTS) return [];
   const carried = snapshot.foods.length === 0 ? "you carry no food" : `you carry food for ${points} hunger points (${snapshot.foods.map((entry) => `${entry.count} ${entry.name}`).join(", ")})`;
-  const starving = snapshot.food <= 6 ? ": you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker" : "";
+  const starving = snapshot.food <= STARVING ? ": you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker" : "";
   const animals = snapshot.mobs.filter((mob) => !mob.hostile).map((mob) => `${mob.count} ${mob.name} ${Math.round(mob.distance)} blocks away`);
   const near = animals.length ? `; animals in sight: ${animals.join(", ")}` : "";
-  return [{ kind: "food", urgency: snapshot.food <= 6 ? URGENCY.starving : snapshot.food <= 14 ? URGENCY.hungryLowFood : URGENCY.lowFood, basic: true, text: `${carried}; your hunger is ${snapshot.food}/20${starving}${near}` }];
+  return [{ kind: "food", urgency: snapshot.food <= STARVING ? URGENCY.starving : snapshot.food <= HUNGRY ? URGENCY.hungryLowFood : URGENCY.lowFood, basic: true, text: `${carried}; your hunger is ${snapshot.food}/20${starving}${near}` }];
 };
 
 /** Carried armour for known empty worn slots, or better gear the bot wears less well (the off-hand included; the hand is the weapon's). */
