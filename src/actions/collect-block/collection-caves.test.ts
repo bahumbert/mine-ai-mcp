@@ -141,6 +141,22 @@ test("cave result evidence rejects extra fields and invalid unknown counts", () 
   assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: { ...collected, brokenAt: [{ ...collected.brokenAt[0], extra: 1 }] } }).success, false);
 });
 
+test("the cave line drops the nearest clause when no cave was passed over and rounds the caution to two decimals", () => {
+  const receipt = { mode: "numeric" as const, caution: 0.9733333333333334, exposure: 1, effectiveCaution: 0.9733333333333334, weighed: true, notWeighed: null,
+    brokeCave: 0, brokeOpen: 1, brokeUnknown: 0, openInReach: true, caveInReach: false,
+    passedOverCave: 0, passedOverNearest: null };
+  const [line] = caveCollectionLines({ ...receipt, sameNeed: null, runs: [] });
+  assert.equal(line, "Cave caution 0.97, gear exposure 1: took 1 open blocks and 0 in caves; passed over 0 cave blocks.");
+});
+
+test("an inherited effective caution also prints with two decimals", () => {
+  const receipt = { mode: "inherited" as const, boldness: "steady" as const, caution: 0.5, effectiveCaution: 0.9733333333333334, exposure: 1, weighed: true, notWeighed: null,
+    brokeCave: 0, brokeOpen: 1, brokeUnknown: 0, openInReach: true, caveInReach: false,
+    passedOverCave: 0, passedOverNearest: null };
+  const [line] = caveCollectionLines({ ...receipt, sameNeed: null, runs: [] });
+  assert.equal(line, "Cave caution 0.97, gear exposure 1: took 1 open blocks and 0 in caves; passed over 0 cave blocks. inherited from steady");
+});
+
 test("an open source is classified without adding cave cost", () => {
   const { bot } = createFakeBot({ groundY: 63 });
   const caves = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }))!;

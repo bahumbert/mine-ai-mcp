@@ -141,6 +141,11 @@ export function createCollectionCaves(bot: Bot, request: CollectBlockRequest, su
   };
 }
 
+/** A caution in the line keeps two decimals: 0.9733 reads 0.97, not the one-decimal 1. */
+function twoDecimals(value: number | undefined): number | undefined {
+  return value === undefined ? undefined : Number(value.toFixed(2));
+}
+
 /** Present policy and observed sources; same-need text describes gains even after a later disabled scan. */
 export function caveCollectionLines(caves: CollectCaves, registry?: Bot["registry"]): readonly string[] {
   const sameNeed = caves.sameNeed;
@@ -149,9 +154,9 @@ export function caveCollectionLines(caves: CollectCaves, registry?: Bot["registr
   const recipe = results[0] ? ` (${results[0]}${results.length > 1 ? ` and ${results.length - 1} other recipes` : ""})` : "";
   const substitution = sameNeed ? [`took ${sameNeed.took.join(", ")} for the same need as ${sameNeed.asked}${recipe}; every asked-kind candidate was in a cave when alternatives joined. Replan with the carried items.`] : [];
   if (!caves.weighed) return [`Cave caution: not weighed (${caves.notWeighed}).`, ...substitution];
-  const caution = caves.mode === "inherited" ? caves.effectiveCaution : caves.caution;
+  const caution = twoDecimals(caves.mode === "inherited" ? caves.effectiveCaution : caves.caution);
   const inherited = caves.mode === "inherited" ? ` inherited from ${caves.boldness}` : "";
-  const nearest = caves.passedOverNearest === null ? "none" : decimal(caves.passedOverNearest.distance);
+  const nearest = caves.passedOverNearest === null ? "" : ` (nearest ${decimal(caves.passedOverNearest.distance)} blocks away)`;
   const allCaves = caves.caveInReach && !caves.openInReach ? " Among classified targets, every matching block in range is in a cave." : "";
-  return [`Cave caution ${caution}, gear exposure ${caves.exposure}: took ${caves.brokeOpen} open blocks and ${caves.brokeCave} in caves; passed over ${caves.passedOverCave} cave blocks (nearest ${nearest} blocks away).${inherited}${allCaves}`, ...substitution];
+  return [`Cave caution ${caution}, gear exposure ${caves.exposure}: took ${caves.brokeOpen} open blocks and ${caves.brokeCave} in caves; passed over ${caves.passedOverCave} cave blocks${nearest}.${inherited}${allCaves}`, ...substitution];
 }
