@@ -233,6 +233,7 @@ test("collect_block parses MCP arguments into its normalized action model", () =
       onToolLoss: "stop",
       maxDistance: null,
       maxBreaks: null,
+      allowSameNeed: true,
     },
   );
   assert.deepEqual(parseCollectBlockRequest({ block_name: "oak_log", x: 8, y: 64, z: -3 }), {
@@ -244,6 +245,7 @@ test("collect_block parses MCP arguments into its normalized action model", () =
     onToolLoss: "stop",
     maxDistance: null,
     maxBreaks: null,
+    allowSameNeed: true,
   });
   assert.throws(() => parseCollectBlockRequest({ block_name: "minecraft:" }), /must identify a block/);
   assert.throws(

@@ -7,6 +7,7 @@ import type { BlockColour } from "@aibengineering/minecraft-block-highlighter";
 import { actionOutputSchema, actionResultSchema, type ActionOutput } from "../action.js";
 import { asVec3, type Position3 } from "../../utils/index.js";
 import { isLiquid } from "../../world/block-classification.js";
+import { BOLDNESS } from "../../world/risk-score.js";
 
 // ── Constants ─────────────────────────────────────────────────────────────────────────────
 
@@ -180,6 +181,10 @@ export const collectBlockInputSchema = z
       .describe("Keep the run within this many blocks (horizontal) of where it starts: farther blocks are never targeted and it does not explore. Omit for no bound."),
     max_breaks: z.number().int().min(1).max(MAX_COLLECT_BREAKS).optional()
       .describe("Break at most this many blocks, however rare the drop: the run then stops with what it gained. Omit to let the drop chance set the budget."),
+    cave_caution: z.number().min(0).max(1).optional(),
+    cave_boldness: z.enum(BOLDNESS).optional(),
+    for_item: z.string().regex(/^[a-z0-9_]+$/u, "a Minecraft id such as oak_log").optional(),
+    allow_same_need: z.boolean().default(true),
   })
   .superRefine((value, context) => {
     const coordinates = [value.x, value.y, value.z].filter((coordinate) => coordinate !== undefined).length;
@@ -188,6 +193,9 @@ export const collectBlockInputSchema = z
     }
     if (coordinates === 3 && value.count !== 1) {
       context.addIssue({ code: "custom", path: ["count"], message: outcomes.exactTargetCount });
+    }
+    if (value.cave_caution !== undefined && value.cave_boldness !== undefined) {
+      context.addIssue({ code: "custom", message: "Provide cave_caution or cave_boldness, not both." });
     }
   });
 
@@ -202,6 +210,10 @@ export interface CollectBlockRequest {
   maxDistance: number | null;
   /** Most blocks the run may break, whatever the drop chance would allow; null: the budget of the drop chance. */
   maxBreaks: number | null;
+  caveCaution?: number;
+  caveBoldness?: (typeof BOLDNESS)[number];
+  forItem?: string;
+  allowSameNeed?: boolean;
   /**
    * Internal, never from the tool input: the bot's own protected regions do not refuse this collection. Only for
    * picking a temporary workstation back up, set down a moment ago inside a region of its own (live 2026-10-02: a
@@ -225,6 +237,10 @@ export function parseCollectBlockRequest(input: unknown): CollectBlockRequest {
     onToolLoss: value.on_tool_loss,
     maxDistance: value.max_distance ?? null,
     maxBreaks: value.max_breaks ?? null,
+    ...(value.cave_caution === undefined ? {} : { caveCaution: value.cave_caution }),
+    ...(value.cave_boldness === undefined ? {} : { caveBoldness: value.cave_boldness }),
+    ...(value.for_item === undefined ? {} : { forItem: value.for_item }),
+    allowSameNeed: value.allow_same_need,
   };
 }
 
@@ -234,7 +250,32 @@ const brokenCellSchema = z.strictObject({
   y: z.number().int(),
   z: z.number().int(),
   distanceFromStart: z.number().nonnegative(),
+  cave: z.boolean().optional(),
 });
+
+const caveReceiptSchema = z.strictObject({
+  mode: z.enum(["inherited", "numeric"]),
+  boldness: z.enum(BOLDNESS).optional(),
+  caution: z.number().min(0).max(1).optional(),
+  exposure: z.number().min(0).max(1),
+  effectiveCaution: z.number().min(0).max(1),
+  weighed: z.boolean(),
+  notWeighed: z.enum(["night", "thunder", "peaceful", "caution 0", "exact target", "unknown conditions"]).nullable(),
+  brokeCave: z.number().int().nonnegative(),
+  brokeOpen: z.number().int().nonnegative(),
+  brokeUnknown: z.number().int().nonnegative(),
+  openInReach: z.boolean(),
+  caveInReach: z.boolean(),
+  passedOverCave: z.number().int().nonnegative(),
+  passedOverNearest: z.strictObject({ x: z.number(), y: z.number(), z: z.number(), distance: z.number().nonnegative() }).nullable(),
+});
+
+const collectCavesSchema = caveReceiptSchema.extend({
+  sameNeed: z.strictObject({ asked: z.string(), took: z.array(z.string()), forItem: z.string().nullable() }).nullable(),
+  runs: z.array(caveReceiptSchema),
+});
+
+export type CollectCaves = z.output<typeof collectCavesSchema>;
 
 const collectionEvidenceSchema = z.strictObject({
   requested: z.number().int().nonnegative(),
@@ -242,6 +283,7 @@ const collectionEvidenceSchema = z.strictObject({
   gainedByItem: z.record(z.string(), z.number().int().nonnegative()),
   blocksBroken: z.number().int().nonnegative(),
   brokenAt: z.array(brokenCellSchema),
+  caves: collectCavesSchema.optional(),
   /**
    * Broken blocks that should have dropped an item and showed no item entity within the mine process's wait, over the
    * whole request. A block whose loot table guarantees nothing with the tool used (leaves without shears, ore with a
