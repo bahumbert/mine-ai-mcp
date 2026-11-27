@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import { caveReader } from "../../world/cave.js";
 import type { CoverExit } from "../../navigation/index.js";
 import { Vec3 } from "vec3";
 import {
@@ -83,6 +84,7 @@ export function observeLiveSituation(
     observedAt: snapshot.updatedAt ?? new Date().toISOString(),
     dimension: snapshot.dimension,
     gameMode: snapshot.gameMode,
+    inCave: caveReader(bot).inCave(bot.entity.position.floored()),
     difficulty: snapshot.difficulty,
     lastDeath: lastDeath ? {
       dimension: lastDeath.dimension,
@@ -408,7 +410,7 @@ export function formatViewStatusResult(result: ViewStatusResult): string {
     "",
     "### Position",
     `- ${at(position)}, chunk \`${position.chunkX}, ${position.chunkZ}\`, heading ${position.headingDegrees}°`,
-    `- ${position.onGround ? "On the ground" : "Not on the ground"}; ${position.inWater ? "in water" : "not in water"}`,
+    `- ${position.onGround ? "On the ground" : "Not on the ground"}; ${position.inWater ? "in water" : "not in water"}; in cave: ${yesNo(situation.inCave)}`,
     ...(situation.vehicle ? [`- Riding ${situation.vehicle.name} #${situation.vehicle.id}`] : []),
     `- Last death: ${situation.lastDeath ? `${at(situation.lastDeath.position)} in \`${situation.lastDeath.dimension}\` at ${situation.lastDeath.observedAt}${situation.lastDeath.cause ? ` (${situation.lastDeath.cause})` : ""}` : "none recorded"}`,
     "",

@@ -148,6 +148,11 @@ species with its count, whether it is in the game's hostile category (the one `c
 a shield), and the nearest one's entity ID, distance and position, at any distance. Defined in
 [src/actions/view-status/contract.ts](../../src/actions/view-status/contract.ts).
 
+`situation.inCave` is a fresh observation at the bot's floored feet: `true` in a
+cave, `false` outside, or `null` when unloaded cells or the 512-block-read budget
+prevent classification. It does not wait for the runtime's five-second
+`cave_entered` / `cave_left` history sampler; every status call gets a fresh budget.
+
 Each nearby hostile's `threat` gives estimated damage per hit, hits to kill the bot and hits the bot needs,
 and whether it explodes. `nearby.fight` is null with no nearby hostiles; otherwise it reports the best carried
 melee weapon, margin, estimated health lost and ticks to clear damaging contacts, ticks to die, current

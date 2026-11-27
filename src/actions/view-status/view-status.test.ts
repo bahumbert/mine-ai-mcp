@@ -9,11 +9,49 @@ import { watchServerTags } from "../../world/server-tags.js";
 import { recordFireContact } from "../../survival/perception/burn.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
 import { setNavigationPolicyProvider } from "../../survival/state/navigation-policy.js";
-import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
 import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
 import { HURT_IMMUNITY_TICKS } from "../../survival/perception/combat/threat-assessment.js";
 import { bareHand } from "../../world/combat-data.js";
+
+test("status reads current floored cave feet, preserving unknown and the 512-read budget", async (t) => {
+  const cases: { name: string; options: FakeBotOptions; roof?: number; want: boolean | null }[] = [
+    { name: "cave at negative fractional feet", options: { position: { x: -0.2, y: 64.9, z: 0.8 }, cells: { "-1,70,0": "stone" } }, want: true },
+    { name: "open", options: {}, want: false },
+    { name: "unloaded", options: { loadedColumns: [] }, want: null },
+    { name: "last budgeted read", options: {}, roof: 575, want: true },
+    { name: "budget exhausted", options: {}, roof: 576, want: null },
+  ];
+  for (const { name, options, roof, want } of cases) {
+    await t.test(name, async (t) => {
+      const { bot, world } = createFakeBot({ groundY: 63, ...options });
+      if (roof !== undefined) {
+        Object.assign(bot.game, { height: 1024 });
+        world.setCell(new Vec3(0, roof, 0), "stone");
+      }
+      const data = temporaryBotData({ botId: bot.username, closeAfter: t });
+      const action = createViewStatusAction(bot, data, idleActivity);
+      for (let read = 0; read < 2; read++) {
+        const result = viewStatusResultSchema.parse(await action.execute({}, {}));
+        assert.equal(result.situation.inCave, want, name);
+        const text = formatViewStatusResult(result);
+        assert.ok(text.includes(`in cave: ${want === null ? "unknown" : want ? "yes" : "no"}`), name);
+      }
+    });
+  }
+});
+
+test("status rereads a changed roof and feet without waiting for cave history", async (t) => {
+  const { bot, world } = createFakeBot({ groundY: 63, cells: { "0,70,0": "stone" } });
+  const action = createViewStatusAction(bot, temporaryBotData({ botId: bot.username, closeAfter: t }), idleActivity);
+  assert.equal((await action.execute({}, {})).situation.inCave, true);
+  world.setCell(new Vec3(0, 70, 0), "air");
+  assert.equal((await action.execute({}, {})).situation.inCave, false);
+  world.setCell(new Vec3(1, 70, 0), "stone");
+  bot.entity.position.set(1.8, 64.9, 0.2);
+  assert.equal((await action.execute({}, {})).situation.inCave, true);
+});
 
 test("status names unknown melee cost instead of pricing a hoglin harmless", (t) => {
   const { bot } = createFakeBot({ entities: { 2: { name: "hoglin", position: new Vec3(2.5, 64, 0.5) } } });

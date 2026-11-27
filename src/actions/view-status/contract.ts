@@ -148,6 +148,7 @@ export const liveSituationSchema = z.strictObject({
   observedAt: z.string(),
   dimension: z.string(),
   gameMode: z.string(),
+  inCave: z.boolean().nullable().describe("Current cave classification at the floored feet; null when unloaded cells or the 512-read budget prevent an answer."),
   difficulty: z.string().describe("Server difficulty: peaceful (hostile mobs never spawn), easy, normal or hard; unknown before the server said."),
   lastDeath: z.strictObject({
     dimension: z.string(),

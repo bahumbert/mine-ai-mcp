@@ -34,6 +34,7 @@ import { INCIDENT_HISTORY_MS, type IncidentProvenance } from "../diagnostics/inc
 import { ExecutionScope, observeExecution } from "../execution/execution-scope.js";
 import { RouteOutcomes, type NavigationRuntime } from "../navigation/index.js";
 import { createForegroundNavigation } from "./foreground-cover.js";
+import { watchCaves } from "./cave-watch.js";
 import type { StepFieldProvider } from "../navigation/step-field.js";
 import { ActionRunner, type ActionRunnerStatus } from "../session/action-runner.js";
 import type { ReflexLimitKind } from "../session/abort.js";
@@ -395,23 +396,23 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
   return { runner, routes };
 }
 
-/** Starts the observers that write what happens to the bot into its event log; the returned function stops them all. */
+/** Register event observers with the runtime's disposal stack, before its database closes. */
 function observeBotEvents(
   bot: Bot,
   botData: SqlBotData,
   runner: ActionRunner,
   navigation: NavigationRuntime,
   commandLines: { readonly prefix: string; readonly ring: ChatCommandRing } | null,
-): () => void {
+  resources: AsyncDisposableStack,
+): void {
+  resources.adopt(watchCaves(bot, botData), (watcher) => watcher.stop());
   const stops = [
     observePlayerEvents(bot, botData, (reason) => runner.cancelActive(reason, { kind: "death" }), commandLines ?? undefined),
     observeEquipmentEvents(bot, botData),
     observeNavigationEvents(navigation, bot.username, botData),
     observeBotStatus(bot, botData),
   ];
-  return () => {
-    for (const stop of stops.toReversed()) stop();
-  };
+  for (const stop of stops) resources.defer(stop);
 }
 
 /** Select an incident directory and register cleanup when the runtime owns it. */
@@ -539,7 +540,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   });
   const commandLines = options.chatCommandPrefix ? { prefix: options.chatCommandPrefix, ring: new ChatCommandRing() } : null;
   const chatCommands = commandLines?.ring ?? null;
-  resources.defer(observeBotEvents(bot, botData, runner, navigation, commandLines));
+  observeBotEvents(bot, botData, runner, navigation, commandLines, resources);
   let bodyDimension = bot.game.dimension;
   const retireWorld = () => {
     if (bodyDimension === bot.game.dimension) return;

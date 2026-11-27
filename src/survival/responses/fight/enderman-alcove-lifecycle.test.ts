@@ -19,6 +19,7 @@ import { clearCombatRay } from "../../../world/entity-geometry.js";
 import { projectedFooting } from "../../positioning/footing.js";
 import { knockbackFrom } from "../../../test-support/fake-bot/fake-bot-combat-rules.js";
 import { personalRespawnObservation } from "../../../actions/portal-entry/respawn-knowledge.js";
+import { caveReader } from "../../../world/cave.js";
 const HOME = new Vec3(0.5, -60, 0.5);
 const NORTH_POSE = new Vec3(0.3288763841, -60, -1.3000111648);
 // A2 gate red t00302-s295: at these recorded poses each lure showed the eye for 5-8 looks; the quarry stayed neutral.
@@ -249,6 +250,7 @@ for (const rate of [20, 10]) for (const { stage, exit } of cases) {
     h.bot.setMaxListeners(40);
     createMovements(h.bot); // Connection-owned break-plan cache predates runtime listener accounting.
     personalRespawnObservation(h.bot);
+    caveReader(h.bot); // Bot-lifetime column revisions precede runtime accounting (P4-19 T8b, 2026-11-27).
     const added = [h.bot, h.bot._client, h.bot.inventory].map(emitter => ({ emitter, delta: listenersAddedSince(emitter) }));
     const replay = exit === "hostile-near" || exit === "hostile-final";
     const hunt = await startHunt(h, replay ? RECORDED.near : NORTH_POSE, stage === "hold", exit === "active" || exit === "reflex");
