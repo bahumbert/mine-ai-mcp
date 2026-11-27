@@ -11,6 +11,13 @@ import { FAR_TRIES } from "./limits.ts";
 
 /** The runtime's `collect_block` limit per call (src/actions/collect-block/contract.ts `MAX_COLLECT_BLOCKS`). */
 const MAX_COLLECT = 32;
+
+/** Send only the selected policy; gear-dependent weights belong to each runtime invocation. */
+function caveInput(policy: GatherContext["cavePolicy"]): Record<string, unknown> {
+  if (policy === undefined) return {};
+  return policy.caveBoldness === undefined ? { cave_caution: policy.caveCaution } : { cave_boldness: policy.caveBoldness };
+}
+
 /**
  * How far (horizontally) a fetch goes for what it gathers, from where each collect starts (spec 2026-10-03
  * fetch-range): never a trip by itself (live 2026-10-03: unbounded, a fetch for a scarce wood walked 900 blocks across
@@ -30,7 +37,7 @@ export async function collectAll(context: GatherContext, targets: readonly (read
       const countBroken = (outcome: ActOutcome) => { broken += blocksBroken(outcome.result); };
       // A rare drop is also told the breaks it has left, so one call cannot spend the budget of its chance (hundreds of leaves).
       const breaksLeft = (): number | null => rare === undefined ? null : Math.max(1, RARE_DROP_BREAKS - rare.broken - broken);
-      let step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, knowledge, countBroken);
+      let step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, knowledge, countBroken);
       if (step?.status === "failed" && noneUsableNear(step.detail)) step = await fetchFarther(context, block, count, purpose, step, countBroken, breaksLeft);
       // The blocks broken, as the runtime counts them, not the drops that came (a rare drop comes from few of them).
       if (rare !== undefined) rare.broken += broken;
@@ -149,7 +156,7 @@ async function fetchFarther(context: GatherContext, block: string, count: number
       tried.add(`${seen.x},${seen.z}`);
       continue;
     }
-    const step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, undefined, observe);
+    const step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, undefined, observe);
     if (step === null) return null;
     last = step;
     if (step.status !== "failed" || !noneUsableNear(step.detail)) return step.status === "failed" ? { ...step, unavailable: block } : step;

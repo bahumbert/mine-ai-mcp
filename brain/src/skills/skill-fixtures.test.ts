@@ -10,6 +10,21 @@ export function contextFor(runtime: FakeRuntime, extra: Partial<SkillContext> = 
   return { runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal, ...extra };
 }
 
+/** A fetch whose first collect can miss, then travel to a known dry place with changed equipment. */
+export function caveFetchRuntime(farther: boolean): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 1 } };
+  if (farther) {
+    runtime.seen = { oak_log: { dimension: "overworld", x: 300, z: 8 } };
+    runtime.failNext.collect_block = { error: "[NO_TARGET_IN_RANGE] No oak_log within 64 blocks.", effect: () => {
+      runtime.snapshot = { ...runtime.snapshot, armour: { worn: [{ slot: "torso", item: "iron_chestplate" }], carried: [] },
+        combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 0.96 } };
+    } };
+  }
+  return runtime;
+}
+
 export function builds(runtime: FakeRuntime) {
   return runtime.submitted.filter((call) => call.tool === "build_structure").map((call) => call.input as { blocks: { x: number; y: number; z: number; block_name: string; facing?: string }[]; remove_wrong_blocks: boolean });
 }

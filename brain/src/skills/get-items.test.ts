@@ -5,10 +5,74 @@ import minecraftData from "minecraft-data";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { fuelsOf } from "#src/world/smelting.ts";
 import { runStep } from "../skills.ts";
+import type { CavePolicy } from "../cave-caution.ts";
 import { RARE_DROP_BREAKS } from "../gathering/how-to-get.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
-import { contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES } from "./skill-fixtures.test.ts";
+import { caveFetchRuntime, contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES } from "./skill-fixtures.test.ts";
+
+test("cave policy reaches every near and far collect without freezing changed equipment", async () => {
+  const policies: readonly (readonly [CavePolicy | undefined, Record<string, unknown>, number?])[] = [
+    [undefined, {}],
+    [undefined, {}, 3],
+    [{ caveCaution: 0 }, { cave_caution: 0 }],
+    [{ caveCaution: 1 }, { cave_caution: 1 }],
+    [{ caveBoldness: "cautious" }, { cave_boldness: "cautious" }],
+    [{ caveBoldness: "steady" }, { cave_boldness: "steady" }],
+    [{ caveBoldness: "bold" }, { cave_boldness: "bold" }],
+  ];
+  const actual: unknown[] = [];
+  const expected: unknown[] = [];
+  for (const farther of [false, true]) {
+    for (const [cavePolicy, options, count = 1] of policies) {
+      const runtime = caveFetchRuntime(farther);
+      const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count }] }, contextFor(runtime, { cavePolicy }));
+      assert.equal(result.status, "done");
+      const collects = runtime.submitted.filter((call) => call.tool === "collect_block");
+      actual.push(collects.map((call) => call.input));
+      expected.push(Array.from({ length: farther ? 2 : 1 }, () => ({ block_name: "oak_log", count, max_distance: 64, ...options })));
+      assert.equal(runtime.snapshot.combat?.exposure, farther ? 0.96 : 1);
+      assert.equal(runtime.submitted.some((call) => call.tool === "navigate"), farther);
+    }
+  }
+  assert.deepEqual(actual, expected);
+});
+
+test("cave policy survives nested ingredient and crafting-table gathering", async () => {
+  const actual: unknown[] = [];
+  for (const skill of ["get_items", "craft_item"] as const) {
+    const runtime = caveFetchRuntime(false);
+    runtime.recipes = HOUSE_RECIPES;
+    if (skill === "craft_item") runtime.failNext.craft_item = { error: "[WORKSTATION_NOT_CARRIED] No crafting_table is carried." };
+    const step = skill === "get_items" ? { skill, items: [{ item: "wooden_pickaxe", count: 1 }] }
+      : { skill, item: "wooden_pickaxe", count: 1 };
+    const result = await runStep(step, contextFor(runtime, { cavePolicy: { caveBoldness: "steady" }, accepted: false, onCollectEvidence: () => undefined }));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    const collects = runtime.submitted.filter((call) => call.tool === "collect_block");
+    assert.ok(collects.length > 0);
+    actual.push(...collects.map((call) => call.input.cave_boldness));
+    assert.ok(collects.every((call) => !("cave_caution" in call.input)));
+  }
+  assert.ok(actual.length > 0);
+  assert.deepEqual(actual, actual.map(() => "steady"));
+});
+
+test("cave policy survives a house's nested replacement-tool gathering", async () => {
+  const runtime = caveFetchRuntime(false);
+  runtime.recipes = { ...HOUSE_RECIPES, wooden_axe: { makes: 1, needs: [{ item: "spruce_planks", count: 3 }, { item: "stick", count: 2 }] } };
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [
+    ...SMALL_MEDIEVAL, { name: "wooden_axe", count: 1 }, { name: "crafting_table", count: 1 },
+  ] };
+  runtime.failNext.build_structure = { error: "[TOOL_TIER_LOST] wooden_axe was lost; family: axe; no axe remains.", effect: () => runtime.addItem("wooden_axe", -1) };
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, {
+    style: "medieval", building: { unfinished: null }, cavePolicy: { caveCaution: 1 }, accepted: false, onCollectEvidence: () => undefined,
+  }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  const collects = runtime.submitted.filter((call) => call.tool === "collect_block");
+  assert.ok(collects.length > 0, JSON.stringify(runtime.submitted.map(describeCall)));
+  assert.deepEqual(collects.map((call) => call.input.cave_caution), collects.map(() => 1));
+  assert.ok(collects.every((call) => !("cave_boldness" in call.input)));
+});
 
 /** Run 13: Brea's shovel broke while digging dirt; dirt drops by hand, so the fetch went on bare-handed and never asked for another. */
 const SHOVEL_RECIPES = { ...HOUSE_RECIPES, wooden_shovel: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };
@@ -1083,15 +1147,6 @@ test("a fetch whose craft finds no room makes room and crafts again once", async
   const result = await runStep({ skill: "get_items", items: [{ item: "wooden_pickaxe", count: 1 }] }, { ...contextFor(runtime), needed: needsOnlyTools });
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(runtime.submitted.map((call) => call.tool).filter((tool) => tool === "craft_item" || tool === "drop_item"), ["craft_item", "drop_item", "craft_item"]);
-});
-
-test("a sure drop is given no break cap", async () => {
-  const runtime = new FakeRuntime();
-  runtime.simulateInventory = true;
-  await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, contextFor(runtime));
-  const calls = runtime.submitted.filter((call) => call.tool === "collect_block");
-  assert.ok(calls.length > 0);
-  assert.ok(calls.every((call) => !("max_breaks" in call.input)));
 });
 
 test("a required modded harvest tool that cannot be replaced ends the fetch once, by class", async () => {
