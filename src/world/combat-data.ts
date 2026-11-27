@@ -43,6 +43,17 @@ export function nearestCombatData(version: string, files: readonly CombatDataFil
 
 const forVersion = (version: string): CombatDataFile => nearestCombatData(version, SHIPPED);
 
+/** The measured armour contribution, or null when the item has not been measured. */
+export function armourValueIn(file: CombatDataFile, item: string): { readonly armor: number; readonly toughness: number } | null {
+  const value = file.armour?.[item];
+  return value === undefined ? null : { armor: value.armor, toughness: value.toughness };
+}
+
+/** The measured armour contribution in the nearest shipped version. */
+export function armourValue(item: string, version: string): { readonly armor: number; readonly toughness: number } | null {
+  return armourValueIn(forVersion(version), item);
+}
+
 /** The version whose numbers `version` reads, and whether they were measured on that very version. */
 export function combatDataSource(version: string): { readonly version: string; readonly measured: boolean } {
   const file = forVersion(version);

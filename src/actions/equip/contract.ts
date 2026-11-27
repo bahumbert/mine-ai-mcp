@@ -43,7 +43,7 @@ export interface EquipRequest {
 }
 
 /** The slot each worn family fills (the families of `data/item-families.json`); any other item is held. An item in two of them takes the first listed. */
-const SLOT_OF_FAMILY: ReadonlyArray<readonly [ItemFamily, EquipmentDestination]> = [
+export const SLOT_OF_FAMILY: ReadonlyArray<readonly [ItemFamily, EquipmentDestination]> = [
   ["helmet", "head"], ["head_gear", "head"],
   ["chestplate", "torso"], ["torso_gear", "torso"],
   ["leggings", "legs"], ["boots", "feet"],

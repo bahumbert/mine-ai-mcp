@@ -4,6 +4,7 @@
  * `combat-data-items-*` (each logs a `MEASURED <json>` line when it runs); the jar adds the damage types.
  *
  * Usage: `bun src/world/combat-data-write.ts <server.jar> <version> <scenario log>...`
+ * Armour only: `bun src/world/combat-data-write.ts --armour <version> <scenario log>`
  * The logs are the ones `scenario-repeat.sh` leaves (`.tmp/scenario-repeat/<tag>-1.log`). Run once per measured version
  * and commit the file; the runtime never reads a jar or a log.
  */
@@ -108,16 +109,26 @@ export function gameVersionArgument(version: string): string {
   return version;
 }
 
+/** Replace only the armour section, requiring one complete measurement. */
+export function mergeArmourOnly(shipped: CombatDataFile, parts: readonly MeasuredPart[]): CombatDataFile {
+  const armourParts = parts.filter((part) => part.armour !== undefined);
+  if (armourParts.length !== 1) throw new Error(`one armour part expected, got ${armourParts.length}`);
+  return { ...shipped, armour: sorted(armourParts[0]!.armour!) };
+}
+
 if (import.meta.main) {
   const [jar, versionArgument, ...logs] = process.argv.slice(2);
   if (jar === undefined || versionArgument === undefined || logs.length === 0) {
     console.log("Usage: bun src/world/combat-data-write.ts <server.jar> <version> <scenario log>...");
+    console.log("       bun src/world/combat-data-write.ts --armour <version> <scenario log>");
     process.exit(2);
   }
   const version = gameVersionArgument(versionArgument);
   const parts = logs.flatMap((path) => parseMeasuredLines(readFileSync(path, "utf8")));
-  const file = mergeCombatData(version, parts, extractDamageTypes(new Uint8Array(readFileSync(jar))));
   const target = new URL(`./data/combat-data/${version}.json`, import.meta.url);
+  const file = jar === "--armour"
+    ? mergeArmourOnly(JSON.parse(readFileSync(target, "utf8")) as CombatDataFile, parts)
+    : mergeCombatData(version, parts, extractDamageTypes(new Uint8Array(readFileSync(jar))));
   writeFileSync(target, `${JSON.stringify(file)}\n`);
   console.log(`${Object.keys(file.mobs).length} mobs, ${Object.keys(file.items).length} items, ${Object.keys(file.damageTypes).length} damage types written to ${target.pathname}`);
 }

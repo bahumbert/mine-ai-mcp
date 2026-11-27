@@ -3,11 +3,19 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
 import type { CombatDataFile } from "./combat-data-file.js";
-import { bareHand, combatDataSource, damageScaling, hasSelfExplosion, itemAttack, mobCombatData, nearestCombatData, variesFields } from "./combat-data.js";
+import { armourValueIn, bareHand, combatDataSource, damageScaling, hasSelfExplosion, itemAttack, mobCombatData, nearestCombatData, variesFields } from "./combat-data.js";
 import shipped from "./data/combat-data/1.21.4.json" with { type: "json" };
 
 const FILE: CombatDataFile = shipped;
 const VERSION = "1.21.4";
+
+test("armourValueIn reads a measured piece and answers null for missing data", () => {
+  const file = { ...FILE, armour: { iron_chestplate: { slot: "torso" as const, armor: 6, toughness: 0 } } };
+  assert.deepEqual(armourValueIn(file, "iron_chestplate"), { armor: 6, toughness: 0 });
+  const { armour: _armour, ...oldFile } = file;
+  assert.equal(armourValueIn(oldFile, "iron_chestplate"), null);
+  assert.equal(armourValueIn(file, "stick"), null);
+});
 
 test("a species' numbers are the shipped file's, a missing armour reads 0", () => {
   const zombie = mobCombatData("zombie", VERSION)!;

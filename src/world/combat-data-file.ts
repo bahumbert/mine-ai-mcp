@@ -23,8 +23,15 @@ export interface MeasuredItemAttack {
   readonly attackSpeed: number;
 }
 
+export interface MeasuredArmour {
+  readonly slot: "head" | "torso" | "legs" | "feet";
+  readonly armor: number;
+  readonly toughness: number;
+}
+
 /** What one combat-data check logs on its `MEASURED` line: the mob check gives the first three fields, the item check the last two. */
 export interface MeasuredPart {
+  readonly armour?: Readonly<Record<string, MeasuredArmour>>;
   readonly mobs?: Readonly<Record<string, MeasuredMob>>;
   readonly varies?: Readonly<Record<string, readonly string[]>>;
   readonly skipped?: readonly string[];
@@ -33,6 +40,7 @@ export interface MeasuredPart {
 }
 
 export interface CombatDataFile {
+  readonly armour?: Readonly<Record<string, MeasuredArmour>>;
   /** The version of the server that was measured. */
   readonly version: string;
   readonly bareHand: MeasuredItemAttack;

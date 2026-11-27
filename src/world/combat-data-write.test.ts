@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { gameVersionArgument, mergeCombatData, parseMeasuredLines } from "./combat-data-write.js";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { gameVersionArgument, mergeArmourOnly, mergeCombatData, parseMeasuredLines } from "./combat-data-write.js";
 
 const MOBS = {
   mobs: {
@@ -19,6 +21,37 @@ const MOBS_MORE = {
 };
 const ITEMS = { bareHand: { attackDamage: 1, attackSpeed: 4 }, items: { iron_sword: { attackDamage: 6, attackSpeed: 1.6 } } };
 const ITEMS_MORE = { bareHand: { attackDamage: 1, attackSpeed: 4 }, items: { diamond_axe: { attackDamage: 9, attackSpeed: 1 } } };
+const ARMOUR = { armour: { iron_chestplate: { slot: "torso" as const, armor: 6, toughness: 0 } } };
+
+test("mergeArmourOnly refuses no armour part and two armour parts", () => {
+  const shipped = mergeCombatData("1.21.4", [MOBS, ITEMS], {});
+  assert.throws(() => mergeArmourOnly(shipped, []), /one armour part expected, got 0/u);
+  assert.throws(() => mergeArmourOnly(shipped, [ARMOUR, ARMOUR]), /one armour part expected, got 2/u);
+});
+
+test("the CLI's --armour mode writes the shipped file back", () => {
+  const dir = mkdtempSync(join(tmpdir(), "armour-writer-"));
+  try {
+    const script = join(dir, "combat-data-write.ts");
+    cpSync(new URL("./combat-data-write.ts", import.meta.url), script);
+    cpSync(new URL("./damage-types-extract.ts", import.meta.url), join(dir, "damage-types-extract.ts"));
+    cpSync(new URL("./jar-layout.ts", import.meta.url), join(dir, "jar-layout.ts"));
+    cpSync(new URL("./smelting-extract.ts", import.meta.url), join(dir, "smelting-extract.ts"));
+    const data = join(dir, "data/combat-data");
+    mkdirSync(data, { recursive: true });
+    const target = join(data, "1.21.4.json");
+    const shipped = { ...mergeCombatData("1.21.4", [MOBS, ITEMS], { mob_attack: { scaling: "always" } }),
+      armour: { old_piece: { slot: "head", armor: 1, toughness: 0 } } };
+    writeFileSync(target, JSON.stringify(shipped));
+    const logPath = join(dir, "measurement.log");
+    writeFileSync(logPath, log(ARMOUR));
+    const run = spawnSync(process.execPath, [script, "--armour", "1.21.4", logPath], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(target, "utf8")), { ...shipped, ...ARMOUR });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 const log = (part: unknown) => `[12:00:01] some line\nAssertionError [ERR_ASSERTION]: MEASURED ${JSON.stringify(part)}\n    at run (check.ts:10:3)\n`;
 
