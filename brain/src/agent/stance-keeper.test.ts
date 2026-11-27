@@ -92,7 +92,7 @@ test(`schema refusal (${transport}) is marked per stance and defaults, sanitized
   for (let i = 0; i < 3; i++) assert.equal(await keeper.keep(runtime.snapshot), "refused");
   assert.equal(runtime.combatEdits.length, 1);
   assert.equal(logs.length, 1);
-  assert.equal(journal.at(-1)?.applied, false);
+  assert.deepEqual(journal.filter((entry) => entry.by === "reapplied"), []);
   assert.doesNotMatch(keeper.view(runtime.snapshot).refused!, /[;|\n]/u);
   runtime.snapshot = { ...runtime.snapshot, policy: { ...runtime.snapshot.policy!, combatDefaults: { ...defaults, fight_margin: 2 } } };
   assert.equal(await keeper.keep(runtime.snapshot), "sent");
@@ -159,6 +159,21 @@ test("a stance refused at r1 that the standing policy now matches is in force at
   assert.equal(runtime.combatEdits.length, 2);
   assert.equal(keeper.stanceAt("r3+"), "defend_and_run");
   assert.deepEqual(journal.at(-1), { kind: "combat_stance", name: "defend_and_run", by: "reapplied", applied: true, refused: null });
+});
+
+test("a refusal at a first start journals no reapplication, a refusal after an applied stance does", async () => {
+  const first = setup("defend_and_run");
+  first.runtime.combatAnswer = { error: "[POLICY_UNKNOWN_PATH] bad path" };
+  assert.equal(await first.keeper.keep(first.runtime.snapshot), "refused");
+  assert.deepEqual(first.journal.filter((entry) => entry.by === "reapplied"), []);
+
+  const later = setup("defend_and_run");
+  assert.equal(await later.keeper.keep(later.runtime.snapshot), "sent");
+  later.runtime.combatAnswer = { error: "[POLICY_UNKNOWN_PATH] bad path" };
+  later.runtime.snapshot = { ...later.runtime.snapshot, policy: { ...later.runtime.snapshot.policy!, revision: "restart", combatSet: {} } };
+  assert.equal(await later.keeper.keep(later.runtime.snapshot), "refused");
+  assert.equal(later.journal.at(-1)?.by, "reapplied");
+  assert.equal(later.journal.at(-1)?.applied, false);
 });
 
 test("automatic reapplication waits during a response but a fresh choice sends", async () => {

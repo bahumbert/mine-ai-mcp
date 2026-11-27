@@ -118,7 +118,7 @@ export class StanceKeeper {
       const reason = refusalText(error);
       this.#refusals.set(key, reason);
       this.host.log(`combat stance ${this.chosen} refused: ${reason}; choose another stance or correct its fields`);
-      if (!fresh) this.#journal("reapplied", false, reason);
+      if (!fresh && this.#applied.has(this.chosen)) this.#journal("reapplied", false, reason);
     }
     return "refused";
   }
