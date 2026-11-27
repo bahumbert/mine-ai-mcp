@@ -16,7 +16,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // raise 6470 to 6580 for the measured deficit 107 (stance worst 6577 at floor).
   // Plan 2026-11-08-p4-06d-combat-stance-a1 Task 3, master decision 2026-11-27:
   // raise 6580 to 6880 for the measured deficit 294 against the room (stance worst 6724 fits the room 6730).
-  work: 6880,
+  // Plan 2026-11-27-p4-level3-review-fixes-part2 Task S3, master decision 2026-11-27:
+  // raise 6880 to 7050 for the measured deficit 161 (combined worst work case 6891 against the room 6730).
+  work: 7050,
   // Plan 2026-11-08-p4-06d-combat-stance-a1 Task 3, master decision 2026-11-27:
   // raise 6000 to 6050 for the measured deficit 40 against the room (stance worst 5740 fits the room 5750).
   goal: 6050,
