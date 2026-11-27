@@ -196,10 +196,7 @@ for (const scenario of ["archer", "low arrows", "enough arrows", "melee", "old r
     const stance = scenario === "melee" ? "stand_and_fight" : "defend_and_run";
     const persona = testPersona({ goal: "live well", settings: { ...testPersona().settings, combatStance: stance } });
     const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {} });
-    const host = agent["ownObjective"];
-    const keep = host.keepSettings.bind(host);
-    host.keepSettings = async (snapshot) => ({ ...await keep(snapshot), combatStance: undefined });
-    await pickOwnObjective(host);
+    await pickOwnObjective(agent["ownObjective"]);
     const lookupRecipes = recipes.filter((item) => item === "bow" || item === "arrow");
     assert.deepEqual(lookupRecipes, scenario === "archer" || scenario === "low arrows" ? ["bow", "arrow"] : scenario === "arrow only" ? ["arrow"] : []);
     assert.deepEqual(drops.filter((item) => item === "arrow"), scenario === "archer" || scenario === "low arrows" || scenario === "arrow only" ? ["arrow"] : []);
@@ -569,6 +566,16 @@ for (const scenario of ["first sword", "food cooking", "house planks", "second s
     const { agent, chat, action, stop } = clockedJournaledAgent(clock, runtime, { preferences: { loves: "caring", likes: "building", dislikes: "mining", hates: "farming" }, ...(scenario === "archer arrow" && { settings: { ...testPersona().settings, combatStance: "defend_and_run" } }) }, {
       journal: (event) => { events.push(event); if (event.kind === "step") unreadable = false; },
     });
+    let caringViews = 0, recordViews: number | undefined;
+    const keeper = agent["stanceKeeper"], view = keeper.view.bind(keeper);
+    const runner = agent["runner"], recordStep = runner.recordStep.bind(runner);
+    keeper.view = (snapshot) => { caringViews++; return view(snapshot); };
+    runner.recordStep = async (...args) => {
+      const before = caringViews;
+      const record = await recordStep(...args);
+      if (args[1].step.skill === "get_items") recordViews = caringViews - before;
+      return record;
+    };
     try {
       chat.reply({ work: objectivePurpose, say: "Sure.", route: "act", request: "make supplies for a house" }, { say: "Done." });
       action.reply({ step }, DIRT, { done: "finished" });
@@ -576,6 +583,7 @@ for (const scenario of ["first sword", "food cooking", "house planks", "second s
       await untilInSlices(clock, () => events.filter((event) => event.kind === "step").length === 2, 15_000);
       const steps = events.filter((event) => event.kind === "step");
       const errand = steps[0]!;
+      if (scenario === "food cooking") assert.equal(recordViews, 0, "recordStep must use its snapshot without another stance view");
       assert.equal(errand.outcome, "done");
       assert.equal(errand.purpose, objectivePurpose);
       assert.equal(steps[1]!.purpose, objectivePurpose, "the following ordinary step keeps the objective purpose");

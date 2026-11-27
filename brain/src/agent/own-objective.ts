@@ -2,7 +2,6 @@
 import type { AgentOptions } from "../agent.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import type { CombatStanceView } from "../combat-stances.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { prepareGoalInput } from "./goal-input.ts";
 import type { GameFacts } from "./game-facts.ts";
@@ -27,7 +26,6 @@ export interface OwnObjectiveHost {
   resetModelFailures(): void;
   journalState(step: string | null): void;
   keepSettings(snapshot: BotSnapshot): Promise<BotSnapshot>;
-  combatStanceView(snapshot: BotSnapshot): CombatStanceView;
 }
 
 /** Asks the goal tier for the next objective of the character's own goal; false when there is none to pick now. */
@@ -42,7 +40,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   const snapshot = await host.keepSettings(observed);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   host.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow());
-  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, log }, snapshot, persona, host.options.random ?? Math.random, host.combatStanceView(snapshot));
+  const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, log }, snapshot, persona, host.options.random ?? Math.random);
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   let chosen: Awaited<ReturnType<typeof mind.chooseObjective>>;
   try {

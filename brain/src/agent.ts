@@ -172,7 +172,7 @@ export class Agent {
       lastFailed: () => this.lastFailed,
       resetModelFailures: () => { this.modelFailures = 0; },
       journalState: (step) => this.journalState(step),
-      keepSettings: (snapshot) => this.keepSettings(snapshot), combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot),
+      keepSettings: (snapshot) => this.keepSettings(snapshot),
     };
   }
 

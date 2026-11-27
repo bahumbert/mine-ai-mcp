@@ -4,7 +4,7 @@ import { BUILD_ROLES, shortfall } from "../building/blueprint.ts";
 import { improvement, temporaryRoles } from "../building/materials.ts";
 import { chooseSite, planHouse, styleOrDefault } from "../building/plan.ts";
 import { ARROWS_LOW, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
-import type { CombatStanceView } from "../combat-stances.ts";
+import { prefersRanged } from "../caring-finders.ts";
 import { findOpportunities, type Opportunity, type OpportunityFacts, type Shortfall } from "../opportunities.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -23,7 +23,7 @@ export interface OpportunitySource {
 }
 
 /** Things that could use doing now (the tasks a character looks for); the goal tier decides what to make of them. */
-export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, combatStance?: CombatStanceView): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
+export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
   const { memory } = source;
   const ownHome = memory.places.some((place) => place.own === true);
   const unfinished = memory.building.unfinished;
@@ -42,10 +42,10 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
     source.log(`could not work out what a house of its own needs: ${String(error)}`);
   }
   const houseFacts = { houseShortfall: houseShortfallFacts, smallHouse, carriedBlocks: carriedBlockFacts, temporaryHouse };
-  const prefersRanged = combatStance?.configured?.prefer_ranged === true;
+  const rangedPreference = prefersRanged(snapshot);
   const combat = snapshot.combat;
-  const ranged = prefersRanged && combat && (combat.bow === null || combat.arrows < ARROWS_LOW) ? await rangedSources(source.runtime, snapshot) : null;
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, ranged, prefersRanged }, weight), houseFacts };
+  const ranged = rangedPreference && combat && (combat.bow === null || combat.arrows < ARROWS_LOW) ? await rangedSources(source.runtime, snapshot) : null;
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, ranged, prefersRanged: rangedPreference }, weight), houseFacts };
 }
 
 type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carriedBlocks" | "temporaryHouse">;

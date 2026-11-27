@@ -8,6 +8,10 @@ export interface CaringNeed { readonly kind: CaringKind; readonly urgency: numbe
 export interface RangedSources { readonly bow: { readonly item: string; readonly ingredients: readonly string[] } | null; readonly arrow: { readonly item: string; readonly ingredients: readonly string[]; readonly droppedBy: readonly string[] } | null; readonly arrows: number }
 /** A bow with fewer arrows than this needs more (estimate). */
 export const ARROWS_LOW = 16;
+/** Whether the configured stance in this snapshot prefers ranged combat. */
+export function prefersRanged(snapshot: BotSnapshot): boolean {
+  return snapshot.combatStance?.configured?.prefer_ranged === true;
+}
 /** The families a melee weapon is carried as. */
 export const WEAPON_FAMILIES = ["sword", "axe"] as const;
 /** The first tools a player makes by hand (unverified: the break-speed claim for stone and logs has no measurement or Mineflayer line cited). */
