@@ -1,0 +1,84 @@
+// Raw caring needs derived from the bot's observed condition.
+import { carriesFamily } from "./inventory-room.ts";
+import type { OpportunityFacts } from "./opportunities.ts";
+import type { BotSnapshot } from "./runtime-client.ts";
+
+export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "home" | "bed";
+export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean }
+export interface CaringFacts {
+  readonly snapshot: BotSnapshot;
+  readonly ownHome: boolean;
+  readonly unfinished: boolean;
+  readonly smallHouse: OpportunityFacts["smallHouse"];
+  readonly carriedBlocks: OpportunityFacts["carriedBlocks"];
+  readonly ranged: null;
+  readonly prefersRanged?: boolean;
+}
+export type CaringFinder = (facts: CaringFacts & { readonly basicsFired: boolean }) => readonly CaringNeed[];
+const URGENCY = { toolWear: 0.6, weaponNight: 0.9, weapon: 0.7, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, homeAfterBasics: 0.45, homeBeforeBasics: 0.3 } as const;
+
+/** One need for each tool near its end of life. */
+const wornTools: CaringFinder = ({ snapshot }) => snapshot.inventory.flatMap(({ name, durability }) =>
+  durability && durability.remaining <= Math.max(16, durability.maximum * 0.1)
+    ? [{ kind: "tool_wear", urgency: URGENCY.toolWear, text: `your ${name} has ${durability.remaining} uses left`, basic: false }] : []);
+
+/** The reflex's melee weapon and the danger around it. */
+const weapon: CaringFinder = ({ snapshot }) => {
+  const { combat, inventory, clock, mobs } = snapshot;
+  if (combat ? combat.melee !== null : carriesFamily(inventory, "sword") || carriesFamily(inventory, "axe")) return [];
+  const danger = clock?.phase === "night" || (clock?.phase === "day" && clock.minutesUntilChange !== null && clock.minutesUntilChange <= 3) || mobs.some((mob) => mob.hostile);
+  const bow = combat?.bow && combat.arrows === 0 ? `; your ${combat.bow} has no arrows` : "";
+  return [{ kind: "weapon", urgency: danger ? URGENCY.weaponNight : URGENCY.weapon, basic: true, text: `no weapon: your fight reflex fights bare-handed; get_items makes a sword or an axe from what you carry${bow}` }];
+};
+
+/** Missing first tools, using the runtime's families. */
+const tools: CaringFinder = ({ snapshot }) => {
+  const missing = ["pickaxe", "axe"].filter((family) => !carriesFamily(snapshot.inventory, family));
+  return missing.length ? [{ kind: "tools", urgency: URGENCY.tools, basic: true, text: `${missing.map((name) => `no ${name}`).join(", ")}: stone and logs break slowly by hand; get_items makes them` }] : [];
+};
+
+/** Food carried and animals visible, with the existing opportunity wording. */
+const food: CaringFinder = ({ snapshot }) => {
+  const points = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
+  if (points >= 20) return [];
+  const carried = snapshot.foods.length === 0 ? "you carry no food" : `you carry food for ${points} hunger points (${snapshot.foods.map((entry) => `${entry.count} ${entry.name}`).join(", ")})`;
+  const starving = snapshot.food <= 6 ? ": you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker" : "";
+  const animals = snapshot.mobs.filter((mob) => !mob.hostile).map((mob) => `${mob.count} ${mob.name} ${Math.round(mob.distance)} blocks away`);
+  const near = animals.length ? `; animals in sight: ${animals.join(", ")}` : "";
+  return [{ kind: "food", urgency: snapshot.food <= 6 ? URGENCY.starving : snapshot.food <= 14 ? URGENCY.hungryLowFood : URGENCY.lowFood, basic: true, text: `${carried}; your hunger is ${snapshot.food}/20${starving}${near}` }];
+};
+
+/** Carried armour for known empty worn slots. */
+const armour: CaringFinder = ({ snapshot }) => {
+  const pieces = snapshot.armour?.carried.filter((piece) => piece.slot !== undefined && snapshot.armour?.worn.some((worn) => worn.slot === piece.slot && worn.item === null)).slice(0, 4) ?? [];
+  if (!pieces.length) return [];
+  const slots = [...new Set(pieces.map((piece) => piece.slot))];
+  return [{ kind: "armour_unworn", urgency: URGENCY.armourUnworn, basic: false, text: `you carry ${pieces.map((piece) => piece.item).join(", ")} and wear nothing on ${slots.join(", ")}: equip wears them` }];
+};
+
+/** Home hints follow the basic needs. */
+const home: CaringFinder = (facts) => {
+  if (facts.ownHome || facts.unfinished) return [];
+  const takes = facts.smallHouse.length ? `; a small house takes ${facts.smallHouse.map((entry) => `${entry.count} ${entry.role}`).join(", ")} blocks` : "";
+  const carries = facts.carriedBlocks.length ? `; build can use other blocks per role: you carry ${facts.carriedBlocks.map((entry) => `${entry.count} ${entry.name}`).join(", ")}` : "";
+  return [{ kind: "home", urgency: facts.basicsFired ? URGENCY.homeBeforeBasics : URGENCY.homeAfterBasics, basic: false, text: `you have no house of your own yet${takes}${carries}` }];
+};
+
+/** Report the known respawn kind without inventing a distance. */
+const bed: CaringFinder = (facts) => {
+  const { snapshot } = facts;
+  if (carriesFamily(snapshot.inventory, "bed") || snapshot.respawn?.kind === "bed") return [];
+  const respawn = snapshot.respawn;
+  const location = respawn ? `; your respawn point is ${respawn.kind === "world_spawn" ? "world spawn" : "last wake"}${respawn.distance === null ? "" : ` ${respawn.distance} blocks away`}` : "";
+  return [{ kind: "bed", urgency: facts.basicsFired ? URGENCY.homeBeforeBasics : URGENCY.homeAfterBasics, basic: false, text: `you carry no bed${location}` }];
+};
+
+/** Finders in tie-break order. */
+export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, tools, food, armour, home, bed];
+
+/** Find basic needs before assigning the home needs' urgency. */
+export function findCaringNeeds(facts: CaringFacts): CaringNeed[] {
+  const basicPass = CARING_FINDERS.slice(0, -2).flatMap((finder) => finder({ ...facts, basicsFired: false }));
+  const basicsFired = basicPass.some((need) => need.basic);
+  return [...basicPass, ...CARING_FINDERS.slice(-2).flatMap((finder) => finder({ ...facts, basicsFired }))];
+}
