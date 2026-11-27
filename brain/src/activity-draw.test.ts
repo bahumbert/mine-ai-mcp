@@ -49,6 +49,21 @@ test("hunting needs an animal in sight and mob combat a hostile mob, both with t
   assert.deepEqual(availableActivities(withoutHunt, snapshot([cow, zombie])).filter((activity) => activity === "hunting" || activity === "mob_combat"), []);
 });
 
+test("caring needs both a need and a capable skill", () => {
+  assert.ok(!availableActivities(SKILL_NAMES, snapshot(), 0).includes("caring"));
+  assert.ok(availableActivities(SKILL_NAMES, snapshot(), 1).includes("caring"));
+  assert.ok(availableActivities(SKILL_NAMES, snapshot(), 2).includes("caring"));
+  assert.deepEqual(availableActivities(["build"], snapshot(), 1), ["building"]);
+  for (const skill of ["eat", "equip", "sleep", "dig_shelter"] as const) assert.deepEqual(availableActivities([skill], snapshot(), 1), ["caring"]);
+  const available = availableActivities(["eat", "explore"], snapshot(), 1);
+  assert.ok(available.includes("caring"));
+  const loved: Preferences = { loves: "caring", likes: "farming", dislikes: "mining", hates: "woodcutting" };
+  const hated: Preferences = { ...loved, loves: "building", hates: "caring" };
+  for (const [preferences, minutes, expected] of [[loved, 0, 2 / 3], [hated, 0, 0.3 / 1.3], [loved, 30, 0.5]] as const) {
+    assert.equal(share(activityChances(available, preferences, MULTIPLIERS, (activity) => activity === "caring" ? minutes : 0), "caring"), expected);
+  }
+});
+
 test("a persona's skills decide: build alone is building, collect_block the four gatherings, craft_item crafting and cooking, get_items all of those", () => {
   assert.deepEqual(availableActivities(["build"], snapshot()), ["building"]);
   assert.deepEqual(new Set(availableActivities(["collect_block"], snapshot())), new Set(["woodcutting", "mining", "digging", "foraging"]));

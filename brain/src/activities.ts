@@ -9,7 +9,7 @@ import type { ForegroundTool } from "./runtime-client.ts";
  */
 export const ACTIVITIES = [
   "building", "terraforming", "farming", "mining", "woodcutting", "digging", "foraging", "hunting", "mob_combat", "pvp",
-  "exploring", "following", "travelling", "crafting", "cooking", "storing", "trading", "guarding",
+  "exploring", "following", "travelling", "crafting", "cooking", "storing", "trading", "guarding", "caring",
 ] as const;
 export type Activity = (typeof ACTIVITIES)[number];
 
@@ -99,7 +99,7 @@ function actionActivity(action: ActionTime, facts: ActivityFacts): Activity | nu
 /**
  * The activity of one finished step: by its skill, and for `get_items` by the work it spent most time on (the runtime
  * actions its body ran, `actions`), since fetching a house's materials is mostly chopping or mining. Errands (giving,
- * dropping, eating, protecting an area) are none.
+ * dropping, protecting an area) are none.
  */
 export function activityOf(step: Step, actions: readonly ActionTime[], facts: ActivityFacts): Activity | null {
   switch (step.skill) {
@@ -124,12 +124,12 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
       if (longest !== undefined) return longest[0];
       return step.items.some(({ item }) => facts.foods.has(item)) ? "cooking" : "crafting";
     }
-    case "give_item":
-    case "drop_item":
     case "eat":
     case "equip":
     case "sleep":
-    case "dig_shelter":
+    case "dig_shelter": return "caring";
+    case "give_item":
+    case "drop_item":
     case "protect_area":
     case "release_area": return null;
   }
@@ -154,10 +154,10 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   get_items: ["woodcutting", "mining", "digging", "foraging", "crafting", "cooking"],
   give_item: [],
   drop_item: [],
-  eat: [],
-  equip: [],
-  sleep: [],
-  dig_shelter: [],
+  eat: ["caring"],
+  equip: ["caring"],
+  sleep: ["caring"],
+  dig_shelter: ["caring"],
   protect_area: [],
   release_area: [],
 };

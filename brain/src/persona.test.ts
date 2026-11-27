@@ -53,6 +53,9 @@ test("preferences name four different activities: one loved, one liked, one disl
   assert.equal(personaSchema.safeParse({ ...base, preferences: { ...preferences, hates: "travelling" } }).success, false, "travelling is neutral");
   assert.equal(personaSchema.parse({ ...base, preferences: { ...preferences, loves: "following" } }).preferences?.loves, "following");
   assert.equal(personaSchema.safeParse({ ...base, aptitudes: { farmer: 0.5 } }).success, false, "aptitudes are gone");
+  for (const slot of ["loves", "hates"] as const) {
+    assert.equal(personaSchema.parse({ ...base, preferences: { ...preferences, [slot]: "caring" } }).preferences?.[slot], "caring");
+  }
 });
 
 test("the characters live differently: Ayla farms and builds, Vex mines and explores", noPersonas, async () => {

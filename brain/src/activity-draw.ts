@@ -21,22 +21,24 @@ const NOT_DRAWN: ReadonlySet<Activity> = new Set(["travelling", "following", "pv
 
 /**
  * The activities a character can take on now: one a skill of its own does ({@link SKILL_ACTIVITIES}), judged from what
- * is in sight where it needs a target (hunting an animal that is not hostile, mob combat a hostile mob). In
- * {@link ACTIVITIES} order.
+ * is in sight where it needs a target (hunting an animal that is not hostile, mob combat a hostile mob).
+ * Caring also needs a current need (spec 2026-11-08-p4-10 D1). In {@link ACTIVITIES} order.
  */
-export function availableActivities(skills: readonly SkillName[], snapshot: BotSnapshot): Activity[] {
+export function availableActivities(skills: readonly SkillName[], snapshot: BotSnapshot, caringNeeds?: number): Activity[] {
   const can = new Set<Activity>(skills.flatMap((skill) => SKILL_ACTIVITIES[skill]));
   const animals = snapshot.mobs.some((mob) => !mob.hostile);
   const monsters = snapshot.mobs.some((mob) => mob.hostile);
   return ACTIVITIES.filter((activity) => {
     if (!can.has(activity) || NOT_DRAWN.has(activity)) return false;
+    if (activity === "caring") return (caringNeeds ?? 0) > 0;
     if (activity === "hunting") return animals;
     if (activity === "mob_combat") return monsters;
     return true;
   });
 }
 
-function feelingOf(activity: Activity, preferences: Preferences | undefined): keyof FeelingMultipliers {
+/** The preference a persona has for an activity, neutral when unnamed. */
+export function feelingOf(activity: Activity, preferences: Preferences | undefined): keyof FeelingMultipliers {
   if (preferences === undefined) return "neutral";
   if (preferences.loves === activity) return "loves";
   if (preferences.likes === activity) return "likes";

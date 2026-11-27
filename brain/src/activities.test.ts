@@ -45,9 +45,17 @@ test("each skill has its activity, hunting by the mob's category, errands none",
     { skill: "give_item", player: "Tom", item: "bread", count: 1 },
     { skill: "drop_item", item: "dirt" },
     { skill: "protect_area", radius: 8, label: "farm" },
-    { skill: "eat", food: "bread" },
-    { skill: "dig_shelter" },
+    { skill: "release_area", area: 1 },
   ] satisfies Step[]) assert.equal(activityOf(step, [], facts), null, step.skill);
+});
+
+test("eating, equipping, sleeping and sheltering count as caring", () => {
+  for (const step of [{ skill: "eat", food: "bread" }, { skill: "equip", item: "bread" }, { skill: "sleep" }, { skill: "dig_shelter" }] satisfies Step[]) {
+    assert.equal(activityOf(step, [], facts), "caring", step.skill);
+  }
+  const eat: Step = { skill: "eat", food: "bread" };
+  assert.deepEqual(activityTimes(eat, [], facts, 0, 3000), [{ activity: "caring", ms: 3000 }]);
+  assert.deepEqual(activityTimes(eat, [timed("navigate", {}, 1000)], facts, 0, 3000), [{ activity: "caring", ms: 2000 }, { activity: "travelling", ms: 1000 }]);
 });
 
 test("get_items is the activity it spent most time on, walking aside", () => {
@@ -67,6 +75,9 @@ test("get_items is the activity it spent most time on, walking aside", () => {
 });
 
 test("activities read as words in the prompts", () => {
+  assert.equal(parseActivity("caring"), "caring");
+  assert.equal(parseActivity("Caring"), "caring");
+  assert.equal(describeActivity("caring"), "caring");
   assert.equal(describeActivity("mob_combat"), "fighting monsters");
   assert.equal(describeActivity("pvp"), "fighting players");
   assert.equal(describeActivity("farming"), "farming");
