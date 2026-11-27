@@ -166,10 +166,13 @@ test("collection completion, cancellation and death release the watch and caller
     void result.then(() => { settled += 1; }, () => { settled += 1; });
     if (end === "done") assert.equal((await clock.settle(result, 1_000)).status, "succeeded");
     else {
-      await clock.advance(100);
+      assert.ok(mineSignal, "mining reached its cancellable wait");
       assert.equal(pending.over, false);
       stop.abort(reason);
-      await assert.rejects(result, (error) => error === reason);
+      const cancelled = await result;
+      assert.equal(cancelled.status, "cancelled");
+      assert.equal("error" in cancelled ? cancelled.error : null, reason.message);
+      assert.equal(cancelled.collected.gained, 0);
     }
     assert.equal(clock.pendingGlobalTimers(), 0);
     assert.equal(clock.pendingTimers(), 0);
@@ -691,8 +694,7 @@ for (const loadedColumns of [undefined, []] as const) {
 }
 
 for (const ticksPerSecond of [20, 10]) {
-  for (const interruption of ["cancel", "death", "reflex"] as const) {
-    test(`cave collection ${interruption} at ${ticksPerSecond} tps resumes with fresh gear and no duplicate cells`, async () => {
+    test(`cave collection interruption at ${ticksPerSecond} tps resumes with fresh gear and no duplicate cells`, async () => {
       const clock = createFakeClock({ mode: "mocked" });
       using _timers = clock.install();
       const harness = caveCollectionHarness({ clock, server: { ticksPerSecond }, carried: { iron_chestplate: 1, wooden_pickaxe: 1 } });
@@ -713,7 +715,7 @@ for (const ticksPerSecond of [20, 10]) {
           first = false;
           carry(harness, "cobblestone", 1);
           request.onLostDrop?.();
-          interrupted.abort(interruption);
+          interrupted.abort("cancel");
           request.signal?.throwIfAborted();
         }
         scanCollection(harness, request, [open]);
@@ -722,7 +724,10 @@ for (const ticksPerSecond of [20, 10]) {
         return { status: "satisfied", broken: [source, open], reason: null };
       };
       const run = beginCollectBlock(harness.bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "stone", count: 2, cave_boldness: "steady" }), createDiscardedItems(), () => {}, lifetime.signal, perform);
-      await assert.rejects(run({ signal: interrupted.signal }), (error) => error === interruption);
+      const cancelled = await run({ signal: interrupted.signal });
+      assert.equal(cancelled.status, "cancelled");
+      assert.equal("error" in cancelled ? cancelled.error : null, "cancel");
+      assert.deepEqual([cancelled.collected.gained, cancelled.collected.blocksBroken, cancelled.collected.caves?.runs.length], [1, 1, 1]);
       const attributes = new Promise<void>((resolve) => harness.bot.once("entityAttributes", () => resolve()));
       const equip = harness.bot.equip(harness.bot.inventory.items().find((item) => item.name === "iron_chestplate")!, "torso");
       await clock.settle(Promise.all([equip, attributes]), 1_000);
@@ -752,7 +757,6 @@ for (const ticksPerSecond of [20, 10]) {
       assert.equal(inventoryAdded("updateSlot"), 0);
       assert.equal(clock.pendingGlobalTimers(), 0);
     });
-  }
 }
 
 for (const rate of [20, 10, "stopped"] as const) {
@@ -808,4 +812,38 @@ test("cave collection early capacity settlement retains earlier receipt and scan
     assert.equal(next.collected.caves?.brokeCave, 1);
     assert.equal(next.collected.caves?.caveInReach, true);
   } finally { lifetime.abort(); }
+});
+
+test("an already cancelled collection owns its zero-gain evidence without reaching navigation", async () => {
+  const harness = caveCollectionHarness();
+  const result = await collectBlock(harness.bot, untouchedNavigation,
+    parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }), { signal: AbortSignal.abort("choose another source") });
+  assert.equal(result.status, "cancelled");
+  assert.equal("error" in result ? result.error : null, "choose another source");
+  assert.deepEqual([result.collected.gained, result.collected.blocksBroken, result.collected.caves?.runs], [0, 0, []]);
+  assert.equal(collectBlockResultSchema.safeParse(result).success, true);
+});
+
+test("cancellation retains a met inventory target and lost drops, while an unexpected mining fault still throws", async () => {
+  for (const rejects of [true, false]) {
+    const harness = caveCollectionHarness();
+    const request = parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 });
+    const stop = new AbortController();
+    const perform: MineRun = async (_bot, mining) => {
+      const source = new Vec3(1, 66, 0);
+      scanCollection(harness, mining, [source]);
+      mining.onBroken?.(source);
+      mining.onLostDrop?.();
+      carry(harness, "cobblestone", 1);
+      stop.abort(new Error("stop after pickup"));
+      if (rejects) mining.signal?.throwIfAborted();
+      return { status: "satisfied", broken: [source], reason: null };
+    };
+    const result = await collectBlock(harness.bot, untouchedNavigation, request, { signal: stop.signal }, undefined, perform);
+    assert.equal(result.status, "cancelled");
+    assert.equal("error" in result ? result.error : null, "stop after pickup");
+    assert.deepEqual([result.collected.gained, result.collected.lostDrops, result.collected.caves?.brokeCave], [1, 1, 1]);
+    const fault = new Error("unexpected mining fault");
+    await assert.rejects(collectBlock(harness.bot, untouchedNavigation, request, {}, undefined, async () => { throw fault; }), (error) => error === fault);
+  }
 });

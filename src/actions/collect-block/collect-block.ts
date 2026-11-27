@@ -1,6 +1,6 @@
+/** `collect_block` owns admission and observed gains; the mine process owns physical work. */
 import { collectCheckpointSchema } from "../checkpoint-schemas.js";
 import { hasInventorySpaceFor } from "../../world/inventory-capacity.js";
-/** `collect_block` owns admission and observed gains; the mine process owns physical work. */
 import { getAmbientHighlighterContext, type HighlightFrame } from "@aibengineering/minecraft-block-highlighter";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
@@ -53,8 +53,6 @@ import {
 } from "./contract.js";
 
 const sumValues = (record: Record<string, number>): number => Object.values(record).reduce((total, n) => total + n, 0);
-
-// ── Action preparation ────────────────────────────────────────────────────────────────────
 
 /** Accepted blocks and drops, read once because silk touch changes what a block yields. */
 interface CollectionTarget {
@@ -160,8 +158,6 @@ function exactTargetStop(
   const decision = canMine(block);
   return decision.kind === "mineable" ? null : outcomes.unmineable(block.name, block.position, decision.reason);
 }
-
-// ── Action execution ──────────────────────────────────────────────────────────────────────
 
 export async function collectBlock(
   bot: Bot,
@@ -310,13 +306,20 @@ async function runCollection(attempt: CollectionAttempt, context: ActionContext)
   return { ...result, collected: { ...result.collected, brokenAt, caves: attempt.caves } };
 }
 
+/** Cancellation owns the same observed inventory and breaks, even when the requested count was already met. */
+function cancelCollection(attempt: CollectionAttempt, reason: unknown): CollectBlockResult {
+  const error = reason instanceof Error ? reason.message : String(reason);
+  const { collected } = settle(attempt.bot, attempt.request, attempt.inventoryBefore, attempt.target.itemNames,
+    attempt.start, { status: "stopped", broken: attempt.broken, reason: error }, attempt.lostDrops);
+  return { status: "cancelled", error, collected };
+}
+
 /** Run the physical collection with the existing capacity, stall and tool-loss cleanup. */
 async function continueCollection(attempt: CollectionAttempt, context: ActionContext, caves: CollectionCaves): Promise<CollectBlockResult> {
   const { bot, navigation, request, target, broken, gained } = attempt;
   const collectable = target.itemNames;
-  const finish = (result: MineResult) =>
-    settle(bot, request, attempt.inventoryBefore, collectable, attempt.start, result, attempt.lostDrops);
-  context.signal?.throwIfAborted();
+  const finish = (result: MineResult) => settle(bot, request, attempt.inventoryBefore, collectable, attempt.start, result, attempt.lostDrops);
+  if (context.signal?.aborted) return cancelCollection(attempt, context.signal.reason);
   // A name that is no block and no tag has nothing to find: refuse before any walking, digging or exploring.
   if (!selectorKnown(bot, request.selector)) {
     return finish({ status: "stopped", broken, reason: unknownSelectorStop(bot, request.selector) });
@@ -352,10 +355,11 @@ async function continueCollection(attempt: CollectionAttempt, context: ActionCon
       signal: AbortSignal.any([...(context.signal ? [context.signal] : []), capacity.signal, stall.signal]),
       onTargets: (targets) => { pursued = targets; },
     }, caves));
+    if (context.signal?.aborted) return cancelCollection(attempt, context.signal.reason);
     const stopped = capacity.reason() ?? stall.reason();
     return finish(stopped === null ? { ...result, broken } : { status: "stopped", broken, reason: stopped });
   } catch (error) {
-    context.signal?.throwIfAborted();
+    if (context.signal?.aborted) return cancelCollection(attempt, context.signal.reason);
     const stopped =
       capacity.reason() !== null && error === capacity.signal.reason ? capacity.reason()
       : error === stall.signal.reason ? stall.reason()
@@ -436,8 +440,6 @@ function targetHighlights(targets: readonly MineTarget[]): HighlightFrame {
   else if (frame.blocks.length > 0) frame.label = `Mining: ${frame.blocks.length} work targets`;
   return frame;
 }
-
-// ── Result settlement ─────────────────────────────────────────────────────────────────────
 
 /** Whether a cell is within the request's `max_distance` of where the run started, horizontally; always when unbounded. */
 function withinRange(request: CollectBlockRequest, start: Vec3, position: { readonly x: number; readonly z: number }): boolean {
@@ -531,8 +533,6 @@ export function settle(
     collected,
   };
 }
-
-// ── Action definition ─────────────────────────────────────────────────────────────────────
 
 /** The tool that broke during the run, with what of its class is left (a spare, or none). */
 function toolLostLine(lost: { readonly item: string; readonly class: string; readonly remaining: string | null }): string {
