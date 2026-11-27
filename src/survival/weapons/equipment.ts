@@ -4,7 +4,7 @@ import type { Bot } from "mineflayer";
 import type { Item } from "prismarine-item";
 import { raceSignal, type Position3 } from "../../utils/index.js";
 import { familyIndexOf, hasItemFamily, type FamilyIndex, type ItemFamily } from "../../world/item-families.js";
-import { attackDps } from "../../world/combat-data.js";
+import { effectiveMeleeDps } from "../../world/combat-data.js";
 import { compareGear, gearDataFor, meleeCooldownTicks, type GearData } from "../../world/gear-rank.js";
 import type { CombatPolicy } from "../policy/combat/contract.js";
 import { permittedCombatItems } from "../policy/combat/permissions.js";
@@ -57,10 +57,10 @@ function selectMeleeWeapon(
   carried: readonly Item[],
   data: GearData,
 ): { readonly item: Item; readonly cooldownTicks: number } | null {
-  const bareDps = attackDps(data.attack(null));
+  const bareDps = effectiveMeleeDps(data.attack(null));
   let best: Item | null = null;
   for (const item of carried) {
-    if (attackDps(data.attack(item.name)) <= bareDps) continue;
+    if (effectiveMeleeDps(data.attack(item.name)) <= bareDps) continue;
     if (best === null || compareGear(index, data, "hand", item, best) < 0) best = item;
   }
   return best === null ? null : { item: best, cooldownTicks: meleeCooldownTicks(data, best.name) };

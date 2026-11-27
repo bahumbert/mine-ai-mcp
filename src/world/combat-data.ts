@@ -28,6 +28,8 @@ export interface MobCombatData {
   readonly rangedExplosionPower: number | null;
 }
 export type ItemAttack = MeasuredItemAttack;
+/** Ticks a hurt entity ignores hits no stronger than the last: vanilla `LivingEntity` invulnerableTime / 2, unmeasured. */
+export const HURT_IMMUNITY_TICKS = 10;
 export type DamageScaling = "never" | "always" | "when_caused_by_living_non_player";
 const DAMAGE_SCALINGS: readonly string[] = ["never", "always", "when_caused_by_living_non_player"] satisfies readonly DamageScaling[];
 
@@ -91,6 +93,11 @@ export function itemAttack(item: string | null, version: string): ItemAttack {
 /** Damage per second of an attack: `attackDamage × attackSpeed`. */
 export function attackDps(attack: ItemAttack): number {
   return attack.attackDamage * attack.attackSpeed;
+}
+
+/** Damage per second with the hurt window, matching threat-assessment.ts's swingIntervalTicks. */
+export function effectiveMeleeDps(attack: ItemAttack): number {
+  return attack.attackDamage * 20 / Math.max(20 / attack.attackSpeed, HURT_IMMUNITY_TICKS);
 }
 
 /** The best melee damage per second among the shipped items (the netherite sword's 8 × 1.6 in 1.21.4). */

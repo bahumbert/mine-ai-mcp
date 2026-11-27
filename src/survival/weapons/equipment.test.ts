@@ -6,7 +6,7 @@ import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { createFamilyIndex, familyIndexOf } from "../../world/item-families.js";
 import { gearDataFor } from "../../world/gear-rank.js";
 import { watchServerTags } from "../../world/server-tags.js";
-import { combatReadout, equipCombatLoadout, readCombatItems, selectCombatLoadout, selectMeleeLoadout } from "./equipment.js";
+import { carriesCombatWeapon, combatReadout, equipCombatLoadout, readCombatItems, selectCombatLoadout, selectMeleeLoadout } from "./equipment.js";
 
 const registry = minecraftData("1.21.4");
 const data = gearDataFor("1.21.4");
@@ -129,12 +129,12 @@ test("measured damage per second ranks weapons across families", () => {
 
 test("materials rank by measured damage per second, then remaining durability", () => {
   const index = shippedIndex();
-  // P4-07 D3: axes use their individual speeds; low tools and all hoes lose to the hand.
+  // Axes use their individual speeds; hoes do not beat the hand after the hurt window.
   for (const { tool, order, usable } of [
     { tool: "sword", order: ["netherite", "diamond", "iron", "stone", "wooden", "golden"], usable: 6 },
     { tool: "axe", order: ["netherite", "diamond", "iron", "stone", "golden", "wooden"], usable: 6 },
-    { tool: "pickaxe", order: ["netherite", "diamond", "iron", "stone", "wooden", "golden"], usable: 3 },
-    { tool: "shovel", order: ["netherite", "diamond", "iron", "stone", "wooden", "golden"], usable: 3 },
+    { tool: "pickaxe", order: ["netherite", "diamond", "iron", "stone", "wooden", "golden"], usable: 6 },
+    { tool: "shovel", order: ["netherite", "diamond", "iron", "stone", "wooden", "golden"], usable: 6 },
     { tool: "hoe", order: ["netherite", "diamond", "iron", "stone", "wooden", "golden"], usable: 0 },
   ]) {
     for (let dropped = 0; dropped < order.length; dropped++) {
@@ -188,7 +188,10 @@ test("a tags packet cannot make an unmeasured sword beat the bare hand", () => {
 
 for (const { name, carried, weapon, cooldownTicks } of [
   { name: "the reflex swings a diamond axe over a stone sword", carried: ["stone_sword", "diamond_axe"], weapon: "diamond_axe", cooldownTicks: 20 },
-  { name: "a wooden pickaxe alone leaves the hand empty", carried: ["wooden_pickaxe"], weapon: null, cooldownTicks: 5 },
+  { name: "a wooden pickaxe alone is a weapon", carried: ["wooden_pickaxe"], weapon: "wooden_pickaxe", cooldownTicks: 17 },
+  { name: "a stone pickaxe alone is a weapon", carried: ["stone_pickaxe"], weapon: "stone_pickaxe", cooldownTicks: 17 },
+  { name: "a wooden shovel alone is a weapon", carried: ["wooden_shovel"], weapon: "wooden_shovel", cooldownTicks: 20 },
+  { name: "an iron hoe ties the hand", carried: ["iron_hoe"], weapon: null, cooldownTicks: 5 },
   { name: "an iron axe waits 23 ticks", carried: ["iron_axe"], weapon: "iron_axe", cooldownTicks: 23 },
   { name: "a sword alone keeps 13 ticks", carried: ["iron_sword"], weapon: "iron_sword", cooldownTicks: 13 },
 ]) test(name, () => {
@@ -197,6 +200,7 @@ for (const { name, carried, weapon, cooldownTicks } of [
   assert.equal(loadout.weapon?.name ?? null, weapon);
   assert.equal(loadout.cooldownTicks, cooldownTicks);
   assert.equal(combatReadout(bot).melee, weapon);
+  if (name === "a stone pickaxe alone is a weapon") assert.equal(carriesCombatWeapon(bot), true);
 });
 
 test("combatReadout gives the reflex's melee, a bow without arrows, the arrow count and the shield", () => {

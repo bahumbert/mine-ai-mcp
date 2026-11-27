@@ -8,13 +8,13 @@ import type { Bot } from "mineflayer";
 import { damageAfterArmor } from "../survival/perception/combat/threat-assessment.js";
 import { combatReadout } from "../survival/weapons/equipment.js";
 import { armourPoints } from "./armour-points.js";
-import { attackDps, itemAttack } from "./combat-data.js";
+import { effectiveMeleeDps, itemAttack } from "./combat-data.js";
 
 /** The damage a hit of the probe measures the armour with (owner 2026-11-08). */
 const PROBE_DAMAGE = 5;
 /** Protection reaches 1 at this damage reduction (owner 2026-11-08). */
 const ARMOUR_CAP = 0.8;
-/** The bare hand's dps in the shipped data (1 × 4) (owner 2026-11-08). */
+/** The bare hand's raw rate (1 × 4) (owner 2026-11-08); effective rates at or under it count 0. */
 const WEAPON_FLOOR_DPS = 4;
 /** The best melee dps in the shipped data (netherite sword, 8 × 1.6) (owner 2026-11-08). */
 const WEAPON_CAP_DPS = 12.8;
@@ -80,7 +80,7 @@ export function gearExposure(bot: Bot): GearExposure {
   const figures = exposureOf({
     armor: armour.armor,
     toughness: armour.toughness,
-    meleeDps: attackDps(itemAttack(readout.melee, bot.version)),
+    meleeDps: effectiveMeleeDps(itemAttack(readout.melee, bot.version)),
     bowReady: readout.bow !== null && readout.arrows >= BOW_MIN_ARROWS,
     shield: readout.shield !== null,
   });

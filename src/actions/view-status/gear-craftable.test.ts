@@ -5,6 +5,14 @@ import { watchServerTags } from "../../world/server-tags.js";
 import { planCraftingFromInventory } from "../../utils/craft-plan.js";
 import { gearCraftable } from "./gear-craftable.js";
 
+test("a wooden pickaxe craft improves an empty hand", () => {
+  const { bot } = createFakeBot({ carried: { oak_planks: 3, stick: 2, crafting_table: 1 } });
+  const pickaxeOnly: typeof planCraftingFromInventory = (bot, goals, options) => planCraftingFromInventory(bot, goals, {
+    ...options, recipes: (id) => id === bot.registry.itemsByName.wooden_pickaxe!.id ? options!.recipes!(id) : [],
+  });
+  assert.ok(gearCraftable(bot, pickaxeOnly).some((entry) => entry.slot === "hand" && entry.item === "wooden_pickaxe"));
+});
+
 test("the best piece the carried items craft, one per slot", () => {
   for (const table of [false, true]) {
     const carried = { iron_ingot: 9, stick: 2, ...(table ? {} : { crafting_table: 1 }) };

@@ -3,11 +3,17 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
 import { type CombatDataFile, readCombatDataFile } from "./combat-data-file.js";
-import { armourValue, armourValueIn, bareHand, combatDataSource, damageScaling, hasSelfExplosion, itemAttack, mobCombatData, nearestCombatData, variesFields } from "./combat-data.js";
+import { armourValue, armourValueIn, bareHand, combatDataSource, damageScaling, effectiveMeleeDps, hasSelfExplosion, itemAttack, mobCombatData, nearestCombatData, variesFields } from "./combat-data.js";
 import shipped from "./data/combat-data/1.21.4.json" with { type: "json" };
 
 const FILE: CombatDataFile = readCombatDataFile(shipped);
 const VERSION = "1.21.4";
+
+test("effective melee damage accounts for the hurt window", () => {
+  for (const [name, expected] of [[null, 2], ["stone_pickaxe", 3.6], ["wooden_pickaxe", 2.4], ["stone_shovel", 3.5], ["wooden_shovel", 2.5], ["mace", 3.6], ["iron_hoe", 2], ["netherite_sword", 12.8], ["diamond_axe", 9], ["stone_sword", 8]] as const) {
+    assert.ok(Math.abs(effectiveMeleeDps(itemAttack(name, VERSION)) - expected) < 1e-9, String(name));
+  }
+});
 
 test("loading combat data accepts all four armour slots and preserves their measured values", () => {
   for (const slot of ["head", "torso", "legs", "feet"]) {

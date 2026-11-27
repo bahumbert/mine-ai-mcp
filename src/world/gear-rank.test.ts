@@ -36,14 +36,14 @@ test("melee: a diamond axe beats a stone sword, and an iron sword beats a diamon
   assert.ok(compareGear(index, data, "hand", stack(bot, "iron_sword"), stack(bot, "diamond_axe")) < 0);
 });
 
-test("melee: wooden and stone pickaxes and a wooden hoe never beat the bare hand, a golden sword does", () => {
+test("melee: a stone pickaxe beats the bare hand and a golden sword beats the pickaxe", () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();
   const { bot } = createFakeBot({ clock });
   const data = gearDataFor(VERSION);
-  const weak = ["wooden_pickaxe", "stone_pickaxe", "wooden_hoe"].map((name) => stack(bot, name));
+  const weak = ["stone_pickaxe"].map((name) => stack(bot, name));
   for (const item of weak) bot.inventory.updateSlot(9 + weak.indexOf(item), item);
-  assert.deepEqual(bestGear(bot, data, bot.inventory.items()).hand, { item: null, sourceSlot: null, better: false });
+  assert.deepEqual(bestGear(bot, data, bot.inventory.items()).hand, { item: weak[0], sourceSlot: 9, better: true });
   bot.inventory.updateSlot(20, stack(bot, "golden_sword"));
   assert.equal(bestGear(bot, data, bot.inventory.items()).hand.item?.name, "golden_sword");
 });
@@ -137,11 +137,11 @@ test("bestGear: a held sword listed again in the carried stacks is one candidate
   assert.deepEqual({ name: best.item?.name, sourceSlot: best.sourceSlot, better: best.better }, { name: "iron_sword", sourceSlot: 36, better: false });
 });
 
-test("bestGear: a held pickaxe that cannot beat the bare hand is not the hand's seed", () => {
+test("bestGear: a held hoe that cannot beat the bare hand is not the hand's seed", () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();
   const { bot } = createFakeBot({ clock });
-  bot.inventory.updateSlot(36, stack(bot, "wooden_pickaxe"));
+  bot.inventory.updateSlot(36, stack(bot, "wooden_hoe"));
   assert.deepEqual(bestGear(bot, gearDataFor(VERSION), bot.inventory.items()).hand, { item: null, sourceSlot: null, better: false });
 });
 

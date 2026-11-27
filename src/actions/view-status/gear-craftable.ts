@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import type { Item as PrismarineItem } from "prismarine-item";
 import type { Recipe as PrismarineRecipe } from "prismarine-recipe";
 import { CRAFTING_STATION } from "../../world/workstations.js";
-import { attackDps } from "../../world/combat-data.js";
+import { effectiveMeleeDps } from "../../world/combat-data.js";
 import { bestGear, compareGear, gearDataFor, type GearSlot } from "../../world/gear-rank.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { serverTagsOf } from "../../world/server-tags.js";
@@ -33,7 +33,7 @@ export function gearCraftable(bot: Bot, planner: Planner = planCraftingFromInven
   const result: CraftableGear[] = [];
   for (const slot of slots) {
     const candidates = Object.values(bot.registry.items).map((item) => new Item(item.id, 1)).filter((item) => {
-      const fits = slot === "hand" ? attackDps(data.attack(item.name)) > attackDps(data.attack(null))
+      const fits = slot === "hand" ? effectiveMeleeDps(data.attack(item.name)) > effectiveMeleeDps(data.attack(null))
         : index.itemFamilies(item.name).some((family) => SLOT_OF_FAMILY.some(([f, dest]) => f === family && dest === slot));
       return fits && (best[slot].item === null || compareGear(index, data, slot, item, best[slot].item!) < 0);
     }).sort((a, b) => compareGear(index, data, slot, a, b));

@@ -12,8 +12,6 @@ import { setNavigationPolicyProvider } from "../../survival/state/navigation-pol
 import { createFakeBot, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
 import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
-import { HURT_IMMUNITY_TICKS } from "../../survival/perception/combat/threat-assessment.js";
-import { bareHand } from "../../world/combat-data.js";
 
 test("status reads current floored cave feet, preserving unknown and the 512-read budget", async (t) => {
   const cases: { name: string; options: FakeBotOptions; roof?: number; want: boolean | null }[] = [
@@ -193,11 +191,6 @@ test("reports vitals, the clock, position, inventory, and loaded neighbours from
     ],
     foods: [],
   });
-  // Bare hand vs zombie (1.21.4 data: health 20, armour 2): ceil(20 / 0.94) = 22 hits, each max(20 / 4, 10) = 10 ticks; 3 damage a hit = 0.15 a tick (2026-11-27, spec D3).
-  const bareHitsToKillZombie = 22;
-  const bareTicksPerHit = Math.max(20 / bareHand("1.21.4").attackSpeed, HURT_IMMUNITY_TICKS);
-  const bareTicksToClear = bareHitsToKillZombie * bareTicksPerHit;
-  const bareHealthLostToClear = (3 / 20) * bareTicksToClear;
   // Players, the bot's own entity, and dropped items are in no mob category, and
   // the loaded-mob summary reaches entities the bounded threat list cannot: the
   // slime sixty blocks off is loaded but outside the sixteen-block hostile range.
@@ -207,9 +200,9 @@ test("reports vitals, the clock, position, inventory, and loaded neighbours from
       { username: "Faraway", distance: null, position: null },
       { username: "Scout", distance: 5.3, position: { x: -12, y: 99, z: 14 } },
     ],
-    hostiles: [{ name: "zombie", distance: 5, position: { x: -4.5, y: 99, z: 18.68 }, threat: { damagePerHit: 3, hitsToKillYou: 7, yourHitsToKill: bareHitsToKillZombie, explodes: false, unknownMelee: false } }],
-    fight: { effectiveHealth: 18.08, fightMargin: 1.5, healthLostToClear: bareHealthLostToClear, margin: 18.08 / bareHealthLostToClear,
-      source: { measured: true, version: "1.21.4" }, ticksToClear: bareTicksToClear, ticksToDie: 18.08 / (3 / 20), weapon: null },
+    hostiles: [{ name: "zombie", distance: 5, position: { x: -4.5, y: 99, z: 18.68 }, threat: { damagePerHit: 3, hitsToKillYou: 7, yourHitsToKill: 7, explodes: false, unknownMelee: false } }],
+    fight: { effectiveHealth: 18.08, fightMargin: 1.5, healthLostToClear: 17.5, margin: 18.08 / 17.5,
+      source: { measured: true, version: "1.21.4" }, ticksToClear: 7 * (20 / 1.2), ticksToDie: 18.08 / (3 / 20), weapon: "stone_pickaxe" },
     mobs: [
       {
         name: "cow",

@@ -6,7 +6,7 @@
 import type { Bot, EquipmentDestination } from "mineflayer";
 import type { Item } from "prismarine-item";
 import { SLOT_OF_FAMILY } from "../actions/equip/contract.js";
-import { attackDps, armourValue, itemAttack, type ItemAttack } from "./combat-data.js";
+import { effectiveMeleeDps, armourValue, itemAttack, type ItemAttack } from "./combat-data.js";
 import { familyIndexOf, type FamilyIndex, type ItemFamily } from "./item-families.js";
 
 export type GearSlot = "hand" | "off-hand" | "head" | "torso" | "legs" | "feet";
@@ -29,12 +29,12 @@ function familyIn(index: FamilyIndex, item: Item, slot: GearSlot): ItemFamily | 
   return index.itemFamilies(item.name).find((family) => SLOT_OF_FAMILY.some(([seat, dest]) => seat === family && dest === slot));
 }
 
-/** Negative when a is better. Melee: dps (attackDamage x attackSpeed), then durability left. Armour: armor, then
+/** Negative when a is better. Melee: damage per second with the hurt window, then durability left. Armour: armor, then
  *  toughness, then `compareRank` of its family, then durability left; a piece with no value ranks below every measured
  *  one. Shield: `compareRank("shield")`, then durability left. */
 export function compareGear(index: FamilyIndex, data: GearData, slot: GearSlot, a: Item, b: Item): number {
   const byDurability = durabilityLeft(b) - durabilityLeft(a);
-  if (slot === "hand") return attackDps(data.attack(b.name)) - attackDps(data.attack(a.name)) || byDurability;
+  if (slot === "hand") return effectiveMeleeDps(data.attack(b.name)) - effectiveMeleeDps(data.attack(a.name)) || byDurability;
   const family = familyIn(index, a, slot) ?? familyIn(index, b, slot);
   const rank = family === undefined ? 0 : index.compareRank(a, b, family);
   if (slot === "off-hand") return rank || byDurability;
@@ -66,9 +66,9 @@ const GEAR_SLOTS: readonly GearSlot[] = ["hand", "off-hand", "head", "torso", "l
  *  the item the slot holds now. Hand: only items whose dps beats the bare hand's; none: null. */
 export function bestGear(bot: Bot, data: GearData, carried: readonly Item[]): Readonly<Record<GearSlot, SlotBest>> {
   const index = familyIndexOf(bot);
-  const bareDps = attackDps(data.attack(null));
+  const bareDps = effectiveMeleeDps(data.attack(null));
   const fitsSlot = (item: Item, slot: GearSlot): boolean =>
-    slot === "hand" ? attackDps(data.attack(item.name)) > bareDps : familyIn(index, item, slot) !== undefined;
+    slot === "hand" ? effectiveMeleeDps(data.attack(item.name)) > bareDps : familyIn(index, item, slot) !== undefined;
   const result = {} as Record<GearSlot, SlotBest>;
   for (const slot of GEAR_SLOTS) {
     const held = seatOf(bot, slot);
