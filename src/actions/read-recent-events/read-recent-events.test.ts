@@ -111,6 +111,35 @@ function messageEvent(message: string, direction: "incoming" | "outgoing" = "inc
   };
 }
 
+test("cave transitions render their observation and advance mixed event pages", () => {
+  using data = temporaryBotData();
+  recordEvent(data, "MineAI", messageEvent("before"));
+  for (const type of ["cave_entered", "cave_left"] as const) {
+    recordEvent(data, "MineAI", { type, observedAt: "2026-11-27T10:00:00Z", summary: "Cave transition",
+      payload: { position: { x: 12, y: -4, z: 3 }, dimension: "overworld" } });
+  }
+  recordEvent(data, "MineAI", messageEvent("after"));
+  const first = readRecentBotEvents(data, "MineAI", { limit: 2 });
+  assert.deepEqual(first.events.map((event) => event.type), ["player_message", "cave_entered"]);
+  assert.equal(first.readThroughEventId, 2);
+  assert.equal(first.remainingEventCount, 2);
+  const entered = formatReadRecentEventsResult(first);
+  assert.match(entered, /Event 2: cave entered/);
+  assert.match(entered, /Observed: 2026-11-27T10:00:00Z/);
+  assert.match(entered, /Dimension: `overworld`/);
+  assert.match(entered, /Position: `12, -4, 3`/);
+  const second = readRecentBotEvents(data, "MineAI", { limit: 2 });
+  assert.deepEqual(second.events.map((event) => event.type), ["cave_left", "player_message"]);
+  assert.equal(second.readThroughEventId, 4);
+  assert.equal(second.remainingEventCount, 0);
+  const left = formatReadRecentEventsResult(second);
+  assert.match(left, /Event 3: cave left/);
+  assert.match(left, /Observed: 2026-11-27T10:00:00Z/);
+  assert.match(left, /Dimension: `overworld`/);
+  assert.match(left, /Position: `12, -4, 3`/);
+  assert.equal(readRecentBotEvents(data, "MineAI", { limit: 2 }).events.length, 0);
+});
+
 test("old policy snapshots in durable events do not block later messages", () => {
   const policy = new SurvivalPolicyState(createFakeBot().bot).snapshot();
   const legacyCombat = { ...DEFAULT_COMBAT_POLICY, evade_safe_range: 27 };

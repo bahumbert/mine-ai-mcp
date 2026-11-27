@@ -107,6 +107,16 @@ const playerDeathEventInputSchema = z.strictObject({
   payload: playerDeathPayloadSchema,
 });
 
+const caveTransitionEventInputSchema = z.strictObject({
+  type: z.enum(["cave_entered", "cave_left"]),
+  observedAt: z.string().min(1),
+  summary: z.string().min(1),
+  payload: z.strictObject({
+    position: z.strictObject({ x: z.number(), y: z.number(), z: z.number() }),
+    dimension: z.string().min(1),
+  }),
+});
+
 const playerDimensionChangePayloadSchema = z.strictObject({
   from: z.string().min(1),
   to: z.string().min(1),
@@ -290,6 +300,7 @@ export const botEventInputSchema = z.discriminatedUnion("type", [
   strongholdLocatedEventInputSchema,
   playerMessageEventInputSchema,
   playerDeathEventInputSchema,
+  caveTransitionEventInputSchema,
   playerDimensionChangeEventInputSchema,
 ]);
 export type BotEventInput = z.output<typeof botEventInputSchema>;
@@ -353,6 +364,7 @@ export const botEventSchema = z.discriminatedUnion("type", [
   fireReflexEventInputSchema.extend({ eventId: z.number().int().positive(), botId: z.string().min(1) }),
   playerMessageEventSchema,
   playerDeathEventSchema,
+  caveTransitionEventInputSchema.extend({ eventId: z.number().int().positive(), botId: z.string().min(1) }),
   playerDimensionChangeEventSchema,
   hostileEncounterEventSchema,
   hungerReflexEventSchema,
