@@ -1,6 +1,5 @@
 import { sleepMs } from "./wall-timers.ts";
 import { parseActivity } from "./activities.ts";
-import { activityChances, availableActivities, drawTwo } from "./activity-draw.ts";
 import { Body, HUMAN_TYPING, type TypingPace } from "./body.ts";
 import { ModelUnavailable } from "./chat-model.ts";
 import { Inbox, type Heard } from "./inbox.ts";
@@ -8,18 +7,17 @@ import type { BrainEvent } from "./brain-log.ts";
 import { MAX_ERROR_WAIT_MS, modelRetryDelay } from "./model-wait.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
 import { sameWords, type ChatLine, type Mind, type Objective, type WorkDecision } from "./mind.ts";
-import { personaSkills, type Persona } from "./persona.ts";
+import type { Persona } from "./persona.ts";
 import type { BotRuntime, BotSnapshot, PlayerMessage } from "./runtime-client.ts";
 import { TillFacts } from "./farming/site.ts";
 import { loopVerdict } from "./step-loop-rules.ts";
-import { lastOfPlay, minutesByActivity, minutesByPurpose } from "./time-spent.ts";
 import { WhoWasNamed } from "./who-was-named.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { decideChat, listensTo, type ChatRoutingHost } from "./agent/chat-routing.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
 import { GameFacts } from "./agent/game-facts.ts";
 import { AgentNarration } from "./agent/narration.ts";
-import { opportunitiesFor } from "./agent/house-opportunities.ts";
+import { pickOwnObjective, type OwnObjectiveHost } from "./agent/own-objective.ts";
 import { StepGuards } from "./agent/step-guards.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { SituationDecisions } from "./agent/situation-host.ts";
@@ -31,8 +29,6 @@ const DEFAULT_POLL_MS = 500;
 const STARTUP_RETRY_MS = 10_000;
 /** Chat lines kept as conversational context. */
 const HISTORY_LINES = 12;
-/** Chances of the likeliest activities kept in the brain log with each own objective. */
-const TOP_CHANCES = 5;
 /** Unusable model replies in a row before an objective is dropped. */
 const MAX_BAD_REPLIES = 2;
 /** Decisions in a row that a content check kept sending back (not a format failure: those are bad replies). */
@@ -94,6 +90,7 @@ export class Agent {
   private readonly chatHost: ChatRoutingHost;
   /** Runs the step the model chose and keeps what it did. */
   private readonly runner: StepRunner;
+  private readonly ownObjective: OwnObjectiveHost;
   /** The goal tier's pace. */
   private readonly guards: StepGuards;
   private readonly narration: AgentNarration;
@@ -149,6 +146,19 @@ export class Agent {
       neededWork: (work) => neededWork(this.stack, work),
       observe: (snapshot) => this.situations.observe(snapshot),
     });
+    this.ownObjective = {
+      options,
+      memory: this.memory,
+      facts: this.facts,
+      stack: this.stack,
+      guards: this.guards,
+      situations: this.situations,
+      runSignal: () => this.runSignal,
+      restUntil: () => this.restUntil,
+      lastFailed: () => this.lastFailed,
+      resetModelFailures: () => { this.modelFailures = 0; },
+      journalState: (step) => this.journalState(step),
+    };
   }
 
   get activity(): string {
@@ -343,7 +353,7 @@ export class Agent {
       const work = this.stack.at(-1);
       try {
         if (work !== undefined) await this.advance(work);
-        else if (!(await this.pickOwnObjective())) await this.idle(this.options.pollMs ?? DEFAULT_POLL_MS);
+        else if (!(await pickOwnObjective(this.ownObjective))) await this.idle(this.options.pollMs ?? DEFAULT_POLL_MS);
         repeated = { error: "", count: 0 };
       } catch (error) {
         if (signal.aborted) break;
@@ -376,45 +386,6 @@ export class Agent {
     this.modelFailures += 1;
     if (Number.isInteger(Math.log10(this.modelFailures))) this.options.log(`model unavailable (${this.modelFailures} times): ${error.message}`);
     return modelRetryDelay(this.modelFailures, this.options.pollMs ?? DEFAULT_POLL_MS, this.options.random ?? Math.random);
-  }
-
-  /** Asks the goal tier for the next objective of the character's own goal; false when there is none to pick now. */
-  private async pickOwnObjective(): Promise<boolean> {
-    await this.situations.settled();
-    if (this.runSignal.aborted || this.stack.length > 0) return true;
-    const { persona, mind, runtime, log } = this.options;
-    if (persona.goal === undefined || monotonicNow() < this.restUntil) return false;
-    if (!(await this.guards.waitForGoalBudget())) return true;
-    const snapshot = await runtime.status();
-    this.situations.observe(snapshot);
-    this.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow());
-    const hour = lastOfPlay(this.memory.times);
-    const time = minutesByActivity(hour);
-    // What it feels like doing now (spec 2026-10-09-activity-draw): two activities drawn by their chances, which count
-    // the hour's time spent *for* each, not the kind of work the body did.
-    const spent = new Map(minutesByPurpose(hour).map(({ activity, minutes }) => [activity, minutes]));
-    const chances = activityChances(availableActivities(personaSkills(persona), snapshot), persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
-    const drawn = drawTwo(chances, this.options.random ?? Math.random);
-    const opportunities = await opportunitiesFor({ memory: this.memory, facts: this.facts, runtime, style: persona.style, log }, snapshot, drawn);
-    let chosen;
-    try {
-      chosen = await mind.chooseObjective({ persona, snapshot, places: this.memory.knownPlaces(), areas: [...this.memory.areas], lately: [...this.memory.lately], lastFailed: this.lastFailed, opportunities, time, drawn, chances }, this.runSignal);
-    } catch (error) {
-      await this.situations.settled();
-      if (this.runSignal.aborted || this.stack.length > 0) return true;
-      throw error;
-    }
-    await this.situations.settled();
-    if (this.runSignal.aborted || this.stack.length > 0) return true;
-    const { text, purpose } = chosen;
-    this.modelFailures = 0;
-    // An order that arrived while it was thinking comes first; its own idea is dropped, it will think again.
-    if (this.stack.length > 0 || monotonicNow() < this.restUntil) return true;
-    log(`own objective: ${JSON.stringify(text)}${purpose === null ? " (no kind of work named for it)" : ` (for ${purpose})`}`);
-    this.stack.push(newWork({ text, requester: null, purpose }));
-    this.options.journal?.({ kind: "objective", event: "own", text, requester: null, opportunities, time, purpose, drawn, chances: chances.slice(0, TOP_CHANCES) });
-    this.journalState(null);
-    return true;
   }
 
   /** Takes one step towards `work`: one model call, then the chosen skill. */
