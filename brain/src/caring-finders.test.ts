@@ -41,6 +41,9 @@ test("ranged needs distinguish missing bow, low arrows and sufficient arrows", (
   assert.equal(need({ ...archer, ranged: null }, "ranged")[0]?.text, "no bow: your stance prefers ranged; arrows (you carry 0)");
   assert.equal(need({ ...archer, snapshot: { ...archer.snapshot, clock: { phase: "night", minutesUntilChange: 5 } } }, "ranged")[0]?.urgency, 0.9);
   assert.equal(need({ ...archer, prefersRanged: false }, "ranged").length, 0);
+  const carriedBow = { ...combat, bow: "bow-item", arrows: 3 };
+  assert.equal(need({ ...archer, ranged: null, snapshot: { ...archer.snapshot, combat: carriedBow } }, "ranged")[0]?.text, "your bow-item has 3 arrows; get more arrows");
+  assert.equal(need({ ...archer, snapshot: { ...archer.snapshot, combat: undefined } }, "ranged").length, 0);
 });
 
 test("food urgency respects hunger and carried points boundaries", () => {

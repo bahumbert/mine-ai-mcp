@@ -41,13 +41,13 @@ const weapon: CaringFinder = ({ snapshot, prefersRanged }) => {
 
 /** The ranged supplies a stance needs, with sources only when known. */
 const ranged: CaringFinder = ({ snapshot, prefersRanged, ranged: sources }) => {
-  if (!prefersRanged) return [];
-  const bow = snapshot.combat?.bow ?? null;
-  const arrows = snapshot.combat?.arrows ?? 0;
+  if (!prefersRanged || !snapshot.combat) return [];
+  const bow = snapshot.combat.bow ?? null;
+  const arrows = snapshot.combat.arrows ?? 0;
   if (bow !== null && arrows >= ARROWS_LOW) return [];
   const ingredients = sources?.arrow?.ingredients.length ? ` from ${sources.arrow.ingredients.join(", ")}` : "";
   const drops = sources?.arrow?.droppedBy.length ? `, or dropped by ${sources.arrow.droppedBy.join(", ")}` : "";
-  const arrowItem = sources?.arrow ? `get_items ${sources.arrow.item}${sources.arrow.ingredients.length ? ` (from ${sources.arrow.ingredients.join(", ")})` : ""}` : "arrows";
+  const arrowItem = sources?.arrow ? `get_items ${sources.arrow.item}${sources.arrow.ingredients.length ? ` (from ${sources.arrow.ingredients.join(", ")})` : ""}` : "get more arrows";
   const bowItem = sources?.bow ? `; get_items ${sources.bow.item}${sources.bow.ingredients.length ? ` (from ${sources.bow.ingredients.join(", ")})` : ""}` : "";
   const text = bow === null ? `no bow: your stance prefers ranged${bowItem}; arrows (you carry ${arrows})${ingredients}${drops}` : `your ${bow} has ${arrows} arrows; ${arrowItem}${drops}`;
   return [{ kind: "ranged", urgency: bow === null ? (nightDanger(snapshot) ? URGENCY.weaponNight : URGENCY.weapon) : URGENCY.lowArrows, basic: bow === null, text }];
