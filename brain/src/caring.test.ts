@@ -1,0 +1,84 @@
+// Tests persona-weighted caring needs and their presentation.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { basicsMissing, caringHints, caringNeeds, caringWeight, type CaringFacts } from "./caring.ts";
+import { snapshotWith } from "./prompt-fixtures.ts";
+import { testPersona } from "./testing.ts";
+import { personaSchema, type Preferences } from "./persona.ts";
+
+const facts = (snapshot = snapshotWith([])): CaringFacts => ({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null });
+const preferences: Preferences = { loves: "caring", likes: "farming", dislikes: "mining", hates: "building" };
+const defaultPersona = testPersona();
+const persona = (prefs: Preferences | undefined, multipliers = defaultPersona.settings.feelingMultipliers) => ({ preferences: prefs, settings: { ...defaultPersona.settings, feelingMultipliers: multipliers } });
+const equipped = () => ({ ...snapshotWith([{ name: "kit", count: 1, families: ["sword", "pickaxe", "axe"] }]), foods: [{ name: "meal", count: 4, points: 6, saturation: 1 }] });
+
+test("feelings and multiplier overrides produce finite weights including zero neutral", () => {
+  const base = defaultPersona.settings.feelingMultipliers;
+  for (const [prefs, expected] of [[preferences, 2], [{ ...preferences, loves: "building", likes: "caring", hates: "farming" }, 1.5], [{ ...preferences, loves: "building", dislikes: "caring", hates: "mining" }, 0.6], [{ ...preferences, loves: "building", hates: "caring" }, 0.3], [{ ...preferences, loves: "building", hates: "crafting" }, 1]] as const) {
+    assert.equal(caringWeight(persona(prefs)), expected);
+  }
+  for (const [prefs, multipliers, expected] of [
+    [undefined, { ...base, neutral: 0 }, 1],
+    [preferences, { ...base, neutral: 0, loves: 2 }, 2],
+    [{ ...preferences, loves: "building", hates: "caring" }, { ...base, neutral: 0, hates: 0 }, 0],
+    [preferences, { loves: 0, likes: 0, neutral: 0, dislikes: 0, hates: 0 }, 0],
+    [preferences, { ...base, neutral: 2, loves: 3 }, 1.5],
+  ] as const) assert.equal(caringWeight(persona(prefs, multipliers)), expected);
+});
+
+test("tiny valid neutral multiplier keeps weights finite and urgency ordering intact", () => {
+  const parsed = personaSchema.parse({ ...defaultPersona, preferences, settings: { feelingMultipliers: { neutral: 1e-309, loves: 2 } } });
+  const weight = caringWeight(parsed);
+  assert.ok(Number.isFinite(weight));
+  const snapshot = { ...snapshotWith([]), armour: { worn: [{ slot: "head", item: null }], carried: [{ item: "hat", count: 1, slot: "head" }] } };
+  const needs = caringNeeds(facts(snapshot), weight);
+  assert.ok(needs.every((need) => Number.isFinite(need.weighted)));
+  assert.deepEqual(needs.filter((need) => need.shown).map((need) => need.kind), ["armour_unworn", "weapon"]);
+});
+
+test("spawn basics respect threshold and tastes even when not shown", () => {
+  const base = facts();
+  const neutral = caringNeeds(base, 1);
+  assert.deepEqual(neutral.filter((n) => n.shown).map((n) => n.kind), ["weapon", "tools"]);
+  assert.deepEqual(basicsMissing(neutral), ["a weapon", "tools"]);
+  const hungry = caringNeeds({ ...base, snapshot: { ...base.snapshot, food: 12 } }, 1);
+  assert.deepEqual(hungry.filter((n) => n.shown).map((n) => n.kind), ["weapon", "food"]);
+  assert.deepEqual(basicsMissing(hungry), ["a weapon", "food", "tools"]);
+  const hated = caringNeeds({ ...base, snapshot: { ...base.snapshot, clock: { phase: "night", minutesUntilChange: 8 } } }, 0.3);
+  assert.equal(hated.find((n) => n.kind === "weapon")?.weighted, 0.27);
+  assert.deepEqual(basicsMissing(hated), []);
+  const loved = caringNeeds(base, 2);
+  assert.deepEqual(loved.filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["weapon", 1.4], ["tools", 1]]);
+  assert.equal(loved.find((n) => n.kind === "home")?.weighted, 0.6);
+});
+
+test("home wins a tie with bed and only one home kind appears", () => {
+  const needs = caringNeeds(facts(equipped()), 2);
+  assert.deepEqual(needs.filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["home", 0.9]]);
+  assert.deepEqual(basicsMissing(needs), []);
+});
+
+test("starvation outranks loved home and shows even at zero weight", () => {
+  const snapshot = { ...equipped(), food: 5, foods: [{ name: "meal", count: 1, points: 8, saturation: 1 }] };
+  const loved = caringNeeds(facts(snapshot), 2);
+  assert.deepEqual(loved.filter((n) => n.shown).map((n) => n.kind), ["food", "home"]);
+  const zero = caringNeeds(facts(snapshot), 0);
+  assert.deepEqual(zero.filter((n) => n.shown).map((n) => n.kind), ["food"]);
+  assert.deepEqual(basicsMissing(zero), ["food"]);
+  assert.ok(zero.every((n) => Number.isFinite(n.weighted)));
+});
+
+test("two highest needs become pressing caring hints", () => {
+  const snapshot = { ...snapshotWith([{ name: "worn", count: 1, durability: { remaining: 1, maximum: 100 } }]), food: 12, clock: { phase: "night" as const, minutesUntilChange: 8 }, armour: { worn: [{ slot: "head", item: null }], carried: [{ item: "hat", count: 1, slot: "head" }] } };
+  const needs = caringNeeds(facts(snapshot), 1);
+  assert.deepEqual(needs.filter((n) => n.shown).map((n) => n.kind), ["weapon", "armour_unworn"]);
+  assert.deepEqual(caringHints(needs), needs.filter((n) => n.shown).map((n) => ({ activities: ["caring"], text: n.text, pressing: true })));
+});
+
+test("threshold includes equality and excludes values just below it", () => {
+  for (const [weight, expected] of [[0.8, true], [0.799, false]] as const) {
+    const needs = caringNeeds(facts(), weight);
+    assert.equal(needs.find((n) => n.kind === "tools")?.shown, expected);
+    assert.equal(basicsMissing(needs).includes("tools"), expected);
+  }
+});
