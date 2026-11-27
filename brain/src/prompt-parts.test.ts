@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { MindTier } from "./brain-log.ts";
+import type { CombatStanceView } from "./combat-stances.ts";
 import { chatParts, chatSystemPrompt, goalSystemPrompt, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { ACTIVITIES } from "./activities.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
@@ -244,6 +245,30 @@ test("worst situation keeps all four options for the budget ledger", () => {
   const options = situationWorst().view.options;
   assert.equal(options[0]?.form, '{"done":"carry on"}');
   assert.deepEqual(options.slice(1).map((o) => o.label), ["go home", "dig an emergency shelter here", "go back for your things"]);
+});
+
+test("the worst respawn menu keeps the fight reflex option with its stance and fights", () => {
+  const view: CombatStanceView = {
+    name: "defend_and_run",
+    inForce: false,
+    refused: "the health rule: recover_to_health below engage_min_health",
+    configured: { engagement: "defend_only", engage_min_health: 16, critical_health: 12, prefer_ranged: true },
+    fights: "last 8 fights: zombie won, skeleton lost",
+    prefersRanged: true,
+  };
+  const options = situationWorst(view).view.options;
+  assert.equal(options.length, 5);
+  assert.equal(options[4]?.form, '{"skill":"combat_stance","stance":"<name>"}');
+  assert.ok(options[4]?.label.startsWith("change how your fight reflex acts (now defend_and_run, refused: the health rule"));
+  assert.ok(options[4]?.label.includes("zombie won, skeleton lost)"));
+});
+
+test("the stance of the input reaches the condition line of work, goal and chat prompts", () => {
+  const view: CombatStanceView = { name: "defend_and_run", inForce: true, refused: null, configured: { engagement: "defend_only" }, fights: null, prefersRanged: false };
+  for (const parts of [workParts({ ...workP50(), combatStance: view }), goalParts({ ...goalP50(), combatStance: view }), chatParts({ ...chatP50(), combatStance: view }, true)]) {
+    assert.match(part(parts, "condition").render(0), /combat stance defend_and_run: fights only what attacks it;/u);
+  }
+  assert.doesNotMatch(part(workParts(workP50()), "condition").render(0), /combat stance/u);
 });
 
 test("the situation part lists facts, weigh, then options in order", () => {

@@ -2,8 +2,12 @@
 import type { KnownPlace } from "./mind.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import { sameDimension } from "./bot-data-sql.ts";
+import { describeStance, type CombatStanceView, type StanceValue } from "./combat-stances.ts";
 import { cut } from "./prompt-budget.ts";
 import { distanceBetween } from "./skills/positions.ts";
+
+/** The stance's configured fields, or null when the view has none (an older runtime). */
+type StanceConfigured = Readonly<Record<string, StanceValue>> | null | undefined;
 
 /** Server messages and stored names cannot create a second prompt line. */
 export function oneLine(text: string): string {
@@ -47,14 +51,33 @@ function armourSegments(snapshot: BotSnapshot): string[] {
   return items.length === 0 ? [armour] : [armour, `carried, not worn: ${items.join(", ")}`];
 }
 
-/** What the fight reflex can take by itself, as the runtime reports it. */
-function combatSegment(combat: NonNullable<BotSnapshot["combat"]>, gearBetter: BotSnapshot["gearBetter"]): string {
-  const items = [combat.melee ?? "bare hands"];
-  if (combat.bow !== null) items.push(combat.arrows > 0 ? `${combat.bow} with ${combat.arrows} arrows` : `${combat.bow} (no arrows: not used)`);
-  if (combat.shield !== null) items.push(combat.shield);
+/** What the fight reflex can take by itself, as the runtime reports it; a weapon the stance turns off says so. */
+function combatSegment(combat: NonNullable<BotSnapshot["combat"]>, gearBetter: BotSnapshot["gearBetter"], configured: StanceConfigured): string {
+  const off = (field: string): string => (configured?.[field] === false ? " (off in this stance)" : "");
+  const items = [configured?.melee === false ? "no melee (off in this stance)" : (combat.melee ?? "bare hands")];
+  if (combat.bow !== null) items.push((combat.arrows > 0 ? `${combat.bow} with ${combat.arrows} arrows` : `${combat.bow} (no arrows: not used)`) + off("bow"));
+  if (combat.shield !== null) items.push(combat.shield + off("shield"));
   const offHand = gearBetter?.find((entry) => entry.slot === "off-hand");
   if (offHand !== undefined) items.push(`${offHand.item} in the bag (better than the off-hand)`);
   return `your fight reflex uses by itself: ${items.join(", ")}`;
+}
+
+/** The refusal text as one bounded line: 80 characters, no semicolon (it separates the condition's segments). */
+function refusedText(text: string): string {
+  return cut(oneLine(text), 80).replace(/;/gu, ",");
+}
+
+/** The stance fields the condition line states (spec D3 short form). */
+const STANCE_LINE_FIELDS = ["engagement", "engage_min_health", "critical_health", "prefer_ranged"];
+
+/** The chosen stance: its configured facts, whether it is in force, its refusal and its last fights (spec D3). */
+function stanceSegment(view: CombatStanceView): string {
+  // The four fields the line shows, only those the view has: describeStance's short form names a missing one "undefined".
+  const present = Object.fromEntries(Object.entries(view.configured ?? {}).filter(([field, value]) => STANCE_LINE_FIELDS.includes(field) && value !== undefined));
+  const facts = view.configured === null ? "" : describeStance({ name: view.name, combat: present });
+  const head = `combat stance ${view.name}${facts === "" ? "" : `: ${facts}`}`;
+  const state = view.refused !== null ? ` (refused: ${refusedText(view.refused)})` : view.configured !== null && !view.inForce ? " (not in force yet)" : "";
+  return `${head}${state}${view.fights === null ? "" : `, ${view.fights}`}`;
 }
 
 /** Light stays unknown when no data arrived; tools are relevant whenever the known sky light is below 15. */
@@ -81,13 +104,14 @@ function deathSegment(death: NonNullable<BotSnapshot["lastDeath"]>, dimension: s
 }
 
 /** The facts of the bot's body, equipment and surroundings as one prompt line. */
-export function conditionLine(snapshot: BotSnapshot, places: readonly KnownPlace[]): string {
+export function conditionLine(snapshot: BotSnapshot, places: readonly KnownPlace[], combatStance?: CombatStanceView): string {
   const food = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
   const saturation = snapshot.saturation === undefined ? "" : ` (saturation ${decimal(snapshot.saturation)})`;
   const segments = [`health ${decimal(snapshot.health)}/20, food ${snapshot.food}/20${saturation}, ${food > 0 ? `carried food ${food} points` : "no food carried"}`];
   if (snapshot.burn != null) segments.push(`burning: about ${Math.round(snapshot.burn.ticks / 20)} s left (~${snapshot.burn.hp} hp)`);
   segments.push(...armourSegments(snapshot));
-  if (snapshot.combat !== undefined) segments.push(combatSegment(snapshot.combat, snapshot.gearBetter));
+  if (snapshot.combat !== undefined) segments.push(combatSegment(snapshot.combat, snapshot.gearBetter, combatStance?.configured ?? null));
+  if (combatStance !== undefined) segments.push(stanceSegment(combatStance));
   if (snapshot.clock?.phase != null && snapshot.clock.minutesUntilChange !== null) segments.push(`it is ${snapshot.clock.phase} now, ${snapshot.clock.phase === "day" ? "night" : "day"} comes in ${snapshot.clock.minutesUntilChange.toFixed(1)} min`);
   segments.push(...lightSegments(snapshot), homeOf(places, snapshot));
   if (snapshot.respawn != null) {

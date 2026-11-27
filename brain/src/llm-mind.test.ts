@@ -159,6 +159,14 @@ test("a skill outside the catalog, or one this character cannot use, is rejected
   await assert.rejects(mind.next(workInput("dig", { persona: walker }), signal), /you cannot use collect_block/u);
 });
 
+test("the work request states the chosen combat stance on its condition line, with its last fights", async () => {
+  const { action, mind } = scriptedMind();
+  action.reply({ done: "ok" });
+  const combatStance = { name: "defend_and_run", inForce: true, refused: null, configured: { engagement: "defend_only" }, fights: "last 2 fights: zombie won, skeleton lost", prefersRanged: false };
+  await mind.next(workInput("go to the roof", { combatStance }), signal);
+  assert.match(action.requests[0]?.[1]?.content ?? "", /combat stance defend_and_run: fights only what attacks it, last 2 fights: zombie won, skeleton lost; /u);
+});
+
 test("the work tier sees the objective, who asked, what was set aside, places and the steps so far", async () => {
   const { action, mind } = scriptedMind();
   const house = { name: "the small medieval house you built for Steve", detail: "door -2 64 0 facing east; stand on its roof at -4 70 0" };
