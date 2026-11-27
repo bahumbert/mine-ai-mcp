@@ -101,7 +101,7 @@ function collectionMovements(bot: Bot, request: CollectBlockRequest, target: Col
     protectedBlockNames: [],
     // What the run is collecting must not be spent building scaffold to reach
     // the rest of it.
-    protectedScaffoldNames: [...substitutes.protectedItems],
+    protectedScaffoldNames: substitutes.protectedItems,
     matchingStateIds: target.blockStateIds,
     isAdditionalRequestedBreak: (stateId, position) => {
       const block = bot.blockAt(asVec3(position));
@@ -338,8 +338,7 @@ async function continueCollection(attempt: CollectionAttempt, context: ActionCon
     if (decision.kind === "mineable" && attempt.substitutes.matches(block)) attempt.substitutes.admit(block);
     return decision;
   };
-  const capacityItems = caves?.targetCost.enabled() ? reserved : collectable;
-  const stop = inventoryStop(bot, request, capacityItems) ?? exactTargetStop(bot, request, target.blockNames, canMine);
+  const stop = inventoryStop(bot, request, collectable) ?? exactTargetStop(bot, request, target.blockNames, canMine);
   if (stop) return finish({ status: "stopped", broken, reason: stop });
 
   let pursued: readonly MineTarget[] = [];

@@ -136,6 +136,19 @@ test("prices a walking route's terrain damage well above a tie-break", () => {
   assert.ok(breaking.cost > HORIZONTAL_TICKS_PER_BLOCK * 4);
 });
 
+test("scaffold protection follows set admissions while arrays remain snapshots", () => {
+  const bot = botCarrying({ netherrack: 32 });
+  const names = new Set<string>();
+  const array: string[] = [];
+  const live = createMovements(bot, { protectedScaffoldNames: names });
+  const snapshot = createMovements(bot, { protectedScaffoldNames: array });
+  assert.notEqual(live.scaffold, null);
+  names.add("netherrack");
+  array.push("netherrack");
+  assert.equal(live.scaffold, null);
+  assert.notEqual(snapshot.scaffold, null);
+});
+
 /**
  * The refusal is named, and it comes with the tool the break would have used.
  * A route break stays refused; a caller that owns a *target* break tells this

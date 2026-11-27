@@ -176,6 +176,17 @@ test("same-need cell permission rejects palette entries and replacements, retain
   assert.equal(substitutes.matchesTracked(before, before), true);
 });
 
+test("same-need items are protected only after admission", () => {
+  const { bot } = createFakeBot({ groundY: null, cells: { "9,78,0": "stone" } });
+  const substitutes = createCollectionSubstitutes(bot, parseCollectBlockRequest({ block_name: "deepslate", cave_boldness: "steady" }), {
+    blockNames: new Set(["deepslate"]), collectable: new Set(["deepslate", "cobbled_deepslate"]), withinRange: () => true,
+  });
+  assert.equal(substitutes.protectedItems.has("cobblestone"), false);
+  substitutes.admit(bot.blockAt(new Vec3(9, 78, 0))!);
+  assert.equal(substitutes.protectedItems.has("stone"), true);
+  assert.equal(substitutes.protectedItems.has("cobblestone"), true);
+});
+
 test("unscoped same-need text names the recipe reason and tells the model to replan carried items", () => {
   const { bot } = createFakeBot();
   const receipt = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "deepslate", cave_caution: 1 }))!.receipt([]);

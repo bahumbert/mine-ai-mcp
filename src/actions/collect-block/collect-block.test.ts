@@ -890,6 +890,40 @@ function sameNeedHarness(options: Parameters<typeof createFakeBot>[0] = {}) {
   return { ...harness, navigation: shoreNavigation(harness) };
 }
 
+test("unadmitted cobblestone funds a lava face and remains scaffold at night", async () => {
+  for (const night of [false, true]) {
+    const harness = sameNeedHarness({ carried: { cobblestone: 1, wooden_pickaxe: 1 }, cells: { "2,66,0": "lava" } });
+    if (night) harness.server.setDayTime(12_000);
+    await collectBlock(harness.bot, harness.navigation,
+      parseCollectBlockRequest({ block_name: "deepslate", cave_boldness: "steady" }), {}, undefined,
+      async (_bot, request) => {
+        const decision = request.canMine(harness.bot.blockAt(new Vec3(1, 66, 0))!);
+        assert.equal(decision.kind, "mineable", JSON.stringify(decision));
+        assert.notEqual(request.movements.scaffold, null);
+        return { status: "no_targets", broken: [], reason: null };
+      });
+  }
+});
+
+test("an admitted substitute is reserved live while unrelated scaffold remains available", async () => {
+  const harness = sameNeedHarness({ carried: { cobblestone: 1, wooden_pickaxe: 1 } });
+  await collectBlock(harness.bot, harness.navigation,
+    parseCollectBlockRequest({ block_name: "deepslate", cave_boldness: "steady" }), {}, undefined,
+    async (_bot, request) => {
+      const scaffold = () => request.movements.scaffold;
+      assert.notEqual(scaffold(), null);
+      scanSameNeed(harness, request);
+      carry(harness, "cobblestone", 2);
+      assert.equal(scaffold(), null);
+      harness.world.setCell(new Vec3(2, 66, 0), "lava");
+      assert.equal(request.canMine(harness.bot.blockAt(new Vec3(1, 66, 0))!).kind, "prohibited");
+      carry(harness, "dirt", 1);
+      assert.equal(scaffold()?.itemType, harness.bot.registry.itemsByName.dirt!.id);
+      assert.equal(request.canMine(harness.bot.blockAt(new Vec3(1, 66, 0))!).kind, "mineable");
+      return { status: "no_targets", broken: [], reason: null };
+    });
+});
+
 test("same-need collection takes open stone, credits its drop, reserves scaffold and tells the model", async () => {
   const harness = sameNeedHarness({ carried: { wooden_pickaxe: 1, cobblestone: 2 } });
   const perform: MineRun = async (_bot, request) => {
@@ -991,22 +1025,21 @@ test("same-need extras retain range and water admission; an open asked block and
   }
 });
 
-test("same-need gains can fill a substitute partial stack in an otherwise full inventory", async () => {
-  for (const count of [63, 64]) {
-    const harness = sameNeedHarness({ carried: { cobblestone: count, dirt: stoneStacks(34), wooden_pickaxe: 1 } });
+test("a possible substitute cannot provide capacity before admission", async () => {
+  for (const [block, carried] of [
+    ["stone", { cobbled_deepslate: 63, dirt: stoneStacks(35) }],
+    ["deepslate", { cobblestone: 63, dirt: stoneStacks(34), wooden_pickaxe: 1 }],
+    ["deepslate", { cobblestone: 64, dirt: stoneStacks(34), wooden_pickaxe: 1 }],
+  ] as const) {
+    const harness = sameNeedHarness({ carried });
     let entered = false;
-    const perform: MineRun = async (_bot, request) => {
-      entered = true;
-      scanSameNeed(harness, request);
-      request.onBroken?.(new Vec3(9, 78, 0));
-      carry(harness, "cobblestone", 64);
-      return { status: "satisfied", broken: [new Vec3(9, 78, 0)], reason: null };
-    };
     const result = await collectBlock(harness.bot, harness.navigation,
-      parseCollectBlockRequest({ block_name: "deepslate", cave_caution: 1 }), {}, undefined, perform);
-    assert.equal(entered, count === 63);
-    assert.equal(result.status, count === 63 ? "succeeded" : "failed");
-    assert.equal(result.collected.gained, count === 63 ? 1 : 0);
+      parseCollectBlockRequest({ block_name: block, cave_boldness: "steady" }), {}, undefined,
+      async () => { entered = true; return { status: "no_targets", broken: [], reason: null }; });
+    assert.match("error" in result ? result.error : "", /INVENTORY_FULL/u);
+    assert.equal(entered, false);
+    assert.equal(result.status, "failed");
+    assert.equal(result.collected.gained, 0);
   }
 });
 
@@ -1036,6 +1069,9 @@ for (const rate of [20, 10, "stopped"] as const) {
       scanSameNeed(harness, request);
       assert.equal(request.collects("cobblestone"), true);
       assert.equal(request.movements.scaffold, null);
+      harness.world.setCell(new Vec3(2, 66, 0), "lava");
+      assert.equal(request.canMine(harness.bot.blockAt(new Vec3(1, 66, 0))!).kind, "prohibited");
+      harness.world.setCell(new Vec3(2, 66, 0), "air");
       carry(harness, "cobblestone", 2);
       return { status: "satisfied", broken: [], reason: null };
     };

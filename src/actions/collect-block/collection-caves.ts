@@ -29,7 +29,7 @@ export function createCollectionSubstitutes(bot: Bot, request: CollectBlockReque
     (request.caveBoldness !== undefined || (request.caveCaution !== undefined && request.caveCaution > 0));
   const items = new Set(enabled ? asked.flatMap((name) => sameNeedItems(bot.registry, name, request.forItem).items) : []);
   const names = new Set(blocksDropping(bot, items).filter((name) => !options.blockNames.has(name) && items.has(expectedDropName(bot, name))));
-  const protectedItems = new Set([...options.collectable, ...[...names].flatMap((name) => [name, expectedDropName(bot, name)])]);
+  const protectedItems = new Set(options.collectable);
   const originalItems = new Set(options.collectable);
   const stateIds = new Set([...names].flatMap((name) => {
     const block = bot.registry.blocksByName[name]!;
@@ -45,6 +45,8 @@ export function createCollectionSubstitutes(bot: Bot, request: CollectBlockReque
       if (!names.has(block.name)) return;
       options.collectable.add(block.name);
       options.collectable.add(expectedDropName(bot, block.name));
+      protectedItems.add(block.name);
+      protectedItems.add(expectedDropName(bot, block.name));
     },
     additionalTargets(askedTargets: readonly { readonly position: BlockPosition }[], isCave: (position: BlockPosition) => boolean | null) {
       eligible.clear();

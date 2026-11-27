@@ -7,7 +7,7 @@ import type { BlockPosition } from "../../navigation/index.js";
 
 export interface CollectionMovementOptions {
   readonly protectedBlockNames: readonly string[];
-  readonly protectedScaffoldNames: readonly string[];
+  readonly protectedScaffoldNames: readonly string[] | ReadonlySet<string>;
   readonly scaffolding: boolean;
   readonly exactTarget: Vec3 | null;
   readonly matchingStateIds: ReadonlySet<number>;
