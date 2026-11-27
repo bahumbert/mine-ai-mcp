@@ -82,6 +82,14 @@ test("source labels survive a dig and unknown is never counted as open", () => {
   assert.deepEqual([receipt.brokeCave, receipt.brokeOpen, receipt.brokeUnknown], [1, 0, 1]);
 });
 
+test("the receipt counts the labels the attempt kept, not the scan's current classes", () => {
+  const { bot, server } = createFakeBot({ groundY: 70, cells: { "0,64,0": "air", "0,65,0": "air" } });
+  server.setDayTime(1_000);
+  const caves = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }))!;
+  const receipt = caves.receipt([{ x: 9, y: 66, z: 9 }], () => true);
+  assert.deepEqual([receipt.brokeCave, receipt.brokeOpen, receipt.brokeUnknown], [1, 0, 0]);
+});
+
 test("a known cave target receives the numeric caution cost", () => {
   const { bot, server, inventory } = createFakeBot({ groundY: 70, cells: { "0,64,0": "air", "0,65,0": "air" } });
   server.setDayTime(1_000);

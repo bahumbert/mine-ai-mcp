@@ -32,7 +32,9 @@ import { defineAction, type ActionContext } from "../action.js";
 import { watchForStall } from "../stall-watch.js";
 import { blockMatchesSelector, expectedDropName, inventoryCounts, inventoryGains, selectorKnown, unknownSelectorStop } from "./collection-facts.js";
 import { createCollectionMovements } from "./collection-movements.js";
-import { caveCollectionLines, createCollectionCaves, createCollectionSubstitutes } from "./collection-caves.js";
+import {
+  caveCollectionLines, createCollectionCaves, createCollectionSubstitutes, finishCollectionCaveRun, recordCollectionBreak, type CollectionCaves,
+} from "./collection-caves.js";
 import {
   cellLabel,
   COLLECT_STALL_TICKS,
@@ -98,6 +100,8 @@ export function breakBudget(requested: number, chance: number, cap: number | nul
 
 function collectionMovements(bot: Bot, request: CollectBlockRequest, target: CollectionTarget, substitutes: ReturnType<typeof createCollectionSubstitutes>) {
   return createCollectionMovements(bot, {
+    // Matching blocks are deliberately not protected from breaking: mining is pathing, so the route breaks the target to arrive
+    // and extra breaks are priced by `breakPenalty` and counted by the mine process, not forbidden. (2026-11-27)
     protectedBlockNames: [],
     // What the run is collecting must not be spent building scaffold to reach
     // the rest of it.
@@ -259,48 +263,15 @@ function showTargets(pursued: () => readonly MineTarget[], signal: AbortSignal):
   }, signal);
 }
 
-type CollectionCaves = ReturnType<typeof createCollectionCaves>;
-
-/** Count every physical break while freezing each cell's first observed class for the attempt. */
-function recordCollectionBreak(attempt: CollectionAttempt, caves: CollectionCaves, position: MineResult["broken"][number]): void {
-  const key = cellLabel(position);
-  if (!attempt.brokenClasses.has(key)) attempt.brokenClasses.set(key, caves?.classOf(position) ?? null);
-  attempt.broken.push({ ...position });
-}
-
-/** Finalize interrupted runs, credit each cell only once, and retain the maximum scan's witness. */
-function finishCaveRun(attempt: CollectionAttempt, caves: CollectionCaves, firstBreak: number): void {
-  if (!caves) return;
-  const receipt = caves.receipt(attempt.broken.slice(firstBreak));
-  const priorCells = new Set(attempt.broken.slice(0, firstBreak).map(cellLabel));
-  const labels = [...new Set(attempt.broken.slice(firstBreak).map(cellLabel))]
-    .filter((key) => !priorCells.has(key)).map((key) => attempt.brokenClasses.get(key));
-  receipt.brokeCave = labels.filter((label) => label === true).length;
-  receipt.brokeOpen = labels.filter((label) => label === false).length;
-  receipt.brokeUnknown = labels.filter((label) => label == null).length;
-  const before = attempt.caves;
-  const witness = before && before.passedOverCave >= receipt.passedOverCave ? before : receipt;
-  attempt.caves = {
-    ...receipt,
-    brokeCave: (before?.brokeCave ?? 0) + receipt.brokeCave,
-    brokeOpen: (before?.brokeOpen ?? 0) + receipt.brokeOpen,
-    brokeUnknown: (before?.brokeUnknown ?? 0) + receipt.brokeUnknown,
-    openInReach: (before?.openInReach ?? false) || receipt.openInReach,
-    caveInReach: (before?.caveInReach ?? false) || receipt.caveInReach,
-    passedOverCave: witness.passedOverCave,
-    passedOverNearest: witness.passedOverNearest,
-    sameNeed: attempt.substitutes.evidence(inventoryGains(attempt.bot, attempt.inventoryBefore, attempt.target.itemNames)),
-    runs: [...(before?.runs ?? []), ...(attempt.broken.length > firstBreak ? [receipt] : [])],
-  };
-}
-
 /** Every invocation rebuilds its reader and exposure while the attempt retains breaks and finalized receipts. */
 async function runCollection(attempt: CollectionAttempt, context: ActionContext): Promise<CollectBlockResult> {
   const caves = createCollectionCaves(attempt.bot, attempt.request, attempt.substitutes);
   const firstBreak = attempt.broken.length;
   let result: CollectBlockResult;
   try { result = await continueCollection(attempt, context, caves); }
-  finally { finishCaveRun(attempt, caves, firstBreak); }
+  finally {
+    finishCollectionCaveRun(attempt, caves, firstBreak, attempt.substitutes.evidence(inventoryGains(attempt.bot, attempt.inventoryBefore, attempt.target.itemNames)));
+  }
   if (!attempt.caves) return result;
   const brokenAt = result.collected.brokenAt.map((cell) => {
     const cave = attempt.brokenClasses.get(cellLabel(cell));

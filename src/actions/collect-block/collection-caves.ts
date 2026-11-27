@@ -130,14 +130,49 @@ export function createCollectionCaves(bot: Bot, request: CollectBlockRequest, su
     targetCost, onScan,
     additionalTargets: (asked: readonly { readonly position: BlockPosition }[]) => reason === null ? substitutes?.additionalTargets(asked, classify) ?? [] : [],
     classOf: (position: BlockPosition): boolean | null => classes.get(key(position)) ?? null,
-    receipt: (broken: readonly BlockPosition[]): Receipt => {
-      const labels = broken.map((position) => classes.get(key(position)) ?? null);
+    /** Counts the given cells by the label `labelOf` gives them (the attempt's first-seen class; the scan's current one by default). */
+    receipt: (broken: readonly BlockPosition[], labelOf: (position: BlockPosition) => boolean | null = (position) => classes.get(key(position)) ?? null): Receipt => {
+      const labels = broken.map(labelOf);
       return { ...figures, weighed: reason === null, notWeighed: reason,
         brokeCave: labels.filter((label) => label === true).length,
         brokeOpen: labels.filter((label) => label === false).length,
         brokeUnknown: labels.filter((label) => label === null).length,
         openInReach, caveInReach, passedOverCave, passedOverNearest };
     },
+  };
+}
+
+/** The cave fields of a collection attempt: its breaks and the first class seen for each cell, and the receipts so far. */
+export type CaveRun = { broken: BlockPosition[]; brokenClasses: Map<string, boolean | null>; caves?: CollectCaves };
+export type CollectionCaves = ReturnType<typeof createCollectionCaves>;
+
+/** Count every physical break while freezing each cell's first observed class for the attempt. */
+export function recordCollectionBreak(run: CaveRun, caves: CollectionCaves, position: BlockPosition): void {
+  const key = cellLabel(position);
+  if (!run.brokenClasses.has(key)) run.brokenClasses.set(key, caves?.classOf(position) ?? null);
+  run.broken.push({ ...position });
+}
+
+/** Finalize interrupted runs, credit each cell only once, and retain the maximum scan's witness. */
+export function finishCollectionCaveRun(run: CaveRun, caves: CollectionCaves, firstBreak: number, sameNeed: CollectCaves["sameNeed"]): void {
+  if (!caves) return;
+  const priorCells = new Set(run.broken.slice(0, firstBreak).map(cellLabel));
+  const newCells = [...new Map(run.broken.slice(firstBreak).map((position) => [cellLabel(position), position] as const)).entries()]
+    .filter(([key]) => !priorCells.has(key)).map(([, position]) => position);
+  const receipt = caves.receipt(newCells, (position) => run.brokenClasses.get(cellLabel(position)) ?? null);
+  const before = run.caves;
+  const witness = before && before.passedOverCave >= receipt.passedOverCave ? before : receipt;
+  run.caves = {
+    ...receipt,
+    brokeCave: (before?.brokeCave ?? 0) + receipt.brokeCave,
+    brokeOpen: (before?.brokeOpen ?? 0) + receipt.brokeOpen,
+    brokeUnknown: (before?.brokeUnknown ?? 0) + receipt.brokeUnknown,
+    openInReach: (before?.openInReach ?? false) || receipt.openInReach,
+    caveInReach: (before?.caveInReach ?? false) || receipt.caveInReach,
+    passedOverCave: witness.passedOverCave,
+    passedOverNearest: witness.passedOverNearest,
+    sameNeed,
+    runs: [...(before?.runs ?? []), ...(run.broken.length > firstBreak ? [receipt] : [])],
   };
 }
 
