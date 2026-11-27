@@ -4,6 +4,7 @@
  * and reads in its own lane (plan 2026-10-23-shared-scenario-server T3).
  */
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -15,6 +16,10 @@ import { observeLiveSituation } from "../../../src/actions/view-status/view-stat
 import { createFakeBot, createFakeClock } from "../../../src/test-support/fake-bot/index.ts";
 import { DEFAULT_SURVIVAL_POLICY } from "../../../src/survival/policy/contract.ts";
 import { temporaryBotData } from "../../../src/test-support/bot-data.ts";
+import { SurvivalPolicyState } from "../../../src/survival/state/survival-policy.ts";
+import { policyEditSchema } from "../../../src/survival/policy/contract.ts";
+import { listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
+import { run as stanceSurvivesDeath } from "./stance-survives-death.ts";
 import { ZERO_ARENA, arenaActionInput, arenaFrame, type ArenaFrame } from "../arena/frame.ts";
 import type { ScenarioContext, ScenarioRun } from "../scenario.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
@@ -25,7 +30,7 @@ const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), ".
 const SIDEWAYS = arenaFrame({ x: 64, z: 1536 });
 /** Physical waits have their own tests (boat cancellation) or real-server scenario (cleanup preemption); coordinates use arenaPoint. */
 // poured-column-witness.test.ts: "framed once and initial body snapshot survives movement" owns its offset proof.
-const OWN_TEST = new Set(["cancel-mid-ride.ts", "cancel-after-get-off.ts", "life-saving-cleanup.ts", "lava-pool-region.ts", "hostile-boat.ts", "combat-margin.ts", "zombie-hit-formula.ts", "pacing-target.ts", "mining-body-edge.ts", "poured-column-witness.ts"]);
+const OWN_TEST = new Set(["cancel-mid-ride.ts", "cancel-after-get-off.ts", "life-saving-cleanup.ts", "lava-pool-region.ts", "hostile-boat.ts", "combat-margin.ts", "zombie-hit-formula.ts", "pacing-target.ts", "mining-body-edge.ts", "poured-column-witness.ts", "stance-survives-death.ts"]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */
 const RESUME_FIXTURE = new Set(["scenarios/combat/evade-stationary-shooter-detour.yaml", "scenarios/combat/evade-stationary-shooter-no-cover.yaml"]);
 /** Wall-clock waits of a driver's params, cut to nothing: the census reads what the driver asks, not how long it waits. */
@@ -66,6 +71,111 @@ const POLICY_SNAPSHOT = {
   revision: "r1", defaults: DEFAULT_SURVIVAL_POLICY, effective: DEFAULT_SURVIVAL_POLICY, overrides: [], encounter: null,
   response: null, settling: false, lastChange: "", constraint: null,
 };
+
+/** The MCP boundary uses real policy edits; the shared fake supplies the measured death/respawn packets. */
+async function standingDriverFixture(frame: ArenaFrame, ticksPerSecond: number, ending = "kept") {
+  const { client: _launch, ...scenario } = await loadScenario(path.join(MINECRAFT_DIR, "scenarios/combat/stance-survives-death.yaml"));
+  const clock = createFakeClock({ mode: "mocked" });
+  const harness = createFakeBot({ clock, position: new Vec3(...frame.world([0.5, -60, 0.5])),
+    groundY: -61, simulatePhysics: true, server: { ticksPerSecond, startAge: 1_000 } });
+  const { bot } = harness;
+  const policy = new SurvivalPolicyState(bot, clock.now);
+  const cancellation = new AbortController();
+  const calls: Recorded[] = [];
+  const added = listenersAddedSince(bot), clientAdded = listenersAddedSince(bot._client);
+  const reset = () => { void (ending === "lost" ? policy.reset("Old reset") : policy.resetForNewLife("New life")); };
+  bot.on("death", reset);
+  bot.chat = (command) => {
+    if (command.startsWith("/effect give")) {
+      if (ending === "stopped") harness.server.stop();
+      else if (ending === "abort_respawn") clock.after(0, () => cancellation.abort(new Error("Driver cancelled during respawn")));
+      else if (ending === "no_respawn") return;
+      else harness.combat.setHealth(0);
+    }
+    if (command.startsWith("/tellraw @s ")) {
+      if (ending === "no_reply") return;
+      if (ending === "abort_reply") { clock.after(0, () => cancellation.abort(new Error("Driver cancelled during arrival"))); return; }
+      const payload = JSON.parse(command.slice("/tellraw @s ".length));
+      const { x, y, z } = bot.entity.position;
+      bot.emit("messagestr", `${payload.text}1 ${bot.time.age} [${x}d, ${y}d, ${z}d]`, "system", {} as never);
+    }
+  };
+  const context = { ...scenarioTestContext({ bot, arena: frame, scenario: scenarioDefinitionSchema.parse(scenario),
+    call: async (action, input) => {
+      calls.push({ action, input });
+      if (action === "set_survival_policy") await policy.edit(policyEditSchema.parse(input));
+      if (action === "navigate") bot.entity.position.set(Number(input.x) + 0.5, Number(input.y), Number(input.z) + 0.5);
+      return { action, durationMs: 0, result: { status: "succeeded" }, summary: action,
+        survivalPolicy: ending === "missing" ? undefined : policy.snapshot() };
+    } }), signal: cancellation.signal };
+  return { clock, bot, server: harness.server, calls, context, clean: () => {
+    bot.off("death", reset);
+    for (const event of ["death", "spawn", "messagestr"]) assert.equal(added(event), 0, event);
+    assert.equal(clientAdded("death_combat_event"), 0);
+    assert.equal(getEventListeners(cancellation.signal, "abort").length, 0, "no cancelled observation listener remains");
+  } };
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  for (const frame of [arenaFrame(ZERO_ARENA), SIDEWAYS]) test(`standing stance driver navigates after respawn in frame ${frame.offset.x},${frame.offset.z} (${ticksPerSecond} tps)`, async () => {
+    const fixture = await standingDriverFixture(frame, ticksPerSecond);
+    using _timers = fixture.clock.install();
+    try {
+      const result = await fixture.clock.settle(stanceSurvivesDeath(fixture.context), 10_000);
+      assert.equal(result.status, "succeeded", result.detail ?? result.status);
+      assert.deepEqual(fixture.calls.find(({ action }) => action === "navigate")?.input,
+        { x: 4 + frame.offset.x, y: -60, z: frame.offset.z, range: 0, dig: false, scaffold: false });
+      assert.ok(fixture.server.gameTime > 1_000, "the server advanced through respawn even before its next time packet");
+      assert.ok(fixture.bot.time.age <= fixture.server.gameTime);
+      fixture.clean();
+      const timers = fixture.clock.pendingTimers(), globals = fixture.clock.pendingGlobalTimers();
+      await fixture.clock.advance(31_000, 1_000);
+      assert.equal(fixture.clock.pendingTimers(), timers);
+      assert.equal(fixture.clock.pendingGlobalTimers(), globals);
+    } finally { fixture.clean(); }
+  });
+
+  for (const ending of ["lost", "stopped", "missing"]) test(`standing stance driver rejects ${ending} evidence before navigation (${ticksPerSecond} tps)`, async () => {
+    const fixture = await standingDriverFixture(SIDEWAYS, ticksPerSecond, ending);
+    using _timers = fixture.clock.install();
+    try {
+      await assert.rejects(fixture.clock.settle(stanceSurvivesDeath(fixture.context), 31_000),
+        ending === "lost" ? /standing critical_health survives death/ : ending === "stopped" ? /death\/respawn was not observed: stalled/ : /expected object/);
+      assert.equal(fixture.calls.some(({ action }) => action === "navigate"), false);
+      if (ending === "stopped") assert.equal(fixture.bot.time.age, 1_000, "the stopped server's age never moved");
+      fixture.clean();
+      await fixture.clock.advance(31_000, 1_000);
+      fixture.clean();
+    } finally { fixture.clean(); }
+  });
+
+  for (const ending of ["abort_respawn", "no_respawn", "abort_reply", "no_reply"]) test(`standing stance driver releases ${ending} observation (${ticksPerSecond} tps)`, async () => {
+    const fixture = await standingDriverFixture(SIDEWAYS, ticksPerSecond, ending);
+    using _timers = fixture.clock.install();
+    let settlements = 0;
+    const pending = stanceSurvivesDeath(fixture.context).finally(() => { settlements++; });
+    try {
+      await assert.rejects(fixture.clock.settle(pending, 31_000), ending.startsWith("abort")
+        ? /Driver cancelled during/ : ending === "no_respawn" ? /death\/respawn was not observed: moved/ : /resume probe stance_arrival: moved/);
+      assert.equal(settlements, 1);
+      const navigations = fixture.calls.filter(({ action }) => action === "navigate").length;
+      assert.equal(navigations, ending.endsWith("reply") ? 1 : 0);
+      if (ending === "no_respawn") assert.equal(fixture.bot.time.age, 1_220, "the moving server exhausted the 200-tick budget plus packet margin");
+      if (ending === "no_reply") assert.ok(fixture.bot.time.age >= 1_040, "the final answer wait exhausted server ticks");
+      fixture.clean();
+      assert.equal(fixture.clock.pendingGlobalTimers(), 0);
+      assert.equal(fixture.clock.pendingTimers(), 0);
+      const age = fixture.bot.time.age;
+      await fixture.clock.advance(31_000, 1_000);
+      assert.ok(fixture.bot.time.age > age, "the server kept running beyond the retired observation bound");
+      assert.equal(settlements, 1, "a retired wait cannot settle again");
+      assert.equal(fixture.calls.filter(({ action }) => action === "navigate").length, navigations, "failed observation cannot navigate later");
+      fixture.clean();
+      assert.equal(fixture.clock.pendingGlobalTimers(), 0);
+      assert.equal(fixture.clock.pendingTimers(), 0);
+    } finally { fixture.clean(); }
+  });
+}
 
 /** A smelt that made what the scenario asks for, so `smelt-then-navigate` goes on to its navigate. */
 function smeltedResult(produced: unknown): ActionResult {

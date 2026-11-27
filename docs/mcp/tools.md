@@ -57,8 +57,10 @@ restores every default. `expected_revision` comes from `survivalPolicy` in any
 reply, and every edit carries a `reason` in the model's own words, kept beside
 the override and in the policy's history. Lifetimes are the connected
 `session`, the named active `encounter`, an `until` health or carried-item
-condition, or `for` a fixed duration. Death, dimension change and disconnect
-restore defaults; normal actions never touch overrides.
+condition, `for` a fixed duration, or `standing`. Standing overrides survive
+death and dimension changes until the model changes, clears or resets them,
+or the bot disconnects. Death and dimension change clear every other lifetime
+and end the encounter; normal actions never touch overrides.
 
 Changing policy awaits affected physical cleanup. Prohibiting hiding releases
 its hold but leaves the shelter in place. Other permitted defence can continue;

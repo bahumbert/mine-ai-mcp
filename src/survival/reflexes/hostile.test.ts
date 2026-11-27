@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { z } from "zod";
@@ -14,7 +15,7 @@ import { cellsWithin, createNavigationRuntime, obstaclesOf, worldViewRaycaster, 
 import { ActionRunner, type ActionRunnerOptions } from "../../session/action-runner.js";
 import { BodyAbort } from "../../session/abort.js";
 import { attackedIds, createTestCombatController, engagingCombat } from "../../test-support/combat.js";
-import { type FakeBot, type FakeBotOptions, type FakeCell, type FakeEntitySpec, createFakeBot, createFakeClock, flush, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { type FakeBot, type FakeBotOptions, type FakeCell, type FakeEntitySpec, createFakeBot, createFakeClock, flush, itemOf, listenersAddedSince, NEW_LIFE_SETTLE_MS } from "../../test-support/fake-bot/index.js";
 import { watch } from "../../test-support/pending.js";
 import { observation } from "../../test-support/navigation.js";
 import { exactBlockGoal } from "../../navigation/goals/index.js";
@@ -1334,6 +1335,8 @@ for (const ticksPerSecond of [20, 10]) {
     using _clock = fixture.clock.install();
     const assertListeners = watchJourneyListeners(fixture);
     const timers = fixture.clock.pendingGlobalTimers();
+    await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+      changes: { combat: { bow: false } }, lifetime: { kind: "standing" }, reason: "Keep the held journey's stance" });
     const { pending, state } = await fixture.start();
     fixture.finishEvade();
     await flush();
@@ -1350,6 +1353,7 @@ for (const ticksPerSecond of [20, 10]) {
       assert.equal(output.result.status, "succeeded");
       assert.equal(fixture.attempts(), 2);
       assert.equal(fixture.runner.request(), null);
+      assert.equal(fixture.controller.policy.combat.bow, false, "a held journey keeps its standing stance across dimensions");
       assert.equal(fixture.clock.pendingGlobalTimers(), timers);
       fixture.entities.remove(7);
       const next = await fixture.clock.settle(fixture.runner.run(fixture.action, {}), 1_000);
@@ -2409,6 +2413,54 @@ test("a cancelled escape preserves its attack and kill evidence when navigation 
   }
 });
 
+for (const ticksPerSecond of [20, 10]) for (const reset of ["death", "dimension"] as const) {
+  for (const sessionChange of [false, true]) test(`a ${reset} ${sessionChange ? "reconciles changed session combat" : "adds no cancellation for unchanged standing combat"} during a response (${ticksPerSecond} tps)`, async () => {
+    let started = false, cleanups = 0;
+    const cancellations: unknown[] = [];
+    const fixture = reflexFixture(async (id, signal) => {
+      started = true;
+      const listeners = getEventListeners(signal, "abort").length;
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      signal.addEventListener("abort", release, { once: true });
+      try { await pending; return { ...died(id), kind: "cancelled" as const }; }
+      finally { signal.removeEventListener("abort", release); cleanups++; assert.equal(getEventListeners(signal, "abort").length, listeners); }
+    }, undefined, { clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond, startAge: 1_000 }, entities: { 7: hostile("zombie", 2) } });
+    using _clock = fixture.clock.install();
+    const assertClean = watchStalledCleanup(fixture);
+    const policy = fixture.controller.policy;
+    const cancel = fixture.driver.cancel.bind(fixture.driver);
+    fixture.driver.cancel = (name, reason) => { if (reason instanceof BodyAbort && reason.detail.kind === "policy_changed") cancellations.push(reason.detail); return cancel(name, reason); };
+    try {
+      await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
+        changes: { combat: { critical_health: 12 } }, lifetime: { kind: "standing" }, reason: "Keep my stance" });
+      if (sessionChange) await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
+        changes: { combat: { shield: false, hide: "never" } }, lifetime: { kind: "session" }, reason: "No shield or hiding this life" });
+      fixture.tick();
+      await fixture.clock.settle((async () => { while (!started) await fixture.clock.sleep(25); })(), 1_000);
+      const revision = policy.snapshot().revision;
+      fixture.bot.emit("game");
+      assert.equal(policy.snapshot().revision, revision, "the same dimension is not a new life");
+      fixture.entities.remove(7);
+      const respawnReady = reset === "death" ? new Promise<void>(resolve => fixture.bot.once("forcedMove", () => resolve())) : Promise.resolve();
+      if (reset === "death") fixture.combat.setHealth(0);
+      else { fixture.bot.game.dimension = "the_nether"; fixture.bot.emit("game"); }
+      await fixture.clock.settle((async () => { while (policy.settling || fixture.runner.status().busy || fixture.bot.health === 0) await fixture.clock.sleep(25); })(), 1_000);
+      await fixture.clock.settle(respawnReady, NEW_LIFE_SETTLE_MS);
+      assert.equal(cancellations.length, sessionChange ? 1 : 0, "only changed response permissions add a policy_changed cancellation");
+      assert.equal(policy.combat.critical_health, 12);
+      assert.equal(policy.combat.hide, policy.snapshot().defaults.combat.hide);
+      assert.deepEqual(policy.snapshot().overrides.map(({ path, lifetime }) => [path, lifetime.kind]), [["combat.critical_health", "standing"]]);
+      if (sessionChange) assert.notEqual(policy.snapshot().revision, revision);
+      assert.equal(cleanups, 1);
+      assert.equal(fixture.recorded().length, 1);
+      assert.equal((await fixture.clock.settle(fixture.runner.run(walkRequest(fixture.navigation, { count: 0 }, "navigate"), {}), 1_000)).result.status, "succeeded");
+      await assertClean();
+      assert.equal(cleanups, 1);
+    } finally { await fixture.clock.settle(fixture.observer.close(), 1_000); fixture.data.close(); }
+  });
+}
+
 for (const reset of ["death", "dimension"] as const) {
   test(reset === "death" ? "a death during a response records no chain into the next life"
     : "a dimension change during a response starts a new chain", async () => {
@@ -3254,15 +3306,14 @@ for (const ticksPerSecond of [20, 10]) {
     assert.deepEqual(scenario.held().map((owed) => [owed.threatId, owed.requestId, owed.safeRange]), [[7, scenario.request.id, 36]]);
   });
 
-  for (const ending of ["death", "dimension change"])
-    test(`a late finalize after a ${ending} creates no obligation (${ticksPerSecond} tps)`, async () => {
-      await using scenario = await coverFinalize(ticksPerSecond);
-      using _clock = scenario.fixture.clock.install();
-      // Both end the life the response began in: the reflex's reset moves the chains' generation (`watchHostilePolicy`).
-      scenario.scene.chains.clear();
-      recordCoverObligations(scenario.scene, scenario.capture, scenario.settlement);
-      assert.deepEqual(scenario.held(), [], "the old life's settlement, otherwise eligible, left nothing for its own life or request");
-    });
+  test(`a late finalize from a retired life creates no obligation (${ticksPerSecond} tps)`, async () => {
+    await using scenario = await coverFinalize(ticksPerSecond);
+    using _clock = scenario.fixture.clock.install();
+    // Death and dimension changes both retire this generation (`watchHostilePolicy`).
+    scenario.scene.chains.clear();
+    recordCoverObligations(scenario.scene, scenario.capture, scenario.settlement);
+    assert.deepEqual(scenario.held(), [], "the old life's settlement, otherwise eligible, left nothing for its own life or request");
+  });
 
   test(`a finalize captured for another request creates no obligation (${ticksPerSecond} tps)`, async () => {
     await using scenario = await coverFinalize(ticksPerSecond);
