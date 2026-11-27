@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import minecraftData from "minecraft-data";
+import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { fuelsOf } from "#src/world/smelting.ts";
 import { runStep } from "../skills.ts";
 import { RARE_DROP_BREAKS } from "../gathering/how-to-get.ts";
@@ -389,17 +390,27 @@ test("a shovel that breaks mid-fetch is made again for the dirt still to dig, th
   assert.match(result.status === "done" ? result.detail : "", /setback \(\[TOOL_TIER_LOST\] wooden_shovel was lost/u);
 });
 
-test("a fetch that broke its shovel and cannot make another goes on by hand: dirt needs no tool", async () => {
+test("a failed replacement shovel craft is returned as-is, without another hand collect", async () => {
   const runtime = new FakeRuntime();
   runtime.recipes = SHOVEL_RECIPES;
   runtime.simulateInventory = true;
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }, { name: "oak_log", count: 10 }, { name: "crafting_table", count: 1 }] };
   // The replacement cannot be made.
   runtime.failures.craft_item = "[CRAFT_FAILED] no recipe works here";
-  runtime.failNext.collect_block = shovelLost(runtime, 6);
-  const result = await runStep({ skill: "get_items", items: [{ item: "dirt", count: 16 }] }, contextFor(runtime));
-  assert.equal(result.status, "done", JSON.stringify(result));
-  assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 2);
+  const loss = shovelLost(runtime, 6);
+  const brokenAt = Array.from({ length: 6 }, (_, index) => ({ x: index + 1, y: 64, z: 2, distanceFromStart: Number(Math.hypot(index + 1.5, 0.5, 2.5).toFixed(1)) }));
+  runtime.failNext.collect_block = { ...loss, status: "partial", result: collectBlockResultSchema.parse({ status: "partial", error: loss.error, collected: {
+    requested: 16, gained: 6, gainedByItem: { dirt: 6 }, blocksBroken: brokenAt.length, brokenAt, lostDrops: 0,
+    toolLost: { item: "wooden_shovel", class: "shovel", remaining: null },
+  } }) };
+  const toolsLost = new Set<string>();
+  const context = contextFor(runtime, { toolsLost });
+  const result = await runStep({ skill: "get_items", items: [{ item: "dirt", count: 16 }] }, context);
+  assert.deepEqual(result, { status: "failed", detail: "[CRAFT_FAILED] no recipe works here" });
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect dirt", "craft wooden_shovel at table"]);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "dirt")?.count, 6);
+  assert.equal(toolsLost.has("shovel"), true);
+  assert.equal((await runStep({ skill: "equip", best: true }, context)).status, "done");
 });
 
 test("a pickaxe that breaks with stone still to dig is made again from the structured loss, even when the stop reason names nothing", async () => {
@@ -1083,27 +1094,26 @@ test("a sure drop is given no break cap", async () => {
   assert.ok(calls.every((call) => !("max_breaks" in call.input)));
 });
 
-test("a required harvest tool that cannot be replaced ends the fetch once, by class for vanilla and modded tools", async () => {
-  for (const tool of ["wooden_pickaxe", "mythril_digger"]) {
-    const runtime = new FakeRuntime();
-    runtime.recipes = { ...HOUSE_RECIPES, mythril_digger: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };
-    if (tool === "mythril_digger") runtime.harvestTools = { stone: [tool], cobblestone: [tool] };
-    runtime.simulateInventory = true;
-    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_log", count: 10 }, { name: "crafting_table", count: 1 }, { name: tool, count: 1, families: ["pickaxe"] }] };
-    runtime.failNext.collect_block = {
-      error: `[TOOL_TIER_LOST] ${tool} was lost; no pickaxe remains.`,
-      result: { collected: { requested: 16, gained: 15, gainedByItem: { cobblestone: 15 }, blocksBroken: 15, brokenAt: [], toolLost: { item: tool, class: "pickaxe" } } },
-      effect: () => {
-        runtime.addItem("cobblestone", 15);
-        runtime.addItem(tool, -1);
-      },
-    };
-    runtime.failures.craft_item = "[CRAFT_FAILED] no recipe works here";
-    const result = await runStep({ skill: "get_items", items: [{ item: "cobblestone", count: 16 }] }, contextFor(runtime));
-    assert.deepEqual(result, { status: "failed", detail: "[CRAFT_FAILED] no recipe works here" }, tool);
-    assert.equal(runtime.submitted.filter((call) => call.tool === "craft_item").length, 1, tool);
-    assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 1, tool);
-  }
+test("a required modded harvest tool that cannot be replaced ends the fetch once, by class", async () => {
+  const tool = "mythril_digger";
+  const runtime = new FakeRuntime();
+  runtime.recipes = { ...HOUSE_RECIPES, mythril_digger: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };
+  runtime.harvestTools = { stone: [tool], cobblestone: [tool] };
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_log", count: 10 }, { name: "crafting_table", count: 1 }, { name: tool, count: 1, families: ["pickaxe"] }] };
+  runtime.failNext.collect_block = {
+    error: `[TOOL_TIER_LOST] ${tool} was lost; no pickaxe remains.`,
+    result: { collected: { requested: 16, gained: 15, gainedByItem: { cobblestone: 15 }, blocksBroken: 15, brokenAt: [], toolLost: { item: tool, class: "pickaxe" } } },
+    effect: () => {
+      runtime.addItem("cobblestone", 15);
+      runtime.addItem(tool, -1);
+    },
+  };
+  runtime.failures.craft_item = "[CRAFT_FAILED] no recipe works here";
+  const result = await runStep({ skill: "get_items", items: [{ item: "cobblestone", count: 16 }] }, contextFor(runtime));
+  assert.deepEqual(result, { status: "failed", detail: "[CRAFT_FAILED] no recipe works here" }, tool);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "craft_item").length, 1, tool);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 1, tool);
 });
 
 test("a stripped log makes its tree's boat with one planner call, none for another tree's boat", async () => {

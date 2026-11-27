@@ -41,6 +41,7 @@ export async function act(context: Pick<GatherContext, "runtime" | "body" | "sig
   let outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
   for (const loss of lostTools(outcome.result)) {
     knowledge?.lost.add(loss.class);
+    knowledge?.lostItems.set(loss.class, loss.item);
     knowledge?.losses.set(loss.class, (knowledge.losses.get(loss.class) ?? 0) + 1);
   }
   if (context.signal.aborted) return { status: "stopped" };

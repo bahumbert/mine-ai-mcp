@@ -35,6 +35,8 @@ export interface Round {
   readonly toolFirst: string | null;
   /** The tool class (`pickaxe`...) of {@link toolFirst} as the game data names it for the block it opens (a lost class is `knowledge.lost`'s); null when none. */
   readonly toolFirstKind: string | null;
+  /** A lost class still needed, replaced only from carried materials; null when none needs replacing. */
+  readonly replacement: { readonly kind: string; readonly tool: string | null; readonly need: readonly ItemCount[]; readonly required: boolean; readonly candidate: string | null } | null;
   readonly craft: readonly ItemCount[];
   readonly smelt: readonly SmeltJob[];
 }
@@ -113,13 +115,14 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
     if (pass > 0 && tally.jobs.size >= tally.smelts.size && craftedSeen === signature(tally.crafted) && toolsSeen === tools.join(",")) break;
     craftedSeen = signature(tally.crafted);
     toolsSeen = tools.join(",");
-    const leafProblem = await addCraftLeaves(tally, inventory, tools);
+    const leafProblem = await addCraftLeaves(tally, inventory, missingToolList.filter(({ kind }) => kind === null || !knowledge.lost.has(kind)).map(({ item }) => item));
     if (leafProblem !== null) return leafProblem;
   }
   for (const [block, count] of tally.leaves) tally.collect.set(block, (tally.collect.get(block) ?? 0) + count);
   for (const [item, { mob, count }] of tally.huntedLeaves) tally.hunt.set(item, { mob, count: (tally.hunt.get(item)?.count ?? 0) + count });
   const toolFirst = await chooseTool(runtime, tools);
   const toolFirstKind = missingToolList.find(({ item }) => item === toolFirst)?.kind ?? null;
+  const replacement = await chooseReplacement(runtime, [...tally.collect.keys(), ...(furnaceNeedsTool ? [FURNACE] : [])], inventory, knowledge);
   // A placed table she would walk to is used instead of making one (live 2026-10-07: a table was crafted, and lost,
   // beside one already standing).
   const tableFirst = (toolFirst !== null || tally.crafted.size > 0) && carried(inventory, TABLE.item) === 0
@@ -130,9 +133,44 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
     tableFirst,
     toolFirst,
     toolFirstKind,
+    replacement,
     craft: [...tally.crafted].map(([item, count]) => ({ item, count })),
     smelt: [...tally.jobs.values()],
   };
+}
+
+/** A carried tool meeting every remaining harvest requirement, else a replacement made from carried stock only. */
+async function chooseReplacement(runtime: BotRuntime, blocks: readonly string[], inventory: Stacks, knowledge: Knowledge): Promise<Round["replacement"]> {
+  for (const kind of knowledge.lost) {
+    const needed = blocks.filter((block) => knowledge.toolClass.get(block) === kind);
+    if (needed.length === 0) continue;
+    const candidates = replacementCandidates(needed, kind, knowledge);
+    const needsHarvestTool = needed.some((block) => knowledge.harvest.get(block) != null);
+    const suitable = (tool: string) => !needsHarvestTool || candidates.includes(tool);
+    if (inventory.some((stack) => stack.count > 0 && stack.families?.includes(kind) && suitable(stack.name))) {
+      knowledge.lost.delete(kind);
+      knowledge.lostItems.delete(kind);
+      continue;
+    }
+    let need: readonly ItemCount[] = [];
+    for (const [index, tool] of candidates.entries()) {
+      const needs = await runtime.craftingNeeds([{ item: tool, count: 1 }]);
+      if (needs.status === "ready") return { kind, tool, need: [], required: needsHarvestTool, candidate: candidates[0] ?? null };
+      if (index === 0) need = needs.missing;
+    }
+    return { kind, tool: null, need, required: needsHarvestTool, candidate: candidates[0] ?? null };
+  }
+  return null;
+}
+
+/** Cheapest-first tools meeting every harvest list of the lost class, or toolToMake's tiers for hand-diggable blocks. */
+function replacementCandidates(blocks: readonly string[], kind: string, knowledge: Knowledge): readonly string[] {
+  const harvest = blocks.filter((block) => knowledge.toolClass.get(block) === kind).flatMap((block) => {
+    const tools = knowledge.harvest.get(block);
+    return tools == null ? [] : [tools];
+  });
+  return harvest.length > 0 ? harvest[0]!.filter((tool) => harvest.every((tools) => tools.includes(tool)))
+    : [toolToMake(kind, () => 0), toolToMake(kind, () => Infinity)];
 }
 
 /** What one planning of a round has counted so far: blocks to collect, mobs to hunt, crafts, furnace jobs. */

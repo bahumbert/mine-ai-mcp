@@ -25,6 +25,8 @@ export interface Knowledge {
    * is carried yet: a block of that class gets another before it is dug, though it drops by hand (run 13: a shovel).
    */
   readonly lost: Set<string>;
+  /** Latest observed broken item per pending class; inherited objective losses have no invented item. */
+  readonly lostItems: Map<string, string>;
   /** Per tool class, how many times its tool broke in this gathering (a tool that keeps dying ends the step). */
   readonly losses: Map<string, number>;
   /** Per gathered item, the block collect_block breaks for it (game data: cobblestone from stone); null when none drops it. */
@@ -67,7 +69,7 @@ export async function dropSourcesNote(runtime: BotRuntime, item: string): Promis
 
 /** `lost`: the tool classes broken earlier in the objective, shared with the next gathering of it. */
 export function newKnowledge(lost: Set<string> = new Set()): Knowledge {
-  return { craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), lost, losses: new Map(), source: new Map(), mob: new Map(), cropOnly: new Set(), woods: null, rare: new Map() };
+  return { craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), cropOnly: new Set(), woods: null, rare: new Map() };
 }
 
 /** How a player gets an item, as `get_items` would: crafted, smelted, grown on a farm, broken from `block`, or hunted. */

@@ -1,11 +1,13 @@
 // Crafting and smelting at the site's workstations: walking to a placed table or furnace, or setting a carried one down.
+import { z } from "zod";
+import type { ActOutcome } from "../body.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { MOSTLY_WATER } from "../bot-data-sql.ts";
 import type { FoundBlock, ItemCount, Position, BotRuntime } from "../runtime-client.ts";
 import { act } from "./gather-action.ts";
 import type { GatherContext, GatherResult, Spent } from "./gather-materials.ts";
-import { MAX_SMELT, type SmeltJob } from "./plan-round.ts";
-import type { Stacks } from "./stacks.ts";
+import { MAX_SMELT, TABLE, type SmeltJob } from "./plan-round.ts";
+import { carried, type Stacks } from "./stacks.ts";
 
 /** Farther than this from home, the bot walks back before setting its crafting table or furnace down. */
 const HOME_RANGE = 3;
@@ -51,6 +53,33 @@ export async function craftAtHome(context: GatherContext, items: readonly ItemCo
   // because she looked from where the logs were).
   if ((await walkToStation(context, "crafting_table")) !== null) return craft(context, items, purpose, false, spent);
   return withRoomForStation(context, site, () => craft(context, items, purpose, true, spent));
+}
+
+/** Settled craft evidence distinguishes an empty placement refusal from a table placed or crafting already done. */
+const craftProgressSchema = z.object({
+  craft: z.object({ completedSteps: z.number(), craftingTablePlaced: z.unknown().optional() }),
+  workstation: z.unknown().optional(),
+});
+
+/** Replaces a worn tool at the work, returning home only when local placement failed before anything changed. */
+export async function craftReplacement(context: GatherContext, tool: string, purpose: string, site: Site, spent: Spent): Promise<GatherResult> {
+  const items = [{ item: tool, count: 1 }];
+  const { inventory } = await context.runtime.status();
+  const before = carried(inventory, tool);
+  const station = await placedStation(context.runtime, TABLE.item, stationRange(inventory, TABLE.item));
+  if (station !== undefined) {
+    const { x, y, z } = station;
+    const moved = await act(context, "navigate", { x, y, z, range: 2 }, "Walk to the crafting table close by to use it.");
+    if (moved !== null) return moved;
+  }
+  let changed = false;
+  const result = await craft(context, items, purpose, station === undefined, spent, (outcome) => {
+    const progress = craftProgressSchema.safeParse(outcome.result).data;
+    changed = progress !== undefined && (progress.craft.completedSteps > 0 || progress.craft.craftingTablePlaced !== undefined || progress.workstation !== undefined);
+  });
+  if (result.status !== "failed" || !result.detail.includes("[WORKSTATION_PLACEMENT_FAILED]")) return result;
+  if (changed || carried((await context.runtime.status()).inventory, tool) > before) return result;
+  return craftAtHome(context, items, purpose, site, spent);
 }
 
 /**
@@ -131,11 +160,11 @@ export async function placedStation(runtime: BotRuntime, block: string, range: n
 }
 
 /** `withTable`: set the carried crafting table down for this batch and pick it up again. */
-export async function craft(context: GatherContext, items: readonly ItemCount[], purpose: string, withTable: boolean, spent: Spent): Promise<GatherResult> {
+export async function craft(context: GatherContext, items: readonly ItemCount[], purpose: string, withTable: boolean, spent: Spent, observe?: (outcome: ActOutcome) => void): Promise<GatherResult> {
   const input = { items: items.map(({ item, count }) => ({ item_name: item, count })), ...(withTable && { temporary_workstation: true }) };
   const before = (await context.runtime.status()).inventory;
   context.progress?.(`crafting ${describeMaterials(items)} for ${purpose}`);
-  const step = await act(context, "craft_item", input, `Craft ${describeMaterials(items)} for ${purpose}.`);
+  const step = await act(context, "craft_item", input, `Craft ${describeMaterials(items)} for ${purpose}.`, undefined, observe);
   if (step?.status !== "stopped") spent(before, (await context.runtime.status()).inventory);
   return step ?? { status: "done", detail: `crafted ${describeMaterials(items)}` };
 }

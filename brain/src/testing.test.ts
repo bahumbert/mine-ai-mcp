@@ -1,6 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { FakeRuntime } from "./testing.ts";
+
+test("a scripted partial keeps its evidence and runs its effect exactly once", async () => {
+  const runtime = new FakeRuntime();
+  const error = "[TOOL_TIER_LOST] pickaxe lost";
+  const result = { status: "partial", error, collected: { requested: 2, gained: 1, gainedByItem: { cobblestone: 1 }, blocksBroken: 1, brokenAt: [{ x: 0, y: 64, z: 1, distanceFromStart: 1.7 }] } };
+  collectBlockResultSchema.parse(result);
+  let effects = 0;
+  runtime.failNext.collect_block = { status: "partial", error, result, effect: () => { effects += 1; } };
+  const first = await runtime.submit("collect_block", { block_name: "stone", count: 2 });
+  assert.equal(first.state, "settled");
+  if (first.state !== "settled") throw new Error("expected settled partial");
+  assert.equal(first.status, "partial");
+  assert.equal(first.result, result);
+  assert.equal(first.error, "[TOOL_TIER_LOST] pickaxe lost");
+  const second = await runtime.submit("collect_block", { block_name: "stone", count: 1 });
+  assert.equal(second.state === "settled" && second.status, "succeeded");
+  assert.equal(effects, 1);
+});
 
 test("a policy setter keeps the other policy fields (cross-plan level-2 gap 10)", async () => {
   const fake = new FakeRuntime();
