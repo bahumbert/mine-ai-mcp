@@ -12,6 +12,70 @@ import { contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES 
 /** Run 13: Brea's shovel broke while digging dirt; dirt drops by hand, so the fetch went on bare-handed and never asked for another. */
 const SHOVEL_RECIPES = { ...HOUSE_RECIPES, wooden_shovel: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };
 
+function chestplateRuntime(): FakeRuntime {
+  const runtime = new FakeRuntime();
+  // Minecraft 1.21.4 chestplate recipe: eight iron ingots.
+  runtime.recipes = { iron_chestplate: { makes: 1, needs: [{ item: "iron_ingot", count: 8 }] } };
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "iron_helmet", count: 1 }, { name: "iron_ingot", count: 8 }, { name: "crafting_table", count: 1 }], gearBetter: [{ slot: "head", item: "iron_helmet", sourceSlot: 10 }] };
+  runtime.succeedEffects.craft_item = () => { runtime.snapshot = { ...runtime.snapshot, gearBetter: [
+    { slot: "head", item: "iron_helmet", sourceSlot: 10 }, { slot: "torso", item: "iron_chestplate", sourceSlot: 12 },
+  ] }; };
+  return runtime;
+}
+
+test("a fetch wears only gained gear, including after retry or refusal", async () => {
+  for (const mode of ["wear", "refused", "retry", "planks"] as const) {
+    const runtime = mode === "planks" ? new FakeRuntime() : chestplateRuntime();
+    if (mode === "planks") {
+      runtime.simulateInventory = true;
+      runtime.recipes = HOUSE_RECIPES;
+      runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_log", count: 1 }, { name: "iron_chestplate", count: 1 }], gearBetter: [{ slot: "torso", item: "iron_chestplate", sourceSlot: 12 }] };
+    }
+    if (mode === "refused") runtime.failures.equip = "[EQUIP_REJECTED] cannot wear it";
+    if (mode === "retry") runtime.failNext.craft_item = { error: "[TEMPORARY] interrupted" };
+    const step = { skill: "get_items" as const, items: [{ item: mode === "planks" ? "oak_planks" : "iron_chestplate", count: 1 }] };
+    if (mode === "retry") assert.equal((await runStep(step, contextFor(runtime))).status, "failed");
+    const result = await runStep(step, contextFor(runtime));
+    assert.equal(result.status, "done", mode);
+    if (mode !== "planks") assert.match(result.status === "done" ? result.detail : "", mode === "refused" ? /; could not wear iron_chestplate: \[EQUIP_REJECTED\] cannot wear it$/u : /; wore iron_chestplate$/u);
+    assert.deepEqual(runtime.submitted.filter((call) => call.tool === "equip").map((call) => call.input), mode === "planks" ? [] : [{ items: [{ item_name: "iron_chestplate", source_slot: 12 }] }], mode);
+  }
+});
+
+test("a fetch that stays dry or cannot walk back still wears gained gear", async () => {
+  for (const ending of ["dry", "walk-failed"] as const) {
+    const runtime = chestplateRuntime();
+    const effect = runtime.succeedEffects.craft_item!;
+    runtime.succeedEffects.craft_item = (input) => {
+      effect(input);
+      runtime.snapshot = { ...runtime.snapshot, position: { x: 30, y: 64, z: 0 } };
+    };
+    if (ending === "dry") runtime.waterCells.add("0,64,0");
+    else runtime.failures.navigate = "[NO_PATH] cannot walk back";
+    const result = await runStep({ skill: "get_items", items: [{ item: "iron_chestplate", count: 1 }] }, contextFor(runtime));
+    assert.equal(result.status, "done", ending);
+    assert.match(result.status === "done" ? result.detail : "", ending === "dry" ? /stayed on dry land.*; wore iron_chestplate/u : /could not walk back.*; wore iron_chestplate/u);
+    assert.deepEqual(runtime.submitted.filter((call) => call.tool === "equip").map((call) => call.input), [{ items: [{ item_name: "iron_chestplate", source_slot: 12 }] }]);
+  }
+});
+
+test("a house's internal fetch for a replacement tool does not wear it", async () => {
+  const runtime = new FakeRuntime();
+  runtime.recipes = { ...HOUSE_RECIPES, stone_axe: { makes: 1, needs: [{ item: "cobblestone", count: 3 }, { item: "stick", count: 2 }] } };
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [
+    ...SMALL_MEDIEVAL.map((stack) => stack.name === "oak_planks" ? { ...stack, count: stack.count + 3 } : stack),
+    { name: "stone_axe", count: 1 }, { name: "cobblestone", count: 3 }, { name: "stick", count: 2 }, { name: "crafting_table", count: 1 },
+  ] };
+  runtime.succeedEffects.craft_item = () => { runtime.snapshot = { ...runtime.snapshot, gearBetter: [{ slot: "hand", item: "stone_axe", sourceSlot: 12 }] }; };
+  runtime.failNext.build_structure = { error: "[TOOL_TIER_LOST] stone_axe was lost; family: axe; no axe remains.", effect: () => runtime.addItem("stone_axe", -1) };
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building: { unfinished: null } }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.ok(runtime.snapshot.inventory.some(({ name }) => name === "stone_axe"));
+  assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
+});
+
 test("three interruptions by one unmoved zombie end the gathering naming it; the second gathering stops at once; afterwards gathering elsewhere runs", async () => {
   const runtime = new FakeRuntime();
   runtime.simulateInventory = true;

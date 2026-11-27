@@ -2,9 +2,36 @@
 import type { Step } from "../actions.ts";
 import { FETCH_RANGE, notNear } from "../gathering/fetch-farther.ts";
 import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
-import type { ForegroundTool } from "../runtime-client.ts";
+import { carried } from "../gathering/stacks.ts";
+import type { BotSnapshot, ForegroundTool } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { GO_TO_RANGE } from "./positions.ts";
+
+/** Wear only newly gained gear, leaving unrelated carried gear to the model. */
+export async function wearGained(context: SkillContext, before: BotSnapshot, result: SkillResult): Promise<SkillResult> {
+  if (result.status !== "done" || context.signal.aborted) return result;
+  let after: BotSnapshot;
+  try {
+    after = await context.runtime.status();
+  } catch (error) {
+    console.warn("Could not read status after gaining items:", error);
+    return result;
+  }
+  if (context.signal.aborted || after.health <= 0) return result;
+  const gained = (after.gearBetter ?? []).filter(({ item, sourceSlot }) => sourceSlot !== null && carried(after.inventory, item) > carried(before.inventory, item));
+  if (gained.length === 0) return result;
+  const names = gained.map(({ item }) => item).join(", ");
+  let outcome;
+  try {
+    outcome = await context.body.act("equip", { items: gained.map(({ item, sourceSlot }) => ({ item_name: item, source_slot: sourceSlot })) }, "Wear the gear just gained.", { signal: context.signal });
+  } catch (error) {
+    if (context.signal.aborted) return result;
+    return { ...result, detail: `${result.detail}; could not wear ${names}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (context.signal.aborted || outcome.status === "cancelled") return result;
+  const detail = outcome.status === "succeeded" ? `wore ${names}` : `could not wear ${names}: ${outcome.error ?? outcome.status}`;
+  return { ...result, detail: `${result.detail}; ${detail}` };
+}
 
 export async function once(context: SkillContext, tool: ForegroundTool, input: Record<string, unknown>, rationale: string, doneDetail: string, extra?: (result: unknown) => readonly string[]): Promise<SkillResult> {
   const outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
