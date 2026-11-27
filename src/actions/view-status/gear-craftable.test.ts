@@ -29,6 +29,14 @@ test("equal fresh gear is not an improvement", () => {
   assert.equal(gearCraftable(bot).some(({ slot }) => slot === "hand" || slot === "torso"), false);
 });
 
+test("craftable gear beats the slot on its stats, not on wear", () => {
+  // Both worn pieces are used: a fresh copy of the same item must not look better only for its durability.
+  const { bot } = createFakeBot({ slots: { 36: { name: "iron_sword" }, 6: { name: "iron_chestplate" } }, carried: { iron_ingot: 9, stick: 2, crafting_table: 1 } });
+  bot.inventory.slots[36]!.durabilityUsed = 1;
+  bot.inventory.slots[6]!.durabilityUsed = 1;
+  assert.equal(gearCraftable(bot).some(({ slot }) => slot === "hand" || slot === "torso"), false);
+});
+
 test("a worn diamond chestplate gives no torso entry from iron", () => {
   const { bot } = createFakeBot({ slots: { 6: { name: "diamond_chestplate" } }, carried: { iron_ingot: 9 } });
   assert.equal(gearCraftable(bot).some((entry) => entry.slot === "torso"), false);

@@ -33,18 +33,28 @@ function familyIn(index: FamilyIndex, item: Item, slot: GearSlot): ItemFamily | 
  *  toughness, then `compareRank` of its family, then durability left; a piece with no value ranks below every measured
  *  one. Shield: `compareRank("shield")`, then durability left. */
 export function compareGear(index: FamilyIndex, data: GearData, slot: GearSlot, a: Item, b: Item): number {
-  const byDurability = durabilityLeft(b) - durabilityLeft(a);
-  if (slot === "hand") return effectiveMeleeDps(data.attack(b.name)) - effectiveMeleeDps(data.attack(a.name)) || byDurability;
+  return statsOrder(index, data, slot, a, b) || durabilityLeft(b) - durabilityLeft(a);
+}
+
+/** `compareGear` without its durability term: negative when a is better on its stats alone. A worn copy and a fresh one
+ *  of the same item are equal here, so a craft never looks like an improvement only for being new. */
+export function beatsOnStats(index: FamilyIndex, data: GearData, slot: GearSlot, a: Item, b: Item): boolean {
+  return statsOrder(index, data, slot, a, b) < 0;
+}
+
+/** The stats part of `compareGear`'s order (negative when a is better), without the durability tie-break. */
+function statsOrder(index: FamilyIndex, data: GearData, slot: GearSlot, a: Item, b: Item): number {
+  if (slot === "hand") return effectiveMeleeDps(data.attack(b.name)) - effectiveMeleeDps(data.attack(a.name));
   const family = familyIn(index, a, slot) ?? familyIn(index, b, slot);
   const rank = family === undefined ? 0 : index.compareRank(a, b, family);
-  if (slot === "off-hand") return rank || byDurability;
+  if (slot === "off-hand") return rank;
   const measuredA = data.armour(a.name);
   const measuredB = data.armour(b.name);
   if (measuredA !== null && measuredB !== null) {
-    return measuredB.armor - measuredA.armor || measuredB.toughness - measuredA.toughness || rank || byDurability;
+    return measuredB.armor - measuredA.armor || measuredB.toughness - measuredA.toughness || rank;
   }
   if (measuredA !== null || measuredB !== null) return measuredA !== null ? -1 : 1;
-  return rank || byDurability;
+  return rank;
 }
 
 /** An armour slot takes a piece only when it protects: measured armor or toughness above 0, or unmeasured (kept). Other slots always pass. */
