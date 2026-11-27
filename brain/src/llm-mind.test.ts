@@ -779,6 +779,18 @@ test("a step that failed twice is allowed again once the inventory or the place 
   assert.equal(allowed.action.requests.length, 1, "accepted at once, not sent back");
   const prompt = allowed.action.requests[0]?.[1]?.content ?? "";
   assert.doesNotMatch(prompt, /failed lately|refused now|cooked_beef, /u, "a failure whose cause changed is not shown (A1b)");
+  // Live 2026-10-11, run 10: the boat refusal persisted after Vex crafted boats.
+  const swim = { step: "go to 10 64 10", key: "go_to", detail: "[NAVIGATION_DEEP_WATER] no boat is carried", objective: "Cross the lake", minutesAgo: 2, count: 1, changed: false };
+  const boat = { skill: "craft_item", item: "oak_boat", count: 1 } as const;
+  for (const changed of [false, true]) {
+    const model = scriptedMind();
+    model.action.reply({ thought: "Boat.", step: boat });
+    assert.deepEqual(await model.mind.next(workInput("Cross the lake", { earlierFailures: [{ ...swim, changed }] }), signal), { kind: "step", step: boat, thought: "Boat." });
+    assert.equal(model.action.requests.length, 1);
+    const text = model.action.requests[0]?.[1]?.content ?? "";
+    if (changed) assert.doesNotMatch(text, /no boat is carried|failed lately/u);
+    else assert.match(text, /no boat is carried/u);
+  }
 });
 
 test("a step refused three times without a run in between ends the objective, across repair rounds and calls; a run resets nothing here (the agent does)", async () => {
@@ -922,19 +934,6 @@ test("only this objective's failed steps are shown; another objective's still re
   refused.action.reply({ thought: "Again.", step: craft }, { thought: "Other.", step: { skill: "collect_block", block: "oak_log", count: 1 } });
   await refused.mind.next(workInput("Cook beef", { earlierFailures: [{ ...other, count: 2 }] }), signal);
   assert.equal(refused.action.requests.length, 2, "refused by key although not shown");
-});
-
-test("a failed step whose cause changed is left out (A1b)", async () => {
-  // Live 2026-10-11, run 10: "no boat is carried" stayed in Vex's prompt while he crafted 13 boats.
-  const swim = { step: "go to 10 64 10", key: "go_to", detail: "[NAVIGATION_DEEP_WATER] no boat is carried", objective: "Cross the lake", minutesAgo: 2, count: 1, changed: false };
-  const before = scriptedMind();
-  before.action.reply({ thought: "Boat.", step: { skill: "craft_item", item: "oak_boat", count: 1 } });
-  await before.mind.next(workInput("Cross the lake", { earlierFailures: [swim] }), signal);
-  assert.match(before.action.requests[0]?.[1]?.content ?? "", /no boat is carried/u);
-  const after = scriptedMind();
-  after.action.reply({ thought: "Cross.", step: { skill: "craft_item", item: "oak_boat", count: 1 } });
-  await after.mind.next(workInput("Cross the lake", { earlierFailures: [{ ...swim, changed: true }] }), signal);
-  assert.doesNotMatch(after.action.requests[0]?.[1]?.content ?? "", /no boat is carried|failed lately/u);
 });
 
 test("an area order around you, given with the requester's name, goes back once; with place \"speaker\" the same step stands (A3)", async () => {

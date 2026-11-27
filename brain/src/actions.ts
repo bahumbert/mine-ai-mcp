@@ -60,7 +60,8 @@ export const stepSchema = z.discriminatedUnion("skill", [
     items: z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(256) })).min(1).max(MAX_GET_ITEMS),
   }),
   z.strictObject({ skill: z.literal("eat"), food: minecraftId }),
-  z.strictObject({ skill: z.literal("equip"), item: minecraftId }),
+  z.strictObject({ skill: z.literal("equip"), item: minecraftId.optional(), best: z.literal(true).optional() })
+    .refine((step) => (step.item === undefined) !== (step.best === undefined), { message: "equip takes item or best: true" }),
   z.strictObject({ skill: z.literal("sleep") }),
   z.strictObject({ skill: z.literal("dig_shelter"), minutes: z.number().int().min(1).max(15).optional() }),
   z.strictObject({ skill: z.literal("hunt"), mob: minecraftId, drop: minecraftId, count: z.number().int().min(1).max(16).default(1) }),
@@ -158,7 +159,7 @@ export function skillUsage(skill: SkillName, style: Style): string {
     case "craft_item": return `{"skill":"craft_item","item":"<item id>","count":<1-64>}  craft from your inventory; intermediate items (planks, sticks) are crafted automatically and a carried crafting_table is placed when needed; it never gathers missing materials`;
     case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} kinds of items the way a player would: chop, dig (crafting a wooden pickaxe when stone is needed), craft with a carried crafting table and smelt in a carried furnace (glass, ingots from raw ore, charcoal, stone: it gathers the input and the fuel and crafts the furnace itself), keeping everything you already carry, then come back here; it fetches within 64 blocks, else walks to the nearest places where you saw some (up to ${FAR_TRIES}) and gathers there; when it knows of none, it says so (explore for it); takes minutes`;
     case "eat": return `{"skill":"eat","food":"<carried food id>"}  eat something you carry`;
-    case "equip": return `{"skill":"equip","item":"<carried item id>"}  hold or wear a carried item (armour goes to its slot)`;
+    case "equip": return `{"skill":"equip","item":"<carried item id>"} or {"skill":"equip","best":true}  hold or wear a carried item; best: the best carried armour, shield and weapon, each in its slot`;
     case "sleep": return `{"skill":"sleep"}  sleep in a bed, which also makes it your respawn point: a free bed nearby, else the one you carry, placed on flat ground nearby and left there (sleeping at night or in a thunderstorm only; by day it only sets the respawn point)`;
     case "dig_shelter": return `{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out; add "minutes":<1-15> only to come out sooner, or to hide by day`;
     case "hunt": return `{"skill":"hunt","mob":"<entity id>","drop":"<item id>","count":<1-16>}  kill nearby mobs of that type until you picked up that many drops (hostile mobs need a carried shield)`;
@@ -214,7 +215,7 @@ export function describeStep(step: Step): string {
     case "craft_item": return `craft ${step.count} ${step.item}`;
     case "get_items": return `get ${describeMaterials(step.items)}`;
     case "eat": return `eat ${step.food}`;
-    case "equip": return `equip ${step.item}`;
+    case "equip": return `equip ${step.best ? "best" : step.item}`;
     case "sleep": return "sleep";
     case "dig_shelter": return step.minutes === undefined ? "dig in and wait for the day" : `dig in for ${step.minutes} min`;
     case "hunt": return `hunt ${step.mob} for ${step.count} ${step.drop}`;

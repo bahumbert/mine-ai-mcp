@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
-import { describeStep, stepKey } from "../actions.ts";
+import { describeStep, stepKey, stepSchema } from "../actions.ts";
 import { testPersona } from "../testing.ts";
 import { say } from "./agent-fixtures.test.ts";
 import { CARRY, FETCH, HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
@@ -513,13 +513,13 @@ for (const [where, change] of UNSAFE) test(`an answer ${where} waits for a fresh
   } finally { await h.stop(); }
 });
 
-for (const skill of ["eat", "equip", "sleep", "dig_shelter"] as const) test(`an answer during ${skill} lets the step finish, even before sleeping metadata arrives`, async () => {
+for (const skill of ["eat", "equip", "equip best", "sleep", "dig_shelter"] as const) test(`an answer during ${skill} lets the step finish, even before sleeping metadata arrives`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const h = setup(clock);
   const work = ordinary(h);
   const controller = new AbortController();
-  const step = skill === "equip" ? { skill, item: "iron_sword" } as const : skill === "eat" ? { skill, food: "bread" } as const : { skill };
+  const step = skill === "equip best" ? stepSchema.parse({ skill: "equip", best: true }) : skill === "equip" ? { skill, item: "iron_sword" } as const : skill === "eat" ? { skill, food: "bread" } as const : { skill };
   h.runtime.snapshot = { ...h.runtime.snapshot, clock: { timeOfDay: 12_100, phase: "day", minutesUntilChange: 442 / 1_200, sleeping: false } };
   work.running = { step, controller };
   h.action.reply(HOME);

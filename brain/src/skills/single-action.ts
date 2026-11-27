@@ -28,6 +28,7 @@ export async function eat(context: SkillContext, step: Extract<Step, { skill: "e
 }
 
 export async function equip(context: SkillContext, step: Extract<Step, { skill: "equip" }>, why: string): Promise<SkillResult> {
+  if (step.best) return await once(context, "equip", { best: true }, why, "wore the best carried gear");
   return await once(context, "equip", { items: [{ item_name: step.item }] }, why, `equipped ${step.item}`);
 }
 
