@@ -45,7 +45,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
     chunks: z.number().int().min(1).max(MAX_EXPLORE_CHUNKS).default(4),
     for: minecraftId.optional(),
   }),
-  z.strictObject({ skill: z.literal("collect_block"), block: minecraftId, count: z.number().int().min(1).max(MAX_COLLECT).default(1) }),
+  z.strictObject({ skill: z.literal("collect_block"), block: minecraftId, count: z.number().int().min(1).max(MAX_COLLECT).default(1), caves: z.enum(["avoid", "accept"]).optional() }),
   z.strictObject({ skill: z.literal("give_item"), player: playerName, item: minecraftId, count: z.number().int().min(1).max(64).default(1) }),
   // Several at once (live 2026-10-04: a full inventory took 20 steps of dropping one item each); one item still reads.
   z.strictObject({
@@ -58,6 +58,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({
     skill: z.literal("get_items"),
     items: z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(256) })).min(1).max(MAX_GET_ITEMS),
+    caves: z.enum(["avoid", "accept"]).optional(),
   }),
   z.strictObject({ skill: z.literal("eat"), food: minecraftId }),
   z.strictObject({ skill: z.literal("equip"), item: minecraftId.optional(), best: z.literal(true).optional() })
@@ -157,7 +158,7 @@ export function skillUsage(skill: SkillName, style: Style): string {
     case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>}  walk to the player and hand over items you carry`;
     case "drop_item": return `{"skill":"drop_item","items":[{"item":"<item id>","count":<n>}, ...]}  get rid of items you carry (buried in a small hole beside you, so you do not pick them up again), up to ${MAX_DROP_ITEMS} kinds in one step (no "count": all of that item), e.g. to make room: crafting and gathering stop when all 36 inventory slots are taken, and a slot is freed only when a whole stack goes, so drop all of everything you do not need at once; what you drop is lost`;
     case "craft_item": return `{"skill":"craft_item","item":"<item id>","count":<1-64>}  craft from your inventory; intermediate items (planks, sticks) are crafted automatically and a carried crafting_table is placed when needed; it never gathers missing materials`;
-    case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} kinds of items the way a player would: chop, dig (crafting a wooden pickaxe when stone is needed), craft with a carried crafting table and smelt in a carried furnace (glass, ingots from raw ore, charcoal, stone: it gathers the input and the fuel and crafts the furnace itself), keeping everything you already carry, then come back here; it fetches within 64 blocks, else walks to the nearest places where you saw some (up to ${FAR_TRIES}) and gathers there; when it knows of none, it says so (explore for it); takes minutes`;
+    case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} item kinds: chop, dig (crafts a wooden pickaxe for stone), craft with a carried table or smelt (gathers input/fuel and crafts a furnace); keep carried items, then return here; it fetches within 64 blocks, else walks to the nearest places where you saw some (up to ${FAR_TRIES}) and gathers there; when it knows of none, it says so (explore for it); takes minutes; optional "caves":"avoid"|"accept": omit for your own caution; avoid prefers open blocks, accept takes the nearest even in caves`;
     case "eat": return `{"skill":"eat","food":"<carried food id>"}  eat something you carry`;
     case "equip": return `{"skill":"equip","item":"<carried item id>"} or {"skill":"equip","best":true}  hold or wear a carried item; best: the best carried armour, shield and weapon, each in its slot`;
     case "sleep": return `{"skill":"sleep"}  sleep in a bed, which also makes it your respawn point: a free bed nearby, else the one you carry, placed on flat ground nearby and left there (sleeping at night or in a thunderstorm only; by day it only sets the respawn point)`;

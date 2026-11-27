@@ -3,6 +3,7 @@ import { describeStep, type Step } from "./actions.ts";
 import type { Materials, Site } from "./building/plan.ts";
 import type { Variants } from "./building/blueprint.ts";
 import type { Body } from "./body.ts";
+import type { CavePolicy } from "./cave-caution.ts";
 import type { KnownPlace, SignLinesInput } from "./mind.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 import type { KnownFarm } from "./memory.ts";
@@ -29,6 +30,12 @@ export interface SkillContext {
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;
+  /** Inherited persona risk or an explicit cave choice; absent preserves legacy collection. */
+  readonly cavePolicy?: CavePolicy;
+  /** Whether the model explicitly accepted caves for this step. */
+  readonly accepted?: boolean;
+  /** Receives a settled collect result before an aborted step returns. */
+  readonly onCollectEvidence?: (result: unknown) => void;
   /** Who asked: a house faces them. */
   readonly requester?: string;
   /** The persona's building style (always its own: the model cannot pick another). */
