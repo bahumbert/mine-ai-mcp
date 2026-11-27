@@ -127,6 +127,8 @@ export type PolicyCondition = z.infer<typeof conditionSchema>;
 
 /** Every override says how long it lasts; nothing the model sets persists by accident. */
 export const policyLifetimeSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("standing") })
+    .describe("Until changed, cleared or reset by the model, or disconnect; kept across death and dimension change."),
   z.strictObject({ kind: z.literal("session") }).describe("Until reset, death, dimension change, or disconnect."),
   z
     .strictObject({ kind: z.literal("encounter"), encounter_id: z.string().min(1) })
@@ -227,6 +229,8 @@ export const SURVIVAL_POLICY_PATHS: ReadonlySet<string> = new Set(
 
 export function describeLifetime(lifetime: PolicyLifetime): string {
   switch (lifetime.kind) {
+    case "standing":
+      return "standing (kept across death)";
     case "session":
       return "for the session";
     case "encounter":

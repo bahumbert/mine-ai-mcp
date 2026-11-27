@@ -132,6 +132,13 @@ export class SurvivalPolicyState {
     this.#overrides.clear();
     await this.#commit(reason);
   }
+  /** Keep standing choices while retiring the previous life's temporary overrides and encounter. */
+  async resetForNewLife(reason: string): Promise<void> {
+    const encounterEnded = this.#encounter !== null;
+    this.#encounter = null;
+    const ended = this.#drop((override) => override.lifetime.kind !== "standing");
+    if (ended.length || encounterEnded) await this.#commit(reason);
+  }
   /** Expire overrides whose condition now holds or whose time has run out. */
   async refresh(): Promise<void> {
     if (this.settling) return;

@@ -9,6 +9,7 @@ import { permitsHide, responsePolicyChanged } from "../policy/combat/permissions
 import {
   DEFAULT_FOOD_POLICY,
   DEFAULT_SURVIVAL_POLICY,
+  describeLifetime,
   policyEditSchema,
   SURVIVAL_POLICY_PATHS,
   type PolicyChanges,
@@ -357,6 +358,89 @@ test("encounter and condition overrides expire once without requiring a model re
   await policy.refresh();
   assert.equal(policy.snapshot().revision, revision);
   assert.equal(policy.combat.bow, true);
+});
+
+test("a new life keeps standing overrides and drops every other lifetime in one reconciliation", async () => {
+  const { policy, set } = fixture(() => 1_000);
+  await set({ combat: { critical_health: 12 } }, { kind: "standing" });
+  const standing = policy.snapshot().overrides;
+  await set({ combat: { hide: "never" } });
+  await set({ combat: { bow: false } }, { kind: "encounter", encounter_id: policy.beginEncounter() });
+  await set({ food: { raw: { allow: "always" } } },
+    { kind: "until", condition: { kind: "health_at_least", value: 20 } });
+  await set({ navigation: { hostile_avoidance_multiplier: 2 } }, { kind: "for", duration_ms: 60_000 });
+  assert.equal(policy.snapshot().overrides.length, 5);
+  const before = policy.snapshot().revision;
+  const reconciled: string[] = [];
+  const off = policy.onChange(async (snapshot) => {
+    await Promise.resolve();
+    reconciled.push(snapshot.revision);
+    assert.equal(snapshot.encounter, null);
+    assert.deepEqual(snapshot.overrides, standing);
+  });
+  try {
+    await policy.resetForNewLife("New life; temporary overrides cleared.");
+    assert.notEqual(policy.snapshot().revision, before);
+    assert.deepEqual(reconciled, [policy.snapshot().revision]);
+    assert.equal(policy.settling, false);
+    assert.equal(policy.snapshot().lastChange, "New life; temporary overrides cleared.");
+    assert.deepEqual(policy.effective, {
+      ...DEFAULT_SURVIVAL_POLICY, combat: { ...DEFAULT_COMBAT_POLICY, critical_health: 12 },
+    });
+    const after = policy.snapshot();
+    await policy.refresh();
+    await policy.endEncounter();
+    await policy.resetForNewLife("Duplicate new-life observation.");
+    assert.deepEqual(policy.snapshot(), after);
+    assert.equal(reconciled.length, 1);
+  } finally { off(); }
+});
+
+test("a new life with only standing overrides is a no-op unless an encounter ends", async () => {
+  for (const standing of [false, true]) {
+    const { policy, set } = fixture();
+    if (standing) await set({ combat: { critical_health: 12 } }, { kind: "standing" });
+    const before = policy.snapshot();
+    const reconciled: string[] = [];
+    const off = policy.onChange((snapshot) => { reconciled.push(snapshot.revision); });
+    try {
+      await policy.resetForNewLife("No temporary settings.");
+      assert.deepEqual(policy.snapshot(), before);
+      assert.deepEqual(reconciled, []);
+      policy.beginEncounter();
+      await policy.resetForNewLife("Encounter ended with the life.");
+      assert.equal(policy.encounter, null);
+      assert.notEqual(policy.snapshot().revision, before.revision);
+      assert.deepEqual(policy.snapshot().overrides, before.overrides);
+      assert.deepEqual(policy.effective, before.effective);
+      assert.deepEqual(reconciled, [policy.snapshot().revision]);
+      await set({ combat: { hide: "never" } });
+      const temporary = policy.snapshot().revision;
+      reconciled.length = 0;
+      await policy.resetForNewLife("Temporary settings without an encounter.");
+      assert.equal(policy.encounter, null);
+      assert.notEqual(policy.snapshot().revision, temporary);
+      assert.deepEqual(policy.snapshot().overrides, before.overrides);
+      assert.deepEqual(policy.effective, before.effective);
+      assert.deepEqual(reconciled, [policy.snapshot().revision]);
+    } finally { off(); }
+  }
+});
+
+test("standing settings remain removable by explicit clear, model reset and full reset", async () => {
+  for (const operation of ["clear", "reset", "full reset"] as const) {
+    const { policy, set } = fixture();
+    await set({ combat: { critical_health: 12 } }, { kind: "standing" });
+    assert.equal(policy.snapshot().overrides[0]?.expiresAt, null);
+    assert.match(policy.snapshot().lastChange, /standing \(kept across death\)/);
+    if (operation === "full reset") await policy.reset("Disconnected.");
+    else await policy.edit({
+      operation, expected_revision: policy.snapshot().revision, paths: ["combat.critical_health"], reason: "defaults",
+    });
+    assert.deepEqual(policy.snapshot().overrides, []);
+    assert.deepEqual(policy.effective, DEFAULT_SURVIVAL_POLICY);
+  }
+  assert.equal(describeLifetime({ kind: "standing" }), "standing (kept across death)");
 });
 
 test("a timed override ends on its own and the change names it", async () => {

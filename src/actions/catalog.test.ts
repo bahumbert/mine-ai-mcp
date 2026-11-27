@@ -117,4 +117,14 @@ test("discovery agrees with execution ownership and publishes the async inputs",
   for (const name of ["wait_for_action", "cancel_foreground_action"]) {
     assert.ok("action_id" in descriptions.find((tool) => tool.name === name)!.inputSchema.shape);
   }
+  const tool = descriptions.find((entry) => entry.name === "set_survival_policy")!;
+  const input = {
+    operation: "set", expected_revision: "current", changes: { combat: { critical_health: 12 } }, reason: "stance",
+  };
+  for (const lifetime of [
+    { kind: "standing" }, { kind: "session" }, { kind: "encounter", encounter_id: "active" },
+    { kind: "until", condition: { kind: "health_at_least", value: 20 } }, { kind: "for", duration_ms: 1_000 },
+  ]) assert.equal(tool.inputSchema.safeParse({ ...input, lifetime }).success, true, lifetime.kind);
+  for (const lifetime of [{ kind: "unknown" }, { kind: "standing", duration_ms: 1_000 }])
+    assert.equal(tool.inputSchema.safeParse({ ...input, lifetime }).success, false);
 });
