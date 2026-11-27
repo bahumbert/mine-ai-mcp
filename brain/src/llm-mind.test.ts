@@ -9,6 +9,15 @@ import { FakeRuntime, scriptedMind, testPersona } from "./testing.ts";
 
 const signal = new AbortController().signal;
 
+test("work and goal offer the persona's own combat stances with short health and weapon facts", () => {
+  const persona = testPersona({ combatStances: { careful: { engage_min_health: 17, critical_health: 13, recover_to_health: 19, prefer_ranged: true }, inherited: {} } });
+  for (const prompt of [workSystemPrompt(persona, false), goalSystemPrompt(persona, [])]) {
+    assert.ok(prompt.includes("careful = pursue 17+, cover below 13, heal to 19, bow with arrows, else up close"));
+    assert.ok(prompt.includes("inherited = runtime defaults"));
+    assert.ok(prompt.includes('"skill":"combat_stance"'));
+  }
+});
+
 const signInput = { persona: testPersona(), occasion: "claim" as const, owner: "Steve", what: "a house" };
 
 test("signLines: persona first, the owner named, tier sign logged", async () => {

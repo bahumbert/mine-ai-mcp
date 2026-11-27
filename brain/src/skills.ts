@@ -13,6 +13,7 @@ import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts"
 import type { BotRuntime, BotSnapshot, ProtectedArea } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
+import { combatStance } from "./skills/combat-stance.ts";
 import { dropItems } from "./skills/drop-items.ts";
 import { digShelter } from "./skills/dig-shelter.ts";
 import type { ShelterHole } from "./shelter/dig-in.ts";
@@ -137,6 +138,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "equip": return await equip(context, step, why);
       case "sleep": return await sleep(context, step, why);
       case "dig_shelter": return await digShelter(context, step);
+      case "combat_stance": return await combatStance(context, step.stance);
       case "hunt": return await hunt(context, step, why);
       case "level_area": return await levelArea(context, step);
       case "protect_area": return await protectArea(context, step);

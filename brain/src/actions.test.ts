@@ -1,7 +1,36 @@
 // Cave choices on model-selected block fetching steps, with the other step arguments kept strict.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { describeStep, stepSchema } from "./actions.ts";
+import { describeStep, SKILL_NAMES, SKILL_TRAITS, skillUsage, stepSchema } from "./actions.ts";
+import { DEFAULT_STYLE, STYLES } from "./building/styles.ts";
+import { BUILT_IN_STANCES } from "./combat-stances.ts";
+
+test("combat stance names trim before the 1 to 40 character bounds and reject other fields", () => {
+  for (const stance of ["x", "x".repeat(40), " balanced "]) {
+    assert.deepEqual(stepSchema.parse({ skill: "combat_stance", stance }), { skill: "combat_stance", stance: stance.trim() });
+  }
+  for (const input of [{}, { stance: "" }, { stance: "   " }, { stance: "x".repeat(41) }, { stance: "balanced", extra: true }]) {
+    assert.equal(stepSchema.safeParse({ skill: "combat_stance", ...input }).success, false);
+  }
+});
+
+test("combat stance is described, offered and allowed to finish in place", () => {
+  assert.equal(describeStep({ skill: "combat_stance", stance: "balanced" }), "combat stance balanced");
+  assert.deepEqual(SKILL_TRAITS.combat_stance, { finishesInPlace: true });
+  assert.deepEqual([...SKILL_NAMES].sort(), stepSchema.options.map((option) => option.shape.skill.value).sort());
+  const usage = skillUsage("combat_stance", STYLES.get(DEFAULT_STYLE)!, BUILT_IN_STANCES);
+  assert.equal(usage, '{"skill":"combat_stance","stance":"<name>"}  choose your fight reflex until changed (also after death), by your character and last fights: stand_and_fight = pursue 6+, cover below 4, heal to 12, up close; balanced = pursue 12+, cover below 8, heal to 18, up close; defend_and_run = pursue 16+, cover below 12, heal to 20, bow with arrows, else up close. Takes effect at once, even mid-fight.');
+  assert.equal(skillUsage("combat_stance", STYLES.get(DEFAULT_STYLE)!), usage);
+});
+
+test("short stance usage distinguishes an empty override from custom fields outside its short facts", () => {
+  const usage = skillUsage("combat_stance", STYLES.get(DEFAULT_STYLE)!, [
+    { name: "inherited", combat: {} }, { name: "never_hide", combat: { hide: "never" } },
+  ]);
+  assert.ok(usage.includes("inherited = runtime defaults"));
+  assert.ok(usage.includes("never_hide = custom settings (full facts on choice)"));
+  assert.ok(!usage.includes("never_hide = runtime defaults"));
+});
 
 test("the equip step takes best: true", () => {
   assert.deepEqual(stepSchema.parse({ skill: "equip", best: true }), { skill: "equip", best: true });

@@ -63,6 +63,11 @@ temporary parts back to the style's blocks, in place), make a crop farm or tend 
 may limit them (`skills`). A new skill = one catalog entry + one runner in `src/skills.ts`; the prompts are generated
 from the catalog.
 
+`combat_stance` chooses a named set of the runtime's automatic combat settings, effective even mid-fight and
+kept after death until changed. The model chooses among built-in and persona stances from its character and fight
+history. The usage line keeps health thresholds and weapon preference short; the result gives full stance facts
+and known recent fights. A choice that has begun finishes before a situation's next step; it records no activity.
+
 `dig_shelter` digs a closed hole nearby, roofs it with a carried full block that stays put (keeping materials its
 objective needs), waits inside until day or the optional `minutes` (1–15), then climbs out. By day, give minutes to
 dig in; without them it is done without digging. The model or a player's order chooses the skill: there is no

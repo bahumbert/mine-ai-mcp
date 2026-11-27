@@ -8,6 +8,40 @@ import { say } from "./agent-fixtures.test.ts";
 import { CARRY, FETCH, HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 import { newWork } from "./work.ts";
 
+test("a situation answer waits for a deferred combat stance choice and its following step finishes", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const work = ordinary(h);
+  h.runtime.durations.navigate = 0;
+  h.runtime.walkOnNavigate = true;
+  const keeper = h.agent["stanceKeeper"];
+  const choose = keeper.choose.bind(keeper);
+  let release = () => {};
+  let begun = false;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  keeper.choose = async (name) => { begun = true; await held; return choose(name); };
+  h.action.reply({ step: { skill: "combat_stance", stance: "balanced" } }, HOME, { done: "home" });
+  try {
+    await h.start();
+    await reaches(clock, () => begun || work.steps.length > 0);
+    assert.equal(begun, true, "the stance choice began");
+    const running = work.running;
+    assert.ok(running);
+    await h.night();
+    await reaches(clock, () => h.situations().some((event) => event.event === "decided"));
+    assert.equal(running.controller.signal.aborted, false);
+    assert.equal(work.steps.length, 0, "the choice is still finishing");
+    assert.equal(h.runtime.submitted.some((call) => call.tool === "navigate"), false);
+    release();
+    await reaches(clock, () => h.events.some((event) => event.kind === "step" && event.step === "go to 100 64 0" && event.outcome === "done"));
+    assert.equal(work.steps[0]?.outcome, "done");
+    assert.match(work.steps[0]?.detail ?? "", /^combat stance balanced /u);
+    assert.equal(h.runtime.snapshot.position.x, 100);
+    assert.equal(h.runtime.cancelled.length, 0);
+  } finally { release(); keeper.choose = choose; await h.stop(); }
+});
+
 /** A night with one option: work keeps running, the skipped record journals the Weigh entries, and the next night can raise. */
 async function oneOptionNight(name: string, low: boolean, check: (h: ReturnType<typeof setup>, weigh: readonly string[] | undefined) => void): Promise<void> {
   test(name, async () => {

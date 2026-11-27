@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Step } from "./actions.ts";
-import { activityOf, activityTimes, describeActivity, gatheringActivity, parseActivity, type ActionTime, type ActivityFacts } from "./activities.ts";
+import { activityOf, activityTimes, describeActivity, gatheringActivity, parseActivity, SKILL_ACTIVITIES, type ActionTime, type ActivityFacts } from "./activities.ts";
 
 // Fixture tags, so the rule is tested rather than the names: a log is whatever the game files under `logs`.
 const facts: ActivityFacts = {
@@ -46,7 +46,10 @@ test("each skill has its activity, hunting by the mob's category, errands none",
     { skill: "drop_item", item: "dirt" },
     { skill: "protect_area", radius: 8, label: "farm" },
     { skill: "release_area", area: 1 },
+    { skill: "combat_stance", stance: "balanced" },
   ] satisfies Step[]) assert.equal(activityOf(step, [], facts), null, step.skill);
+  assert.deepEqual(SKILL_ACTIVITIES.combat_stance, []);
+  assert.deepEqual(activityTimes({ skill: "combat_stance", stance: "balanced" }, [], facts, 0, 3_000), []);
 });
 
 test("eating, equipping, sleeping and sheltering count as caring", () => {

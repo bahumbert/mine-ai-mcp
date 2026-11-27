@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { describeStep, describeStepError, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { stancesOf } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import type { ChatModel, ChatTurn } from "./chat-model.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
@@ -522,8 +523,7 @@ export function signLinesSystemPrompt(persona: Persona): string {
 }
 
 function skillList(persona: Persona, improveHouse = true): string {
-  const style = styleOrDefault(persona.style);
-  return personaSkills(persona).filter((skill) => improveHouse || skill !== "improve_house").map((skill) => `- ${skillUsage(skill, style)}`).join("\n");
+  return personaSkills(persona).filter((skill) => improveHouse || skill !== "improve_house").map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
 }
 
 /** The work tier (ADR-011): one step at a time, with the results of the last ones in view. */

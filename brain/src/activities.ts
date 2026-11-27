@@ -129,6 +129,7 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "sleep":
     case "dig_shelter": return "caring";
     case "give_item":
+    case "combat_stance":
     case "drop_item":
     case "protect_area":
     case "release_area": return null;
@@ -158,6 +159,7 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   equip: ["caring"],
   sleep: ["caring"],
   dig_shelter: ["caring"],
+  combat_stance: [],
   protect_area: [],
   release_area: [],
 };
