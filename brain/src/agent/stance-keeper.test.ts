@@ -61,7 +61,7 @@ test("session values do not count as standing, and switching restores omitted fi
   assert.deepEqual(runtime.combatEdits.at(-1)?.changes.terrain, { dig: true, place: true });
 });
 
-for (const error of ["Error: [POLICY_REVISION_STALE] read again", "Error: [POLICY_SETTLING] wait", "fetch failed"]) {
+for (const error of ["Error: [POLICY_REVISION_STALE] read again", "Error: [POLICY_SETTLING] wait", "fetch failed", "[MINECRAFT_DISCONNECTED] lost connection"]) {
   test(`${error}: keep waits without marking a permanent refusal`, async () => {
     const { runtime, keeper, logs } = setup("defend_and_run");
     runtime.combatAnswer = { error };
@@ -131,8 +131,34 @@ test("merged health is refused locally below recovery, but allowed at equality",
   const { runtime, keeper } = setup("invalid", stances);
   assert.equal(await keeper.keep(runtime.snapshot), "refused");
   assert.match(keeper.view(runtime.snapshot).refused!, /recover_to_health.*engage_min_health/u);
+  runtime.snapshot = { ...runtime.snapshot, policy: { ...runtime.snapshot.policy!, revision: "r2", combatSet: { engage_min_health: 19 } } };
+  assert.equal(await keeper.keep(runtime.snapshot), "refused");
+  assert.equal(keeper.stanceAt("r2"), null);
   assert.deepEqual(runtime.combatEdits, []);
   assert.equal((await keeper.choose("equal")).result, "sent");
+});
+
+const defendAndRunStanding = {
+  engagement: "defend_only", hide: "when_exposed", engage_min_health: 16, critical_health: 12,
+  recover_to_health: 20, prefer_ranged: true, fight_margin: 2.5,
+};
+
+test("a stance refused at r1 that the standing policy now matches is in force at r2, and a later repair sends", async () => {
+  const { runtime, keeper, journal } = setup("defend_and_run");
+  runtime.combatAnswer = { error: "[POLICY_UNKNOWN_PATH] bad path" };
+  assert.equal(await keeper.keep(runtime.snapshot), "refused");
+  runtime.snapshot = { ...runtime.snapshot, policy: { revision: "r2", digStraightDown: false, combatDefaults: defaults,
+    combatSet: defendAndRunStanding, responding: false } };
+  assert.equal(await keeper.keep(runtime.snapshot), "in_force");
+  assert.equal(keeper.view(runtime.snapshot).refused, null);
+  assert.equal(keeper.view(runtime.snapshot).inForce, true);
+  assert.equal(keeper.stanceAt("r2"), "defend_and_run");
+  assert.equal(runtime.combatEdits.length, 1);
+  runtime.snapshot = { ...runtime.snapshot, policy: { ...runtime.snapshot.policy!, revision: "r3", combatSet: {} } };
+  assert.equal(await keeper.keep(runtime.snapshot), "sent");
+  assert.equal(runtime.combatEdits.length, 2);
+  assert.equal(keeper.stanceAt("r3+"), "defend_and_run");
+  assert.deepEqual(journal.at(-1), { kind: "combat_stance", name: "defend_and_run", by: "reapplied", applied: true, refused: null });
 });
 
 test("automatic reapplication waits during a response but a fresh choice sends", async () => {

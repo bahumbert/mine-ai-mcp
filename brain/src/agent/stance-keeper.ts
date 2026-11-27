@@ -85,11 +85,14 @@ export class StanceKeeper {
     }
     const key = refusalKey(this.chosen, defaults);
     if (wanted.invalid) return this.#refuse(key, wanted.invalid, fresh);
-    if (this.#refusals.has(key)) return "refused";
-    if (this.view(snapshot).inForce) {
+    if (isDeepStrictEqual(wanted.combat, configuredCombat(defaults, policy.combatSet ?? {}))) {
+      // A standing policy already holding these values voids the older refusal (2026-11-27, plan 2026-11-27-p4-level3-review-fixes-part2 S1b).
+      this.#refusals.delete(key);
+      this.view(snapshot);
       this.#applied.add(this.chosen);
       return "in_force";
     }
+    if (this.#refusals.has(key)) return "refused";
     if (policy.responding && !fresh) return "waiting";
     let answer;
     try { answer = await this.host.runtime.setCombatPolicy(wanted.combat, policy.revision, `combat stance ${this.chosen}`); }
