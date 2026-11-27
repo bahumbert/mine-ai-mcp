@@ -94,7 +94,7 @@ test("no farm yet says what a new one takes and which of the hoe and the bucket 
   assert.match(texts({ ...ready, snapshot: { ...ready.snapshot, inventory } })[0]!, /seeds to plant \(wheat_seeds come from breaking grass\); get_items/u);
 });
 
-test("the drawn activities keep their seats: a farming lover's no-farm line is not cut behind the house and bed lines", () => {
+test("caring lines come first, then the drawn activity's lines, at most six", () => {
   const needs: WeightedNeed[] = ["weapon", "tools"].map((kind) => ({ kind: kind as "weapon" | "tools", urgency: 0.7, weighted: 0.7, basic: true, shown: true, text: kind }));
   for (const farmCount of [3, 4]) {
     const facts = settled({ farms: Array.from({ length: farmCount }, (_, index) => farm({ centre: { x: index * 30, y: 63, z: 0 } })), unfinished: { kind: "small house", site: { door: { x: 4, y: 64, z: 2 }, facing: "north" }, part: 1 } });

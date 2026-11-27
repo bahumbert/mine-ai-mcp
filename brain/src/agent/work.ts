@@ -53,7 +53,8 @@ export interface Work {
   readonly toolsLost: Set<string>;
   /**
    * What its time counts for: the objective's purpose, until one of its steps builds, improves a house or farms; from
-   * then on that (run 11, 2026-10-14: houses were labelled crafting, mining or woodcutting by the goal tier).
+   * then on that, except that a caring build keeps caring (run 11, 2026-10-14: houses were labelled crafting, mining or
+   * woodcutting by the goal tier).
    */
   purpose: Activity | null;
 }

@@ -1,7 +1,7 @@
 // Tests raw caring needs before persona weighting.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, type CaringFacts } from "./caring-finders.ts";
+import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts } from "./caring-finders.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 
@@ -49,6 +49,7 @@ test("ranged needs distinguish missing bow, low arrows and sufficient arrows", (
   const carriedBow = { ...combat, bow: "bow-item", arrows: 3 };
   assert.equal(need({ ...archer, ranged: null, snapshot: { ...archer.snapshot, combat: carriedBow } }, "ranged")[0]?.text, "your bow-item has 3 arrows; get more arrows");
   assert.equal(need({ ...archer, snapshot: { ...archer.snapshot, combat: undefined } }, "ranged").length, 0);
+  assert.equal(rangedNeedFires({ ...archer.snapshot, combat: { ...combat, bow: "bow-item", arrows: 16 } }, true), false);
 });
 
 test("food urgency respects hunger and carried points boundaries", () => {

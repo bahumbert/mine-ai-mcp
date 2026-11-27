@@ -59,12 +59,17 @@ const weapon: CaringFinder = ({ snapshot, prefersRanged }) => {
   return [{ kind: "weapon", urgency: nightDanger(snapshot) ? URGENCY.weaponNight : URGENCY.weapon, basic: true, text: `no weapon: your fight reflex fights bare-handed; get_items makes a sword or an axe from what you carry${bow}` }];
 };
 
+/** Whether a ranged stance (`preferred`) needs its supplies now: the snapshot has combat and the bow is missing or has fewer than ARROWS_LOW arrows. */
+export function rangedNeedFires(snapshot: BotSnapshot, preferred: boolean): boolean {
+  const combat = snapshot.combat;
+  return preferred && combat !== undefined && (combat.bow === null || combat.arrows < ARROWS_LOW);
+}
+
 /** The ranged supplies a stance needs, with sources only when known. */
 const ranged: CaringFinder = ({ snapshot, prefersRanged, ranged: sources }) => {
-  if (!prefersRanged || !snapshot.combat) return [];
+  if (!rangedNeedFires(snapshot, prefersRanged === true) || !snapshot.combat) return [];
   const bow = snapshot.combat.bow ?? null;
   const arrows = snapshot.combat.arrows ?? 0;
-  if (bow !== null && arrows >= ARROWS_LOW) return [];
   const ingredients = sources?.arrow?.ingredients.length ? ` from ${sources.arrow.ingredients.join(", ")}` : "";
   const drops = sources?.arrow?.droppedBy.length ? `, or dropped by ${sources.arrow.droppedBy.join(", ")}` : "";
   const arrowItem = sources?.arrow ? `get_items ${sources.arrow.item}${sources.arrow.ingredients.length ? ` (from ${sources.arrow.ingredients.join(", ")})` : ""}` : "get more arrows";

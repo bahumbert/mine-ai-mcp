@@ -3,8 +3,8 @@ import type { Activity } from "../activities.ts";
 import { BUILD_ROLES, shortfall } from "../building/blueprint.ts";
 import { improvement, temporaryRoles } from "../building/materials.ts";
 import { chooseSite, planHouse, styleOrDefault } from "../building/plan.ts";
-import { ARROWS_LOW, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
-import { prefersRanged } from "../caring-finders.ts";
+import { caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
+import { prefersRanged, rangedNeedFires } from "../caring-finders.ts";
 import { findOpportunities, type Opportunity, type OpportunityFacts, type Shortfall } from "../opportunities.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -22,7 +22,7 @@ export interface OpportunitySource {
   readonly log: (line: string) => void;
 }
 
-/** Things that could use doing now (the tasks a character looks for); the goal tier decides what to make of them. */
+/** The caring needs, weighted by the persona's feeling, and the house facts read once for the hints. */
 export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
   const { memory } = source;
   const ownHome = memory.places.some((place) => place.own === true);
@@ -43,8 +43,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   }
   const houseFacts = { houseShortfall: houseShortfallFacts, smallHouse, carriedBlocks: carriedBlockFacts, temporaryHouse };
   const rangedPreference = prefersRanged(snapshot);
-  const combat = snapshot.combat;
-  const ranged = rangedPreference && combat && (combat.bow === null || combat.arrows < ARROWS_LOW) ? await rangedSources(source.runtime, snapshot) : null;
+  const ranged = rangedNeedFires(snapshot, rangedPreference) ? await rangedSources(source.runtime, snapshot) : null;
   return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, ranged, prefersRanged: rangedPreference }, weight), houseFacts };
 }
 
