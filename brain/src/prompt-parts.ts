@@ -314,8 +314,10 @@ function hintsKept(opportunities: readonly Opportunity[], level: number): Opport
 }
 
 function hintsPart(input: GoalInput): PromptPart {
-  const render = (level: number): string =>
-    `Things that could use doing, by what they are for: ${describeOpportunities(drawnFirst(hintsKept(input.opportunities, level), input.drawn))}`;
+  const render = (level: number): string => {
+    const kept = hintsKept(input.opportunities, level);
+    return `Things that could use doing, by what they are for: ${describeOpportunities([...kept.filter((hint) => hint.pressing), ...drawnFirst(kept.filter((hint) => !hint.pressing), input.drawn)])}`;
+  };
   const label = (level: number) => `hints: ${hintsKept(input.opportunities, level).length} of ${input.opportunities.length} lines`;
   return { key: "hints", render, maxLevel: HINT_LINES_SHOWN.length - 1, label };
 }
@@ -335,6 +337,7 @@ export function goalParts(input: GoalInput): PromptPart[] {
   return [
     ...situationParts(input.snapshot, "nothing", input.places, input.areas, []),
     fixedPart("drawn", input.drawn.length === 0 ? "" : `Right now you feel most like ${input.drawn.map(describeActivity).join(", or else ")}.`, "\n\n"),
+    fixedPart("basics", !input.basics?.length ? "" : `Basics you still lack: ${input.basics.join(", ")}.`, "\n\n"),
     hintsPart(input),
     fixedPart("time", `How you spent the last hour: ${describeTime(input.time)}.`, "\n\n"),
     latelyPart(input.lately),

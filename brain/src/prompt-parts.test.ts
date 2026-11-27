@@ -167,13 +167,21 @@ test("the hint part keeps pressing lines when it shrinks: level 0 keeps 6 lines 
   const lines = (level: number) => text(level).split("\n").filter((line) => line.startsWith("- "));
   assert.equal(lines(0).length, 6);
   assert.equal(lines(1).length, 4);
-  // Level 2 keeps the 3 pressing lines (hints 1-3), shown in drawnFirst order: farming (hint2) first, then building.
+  // Level 2 keeps all three pressing lines in their original order.
   assert.equal(lines(2).length, 3);
-  assert.ok(lines(2)[0]!.includes("hint2") && lines(2)[1]!.includes("hint1") && lines(2)[2]!.includes("hint3"));
+  assert.ok(lines(2)[0]!.includes("hint1") && lines(2)[1]!.includes("hint2") && lines(2)[2]!.includes("hint3"));
+  for (const level of [0, 1, 2]) assert.ok(lines(level)[0]!.includes("hint1") && lines(level)[1]!.includes("hint2"));
   assert.equal(HINTS.lines, 6);
   // Past 1600 characters a hint goes at level 0 too: 3 lines of 400 characters fit, the fourth does not.
   const long: GoalInput = { ...input, opportunities: hints(6, 0, 400) };
   assert.equal(part(goalParts(long), "hints").render(0).split("\n").filter((line) => line.startsWith("- ")).length, 3);
+});
+
+test("basics follow the draw and are omitted when empty", () => {
+  const parts = goalParts({ ...goalP50(), drawn: ["farming"], basics: ["a weapon", "tools"] });
+  assert.equal(parts.findIndex((entry) => entry.key === "basics"), parts.findIndex((entry) => entry.key === "drawn") + 1);
+  assert.equal(part(parts, "basics").render(0), "Basics you still lack: a weapon, tools.");
+  assert.equal(part(goalParts({ ...goalP50(), basics: [] }), "basics").render(0), "");
 });
 
 test("lately, paused and history have their shrink levels, and the order of every tier names real parts", () => {

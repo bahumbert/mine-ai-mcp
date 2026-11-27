@@ -1,5 +1,6 @@
 // Test inputs of the brain's prompts at measured sizes: the median fixtures (golden texts) and the worst case per tier.
 import { SKILL_NAMES } from "./actions.ts";
+import { caringNeeds } from "./caring.ts";
 import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { ChatLine, ChatInput, EarlierFailure, GoalInput, KnownPlace, NarrateInput, Objective, StepRecord, WorkInput } from "./mind.ts";
@@ -146,11 +147,14 @@ export function farmPromptFacts() {
   // A fixture's known 6 near-minutes of 30; production samples are covered by agent-memory.test.ts.
   const nearMinutes = () => ({ near: 6, unknown: 0, since: 30 });
   memory.nearMinutes = nearMinutes;
-  const opportunities = findOpportunities({
+  const facts = {
     now: Date.parse(now), snapshot: { ...runtime.snapshot, inventory: ["iron_sword", "iron_pickaxe", "iron_axe"].map((name) => ({ name, count: 1 })), foods: [{ name: "bread", count: 8, points: 5, saturation: 6 }] },
-    farms: memory.farms, nearMinutes, unfinished: { kind: "small medieval house", site: { door: { x: 5, y: 64, z: 5 }, facing: "north" }, part: 1 }, ownHome: false,
+    farms: memory.farms, nearMinutes, unfinished: { kind: "small medieval house", site: { door: { x: 5, y: 64, z: 5 }, facing: "north" as const }, part: 1 }, ownHome: false,
     houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null,
-  }, ["farming"]);
+  };
+  const families = ["sword", "pickaxe", "axe"];
+  const snapshot = { ...facts.snapshot, inventory: facts.snapshot.inventory.map((stack, index) => ({ ...stack, families: [families[index]!] })) };
+  const opportunities = findOpportunities({ ...facts, snapshot }, ["farming"], caringNeeds({ snapshot, ownHome: false, unfinished: true, smallHouse: [], carriedBlocks: [], ranged: null }, 1));
   return { places: memory.knownPlaces(), opportunities };
 }
 
@@ -222,14 +226,24 @@ export function workWorst(): WorkInput {
   };
 }
 
-/** The goal tier's worst case: 5 lately lines of 560 characters, 4 real farm hints plus a house and bed. */
+/** The goal tier's worst case: two long caring hints, four activity hints and missing basics. */
 export function goalWorst(): GoalInput {
+  const home = caringNeeds({
+    snapshot: goalP50().snapshot, ownHome: false, unfinished: false, ranged: null,
+    smallHouse: (["foundation", "floor", "wall", "roof"] as const).map((role) => ({ role, count: 999 })),
+    carriedBlocks: Array.from({ length: 5 }, (_, index) => ({ name: filler(24, `block${index}`), count: 999 })),
+  }, 2).find((need) => need.kind === "home")!;
   return {
     ...goalP50(),
     persona: bigPersona(),
     ...crowdedSnapshotAndAreas(),
     lately: Array.from({ length: 5 }, (_, index) => filler(560, `lately${index + 1}`)),
-    opportunities: farmPromptFacts().opportunities,
+    opportunities: [
+      { activities: ["caring"], pressing: true, text: home.text },
+      { activities: ["caring"], pressing: true, text: filler(230, "caring") },
+      ...Array.from({ length: 4 }, (_, index) => ({ activities: ["farming" as const], text: filler(230, `farm${index}`) })),
+    ],
+    basics: ["a weapon", "tools", "food"],
   };
 }
 

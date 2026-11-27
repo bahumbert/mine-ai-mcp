@@ -210,6 +210,7 @@ export interface GoalInput {
    * the first, else the second. Empty when none is available.
    */
   readonly drawn: readonly Activity[];
+  readonly basics?: readonly string[];
   /** The chance of each available activity, most likely first: the kinds of work its "for" may name. */
   readonly chances: readonly ActivityChance[];
 }
