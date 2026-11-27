@@ -2,17 +2,17 @@
 import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
 import { spawn } from "node:child_process";
 import { mkdirSync, openSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { loadScenarioServerConfig } from "./config.ts";
 import { daemonListens } from "./daemon-client.ts";
 import { forwardedEnv } from "./submit-args.ts";
 
-const DEFAULT_LOCK = "/tmp/mine-ai-scenario-server.lock";
 const START_TIMEOUT_MS = 60_000;
 const START_POLL_MS = 200;
 
+/** One lock per socket, named after it: the default socket's lock lives beside it, outside /tmp. */
 export function daemonLockPath(socketPath: string): string {
-  return socketPath === loadScenarioServerConfig({}).socketPath ? DEFAULT_LOCK : `${socketPath}.lock`;
+  return `${socketPath}.lock`;
 }
 
 /** `flock -n <lock> bun daemon.ts ...`: a second start finds the lock taken and exits at once. */
@@ -32,6 +32,8 @@ export async function ensureDaemon(options: { readonly socketPath: string; reado
   if (await daemonListens(options.socketPath)) return;
   const logDir = join(options.repoRoot, ".tmp", "scenario-server");
   mkdirSync(logDir, { recursive: true });
+  // The flock child opens the lock beside the socket, so its folder must exist before it starts (a first start, fresh home).
+  mkdirSync(dirname(options.socketPath), { recursive: true });
   const log = openSync(join(logDir, "daemon.log"), "a");
   const [program, ...args] = daemonCommand(options.daemonFile, options.socketPath, options.port, process.execPath);
   spawn(program!, args, { cwd: options.repoRoot, env: daemonEnv(process.env), detached: true, stdio: ["ignore", log, log] }).unref();
