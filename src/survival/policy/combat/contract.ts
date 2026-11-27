@@ -14,6 +14,9 @@ export const combatPolicySchema = z.strictObject({
   retreat: z.boolean().describe("Permit combat-owned separation movement, without specifying a travel destination."),
   melee: z.boolean(),
   bow: z.boolean(),
+  prefer_ranged: z.boolean().describe(
+    "With a permitted bow and arrows, fight from a bow firing line against every target and use melee only in contact; without them, fight up close. False: close in, shooting only beyond 6 blocks on the way and at ranged attackers.",
+  ),
   shield: z.boolean(),
   fight_margin: z.number().finite().min(0).max(10)
     .describe("Minimum melee advantage for automatic fighting; contact defence and a hunt's quarry remain separate."),
@@ -86,6 +89,7 @@ export const DEFAULT_COMBAT_POLICY: Readonly<CombatPolicy> = Object.freeze({
   retreat: true,
   melee: true,
   bow: true,
+  prefer_ranged: false,
   shield: true,
   fight_margin: 1.5,
   terrain: Object.freeze({ dig: true, place: true }),

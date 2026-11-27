@@ -18,7 +18,6 @@ import { arrowFlight } from "../../perception/combat/arrow-flight.js";
 import { retreatGuardLimit } from "../../weapons/projectile-guard.js";
 import { observeProjectileDefence } from "../../weapons/shield-facing.js";
 import { isThreat } from "../../perception/combat/threats.js";
-import { permittedCombatItems } from "../../policy/combat/permissions.js";
 import { positionWorld } from "../../positioning/combat/geometry.js";
 import { aimPoint } from "../../weapons/aim.js";
 import { bowTrajectory, clearBowTrajectory } from "../../weapons/bow-trajectory.js";
@@ -27,6 +26,7 @@ import {
   equipCombatLoadout,
   MELEE_RANGE,
   permittedMeleeLoadout,
+  permittedRangedLoadout,
   selectCombatLoadout,
   selectMeleeLoadout,
   selectRangedLoadout,
@@ -47,6 +47,7 @@ import {
 import { shieldCoverage, shieldFacing } from "../../weapons/shield-facing.js";
 import { hasSelfExplosion, mobCombatData } from "../../../world/combat-data.js";
 import type { FightScene } from "./scene.js";
+import { fightItems } from "./items.js";
 
 type Entity = Parameters<Bot["attack"]>[0];
 /** Credit a volley's server ticks while keeping a real-time exit if packets or client physics stop. */
@@ -376,19 +377,14 @@ export class FightWeapons {
     });
   };
   readonly loadoutFrom = (feet: Vec3) => {
-    // Endermen evade arrows by teleporting; a carried bow cannot answer this target.
     const index = familyIndexOf(this.scene.bot);
-    const available = permittedCombatItems(
-      index,
-      combatItemsForTarget(this.scene.bot, this.scene.target),
-      this.scene.policy.combat,
-    ).filter((item) => this.scene.target.name !== "enderman" || !index.itemFamilies(item.name).includes("bow"));
-    if (this.scene.position.plan || this.scene.movement === "hold") {
+    const available = fightItems(this.scene.bot, this.scene.target, this.scene.policy.combat);
+    if (this.scene.position.plan || this.scene.movement === "hold" || this.scene.policy.combat.prefer_ranged) {
       const eye = feet.offset(0, STANDING_EYE_HEIGHT, 0);
-      // Holding a position forbids chasing. The six-block open-ground
-      // weapon cutoff must not strand an otherwise reachable bow target.
+      // A held position or an explicit ranged preference uses a firing line
+      // inside the ordinary six-block cutoff, while contact still permits melee.
       if (nearestBodyPoint(eye, positionThreat(this.scene.bot, this.scene.target)).distanceTo(eye) > MELEE_RANGE) {
-        const ranged = selectRangedLoadout(index, available);
+        const ranged = permittedRangedLoadout(this.scene.bot, available, this.scene.policy.combat);
         if (ranged) return ranged;
       }
     }

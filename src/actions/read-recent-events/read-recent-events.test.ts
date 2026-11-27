@@ -15,7 +15,9 @@ import { botEventInputSchema } from "../../bot-data/event-log.js";
 import { formatReadRecentEventsResult, parseReadRecentEventsRequest, readRecentBotEvents } from "./index.js";
 
 /** Historical records stay readable; production only writes the new receipts. */
-function historicalEvent(data: SqlBotData, event: Omit<BotEvent, "eventId" | "botId">): void {
+function historicalEvent(data: SqlBotData, event: {
+  readonly type: BotEvent["type"]; readonly observedAt: string; readonly summary: string; readonly payload: unknown;
+}): void {
   data.transaction((database) =>
     database
       .prepare("INSERT INTO events (bot_id, event_type, observed_at, summary, payload_json) VALUES (?, ?, ?, ?, ?)")
@@ -140,31 +142,43 @@ test("cave transitions render their observation and advance mixed event pages", 
   assert.equal(readRecentBotEvents(data, "MineAI", { limit: 2 }).events.length, 0);
 });
 
-test("old policy snapshots in durable events do not block later messages", () => {
+/** Flat combat policies, grouped policies and embedded status all held combat snapshots in old event rows. */
+function recordedPolicyRows(combat: Readonly<Record<string, unknown>>) {
   const policy = new SurvivalPolicyState(createFakeBot().bot).snapshot();
-  const legacyCombat = { ...DEFAULT_COMBAT_POLICY, evade_safe_range: 27 };
-  Reflect.deleteProperty(legacyCombat, "evade_clear_range");
-  Reflect.deleteProperty(legacyCombat, "evade_cover_range");
-  const snapshot = { ...policy, defaults: { ...policy.defaults, combat: legacyCombat },
-    effective: { ...policy.effective, combat: { ...legacyCombat, evade_clear_range: 12 } } };
+  const snapshot = { ...policy, defaults: { ...policy.defaults, combat },
+    effective: { ...policy.effective, combat: { ...combat, evade_clear_range: 12 } } };
   const status = { summary: "safe" as const, request: null, owner: { current: null, reserved: null, connected: true, transfer: null },
     dangers: [], response: null, decisions: [], budgets: [], answered: [], observations: { missing: [], stale: [] },
     policy: snapshot, vitals: { health: 20, food: 20, air: null, inWater: false },
     runtime: { liveness: "observed_in_process" as const, observedAt: 0, physicsObservedAt: null } };
-  const oldCombat = { ...policy, defaults: legacyCombat, effective: legacyCombat, override: null };
+  const oldCombat = { ...policy, defaults: combat, effective: combat, override: null };
   Reflect.deleteProperty(oldCombat, "overrides");
-  const rows = [
+  return [
     { type: "survival_policy" as const, payload: snapshot },
     { type: "survival_outcome" as const, payload: { kind: "outcome" as const, source: "test", evidence: null, status } },
     { type: "combat_policy" as const, payload: oldCombat },
   ];
-  for (const row of rows) {
+}
+
+test("historical policy fields keep their old defaults without blocking later messages", () => {
+  // A literal pre-preference payload must not silently inherit newly required fields (R2a B1, 2026-11-27).
+  const legacyCombat = {
+    engagement: "respond_to_threats", hide: "when_recovery_possible", recover: "when_possible",
+    retreat: true, melee: true, bow: true, shield: true, fight_margin: 1.5,
+    terrain: { dig: true, place: true }, engage_min_health: 12, critical_health: 8, recover_to_health: 18,
+    protected_wait_ticks: 300, quarry_wait_ticks: 600, enderman_wait_ticks: 300, volley_wait_ticks: 100,
+    recovery_timeout_ms: 90_000, evade_timeout_ms: 15_000, evade_safe_range: 27,
+  };
+  for (const prefer_ranged of [false, true, undefined]) for (const row of recordedPolicyRows(
+    prefer_ranged === undefined ? legacyCombat : { ...legacyCombat, prefer_ranged },
+  )) {
     using data = temporaryBotData();
     historicalEvent(data, { ...row, observedAt: "2026-09-11T00:00:00Z", summary: "old" });
     recordEvent(data, "MineAI", messageEvent("next"));
     const result = readRecentBotEvents(data, "MineAI", { limit: 50 });
     assert.deepEqual(result.events.map((event) => event.type), [row.type, "player_message"]);
     assert.equal(result.readThroughEventId, 2);
+    assert.equal(result.remainingEventCount, 0);
     assert.equal(readRecentBotEvents(data, "MineAI", { limit: 50 }).events.length, 0);
     const event = result.events[0]!;
     const defaults = event.type === "combat_policy" ? event.payload.defaults : event.type === "survival_policy"
@@ -172,16 +186,24 @@ test("old policy snapshots in durable events do not block later messages", () =>
     assert.ok(defaults);
     assert.equal(defaults.evade_clear_range, 27);
     assert.equal(defaults.evade_cover_range, 27);
+    assert.equal(defaults.prefer_ranged, prefer_ranged ?? false);
     if (event.type === "survival_policy" || event.type === "survival_outcome") {
       const parsed = event.type === "survival_policy" ? event.payload : event.payload.status.policy;
       assert.equal(parsed.effective.combat.evade_clear_range, 12);
       assert.equal(parsed.effective.combat.evade_cover_range, 27);
+      assert.equal(parsed.effective.combat.prefer_ranged, prefer_ranged ?? false);
+    } else if (event.type === "combat_policy") {
+      assert.equal(event.payload.effective.prefer_ranged, prefer_ranged ?? false);
     }
   }
-  using invalid = temporaryBotData();
-  historicalEvent(invalid, { type: "survival_policy", observedAt: "2026-09-11T00:00:00Z", summary: "invalid",
-    payload: { ...snapshot, defaults: { ...snapshot.defaults, combat: { ...legacyCombat, evade_clear_range: 0 } } } });
-  assert.throws(() => readRecentBotEvents(invalid, "MineAI", { limit: 50 }));
+  for (const combat of [
+    { ...legacyCombat, prefer_ranged: false, evade_clear_range: 0 },
+    ...[null, 0, "true"].map(prefer_ranged => ({ ...legacyCombat, prefer_ranged })),
+  ]) for (const row of recordedPolicyRows(combat)) {
+    using invalid = temporaryBotData();
+    historicalEvent(invalid, { ...row, observedAt: "2026-09-11T00:00:00Z", summary: "invalid" });
+    assert.throws(() => readRecentBotEvents(invalid, "MineAI", { limit: 50 }));
+  }
 });
 
 test("returns incoming and outgoing events, advances the cursor, and formats their evidence", (t) => {

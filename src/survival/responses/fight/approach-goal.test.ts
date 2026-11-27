@@ -14,6 +14,10 @@ import { TargetMotion } from "../../weapons/target-motion.js";
 import { FightMovement } from "./movement.js";
 import type { FightScene } from "./scene.js";
 import { FightWeapons } from "./weapons.js";
+import { DEFAULT_COMBAT_POLICY } from "../../policy/combat/contract.js";
+import { meleeDistance } from "../../weapons/melee.js";
+import { MELEE_RANGE } from "../../weapons/equipment.js";
+import { SurvivalPolicyState } from "../../state/survival-policy.js";
 
 /** The stone block that screens a bot's actual eye at x 0.9 from a skeleton at (2.5, 63, 4.5), and not the centre of its cell (x 0.5). */
 const SCREEN = { x: 1, y: 64, z: 0 } as const;
@@ -24,17 +28,18 @@ const SCREENED_SKELETON = new Vec3(2.5, 63, 4.5);
  * raycast answers it from the fake world, where `screened` puts the stone; the planning ray reads the navigation world,
  * which carries the same stone.
  */
-function fixture(options: { bow: boolean; feet?: Vec3; skeleton?: Vec3; screened?: boolean }) {
+function fixture(options: { bow: boolean; feet?: Vec3; skeleton?: Vec3; screened?: boolean;
+  preferRanged?: boolean; target?: string; arrows?: number }) {
   const feet = options.feet ?? new Vec3(0.5, 63, 0.5);
-  const { bot } = createFakeBot({
+  const { bot, inventory } = createFakeBot({
     position: feet,
     groundY: 62,
     cells: options.screened ? { "1,64,0": "stone" } : undefined,
-    entities: { 7: { name: "skeleton", position: options.skeleton ?? new Vec3(4.5, 63, 4.5), metadata: [] } },
-    carried: { diamond_sword: 1, bow: 1, arrow: 3 },
+    entities: { 7: { name: options.target ?? "skeleton", position: options.skeleton ?? new Vec3(4.5, 63, 4.5), metadata: [] } },
+    carried: { diamond_sword: 1, bow: 1, arrow: options.arrows ?? 3 },
   });
   const target = bot.entities[7]!;
-  target.setEquipment(0, itemOf(bot.registry, "bow"));
+  if ((options.target ?? "skeleton") === "skeleton") target.setEquipment(0, itemOf(bot.registry, "bow"));
   const world = flatWorld();
   if (options.screened) world.load(SCREEN, { stateId: 1 });
   const rays = worldViewRaycaster((x, y, z) => obstaclesOf(world.blockAt(x, y, z)));
@@ -43,15 +48,13 @@ function fixture(options: { bow: boolean; feet?: Vec3; skeleton?: Vec3; screened
     target,
     targetMotion: new TargetMotion(),
     signal: new AbortController().signal,
+    position: { plan: null }, movement: "pursue", dead: new Set<number>(),
     perception: { read: () => [] },
     navigation: { world },
-    policy: { combat: { bow: options.bow, melee: true, shield: true } },
+    policy: { combat: { ...DEFAULT_COMBAT_POLICY, bow: options.bow, prefer_ranged: options.preferRanged ?? false } },
   } as unknown as FightScene;
   const weapons = new FightWeapons(scene, { recoverFooting: async () => {}, returnToCover: () => false });
   const movement = new FightMovement(scene, weapons);
-  const goal = movement.approachGoal(true).resolve({ ...observation(), position: bot.entity.position });
-  assert.equal(goal.kind, "active");
-  if (goal.kind !== "active") throw new Error("unreachable");
   const bowGoal = bowApproachGoal(bot, target.id, () => aimPoint(bot, target), () => weapons.hasClearShot()).resolve({
     ...observation(),
     position: bot.entity.position,
@@ -60,20 +63,63 @@ function fixture(options: { bow: boolean; feet?: Vec3; skeleton?: Vec3; screened
   const node = (cell: Vec3) => ({ feet: { x: cell.x, y: cell.y, z: cell.z }, remainingScaffolds: 0, overlayId: "overlay:0" });
   return {
     bot,
+    inventory,
+    scene,
     target,
     weapons,
     rays,
-    satisfiedFrom: (cell: Vec3) => goal.isSatisfied(node(cell), world),
+    satisfiedFrom: (cell: Vec3, beganOutsideContact = true) => {
+      const goal = movement.approachGoal(beganOutsideContact).resolve({ ...observation(), position: bot.entity.position });
+      if (goal.kind !== "active") throw new Error("the approach goal is not active");
+      return goal.isSatisfied(node(cell), world);
+    },
     bowSatisfiedFrom: (cell: Vec3) => bowGoal.isSatisfied(node(cell), world),
   };
 }
 
-test("a carried bow's firing line satisfies the approach only when the policy permits the bow", () => {
-  assert.equal(fixture({ bow: true }).satisfiedFrom(new Vec3(0, 63, 0)), true, "a permitted bow may answer the skeleton from this firing line");
-  // Arrow collection forbids the bow for the whole request. Arriving at once on
-  // a firing line the turn may not use left the bot spinning between guard and
-  // a zero-length approach six blocks from a skeleton it never reached.
-  assert.equal(fixture({ bow: false }).satisfiedFrom(new Vec3(0, 63, 0)), false, "a forbidden bow's firing line is not an attack position");
+test("preference and bow permission choose firing-line arrival for each target", () => {
+  for (const { preferRanged, bow, arrows, target, want, skeleton } of [
+    { preferRanged: true, bow: true, arrows: 1, target: "zombie", want: true },
+    { preferRanged: false, bow: true, arrows: 1, target: "zombie", want: false },
+    { preferRanged: true, bow: false, arrows: 1, target: "zombie", want: false },
+    { preferRanged: true, bow: true, arrows: 0, target: "zombie", want: false },
+    { preferRanged: true, bow: true, arrows: 1, target: "enderman", want: false },
+    { preferRanged: false, bow: true, arrows: 3, target: "skeleton", want: true, skeleton: new Vec3(4.5, 63, 4.5) },
+    { preferRanged: false, bow: false, arrows: 3, target: "skeleton", want: false, skeleton: new Vec3(4.5, 63, 4.5) },
+  ]) {
+    const f = fixture({ preferRanged, bow, arrows, target, skeleton: skeleton ?? new Vec3(4.5, 63, 0.5) });
+    assert.ok(meleeDistance(f.bot, f.target) > MELEE_RANGE);
+    assert.equal(f.satisfiedFrom(new Vec3(0, 63, 0)), want, JSON.stringify({ preferRanged, bow, arrows, target }));
+  }
+});
+
+test("spending or reserving the last arrow replaces the preferred firing line with a melee approach", async () => {
+  const f = fixture({ bow: true, preferRanged: true, target: "zombie", arrows: 1, skeleton: new Vec3(4.5, 63, 0.5) });
+  assert.equal(f.satisfiedFrom(new Vec3(0, 63, 0)), true);
+  f.inventory.tossStack(f.bot.inventory.items().find(item => item.name === "arrow")!);
+  assert.equal(f.satisfiedFrom(new Vec3(0, 63, 0)), false);
+  assert.equal(f.satisfiedFrom(new Vec3(2, 63, 0)), true);
+
+  const reserved = fixture({ bow: true, preferRanged: true, target: "zombie", skeleton: new Vec3(4.5, 63, 0.5) });
+  const policy = new SurvivalPolicyState(reserved.bot);
+  await policy.edit({ operation: "set", changes: { combat: { prefer_ranged: true } },
+    lifetime: { kind: "session" }, reason: "keep a firing line", expected_revision: policy.snapshot().revision });
+  Object.assign(reserved.scene, { policy });
+  const hunt = new AbortController();
+  policy.reserveArrows(hunt.signal);
+  try {
+    assert.equal(reserved.satisfiedFrom(new Vec3(0, 63, 0)), false);
+    assert.equal(reserved.weapons.currentLoadout().kind, "melee");
+  } finally { hunt.abort(); }
+  assert.equal(reserved.satisfiedFrom(new Vec3(0, 63, 0)), true);
+});
+
+test("a preferred bow approach refuses a screened shot even where the melee alternative can arrive", () => {
+  const f = fixture({ bow: true, preferRanged: true, feet: new Vec3(0.1, 63, 0.1),
+    skeleton: new Vec3(1.75, 63, 1.5), screened: true });
+  assert.equal(f.weapons.hasClearShot(), false, "the actual eye's bow trajectory is screened");
+  assert.equal(f.satisfiedFrom(new Vec3(0, 63, 0), false), true, "contact retains the melee alternative");
+  assert.equal(f.satisfiedFrom(new Vec3(0, 63, 0)), false, "an outside-contact route must reach a firing line");
 });
 
 test("the bow goal judges the cell the bot stands in by its own shot, other cells by the cell centre, and refuses a cell without ground", () => {
