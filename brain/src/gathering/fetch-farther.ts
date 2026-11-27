@@ -1,5 +1,6 @@
 // Collecting a block, and going to the nearest place she saw it when none is near; the words for a collect that found none.
 import type { ActOutcome } from "../body.ts";
+import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { MOSTLY_WATER, sameDimension } from "../bot-data-sql.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { errorCode, type BotRuntime, type Position, type SeenBlock } from "../runtime-client.ts";
@@ -25,25 +26,32 @@ function caveInput(policy: GatherContext["cavePolicy"]): Record<string, unknown>
  */
 export const FETCH_RANGE = 64;
 
-export async function collectAll(context: GatherContext, targets: readonly (readonly [string, number])[], purpose: string, knowledge: Knowledge): Promise<GatherResult> {
+export async function collectAll(context: GatherContext, targets: readonly (readonly [string, number])[], purpose: string, knowledge: Knowledge, forItems: ReadonlyMap<string, string> = new Map()): Promise<GatherResult> {
   const done: string[] = [];
   for (const [block, total] of targets) {
+    const forItem = forItems.get(block);
+    const recipeInput = forItem === undefined ? { allow_same_need: false } : { for_item: forItem, allow_same_need: true };
+    const gained = new Map<string, number>();
     context.progress?.(`gathering ${total} ${block} for ${purpose}`);
     const rare = knowledge.rare.get(block);
     for (let left = total; left > 0; left -= MAX_COLLECT) {
       // A rare drop is asked for only as many blocks as its bound still allows.
       const count = Math.max(1, Math.min(left, MAX_COLLECT, rare === undefined ? MAX_COLLECT : RARE_DROP_BREAKS - rare.broken));
       let broken = 0;
-      const countBroken = (outcome: ActOutcome) => { broken += blocksBroken(outcome.result); };
+      const countBroken = (outcome: ActOutcome) => {
+        broken += blocksBroken(outcome.result);
+        const receipt = collectBlockResultSchema.safeParse(outcome.result).data;
+        for (const [item, count] of Object.entries(receipt?.collected?.gainedByItem ?? {})) gained.set(item, (gained.get(item) ?? 0) + count);
+      };
       // A rare drop is also told the breaks it has left, so one call cannot spend the budget of its chance (hundreds of leaves).
       const breaksLeft = (): number | null => rare === undefined ? null : Math.max(1, RARE_DROP_BREAKS - rare.broken - broken);
-      let step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, knowledge, countBroken);
-      if (step?.status === "failed" && noneUsableNear(step.detail)) step = await fetchFarther(context, block, count, purpose, step, countBroken, breaksLeft);
+      let step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, knowledge, countBroken);
+      if (step?.status === "failed" && noneUsableNear(step.detail)) step = await fetchFarther(context, block, count, purpose, step, { observe: countBroken, breaksLeft, recipeInput });
       // The blocks broken, as the runtime counts them, not the drops that came (a rare drop comes from few of them).
       if (rare !== undefined) rare.broken += broken;
       if (step !== null) return step.status === "failed" ? { ...step, detail: await notNear(context, block, step.detail) } : step;
     }
-    done.push(`collected ${total} ${block}`);
+    done.push(...(gained.size === 0 ? [`collected ${total} ${block}`] : [...gained].filter(([, count]) => count > 0).map(([item, count]) => `collected ${count} ${item}`)));
   }
   return { status: "done", detail: done.join(", ") };
 }
@@ -104,7 +112,12 @@ async function forgetEmptyNear(runtime: BotRuntime, block: string, here: Positio
  * needs a boat, and `navigate` says so). Null when collected, else what went wrong; with no place known, she is told to
  * explore.
  */
-async function fetchFarther(context: GatherContext, block: string, count: number, purpose: string, failed: GatherResult, observe?: (outcome: ActOutcome) => void, breaksLeft: () => number | null = () => null): Promise<GatherResult | null> {
+async function fetchFarther(context: GatherContext, block: string, count: number, purpose: string, failed: GatherResult, collection: {
+  readonly observe: (outcome: ActOutcome) => void;
+  readonly breaksLeft: () => number | null;
+  readonly recipeInput: Readonly<Record<string, unknown>>;
+}): Promise<GatherResult | null> {
+  const { observe, breaksLeft, recipeInput } = collection;
   const tried = triedSet(context.runtime);
   const start = (await context.runtime.status()).position;
   const code = failed.status === "failed" ? errorCode(failed.detail) : null;
@@ -156,7 +169,7 @@ async function fetchFarther(context: GatherContext, block: string, count: number
       tried.add(`${seen.x},${seen.z}`);
       continue;
     }
-    const step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, undefined, observe);
+    const step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, undefined, observe);
     if (step === null) return null;
     last = step;
     if (step.status !== "failed" || !noneUsableNear(step.detail)) return step.status === "failed" ? { ...step, unavailable: block } : step;

@@ -12,6 +12,73 @@ import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { caveFetchRuntime, contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES } from "./skill-fixtures.test.ts";
 
+test("a deepslate ingredient fetch preserves recipe context near and far, then crafts with the actual substitute", async () => {
+  for (const farther of [false, true]) {
+    const runtime = caveFetchRuntime(false);
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "crafting_table", count: 1 }, { name: "stick", count: 2 }] };
+    runtime.dropSources = { cobbled_deepslate: [{ block: "deepslate", chance: 1, planted: false }] };
+    runtime.recipes = { stone_pickaxe: { makes: 1, needs: [{ item: "cobbled_deepslate", count: 3 }, { item: "stick", count: 2 }] } };
+    const needs = runtime.craftingNeeds.bind(runtime);
+    const plannedStock: number[] = [];
+    runtime.craftingNeeds = async (items, prefer) => {
+      const stone = runtime.snapshot.inventory.find(({ name }) => name === "cobblestone")?.count ?? 0;
+      plannedStock.push(stone);
+      runtime.recipes = { stone_pickaxe: { makes: 1, needs: [{ item: stone >= 3 ? "cobblestone" : "cobbled_deepslate", count: 3 }, { item: "stick", count: 2 }] } };
+      return needs(items, prefer);
+    };
+    const receipt = collectBlockResultSchema.parse({ status: "succeeded", collected: {
+      requested: 3, gained: 3, gainedByItem: { cobblestone: 3 }, blocksBroken: 3, brokenAt: [],
+      caves: { mode: "numeric", caution: 1, exposure: 1, effectiveCaution: 1, weighed: true, notWeighed: null,
+        brokeCave: 0, brokeOpen: 3, brokeUnknown: 0, openInReach: true, caveInReach: true, passedOverCave: 3,
+        passedOverNearest: { x: 1, y: 64, z: 0, distance: 1 }, runs: [],
+        sameNeed: { asked: "cobbled_deepslate", took: ["cobblestone"], forItem: "stone_pickaxe" } },
+    } });
+    runtime.succeedNext.collect_block = { result: receipt, effect: () => {
+      runtime.addItem("cobblestone", 3);
+    } };
+    if (farther) {
+      runtime.seen = { deepslate: { dimension: "overworld", x: 300, z: 8 } };
+      runtime.failNext.collect_block = { error: "[NO_TARGET_IN_RANGE] No deepslate nearby." };
+    }
+    const result = await runStep({ skill: "get_items", items: [{ item: "stone_pickaxe", count: 1 }] }, contextFor(runtime));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(runtime.submitted.filter(({ tool }) => tool === "collect_block").map(({ input }) => input),
+      Array.from({ length: farther ? 2 : 1 }, () => ({ block_name: "deepslate", count: 3, max_distance: 64, for_item: "stone_pickaxe", allow_same_need: true })));
+    assert.ok(plannedStock.includes(3), "the next round plans with the substitute in inventory");
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "stone_pickaxe")?.count, 1);
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "cobblestone")?.count ?? 0, 0);
+    assert.match(result.status === "done" ? result.detail : "", /collected 3 cobblestone/u);
+    assert.doesNotMatch(result.status === "done" ? result.detail : "", /collected 3 cobbled_deepslate/u);
+  }
+});
+
+test("exact and ambiguous get_items collects disable substitutions while direct model collect keeps its default", async () => {
+  for (const items of [
+    [{ item: "cobbled_deepslate", count: 1 }],
+    [{ item: "stone_pickaxe", count: 1 }, { item: "furnace", count: 1 }],
+  ]) {
+    const runtime = caveFetchRuntime(false);
+    runtime.dropSources = { cobbled_deepslate: [{ block: "deepslate", chance: 1, planted: false }] };
+    runtime.succeedEffects.collect_block = (input) => {
+      runtime.addItem("deepslate", -Number(input.count));
+      runtime.addItem("cobbled_deepslate", Number(input.count));
+    };
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "crafting_table", count: 1 }] };
+    runtime.recipes = {
+      stone_pickaxe: { makes: 1, needs: [{ item: "cobbled_deepslate", count: 3 }] },
+      furnace: { makes: 1, needs: [{ item: "cobbled_deepslate", count: 8 }] },
+    };
+    assert.equal((await runStep({ skill: "get_items", items }, contextFor(runtime))).status, "done");
+    const collect = runtime.submitted.find(({ tool }) => tool === "collect_block")!;
+    assert.equal(collect.input.block_name, "deepslate");
+    assert.equal(collect.input.allow_same_need, false);
+    assert.equal(collect.input.for_item, undefined);
+  }
+  const direct = new FakeRuntime();
+  assert.equal((await runStep({ skill: "collect_block", block: "cobbled_deepslate", count: 1 }, contextFor(direct))).status, "done");
+  assert.equal(direct.submitted.at(-1)?.input.allow_same_need, undefined);
+});
+
 test("nested near and far collect deliver each result once, independently of the outcome observer", async () => {
   for (const farther of [false, true]) {
     const runtime = caveFetchRuntime(farther);
@@ -85,7 +152,7 @@ test("cave policy reaches every near and far collect without freezing changed eq
       assert.equal(result.status, "done");
       const collects = runtime.submitted.filter((call) => call.tool === "collect_block");
       actual.push(collects.map((call) => call.input));
-      expected.push(Array.from({ length: farther ? 2 : 1 }, () => ({ block_name: "oak_log", count, max_distance: 64, ...options })));
+      expected.push(Array.from({ length: farther ? 2 : 1 }, () => ({ block_name: "oak_log", count, max_distance: 64, allow_same_need: false, ...options })));
       assert.equal(runtime.snapshot.combat?.exposure, farther ? 0.96 : 1);
       assert.equal(runtime.submitted.some((call) => call.tool === "navigate"), farther);
     }
@@ -905,13 +972,18 @@ test("carried coal burns before planks, and carried red sand is smelted before a
   assert.deepEqual(smeltCalls(runtime), [{ item_name: "red_sand", count: 8, fuel_item_name: "coal", temporary_workstation: true }]);
 });
 
-test("a carried lava bucket is kept and coal burns, from the runtime's real fuel list", async () => {
-  const runtime = smeltRuntime([{ name: "sand", count: 8 }, { name: "lava_bucket", count: 1 }, { name: "coal", count: 1 }, { name: "furnace", count: 1 }]);
-  runtime.fuels = RUNTIME_FUELS_1_21_4;
-  const result = await runStep({ skill: "get_items", items: [{ item: "glass", count: 8 }] }, contextFor(runtime));
-  assert.equal(result.status, "done", result.status === "failed" ? result.detail : "");
-  assert.deepEqual(smeltCalls(runtime), [{ item_name: "sand", count: 8, fuel_item_name: "coal", temporary_workstation: true }]);
-  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "lava_bucket")?.count ?? 0, 1);
+test("carried lava buckets and boats are kept while ordinary fuel burns, from the runtime's real fuel list", async () => {
+  for (const { kept, keptCount, fuel, fuelCount, count } of [
+    { kept: "lava_bucket", keptCount: 1, fuel: "coal", fuelCount: 1, count: 8 },
+    { kept: "oak_boat", keptCount: 2, fuel: "oak_planks", fuelCount: 2, count: 3 },
+  ]) {
+    const runtime = smeltRuntime([{ name: "sand", count }, { name: kept, count: keptCount }, { name: fuel, count: fuelCount }, { name: "furnace", count: 1 }]);
+    runtime.fuels = RUNTIME_FUELS_1_21_4;
+    const result = await runStep({ skill: "get_items", items: [{ item: "glass", count }] }, contextFor(runtime));
+    assert.equal(result.status, "done", result.status === "failed" ? result.detail : "");
+    assert.deepEqual(smeltCalls(runtime), [{ item_name: "sand", count, fuel_item_name: fuel, temporary_workstation: true }]);
+    assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === kept)?.count ?? 0, keptCount);
+  }
 });
 
 test("with only a lava bucket to burn, planks are made from the carried log", async () => {
@@ -923,15 +995,6 @@ test("with only a lava bucket to burn, planks are made from the carried log", as
   const carried = (item: string) => runtime.snapshot.inventory.find((stack) => stack.name === item)?.count ?? 0;
   assert.equal(carried("lava_bucket"), 1);
   assert.equal(carried("glass"), 3);
-});
-
-test("a carried boat is kept and planks burn, though the runtime lists boats as fuel", async () => {
-  const runtime = smeltRuntime([{ name: "sand", count: 3 }, { name: "oak_boat", count: 2 }, { name: "oak_planks", count: 2 }, { name: "furnace", count: 1 }]);
-  runtime.fuels = RUNTIME_FUELS_1_21_4;
-  const result = await runStep({ skill: "get_items", items: [{ item: "glass", count: 3 }] }, contextFor(runtime));
-  assert.equal(result.status, "done", result.status === "failed" ? result.detail : "");
-  assert.deepEqual(smeltCalls(runtime), [{ item_name: "sand", count: 3, fuel_item_name: "oak_planks", temporary_workstation: true }]);
-  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "oak_boat")?.count ?? 0, 2);
 });
 
 test("planks asked for and burnt as fuel are made again", async () => {
@@ -1226,16 +1289,15 @@ test("a required modded harvest tool that cannot be replaced ends the fetch once
   assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 1, tool);
 });
 
-test("a stripped log makes its tree's boat with one planner call, none for another tree's boat", async () => {
-  const { asked, detail } = await BOAT_ASKS("stripped_oak_log", { stripped_oak_log: ["logs", "oak_logs"] });
-  assert.match(detail, /get_items oak_boat\)/u);
-  assert.deepEqual(asked.filter((item) => /boat|raft/u.test(item)), ["oak_boat"]);
-});
-
-test("a stem of a tree with no boat recipe costs no planner call and names the default boat", async () => {
-  const { asked, detail } = await BOAT_ASKS("crimson_stem", { crimson_stem: ["logs", "crimson_stems"] });
-  assert.match(detail, /get_items oak_boat\)/u);
-  assert.deepEqual(asked.filter((item) => /boat|raft/u.test(item)), []);
+test("a stripped log looks up only its tree's boat, while a stem with no boat recipe names the default without a lookup", async () => {
+  for (const { wood, family, expected } of [
+    { wood: "stripped_oak_log", family: "oak_logs", expected: ["oak_boat"] },
+    { wood: "crimson_stem", family: "crimson_stems", expected: [] },
+  ]) {
+    const { asked, detail } = await BOAT_ASKS(wood, { [wood]: ["logs", family] });
+    assert.match(detail, /get_items oak_boat\)/u);
+    assert.deepEqual(asked.filter((item) => /boat|raft/u.test(item)), expected);
+  }
 });
 
 test("a crop that is its own seed: get_items names where a first one comes from, not 'farm it' (N1)", async () => {

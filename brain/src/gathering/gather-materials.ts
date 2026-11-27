@@ -174,7 +174,7 @@ async function workRound(input: RoundInput): Promise<GatherResult | string> {
   const replacement = plan.replacement;
   const ungated = [...plan.collect].filter(([block]) => !requiresTool(block, inventory, knowledge));
   const gated = [...plan.collect].filter(([block]) => requiresTool(block, inventory, knowledge));
-  if (ungated.length > 0) return collectAll(context, ungated, purpose, knowledge);
+  if (ungated.length > 0) return collectAll(context, ungated, purpose, knowledge, plan.forItems);
   if (plan.hunt.size > 0) return huntAll(context, plan.hunt, purpose, knowledge);
   if (plan.tableFirst) return craft(context, [TABLE], purpose, false, spent);
   if (plan.toolFirst !== null && plan.toolFirstKind !== replacement?.kind) {
@@ -182,7 +182,7 @@ async function workRound(input: RoundInput): Promise<GatherResult | string> {
     const kind = plan.toolFirstKind;
     return craftAtHome(context, [{ item, count: 1 }], purpose, site, countToolRemake(input, item, kind));
   }
-  if (gated.length > 0) return collectAll(context, gated, purpose, knowledge);
+  if (gated.length > 0) return collectAll(context, gated, purpose, knowledge, plan.forItems);
   const ready = await readyCrafts(context.runtime, plan.craft);
   const job = plan.smelt.find((candidate) => smeltReady(candidate, inventory));
   if (ready.length > 0) return craftAtHome(context, ready, purpose, site, spent);
