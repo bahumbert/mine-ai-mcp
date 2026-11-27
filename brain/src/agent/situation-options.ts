@@ -1,7 +1,7 @@
 // What a situation event shows the model (spec D5): the facts, the Weigh line and the options, all from the snapshot and the stack.
 import { sameDimension } from "../bot-data-sql.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
-import { decimal, nearestOwnHome, oneLine } from "../condition.ts";
+import { decimal, nearestOwnHome, oneLine, promptFact } from "../condition.ts";
 import type { SkillName } from "../actions.ts";
 import type { KnownPlace, Objective } from "../mind.ts";
 import { boldnessLevel, riskScore, type Boldness } from "../../../src/world/risk-score.ts";
@@ -227,6 +227,5 @@ function fightReflexOption(input: SituationViewInput): SituationOption | null {
   if (name.length === 0) return null;
   const state = view.inForce ? "in force" : view.refused !== null ? `refused: ${view.refused}` : "not in force";
   const fights = view.fights === null ? "" : `, last fights: ${oneLine(view.fights)}`;
-  const line = (text: string): string => oneLine(text).replace(/;/gu, ",");
-  return { label: line(`change how your fight reflex acts (now ${name}, ${state}${fights})`), form: step({ skill: "combat_stance", stance: "<name>" }) };
+  return { label: promptFact(`change how your fight reflex acts (now ${name}, ${state}${fights})`), form: step({ skill: "combat_stance", stance: "<name>" }) };
 }

@@ -125,3 +125,11 @@ test("an abort after the note still finishes and reports the choice, then the ne
   assert.equal((await runStep({ skill: "combat_stance", stance: "balanced" }, h.context)).status, "done");
   assert.equal(h.keeper.chosen, "balanced");
 });
+
+test("a choice that throws reports its reason with no ; or | in the result", async () => {
+  const h = setup(null);
+  h.keeper.choose = async () => { throw new Error("[MCP_CALL_FAILED] bad; value|x"); };
+  const result = await runStep({ skill: "combat_stance", stance: "defend_and_run" }, h.context);
+  assert.equal(result.status, "failed");
+  assert.match(result.detail, /could not finish: \[MCP_CALL_FAILED\] bad, value,x; check status or choose it again$/u);
+});

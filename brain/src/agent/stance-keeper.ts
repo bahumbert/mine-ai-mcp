@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { configuredCombat, describeStance, findStance, prefersRangedOf, wantedCombat, type CombatStance, type CombatStanceView } from "../combat-stances.ts";
 import { combatCallError, stanceErrorKind } from "../combat-policy.ts";
-import { oneLine } from "../condition.ts";
+import { promptFact } from "../condition.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 
 export type CombatStanceEntry = { readonly kind: "combat_stance"; readonly name: string; readonly by: "model" | "start" | "reapplied"; readonly applied: boolean; readonly refused: string | null };
@@ -23,7 +23,7 @@ function refusalKey(name: string, defaults: Readonly<Record<string, unknown>>): 
 
 /** A runtime error is one bounded fact in model input, never a prompt separator. */
 function refusalText(error: string): string {
-  return oneLine(error).replace(/[;|]/gu, ",").slice(0, 80);
+  return promptFact(error, 80);
 }
 
 /** One queue owns reads, edits and memory notes; no setter runs from a poll or timer. */

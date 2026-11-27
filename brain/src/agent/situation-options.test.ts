@@ -459,10 +459,15 @@ test("low health and respawn offer the fight reflex option with its form, name a
   }
 });
 
-test("the fight reflex label says refused with its reason, and carries no semicolon", () => {
-  const v = view({ info: lowHealthInfo, combatStance: stanceView({ name: "ranged", inForce: false, refused: "bow unknown, retry later", fights: "1 fight; lost" }) });
-  const entry = v.options.find((item) => item.label.startsWith(reflexLabel));
-  assert.equal(entry?.label, `${reflexLabel} (now ranged, refused: bow unknown, retry later, last fights: 1 fight, lost)`);
+test("the fight reflex label says refused with its reason, and carries no semicolon or pipe", () => {
+  for (const [refused, fights, expected] of [
+    ["bow unknown, retry later", "1 fight; lost", "(now ranged, refused: bow unknown, retry later, last fights: 1 fight, lost)"],
+    ["bow|unknown; retry", "1 fight|lost", "(now ranged, refused: bow,unknown, retry, last fights: 1 fight,lost)"],
+  ] as const) {
+    const v = view({ info: lowHealthInfo, combatStance: stanceView({ name: "ranged", inForce: false, refused, fights }) });
+    const entry = v.options.find((item) => item.label.startsWith(reflexLabel));
+    assert.equal(entry?.label, `${reflexLabel} ${expected}`);
+  }
 });
 
 test("the fight reflex option is absent at night, without a view, without the skill, or with a malformed view", () => {

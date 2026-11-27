@@ -1,7 +1,7 @@
 // The bot's condition as the model reads it, including missing facts and bounded lists.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conditionLine, homeOf } from "./condition.ts";
+import { conditionLine, homeOf, promptFact } from "./condition.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { KnownPlace } from "./mind.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
@@ -10,6 +10,12 @@ import { snapshotWith } from "./prompt-fixtures.ts";
 const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({ ...snapshotWith([]), ...facts });
 const house = (x: number): KnownPlace => ({ name: "home", detail: "door", own: true, house: { size: "small", style: "medieval", door: { x, y: 64, z: 0 }, facing: "north", materials: {} } });
 const worn = ["head", "torso", "legs", "feet"].map((slot) => ({ slot, item: null }));
+test("a prompt fact is one line with no ; or |, cut at its limit with an ellipsis", () => {
+  assert.equal(promptFact("bad;value|x\nnext"), "bad,value,x next");
+  assert.equal(promptFact("x".repeat(80), 80), "x".repeat(80));
+  assert.equal(promptFact("x".repeat(81), 80), `${"x".repeat(79)}…`);
+  assert.equal(promptFact("x".repeat(81)), "x".repeat(81));
+});
 const death = { dimension: "overworld", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 12, cause: "Anselm was slain by Zombie" };
 
 test("the full line in the spec's order", () => {
@@ -164,6 +170,7 @@ test("a stance not yet in force says so; a refused one shows its text cut to 80 
   assert.ok(line.includes(`(refused: ${"x".repeat(70)},${"y".repeat(8)}…)`));
   assert.ok(!line.includes(`${"x".repeat(70)};`));
   assert.ok(conditionLine(snapshot(), [], stanceView({ inForce: false, refused: "no\nnewline" })).includes("(refused: no newline)"));
+  assert.ok(conditionLine(snapshot(), [], stanceView({ inForce: false, refused: "bow|unknown" })).includes("(refused: bow,unknown)"));
 });
 
 test("the fights of the stance follow after the facts or the refusal", () => {

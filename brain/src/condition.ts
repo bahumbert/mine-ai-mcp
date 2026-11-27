@@ -14,6 +14,11 @@ export function oneLine(text: string): string {
   return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/gu, " ").trim();
 }
 
+/** A prompt fact as one bounded line: no ";" or "|" (the separators of the prompt's lines), cut at `maxChars`. */
+export function promptFact(text: string, maxChars = Infinity): string {
+  return cut(oneLine(text).replace(/[;|]/gu, ","), maxChars);
+}
+
 /** The own house nearest the bot, among the places with a house record; null when none has one. */
 export function nearestOwnHome(places: readonly KnownPlace[], snapshot: BotSnapshot): { readonly name: string; readonly door: Position; readonly distance: number } | null {
   let nearest: { readonly name: string; readonly door: Position; readonly distance: number } | null = null;
@@ -62,9 +67,9 @@ function combatSegment(combat: NonNullable<BotSnapshot["combat"]>, gearBetter: B
   return `your fight reflex uses by itself: ${items.join(", ")}`;
 }
 
-/** The refusal text as one bounded line: 80 characters, no semicolon (it separates the condition's segments). */
+/** The refusal text as one bounded line: 80 characters, no semicolon or pipe (they separate the condition's segments). */
 function refusedText(text: string): string {
-  return cut(oneLine(text), 80).replace(/;/gu, ",");
+  return promptFact(text, 80);
 }
 
 /** The stance fields the condition line states (spec D3 short form). */
