@@ -50,7 +50,8 @@ test("combat policy writes standing changes and reads both revision locations", 
 
 test("combat policy classifies transport failures before validation failures", async () => {
   for (const text of ["[POLICY_REVISION_STALE] read", "[POLICY_SETTLING] wait", "[BODY_RESTARTED]", "[MCP_CALL_FAILED] [RUNTIME_EXITED]", "session not found", "HTTP 404", "fetch failed", "ECONNRESET", "ConnectionClosed", "RequestTimeout", "timed out"]) assert.equal(stanceErrorKind(text), "transient", text);
-  for (const text of ["[MCP_CALL_FAILED] invalid", "[POLICY_UNKNOWN_PATH] invalid"]) assert.equal(stanceErrorKind(text), "refused", text);
+  for (const text of ["[MINECRAFT_DISCONNECTED] Connection lost.", "AggregateError: Policy applied, but physical reconciliation failed.", "Error: unexpected failure"]) assert.equal(stanceErrorKind(text), "transient", text);
+  for (const text of ["[MCP_CALL_FAILED] invalid", "[POLICY_UNKNOWN_PATH] invalid", "[POLICY_EMPTY_CHANGE] The set names no fields."]) assert.equal(stanceErrorKind(text), "refused", text);
   const failed = sessionClient([() => Promise.reject(Object.assign(new Error("opaque"), { code: ErrorCode.RequestTimeout }))]);
   const outcome = await McpBotRuntime.over(failed).setCombatPolicy({}, "r1", "stance");
   assert.equal(stanceErrorKind(outcome.error!), "transient");

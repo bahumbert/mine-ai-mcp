@@ -1,6 +1,6 @@
 // The model chooses a standing stance through the existing serialized keeper, without taking the body.
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { combatCallError, stanceErrorKind } from "../combat-policy.ts";
+import { combatCallError, isTransientStanceError } from "../combat-policy.ts";
 import { oneLine } from "../condition.ts";
 
 /** Once a choice begins, finish and report it even if a new order aborts the surrounding step. */
@@ -14,7 +14,7 @@ export async function combatStance(context: SkillContext, name: string): Promise
   } catch (error) {
     // The keeper selects before saving/reading. A later rejection must not reach runStep's silent abort catch.
     const reason = combatCallError(error);
-    if (stanceErrorKind(reason) === "transient") return { status: "done", detail: `combat stance ${keeper.chosen} chosen; it takes effect before the next step` };
+    if (isTransientStanceError(reason)) return { status: "done", detail: `combat stance ${keeper.chosen} chosen; it takes effect before the next step` };
     return { status: "failed", detail: `combat stance ${keeper.chosen} chosen, but its choice could not finish: ${oneLine(reason).slice(0, 80)}; check status or choose it again` };
   }
 }

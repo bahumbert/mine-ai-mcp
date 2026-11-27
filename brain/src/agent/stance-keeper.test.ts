@@ -108,9 +108,10 @@ test(`schema refusal (${transport}) is marked per stance and defaults, sanitized
 test("refusal text preserves 79 and 80 characters and truncates 81 to 80", async () => {
   for (const [length, expected] of [[79, 79], [80, 80], [81, 80]] as const) {
     const { runtime, keeper } = setup("defend_and_run");
-    runtime.combatAnswer = { error: "x".repeat(length) };
+    const tag = "[POLICY_UNKNOWN_PATH] ";
+    runtime.combatAnswer = { error: tag + "x".repeat(length - tag.length) };
     assert.equal(await keeper.keep(runtime.snapshot), "refused");
-    assert.equal(keeper.view(runtime.snapshot).refused, "x".repeat(expected));
+    assert.equal(keeper.view(runtime.snapshot).refused, (tag + "x".repeat(length - tag.length)).slice(0, expected));
   }
 });
 

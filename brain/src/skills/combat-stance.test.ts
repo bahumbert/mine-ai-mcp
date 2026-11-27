@@ -41,6 +41,14 @@ for (const summary of [null, fights]) for (const kind of ["unknown", "in_force",
   });
 }
 
+test("a choose whose set answers a disconnect ends done with the transient detail, not failed", async () => {
+  const h = setup(null);
+  h.runtime.combatAnswer = { error: "[MINECRAFT_DISCONNECTED] Connection lost." };
+  assert.deepEqual(await runStep({ skill: "combat_stance", stance: "defend_and_run" }, h.context), {
+    status: "done", detail: "combat stance defend_and_run chosen; it takes effect before the next step",
+  });
+});
+
 test("an unavailable combat stance keeper fails explicitly", async () => {
   assert.deepEqual(await runStep({ skill: "combat_stance", stance: "balanced" }, contextFor(new FakeRuntime())), {
     status: "failed", detail: "combat stance not available",
