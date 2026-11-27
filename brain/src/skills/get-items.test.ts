@@ -7,9 +7,64 @@ import { fuelsOf } from "#src/world/smelting.ts";
 import { runStep } from "../skills.ts";
 import type { CavePolicy } from "../cave-caution.ts";
 import { RARE_DROP_BREAKS } from "../gathering/how-to-get.ts";
+import { act } from "../gathering/gather-action.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { caveFetchRuntime, contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES } from "./skill-fixtures.test.ts";
+
+test("nested near and far collect deliver each result once, independently of the outcome observer", async () => {
+  for (const farther of [false, true]) {
+    const runtime = caveFetchRuntime(farther);
+    const delivered: unknown[] = [];
+    const settled: unknown[] = [];
+    const context = contextFor(runtime, { onCollectEvidence: (result) => delivered.push(result) });
+    context.body.onAction = (tool, _input, _ms, outcome) => { if (tool === "collect_block") settled.push(outcome?.result); };
+    const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, context);
+    assert.equal(result.status, "done");
+    assert.equal(delivered.length, farther ? 2 : 1);
+    assert.ok(delivered.every((result, index) => result === settled[index]));
+    if (farther) continue;
+    const observed: unknown[] = [];
+    assert.equal(await act(context, "collect_block", { block_name: "oak_log", count: 1 }, "Gather.", undefined, (outcome) => observed.push(outcome.result)), null);
+    assert.equal(observed.length, 1);
+    assert.equal(delivered.at(-1), observed[0]);
+    assert.equal(delivered.length, 2, "observe must not double-deliver evidence");
+  }
+});
+
+test("nested collect delivers its result before abort while the existing outcome observer stays suppressed", async () => {
+  for (const partial of [false, true]) {
+    const runtime = new FakeRuntime();
+    const controller = new AbortController();
+    const count = partial ? 1 : 2;
+    const receipt = collectBlockResultSchema.parse({
+      ...(partial ? { status: "partial", error: "[COLLECTION_INCOMPLETE] Interrupted." } : { status: "succeeded" }),
+      collected: { requested: 2, gained: count, gainedByItem: { oak_log: count }, blocksBroken: count,
+        brokenAt: Array.from({ length: count }, (_, x) => ({ x, y: 64, z: 1, distanceFromStart: 1 })) },
+    });
+    const effect = () => controller.abort();
+    if (receipt.status === "partial") runtime.failNext.collect_block = { status: "partial", error: receipt.error, result: receipt, effect };
+    else runtime.succeedNext.collect_block = { result: receipt, effect };
+    const events: unknown[] = [];
+    const context = contextFor(runtime, { signal: controller.signal, onCollectEvidence: (result) => events.push(result) });
+    const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 2 }] }, context);
+    events.push(result.status);
+    assert.equal(events[0], receipt);
+    assert.deepEqual([...events], [receipt, "stopped"]);
+    const next = new AbortController();
+    const fresh = contextFor(runtime, { signal: next.signal, onCollectEvidence: (result) => events.push(result) });
+    const observed: unknown[] = [];
+    const abortNext = () => next.abort();
+    if (receipt.status === "partial") runtime.failNext.collect_block = { status: "partial", error: receipt.error, result: receipt, effect: abortNext };
+    else runtime.succeedNext.collect_block = { result: receipt, effect: abortNext };
+    const stopped = await act(fresh, "collect_block", { block_name: "oak_log", count: 2 }, "Gather.", undefined, (outcome) => observed.push(outcome));
+    assert.deepEqual(stopped, { status: "stopped" });
+    assert.deepEqual(observed, []);
+    assert.equal(events[2], receipt);
+    assert.equal((await runStep({ skill: "eat", food: "bread" }, { ...context, signal: new AbortController().signal })).status, "done");
+    assert.equal(events.length, 3, "other tools emit no collect evidence");
+  }
+});
 
 test("cave policy reaches every near and far collect without freezing changed equipment", async () => {
   const policies: readonly (readonly [CavePolicy | undefined, Record<string, unknown>, number?])[] = [

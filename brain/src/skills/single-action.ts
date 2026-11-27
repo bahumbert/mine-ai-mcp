@@ -1,5 +1,7 @@
 // The skills that are one body action: go_to, collect_block, eat, equip, sleep, hunt, and `once`, which runs them.
+import { collectBlockResultSchema } from "#src/actions/collect-block/contract.js";
 import type { Step } from "../actions.ts";
+import { describeMaterials } from "../building/blueprint.ts";
 import { FETCH_RANGE, notNear } from "../gathering/fetch-farther.ts";
 import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { carried } from "../gathering/stacks.ts";
@@ -47,8 +49,29 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
 
 export async function collectBlock(context: SkillContext, step: Extract<Step, { skill: "collect_block" }>, why: string): Promise<SkillResult> {
   // Within the fetch range, like get_items: a trip is a go_to of its own (spec 2026-10-03 fetch-range).
-  const collected = await once(context, "collect_block", { block_name: step.block, count: step.count, max_distance: FETCH_RANGE }, why, `collected ${step.count} ${step.block}`);
-  return collected.status === "failed" ? { status: "failed", detail: await notNear(context, step.block, collected.detail) } : collected;
+  const policy = context.cavePolicy;
+  const caveInput = policy === undefined ? {} : policy.caveBoldness === undefined ? { cave_caution: policy.caveCaution } : { cave_boldness: policy.caveBoldness };
+  const outcome = await context.body.act("collect_block", { block_name: step.block, count: step.count, max_distance: FETCH_RANGE, ...caveInput }, why, { signal: context.signal });
+  context.onCollectEvidence?.(outcome.result);
+  if (context.signal.aborted) return { status: "stopped" };
+  const detail = collectDetail(outcome.result, outcome.status === "succeeded");
+  if (outcome.status === "succeeded") return { status: "done", detail: detail ?? `collected ${step.count} ${step.block}` };
+  const failure = [outcome.error ?? `collect_block ${outcome.status}`, ...(detail === null ? [] : [detail])].join("; ");
+  return { status: "failed", detail: await notNear(context, step.block, failure) };
+}
+
+/** Describe confirmed gains on substitution or interruption, without renaming the requested block's ordinary success. */
+function collectDetail(result: unknown, succeeded: boolean): string | null {
+  const collected = collectBlockResultSchema.safeParse(result).data?.collected;
+  if (collected === undefined) return null;
+  const sameNeed = collected.caves?.sameNeed;
+  if (succeeded && !sameNeed) return null;
+  const gains = Object.entries(collected.gainedByItem).filter(([, count]) => count > 0).map(([item, count]) => ({ item, count }));
+  if (gains.length === 0) return null;
+  const gain = `collected ${describeMaterials(gains)}`;
+  if (!sameNeed) return gain;
+  const recipe = sameNeed.forItem === null ? "" : ` (${sameNeed.forItem})`;
+  return `${gain}; took ${sameNeed.took.join(", ")} for the same need as ${sameNeed.asked}${recipe}; every asked-kind candidate was in a cave when alternatives joined. Replan with the carried items.`;
 }
 
 export async function eat(context: SkillContext, step: Extract<Step, { skill: "eat" }>, why: string): Promise<SkillResult> {

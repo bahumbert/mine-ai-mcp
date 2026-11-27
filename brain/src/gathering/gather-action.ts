@@ -33,12 +33,13 @@ export function wornOutTool(knowledge: Knowledge | undefined, remakes?: Readonly
  * Runs one action; null when it succeeded. A tool the runtime says broke during it (`toolLost`, succeeded or not) is
  * added to `wear.lost` and counted in `wear.losses`; `observe` sees each outcome.
  */
-export async function act(context: Pick<GatherContext, "runtime" | "body" | "signal" | "wear" | "toolRemakes" | "makeRoom">, tool: "collect_block" | "collect_mob_drop" | "craft_item" | "smelt_item" | "navigate" | "use_bucket", input: Record<string, unknown>, rationale: string, wear?: Knowledge, observe?: (outcome: ActOutcome) => void): Promise<GatherResult | null> {
+export async function act(context: Pick<GatherContext, "runtime" | "body" | "signal" | "wear" | "toolRemakes" | "makeRoom" | "onCollectEvidence">, tool: "collect_block" | "collect_mob_drop" | "craft_item" | "smelt_item" | "navigate" | "use_bucket", input: Record<string, unknown>, rationale: string, wear?: Knowledge, observe?: (outcome: ActOutcome) => void): Promise<GatherResult | null> {
   if (context.signal.aborted) return { status: "stopped" };
   const knowledge = wear ?? context.wear;
   const worn = wornOutTool(knowledge, context.toolRemakes);
   if (worn !== null) return { status: "failed", detail: `${worn}: stopping here` };
   let outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
+  if (tool === "collect_block") context.onCollectEvidence?.(outcome.result);
   for (const loss of lostTools(outcome.result)) {
     knowledge?.lost.add(loss.class);
     knowledge?.lostItems.set(loss.class, loss.item);
