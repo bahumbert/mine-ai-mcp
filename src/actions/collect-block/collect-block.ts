@@ -261,20 +261,20 @@ function showTargets(pursued: () => readonly MineTarget[], signal: AbortSignal):
 
 type CollectionCaves = ReturnType<typeof createCollectionCaves>;
 
-/** Remember each observed source once, before subsequent scans can see its changed roof. */
+/** Count every physical break while freezing each cell's first observed class for the attempt. */
 function recordCollectionBreak(attempt: CollectionAttempt, caves: CollectionCaves, position: MineResult["broken"][number]): void {
   const key = cellLabel(position);
-  if (attempt.brokenClasses.has(key)) return;
-  attempt.brokenClasses.set(key, caves?.classOf(position) ?? null);
+  if (!attempt.brokenClasses.has(key)) attempt.brokenClasses.set(key, caves?.classOf(position) ?? null);
   attempt.broken.push({ ...position });
 }
 
-/** Finalize a run even on interruption; retain the witness from the scan with the maximum count. */
+/** Finalize interrupted runs, credit each cell only once, and retain the maximum scan's witness. */
 function finishCaveRun(attempt: CollectionAttempt, caves: CollectionCaves, firstBreak: number): void {
   if (!caves) return;
   const receipt = caves.receipt(attempt.broken.slice(firstBreak));
-  // A later scan may have seen air where the source used to be (task 3d, 2026-11-27).
-  const labels = attempt.broken.slice(firstBreak).map((cell) => attempt.brokenClasses.get(cellLabel(cell)));
+  const priorCells = new Set(attempt.broken.slice(0, firstBreak).map(cellLabel));
+  const labels = [...new Set(attempt.broken.slice(firstBreak).map(cellLabel))]
+    .filter((key) => !priorCells.has(key)).map((key) => attempt.brokenClasses.get(key));
   receipt.brokeCave = labels.filter((label) => label === true).length;
   receipt.brokeOpen = labels.filter((label) => label === false).length;
   receipt.brokeUnknown = labels.filter((label) => label == null).length;
@@ -290,7 +290,7 @@ function finishCaveRun(attempt: CollectionAttempt, caves: CollectionCaves, first
     passedOverCave: witness.passedOverCave,
     passedOverNearest: witness.passedOverNearest,
     sameNeed: attempt.substitutes.evidence(inventoryGains(attempt.bot, attempt.inventoryBefore, attempt.target.itemNames)),
-    runs: [...(before?.runs ?? []), ...(labels.length > 0 ? [receipt] : [])],
+    runs: [...(before?.runs ?? []), ...(attempt.broken.length > firstBreak ? [receipt] : [])],
   };
 }
 

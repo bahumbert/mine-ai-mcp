@@ -526,6 +526,28 @@ async function collectWith(mineRun: MineRun, count = 1) {
   return collectBlock(bot, untouchedNavigation, request, {}, undefined, mineRun);
 }
 
+for (const caveBoldness of [undefined, "steady"] as const) {
+  test(`repeated gravel breaks count physical work with cave policy ${caveBoldness ?? "legacy"}`, async () => {
+    const { bot } = createFakeBot({ version: "1.21.4" });
+    const cell = { x: 3, y: 63, z: 0 };
+    const perform: MineRun = async (_bot, request) => {
+      request.onBroken?.(cell);
+      request.onBroken?.(cell);
+      return { status: "exhausted", broken: [cell, cell], reason: null };
+    };
+    const request = parseCollectBlockRequest({ block_name: "gravel", count: 2,
+      ...(caveBoldness && { cave_boldness: caveBoldness }) });
+    const result = await collectBlock(bot, untouchedNavigation, request, {}, undefined, perform);
+    assert.equal(result.collected.blocksBroken, 2);
+    assert.equal(result.collected.brokenAt.length, 2);
+    if (caveBoldness) {
+      const caves = result.collected.caves!;
+      assert.equal(caves.brokeCave + caves.brokeOpen + caves.brokeUnknown, 1);
+      assert.equal(caves.runs.length, 1);
+    } else assert.equal(result.collected.caves, undefined);
+  });
+}
+
 test("lost drops are reported as a field, with a text line only when nonzero", async () => {
   for (const lost of [0, 1]) {
     const result = await collectWith(mineLosing(lost));
@@ -695,7 +717,7 @@ for (const loadedColumns of [undefined, []] as const) {
 }
 
 for (const ticksPerSecond of [20, 10]) {
-    test(`cave collection interruption at ${ticksPerSecond} tps resumes with fresh gear and no duplicate cells`, async () => {
+    test(`cave collection interruption at ${ticksPerSecond} tps resumes with fresh gear and distinct cave evidence`, async () => {
       const clock = createFakeClock({ mode: "mocked" });
       using _timers = clock.install();
       const harness = caveCollectionHarness({ clock, server: { ticksPerSecond }, carried: { iron_chestplate: 1, wooden_pickaxe: 1 } });
@@ -740,7 +762,7 @@ for (const ticksPerSecond of [20, 10]) {
       lifetime.abort();
       assert.equal(result.status, "succeeded");
       assert.equal(result.collected.gained, 2);
-      assert.equal(result.collected.blocksBroken, 2);
+      assert.equal(result.collected.blocksBroken, 3);
       assert.equal(result.collected.lostDrops, 1);
       const caves = result.collected.caves!;
       assert.deepEqual(caves.runs.map((receipt) => [receipt.exposure, receipt.brokeCave, receipt.brokeOpen]), [[1, 1, 0], [0.96, 0, 1]]);

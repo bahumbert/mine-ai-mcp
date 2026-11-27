@@ -3,21 +3,23 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { createCollectBlockAction } from "../actions/collect-block/collect-block.js";
+import { beginCollectBlock, createCollectBlockAction } from "../actions/collect-block/collect-block.js";
 import { collectBlockResultSchema } from "../actions/collect-block/contract.js";
 import { createMovements, createNavigationRuntime } from "../navigation/index.js";
 import { createFakeBot, createFakeClock, listenersAddedSince, type FakeClock } from "../test-support/fake-bot/index.js";
 import { caveReader } from "../world/cave.js";
 import { armourPoints } from "../world/armour-points.js";
+import { createDiscardedItems } from "../world/discarded-items.js";
+import { mine } from "../navigation/processes/mining/mine-process.js";
 import { ActionRunner } from "./action-runner.js";
 import { AsyncActions } from "./async-actions.js";
 import type { Continuation } from "./abort.js";
 
 /** A measured two-high dry pocket under a stone roof; one reachable source keeps the witness minimal. */
-function collectionFixture(clock: FakeClock, ticksPerSecond: number) {
+function collectionFixture(clock: FakeClock, ticksPerSecond: number, block = "oak_log", mineRun = mine) {
   const harness = createFakeBot({ clock, server: { ticksPerSecond }, groundY: 70,
     carried: { wooden_pickaxe: 1, iron_chestplate: 1 },
-    cells: { "0,64,0": "air", "0,65,0": "air", "1,66,0": "oak_log" } });
+    cells: { "0,64,0": "air", "0,65,0": "air", "1,66,0": block } });
   harness.server.setDayTime(1_000);
   const navigation = createNavigationRuntime(harness.bot);
   createMovements(harness.bot); // The shared break-plan cache observes inventory for the bot's lifetime.
@@ -27,7 +29,9 @@ function collectionFixture(clock: FakeClock, ticksPerSecond: number) {
   const tick = () => runner.observePhysicsTick();
   harness.bot.on("physicsTick", tick);
   const service = new AsyncActions(runner, runner.run);
-  const action = createCollectBlockAction(harness.bot, navigation);
+  const action = { ...createCollectBlockAction(harness.bot, navigation),
+    begin: (request: Parameters<typeof beginCollectBlock>[2], lifetime: AbortSignal, observe: Parameters<typeof beginCollectBlock>[4]) =>
+      beginCollectBlock(harness.bot, navigation, request, createDiscardedItems(), observe, lifetime, mineRun) };
   const added = listenersAddedSince(harness.bot);
   const clientAdded = listenersAddedSince(harness.bot._client);
   const inventoryAdded = listenersAddedSince(harness.bot.inventory);
@@ -96,6 +100,62 @@ async function assertNextAndCleanup(f: Fixture) {
 }
 
 for (const rate of [20, 10, "stopped"] as const) {
+  test(`refilled gravel keeps physical budgets and distinct cave evidence with server ${rate}`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const budgets: number[] = [];
+    let broken!: () => void;
+    const observeMine: typeof mine = (bot, request) => {
+      budgets.push(request.maximumBreaks!);
+      return mine(bot, { ...request, onBroken: (cell) => { request.onBroken?.(cell); broken(); } });
+    };
+    const f = collectionFixture(clock, rate === "stopped" ? 20 : rate, "gravel", observeMine);
+    try {
+      let nextBreak = new Promise<void>((resolve) => { broken = resolve; });
+      const accepted = f.service.submit(f.action,
+        { block_name: "gravel", count: 2, max_distance: 8, max_breaks: 5, cave_boldness: "steady" },
+        { submission_id: "refilled" }, 1);
+      if (accepted.state !== "accepted") assert.fail(accepted.error);
+      for (const count of [1, 2]) {
+        await clock.settle(nextBreak, 20_000);
+        assert.equal(f.world.blockAt(new Vec3(1, 66, 0))?.name, "air");
+        assert.ok(f.bot.time.age > 24_000, "mining ran against advancing world age");
+        const age = f.bot.time.age;
+        if (rate === "stopped") f.server.stop();
+        let release!: (continuation: Continuation) => void;
+        const verdict = new Promise<Continuation>((resolve) => { release = resolve; });
+        const claim = f.runner.claim("hostile_reflex", "hostile interrupted collection", async () =>
+          ({ value: null, continuation: await verdict }));
+        assert.equal(claim.kind, "claimed");
+        if (claim.kind !== "claimed") throw new Error("reflex did not claim the body");
+        await untilTakeover(f);
+        const checkpoint = f.runner.request()?.evidence?.checkpoint;
+        assert.ok(checkpoint && typeof checkpoint === "object" && "broken" in checkpoint);
+        assert.equal(checkpoint.broken, count);
+        if (rate === "stopped") {
+          assert.equal(f.bot.time.age, age);
+          f.server.resume();
+        }
+        if (count === 1) f.world.setCell(new Vec3(1, 66, 0), "gravel");
+        nextBreak = new Promise<void>((resolve) => { broken = resolve; });
+        release({ kind: "resume" });
+        await clock.settle(claim.outcome, 5_000);
+      }
+      const result = await retrieve(f, accepted.actionId);
+      assert.equal(result.status, "partial");
+      assert.equal(result.collected.blocksBroken, 2);
+      assert.equal(result.collected.brokenAt.length, 2);
+      assert.deepEqual(budgets, [5, 4, 3]);
+      const caves = result.collected.caves!;
+      assert.deepEqual([caves.brokeCave, caves.brokeOpen, caves.brokeUnknown], [1, 0, 0]);
+      assert.deepEqual(caves.runs.map((run) => [run.brokeCave, run.brokeOpen, run.brokeUnknown]), [[1, 0, 0], [0, 0, 0]]);
+      await assertNextAndCleanup(f);
+    } finally {
+      f.bot.off("physicsTick", f.tick);
+      await clock.settle(f.navigation.close(), 10_000);
+    }
+  });
+
   for (const ending of ["cancel", "death", "return", "cancel-during-reflex", "resume"] as const) {
     test(`real cave collect ${ending} retains its receipt with server ${rate}`, async () => {
       const clock = createFakeClock({ mode: "mocked" });
