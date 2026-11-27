@@ -240,6 +240,61 @@ test("a non-exploratory run with nothing matching in range stops", async () => {
   assert.deepEqual(result.broken, []);
 });
 
+test("an intact extra whose eligibility is revoked is never credited as broken", () => {
+  using scene = mineScene({ blocks: [new Vec3(2, 64, 0)], solids: [new Vec3(4, 64, 0)] });
+  let eligible = true;
+  const broken: string[] = [];
+  const targeting = new MineTargeting(scene.bot, request(scene, {
+    matches: (block) => block.name === "stone" || eligible && block.name === "dirt",
+    matchesTracked: (block, before) => block.name === "stone" || block.type === before?.type,
+    additionalTargets: () => eligible ? [new Vec3(4, 64, 0)] : [],
+    targetCost: { beginScan() {}, cost: (position) => position.x === 2 ? 64 : 0 },
+    onBroken: (position) => broken.push(`${position.x},${position.y},${position.z}`),
+  }));
+  assert.deepEqual(targeting.targets().map((target) => target.position.x), [4]);
+  eligible = false;
+  assert.deepEqual(targeting.refresh().map((target) => target.position.x), [2]);
+  assert.equal(scene.bot.blockAt(new Vec3(4, 64, 0))?.name, "dirt");
+  assert.deepEqual(targeting.broken, []);
+  assert.deepEqual(broken, []);
+  assert.equal(targeting.anticipatingDrop, false, "deselection anticipates no gain");
+});
+
+test("an extra's actual swing and removal is credited once and the next request has no extras", async () => {
+  for (const [rate, stopped] of [[20, false], [10, false], [20, true]] as const) {
+    using scene = mineScene({ blocks: [new Vec3(2, 64, 0)], solids: [new Vec3(1, 64, 0)] });
+    scene.server.setTickRate(rate);
+    if (stopped) scene.server.stop();
+    let eligible = true;
+    const broken: string[] = [];
+    let swings = 0;
+    const result = await runMine(scene, {
+      matches: (block) => block.name === "stone" || eligible && block.name === "dirt",
+      canMine: () => ({ kind: "mineable", routeMayBreak: false }),
+      matchesTracked: (block, before) => block.name === "stone" || block.type === before?.type,
+      additionalTargets: () => eligible ? [new Vec3(1, 64, 0)] : [],
+      targetCost: { beginScan() {}, cost: (position) => position.x === 2 ? 64 : 0 },
+      onBroken: (position) => broken.push(`${position.x},${position.y},${position.z}`),
+      isSatisfied: () => broken.length === 1,
+      breakInPlace: async ({ position }) => {
+        assert.equal(position.x, 1);
+        swings += 1;
+        scene.world.setCell(new Vec3(1, 64, 0), "air");
+        eligible = false;
+        return { status: "broken" };
+      },
+      route: noRouteNeeded,
+    });
+    assert.equal(result.status, "satisfied");
+    assert.equal(swings, 1);
+    assert.deepEqual(result.broken, [new Vec3(1, 64, 0)]);
+    assert.deepEqual(broken, ["1,64,0"]);
+    const next = new MineTargeting(scene.bot, request(scene));
+    assert.deepEqual(next.targets().map((target) => target.position.x), [2]);
+    assert.deepEqual(next.broken, []);
+  }
+});
+
 test("no targetCost keeps today's order and cut", async () => {
   const blocks = Array.from({ length: 70 }, (_, index) => new Vec3(index + 5, 64, 0));
   using scene = mineScene({ blocks });

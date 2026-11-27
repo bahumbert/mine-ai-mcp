@@ -5,6 +5,7 @@ import { asVec3, cellKey } from "../../../utils/index.js";
 import { droppedItemName } from "../../../world/item-pickup.js";
 import { findLoadedBlockPositions } from "../../../world/loaded-block-scan.js";
 import { navigationFeet } from "../../world/block-geometry.js";
+import type { BlockPosition } from "../../index.js";
 import { workingCells } from "./mine-target-goal.js";
 import { standsOnBlock } from "./target-safety.js";
 import { scanTargets, WEIGHED_SCAN_LIMIT } from "./target-weighing.js";
@@ -24,6 +25,43 @@ interface MineBlacklist {
   readonly dropEntities: ReadonlySet<number>;
 }
 
+interface AdmittedBlocks {
+  readonly blocks: MineBlockTarget[];
+  readonly rejections: Map<string, number>;
+  underWaterRejections: number;
+}
+
+/** Apply the same live permission and stance safety to asked and additional cells. */
+function admitMineTarget(bot: Bot, request: MineRequest, blacklist: MineBlacklist, position: BlockPosition, scan: AdmittedBlocks): void {
+  const key = cellKey(position);
+  if (blacklist.blockCells.has(key)) return;
+  const block = bot.blockAt(asVec3(position));
+  if (block === null || !request.matches(block)) return;
+  const decision = request.canMine(block);
+  if (decision.kind !== "mineable") {
+    scan.rejections.set(decision.reason, (scan.rejections.get(decision.reason) ?? 0) + 1);
+    if (decision.underWater) scan.underWaterRejections += 1;
+    return;
+  }
+  // Dependency is temporary: a safe-bank refresh makes these stances available again (2026-11-15).
+  const excludedStances = new Set(blacklist.blockStances.get(key));
+  for (const stance of decision.drained?.wetStances ?? []) excludedStances.add(cellKey(stance));
+  if (standsOnBlock(bot, block.position)) {
+    excludedStances.add(cellKey({ x: block.position.x, y: block.position.y + 1, z: block.position.z }));
+    excludedStances.add(cellKey(navigationFeet(bot.entity.position, bot.entity.onGround)));
+  }
+  const target: MineBlockTarget = { position: block.position, kind: "block", routeMayBreak: decision.routeMayBreak, excludedStances,
+    ...(decision.drained && { drained: true as const }) };
+  // Refuse only this scan: a later world change can open a stance (t00780, 2026-11-27).
+  if (!target.routeMayBreak && workingCells(bot, target, request.movements).length === 0) {
+    const refused = blacklist.stanceRefusals.get(key);
+    const reason = refused === undefined ? "no working stance beside it is open" : `every working stance was refused: ${refused}`;
+    scan.rejections.set(reason, (scan.rejections.get(reason) ?? 0) + 1);
+    return;
+  }
+  scan.blocks.push(target);
+}
+
 /** Keep the caller's scan order, policy refusals, and optional cost weighting together. */
 export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineBlacklist): MineScan {
   request.targetCost?.beginScan();
@@ -39,39 +77,21 @@ export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineB
         stateIds: request.matchingStateIds,
         limit: targetCost ? WEIGHED_SCAN_LIMIT : 256,
       });
-  const blocks: MineBlockTarget[] = [];
-  const rejections = new Map<string, number>();
-  let underWaterRejections = 0;
+  const admitted: AdmittedBlocks = { blocks: [], rejections: new Map(), underWaterRejections: 0 };
   for (const position of positions) {
-    const key = cellKey(position);
-    if (blacklist.blockCells.has(key)) continue;
-    const block = bot.blockAt(asVec3(position));
-    if (block === null || !request.matches(block)) continue;
-    const decision = request.canMine(block);
-    if (decision.kind !== "mineable") {
-      rejections.set(decision.reason, (rejections.get(decision.reason) ?? 0) + 1);
-      if (decision.underWater) underWaterRejections += 1;
-      continue;
+    admitMineTarget(bot, request, blacklist, position, admitted);
+    if (!targetCost && admitted.blocks.length === MAX_MINE_TARGETS) break;
+  }
+  if (targetCost && admitted.blocks.length > 0 && request.additionalTargets) {
+    const seen = new Set(positions.map(cellKey));
+    // Bound supplied work before rich reads, even if a hook repeats cells (A1, 2026-11-27).
+    const extras = request.additionalTargets(admitted.blocks.slice()).slice(0, WEIGHED_SCAN_LIMIT);
+    for (const position of extras) {
+      const key = cellKey(position);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      admitMineTarget(bot, request, blacklist, position, admitted);
     }
-    // Dependency is temporary: a safe-bank refresh makes these stances available again (2026-11-15).
-    const excludedStances = new Set(blacklist.blockStances.get(key));
-    for (const stance of decision.drained?.wetStances ?? []) excludedStances.add(cellKey(stance));
-    if (standsOnBlock(bot, block.position)) {
-      excludedStances.add(cellKey({ x: block.position.x, y: block.position.y + 1, z: block.position.z }));
-      excludedStances.add(cellKey(navigationFeet(feet, bot.entity.onGround)));
-    }
-    const target: MineBlockTarget = { position: block.position, kind: "block", routeMayBreak: decision.routeMayBreak, excludedStances,
-      ...(decision.drained && { drained: true as const }) };
-    // No working cell left for a target the route may not break: an empty goal would go to the search and blame a
-    // neighbour. Refused here, not blacklisted, so a world change that opens a cell brings it back.
-    if (!target.routeMayBreak && workingCells(bot, target, request.movements).length === 0) {
-      const refused = blacklist.stanceRefusals.get(key);
-      const reason = refused === undefined ? "no working stance beside it is open" : `every working stance was refused: ${refused}`;
-      rejections.set(reason, (rejections.get(reason) ?? 0) + 1);
-      continue;
-    }
-    blocks.push(target);
-    if (!targetCost && blocks.length === MAX_MINE_TARGETS) break;
   }
 
   const drops = Object.values(bot.entities ?? {})
@@ -82,5 +102,6 @@ export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineB
     .filter((entity) => !blacklist.dropEntities.has(entity.id) && !request.ignoredDropIds?.has(entity.id))
     .map((entity) => ({ position: entity.position.floored(), kind: "drop" as const, entityId: entity.id }));
 
-  return { ...scanTargets(blocks, drops, feet, targetCost, MAX_MINE_TARGETS), rejections, underWaterRejections };
+  return { ...scanTargets(admitted.blocks, drops, feet, targetCost, MAX_MINE_TARGETS),
+    rejections: admitted.rejections, underWaterRejections: admitted.underWaterRejections };
 }

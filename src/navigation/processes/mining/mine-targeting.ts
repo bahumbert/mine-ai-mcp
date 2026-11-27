@@ -245,12 +245,11 @@ export class MineTargeting {
   targets(now = this.#now()): readonly MineTarget[] {
     if (now - this.#refreshedAtMs < GOAL_UPDATE_MS) return this.#targets;
 
-    // A block this run knew about that is loaded and no longer matches came
-    // down, whoever removed it. The route breaks its own target on the way in,
-    // so this is the only place a break can be observed.
+    // Removal is identity, not current permission: deselecting an intact extra must not credit a break (A1, 2026-11-27).
+    // The route breaks its target on the way in, so removals are observed here too.
     for (const { position, block: before } of this.#knownBlocks) {
       const block = this.bot.blockAt(asVec3(position));
-      if (block === null || this.request.matches(block)) continue;
+      if (block === null || (this.request.matchesTracked?.(block, before) ?? this.request.matches(block))) continue;
       this.broken.push(position);
       this.request.onBroken?.(position);
       this.#drops.noteBreak(position, now, before);
