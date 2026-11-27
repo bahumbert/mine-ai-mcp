@@ -53,3 +53,22 @@ export interface CombatDataFile {
   /** Registry entities the measurement could not read (not living, or a boss the box could not hold). */
   readonly skipped: readonly string[];
 }
+
+type CombatDataFileInput = Omit<CombatDataFile, "armour"> & {
+  readonly armour?: Readonly<Record<string, Omit<MeasuredArmour, "slot"> & { readonly slot: string }>>;
+};
+
+/** Check JSON's widened armour slots before exposing the shipped file as typed combat data. */
+export function readCombatDataFile(file: CombatDataFileInput): CombatDataFile {
+  const { armour, ...rest } = file;
+  if (armour === undefined) return rest;
+  const checked: Record<string, MeasuredArmour> = {};
+  for (const [item, piece] of Object.entries(armour)) {
+    const { slot } = piece;
+    if (slot !== "head" && slot !== "torso" && slot !== "legs" && slot !== "feet") {
+      throw new Error(`combat data ${file.version}: armour ${item} has invalid slot ${JSON.stringify(slot)}; expected head, torso, legs or feet`);
+    }
+    checked[item] = { ...piece, slot };
+  }
+  return { ...rest, armour: checked };
+}

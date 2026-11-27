@@ -10,6 +10,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import type { CombatDataFile, MeasuredItemAttack, MeasuredMob, MeasuredPart } from "./combat-data-file.js";
+import { isDeepStrictEqual } from "node:util";
 import { extractDamageTypes } from "./damage-types-extract.js";
 
 const MEASURED_MARK = "MEASURED ";
@@ -109,11 +110,14 @@ export function gameVersionArgument(version: string): string {
   return version;
 }
 
-/** Replace only the armour section, requiring one complete measurement. */
+/** Replace only the armour section, requiring one distinct complete measurement (logs may repeat it). */
 export function mergeArmourOnly(shipped: CombatDataFile, parts: readonly MeasuredPart[]): CombatDataFile {
-  const armourParts = parts.filter((part) => part.armour !== undefined);
+  const armourParts: NonNullable<MeasuredPart["armour"]>[] = [];
+  for (const { armour } of parts) {
+    if (armour !== undefined && !armourParts.some((before) => isDeepStrictEqual(before, armour))) armourParts.push(armour);
+  }
   if (armourParts.length !== 1) throw new Error(`one armour part expected, got ${armourParts.length}`);
-  return { ...shipped, armour: sorted(armourParts[0]!.armour!) };
+  return { ...shipped, armour: sorted(armourParts[0]!) };
 }
 
 if (import.meta.main) {

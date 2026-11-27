@@ -5,12 +5,12 @@
  * `combat-data-write.ts`; the runtime never reads a jar. Nothing here is a list of names: a species or item the data lacks
  * answers null or the bare hand, never a guess.
  */
-import type { CombatDataFile, MeasuredItemAttack } from "./combat-data-file.js";
+import { type CombatDataFile, type MeasuredItemAttack, readCombatDataFile } from "./combat-data-file.js";
 import data_1_21_4 from "./data/combat-data/1.21.4.json" with { type: "json" };
 import { compareVersions, nearestShipped } from "./shipped-data.js";
 
 /** Shipped data files. Add one with `combat-data-write.ts`, then list it here. */
-const SHIPPED: readonly CombatDataFile[] = [data_1_21_4];
+const SHIPPED: readonly CombatDataFile[] = [readCombatDataFile(data_1_21_4)];
 
 /**
  * What the server keeps of one mob species. A field is null when the species has no such attribute (a ghast has no `attack_damage`: it

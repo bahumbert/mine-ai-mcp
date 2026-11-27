@@ -3,7 +3,6 @@ import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { gameVersionArgument, mergeArmourOnly, mergeCombatData, parseMeasuredLines } from "./combat-data-write.js";
 
 const MOBS = {
@@ -23,14 +22,24 @@ const ITEMS = { bareHand: { attackDamage: 1, attackSpeed: 4 }, items: { iron_swo
 const ITEMS_MORE = { bareHand: { attackDamage: 1, attackSpeed: 4 }, items: { diamond_axe: { attackDamage: 9, attackSpeed: 1 } } };
 const ARMOUR = { armour: { iron_chestplate: { slot: "torso" as const, armor: 6, toughness: 0 } } };
 
-test("mergeArmourOnly refuses no armour part and two armour parts", () => {
+test("mergeArmourOnly refuses no armour part and two different armour parts", () => {
   const shipped = mergeCombatData("1.21.4", [MOBS, ITEMS], {});
   assert.throws(() => mergeArmourOnly(shipped, []), /one armour part expected, got 0/u);
-  assert.throws(() => mergeArmourOnly(shipped, [ARMOUR, ARMOUR]), /one armour part expected, got 2/u);
+  const other = { armour: { iron_chestplate: { ...ARMOUR.armour.iron_chestplate, armor: 5 } } };
+  assert.throws(() => mergeArmourOnly(shipped, [ARMOUR, other]), /one armour part expected, got 2/u);
+  const missingPiece = { armour: {} };
+  assert.throws(() => mergeArmourOnly(shipped, [ARMOUR, missingPiece]), /one armour part expected, got 2/u);
+});
+
+test("mergeArmourOnly accepts identical repeats regardless of JSON property order and preserves other sections", () => {
+  const shipped = { ...mergeCombatData("1.21.4", [MOBS, ITEMS], { mob_attack: { scaling: "always" } }),
+    armour: { old_piece: { slot: "head" as const, armor: 1, toughness: 0 } } };
+  const repeat = { armour: { iron_chestplate: { toughness: 0, armor: 6, slot: "torso" as const } } };
+  assert.deepEqual(mergeArmourOnly(shipped, [ARMOUR, MOBS, repeat]), { ...shipped, ...ARMOUR });
 });
 
 test("the CLI's --armour mode writes the shipped file back", () => {
-  const dir = mkdtempSync(join(tmpdir(), "armour-writer-"));
+  const dir = mkdtempSync(join("/dev/shm", "armour-writer-"));
   try {
     const script = join(dir, "combat-data-write.ts");
     cpSync(new URL("./combat-data-write.ts", import.meta.url), script);
@@ -44,7 +53,8 @@ test("the CLI's --armour mode writes the shipped file back", () => {
       armour: { old_piece: { slot: "head", armor: 1, toughness: 0 } } };
     writeFileSync(target, JSON.stringify(shipped));
     const logPath = join(dir, "measurement.log");
-    writeFileSync(logPath, log(ARMOUR));
+    const measured = `all failed: ActorL1000 failed: combat-data-armour: shipped file differs: iron_chestplate. MEASURED ${JSON.stringify(ARMOUR)}; duration 4048.522156 ms`;
+    writeFileSync(logPath, `FAIL  combat-data-armour  8.5s\n  cause: ${measured}\n  goal: ${measured}\nsession: 0/1 passed, 1 failed, 0 infra, 0 cancelled\n`);
     const run = spawnSync(process.execPath, [script, "--armour", "1.21.4", logPath], { encoding: "utf8" });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(JSON.parse(readFileSync(target, "utf8")), { ...shipped, ...ARMOUR });
