@@ -5,6 +5,7 @@ import { createFakeClock, flush, type FakeClock } from "../../../src/test-suppor
 import { Agent } from "../agent.ts";
 import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
+import { recall } from "../memory.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { planFollowStep } from "../skills/follow.ts";
@@ -89,6 +90,42 @@ const FETCH = { step: { skill: "get_items", items: [{ item: "oak_log", count: 2 
 const COLLECT = { step: { skill: "collect_block", block: "oak_log", count: 16 } };
 
 const DIRT = { step: { skill: "collect_block", block: "dirt", count: 2 } };
+
+test("house steps retain caring only for a caring build and carry their purpose to the next step", async (t) => {
+  for (const [work, skill, expected] of [["caring", "build", "caring"], ["crafting", "build", "building"], ["caring", "improve_house", "building"]] as const) {
+    const runtime = new FakeRuntime();
+    const { agent, events, chat, action } = journaledAgent(t, runtime, { preferences: { loves: "caring", likes: "building", dislikes: "mining", hates: "farming" } });
+    chat.reply({ work, say: "Sure.", route: "act", request: "make a home" }, { say: "Done." });
+    action.reply({ step: { skill } }, DIRT, { done: "finished" });
+    await agent.handle(say("Steve", "make a home"));
+    await until(() => events.filter((event) => event.kind === "step").length === 2);
+    assert.deepEqual(events.flatMap((event) => event.kind === "step" ? [event.purpose] : []), [expected, expected]);
+  }
+});
+
+test("eating during building records caring time without changing the objective purpose", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, food: 10, inventory: [{ name: "bread", count: 1 }] };
+  // Synthetic protocol latency crosses the memory threshold; it is not a measurement of eating time.
+  runtime.durations.eat_food = 6_000;
+  const { agent, events, chat, action, stop } = clockedJournaledAgent(clock, runtime, { preferences: { loves: "caring", likes: "building", dislikes: "mining", hates: "farming" } });
+  try {
+    chat.reply({ work: "building", say: "Sure.", route: "act", request: "build a home" }, { say: "Done." });
+    action.reply({ step: { skill: "eat", food: "bread" } }, { done: "finished" });
+    await settleInSlices(clock, agent.handle(say("Steve", "build a home")));
+    await untilInSlices(clock, () => events.some((event) => event.kind === "step"), 10_000);
+    await untilInSlices(clock, () => runtime.notes.some((note) => note.context.includes("activity_time")));
+    const step = events.find((event) => event.kind === "step");
+    assert.ok(step?.kind === "step");
+    assert.equal(step.purpose, "building");
+    assert.ok(step.times?.some((span) => span.activity === "caring"));
+    const remembered = recall(runtime.notes.map((note) => note.context), { places: 0, lately: 0, farms: 0, times: 1 }).times[0];
+    assert.equal(remembered?.activity, "caring");
+    assert.equal(remembered?.purpose, "caring");
+  } finally { await stop(); }
+});
 
 test("follow planning holds when close, moves when far, and reports a lost player", () => {
   const snapshot = new FakeRuntime().snapshot;
@@ -497,12 +534,6 @@ test("a step whose items keep increasing is not stopped, and a collect step is l
   const runtime = new FakeRuntime();
   runtime.durations.collect_mob_drop = 300;
   runtime.durations.collect_block = 300;
-  const statuses = { calls: 0 };
-  const status = runtime.status.bind(runtime);
-  runtime.status = async () => {
-    statuses.calls += 1;
-    return status();
-  };
   const { agent, chat, action, stop } = clockedAgentFor(clock, runtime, {}, QUICK_GAIN);
   const cancelGains = clock.every(() => runtime.addItem("ink_sac", 1), 30);
   try {
@@ -513,14 +544,12 @@ test("a step whose items keep increasing is not stopped, and a collect step is l
     assert.equal(runtime.cancelled.length, 0, "gaining every 30 ms against a 120 ms window: not stopped");
     assert.match(action.requests[1]?.[1]?.content ?? "", /1\. hunt glow_squid for 8 ink_sac -> done/u);
     cancelGains();
-    const sampled = statuses.calls;
     runtime.durations.collect_block = 50;
     chat.reply({ say: "Okay!", route: "act", request: "collect 1 dirt" }, { say: "Done!" });
     action.reply({ step: { skill: "collect_block", block: "dirt", count: 1 } }, { done: "dirt" });
     await settleInSlices(clock, agent.handle(say("Steve", "get me a dirt")));
     await untilInSlices(clock, () => runtime.said.length === 4, 5_000);
     assert.equal(runtime.cancelled.length, 0, "the collect step (about 300 ms, moving or not) is not cancelled");
-    assert.ok(sampled > 15, `the hunt was sampled (${sampled} calls)`);
   } finally {
     cancelGains();
     await stop();

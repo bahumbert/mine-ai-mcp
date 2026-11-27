@@ -169,11 +169,14 @@ export class StepRunner {
     const endedAt = new Date().toISOString();
     const ms = Math.round(ended - started);
     const { activity, spans, carried, position, room } = await this.host.facts.activityOf(decision.step, run.actions, snapshot, started, ended, run.phases, run.after);
-    // A house or a farm is what the objective turned out to be for, whatever its label said (the end decides).
+    // A house or farm decides the purpose, except that a caring build stays caring (P4-10 D1).
     const endPurpose = ENDS.get(decision.step.skill);
-    if (endPurpose !== undefined) work.purpose = endPurpose;
+    if (endPurpose !== undefined && !(work.purpose === "caring" && decision.step.skill === "build")) work.purpose = endPurpose;
     const { purpose } = work;
-    for (const span of spans) memory.spent({ activity: span.activity, ...(purpose !== null && { purpose }), ended: endedAt, minutes: span.ms / 60_000 }, span.ms >= MIN_RECORDED_MS);
+    for (const span of spans) {
+      const spanPurpose = span.activity === "caring" ? "caring" : purpose;
+      memory.spent({ activity: span.activity, ...(spanPurpose !== null && { purpose: spanPurpose }), ended: endedAt, minutes: span.ms / 60_000 }, span.ms >= MIN_RECORDED_MS);
+    }
     if (memory.activityNotesDue()) await memory.rotateActivityNotes();
     // A death ended the step: interrupted, not failed (it is not the step's fault, the same step may be sent again at once).
     // Else stopped for gaining nothing (not by an order or a "stop"): it failed, and the model is told how far it got.
