@@ -70,6 +70,7 @@ export interface FakeBotOptions {
   readonly spawn?: Point;
   readonly dimension?: string;
   readonly gameMode?: string;
+  readonly difficulty?: Bot["game"]["difficulty"];
   readonly health?: number;
   readonly food?: number;
   readonly cells?: FakeWorldOptions["cells"];
@@ -173,7 +174,7 @@ function stateOf(options: FakeBotOptions, username: string, server: FakeServer, 
     oxygenLevel: 20,
     usingHeldItem: false,
     currentWindow: null,
-    game: { dimension, gameMode: options.gameMode ?? "survival", difficulty: "normal", ...dimensionHeightsOf(registry, dimension) },
+    game: { dimension, gameMode: options.gameMode ?? "survival", difficulty: options.difficulty ?? "normal", ...dimensionHeightsOf(registry, dimension) },
     controlState: controls,
     swingArm: () => undefined,
     get time() {
