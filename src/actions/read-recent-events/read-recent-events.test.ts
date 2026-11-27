@@ -165,12 +165,17 @@ test("historical policy fields keep their old defaults without blocking later me
   const legacyCombat = {
     engagement: "respond_to_threats", hide: "when_recovery_possible", recover: "when_possible",
     retreat: true, melee: true, bow: true, shield: true, fight_margin: 1.5,
-    terrain: { dig: true, place: true }, engage_min_health: 12, critical_health: 8, recover_to_health: 18,
+    terrain: { dig: true, place: true }, engage_min_health: 12, critical_health: 5, recover_to_health: 18,
     protected_wait_ticks: 300, quarry_wait_ticks: 600, enderman_wait_ticks: 300, volley_wait_ticks: 100,
     recovery_timeout_ms: 90_000, evade_timeout_ms: 15_000, evade_safe_range: 27,
   };
-  for (const prefer_ranged of [false, true, undefined]) for (const row of recordedPolicyRows(
-    prefer_ranged === undefined ? legacyCombat : { ...legacyCombat, prefer_ranged },
+  const current = recordedPolicyRows(DEFAULT_COMBAT_POLICY).find(row => row.type === "survival_outcome")!;
+  const missing = recordedPolicyRows(legacyCombat).find(row => row.type === "survival_outcome")!;
+  assert.equal(botEventInputSchema.safeParse({ ...current, observedAt: "2026-09-11T00:00:00Z", summary: "new" }).success, true);
+  assert.equal(botEventInputSchema.safeParse({ ...missing, observedAt: "2026-09-11T00:00:00Z", summary: "new" }).success, false);
+  for (const guard_min_health of [undefined, null, 4]) for (const prefer_ranged of [false, true, undefined]) for (const row of recordedPolicyRows(
+    { ...legacyCombat, ...(prefer_ranged === undefined ? {} : { prefer_ranged }),
+      ...(guard_min_health === undefined ? {} : { guard_min_health }) },
   )) {
     using data = temporaryBotData();
     historicalEvent(data, { ...row, observedAt: "2026-09-11T00:00:00Z", summary: "old" });
@@ -187,13 +192,17 @@ test("historical policy fields keep their old defaults without blocking later me
     assert.equal(defaults.evade_clear_range, 27);
     assert.equal(defaults.evade_cover_range, 27);
     assert.equal(defaults.prefer_ranged, prefer_ranged ?? false);
+    assert.equal(defaults.guard_min_health, guard_min_health ?? null);
+    assert.equal(defaults.critical_health, 5);
     if (event.type === "survival_policy" || event.type === "survival_outcome") {
       const parsed = event.type === "survival_policy" ? event.payload : event.payload.status.policy;
       assert.equal(parsed.effective.combat.evade_clear_range, 12);
       assert.equal(parsed.effective.combat.evade_cover_range, 27);
       assert.equal(parsed.effective.combat.prefer_ranged, prefer_ranged ?? false);
+      assert.equal(parsed.effective.combat.guard_min_health, guard_min_health ?? null);
     } else if (event.type === "combat_policy") {
       assert.equal(event.payload.effective.prefer_ranged, prefer_ranged ?? false);
+      assert.equal(event.payload.effective.guard_min_health, guard_min_health ?? null);
     }
   }
   for (const combat of [

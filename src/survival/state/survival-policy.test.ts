@@ -4,6 +4,7 @@ import { createSetSurvivalPolicyAction } from "../../actions/set-survival-policy
 import { ActionRunner } from "../../session/action-runner.js";
 import { createFakeBot, itemOf } from "../../test-support/fake-bot/index.js";
 import { recoveryAvailable } from "../perception/combat/recovery.js";
+import { survivalReceiptSchema } from "../evidence/contract.js";
 import { combatPolicySchema, DEFAULT_COMBAT_POLICY } from "../policy/combat/contract.js";
 import { permitsHide, responsePolicyChanged } from "../policy/combat/permissions.js";
 import {
@@ -11,6 +12,7 @@ import {
   DEFAULT_SURVIVAL_POLICY,
   describeLifetime,
   policyEditSchema,
+  policySnapshotSchema,
   SURVIVAL_POLICY_PATHS,
   type PolicyChanges,
   type PolicyLifetime,
@@ -35,6 +37,39 @@ function fixture(now: () => number = Date.now, carried: Readonly<Record<string, 
     });
   return { bot, stock, policy, set };
 }
+
+test("the guard health policy accepts null and boundaries", () => {
+  assert.equal(DEFAULT_COMBAT_POLICY.guard_min_health, null);
+  for (const value of [null, 0, 20])
+    assert.equal(combatPolicySchema.safeParse({ ...DEFAULT_COMBAT_POLICY, guard_min_health: value }).success, true);
+  for (const value of [-1, 21])
+    assert.equal(combatPolicySchema.safeParse({ ...DEFAULT_COMBAT_POLICY, guard_min_health: value }).success, false);
+});
+
+test("a null guard override leaves policy outputs valid through later edits and clear", async () => {
+  const { policy } = fixture();
+  const action = createSetSurvivalPolicyAction(policy);
+  const runner = new ActionRunner();
+  for (const guard_min_health of [4, null]) {
+    const reply = await runner.run(action, { operation: "set", expected_revision: policy.snapshot().revision,
+      changes: { combat: { guard_min_health } }, lifetime: { kind: "session" }, reason: "guard threshold" });
+    assert.equal(reply.result.status, "succeeded");
+    assert.equal(action.outputSchema.safeParse(reply).success, true);
+    assert.equal(policySnapshotSchema.safeParse(policy.snapshot()).success, true);
+  }
+  const later = await runner.run(action, { operation: "set", expected_revision: policy.snapshot().revision,
+    changes: { combat: { bow: false } }, lifetime: { kind: "session" }, reason: "later edit" });
+  assert.equal(action.outputSchema.safeParse(later).success, true);
+  assert.equal(survivalReceiptSchema.safeParse({ kind: "outcome", source: "test", evidence: null, status: {
+    summary: "safe", request: null, owner: { current: null, reserved: null, connected: true, transfer: null },
+    dangers: [], response: null, decisions: [], budgets: [], answered: [], observations: { missing: [], stale: [] },
+    policy: policy.snapshot(), vitals: { health: 20, food: 20, air: null, inWater: false },
+    runtime: { liveness: "observed_in_process", observedAt: 0, physicsObservedAt: null },
+  } }).success, true);
+  const cleared = await runner.run(action, { operation: "clear", expected_revision: policy.snapshot().revision,
+    paths: ["combat.guard_min_health"], reason: "clear threshold" });
+  assert.equal(action.outputSchema.safeParse(cleared).success, true);
+});
 
 test("the combat policy defaults the evade clear range to 16 and the cover range to 8", () => {
   assert.equal(DEFAULT_COMBAT_POLICY.evade_clear_range, 16);

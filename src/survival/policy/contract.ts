@@ -174,7 +174,7 @@ export const policyEditSchema = z.discriminatedUnion("operation", [
 ]);
 export type PolicyEdit = z.infer<typeof policyEditSchema>;
 
-export const policyValueSchema = z.union([z.string(), z.number(), z.boolean(), z.array(z.string()).readonly()]);
+export const policyValueSchema = z.union([z.string(), z.number(), z.boolean(), z.array(z.string()).readonly(), z.null()]);
 export type PolicyValue = z.infer<typeof policyValueSchema>;
 
 export const policyOverrideSchema = z.strictObject({

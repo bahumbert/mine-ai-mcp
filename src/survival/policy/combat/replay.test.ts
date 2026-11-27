@@ -7,6 +7,25 @@ import { combatDecisionEvidence, decideCombatResponse, type CombatDecisionFacts 
 import { decideFightBoundary } from "./fight-boundary.js";
 import { decideHostileReflex } from "./reflex-decision.js";
 import { legacyAssessment, recordedCombatPolicySchema, replayCombatDecision } from "./replay.js";
+import { guardHealthRefusal } from "./health.js";
+
+test("an old incident without the field replays with its own critical_health", () => {
+  const old = { engagement: "respond_to_threats", hide: "when_recovery_possible", recover: "when_possible",
+    retreat: true, melee: true, bow: true, prefer_ranged: false, shield: true, fight_margin: 1.5,
+    terrain: { dig: true, place: true }, engage_min_health: 12, critical_health: 5, recover_to_health: 18,
+    protected_wait_ticks: 300, quarry_wait_ticks: 600, enderman_wait_ticks: 300, volley_wait_ticks: 100,
+    recovery_timeout_ms: 90_000, evade_timeout_ms: 15_000, evade_safe_range: 36,
+    evade_clear_range: 16, evade_cover_range: 8 };
+  const policy = recordedCombatPolicySchema.parse(old);
+  assert.equal(policy.guard_min_health, null);
+  assert.equal(guardHealthRefusal(5, policy), null);
+  assert.notEqual(guardHealthRefusal(4.9, policy), null);
+  const capture = { inputs: { policy: old, health: 5, burning: false, hideAllowed: false, recoveryAvailable: true,
+    weapon: false, rangedWeapon: false, shield: true, contacts: [], fireball: null, answered: [] },
+    purpose: { kind: "automatic" } };
+  assert.deepEqual(replayCombatDecision(capture), replayCombatDecision({ ...capture,
+    inputs: { ...capture.inputs, policy: { ...old, guard_min_health: null } } }));
+});
 
 test("old recordings inherit missing evade ranges and new recordings keep their ranges", () => {
   const old = { ...DEFAULT_COMBAT_POLICY, evade_safe_range: 36 };

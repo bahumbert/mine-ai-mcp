@@ -370,6 +370,7 @@ export const botEventSchema = z.discriminatedUnion("type", [
   hungerReflexEventSchema,
   breathReflexEventSchema,
 ]);
+
 export type BotEvent = z.output<typeof botEventSchema>;
 
 export const notificationSummarySchema = z.strictObject({

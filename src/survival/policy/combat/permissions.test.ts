@@ -8,6 +8,12 @@ import { permittedCombatItems, responsePolicyChanged } from "./permissions.js";
 
 const names = (items: readonly { readonly name: string }[]) => items.map((item) => item.name);
 
+test("a guard health change re-decides fight and evade, but not hide", () => {
+  const after = { ...DEFAULT_COMBAT_POLICY, guard_min_health: 4 };
+  for (const response of ["fight", "evade", "hide", "deflect"] as const)
+    assert.equal(responsePolicyChanged(DEFAULT_COMBAT_POLICY, after, response), response === "fight" || response === "evade");
+});
+
 test("ranged preference is strict, defaults to closing in, and changes only fight permissions", () => {
   assert.equal(DEFAULT_COMBAT_POLICY.prefer_ranged, false);
   const after = { ...DEFAULT_COMBAT_POLICY, prefer_ranged: true };

@@ -26,6 +26,7 @@ const assessmentSchema = z.object({
   source: z.object({ version: z.string(), measured: z.boolean() }),
 });
 export const recordedCombatPolicySchema = combatPolicySchema.extend({
+  guard_min_health: combatPolicySchema.shape.guard_min_health.default(null),
   fight_margin: combatPolicySchema.shape.fight_margin.default(DEFAULT_COMBAT_POLICY.fight_margin),
   quarry_wait_ticks: combatPolicySchema.shape.quarry_wait_ticks.default(DEFAULT_COMBAT_POLICY.quarry_wait_ticks),
   prefer_ranged: combatPolicySchema.shape.prefer_ranged.default(DEFAULT_COMBAT_POLICY.prefer_ranged),

@@ -74,6 +74,7 @@ function withRecordedCombatDefaults(payload: unknown, eventType: string): unknow
     if (combat === null || typeof combat !== "object") continue;
     const policy = combat as Record<string, unknown>;
     if (!("prefer_ranged" in policy)) policy.prefer_ranged = false;
+    if (!("guard_min_health" in policy)) policy.guard_min_health = null;
     for (const field of ["evade_clear_range", "evade_cover_range"]) {
       if (!(field in policy)) policy[field] = policy.evade_safe_range;
     }

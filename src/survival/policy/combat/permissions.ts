@@ -45,6 +45,7 @@ export function responsePermissions(policy: Readonly<CombatPolicy>, response: "f
     shield: policy.shield,
     retreat: policy.retreat,
     critical_health: policy.critical_health,
+    guard_min_health: policy.guard_min_health,
   };
   return response === "evade"
     ? { ...defence, evade_timeout_ms: policy.evade_timeout_ms, evade_safe_range: policy.evade_safe_range,

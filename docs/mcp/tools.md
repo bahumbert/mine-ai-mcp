@@ -86,6 +86,10 @@ line. Contact still uses melee; losing or reserving the arrows, or prohibiting
 selection, including bows beyond six blocks and against ranged attackers.
 This preference does not change which threats admit an automatic response.
 
+`combat.guard_min_health` sets the health below which stationary projectile
+guard is refused. It accepts `0`–`20` or `null` (the default), which follows
+the policy's `combat.critical_health`. At `0` health alone never refuses guard.
+
 `navigation.hostile_avoidance_multiplier` scales capped hostile proximity
 costs during ordinary navigation and evasion: `1` is normal, `2` doubles the
 cost, `0.5` halves it, and `0` removes proximity cost. It accepts finite,
