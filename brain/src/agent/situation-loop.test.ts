@@ -8,26 +8,44 @@ import { say } from "./agent-fixtures.test.ts";
 import { CARRY, FETCH, HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 import { newWork } from "./work.ts";
 
-test("a one-option night leaves work running and the next night can raise a decision", async () => {
-  const clock = createFakeClock({ mode: "mocked" });
-  using _timers = clock.install();
-  const h = setup(clock, { persona: { ...testPersona(), boldness: "bold" } });
-  h.runtime.snapshot = { ...h.runtime.snapshot, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 0.24 } };
-  const work = ordinary(h);
-  h.action.reply(FETCH, CARRY);
-  try {
-    await h.start();
-    await reaches(clock, () => work.running !== null);
-    const running = work.running;
-    await h.night();
-    assert.equal(h.action.requests.length, 1);
-    assert.equal(work.running, running);
-    assert.equal(running?.controller.signal.aborted, false);
-    assert.deepEqual(h.situations().at(-1), { kind: "situation", event: "skipped", situation: "night", text: h.situations().at(-1)?.text, reason: "one option", hidden: ["dig an emergency shelter here: boldness bold x gear 0.76 = 2.28 (1.2 or more)"] });
-    await h.sample({ clock: { timeOfDay: 2_000, phase: "day", minutesUntilChange: 10, sleeping: false }, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 1 } });
-    await h.night();
-    assert.equal(h.situations().some((event) => event.event === "raised" && event.situation === "night"), true);
-  } finally { await h.stop(); }
+/** A night with one option: work keeps running, the skipped record journals the Weigh entries, and the next night can raise. */
+async function oneOptionNight(name: string, low: boolean, check: (h: ReturnType<typeof setup>, weigh: readonly string[] | undefined) => void): Promise<void> {
+  test(name, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const h = setup(clock, { persona: { ...testPersona(), boldness: "bold" } });
+    h.runtime.snapshot = { ...h.runtime.snapshot, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 0.24 } };
+    const work = ordinary(h);
+    h.action.reply(FETCH, CARRY);
+    try {
+      await h.start();
+      await reaches(clock, () => work.running !== null);
+      const running = work.running;
+      if (low) await h.sample({ health: 8, food: 5, foods: [] });
+      const requests = h.action.requests.length;
+      await h.night();
+      assert.equal(h.action.requests.length, requests);
+      assert.equal(work.running, running);
+      assert.equal(running?.controller.signal.aborted, false);
+      const last = h.situations().at(-1);
+      assert.equal(last?.event, "skipped");
+      check(h, last?.weigh);
+      await h.sample({ clock: { timeOfDay: 2_000, phase: "day", minutesUntilChange: 10, sleeping: false }, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 1 } });
+      await h.night();
+      assert.equal(h.situations().some((event) => event.event === "raised" && event.situation === "night"), true);
+    } finally { await h.stop(); }
+  });
+}
+
+await oneOptionNight("a one-option night leaves work running and the next night can raise a decision", false, (h, weigh) => {
+  const last = h.situations().at(-1);
+  assert.deepEqual(last, { kind: "situation", event: "skipped", situation: "night", text: last?.text, reason: "one option", hidden: ["dig an emergency shelter here: boldness bold x gear 0.76 = 2.28 (1.2 or more)"], weigh: ["boldness bold (cautious, steady or bold)", "gear: armour 0 points, bare hands; risk with this gear 24% (100% = no gear)", "health 20/20", "food 20/20, no food carried", "your own goal"] });
+  assert.equal(weigh?.length, 5);
+});
+
+await oneOptionNight("a skipped night journals the five Weigh entries and asks no model", true, (_h, weigh) => {
+  assert.equal(weigh?.[2], "health 8/20");
+  assert.equal(weigh?.[3], "food 5/20, you do not heal by yourself, you cannot sprint, no food carried");
 });
 
 test("night respawn with recoverable things is raised despite high gear", async () => {
@@ -915,7 +933,7 @@ for (const eventFirst of [false, true]) test(`a goal error ${eventFirst ? "after
   } finally { goalAnswer(); await h.stop(); }
 });
 
-for (const requester of [null, "Bob"]) for (const nested of [false, true]) test(`the decision prompt holds the event and weighs boldness, gear and ${requester ?? "own goal"}${nested ? " under a night walk" : ""}`, async () => {
+for (const requester of [null, "Bob"]) for (const nested of [false, true]) test(`the decision prompt holds the event and weighs boldness, gear, health and food, and ${requester ?? "own goal"}${nested ? " under a night walk" : ""}`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const h = setup(clock, { persona: testPersona({ boldness: "cautious" }) });
@@ -930,10 +948,12 @@ for (const requester of [null, "Bob"]) for (const nested of [false, true]) test(
     const prompt = h.action.requests.at(-1)?.at(-1)?.content ?? "";
     assert.match(prompt, nested ? /Running now: go to 100 64 0/u : /- Event: Night has just fallen/u);
     const whose = requester === null ? "your own goal" : "order from Bob";
-    assert.ok(prompt.includes(`- Weigh: boldness cautious (cautious, steady or bold); gear: armour 0 points, bare hands; ${whose}`));
+    const { health, food } = h.runtime.snapshot;
+    const vitals = [`health ${health}/20`, `food ${food}/20, no food carried`];
+    assert.ok(prompt.includes(`- Weigh: boldness cautious (cautious, steady or bold); gear: armour 0 points, bare hands; ${vitals.join("; ")}; ${whose}`));
     const raised = h.situations().find((event) => event.event === "raised");
     assert.ok(raised);
-    assert.deepEqual(raised.weigh, ["boldness cautious (cautious, steady or bold)", "gear: armour 0 points, bare hands", whose]);
+    assert.deepEqual(raised.weigh, ["boldness cautious (cautious, steady or bold)", "gear: armour 0 points, bare hands", ...vitals, whose]);
     assert.equal("hidden" in raised, false);
   } finally { await h.stop(); }
 });

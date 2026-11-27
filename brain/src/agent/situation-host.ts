@@ -122,7 +122,7 @@ export class SituationDecisions implements SituationHost {
     const order = ordinary?.objective.requester != null ? ordinary : null;
     const view = this.view(info, snapshot, running, ordinary, false);
     if (info.kind !== "low_health" && this.watch.nightActive() && view.options.length === 1) {
-      this.host.journal({ kind: "situation", event: "skipped", situation: info.kind, text: info.cause, reason: "one option", hidden: view.hidden });
+      this.host.journal({ kind: "situation", event: "skipped", situation: info.kind, text: info.cause, reason: "one option", hidden: view.hidden, weigh: view.weigh });
       return;
     }
     const label = runningStep === null ? null : describeStep(runningStep.step);

@@ -31,7 +31,7 @@ export function homeOf(places: readonly KnownPlace[], snapshot: BotSnapshot): st
 }
 
 /** One decimal at most, keeping a living bot's fractional health. */
-function decimal(value: number): string {
+export function decimal(value: number): string {
   return String(Number(value.toFixed(1)));
 }
 

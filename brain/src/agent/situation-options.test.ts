@@ -9,7 +9,7 @@ import type { Objective, KnownPlace } from "../mind.ts";
 import type { Boldness } from "../persona.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import { gearFact, homeCloseBlocks, situationView } from "./situation-options.ts";
+import { foodFact, gearFact, healthFact, homeCloseBlocks, situationView } from "./situation-options.ts";
 import type { SituationInfo } from "./situations.ts";
 
 const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({
@@ -156,13 +156,13 @@ test("night respawn retains recovery and close home retains sleep", () => {
 test("nothing set aside: go back to your own goals, and weighed as no work", () => {
   const v = view();
   assert.deepEqual(v.options[0], { label: "go back to your own goals", form: '{"done":"carry on"}' });
-  assert.equal(v.weigh[2], "no work");
+  assert.equal(v.weigh[4], "no work");
 });
 
 test("an order set aside names the requester in option 1 and in the Weigh line", () => {
   const v = view({ objective: order("dig the well", "Bob"), ordinary: order("dig the well", "Bob") });
   assert.equal(v.options[0]!.label, 'carry on with "dig the well" (Bob hears what you decide)');
-  assert.equal(v.weigh[2], "order from Bob");
+  assert.equal(v.weigh[4], "order from Bob");
 });
 
 test("a quoted objective is JSON text in its option label, so its quotes cannot end the label", () => {
@@ -174,7 +174,7 @@ test("an own goal is weighed as your own goal", () => {
   const goal = order("gather wood");
   const v = view({ objective: goal, ordinary: goal });
   assert.equal(v.options[0]!.label, 'carry on with "gather wood"');
-  assert.equal(v.weigh[2], "your own goal");
+  assert.equal(v.weigh[4], "your own goal");
 });
 
 test("home offered at the door, its distance in the facts", () => {
@@ -323,18 +323,40 @@ test("low health with food: eat the most filling", () => {
   assert.deepEqual(option(v, "eat"), { label: "eat", form: '{"skill":"eat","food":"cooked_beef"}' });
 });
 
-test("food 5: both hunger facts", () => {
+test("low health: the hunger glosses are in the food entry, not in the facts", () => {
   const v = view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, food: 5 }) });
-  assert.ok(fact(v, "food 5/20: you do not heal by yourself"));
-  assert.ok(fact(v, "food 5/20: you cannot sprint"));
+  assert.equal(v.facts.some((text) => text.includes("food 5/20")), false);
+  assert.equal(v.weigh[3], "food 5/20, you do not heal by yourself, you cannot sprint, no food carried");
+  assert.equal(v.weigh[2], "health 6/20");
 });
 
-test("hunger thresholds: no heal from 18 up, no sprint from 7 up, each side of the bound", () => {
-  const at = (food: number) => view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, food }) });
-  assert.ok(fact(at(17), "food 17/20: you do not heal by yourself"));
-  assert.equal(at(18).facts.some((text) => text.includes("do not heal")), false);
-  assert.ok(fact(at(6), "food 6/20: you cannot sprint"));
-  assert.equal(at(7).facts.some((text) => text.includes("cannot sprint")), false);
+test("food glosses on each side of their bounds", () => {
+  assert.equal(foodFact(snapshot({ food: 18 })), "food 18/20, no food carried");
+  assert.equal(foodFact(snapshot({ food: 17 })), "food 17/20, you do not heal by yourself, no food carried");
+  assert.equal(foodFact(snapshot({ food: 7 })), "food 7/20, you do not heal by yourself, no food carried");
+  assert.equal(foodFact(snapshot({ food: 6 })), "food 6/20, you do not heal by yourself, you cannot sprint, no food carried");
+});
+
+test("the food entry sums the carried food", () => {
+  const foods = [{ name: "bread", count: 2, points: 5, saturation: 6 }, { name: "cooked_beef", count: 1, points: 8, saturation: 12 }];
+  assert.equal(foodFact(snapshot({ food: 20, foods })), "food 20/20, carried food 18 points");
+});
+
+test("health keeps one decimal, as the condition line", () => {
+  assert.equal(healthFact(snapshot({ health: 7.25 })), "health 7.3/20");
+  assert.equal(healthFact(snapshot({ health: 8 })), "health 8/20");
+});
+
+test("the same health and food entries at a respawn and at night", () => {
+  const respawn = view({ info: respawnInfo, snapshot: snapshot({ health: 12, food: 9 }) });
+  const night = view({ info: nightInfo, snapshot: snapshot({ health: 12, food: 9 }) });
+  assert.equal(respawn.weigh[2], night.weigh[2]);
+  assert.equal(respawn.weigh[3], night.weigh[3]);
+});
+
+test("the Weigh entries do not match the night-metrics condition pattern", () => {
+  const text = view({ snapshot: snapshot({ health: 8, food: 5 }) }).weigh.join("; ");
+  assert.equal(/health ([\d.]+)\/20, food (\d+)\/20/u.test(text), false);
 });
 
 test("eat from 19 down and not at 20 (the bound of food < 20)", () => {
@@ -411,14 +433,19 @@ test("the risk part is left out when the runtime sends no exposure (an older run
   assert.equal(gearFact(snapshot({ combat: { melee: "iron_sword", bow: null, arrows: 0, shield: "shield" } })), "gear: melee iron_sword, shield");
 });
 
-test("the Weigh line keeps three entries, the risk inside the gear entry", () => {
+test("the Weigh line holds five entries: boldness, gear, health, food, whose work", () => {
+  const plain = view();
+  assert.equal(plain.weigh.length, 5);
+  assert.equal(plain.weigh[2], "health 20/20");
+  assert.equal(plain.weigh[3], "food 20/20, no food carried");
+  assert.equal(plain.weigh[4], "no work");
   const v = view({ snapshot: snapshot({ combat: { melee: "iron_sword", bow: null, arrows: 0, shield: "shield", exposure: 0.53 } }) });
-  assert.equal(v.weigh.length, 3);
+  assert.equal(v.weigh.length, 5);
   assert.equal(v.weigh[1], "gear: melee iron_sword, shield; risk with this gear 53% (100% = no gear)");
 });
 
 test("whose work comes from the ordinary work, not the running situation", () => {
   const v = view({ objective: order("Shelter for the night"), ordinary: order("build the farm", "Bob") });
-  assert.equal(v.weigh[2], "order from Bob");
+  assert.equal(v.weigh[4], "order from Bob");
   assert.ok(v.options[0]!.label.endsWith(" (Bob hears what you decide)"));
 });

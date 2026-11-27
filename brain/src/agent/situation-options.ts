@@ -1,6 +1,6 @@
 // What a situation event shows the model (spec D5): the facts, the Weigh line and the options, all from the snapshot and the stack.
 import { sameDimension } from "../bot-data-sql.ts";
-import { nearestOwnHome, oneLine } from "../condition.ts";
+import { decimal, nearestOwnHome, oneLine } from "../condition.ts";
 import type { SkillName } from "../actions.ts";
 import type { KnownPlace, Objective } from "../mind.ts";
 import { BOLDNESS, type Boldness } from "../persona.ts";
@@ -38,7 +38,7 @@ export interface SituationOption {
 
 export interface SituationView {
   readonly facts: readonly string[];
-  /** Exactly three: boldness, gear, whose work. */
+  /** Exactly five: boldness, gear, health, food, whose work. */
   readonly weigh: readonly string[];
   readonly options: readonly SituationOption[];
   /** Explanations for the journal and monitor only, never the prompt. */
@@ -119,12 +119,18 @@ function deathsFact(deaths: { readonly total: number; readonly atNight: number }
   return `you died ${deaths.total} times since you woke, ${deaths.atNight} of them at night`;
 }
 
-/** Hunger facts: only at low health, where a missed heal or a sprint matters (minecraft.wiki "Hunger", unverified here). */
-function hungerFacts(food: number): string[] {
-  const facts: string[] = [];
-  if (food < 18) facts.push(`food ${food}/20: you do not heal by yourself`);
-  if (food <= 6) facts.push(`food ${food}/20: you cannot sprint`);
-  return facts;
+/** The health entry of the Weigh line: the condition line's one decimal (spec D1). */
+export function healthFact(snapshot: BotSnapshot): string {
+  return `health ${decimal(snapshot.health)}/20`;
+}
+
+/** The food entry of the Weigh line: the hunger glosses (minecraft.wiki "Hunger", unverified here) and the carried food (spec D2). */
+export function foodFact(snapshot: BotSnapshot): string {
+  const food = snapshot.food;
+  const heal = food < 18 ? ", you do not heal by yourself" : "";
+  const sprint = food <= 6 ? ", you cannot sprint" : "";
+  const carried = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
+  return `food ${food}/20${heal}${sprint}, ${carried > 0 ? `carried food ${carried} points` : "no food carried"}`;
 }
 
 /** Where the last death's things are, from the fresh snapshot (spec D5 respawn facts). */
@@ -196,11 +202,10 @@ export function situationView(input: SituationViewInput): SituationView {
   const facts = [
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
-    ...(info.kind === "low_health" ? hungerFacts(snapshot.food) : []),
     ...(info.kind === "respawn" ? deathFacts(snapshot) : []),
     ...(night && info.kind !== "low_health" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
   ];
-  const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), whoseWork(input.ordinary)];
+  const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];
   const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
   return { facts, weigh, ...options(input, hearing) };
 }

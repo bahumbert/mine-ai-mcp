@@ -243,7 +243,7 @@ test("the situation part lists facts, weigh, then options in order", () => {
   assert.equal(text, [
     '- Event: Night has just fallen (day comes in 2.0 min). Running now: get_items for "gather the iron".',
     '- Facts: your home "Hillcrest" is 3 blocks away (door at 3 64 0)',
-    "- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; your own goal",
+    "- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal",
     '- What you can do now (your choice): carry on with "gather the iron": {"done":"carry on"}; go home: {"skill":"go_to","x":3,"y":64,"z":0}; sleep: {"skill":"sleep"}. Any other answer stops the running step at a safe place first.',
   ].join("\n"));
 });
@@ -277,7 +277,7 @@ test("level 1 drops the facts and keeps the weigh line and every form", () => {
   const situation = nightSituation();
   const text = situationEventPart(situation).render(1);
   assert.doesNotMatch(text, /- Facts: /u);
-  assert.ok(text.includes("\n- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; your own goal\n- What you can do now"));
+  assert.ok(text.includes("\n- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal\n- What you can do now"));
   for (const option of situation.view.options) assert.ok(text.includes(`${option.label}: ${option.form}`), option.label);
 });
 
