@@ -28,6 +28,7 @@ const assessmentSchema = z.object({
 export const recordedCombatPolicySchema = combatPolicySchema.extend({
   fight_margin: combatPolicySchema.shape.fight_margin.default(DEFAULT_COMBAT_POLICY.fight_margin),
   quarry_wait_ticks: combatPolicySchema.shape.quarry_wait_ticks.default(DEFAULT_COMBAT_POLICY.quarry_wait_ticks),
+  prefer_ranged: combatPolicySchema.shape.prefer_ranged.default(DEFAULT_COMBAT_POLICY.prefer_ranged),
   evade_clear_range: combatPolicySchema.shape.evade_clear_range.optional(),
   evade_cover_range: combatPolicySchema.shape.evade_cover_range.optional(),
 }).transform((policy) => ({ ...policy,
