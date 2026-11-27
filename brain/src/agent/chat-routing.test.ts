@@ -5,6 +5,8 @@ import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.t
 import { Agent } from "../agent.ts";
 import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
+import type { ChatInput } from "../mind.ts";
+import { decideChat } from "./chat-routing.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { say, agentFor, others, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
 
@@ -12,6 +14,24 @@ import { say, agentFor, others, steveAt, journaledAgent } from "./agent-fixtures
 function spokenTo(runtime: FakeRuntime): unknown[] {
   return runtime.submitted.filter((call) => call.tool === "send_message").map((call) => call.input.to);
 }
+
+test("chat reads the chosen stance without keeping it, and a host without a keeper still chats", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, policy: { revision: "r1", digStraightDown: false,
+    combatDefaults: { engagement: "respond_to_threats", critical_health: 8, engage_min_health: 12, recover_to_health: 18 }, combatSet: {} } };
+  const seen: ChatInput[] = [];
+  const mind = scriptedMind().mind;
+  mind.chat = async (input) => { seen.push(input); return { route: "ignore", say: "", request: "" }; };
+  const persona = testPersona({ settings: { ...testPersona().settings, combatStance: "defend_and_run" } });
+  const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {} });
+  await agent.handle(say("Steve", "hello"));
+  assert.equal(seen[0]?.combatStance?.name, "defend_and_run");
+  assert.equal(seen[0]?.combatStance?.inForce, false);
+  assert.deepEqual(runtime.combatEdits, [], "chat reads must never reapply a stance");
+  const { combatStanceView: _keeper, ...host } = agent["chatHost"];
+  await decideChat(host, say("Steve", "hello again"), undefined, 0, undefined);
+  assert.equal(seen[1]?.combatStance, undefined);
+});
 
 test("chatting while working is answered at once and the work goes on", async (t) => {
   const runtime = new FakeRuntime();

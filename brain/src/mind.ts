@@ -1,4 +1,5 @@
 import type { Step } from "./actions.ts";
+import type { CombatStanceView } from "./combat-stances.ts";
 import type { Activity } from "./activities.ts";
 import type { Facing, Variants } from "./building/blueprint.ts";
 import type { HouseSize } from "./building/house.ts";
@@ -66,6 +67,7 @@ export interface KnownPlace {
 }
 
 export interface ChatInput {
+  readonly combatStance?: CombatStanceView;
   readonly persona: Persona;
   readonly message: PlayerMessage;
   /** Recent chat around the agent, oldest first, including its own lines. */
@@ -146,6 +148,7 @@ export interface EarlierFailure {
 }
 
 export interface WorkInput {
+  readonly combatStance?: CombatStanceView;
   readonly persona: Persona;
   readonly objective: Objective;
   readonly snapshot: BotSnapshot;
@@ -192,6 +195,7 @@ export function sameWords(a: string, b: string): boolean {
 }
 
 export interface GoalInput {
+  readonly combatStance?: CombatStanceView;
   readonly persona: Persona;
   readonly snapshot: BotSnapshot;
   readonly places: readonly KnownPlace[];

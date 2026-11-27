@@ -1,6 +1,7 @@
 // Picks the character's own objective from its goal when no order or work is on the stack.
 import type { AgentOptions } from "../agent.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import type { BotSnapshot } from "../runtime-client.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { prepareGoalInput } from "./goal-input.ts";
 import type { GameFacts } from "./game-facts.ts";
@@ -24,6 +25,7 @@ export interface OwnObjectiveHost {
   lastFailed(): { readonly objective: string; readonly reason: string } | null;
   resetModelFailures(): void;
   journalState(step: string | null): void;
+  keepSettings(snapshot: BotSnapshot): Promise<BotSnapshot>;
 }
 
 /** Asks the goal tier for the next objective of the character's own goal; false when there is none to pick now. */
@@ -33,13 +35,16 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   const { persona, mind, runtime, log } = host.options;
   if (persona.goal === undefined || monotonicNow() < host.restUntil()) return false;
   if (!(await host.guards.waitForGoalBudget())) return true;
-  const snapshot = await runtime.status();
-  host.situations.observe(snapshot);
+  const observed = await runtime.status();
+  host.situations.observe(observed);
+  const snapshot = await host.keepSettings(observed);
+  if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   host.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow());
   const { caring, ...prepared } = await prepareGoalInput({ memory: host.memory, facts: host.facts, runtime, style: persona.style, log }, snapshot, persona, host.options.random ?? Math.random);
+  if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   let chosen: Awaited<ReturnType<typeof mind.chooseObjective>>;
   try {
-    chosen = await mind.chooseObjective({ persona, snapshot, places: host.memory.knownPlaces(), areas: [...host.memory.areas], lately: [...host.memory.lately], lastFailed: host.lastFailed(), ...prepared }, host.runSignal());
+    chosen = await mind.chooseObjective({ persona, snapshot, combatStance: snapshot.combatStance, places: host.memory.knownPlaces(), areas: [...host.memory.areas], lately: [...host.memory.lately], lastFailed: host.lastFailed(), ...prepared }, host.runSignal());
   } catch (error) {
     await host.situations.settled();
     if (host.runSignal().aborted || host.stack.length > 0) return true;

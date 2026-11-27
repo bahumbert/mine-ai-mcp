@@ -11,10 +11,170 @@ import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { planFollowStep } from "../skills/follow.ts";
 import type { Step } from "../actions.ts";
 import { findCaringNeeds } from "../caring.ts";
+import type { BotSnapshot } from "../runtime-client.ts";
+import type { GoalInput, WorkInput } from "../mind.ts";
+import { pickOwnObjective } from "./own-objective.ts";
+import { newWork } from "./work.ts";
 import { say, agentFor, clockedAgentFor, clockedJournaledAgent, others, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
 
 function bodyCalls(runtime: FakeRuntime): string[] {
   return runtime.submitted.filter((call) => call.tool !== "send_message").map((call) => call.tool);
+}
+
+/** MCP policy projection; runtime-client.test.ts independently tests standing combat defaults and overrides. */
+function stanceRuntime(): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, policy: { revision: "r1", digStraightDown: true,
+    combatDefaults: { engagement: "respond_to_threats", hide: "when_recovery_possible", engage_min_health: 12,
+      critical_health: 8, recover_to_health: 18, prefer_ranged: false, fight_margin: 1.5 }, combatSet: {}, responding: false } };
+  return runtime;
+}
+
+test("work input, skill context and record baseline use the snapshot returned by settings", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = stanceRuntime();
+  let input: WorkInput | undefined;
+  const tiers = scriptedMind();
+  const mind = tiers.mind, next = mind.next.bind(mind);
+  mind.next = async (value, signal) => { input = value; return next(value, signal); };
+  const logs: string[] = [];
+  const h = clockedJournaledAgent(clock, runtime, { settings: { ...testPersona().settings, combatStance: "defend_and_run" } }, { mind, log: (line) => logs.push(line) });
+  let ran: BotSnapshot | undefined, recorded: BotSnapshot | undefined;
+  const runner = h.agent["runner"];
+  let skillStance: import("./stance-keeper.ts").StanceKeeper | undefined;
+  const context = runner["stepContext"].bind(runner);
+  runner["stepContext"] = (...args) => { const value = context(...args); skillStance = value.combatStance; return value; };
+  const run = runner.runChosenStep.bind(runner), record = runner.recordStep.bind(runner);
+  runner.runChosenStep = async (work, decision, snapshot) => { ran = snapshot; return run(work, decision, snapshot); };
+  runner.recordStep = async (work, decision, result, snapshot) => { recorded = snapshot; return record(work, decision, result, snapshot); };
+  try {
+    await untilInSlices(clock, () => logs.some((line) => line.startsWith("listening as")));
+    const configured = await h.agent["keepSettings"](await runtime.status());
+    assert.equal(configured.policy?.revision, "r1++");
+    assert.equal(configured.combatStance?.name, "defend_and_run");
+    assert.equal(configured.combatStance?.inForce, true);
+    assert.equal(runtime.combatEdits[0]?.revision, "r1+");
+    assert.equal(runtime.combatEdits.length, 1, "settings are already in force");
+    assert.deepEqual(runtime.digSettings, [false]);
+    runtime.snapshot = { ...runtime.snapshot, policy: { ...runtime.snapshot.policy!, revision: "reset", combatSet: {}, digStraightDown: true } };
+    tiers.chat.reply({ route: "act", request: "collect dirt", say: "" }, { say: "" });
+    tiers.action.reply({ step: { skill: "collect_block", block: "dirt", count: 1 } }, { done: "enough" });
+    await settleInSlices(clock, h.agent.handle(say("Steve", "get dirt")));
+    await untilInSlices(clock, () => recorded !== undefined).catch((error) => assert.fail(`${String(error)}: ${logs.join("\n")}`));
+    assert.equal(input?.snapshot.policy?.revision, "reset++");
+    assert.equal(input?.combatStance?.inForce, true);
+    assert.equal(input?.snapshot.combatStance?.inForce, true);
+    assert.equal(ran?.policy?.revision, "reset++");
+    assert.equal(recorded?.policy?.revision, "reset++");
+    assert.equal(skillStance, h.agent["stanceKeeper"]);
+  } finally { await h.stop(); }
+});
+
+test("own-goal preparation applies settings before building the goal input", async () => {
+  const runtime = stanceRuntime();
+  let input: GoalInput | undefined;
+  const tiers = scriptedMind();
+  const mind = tiers.mind;
+  mind.chooseObjective = async (value) => { input = value; return { text: "live well", purpose: null }; };
+  const persona = testPersona({ goal: "live well", settings: { ...testPersona().settings, combatStance: "defend_and_run" } });
+  const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {} });
+  await pickOwnObjective(agent["ownObjective"]);
+  assert.equal(input?.snapshot.policy?.revision, "r1++");
+  assert.equal(input?.combatStance?.inForce, true);
+  assert.equal(input?.snapshot.combatStance?.prefersRanged, true);
+});
+
+test("startup and later stance choices publish fresh state before another step", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = stanceRuntime();
+  const logs: string[] = [];
+  const h = clockedJournaledAgent(clock, runtime, {}, { log: (line) => logs.push(line) });
+  try {
+    await untilInSlices(clock, () => logs.some((line) => line.startsWith("listening as")));
+    const started = h.events.find((event) => event.kind === "combat_stance");
+    assert.deepEqual(started, { kind: "combat_stance", name: "balanced", by: "start", applied: true, refused: null });
+    assert.deepEqual(h.events.filter((event) => event.kind === "state").at(-1)?.combatStance,
+      { name: "balanced", inForce: true, refused: null });
+    await h.agent["stanceKeeper"].choose("defend_and_run");
+    // The keeper journals inside its serialized choice; the Agent refreshes state asynchronously afterwards.
+    await untilInSlices(clock, () => h.events.filter((event) => event.kind === "state").at(-1)?.combatStance?.name === "defend_and_run");
+    assert.equal(h.events.filter((event) => event.kind === "state").at(-1)?.combatStance?.inForce, true);
+    runtime.snapshot = { ...runtime.snapshot, policy: { ...runtime.snapshot.policy!, revision: "restart", combatSet: {} } };
+    await h.agent["keepSettings"](await runtime.status());
+    assert.equal(h.events.filter((event) => event.kind === "combat_stance").at(-1)?.by, "reapplied");
+    assert.equal(h.events.filter((event) => event.kind === "state").at(-1)?.combatStance?.inForce, true);
+    runtime.durations.collect_block = 100_000;
+    h.chat.reply({ route: "act", request: "collect dirt", say: "" });
+    h.action.reply({ step: { skill: "collect_block", block: "dirt", count: 1 } });
+    await settleInSlices(clock, h.agent.handle(say("Steve", "get dirt")));
+    await untilInSlices(clock, () => runtime.submitted.some((call) => call.tool === "collect_block"));
+    await h.agent["stanceKeeper"].choose("stand_and_fight");
+    await untilInSlices(clock, () => h.events.filter((event) => event.kind === "state").at(-1)?.combatStance?.name === "stand_and_fight");
+    const running = h.events.filter((event) => event.kind === "state").at(-1);
+    assert.equal(running?.step, "collect 1 dirt");
+    assert.equal(running?.combatStance?.inForce, true);
+    assert.equal(h.events.some((event) => event.kind === "step"), false, "publication did not wait for the running step");
+    assert.deepEqual(runtime.cancelled, []);
+  } finally { await h.stop(); }
+});
+
+test("a late stance journal read cannot replace state from a newer choice", async () => {
+  const runtime = stanceRuntime();
+  const events: BrainEvent[] = [];
+  const agent = new Agent({ persona: testPersona(), runtime, mind: scriptedMind().mind, otherAgents: others(), log: () => {}, journal: (event) => events.push(event) });
+  await agent["keepSettings"](await runtime.status());
+  const edit = runtime.holdNextCombat();
+  const choosing = agent["stanceKeeper"].choose("defend_and_run");
+  await edit.started;
+  const staleRead = runtime.holdNextStatus();
+  edit.release();
+  await choosing;
+  await staleRead.started;
+  await agent["stanceKeeper"].choose("stand_and_fight");
+  await flush();
+  staleRead.release();
+  await flush();
+  assert.deepEqual(events.filter((event) => event.kind === "state").at(-1)?.combatStance,
+    { name: "stand_and_fight", inForce: true, refused: null });
+});
+
+for (const interruption of ["goal order", "goal stop", "goal preparation stop", "work stop", "work abort"] as const) {
+  test(`a settings answer after ${interruption} does not start a retired model call`, async () => {
+    const runtime = stanceRuntime();
+    const mind = scriptedMind().mind;
+    let calls = 0;
+    mind.next = async () => { calls++; return { kind: "done", summary: "done" }; };
+    mind.chooseObjective = async () => { calls++; return { text: "own idea", purpose: null }; };
+    const persona = testPersona({ goal: "live well", settings: { ...testPersona().settings, combatStance: "defend_and_run", restAfterStopSeconds: 60 } });
+    const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {} });
+    const controller = new AbortController();
+    agent["runSignal"] = controller.signal;
+    const work = newWork({ text: "old work", requester: "Steve", purpose: null });
+    const ownGoal = interruption.startsWith("goal");
+    if (!ownGoal) agent["stack"].push(work);
+    let prepared!: () => void, resume!: () => void;
+    const preparing = new Promise<void>((resolve) => { prepared = resolve; });
+    const proceed = new Promise<void>((resolve) => { resume = resolve; });
+    if (interruption === "goal preparation stop") {
+      const activities = agent["facts"].withActivities.bind(agent["facts"]);
+      agent["facts"].withActivities = async (items) => { prepared(); await proceed; return activities(items); };
+    }
+    const edit = runtime.holdNextCombat();
+    const pending = ownGoal ? pickOwnObjective(agent["ownObjective"]) : agent["advance"](work);
+    await edit.started;
+    if (interruption === "goal preparation stop") { edit.release(); await preparing; }
+    if (interruption === "goal order") agent["stack"].push(work);
+    else if (ownGoal) agent["stopAndRest"]("Steve");
+    else if (interruption === "work stop") agent["stopAll"]();
+    else controller.abort();
+    edit.release();
+    resume();
+    await pending;
+    assert.equal(calls, 0);
+    if (ownGoal && interruption !== "goal order") assert.equal(agent["stack"].length, 0);
+  });
 }
 
 /**
@@ -225,11 +385,12 @@ for (const scenario of ["first sword", "food cooking", "house planks", "second s
       runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory, { name: "bread", count: 2, families: ["food"] }, { name: "bread", count: 1, families: ["food"] }], foods: [{ name: "bread", count: 3, points: 5, saturation: 6 }, ...runtime.snapshot.foods] };
       assert.ok(findCaringNeeds({ snapshot: runtime.snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null }).some((need) => need.kind === "food"), "the unchanged food stacks answer an existing need only if they actually grow");
     }
-    let unreadable = 0;
+    let unreadable = false;
+    const events: BrainEvent[] = [];
     const status = runtime.status.bind(runtime);
-    runtime.status = async () => { if (unreadable-- > 0) throw new Error("status unavailable"); return status(); };
+    runtime.status = async () => { if (unreadable) throw new Error("status unavailable"); return status(); };
     runtime.succeedEffects.craft_item = () => {
-      if (scenario === "no after read") unreadable = 2;
+      if (scenario === "no after read") unreadable = true;
       if (scenario === "split stacks") runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory.filter((stack) => stack.name !== "bread"), { name: "bread", count: 3, families: ["food"] }] };
     };
     runtime.succeedEffects.smelt_item = () => {
@@ -241,7 +402,10 @@ for (const scenario of ["first sword", "food cooking", "house planks", "second s
     const objectivePurpose = scenario === "first sword" ? "crafting" : "building";
     // Synthetic runtime latency makes this span durable; it is not a crafting/cooking speed claim.
     runtime.durations[tool] = 6_000;
-    const { agent, events, chat, action, stop } = clockedJournaledAgent(clock, runtime, { preferences: { loves: "caring", likes: "building", dislikes: "mining", hates: "farming" } });
+    // An extra skill status read must not end the outage before accounting (gear-first T8, 2026-11-27).
+    const { agent, chat, action, stop } = clockedJournaledAgent(clock, runtime, { preferences: { loves: "caring", likes: "building", dislikes: "mining", hates: "farming" } }, {
+      journal: (event) => { events.push(event); if (event.kind === "step") unreadable = false; },
+    });
     try {
       chat.reply({ work: objectivePurpose, say: "Sure.", route: "act", request: "make supplies for a house" }, { say: "Done." });
       action.reply({ step }, DIRT, { done: "finished" });
@@ -541,7 +705,7 @@ test("the journal gets what it takes on, its stack, each step with its input and
   assert.deepEqual(step && { ...step, ms: 0, times: step.kind === "step" ? step.times?.map((time) => time.activity) : undefined }, { kind: "step", objective: "collect 2 dirt", requester: "Steve", step: "collect 2 dirt", input: { skill: "collect_block", block: "dirt", count: 2 }, thought: "Dirt is right here.", outcome: "done", detail: "collected 2 dirt", ms: 0, activity: "digging", times: ["digging"], purpose: null });
   const states = events.filter((event) => event.kind === "state");
   assert.ok(states.some((state) => state.step === "collect 2 dirt" && state.stack.length === 1));
-  assert.deepEqual(states.at(-1), { kind: "state", stack: [], step: null });
+  assert.deepEqual(states.at(-1), { kind: "state", stack: [], step: null, combatStance: { name: "balanced", inForce: false, refused: null } });
 });
 
 test("a step that failed once is shown to the work tier (its own objective only), and runs again", async (t) => {

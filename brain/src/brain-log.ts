@@ -7,6 +7,8 @@ import type { Place, Route } from "./mind.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { ActivityTotal } from "./time-spent.ts";
 import type { SituationKind } from "./agent/situations.ts";
+import type { CombatStanceEntry } from "./agent/stance-keeper.ts";
+import type { CombatStanceView } from "./combat-stances.ts";
 
 /**
  * The brain's log, read by the monitor's Mind tab (spec 2026-10-02-monitor-shows-the-mind): one JSON line per event,
@@ -57,6 +59,7 @@ export interface StackEntry {
 }
 
 export type BrainEvent =
+  | CombatStanceEntry
   | ({ readonly kind: "model" } & ModelCall)
   | { readonly kind: "situation"; readonly event: "raised" | "decided" | "ended" | "skipped"; readonly situation: SituationKind; readonly text: string; readonly options?: readonly string[]; readonly hidden?: readonly string[]; readonly reason?: string; readonly weigh?: readonly string[]; readonly running?: string | null; readonly setAside?: StackEntry | null; readonly answer?: string; readonly detail?: string; readonly latencyMs?: number }
   | {
@@ -114,7 +117,7 @@ export type BrainEvent =
     readonly startsNow?: boolean;
   }
   /** What it is doing now: the stack (top last), the step running, if any. */
-  | { readonly kind: "state"; readonly stack: readonly StackEntry[]; readonly step: string | null }
+  | { readonly kind: "state"; readonly stack: readonly StackEntry[]; readonly step: string | null; readonly combatStance?: Pick<CombatStanceView, "name" | "inForce" | "refused"> }
   /** Written once when the brain starts: who the character is (the monitor's character card; the session starts here). */
   | {
     readonly kind: "persona";

@@ -27,6 +27,7 @@ import { protectArea, releaseArea } from "./skills/protect-area.ts";
 import { collectBlock, eat, equip, goTo, hunt, sleep } from "./skills/single-action.ts";
 
 export interface SkillContext {
+  readonly combatStance?: import("./agent/stance-keeper.ts").StanceKeeper;
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;

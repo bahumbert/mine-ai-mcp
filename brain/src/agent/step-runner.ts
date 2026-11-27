@@ -30,6 +30,7 @@ const MIN_RECORDED_MS = 5_000;
 
 /** What the step runner reads from the agent it belongs to. `runSignal` is a getter: `Agent.run` replaces the signal at start. */
 interface StepRunnerHost {
+  readonly combatStance?: import("./stance-keeper.ts").StanceKeeper;
   readonly options: AgentOptions;
   readonly body: Body;
   readonly memory: AgentMemory;
@@ -120,6 +121,7 @@ export class StepRunner {
     const { persona, runtime } = options;
     const { requester } = work.objective;
     return {
+      combatStance: this.host.combatStance,
       runtime,
       body,
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
