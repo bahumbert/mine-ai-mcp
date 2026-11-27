@@ -235,6 +235,29 @@ export function goalWorst(): GoalInput {
     smallHouse: (["foundation", "floor", "wall", "roof"] as const).map((role) => ({ role, count: 999 })),
     carriedBlocks: Array.from({ length: 5 }, (_, index) => ({ name: filler(24, `block${index}`), count: 999 })),
   }, 2).find((need) => need.kind === "home")!;
+  // The gear hints at their worst: four better worn-slot entries and six craftable entries, two of them needing a table.
+  // The names are fillers of a real item name's length (16 characters), not game names: the length is what the ledger measures.
+  const gearName = (seed: string) => filler(16, seed).replaceAll(" ", "_");
+  const gearSnapshot = {
+    ...goalP50().snapshot,
+    gearBetter: [
+      { slot: "head" as const, item: gearName("better0"), sourceSlot: 3 },
+      { slot: "torso" as const, item: gearName("better1"), sourceSlot: 4 },
+      { slot: "legs" as const, item: gearName("better2"), sourceSlot: 5 },
+      { slot: "feet" as const, item: gearName("better3"), sourceSlot: 6 },
+    ],
+    gearCraftable: [
+      { slot: "head" as const, item: gearName("craft0"), table: false },
+      { slot: "torso" as const, item: gearName("craft1"), table: false },
+      { slot: "legs" as const, item: gearName("craft2"), table: false },
+      { slot: "feet" as const, item: gearName("craft3"), table: false },
+      { slot: "head" as const, item: gearName("craft4"), table: true },
+      { slot: "torso" as const, item: gearName("craft5"), table: true },
+    ],
+  };
+  const gear = caringNeeds({ snapshot: gearSnapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [] }, 1);
+  const armour = gear.find((need) => need.kind === "armour_unworn")!;
+  const craftable = gear.find((need) => need.kind === "gear_craftable")!;
   return {
     ...goalP50(),
     persona: bigPersona(),
@@ -242,7 +265,8 @@ export function goalWorst(): GoalInput {
     lately: Array.from({ length: 5 }, (_, index) => filler(560, `lately${index + 1}`)),
     opportunities: [
       { activities: ["caring"], pressing: true, text: home.text },
-      { activities: ["caring"], pressing: true, text: filler(230, "caring") },
+      { activities: ["caring"], pressing: true, text: armour.text },
+      { activities: ["caring"], pressing: true, text: craftable.text },
       ...Array.from({ length: 4 }, (_, index) => ({ activities: ["farming" as const], text: filler(230, `farm${index}`) })),
     ],
     basics: ["a weapon", "tools", "food"],

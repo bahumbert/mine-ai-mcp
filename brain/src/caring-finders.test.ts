@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { findCaringNeeds, type CaringFacts } from "./caring-finders.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
+import type { BotSnapshot } from "./runtime-client.ts";
 
 const facts = (snapshot = snapshotWith([])): CaringFacts => ({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null });
 const need = (f: CaringFacts, kind: string) => findCaringNeeds(f).filter((entry) => entry.kind === kind);
@@ -81,4 +82,68 @@ test("met basics raise home urgency and carried bed suppresses bed", () => {
   const noBed = { ...snapshot, inventory: snapshot.inventory.map((stack) => ({ ...stack, families: ["sword", "pickaxe", "axe"] })) };
   assert.equal(need(facts(noBed), "bed")[0]?.urgency, 0.45);
   assert.equal(need({ ...base, smallHouse: [{ role: "wall", count: 2 }], carriedBlocks: [{ name: "block", count: 3 }] }, "home")[0]?.text, "you have no house of your own yet; a small house takes 2 wall blocks; build can use other blocks per role: you carry 3 block");
+});
+
+test("gearBetter entries fire armour_unworn with the equip best text, off-hand included, the hand entry left out", () => {
+  const base = facts();
+  const torso = [{ slot: "torso" as const, item: "iron_chestplate", sourceSlot: 3 }];
+  assert.deepEqual(need({ ...base, snapshot: { ...base.snapshot, gearBetter: torso } }, "armour_unworn")[0], { kind: "armour_unworn", urgency: 0.8, basic: false, text: `you carry better gear than you wear: iron_chestplate: {"skill":"equip","best":true} wears it all` });
+  const offHand = [{ slot: "off-hand" as const, item: "shield", sourceSlot: 5 }];
+  assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearBetter: offHand } }, "armour_unworn")[0]?.text, `you carry better gear than you wear: shield: {"skill":"equip","best":true} wears it all`);
+  const withHand = [{ slot: "hand" as const, item: "wooden_sword", sourceSlot: 1 }, { slot: "head" as const, item: "leather_helmet", sourceSlot: 2 }];
+  assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearBetter: withHand } }, "armour_unworn")[0]?.text, `you carry better gear than you wear: leather_helmet: {"skill":"equip","best":true} wears it all`);
+});
+
+test("gearBetter hints every armour slot and the off-hand, five entries, none dropped", () => {
+  const five = [
+    { slot: "head" as const, item: "iron_helmet", sourceSlot: 1 },
+    { slot: "torso" as const, item: "iron_chestplate", sourceSlot: 2 },
+    { slot: "legs" as const, item: "iron_leggings", sourceSlot: 3 },
+    { slot: "feet" as const, item: "iron_boots", sourceSlot: 4 },
+    { slot: "off-hand" as const, item: "shield", sourceSlot: 5 },
+  ];
+  assert.equal(need({ ...facts(), snapshot: { ...snapshotWith([]), gearBetter: five } }, "armour_unworn")[0]?.text, `you carry better gear than you wear: iron_helmet, iron_chestplate, iron_leggings, iron_boots, shield: {"skill":"equip","best":true} wears it all`);
+});
+
+test("gearCraftable fires gear_craftable 0.6 by day, 0.8 at night", () => {
+  const base = facts();
+  const gearCraftable = [{ slot: "torso" as const, item: "iron_chestplate", table: false }];
+  const withClock = (clock: NonNullable<BotSnapshot["clock"]>, mobs: BotSnapshot["mobs"] = []) => ({ ...base, snapshot: { ...base.snapshot, gearCraftable, clock, mobs } });
+  assert.equal(need(withClock({ phase: "day", minutesUntilChange: 3.1 }), "gear_craftable")[0]?.urgency, 0.6);
+  assert.equal(need(withClock({ phase: "day", minutesUntilChange: 3 }), "gear_craftable")[0]?.urgency, 0.8);
+  assert.equal(need(withClock({ phase: "night", minutesUntilChange: 8 }), "gear_craftable")[0]?.urgency, 0.8);
+  assert.equal(need(withClock({ phase: "day", minutesUntilChange: 8 }, [{ name: "mob", count: 1, distance: 4, hostile: true }]), "gear_craftable")[0]?.urgency, 0.8);
+  assert.equal(need(withClock({ phase: "day", minutesUntilChange: 8 }), "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_chestplate; get_items makes them");
+});
+
+test("the hand entry is left out of gear_craftable while the weapon need is found", () => {
+  const base = facts();
+  const gearCraftable = [{ slot: "hand" as const, item: "iron_sword", table: false }, { slot: "torso" as const, item: "iron_chestplate", table: false }];
+  assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_chestplate; get_items makes them");
+  const armed = { ...base.snapshot, combat: { melee: "stone_sword", bow: null, arrows: 0, shield: null } };
+  assert.equal(need({ ...base, snapshot: { ...armed, gearCraftable } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_sword, iron_chestplate; get_items makes them");
+});
+
+test("gear_craftable keeps all six craftable entries, not only four", () => {
+  const base = facts();
+  const gearCraftable = [
+    { slot: "head", item: "iron_helmet", table: false },
+    { slot: "torso", item: "iron_chestplate", table: false },
+    { slot: "legs", item: "iron_leggings", table: false },
+    { slot: "feet", item: "iron_boots", table: false },
+    { slot: "off-hand", item: "iron_shovel", table: false },
+    { slot: "head", item: "diamond_helmet", table: true },
+  ] as const;
+  assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable: [...gearCraftable] } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_helmet, iron_chestplate, iron_leggings, iron_boots, iron_shovel, diamond_helmet (needs a crafting table); get_items makes them");
+});
+
+test("a table entry says (needs a crafting table)", () => {
+  const base = facts();
+  const gearCraftable = [{ slot: "torso" as const, item: "iron_chestplate", table: true }, { slot: "legs" as const, item: "iron_leggings", table: false }];
+  assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_chestplate (needs a crafting table), iron_leggings; get_items makes them");
+});
+
+test("gear_craftable is not a basic", () => {
+  const base = facts();
+  assert.deepEqual(need({ ...base, snapshot: { ...base.snapshot, gearCraftable: [{ slot: "torso", item: "iron_chestplate", table: false }] } }, "gear_craftable")[0], { kind: "gear_craftable", urgency: 0.6, basic: false, text: "you can craft better gear from what you carry: iron_chestplate; get_items makes them" });
 });

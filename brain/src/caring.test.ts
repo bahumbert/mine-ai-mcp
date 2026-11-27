@@ -112,6 +112,23 @@ test("new armour answers only its empty worn slot, even without a carried piece"
   assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name: "spare_boots", count: 1, families: ["boots"] }] }, false), false);
 });
 
+test("a gained stack named in gearCraftable answers gear_craftable, an unrelated gain does not", () => {
+  const before = { ...equipped(), gearCraftable: [{ slot: "hand" as const, item: "iron_pickaxe", table: false }, { slot: "off-hand" as const, item: "iron_shovel", table: false }, { slot: "torso" as const, item: "iron_chestplate", table: false }] };
+  for (const name of ["iron_pickaxe", "iron_shovel", "iron_chestplate"]) {
+    assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name, count: 1 }] }, false), true, name);
+  }
+  assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name: "stone_axe", count: 1, families: ["axe"] }] }, false), false, "unrelated gain");
+  assert.equal(caringAnswer({ ...before, inventory: [...before.inventory, { name: "iron_chestplate", count: 1 }] }, { inventory: [...before.inventory, { name: "iron_chestplate", count: 1 }] }, false), false, "already carried, unchanged count");
+  assert.equal(caringAnswer({ ...before, gearCraftable: undefined }, { inventory: [...before.inventory, { name: "iron_chestplate", count: 1 }] }, false), false, "no gearCraftable entry");
+});
+
+test("a gained stack named in gearBetter answers armour_unworn, an unrelated gain does not", () => {
+  const before = { ...equipped(), armour: { worn: [{ slot: "head" as const, item: "leather_cap" }], carried: [] }, gearBetter: [{ slot: "head" as const, item: "iron_helmet", sourceSlot: null }] };
+  assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name: "iron_helmet", count: 1 }] }, false), true, "named gain");
+  assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name: "stone_axe", count: 1, families: ["axe"] }] }, false), false, "unrelated gain");
+  assert.equal(caringAnswer({ ...before, gearBetter: undefined }, { inventory: [...before.inventory, { name: "iron_helmet", count: 1 }] }, false), false, "no gearBetter entry");
+});
+
 test("a replacement answers only the family of a worn tool", () => {
   const before = { ...equipped(), inventory: [{ name: "old_shovel", count: 1, families: ["shovel"], durability: { remaining: 16, maximum: 100 } }, ...equipped().inventory] };
   for (const [family, expected] of [["shovel", true], ["hoe", false], ["sword", false]] as const) {

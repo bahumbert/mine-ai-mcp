@@ -3,7 +3,7 @@ import { carriesFamily } from "./inventory-room.ts";
 import type { OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 
-export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "home" | "bed";
+export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "home" | "bed";
 export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean }
 export interface CaringFacts {
   readonly snapshot: BotSnapshot;
@@ -15,7 +15,13 @@ export interface CaringFacts {
   readonly prefersRanged?: boolean;
 }
 export type CaringFinder = (facts: CaringFacts & { readonly basicsFired: boolean }) => readonly CaringNeed[];
-const URGENCY = { toolWear: 0.6, weaponNight: 0.9, weapon: 0.7, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, homeAfterBasics: 0.45, homeBeforeBasics: 0.3 } as const;
+const URGENCY = { toolWear: 0.6, weaponNight: 0.9, weapon: 0.7, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, homeAfterBasics: 0.45, homeBeforeBasics: 0.3 } as const;
+
+/** The weapon's night terms: night, 3 minutes or less to night, or a hostile in sight (estimates). */
+function nightDanger(snapshot: BotSnapshot): boolean {
+  const { clock, mobs } = snapshot;
+  return clock?.phase === "night" || (clock?.phase === "day" && clock.minutesUntilChange !== null && clock.minutesUntilChange <= 3) || mobs.some((mob) => mob.hostile);
+}
 
 /** One need for each tool near its end of life. */
 const wornTools: CaringFinder = ({ snapshot }) => snapshot.inventory.flatMap(({ name, durability }) =>
@@ -24,11 +30,10 @@ const wornTools: CaringFinder = ({ snapshot }) => snapshot.inventory.flatMap(({ 
 
 /** The reflex's melee weapon and the danger around it. */
 const weapon: CaringFinder = ({ snapshot }) => {
-  const { combat, inventory, clock, mobs } = snapshot;
+  const { combat, inventory } = snapshot;
   if (combat ? combat.melee !== null : carriesFamily(inventory, "sword") || carriesFamily(inventory, "axe")) return [];
-  const danger = clock?.phase === "night" || (clock?.phase === "day" && clock.minutesUntilChange !== null && clock.minutesUntilChange <= 3) || mobs.some((mob) => mob.hostile);
   const bow = combat?.bow && combat.arrows === 0 ? `; your ${combat.bow} has no arrows` : "";
-  return [{ kind: "weapon", urgency: danger ? URGENCY.weaponNight : URGENCY.weapon, basic: true, text: `no weapon: your fight reflex fights bare-handed; get_items makes a sword or an axe from what you carry${bow}` }];
+  return [{ kind: "weapon", urgency: nightDanger(snapshot) ? URGENCY.weaponNight : URGENCY.weapon, basic: true, text: `no weapon: your fight reflex fights bare-handed; get_items makes a sword or an axe from what you carry${bow}` }];
 };
 
 /** Missing first tools, using the runtime's families. */
@@ -48,12 +53,23 @@ const food: CaringFinder = ({ snapshot }) => {
   return [{ kind: "food", urgency: snapshot.food <= 6 ? URGENCY.starving : snapshot.food <= 14 ? URGENCY.hungryLowFood : URGENCY.lowFood, basic: true, text: `${carried}; your hunger is ${snapshot.food}/20${starving}${near}` }];
 };
 
-/** Carried armour for known empty worn slots. */
+/** Carried armour for known empty worn slots, or better gear the bot wears less well (the off-hand included; the hand is the weapon's). */
 const armour: CaringFinder = ({ snapshot }) => {
+  const better = (snapshot.gearBetter ?? []).filter((entry) => entry.slot !== "hand");
+  if (better.length) return [{ kind: "armour_unworn", urgency: URGENCY.armourUnworn, basic: false, text: `you carry better gear than you wear: ${better.map((entry) => entry.item).join(", ")}: {"skill":"equip","best":true} wears it all` }];
   const pieces = snapshot.armour?.carried.filter((piece) => piece.slot !== undefined && snapshot.armour?.worn.some((worn) => worn.slot === piece.slot && worn.item === null)).slice(0, 4) ?? [];
   if (!pieces.length) return [];
   const slots = [...new Set(pieces.map((piece) => piece.slot))];
   return [{ kind: "armour_unworn", urgency: URGENCY.armourUnworn, basic: false, text: `you carry ${pieces.map((piece) => piece.item).join(", ")} and wear nothing on ${slots.join(", ")}: equip wears them` }];
+};
+
+/** Ready-to-craft gear that beats what the bot wears or holds; the hand entry is the weapon need's while that need is found. */
+const gearCraftable: CaringFinder = (facts) => {
+  const weaponNeeded = weapon(facts).length > 0;
+  const items = (facts.snapshot.gearCraftable ?? []).filter((entry) => !(weaponNeeded && entry.slot === "hand"));
+  if (!items.length) return [];
+  const list = items.map((entry) => (entry.table ? `${entry.item} (needs a crafting table)` : entry.item)).join(", ");
+  return [{ kind: "gear_craftable", urgency: nightDanger(facts.snapshot) ? URGENCY.gearCraftableNight : URGENCY.gearCraftable, basic: false, text: `you can craft better gear from what you carry: ${list}; get_items makes them` }];
 };
 
 /** Home hints follow the basic needs. */
@@ -73,8 +89,8 @@ const bed: CaringFinder = (facts) => {
   return [{ kind: "bed", urgency: facts.basicsFired ? URGENCY.homeBeforeBasics : URGENCY.homeAfterBasics, basic: false, text: `you carry no bed${location}` }];
 };
 
-/** Finders in tie-break order. */
-export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, tools, food, armour, home, bed];
+/** Finders in tie-break order; the two home finders stay last (findCaringNeeds splits on them). */
+export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, tools, food, armour, gearCraftable, home, bed];
 
 /** Find basic needs before assigning the home needs' urgency. */
 export function findCaringNeeds(facts: CaringFacts): CaringNeed[] {

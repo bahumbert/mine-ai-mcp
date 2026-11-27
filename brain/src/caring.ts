@@ -17,7 +17,7 @@ const BASIC_WORDS: Partial<Record<CaringKind, string>> = { weapon: "a weapon", r
 /** Family vocabulary answering each need; worn tools and empty armour slots are narrowed from the snapshot. */
 export const ANSWERED_BY: Readonly<Record<CaringKind, readonly string[]>> = {
   weapon: ["sword", "axe"], ranged: ["bow", "arrow"], tools: ["pickaxe", "axe"], food: ["food"],
-  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], tool_wear: [], home: [],
+  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], tool_wear: [], home: [], gear_craftable: [],
 };
 
 /** The feeling about caring relative to neutral, with a finite fallback for zero neutral. */
@@ -68,7 +68,21 @@ export function caringAnswer(before: BotSnapshot, after: Pick<BotSnapshot, "inve
   if (needs.some((need) => need.kind === "tool_wear")) {
     for (const family of wornToolFamilies(facts)) families.add(family);
   }
-  return after.inventory.some((stack) => stack.families?.some((family) => families.has(family)) && carried(after.inventory, stack.name) > carried(before.inventory, stack.name));
+  const gearNames = new Set([
+    ...(needs.some((need) => need.kind === "gear_craftable") ? gearCraftableNames(before, needs.some((need) => need.kind === "weapon")) : []),
+    ...(needs.some((need) => need.kind === "armour_unworn") ? gearBetterNames(before) : []),
+  ]);
+  return after.inventory.some((stack) => (stack.families?.some((family) => families.has(family)) || gearNames.has(stack.name)) && carried(after.inventory, stack.name) > carried(before.inventory, stack.name));
+}
+
+/** The gear names the gear need offers, read from the same entries it lists (the hand is the weapon need's while that need is found). */
+function gearCraftableNames(snapshot: BotSnapshot, weaponNeeded: boolean): string[] {
+  return (snapshot.gearCraftable ?? []).filter((entry) => !(weaponNeeded && entry.slot === "hand")).map((entry) => entry.item);
+}
+
+/** The better carried gear names the armour need lists (the hand is the weapon's, as in the finder). */
+function gearBetterNames(snapshot: BotSnapshot): string[] {
+  return (snapshot.gearBetter ?? []).filter((entry) => entry.slot !== "hand").map((entry) => entry.item);
 }
 
 /** Ask the existing finders per stack so replacements share the hint's wear boundary. */
