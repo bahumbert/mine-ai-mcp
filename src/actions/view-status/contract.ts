@@ -172,6 +172,15 @@ export const liveSituationSchema = z.strictObject({
   armourWorn: z
     .array(z.strictObject({ slot: z.enum(["head", "torso", "legs", "feet"]), item: z.string().nullable() }))
     .describe("The four armour slots as worn, an empty one with item null."),
+  gearBetter: z
+    .array(
+      z.strictObject({
+        slot: z.enum(["hand", "off-hand", "head", "torso", "legs", "feet"]),
+        item: z.string(),
+        sourceSlot: z.number().int().nullable().describe("The window slot the item sits in; null when the source reports none."),
+      }),
+    )
+    .describe("Carried gear better than what the slot holds now (gear-rank: melee by damage per second, armour by armour then toughness, the rest by family rank); [] when the bot wears and holds its best."),
   armourCarried: z
     .array(z.strictObject({ item: z.string(), count: z.number().int().positive(), slot: z.enum(["head", "torso", "legs", "feet"]) }))
     .describe("Armour pieces in the main inventory and hotbar (not worn), summed per item, each with the slot it is for."),

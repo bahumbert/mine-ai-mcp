@@ -8,6 +8,7 @@ import { respawnPoint, wornArmour } from "../../runtime/respawn-point.js";
 import { combatReadout } from "../../survival/weapons/equipment.js";
 import { armourPoints } from "../../world/armour-points.js";
 import { gearExposure } from "../../world/gear-exposure.js";
+import { bestGear, gearDataFor, type GearSlot } from "../../world/gear-rank.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { lightAt } from "../../world/light.js";
 import { ARMOUR_CLASSES, equipmentClass } from "../../world/tool-tiers.js";
@@ -18,10 +19,11 @@ import type { LiveSituation } from "./contract.js";
 const FULL_SKY_LIGHT = 15;
 const ARMOUR_SLOTS = ["head", "torso", "legs", "feet"] as const;
 type ArmourSlot = (typeof ARMOUR_SLOTS)[number];
+const GEAR_SLOTS: readonly GearSlot[] = ["hand", "off-hand", "head", "torso", "legs", "feet"];
 
 const round = (value: number, digits: number) => Math.round(value * 10 ** digits) / 10 ** digits;
 
-export type ConditionFacts = Pick<LiveSituation, "armourWorn" | "armourCarried" | "light" | "combat" | "respawn"> & {
+export type ConditionFacts = Pick<LiveSituation, "armourWorn" | "armourCarried" | "gearBetter" | "light" | "combat" | "respawn"> & {
   readonly vitals: Pick<LiveSituation["vitals"], "armour" | "armourToughness">;
 };
 
@@ -34,6 +36,7 @@ export function observeConditionFacts(bot: Bot): ConditionFacts {
     vitals: { armour: points?.armor ?? null, armourToughness: points?.toughness ?? null },
     armourWorn: ARMOUR_SLOTS.map((slot) => ({ slot, item: wornBySlot[slot] })),
     armourCarried: carriedArmour(bot),
+    gearBetter: gearBetterThanWorn(bot),
     light: observeLight(bot),
     combat: { ...combatReadout(bot), exposure: gearExposure(bot).exposure },
     respawn: spawn && {
@@ -42,6 +45,15 @@ export function observeConditionFacts(bot: Bot): ConditionFacts {
       distance: spawn.distance === null ? null : round(spawn.distance, 1),
     },
   };
+}
+
+/** Each slot whose best gear (gear-rank, from the carried stacks) is not what it holds now: the item and its window slot. */
+function gearBetterThanWorn(bot: Bot): ConditionFacts["gearBetter"] {
+  const best = bestGear(bot, gearDataFor(bot.version), bot.inventory.items());
+  return GEAR_SLOTS.flatMap((slot) => {
+    const entry = best[slot];
+    return entry.better && entry.item !== null ? [{ slot, item: entry.item.name, sourceSlot: entry.sourceSlot }] : [];
+  });
 }
 
 /** Armour pieces in the main inventory and hotbar, summed per item in slot order, each with the slot it is for. */

@@ -103,3 +103,15 @@ test("the text names the condition facts on one line, a null piece left out", (t
   const line = text.split("\n").find((entry) => entry.startsWith("Condition facts:"));
   assert.equal(line, "Condition facts: worn head diamond_helmet; carried armour iron_chestplate; light sky 15 block 0; combat iron_sword, shield; respawn world spawn 12 blocks away.");
 });
+
+test("gearBetter lists the carried gear that beats the worn or held piece, with its window slot", (t) => {
+  const rows = [
+    { bot: liveBot({ carried: { 6: { name: "leather_chestplate" }, 10: { name: "iron_chestplate" } } }), expected: [{ slot: "torso", item: "iron_chestplate", sourceSlot: 10 }], why: "a carried piece better than the worn one is listed" },
+    { bot: liveBot({ carried: { 6: { name: "iron_chestplate" }, 10: { name: "leather_chestplate" } } }), expected: [], why: "the worn iron piece is better: nothing listed" },
+    { bot: liveBot({ carried: { 45: null, 10: { name: "shield" } } }), expected: [{ slot: "off-hand", item: "shield", sourceSlot: 10 }], why: "empty off-hand: the bag shield is the better one, listed once" },
+    { bot: liveBot({ carried: { 10: { name: "shield" } } }), expected: [], why: "a shield worn and an equal one carried: not listed" },
+    { bot: liveBot({ carried: { 36: { name: "stone_sword" }, 37: { name: "iron_sword" } } }), expected: [{ slot: "hand", item: "iron_sword", sourceSlot: 37 }], why: "the best sword carried but not held is listed for the hand" },
+    { bot: liveBot(), expected: [], why: "nothing better gives []" },
+  ];
+  for (const { bot, expected, why } of rows) assert.deepEqual(situationOf(bot, t).gearBetter, expected, why);
+});

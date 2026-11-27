@@ -160,7 +160,10 @@ The condition facts (plan p4-03) are read in the game, never advice. `vitals.arm
 `vitals.armourToughness` are the server's armour points (0 with no piece worn, null when a piece is worn and
 the server told none). `armourWorn` is the four slots (`head`, `torso`, `legs`, `feet`) with the item or null;
 `armourCarried` lists the armour pieces carried in the inventory and hotbar, not worn, summed per item with the
-slot each is for (`gear`/`tools.armour` is the best carried piece, worn or not: not "worn"). `light` is the
+slot each is for (`gear`/`tools.armour` is the best carried piece, worn or not: not "worn"). `gearBetter` lists
+the slots (`hand`, `off-hand`, `head`, `torso`, `legs`, `feet`) whose carried gear ranks above what the slot holds
+now, each with its `item` and `sourceSlot` (the window slot it sits in); `[]` when the bot wears and holds its best.
+`light` is the
 sky and block light at the feet and, when the feet are below full sky light, `openSkyAbove`, the blocks up to the first cell of
 full sky light; each is null where the client holds no light data (never 0 for unknown). `combat` is the fight
 reflex's gear: `melee` (null: bare hands), the best `bow` with or without arrows, the `arrows` carried and the
