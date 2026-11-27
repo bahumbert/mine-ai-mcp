@@ -17,6 +17,8 @@ import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, STALE_AGE_TICKS, waitForW
 const STORAGE = "mine_ai:cm";
 /** The line a batch prints: this text, a batch number, then `<present> <value>` for each read. */
 const LINE = "combat-measure ";
+/** Reader lifetimes can overlap a late packet; a bot never reuses a retired batch prefix. */
+const BATCHES = new WeakMap<ContractSubject["bot"], number>();
 /**
  * An attribute is read multiplied by this (`attribute ... get <scale>`) and divided back: the command returns an integer
  * and cuts the rest (measured 2026-11-07: `attack_speed` 1.6 read at scale 1000 came back 1599, at 100000 it keeps 1.599999...).
@@ -61,23 +63,23 @@ export function failWithMeasured(measured: MeasuredPart, differences: readonly s
 /** Reads batches of commands on a real server; one batch at a time. */
 export interface MeasureReader {
   /** Runs every command in order; waits on server age and fails on a missing reply or a stopped clock. */
-  read(commands: readonly ReadCommand[]): Promise<Reading[]>;
+  read(commands: readonly ReadCommand[], signal?: AbortSignal): Promise<Reading[]>;
   /** Sends a command that answers nothing we read (a summon, an item replace); it keeps its order with the reads. */
   send(command: string): void;
 }
 
 /** Await an answer for the stated observed-age budget, with an independent stopped-clock bound. */
 export async function waitForCommandReply(bot: Pick<ContractSubject["bot"], "time">, arrived: () => boolean,
-  options: { observedTicks: number; stallMs: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<void> {
+  options: { observedTicks: number; stallMs: number; now?: () => number; sleep?: (ms: number) => Promise<void>; signal?: AbortSignal }): Promise<void> {
   const result = await waitForWorldAge(bot, options.observedTicks, { wallMs: Infinity, stallMs: options.stallMs,
-    until: arrived, now: options.now, sleep: options.sleep });
+    until: arrived, now: options.now, sleep: options.sleep, signal: options.signal });
   if (result !== "until") throw new Error(result === "stalled" ? "server stalled" : "reply missing");
 }
 
-export function createMeasureReader(subject: Pick<ContractSubject, "bot">, timing?: { responseWithinTicks: number; stallMs: number }): MeasureReader {
+export function createMeasureReader(subject: Pick<ContractSubject, "bot"> & Partial<Pick<ContractSubject, "now" | "wait">>, timing?: { responseWithinTicks: number; stallMs: number }): MeasureReader {
   const { bot } = subject;
-  let batch = 0;
-  const readBatch = async (number: number, commands: readonly ReadCommand[]): Promise<Reading[]> => {
+  const readBatch = async (number: number, commands: readonly ReadCommand[], signal?: AbortSignal): Promise<Reading[]> => {
+    signal?.throwIfAborted();
     const prefix = `${LINE}${number} `;
     let answer: string | undefined;
     const onMessage = (text: string) => {
@@ -89,12 +91,17 @@ export function createMeasureReader(subject: Pick<ContractSubject, "bot">, timin
       const key = (kind: "p" | "v", index: number) => `${kind}${index}_${bot.username}`;
       const extra = commands.flatMap((_, index) => [{ nbt: key("p", index), storage: STORAGE }, { text: " " }, { nbt: key("v", index), storage: STORAGE }, { text: " " }]);
       commands.forEach((command, index) => {
+        signal?.throwIfAborted();
         bot.chat(`/execute store success storage ${STORAGE} ${key("p", index)} int 1 store result storage ${STORAGE} ${key("v", index)} int 1 ${command}`);
       });
+      signal?.throwIfAborted();
       bot.chat(`/tellraw @s ${JSON.stringify({ text: prefix, extra })}`);
+      signal?.throwIfAborted();
       await waitForCommandReply(bot, () => answer !== undefined, {
         observedTicks: timing ? timing.responseWithinTicks + STALE_AGE_TICKS : SERVER_ANSWER_TICKS,
         stallMs: timing?.stallMs ?? SERVER_CLOCK_STOPPED_MS,
+        signal,
+        now: subject.now, sleep: subject.wait,
       });
       const numbers = answer!.trim().split(/\s+/).map(Number);
       if (numbers.length !== commands.length * 2 || numbers.some((value) => !Number.isFinite(value))) throw new Error(`measure batch ${number}: malformed reply ${answer}`);
@@ -105,7 +112,11 @@ export function createMeasureReader(subject: Pick<ContractSubject, "bot">, timin
   };
   return {
     send: (command) => void bot.chat(`/${command}`),
-    read: (commands) => readBatch((batch += 1), commands),
+    read: (commands, signal) => {
+      const number = (BATCHES.get(bot) ?? 0) + 1;
+      BATCHES.set(bot, number);
+      return readBatch(number, commands, signal);
+    },
   };
 }
 

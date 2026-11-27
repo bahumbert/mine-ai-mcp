@@ -438,12 +438,13 @@ async function flightEvents(context: ScenarioContext): Promise<unknown[]> {
 }
 
 /** Verify the server stored zero speed; command feedback is disabled, so use storage and tellraw. */
-export async function holdShooter(bot: Bot, mob: string): Promise<void> {
+export async function holdShooter(bot: Bot, mob: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   const selector = `@e[type=minecraft:${mob},limit=1,sort=nearest]`;
   // Two ticks: twice the measured worst of one at 20/10 tps (held-shooter contract, 2026-11-16).
   const reader = createMeasureReader({ bot }, { responseWithinTicks: 2, stallMs: DRIVER_CLOCK_STOPPED_MS });
   reader.send(`attribute ${selector} minecraft:movement_speed base set 0`);
-  const [answer] = await reader.read([attributeCommand(selector, "minecraft:movement_speed", "total")]);
+  const [answer] = await reader.read([attributeCommand(selector, "minecraft:movement_speed", "total")], signal);
   assert.deepEqual(answer, { present: true, raw: 0 }, "shooter movement speed must be zero");
 }
 
@@ -498,7 +499,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     await waitForNavigationStart(context.bot, start, () => ended);
     const equipment = params.mob === "skeleton" ? ',HandItems:[{id:"minecraft:bow",count:1},{}]' : "";
     context.bot.chat(`/summon minecraft:${params.mob} ${params.spawn.join(" ")} {PersistenceRequired:1b${equipment}}`);
-    if (params.holdShooter) await holdShooter(context.bot, params.mob);
+    if (params.holdShooter) await holdShooter(context.bot, params.mob, context.signal);
     const result = await order;
     // The flight policy changes only `hide` (setFlightPolicy), so the default evade timeout is the effective budget.
     const budgetTicks = evadeBudgetTicks(DEFAULT_COMBAT_POLICY);
