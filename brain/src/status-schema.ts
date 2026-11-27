@@ -54,5 +54,11 @@ export const viewStatusSchema = z.object({
       navigation: z.object({ dig_straight_down: z.boolean().default(true), scaffold_blocks: z.array(z.string()).default([]), report_open_sky: z.boolean().optional() }),
       combat: z.object({ critical_health: z.number().optional() }).optional(),
     }),
+    /** The runtime's default combat policy (`defaults.combat`); unset when an older runtime does not send it. */
+    defaults: z.object({ combat: z.record(z.string(), z.unknown()).optional() }).optional(),
+    /** Every live override; its lifetime's kind decides whether the brain's stance keeps it (`standing`). */
+    overrides: z.array(z.object({ path: z.string(), value: z.unknown(), lifetime: z.object({ kind: z.string() }) })).optional(),
+    /** The fight, hide, evade or deflect response in force; null when none; unset when an older runtime does not send it. */
+    response: z.object({ kind: z.string() }).nullable().optional(),
   }).optional(),
 });

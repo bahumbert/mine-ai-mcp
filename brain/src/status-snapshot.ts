@@ -4,6 +4,22 @@ import { parseLastDeath } from "./last-death.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import type { viewStatusSchema } from "./status-schema.ts";
 
+/** The survival policy's revision and the setting the brain manages. */
+export interface BotPolicy {
+  readonly revision: string;
+  readonly digStraightDown: boolean;
+  readonly scaffoldBlocks?: readonly string[];
+  readonly reportOpenSky?: boolean;
+  /** The effective health at or below which the bot is in danger (the survival policy's `combat.critical_health`). */
+  readonly criticalHealth?: number;
+  /** The runtime's default combat policy (`defaults.combat`, not the effective one); unset from an older runtime. */
+  readonly combatDefaults?: Readonly<Record<string, unknown>>;
+  /** The standing combat overrides, `combat.` removed from each path (`terrain.dig` stays dotted); unset from an older runtime. */
+  readonly combatSet?: Readonly<Record<string, unknown>>;
+  /** Whether a response is in force (`survivalPolicy.response !== null`); unset from an older runtime. */
+  readonly responding?: boolean;
+}
+
 /** A loaded mob species and its nearest observed position. */
 export interface NearbyMob {
   readonly name: string;
@@ -64,6 +80,30 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
         scaffoldBlocks: data.survivalPolicy.effective.navigation.scaffold_blocks,
         ...(data.survivalPolicy.effective.navigation.report_open_sky === undefined ? {} : { reportOpenSky: data.survivalPolicy.effective.navigation.report_open_sky }),
         ...(data.survivalPolicy.effective.combat?.critical_health === undefined ? {} : { criticalHealth: data.survivalPolicy.effective.combat.critical_health }),
+        ...combatPolicyFields(data.survivalPolicy),
       },
   };
+}
+
+/** The combat part of the policy the brain reads: defaults, standing overrides and the response; each unset when the runtime did not send it. */
+function combatPolicyFields(policy: NonNullable<z.infer<typeof viewStatusSchema>["survivalPolicy"]>): {
+  combatDefaults?: Record<string, unknown>;
+  combatSet?: Record<string, unknown>;
+  responding?: boolean;
+} {
+  const { defaults, overrides, response } = policy;
+  return {
+    ...(defaults?.combat === undefined ? {} : { combatDefaults: defaults.combat }),
+    ...(overrides === undefined ? {} : { combatSet: standingCombatOverrides(overrides) }),
+    ...(response === undefined ? {} : { responding: response !== null }),
+  };
+}
+
+/** The `combat.*` overrides whose lifetime is standing, keyed by the path without `combat.` (`terrain.dig` stays dotted). */
+function standingCombatOverrides(overrides: readonly { readonly path: string; readonly value: unknown; readonly lifetime: { readonly kind: string } }[]): Record<string, unknown> {
+  return Object.fromEntries(
+    overrides
+      .filter((override) => override.lifetime.kind === "standing" && override.path.startsWith("combat."))
+      .map((override) => [override.path.slice("combat.".length), override.value]),
+  );
 }

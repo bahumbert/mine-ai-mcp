@@ -473,6 +473,40 @@ test("status reads the effective critical health (plan 2026-11-15-p4-18-night-re
   assert.equal((await McpBotRuntime.over(statusClient({}, policy)).status()).policy?.criticalHealth, 12);
 });
 
+test("status projects the combat defaults, the standing combat overrides and whether the bot responds (plan 2026-11-08-p4-06d-combat-stance-a1 T1c)", async () => {
+  // Copied from DEFAULT_COMBAT_POLICY (src/survival/policy/combat/contract.ts:85), DEFAULT_NAVIGATION_POLICY (contract.ts:82) and DEFAULT_FOOD_POLICY (contract.ts:47).
+  // scaffold_blocks is [] here: this test does not read it.
+  const combatDefaults = {
+    engagement: "respond_to_threats", hide: "when_recovery_possible", recover: "when_possible", retreat: true, melee: true, bow: true,
+    prefer_ranged: false, shield: true, fight_margin: 1.5, terrain: { dig: true, place: true }, engage_min_health: 12, critical_health: 8,
+    recover_to_health: 18, protected_wait_ticks: 300, quarry_wait_ticks: 600, enderman_wait_ticks: 300, volley_wait_ticks: 100,
+    recovery_timeout_ms: 90_000, evade_timeout_ms: 15_000, evade_safe_range: 36, evade_clear_range: 16, evade_cover_range: 8,
+  };
+  const navigationDefaults = { scaffold_blocks: [], hostile_avoidance_multiplier: 1, bucket_fall_save: true, bucket_drops: true, dig_straight_down: true, report_open_sky: false };
+  const foodDefaults = { raw: { allow: "emergency_only", hunger_at_most: 6, health_below: 10 } };
+  const overrides = [
+    { path: "combat.hide", value: "when_exposed", lifetime: { kind: "standing" }, reason: "stance", since: 1, expiresAt: null },
+    { path: "combat.terrain.dig", value: false, lifetime: { kind: "standing" }, reason: "stance", since: 1, expiresAt: null },
+    { path: "combat.bow", value: false, lifetime: { kind: "encounter", encounter_id: "e1" }, reason: "hunt", since: 2, expiresAt: null },
+    { path: "navigation.dig_straight_down", value: false, lifetime: { kind: "standing" }, reason: "nav", since: 1, expiresAt: null },
+    { path: "combat.engagement", value: "defend_only", lifetime: { kind: "for", duration_ms: 1000 }, reason: "timed", since: 1, expiresAt: 5 },
+    { path: "combat.retreat", value: false, lifetime: { kind: "session" }, reason: "session", since: 1, expiresAt: null },
+    { path: "combat.melee", value: false, lifetime: { kind: "until", condition: { kind: "health_at_least", value: 6 } }, reason: "until", since: 1, expiresAt: null },
+  ];
+  // The hunt's encounter override suppresses the bow in effective; the projection reads the defaults, not effective.
+  const defaults = { navigation: navigationDefaults, combat: combatDefaults, food: foodDefaults };
+  const effective = { navigation: { ...navigationDefaults, dig_straight_down: false }, combat: { ...combatDefaults, bow: false, hide: "when_exposed" }, food: foodDefaults };
+  const policy = { revision: "r5", defaults, effective, overrides, encounter: "e1", response: null, settling: false, lastChange: "x", constraint: null };
+  const status = await McpBotRuntime.over(statusClient({}, policy)).status();
+  assert.deepEqual(status.policy?.combatDefaults, combatDefaults, "defaults, not effective: the hunt's bow false is not read");
+  assert.deepEqual(status.policy?.combatSet, { hide: "when_exposed", "terrain.dig": false }, "standing combat overrides only; terrain.dig stays dotted");
+  assert.equal(status.policy?.responding, false);
+  const responding = await McpBotRuntime.over(statusClient({}, { ...policy, response: { kind: "fight", reason: "zombie", revision: "r5" } })).status();
+  assert.equal(responding.policy?.responding, true);
+  const older = await McpBotRuntime.over(statusClient({}, { revision: "r1", effective: { navigation: { dig_straight_down: true, scaffold_blocks: [] } } })).status();
+  for (const field of ["combatDefaults", "combatSet", "responding"]) assert.equal(field in (older.policy ?? {}), false, field);
+});
+
 test("families parse from the runtime's stacks; a runtime that sends none means empty", async () => {
   const stacks = [{ name: "diamond_sword", count: 1, families: ["sword"] }, { name: "cobblestone", count: 3 }];
   const status = await McpBotRuntime.over(statusClient({ inventory: { stacks } })).status();

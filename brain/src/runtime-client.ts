@@ -6,9 +6,10 @@ import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprot
 import { z } from "zod";
 import { exploredChunksSql, nearestLandSql, ownContainersSql, seenAtSql, seenPlacesSql, waterShareSql } from "./bot-data-sql.ts";
 import type { CarriedStack } from "./carried-stack.ts";
+import type { CombatStanceView } from "./combat-stances.ts";
 import type { LastDeath } from "./last-death.ts";
 import { snapshotOf } from "./status-snapshot.ts";
-import type { NearbyMob } from "./status-snapshot.ts";
+import type { BotPolicy, NearbyMob } from "./status-snapshot.ts";
 export type { NearbyMob } from "./status-snapshot.ts";
 import { positionSchema, viewStatusSchema } from "./status-schema.ts";
 
@@ -86,14 +87,9 @@ export interface BotSnapshot {
   readonly mobs: readonly NearbyMob[];
   readonly players: readonly NearbyPlayer[];
   /** The survival policy's revision and the setting the brain manages; null when the runtime did not report it. */
-  readonly policy: {
-    readonly revision: string;
-    readonly digStraightDown: boolean;
-    readonly scaffoldBlocks?: readonly string[];
-    readonly reportOpenSky?: boolean;
-    /** The effective health at or below which the bot is in danger (the survival policy's `combat.critical_health`). */
-    readonly criticalHealth?: number;
-  } | null;
+  readonly policy: BotPolicy | null;
+  /** The chosen combat stance, brain-enriched (never an MCP field): the brain sets it, MCP never invents its name. */
+  readonly combatStance?: CombatStanceView;
   readonly coverExit?: { readonly at: Position; readonly plannedAt: string; readonly reached: boolean } | null;
   /** The overworld's day or night (null elsewhere) and minutes until it changes; unset when the runtime did not say. */
   readonly clock?: {
