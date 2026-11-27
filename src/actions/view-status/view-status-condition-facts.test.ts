@@ -115,3 +115,10 @@ test("gearBetter lists the carried gear that beats the worn or held piece, with 
   ];
   for (const { bot, expected, why } of rows) assert.deepEqual(situationOf(bot, t).gearBetter, expected, why);
 });
+
+test("view_status exposes craftable improvements", (t) => {
+  const { bot } = createFakeBot({ carried: { iron_ingot: 9, stick: 2 } });
+  const situation = situationOf(bot, t);
+  assert.ok(situation.gearCraftable.some((entry) => entry.slot === "torso" && entry.item === "iron_chestplate" && entry.table));
+  assert.deepEqual(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.gearCraftable, situation.gearCraftable);
+});

@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createFakeBot, itemOf } from "../../test-support/fake-bot/index.js";
+import { watchServerTags } from "../../world/server-tags.js";
+import { planCraftingFromInventory } from "../../utils/craft-plan.js";
+import { gearCraftable } from "./gear-craftable.js";
+
+test("the best piece the carried items craft, one per slot", () => {
+  for (const table of [false, true]) {
+    const carried = { iron_ingot: 9, stick: 2, ...(table ? {} : { crafting_table: 1 }) };
+    const { bot } = createFakeBot({ slots: { 36: { name: "stone_sword" } }, carried });
+    const result = gearCraftable(bot);
+    assert.ok(result.some((entry) => entry.slot === "hand" && entry.item === "iron_sword" && entry.table === table));
+    assert.ok(result.some((entry) => entry.slot === "torso" && entry.item === "iron_chestplate" && entry.table === table));
+    assert.equal(new Set(result.map((entry) => entry.slot)).size, result.length);
+  }
+});
+
+test("equal fresh gear is not an improvement", () => {
+  const { bot } = createFakeBot({ slots: { 36: { name: "iron_sword" }, 6: { name: "iron_chestplate" } }, carried: { iron_ingot: 9, stick: 2, crafting_table: 1 } });
+  assert.equal(gearCraftable(bot).some(({ slot }) => slot === "hand" || slot === "torso"), false);
+});
+
+test("a worn diamond chestplate gives no torso entry from iron", () => {
+  const { bot } = createFakeBot({ slots: { 6: { name: "diamond_chestplate" } }, carried: { iron_ingot: 9 } });
+  assert.equal(gearCraftable(bot).some((entry) => entry.slot === "torso"), false);
+});
+
+test("nothing plannable gives an empty list", () => {
+  assert.deepEqual(gearCraftable(createFakeBot().bot), []);
+});
+
+test("memo tracks durability, worn gear, tag revision and planner identity", () => {
+  const harness = createFakeBot({ slots: { 36: { name: "stone_sword" } }, carried: { iron_ingot: 9, stick: 2 } });
+  const { bot } = harness;
+  let calls = 0;
+  const planner: typeof planCraftingFromInventory = (...args) => { calls += 1; return planCraftingFromInventory(...args); };
+  const other: typeof planCraftingFromInventory = (...args) => { calls += 1; return planCraftingFromInventory(...args); };
+  gearCraftable(bot, planner);
+  assert.ok(calls > 0);
+  calls = 0;
+  gearCraftable(bot, planner);
+  assert.equal(calls, 0, "unchanged bag reuses the answer");
+  bot.inventory.slots[36]!.durabilityUsed += 1;
+  gearCraftable(bot, planner);
+  assert.ok(calls > 0, "durability change recomputes");
+  calls = 0;
+  bot.inventory.updateSlot(6, itemOf(bot.registry, "diamond_chestplate"));
+  gearCraftable(bot, planner);
+  assert.ok(calls > 0, "worn change recomputes");
+  calls = 0;
+  watchServerTags(bot);
+  harness.emitTags([]);
+  gearCraftable(bot, planner);
+  assert.ok(calls > 0, "tag revision recomputes");
+  calls = 0;
+  gearCraftable(bot, other);
+  assert.ok(calls > 0, "another planner does not share the memo");
+});
+
+test("the default recipe source asks Mineflayer for table recipes", () => {
+  const { bot } = createFakeBot();
+  const calls: unknown[][] = [];
+  bot.recipesAll = (...args) => { calls.push(args); return []; };
+  const item = bot.registry.itemsByName.iron_sword!;
+  planCraftingFromInventory(bot, [{ id: item.id, name: item.name, count: 1 }]);
+  assert.deepEqual(calls, [[item.id, null, true]]);
+});

@@ -46,6 +46,8 @@ export type CraftPreparation =
   | { readonly kind: "planner_failed"; readonly plan: CraftPlanEvidence; readonly items: readonly string[] };
 
 export interface CraftPlanOptions {
+  /** Recipe source, defaulting to Mineflayer's full crafting-table recipe list. */
+  readonly recipes?: (id: number) => MineflayerRecipe[];
   /**
    * Materials to choose, in this order, where recipes accept several and none is carried: the logs that grow nearby
    * rather than the first wood in registry order. Unknown names are ignored.
@@ -60,6 +62,7 @@ export interface CraftPlanOptions {
 }
 
 interface PlanningState {
+  readonly recipes: (id: number) => MineflayerRecipe[];
   readonly available: Map<number, number>;
   readonly craftedSurplus: Map<number, number>;
   readonly required: Map<number, number>;
@@ -100,6 +103,7 @@ interface PlannedTarget {
 
 function copyState(state: PlanningState): PlanningState {
   return {
+    recipes: state.recipes,
     available: new Map(state.available),
     craftedSurplus: new Map(state.craftedSurplus),
     required: new Map(state.required),
@@ -134,7 +138,7 @@ function recipeInputs(recipe: MineflayerRecipe): readonly { id: number; count: n
  * equal capped counts and preferences, loaded sources and their 3D distance break ties before kinds and crafts:
  * surface stone should win over deep deepslate, and the reverse underground (spec Evidence 4).
  */
-export function missingScore(state: PlanningState): readonly number[] {
+export function missingScore(state: Pick<PlanningState, "missing" | "carried" | "seen" | "prefer" | "applications">): readonly number[] {
   let missingUnits = 0;
   let unfamiliarUnits = 0;
   let unseenUnits = 0;
@@ -216,7 +220,7 @@ function planNeededItem(
   };
   // A recolouring recipe (a bed or wool dyed into another colour) makes nothing new: planned, it sent a bot after
   // black wool and lily of the valley for its first white bed (live 2026-10-04). Kept only when it is the sole recipe.
-  const allRecipes = bot.recipesAll(itemId, null, true);
+  const allRecipes = state.recipes(itemId);
   const fresh = allRecipes.filter((recipe) => !isRecolouring(bot, itemId, recipe));
   const recipes = fresh.length > 0 ? fresh : allRecipes;
   if (recipes.length === 0) return missingLeaf();
@@ -352,6 +356,7 @@ export function planCraftingFromInventory(bot: Bot, targets: readonly CraftTarge
     return chunks;
   };
   let state: PlanningState = {
+    recipes: options.recipes ?? ((id) => bot.recipesAll(id, null, true)),
     prefer,
     seen,
     available,
@@ -366,7 +371,7 @@ export function planCraftingFromInventory(bot: Bot, targets: readonly CraftTarge
   const plannerFailures: string[] = [];
 
   for (const target of targets) {
-    if (bot.recipesAll(target.id, null, true).length === 0) {
+    if (state.recipes(target.id).length === 0) {
       uncraftable.push(target.name);
       plannedTargets.push({ target });
       continue;

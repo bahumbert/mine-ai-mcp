@@ -165,6 +165,8 @@ the server told none). `armourWorn` is the four slots (`head`, `torso`, `legs`, 
 slot each is for (`gear`/`tools.armour` is the best carried piece, worn or not: not "worn"). `gearBetter` lists
 the slots (`hand`, `off-hand`, `head`, `torso`, `legs`, `feet`) whose carried gear ranks above what the slot holds
 now, each with its `item` and `sourceSlot` (the window slot it sits in); `[]` when the bot wears and holds its best.
+`gearCraftable` lists the best improvement per slot craftable from carried items, with `table` true when a crafting
+table is needed and none is carried. Slots are planned independently and may require the same ingredients.
 `light` is the
 sky and block light at the feet and, when the feet are below full sky light, `openSkyAbove`, the blocks up to the first cell of
 full sky light; each is null where the client holds no light data (never 0 for unknown). `combat` is the fight

@@ -14,6 +14,7 @@ import { lightAt } from "../../world/light.js";
 import { ARMOUR_CLASSES, equipmentClass } from "../../world/tool-tiers.js";
 import { inferEquipmentDestination } from "../equip/contract.js";
 import type { LiveSituation } from "./contract.js";
+import { gearCraftable } from "./gear-craftable.js";
 
 /** Sky light under an open sky: the cell from which no block shades the sun. */
 const FULL_SKY_LIGHT = 15;
@@ -23,7 +24,7 @@ const GEAR_SLOTS: readonly GearSlot[] = ["hand", "off-hand", "head", "torso", "l
 
 const round = (value: number, digits: number) => Math.round(value * 10 ** digits) / 10 ** digits;
 
-export type ConditionFacts = Pick<LiveSituation, "armourWorn" | "armourCarried" | "gearBetter" | "light" | "combat" | "respawn"> & {
+export type ConditionFacts = Pick<LiveSituation, "armourWorn" | "armourCarried" | "gearBetter" | "gearCraftable" | "light" | "combat" | "respawn"> & {
   readonly vitals: Pick<LiveSituation["vitals"], "armour" | "armourToughness">;
 };
 
@@ -37,6 +38,7 @@ export function observeConditionFacts(bot: Bot): ConditionFacts {
     armourWorn: ARMOUR_SLOTS.map((slot) => ({ slot, item: wornBySlot[slot] })),
     armourCarried: carriedArmour(bot),
     gearBetter: gearBetterThanWorn(bot),
+    gearCraftable: gearCraftable(bot),
     light: observeLight(bot),
     combat: { ...combatReadout(bot), exposure: gearExposure(bot).exposure },
     respawn: spawn && {

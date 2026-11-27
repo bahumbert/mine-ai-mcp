@@ -181,6 +181,8 @@ export const liveSituationSchema = z.strictObject({
       }),
     )
     .describe("Carried gear better than what the slot holds now (gear-rank: melee by damage per second, armour by armour then toughness, the rest by family rank); [] when the bot wears and holds its best."),
+  gearCraftable: z.array(z.strictObject({ slot: z.enum(["hand", "off-hand", "head", "torso", "legs", "feet"]), item: z.string(), table: z.boolean() }))
+    .describe("The best improvement per slot craftable from what is carried; table is true when a crafting table is needed and none is carried. Each slot is planned independently."),
   armourCarried: z
     .array(z.strictObject({ item: z.string(), count: z.number().int().positive(), slot: z.enum(["head", "torso", "legs", "feet"]) }))
     .describe("Armour pieces in the main inventory and hotbar (not worn), summed per item, each with the slot it is for."),
