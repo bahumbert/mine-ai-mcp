@@ -8,7 +8,7 @@ import { respawnPoint, wornArmour } from "../../runtime/respawn-point.js";
 import { combatReadout } from "../../survival/weapons/equipment.js";
 import { armourPoints } from "../../world/armour-points.js";
 import { gearExposure } from "../../world/gear-exposure.js";
-import { bestGear, gearCandidates, gearDataFor, type GearSlot } from "../../world/gear-rank.js";
+import { bestGear, GEAR_SLOTS, gearCandidates, gearDataFor } from "../../world/gear-rank.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { lightAt } from "../../world/light.js";
 import { ARMOUR_CLASSES, equipmentClass } from "../../world/tool-tiers.js";
@@ -21,7 +21,6 @@ import { rangedItems } from "./ranged-items.js";
 const FULL_SKY_LIGHT = 15;
 const ARMOUR_SLOTS = ["head", "torso", "legs", "feet"] as const;
 type ArmourSlot = (typeof ARMOUR_SLOTS)[number];
-const GEAR_SLOTS: readonly GearSlot[] = ["hand", "off-hand", "head", "torso", "legs", "feet"];
 
 const round = (value: number, digits: number) => Math.round(value * 10 ** digits) / 10 ** digits;
 

@@ -4,16 +4,13 @@ import { createRequire } from "node:module";
 import type { Item as PrismarineItem } from "prismarine-item";
 import type { Recipe as PrismarineRecipe } from "prismarine-recipe";
 import { CRAFTING_STATION } from "../../world/workstations.js";
-import { effectiveMeleeDps } from "../../world/combat-data.js";
-import { armourProtects, beatsOnStats, bestGear, compareGear, gearCandidates, gearDataFor, type GearSlot } from "../../world/gear-rank.js";
+import { beatsOnStats, bestGear, compareGear, fitsGearSlot, GEAR_SLOTS, gearCandidates, gearDataFor, type GearSlot } from "../../world/gear-rank.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { serverTagsOf } from "../../world/server-tags.js";
 import { planCraftingFromInventory } from "../../utils/craft-plan.js";
-import { SLOT_OF_FAMILY } from "../equip/contract.js";
 
 export interface CraftableGear { readonly slot: GearSlot; readonly item: string; readonly table: boolean }
 type Planner = typeof planCraftingFromInventory;
-const slots: readonly GearSlot[] = ["hand", "off-hand", "head", "torso", "legs", "feet"];
 const memo = new WeakMap<Bot, { key: string; planner: Planner; result: CraftableGear[] }>();
 const require = createRequire(import.meta.url);
 
@@ -31,13 +28,10 @@ export function gearCraftable(bot: Bot, planner: Planner = planCraftingFromInven
   const recipes = (id: number) => Recipe.find(id, null);
   const tableCarried = bot.inventory.items().some((item) => item.name === CRAFTING_STATION);
   const result: CraftableGear[] = [];
-  for (const slot of slots) {
-    const candidates = Object.values(bot.registry.items).map((item) => new Item(item.id, 1)).filter((item) => {
-      const fits = slot === "hand" ? effectiveMeleeDps(data.attack(item.name)) > effectiveMeleeDps(data.attack(null))
-        : index.itemFamilies(item.name).some((family) => SLOT_OF_FAMILY.some(([f, dest]) => f === family && dest === slot))
-          && armourProtects(data, item.name, slot);
-      return fits && (best[slot].item === null || beatsOnStats(index, data, slot, item, best[slot].item!));
-    }).sort((a, b) => compareGear(index, data, slot, a, b));
+  for (const slot of GEAR_SLOTS) {
+    const candidates = Object.values(bot.registry.items).map((item) => new Item(item.id, 1)).filter((item) =>
+      fitsGearSlot(index, data, item, slot) && (best[slot].item === null || beatsOnStats(index, data, slot, item, best[slot].item!))
+    ).sort((a, b) => compareGear(index, data, slot, a, b));
     for (const candidate of candidates) {
       const plan = planner(bot, [{ id: candidate.type, name: candidate.name, count: 1 }], { recipes });
       if (plan.kind === "ready") {

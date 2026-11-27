@@ -86,17 +86,22 @@ export interface SlotBest {
   readonly better: boolean;
 }
 
-const GEAR_SLOTS: readonly GearSlot[] = ["hand", "off-hand", "head", "torso", "legs", "feet"];
+/** Every slot, in the order the gear facts list them. */
+export const GEAR_SLOTS: readonly GearSlot[] = ["hand", "off-hand", "head", "torso", "legs", "feet"];
+
+/** Whether `item` may fill `slot`: the hand needs more dps than the bare hand; an armour or off-hand slot needs a family
+ *  the table seats there, and an armour slot also needs the piece to protect (`armourProtects`). */
+export function fitsGearSlot(index: FamilyIndex, data: GearData, item: Item, slot: GearSlot): boolean {
+  if (slot === "hand") return effectiveMeleeDps(data.attack(item.name)) > effectiveMeleeDps(data.attack(null));
+  return familyIn(index, item, slot) !== undefined && armourProtects(data, item.name, slot);
+}
 
 /** Each slot seeded with what it holds now (worn armour, off-hand, held item), then the best of that and `carried`
  *  (deduplicated by window slot). `item` is the slot's best, `sourceSlot` its window slot, `better` true when it is not
  *  the item the slot holds now. Hand: only items whose dps beats the bare hand's; none: null. */
 export function bestGear(bot: Bot, data: GearData, carried: readonly Item[]): Readonly<Record<GearSlot, SlotBest>> {
   const index = familyIndexOf(bot);
-  const bareDps = effectiveMeleeDps(data.attack(null));
-  const fitsSlot = (item: Item, slot: GearSlot): boolean =>
-    slot === "hand" ? effectiveMeleeDps(data.attack(item.name)) > bareDps
-      : familyIn(index, item, slot) !== undefined && armourProtects(data, item.name, slot);
+  const fitsSlot = (item: Item, slot: GearSlot): boolean => fitsGearSlot(index, data, item, slot);
   const result = {} as Record<GearSlot, SlotBest>;
   for (const slot of GEAR_SLOTS) {
     const held = seatOf(bot, slot);
