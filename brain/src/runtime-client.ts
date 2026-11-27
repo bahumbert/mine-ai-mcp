@@ -6,12 +6,13 @@ import { z } from "zod";
 import { exploredChunksSql, nearestLandSql, ownContainersSql, seenAtSql, seenPlacesSql, waterShareSql } from "./bot-data-sql.ts";
 import type { CarriedStack } from "./carried-stack.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
-import { combatCallError, isLostSession, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
+import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
+import { readEventPage } from "./event-page.ts";
+import { isLostSession } from "./runtime-errors.ts";
 import type { LastDeath } from "./last-death.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
-export { readStartupFights } from "./fight-record.ts";
-import { snapshotOf } from "./status-snapshot.ts";
-import type { BotPolicy, NearbyMob } from "./status-snapshot.ts";
+export { readStartupFights } from "./event-page.ts";
+import { snapshotOf, type BotPolicy, type NearbyMob } from "./status-snapshot.ts";
 export type { NearbyMob } from "./status-snapshot.ts";
 import { positionSchema, viewStatusSchema } from "./status-schema.ts";
 
@@ -832,15 +833,13 @@ export class McpBotRuntime implements BotRuntime {
   async readMessages(): Promise<readonly PlayerMessage[]> {
     const messages: PlayerMessage[] = [];
     for (;;) {
-      const page = this.fights.readEvents(await this.call("read_recent_events", { limit: EVENT_PAGE }, "Check for players talking to me."));
+      const page = readEventPage(await this.call("read_recent_events", { limit: EVENT_PAGE }, "Check for players talking to me."), (fight) => this.fights.recordFights([fight]));
       messages.push(...page.messages);
       if (page.remainingEventCount === 0) return messages;
     }
   }
-
   recentFights(): readonly FightRecord[] { return this.fights.recentFights(); }
   async loadFights(username: string): Promise<void> { await this.fights.loadFights(username, (sql) => this.queryBotData(sql)); }
-
   async submit(tool: ForegroundTool, input: Readonly<Record<string, unknown>>, rationale: string, waitMs: number): Promise<ForegroundState> {
     return foregroundState(await this.call(tool, { ...input, submission_id: randomUUID(), wait_timeout_ms: waitMs }, rationale));
   }
