@@ -1,13 +1,13 @@
 import { Vec3 } from "vec3";
 import { driveHorizontalSteering } from "../../../navigation/steering/local-steering.js";
-import { standingCell } from "../../positioning/combat/geometry.js";
+import { clearPlannedRay, standingCell } from "../../positioning/combat/geometry.js";
 import { waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 import { observedEyeHeight } from "../../../world/block-visibility.js";
 import { clearCombatRay } from "../../../world/entity-geometry.js";
 import type { CombatOutcome } from "../../control/combat/contract.js";
 import { serverPacedWallMs } from "../../../world/world-age.js";
 import { positionThreat } from "../../perception/combat/observations.js";
-import { roofLurePath, type RoofPosition } from "../../positioning/combat/planner.js";
+import { roofLurePath, roofMeleeOpening, type RoofPosition } from "../../positioning/combat/planner.js";
 import type { ProgressBudget } from "../../state/budgets.js";
 import { aimPoint } from "../../weapons/aim.js";
 import { canMeleeTarget } from "../../weapons/melee.js";
@@ -144,7 +144,10 @@ export class EndermanFight {
   private async lureRoof(cell: Vec3, provoke: boolean): Promise<void> {
     this.nextBaitTick = this.scene.elapsedTicks + 20;
     if (!this.scene.position.hasHeightProtection() || !this.scene.bot.entity.onGround) return;
-    const path = roofLurePath(this.scene.navigation.world, cell, this.scene.requestedTarget.position);
+    const target = positionThreat(this.scene.bot, this.scene.requestedTarget);
+    const opening = provoke ? this.gazeOpening : (at: Vec3) =>
+      roofMeleeOpening(this.scene.navigation.world, at, target, observedEyeHeight(this.scene.bot.entity));
+    const path = roofLurePath(this.scene.navigation.world, cell, target.position, [], opening);
     if (path.length < 2) return;
     const initial = this.scene.requestedTarget.position.clone();
     const responded = () => provoke ? this.scene.roofTargetHostile()
@@ -181,6 +184,8 @@ export class EndermanFight {
       position: { ...this.scene.bot.entity.position }, centered: this.scene.position.at(cell),
     } });
   }
+  private readonly gazeOpening = (at: Vec3) => clearPlannedRay(this.scene.navigation.world, [],
+    at.offset(0.5, observedEyeHeight(this.scene.bot.entity), 0.5), aimPoint(this.scene.bot, this.scene.requestedTarget));
   async maintain(): Promise<TacticalStep> {
     if (this.returnPath.length) {
       const returned = await this.locomotion.positionEffect(async (signal) => {
@@ -374,8 +379,7 @@ export class EndermanFight {
             ),
           };
         if (this.state.plan.placements.length === 0 && this.scene.position.hasHeightProtection() &&
-          roofLurePath(this.scene.navigation.world, this.state.plan.cell, this.scene.requestedTarget.position).some((at) =>
-            clearCombatRay(this.scene.bot.world, at.offset(0.5, observedEyeHeight(this.scene.bot.entity), 0.5), aimPoint(this.scene.bot, this.scene.requestedTarget)))) {
+          roofLurePath(this.scene.navigation.world, this.state.plan.cell, this.scene.requestedTarget.position, [], this.gazeOpening).some(this.gazeOpening)) {
           await this.lureRoof(this.state.plan.cell, true);
           return { kind: "continue" };
         }
