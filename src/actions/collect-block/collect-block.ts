@@ -1,15 +1,6 @@
 import { collectCheckpointSchema } from "../checkpoint-schemas.js";
 import { hasInventorySpaceFor } from "../../world/inventory-capacity.js";
-/**
- * `collect_block`: ask the mine process for a quantity, and report what
- * the inventory actually gained.
- *
- * Everything physical belongs to the pathfinder. Choosing targets, pricing
- * routes, breaking blocks, and walking onto dropped items are one process there
- * — Baritone's `MineProcess` — so this file owns only the MCP contract: what
- * was requested, whether the bot may fill its inventory doing it, and what the
- * run is worth reporting afterwards.
- */
+/** `collect_block` owns admission and observed gains; the mine process owns physical work. */
 import { getAmbientHighlighterContext, type HighlightFrame } from "@aibengineering/minecraft-block-highlighter";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
@@ -41,6 +32,7 @@ import { defineAction, type ActionContext } from "../action.js";
 import { watchForStall } from "../stall-watch.js";
 import { blockMatchesSelector, expectedDropName, inventoryCounts, inventoryGains, selectorKnown, unknownSelectorStop } from "./collection-facts.js";
 import { createCollectionMovements } from "./collection-movements.js";
+import { createCollectionCaves } from "./collection-caves.js";
 import {
   cellLabel,
   COLLECT_STALL_TICKS,
@@ -56,6 +48,7 @@ import {
   type BrokenCell,
   type CollectBlockRequest,
   type CollectBlockResult,
+  type CollectCaves,
   type NearestBeyondRange,
 } from "./contract.js";
 
@@ -63,11 +56,7 @@ const sumValues = (record: Record<string, number>): number => Object.values(reco
 
 // ── Action preparation ────────────────────────────────────────────────────────────────────
 
-/**
- * Every block name this request would accept, which is also every block whose
- * drop counts as a gain. Silk touch changes what a block yields, so this is
- * read once with the tool the bot is actually holding.
- */
+/** Accepted blocks and drops, read once because silk touch changes what a block yields. */
 interface CollectionTarget {
   /** The registry's blocks the selector names (a block, its ore twin, or a tag's members); none when it names nothing. */
   readonly blockNames: ReadonlySet<string>;
@@ -93,11 +82,7 @@ function collectionTarget(bot: Bot, request: CollectBlockRequest): CollectionTar
   return { blockNames: new Set(matching), itemNames, blockStateIds, chance: collectionChance(bot, names, itemNames) };
 }
 
-/**
- * How often one break yields a collectable item, at best among the matching blocks: grass gives wheat seeds one time
- * in eight (its loot table, `src/world/block-drops.ts`). A block without shipped drops counts as a sure drop, which is
- * what the break budget assumed before.
- */
+/** Best collection chance from shipped loot tables; an unknown table keeps the legacy sure-drop budget. */
 export function collectionChance(bot: Bot, blockNames: readonly string[], collectable: ReadonlySet<string>): number {
   const version = bot.version;
   let best = 0;
@@ -108,12 +93,7 @@ export function collectionChance(bot: Bot, blockNames: readonly string[], collec
   return best > 0 ? best : 1;
 }
 
-/**
- * Breaks a run may make: a sure drop gets the requested count plus the allowance for lost ones; an uncertain one twice
- * the breaks expected at its chance, so bad luck rarely cuts the run short (the expected count alone fell short about
- * one run in three for 4 seeds from grass). `cap` (the request's `max_breaks`) bounds it from above: a caller that
- * limits what a fetch may cost (a rare drop) is not given the budget of its chance.
- */
+/** Twice the expected breaks cover uncertain loot; the caller's cap can only reduce that allowance. */
 export function breakBudget(requested: number, chance: number, cap: number | null = null): number {
   const wanted = (chance >= 1 ? requested : Math.ceil((2 * requested) / chance)) + MAX_EXTRA_BREAKS;
   return cap === null ? wanted : Math.min(wanted, cap);
@@ -147,14 +127,7 @@ export function inventoryStop(
   return outcomes.inventoryFull(totalSlots, [...itemNames]);
 }
 
-/**
- * The capacity check while the process runs. Admission can only ask about the
- * whole matching set, and for a selector like `logs` a spare birch slot answers
- * for every other wood. Once the process is walking to a live drop the question
- * is whether *that* item can enter. Asked of the set instead, a bot with room
- * for birch stood on an oak log until the server despawned it, mined another,
- * and stood on that one too.
- */
+/** Ask about the pursued drop: a spare birch slot once kept collection waiting on an oak log (run 13). */
 export function pursuedInventoryStop(
   bot: Bot,
   request: CollectBlockRequest,
@@ -171,11 +144,7 @@ export function pursuedInventoryStop(
   return inventoryStop(bot, request, dropped.size > 0 ? dropped : collectable);
 }
 
-/**
- * Why a named cell cannot be the target, asked before mining rather than
- * discovered by walking there. A request without coordinates has nothing to
- * check: the mine process finds what is there and prunes what it cannot break.
- */
+/** Validate an exact cell before walking; an area request leaves target admission to the mine scan. */
 function exactTargetStop(
   bot: Bot,
   request: CollectBlockRequest,
@@ -217,6 +186,8 @@ interface CollectionAttempt {
   readonly inventoryBefore: Record<string, number>;
   readonly start: Vec3;
   readonly broken: MineResult["broken"][number][];
+  readonly brokenClasses: Map<string, boolean | null>;
+  caves?: CollectCaves;
   /** Broken sources whose drop never appeared, counted over every run of the request (a resume adds to it). */
   lostDrops: number;
   /** The mine process; a test passes a fake that reports what a physical run would. */
@@ -242,6 +213,7 @@ export function beginCollectBlock(
     bot, navigation, request, discarded, target, inventoryBefore,
     start: bot.entity.position.clone(),
     broken: [],
+    brokenClasses: new Map(),
     lostDrops: 0,
     mineRun,
     toolLoss: observeToolTierLoss(bot),
@@ -261,11 +233,7 @@ export function beginCollectBlock(
     reportToolLoss(await runCollection(attempt, context), attempt.toolLoss.loss());
 }
 
-/**
- * The capacity check while the run is walking to drops: admission can leave only part of the requested quantity free.
- * Once pickups fill that space, release the route instead of waiting at a live drop until Minecraft despawns it. Checked
- * on physics ticks after inventory packets settle, against the drop the process is actually walking to.
- */
+/** Release the route when pickups fill the available room, checking after inventory packets settle. */
 function watchCapacity(attempt: CollectionAttempt, pursued: () => readonly MineTarget[]) {
   const { bot, request, target } = attempt;
   const controller = new AbortController();
@@ -292,7 +260,58 @@ function showTargets(pursued: () => readonly MineTarget[], signal: AbortSignal):
   }, signal);
 }
 
+type CollectionCaves = ReturnType<typeof createCollectionCaves>;
+
+/** Remember each observed source once, before subsequent scans can see its changed roof. */
+function recordCollectionBreak(attempt: CollectionAttempt, caves: CollectionCaves, position: MineResult["broken"][number]): void {
+  const key = cellLabel(position);
+  if (attempt.brokenClasses.has(key)) return;
+  attempt.brokenClasses.set(key, caves?.classOf(position) ?? null);
+  attempt.broken.push({ ...position });
+}
+
+/** Finalize a run even on interruption; retain the witness from the scan with the maximum count. */
+function finishCaveRun(attempt: CollectionAttempt, caves: CollectionCaves, firstBreak: number): void {
+  if (!caves) return;
+  const receipt = caves.receipt(attempt.broken.slice(firstBreak));
+  // A later scan may have seen air where the source used to be (task 3d, 2026-11-27).
+  const labels = attempt.broken.slice(firstBreak).map((cell) => attempt.brokenClasses.get(cellLabel(cell)));
+  receipt.brokeCave = labels.filter((label) => label === true).length;
+  receipt.brokeOpen = labels.filter((label) => label === false).length;
+  receipt.brokeUnknown = labels.filter((label) => label == null).length;
+  const before = attempt.caves;
+  const witness = before && before.passedOverCave >= receipt.passedOverCave ? before : receipt;
+  attempt.caves = {
+    ...receipt,
+    brokeCave: (before?.brokeCave ?? 0) + receipt.brokeCave,
+    brokeOpen: (before?.brokeOpen ?? 0) + receipt.brokeOpen,
+    brokeUnknown: (before?.brokeUnknown ?? 0) + receipt.brokeUnknown,
+    openInReach: (before?.openInReach ?? false) || receipt.openInReach,
+    caveInReach: (before?.caveInReach ?? false) || receipt.caveInReach,
+    passedOverCave: witness.passedOverCave,
+    passedOverNearest: witness.passedOverNearest,
+    sameNeed: null,
+    runs: [...(before?.runs ?? []), ...(labels.length > 0 ? [receipt] : [])],
+  };
+}
+
+/** Every invocation rebuilds its reader and exposure while the attempt retains breaks and finalized receipts. */
 async function runCollection(attempt: CollectionAttempt, context: ActionContext): Promise<CollectBlockResult> {
+  const caves = createCollectionCaves(attempt.bot, attempt.request);
+  const firstBreak = attempt.broken.length;
+  let result: CollectBlockResult;
+  try { result = await continueCollection(attempt, context, caves); }
+  finally { finishCaveRun(attempt, caves, firstBreak); }
+  if (!attempt.caves) return result;
+  const brokenAt = result.collected.brokenAt.map((cell) => {
+    const cave = attempt.brokenClasses.get(cellLabel(cell));
+    return typeof cave === "boolean" ? { ...cell, cave } : cell;
+  });
+  return { ...result, collected: { ...result.collected, brokenAt, caves: attempt.caves } };
+}
+
+/** Run the physical collection with the existing capacity, stall and tool-loss cleanup. */
+async function continueCollection(attempt: CollectionAttempt, context: ActionContext, caves: CollectionCaves): Promise<CollectBlockResult> {
   const { bot, navigation, request, target, broken, gained } = attempt;
   const collectable = target.itemNames;
   const finish = (result: MineResult) =>
@@ -332,7 +351,7 @@ async function runCollection(attempt: CollectionAttempt, context: ActionContext)
       movements, canMine, buildingBlocks,
       signal: AbortSignal.any([...(context.signal ? [context.signal] : []), capacity.signal, stall.signal]),
       onTargets: (targets) => { pursued = targets; },
-    }));
+    }, caves));
     const stopped = capacity.reason() ?? stall.reason();
     return finish(stopped === null ? { ...result, broken } : { status: "stopped", broken, reason: stopped });
   } catch (error) {
@@ -360,6 +379,7 @@ function mineRequest(
     readonly signal: AbortSignal;
     readonly onTargets: (targets: readonly MineTarget[]) => void;
   },
+  caves: CollectionCaves,
 ): MineRequest {
   const { navigation, request, discarded, target, toolLoss, start, broken, gained } = attempt;
   const exactCell = request.exactTarget ? asVec3(request.exactTarget).floored() : null;
@@ -390,7 +410,8 @@ function mineRequest(
     signal: live.signal,
     ...(request.onToolLoss === "stop" && { stopSignal: toolLoss.signal }),
     onTargets: live.onTargets,
-    onBroken: (position) => broken.push(position),
+    ...(caves && { targetCost: caves.targetCost, onScan: caves.onScan }),
+    onBroken: (position) => recordCollectionBreak(attempt, caves, position),
     onLostDrop: () => { attempt.lostDrops += 1; },
   };
 }
@@ -519,6 +540,16 @@ function toolLostLine(lost: { readonly item: string; readonly class: string; rea
   return `- Tool lost: ${lost.item} (${lost.class}; ${left})`;
 }
 
+/** Present policy and observed source evidence; structured receipts retain each invocation's gear. */
+function caveCollectionLine(caves: CollectCaves): string {
+  if (!caves.weighed) return `Cave caution: not weighed (${caves.notWeighed}).`;
+  const caution = caves.mode === "inherited" ? caves.effectiveCaution : caves.caution;
+  const inherited = caves.mode === "inherited" ? ` inherited from ${caves.boldness}` : "";
+  const nearest = caves.passedOverNearest === null ? "none" : decimal(caves.passedOverNearest.distance);
+  const allCaves = caves.caveInReach && !caves.openInReach ? " Among classified targets, every matching block in range is in a cave." : "";
+  return `Cave caution ${caution}, gear exposure ${caves.exposure}: took ${caves.brokeOpen} open blocks and ${caves.brokeCave} in caves; passed over ${caves.passedOverCave} cave blocks (nearest ${nearest} blocks away).${inherited}${allCaves}`;
+}
+
 export function formatCollectBlockResult(result: CollectBlockResult): string {
   const { collected } = result;
   const gains = Object.entries(collected.gainedByItem)
@@ -535,6 +566,7 @@ export function formatCollectBlockResult(result: CollectBlockResult): string {
     ...(brokenAt ? [brokenAt] : []),
     ...(collected.lostDrops ? [`- Expected drops never seen: ${collected.lostDrops}`] : []),
     ...(collected.toolLost ? [toolLostLine(collected.toolLost)] : []),
+    ...(collected.caves ? [caveCollectionLine(collected.caves)] : []),
     "- Gains by item:",
     gains || "  - None observed",
   ].join("\n");

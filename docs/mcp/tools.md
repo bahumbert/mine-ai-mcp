@@ -589,6 +589,31 @@ break (otherwise the drop chance sets the budget: a rare drop may break hundreds
 equipped automatically. The response lists every cell broken with its distance
 from where the run started, so the model can see which deposit was mined.
 
+Supply `cave_caution` (0 to 1) for a numeric preference, or `cave_boldness`
+(`cautious`, `steady`, `bold`) to inherit the persona and equipment factors used
+by night caution. These inputs are mutually exclusive. With neither supplied,
+collection keeps its usual scan and result. A supplied policy classifies sources
+and ranks known cave targets by distance plus effective caution times 64 blocks;
+it can still mine caves when those are the available targets. Numeric effective
+caution is the supplied caution times gear exposure; inherited caution uses the
+shared night risk score without applying exposure a second time.
+
+Weighing runs only before time 12000, with known clear thunder state, positive
+effective caution and non-peaceful difficulty. Exact coordinates, night, thunder,
+peaceful difficulty, zero caution, or unknown time/weather keep the usual target
+order and report why. A cave is dry two-high air with at least four blocks over
+its head; a target is classified by cave cells within three blocks. The reader
+has a 512-read budget per scan. An unloaded or unread source stays unknown.
+
+`collected.caves` reports the policy, exposure, effective caution, observed cave,
+open and unknown breaks, candidate reach, and the maximum passed-over cave count
+with that scan's nearest witness. Known sources also carry `brokenAt[].cave`.
+These totals span resumes of the request; `caves.runs` retains one receipt per
+invocation that broke a new cell, using the gear observed at that invocation's
+start. A resumed request rebuilds its reader and gear score. Source labels are
+retained at the observed break, so later roof changes cannot relabel the result;
+unknown sources never count as open. A fresh request starts fresh totals.
+
 Unless `allow_full_inventory` is true, capacity is checked both at admission
 and during collection. Admission asks whether any item the selector could yield
 has room; once a drop is on the ground, the check asks whether that item can
