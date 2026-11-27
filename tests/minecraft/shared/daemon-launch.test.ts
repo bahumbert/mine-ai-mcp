@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { daemonCommand, daemonEnv, daemonLockPath, ensureDaemon } from "./daemon-launch.ts";
 import { daemonListens, exchange } from "./daemon-client.ts";
 import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 
 // A stand-in daemon: listens on --socket, exits when a client sends "stop".
 const STUB_DAEMON = `import net from "node:net";
@@ -26,15 +29,11 @@ test("every socket's daemon lock is the socket with .lock beside it: the default
   }
 });
 
-test("the daemon is started under a non-blocking flock so a second start exits instead of waiting", () => {
-  const [program, ...args] = daemonCommand("/repo/tests/minecraft/shared/daemon.ts", "/tmp/mine-w4.sock", 25_300, "/usr/bin/bun");
-  assert.equal(program, "flock");
-  assert.deepEqual(args, ["-n", "/tmp/mine-w4.sock.lock", "/usr/bin/bun", "/repo/tests/minecraft/shared/daemon.ts", "--socket", "/tmp/mine-w4.sock", "--port", "25300"]);
-});
-
-test("without a socket or port the daemon gets neither option", () => {
-  const [, ...args] = daemonCommand("/d.ts", undefined, undefined, "bun");
-  assert.deepEqual(args, ["-n", `${DEFAULT_SOCKET}.lock`, "bun", "/d.ts"]);
+test("the daemon command enters Bun directly with only the provided socket and port", () => {
+  for (const [file, socket, port, expected] of [
+    ["/repo/tests/minecraft/shared/daemon.ts", "/tmp/mine-w4.sock", 25_300, ["/usr/bin/bun", "/repo/tests/minecraft/shared/daemon.ts", "--socket", "/tmp/mine-w4.sock", "--port", "25300"]],
+    ["/d.ts", undefined, undefined, ["/usr/bin/bun", "/d.ts"]],
+  ] as const) assert.deepEqual(daemonCommand(file, socket, port, "/usr/bin/bun"), expected);
 });
 
 test("the first start creates a socket parent that does not exist yet, and the daemon it starts binds there", async () => {
@@ -62,4 +61,34 @@ test("the first start creates a socket parent that does not exist yet, and the d
 test("the daemon starts without the first submitter's MINE_AI_* client variables, which would reach every later submitter's clients", () => {
   const env = daemonEnv({ MINE_AI_DIG_TRACE: "/tmp/t", MINE_AI_SCENARIO_EVIDENCE: "1", MINE_AI_SCENARIO_MSPT_ADMIT_MS: "30", PATH: "/bin" });
   assert.deepEqual(env, { MINE_AI_SCENARIO_MSPT_ADMIT_MS: "30", PATH: "/bin" });
+});
+
+test("two real auto-start CLI commands on one private inode publish exactly one daemon", async () => {
+  const dir = await mkdtemp("/dev/shm/launch-contenders-");
+  const socketPath = join(dir, "d.sock");
+  const daemonFile = fileURLToPath(new URL("./daemon.ts", import.meta.url));
+  const [program, ...args] = daemonCommand(daemonFile, socketPath, 24_160, process.execPath);
+  const env = { ...process.env, MINE_AI_SCENARIO_WORLD_TEMPLATE: "0", MINE_AI_SCENARIO_WORLD_RAM: "0", MINE_AI_SCENARIO_MIRROR: "0", MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" };
+  const children = [spawn(program!, args, { cwd: dir, env }), spawn(program!, args, { cwd: dir, env })];
+  const exited = children.map(child => once(child, "exit"));
+  const output = ["", ""];
+  const ready = Promise.withResolvers<void>();
+  children.forEach((child, i) => {
+    child.stdout.on("data", data => { output[i] += String(data); if (output[i]!.includes("daemon listening on")) ready.resolve(); });
+    child.stderr.resume();
+  });
+  try {
+    await ready.promise;
+    const loser = await Promise.race(exited);
+    assert.equal(loser[0], 1, "the second CLI refuses ownership");
+    assert.equal(output.join("").split("daemon listening on").length - 1, 1);
+    const stopping = await exchange(socketPath, { type: "stop" }, () => {});
+    await stopping.closed;
+    assert.deepEqual((await Promise.all(exited)).map(result => result[0]).sort(), [0, 1]);
+    assert.equal(await daemonListens(socketPath), false);
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill("SIGTERM");
+    await Promise.all(exited);
+    await rm(dir, { recursive: true, force: true });
+  }
 });

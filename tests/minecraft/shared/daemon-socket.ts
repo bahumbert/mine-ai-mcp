@@ -2,6 +2,7 @@
 import net from "node:net";
 import { unlink } from "node:fs/promises";
 import { daemonListens } from "./daemon-client.ts";
+import { assertDaemonOwnership, type DaemonOwnership } from "./daemon-ownership.ts";
 import { decodeClientMessage, encodeMessage, LineReader, type ClientMessage, type DaemonMessage, type SubmitMessage } from "./protocol.ts";
 import type { RunningSubmission } from "./submission-handler.ts";
 
@@ -49,7 +50,8 @@ function answer(socket: net.Socket, handlers: SocketHandlers, state: { submissio
   }
 }
 
-export async function serveSocket(socketPath: string, handlers: SocketHandlers): Promise<SocketServer> {
+export async function serveSocket(socketPath: string, handlers: SocketHandlers, guard: DaemonOwnership): Promise<SocketServer> {
+  assertDaemonOwnership(guard, socketPath);
   await claimSocket(socketPath);
   const sockets = new Set<net.Socket>();
   const server = net.createServer(socket => {
