@@ -235,6 +235,7 @@ async function startOwnedDaemon(options: DaemonOptions, ownership: DaemonOwnersh
     requestStop: () => { stopRequested = true; void templateBuilds?.stop(); },
     isStopping: () => stopRequested || stopping !== undefined,
     touch: () => { lastActivityAt = now(); },
+    cleanupFailed: error => log(`socket cleanup failed: ${error instanceof Error ? error.message : String(error)}`),
   }, ownership);
   const timer = setInterval(() => { void sample(); }, config.sampleEveryMs);
   const stop = (): Promise<void> => stopping ??= finishDaemonCleanup([
