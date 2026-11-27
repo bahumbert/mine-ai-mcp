@@ -11,6 +11,8 @@ export interface ToolTierLoss {
   readonly class: LossFamily;
   readonly before: ToolSnapshotEntry;
   readonly now: ToolSnapshotEntry;
+  /** The best item of the class carried when the loss was observed (`now.item`), null when the class was empty then. The observer stops at its first loss, so later breaks are not reflected. */
+  readonly remaining: string | null;
   readonly reason: string;
 }
 
@@ -18,7 +20,8 @@ export interface ToolTierLoss {
  * Stop at the navigator/process safe boundary when a tool family actually selected for a break ranks lower than it did
  * (`FamilyIndex.compareRank`: harvest capability, then maximum durability, then mining speed) or its last carried item
  * is gone. Families merely carried by the bot are irrelevant. The failure names the family (`family: pickaxe`) so the
- * brain reads it without parsing an item name.
+ * brain reads it without parsing an item name. Adjacent cases: one of two equal-rank tools breaking, or a lower tool
+ * breaking beside a better one, is no loss; a loss with a spare of the class carried names it as `remaining`.
  */
 export function observeToolTierLoss(bot: Bot): {
   signal: AbortSignal;
@@ -44,7 +47,7 @@ export function observeToolTierLoss(bot: Bot): {
       const position = bot.entity?.position?.floored?.() ?? bot.entity?.position ?? { x: 0, y: 0, z: 0 };
       const remaining = now.item ? `${now.item} remains` : `no ${kind} remains`;
       const reason = `[TOOL_TIER_LOST] ${before.item} was lost at ${position.x},${position.y},${position.z}; family: ${kind}; ${remaining}.`;
-      loss = { class: kind, before, now, reason };
+      loss = { class: kind, before, now, remaining: now.item, reason };
       controller.abort(reason);
       return;
     }

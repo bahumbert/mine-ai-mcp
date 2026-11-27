@@ -398,7 +398,7 @@ function mineRequest(
 /** `result`, with the tool that broke during the run (if one did) as a field, so a caller need not read the stop reason. */
 export function reportToolLoss(result: CollectBlockResult, loss: ToolTierLoss | null): CollectBlockResult {
   if (loss === null || loss.before.item === null) return result;
-  return { ...result, collected: { ...result.collected, toolLost: { item: loss.before.item, class: loss.class } } };
+  return { ...result, collected: { ...result.collected, toolLost: { item: loss.before.item, class: loss.class, remaining: loss.remaining } } };
 }
 
 /** Blocks are work sites; live drops are entities whose bounds the viewer follows. */
@@ -513,6 +513,12 @@ export function settle(
 
 // ── Action definition ─────────────────────────────────────────────────────────────────────
 
+/** The tool that broke during the run, with what of its class is left (a spare, or none). */
+function toolLostLine(lost: { readonly item: string; readonly class: string; readonly remaining: string | null }): string {
+  const left = lost.remaining ? `${lost.remaining} remained at the loss` : `no ${lost.class} remained at the loss`;
+  return `- Tool lost: ${lost.item} (${lost.class}; ${left})`;
+}
+
 export function formatCollectBlockResult(result: CollectBlockResult): string {
   const { collected } = result;
   const gains = Object.entries(collected.gainedByItem)
@@ -528,6 +534,7 @@ export function formatCollectBlockResult(result: CollectBlockResult): string {
     `- Matching blocks broken: ${collected.blocksBroken}`,
     ...(brokenAt ? [brokenAt] : []),
     ...(collected.lostDrops ? [`- Expected drops never seen: ${collected.lostDrops}`] : []),
+    ...(collected.toolLost ? [toolLostLine(collected.toolLost)] : []),
     "- Gains by item:",
     gains || "  - None observed",
   ].join("\n");

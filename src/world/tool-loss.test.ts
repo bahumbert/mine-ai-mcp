@@ -90,15 +90,16 @@ test("gold replacement does not preserve stone harvest capability", async () => 
   guard.close();
 });
 
-test("material downgrade and loss of the last selected tool stop independently of harvest rank", async () => {
-  for (const replacement of ["diamond_pickaxe", null] as const) {
-    const { bot } = createFakeBot({ slots: { 36: { name: "netherite_pickaxe" }, 9: replacement && { name: replacement } } });
+test("material downgrade and loss of the last selected tool stop independently of harvest rank, and name what is left: the carried spare, or null", async () => {
+  for (const [selected, replacement] of [["netherite_pickaxe", "diamond_pickaxe"], ["netherite_pickaxe", null], ["stone_pickaxe", "wooden_pickaxe"]] as const) {
+    const { bot } = createFakeBot({ slots: { 36: { name: selected }, 9: replacement && { name: replacement } } });
     const guard = observeToolTierLoss(bot);
-    select(bot, guard, "netherite_pickaxe");
+    select(bot, guard, selected);
     clearSlot(bot, 36);
     await Promise.resolve();
     assert.equal(guard.signal.aborted, true);
     assert.equal(guard.loss()?.now.item, replacement);
+    assert.equal(guard.loss()?.remaining, replacement);
     guard.close();
   }
 });
@@ -123,6 +124,20 @@ test("a tool considered only by speculative search is not relevant", async () =>
   clearSlot(bot, 9);
   await Promise.resolve();
   assert.equal(guard.loss(), null);
+  guard.close();
+});
+
+test("continue mode: a later break of the carried spare leaves the first loss and what remained at it unchanged", async () => {
+  const { bot } = createFakeBot({ slots: { 36: { name: "stone_pickaxe" }, 9: { name: "wooden_pickaxe" } } });
+  const guard = observeToolTierLoss(bot);
+  select(bot, guard, "stone_pickaxe");
+  clearSlot(bot, 36);
+  await Promise.resolve();
+  const first = guard.loss();
+  clearSlot(bot, 9);
+  await Promise.resolve();
+  assert.equal(guard.loss(), first, "the observer keeps its first loss");
+  assert.equal(guard.loss()?.remaining, "wooden_pickaxe", "remaining is the snapshot at the first loss");
   guard.close();
 });
 

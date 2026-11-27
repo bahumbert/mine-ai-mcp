@@ -343,11 +343,22 @@ test("a tool that broke during the run is reported as a field of the result, not
     class: "shovel" as const,
     before: { class: "shovel" as const, rank: 2, item: "wooden_shovel", slot: 36, durabilityLeft: 1, maximumDurability: 59 },
     now: { class: "shovel" as const, rank: 0, item: null, slot: null, durabilityLeft: null, maximumDurability: null },
+    remaining: null,
     reason: "[TOOL_TIER_LOST] wooden_shovel was lost at 1,64,2; family: shovel; no shovel remains.",
   };
-  assert.deepEqual(reportToolLoss(stopped, lost).collected.toolLost, { item: "wooden_shovel", class: "shovel" });
+  assert.deepEqual(reportToolLoss(stopped, lost).collected.toolLost, { item: "wooden_shovel", class: "shovel", remaining: null });
+  // A spare carried: the field names it.
+  assert.deepEqual(reportToolLoss(stopped, { ...lost, remaining: "stone_shovel" }).collected.toolLost, { item: "wooden_shovel", class: "shovel", remaining: "stone_shovel" });
   // No loss, no field.
   assert.equal("toolLost" in reportToolLoss(stopped, null).collected, false);
+  // Spec S1 (2026-11-25): the result schema accepts the remaining item (none or a spare), and the text line prints it.
+  const base = { requested: 4, gained: 2, gainedByItem: { dirt: 2 }, blocksBroken: 2, brokenAt: [] };
+  const none = { ...base, toolLost: { item: "wooden_shovel", class: "shovel", remaining: null } };
+  const spare = { ...base, toolLost: { item: "wooden_shovel", class: "shovel", remaining: "stone_shovel" } };
+  assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: none }).success, true);
+  assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: spare }).success, true);
+  assert.match(formatCollectBlockResult({ status: "failed", error: "x", collected: none }), /^- Tool lost: wooden_shovel \(shovel; no shovel remained at the loss\)$/mu);
+  assert.match(formatCollectBlockResult({ status: "failed", error: "x", collected: spare }), /^- Tool lost: wooden_shovel \(shovel; stone_shovel remained at the loss\)$/mu);
 });
 
 /** Run 14 review SF7: `get_items apple 5` asked for 5 drops at 0.5%, a budget of 2004 breaks, while the brain bounds a rare fetch at 64 blocks. */
