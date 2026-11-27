@@ -12,6 +12,7 @@ import { observedEyeHeight, STANDING_EYE_HEIGHT } from "../../../world/block-vis
 import { exposedBodyFrom, nearestBodyPoint } from "../../../world/entity-geometry.js";
 import { hasExposedBody } from "../../../world/entity-visibility.js";
 import { familyIndexOf, hasItemFamily } from "../../../world/item-families.js";
+import { gearDataFor } from "../../../world/gear-rank.js";
 import { isRangedAttacker, positionThreat } from "../../perception/combat/observations.js";
 import { arrowImpact, incomingShieldProjectiles } from "../../perception/combat/shield-projectiles.js";
 import { arrowFlight } from "../../perception/combat/arrow-flight.js";
@@ -402,7 +403,7 @@ export class FightWeapons {
       if (ranged) return ranged;
     }
     if (feet.equals(this.scene.bot.entity.position) && canMeleeTarget(this.scene.bot, this.scene.target))
-      return selectMeleeLoadout(index, available);
+      return selectMeleeLoadout(index, available, gearDataFor(this.scene.bot.version));
     // The six-block cutoff anticipates a walking melee attacker closing
     // during the draw. A shooter outside swing reach can be answered here
     // when its bow trajectory is already clear, including a hovering blaze.
@@ -410,7 +411,7 @@ export class FightWeapons {
       const ranged = selectRangedLoadout(index, available);
       if (ranged) return ranged;
     }
-    return selectCombatLoadout(index, available, this.scene.target.position.minus(feet));
+    return selectCombatLoadout(index, available, this.scene.target.position.minus(feet), gearDataFor(this.scene.bot.version));
   };
   /** Another live, unresolved threat whose game data has an explosion, within twice its radius of the target. */
   readonly explosiveNeighbourBeside = (): boolean => {
