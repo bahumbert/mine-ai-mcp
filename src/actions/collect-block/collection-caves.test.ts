@@ -3,7 +3,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot, itemOf } from "../../test-support/fake-bot/index.js";
 import { collectBlockResultSchema, parseCollectBlockRequest } from "./contract.js";
-import { cavePolicyFigures, createCollectionCaves } from "./collection-caves.js";
+import { caveCollectionLines, cavePolicyFigures, createCollectionCaves, createCollectionSubstitutes } from "./collection-caves.js";
 
 test("cave input bounds, exclusivity and defaults are enforced", () => {
   for (const cave_caution of [0, 1]) assert.equal(parseCollectBlockRequest({ block_name: "stone", cave_caution }).caveCaution, cave_caution);
@@ -152,4 +152,35 @@ test("an open source is classified without adding cave cost", () => {
   assert.equal(caves.classOf(position), false);
   assert.equal(caves.receipt([position]).brokeOpen, 1);
   assert.equal(caves.receipt([]).openInReach, true);
+});
+
+test("same-need cell permission rejects palette entries and replacements, retaining only stable removal identity", () => {
+  const { bot, world } = createFakeBot({ groundY: null, cells: { "9,78,0": "stone" } });
+  const substitutes = createCollectionSubstitutes(bot, parseCollectBlockRequest({ block_name: "deepslate", cave_caution: 1 }), {
+    blockNames: new Set(["deepslate"]), collectable: new Set(["deepslate", "cobbled_deepslate"]), withinRange: () => true,
+  });
+  const asked = [{ position: { x: 1, y: 66, z: 0 } }];
+  substitutes.additionalTargets(asked, () => true);
+  const before = bot.blockAt(new Vec3(9, 78, 0))!;
+  assert.equal(substitutes.matches(before), true);
+  const palette = bot.blockAt(new Vec3(9, 78, 0))!;
+  palette.position = null!; // Mineflayer palette callbacks carry no cell (mine-process.ts MineRequest.matches).
+  assert.equal(substitutes.matches(palette), false);
+  world.setCell(new Vec3(8, 78, 0), "stone");
+  assert.equal(substitutes.matches(bot.blockAt(new Vec3(8, 78, 0))!), false);
+  world.setCell(before.position, "cobblestone");
+  assert.equal(substitutes.matches(bot.blockAt(before.position)!), false);
+  assert.equal(substitutes.matchesTracked(bot.blockAt(before.position)!, before), false);
+  substitutes.clear();
+  assert.equal(substitutes.matches(before), false);
+  assert.equal(substitutes.matchesTracked(before, before), true);
+});
+
+test("unscoped same-need text names the recipe reason and tells the model to replan carried items", () => {
+  const { bot } = createFakeBot();
+  const receipt = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "deepslate", cave_caution: 1 }))!.receipt([]);
+  const caves = { ...receipt, sameNeed: { asked: "cobbled_deepslate", took: ["cobblestone"], forItem: null }, runs: [] };
+  const text = caveCollectionLines(caves, bot.registry).join("\n");
+  assert.match(text, /took cobblestone for the same need as cobbled_deepslate \(brewing_stand and 6 other recipes\)/u);
+  assert.match(text, /Replan with the carried items/u);
 });

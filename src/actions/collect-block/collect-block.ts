@@ -32,7 +32,7 @@ import { defineAction, type ActionContext } from "../action.js";
 import { watchForStall } from "../stall-watch.js";
 import { blockMatchesSelector, expectedDropName, inventoryCounts, inventoryGains, selectorKnown, unknownSelectorStop } from "./collection-facts.js";
 import { createCollectionMovements } from "./collection-movements.js";
-import { createCollectionCaves } from "./collection-caves.js";
+import { caveCollectionLines, createCollectionCaves, createCollectionSubstitutes } from "./collection-caves.js";
 import {
   cellLabel,
   COLLECT_STALL_TICKS,
@@ -58,7 +58,7 @@ const sumValues = (record: Record<string, number>): number => Object.values(reco
 interface CollectionTarget {
   /** The registry's blocks the selector names (a block, its ore twin, or a tag's members); none when it names nothing. */
   readonly blockNames: ReadonlySet<string>;
-  readonly itemNames: ReadonlySet<string>;
+  readonly itemNames: Set<string>;
   readonly blockStateIds: ReadonlySet<number>;
   /** How often one break yields a collectable item (`collectionChance`). */
   readonly chance: number;
@@ -68,16 +68,15 @@ function collectionTarget(bot: Bot, request: CollectBlockRequest): CollectionTar
   const matching = Object.keys(bot.registry?.blocksByName ?? {}).filter((name) =>
     blockMatchesSelector(name, request.selector, bot),
   );
-  const names = matching;
   // The block's own name is kept alongside its drop because a silk-touch break
   // yields the block itself, and the gain filter must accept either.
-  const itemNames = new Set(names.flatMap((name) => [name, expectedDropName(bot, name)]));
+  const itemNames = new Set(matching.flatMap((name) => [name, expectedDropName(bot, name)]));
   const blockStateIds = new Set<number>();
   for (const name of matching) {
     const block = bot.registry.blocksByName[name]!;
     for (let stateId = block.minStateId; stateId <= block.maxStateId; stateId += 1) blockStateIds.add(stateId);
   }
-  return { blockNames: new Set(matching), itemNames, blockStateIds, chance: collectionChance(bot, names, itemNames) };
+  return { blockNames: new Set(matching), itemNames, blockStateIds, chance: collectionChance(bot, matching, itemNames) };
 }
 
 /** Best collection chance from shipped loot tables; an unknown table keeps the legacy sure-drop budget. */
@@ -97,7 +96,7 @@ export function breakBudget(requested: number, chance: number, cap: number | nul
   return cap === null ? wanted : Math.min(wanted, cap);
 }
 
-function collectionMovements(bot: Bot, request: CollectBlockRequest, target: CollectionTarget) {
+function collectionMovements(bot: Bot, request: CollectBlockRequest, target: CollectionTarget, reserved: ReadonlySet<string>) {
   // Matching blocks are deliberately not protected from breaking. Mining is
   // pathing: the goal is the target's own cell, so the route has to break it to
   // arrive. Extra breaks on the way are priced by `breakPenalty` and counted by
@@ -106,7 +105,7 @@ function collectionMovements(bot: Bot, request: CollectBlockRequest, target: Col
     protectedBlockNames: [],
     // What the run is collecting must not be spent building scaffold to reach
     // the rest of it.
-    protectedScaffoldNames: [...target.itemNames],
+    protectedScaffoldNames: [...reserved],
     matchingStateIds: target.blockStateIds,
     exactTarget: request.exactTarget,
     scaffolding: request.scaffolding,
@@ -179,6 +178,7 @@ interface CollectionAttempt {
   readonly request: CollectBlockRequest;
   readonly discarded: DiscardedItems;
   readonly target: CollectionTarget;
+  readonly substitutes: ReturnType<typeof createCollectionSubstitutes>;
   readonly inventoryBefore: Record<string, number>;
   readonly start: Vec3;
   readonly broken: MineResult["broken"][number][];
@@ -205,9 +205,12 @@ export function beginCollectBlock(
 ) {
   const inventoryBefore = inventoryCounts(bot);
   const target = collectionTarget(bot, request);
+  const start = bot.entity.position.clone();
+  const substitutes = createCollectionSubstitutes(bot, request, {
+    blockNames: target.blockNames, collectable: target.itemNames, withinRange: (position) => withinRange(request, start, position),
+  });
   const attempt: CollectionAttempt = {
-    bot, navigation, request, discarded, target, inventoryBefore,
-    start: bot.entity.position.clone(),
+    bot, navigation, request, discarded, target, substitutes, inventoryBefore, start,
     broken: [],
     brokenClasses: new Map(),
     lostDrops: 0,
@@ -286,14 +289,14 @@ function finishCaveRun(attempt: CollectionAttempt, caves: CollectionCaves, first
     caveInReach: (before?.caveInReach ?? false) || receipt.caveInReach,
     passedOverCave: witness.passedOverCave,
     passedOverNearest: witness.passedOverNearest,
-    sameNeed: null,
+    sameNeed: attempt.substitutes.evidence(inventoryGains(attempt.bot, attempt.inventoryBefore, attempt.target.itemNames)),
     runs: [...(before?.runs ?? []), ...(labels.length > 0 ? [receipt] : [])],
   };
 }
 
 /** Every invocation rebuilds its reader and exposure while the attempt retains breaks and finalized receipts. */
 async function runCollection(attempt: CollectionAttempt, context: ActionContext): Promise<CollectBlockResult> {
-  const caves = createCollectionCaves(attempt.bot, attempt.request);
+  const caves = createCollectionCaves(attempt.bot, attempt.request, attempt.substitutes);
   const firstBreak = attempt.broken.length;
   let result: CollectBlockResult;
   try { result = await continueCollection(attempt, context, caves); }
@@ -325,13 +328,18 @@ async function continueCollection(attempt: CollectionAttempt, context: ActionCon
     return finish({ status: "stopped", broken, reason: unknownSelectorStop(bot, request.selector) });
   }
   if (gained() >= request.requested) return finish({ status: "satisfied", broken, reason: null });
-  const movements = collectionMovements(bot, request, target);
+  const reserved = attempt.substitutes.protectedItems;
+  const movements = collectionMovements(bot, request, target, reserved);
   // Preparation and its lava-face budget use the same live material selection.
   // Items counted toward this request are reserved, just as they are for scaffold.
-  const buildingBlocks = () => carriedSolidBlocks(bot).filter((item) => !collectable.has(item.name));
-  const canMine = (block: MinecraftBlock) =>
-    evaluateMineTarget(bot, movements, block, navigation.world, buildingBlocks().reduce((count, item) => count + item.count, 0));
-  const stop = inventoryStop(bot, request, collectable) ?? exactTargetStop(bot, request, target.blockNames, canMine);
+  const buildingBlocks = () => carriedSolidBlocks(bot).filter((item) => !reserved.has(item.name));
+  const canMine = (block: MinecraftBlock) => {
+    const decision = evaluateMineTarget(bot, movements, block, navigation.world, buildingBlocks().reduce((count, item) => count + item.count, 0));
+    if (decision.kind === "mineable" && attempt.substitutes.matches(block)) attempt.substitutes.admit(block);
+    return decision;
+  };
+  const capacityItems = caves?.targetCost.enabled() ? reserved : collectable;
+  const stop = inventoryStop(bot, request, capacityItems) ?? exactTargetStop(bot, request, target.blockNames, canMine);
   if (stop) return finish({ status: "stopped", broken, reason: stop });
 
   let pursued: readonly MineTarget[] = [];
@@ -387,6 +395,8 @@ function mineRequest(
 ): MineRequest {
   const { navigation, request, discarded, target, toolLoss, start, broken, gained } = attempt;
   const exactCell = request.exactTarget ? asVec3(request.exactTarget).floored() : null;
+  const originalMatches = (block: MinecraftBlock) => target.blockNames.has(block.name) &&
+    (block.position == null || withinRange(request, start, block.position));
   return {
     ignoredDropIds: discarded.ignored(),
     route: (options) => navigation.navigate({ ...options, onToolSelected: toolLoss.select }),
@@ -398,8 +408,8 @@ function mineRequest(
     // to mine and water in the bucket.
     cast: target.blockNames.has(CAST_BLOCK) ? useItemAt : null,
     // Under max_distance a block beyond the range is no target (one with no position is a palette entry).
-    matches: (block: MinecraftBlock) =>
-      target.blockNames.has(block.name) && (block.position == null || withinRange(request, start, block.position)),
+    matches: (block) => originalMatches(block) || attempt.substitutes.matches(block),
+    matchesTracked: (block, before) => originalMatches(block) || attempt.substitutes.matchesTracked(block, before),
     canMine: live.canMine,
     matchingStateIds: target.blockStateIds,
     ...(exactCell !== null && { exactTarget: exactCell }),
@@ -414,7 +424,7 @@ function mineRequest(
     signal: live.signal,
     ...(request.onToolLoss === "stop" && { stopSignal: toolLoss.signal }),
     onTargets: live.onTargets,
-    ...(caves && { targetCost: caves.targetCost, onScan: caves.onScan }),
+    ...(caves && { targetCost: caves.targetCost, onScan: caves.onScan, additionalTargets: caves.additionalTargets }),
     onBroken: (position) => recordCollectionBreak(attempt, caves, position),
     onLostDrop: () => { attempt.lostDrops += 1; },
   };
@@ -540,17 +550,7 @@ function toolLostLine(lost: { readonly item: string; readonly class: string; rea
   return `- Tool lost: ${lost.item} (${lost.class}; ${left})`;
 }
 
-/** Present policy and observed source evidence; structured receipts retain each invocation's gear. */
-function caveCollectionLine(caves: CollectCaves): string {
-  if (!caves.weighed) return `Cave caution: not weighed (${caves.notWeighed}).`;
-  const caution = caves.mode === "inherited" ? caves.effectiveCaution : caves.caution;
-  const inherited = caves.mode === "inherited" ? ` inherited from ${caves.boldness}` : "";
-  const nearest = caves.passedOverNearest === null ? "none" : decimal(caves.passedOverNearest.distance);
-  const allCaves = caves.caveInReach && !caves.openInReach ? " Among classified targets, every matching block in range is in a cave." : "";
-  return `Cave caution ${caution}, gear exposure ${caves.exposure}: took ${caves.brokeOpen} open blocks and ${caves.brokeCave} in caves; passed over ${caves.passedOverCave} cave blocks (nearest ${nearest} blocks away).${inherited}${allCaves}`;
-}
-
-export function formatCollectBlockResult(result: CollectBlockResult): string {
+export function formatCollectBlockResult(result: CollectBlockResult, registry?: Bot["registry"]): string {
   const { collected } = result;
   const gains = Object.entries(collected.gainedByItem)
     .sort(([left], [right]) => left.localeCompare(right))
@@ -566,7 +566,7 @@ export function formatCollectBlockResult(result: CollectBlockResult): string {
     ...(brokenAt ? [brokenAt] : []),
     ...(collected.lostDrops ? [`- Expected drops never seen: ${collected.lostDrops}`] : []),
     ...(collected.toolLost ? [toolLostLine(collected.toolLost)] : []),
-    ...(collected.caves ? [caveCollectionLine(collected.caves)] : []),
+    ...(collected.caves ? caveCollectionLines(collected.caves, registry) : []),
     "- Gains by item:",
     gains || "  - None observed",
   ].join("\n");
@@ -585,7 +585,7 @@ export function createCollectBlockAction(
     description: COLLECT_BLOCK_DESCRIPTION,
     inputSchema: collectBlockInputSchema,
     resultSchema: collectBlockResultSchema,
-    formatResult: formatCollectBlockResult,
+    formatResult: (result) => formatCollectBlockResult(result, bot.registry),
     movement: "work",
     execution: { kind: "resumable_task", prepare: (signal) => prepareBotForMovement(bot, navigation, signal) },
     annotations: {

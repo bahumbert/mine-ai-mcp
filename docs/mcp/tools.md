@@ -623,6 +623,19 @@ start. A resumed request rebuilds its reader and gear score. Source labels are
 retained at the observed break, so later roof changes cannot relabel the result;
 unknown sources never count as open. A fresh request starts fresh totals.
 
+While weighing, if every admitted candidate of the requested kind is known to
+be in a cave, collection also searches for blocks whose ordinary drops serve
+the same recipe need. `for_item` limits that need to one recipe result; without
+it, a direct collect considers all interchangeable recipes. `allow_same_need`
+defaults to true; set it to false when the item itself is the goal. Unknown or
+empty candidate sets, an open requested-kind candidate, and disabled weighing
+do not expand the search. Alternatives obey the same range and mining safety
+checks. Their admitted drops count toward inventory gains and stay reserved
+from scaffold and liquid isolation across resumes. `collected.caves.sameNeed`
+names the asked drop, the alternative items actually gained, and `forItem`
+(null when omitted); candidate names alone never populate it. Replan crafting
+with the reported inventory when a substitute is gathered.
+
 Unless `allow_full_inventory` is true, capacity is checked both at admission
 and during collection. Admission asks whether any item the selector could yield
 has room; once a drop is on the ground, the check asks whether that item can
