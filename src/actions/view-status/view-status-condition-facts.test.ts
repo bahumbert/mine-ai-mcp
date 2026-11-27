@@ -111,6 +111,7 @@ test("gearBetter lists the carried gear that beats the worn or held piece, with 
     { bot: liveBot({ carried: { 45: null, 10: { name: "shield" } } }), expected: [{ slot: "off-hand", item: "shield", sourceSlot: 10 }], why: "empty off-hand: the bag shield is the better one, listed once" },
     { bot: liveBot({ carried: { 10: { name: "shield" } } }), expected: [], why: "a shield worn and an equal one carried: not listed" },
     { bot: liveBot({ carried: { 36: { name: "stone_sword" }, 37: { name: "iron_sword" } } }), expected: [{ slot: "hand", item: "iron_sword", sourceSlot: 37 }], why: "the best sword carried but not held is listed for the hand" },
+    { bot: liveBot({ carried: { 45: { name: "iron_sword" } } }), expected: [{ slot: "hand", item: "iron_sword", sourceSlot: 45 }], why: "a sword in the off-hand with the hand empty is the hand's candidate, as equip best would move it" },
     { bot: liveBot(), expected: [], why: "nothing better gives []" },
   ];
   for (const { bot, expected, why } of rows) assert.deepEqual(situationOf(bot, t).gearBetter, expected, why);

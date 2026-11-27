@@ -6,7 +6,7 @@ import { raceSignal, type Position3 } from "../../utils/index.js";
 import { familyIndexOf, hasItemFamily, type FamilyIndex, type ItemFamily } from "../../world/item-families.js";
 import { effectiveMeleeDps } from "../../world/combat-data.js";
 import { handEmptiesWithoutToss } from "../../world/inventory-capacity.js";
-import { compareGear, gearDataFor, meleeCooldownTicks, type GearData } from "../../world/gear-rank.js";
+import { compareGear, gearCandidates, gearDataFor, meleeCooldownTicks, type GearData } from "../../world/gear-rank.js";
 import type { CombatPolicy } from "../policy/combat/contract.js";
 import { permittedCombatItems } from "../policy/combat/permissions.js";
 
@@ -37,9 +37,7 @@ export const MELEE_RANGE = 3;
 
 /** Both hands first, then inventory. Selection reads this list without changing equipment. */
 export function readCombatItems(bot: Pick<Bot, "heldItem" | "inventory">): readonly Item[] {
-  return [bot.heldItem, bot.inventory.slots[OFF_HAND_SLOT], ...bot.inventory.items()].filter(
-    (item): item is Item => !!item,
-  );
+  return gearCandidates(bot);
 }
 
 /** The first carried item of `family` with the best rank (an earlier one wins a tie), or null. */

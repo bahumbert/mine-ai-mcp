@@ -5,7 +5,7 @@ import type { Item as PrismarineItem } from "prismarine-item";
 import type { Recipe as PrismarineRecipe } from "prismarine-recipe";
 import { CRAFTING_STATION } from "../../world/workstations.js";
 import { effectiveMeleeDps } from "../../world/combat-data.js";
-import { armourProtects, beatsOnStats, bestGear, compareGear, gearDataFor, type GearSlot } from "../../world/gear-rank.js";
+import { armourProtects, beatsOnStats, bestGear, compareGear, gearCandidates, gearDataFor, type GearSlot } from "../../world/gear-rank.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { serverTagsOf } from "../../world/server-tags.js";
 import { planCraftingFromInventory } from "../../utils/craft-plan.js";
@@ -25,7 +25,7 @@ export function gearCraftable(bot: Bot, planner: Planner = planCraftingFromInven
   if (cached?.key === key && cached.planner === planner) return cached.result;
   const index = familyIndexOf(bot);
   const data = gearDataFor(bot.version);
-  const best = bestGear(bot, data, bot.inventory.items());
+  const best = bestGear(bot, data, gearCandidates(bot));
   const Item = (require("prismarine-item") as (registry: Bot["registry"]) => typeof PrismarineItem)(bot.registry);
   const Recipe = (require("prismarine-recipe") as (registry: Bot["registry"]) => { Recipe: typeof PrismarineRecipe })(bot.registry).Recipe;
   const recipes = (id: number) => Recipe.find(id, null);

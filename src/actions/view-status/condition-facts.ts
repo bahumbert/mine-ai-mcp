@@ -8,7 +8,7 @@ import { respawnPoint, wornArmour } from "../../runtime/respawn-point.js";
 import { combatReadout } from "../../survival/weapons/equipment.js";
 import { armourPoints } from "../../world/armour-points.js";
 import { gearExposure } from "../../world/gear-exposure.js";
-import { bestGear, gearDataFor, type GearSlot } from "../../world/gear-rank.js";
+import { bestGear, gearCandidates, gearDataFor, type GearSlot } from "../../world/gear-rank.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { lightAt } from "../../world/light.js";
 import { ARMOUR_CLASSES, equipmentClass } from "../../world/tool-tiers.js";
@@ -52,7 +52,7 @@ export function observeConditionFacts(bot: Bot): ConditionFacts {
 
 /** Each slot whose best gear (gear-rank, from the carried stacks) is not what it holds now: the item and its window slot. */
 function gearBetterThanWorn(bot: Bot): ConditionFacts["gearBetter"] {
-  const best = bestGear(bot, gearDataFor(bot.version), bot.inventory.items());
+  const best = bestGear(bot, gearDataFor(bot.version), gearCandidates(bot));
   return GEAR_SLOTS.flatMap((slot) => {
     const entry = best[slot];
     return entry.better && entry.item !== null ? [{ slot, item: entry.item.name, sourceSlot: entry.sourceSlot }] : [];

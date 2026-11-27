@@ -37,6 +37,11 @@ test("craftable gear beats the slot on its stats, not on wear", () => {
   assert.equal(gearCraftable(bot).some(({ slot }) => slot === "hand" || slot === "torso"), false);
 });
 
+test("an iron sword in the off-hand is the hand's best: no craft for the hand while 2 iron and a stick are carried", () => {
+  const { bot } = createFakeBot({ slots: { 45: { name: "iron_sword" } }, carried: { iron_ingot: 2, stick: 1, crafting_table: 1 } });
+  assert.equal(gearCraftable(bot).some((entry) => entry.slot === "hand"), false);
+});
+
 test("a worn diamond chestplate gives no torso entry from iron", () => {
   const { bot } = createFakeBot({ slots: { 6: { name: "diamond_chestplate" } }, carried: { iron_ingot: 9 } });
   assert.equal(gearCraftable(bot).some((entry) => entry.slot === "torso"), false);

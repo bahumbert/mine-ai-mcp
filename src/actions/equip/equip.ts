@@ -6,8 +6,7 @@ import type { ObserveRequest } from "../../session/request.js";
 import { raceSignal } from "../../utils/index.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { itemVariantKey } from "../../world/item-variant.js";
-import { bestGear, gearDataFor } from "../../world/gear-rank.js";
-import { readCombatItems } from "../../survival/weapons/equipment.js";
+import { bestGear, gearCandidates, gearDataFor } from "../../world/gear-rank.js";
 import {
   equipAnnotations,
   equipOutcomes,
@@ -135,7 +134,7 @@ interface EquipProgress {
 
 /** Resolve the best carried copies once, in wearing order, before any swap can move them. */
 function resolveBest(bot: Bot, progress: EquipProgress): readonly RequestedEquip[] {
-  const best = bestGear(bot, gearDataFor(bot.version), readCombatItems(bot));
+  const best = bestGear(bot, gearDataFor(bot.version), gearCandidates(bot));
   const destinations: readonly EquipmentDestination[] = ["head", "torso", "legs", "feet", "off-hand", "hand"];
   const requested: RequestedEquip[] = [];
   for (const destination of destinations) {
