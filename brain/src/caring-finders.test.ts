@@ -108,7 +108,7 @@ test("gearBetter entries fire armour_unworn with the equip best text, off-hand i
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearBetter: withHand } }, "armour_unworn")[0]?.text, `you carry better gear than you wear: leather_helmet: {"skill":"equip","best":true} wears it all`);
 });
 
-test("gearBetter hints every armour slot and the off-hand, five entries, none dropped", () => {
+test("gearBetter names at most four items, the first four in list order (five entries, the off-hand fifth)", () => {
   const five = [
     { slot: "head" as const, item: "iron_helmet", sourceSlot: 1 },
     { slot: "torso" as const, item: "iron_chestplate", sourceSlot: 2 },
@@ -116,7 +116,19 @@ test("gearBetter hints every armour slot and the off-hand, five entries, none dr
     { slot: "feet" as const, item: "iron_boots", sourceSlot: 4 },
     { slot: "off-hand" as const, item: "shield", sourceSlot: 5 },
   ];
-  assert.equal(need({ ...facts(), snapshot: { ...snapshotWith([]), gearBetter: five } }, "armour_unworn")[0]?.text, `you carry better gear than you wear: iron_helmet, iron_chestplate, iron_leggings, iron_boots, shield: {"skill":"equip","best":true} wears it all`);
+  assert.equal(need({ ...facts(), snapshot: { ...snapshotWith([]), gearBetter: five } }, "armour_unworn")[0]?.text, `you carry better gear than you wear: iron_helmet, iron_chestplate, iron_leggings, iron_boots: {"skill":"equip","best":true} wears it all`);
+});
+
+test("gearBetter drops the hand entry before the four-item cap, so a hand entry first still leaves four names", () => {
+  const handFirst = [
+    { slot: "hand" as const, item: "iron_sword", sourceSlot: 0 },
+    { slot: "head" as const, item: "iron_helmet", sourceSlot: 1 },
+    { slot: "torso" as const, item: "iron_chestplate", sourceSlot: 2 },
+    { slot: "legs" as const, item: "iron_leggings", sourceSlot: 3 },
+    { slot: "feet" as const, item: "iron_boots", sourceSlot: 4 },
+    { slot: "off-hand" as const, item: "shield", sourceSlot: 5 },
+  ];
+  assert.equal(need({ ...facts(), snapshot: { ...snapshotWith([]), gearBetter: handFirst } }, "armour_unworn")[0]?.text, `you carry better gear than you wear: iron_helmet, iron_chestplate, iron_leggings, iron_boots: {"skill":"equip","best":true} wears it all`);
 });
 
 test("gearCraftable fires gear_craftable 0.6 by day, 0.8 at night", () => {

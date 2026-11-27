@@ -72,7 +72,7 @@ const food: CaringFinder = ({ snapshot }) => {
 
 /** Carried armour for known empty worn slots, or better gear the bot wears less well (the off-hand included; the hand is the weapon's). */
 const armour: CaringFinder = ({ snapshot }) => {
-  const better = (snapshot.gearBetter ?? []).filter((entry) => entry.slot !== "hand");
+  const better = (snapshot.gearBetter ?? []).filter((entry) => entry.slot !== "hand").slice(0, 4);
   if (better.length) return [{ kind: "armour_unworn", urgency: URGENCY.armourUnworn, basic: false, text: `you carry better gear than you wear: ${better.map((entry) => entry.item).join(", ")}: {"skill":"equip","best":true} wears it all` }];
   const pieces = snapshot.armour?.carried.filter((piece) => piece.slot !== undefined && snapshot.armour?.worn.some((worn) => worn.slot === piece.slot && worn.item === null)).slice(0, 4) ?? [];
   if (!pieces.length) return [];
