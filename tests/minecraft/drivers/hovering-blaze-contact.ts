@@ -13,10 +13,15 @@ import { arenaPoint } from "../arena/params.ts";
 import type { ScenarioCall, ScenarioContext } from "../scenario.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
+/** Server ticks the probe blaze may take to appear after its summon (a time packet's margin and the spawn packet). */
 const APPEAR_TICKS = 200;
+/** The probe is found at its summon within this many blocks of the summon point (`params.blaze`), not of the bot. */
 const SUMMON_NEAR_BLOCKS = 8;
+/** The hunt walks the bot off during its hold (up to 13 blocks in a trial, unverified): the probe is tracked to this driver's 32-block bound (the hunt has no search radius: `hunt-mob.ts:359`). */
 const TRACK_BLOCKS = 32;
+/** Server ticks asked for each one-block descent step after the release (waitServerTicks pads it to a 40-tick age threshold; the wait can end earlier on settle or a probe ending). */
 const DESCENT_STEP_TICKS = 5;
+/** A probe above the bot's feet by more than this is held above the bot, not on its level (the fixture's blaze hovers 5 above). */
 const ABOVE_BLOCKS = 3;
 const ACTION = "collect_mob_drop";
 
@@ -89,6 +94,8 @@ async function releaseProbe(context: ScenarioContext, params: Parameters, probe:
   if (probe.position.y <= bot.entity.position.y + ABOVE_BLOCKS || probe.position.distanceTo(bot.entity.position) >= TRACK_BLOCKS)
     return { heldTicks, settledBeforeRelease, status: "probe_left", clock: held };
   bot.chat(`/data merge entity ${probe.uuid} {NoGravity:0b}`);
+  // The release alone left the NoAI blaze at its summon height in the green runs (5.1 blocks at the trial's end, unverified): the
+  // driver lowers it one block per step to the bot's feet. A step is one waitServerTicks of 5 (a 40-tick age threshold with its margin; it can end earlier).
   for (let y = params.blaze[1] - 1; y >= Math.floor(bot.entity.position.y) && !hunt.settled() && !watch.ended(); y--) {
     bot.chat(`/tp ${probe.uuid} ${params.blaze[0]} ${y} ${params.blaze[2]}`);
     const step = await waitServerTicks(bot, DESCENT_STEP_TICKS, { signal, until: () => hunt.settled() || watch.ended() });
