@@ -181,6 +181,8 @@ function crowdedSnapshotAndAreas() {
       worn: ["head", "torso", "legs", "feet"].map((slot, index) => ({ slot, item: item(index) })),
       carried: Array.from({ length: 12 }, (_, index) => ({ item: item(index), count: 2 })),
     },
+    gearBetter: ["head", "torso", "legs", "feet", "off-hand"].map((slot, index) => ({ slot: slot as "head" | "torso" | "legs" | "feet" | "off-hand", item: item(index), sourceSlot: index })),
+    gearCraftable: (["head", "torso", "legs", "feet", "off-hand", "hand"] as const).map((slot, index) => ({ slot, item: item(index), table: true })),
     combat: { melee: item(0), bow: item(1), arrows: 128, shield: item(2) },
     clock: { phase: "day", minutesUntilChange: 4.2 },
     light: { sky: 0, block: 0, openSkyAbove: 85 },

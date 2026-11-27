@@ -30,6 +30,17 @@ test("Ayla's unworn iron set", () => {
   assert.ok(conditionLine(snapshot({ armour: { worn, carried: items.map((item) => ({ item, count: 1 })) } }), []).includes(`armour: none worn; carried, not worn: ${items.join(", ")};`));
 });
 
+test("better carried armour and off-hand gear are marked, while old readouts stay unchanged", () => {
+  const facts = { armour: { worn, carried: [{ item: "iron_chestplate", count: 1 }] }, combat: { melee: null, bow: null, arrows: 0, shield: null } };
+  const old = conditionLine(snapshot(facts), []);
+  assert.ok(old.includes("carried, not worn: iron_chestplate;"));
+  assert.ok(!old.includes("(better"));
+  const gearBetter = [{ slot: "torso" as const, item: "iron_chestplate", sourceSlot: 12 }, { slot: "off-hand" as const, item: "shield", sourceSlot: 13 }];
+  const line = conditionLine(snapshot({ ...facts, gearBetter }), []);
+  assert.ok(line.includes("carried, not worn: iron_chestplate (better)"));
+  assert.ok(line.includes("shield in the bag (better than the off-hand)"));
+});
+
 test("carried armour past 4 says how many more", () => {
   const carried = Array.from({ length: 12 }, (_, index) => ({ item: `piece_${index}`, count: index === 0 ? 2 : 1 }));
   assert.match(conditionLine(snapshot({ armour: { worn, carried } }), []), /carried, not worn: 2 piece_0, piece_1, piece_2, piece_3, and 8 more;/u);

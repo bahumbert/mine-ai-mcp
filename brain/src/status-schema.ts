@@ -2,6 +2,7 @@
 import { z } from "zod";
 
 export const positionSchema = z.object({ x: z.number(), y: z.number(), z: z.number() });
+const gearSlot = z.enum(["hand", "off-hand", "head", "torso", "legs", "feet"]);
 
 export const viewStatusSchema = z.object({
   result: z.object({
@@ -22,6 +23,8 @@ export const viewStatusSchema = z.object({
       }),
       armourWorn: z.array(z.object({ slot: z.string(), item: z.string().nullable() })).nullable().optional(),
       armourCarried: z.array(z.object({ item: z.string(), count: z.number(), slot: z.string().optional() })).nullable().optional(),
+      gearBetter: z.array(z.strictObject({ slot: gearSlot, item: z.string(), sourceSlot: z.number().int().nullable() })).optional(),
+      gearCraftable: z.array(z.strictObject({ slot: gearSlot, item: z.string(), table: z.boolean() })).optional(),
       light: z.object({ sky: z.number().nullable(), block: z.number().nullable(), openSkyAbove: z.number().nullable() }).nullable().optional(),
       combat: z.object({ melee: z.string().nullable(), bow: z.string().nullable(), arrows: z.number(), shield: z.string().nullable(), exposure: z.number().optional(), rangedItems: z.object({ bow: z.string().nullable(), arrow: z.string().nullable() }).optional() }).nullable().optional(),
       respawn: z.object({ kind: z.enum(["bed", "world_spawn", "last_wake"]), position: positionSchema, distance: z.number().nullable() }).nullable().optional(),

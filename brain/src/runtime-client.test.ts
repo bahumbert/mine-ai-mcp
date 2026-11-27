@@ -396,6 +396,22 @@ test("status rejects a non-string carried armour slot", async () => {
   await assert.rejects(McpBotRuntime.over(client).status());
 });
 
+test("status carries gear readouts and rejects malformed entries", async () => {
+  const gearBetter = [{ slot: "torso", item: "iron_chestplate", sourceSlot: 12 }];
+  const gearCraftable = [{ slot: "hand", item: "iron_sword", table: false }];
+  const current = await McpBotRuntime.over(statusClient({ gearBetter, gearCraftable })).status();
+  assert.deepEqual(current.gearBetter, gearBetter);
+  assert.deepEqual(current.gearCraftable, gearCraftable);
+  const old = await McpBotRuntime.over(statusClient({})).status();
+  assert.equal("gearBetter" in old, false);
+  assert.equal("gearCraftable" in old, false);
+  const unknownSlot = [{ ...gearBetter[0], sourceSlot: null }];
+  assert.deepEqual((await McpBotRuntime.over(statusClient({ gearBetter: unknownSlot })).status()).gearBetter, unknownSlot);
+  await assert.rejects(McpBotRuntime.over(statusClient({ gearBetter: [{ ...gearBetter[0], sourceSlot: 12.5 }] })).status());
+  await assert.rejects(McpBotRuntime.over(statusClient({ gearBetter: [{ ...gearBetter[0], sourceSlot: "12" }] })).status());
+  await assert.rejects(McpBotRuntime.over(statusClient({ gearCraftable: [{ ...gearCraftable[0], table: "no" }] })).status());
+});
+
 test("status preserves ranged item names and nullable members alongside exposure", async () => {
   for (const rangedItems of [{ bow: "bow", arrow: null }, { bow: null, arrow: "arrow" }, { bow: null, arrow: null }, { bow: "bow", arrow: "arrow" }]) {
     const combat = { melee: null, bow: null, arrows: 0, shield: null, exposure: 0.53, rangedItems };

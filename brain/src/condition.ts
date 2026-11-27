@@ -42,16 +42,18 @@ function armourSegments(snapshot: BotSnapshot): string[] {
   const points = typeof snapshot.armourPoints === "number" ? `${snapshot.armourPoints} points${(snapshot.armourToughness ?? 0) > 0 ? `, toughness ${snapshot.armourToughness}` : ""} ` : "";
   const slots = worn.slice(0, 4);
   const armour = slots.every((entry) => entry.item === null) ? "armour: none worn" : `armour ${points}worn: ${slots.map(({ slot, item }) => `${slot} ${item ?? "none"}`).join(", ")}`;
-  const items = carried.slice(0, 4).map(({ item, count }) => count > 1 ? `${count} ${item}` : item);
+  const items = carried.slice(0, 4).map(({ item, count }) => `${count > 1 ? `${count} ` : ""}${item}${snapshot.gearBetter?.some((entry) => entry.item === item && entry.slot !== "hand" && entry.slot !== "off-hand") ? " (better)" : ""}`);
   if (carried.length > 4) items.push(`and ${carried.length - 4} more`);
   return items.length === 0 ? [armour] : [armour, `carried, not worn: ${items.join(", ")}`];
 }
 
 /** What the fight reflex can take by itself, as the runtime reports it. */
-function combatSegment(combat: NonNullable<BotSnapshot["combat"]>): string {
+function combatSegment(combat: NonNullable<BotSnapshot["combat"]>, gearBetter: BotSnapshot["gearBetter"]): string {
   const items = [combat.melee ?? "bare hands"];
   if (combat.bow !== null) items.push(combat.arrows > 0 ? `${combat.bow} with ${combat.arrows} arrows` : `${combat.bow} (no arrows: not used)`);
   if (combat.shield !== null) items.push(combat.shield);
+  const offHand = gearBetter?.find((entry) => entry.slot === "off-hand");
+  if (offHand !== undefined) items.push(`${offHand.item} in the bag (better than the off-hand)`);
   return `your fight reflex uses by itself: ${items.join(", ")}`;
 }
 
@@ -85,7 +87,7 @@ export function conditionLine(snapshot: BotSnapshot, places: readonly KnownPlace
   const segments = [`health ${decimal(snapshot.health)}/20, food ${snapshot.food}/20${saturation}, ${food > 0 ? `carried food ${food} points` : "no food carried"}`];
   if (snapshot.burn != null) segments.push(`burning: about ${Math.round(snapshot.burn.ticks / 20)} s left (~${snapshot.burn.hp} hp)`);
   segments.push(...armourSegments(snapshot));
-  if (snapshot.combat !== undefined) segments.push(combatSegment(snapshot.combat));
+  if (snapshot.combat !== undefined) segments.push(combatSegment(snapshot.combat, snapshot.gearBetter));
   if (snapshot.clock?.phase != null && snapshot.clock.minutesUntilChange !== null) segments.push(`it is ${snapshot.clock.phase} now, ${snapshot.clock.phase === "day" ? "night" : "day"} comes in ${snapshot.clock.minutesUntilChange.toFixed(1)} min`);
   segments.push(...lightSegments(snapshot), homeOf(places, snapshot));
   if (snapshot.respawn != null) {

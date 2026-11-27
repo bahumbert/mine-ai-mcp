@@ -8,6 +8,8 @@ import { exploredChunksSql, nearestLandSql, ownContainersSql, seenAtSql, seenPla
 import type { CarriedStack } from "./carried-stack.ts";
 import type { LastDeath } from "./last-death.ts";
 import { snapshotOf } from "./status-snapshot.ts";
+import type { NearbyMob } from "./status-snapshot.ts";
+export type { NearbyMob } from "./status-snapshot.ts";
 import { positionSchema, viewStatusSchema } from "./status-schema.ts";
 
 export interface Position {
@@ -54,15 +56,6 @@ export interface CarriedFood {
   readonly saturation: number;
 }
 
-/** A loaded mob species: whether the game files it as hostile, how many are loaded, how far the nearest is. */
-export interface NearbyMob {
-  readonly name: string;
-  readonly hostile: boolean;
-  readonly count: number;
-  readonly distance: number;
-  /** Where the nearest one stands, when the runtime said. */
-  readonly position?: Position;
-}
 
 /** The slice of `view_status` the brain reasons about. */
 export interface BotSnapshot {
@@ -79,6 +72,8 @@ export interface BotSnapshot {
     readonly worn: readonly { readonly slot: string; readonly item: string | null }[];
     readonly carried: readonly { readonly item: string; readonly count: number; readonly slot?: string }[];
   };
+  readonly gearBetter?: readonly { readonly slot: "hand" | "off-hand" | "head" | "torso" | "legs" | "feet"; readonly item: string; readonly sourceSlot: number | null }[];
+  readonly gearCraftable?: readonly { readonly slot: "hand" | "off-hand" | "head" | "torso" | "legs" | "feet"; readonly item: string; readonly table: boolean }[];
   readonly light?: { readonly sky: number | null; readonly block: number | null; readonly openSkyAbove: number | null };
   readonly combat?: { readonly melee: string | null; readonly bow: string | null; readonly arrows: number; readonly shield: string | null; readonly exposure?: number; readonly rangedItems?: { readonly bow: string | null; readonly arrow: string | null } };
   readonly respawn?: { readonly kind: "bed" | "world_spawn" | "last_wake"; readonly position: Position; readonly distance: number | null } | null;
