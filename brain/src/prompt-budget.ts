@@ -10,14 +10,8 @@ import type { MindTier } from "./brain-log.ts";
 /** First-turn prompt tokens a tier may use (spec D1, open choice 1). */
 export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   chat: 6000,
-  // Plan 2026-11-08-p4-06d-combat-stance-a1 Task 2b, master decision 2026-11-27:
-  // raise 6400 to 6470 for the measured 68-token deficit (6318 floor vs 6250 available).
-  // Plan 2026-11-08-p4-06d-combat-stance-a1 Task 3, master decision 2026-11-27:
-  // raise 6470 to 6580 for the measured deficit 107 (stance worst 6577 at floor).
-  // Plan 2026-11-08-p4-06d-combat-stance-a1 Task 3, master decision 2026-11-27:
-  // raise 6580 to 6880 for the measured deficit 294 against the room (stance worst 6724 fits the room 6730).
-  // Plan 2026-11-27-p4-level3-review-fixes-part2 Task S3, master decision 2026-11-27:
-  // raise 6880 to 7050 for the measured deficit 161 (combined worst work case 6891 against the room 6730).
+  // 6400 -> 7050 for the stance skill and condition (measured worst 6891, room 6900 after the 150 of P4-13);
+  // the story of each raise is in `.agent/knowledge/facts/prompts.md`.
   work: 7050,
   // Plan 2026-11-08-p4-06d-combat-stance-a1 Task 3, master decision 2026-11-27:
   // raise 6000 to 6050 for the measured deficit 40 against the room (stance worst 5740 fits the room 5750).

@@ -157,10 +157,26 @@ test("the worst goal prompt with a stance fits the goal room at floor", () => {
   assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
 });
 
+/** Six persona stances of 24-character names, each with the four facts `stanceUsage` prints (actions.ts:184-192). */
+function sixMaximalStances() {
+  return Object.fromEntries(Array.from({ length: 6 }, (_, index) => [filler(24, `own-${index}`), { engagement: "defend_only", engage_min_health: 16, critical_health: 12, recover_to_health: 20, prefer_ranged: true }]));
+}
+
 test("six maximal persona stances keep the work prompt within the work room at floor", () => {
-  const combatStances = Object.fromEntries(Array.from({ length: 6 }, (_, index) => [filler(24, `own-${index}`), { engagement: "defend_only", engage_min_health: 16, critical_health: 12, prefer_ranged: true }]));
-  const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances }) };
+  const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }) };
+  const system = workSystemPrompt(input.persona, true);
+  for (const name of Object.keys(input.persona.combatStances ?? {})) {
+    assert.ok(system.includes(`${name} = pursue 16+, cover below 12, heal to 20, bow with arrows, else up close`), `${name} prints its four facts`);
+  }
+  const fitted = fitPrompt(system, workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+});
+
+test("the combined work case (six maximal stances, the worst stance view and its situation) fits the work room at floor", () => {
+  const view = stanceWorst(true);
+  const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }), combatStance: view, situation: situationWorst(view) };
   const fitted = fitPrompt(workSystemPrompt(input.persona, true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.match(fitted.text, /combat stance /u);
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
 });
 

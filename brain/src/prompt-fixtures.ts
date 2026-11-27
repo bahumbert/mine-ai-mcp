@@ -25,7 +25,7 @@ export function stanceWorst(unknownLast = false): CombatStanceView {
   }));
   return {
     name: filler(24, "stance-0"), inForce: false, refused: filler(120, "refusal"),
-    configured: { engagement: "defend_only", engage_min_health: 16, critical_health: 12, prefer_ranged: true },
+    configured: { engagement: "defend_only", engage_min_health: 16, critical_health: 12, recover_to_health: 20, prefer_ranged: true },
     fights: summariseFights(records, (revision) => stances[revision] ?? null), prefersRanged: true,
   };
 }
