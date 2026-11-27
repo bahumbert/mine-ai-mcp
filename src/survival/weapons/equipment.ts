@@ -5,6 +5,7 @@ import type { Item } from "prismarine-item";
 import { raceSignal, type Position3 } from "../../utils/index.js";
 import { familyIndexOf, hasItemFamily, type FamilyIndex, type ItemFamily } from "../../world/item-families.js";
 import { effectiveMeleeDps } from "../../world/combat-data.js";
+import { handEmptiesWithoutToss } from "../../world/inventory-capacity.js";
 import { compareGear, gearDataFor, meleeCooldownTicks, type GearData } from "../../world/gear-rank.js";
 import type { CombatPolicy } from "../policy/combat/contract.js";
 import { permittedCombatItems } from "../policy/combat/permissions.js";
@@ -164,7 +165,8 @@ export async function equipCombatLoadout(bot: Bot, loadout: CombatLoadout, signa
   signal?.throwIfAborted();
   if (loadout.weapon) {
     if (bot.heldItem?.name !== loadout.weapon.name) await raceSignal(bot.equip(loadout.weapon, "hand"), signal);
-  } else if (bot.heldItem) {
+  } else if (bot.heldItem && handEmptiesWithoutToss(bot)) {
+    // A full bag would toss the held stack: a low tool then stays in hand (B2).
     await raceSignal(bot.unequip("hand"), signal);
   }
 }

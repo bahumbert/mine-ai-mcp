@@ -203,6 +203,81 @@ for (const { name, carried, weapon, cooldownTicks } of [
   if (name === "a stone pickaxe alone is a weapon") assert.equal(carriesCombatWeapon(bot), true);
 });
 
+/** Slots 9-44 (the main inventory and the hotbar) hold dirt, except the names given: null leaves a slot empty. */
+function bagWith(named: Record<number, string | null>): Record<number, { name: string } | null> {
+  const slots: Record<number, { name: string } | null> = {};
+  for (let slot = 9; slot <= 44; slot++) slots[slot] = { name: "dirt" };
+  for (const [slot, name] of Object.entries(named)) slots[Number(slot)] = name === null ? null : { name };
+  return slots;
+}
+
+/** The names of the player window's slots 9-45 (the main inventory, the hotbar, the off-hand), null where empty. */
+function playerSlotNames(bot: { inventory: { slots: readonly ({ name: string } | null | undefined)[] } }): (string | null)[] {
+  return Array.from({ length: 37 }, (_, index) => bot.inventory.slots[index + 9]?.name ?? null);
+}
+
+/** Item entities on the ground: a dropped stack is one. */
+function droppedItems(bot: { entities: Record<number, { name?: string }> }): number {
+  return Object.values(bot.entities).filter((entity) => entity.name === "item").length;
+}
+
+test("a full bag keeps a held stone hoe in hand: an empty hand would toss it (s3 B2)", async () => {
+  const { bot } = createFakeBot({ slots: bagWith({ 36: "stone_hoe" }) });
+  const before = playerSlotNames(bot);
+  const unequip = mock.method(bot, "unequip");
+  const tossed = mock.method(bot, "tossStack");
+  await equipCombatLoadout(bot, selectMeleeLoadout(familyIndexOf(bot), readCombatItems(bot), gearDataFor(bot.version)));
+  assert.equal(bot.heldItem?.name, "stone_hoe");
+  assert.deepEqual(playerSlotNames(bot), before, "the bag, the hotbar and the off-hand are unchanged");
+  assert.equal(droppedItems(bot), 0, "no item entity on the ground");
+  assert.equal(unequip.mock.callCount(), 0, "no unequip of the hand");
+  assert.equal(tossed.mock.callCount(), 0, "no dropped stack");
+});
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`one empty main slot: the hand empties and the stone hoe sits in slot 20 at ${ticksPerSecond} tps (s3 B2)`, async () => {
+    const { bot, clock, server } = createFakeBot({ slots: bagWith({ 36: "stone_hoe", 20: null }), server: { ticksPerSecond } });
+    const tossed = mock.method(bot, "tossStack");
+    const startTick = server.gameTime;
+    await clock.settle(equipCombatLoadout(bot, selectMeleeLoadout(familyIndexOf(bot), readCombatItems(bot), gearDataFor(bot.version))), 5_000);
+    // The fake answers the click at the server's next tick: wait the 40-tick bound of a window answer, in server ticks.
+    await clock.advance((40 * 1_000) / ticksPerSecond);
+    assert.ok(server.gameTime - startTick >= 40, `the server ran ${server.gameTime - startTick} ticks at ${ticksPerSecond} tps`);
+    assert.equal(bot.heldItem, null);
+    assert.equal(bot.inventory.slots[20]?.name, "stone_hoe");
+    assert.equal(droppedItems(bot), 0, "no item entity on the ground");
+    assert.equal(tossed.mock.callCount(), 0, "the hoe is put away, not dropped");
+  });
+}
+
+test("a stopped server and an abort mid-equip leave the stone hoe in hand or in slot 20, never on the ground (s3 B2)", async () => {
+  const { bot, clock, server } = createFakeBot({ slots: bagWith({ 36: "stone_hoe", 20: null }) });
+  const unequip = mock.method(bot, "unequip");
+  const tossed = mock.method(bot, "tossStack");
+  server.stop();
+  const owner = new AbortController();
+  const equip = equipCombatLoadout(bot, selectMeleeLoadout(familyIndexOf(bot), readCombatItems(bot), gearDataFor(bot.version)), owner.signal);
+  // The stopped server answers nothing for a second of clock; the click branch has started by then.
+  await clock.advance(1_000);
+  assert.equal(unequip.mock.callCount(), 1, "the click branch started before the abort");
+  owner.abort();
+  await clock.settle(equip.then(() => undefined, () => undefined), 5_000);
+  const kept = bot.heldItem?.name === "stone_hoe" || bot.inventory.slots[20]?.name === "stone_hoe";
+  assert.ok(kept, "the stone hoe is in hand or in slot 20");
+  assert.equal(droppedItems(bot), 0, "no item entity on the ground");
+  assert.equal(tossed.mock.callCount(), 0);
+});
+
+// The kept state is the full-bag test's: a stone hoe held, nothing selected. This bag is that bag after one dirt stack is
+// removed (slot 10) and a stone sword is in the bag (slot 9): the next selection picks the sword and the equip takes it.
+test("the next action from a kept hoe on a full bag: a stone sword in the bag is equipped (s3 B2 new end state)", async () => {
+  const { bot } = createFakeBot({ slots: bagWith({ 36: "stone_hoe", 9: "stone_sword", 10: null }) });
+  const loadout = selectMeleeLoadout(familyIndexOf(bot), readCombatItems(bot), gearDataFor(bot.version));
+  assert.equal(loadout.weapon?.name, "stone_sword");
+  await equipCombatLoadout(bot, loadout);
+  assert.equal(bot.heldItem?.name, "stone_sword");
+});
+
 test("combatReadout gives the reflex's melee, a bow without arrows, the arrow count and the shield", () => {
   const empty = combatReadout(createFakeBot({ carried: { iron_sword: 1, bow: 1, shield: 1 } }).bot);
   assert.deepEqual(empty, { melee: "iron_sword", bow: "bow", arrows: 0, shield: "shield" }, "a bow with no arrows is still reported, with 0 arrows");
