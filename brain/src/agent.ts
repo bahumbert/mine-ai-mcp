@@ -10,7 +10,8 @@ import { MAX_ERROR_WAIT_MS, modelRetryDelay } from "./model-wait.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
 import { sameWords, type ChatLine, type Mind, type Objective, type WorkDecision } from "./mind.ts";
 import type { Persona } from "./persona.ts";
-import type { BotRuntime, BotSnapshot, PlayerMessage } from "./runtime-client.ts";
+import { readStartupFights, type BotRuntime, type BotSnapshot, type PlayerMessage } from "./runtime-client.ts";
+import { summariseFights } from "./fight-record.ts";
 import { TillFacts } from "./farming/site.ts";
 import { loopVerdict } from "./step-loop-rules.ts";
 import { WhoWasNamed } from "./who-was-named.ts";
@@ -117,7 +118,7 @@ export class Agent {
     this.memory = new AgentMemory(options, this.body);
     this.stanceKeeper = new StanceKeeper({ runtime: options.runtime, stances: stancesOf(options.persona), log: options.log,
       journal: (entry) => { options.journal?.(entry); if (entry.by === "model") void this.publishCombatStance(); },
-      note: async (name) => { this.memory.noteCombatStance(name); },
+      note: async (name) => { this.memory.noteCombatStance(name); }, fights: () => summariseFights(options.runtime.recentFights(), (revision) => this.stanceKeeper.stanceAt(revision)),
     }, options.persona.settings.combatStance);
     this.narration = new AgentNarration({ options, stack: this.stack, history: this.history, runSignal: () => this.runSignal, speak: (line, whisperTo) => this.speak(line, undefined, undefined, whisperTo) });
     this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), runSignal: () => this.runSignal, wake: () => this.wake?.(), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); } });
@@ -189,7 +190,7 @@ export class Agent {
     const { persona } = this.options;
     this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: persona.preferences ?? null });
     // The runtime keeps chat from before this brain started; answering it now would be confusing.
-    await this.options.runtime.readMessages();
+    await readStartupFights(this.options.runtime, persona.username, this.options.log);
     await this.memory.recallMemory();
     if (this.memory.combatStance !== null && !this.stanceKeeper.setStart(this.memory.combatStance)) this.options.log(`remembered combat stance ${JSON.stringify(this.memory.combatStance)} is not one of its stances; starts with ${this.stanceKeeper.chosen}`);
     await this.memory.rotateActivityNotes();

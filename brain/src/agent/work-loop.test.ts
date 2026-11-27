@@ -30,6 +30,22 @@ function stanceRuntime(): FakeRuntime {
   return runtime;
 }
 
+test("startup keeps streamed fights and continues when fight history query fails", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = stanceRuntime();
+  const read = runtime.readMessages.bind(runtime);
+  runtime.readMessages = async () => { runtime.fights = [{ at: "2026-01-01", response: "fight", outcome: "target_died", threats: [], healthBefore: 20, healthAfter: 18, policyRevision: null, killedTargetIds: [] }]; return read(); };
+  runtime.loadFights = async () => { throw new Error("query unavailable"); };
+  const logs: string[] = [];
+  const h = clockedJournaledAgent(clock, runtime, {}, { log: (line) => logs.push(line) });
+  try {
+    await untilInSlices(clock, () => logs.some((line) => line.startsWith("listening as")));
+    assert.ok(logs.some((line) => line.includes("query unavailable")));
+    assert.equal(h.agent["stanceKeeper"].view(await runtime.status()).fights, "last 1 fights: other stance won 1, lost 2 health");
+  } finally { await h.stop(); }
+});
+
 test("work input, skill context and record baseline use the snapshot returned by settings", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

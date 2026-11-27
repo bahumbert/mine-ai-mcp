@@ -11,6 +11,30 @@ import { stanceErrorKind } from "./combat-policy.ts";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 
+test("fight history merges paged events with startup rows without losing chat", async () => {
+  const encounter = { response: "fight", outcome: "target_died", threats: [], healthBefore: 20, healthAfter: 18 };
+  const event = (n: number) => ({ type: n === 9 ? "survival_outcome" : "hostile_encounter", observedAt: `2026-01-01T00:00:0${n}Z`, payload: n === 9 ? { kind: "outcome", source: "hostile_reflex", evidence: { outcome: encounter } } : encounter });
+  const message = (text: string, direction: "incoming" | "outgoing" = "incoming") => ({ type: "player_message", payload: { username: "Alex", channel: "chat", direction, message: text, addressed: true } });
+  let page = 0;
+  let failQuery = false;
+  const client: ToolClient = { close: async () => {}, callTool: async (input) => {
+    if (input.name === "query_bot_data" && failQuery) throw new Error("query unavailable");
+    const data = input.name === "read_recent_events"
+      ? { result: page++ === 0 ? { events: [event(1), event(2), event(3), event(4), event(5), message("hi"), message("sent", "outgoing")], remainingEventCount: 1 } : { events: [event(6), event(7), event(8), event(9), message("later"), { type: "hostile_encounter", payload: encounter }, { type: "other", observedAt: "bad", payload: encounter }], remainingEventCount: 0 } }
+      : { result: { status: "succeeded", query: { rows: [...[event(8), event(7), event(6), event(5), event(4), event(3), event(2), event(1)].map((e) => [e.type, e.observedAt, JSON.stringify(e.payload)]), ["hostile_encounter", null, "{}"], ["hostile_encounter", "2026-01-10", "bad json"], ["other", "2026-01-11", "{}"]] } } };
+    return { structuredContent: { response: { format: "json", data } } };
+  } };
+  const runtime = McpBotRuntime.over(client);
+  assert.deepEqual((await runtime.readMessages()).map((entry) => entry.message), ["hi", "later"]);
+  assert.deepEqual(runtime.recentFights().map((fight) => fight.at), [2, 3, 4, 5, 6, 7, 8, 9].map((n) => event(n).observedAt));
+  await runtime.loadFights("Alex");
+  await runtime.loadFights("Alex");
+  assert.deepEqual(runtime.recentFights().map((fight) => fight.at), [2, 3, 4, 5, 6, 7, 8, 9].map((n) => event(n).observedAt));
+  failQuery = true;
+  await assert.rejects(runtime.loadFights("Alex"), /query unavailable/u);
+  assert.deepEqual(runtime.recentFights().map((fight) => fight.at), [2, 3, 4, 5, 6, 7, 8, 9].map((n) => event(n).observedAt));
+});
+
 test("combat policy writes standing changes and reads both revision locations", async () => {
   let request: Parameters<ToolClient["callTool"]>[0] | undefined;
   let data: unknown = { result: { status: "succeeded", policy: { revision: "r2" } } };

@@ -3,6 +3,7 @@ import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, 
 import { chunksAlong, firstUnseen } from "./runtime-client.ts";
 import { MOSTLY_WATER, sameDimension } from "./bot-data-sql.ts";
 import { vanillaItemFamilies } from "./testing-item-families.ts";
+import type { FightRecord } from "./fight-record.ts";
 
 export { vanillaItemFamilies };
 export { testPersona, ScriptedModel, scriptedMind, until, steppedClocks, type ReplyCounts } from "./testing-model.ts";
@@ -32,6 +33,9 @@ export const SMALL_MEDIEVAL_HOUSE: BotSnapshot["inventory"] = [
 
 /** Test double for one bot: scripted durations, recorded calls, no Minecraft. */
 export class FakeRuntime implements BotRuntime {
+  fights: FightRecord[] = [];
+  recentFights(): readonly FightRecord[] { return [...this.fights]; }
+  async loadFights(_username: string): Promise<void> {}
   readonly combatEdits: { changes: Readonly<Record<string, unknown>>; revision: string; reason: string }[] = [];
   combatAnswer?: { error: string } | { throws: string };
   private heldCombat: { started: () => void; released: Promise<void> } | undefined;

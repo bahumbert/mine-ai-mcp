@@ -8,6 +8,8 @@ import type { CarriedStack } from "./carried-stack.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import { combatCallError, isLostSession, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
 import type { LastDeath } from "./last-death.ts";
+import { FightHistory, type FightRecord } from "./fight-record.ts";
+export { readStartupFights } from "./fight-record.ts";
 import { snapshotOf } from "./status-snapshot.ts";
 import type { BotPolicy, NearbyMob } from "./status-snapshot.ts";
 export type { NearbyMob } from "./status-snapshot.ts";
@@ -382,6 +384,8 @@ export interface BotRuntime {
   toolEnum(tool: string, property: string): Promise<readonly string[]>;
   /** Incoming player messages since the last call (the runtime keeps the read cursor). */
   readMessages(): Promise<readonly PlayerMessage[]>;
+  recentFights(): readonly FightRecord[];
+  loadFights(username: string): Promise<void>;
 /**
    * The containers `owner` placed itself (`placed_containers`), plus the ones it opened inside a protected region it
    * owns, in `dimension` (`BotSnapshot.dimension`, either spelling), within `within` blocks of `near` (horizontally),
@@ -511,21 +515,6 @@ const queryResultSchema = z.object({
   }),
 });
 
-const eventsSchema = z.object({
-  result: z.object({
-    events: z.array(z.object({ type: z.string(), payload: z.unknown() })),
-    remainingEventCount: z.number(),
-  }),
-});
-
-const playerMessagePayloadSchema = z.object({
-  username: z.string(),
-  channel: z.enum(["chat", "whisper"]),
-  direction: z.enum(["incoming", "outgoing"]),
-  message: z.string(),
-  addressed: z.boolean(),
-});
-
 const actionOutputSchema = z.object({
   result: z.looseObject({ status: z.enum(["succeeded", "partial", "failed", "cancelled"]), error: z.string().optional() }),
 });
@@ -586,6 +575,7 @@ export interface ToolClient {
 }
 
 export class McpBotRuntime implements BotRuntime {
+  private readonly fights = new FightHistory();
   /** The failure that made the client stale, until a new session is open. */
   private lost: Error | null = null;
 
@@ -842,16 +832,14 @@ export class McpBotRuntime implements BotRuntime {
   async readMessages(): Promise<readonly PlayerMessage[]> {
     const messages: PlayerMessage[] = [];
     for (;;) {
-      const { result } = eventsSchema.parse(await this.call("read_recent_events", { limit: EVENT_PAGE }, "Check for players talking to me."));
-      for (const event of result.events) {
-        if (event.type !== "player_message") continue;
-        const payload = playerMessagePayloadSchema.parse(event.payload);
-        if (payload.direction !== "incoming") continue;
-        messages.push({ username: payload.username, channel: payload.channel, message: payload.message, addressed: payload.addressed });
-      }
-      if (result.remainingEventCount === 0) return messages;
+      const page = this.fights.readEvents(await this.call("read_recent_events", { limit: EVENT_PAGE }, "Check for players talking to me."));
+      messages.push(...page.messages);
+      if (page.remainingEventCount === 0) return messages;
     }
   }
+
+  recentFights(): readonly FightRecord[] { return this.fights.recentFights(); }
+  async loadFights(username: string): Promise<void> { await this.fights.loadFights(username, (sql) => this.queryBotData(sql)); }
 
   async submit(tool: ForegroundTool, input: Readonly<Record<string, unknown>>, rationale: string, waitMs: number): Promise<ForegroundState> {
     return foregroundState(await this.call(tool, { ...input, submission_id: randomUUID(), wait_timeout_ms: waitMs }, rationale));
