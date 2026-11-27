@@ -1,5 +1,6 @@
 // The skills that are one body action: go_to, collect_block, eat, equip, sleep, hunt, and `once`, which runs them.
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.js";
+import { equipResultSchema } from "#src/actions/equip/contract.js";
 import type { Step } from "../actions.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { FETCH_RANGE, notNear } from "../gathering/fetch-farther.ts";
@@ -80,8 +81,30 @@ export async function eat(context: SkillContext, step: Extract<Step, { skill: "e
 }
 
 export async function equip(context: SkillContext, step: Extract<Step, { skill: "equip" }>, why: string): Promise<SkillResult> {
-  if (step.best) return await once(context, "equip", { best: true }, why, "wore the best carried gear");
+  if (step.best) return await equipBest(context, why);
   return await once(context, "equip", { items: [{ item_name: step.item }] }, why, `equipped ${step.item}`);
+}
+
+/**
+ * `equip best` says what it wore, or that nothing better was carried. A partial or failed run keeps its failed status
+ * and its error, then names the items it did wear or refuse (the runtime answers `partial` for a mix, `equip.ts:253-259`).
+ */
+async function equipBest(context: SkillContext, why: string): Promise<SkillResult> {
+  const outcome = await context.body.act("equip", { best: true }, why, { signal: context.signal });
+  if (context.signal.aborted) return { status: "stopped" };
+  const parts = bestParts(outcome.result);
+  if (outcome.status === "succeeded") return { status: "done", detail: parts === null ? "wore the best carried gear" : parts.length === 0 ? "nothing better is carried" : parts.join("; ") };
+  return { status: "failed", detail: [outcome.error ?? `equip ${outcome.status}`, ...(parts ?? [])].join("; ") };
+}
+
+/** What the equip evidence says per item, or null when the result does not parse (an older runtime). */
+function bestParts(result: unknown): string[] | null {
+  const parsed = equipResultSchema.safeParse(result);
+  if (!parsed.success) return null;
+  const entries = parsed.data.equip.equipped;
+  const worn = entries.filter((entry) => entry.equipped).map((entry) => entry.item);
+  const refused = entries.filter((entry) => !entry.equipped).map((entry) => `could not wear ${entry.item}: ${entry.error ?? "refused"}`);
+  return [...(worn.length === 0 ? [] : [`wore ${worn.join(", ")}`]), ...refused];
 }
 
 export async function sleep(context: SkillContext, _step: Extract<Step, { skill: "sleep" }>, why: string): Promise<SkillResult> {

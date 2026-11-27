@@ -12,6 +12,49 @@ test("equip best sends best to the runtime", async () => {
   assert.deepEqual(result, { status: "done", detail: "wore the best carried gear" });
 });
 
+// The equip evidence as the runtime answers `equip best` (`src/actions/equip/contract.ts:82-97`, `equip.ts:246-259`).
+const incomplete = "[EQUIP_INCOMPLETE] 1 of 2 items could not be equipped.";
+const sourceMismatch = "[EQUIP_SOURCE_MISMATCH] Slot 9 contains nothing, not iron_boots.";
+const helmet = { item: "iron_helmet", destination: "head", equipped: true };
+const boots = { item: "iron_boots", destination: "feet", equipped: false, error: sourceMismatch };
+const bestAnswer = (status: "succeeded" | "partial" | "failed", equipped: readonly unknown[], head: string | null = null, hand: string | null = null) => ({
+  status,
+  ...(status !== "succeeded" && { error: incomplete }),
+  equip: { equipped, equipment: { hand, offHand: null, head, torso: null, legs: null, feet: null } },
+});
+
+const bestCases: readonly { readonly name: string; readonly answer: unknown; readonly failed: boolean; readonly detail: string }[] = [
+  { name: "nothing better says so", answer: bestAnswer("succeeded", []), failed: false, detail: "nothing better is carried" },
+  { name: "names every item it wore", answer: bestAnswer("succeeded", [helmet, { item: "iron_sword", destination: "hand", equipped: true }], "iron_helmet", "iron_sword"), failed: false, detail: "wore iron_helmet, iron_sword" },
+  { name: "partial keeps failed and names both halves", answer: bestAnswer("partial", [helmet, boots], "iron_helmet"), failed: true, detail: `${incomplete}; wore iron_helmet; could not wear iron_boots: ${sourceMismatch}` },
+  { name: "failed with every item refused names each", answer: bestAnswer("failed", [boots]), failed: true, detail: `${incomplete}; could not wear iron_boots: ${sourceMismatch}` },
+  { name: "a result it cannot read keeps the old text", answer: { status: "succeeded", nonsense: true }, failed: false, detail: "wore the best carried gear" },
+];
+
+for (const { name, answer, failed, detail } of bestCases) test(`equip best ${name}`, async () => {
+  const runtime = new FakeRuntime();
+  const status = (answer as { status: string }).status;
+  if (failed) runtime.failNext.equip = { error: incomplete, status: status as "failed" | "partial", result: answer as Record<string, unknown> };
+  else runtime.succeedNext.equip = { result: answer as Record<string, unknown> };
+  const result = await runStep({ skill: "equip", best: true }, contextFor(runtime));
+  assert.deepEqual(result, { status: failed ? "failed" : "done", detail });
+});
+
+test("equip best failed without evidence keeps the runtime error", async () => {
+  const runtime = new FakeRuntime();
+  runtime.failNext.equip = { error: "[EQUIP_NOT_CARRIED] No iron_sword is carried." };
+  const result = await runStep({ skill: "equip", best: true }, contextFor(runtime));
+  assert.deepEqual(result, { status: "failed", detail: "[EQUIP_NOT_CARRIED] No iron_sword is carried." });
+});
+
+test("equip best aborted during the call is stopped", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  runtime.succeedNext.equip = { result: bestAnswer("succeeded", []), effect: () => controller.abort() };
+  const result = await runStep({ skill: "equip", best: true }, contextFor(runtime, { signal: controller.signal }));
+  assert.deepEqual(result, { status: "stopped" });
+});
+
 for (const failed of [false, true]) test(`go_to ${failed ? "failed" : "done"} detail ends with every loss on the way`, async () => {
   const runtime = new FakeRuntime();
   const result = { status: failed ? "failed" : "succeeded", navigation: { toolsLost: [
