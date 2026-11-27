@@ -3,10 +3,14 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { obstaclesOf, worldViewRaycaster } from "../../../navigation/world/line-of-sight.js";
 import { createFakeBot, itemOf } from "../../../test-support/fake-bot/index.js";
-import { flatWorld, observation } from "../../../test-support/navigation.js";
+import { flatWorld, observation, planningStart, WELL_FED } from "../../../test-support/navigation.js";
 import { STANDING_EYE_HEIGHT } from "../../../world/block-visibility.js";
 import { bowApproachGoal } from "../../positioning/combat/bow-approach.js";
-import type { Goal } from "../../../navigation/index.js";
+import { createMovements, type Goal } from "../../../navigation/index.js";
+import { createMovementCatalogue } from "../../../navigation/movements/catalogue.js";
+import { IncrementalSearch } from "../../../navigation/search/search.js";
+import { DEFAULT_SEARCH_LIMITS } from "../../../navigation/navigate.js";
+import { hasExposedBody } from "../../../world/entity-visibility.js";
 import { aimPoint } from "../../weapons/aim.js";
 import { meleeApproachGoal } from "../../weapons/melee.js";
 import { bowTrajectory, clearBowTrajectory } from "../../weapons/bow-trajectory.js";
@@ -202,4 +206,41 @@ test("the fight's approach goal hovers for a bot with no permitted bow, and not 
   // A bow answers a hovering shooter from the fighting level: flattening its melee goal would arrive at once under it and spin.
   const withBow = hoveringBlaze({ bow: true });
   assert.equal(withBow.fights().isSatisfied(withBow.node(0), withBow.world), false, "a permitted bow: the melee goal keeps the body's real height");
+});
+
+test("the exposed frontage has a supported bow route and no executable melee prefix within radius 32", () => {
+  const cells: Record<string, string> = {};
+  for (let x = -40; x <= 40; x++) for (let y = 63; y <= 68; y++) cells[`${x},${y},2`] = "stone";
+  cells["1,64,2"] = "air";
+  const { bot } = createFakeBot({ position: new Vec3(0.97, 63, 1.5), groundY: 62, cells,
+    entities: { 7: { name: "skeleton", position: new Vec3(1.1, 63, 6.5) } }, carried: { bow: 1, arrow: 32, stone_sword: 1 } });
+  const target = bot.entities[7]!, world = flatWorld();
+  for (let x = -34; x <= 34; x++) for (let z = -34; z <= 34; z++) for (let y = 62; y <= 70; y++)
+    world.load({ x, y, z }, { stateId: bot.blockAt(new Vec3(x, y, z))!.stateId });
+  const scene = { bot, target, targetMotion: new TargetMotion(), signal: new AbortController().signal,
+    position: { plan: null }, movement: "pursue", dead: new Set<number>(), perception: { read: () => [] }, navigation: { world },
+    policy: { combat: { ...DEFAULT_COMBAT_POLICY, prefer_ranged: true, terrain: { dig: false, place: false } } } } as unknown as FightScene;
+  const weapons = new FightWeapons(scene, { recoverFooting: async () => {}, returnToCover: () => false });
+  const movement = new FightMovement(scene, weapons);
+  assert.equal(hasExposedBody(bot, target), true);
+  assert.equal(weapons.hasClearShot(), false);
+  assert.equal(weapons.currentLoadout().kind, "bow");
+  const observed = { ...observation(), position: bot.entity.position };
+  for (const [label, goal] of [["full", movement.approachGoal(true)], ["without preference goal", meleeApproachGoal(bot, target.id, world)]] as const) {
+    const resolved = goal.resolve(observed);
+    if (resolved.kind !== "active") throw new Error("fixture goal must be active");
+    const search = new IncrementalSearch({ id: label, start: planningStart({ x: 0, y: 63, z: 1 }), goal: resolved, observedStart: observed,
+      now: () => 0, limits: { ...DEFAULT_SEARCH_LIMITS, maximumRadius: 32 }, context: { world, player: WELL_FED,
+        policy: createMovements(bot, { allowDigging: false, scaffolding: false }), catalogue: createMovementCatalogue() } });
+    let result = search.advance({ maximumExpansions: 100_000, maximumMilliseconds: Infinity });
+    while (result.kind === "progress") result = search.advance({ maximumExpansions: 100_000, maximumMilliseconds: Infinity });
+    if (label === "full") {
+      assert.equal(result.kind, "complete");
+      if (result.kind !== "complete") throw new Error("no bow route");
+      assert.deepEqual(result.plan.steps.at(-1)!.to, { x: 1, y: 63, z: 1 });
+    } else {
+      assert.equal(result.kind, "limit", "a runnable prefix could open a shot via the real runtime watcher");
+      assert.equal("plan" in result, false, "no executable mutant prefix may conceal the missing goal");
+    }
+  }
 });

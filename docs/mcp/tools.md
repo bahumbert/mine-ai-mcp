@@ -79,6 +79,13 @@ stronger than bare hands, or multiple explosives without a permitted usable
 ranged weapon, trigger `explosive`. The interruption explains the estimate;
 completed combat notifications show the margin, threshold and carried weapon.
 
+`combat.prefer_ranged` defaults to `false`. In an admitted fight, `true` uses a
+permitted bow and arrows outside melee reach and seeks a clear standing firing
+line. Contact still uses melee; losing or reserving the arrows, or prohibiting
+`combat.bow`, restores the ordinary melee approach. `false` keeps the existing
+selection, including bows beyond six blocks and against ranged attackers.
+This preference does not change which threats admit an automatic response.
+
 `navigation.hostile_avoidance_multiplier` scales capped hostile proximity
 costs during ordinary navigation and evasion: `1` is normal, `2` doubles the
 cost, `0.5` halves it, and `0` removes proximity cost. It accepts finite,

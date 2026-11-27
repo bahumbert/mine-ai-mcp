@@ -50,6 +50,7 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["scenarios/combat/zombie-at-night.yaml", /exclusive/u],
   ["scenarios/combat/death-is-read.yaml", /exclusive/u],
   ["scenarios/combat/stance-survives-death.yaml", /exclusive/u],
+  ["scenarios/combat/prefer-ranged.yaml", /exclusive/u],
   // A bot killed mid-action respawns at the world spawn, which must not be another lane's cell (same bed, `killed-mid-action.ts`).
   ["scenarios/pathfinder/killed-mid-navigate.yaml", /exclusive/u],
   ["scenarios/collect/killed-mid-sand-dig.yaml", /exclusive/u],
