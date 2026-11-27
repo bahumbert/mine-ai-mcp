@@ -955,6 +955,12 @@ test("a step whose items keep increasing is not stopped, and a collect step is l
   const runtime = new FakeRuntime();
   runtime.durations.collect_mob_drop = 300;
   runtime.durations.collect_block = 300;
+  const statuses = { calls: 0 };
+  const status = runtime.status.bind(runtime);
+  runtime.status = async () => {
+    statuses.calls += 1;
+    return status();
+  };
   const { agent, chat, action, stop } = clockedAgentFor(clock, runtime, {}, QUICK_GAIN);
   const cancelGains = clock.every(() => runtime.addItem("ink_sac", 1), 30);
   try {
@@ -965,12 +971,15 @@ test("a step whose items keep increasing is not stopped, and a collect step is l
     assert.equal(runtime.cancelled.length, 0, "gaining every 30 ms against a 120 ms window: not stopped");
     assert.match(action.requests[1]?.[1]?.content ?? "", /1\. hunt glow_squid for 8 ink_sac -> done/u);
     cancelGains();
+    const sampled = statuses.calls;
     runtime.durations.collect_block = 50;
     chat.reply({ say: "Okay!", route: "act", request: "collect 1 dirt" }, { say: "Done!" });
     action.reply({ step: { skill: "collect_block", block: "dirt", count: 1 } }, { done: "dirt" });
     await settleInSlices(clock, agent.handle(say("Steve", "get me a dirt")));
     await untilInSlices(clock, () => runtime.said.length === 4, 5_000);
     assert.equal(runtime.cancelled.length, 0, "the collect step (about 300 ms, moving or not) is not cancelled");
+    // Counted 2026-11-27 on the fake clock: 37 status calls in 3 runs (the sampling stubbed out: 7).
+    assert.ok(sampled >= 37, `the hunt was sampled (${sampled} calls)`);
   } finally {
     cancelGains();
     await stop();
