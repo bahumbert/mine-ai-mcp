@@ -150,6 +150,10 @@ export const navigationEvidenceSchema = z.strictObject({
     .array(z.string())
     .optional()
     .describe("The rules this route set aside once to leave a pocket and actually used: dig_straight_down for a dig down, dig_next_to_flowing_water for a dig that let in flowing water; absent when none."),
+  toolsLost: z
+    .array(z.strictObject({ item: z.string(), class: z.string(), remaining: z.string().nullable() }))
+    .optional()
+    .describe("Every selected tool tier lost on the way; navigation continues with what is carried. Each remaining item is the best of its class carried when this request settles, or null when none remains; absent when no tier was lost."),
   landLeg: z
     .strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int() })
     .optional()
@@ -168,7 +172,6 @@ export type NavigateOutput = ActionOutput<typeof NAVIGATE, NavigateResult>;
 export const NAVIGATION_SLOW_CODE = "[NAVIGATION_SLOW]";
 
 export const navigateOutcomes = {
-  toolTierLost: (reason: string) => reason,
   stopped: (reason: string) => `[NAVIGATION_STOPPED] Pathfinder stopped: ${reason}.`,
   targetOnWater: (target: { x: number; z: number }, radius: number) =>
     `[NAVIGATION_TARGET_WATER] The ground at ${target.x}, ${target.z} is water, and no dry ground the bot can stand on lies within ${radius} blocks of it; a ground target on a lake sends the bot to the lake bed.`,
