@@ -5,6 +5,7 @@ import type { FoundBlock, ItemCount, Position, BotRuntime } from "../runtime-cli
 import { act } from "./gather-action.ts";
 import type { GatherContext, GatherResult, Spent } from "./gather-materials.ts";
 import { MAX_SMELT, type SmeltJob } from "./plan-round.ts";
+import type { Stacks } from "./stacks.ts";
 
 /** Farther than this from home, the bot walks back before setting its crafting table or furnace down. */
 const HOME_RANGE = 3;
@@ -101,6 +102,11 @@ const STATION_RANGE = 16;
  */
 export const STATION_RANGE_NONE_CARRIED = 48;
 
+/** How far to walk to a placed station, depending on whether one is carried. */
+export function stationRange(inventory: Stacks, block: "crafting_table" | "furnace"): number {
+  return inventory.some((stack) => stack.name === block) ? STATION_RANGE : STATION_RANGE_NONE_CARRIED;
+}
+
 /**
  * Walks up to the nearest placed `block` when one is within {@link STATION_RANGE} (or
  * {@link STATION_RANGE_NONE_CARRIED} when she carries none); where it stands, or null when none is that close or the
@@ -108,8 +114,7 @@ export const STATION_RANGE_NONE_CARRIED = 48;
  */
 export async function walkToStation(context: Pick<GatherContext, "runtime" | "body" | "signal">, block: "crafting_table" | "furnace"): Promise<Position | null> {
   const { inventory } = await context.runtime.status();
-  const range = inventory.some((stack) => stack.name === block) ? STATION_RANGE : STATION_RANGE_NONE_CARRIED;
-  const found = await placedStation(context.runtime, block, range);
+  const found = await placedStation(context.runtime, block, stationRange(inventory, block));
   if (found === undefined) return null;
   // Coordinates only: the result is spread into `navigate` and `smelt_item` inputs, which refuse unknown keys (live
   // 2026-10-03: the block's `name` made every walk to a crafting table fail validation).

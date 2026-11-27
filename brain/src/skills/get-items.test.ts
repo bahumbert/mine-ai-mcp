@@ -108,6 +108,21 @@ function smeltCalls(runtime: FakeRuntime) {
   return runtime.submitted.filter((call) => call.tool === "smelt_item").map((call) => call.input);
 }
 
+test("a cooked food with no pickaxe: the pickaxe is crafted before the temporary smelt and the bill completes", async () => {
+  const runtime = smeltRuntime([
+    { name: "furnace", count: 1 }, { name: "crafting_table", count: 1 }, { name: "oak_log", count: 4 },
+    { name: "beef", count: 1 }, { name: "coal", count: 1 },
+  ]);
+  const registry = minecraftData("1.21.4");
+  runtime.harvestTools = { ...runtime.harvestTools, furnace: Object.keys(registry.blocksByName.furnace!.harvestTools!).map(Number).sort((a, b) => a - b).map((id) => registry.items[id]!.name) };
+  runtime.toolClasses = { ...runtime.toolClasses, furnace: "pickaxe" };
+  const result = await runStep({ skill: "get_items", items: [{ item: "cooked_beef", count: 1 }] }, contextFor(runtime));
+  assert.equal(result.status, "done");
+  assert.deepEqual(runtime.submitted.map(describeCall), ["craft wooden_pickaxe at table", "smelt_item"]);
+  assert.deepEqual(smeltCalls(runtime), [{ item_name: "beef", count: 1, fuel_item_name: "coal", temporary_workstation: true }]);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "cooked_beef")?.count, 1);
+});
+
 /** A gather that ends on ground thirty blocks from the step's start, as a successful collect can. */
 function gatherAwayFromHome(runtime: FakeRuntime): void {
   runtime.walkOnNavigate = true;

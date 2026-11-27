@@ -6,7 +6,7 @@ import { stackSizeOf } from "../newest-registry.ts";
 import type { BotRuntime, ItemCount, SmeltingRecipe } from "../runtime-client.ts";
 import { gatherFrom, howToGet, isOre, nearbyWoods, notDropped, unknownItem, type Knowledge } from "./how-to-get.ts";
 import { carried, type Stacks } from "./stacks.ts";
-import { placedStation, STATION_RANGE_NONE_CARRIED } from "./stations.ts";
+import { placedStation, stationRange, STATION_RANGE_NONE_CARRIED } from "./stations.ts";
 
 /** The runtime's `smelt_item` limit per call: one furnace input slot. */
 export const MAX_SMELT = 64;
@@ -101,10 +101,14 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
   let toolsSeen = "";
   let missingToolList: MissingTool[] = [];
   let tools: string[] = [];
+  let furnaceNeedsTool: boolean | undefined;
   for (let pass = 0; pass < 8; pass += 1) {
     const jobProblem = await addSmeltJobs(tally, inventory, missing);
     if (jobProblem !== null) return jobProblem;
-    missingToolList = await missingTools(runtime, [...tally.collect.keys(), ...tally.leaves.keys()], inventory, knowledge);
+    if (tally.jobs.size > 0 && furnaceNeedsTool === undefined) {
+      furnaceNeedsTool = (await placedStation(runtime, FURNACE, stationRange(inventory, FURNACE))) === undefined;
+    }
+    missingToolList = await missingTools(runtime, [...tally.collect.keys(), ...tally.leaves.keys(), ...(furnaceNeedsTool ? [FURNACE] : [])], inventory, knowledge);
     tools = missingToolList.map(({ item }) => item);
     if (pass > 0 && tally.jobs.size >= tally.smelts.size && craftedSeen === signature(tally.crafted) && toolsSeen === tools.join(",")) break;
     craftedSeen = signature(tally.crafted);
