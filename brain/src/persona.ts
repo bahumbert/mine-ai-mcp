@@ -2,14 +2,12 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { SKILL_NAMES, type SkillName } from "./actions.ts";
 import { ACTIVITIES, NEUTRAL_ACTIVITIES } from "./activities.ts";
+import { BOLDNESS } from "../../src/world/risk-score.ts";
+export { BOLDNESS, type Boldness } from "../../src/world/risk-score.ts";
 
 /** How an agent relates to players by default (ADR-005: later a per-relation value, one global stance for now). */
 export const STANCES = ["companion", "neutral", "rival"] as const;
 export type Stance = (typeof STANCES)[number];
-
-/** how much risk the character takes, low to high; shown to the model as a fact in a situation event (spec 2026-11-15-p4-18 D7), never turned into a sentence. */
-export const BOLDNESS = ["cautious", "steady", "bold"] as const;
-export type Boldness = (typeof BOLDNESS)[number];
 
 /** How a character feels about activities, strongest liking first (ADR-015). */
 export const FEELINGS = ["loves", "likes", "dislikes", "hates"] as const;

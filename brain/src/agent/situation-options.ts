@@ -3,7 +3,8 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { decimal, nearestOwnHome, oneLine } from "../condition.ts";
 import type { SkillName } from "../actions.ts";
 import type { KnownPlace, Objective } from "../mind.ts";
-import { BOLDNESS, type Boldness } from "../persona.ts";
+import { boldnessLevel, riskScore, type Boldness } from "../../../src/world/risk-score.ts";
+export { boldnessLevel } from "../../../src/world/risk-score.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { BEDTIME_START_TICK, RECOVERY_MINUTES, TICKS_PER_MINUTE, coordinates, type SituationInfo } from "./situations.ts";
@@ -23,8 +24,7 @@ export const NO_DIG_BOLDNESS: Boldness = "steady";
 export const NO_DIG_SCORE = 1.2;
 
 const round2 = (value: number): number => Math.round(value * 100) / 100;
-export const boldnessLevel = (boldness: Boldness): number => BOLDNESS.indexOf(boldness) + 1;
-export const nightScore = (boldness: Boldness, snapshot: BotSnapshot): number => round2(boldnessLevel(boldness) * (1 - (snapshot.combat?.exposure ?? 1)));
+export const nightScore = (boldness: Boldness, snapshot: BotSnapshot): number => riskScore(boldness, snapshot.combat?.exposure);
 const round1 = (value: number): number => Math.round(10 * value) / 10;
 /** The farthest straight distance (blocks) that still counts as a close home at this night score (plan Task 6). */
 export const homeCloseBlocks = (score: number): number =>
