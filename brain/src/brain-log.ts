@@ -9,6 +9,8 @@ import type { ActivityTotal } from "./time-spent.ts";
 import type { SituationKind } from "./agent/situations.ts";
 import type { CombatStanceEntry } from "./agent/stance-keeper.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
+import type { StepCaves } from "./cave-evidence.ts";
+import type { Boldness } from "./persona.ts";
 
 /**
  * The brain's log, read by the monitor's Mind tab (spec 2026-10-02-monitor-shows-the-mind): one JSON line per event,
@@ -90,6 +92,7 @@ export type BrainEvent =
     readonly outcome: "done" | "failed" | "interrupted";
     readonly detail: string;
     readonly ms: number;
+    readonly caves?: StepCaves;
     /** The kind of work the step was (spec 2026-10-03-specialisations-preferences); null for errands. */
     readonly activity?: Activity | null;
     /** How its time divided between activities: its walking is travelling, a phase another activity (spec 2026-10-04). */
@@ -122,6 +125,7 @@ export type BrainEvent =
   | {
     readonly kind: "persona";
     readonly name: string;
+    readonly boldness?: Boldness;
     readonly stance: string;
     readonly goal: string | null;
     readonly preferences: Readonly<Record<"loves" | "likes" | "dislikes" | "hates", Activity>> | null;
