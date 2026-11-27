@@ -2,6 +2,7 @@
 import { describeStep, SKILL_TRAITS } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { BrainEvent } from "../brain-log.ts";
+import type { CombatStanceView } from "../combat-stances.ts";
 import { ModelUnavailable } from "../chat-model.ts";
 import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
 import { modelRetryDelay } from "../model-wait.ts";
@@ -24,6 +25,8 @@ export interface DecisionsHost {
   wake(): void;
   journal(event: BrainEvent): void;
   narrate(order: Work, line: string): void;
+  /** The combat stance's view of the snapshot given; absent when the host has no stance. */
+  combatStanceView?(snapshot: BotSnapshot): CombatStanceView;
 }
 
 interface PendingDecision {
@@ -120,7 +123,8 @@ export class SituationDecisions implements SituationHost {
     const runningStep = running?.running ?? null;
     const ordinary = topWork(this.host.stack);
     const order = ordinary?.objective.requester != null ? ordinary : null;
-    const view = this.view(info, snapshot, running, ordinary, false);
+    const combatStance = this.host.combatStanceView?.(snapshot);
+    const view = this.view(info, snapshot, running, ordinary, false, combatStance);
     if (info.kind !== "low_health" && this.watch.nightActive() && view.options.length === 1) {
       this.host.journal({ kind: "situation", event: "skipped", situation: info.kind, text: info.cause, reason: "one option", hidden: view.hidden, weigh: view.weigh });
       return;
@@ -129,7 +133,7 @@ export class SituationDecisions implements SituationHost {
     const input: WorkInput = {
       persona: this.persona, objective: { text: objectiveText(info), requester: null, purpose: null }, snapshot,
       places: this.host.places(), areas: [], steps: [], paused: this.host.stack.map((work) => work.objective),
-      situation: { info, view, objective: running?.objective ?? null, running: label, deciding: true },
+      situation: { info, view, objective: running?.objective ?? null, running: label, deciding: true }, combatStance,
     };
     this.queue.push({ generation: ++this.generation, info, running, runningStep, ordinary, order, input, controller: new AbortController(), told: false });
     this.host.journal({ kind: "situation", event: "raised", situation: info.kind, text: info.cause, options: view.options.map(({ label }) => label), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}), weigh: view.weigh, running: label, setAside: running === undefined ? null : { text: running.objective.text, requester: running.objective.requester } });
@@ -307,10 +311,10 @@ export class SituationDecisions implements SituationHost {
     if (work.situation === null) return undefined;
     const below = this.host.stack.slice(0, this.host.stack.indexOf(work));
     const running = below.at(-1);
-    return { info: work.situation.info, view: this.view(work.situation.info, snapshot, running, topWork(this.host.stack), true), objective: running?.objective ?? null, running: null, deciding: false };
+    return { info: work.situation.info, view: this.view(work.situation.info, snapshot, running, topWork(this.host.stack), true, this.host.combatStanceView?.(snapshot)), objective: running?.objective ?? null, running: null, deciding: false };
   }
 
-  private view(info: SituationInfo, snapshot: BotSnapshot, running: Work | undefined, ordinary: Work | undefined, pushed: boolean) {
-    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: this.watch.timeOfDay() });
+  private view(info: SituationInfo, snapshot: BotSnapshot, running: Work | undefined, ordinary: Work | undefined, pushed: boolean, combatStance: CombatStanceView | undefined) {
+    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: this.watch.timeOfDay(), combatStance });
   }
 }

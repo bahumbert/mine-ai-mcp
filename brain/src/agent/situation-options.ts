@@ -1,5 +1,6 @@
 // What a situation event shows the model (spec D5): the facts, the Weigh line and the options, all from the snapshot and the stack.
 import { sameDimension } from "../bot-data-sql.ts";
+import type { CombatStanceView } from "../combat-stances.ts";
 import { decimal, nearestOwnHome, oneLine } from "../condition.ts";
 import type { SkillName } from "../actions.ts";
 import type { KnownPlace, Objective } from "../mind.ts";
@@ -53,6 +54,8 @@ export interface SituationViewInput {
   readonly objective: Objective | null;
   /** A pushed situation's later call: option 1 leaves the event. */
   readonly pushed: boolean;
+  /** The fight reflex's current view; absent or malformed, the reflex option is not offered. */
+  readonly combatStance?: CombatStanceView;
   readonly skills: readonly SkillName[];
   readonly boldness: Boldness;
   /** The top ordinary work's objective (situations skipped): whose work. */
@@ -207,5 +210,23 @@ export function situationView(input: SituationViewInput): SituationView {
   ];
   const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];
   const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
-  return { facts, weigh, ...options(input, hearing) };
+  const menu = options(input, hearing);
+  const reflex = fightReflexOption(input);
+  return { facts, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden: menu.hidden };
+}
+
+/** The fight reflex option at low health and respawn only: its label shows the current stance, its state and the last fights (one line, no semicolon). */
+function fightReflexOption(input: SituationViewInput): SituationOption | null {
+  const { info, combatStance: view, skills } = input;
+  if (info.kind !== "low_health" && info.kind !== "respawn") return null;
+  if (!skills.includes("combat_stance") || view == null || typeof view !== "object") return null;
+  const { name: rawName } = view;
+  if (typeof rawName !== "string" || typeof view.inForce !== "boolean") return null;
+  if ((view.refused !== null && typeof view.refused !== "string") || (view.fights !== null && typeof view.fights !== "string")) return null;
+  const name = oneLine(rawName);
+  if (name.length === 0) return null;
+  const state = view.inForce ? "in force" : view.refused !== null ? `refused: ${view.refused}` : "not in force";
+  const fights = view.fights === null ? "" : `, last fights: ${oneLine(view.fights)}`;
+  const line = (text: string): string => oneLine(text).replace(/;/gu, ",");
+  return { label: line(`change how your fight reflex acts (now ${name}, ${state}${fights})`), form: step({ skill: "combat_stance", stance: "<name>" }) };
 }

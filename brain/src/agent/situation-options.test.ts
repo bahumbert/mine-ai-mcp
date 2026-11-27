@@ -4,6 +4,7 @@ import test from "node:test";
 import type { SkillName } from "../actions.ts";
 import { SKILL_NAMES } from "../actions.ts";
 import { nearestOwnHome } from "../condition.ts";
+import type { CombatStanceView } from "../combat-stances.ts";
 import type { LastDeath } from "../last-death.ts";
 import type { Objective, KnownPlace } from "../mind.ts";
 import type { Boldness } from "../persona.ts";
@@ -45,6 +46,7 @@ interface Input {
   readonly deaths?: { readonly total: number; readonly atNight: number };
   readonly night?: boolean;
   readonly timeOfDay?: number | null;
+  readonly combatStance?: CombatStanceView;
 }
 function view(input: Input = {}) {
   const now = input.snapshot ?? snapshot();
@@ -53,6 +55,7 @@ function view(input: Input = {}) {
     pushed: input.pushed ?? false, skills: input.skills ?? SKILL_NAMES, boldness: input.boldness ?? "steady",
     ordinary: input.ordinary ?? null, deaths: input.deaths ?? { total: 0, atNight: 0 }, night: input.night ?? true,
     timeOfDay: input.timeOfDay === undefined ? (now.clock?.timeOfDay ?? null) : input.timeOfDay,
+    ...(input.combatStance === undefined ? {} : { combatStance: input.combatStance }),
   });
 }
 const option = (v: ReturnType<typeof view>, label: string) => v.options.find((entry) => entry.label === label);
@@ -442,6 +445,44 @@ test("the Weigh line holds five entries: boldness, gear, health, food, whose wor
   const v = view({ snapshot: snapshot({ combat: { melee: "iron_sword", bow: null, arrows: 0, shield: "shield", exposure: 0.53 } }) });
   assert.equal(v.weigh.length, 5);
   assert.equal(v.weigh[1], "gear: melee iron_sword, shield; risk with this gear 53% (100% = no gear)");
+});
+
+const stanceView = (facts: Partial<CombatStanceView> = {}): CombatStanceView => ({ name: "balanced", inForce: true, refused: null, configured: null, fights: null, prefersRanged: false, ...facts });
+const reflexLabel = "change how your fight reflex acts";
+
+test("low health and respawn offer the fight reflex option with its form, name and fights", () => {
+  for (const info of [lowHealthInfo, respawnInfo]) {
+    const v = view({ info, night: false, combatStance: stanceView({ fights: "2 fights, zombie won" }) });
+    const reflex = v.options.find((entry) => entry.label.startsWith(reflexLabel));
+    assert.equal(reflex?.label, `${reflexLabel} (now balanced, in force, last fights: 2 fights, zombie won)`, `${info.kind} label`);
+    assert.deepEqual(JSON.parse(reflex!.form), { skill: "combat_stance", stance: "<name>" });
+  }
+});
+
+test("the fight reflex label says refused with its reason, and carries no semicolon", () => {
+  const v = view({ info: lowHealthInfo, combatStance: stanceView({ name: "ranged", inForce: false, refused: "bow unknown, retry later", fights: "1 fight; lost" }) });
+  const entry = v.options.find((item) => item.label.startsWith(reflexLabel));
+  assert.equal(entry?.label, `${reflexLabel} (now ranged, refused: bow unknown, retry later, last fights: 1 fight, lost)`);
+});
+
+test("the fight reflex option is absent at night, without a view, without the skill, or with a malformed view", () => {
+  const withView = { info: lowHealthInfo, combatStance: stanceView() };
+  const offered = (v: ReturnType<typeof view>): boolean => v.options.some((entry) => entry.label.startsWith(reflexLabel));
+  assert.equal(offered(view({ info: lowHealthInfo })), false, "no view");
+  assert.equal(offered(view({ ...withView, skills: SKILL_NAMES.filter((skill) => skill !== "combat_stance") })), false, "disallowed skill");
+  for (const [malformed, facts] of [["an empty name", { name: "" }], ["a missing fights", { fights: undefined }], ["a missing refused", { refused: undefined }]] as const) {
+    assert.equal(offered(view({ ...withView, combatStance: stanceView(facts as Partial<CombatStanceView>) })), false, `malformed view: ${malformed}`);
+  }
+  for (const bad of [null, { ...stanceView(), name: 123 }, { ...stanceView(), fights: 123 }, { ...stanceView(), inForce: false, refused: {} }]) {
+    assert.equal(offered(view({ ...withView, combatStance: bad as CombatStanceView })), false);
+  }
+  assert.equal(offered(view(withView)), true, "the same input with a sound view offers it");
+});
+
+test("the night menu with a view has the same options as without one", () => {
+  const plain = view({ info: nightInfo, places: [house("home", 40)], timeOfDay: 13_000 });
+  const withStance = view({ info: nightInfo, places: [house("home", 40)], timeOfDay: 13_000, combatStance: stanceView() });
+  assert.deepEqual(withStance.options, plain.options);
 });
 
 test("whose work comes from the ordinary work, not the running situation", () => {
