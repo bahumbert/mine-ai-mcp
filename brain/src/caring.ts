@@ -69,8 +69,8 @@ export function basicsMissing(needs: readonly WeightedNeed[]): string[] {
   return [...new Set(words)];
 }
 
-/** Whether observed inventory gains answer a need present before the step. */
-export function caringAnswer(before: BotSnapshot, after: Pick<BotSnapshot, "inventory">, ranged: boolean): boolean {
+/** Whether observed inventory gains of the step's `targets` answer a need present before the step. */
+export function caringAnswer(before: BotSnapshot, after: Pick<BotSnapshot, "inventory">, ranged: boolean, targets: ReadonlySet<string>): boolean {
   const facts: CaringFacts = { snapshot: before, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, prefersRanged: ranged };
   const needs = caringNeeds(facts, 1);
   const families = new Set(needs.filter((need) => need.kind !== "armour_unworn").flatMap((need) => ANSWERED_BY[need.kind]));
@@ -84,7 +84,13 @@ export function caringAnswer(before: BotSnapshot, after: Pick<BotSnapshot, "inve
     ...(needs.some((need) => need.kind === "gear_craftable") ? gearCraftableNames(before, needs.some((need) => need.kind === "weapon")) : []),
     ...(needs.some((need) => need.kind === "armour_unworn") ? gearBetterNames(before) : []),
   ]);
-  return after.inventory.some((stack) => (stack.families?.some((family) => families.has(family)) || gearNames.has(stack.name)) && carried(after.inventory, stack.name) > carried(before.inventory, stack.name));
+  return after.inventory.some((stack) => targets.has(stack.name) && (answersFamily(stack, families) || gearNames.has(stack.name)) && carried(after.inventory, stack.name) > carried(before.inventory, stack.name));
+}
+
+/** A stack answers a family it carries; an avoided food never answers the food need. */
+function answersFamily(stack: BotSnapshot["inventory"][number], families: ReadonlySet<string>): boolean {
+  const avoided = stack.families?.includes("avoided_food") ?? false;
+  return stack.families?.some((family) => families.has(family) && !(avoided && family === "food")) ?? false;
 }
 
 /** The gear names the gear need offers, read from the same entries it lists (the hand is the weapon need's while that need is found). */

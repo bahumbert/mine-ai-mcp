@@ -595,6 +595,34 @@ for (const scenario of ["first sword", "food cooking", "house planks", "second s
   });
 }
 
+test("caring errand accounting: a block gather that also gains an avoided food keeps the objective purpose", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, food: 4, foods: [], inventory: [{ name: "wooden_pickaxe", count: 1 }] };
+  runtime.durations.collect_block = 6_000;
+  // The block gather also yields rotten flesh (an avoided food): the step did not target it, so it must not answer the caring need.
+  runtime.succeedEffects.collect_block = () => {
+    // rotten_flesh's food entry as view_status derives it (vanilla registry: hunger 4, saturation 0.8).
+    runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory, { name: "cobblestone", count: 1 }, { name: "rotten_flesh", count: 1, families: ["food", "avoided_food"] }], foods: [{ name: "rotten_flesh", count: 1, points: 4, saturation: 0.8 }] };
+  };
+  const events: BrainEvent[] = [];
+  const { agent, chat, action, stop } = clockedJournaledAgent(clock, runtime, { preferences: { loves: "caring", likes: "building", dislikes: "mining", hates: "farming" } }, {
+    journal: (event) => { events.push(event); },
+  });
+  try {
+    chat.reply({ work: "building", say: "Sure.", route: "act", request: "make supplies for a house" }, { say: "Done." });
+    action.reply({ step: { skill: "get_items", items: [{ item: "cobblestone", count: 1 }] } }, DIRT, { done: "finished" });
+    await settleInSlices(clock, agent.handle(say("Steve", "make supplies for a house")));
+    await untilInSlices(clock, () => events.filter((event) => event.kind === "step").length === 2, 15_000);
+    const steps = events.filter((event) => event.kind === "step");
+    assert.equal(steps[0]!.purpose, "building");
+    assert.ok(steps[0]!.times?.length);
+    assert.ok(steps[0]!.times.every((span) => span.purpose === "building"), "the unnamed avoided food does not turn the gather into a caring errand");
+  } finally { await stop(); }
+});
+
 for (const ending of ["partial cancellation", "death without gain"] as const) {
   test(`caring errand accounting: ${ending} credits only observed gains`, async () => {
     const clock = createFakeClock({ mode: "mocked" });
