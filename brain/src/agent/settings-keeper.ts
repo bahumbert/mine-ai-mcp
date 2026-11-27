@@ -11,6 +11,8 @@ export async function keepAgentSettings(snapshot: BotSnapshot, host: {
   readonly log: (line: string) => void;
 }): Promise<BotSnapshot> {
   const { runtime, persona, keeper, log } = host;
+  // The incoming revision is read under the stance in force before the dig edit below moves it on.
+  keeper?.view(snapshot);
   const wanted = persona.settings.digStraightDown;
   if (snapshot.policy !== null && snapshot.policy.digStraightDown !== wanted) {
     const applied = await runtime.setDigStraightDown(wanted, snapshot.policy.revision).catch(() => false);

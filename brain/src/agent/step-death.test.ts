@@ -82,6 +82,32 @@ test("a death between two actions ends the step at the next sample", async (t) =
   assert.equal(runtime.cancelled.length, 1, "the brain cancelled the action that kept running");
 });
 
+test("a revision read only by the death watch after a cancelled step is recorded under the stance in force", async (t) => {
+  const { runtime, agent, action, collecting, outcomes } = collectingBot(t, {}, { settings: { ...testPersona().settings, combatStance: "balanced" } });
+  const defaults = {
+    engagement: "respond_to_threats", hide: "when_recovery_possible", engage_min_health: 12,
+    critical_health: 8, recover_to_health: 18, prefer_ranged: false, fight_margin: 1.5,
+    melee: true, bow: true, shield: true, terrain: { dig: true, place: true },
+  };
+  runtime.snapshot = { ...runtime.snapshot, policy: { revision: "r1", digStraightDown: true, combatDefaults: defaults, combatSet: {}, responding: false } };
+  action.reply(COLLECT, { give_up: "I died" });
+  await agent.handle(say("Steve", "collect logs"));
+  await until(collecting);
+  // The first status read after the death is the death watch's read: it carries r2, every other read carries r1.
+  const real = runtime.status.bind(runtime);
+  let deathRead = true;
+  runtime.status = async () => {
+    const current = await real();
+    if (!deathRead) return current;
+    deathRead = false;
+    return { ...current, policy: { ...current.policy!, revision: "r2" } };
+  };
+  runtime.die("Zombie");
+  await until(() => outcomes().length > 0);
+  assert.equal(deathRead, false, "the death watch never read the status");
+  assert.equal(agent["stanceKeeper"].stanceAt("r2"), "balanced");
+});
+
 test("a death is not a failure, and the same step runs again to its end from the respawn point (smallest failure limits)", async (t) => {
   const { runtime, agent, action, collecting, outcomes } = collectingBot(t, {}, { settings: { ...testPersona().settings, maxSameStepInARow: 1, maxSkillFailuresInARow: 1 } });
   action.reply(COLLECT, { done: "carry on" }, COLLECT, { done: "got the logs" });

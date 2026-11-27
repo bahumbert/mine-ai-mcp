@@ -6,6 +6,7 @@ import { Agent } from "../agent.ts";
 import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { memoryNote, recall } from "../memory.ts";
+import { summariseFights } from "../fight-record.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { planFollowStep } from "../skills/follow.ts";
@@ -84,6 +85,83 @@ test("work input, skill context and record baseline use the snapshot returned by
     assert.equal(ran?.policy?.revision, "reset++");
     assert.equal(recorded?.policy?.revision, "reset++");
     assert.equal(skillStance, h.agent["stanceKeeper"]);
+  } finally { await h.stop(); }
+});
+
+test("a revision read during a step is recorded under the stance in force", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = stanceRuntime();
+  const tiers = scriptedMind();
+  const logs: string[] = [];
+  const h = clockedJournaledAgent(clock, runtime, { settings: { ...testPersona().settings, combatStance: "balanced" } }, { mind: tiers.mind, log: (line) => logs.push(line) });
+  const runner = h.agent["runner"];
+  const run = runner.runChosenStep.bind(runner);
+  let stepDone = false;
+  runner.runChosenStep = async (work, decision, snapshot) => {
+    // The revision moves to r2 while the stance stays in force: every status read of the step is a reading of r2.
+    runtime.snapshot = { ...runtime.snapshot, policy: { ...runtime.snapshot.policy!, revision: "r2" } };
+    const result = await run(work, decision, snapshot);
+    // r2 is never seen again by a settings keep: the next keep reads r3, so only the step's own readings can record r2.
+    runtime.snapshot = { ...runtime.snapshot, policy: { ...runtime.snapshot.policy!, revision: "r3" } };
+    stepDone = true;
+    return result;
+  };
+  try {
+    await untilInSlices(clock, () => logs.some((line) => line.startsWith("listening as")));
+    await h.agent["keepSettings"](await runtime.status());
+    tiers.chat.reply({ route: "act", request: "collect dirt", say: "" }, { say: "" });
+    tiers.action.reply({ step: { skill: "collect_block", block: "dirt", count: 1 } }, { done: "enough" });
+    await settleInSlices(clock, h.agent.handle(say("Steve", "get dirt")));
+    await untilInSlices(clock, () => stepDone).catch((error) => assert.fail(`${String(error)}: ${logs.join("\n")}`));
+    assert.equal(h.agent["stanceKeeper"].stanceAt("r2"), "balanced");
+    assert.equal(h.agent["stanceKeeper"].stanceAt("unseen"), null);
+    // A fight under r2 counts under the stance in force then, not as "other stance".
+    runtime.fights = [{ at: "2026-01-01", response: "fight", outcome: "fled", threats: ["zombie"], healthBefore: 20, healthAfter: 20, policyRevision: "r2", killedTargetIds: [] }];
+    const summary = summariseFights(runtime.recentFights(), (revision) => h.agent["stanceKeeper"].stanceAt(revision));
+    assert.ok(summary?.includes("balanced"), `fight summary: ${summary}`);
+    assert.ok(!summary?.includes("other stance"), `fight summary: ${summary}`);
+  } finally { await h.stop(); }
+});
+
+test("a revision read by a gain sample during a step is recorded under the stance in force", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = stanceRuntime();
+  runtime.durations.collect_block = 100_000;
+  const tiers = scriptedMind();
+  const logs: string[] = [];
+  const h = clockedJournaledAgent(clock, runtime, { settings: { ...testPersona().settings, combatStance: "balanced" } }, { ...QUICK_GAIN, mind: tiers.mind, log: (line) => logs.push(line) });
+  const runner = h.agent["runner"];
+  const run = runner.runChosenStep.bind(runner);
+  let stepDone = false;
+  runner.runChosenStep = async (work, decision, snapshot) => {
+    const result = await run(work, decision, snapshot);
+    stepDone = true;
+    return result;
+  };
+  try {
+    await untilInSlices(clock, () => logs.some((line) => line.startsWith("listening as")));
+    await h.agent["keepSettings"](await runtime.status());
+    tiers.chat.reply({ route: "act", request: "collect dirt" }, { say: "" });
+    tiers.action.reply({ step: { skill: "collect_block", block: "dirt", count: 16 } }, { give_up: "I died" });
+    await settleInSlices(clock, h.agent.handle(say("Steve", "get dirt")));
+    await untilInSlices(clock, () => runtime.submitted.some((call) => call.tool === "collect_block"));
+    // Only the reads made while the step runs see r2: the gain samples are the only ones that can record it.
+    const real = runtime.status.bind(runtime);
+    let inStep = true;
+    let stepReads = 0;
+    runtime.status = async () => {
+      const current = await real();
+      if (!inStep) return current;
+      stepReads += 1;
+      return { ...current, policy: { ...current.policy!, revision: "r2" } };
+    };
+    await untilInSlices(clock, () => stepReads > 0);
+    inStep = false;
+    runtime.die("Zombie");
+    await untilInSlices(clock, () => stepDone).catch((error) => assert.fail(`${String(error)}: ${logs.join("\n")}`));
+    assert.equal(h.agent["stanceKeeper"].stanceAt("r2"), "balanced");
   } finally { await h.stop(); }
 });
 

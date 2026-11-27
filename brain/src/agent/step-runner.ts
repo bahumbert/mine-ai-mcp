@@ -55,6 +55,12 @@ export class StepRunner {
 
   constructor(private readonly host: StepRunnerHost) {}
 
+  /** A status the step reads is recorded under the stance in force (record only: no policy set, no read of its own). */
+  private recordReading(snapshot: BotSnapshot): BotSnapshot {
+    this.host.combatStance?.view(snapshot);
+    return snapshot;
+  }
+
   /** Runs the step the model chose under a no-gain watch, timing it and the runtime actions and phases it went through. */
   async runChosenStep(work: Work, decision: StepDecision, snapshot: BotSnapshot): Promise<StepRun> {
     const { options, body } = this.host;
@@ -73,9 +79,9 @@ export class StepRunner {
     for (const { item } of targetItems(decision.step)) work.wanted.add(item);
     if (decision.step.skill === "collect_block") await this.wantMinedDrops(work, decision.step.block);
     // A death during the model call is not "during this step": the baseline is read now, not taken from the decision.
-    const baseline = await options.runtime.status().then((current) => current.lastDeath, () => snapshot.lastDeath);
-    const death = watchDeath({ baseline, controller, status: () => options.runtime.status(), log: options.log });
-    const gain = watchGain(decision.step, snapshot, controller, { runtime: options.runtime, log: options.log, ...(options.noGain ?? { minutes: NO_GAIN_MINUTES, sampleMs: GAIN_SAMPLE_MS }), onSnapshot: [death.sample, (s) => this.host.memory.notePosition(s.position, s.dimension, monotonicNow()), (s) => this.host.observe?.(s)] });
+    const baseline = await options.runtime.status().then((current) => this.recordReading(current).lastDeath, () => snapshot.lastDeath);
+    const death = watchDeath({ baseline, controller, status: () => options.runtime.status().then((current) => this.recordReading(current)), log: options.log });
+    const gain = watchGain(decision.step, snapshot, controller, { runtime: options.runtime, log: options.log, ...(options.noGain ?? { minutes: NO_GAIN_MINUTES, sampleMs: GAIN_SAMPLE_MS }), onSnapshot: [death.sample, (s) => this.host.memory.notePosition(s.position, s.dimension, monotonicNow()), (s) => this.host.observe?.(s), (s) => this.recordReading(s)] });
     body.onAction = (tool, input, ms, outcome) => {
       gain.alive();
       death.actionEnded(outcome);
@@ -92,12 +98,12 @@ export class StepRunner {
     });
     try {
       result = await runStep(decision.step, context);
-      after = await options.runtime.status().catch(() => null);
+      after = await options.runtime.status().then((current) => this.recordReading(current), () => null);
       if (!context.signal.aborted && death.died() === null && result.status !== "stopped" && after !== null
         && after.lastDeath?.observedAt === baseline?.observedAt) {
         await this.checkVisit(context, after);
         // The visit's own awaits (a sign read, a model call, a placement) can change the snapshot: read it again once.
-        after = await options.runtime.status().catch(() => after);
+        after = await options.runtime.status().then((current) => this.recordReading(current), () => after);
       }
     } catch (error) {
       result = { status: "failed", detail: error instanceof Error ? error.message : String(error) };
