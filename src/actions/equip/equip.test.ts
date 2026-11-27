@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createRequire } from "node:module";
 import type { Item } from "prismarine-item";
 import { type FakeBot, createFakeBot, itemOf } from "../../test-support/fake-bot/index.js";
 import { beginEquip, formatEquipResult, equip } from "./equip.js";
@@ -9,6 +10,7 @@ import { inferEquipmentDestination, parseEquipRequest } from "./contract.js";
 
 const HEAD = 5;
 const OFF_HAND = 45;
+const itemLoader = createRequire(import.meta.url)("prismarine-item") as (registry: FakeBot["registry"]) => typeof Item;
 
 /** Put `item` in a window slot, or empty it, as the server's set_slot does. */
 function setSlot(bot: FakeBot, slot: number, item: Item | null): void {
@@ -204,6 +206,130 @@ function equipAttempts(bot: FakeBot, items: readonly object[]) {
   const run = beginEquip(bot, parseFor(bot, { items }), () => {});
   return (signal?: AbortSignal) => run({ signal });
 }
+
+/** A server item with damage components, as item-variant-components and Prismarine's fromNotch read them. */
+function damagedItem(bot: FakeBot, name: string, damage: number): Item {
+  return itemLoader(bot.registry).fromNotch({
+    itemId: bot.registry.itemsByName[name]!.id, itemCount: 1,
+    components: [{ type: "damage", data: damage }], removeComponents: [],
+  })!;
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`a hand equip from the main inventory resumes by selecting the kept copy after a reflex (${ticksPerSecond} tps)`, async () => {
+    const { bot, clock, server } = createFakeBot({
+      slots: { 12: { name: "iron_sword" }, 38: { name: "apple" } },
+      server: { ticksPerSecond, startAge: 0 }, lagMs: 200,
+    });
+    const selected = bot.inventory.slots[12];
+    const owner = new AbortController();
+    const click = bot.clickWindow.bind(bot);
+    bot.clickWindow = async (...args: Parameters<typeof click>) => {
+      await click(...args);
+      await new Promise<void>((resolve) => server.answer(resolve));
+      owner.abort(new Error("fight reflex"));
+    };
+    const attempt = equipAttempts(bot, [{ item_name: "iron_sword", source_slot: 12 }]);
+    await assert.rejects(clock.settle(attempt(owner.signal), 1_000), /fight reflex/);
+    assert.equal(clock.now(), 200);
+    assert.equal(server.gameTime, ticksPerSecond / 5);
+    bot.setQuickBarSlot(2);
+
+    const result = await clock.settle(attempt(), 1_000);
+
+    assert.equal(result.status, "succeeded", result.equip.equipped[0]?.error ?? "");
+    assert.equal(bot.heldItem, selected);
+    assert.equal(bot.quickBarSlot, 0);
+  });
+}
+
+for (const version of ["1.20.4", "1.21.4"]) {
+  test(`the copy used by the reflex is still the copy after the server reports more wear (${version})`, async () => {
+    const { bot } = createFakeBot({ version, slots: { 12: { name: "iron_sword" } } });
+    const selected = version === "1.21.4" ? damagedItem(bot, "iron_sword", 5) : itemOf(bot.registry, "iron_sword");
+    if (version === "1.20.4") selected.durabilityUsed = 5;
+    setSlot(bot, 12, selected);
+    const owner = new AbortController();
+    const click = bot.clickWindow.bind(bot);
+    bot.clickWindow = async (...args: Parameters<typeof click>) => {
+      await click(...args);
+      owner.abort(new Error("fight reflex"));
+    };
+    const attempt = equipAttempts(bot, [{ item_name: "iron_sword", source_slot: 12 }]);
+    await assert.rejects(attempt(owner.signal), /fight reflex/);
+    const used = version === "1.21.4" ? damagedItem(bot, "iron_sword", 6) : itemOf(bot.registry, "iron_sword");
+    if (version === "1.20.4") used.durabilityUsed = 6;
+    bot._client.emit("set_slot", { windowId: 0, stateId: 2, slot: 36, item: itemLoader(bot.registry).toNotch(used) });
+    assert.equal(bot.inventory.slots[36]!.durabilityUsed, 6);
+    bot.setQuickBarSlot(2);
+
+    const result = await attempt();
+
+    assert.equal(result.status, "succeeded", result.equip.equipped[0]?.error ?? "");
+    assert.equal(bot.heldItem?.durabilityUsed, 6);
+    assert.equal(bot.quickBarSlot, 0);
+  });
+}
+
+for (const replacement of ["fresher", "empty"] as const) {
+  test(`the kept hotbar slot ${replacement === "empty" ? "emptied" : "holding a fresher same-name copy"} refuses a different copy`, async () => {
+    const { bot } = createFakeBot();
+    setSlot(bot, 12, damagedItem(bot, "iron_sword", 5));
+    const attempt = equipAttempts(bot, [{ item_name: "iron_sword", source_slot: 12 }]);
+    assert.equal((await attempt()).status, "succeeded");
+    const decoy = damagedItem(bot, "iron_sword", 4);
+    setSlot(bot, 36, replacement === "empty" ? null : decoy);
+    setSlot(bot, 12, decoy);
+
+    const result = await attempt();
+
+    assert.equal(result.status, "failed");
+    assert.match(result.equip.equipped[0]!.error!, /EQUIP_SOURCE_MISMATCH/);
+    assert.equal(bot.inventory.slots[12], decoy, "the request must not substitute the other carried sword");
+  });
+}
+
+test("an abort during the first click keeps the hotbar slot recorded before the click returns", async () => {
+  const { bot } = createFakeBot({ slots: { 12: { name: "iron_sword" } } });
+  const selected = bot.inventory.slots[12];
+  const owner = new AbortController();
+  const click = bot.clickWindow.bind(bot);
+  let returnClick!: () => void;
+  const returned = new Promise<void>((resolve) => { returnClick = resolve; });
+  bot.clickWindow = async (...args: Parameters<typeof click>) => {
+    await click(...args);
+    owner.abort(new Error("fight reflex"));
+    await returned;
+  };
+  const attempt = equipAttempts(bot, [{ item_name: "iron_sword", source_slot: 12 }]);
+  try {
+    await assert.rejects(attempt(owner.signal), /fight reflex/);
+    bot.setQuickBarSlot(2);
+
+    const result = await attempt();
+
+    assert.equal(result.status, "succeeded", result.equip.equipped[0]?.error ?? "");
+    assert.equal(bot.heldItem, selected);
+  } finally {
+    returnClick();
+  }
+});
+
+test("a finished entry whose destination holds a more worn same-name copy is redone when the selected copy is back in its source", async () => {
+  const bot = equipBot([]);
+  const selected = shieldWorn(bot, 5);
+  setSlot(bot, 24, selected);
+  const attempt = equipAttempts(bot, [{ item_name: "shield", source_slot: 24 }]);
+  assert.equal((await attempt()).status, "succeeded");
+  setSlot(bot, 24, selected);
+  setSlot(bot, OFF_HAND, shieldWorn(bot, 319));
+
+  const result = await attempt();
+
+  assert.equal(result.status, "succeeded");
+  assert.equal(bot.inventory.slots[OFF_HAND], selected);
+  assert.equal(bot.inventory.slots[24]?.durabilityUsed, 319);
+});
 
 /** Aborts the request once the named item is equipped (a reflex took the body); returns the names equipped so far. */
 function abortAfterEquipping(bot: FakeBot, owner: AbortController, itemName: string): string[] {

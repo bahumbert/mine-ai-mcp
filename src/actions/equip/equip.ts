@@ -5,6 +5,7 @@ import { defineAction, type ActionContext, type RequestExecution } from "../acti
 import type { ObserveRequest } from "../../session/request.js";
 import { raceSignal } from "../../utils/index.js";
 import { familyIndexOf } from "../../world/item-families.js";
+import { itemVariantKey } from "../../world/item-variant.js";
 import {
   equipAnnotations,
   equipOutcomes,
@@ -28,14 +29,30 @@ function slot(bot: Bot, destination: EquipmentDestination): string | null {
   return equippedItem(bot, destination)?.name ?? null;
 }
 
-/** Inventory slots and counts can change during equip; the selected item's properties must match. */
+/** Keep the variant without damage, which a reflex can add while using this copy (D5, 2026-11-27). */
 function itemProperties(item: NonNullable<ReturnType<typeof equippedItem>>) {
-  return structuredClone({
-    name: item.name, type: item.type, metadata: item.metadata,
-    durabilityUsed: item.durabilityUsed ?? null, nbt: item.nbt,
-    // Prismarine exposes 1.20.5+ components at runtime but omits them from Item's declarations.
-    components: Reflect.get(item, "components") as unknown,
-  });
+  const nbt = structuredClone(item.nbt);
+  if (nbt?.type === "compound") delete nbt.value.Damage;
+  const components: unknown = Reflect.get(item, "components");
+  const variant = {
+    type: item.type, metadata: item.metadata, nbt,
+    components: Array.isArray(components) ? components.filter((component) => component.type !== "damage") : [],
+    removedComponents: Reflect.get(item, "removedComponents") as unknown,
+  };
+  return { name: item.name, durabilityUsed: item.durabilityUsed ?? null, variant: itemVariantKey(variant) };
+}
+
+/** A used copy still matches; a fresher replacement or a different variant does not. */
+function sameCopy(item: ReturnType<typeof equippedItem> | undefined, kept: ReturnType<typeof itemProperties>): boolean {
+  if (!item) return false;
+  const current = itemProperties(item);
+  return current.name === kept.name && current.variant === kept.variant
+    && (current.durabilityUsed ?? 0) >= (kept.durabilityUsed ?? 0);
+}
+
+interface SelectedEquip {
+  readonly properties: ReturnType<typeof itemProperties>;
+  hotbarSlot?: number;
 }
 
 /**
@@ -44,7 +61,7 @@ function itemProperties(item: NonNullable<ReturnType<typeof equippedItem>>) {
  * a fresh shield for the worn destination shield and leave the latter in place.
  * Remove this workaround when component-aware pickup clicks pass the native fixture.
  */
-async function equipFromSlot(bot: Bot, sourceSlot: number, destination: EquipmentDestination): Promise<void> {
+async function equipFromSlot(bot: Bot, sourceSlot: number, destination: EquipmentDestination, selected: SelectedEquip): Promise<void> {
   if (bot.currentWindow) throw new Error("Close the container before selecting a player inventory slot.");
   if (bot.inventory.selectedItem) throw new Error("The inventory cursor must be empty before equipping.");
   const destinationSlot = bot.getEquipmentDestSlot(destination);
@@ -55,6 +72,7 @@ async function equipFromSlot(bot: Bot, sourceSlot: number, destination: Equipmen
     return;
   }
   const hotbarButton = bot.quickBarSlot;
+  if (destination === "hand") selected.hotbarSlot = 36 + hotbarButton;
   await bot.clickWindow(sourceSlot, hotbarButton, 2);
   if (destination === "hand") return;
   // Restore the temporary hand slot and preserve both failures if cleanup also fails.
@@ -69,8 +87,20 @@ async function equipFromSlot(bot: Bot, sourceSlot: number, destination: Equipmen
  */
 function isSwapDone(bot: Bot, sourceSlot: number, destination: EquipmentDestination, kept: ReturnType<typeof itemProperties>): boolean {
   const worn = equippedItem(bot, destination);
+  return sameCopy(worn, kept) && !sourceStillSelected(bot, sourceSlot, kept);
+}
+
+/** Exact source properties distinguish an unsent swap from the more worn copy it would displace (2026-11-27). */
+function sourceStillSelected(bot: Bot, sourceSlot: number, kept: ReturnType<typeof itemProperties>): boolean {
   const source = bot.inventory.slots[sourceSlot];
-  return !!worn && isDeepStrictEqual(itemProperties(worn), kept) && !(source && isDeepStrictEqual(itemProperties(source), kept));
+  return !!source && isDeepStrictEqual(itemProperties(source), kept);
+}
+
+/** Added wear confirms a swap only if the source stopped holding the originally selected copy. */
+function isSelectedObserved(bot: Bot, sourceSlot: number, destination: EquipmentDestination, kept: ReturnType<typeof itemProperties>): boolean {
+  const item = equippedItem(bot, destination);
+  return sameCopy(item, kept)
+    && (item!.durabilityUsed === kept.durabilityUsed || !sourceStillSelected(bot, sourceSlot, kept));
 }
 
 /** What every equipment slot holds right now, by item name. */
@@ -93,7 +123,7 @@ interface EquipProgress {
   /** Source-slot items a finished swap put in their destination, by request index: their source slot now holds another item. */
   readonly swapped: Map<number, EquipEntry>;
   /** A source-slot item's properties, kept before its swap so a swap cut short is recognised in the destination. */
-  readonly selected: Map<number, ReturnType<typeof itemProperties>>;
+  readonly selected: Map<number, SelectedEquip>;
   /** The entries of the attempt running (or last run), read by the progress observer. */
   attempt: EquipEntry[];
 }
@@ -108,9 +138,14 @@ async function equipRequested(
 ): Promise<EquipEntry> {
   const { itemName, destination, sourceSlot } = requested;
   const done = progress.swapped.get(index);
-  if (done && equippedItem(bot, destination)?.name === itemName) return done;
+  const selected = progress.selected.get(index);
+  const kept = selected?.properties;
+  if (done && kept && sourceSlot !== undefined && isSwapDone(bot, sourceSlot, destination, kept)) return done;
   if (sourceSlot === undefined && slot(bot, destination) === itemName) return { item: itemName, destination, equipped: true };
-  const kept = progress.selected.get(index);
+  if (selected?.hotbarSlot !== undefined && kept && sourceSlot !== undefined
+    && sameCopy(bot.inventory.slots[selected.hotbarSlot], kept) && !sourceStillSelected(bot, sourceSlot, kept)) {
+    bot.setQuickBarSlot(selected.hotbarSlot - 36);
+  }
   if (kept && sourceSlot !== undefined && isSwapDone(bot, sourceSlot, destination, kept)) {
     const entry = { item: itemName, destination, sourceSlot, durabilityUsed: equippedItem(bot, destination)!.durabilityUsed ?? null, equipped: true };
     progress.swapped.set(index, entry);
@@ -119,23 +154,24 @@ async function equipRequested(
   const item = sourceSlot === undefined
     ? bot.inventory.items().find((candidate) => candidate.name === itemName)
     : bot.inventory.slots[sourceSlot];
-  if (sourceSlot !== undefined && item?.name !== itemName) {
+  if (sourceSlot !== undefined && (item?.name !== itemName || (kept && !sameCopy(item, kept)))) {
     return { item: itemName, destination, sourceSlot, equipped: false,
-      error: equipOutcomes.sourceMismatch(itemName, sourceSlot, item?.name ?? null) };
+      error: equipOutcomes.sourceMismatch(kept ? `the selected ${itemName} copy` : itemName, sourceSlot, item?.name ?? null) };
   }
   if (!item) return { item: itemName, destination, equipped: false, error: equipOutcomes.notCarried(itemName) };
   const selectedProperties = itemProperties(item);
+  const selectionProgress = selected ?? { properties: selectedProperties };
   const selection = sourceSlot === undefined ? {} : { sourceSlot, durabilityUsed: item.durabilityUsed ?? null };
-  if (sourceSlot !== undefined) progress.selected.set(index, selectedProperties);
+  if (sourceSlot !== undefined) progress.selected.set(index, selectionProgress);
   try {
     // A swap's clicks go on in the background after a cancel, so its restore click still puts the hand slot back.
-    await raceSignal(sourceSlot === undefined ? bot.equip(item, destination) : equipFromSlot(bot, sourceSlot, destination), signal);
+    await raceSignal(sourceSlot === undefined ? bot.equip(item, destination) : equipFromSlot(bot, sourceSlot, destination, selectionProgress), signal);
   } catch (cause) {
     signal?.throwIfAborted();
     return { item: itemName, destination, ...selection, equipped: false, error: equipOutcomes.rejected(itemName, cause) };
   }
   const held = equippedItem(bot, destination);
-  if (!held || held.name !== itemName || (sourceSlot !== undefined && !isDeepStrictEqual(itemProperties(held), selectedProperties))) {
+  if (!held || held.name !== itemName || (sourceSlot !== undefined && !isSelectedObserved(bot, sourceSlot, destination, selectionProgress.properties))) {
     return { item: itemName, destination, ...selection, equipped: false, error: equipOutcomes.notObserved(itemName, destination) };
   }
   const entry = { item: itemName, destination, ...selection, equipped: true };
