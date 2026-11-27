@@ -1,5 +1,5 @@
 // The skills that are one body action: go_to, collect_block, eat, equip, sleep, hunt, and `once`, which runs them.
-import { collectBlockResultSchema } from "#src/actions/collect-block/contract.js";
+import { collectBlockResultSchema, sameNeedClause } from "#src/actions/collect-block/contract.js";
 import { equipResultSchema } from "#src/actions/equip/contract.js";
 import type { Step } from "../actions.ts";
 import { describeMaterials } from "../building/blueprint.ts";
@@ -72,7 +72,7 @@ function collectDetail(result: unknown, succeeded: boolean): string | null {
   const gain = `collected ${describeMaterials(gains)}`;
   if (!sameNeed) return gain;
   const recipe = sameNeed.forItem === null ? "" : ` (${sameNeed.forItem})`;
-  return `${gain}; took ${sameNeed.took.join(", ")} for the same need as ${sameNeed.asked}${recipe}; every asked-kind candidate was in a cave when alternatives joined. Replan with the carried items.`;
+  return `${gain}; ${sameNeedClause(sameNeed, recipe)}`;
 }
 
 export async function eat(context: SkillContext, step: Extract<Step, { skill: "eat" }>, why: string): Promise<SkillResult> {

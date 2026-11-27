@@ -6,7 +6,7 @@ import { caveReader } from "../../world/cave.js";
 import { gearExposure } from "../../world/gear-exposure.js";
 import { inheritedCaveCaution, type Boldness } from "../../world/risk-score.js";
 import type { CollectBlockRequest, CollectCaves } from "./contract.js";
-import { cellLabel, decimal } from "./contract.js";
+import { cellLabel, decimal, sameNeedClause } from "./contract.js";
 import { blocksDropping, expectedDropName } from "./collection-facts.js";
 import { sameNeedItems } from "../../world/same-need.js";
 import { findLoadedBlockPositions } from "../../world/index.js";
@@ -187,7 +187,7 @@ export function caveCollectionLines(caves: CollectCaves, registry?: Bot["registr
   const results = sameNeed?.forItem ? [sameNeed.forItem] : sameNeed && registry
     ? [...new Set(sameNeed.asked.split(", ").flatMap((name) => sameNeedItems(registry, name).results))].sort() : [];
   const recipe = results[0] ? ` (${results[0]}${results.length > 1 ? ` and ${results.length - 1} other recipes` : ""})` : "";
-  const substitution = sameNeed ? [`took ${sameNeed.took.join(", ")} for the same need as ${sameNeed.asked}${recipe}; every asked-kind candidate was in a cave when alternatives joined. Replan with the carried items.`] : [];
+  const substitution = sameNeed ? [sameNeedClause(sameNeed, recipe)] : [];
   if (!caves.weighed) return [`Cave caution: not weighed (${caves.notWeighed}).`, ...substitution];
   const caution = twoDecimals(caves.mode === "inherited" ? caves.effectiveCaution : caves.caution);
   const inherited = caves.mode === "inherited" ? ` inherited from ${caves.boldness}` : "";

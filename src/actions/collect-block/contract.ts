@@ -66,6 +66,11 @@ export function decimal(value: number): number {
   return Number(value.toFixed(1));
 }
 
+/** The same-need sentence both the runtime's reports and the brain's details print; `recipeNote` is " (item)" or "" */
+export function sameNeedClause(sameNeed: NonNullable<CollectCaves["sameNeed"]>, recipeNote = ""): string {
+  return `took ${sameNeed.took.join(", ")} for the same need as ${sameNeed.asked}${recipeNote}; every asked-kind candidate was in a cave when alternatives joined. Replan with the carried items.`;
+}
+
 /**
  * The nearest loaded match beyond `max_distance`. `situation` (absent: open) says when it lies under water or roofed
  * over; then `open` is the nearest beyond the range that does not (null: none of the `capped ? 256 : all` scanned),
