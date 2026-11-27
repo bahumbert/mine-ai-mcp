@@ -32,6 +32,37 @@ export const SMALL_MEDIEVAL_HOUSE: BotSnapshot["inventory"] = [
 
 /** Test double for one bot: scripted durations, recorded calls, no Minecraft. */
 export class FakeRuntime implements BotRuntime {
+  readonly combatEdits: { changes: Readonly<Record<string, unknown>>; revision: string; reason: string }[] = [];
+  combatAnswer?: { error: string } | { throws: string };
+  private heldCombat: { started: () => void; released: Promise<void> } | undefined;
+
+  holdNextCombat(): { started: Promise<void>; release: () => void } {
+    let start!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { start = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    this.heldCombat = { started: start, released };
+    return { started, release };
+  }
+
+  async setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<import("./combat-policy.ts").CombatEditOutcome> {
+    this.combatEdits.push({ changes, revision, reason });
+    const held = this.heldCombat;
+    this.heldCombat = undefined;
+    held?.started();
+    if (held) await held.released;
+    const answer = this.combatAnswer;
+    this.combatAnswer = undefined;
+    if (answer && "throws" in answer) throw new Error(answer.throws);
+    if (answer) return { ok: false, revision: null, error: answer.error };
+    if (this.snapshot.policy === null || this.snapshot.policy.revision !== revision) return { ok: false, revision: null, error: "Error: [POLICY_REVISION_STALE] Read the current survival policy before editing." };
+    const leaves = Object.fromEntries(Object.entries(changes).flatMap(([key, value]) => key === "terrain" && value !== null && typeof value === "object" ? Object.entries(value).map(([field, entry]) => [`terrain.${field}`, entry]) : [[key, value]]));
+    if (Object.keys(leaves).length === 0) return { ok: false, revision: null, error: "Error: [POLICY_EMPTY_CHANGE] The set names no fields." };
+    const combatSet = { ...this.snapshot.policy.combatSet, ...leaves };
+    const criticalHealth = combatSet.critical_health ?? this.snapshot.policy?.combatDefaults?.critical_health;
+    this.editPolicy(revision, { combatSet, ...(typeof criticalHealth === "number" ? { criticalHealth } : {}) });
+    return { ok: true, revision: `${revision}+`, error: null };
+  }
   /** Registry members returned by item-family queries. */
   itemFamilies: Readonly<Record<string, readonly string[]>> = {};
 

@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { z } from "zod";
 import { exploredChunksSql, nearestLandSql, ownContainersSql, seenAtSql, seenPlacesSql, waterShareSql } from "./bot-data-sql.ts";
 import type { CarriedStack } from "./carried-stack.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
+import { combatCallError, isLostSession, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
 import type { LastDeath } from "./last-death.ts";
 import { snapshotOf } from "./status-snapshot.ts";
 import type { BotPolicy, NearbyMob } from "./status-snapshot.ts";
@@ -306,6 +306,7 @@ export function firstUnseen(from: { readonly x: number; readonly z: number }, ch
 }
 
 export interface BotRuntime {
+  setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<CombatEditOutcome>;
   status(): Promise<BotSnapshot>;
   /** Registry members of an item family, in registry order. */
   itemFamily(family: string): Promise<readonly string[]>;
@@ -629,6 +630,15 @@ export class McpBotRuntime implements BotRuntime {
     return result.status === "succeeded";
   }
 
+  async setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<CombatEditOutcome> {
+    const input = { operation: "set", expected_revision: revision, changes: { combat: changes }, lifetime: { kind: "standing" }, reason };
+    try {
+      return parseCombatEdit(await this.call("set_survival_policy", input, reason));
+    } catch (error) {
+      return { ok: false, revision: null, error: combatCallError(error) };
+    }
+  }
+
   async setDigStraightDown(allowed: boolean, revision: string): Promise<boolean> {
     const reason = allowed ? "I may dig straight down." : "I never dig straight down: I go down by staircase.";
     const input = { operation: "set", expected_revision: revision, changes: { navigation: { dig_straight_down: allowed } }, lifetime: { kind: "session" }, reason };
@@ -902,19 +912,6 @@ export class McpBotRuntime implements BotRuntime {
     if (/\[RUNTIME_(?:UNRESPONSIVE|EXITED)\]/u.test(text)) throw new LostSession(failure);
     throw failure;
   }
-}
-
-/**
- * A thrown call that means the runtime may have been restarted: the session is gone (HTTP 404), the connection failed
- * or closed, or the supervisor answered a pending call with the failure of a killed runtime. Anything else (a request
- * timeout, another JSON-RPC error) leaves a live session alone: closing it could cut the action it is running.
- */
-function isLostSession(error: Error): boolean {
-  if (error instanceof StreamableHTTPError && error.code === 404) return true;
-  if (error instanceof McpError && error.code === ErrorCode.ConnectionClosed) return true;
-  if (/\[RUNTIME_(?:UNRESPONSIVE|EXITED)\]|session not found|\b404\b|fetch failed|ECONNREFUSED|ECONNRESET/iu.test(error.message)) return true;
-  const code = (error.cause as { code?: unknown } | undefined)?.code;
-  return code === "ECONNREFUSED" || code === "ECONNRESET";
 }
 
 /** The session with the runtime is gone (a thrown call, or a reply naming a killed runtime): it may have been restarted. */

@@ -28,3 +28,55 @@ test("planCoverExit reports the exit only while report_open_sky is on, as the ru
   fake.planCoverExit(at);
   assert.deepEqual((await fake.status()).coverExit, { at, plannedAt: "2026-11-09T00:00:00.000Z", reached: true });
 });
+
+test("combat edits preserve navigation, project health and reject stale revisions", async () => {
+  const fake = new FakeRuntime();
+  fake.snapshot = { ...fake.snapshot, policy: { revision: "r1", digStraightDown: false, reportOpenSky: true, scaffoldBlocks: ["stone"], criticalHealth: 8, combatDefaults: { critical_health: 8, terrain: { dig: true, place: true } }, combatSet: {} } };
+  assert.deepEqual(await fake.setCombatPolicy({ critical_health: 12, terrain: { dig: false } }, "r1", "stance"), { ok: true, revision: "r1+", error: null });
+  assert.deepEqual(fake.snapshot.policy, { revision: "r1+", digStraightDown: false, reportOpenSky: true, scaffoldBlocks: ["stone"], criticalHealth: 12, combatDefaults: { critical_health: 8, terrain: { dig: true, place: true } }, combatSet: { critical_health: 12, "terrain.dig": false } });
+  assert.equal(fake.snapshot.policy?.criticalHealth, 12);
+  assert.deepEqual(fake.snapshot.policy?.combatSet, { critical_health: 12, "terrain.dig": false });
+  assert.equal(await fake.setScaffoldBlocks(["dirt"], "r1+"), true);
+  assert.equal(fake.snapshot.policy?.reportOpenSky, true);
+  assert.equal(fake.snapshot.policy?.criticalHealth, 12);
+  assert.deepEqual(fake.snapshot.policy?.combatSet, { critical_health: 12, "terrain.dig": false });
+  assert.deepEqual(fake.snapshot.policy?.combatDefaults, { critical_health: 8, terrain: { dig: true, place: true } });
+  assert.equal((await fake.setCombatPolicy({ bow: false }, "r1++", "partial")).ok, true);
+  assert.equal(fake.snapshot.policy?.criticalHealth, 12);
+  assert.deepEqual(fake.snapshot.policy?.combatSet, { critical_health: 12, "terrain.dig": false, bow: false });
+  assert.equal(await fake.setDigStraightDown(true, "r1+++"), true);
+  assert.equal(await fake.setReportOpenSky(false, "r1++++"), true);
+  assert.deepEqual(fake.snapshot.policy, { revision: "r1+++++", digStraightDown: true, reportOpenSky: false, scaffoldBlocks: ["dirt"], criticalHealth: 12, combatDefaults: { critical_health: 8, terrain: { dig: true, place: true } }, combatSet: { critical_health: 12, "terrain.dig": false, bow: false } });
+  const before = fake.snapshot;
+  assert.equal((await fake.setCombatPolicy({ critical_health: 3 }, "r1", "stale")).ok, false);
+  assert.deepEqual(fake.snapshot, before);
+  assert.match((await fake.setCombatPolicy({}, "r1+++++", "empty")).error!, /\[POLICY_EMPTY_CHANGE\]/u);
+  assert.deepEqual(fake.snapshot, before);
+});
+
+test("combat refusal and throw leave policy untouched and are consumed once", async () => {
+  const fake = new FakeRuntime();
+  fake.snapshot = { ...fake.snapshot, policy: { revision: "r1", digStraightDown: false, criticalHealth: 8, combatDefaults: { critical_health: 8 } } };
+  const before = fake.snapshot;
+  fake.combatAnswer = { error: "refused" };
+  assert.deepEqual(await fake.setCombatPolicy({ critical_health: 12 }, "r1", "try"), { ok: false, revision: null, error: "refused" });
+  assert.deepEqual(fake.snapshot, before);
+  fake.combatAnswer = { throws: "offline" };
+  await assert.rejects(fake.setCombatPolicy({}, "r1", "try"), /offline/u);
+  assert.deepEqual(fake.snapshot, before);
+  assert.equal((await fake.setCombatPolicy({ critical_health: 12 }, "r1", "retry")).revision, "r1+");
+  assert.equal(fake.snapshot.policy?.criticalHealth, 12);
+  assert.deepEqual(fake.combatEdits.map((edit) => edit.reason), ["try", "try", "retry"]);
+});
+
+test("a held combat answer waits for release before applying", async () => {
+  const fake = new FakeRuntime();
+  fake.snapshot = { ...fake.snapshot, policy: { revision: "r1", digStraightDown: false, combatDefaults: { critical_health: 8 } } };
+  const held = fake.holdNextCombat();
+  const pending = fake.setCombatPolicy({ critical_health: 12 }, "r1", "stance");
+  await held.started;
+  assert.equal(fake.snapshot.policy?.revision, "r1");
+  held.release();
+  assert.equal((await pending).revision, "r1+");
+  assert.equal(fake.snapshot.policy?.criticalHealth, 12);
+});

@@ -7,8 +7,37 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { sameDimensionSql } from "./bot-data-sql.ts";
 import { McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
+import { stanceErrorKind } from "./combat-policy.ts";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
+
+test("combat policy writes standing changes and reads both revision locations", async () => {
+  let request: Parameters<ToolClient["callTool"]>[0] | undefined;
+  let data: unknown = { result: { status: "succeeded", policy: { revision: "r2" } } };
+  const client: ToolClient = { callTool: async (input) => { request = input; return { structuredContent: { response: { format: "json", data } } }; }, close: async () => {} };
+  const runtime = McpBotRuntime.over(client);
+  assert.deepEqual(await runtime.setCombatPolicy({ critical_health: 12 }, "r1", "stance"), { ok: true, revision: "r2", error: null });
+  assert.deepEqual(request?.arguments, { operation: "set", expected_revision: "r1", changes: { combat: { critical_health: 12 } }, lifetime: { kind: "standing" }, reason: "stance", rationale: "stance", response_format: "json" });
+  data = { result: { status: "failed", error: "Error: [POLICY_SETTLING] wait", policy: { revision: "r3" } }, survivalPolicy: { revision: "old" } };
+  assert.deepEqual(await runtime.setCombatPolicy({}, "r2", "stance"), { ok: false, revision: "r3", error: "Error: [POLICY_SETTLING] wait" });
+  data = { result: { status: "failed", error: "refused" }, survivalPolicy: { revision: "r4" } };
+  assert.equal((await runtime.setCombatPolicy({}, "r2", "stance")).revision, "r4");
+});
+
+test("combat policy classifies transport failures before validation failures", async () => {
+  for (const text of ["[POLICY_REVISION_STALE] read", "[POLICY_SETTLING] wait", "[BODY_RESTARTED]", "[MCP_CALL_FAILED] [RUNTIME_EXITED]", "session not found", "HTTP 404", "fetch failed", "ECONNRESET", "ConnectionClosed", "RequestTimeout", "timed out"]) assert.equal(stanceErrorKind(text), "transient", text);
+  for (const text of ["[MCP_CALL_FAILED] invalid", "[POLICY_UNKNOWN_PATH] invalid"]) assert.equal(stanceErrorKind(text), "refused", text);
+  const failed = sessionClient([() => Promise.reject(Object.assign(new Error("opaque"), { code: ErrorCode.RequestTimeout }))]);
+  const outcome = await McpBotRuntime.over(failed).setCombatPolicy({}, "r1", "stance");
+  assert.equal(stanceErrorKind(outcome.error!), "transient");
+  assert.match(outcome.error!, /opaque/u);
+  const validation = McpBotRuntime.over(sessionClient([async () => ({ isError: true, content: [{ type: "text", text: "invalid input" }] })]));
+  assert.equal(stanceErrorKind((await validation.setCombatPolicy({}, "r1", "stance")).error!), "refused");
+  const restarted = McpBotRuntime.over(sessionClient([lost]), async () => sessionClient([]));
+  assert.match((await restarted.setCombatPolicy({}, "r1", "stance")).error!, /\[BODY_RESTARTED\]/u);
+  const unavailable = McpBotRuntime.over(sessionClient([lost]), async () => { throw new Error("unavailable"); });
+  assert.match((await unavailable.setCombatPolicy({}, "r1", "stance")).error!, /404 session not found/u);
+});
 
 test("readSigns parses four lines a side and preserves unknown text", async () => {
   const position = { x: 3, y: 64, z: -2 };
