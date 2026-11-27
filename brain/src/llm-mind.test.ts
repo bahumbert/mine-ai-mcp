@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
-import { calledNames, chatSystemPrompt, describeConversation, LlmMind, personaPrompt } from "./llm-mind.ts";
+import { calledNames, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type WorkInput } from "./mind.ts";
 import { describeStep, stepKey } from "./actions.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "./testing.ts";
@@ -720,16 +720,29 @@ test("the goal prompt asks for what it feels like now, urgent things first, and 
   await mind.chooseObjective(goalInput({ drawn: ["building"], chances: chancesOf("building", "mob_combat") }), signal);
   const system = planner.requests[0]?.[0]?.content ?? "";
   assert.match(system, /Pick an objective for what you feel like now \(the\s+first, else the second\)/u);
-  assert.match(system, /something urgent comes first \(starving, no tools for\s+it, night\), and then say so/u);
+  assert.match(system, /Things marked \(caring\) keep you alive[\s\S]*urgent ones \(starving, no weapon at\s+night\) come first/u);
   assert.match(system, /\{"objective": "<one sentence>", "for": "<kind of work>"\}/u);
-  assert.match(system, /"for" is what the objective\nserves in the end, not the work it takes on the way: stone, wood or anything fetched for a house is building[\s\S]*one of building, fighting monsters/u);
+  assert.match(system, /your first house is caring[\s\S]*one of building, fighting monsters, caring/u);
   assert.doesNotMatch(system, /follow your tastes, or vary/u);
 });
 
-test("a \"for\" outside the available activities is no purpose", async () => {
+test("caring is offered once whether drawn or absent, and tier facts stay in the goal tier", () => {
+  const persona = testPersona();
+  for (const available of [[], ["building"], ["building", "caring"]] as const) {
+    const system = goalSystemPrompt(persona, available);
+    const choices = system.slice(system.lastIndexOf(": one of ") + 2);
+    assert.equal((choices.match(/\bcaring\b/gu) ?? []).length, 1);
+    assert.match(system, /Tools and weapons come in tiers/u);
+  }
+  assert.doesNotMatch(workSystemPrompt(persona, false), /Tools and weapons come in tiers/u);
+  assert.doesNotMatch(chatSystemPrompt(persona, false), /Tools and weapons come in tiers/u);
+});
+
+test("caring is accepted outside the available activities, but other unavailable purposes are refused", async () => {
   const { planner, mind } = scriptedMind();
-  planner.reply({ objective: "Hunt.", for: "hunting" }, { objective: "Mine.", for: "mining" });
+  planner.reply({ objective: "Make a sword.", for: "caring" }, { objective: "Hunt.", for: "hunting" }, { objective: "Mine.", for: "mining" });
   const input = goalInput({ drawn: ["building", "mining"], chances: chancesOf("building", "mining") });
+  assert.deepEqual(await mind.chooseObjective(input, signal), { text: "Make a sword.", purpose: "caring" });
   assert.deepEqual(await mind.chooseObjective(input, signal), { text: "Hunt.", purpose: null });
   assert.deepEqual(await mind.chooseObjective(input, signal), { text: "Mine.", purpose: "mining" });
 });

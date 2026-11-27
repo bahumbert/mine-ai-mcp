@@ -314,9 +314,9 @@ export class LlmMind implements Mind {
         sentBack = true;
         throw new SendBack(`"${objective}" is what you just tried, and it failed: ${failed.reason}. Pick an objective that does not run into the same problem, or, if you still want this one, say in it what you will do differently`);
       }
-      // Only a kind of work it could take on now is a purpose (none known: any of ours).
+      // Caring can be a purpose even when no caring need was drawn.
       const named = parseActivity(purpose);
-      return { text: objective, purpose: named !== null && (available.length === 0 || available.includes(named)) ? named : null };
+      return { text: objective, purpose: named !== null && (named === "caring" || available.length === 0 || available.includes(named)) ? named : null };
     });
   }
 
@@ -557,19 +557,18 @@ or {"give_up": "<why>"}.`;
 
 /** The goal tier (ADR-011): the next concrete objective towards the character's own goal. */
 export function goalSystemPrompt(persona: Persona, available: readonly Activity[]): string {
-  const kinds = available.length === 0 ? "none of the kinds of work you know" : `one of ${available.map(describeActivity).join(", ")}`;
+  const kinds = `one of ${[...available, ...(available.includes("caring") ? [] : ["caring" as const])].map(describeActivity).join(", ")}`;
   return `${personaPrompt(persona)}
 
 Nobody needs you right now. Pick your next objective towards your own goal: one concrete thing to do now that a few
 steps of these skills can achieve, given what you carry, where you are and what you did lately. The situation says
 what you feel like doing now and lists things that could use doing. Pick an objective for what you feel like now (the
-first, else the second), using the things that could use doing; something urgent comes first (starving, no tools for
-it, night), and then say so:
+first, else the second), using the things that could use doing. Things marked (caring) keep you alive (food, gear, a bed, a safe night); urgent ones (starving, no weapon at night) come first, and then say so:
 ${skillList(persona)}
 ${MINECRAFT_FACTS}
+- Tools and weapons come in tiers: wooden (planks), stone (cobblestone), iron (iron_ingot), diamond. Players usually get a weapon, a pickaxe, an axe and some food before going far from where they start: far from them a night or a fight kills.
 Reply with only a JSON object: {"objective": "<one sentence>", "for": "<kind of work>"}. "for" is what the objective
-serves in the end, not the work it takes on the way: stone, wood or anything fetched for a house is building, seeds or a
-bucket for a farm is farming, wood for tools is crafting: ${kinds}, or "none".`;
+serves in the end, not the work it takes on the way: stone, wood or anything fetched for a house beyond your first one is building; food, a weapon, tools, armour, a bed or your first house is caring; seeds or a bucket for a farm is farming; wood for other tools is crafting: ${kinds}, or "none".`;
 }
 
 /**
