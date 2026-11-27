@@ -12,3 +12,13 @@ players:
     pos: [12.5, 64, 0.5]
     health: 20
     op: true
+# This leaf's goal replaces the template's goal whole (top-level fields merge shallowly), so it repeats kind, timeout and leaves with its own still span.
+goal:
+  kind: all
+  timeout: 2400
+  # Passing first-entry still spans: 20 tps 1167, 10 tps 965 ticks, n=1 full pass per rate; 2 × max rounded to 20; 2026-11-26 head-wait analysis; post-change native gate owed.
+  stillTicks: 2340
+  goals:
+    - { kind: kill, target: ender_dragon }
+    - { kind: survive, seconds: 1 }
+    - { kind: completion, who: DragonFighter }
