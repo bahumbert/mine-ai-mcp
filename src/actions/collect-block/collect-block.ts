@@ -96,17 +96,17 @@ export function breakBudget(requested: number, chance: number, cap: number | nul
   return cap === null ? wanted : Math.min(wanted, cap);
 }
 
-function collectionMovements(bot: Bot, request: CollectBlockRequest, target: CollectionTarget, reserved: ReadonlySet<string>) {
-  // Matching blocks are deliberately not protected from breaking. Mining is
-  // pathing: the goal is the target's own cell, so the route has to break it to
-  // arrive. Extra breaks on the way are priced by `breakPenalty` and counted by
-  // the mine process, rather than being forbidden.
+function collectionMovements(bot: Bot, request: CollectBlockRequest, target: CollectionTarget, substitutes: ReturnType<typeof createCollectionSubstitutes>) {
   return createCollectionMovements(bot, {
     protectedBlockNames: [],
     // What the run is collecting must not be spent building scaffold to reach
     // the rest of it.
-    protectedScaffoldNames: [...reserved],
+    protectedScaffoldNames: [...substitutes.protectedItems],
     matchingStateIds: target.blockStateIds,
+    isAdditionalRequestedBreak: (stateId, position) => {
+      const block = bot.blockAt(asVec3(position));
+      return block !== null && block.stateId === stateId && substitutes.matches(block);
+    },
     exactTarget: request.exactTarget,
     scaffolding: request.scaffolding,
     ...(request.ignoreOwnRegions === true && { ignoreRegionsOwnedBy: bot.username }),
@@ -329,7 +329,7 @@ async function continueCollection(attempt: CollectionAttempt, context: ActionCon
   }
   if (gained() >= request.requested) return finish({ status: "satisfied", broken, reason: null });
   const reserved = attempt.substitutes.protectedItems;
-  const movements = collectionMovements(bot, request, target, reserved);
+  const movements = collectionMovements(bot, request, target, attempt.substitutes);
   // Preparation and its lava-face budget use the same live material selection.
   // Items counted toward this request are reserved, just as they are for scaffold.
   const buildingBlocks = () => carriedSolidBlocks(bot).filter((item) => !reserved.has(item.name));

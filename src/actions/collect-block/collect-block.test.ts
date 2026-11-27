@@ -9,7 +9,7 @@ import { sourcesOf } from "../../world/block-drops.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { CarriedCounts } from "../../test-support/carried-counts.js";
 import { type FakeHarness, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
-import { liveBlockReader } from "../../navigation/mineflayer/world.js";
+import { liveBlockReader, observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 import { mine } from "../../navigation/processes/mining/mine-process.js";
 import { watch } from "../../test-support/pending.js";
 import { scanTargets } from "../../navigation/processes/mining/target-weighing.js";
@@ -918,6 +918,9 @@ test("same-need eligibility clears on open, unknown, empty and disabled scans wi
       scanSameNeed(harness, request);
       const open = harness.bot.blockAt(new Vec3(9, 78, 0))!;
       assert.equal(request.matches(open), true);
+      const observed = observeMineflayerBlock(open);
+      const interactive = { ...observed, traits: { ...observed.traits, interactive: true } };
+      assert.equal(request.movements.evaluateBreak(interactive, open.position, harness.navigation.world).decision.kind, "penalized");
       if (change === "open") harness.world.setCell(new Vec3(2, 78, 0), "deepslate");
       if (change === "unknown") {
         for (let x = -2; x <= 4; x++) for (let z = -3; z <= 3; z++) for (let y = 63; y <= 69; y++) {
@@ -933,6 +936,7 @@ test("same-need eligibility clears on open, unknown, empty and disabled scans wi
       }
       scanSameNeed(harness, request);
       assert.equal(request.matches(open), false, change);
+      assert.equal(request.movements.evaluateBreak(interactive, open.position, harness.navigation.world).decision.kind, "prohibited", change);
       assert.equal(request.matchesTracked?.(open, open), true, "an intact extra stays intact after eligibility ends");
       harness.world.setCell(open.position, "air");
       assert.equal(request.matchesTracked?.(harness.bot.blockAt(open.position)!, open), false);
