@@ -200,6 +200,7 @@ export const liveSituationSchema = z.strictObject({
       arrows: z.number().int().nonnegative().describe("Arrows carried, the off-hand included."),
       shield: z.string().nullable(),
       exposure: z.number().min(0.15).max(1).describe("Gear exposure 0.15..1 (1 = no gear): the share of a fight's risk the gear leaves, src/world/gear-exposure.ts."),
+      rangedItems: z.strictObject({ bow: z.string().nullable(), arrow: z.string().nullable() }).describe("First registry items craftable without consuming their own family; null when none exists."),
     })
     .describe("What the fight reflex has to work with."),
   respawn: z

@@ -396,12 +396,15 @@ test("status rejects a non-string carried armour slot", async () => {
   await assert.rejects(McpBotRuntime.over(client).status());
 });
 
-test("status retains gear exposure and accepts older combat readouts without it", async () => {
-  const combat = { melee: "iron_sword", bow: null, arrows: 0, shield: "shield" };
-  const current = await McpBotRuntime.over(statusClient({ combat: { ...combat, exposure: 0.53 } })).status();
-  assert.equal(current.combat?.exposure, 0.53);
-  const older = await McpBotRuntime.over(statusClient({ combat })).status();
-  assert.equal(older.combat?.exposure, undefined);
+test("status preserves ranged item names and nullable members alongside exposure", async () => {
+  for (const rangedItems of [{ bow: "bow", arrow: null }, { bow: null, arrow: "arrow" }, { bow: null, arrow: null }, { bow: "bow", arrow: "arrow" }]) {
+    const combat = { melee: null, bow: null, arrows: 0, shield: null, exposure: 0.53, rangedItems };
+    const current = await McpBotRuntime.over(statusClient({ combat })).status();
+    assert.deepEqual(current.combat, combat);
+  }
+  const old = await McpBotRuntime.over(statusClient({ combat: { melee: null, bow: null, arrows: 0, shield: null } })).status();
+  assert.equal(old.combat?.rangedItems, undefined);
+  assert.equal(old.combat?.exposure, undefined);
 });
 
 test("status accepts last wake and world spawn respawn records", async () => {

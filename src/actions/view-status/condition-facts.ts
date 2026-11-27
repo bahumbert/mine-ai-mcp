@@ -15,6 +15,7 @@ import { ARMOUR_CLASSES, equipmentClass } from "../../world/tool-tiers.js";
 import { inferEquipmentDestination } from "../equip/contract.js";
 import type { LiveSituation } from "./contract.js";
 import { gearCraftable } from "./gear-craftable.js";
+import { rangedItems } from "./ranged-items.js";
 
 /** Sky light under an open sky: the cell from which no block shades the sun. */
 const FULL_SKY_LIGHT = 15;
@@ -40,7 +41,7 @@ export function observeConditionFacts(bot: Bot): ConditionFacts {
     gearBetter: gearBetterThanWorn(bot),
     gearCraftable: gearCraftable(bot),
     light: observeLight(bot),
-    combat: { ...combatReadout(bot), exposure: gearExposure(bot).exposure },
+    combat: { ...combatReadout(bot), exposure: gearExposure(bot).exposure, rangedItems: rangedItems(bot) },
     respawn: spawn && {
       kind: spawn.kind,
       position: { x: round(spawn.x, 2), y: round(spawn.y, 2), z: round(spawn.z, 2) },
