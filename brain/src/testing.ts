@@ -238,13 +238,14 @@ export class FakeRuntime implements BotRuntime {
     if (items.some(({ item }) => this.unplannable.includes(item))) return { status: "planner_failed", missing: [] };
     if (items.some(({ item }) => this.recipes[item] === undefined)) return { status: "uncraftable", missing: [] };
     const leaves = new Map<string, number>();
-    for (const { item, count } of items) this.leaves(item, count, leaves);
+    const recipes: NonNullable<CraftingNeeds["recipes"]>[number][] = [];
+    for (const { item, count } of items) this.leaves(item, count, leaves, recipes);
     const missing = [...leaves]
       .map(([item, count]) => ({ item, count: count - this.carried(item) }))
       .filter((entry) => entry.count > 0);
     const inputs = new Set<string>();
     for (const { item } of items) this.inputsOf(item, inputs);
-    return { status: missing.length === 0 ? "ready" : "missing_materials", missing, inputs: [...inputs] };
+    return { status: missing.length === 0 ? "ready" : "missing_materials", missing, inputs: [...inputs], recipes };
   }
 
   async smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge> {
@@ -504,14 +505,16 @@ export class FakeRuntime implements BotRuntime {
     }
   }
 
-  private leaves(item: string, count: number, into: Map<string, number>): void {
+  private leaves(item: string, count: number, into: Map<string, number>, recipes?: NonNullable<CraftingNeeds["recipes"]>[number][]): void {
     const recipe = this.recipes[item];
     if (recipe === undefined) {
       into.set(item, (into.get(item) ?? 0) + count);
       return;
     }
     const applications = Math.ceil(count / recipe.makes);
-    for (const need of recipe.needs) this.leaves(need.item, need.count * applications, into);
+    const ingredients = recipe.needs.map((need) => ({ item: need.item, count: need.count * applications }));
+    for (const need of ingredients) this.leaves(need.item, need.count, into, recipes);
+    recipes?.push({ result: item, ingredients });
   }
 
   /** Adds (or with a negative delta removes) carried items. */

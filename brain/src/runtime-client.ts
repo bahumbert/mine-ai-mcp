@@ -163,6 +163,8 @@ export interface CraftingNeeds {
   readonly error?: string;
   /** Every item the plan consumes, carried or not: the raw leaves and what the intermediate steps take (what a craft must never drop to make room). */
   readonly inputs?: readonly string[];
+  /** Chosen recipe edges, when the runtime provided complete provenance. */
+  readonly recipes?: readonly { readonly result: string; readonly ingredients: readonly ItemCount[] }[];
 }
 
 /** One furnace recipe: any one of `inputs` cooks into `count` of `output`. */
@@ -411,20 +413,14 @@ const toolSchemaSchema = z.object({ properties: z.record(z.string(), z.object({ 
 
 const policyEditSchema = z.object({ result: z.object({ status: z.string() }) });
 
-const craftingRequirementsSchema = z.object({
-  result: z.object({
-    status: z.string(),
-    error: z.string().optional(),
-    requirements: z.object({
-      plan: z.object({
-        status: z.enum(["ready", "missing_materials", "uncraftable", "planner_failed"]),
-        missingMaterials: z.array(z.object({ item: z.string(), count: z.number() })),
+const craftingRequirementsSchema = z.object({ result: z.object({
+    status: z.string(), error: z.string().optional(),
+    requirements: z.object({ plan: z.object({
+        status: z.enum(["ready", "missing_materials", "uncraftable", "planner_failed"]), missingMaterials: z.array(z.object({ item: z.string(), count: z.number() })),
         requiredMaterials: z.array(z.object({ item: z.string() })).default([]),
-        steps: z.array(z.object({ ingredients: z.array(z.object({ item: z.string() })).default([]) })).default([]),
-      }).optional(),
-    }).optional(),
-  }),
-});
+        steps: z.array(z.object({ item: z.string().optional(), ingredients: z.array(z.object({ item: z.string(), count: z.number().optional() })).optional() })).optional(),
+      }).optional() }).optional(),
+  }) });
 
 const smeltingRecipesSchema = z.object({
   result: z.object({
@@ -649,8 +645,12 @@ export class McpBotRuntime implements BotRuntime {
     // Only an item Minecraft does not have fails without a plan.
     const plan = result.requirements?.plan;
     if (plan === undefined) return { status: "unknown", missing: [], ...(result.error !== undefined && { error: result.error }) };
-    const inputs = new Set([...plan.requiredMaterials, ...plan.steps.flatMap(({ ingredients }) => ingredients)].map(({ item }) => item));
-    return { status: plan.status, missing: plan.missingMaterials.map(({ item, count }) => ({ item, count })), inputs: [...inputs] };
+    const steps = plan.steps ?? [];
+    const inputs = new Set([...plan.requiredMaterials, ...steps.flatMap(({ ingredients }) => ingredients ?? [])].map(({ item }) => item));
+    const recipes = steps.flatMap(({ item, ingredients }) => item !== undefined && ingredients !== undefined && ingredients.every((entry) => entry.count !== undefined)
+      ? [{ result: item, ingredients: ingredients.map(({ item: name, count }) => ({ item: name, count: count! })) }] : []);
+    const complete = plan.steps !== undefined && recipes.length === steps.length && (plan.status === "ready" || plan.status === "missing_materials");
+    return { status: plan.status, missing: plan.missingMaterials.map(({ item, count }) => ({ item, count })), inputs: [...inputs], ...(complete && { recipes }) };
   }
 
   async smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge> {
