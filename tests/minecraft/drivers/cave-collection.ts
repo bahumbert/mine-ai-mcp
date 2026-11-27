@@ -15,6 +15,7 @@ export function collectionFrame(arena: ArenaFrame, params: unknown) {
   const parsed = z.strictObject({
     control: z.record(z.string(), z.unknown()), cautious: z.record(z.string(), z.unknown()),
     checkpoint: arenaPoint(arena), caveCells: z.array(arenaPoint(arena)), openCells: z.array(arenaPoint(arena)),
+    substitute: z.strictObject({ asked: z.string(), took: z.string(), count: z.number().int().positive() }).optional(),
   }).parse(params);
   return { ...parsed, control: arenaActionInput(parsed.control, arena), cautious: arenaActionInput(parsed.cautious, arena) };
 }
@@ -37,6 +38,11 @@ async function collectAndReturnToCheckpoint(context: ScenarioContext, frame: Col
     assert.ok(broken.every(cell => cell.cave === false), "open breaks must be classified");
     assert.ok(result.collected.caves && result.collected.caves.passedOverCave > 0, "cave targets must have been passed over");
     if (kind === "gear") assert.ok(Math.abs(result.collected.caves.exposure - 0.53) <= 0.01, `full iron exposure: ${result.collected.caves.exposure}`);
+    if (frame.substitute) {
+      assert.equal(result.collected.caves.sameNeed?.asked, frame.substitute.asked);
+      assert.deepEqual(result.collected.caves.sameNeed?.took, [frame.substitute.took]);
+      assert.equal(result.collected.gainedByItem[frame.substitute.took], frame.substitute.count);
+    }
   }
   const [x, y, z] = frame.checkpoint;
   const next = await context.call("navigate", { x, y, z, range: 0, dig: false, scaffold: false });
@@ -50,6 +56,7 @@ export const run: ScenarioRun = async context => {
   const frame = collectionFrame(context.arena, context.scenario.params);
   await collectAndReturnToCheckpoint(context, frame, frame.control, "cave");
   await collectAndReturnToCheckpoint(context, frame, frame.cautious, "open");
+  if (frame.substitute) return { status: "succeeded", detail: "Substitute and control witnessed; returned to checkpoint after each collect." };
   for (const item of ["iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots", "iron_sword", "shield"])
     context.bot.chat(`/give @s minecraft:${item} 1`);
   await waitServerTicks(context.bot, 40, { signal: context.signal });
