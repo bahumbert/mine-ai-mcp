@@ -90,7 +90,7 @@ export type BrainEvent =
     /** The kind of work the step was (spec 2026-10-03-specialisations-preferences); null for errands. */
     readonly activity?: Activity | null;
     /** How its time divided between activities: its walking is travelling, a phase another activity (spec 2026-10-04). */
-    readonly times?: readonly { readonly activity: Activity; readonly ms: number }[];
+    readonly times?: readonly { readonly activity: Activity; readonly ms: number; readonly purpose?: Activity }[];
     /** What the step's objective was for (spec 2026-10-09-activity-draw); null when none. */
     readonly purpose?: Activity | null;
   }

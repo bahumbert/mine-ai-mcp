@@ -1,7 +1,7 @@
 // Tests persona-weighted caring needs and their presentation.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { basicsMissing, caringHints, caringNeeds, caringWeight, type CaringFacts } from "./caring.ts";
+import { basicsMissing, caringAnswer, caringHints, caringNeeds, caringWeight, type CaringFacts } from "./caring.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import { testPersona } from "./testing.ts";
 import { personaSchema, type Preferences } from "./persona.ts";
@@ -80,5 +80,43 @@ test("threshold includes equality and excludes values just below it", () => {
     const needs = caringNeeds(facts(), weight);
     assert.equal(needs.find((n) => n.kind === "tools")?.shown, expected);
     assert.equal(basicsMissing(needs).includes("tools"), expected);
+  }
+});
+
+test("gains answer raw basic needs even when the hint would be hidden", () => {
+  for (const family of ["sword", "axe", "pickaxe", "food", "bed"]) {
+    const before = snapshotWith([]);
+    assert.equal(caringAnswer(before, { inventory: [{ name: "modded_item", count: 1, families: [family] }] }, false), true, family);
+  }
+  const ready = equipped();
+  assert.equal(caringAnswer(ready, { inventory: [...ready.inventory, { name: "meal", count: 1, families: ["food"] }] }, false), false);
+});
+
+test("gains sum each item across stacks so splits, moves and losses earn no caring time", () => {
+  const before = snapshotWith([{ name: "meal", count: 3, families: ["food"] }, { name: "meal", count: 2, families: ["food"] }]);
+  for (const [counts, expected] of [[[2, 3], false], [[5], false], [[1, 3], false], [[3, 3], true]] as const) {
+    assert.equal(caringAnswer(before, { inventory: counts.map((count) => ({ name: "meal", count, families: ["food"] })) }, false), expected, String(counts));
+  }
+  assert.equal(caringAnswer(before, { inventory: [{ name: "meal", count: 6 }] }, false), false, "unknown families prove no answer");
+});
+
+test("new armour answers only its empty worn slot, even without a carried piece", () => {
+  for (const [slot, family] of [["head", "helmet"], ["torso", "chestplate"], ["legs", "leggings"], ["feet", "boots"]] as const) {
+    const before = { ...equipped(), armour: { worn: [{ slot, item: null }], carried: [] } };
+    const after = { inventory: [...before.inventory, { name: "piece", count: 1, families: [family] }] };
+    assert.equal(caringAnswer(before, after, false), true, slot);
+    assert.equal(caringAnswer({ ...before, armour: { worn: [{ slot, item: "worn_piece" }], carried: [] } }, after, false), false, slot);
+    assert.equal(caringAnswer({ ...before, armour: undefined }, after, false), false, "unknown slots");
+  }
+  const before = { ...equipped(), armour: { worn: [{ slot: "head", item: null }, { slot: "feet", item: "boots" }], carried: [] } };
+  assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name: "spare_boots", count: 1, families: ["boots"] }] }, false), false);
+});
+
+test("a replacement answers only the family of a worn tool", () => {
+  const before = { ...equipped(), inventory: [{ name: "old_shovel", count: 1, families: ["shovel"], durability: { remaining: 16, maximum: 100 } }, ...equipped().inventory] };
+  for (const [family, expected] of [["shovel", true], ["hoe", false], ["sword", false]] as const) {
+    const after = { inventory: [...before.inventory, { name: "replacement", count: 1, families: [family] }] };
+    assert.equal(caringAnswer(before, after, false), expected, family);
+    assert.equal(caringAnswer({ ...before, inventory: before.inventory.map((stack) => ({ ...stack, durability: { remaining: 17, maximum: 100 } })) }, after, false), false, "not worn");
   }
 });

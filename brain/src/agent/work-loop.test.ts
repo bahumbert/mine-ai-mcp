@@ -9,6 +9,8 @@ import { memoryNote, recall } from "../memory.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { planFollowStep } from "../skills/follow.ts";
+import type { Step } from "../actions.ts";
+import { findCaringNeeds } from "../caring.ts";
 import { say, agentFor, clockedAgentFor, clockedJournaledAgent, others, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
 
 function bodyCalls(runtime: FakeRuntime): string[] {
@@ -202,12 +204,100 @@ test("eating during building records caring time without changing the objective 
     const step = events.find((event) => event.kind === "step");
     assert.ok(step?.kind === "step");
     assert.equal(step.purpose, "building");
-    assert.ok(step.times?.some((span) => span.activity === "caring"));
+    assert.ok(step.times?.some((span) => span.activity === "caring" && span.purpose === "caring"));
     const remembered = recall(runtime.notes.map((note) => note.context), { places: 0, lately: 0, farms: 0, times: 1 }).times[0];
     assert.equal(remembered?.activity, "caring");
     assert.equal(remembered?.purpose, "caring");
   } finally { await stop(); }
 });
+
+for (const scenario of ["first sword", "food cooking", "house planks", "second sword", "split stacks", "no after read"] as const) {
+  test(`caring errand accounting: ${scenario} preserves both span and objective purposes`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const runtime = new FakeRuntime();
+    runtime.simulateInventory = true;
+    runtime.recipes = { wooden_sword: { makes: 1, needs: [{ item: "oak_planks", count: 2 }, { item: "stick", count: 1 }] }, oak_planks: { makes: 4, needs: [{ item: "oak_log", count: 1 }] } };
+    runtime.smelting = { cooked_beef: ["beef"] };
+    runtime.snapshot = { ...runtime.snapshot, food: 14, foods: [{ name: "beef", count: 1, points: 3, saturation: 1.8 }], inventory: [{ name: "oak_log", count: 4 }, { name: "stick", count: 1 }, { name: "beef", count: 1 }, { name: "coal", count: 1 }, { name: "furnace", count: 1 }, { name: "wooden_pickaxe", count: 1 }] };
+    if (scenario === "second sword") runtime.addItem("wooden_sword", 1);
+    if (scenario === "split stacks") {
+      runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory, { name: "bread", count: 2, families: ["food"] }, { name: "bread", count: 1, families: ["food"] }], foods: [{ name: "bread", count: 3, points: 5, saturation: 6 }, ...runtime.snapshot.foods] };
+      assert.ok(findCaringNeeds({ snapshot: runtime.snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null }).some((need) => need.kind === "food"), "the unchanged food stacks answer an existing need only if they actually grow");
+    }
+    let unreadable = 0;
+    const status = runtime.status.bind(runtime);
+    runtime.status = async () => { if (unreadable-- > 0) throw new Error("status unavailable"); return status(); };
+    runtime.succeedEffects.craft_item = () => {
+      if (scenario === "no after read") unreadable = 2;
+      if (scenario === "split stacks") runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory.filter((stack) => stack.name !== "bread"), { name: "bread", count: 3, families: ["food"] }] };
+    };
+    runtime.succeedEffects.smelt_item = () => {
+      runtime.snapshot = { ...runtime.snapshot, inventory: runtime.snapshot.inventory.map((stack) => stack.name === "cooked_beef" ? { ...stack, families: ["food"] } : stack), foods: [{ name: "cooked_beef", count: 1, points: 8, saturation: 12.8 }] };
+    };
+    const item = scenario === "house planks" || scenario === "split stacks" ? "oak_planks" : "wooden_sword";
+    const step: Step = scenario === "food cooking" ? { skill: "get_items", items: [{ item: "cooked_beef", count: 1 }] } : { skill: "craft_item", item, count: 1 };
+    const tool = scenario === "food cooking" ? "smelt_item" : "craft_item";
+    const objectivePurpose = scenario === "first sword" ? "crafting" : "building";
+    // Synthetic runtime latency makes this span durable; it is not a crafting/cooking speed claim.
+    runtime.durations[tool] = 6_000;
+    const { agent, events, chat, action, stop } = clockedJournaledAgent(clock, runtime, { preferences: { loves: "caring", likes: "building", dislikes: "mining", hates: "farming" } });
+    try {
+      chat.reply({ work: objectivePurpose, say: "Sure.", route: "act", request: "make supplies for a house" }, { say: "Done." });
+      action.reply({ step }, DIRT, { done: "finished" });
+      await settleInSlices(clock, agent.handle(say("Steve", "make supplies for a house")));
+      await untilInSlices(clock, () => events.filter((event) => event.kind === "step").length === 2, 15_000);
+      const steps = events.filter((event) => event.kind === "step");
+      const errand = steps[0]!;
+      assert.equal(errand.outcome, "done");
+      assert.equal(errand.purpose, objectivePurpose);
+      assert.equal(steps[1]!.purpose, objectivePurpose, "the following ordinary step keeps the objective purpose");
+      const purpose = scenario === "first sword" || scenario === "food cooking" ? "caring" : "building";
+      if (scenario === "no after read") {
+        assert.deepEqual(errand.times, []);
+        assert.equal(recall(runtime.notes.map((note) => note.context), { places: 0, lately: 0, farms: 0, times: 10 }).times.length, 0);
+      } else {
+        assert.ok(errand.times?.length);
+        assert.ok(errand.times.every((span) => span.purpose === purpose));
+        const remembered = recall(runtime.notes.map((note) => note.context), { places: 0, lately: 0, farms: 0, times: 10 }).times;
+        assert.ok(remembered.some((time) => time.purpose === purpose && time.activity === errand.activity));
+        assert.equal(errand.activity, scenario === "food cooking" ? "cooking" : "crafting");
+      }
+      assert.ok(steps[1]!.times?.every((span) => span.purpose === objectivePurpose));
+    } finally { await stop(); }
+  });
+}
+
+for (const ending of ["partial cancellation", "death without gain"] as const) {
+  test(`caring errand accounting: ${ending} credits only observed gains`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, lastDeath: null, inventory: [{ name: "oak_planks", count: 2 }, { name: "stick", count: 1 }] };
+    runtime.durations.craft_item = 100_000;
+    const { agent, events, chat, action, stop } = clockedJournaledAgent(clock, runtime, { preferences: { loves: "caring", likes: "building", dislikes: "mining", hates: "farming" } });
+    try {
+      chat.reply({ work: "crafting", say: "Sure.", route: "act", request: "make a sword" }, { say: "Stopping.", route: "stop", request: "" });
+      action.reply({ step: { skill: "craft_item", item: "wooden_sword", count: 1 } });
+      await settleInSlices(clock, agent.handle(say("Steve", "make a sword")));
+      await untilInSlices(clock, () => runtime.submitted.some((call) => call.tool === "craft_item"));
+      await clock.advance(6_000, SLICE_MS);
+      if (ending === "partial cancellation") {
+        runtime.addItem("wooden_sword", 1);
+        await settleInSlices(clock, agent.handle(say("Steve", "stop")));
+      } else runtime.die("slain by a zombie");
+      await untilInSlices(clock, () => events.some((event) => event.kind === "step"), 10_000);
+      const event = events.find((event) => event.kind === "step");
+      assert.ok(event?.kind === "step");
+      assert.equal(event.outcome, "interrupted");
+      assert.equal(event.purpose, "crafting");
+      const purpose = ending === "partial cancellation" ? "caring" : "crafting";
+      assert.ok(event.times?.length && event.times.every((span) => span.purpose === purpose));
+      const times = recall(runtime.notes.map((note) => note.context), { places: 0, lately: 0, farms: 0, times: 10 }).times;
+      assert.ok(times.some((time) => time.activity === "crafting" && time.purpose === purpose));
+    } finally { await stop(); }
+  });
+}
 
 test("follow planning holds when close, moves when far, and reports a lost player", () => {
   const snapshot = new FakeRuntime().snapshot;

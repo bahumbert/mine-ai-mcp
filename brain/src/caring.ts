@@ -1,8 +1,11 @@
-// Weights and selects caring needs for the goal prompt.
+// Weights caring needs for the goal prompt and attributes gains that answer them.
+import { SLOT_OF_FAMILY } from "#src/actions/equip/contract.js";
 import { feelingOf } from "./activity-draw.ts";
 import { findCaringNeeds, type CaringFacts, type CaringKind, type CaringNeed } from "./caring-finders.ts";
+import { carried } from "./gathering/stacks.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { Persona } from "./persona.ts";
+import type { BotSnapshot } from "./runtime-client.ts";
 
 export * from "./caring-finders.ts";
 
@@ -11,6 +14,11 @@ export const CARING_SHOWN = 2;
 export const CARING_SHOW_AT = 0.4;
 const HOME_KINDS: ReadonlySet<CaringKind> = new Set(["home", "bed"]);
 const BASIC_WORDS: Partial<Record<CaringKind, string>> = { weapon: "a weapon", ranged: "a bow and arrows", tools: "tools", food: "food" };
+/** Family vocabulary answering each need; worn tools and empty armour slots are narrowed from the snapshot. */
+export const ANSWERED_BY: Readonly<Record<CaringKind, readonly string[]>> = {
+  weapon: ["sword", "axe"], ranged: ["bow", "arrow"], tools: ["pickaxe", "axe"], food: ["food"],
+  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], tool_wear: [], home: [],
+};
 
 /** The feeling about caring relative to neutral, with a finite fallback for zero neutral. */
 export function caringWeight(persona: Pick<Persona, "preferences" | "settings">): number {
@@ -47,4 +55,26 @@ export function basicsMissing(needs: readonly WeightedNeed[]): string[] {
   const words = needs.filter((need) => need.basic && (need.urgency === 1 || need.weighted >= CARING_SHOW_AT))
     .map((need) => BASIC_WORDS[need.kind]).filter((word): word is string => word !== undefined);
   return [...new Set(words)];
+}
+
+/** Whether observed inventory gains answer a need present before the step. */
+export function caringAnswer(before: BotSnapshot, after: Pick<BotSnapshot, "inventory">, ranged: boolean): boolean {
+  const facts: CaringFacts = { snapshot: before, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, prefersRanged: ranged };
+  const needs = caringNeeds(facts, 1);
+  const families = new Set(needs.filter((need) => need.kind !== "armour_unworn").flatMap((need) => ANSWERED_BY[need.kind]));
+  for (const [family, slot] of SLOT_OF_FAMILY) {
+    if (ANSWERED_BY.armour_unworn.includes(family) && before.armour?.worn.some((worn) => worn.slot === slot && worn.item === null)) families.add(family);
+  }
+  if (needs.some((need) => need.kind === "tool_wear")) {
+    for (const family of wornToolFamilies(facts)) families.add(family);
+  }
+  return after.inventory.some((stack) => stack.families?.some((family) => families.has(family)) && carried(after.inventory, stack.name) > carried(before.inventory, stack.name));
+}
+
+/** Ask the existing finders per stack so replacements share the hint's wear boundary. */
+function wornToolFamilies(facts: CaringFacts): string[] {
+  return facts.snapshot.inventory.flatMap((stack) => {
+    const needs = findCaringNeeds({ ...facts, snapshot: { ...facts.snapshot, inventory: [stack] } });
+    return needs.some((need) => need.kind === "tool_wear") ? stack.families ?? [] : [];
+  });
 }

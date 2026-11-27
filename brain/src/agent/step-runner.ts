@@ -3,6 +3,7 @@ import { describeStep, stepKey, targetItems } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { ActionTime, ActivityPhase } from "../activities.ts";
 import type { Body } from "../body.ts";
+import { caringAnswer } from "../caring.ts";
 import { watchDeath } from "../death-watch.ts";
 import type { HouseSize } from "../building/house.ts";
 import { planHouse, styleOrDefault } from "../building/plan.ts";
@@ -173,9 +174,13 @@ export class StepRunner {
     const endPurpose = ENDS.get(decision.step.skill);
     if (endPurpose !== undefined && !(work.purpose === "caring" && decision.step.skill === "build")) work.purpose = endPurpose;
     const { purpose } = work;
-    for (const span of spans) {
-      const spanPurpose = span.activity === "caring" ? "caring" : purpose;
-      memory.spent({ activity: span.activity, ...(spanPurpose !== null && { purpose: spanPurpose }), ended: endedAt, minutes: span.ms / 60_000 }, span.ms >= MIN_RECORDED_MS);
+    const forCaring = room !== null && (decision.step.skill === "craft_item" || decision.step.skill === "get_items") && caringAnswer(snapshot, room, false);
+    const times = spans.map((span) => {
+      const spanPurpose = forCaring || span.activity === "caring" ? "caring" : purpose;
+      return { ...span, ...(spanPurpose !== null && { purpose: spanPurpose }) };
+    });
+    for (const span of times) {
+      memory.spent({ activity: span.activity, ...(span.purpose !== undefined && { purpose: span.purpose }), ended: endedAt, minutes: span.ms / 60_000 }, span.ms >= MIN_RECORDED_MS);
     }
     if (memory.activityNotesDue()) await memory.rotateActivityNotes();
     // A death ended the step: interrupted, not failed (it is not the step's fault, the same step may be sent again at once).
@@ -193,7 +198,7 @@ export class StepRunner {
     work.carried.push(carried);
     const restarted = record.outcome === "failed" && record.detail.includes(BODY_RESTARTED);
     if (record.outcome === "failed" && !restarted) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position);
-    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ms, activity, times: spans, purpose });
+    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ms, activity, times, purpose });
     this.host.journalState(null);
     if (work.steps.length > STEP_MEMORY) {
       work.steps.splice(0, work.steps.length - STEP_MEMORY);
