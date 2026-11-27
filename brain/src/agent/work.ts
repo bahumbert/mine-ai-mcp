@@ -1,6 +1,7 @@
 // One objective on the agent's stack (Work), the step decision and run it is worked with, and the kinds of work that end an objective.
 import type { Step } from "../actions.ts";
 import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
+import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -62,6 +63,8 @@ export type StepDecision = Extract<WorkDecision, { readonly kind: "step" }>;
 
 /** What a step run left, before it is recorded: its result, when it started, the runtime actions and phases it went through. */
 export interface StepRun {
+  /** Sealed collect receipts for this step; absent when no exact evidence reached the brain. */
+  readonly caves?: StepCaves;
   readonly after: BotSnapshot | null;
   readonly label: string;
   readonly result: SkillResult;

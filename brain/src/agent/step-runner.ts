@@ -4,6 +4,8 @@ import type { AgentOptions } from "../agent.ts";
 import type { ActionTime, ActivityPhase } from "../activities.ts";
 import type { Body } from "../body.ts";
 import { caringAnswer } from "../caring.ts";
+import { resolveCavePolicy } from "../cave-caution.ts";
+import { createCaveEvidence } from "../cave-evidence.ts";
 import { watchDeath } from "../death-watch.ts";
 import type { HouseSize } from "../building/house.ts";
 import { planHouse, styleOrDefault } from "../building/plan.ts";
@@ -80,9 +82,14 @@ export class StepRunner {
       if (tool !== "note_save" && tool !== "note_delete") actions.push({ tool, input, ms, ended: monotonicNow() });
     };
     const phases: ActivityPhase[] = [];
+    const choice = "caves" in decision.step ? decision.step.caves : undefined;
+    const evidence = createCaveEvidence(choice === "accept");
+    let sealed = false;
     let result: SkillResult;
     let after: BotSnapshot | null = null;
-    const context = this.stepContext(work, controller, gain, started, phases);
+    const context = this.stepContext(work, controller, gain, started, phases, choice, (receipt) => {
+      if (!sealed) evidence.record(receipt);
+    });
     try {
       result = await runStep(decision.step, context);
       after = await options.runtime.status().catch(() => null);
@@ -102,7 +109,10 @@ export class StepRunner {
       body.onAction = null;
     }
     await death.settled();
-    return { label, result, started, actions, phases, after, stalled: gain.stalled(), died: death.died() };
+    sealed = true;
+    const caves = evidence.snapshot();
+    return { label, result, started, actions, phases, after, stalled: gain.stalled(), died: death.died(),
+      ...(caves !== undefined && { caves: Object.freeze(caves) }) };
   }
 
   /** Claim trouble belongs in the log, never in the result of the chosen step. */
@@ -116,7 +126,7 @@ export class StepRunner {
   }
 
   /** What a skill gets to run `work`'s step: the runtime, the body, what the agent knows and keeps, and the signals it reports back through. */
-  private stepContext(work: Work, controller: AbortController, gain: GainWatch, started: number, phases: ActivityPhase[]): SkillContext {
+  private stepContext(work: Work, controller: AbortController, gain: GainWatch, started: number, phases: ActivityPhase[], choice: "avoid" | "accept" | undefined, onCollectEvidence: (result: unknown) => void): SkillContext {
     const { options, body, memory } = this.host;
     const { persona, runtime } = options;
     const { requester } = work.objective;
@@ -124,6 +134,9 @@ export class StepRunner {
       combatStance: this.host.combatStance,
       runtime,
       body,
+      cavePolicy: resolveCavePolicy(persona.boldness, choice),
+      accepted: choice === "accept",
+      onCollectEvidence,
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
       requester: requester ?? undefined,
       self: persona.username,
@@ -200,7 +213,7 @@ export class StepRunner {
     work.carried.push(carried);
     const restarted = record.outcome === "failed" && record.detail.includes(BODY_RESTARTED);
     if (record.outcome === "failed" && !restarted) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position);
-    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ms, activity, times, purpose });
+    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ms, activity, times, purpose, ...(run.caves !== undefined && { caves: run.caves }) });
     this.host.journalState(null);
     if (work.steps.length > STEP_MEMORY) {
       work.steps.splice(0, work.steps.length - STEP_MEMORY);
