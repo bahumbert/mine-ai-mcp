@@ -47,6 +47,13 @@ export function compareGear(index: FamilyIndex, data: GearData, slot: GearSlot, 
   return rank || byDurability;
 }
 
+/** An armour slot takes a piece only when it protects: measured armor or toughness above 0, or unmeasured (kept). Other slots always pass. */
+export function armourProtects(data: GearData, item: string, slot: GearSlot): boolean {
+  if (slot === "hand" || slot === "off-hand") return true;
+  const measured = data.armour(item);
+  return measured === null || measured.armor > 0 || measured.toughness > 0;
+}
+
 /** The swing wait from the attack speed: ceil(20 / attackSpeed) ticks; the bare hand's for null. */
 export function meleeCooldownTicks(data: GearData, item: string | null): number {
   return Math.ceil(20 / data.attack(item).attackSpeed);
@@ -68,7 +75,8 @@ export function bestGear(bot: Bot, data: GearData, carried: readonly Item[]): Re
   const index = familyIndexOf(bot);
   const bareDps = effectiveMeleeDps(data.attack(null));
   const fitsSlot = (item: Item, slot: GearSlot): boolean =>
-    slot === "hand" ? effectiveMeleeDps(data.attack(item.name)) > bareDps : familyIn(index, item, slot) !== undefined;
+    slot === "hand" ? effectiveMeleeDps(data.attack(item.name)) > bareDps
+      : familyIn(index, item, slot) !== undefined && armourProtects(data, item.name, slot);
   const result = {} as Record<GearSlot, SlotBest>;
   for (const slot of GEAR_SLOTS) {
     const held = seatOf(bot, slot);

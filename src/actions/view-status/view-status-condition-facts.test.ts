@@ -116,6 +116,14 @@ test("gearBetter lists the carried gear that beats the worn or held piece, with 
   for (const { bot, expected, why } of rows) assert.deepEqual(situationOf(bot, t).gearBetter, expected, why);
 });
 
+test("gearBetter: a carved pumpkin and an elytra protect nothing, so they are no gear; an iron helmet still is", (t) => {
+  // Slot 5 (the head) is emptied: liveBot wears a diamond helmet by default.
+  const bare = liveBot({ carried: { 5: null, 9: { name: "carved_pumpkin" }, 10: { name: "elytra" } } });
+  assert.deepEqual(situationOf(bare, t).gearBetter, [], "nothing worn and no armour value: no gear for the head or torso");
+  const withHelmet = liveBot({ carried: { 5: null, 9: { name: "carved_pumpkin" }, 10: { name: "elytra" }, 11: { name: "iron_helmet" } } });
+  assert.deepEqual(situationOf(withHelmet, t).gearBetter, [{ slot: "head", item: "iron_helmet", sourceSlot: 11 }]);
+});
+
 test("view_status exposes craftable improvements", (t) => {
   const { bot } = createFakeBot({ carried: { iron_ingot: 9, stick: 2 } });
   const situation = situationOf(bot, t);

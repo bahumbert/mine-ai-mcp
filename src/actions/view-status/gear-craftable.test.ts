@@ -34,6 +34,16 @@ test("a worn diamond chestplate gives no torso entry from iron", () => {
   assert.equal(gearCraftable(bot).some((entry) => entry.slot === "torso"), false);
 });
 
+test("a piece that protects nothing is never a craft, even when its ingredients are carried", () => {
+  // Only a carved pumpkin reads as craftable here: with the protection rule it is no head candidate, so no head entry.
+  const evidence = { steps: [], requiredMaterials: [], carriedMaterials: [], missingMaterials: [], requiresCraftingTable: false, tree: "" };
+  const pumpkinOnly: typeof planCraftingFromInventory = (_bot, targets) => targets[0]?.name === "carved_pumpkin"
+    ? { kind: "ready", plan: { ...evidence, status: "ready" }, applications: [] }
+    : { kind: "missing_materials", plan: { ...evidence, status: "missing_materials" } };
+  const { bot } = createFakeBot();
+  assert.equal(gearCraftable(bot, pumpkinOnly).some((entry) => entry.slot === "head"), false);
+});
+
 test("nothing plannable gives an empty list", () => {
   assert.deepEqual(gearCraftable(createFakeBot().bot), []);
 });

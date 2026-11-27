@@ -193,6 +193,19 @@ test("armour: equal armor and toughness go to family rank, then durability left"
   assert.ok(compareGear(index, data, "torso", stack(bot, "iron_chestplate", 10), stack(bot, "iron_chestplate", 200)) < 0);
 });
 
+test("bestGear: an armour piece that protects nothing is no gear for its slot; an unmeasured one still fits", () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const { bot } = createFakeBot({ clock });
+  const pumpkin = stack(bot, "carved_pumpkin");
+  const elytra = stack(bot, "elytra");
+  const best = bestGear(bot, gearDataFor(VERSION), [pumpkin, elytra]);
+  assert.deepEqual({ head: best.head.item, torso: best.torso.item }, { head: null, torso: null });
+  assert.equal(bestGear(bot, fixtureGear({}), [pumpkin]).head.item?.name, "carved_pumpkin");
+  const toughnessOnly = fixtureGear({ iron_helmet: { armor: 0, toughness: 1 } });
+  assert.equal(bestGear(bot, toughnessOnly, [stack(bot, "iron_helmet")]).head.item?.name, "iron_helmet", "toughness alone protects");
+});
+
 test("bestGear: a carried stack repeated at one window slot counts once, the first one seen", () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();
