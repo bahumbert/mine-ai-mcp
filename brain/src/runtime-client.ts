@@ -77,7 +77,7 @@ export interface BotSnapshot {
   readonly burn?: { readonly ticks: number; readonly hp: number } | null;
   readonly armour?: {
     readonly worn: readonly { readonly slot: string; readonly item: string | null }[];
-    readonly carried: readonly { readonly item: string; readonly count: number }[];
+    readonly carried: readonly { readonly item: string; readonly count: number; readonly slot?: string }[];
   };
   readonly light?: { readonly sky: number | null; readonly block: number | null; readonly openSkyAbove: number | null };
   readonly combat?: { readonly melee: string | null; readonly bow: string | null; readonly arrows: number; readonly shield: string | null; readonly exposure?: number };

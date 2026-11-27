@@ -382,13 +382,18 @@ test("status reads coverExit and the policy's reportOpenSky (plan 2026-11-07-p4-
 
 test("status reads the condition facts", async () => {
   const worn = [{ slot: "head", item: "iron_helmet" }, { slot: "torso", item: null }];
-  const carried = [{ item: "iron_chestplate", count: 2 }];
+  const carried = [{ item: "iron_chestplate", count: 2, slot: "torso" }, { item: "iron_helmet", count: 1 }];
   const light = { sky: 0, block: null, openSkyAbove: 85 };
   const combat = { melee: "iron_sword", bow: "bow", arrows: 12, shield: "shield" };
   const respawn = { kind: "bed", position: { x: 100, y: 64, z: 0 }, distance: null };
   const burn = { ticks: 70, hp: 3 };
   const result = await McpBotRuntime.over(statusClient({ vitals: { health: 6.5, food: 8, saturation: 0.5, armour: 7, armourToughness: 8, burn }, armourWorn: worn, armourCarried: carried, light, combat, respawn })).status();
   assert.deepEqual({ saturation: result.saturation, armourPoints: result.armourPoints, armourToughness: result.armourToughness, burn: result.burn, armour: result.armour, light: result.light, combat: result.combat, respawn: result.respawn }, { saturation: 0.5, armourPoints: 7, armourToughness: 8, burn, armour: { worn, carried }, light, combat, respawn });
+});
+
+test("status rejects a non-string carried armour slot", async () => {
+  const client = statusClient({ armourWorn: [], armourCarried: [{ item: "iron_helmet", count: 1, slot: 42 }] });
+  await assert.rejects(McpBotRuntime.over(client).status());
 });
 
 test("status retains gear exposure and accepts older combat readouts without it", async () => {
