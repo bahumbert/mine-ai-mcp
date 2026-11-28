@@ -48,9 +48,10 @@ export function caringNeeds(facts: CaringFacts, weight: number): WeightedNeed[] 
   let homeShown = false;
   return sorted.map((need) => {
     const safety = need.urgency === 1;
-    const show = safety || (shown < CARING_SHOWN && need.weighted >= CARING_SHOW_AT && !(homeShown && HOME_KINDS.has(need.kind)));
+    const joinsHome = HOME_KINDS.has(need.kind) && homeShown;
+    const show = safety || (need.weighted >= CARING_SHOW_AT && (joinsHome || shown < CARING_SHOWN));
     if (show) {
-      shown++;
+      if (!joinsHome || safety) shown++;
       if (HOME_KINDS.has(need.kind)) homeShown = true;
     }
     return { ...need, shown: show };
@@ -59,7 +60,14 @@ export function caringNeeds(facts: CaringFacts, weight: number): WeightedNeed[] 
 
 /** Convert selected needs to pressing caring opportunities. */
 export function caringHints(needs: readonly WeightedNeed[]): Opportunity[] {
-  return needs.filter((need) => need.shown).map((need) => ({ activities: ["caring"], text: need.text, pressing: true }));
+  const homeText = needs.filter((need) => need.shown && HOME_KINDS.has(need.kind)).map((need) => need.text).join("; ");
+  let homeAdded = false;
+  return needs.filter((need) => need.shown).flatMap((need) => {
+    if (!HOME_KINDS.has(need.kind)) return [{ activities: ["caring"], text: need.text, pressing: true }];
+    if (homeAdded) return [];
+    homeAdded = true;
+    return [{ activities: ["caring"], text: homeText, pressing: true }];
+  });
 }
 
 /** Name each qualifying basic need, including those outside the shown cap. */

@@ -1,6 +1,6 @@
 // Test inputs of the brain's prompts at measured sizes: the median fixtures (golden texts) and the worst case per tier.
 import { SKILL_NAMES } from "./actions.ts";
-import { caringNeeds } from "./caring.ts";
+import { caringHints, caringNeeds } from "./caring.ts";
 import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
@@ -248,13 +248,13 @@ export function workWorst(): WorkInput {
   };
 }
 
-/** The goal tier's worst case: two long caring hints, four activity hints and missing basics. */
+/** Synthetic envelope: home, armour and craftable hints from different snapshots, plus four activity hints. */
 export function goalWorst(): GoalInput {
   const home = caringNeeds({
     snapshot: goalP50().snapshot, ownHome: false, unfinished: false, ranged: null,
     smallHouse: (["foundation", "floor", "wall", "roof"] as const).map((role) => ({ role, count: 999 })),
     carriedBlocks: Array.from({ length: 5 }, (_, index) => ({ name: filler(24, `block${index}`), count: 999 })),
-  }, 2).find((need) => need.kind === "home")!;
+  }, 2);
   // The gear hints at their worst: four better worn-slot entries and six craftable entries, two of them needing a table.
   // The names are fillers of a real item name's length (16 characters), not game names: the length is what the ledger measures.
   const gearName = (seed: string) => filler(16, seed).replaceAll(" ", "_");
@@ -284,7 +284,7 @@ export function goalWorst(): GoalInput {
     ...crowdedSnapshotAndAreas(),
     lately: Array.from({ length: 5 }, (_, index) => filler(560, `lately${index + 1}`)),
     opportunities: [
-      { activities: ["caring"], pressing: true, text: home.text },
+      ...caringHints(home.filter((need) => need.kind === "home" || need.kind === "bed")),
       { activities: ["caring"], pressing: true, text: armour.text },
       { activities: ["caring"], pressing: true, text: craftable.text },
       ...Array.from({ length: 4 }, (_, index) => ({ activities: ["farming" as const], text: filler(230, `farm${index}`) })),

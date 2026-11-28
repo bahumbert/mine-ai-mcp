@@ -3,7 +3,7 @@ import test from "node:test";
 import type { KnownFarm } from "./memory.ts";
 import { describeOpportunities, findOpportunities, type OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
-import type { WeightedNeed } from "./caring.ts";
+import { caringNeeds, type WeightedNeed } from "./caring.ts";
 
 const NOW = Date.parse("2026-10-03T12:00:00Z");
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -103,6 +103,12 @@ test("caring lines come first, then the drawn activity's lines, at most six", ()
     assert.deepEqual(found.slice(0, 3).map((hint) => hint.text), ["weapon", "tools", "your unfinished small house, door at 4 64 2"]);
     assert.equal(found.filter((hint) => hint.activities.includes("farming")).length, 3);
   }
+  const homeless = settled({ ownHome: false, farms: Array.from({ length: 8 }, (_, index) => farm({ centre: { x: index * 30, y: 63, z: 0 } })), snapshot: snapshot() });
+  const homeNeeds = caringNeeds({ snapshot: homeless.snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null }, 1);
+  const found = findOpportunities(homeless, ["farming"], homeNeeds);
+  assert.equal(found.length, 6);
+  assert.equal(found[0]?.text, homeNeeds.filter((need) => need.kind === "home" || need.kind === "bed").map((need) => need.text).join("; "));
+  assert.equal(found[0]?.pressing, true);
 });
 
 test("an unfinished house comes before having no home; a home's materials are one building line, by the work that gets them", () => {

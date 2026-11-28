@@ -5,10 +5,12 @@ import type { MindTier } from "./brain-log.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import { chatParts, chatSystemPrompt, goalSystemPrompt, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { ACTIVITIES } from "./activities.ts";
+import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
+import { caringHints, caringNeeds } from "./caring.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, narrateParts, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
@@ -60,6 +62,28 @@ test("the worst case of every tier fits its budget with the room still reserved"
   for (const [tier, system, parts] of cases) {
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], PROMPT_BUDGET[tier] - reservedTokens(tier), 3.4);
     assert.equal(fitted.overBudget, false, `${tier}: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+  }
+});
+
+test("reachable caring combinations fit the goal room with and without a stance", () => {
+  const equipped = { ...snapshotWith([{ name: "kit", count: 1, families: ["sword", "pickaxe", "axe"] }]), foods: [{ name: "meal", count: 4, points: 6, saturation: 1 }] };
+  const armour = { gearBetter: [{ slot: "head" as const, item: "iron_helmet", sourceSlot: 3 }] };
+  const cases = [
+    ["home armour", { ...equipped, ...armour }, false, 1, ["armour_unworn", "home", "bed"]],
+    ["home gear", { ...equipped, gearCraftable: [{ slot: "head" as const, item: "iron_helmet", table: true }] }, false, 2, ["home", "bed", "gear_craftable"]],
+    ["starving home", { ...equipped, food: 5, foods: [] }, false, 1, ["food", "home", "bed"]],
+    ["starving armour", { ...equipped, ...armour, food: 5, foods: [] }, true, 1, ["food", "armour_unworn"]],
+  ] as const;
+  const room = PROMPT_BUDGET.goal - reservedTokens("goal");
+  for (const [name, snapshot, ownHome, weight, expected] of cases) {
+    const needs = caringNeeds({ snapshot, ownHome, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null }, weight);
+    assert.deepEqual(needs.filter((need) => need.shown).map((need) => need.kind), expected, name);
+    for (const stance of [false, true]) {
+      const input = { ...goalWorst(), opportunities: [...caringHints(needs), ...goalWorst().opportunities.slice(3)], ...(stance ? { combatStance: stanceWorst() } : {}) };
+      const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room, 3.4);
+      assert.ok(fitted.estimated <= room, `${name}, stance ${stance}: ${fitted.estimated} > ${room}`);
+      console.log(`${name}, stance ${stance}: ${fitted.estimated}/${room}`);
+    }
   }
 });
 
