@@ -14,7 +14,7 @@ export function parseCombatEdit(data: unknown): CombatEditOutcome {
 const TRANSIENT_STANCE_ERROR = /COMBAT_POLICY_TRANSIENT|\[POLICY_(?:REVISION_STALE|SETTLING)\]|\[BODY_RESTARTED\]|\[RUNTIME_(?:UNRESPONSIVE|EXITED)\]|session[ -]not[ -]found|\b404\b|fetch failed|ECONNREFUSED|ECONNRESET|ConnectionClosed|RequestTimeout|timed[ -]out/iu;
 
 /** A failure the stance is sent again after: a named transport or settling failure. */
-export function isTransientStanceError(error: string): boolean {
+function isTransientStanceError(error: string): boolean {
   return TRANSIENT_STANCE_ERROR.test(error);
 }
 

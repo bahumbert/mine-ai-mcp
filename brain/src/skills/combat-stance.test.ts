@@ -49,6 +49,48 @@ test("a choose whose set answers a disconnect ends done with the transient detai
   });
 });
 
+for (const text of ["[MINECRAFT_DISCONNECTED] Connection lost.", "Error: unexpected failure"]) {
+  test(`a status read that throws "${text}" after selection ends done with the next-step detail`, async () => {
+    const h = setup(null);
+    const status = h.runtime.status.bind(h.runtime);
+    let reads = 0;
+    h.runtime.status = async () => {
+      reads++;
+      if (reads === 1) throw new Error(text);
+      return status();
+    };
+    assert.deepEqual(await runStep({ skill: "combat_stance", stance: "defend_and_run" }, h.context), {
+      status: "done", detail: "combat stance defend_and_run chosen; it takes effect before the next step",
+    });
+    assert.equal(h.keeper.chosen, "defend_and_run");
+    assert.deepEqual(h.notes, ["defend_and_run"]);
+    h.runtime.status = status;
+    assert.equal((await h.keeper.keep(await h.runtime.status())), "sent");
+    assert.equal(h.runtime.combatEdits.length, 1);
+  });
+}
+
+test("a note that throws a disconnect after selection ends done, and the next keep sends the stance", async () => {
+  const h = setup(null, async () => { throw new Error("[MINECRAFT_DISCONNECTED] Connection lost."); });
+  assert.deepEqual(await runStep({ skill: "combat_stance", stance: "defend_and_run" }, h.context), {
+    status: "done", detail: "combat stance defend_and_run chosen; it takes effect before the next step",
+  });
+  assert.equal(h.keeper.chosen, "defend_and_run");
+  assert.deepEqual(h.notes, ["defend_and_run"]);
+  assert.equal(await h.keeper.keep(await h.runtime.status()), "sent");
+  assert.equal(h.runtime.combatEdits.length, 1);
+});
+
+test("a policy refusal of an unknown path or an empty change ends failed with could-not-finish", async () => {
+  for (const code of ["[POLICY_UNKNOWN_PATH] bad", "[POLICY_EMPTY_CHANGE] none"]) {
+    const h = setup(null);
+    h.keeper.choose = async () => { throw new Error(code); };
+    const result = await runStep({ skill: "combat_stance", stance: "defend_and_run" }, h.context);
+    assert.equal(result.status, "failed");
+    assert.ok("detail" in result && /could not finish: /u.test(result.detail));
+  }
+});
+
 test("an unavailable combat stance keeper fails explicitly", async () => {
   assert.deepEqual(await runStep({ skill: "combat_stance", stance: "balanced" }, contextFor(new FakeRuntime())), {
     status: "failed", detail: "combat stance not available",
@@ -72,9 +114,9 @@ for (const phase of ["first status", "retry status", "note"] as const) for (cons
     };
     if (phase === "retry status") h.runtime.combatAnswer = { error: "Error: [POLICY_REVISION_STALE] read again" };
     const result = await runStep({ skill: "combat_stance", stance: "Defend-and-Run" }, { ...h.context, signal: controller.signal });
-    assert.equal(result.status, phase === "note" ? "failed" : "done");
+    assert.equal(result.status, "done");
     assert.ok("detail" in result && result.detail.includes("combat stance defend_and_run"));
-    assert.ok("detail" in result && result.detail.includes(phase === "note" ? "memory unavailable" : "it takes effect before the next step"));
+    assert.ok("detail" in result && result.detail.includes("it takes effect before the next step"));
     assert.deepEqual(h.notes, ["defend_and_run"]);
     assert.equal(h.keeper.chosen, "defend_and_run");
     h.runtime.status = status;
