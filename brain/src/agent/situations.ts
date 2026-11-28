@@ -4,6 +4,8 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { oneLine } from "../condition.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { Persona } from "../persona.ts";
+import { personaSkills } from "../persona.ts";
+import { hasBed } from "./bed-availability.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 
@@ -24,7 +26,7 @@ export const TICKS_PER_MINUTE = 1200;
 export const BEDTIME_START_TICK = 12_542;
 export const BEDTIME_END_TICK = 23_458;
 
-export type SituationKind = "night" | "respawn" | "low_health";
+export type SituationKind = "night" | "bedtime" | "respawn" | "low_health";
 export interface SituationInfo {
   readonly kind: SituationKind;
   readonly cause: string;
@@ -58,6 +60,22 @@ export function minutesToDay(timeOfDay: number): number {
 /** A missing clock or null phase gives no overworld night facts. */
 export function inOverworld(snapshot: BotSnapshot): boolean {
   return snapshot.clock?.phase != null;
+}
+
+/** The bedtime window uses the actual clock, independently of the dusk draw. */
+export function bedtimeActive(snapshot: BotSnapshot): boolean {
+  const time = snapshot.clock?.timeOfDay;
+  return inOverworld(snapshot) && sameDimension(snapshot.dimension, "overworld") && time !== undefined && time >= BEDTIME_START_TICK && time <= BEDTIME_END_TICK;
+}
+
+/** Missing eligibility does not consume this night's offer. */
+export function bedtimeEligible(snapshot: BotSnapshot, persona: Persona): boolean {
+  return bedtimeActive(snapshot) && snapshot.health > 0 && snapshot.clock?.sleeping !== true && hasBed(snapshot) && personaSkills(persona).includes("sleep");
+}
+
+/** The time-to-day fact belongs to the snapshot the model will actually read. */
+export function bedtimeCause(snapshot: BotSnapshot): string {
+  return `Beds work now (day comes in ${minutesToDay(snapshot.clock!.timeOfDay!).toFixed(1)} min)`;
 }
 
 /** Unknown footing cannot authorize stopping a step at a safe place. */
@@ -121,6 +139,7 @@ export class SituationWatch {
   #newNight = true;
   #nightKey = 0;
   #handled = false;
+  #bedtimeHandled = false;
   #readyAt = 0;
   #cover: CoveredCell | null = null;
   #exitNights = new Map<string, number | null>();
@@ -138,6 +157,7 @@ export class SituationWatch {
   observe(snapshot: BotSnapshot): Promise<void> {
     this.#lastObservedAt = monotonicNow();
     this.#observations++;
+    this.observeBedtime(snapshot);
     this.#latest = { snapshot, generation: this.#generation };
     if (this.#observing !== null) return this.#observing;
     let resolve!: () => void;
@@ -176,6 +196,16 @@ export class SituationWatch {
   }
   timeOfDay(): number | null { return this.#snapshot?.clock?.timeOfDay ?? null; }
   deaths(): { readonly total: number; readonly atNight: number } { return { ...this.#deaths }; }
+
+  /** Bedtime must be observed even while an earlier dusk cover read is held. */
+  private observeBedtime(snapshot: BotSnapshot): void {
+    const time = snapshot.clock?.timeOfDay;
+    if (inOverworld(snapshot) && time !== undefined && time < DUSK_FROM_TICK) this.#bedtimeHandled = false;
+    if ((!inOverworld(snapshot) || !sameDimension(snapshot.dimension, "overworld") || (time !== undefined && (time < DUSK_FROM_TICK || time > BEDTIME_END_TICK))) && this.host.busy().includes("bedtime")) this.host.end("bedtime", inOverworld(snapshot) ? "day came" : "left the overworld", snapshot);
+    if (this.#bedtimeHandled || !bedtimeEligible(snapshot, this.host.persona)) return;
+    this.#bedtimeHandled = true;
+    this.host.raise({ kind: "bedtime", cause: bedtimeCause(snapshot), raisedAt: monotonicNow() }, snapshot);
+  }
 
   /** Each pass handles synchronous life events before awaiting the one external cover read. */
   private async drain(): Promise<void> {

@@ -69,7 +69,9 @@ export class StepRunner {
     options.log(`step ${work.taken} for ${JSON.stringify(work.objective.text)}: ${label}${decision.thought === "" ? "" : ` (${decision.thought})`}`);
     const controller = new AbortController();
     work.step = controller;
-    work.running = { step: decision.step, controller };
+    let exitRequested = false;
+    const running: NonNullable<Work["running"]> = { step: decision.step, controller, ...(decision.step.skill === "dig_shelter" ? { requestShelterExit: (requested: boolean) => { exitRequested = requested; } } : {}) };
+    work.running = running;
     this.host.journalState(label);
     const started = monotonicNow();
     // The runtime actions the step runs, timed: what a get_items step mostly did is its activity, and its walking is
@@ -80,7 +82,8 @@ export class StepRunner {
     for (const { item } of targetItems(decision.step)) work.wanted.add(item);
     if (decision.step.skill === "collect_block") await this.wantMinedDrops(work, decision.step.block);
     // A death during the model call is not "during this step": the baseline is read now, not taken from the decision.
-    const baseline = await options.runtime.status().then((current) => this.recordReading(current).lastDeath, () => snapshot.lastDeath);
+    const fresh = await options.runtime.status().then((current) => this.recordReading(current), () => null);
+    const baseline = fresh === null ? snapshot.lastDeath : fresh.lastDeath;
     const death = watchDeath({ baseline, controller, status: () => options.runtime.status().then((current) => this.recordReading(current)), log: options.log });
     const gain = watchGain(decision.step, snapshot, controller, { runtime: options.runtime, log: options.log, ...(options.noGain ?? { minutes: NO_GAIN_MINUTES, sampleMs: GAIN_SAMPLE_MS }), onSnapshot: [death.sample, (s) => this.host.memory.notePosition(s.position, s.dimension, monotonicNow()), (s) => this.host.observe?.(s), (s) => this.recordReading(s)] });
     body.onAction = (tool, input, ms, outcome) => {
@@ -97,8 +100,11 @@ export class StepRunner {
     const context = this.stepContext(work, controller, gain, started, phases, choice, (receipt) => {
       if (!sealed) evidence.record(receipt);
     });
+    if (decision.step.skill === "dig_shelter") Object.assign(context, { shelterExitRequested: () => exitRequested });
     try {
-      result = await runStep(decision.step, context);
+      const canStart = work.situation?.canStart;
+      if (work.situation !== null) delete work.situation.canStart;
+      result = canStart?.(fresh, true) === false ? { status: "stopped" } : await runStep(decision.step, context);
       after = await options.runtime.status().then((current) => this.recordReading(current), () => null);
       if (!context.signal.aborted && death.died() === null && result.status !== "stopped" && after !== null
         && after.lastDeath?.observedAt === baseline?.observedAt) {
@@ -109,6 +115,7 @@ export class StepRunner {
     } catch (error) {
       result = { status: "failed", detail: error instanceof Error ? error.message : String(error) };
     } finally {
+      delete running.requestShelterExit;
       gain.stop();
       // Cleared only while they are still this step's: a newer step may have replaced them while this one unwound.
       if (work.step === controller) work.step = null;

@@ -28,6 +28,8 @@ import { protectArea, releaseArea } from "./skills/protect-area.ts";
 import { collectBlock, eat, equip, goTo, hunt, sleep } from "./skills/single-action.ts";
 
 export interface SkillContext {
+  /** A chosen bedtime step can cooperatively end only its captured shelter run. */
+  readonly shelterExitRequested?: () => boolean;
   readonly combatStance?: import("./agent/stance-keeper.ts").StanceKeeper;
   readonly runtime: BotRuntime;
   readonly body: Body;
