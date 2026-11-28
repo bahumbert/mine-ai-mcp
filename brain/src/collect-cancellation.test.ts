@@ -29,7 +29,9 @@ function collectionBodyFixture(clock: FakeClock, ticksPerSecond: number) {
   const tick = () => runner.observePhysicsTick();
   f.bot.on("physicsTick", tick);
   const service = new AsyncActions(runner, runner.run);
-  const action = createCollectBlockAction(f.bot, navigation, undefined, () => 0);
+  let draws = 0;
+  const values = [0, 0.99, 0.1];
+  const action = createCollectBlockAction(f.bot, navigation, undefined, () => values[draws++]!);
   const receipts: unknown[] = [];
   const client: ToolClient = { close: async () => {}, callTool: async ({ name, arguments: args = {} }) => {
     let data: unknown;
@@ -44,7 +46,7 @@ function collectionBodyFixture(clock: FakeClock, ticksPerSecond: number) {
     return { structuredContent: { response: { format: "json", data } } };
   } };
   const body = new Body(McpBotRuntime.over(client), () => {});
-  return { ...f, navigation, runner, service, tick, body, receipts,
+  return { ...f, navigation, runner, service, tick, body, receipts, drawCount: () => draws,
     added: listenersAddedSince(f.bot), clientAdded: listenersAddedSince(f.bot._client), inventoryAdded: listenersAddedSince(f.bot.inventory) };
 }
 type Fixture = ReturnType<typeof collectionBodyFixture>;
@@ -117,10 +119,15 @@ for (const rate of [20, 10, "stopped"] as const) for (const ending of ["cancel",
       assert.equal(result.collected.caves?.runs.length, ending === "resume" ? 2 : 1);
       assert.equal(result.collected.caves?.runs[0]?.exposure, 1);
       assert.equal(result.collected.caves?.runs[0]?.effectiveCaution, 1);
+      assert.equal(result.collected.caves?.runs[0]?.risk?.chance, 0.9);
+      assert.equal(result.collected.caves?.runs[0]?.risk?.draw, 0);
       if (ending === "resume") {
         assert.equal(result.collected.caves?.runs[1]?.exposure, 0.96);
-        assert.equal(result.collected.caves!.runs[1]!.effectiveCaution, 1);
+        assert.equal(result.collected.caves!.runs[1]!.effectiveCaution, 0);
+        assert.equal(result.collected.caves!.runs[1]!.risk?.chance, 0.8454545454545455);
+        assert.equal(result.collected.caves!.runs[1]!.risk?.draw, 0.99);
       }
+      assert.equal(f.drawCount(), ending === "resume" ? 2 : 1);
       if (rate === "stopped" && ending !== "resume") { assert.equal(f.bot.time.age, age); f.server.resume(); }
       if (reflexSignal) assert.equal(getEventListeners(reflexSignal, "abort").length, 0);
       assert.equal(getEventListeners(controller.signal, "abort").length, 0);
@@ -130,6 +137,10 @@ for (const rate of [20, 10, "stopped"] as const) for (const ending of ["cancel",
       const nextResult = collectBlockResultSchema.parse(next.result);
       assert.deepEqual([nextResult.collected.blocksBroken, nextResult.collected.gained,
         nextResult.collected.caves?.runs.map((run) => [run.brokeCave, run.brokeOpen, run.brokeUnknown])], [0, 0, [[0, 0, 0]]]);
+      assert.equal(nextResult.collected.caves?.runs[0]?.exposure, ending === "resume" ? 0.96 : 1);
+      assert.equal(nextResult.collected.caves?.runs[0]?.risk?.chance, ending === "resume" ? 0.8454545454545455 : 0.9);
+      assert.equal(nextResult.collected.caves?.runs[0]?.risk?.draw, ending === "resume" ? 0.1 : 0.99);
+      assert.equal(f.drawCount(), ending === "resume" ? 3 : 2);
       assert.equal(outcomes.length, 2);
       assert.equal(clock.pendingGlobalTimers(), 0);
       const completedOutcomes = [...outcomes];
