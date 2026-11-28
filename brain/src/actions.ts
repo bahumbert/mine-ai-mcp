@@ -165,7 +165,7 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     case "eat": return `{"skill":"eat","food":"<carried food id>"}  eat something you carry`;
     case "equip": return `{"skill":"equip","item":"<carried item id>"} or {"skill":"equip","best":true}  hold or wear a carried item; best: the best carried armour, shield and weapon, each in its slot`;
     case "sleep": return `{"skill":"sleep"}  sleep in a bed, which also makes it your respawn point: a free bed nearby, else the one you carry, placed on flat ground nearby and left there (sleeping at night or in a thunderstorm only; by day it only sets the respawn point)`;
-    case "dig_shelter": return `{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out; add "minutes":<1-15> only to come out sooner, or to hide by day`;
+    case "dig_shelter": return `{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out; add "minutes":<1-15> only to hide by day`;
     case "combat_stance": return `{"skill":"combat_stance","stance":"<name>"}  choose your fight reflex until changed (also after death), by your character and last fights: ${stances.map(stanceUsage).join("; ")}. Takes effect at once, even mid-fight.`;
     case "hunt": return `{"skill":"hunt","mob":"<entity id>","drop":"<item id>","count":<1-16>}  hunt nearby mobs for that many drops (hostile mobs need a carried shield; a mob that outmatches your weapon and armour is refused)`;
     case "level_area": return `{"skill":"level_area","markers":"<block id>"}  flatten (level, terraform) the zone between the nearest 2-4 blocks of that kind a player placed as markers: it finds the markers itself (do not look for them first) and keeps them, digs everything above their level and fills holes below, with the right tool for each block; add "y":<walking level> for another height. Or {"skill":"level_area","around":"<username>","radius":<2-16>} for a square around a player at their level (your own name for around yourself, never the speaker's name for "around you"), or "x1","z1","x2","z2" corners with "y" (they keep no block: when a player placed markers, use "markers" so they stay, even after walking up to them); at most 32 by 32; holes, water and drops get a one-block floor of dirt (or cobblestone), or of the block in "fill":"<block id>" when one is asked for; takes minutes`;
@@ -233,7 +233,7 @@ export function describeStep(step: Step): string {
     case "eat": return `eat ${step.food}`;
     case "equip": return `equip ${step.best ? "best" : step.item}`;
     case "sleep": return "sleep";
-    case "dig_shelter": return step.minutes === undefined ? "dig in and wait for the day" : `dig in for ${step.minutes} min`;
+    case "dig_shelter": return step.minutes === undefined ? "dig in and wait for the day" : `dig in and wait for the day (${step.minutes} min if begun by day)`;
     case "combat_stance": return `combat stance ${step.stance}`;
     case "hunt": return `hunt ${step.mob} for ${step.count} ${step.drop}`;
     case "level_area": return `level ${step.markers !== undefined ? `the zone between the ${step.markers} markers` : step.around !== undefined ? `${step.radius} blocks around ${step.around}` : `${step.x1} ${step.z1} to ${step.x2} ${step.z2}`}${step.y === undefined ? "" : ` at y ${step.y}`}${step.fill === undefined ? "" : `, filled with ${step.fill}`}`;

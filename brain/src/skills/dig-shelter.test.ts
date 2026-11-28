@@ -7,6 +7,7 @@ import { describeStep, skillUsage, stepSchema } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { styleOrDefault } from "../building/plan.ts";
 import type { ShelterHole } from "../shelter/dig-in.ts";
+import { digShelterFlow } from "../shelter/dig-in.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 
@@ -15,10 +16,10 @@ test("dig_shelter accepts optional whole minutes from 1 to 15 and describes both
     const input = { skill: "dig_shelter", ...(minutes !== undefined && { minutes }) };
     const step = stepSchema.parse(input);
     assert.deepEqual(step, input);
-    assert.equal(describeStep(step), minutes === undefined ? "dig in and wait for the day" : `dig in for ${minutes} min`);
+    assert.equal(describeStep(step), minutes === undefined ? "dig in and wait for the day" : `dig in and wait for the day (${minutes} min if begun by day)`);
   }
   for (const minutes of [0, 16, 1.5]) assert.equal(stepSchema.safeParse({ skill: "dig_shelter", minutes }).success, false);
-  assert.equal(skillUsage("dig_shelter", styleOrDefault(undefined)), '{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out; add "minutes":<1-15> only to come out sooner, or to hide by day');
+  assert.equal(skillUsage("dig_shelter", styleOrDefault(undefined)), '{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out; add "minutes":<1-15> only to hide by day');
 });
 
 test("the sleep line names the carried bed and the respawn point", () => {
@@ -57,7 +58,7 @@ function setShelterTime(runtime: FakeRuntime, timeOfDay: number): void {
 }
 
 /** Reuse the runtime's world; shelter/dig-in-and-climb-out measured the range-1 exit at y=63. */
-function shelterRuntime(timeOfDay: number): FakeRuntime {
+export function shelterRuntime(timeOfDay: number): FakeRuntime {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "dirt", count: 4 }] };
   setShelterTime(runtime, timeOfDay);
@@ -72,6 +73,34 @@ function shelterRuntime(timeOfDay: number): FakeRuntime {
   };
   return runtime;
 }
+
+for (const start of [11_999, 12_100]) test(`a cooperative exit after the actual-clock check ends a shelter started at ${start}`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = shelterRuntime(start);
+  const controller = new AbortController();
+  let requested = false;
+  let reads = 0;
+  let finished = false;
+  const running = digShelterFlow({
+    runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: controller.signal, areas: [],
+    dayCame: async () => {
+      reads++;
+      const time = (await runtime.status()).clock!.timeOfDay!;
+      return time < 12_000 || time > 23_458 || requested;
+    },
+    onHole: () => { requested = true; setShelterTime(runtime, 13_000); },
+  }, { minutes: 1 }, () => requested).then((result) => { finished = true; return result; });
+  try {
+    await clock.advance(0);
+    assert.equal(requested, true, "the measured shelter fixture reached its roof before requesting exit");
+    assert.equal(finished, true, `the later termination callback must end the shelter; reads=${reads}`);
+    const result = await running;
+    assert.equal(result.status, "done");
+    assert.match(result.detail, /climbed out/u);
+    assert.equal(controller.signal.aborted, false, "the cooperative exit keeps the action signal live");
+  } finally { controller.abort(); await clock.settle(running, 15_000); }
+});
 
 for (const row of [
   { name: "a dig begun at 12100 waits until day and climbs out", start: 12_100, end: 23_459 },
@@ -109,21 +138,38 @@ for (const row of [
   });
 }
 
-test("a dig begun by day at 6000 with minutes ends at its deadline", async () => {
+test("a dig begun by day at 6000 with nine minutes ends at its deadline", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const runtime = shelterRuntime(6_000);
   let finished = false;
-  const running = runStep({ skill: "dig_shelter", minutes: 1 }, {
+  const running = runStep({ skill: "dig_shelter", minutes: 9 }, {
     runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: new AbortController().signal,
   }).then((result) => { finished = true; return result; });
   await clock.advance(0);
   assert.equal(runtime.snapshot.position.y, 61);
-  await clock.advance(59_999, 15_000);
+  await clock.advance(539_999, 15_000);
   assert.equal(finished, false, "daytime minutes do not end before their deadline");
   const result = await clock.settle(running, 1, 1);
   assert.equal(result.status, "done");
   assert.match(result.detail, /climbed out/u);
+  assert.equal(runtime.snapshot.position.y, 63);
+});
+
+test("a night dig with nine minutes stays sheltered until dawn and explains the ignored minutes", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _timers = clock.install();
+  const runtime = shelterRuntime(13_000);
+  let finished = false;
+  const running = runStep({ skill: "dig_shelter", minutes: 9 }, {
+    runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: new AbortController().signal,
+  }).then((result) => { finished = true; return result; });
+  await clock.advance(540_000, 15_000);
+  assert.equal(finished, false, "nine minutes cannot end a night dig");
+  assert.equal(runtime.snapshot.position.y, 61);
+  setShelterTime(runtime, 23_459);
+  const result = await clock.settle(running, 15_000);
+  assert.equal(result.status, "done");
+  assert.match(result.detail, /minutes ignored.*waits for day/u);
   assert.equal(runtime.snapshot.position.y, 63);
 });
 

@@ -15,6 +15,8 @@ export interface SituationState {
   readonly order: Work | null;
   /** Whether the model was told this situation's latest decision (a decision per situation, not per poll). */
   told: boolean;
+  /** Bedtime's exact life/order guard, checked with the final fresh status before skill dispatch. */
+  canStart?: (snapshot: BotSnapshot | null, dispatch?: boolean) => boolean;
 }
 
 /** One objective on the stack and what was done for it. */
@@ -29,7 +31,7 @@ export interface Work {
   /** Aborts the step running now: the objective is set aside or stopped, the agent goes on. */
   step: AbortController | null;
   /** The step running now and its controller, for the monitor and the situation events (null when none runs). */
-  running: { readonly step: Step; readonly controller: AbortController } | null;
+  running: { readonly step: Step; readonly controller: AbortController; requestShelterExit?: (requested: boolean) => void } | null;
   /** A situation's state, or null for an objective the character or a player took on. */
   situation: SituationState | null;
   /** The step a situation chose already, run next without a model call (its decision was made when it was raised). */

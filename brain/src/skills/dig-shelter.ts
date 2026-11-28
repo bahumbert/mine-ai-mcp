@@ -21,5 +21,5 @@ export async function digShelter(context: SkillContext, step: Extract<Step, { sk
       return clock?.phase !== "night" && !evening;
     },
     onHole: context.rememberShelter,
-  }, step);
+  }, step, context.shelterExitRequested);
 }

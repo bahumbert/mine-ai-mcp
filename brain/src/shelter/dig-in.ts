@@ -26,7 +26,7 @@ const WALK_BLOCKS_PER_TICK = 0.2;
 const WHY = "Night is dangerous: I dig in and wait for the day.";
 
 export interface ShelterOptions {
-  /** Minutes to stay sheltered, unless day comes first after starting at night. */
+  /** Minutes to hide when begun by day; a shelter begun at night waits for day. */
   readonly minutes?: number;
 }
 
@@ -223,15 +223,17 @@ async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: Shel
 }
 
 /** Digs, shelters until the requested end, and climbs out, resuming interruptions within a bound. */
-export async function digShelterFlow(context: ShelterContext, options: ShelterOptions = {}): Promise<SkillResult> {
+export async function digShelterFlow(context: ShelterContext, options: ShelterOptions = {}, shouldFinish?: () => boolean): Promise<SkillResult> {
   if (context.signal.aborted) return stopped;
   const startedByDay = await context.dayCame();
   if (startedByDay && options.minutes === undefined) return withResumes({ status: "done", detail: "no night here: nothing to shelter from; give minutes to stay in a while" }, []);
   const now = context.now ?? (() => performance.now());
-  const deadline = options.minutes === undefined ? Infinity : now() + options.minutes * timingsOf(context).minuteMs;
+  const deadline = !startedByDay || options.minutes === undefined ? Infinity : now() + options.minutes * timingsOf(context).minuteMs;
   const originalDayCame = context.dayCame;
-  context = { ...context, dayCame: async () => now() >= deadline || (!startedByDay && await originalDayCame()) };
+  context = { ...context, dayCame: async () => shouldFinish?.() === true || now() >= deadline || (!startedByDay && await originalDayCame()) };
   const { body, signal } = context;
   const act: ShelterAct = (tool, input) => body.act(tool, input, WHY, { signal });
-  return runShelter(context, retryBusy(context, act), act);
+  const result = await runShelter(context, retryBusy(context, act), act);
+  return result.status !== "stopped" && !startedByDay && options.minutes !== undefined
+    ? { ...result, detail: `${result.detail}; minutes ignored because a shelter begun at night waits for day` } : result;
 }
