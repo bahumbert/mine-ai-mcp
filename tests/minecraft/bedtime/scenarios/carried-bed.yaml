@@ -1,0 +1,26 @@
+template: ../../templates/flat-single-action.yaml
+name: bedtime-carried-bed
+tags: [regression, exclusive]
+description: A carried bed is offered at bedtime, used for sleep, and followed by ordinary work.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, bedtime/driver.ts, --without-runtime]
+params:
+  mode: carried
+setup:
+  - difficulty peaceful
+  - gamerule doDaylightCycle false
+  - time set 12541
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    op: true
+    inventory:
+      - { item: red_bed, count: 1 }
+      - { item: dirt, count: 4 }
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }
