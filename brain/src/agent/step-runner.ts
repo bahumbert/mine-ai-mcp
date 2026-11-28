@@ -196,7 +196,7 @@ export class StepRunner {
     const endPurpose = ENDS.get(decision.step.skill);
     if (endPurpose !== undefined && !(work.purpose === "caring" && decision.step.skill === "build")) work.purpose = endPurpose;
     const { purpose } = work;
-    const forCaring = room !== null && (decision.step.skill === "craft_item" || decision.step.skill === "get_items") && caringAnswer(snapshot, room, prefersRanged(snapshot), new Set(targetItems(decision.step).map(({ item }) => item)));
+    const forCaring = room !== null && (decision.step.skill === "craft_item" || decision.step.skill === "get_items") && caringAnswer(snapshot, room, prefersRanged(snapshot), this.host.memory.places.some((place) => place.own === true), new Set(targetItems(decision.step).map(({ item }) => item)));
     const times = spans.map((span) => {
       const spanPurpose = OWN_PURPOSE.has(span.activity) ? span.activity : forCaring ? "caring" : purpose;
       return { ...span, ...(spanPurpose !== null && { purpose: spanPurpose }) };

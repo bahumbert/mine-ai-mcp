@@ -13,8 +13,10 @@ test("the weapon and first-tool families are named once, in the order the finder
 const facts = (snapshot = snapshotWith([])): CaringFacts => ({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null });
 const need = (f: CaringFacts, kind: string) => findCaringNeeds(f).filter((entry) => entry.kind === kind);
 
-test("bare hands produce ordered basics and delayed home needs", () => {
-  assert.deepEqual(findCaringNeeds(facts()).map(({ kind, urgency }) => [kind, urgency]), [["weapon", 0.7], ["tools", 0.5], ["food", 0.35], ["home", 0.3], ["bed", 0.3]]);
+test("bare hands favour home and defer tools until an own home", () => {
+  assert.deepEqual(findCaringNeeds(facts()).map(({ kind, urgency }) => [kind, urgency]), [["weapon", 0.7], ["food", 0.35], ["home", 0.75], ["bed", 0.75]]);
+  assert.deepEqual(need({ ...facts(), ownHome: true }, "tools")[0], { kind: "tools", urgency: 0.5, basic: true, text: "no pickaxe, no axe: stone and logs break slowly by hand; get_items makes them" });
+  assert.equal(need({ ...facts(snapshotWith([{ name: "kit", count: 1, families: ["pickaxe", "axe"] }])), ownHome: true }, "tools").length, 0);
 });
 
 test("weapon follows combat, danger and old family data", () => {
@@ -30,7 +32,7 @@ test("weapon follows combat, danger and old family data", () => {
   const mobs = [{ name: "mob", count: 1, distance: 4, hostile: true }];
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, mobs } }, "weapon")[0]?.urgency, 0.9);
   const partial = { ...base.snapshot, combat: armed, inventory: [{ name: "tool", count: 1, families: ["pickaxe"] }] };
-  assert.equal(need({ ...base, snapshot: partial }, "tools")[0]?.text, "no axe: stone and logs break slowly by hand; get_items makes them");
+  assert.equal(need({ ...base, ownHome: true, snapshot: partial }, "tools")[0]?.text, "no axe: stone and logs break slowly by hand; get_items makes them");
   assert.equal(need(facts(snapshotWith([{ name: "old", count: 1 }])), "weapon").length, 1);
 });
 
@@ -95,15 +97,15 @@ test("worn tools include the boundary and exclude healthier tools", () => {
   assert.deepEqual(need(base, "tool_wear").map((entry) => entry.text), ["your one has 16 uses left", "your two has 20 uses left"]);
 });
 
-test("met basics raise home urgency and carried bed suppresses bed", () => {
+test("home urgency stays high after basics and carried bed suppresses bed", () => {
   const snapshot = { ...snapshotWith([{ name: "kit", count: 1, families: ["sword", "pickaxe", "axe", "bed"] }]), foods: [{ name: "meal", count: 4, points: 5, saturation: 1 }] };
   const base = facts(snapshot);
-  assert.equal(need(base, "home")[0]?.urgency, 0.45);
+  assert.equal(need(base, "home")[0]?.urgency, 0.75);
   assert.equal(need(base, "bed").length, 0);
   assert.equal(need({ ...base, unfinished: true }, "home").length, 0);
   assert.equal(need({ ...base, ownHome: true }, "home").length, 0);
   const noBed = { ...snapshot, inventory: snapshot.inventory.map((stack) => ({ ...stack, families: ["sword", "pickaxe", "axe"] })) };
-  assert.equal(need(facts(noBed), "bed")[0]?.urgency, 0.45);
+  assert.equal(need(facts(noBed), "bed")[0]?.urgency, 0.75);
   assert.equal(need({ ...base, smallHouse: [{ role: "wall", count: 2 }], carriedBlocks: [{ name: "block", count: 3 }] }, "home")[0]?.text, "you have no house of your own yet; a small house takes 2 wall blocks; build can use other blocks per role: you carry 3 block");
 });
 
@@ -141,7 +143,7 @@ test("gearBetter drops the hand entry before the four-item cap, so a hand entry 
 });
 
 test("gearCraftable fires gear_craftable 0.6 by day, 0.8 at night", () => {
-  const base = facts();
+  const base = { ...facts(), ownHome: true };
   const gearCraftable = [{ slot: "torso" as const, item: "iron_chestplate", table: false }];
   const withClock = (clock: NonNullable<BotSnapshot["clock"]>, mobs: BotSnapshot["mobs"] = []) => ({ ...base, snapshot: { ...base.snapshot, gearCraftable, clock, mobs } });
   assert.equal(need(withClock({ phase: "day", minutesUntilChange: 3.1 }), "gear_craftable")[0]?.urgency, 0.6);
@@ -149,6 +151,7 @@ test("gearCraftable fires gear_craftable 0.6 by day, 0.8 at night", () => {
   assert.equal(need(withClock({ phase: "night", minutesUntilChange: 8 }), "gear_craftable")[0]?.urgency, 0.8);
   assert.equal(need(withClock({ phase: "day", minutesUntilChange: 8 }, [{ name: "mob", count: 1, distance: 4, hostile: true }]), "gear_craftable")[0]?.urgency, 0.8);
   assert.deepEqual(need(withClock({ phase: "day", minutesUntilChange: 8 }), "gear_craftable")[0], { kind: "gear_craftable", urgency: 0.6, basic: false, text: "you can craft better gear from what you carry: iron_chestplate; get_items makes them" });
+  for (const phase of ["day", "night"] as const) assert.equal(need({ ...withClock({ phase, minutesUntilChange: 8 }), ownHome: false }, "gear_craftable")[0]?.urgency, 0.3);
 });
 
 test("the hand entry is left out of gear_craftable while the weapon need is found", () => {

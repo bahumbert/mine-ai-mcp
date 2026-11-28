@@ -35,9 +35,9 @@ export interface CaringFacts {
   readonly ranged: RangedSources | null;
   readonly prefersRanged?: boolean;
 }
-export type CaringFinder = (facts: CaringFacts & { readonly basicsFired: boolean }) => readonly CaringNeed[];
+export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
-const URGENCY = { toolWear: 0.6, weaponNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, homeAfterBasics: 0.45, homeBeforeBasics: 0.3 } as const;
+const URGENCY = { toolWear: 0.6, weaponNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, home: 0.75, upgradeBeforeHome: 0.3 } as const;
 
 /** The weapon's night terms: night, 3 minutes or less to night, or a hostile in sight (estimates). */
 function nightDanger(snapshot: BotSnapshot): boolean {
@@ -79,7 +79,8 @@ const ranged: CaringFinder = ({ snapshot, prefersRanged, ranged: sources }) => {
 };
 
 /** Missing first tools, using the runtime's families. */
-const tools: CaringFinder = ({ snapshot }) => {
+const tools: CaringFinder = ({ snapshot, ownHome }) => {
+  if (!ownHome) return [];
   const missing = FIRST_TOOL_FAMILIES.filter((family) => !carriesFamily(snapshot.inventory, family));
   return missing.length ? [{ kind: "tools", urgency: URGENCY.tools, basic: true, text: `${missing.map((name) => `no ${name}`).join(", ")}: stone and logs break slowly by hand; get_items makes them` }] : [];
 };
@@ -111,15 +112,15 @@ const gearCraftable: CaringFinder = (facts) => {
   const items = (facts.snapshot.gearCraftable ?? []).filter((entry) => !(weaponNeeded && entry.slot === "hand"));
   if (!items.length) return [];
   const list = items.map((entry) => (entry.table ? `${entry.item} (needs a crafting table)` : entry.item)).join(", ");
-  return [{ kind: "gear_craftable", urgency: nightDanger(facts.snapshot) ? URGENCY.gearCraftableNight : URGENCY.gearCraftable, basic: false, text: `you can craft better gear from what you carry: ${list}; get_items makes them` }];
+  return [{ kind: "gear_craftable", urgency: !facts.ownHome ? URGENCY.upgradeBeforeHome : nightDanger(facts.snapshot) ? URGENCY.gearCraftableNight : URGENCY.gearCraftable, basic: false, text: `you can craft better gear from what you carry: ${list}; get_items makes them` }];
 };
 
-/** Home hints follow the basic needs. */
+/** A missing home and its available building materials. */
 const home: CaringFinder = (facts) => {
   if (facts.ownHome || facts.unfinished) return [];
   const takes = facts.smallHouse.length ? `; a small house takes ${facts.smallHouse.map((entry) => `${entry.count} ${entry.role}`).join(", ")} blocks` : "";
   const carries = facts.carriedBlocks.length ? `; build can use other blocks per role: you carry ${facts.carriedBlocks.map((entry) => `${entry.count} ${entry.name}`).join(", ")}` : "";
-  return [{ kind: "home", urgency: facts.basicsFired ? URGENCY.homeBeforeBasics : URGENCY.homeAfterBasics, basic: false, text: `you have no house of your own yet${takes}${carries}` }];
+  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}` }];
 };
 
 /** Report the known respawn kind without inventing a distance. */
@@ -128,15 +129,13 @@ const bed: CaringFinder = (facts) => {
   if (carriesFamily(snapshot.inventory, "bed") || snapshot.respawn?.kind === "bed") return [];
   const respawn = snapshot.respawn;
   const location = respawn ? `; your respawn point is ${respawn.kind === "world_spawn" ? "world spawn" : "last wake"}${respawn.distance === null ? "" : ` ${respawn.distance} blocks away`}` : "";
-  return [{ kind: "bed", urgency: facts.basicsFired ? URGENCY.homeBeforeBasics : URGENCY.homeAfterBasics, basic: false, text: `you carry no bed${location}` }];
+  return [{ kind: "bed", urgency: URGENCY.home, basic: false, text: `you carry no bed${location}` }];
 };
 
-/** Finders in tie-break order; the two home finders stay last (findCaringNeeds splits on them). */
+/** Finders in tie-break order. */
 export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, home, bed];
 
-/** Find basic needs before assigning the home needs' urgency. */
+/** Find all needs in tie-break order. */
 export function findCaringNeeds(facts: CaringFacts): CaringNeed[] {
-  const basicPass = CARING_FINDERS.slice(0, -2).flatMap((finder) => finder({ ...facts, basicsFired: false }));
-  const basicsFired = basicPass.some((need) => need.basic);
-  return [...basicPass, ...CARING_FINDERS.slice(-2).flatMap((finder) => finder({ ...facts, basicsFired }))];
+  return CARING_FINDERS.flatMap((finder) => finder(facts));
 }

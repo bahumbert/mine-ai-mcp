@@ -487,16 +487,23 @@ const COLLECT = { step: { skill: "collect_block", block: "oak_log", count: 16 } 
 
 const DIRT = { step: { skill: "collect_block", block: "dirt", count: 2 } };
 
-test("a bare-handed bot can draw caring and journals its needs", async (t) => {
+test("a bare-handed bot can draw caring and journals its needs", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
   const runtime = new FakeRuntime();
-  const { events, planner } = journaledAgent(t, runtime, { goal: "live well", skills: ["eat"] });
+  const { events, planner, stop } = clockedJournaledAgent(clock, runtime, { goal: "live well", skills: ["eat"] });
+  try {
   planner.reply({ objective: "find a weapon" });
-  await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
+  await untilInSlices(clock, () => events.some((event) => event.kind === "objective" && event.event === "own"));
   const own = events.find((event) => event.kind === "objective" && event.event === "own");
   assert.ok(own?.kind === "objective");
   assert.ok(own.chances?.some((entry) => entry.activity === "caring"));
   assert.ok(own.caring?.some((need) => need.kind === "weapon" && need.shown));
+  assert.ok(own.caring?.some((need) => need.kind === "home" && need.shown));
+  assert.ok(!own.caring?.some((need) => need.kind === "tools"));
+  assert.match(planner.requests[0]?.[1]?.content ?? "", /- \(caring\) you have no house of your own yet/u);
   assert.match(planner.requests[0]?.[1]?.content ?? "", /- \(caring\) no weapon/u);
+  } finally { await stop(); }
 });
 
 test("a caring hater still sees starving food before other hints", async (t) => {
@@ -510,17 +517,21 @@ test("a caring hater still sees starving food before other hints", async (t) => 
   assert.equal((prompt.match(/- \(caring\)/gu) ?? []).length, 1);
 });
 
-test("the objective journal keeps finite, rounded and hidden caring needs", async (t) => {
+test("the objective journal keeps finite, rounded and hidden caring needs", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
   for (const weight of [Number.MAX_VALUE, 3.14159]) {
     const runtime = new FakeRuntime();
     const settings = testPersona().settings;
-    const { events, planner } = journaledAgent(t, runtime, { goal: "live well", preferences: { loves: "caring", likes: "building", dislikes: "farming", hates: "mining" }, settings: { ...settings, feelingMultipliers: { ...settings.feelingMultipliers, loves: weight } } });
+    const { events, planner, stop } = clockedJournaledAgent(clock, runtime, { goal: "live well", preferences: { loves: "caring", likes: "building", dislikes: "farming", hates: "mining" }, settings: { ...settings, feelingMultipliers: { ...settings.feelingMultipliers, loves: weight } } });
+    try {
     planner.reply({ objective: "find a weapon" });
-    await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
+    await untilInSlices(clock, () => events.some((event) => event.kind === "objective" && event.event === "own"));
     const own = events.find((event) => event.kind === "objective" && event.event === "own");
     assert.ok(own?.kind === "objective" && own.caring && own.caring.length > 0);
     assert.ok(own.caring.every((need) => Number.isFinite(need.weighted)));
-    if (weight === 3.14159) assert.deepEqual(own.caring, [{ kind: "weapon", weighted: 2.2, shown: true }, { kind: "tools", weighted: 1.57, shown: true }, { kind: "food", weighted: 1.1, shown: false }, { kind: "home", weighted: 0.94, shown: false }, { kind: "bed", weighted: 0.94, shown: false }]);
+    if (weight === 3.14159) assert.deepEqual(own.caring, [{ kind: "home", weighted: 2.36, shown: true }, { kind: "bed", weighted: 2.36, shown: false }, { kind: "weapon", weighted: 2.2, shown: true }, { kind: "food", weighted: 1.1, shown: false }]);
+    } finally { await stop(); }
   }
 });
 
@@ -557,16 +568,20 @@ test("a bot with its basics and a home has no caring in the draw", async (t) => 
   assert.equal(own.chances?.some((entry) => entry.activity === "caring"), false);
 });
 
-test("a failed house read still sends basic needs and logs the failure", async (t) => {
+test("a failed house read still sends basic needs and logs the failure", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 1 }] };
   runtime.blockKinds = async () => { throw new Error("house lookup failed"); };
   const logs: string[] = [];
-  const { planner } = agentFor(t, runtime, { goal: "live well" }, { log: (line) => logs.push(line) });
+  const { planner, stop } = clockedAgentFor(clock, runtime, { goal: "live well" }, { log: (line) => logs.push(line) });
+  try {
   planner.reply({ objective: "find a weapon" });
-  await until(() => planner.requests.length > 0);
-  assert.match(planner.requests[0]?.[1]?.content ?? "", /Basics you still lack: a weapon, tools\./u);
+  await untilInSlices(clock, () => planner.requests.length > 0);
+  assert.match(planner.requests[0]?.[1]?.content ?? "", /Basics you still lack: a weapon\./u);
   assert.ok(logs.some((line) => line.includes("house lookup failed")));
+  } finally { await stop(); }
 });
 
 test("house steps retain caring only for a caring build and carry their purpose to the next step", async (t) => {
@@ -632,6 +647,7 @@ for (const scenario of ["first sword", "food cooking", "house planks", "second s
     const clock = createFakeClock({ mode: "mocked" });
     using _timers = clock.install();
     const runtime = scenario === "archer arrow" ? stanceRuntime() : new FakeRuntime();
+    if (scenario === "food cooking") runtime.notes = [memoryNote({ kind: "place", place: { name: "home", detail: "home", own: true } })];
     runtime.simulateInventory = true;
     runtime.recipes = { wooden_sword: { makes: 1, needs: [{ item: "oak_planks", count: 2 }, { item: "stick", count: 1 }] }, oak_planks: { makes: 4, needs: [{ item: "oak_log", count: 1 }] }, arrow: { makes: 1, needs: [{ item: "stick", count: 1 }] } };
     runtime.smelting = { cooked_beef: ["beef"] };

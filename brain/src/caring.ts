@@ -70,8 +70,8 @@ export function basicsMissing(needs: readonly WeightedNeed[]): string[] {
 }
 
 /** Whether observed inventory gains of the step's `targets` answer a need present before the step. */
-export function caringAnswer(before: BotSnapshot, after: Pick<BotSnapshot, "inventory">, ranged: boolean, targets: ReadonlySet<string>): boolean {
-  const facts: CaringFacts = { snapshot: before, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, prefersRanged: ranged };
+export function caringAnswer(before: BotSnapshot, after: Pick<BotSnapshot, "inventory">, ranged: boolean, ownHome: boolean, targets: ReadonlySet<string>): boolean {
+  const facts: CaringFacts = { snapshot: before, ownHome, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, prefersRanged: ranged };
   const needs = caringNeeds(facts, 1);
   const families = new Set(needs.filter((need) => need.kind !== "armour_unworn").flatMap((need) => ANSWERED_BY[need.kind]));
   for (const [family, slot] of SLOT_OF_FAMILY) {
