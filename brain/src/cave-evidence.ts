@@ -17,8 +17,10 @@ export interface StepCaves {
   readonly byChoice: number;
   readonly avoided: number;
   readonly forced: number;
+  /** Historical distance reference, not the probability of an actual choice. */
   readonly expectedSum: number;
   readonly expectedCount: number;
+  readonly runs?: readonly Receipt[];
 }
 
 type Receipt = CollectCaves["runs"][number];
@@ -40,6 +42,7 @@ function addReceipt(previous: StepCaves | undefined, run: Receipt, accepted: boo
     forced: (previous?.forced ?? 0) + Number(forced),
     expectedSum: (previous?.expectedSum ?? 0) + (choice || avoided ? 1 - run.effectiveCaution : 0),
     expectedCount: (previous?.expectedCount ?? 0) + Number(choice || avoided),
+    runs: [...(previous?.runs ?? []), structuredClone(run)],
   };
 }
 
@@ -54,6 +57,6 @@ export function createCaveEvidence(accepted: boolean) {
       const runs = collectBlockResultSchema.safeParse(result).data?.collected.caves?.runs;
       for (const run of runs ?? []) caves = addReceipt(caves, run, accepted);
     },
-    snapshot(): StepCaves | undefined { return caves === undefined ? undefined : { ...caves }; },
+    snapshot(): StepCaves | undefined { return caves === undefined ? undefined : structuredClone(caves); },
   };
 }
