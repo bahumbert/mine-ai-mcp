@@ -204,6 +204,11 @@ for (const kind of ["night", "respawn"] as const) for (const change of ["fresh",
     assert.equal(records.filter((event) => event.event === "ended").length, 1);
     if (change === "fresh") {
       const decided = records.find((event) => event.event === "decided")!;
+      const raised = records.find((event) => event.event === "raised")!;
+      assert.equal(decided.eventId, raised.eventId, "queue refresh keeps the event identity");
+      assert.equal(decided.caution, undefined, "bedtime remains outside the ordinary night curve");
+      assert.equal(decided.choiceForm, '{"done":"carry on"}');
+      assert.ok(decided.offeredForms?.includes('{"skill":"sleep"}'));
       assert.equal(inputs[1]!.snapshot.clock?.timeOfDay, 13_000);
       assert.equal(decided.running, null); assert.deepEqual(decided.hidden, []);
       assert.ok(decided.options?.includes('carry on with "fresh work" (Alice hears what you decide)'));

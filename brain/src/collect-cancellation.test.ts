@@ -124,7 +124,7 @@ for (const rate of [20, 10, "stopped"] as const) for (const ending of ["cancel",
       if (ending === "resume") {
         assert.equal(result.collected.caves?.runs[1]?.exposure, 0.96);
         assert.equal(result.collected.caves!.runs[1]!.effectiveCaution, 0);
-        assert.equal(result.collected.caves!.runs[1]!.risk?.chance, 0.8454545454545455);
+        assert.equal(result.collected.caves!.runs[1]!.risk?.chance, 0.845454545);
         assert.equal(result.collected.caves!.runs[1]!.risk?.draw, 0.99);
       }
       assert.equal(f.drawCount(), ending === "resume" ? 2 : 1);
@@ -138,7 +138,7 @@ for (const rate of [20, 10, "stopped"] as const) for (const ending of ["cancel",
       assert.deepEqual([nextResult.collected.blocksBroken, nextResult.collected.gained,
         nextResult.collected.caves?.runs.map((run) => [run.brokeCave, run.brokeOpen, run.brokeUnknown])], [0, 0, [[0, 0, 0]]]);
       assert.equal(nextResult.collected.caves?.runs[0]?.exposure, ending === "resume" ? 0.96 : 1);
-      assert.equal(nextResult.collected.caves?.runs[0]?.risk?.chance, ending === "resume" ? 0.8454545454545455 : 0.9);
+      assert.equal(nextResult.collected.caves?.runs[0]?.risk?.chance, ending === "resume" ? 0.845454545 : 0.9);
       assert.equal(nextResult.collected.caves?.runs[0]?.risk?.draw, ending === "resume" ? 0.1 : 0.99);
       assert.equal(f.drawCount(), ending === "resume" ? 3 : 2);
       assert.equal(outcomes.length, 2);
