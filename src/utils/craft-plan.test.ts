@@ -288,6 +288,22 @@ test("capped sources choose the nearer surface or underground material", () => {
   }
 });
 
+test("a batch that splits its stone over two materials takes the nearer one for both", () => {
+  const recipes = [
+    craftingRecipe("stone_pickaxe", 1, { cobbled_deepslate: 3, stick: 2 }, true),
+    craftingRecipe("stone_pickaxe", 1, { cobblestone: 3, stick: 2 }, true),
+    craftingRecipe("furnace", 1, { cobbled_deepslate: 8 }, true),
+    craftingRecipe("furnace", 1, { cobblestone: 8 }, true),
+  ];
+  const seen = (item: string) => item === "cobblestone" ? { count: 64, nearest: 2 }
+    : item === "cobbled_deepslate" ? { count: 64, nearest: 30 } : { count: 0, nearest: null };
+  for (const order of [recipes, [...recipes].reverse()]) {
+    const { bot } = craftingBot({ oak_planks: 2 }, true, order);
+    const targets = ["stone_pickaxe", "furnace"].map((item) => ({ ...registry.itemsByName[item]!, count: 1 }));
+    assert.deepEqual(planCraftingFromInventory(bot, targets, { seen }).plan.missingMaterials, [{ item: "cobblestone", count: 11 }]);
+  }
+});
+
 test("loaded sources and preference win before distance in either recipe order", () => {
   const recipes = [craftingRecipe("stone_pickaxe", 1, { cobbled_deepslate: 3, stick: 2 }, true), craftingRecipe("stone_pickaxe", 1, { cobblestone: 3, stick: 2 }, true)];
   for (const order of [recipes, [...recipes].reverse()]) {

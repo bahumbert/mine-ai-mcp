@@ -134,7 +134,8 @@ function recipeInputs(recipe: MineflayerRecipe): readonly { id: number; count: n
  * table and a pickaxe were reported as one missing pale_oak_log, the first
  * planks recipe in registry order, and a gatherer then looked for pale oak in
  * an oak forest. A material it already carries is the one it can find again. Carrying none of them, the caller's
- * explored world has the most of comes next (items seen nowhere last), then the caller's preferred materials. For
+ * explored world has the most of comes next (items seen nowhere last), then the caller's preferred materials. Seen
+ * evidence is weighed per missing unit, so splitting units over two kinds scores as one kind (spec C2). For
  * equal capped counts and preferences, loaded sources and their 3D distance break ties before kinds and crafts:
  * surface stone should win over deep deepslate, and the reverse underground (spec Evidence 4).
  */
@@ -142,7 +143,7 @@ export function missingScore(state: Pick<PlanningState, "missing" | "carried" | 
   let missingUnits = 0;
   let unfamiliarUnits = 0;
   let unseenUnits = 0;
-  let seenTotal = 0;
+  let seenUnits = 0;
   let unpreferred = 0;
   let unloadedUnits = 0;
   let nearSum = 0;
@@ -152,13 +153,13 @@ export function missingScore(state: Pick<PlanningState, "missing" | "carried" | 
     const seen = state.seen?.(itemId);
     if (seen) {
       if (seen.count === 0) unseenUnits += count;
-      seenTotal += seen.count;
+      seenUnits += count * seen.count;
       if (seen.nearest === null) unloadedUnits += count;
       else nearSum += count * seen.nearest;
     }
     unpreferred += count * (state.prefer.get(itemId) ?? state.prefer.size);
   }
-  return [missingUnits, unfamiliarUnits, unseenUnits, -seenTotal, unpreferred, unloadedUnits, nearSum, state.missing.size, state.applications.length];
+  return [missingUnits, unfamiliarUnits, unseenUnits, -seenUnits, unpreferred, unloadedUnits, nearSum, state.missing.size, state.applications.length];
 }
 
 function isBetterCandidate(candidate: PlannedCandidate, current: PlannedCandidate | null): boolean {
