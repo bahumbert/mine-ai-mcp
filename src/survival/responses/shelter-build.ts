@@ -37,6 +37,8 @@ export interface HideOptions {
   readonly unsafe?: () => string | null;
   /** Healing alone must not hand the body back into an ongoing attack. */
   readonly holdWhile?: () => boolean;
+  /** No healing source was available when this hostile hide was admitted. */
+  readonly protective?: { readonly near: () => boolean };
   /** Establish this side first when the caller knows the direction of knockback. */
   readonly firstWallDirection?: Vec3;
 }

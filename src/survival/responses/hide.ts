@@ -120,6 +120,7 @@ async function recoverInShelter(build: ShelterBuild): Promise<HideConclusion> {
     policy: () => ({ combat: threatContext.policy, food: threatContext.food }),
     isProtected: () => enclosedInPlace(bot, options.blockNames) && shelterHazard(build) === null,
     holdWhile: options.holdWhile,
+    protective: options.protective,
     // The shelter is closed around the bot, so a fire in its cell is dug out here (the sealed-refuge rule of `fire.ts`).
     extinguish: (cell) => extinguishFireAt(bot, cell, options.signal, true),
     defendIntruder: async () => {
