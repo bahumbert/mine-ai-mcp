@@ -115,7 +115,8 @@ for (const change of ["identity", "dimension"] as const) {
 }
 
 test("landing interrupts preparation and a resumed request cannot begin another excavation", async () => {
-  const { bot } = createFakeBot({ dimension: "the_end", groundY: null, cells: fountain });
+  const { bot, world } = createFakeBot({ dimension: "the_end", groundY: null, cells: fountain });
+  world.setCell(new Vec3(0, 62, 9), "end_stone");
   const keys = bot.registry.entitiesByName.ender_dragon!.metadataKeys!;
   dragonAt(bot, new Vec3(20, 100, 0), 0, 190);
   const metadata: unknown[] = bot.entities[42]!.metadata;
@@ -146,7 +147,8 @@ test("landing interrupts preparation and a resumed request cannot begin another 
 });
 
 test("damage remains latched after regeneration so resumption cannot excavate again", async () => {
-  const { bot } = createFakeBot({ dimension: "the_end", groundY: null, cells: fountain });
+  const { bot, world } = createFakeBot({ dimension: "the_end", groundY: null, cells: fountain });
+  world.setCell(new Vec3(0, 62, 9), "end_stone");
   dragonAt(bot, new Vec3(20, 100, 0), 0, 190);
   bot.findBlocks = () => [new Vec3(0, 64, 0)];
   bot.health = 12;
@@ -181,7 +183,9 @@ test("preparation opens and re-observes one staging sightline before reporting r
   const blocks = {
     "0,64,0": "bedrock", "0,65,0": "bedrock", "0,66,0": "bedrock", "0,67,0": "bedrock",
     "3,64,0": "bedrock", "-3,64,0": "bedrock", "0,64,3": "bedrock", "0,64,-3": "bedrock",
-    "6,60,0": "end_stone", "4,64,-1": "end_stone",
+    "6,60,0": "end_stone", "7,61,0": "end_stone", "8,62,0": "end_stone", "9,63,0": "end_stone",
+    "9,64,0": "end_stone",
+    "4,64,-1": "end_stone",
   };
   const { bot, world } = createFakeBot({ dimension: "the_end", position: new Vec3(12.5, 61, 0.5), groundY: null, cells: blocks });
   dragonAt(bot, new Vec3(20, 100, 0), 0, 190);

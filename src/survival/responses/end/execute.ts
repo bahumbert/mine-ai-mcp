@@ -75,6 +75,7 @@ import { crystalOpeningGoal, inCrystalFiringBand } from "./crystal-openings.js";
 import { aimDragonBow } from "./dragon-bow-aim.js";
 import { enclosedInPlace, hideInPlace, WALL_IN_BLOCKS } from "../hide.js";
 import type { Facts } from "../../state/answered.js";
+import { supportedPerchDescent } from "./perch-descent.js";
 
 export interface EndCombatResult {
   readonly outcome: "crystal_destroyed" | "shot_missed" | "dragon_damaged" | "weapon_unavailable" | "perch_ready" | "perch_approaching" | "perch_ended" | "dragon_died" | "evaded" | "stopped";
@@ -980,18 +981,17 @@ export class EndCombat {
     const center = observedDragonLandingCenter(this.bot);
     if (!center)
       return { kind: "failed", reason: "[END_FOUNTAIN_NOT_OBSERVED] The exit fountain left loaded view before its staging sightline was opened." };
-    // Open the small rim above the notch, including one extra row toward the
-    // fountain. Native avoidance shifted the bot across that inner edge before
-    // first scan; the adjacent roof then hid an otherwise prepared stance.
+    // Include the fountain-facing rim row: native avoidance shifted the stance
+    // under that roof before its first scan (T25ai, 2026-11-28).
     const notch = observation.preparationTarget;
     const innerX = Math.sign(Math.floor(center.x) - notch.x);
     const innerZ = Math.sign(Math.floor(center.z) - notch.z);
     const outwardX = -innerX, outwardZ = -innerZ;
     const travel = this.perchMovements(clouds);
-    // Cut from the surface downward, leaving the preceding tread available
-    // for escape instead of dropping into a shaft before building its exit.
+    // Re-enter on observed support; the ordinary ascent repairs the upper tread (T25ai, 2026-11-28).
     const stairs = [3, 2, 1, 0].map(step => notch.offset(outwardX * step, step, outwardZ * step));
-    const descent = stairs.every(cell => standingCell(this.navigation.world, cell)) ? [notch] : stairs;
+    const descent = stairs.every(cell => standingCell(this.navigation.world, cell)) ? [notch] : supportedPerchDescent(this.navigation.world, stairs);
+    if (descent.length === 0) return { kind: "failed", reason: "[PERCH_DESCENT_UNSUPPORTED] No retained tread has observed safe support. Reload or inspect the passage before preparing this site again." };
     for (const destination of descent) {
       const clouded = this.cloudedPassage(destination, clouds);
       if (clouded) return { kind: "failed", reason: clouded };
