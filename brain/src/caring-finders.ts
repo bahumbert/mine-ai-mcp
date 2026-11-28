@@ -37,7 +37,7 @@ export interface CaringFacts {
 }
 export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
-const URGENCY = { toolWear: 0.6, weaponNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, upgradeBeforeHome: 0.3 } as const;
+const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, upgradeBeforeHome: 0.3 } as const;
 
 /** The weapon's night terms: night, 3 minutes or less to night, or a hostile in sight (estimates). */
 function nightDanger(snapshot: BotSnapshot): boolean {
@@ -75,7 +75,7 @@ const ranged: CaringFinder = ({ snapshot, prefersRanged, ranged: sources }) => {
   const arrowItem = sources?.arrow ? `get_items ${sources.arrow.item}${sources.arrow.ingredients.length ? ` (from ${sources.arrow.ingredients.join(", ")})` : ""}` : "get more arrows";
   const bowItem = sources?.bow ? `; get_items ${sources.bow.item}${sources.bow.ingredients.length ? ` (from ${sources.bow.ingredients.join(", ")})` : ""}` : "";
   const text = bow === null ? `no bow: your stance prefers ranged${bowItem}; arrows (you carry ${arrows})${ingredients}${drops}` : `your ${bow} has ${arrows} arrows; ${arrowItem}${drops}`;
-  return [{ kind: "ranged", urgency: bow === null ? (nightDanger(snapshot) ? URGENCY.weaponNight : URGENCY.weapon) : URGENCY.lowArrows, basic: bow === null, text }];
+  return [{ kind: "ranged", urgency: bow === null ? (nightDanger(snapshot) ? URGENCY.rangedNight : URGENCY.weapon) : URGENCY.lowArrows, basic: bow === null, text }];
 };
 
 /** Missing first tools, using the runtime's families. */

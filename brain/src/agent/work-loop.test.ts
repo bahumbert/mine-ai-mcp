@@ -517,6 +517,32 @@ test("a caring hater still sees starving food before other hints", async (t) => 
   assert.equal((prompt.match(/- \(caring\)/gu) ?? []).length, 1);
 });
 
+test("night weapon safety reaches a hater's goal prompt and journal", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  for (const [phase, food] of [["night", 20], ["night", 5], ["day", 20]] as const) {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, food, clock: { phase, minutesUntilChange: 8 } };
+    const { events, planner, stop } = clockedJournaledAgent(clock, runtime, { goal: "live well", preferences: { loves: "mining", likes: "building", dislikes: "farming", hates: "caring" } });
+    try {
+      planner.reply({ objective: "live well" });
+      await untilInSlices(clock, () => events.some((event) => event.kind === "objective" && event.event === "own"));
+      const own = events.find((event) => event.kind === "objective" && event.event === "own");
+      assert.ok(own?.kind === "objective");
+      const weapon = own.caring?.find((need) => need.kind === "weapon");
+      const prompt = planner.requests[0]?.[1]?.content ?? "";
+      assert.equal(weapon?.weighted, phase === "night" ? 0.3 : 0.21);
+      assert.equal(weapon?.shown, phase === "night");
+      assert.equal(prompt.includes("- (caring) no weapon"), phase === "night");
+      assert.equal(prompt.includes("a weapon"), phase === "night");
+      if (food === 5) {
+        assert.ok(prompt.indexOf("- (caring) you carry no food") < prompt.indexOf("- (caring) no weapon"));
+        assert.match(prompt, /Basics you still lack: food, a weapon\./u);
+      }
+    } finally { await stop(); }
+  }
+});
+
 test("the objective journal keeps finite, rounded and hidden caring needs", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();

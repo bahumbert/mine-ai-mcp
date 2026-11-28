@@ -43,7 +43,9 @@ export function caringWeight(persona: Pick<Persona, "preferences" | "settings">)
 /** Sort needs by safety and weight, then select the prompt's bounded set. */
 export function caringNeeds(facts: CaringFacts, weight: number): WeightedNeed[] {
   const sorted = findCaringNeeds(facts).map((need) => ({ ...need, weighted: need.urgency * weight }))
-    .sort((a, b) => Number(b.urgency === 1) - Number(a.urgency === 1) || b.weighted - a.weighted);
+    .sort((a, b) => Number(b.urgency === 1) - Number(a.urgency === 1)
+      || Number(b.urgency === 1 && b.kind === "food") - Number(a.urgency === 1 && a.kind === "food")
+      || b.weighted - a.weighted);
   let shown = 0;
   let homeShown = false;
   return sorted.map((need) => {
