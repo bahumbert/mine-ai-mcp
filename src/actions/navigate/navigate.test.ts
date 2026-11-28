@@ -677,6 +677,21 @@ test("an unexpected dimension change on an ordinary route still fails without a 
   assert.match(formatNavigateResult(output.result), /distance to the source-world target does not apply/);
 });
 
+test("navigation evidence reports missing dig tool families", async () => {
+  for (const [slots, expected] of [
+    [{ 36: { name: "wooden_pickaxe" } }, ["shovel", "axe"]],
+    [{}, ["shovel", "pickaxe", "axe"]],
+  ] as const) {
+    const { bot } = flatGroundBot(64, { slots });
+    const output = await new ActionRunner().run(
+      createNavigateAction(bot, fakeNavigation, dependencies(async () => ({ status: "stopped", reason: "no path", elapsedMs: 1 }))),
+      { x: 10, y: 64, z: 0, dig: true },
+    );
+    assert.ok("navigation" in output.result);
+    assert.deepEqual(output.result.navigation.missingDigTools, expected);
+  }
+});
+
 test("formats the observed route rather than only its status", () => {
   const markdown = formatNavigateResult({
     status: "succeeded",

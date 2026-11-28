@@ -23,6 +23,7 @@ import type { ObserveRequest } from "../../session/request.js";
 import { asVec3, elapsedSince, monotonicNow, type Position3 } from "../../utils/index.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
+import { hasItemFamily } from "../../world/item-families.js";
 import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-crossing.js";
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
@@ -32,7 +33,6 @@ import { digCounterOf, walkLegDistance, walkWindowOf, withWalkLeg, withoutWalkWi
 import { standsAtSea, watchSwim } from "./swim-watch.js";
 import { describeToolsLost, settleToolsLost } from "./tool-lost.js";
 import { groundBelow, highestFloor, SHORE_SEARCH_RADIUS, shoreNear, standable, surfaceAt, targetSupported } from "./target-ground.js";
-
 /** Deep-water crossings one request makes by boat: there and on to the far side, then once more at most. */
 const MAX_CROSSINGS = 2;
 /** Deep open water in a row on the straight way that a bot with a boat crosses by boat before trying a way round. */
@@ -105,7 +105,7 @@ function navigationEvidence(
     bucketDrops: { count: bucketDropTotals(bot).count - bucketBefore.count, waterRecovered: bucketDropTotals(bot).waterRecovered - bucketBefore.waterRecovered },
     missingDigTools: request.dig
       ? (["shovel", "pickaxe", "axe"] as const).filter(
-          (tool) => !bot.inventory.items().some((item) => item.name.endsWith(`_${tool}`)),
+          (tool) => !bot.inventory.items().some((item) => hasItemFamily(bot, item.name, tool)),
         )
       : [],
     digs,

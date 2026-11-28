@@ -11,6 +11,7 @@ import {
 import { scaffoldBlockNames } from "../../navigation/mineflayer/movement-policy.js";
 import { bucketDropTotals } from "../../navigation/mineflayer/water-landing.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
+import { hasItemFamily } from "../../world/item-families.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { armSignal, asVec3, elapsedSince, monotonicNow, timeoutSignal, type Position3 } from "../../utils/index.js";
@@ -81,7 +82,7 @@ function evidence(bot: Bot, request: PortalEntryRequest, start: Position3, start
       consumed: Math.max(0, (scaffoldBefore.get(item) ?? 0) - bot.inventory.count(bot.registry.itemsByName[item]?.id ?? -1, null)),
     })),
     bucketDrops: { count: bucketDropTotals(bot).count - bucketBefore.count, waterRecovered: bucketDropTotals(bot).waterRecovered - bucketBefore.waterRecovered },
-    missingDigTools: (["shovel", "pickaxe", "axe"] as const).filter((tool) => !bot.inventory.items().some((item) => item.name.endsWith(`_${tool}`))),
+    missingDigTools: (["shovel", "pickaxe", "axe"] as const).filter((tool) => !bot.inventory.items().some((item) => hasItemFamily(bot, item.name, tool))),
     digs: digs.facts(),
   };
 }
