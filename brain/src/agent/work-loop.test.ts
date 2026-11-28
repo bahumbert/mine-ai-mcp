@@ -10,6 +10,7 @@ import { summariseFights } from "../fight-record.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { planFollowStep } from "../skills/follow.ts";
+import { GLASS_RECIPES } from "../skills/skill-fixtures.test.ts";
 import type { Step } from "../actions.ts";
 import { findCaringNeeds } from "../caring.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -178,6 +179,79 @@ test("own-goal preparation applies settings before building the goal input", asy
   assert.equal(input?.combatStance?.inForce, true);
   assert.equal(input?.snapshot.combatStance?.configured?.prefer_ranged, true);
 });
+
+type GoalLookup = "craftingNeeds" | "smeltingRecipes" | "blockSources" | "mobSources" | "blockKinds" | "status" | "findBlocks";
+
+/** Count the runtime boundary used by a complete prompt, keeping its per-item reads visible. */
+function goalLookups(runtime: FakeRuntime): { method: GoalLookup; items: readonly string[] }[] {
+  const reads: { method: GoalLookup; items: readonly string[] }[] = [];
+  const craft = runtime.craftingNeeds.bind(runtime), smelt = runtime.smeltingRecipes.bind(runtime);
+  const blocks = runtime.blockSources.bind(runtime), mobs = runtime.mobSources.bind(runtime);
+  const kinds = runtime.blockKinds.bind(runtime), status = runtime.status.bind(runtime), find = runtime.findBlocks.bind(runtime);
+  runtime.craftingNeeds = async (items, prefer) => { reads.push({ method: "craftingNeeds", items: items.map(({ item }) => item) }); return craft(items, prefer); };
+  runtime.smeltingRecipes = async (items) => { reads.push({ method: "smeltingRecipes", items }); return smelt(items); };
+  runtime.blockSources = async (items) => { reads.push({ method: "blockSources", items }); return blocks(items); };
+  runtime.mobSources = async (items) => { reads.push({ method: "mobSources", items }); return mobs(items); };
+  runtime.blockKinds = async (items) => { reads.push({ method: "blockKinds", items }); return kinds(items); };
+  runtime.status = async () => { reads.push({ method: "status", items: [] }); return status(); };
+  runtime.findBlocks = async (item, limit) => { reads.push({ method: "findBlocks", items: [item] }); return find(item, limit); };
+  return reads;
+}
+
+for (const home of ["first house", "temporary home", "completed home"] as const) {
+  test(`each goal prompt refreshes material activities with bounded lookup work (${home})`, async () => {
+    const runtime = stanceRuntime();
+    runtime.recipes = GLASS_RECIPES;
+    const reads = goalLookups(runtime);
+    let input: GoalInput | undefined;
+    const mind = scriptedMind().mind;
+    mind.chooseObjective = async (value) => { input = value; return { text: "live well", purpose: null }; };
+    const persona = testPersona({ goal: "live well", style: "medieval" });
+    const agent = new Agent({ persona, runtime, mind, otherAgents: others(), random: () => 0, log: () => {} });
+    await agent["keepSettings"](await runtime.status());
+    if (home !== "first house") agent["memory"].places.push({ name: "my home", detail: "door 0 64 0", own: true,
+      house: { size: "small", style: "medieval", door: { x: 0, y: 64, z: 0 }, facing: "north", materials: home === "temporary home" ? { wall: "dirt" } : {} } });
+    const invocations: { distinct: string[]; reads: ReturnType<typeof goalLookups> }[] = [];
+    const withActivities = agent["facts"].withActivities.bind(agent["facts"]);
+    agent["facts"].withActivities = async (items) => {
+      const distinct = [...new Set(items.map(({ item }) => item))];
+      const start = reads.length;
+      const result = await withActivities(items);
+      invocations.push({ distinct, reads: reads.slice(start) });
+      return result;
+    };
+    for (const warm of [false, true]) {
+      agent["stack"].length = 0;
+      reads.length = 0;
+      invocations.length = 0;
+      await pickOwnObjective(agent["ownObjective"]);
+      assert.ok(input, "the direct call prepared a new goal prompt");
+      const methods: GoalLookup[] = ["craftingNeeds", "smeltingRecipes", "blockSources", "mobSources", "blockKinds", "status", "findBlocks"];
+      const expected = home === "first house" ? [7, 2, 2, 7, warm ? 0 : 2, 1, 0]
+        : home === "temporary home" ? [1, 0, 0, 1, 0, 2, 0] : [0, 0, 0, 0, 0, 1, 0];
+      assert.deepEqual(methods.map((method) => reads.filter((read) => read.method === method).length), expected);
+      assert.equal(invocations.length, home === "completed home" ? 0 : 1);
+      assert.equal(invocations.flatMap(({ distinct }) => distinct).length, home === "first house" ? 7 : home === "temporary home" ? 1 : 0);
+      for (const { distinct, reads: classification } of invocations) {
+        assert.deepEqual(classification.filter(({ method }) => method === "craftingNeeds").flatMap(({ items }) => items), distinct);
+        for (const item of distinct) assert.ok(classification.filter((read) => read.method === "mobSources" && read.items.includes(item)).length <= 2);
+      }
+      if (home === "first house") {
+        const hint = input.opportunities.find(({ text }) => text.includes("oak_log"));
+        assert.ok(hint, JSON.stringify(input.opportunities));
+        assert.match(hint.text, /oak_log \(cutting wood\)/u);
+        assert.match(hint.text, /cobblestone \(mining\)/u);
+        assert.match(hint.text, /oak_planks[^;]* \(crafting\)/u);
+      } else if (home === "temporary home") {
+        const hint = input.opportunities.find(({ text }) => text.includes("improving your house needs"));
+        assert.ok(hint, JSON.stringify(input.opportunities));
+        assert.match(hint.text, /oak_planks \(crafting\)/u);
+      } else {
+        assert.ok(input.opportunities.every(({ text }) => !text.includes("more oak_planks")));
+      }
+    }
+  });
+}
 
 for (const scenario of ["archer", "low arrows", "enough arrows", "melee", "old runtime", "arrow only"] as const) {
   test(`goal ranged sources: ${scenario} uses only needed named lookups`, async () => {

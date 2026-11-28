@@ -223,7 +223,7 @@ async function gatherRounds(
       continue;
     }
     const plan = await planRound(context.runtime, missing.map((entry) => entry === filling ? { item: "bucket", count: entry.count } : entry), inventory, knowledge);
-    if (typeof plan === "string") return { status: "failed", detail: plan };
+    if (typeof plan === "string") return failedWithProgress(context, state, bill, { status: "failed", detail: plan }, knowledge);
 
     // Only the craft itself counts as using kept items up: dirt spent as scaffold on the walk back home
     // is not fetched again (observed live 2026-10-01: a detour to collect 11 dirt).
@@ -233,7 +233,7 @@ async function gatherRounds(
     const lossesBefore = toolLossCount(knowledge);
     const work = await roundStep({ context, plan, inventory, missing, purpose, site, knowledge, spent });
     const stepped = work.result;
-    if (typeof stepped === "string") return { status: "failed", detail: stepped };
+    if (typeof stepped === "string") return failedWithProgress(context, state, bill, { status: "failed", detail: stepped }, knowledge);
     if (stepped.status === "stopped") return stepped;
     const next = await afterFailedRound({ context, step: stepped, plan, state, bill, keep, missing, knowledge, lossesBefore, replacementStep: work.replacement });
     if (next === "continue") {

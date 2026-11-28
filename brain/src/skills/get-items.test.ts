@@ -1350,16 +1350,59 @@ test("a failed hunt names other sources and their whereabouts and margins withou
   }
 });
 
-test("a partial failed cow hunt is not submitted again in later gathering rounds", async () => {
+for (const { gain, eligibleAfter } of [{ gain: 2, eligibleAfter: false }, { gain: 0, eligibleAfter: false }, { gain: 2, eligibleAfter: true }]) {
+  test(`a failed cow hunt keeps progress without resubmission (gain ${gain}, eligible after ${eligibleAfter})`, async () => {
+    const runtime = new FakeRuntime();
+    runtime.simulateInventory = true;
+    runtime.dropSources = { beef: [] };
+    const cow = { mob: "cow", chance: 1, hostile: false, loaded: 1, biomes: [] };
+    runtime.mobDrops = { beef: [cow] };
+    const error = "[HUNT_TARGET_NOT_LOADED] no cow remained";
+    runtime.failNext.collect_mob_drop = { status: gain > 0 ? "partial" : "failed", error, effect: () => {
+      runtime.addItem("beef", gain);
+      runtime.mobDrops = { beef: [{ ...cow, loaded: eligibleAfter ? 1 : 0 }] };
+    } };
+    const result = await runStep({ skill: "get_items", items: [{ item: "beef", count: 5 }] }, contextFor(runtime));
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    const detail = result.status === "failed" ? result.detail : "";
+    if (gain > 0) {
+      assert.match(detail, /got .* so far \(carried now: 2 beef\); still missing 3 beef/u);
+    } else {
+      assert.equal(detail, `${error} (hunted cow for beef; no other mob drops it)`);
+    }
+    assert.ok(detail.includes(`${error} (hunted cow for beef; no other mob drops it)`));
+    assert.deepEqual(runtime.submitted.map(({ tool, input }) => [tool, input.mob_name, input.count]), [["collect_mob_drop", "cow", 5]]);
+    runtime.mobDrops = { beef: [cow] };
+    const next = await runStep({ skill: "get_items", items: [{ item: "beef", count: 5 - gain }] }, contextFor(runtime));
+    assert.equal(next.status, "done", JSON.stringify(next));
+    assert.equal(runtime.submitted.at(-1)?.input.count, 5 - gain);
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "beef")?.count, 5);
+  });
+}
+
+test("a readiness failure keeps progress after craft inputs disappear", async () => {
   const runtime = new FakeRuntime();
   runtime.simulateInventory = true;
-  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }] };
-  runtime.failNext.collect_mob_drop = { status: "partial", error: "[HUNT_TARGET_NOT_LOADED] no cow remained", effect: () => runtime.addItem("beef", 2) };
-  const result = await runStep({ skill: "get_items", items: [{ item: "beef", count: 5 }] }, contextFor(runtime));
+  runtime.recipes = { oak_door: HOUSE_RECIPES.oak_door };
+  runtime.dropSources = { beef: [] };
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1, biomes: [] }] };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "crafting_table", count: 1 }, { name: "oak_planks", count: 6 }] };
+  const needs = runtime.craftingNeeds.bind(runtime);
+  let plannedWithBeef = false;
+  runtime.craftingNeeds = async (items, prefer) => {
+    if (runtime.snapshot.inventory.some(({ name }) => name === "beef")) {
+      if (plannedWithBeef) runtime.addItem("oak_planks", -6);
+      plannedWithBeef = true;
+    }
+    return needs(items, prefer);
+  };
+  const result = await runStep({ skill: "get_items", items: [{ item: "beef", count: 1 }, { item: "oak_door", count: 1 }] }, contextFor(runtime));
   assert.equal(result.status, "failed", JSON.stringify(result));
-  assert.match(result.status === "failed" ? result.detail : "", /got .* so far \(carried now: 2 beef\)/u);
-  assert.match(result.status === "failed" ? result.detail : "", /hunted cow for beef; no other mob drops it/u);
-  assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), ["cow"]);
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /got .* so far \(carried now: 1 beef\)/u);
+  assert.ok(detail.includes("still missing 1 oak_door"), detail);
+  assert.ok(detail.includes("cannot work out how to get 1 oak_door: nothing left to gather, craft or smelt"), detail);
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_mob_drop"]);
 });
 
 test("hunt source failures are cached without caching the quarry until success", async () => {
