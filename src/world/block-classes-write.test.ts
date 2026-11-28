@@ -36,6 +36,40 @@ test("complete falling slices merge in sorted order, ignoring other measurement 
   });
 });
 
+test("timing envelopes validate without changing the shipped classification or accepting incomplete samples", () => {
+  const measured = parts().map((part) => ({ ...part, timing: {
+    fallTicks: part.falling.map((name) => ({ name, ticks: 6 })), longestStillTicks: 320,
+  } }));
+  assert.deepEqual(mergeBlockClasses(VERSION, measured), mergeBlockClasses(VERSION, parts()));
+  const index = measured.findIndex((part) => part.falling.length > 0);
+  const part = measured[index]!;
+  const sample = part.timing.fallTicks[0]!;
+  const invalid = [
+    { ...part.timing, fallTicks: [...part.timing.fallTicks, sample] },
+    { ...part.timing, fallTicks: [{ name: "foreign", ticks: 6 }, ...part.timing.fallTicks.slice(1)] },
+    { ...part.timing, fallTicks: part.timing.fallTicks.slice(1) },
+    ...[-1, Infinity, NaN, 0.5].flatMap((ticks) => [
+      { ...part.timing, fallTicks: [{ ...sample, ticks }, ...part.timing.fallTicks.slice(1)] },
+      { ...part.timing, longestStillTicks: ticks },
+    ]),
+  ];
+  const dir = mkdtempSync(join("/dev/shm", "block-timing-"));
+  try {
+    for (const timing of invalid) {
+      const bad = measured.map((value, i) => i === index ? { ...value, timing } : value);
+      assert.throws(() => mergeBlockClasses(VERSION, bad));
+      assert.throws(() => writeBlockClasses(VERSION, bad.map((value) => `MEASURED ${JSON.stringify(value)}`), join(dir, "new", "data.json")));
+      assert.deepEqual(readdirSync(dir), [], "invalid timing is refused before any write");
+    }
+    const zero = measured.map((value) => ({ ...value, timing: {
+      fallTicks: value.falling.map((name) => ({ name, ticks: 0 })), longestStillTicks: 0,
+    } }));
+    assert.deepEqual(mergeBlockClasses(VERSION, zero), mergeBlockClasses(VERSION, parts()));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a writer refuses missing, duplicate, inconsistent or foreign slices and incomplete coverage", () => {
   const [a, b] = parts();
   assert.ok(a && b);

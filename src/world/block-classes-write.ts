@@ -11,6 +11,10 @@ const measurementSchema = z.strictObject({
   slice: z.number().int().nonnegative(), slices: z.number().int().positive(),
   covered: z.array(z.string()), falling: z.array(z.string()), landed: z.array(z.string()),
   broke: z.array(z.string()), stayed: z.array(z.string()),
+  timing: z.strictObject({
+    fallTicks: z.array(z.strictObject({ name: z.string(), ticks: z.number().int().nonnegative() })),
+    longestStillTicks: z.number().int().nonnegative(),
+  }).optional(),
 });
 
 export type FallingMeasurement = z.infer<typeof measurementSchema>;
@@ -63,6 +67,12 @@ function validatePart(version: string, part: FallingMeasurement, first: FallingM
   for (const field of ["falling", "landed", "broke", "stayed"] as const) {
     if (new Set(part[field]).size !== part[field].length || part[field].some((name) => !covered.has(name))) {
       throw new Error(`${field} must contain unique covered names`);
+    }
+  }
+  if (part.timing) {
+    const samples = part.timing.fallTicks.map(({ name }) => name);
+    if (new Set(samples).size !== samples.length || samples.length !== part.falling.length || samples.some((name) => !part.falling.includes(name))) {
+      throw new Error("timing must contain one unique sample per falling name");
     }
   }
 }
