@@ -13,7 +13,7 @@ import { underCover } from "../shelter/spot.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { keepOpenSkyReport } from "./open-sky-keeper.ts";
 import { situationView } from "./situation-options.ts";
-import { bedtimeCause, bedtimeEligible, restsOnLand, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
+import { restsOnLand, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
 import { pushSituation, situationOf, topWork } from "./stack.ts";
 import type { Work } from "./work.ts";
 
@@ -31,12 +31,12 @@ export interface DecisionsHost {
 
 interface PendingDecision {
   readonly generation: number;
-  info: SituationInfo;
-  running: Work | undefined;
-  runningStep: Work["running"];
-  ordinary: Work | undefined;
-  order: Work | null;
-  input: WorkInput;
+  readonly info: SituationInfo;
+  readonly running: Work | undefined;
+  readonly runningStep: Work["running"];
+  readonly ordinary: Work | undefined;
+  readonly order: Work | null;
+  readonly input: WorkInput;
   readonly controller: AbortController;
   told: boolean;
 }
@@ -49,8 +49,7 @@ interface PendingStop {
 }
 
 /** The event objective tells the model what it is deciding, without choosing its response. */
-export function objectiveText(info: SituationInfo): string {
-  if (info.kind === "bedtime") return "beds work now: decide what to do until day";
+function objectiveText(info: SituationInfo): string {
   if (info.kind === "night") return "night has fallen: decide what to do until day";
   if (info.kind === "respawn") return "you died and respawned: decide what to do now";
   return `your health is low (${info.health}/20): decide what to do now`;
@@ -68,8 +67,6 @@ export class SituationDecisions implements SituationHost {
   private lifeSeen = false;
   private deathId: string | null = null;
   private observations = 0;
-  private stopped = 0;
-  private latest: BotSnapshot | null = null;
 
   constructor(private readonly host: DecisionsHost) { this.watch = new SituationWatch(this); }
   get persona() { return this.host.options.persona; }
@@ -87,7 +84,6 @@ export class SituationDecisions implements SituationHost {
     if (this.host.runSignal().aborted) return;
     this.observations++;
     this.observeLife(snapshot);
-    for (const work of [...this.host.stack]) work.situation?.canStart?.(snapshot);
     void this.watch.observe(snapshot).then(() => {
       this.finishEndings();
       for (const stop of this.stops) void this.checkStop(stop);
@@ -166,13 +162,12 @@ export class SituationDecisions implements SituationHost {
   /** Unavailability preserves the event; two unusable decisions leave the running work alone. */
   private async decide(pending: PendingDecision): Promise<void> {
     const signal = AbortSignal.any([pending.controller.signal, this.host.runSignal()]);
-    if (pending.info.kind === "bedtime" && !await this.refreshBedtime(pending)) return;
     let failures = 0;
     let unusable = 0;
     while (this.isCurrent(pending) && !signal.aborted) {
       try {
         const answer = await this.host.options.mind.next(pending.input, signal);
-        if (this.isCurrent(pending) && !signal.aborted) await this.apply(pending, answer);
+        if (this.isCurrent(pending) && !signal.aborted) this.apply(pending, answer);
         return;
       } catch (error) {
         if (!this.isCurrent(pending) || signal.aborted) return;
@@ -188,31 +183,8 @@ export class SituationDecisions implements SituationHost {
     }
   }
 
-  /** A queued bedtime uses the work and menu actually present when its model slot opens. */
-  private async refreshBedtime(pending: PendingDecision): Promise<boolean> {
-    const snapshot = await this.status().catch(() => null);
-    if (!this.isCurrent(pending) || pending.controller.signal.aborted) return false;
-    if (snapshot === null || !bedtimeEligible(snapshot, this.persona) || !bedtimeEligible(this.latest ?? snapshot, this.persona)) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return false; }
-    pending.info = { ...pending.info, cause: bedtimeCause(snapshot) };
-    pending.running = this.host.stack.at(-1); pending.runningStep = pending.running?.running ?? null;
-    pending.ordinary = topWork(this.host.stack); pending.order = pending.ordinary?.objective.requester != null ? pending.ordinary : null;
-    const combatStance = this.host.combatStanceView?.(snapshot);
-    pending.input = { ...pending.input, snapshot, combatStance, places: this.host.places(), paused: this.host.stack.map((work) => work.objective), situation: { info: pending.info, view: this.view(pending.info, snapshot, pending.running, pending.ordinary, false, combatStance), objective: pending.running?.objective ?? null, running: pending.runningStep === null ? null : describeStep(pending.runningStep.step), deciding: true } };
-    return true;
-  }
-
-  /** Snapshot, life and order fences also serve the final skill-dispatch guard. */
-  private validBedtime(pending: PendingDecision, snapshot: BotSnapshot | null): boolean {
-    return snapshot !== null && bedtimeEligible(snapshot, this.persona) && bedtimeEligible(this.latest ?? snapshot, this.persona) && !pending.controller.signal.aborted && !this.host.runSignal().aborted && topWork(this.host.stack) === pending.ordinary && snapshot.lastDeath?.observedAt === pending.input.snapshot.lastDeath?.observedAt;
-  }
-
-  private async apply(pending: PendingDecision, answer: WorkDecision): Promise<void> {
-    if (pending.info.kind === "bedtime") {
-      const snapshot = await this.status().catch(() => null);
-      if (!this.isCurrent(pending) || pending.controller.signal.aborted) return;
-      if (!this.validBedtime(pending, snapshot) || (pending.running?.running ?? null) !== pending.runningStep) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return; }
-    }
-    if (answer.kind !== "step") { this.decided(pending, "carried on"); if (pending.info.kind === "bedtime") this.ended(pending.info, "carried on"); return; }
+  private apply(pending: PendingDecision, answer: WorkDecision): void {
+    if (answer.kind !== "step") { this.decided(pending, "carried on"); return; }
     if (topWork(this.host.stack) !== pending.ordinary) {
       this.ended(pending.info, "the work changed");
       this.tell(pending, "the work changed");
@@ -220,12 +192,6 @@ export class SituationDecisions implements SituationHost {
     }
     this.decided(pending, describeStep(answer.step));
     const situation = pushSituation(this.host.stack, { info: pending.info, order: pending.order, told: pending.told }, pending.input.objective.text, answer);
-    const stopped = this.stopped;
-    if (pending.info.kind === "bedtime") situation.situation!.canStart = (snapshot, dispatch = false) => {
-      const valid = stopped === this.stopped && this.host.stack.includes(situation) && (!dispatch || this.host.stack.at(-1) === situation) && !this.endings.has(situation) && situation.step?.signal.aborted !== true && this.validBedtime(pending, snapshot);
-      if (!valid) { situation.planned = null; this.end("bedtime", "no longer eligible", snapshot ?? pending.input.snapshot); }
-      return valid;
-    };
     if (pending.runningStep !== null) this.stopAtSafePoint(situation, pending.runningStep.controller);
     this.host.wake();
   }
@@ -253,9 +219,7 @@ export class SituationDecisions implements SituationHost {
       const snapshot = await this.host.options.runtime.status();
       if (!this.ownsStop(stop)) { this.stops.delete(stop); return; }
       const traits = SKILL_TRAITS[stop.work.running!.step.skill];
-      if (stop.situation.situation?.canStart?.(snapshot) === false || !restsOnLand(snapshot) || snapshot.clock?.sleeping === true || traits.finishesInPlace === true) return;
-      if (stop.situation.situation?.info.kind === "bedtime" && stop.work.running?.step.skill === "dig_shelter") { stop.work.running.requestShelterExit?.(true); return; }
-      if (traits.answersNight === true) return;
+      if (!restsOnLand(snapshot) || snapshot.clock?.sleeping === true || traits.finishesInPlace === true || traits.answersNight === true) return;
       this.stops.delete(stop);
       stop.controller.abort();
     } catch { /* The next observation retries the fresh read. */ }
@@ -263,10 +227,8 @@ export class SituationDecisions implements SituationHost {
   }
 
   private decided(pending: PendingDecision, answer: string): void {
-    const context = pending.input.situation!;
-    this.host.journal({ kind: "situation", event: "decided", situation: pending.info.kind, text: pending.info.cause, answer, latencyMs: Math.round(monotonicNow() - pending.info.raisedAt), ...(pending.info.kind === "bedtime" ? { options: context.view.options.map(({ label }) => label), hidden: context.view.hidden, weigh: context.view.weigh, running: context.running, setAside: context.objective === null ? null : { text: context.objective.text, requester: context.objective.requester } } : {}) });
+    this.host.journal({ kind: "situation", event: "decided", situation: pending.info.kind, text: pending.info.cause, answer, latencyMs: Math.round(monotonicNow() - pending.info.raisedAt) });
     this.tell(pending, answer === "no usable answer" ? "carried on" : answer);
-    if (pending.info.kind === "bedtime" && answer === "no usable answer") this.ended(pending.info, answer);
   }
   private ended(info: SituationInfo, detail: string): void {
     this.host.journal({ kind: "situation", event: "ended", situation: info.kind, text: info.cause, detail });
@@ -292,7 +254,6 @@ export class SituationDecisions implements SituationHost {
 
   /** No model call or old-life queued decision may survive a death, even before respawn is reported. */
   private observeLife(snapshot: BotSnapshot): void {
-    this.latest = snapshot;
     const id = snapshot.lastDeath?.observedAt;
     const died = snapshot.health <= 0 || (this.lifeSeen && id !== undefined && id !== this.deathId);
     this.lifeSeen = true;
@@ -306,7 +267,7 @@ export class SituationDecisions implements SituationHost {
   }
 
   private dropStops(work: Work): void {
-    for (const stop of this.stops) if (stop.situation === work) { if (stop.work.running?.controller === stop.controller) stop.work.running.requestShelterExit?.(false); this.stops.delete(stop); }
+    for (const stop of this.stops) if (stop.situation === work) this.stops.delete(stop);
   }
 
   /** Completion is checked at observations and before the next work-loop decision. */
@@ -330,8 +291,6 @@ export class SituationDecisions implements SituationHost {
 
   /** A stop also invalidates held cover and status reads, before they can raise another event. */
   stopFor(speaker: string | null): void {
-    this.stopped++;
-    for (const stop of this.stops) if (stop.work.running?.controller === stop.controller) stop.work.running.requestShelterExit?.(false);
     this.observations++;
     this.watch.invalidate();
     this.stops.clear();
@@ -356,6 +315,6 @@ export class SituationDecisions implements SituationHost {
   }
 
   private view(info: SituationInfo, snapshot: BotSnapshot, running: Work | undefined, ordinary: Work | undefined, pushed: boolean, combatStance: CombatStanceView | undefined) {
-    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: info.kind === "bedtime" ? snapshot.clock?.timeOfDay ?? null : this.watch.timeOfDay(), combatStance, sheltering: running?.running?.step.skill === "dig_shelter" });
+    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: this.watch.timeOfDay(), combatStance });
   }
 }
