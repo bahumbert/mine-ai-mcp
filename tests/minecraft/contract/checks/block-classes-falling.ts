@@ -10,7 +10,7 @@ import { isAir } from "../../../../src/world/block-classification.ts";
 import { type BlockClassesFile, type FallingMeasurement, sweptBlocks } from "../../../../src/world/block-classes-write.ts";
 import { serverTickPace, type ServerTickPace, type TickMark } from "../../../../src/world/server-tick-pace.ts";
 import type { ContractCheck } from "../checks.ts";
-import { type ContractSubject, settleWithin } from "../subject.ts";
+import { blockArgument, type ContractSubject, settleWithin } from "../subject.ts";
 import { ANSWER_WALL_MS } from "../server-answer.ts";
 import { ARENA } from "../setup-commands.ts";
 import { afterGameTicks, createMeasureReader, type MeasureReader } from "./combat-data-measure.ts";
@@ -25,10 +25,10 @@ const FALLING_ENTITY = "falling_block";
 /** Three advancing packets establish the packet pace before timing any falling entity (T1b, 2026-11-28). */
 const PACE_WARMUP_TICKS = 60;
 
-/** Even cells of the arena, excluding the bot's column and its four immediate neighbours. */
+/** Interior even cells leave room for containing walls on every side, including the observer's chamber. */
 export const ARENA_COLUMNS: readonly (readonly [number, number])[] = Array.from({ length: ARENA.radius * 2 + 1 }, (_, i) => i - ARENA.radius)
   .flatMap((x) => Array.from({ length: ARENA.radius * 2 + 1 }, (_, i) => [x, i - ARENA.radius] as const))
-  .filter(([x, z]) => x % 2 === 0 && z % 2 === 0 && Math.abs(x) + Math.abs(z) > 1);
+  .filter(([x, z]) => x % 2 === 0 && z % 2 === 0 && Math.abs(x) < ARENA.radius && Math.abs(z) < ARENA.radius && (x !== 0 || z !== 0));
 
 const SLICE_COUNT = Math.ceil(sweptBlocks(minecraftData(DEFAULT_MINECRAFT_VERSION)).length / (ARENA_COLUMNS.length * BATCHES_PER_SLICE));
 
@@ -73,68 +73,160 @@ interface FallingSample {
   readonly column: SweepColumn;
   readonly entity: Entity;
   readonly mark: TickMark;
-  updated: boolean;
+  landing: boolean;
   gone: boolean;
   ticks?: number;
 }
 
 /** Packet traces are calibration diagnostics, separate from the writer's MEASURED records. */
-function traceFall(part: FallingMeasurement, sample: FallingSample, event: string, pace: ServerTickPace): void {
+function traceFall(part: FallingMeasurement, sample: FallingSample, event: string, pace: ServerTickPace, detail: object = {}): void {
   console.log(`FALL_TRACE ${JSON.stringify({ slice: part.slice, column: sample.column.top.toArray(),
-    entityId: sample.entity.id, event, ticks: Math.ceil(pace.creditedSince(sample.mark)) })}`);
+    entityId: sample.entity.id, event, ticks: Math.ceil(pace.creditedSince(sample.mark)), ...detail })}`);
 }
 
-/** A terminal pair needs both removal and a column update, in either packet order. */
-function confirmFall(subject: ContractSubject, sample: FallingSample, part: FallingMeasurement, pace: ServerTickPace): void {
-  if (sample.ticks !== undefined || !sample.gone || !sample.updated) return;
-  if (!subject.bot.blockAt(sample.column.top) || !subject.bot.blockAt(sample.column.top.offset(0, -1, 0))) return;
+interface BatchFalls {
+  readonly subject: ContractSubject;
+  readonly part: FallingMeasurement;
+  readonly pace: ServerTickPace;
+  readonly queue: FallingSample[];
+  retired: boolean;
+  failure?: unknown;
+  wake?: () => void;
+  detach(): void;
+}
+
+/** Credit exactly the first observed terminal witness, independently of classification. */
+function confirmFall(state: BatchFalls, sample: FallingSample, witness: "landing" | "server-query"): void {
+  if (state.retired || sample.ticks !== undefined) return;
+  const { part, pace } = state;
   sample.ticks = Math.ceil(pace.creditedSince(sample.mark));
   if (!part.timing!.fallTicks.some(({ name }) => name === sample.column.name)) {
     part.timing!.fallTicks.push({ name: sample.column.name, ticks: sample.ticks });
   }
+  traceFall(part, sample, "terminal-confirmed", pace, { witness });
+}
+
+/** Retire queued work synchronously; the owner still awaits any active bounded reader. */
+function retireFalls(state: BatchFalls): void {
+  state.retired = true;
+  state.queue.length = 0;
+  state.detach();
+  state.wake?.();
+}
+
+/** A genuine lower-cell landing and departure can be observed in either removal order. */
+function confirmLanding(state: BatchFalls, sample: FallingSample): boolean {
+  if (!sample.gone || !sample.landing) return false;
+  const above = state.subject.bot.blockAt(sample.column.top);
+  const below = state.subject.bot.blockAt(sample.column.top.offset(0, -1, 0));
+  if (!above || !below || !isAir(above) || below.name !== sample.column.name) return false;
+  confirmFall(state, sample, "landing");
+  return true;
+}
+
+/** Validate captured final states and entity absence on the server, after removal. */
+async function queryTerminal(state: BatchFalls, sample: FallingSample, reader: MeasureReader): Promise<void> {
+  if (sample.ticks !== undefined || confirmLanding(state, sample)) return;
+  const { top } = sample.column;
+  const cells = [top, top.offset(0, -1, 0)].map((position) => state.subject.bot.blockAt(position));
+  if (cells.some((block) => !block)) return;
+  const commands = cells.map((block) => `if block ${block!.position.x} ${block!.position.y} ${block!.position.z} ${blockArgument({ name: block!.name, properties: block!.getProperties() })}`);
+  commands.push(`unless entity @e[type=${FALLING_ENTITY},x=${top.x},y=${top.y - 1},z=${top.z},dx=0,dy=1,dz=0]`);
+  const answers = await reader.read(commands);
+  // The reply is a conservative packet-pace estimate, not a reconstructed physical breaking instant (T1b).
+  if (answers.length === commands.length && answers.every(({ present }) => present)) confirmFall(state, sample, "server-query");
+}
+
+/** Run terminal queries serially during observation, after the arrangement owns its receipt. */
+async function observeFalls(state: BatchFalls, reader: MeasureReader, valid: () => void): Promise<void> {
+  let finished = false;
+  const subject = { ...state.subject, async serverGameTime() {
+    valid();
+    if (state.retired) throw state.failure ?? new Error("gravity sweep: observation retired");
+    const age = await state.subject.serverGameTime();
+    valid();
+    return age;
+  } };
+  const observation = (async () => {
+    await afterGameTicks(subject, await gameTimeReply(subject), FALL_WAIT_TICKS);
+  })().then(() => { finished = true; retireFalls(state); }, (error: unknown) => {
+    state.failure ??= error;
+    retireFalls(state);
+  });
+  try {
+    while (!finished && !state.retired) {
+      const sample = state.queue.shift();
+      if (sample) await queryTerminal(state, sample, reader);
+      else await new Promise<void>((resolve) => { state.wake = resolve; });
+    }
+  } catch (error) {
+    state.failure = error;
+  } finally {
+    retireFalls(state);
+    await observation;
+  }
+  if (state.failure) throw state.failure;
+}
+
+/** Departure and unchanged resends cannot create a lower-cell landing witness. */
+function observeColumnUpdate(state: BatchFalls, sample: FallingSample, before: Block | null, after: Block | null): void {
+  const position = after?.position ?? before?.position;
+  const { top } = sample.column;
+  if (!position || (!position.equals(top) && !position.equals(top.offset(0, -1, 0)))) return;
+  const snapshot = (block: Block | null) => block && ({ name: block.name, stateId: block.stateId });
+  traceFall(state.part, sample, "blockUpdate", state.pace, { position: position.toArray(), before: snapshot(before), after: snapshot(after) });
+  if (position.equals(top.offset(0, -1, 0)) && before && after && before.stateId !== after.stateId) {
+    sample.landing = after.name === sample.column.name;
+  }
+  confirmLanding(state, sample);
 }
 
 /** Own only this batch's listeners; the caller owns the borrowed packet-pace observer. */
-function watchBatchFalls(subject: ContractSubject, columns: readonly SweepColumn[], part: FallingMeasurement, pace: ServerTickPace) {
+function watchBatchFalls(subject: ContractSubject, columns: readonly SweepColumn[], part: FallingMeasurement, pace: ServerTickPace, valid: () => void) {
   const samples = new Map<number, FallingSample>();
   const spawns = new Set<string>();
   const onSpawn = (entity: Entity) => {
     const column = columns.find((candidate) => spawnedInColumn(entity, candidate));
     if (!column || samples.has(entity.id)) return;
-    const sample: FallingSample = { column, entity, mark: pace.mark(), updated: false, gone: false };
+    const sample: FallingSample = { column, entity, mark: pace.mark(), landing: false, gone: false };
     samples.set(entity.id, sample);
     spawns.add(column.name);
     traceFall(part, sample, "spawn", pace);
   };
   const onBlock = (before: Block | null, after: Block | null) => {
-    const position = after?.position ?? before?.position;
-    for (const sample of samples.values()) {
-      if (!position || (!position.equals(sample.column.top) && !position.equals(sample.column.top.offset(0, -1, 0)))) continue;
-      sample.updated = true;
-      traceFall(part, sample, "blockUpdate", pace);
-      confirmFall(subject, sample, part, pace);
-    }
+    for (const sample of samples.values()) observeColumnUpdate(state, sample, before, after);
   };
   const onGone = (entity: Entity) => {
     const sample = samples.get(entity.id);
-    if (!sample || sample.entity !== entity) return;
+    if (!sample || sample.entity !== entity || sample.gone) return;
     // entityGone precedes invalidation/unlisting (entity-removal.ts, Mineflayer entities.js:309-320).
     sample.gone = true;
     traceFall(part, sample, "entityGone", pace);
-    confirmFall(subject, sample, part, pace);
+    if (!confirmLanding(state, sample)) state.queue.push(sample);
+    state.wake?.();
   };
+  const onLife = () => {
+    try { valid(); }
+    catch (error) { state.failure ??= error; retireFalls(state); }
+  };
+  const state: BatchFalls = { subject, part, pace, queue: [], retired: false, detach() {
+    subject.bot.off("entitySpawn", onSpawn);
+    subject.bot.off("blockUpdate", onBlock);
+    subject.bot.off("entityGone", onGone);
+    for (const event of ["death", "end", "move"] as const) subject.bot.off(event, onLife);
+  } };
   subject.bot.on("entitySpawn", onSpawn);
   subject.bot.on("blockUpdate", onBlock);
   subject.bot.on("entityGone", onGone);
+  for (const event of ["death", "end", "move"] as const) subject.bot.on(event, onLife);
   return {
     spawns,
+    observe: (reader: MeasureReader) => observeFalls(state, reader, valid),
     complete() {
       for (const sample of samples.values()) assert.ok(sample.ticks !== undefined, `${sample.column.name}: unresolved falling entity ${sample.entity.id}; no complete measurement`);
     },
     [Symbol.dispose]() {
-      subject.bot.off("entitySpawn", onSpawn);
-      subject.bot.off("blockUpdate", onBlock);
-      subject.bot.off("entityGone", onGone);
+      retireFalls(state);
     },
   };
 }
@@ -145,21 +237,40 @@ export function spawnedInColumn(entity: Pick<Entity, "name" | "position">, colum
   return entity.name === FALLING_ENTITY && x === column.top.x && z === column.top.z && (y === column.top.y || y === column.top.y - 1);
 }
 
-/** Commands remain in the subject's lane; the floor and six air layers also clear tall default states. */
+/** Partition receipts precede every default placement; unchanged fills need not report changed blocks. */
+async function buildPartitions(subject: ContractSubject, reader: MeasureReader): Promise<void> {
+  const commands: string[] = [];
+  for (let coordinate = -ARENA.radius + 1; coordinate < ARENA.radius; coordinate += 1) {
+    if (coordinate % 2 === 0) continue;
+    for (const alongX of [true, false]) {
+      const min = subject.world([alongX ? coordinate : -ARENA.radius, -60, alongX ? -ARENA.radius : coordinate]);
+      const max = subject.world([alongX ? coordinate : ARENA.radius, -58, alongX ? ARENA.radius : coordinate]);
+      commands.push(`run fill ${min.x} ${min.y} ${min.z} ${max.x} ${max.y} ${max.z} stone`);
+    }
+  }
+  await reader.read(commands);
+}
+
+/** Remove active sources inside their chambers before clearing entities and restoring the rig. */
 async function clearBatch(subject: ContractSubject, reader: MeasureReader): Promise<void> {
   const min = subject.world([-ARENA.radius, ARENA.floorY + 1, -ARENA.radius]);
   const max = subject.world([ARENA.radius, ARENA.airTopY, ARENA.radius]);
   const box = `x=${min.x},y=${min.y},z=${min.z},dx=${max.x - min.x},dy=${max.y - min.y},dz=${max.z - min.z}`;
   const commands = [
-    `fill ${min.x} ${ARENA.floorY} ${min.z} ${max.x} ${ARENA.floorY} ${max.z} stone`,
-    `fill ${min.x} ${min.y} ${min.z} ${max.x} ${max.y} ${max.z} air`,
+    ...ARENA_COLUMNS.map(([x, z]) => {
+      const cell = subject.world([x, min.y, z]);
+      return `fill ${cell.x} ${cell.y} ${cell.z} ${cell.x} ${max.y} ${cell.z} air`;
+    }),
     `kill @e[type=${FALLING_ENTITY},${box}]`, `kill @e[type=item,${box}]`,
+    `fill ${min.x} ${ARENA.floorY} ${min.z} ${max.x} ${ARENA.floorY} ${max.z} stone`,
   ];
   const failures: Error[] = [];
   for (const command of commands) {
     try { reader.send(command); }
     catch (error) { failures.push(error instanceof Error ? error : new Error(String(error))); }
   }
+  try { await buildPartitions(subject, reader); }
+  catch (error) { failures.push(error instanceof Error ? error : new Error(String(error))); }
   // The reply proves the server processed the preceding cleanup commands, without a client prediction or a sleep.
   try { await gameTimeReply(subject); }
   catch (error) { failures.push(error instanceof Error ? error : new Error(String(error))); }
@@ -200,11 +311,13 @@ function recordBatch(subject: ContractSubject, columns: readonly SweepColumn[], 
 async function measureBatch(subject: ContractSubject, reader: MeasureReader, names: readonly string[], part: FallingMeasurement, pace: ServerTickPace, valid: () => void): Promise<void> {
   const columns = names.map((name, i) => ({ name, top: subject.world([ARENA_COLUMNS[i]![0], -59, ARENA_COLUMNS[i]![1]]) }));
   try {
-    using falls = watchBatchFalls(subject, columns, part, pace);
+    using falls = watchBatchFalls(subject, columns, part, pace, valid);
+    valid();
+    await buildPartitions(subject, reader);
     valid();
     await arrangeBatch(reader, columns);
     valid();
-    await afterGameTicks(subject, await gameTimeReply(subject), FALL_WAIT_TICKS);
+    await falls.observe(reader);
     valid();
     falls.complete();
     recordBatch(subject, columns, falls.spawns, part);

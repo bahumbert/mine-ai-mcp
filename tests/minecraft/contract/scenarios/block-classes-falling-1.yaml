@@ -1,7 +1,7 @@
 template: ../../templates/flat-single-action.yaml
 name: contract-block-classes-falling-1
 tags: [contract]
-description: "Measures default-state falling entity spawns and final cells for one registry slice; the fake waits for the shipped measurement."
+description: "Measures default-state falling entity spawns and final cells in contained columns for one of twelve registry slices; the fake waits for the shipped measurement."
 client:
   command: bun
   cwd: ../..
