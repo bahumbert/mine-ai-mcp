@@ -1,7 +1,9 @@
 import type { Bot } from "mineflayer";
-import type { SeenSource } from "../../runtime/frontier.js";
+import type { Vec3 } from "vec3";
+import { SEEN_MOVED, type SeenSource } from "../../runtime/frontier.js";
 import { planCraftingFromInventory, type CraftTarget } from "../../utils/craft-plan.js";
 import { unknownItemAnswer } from "../../world/mob-drops.js";
+import { ownColumnReady, waitForOwnColumn } from "../../world/chunks.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { markdownCodeBlock } from "../markdown.js";
 import {
@@ -32,6 +34,7 @@ export async function viewCraftingRequirements(
   request: ViewCraftingRequirementsRequest,
   context: ActionContext,
   seen?: (item: string) => SeenSource,
+  waitForColumn?: (context: ActionContext) => Promise<void>,
 ): Promise<ViewCraftingRequirementsResult> {
   context.signal?.throwIfAborted();
   const targets: CraftTarget[] = [];
@@ -55,6 +58,8 @@ export async function viewCraftingRequirements(
     };
   }
 
+  await waitForColumn?.(context);
+  context.signal?.throwIfAborted();
   const preparation = planCraftingFromInventory(bot, targets, { prefer: request.prefer, ...(seen && { seen }) });
   if (preparation.kind === "planner_failed") {
     return {
@@ -87,6 +92,18 @@ export function formatViewCraftingRequirementsResult(result: ViewCraftingRequire
 }
 
 export function createViewCraftingRequirementsAction(bot: Bot, seen?: (item: string) => SeenSource) {
+  let expiredAt: Vec3 | null = null;
+  const waitForColumn = async (context: ActionContext): Promise<void> => {
+    if (!seen) return;
+    if (ownColumnReady(bot)) {
+      expiredAt = null;
+      return;
+    }
+    const feet = bot.entity?.position.floored();
+    if (feet && expiredAt && feet.distanceTo(expiredAt) <= SEEN_MOVED) return;
+    const outcome = await waitForOwnColumn(bot, { signal: context.signal });
+    expiredAt = outcome === "until" ? null : feet ?? null;
+  };
   return defineAction({
     name: VIEW_CRAFTING_REQUIREMENTS,
     description: VIEW_CRAFTING_REQUIREMENTS_DESCRIPTION,
@@ -96,6 +113,6 @@ export function createViewCraftingRequirementsAction(bot: Bot, seen?: (item: str
     execution: { kind: "information" },
     annotations: viewCraftingRequirementsAnnotations,
     parse: parseViewCraftingRequirementsRequest,
-    execute: (request, context) => viewCraftingRequirements(bot, request, context, seen),
+    execute: (request, context) => viewCraftingRequirements(bot, request, context, seen, waitForColumn),
   });
 }
