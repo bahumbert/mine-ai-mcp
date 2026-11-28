@@ -26,6 +26,17 @@ import {
 } from "../world/world.js";
 import { holdsWater } from "../world/deep-water.js";
 import { isWater } from "../world/block-geometry.js";
+import { inAnyVersionTag } from "../../world/block-tags.js";
+
+/** Block tags the traits below read (the game's own groupings, spec D3 of 2026-11-28-block-classes-from-game-data). */
+const BEDS_TAG = "beds";
+const ALL_SIGNS_TAG = "all_signs";
+const BUTTONS_TAG = "buttons";
+const SHULKER_BOXES_TAG = "shulker_boxes";
+const MOB_INTERACTABLE_DOORS_TAG = "mob_interactable_doors";
+const FENCE_GATES_TAG = "fence_gates";
+const SLABS_TAG = "slabs";
+const STAIRS_TAG = "stairs";
 
 export type MineflayerBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
 
@@ -94,9 +105,9 @@ function traits(block: MineflayerBlock): BlockTraits {
   // and prismarine-physics both say: the planner swims it instead of reading it as air (run 16, Lena and Yuki).
   const heldWater = liquid === null && holdsWater(block.name, properties);
   const swimWater = heldWater && empty;
-  const bottomSlab = block.name.endsWith("_slab") && properties.type === "bottom";
+  const bottomSlab = inAnyVersionTag(block.name, SLABS_TAG) && properties.type === "bottom";
   const parkourTakeoff =
-    liquid !== null || CLIMBABLES.has(block.name) || block.name.endsWith("_stairs") || bottomSlab
+    liquid !== null || CLIMBABLES.has(block.name) || inAnyVersionTag(block.name, STAIRS_TAG) || bottomSlab
       ? "prohibited"
       : block.name === "soul_sand"
         ? "short"
@@ -104,9 +115,10 @@ function traits(block: MineflayerBlock): BlockTraits {
   // Iron doors and iron trapdoors have no hand interaction: only redstone
   // opens them. Matching them as openable offers an activate operation that
   // can never succeed, so execution burns the confirmation deadline and the
-  // route fails where it should simply have planned around the door.
+  // route fails where it should simply have planned around the door. The
+  // door tag leaves the iron door out, so it is not openable.
   const openable =
-    !block.name.startsWith("iron_") && (block.name.endsWith("_door") || block.name.endsWith("_fence_gate"));
+    inAnyVersionTag(block.name, MOB_INTERACTABLE_DOORS_TAG) || inAnyVersionTag(block.name, FENCE_GATES_TAG);
   return {
     empty,
     liquid: swimWater ? "water" : liquid,
@@ -133,10 +145,7 @@ function traits(block: MineflayerBlock): BlockTraits {
     interactive:
       INTERACTIVE.has(block.name) ||
       openable ||
-      block.name.endsWith("_bed") ||
-      block.name.endsWith("_sign") ||
-      block.name.endsWith("_button") ||
-      block.name.endsWith("shulker_box"),
+      [BEDS_TAG, ALL_SIGNS_TAG, BUTTONS_TAG, SHULKER_BOXES_TAG].some((tag) => inAnyVersionTag(block.name, tag)),
     parkourTakeoff,
     safeToBreak: block.diggable && liquid === null,
   };
