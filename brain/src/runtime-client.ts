@@ -15,6 +15,8 @@ export { readStartupFights } from "./event-page.ts";
 import { snapshotOf, type BotPolicy, type NearbyMob } from "./status-snapshot.ts";
 export type { NearbyMob } from "./status-snapshot.ts";
 import { positionSchema, viewStatusSchema } from "./status-schema.ts";
+import { mobSourceSchema, type MobSource } from "./gathering/mob-source.ts";
+export type { MobSource } from "./gathering/mob-source.ts";
 
 export interface Position {
   readonly x: number;
@@ -184,18 +186,6 @@ export interface DropSource {
   readonly planted: boolean;
   /** For a planted source, the item the crop is planted from (wheat_seeds for wheat). */
   readonly seed?: string;
-}
-
-/** One mob an item drops from when killed (`view_block_drops`). */
-export interface MobSource {
-  readonly mob: string;
-  readonly chance: number;
-  /** The game counts the species as hostile: a fight, not a hunt. */
-  readonly hostile: boolean;
-  /** The mob spawns naturally in the bot's dimension (the runtime orders sources by it). */
-  readonly spawnsInDimension?: boolean;
-  /** How many of that mob are loaded now. */
-  readonly loaded?: number;
 }
 
 /** A storage block that is the bot's own: one it placed, or one it opened inside a protected region it owns. */
@@ -439,7 +429,7 @@ const blockDropsSchema = z.object({
       items: z.array(z.object({
         item: z.string(),
         sources: z.array(z.object({ block: z.string(), chance: z.number(), planted: z.boolean(), seed: z.string().optional() })),
-        mobs: z.array(z.object({ mob: z.string(), chance: z.number(), hostile: z.boolean(), spawnsInDimension: z.boolean().optional(), loaded: z.number().optional() })).default([]),
+        mobs: z.array(mobSourceSchema).default([]),
       })),
       blocks: z.array(z.object({
         block: z.string(),

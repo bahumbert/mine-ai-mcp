@@ -127,6 +127,17 @@ function dropsClient(sources: readonly Record<string, unknown>[]): ToolClient {
   return { callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} };
 }
 
+test("mobSources preserves every source assessment and accepts older runtime replies", async () => {
+  const sources = [
+    { mob: "mooshroom", chance: 1, hostile: false, loaded: 0, spawnsInDimension: true, spawnData: true, biomes: ["mushroom_fields"], elsewhere: [], explored: { biome: "mushroom_fields", x: 24, z: 8, distance: 9 }, fight: { margin: 1.33, fightMargin: 1.5, estimate: "species" } },
+    { mob: "hoglin", chance: 1, hostile: true, spawnData: true, biomes: [], elsewhere: ["the_nether"], explored: null, fight: { margin: null, fightMargin: 1.5, estimate: "species" } },
+    { mob: "cow", chance: 1, hostile: false },
+  ];
+  const data = { result: { drops: { items: [{ item: "beef", sources: [], mobs: sources }], blocks: [] } } };
+  const client: ToolClient = { callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} };
+  assert.deepEqual(await McpBotRuntime.over(client).mobSources(["beef"]), { beef: sources });
+});
+
 test("drop sources preserve planted seeds, wild sources and replies from an older runtime", async () => {
   for (const { sources, expected } of [
     { sources: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }, { block: "grass", chance: 0.1, planted: false }],

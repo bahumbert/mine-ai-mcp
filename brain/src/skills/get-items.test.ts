@@ -6,7 +6,9 @@ import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts
 import { fuelsOf } from "#src/world/smelting.ts";
 import { runStep } from "../skills.ts";
 import type { CavePolicy } from "../cave-caution.ts";
-import { RARE_DROP_BREAKS } from "../gathering/how-to-get.ts";
+import { newKnowledge, RARE_DROP_BREAKS } from "../gathering/how-to-get.ts";
+import { huntAll } from "../gathering/hunt-drops.ts";
+import type { MobSource } from "../runtime-client.ts";
 import { act } from "../gathering/gather-action.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
@@ -786,8 +788,8 @@ test("get_items hunts what an animal gives instead of crafting it the long way: 
   runtime.simulateInventory = true;
   runtime.recipes = { white_wool: { makes: 1, needs: [{ item: "string", count: 4 }] }, arrow: { makes: 4, needs: [{ item: "flint", count: 1 }] } };
   runtime.mobDrops = {
-    white_wool: [{ mob: "sheep", chance: 1, hostile: false }],
-    beef: [{ mob: "cow", chance: 1, hostile: false }],
+    white_wool: [{ mob: "sheep", chance: 1, hostile: false, loaded: 1 }],
+    beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }],
     arrow: [{ mob: "skeleton", chance: 1, hostile: true }],
   };
   const wool = await runStep({ skill: "get_items", items: [{ item: "white_wool", count: 3 }, { item: "beef", count: 2 }] }, contextFor(runtime));
@@ -807,8 +809,9 @@ test("get_items refuses a drop only hostile mobs give on a peaceful server, befo
   runtime.simulateInventory = true;
   runtime.mobDrops = {
     rotten_flesh: [{ mob: "zombie", chance: 1, hostile: true }],
-    beef: [{ mob: "cow", chance: 1, hostile: false }],
+    beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }],
   };
+  runtime.dropSources = { rotten_flesh: [] };
   runtime.snapshot = { ...runtime.snapshot, difficulty: "peaceful" };
   const flesh = await runStep({ skill: "get_items", items: [{ item: "rotten_flesh", count: 2 }] }, contextFor(runtime));
   assert.equal(flesh.status, "failed");
@@ -818,9 +821,6 @@ test("get_items refuses a drop only hostile mobs give on a peaceful server, befo
   const beef = await runStep({ skill: "get_items", items: [{ item: "beef", count: 2 }] }, contextFor(runtime));
   assert.equal(beef.status, "done", JSON.stringify(beef));
 
-  runtime.snapshot = { ...runtime.snapshot, difficulty: "normal" };
-  const normal = await runStep({ skill: "get_items", items: [{ item: "rotten_flesh", count: 2 }] }, contextFor(runtime));
-  assert.equal(normal.status, "done", JSON.stringify(normal));
 });
 
 test("items that cannot be found end get_items, saying why", async () => {
@@ -1327,26 +1327,117 @@ test("get_items hunts the runtime's first non-hostile source: porkchop with a pi
   assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), ["pig"]);
 });
 
-test("get_items tries the next mob source once after a hunt that finds none loaded, then names both", async () => {
+test("a failed hunt names other sources and their whereabouts and margins without submitting them", async () => {
+  const cases: readonly { item: string; mob: string; others: readonly MobSource[]; after?: readonly MobSource[]; expected: string }[] = [
+    { item: "beef", mob: "cow", others: [{ mob: "mooshroom", chance: 1, hostile: false, loaded: 0, biomes: ["mushroom_fields"], explored: null }], expected: "mooshroom: none loaded, spawns in mushroom_fields, none explored" },
+    { item: "porkchop", mob: "pig", others: [{ mob: "hoglin", chance: 1, hostile: true, loaded: 0, biomes: [], elsewhere: ["the_nether"], fight: { margin: null, fightMargin: 1.5, estimate: "species" } }], expected: "hoglin: none loaded, spawns only in the_nether, margin unknown, hostile" },
+    { item: "cod", mob: "cod", others: [
+      { mob: "guardian", chance: 1, hostile: true, loaded: 2, fight: { margin: 0.22, fightMargin: 1.5, estimate: "species" } },
+      { mob: "dolphin", chance: 1, hostile: false, loaded: 1, fight: { margin: 1.33, fightMargin: 1.5, estimate: "species" } },
+    ], expected: "guardian: 2 loaded, margin 0.22 (fight_margin 1.5), hostile; dolphin: 1 loaded, margin 1.33 (fight_margin 1.5)" },
+    { item: "beef", mob: "cow", others: [{ mob: "mooshroom", chance: 1, hostile: false, loaded: 0, biomes: ["mushroom_fields"], explored: { biome: "mushroom_fields", x: 24, z: 8, distance: 9 } }], expected: "mooshroom: none loaded, spawns in mushroom_fields, nearest explored mushroom_fields 9 blocks away at 24 8" },
+    { item: "leather", mob: "cow", others: [{ mob: "horse", chance: 1, hostile: false, loaded: 0 }], after: [{ mob: "horse", chance: 1, hostile: false, loaded: 1 }], expected: "horse: 1 loaded" },
+  ];
+  for (const { item, mob, others, after, expected } of cases) {
+    const runtime = new FakeRuntime();
+    runtime.simulateInventory = true;
+    runtime.mobDrops = { [item]: [{ mob, chance: 1, hostile: false, loaded: 0, biomes: ["plains"] }, ...others] };
+    const error = `[HUNT_TARGET_NOT_LOADED] no ${mob} loaded`;
+    runtime.failNext.collect_mob_drop = { error, effect: () => { if (after !== undefined) runtime.mobDrops = { [item]: after }; } };
+    const result = await runStep({ skill: "get_items", items: [{ item, count: 1 }] }, contextFor(runtime));
+    assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), [mob]);
+    assert.deepEqual(result, { status: "failed", detail: `${error} (hunted ${mob} for ${item}; other sources: ${expected})` });
+  }
+});
+
+test("a partial failed cow hunt is not submitted again in later gathering rounds", async () => {
   const runtime = new FakeRuntime();
   runtime.simulateInventory = true;
-  runtime.mobDrops = { leather: [
-    { mob: "cow", chance: 1, hostile: false, spawnsInDimension: true, loaded: 0 },
-    { mob: "horse", chance: 1, hostile: false, spawnsInDimension: true, loaded: 0 },
-  ] };
-  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] no cow loaded" };
-  const second = await runStep({ skill: "get_items", items: [{ item: "leather", count: 1 }] }, contextFor(runtime));
-  assert.equal(second.status, "done", JSON.stringify(second));
-  assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), ["cow", "horse"]);
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }] };
+  runtime.failNext.collect_mob_drop = { status: "partial", error: "[HUNT_TARGET_NOT_LOADED] no cow remained", effect: () => runtime.addItem("beef", 2) };
+  const result = await runStep({ skill: "get_items", items: [{ item: "beef", count: 5 }] }, contextFor(runtime));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(result.status === "failed" ? result.detail : "", /got .* so far \(carried now: 2 beef\)/u);
+  assert.match(result.status === "failed" ? result.detail : "", /hunted cow for beef; no other mob drops it/u);
+  assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), ["cow"]);
+});
 
-  const again = new FakeRuntime();
-  again.simulateInventory = true;
-  again.mobDrops = runtime.mobDrops;
-  again.failures.collect_mob_drop = "[HUNT_TARGET_NOT_LOADED] none loaded";
-  const failed = await runStep({ skill: "get_items", items: [{ item: "leather", count: 1 }] }, contextFor(again));
-  assert.equal(failed.status, "failed");
-  assert.match(failed.status === "failed" ? failed.detail : "", /cow.*horse/su, "names both sources tried");
-  assert.deepEqual(again.submitted.map((call) => call.input.mob_name), ["cow", "horse"], "each source once per step");
+test("hunt source failures are cached without caching the quarry until success", async () => {
+  const runtime = new FakeRuntime();
+  const knowledge = newKnowledge();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }], porkchop: [{ mob: "pig", chance: 1, hostile: false, loaded: 1 }] };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] no cow" };
+  const context = { ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) };
+  const hunts = new Map([["beef", { mob: "cow", count: 1 }]]);
+  const failed = await huntAll(context, hunts, "food", knowledge);
+  assert.equal(knowledge.mob.has("beef"), false);
+  assert.deepEqual(await huntAll(context, hunts, "food", knowledge), failed);
+  assert.equal(runtime.submitted.length, 1);
+  await huntAll(context, new Map([["porkchop", { mob: "pig", count: 1 }]]), "food", knowledge);
+  assert.equal(knowledge.mob.get("porkchop")?.mob, "pig");
+});
+
+test("death keeps the runtime hunt detail alone while abort during source reassessment stops", async () => {
+  for (const code of ["HUNT_BOT_DIED", "HUNT_TARGET_NOT_LOADED"]) {
+    const runtime = new FakeRuntime();
+    const controller = new AbortController();
+    let reads = 0;
+    runtime.mobSources = async () => { reads += 1; controller.abort(); return {}; };
+    const error = `[${code}] stopped hunting`;
+    runtime.failNext.collect_mob_drop = { error };
+    const context = { ...contextFor(runtime, { signal: controller.signal }), hostileInterruptions: new HostileInterruptions(() => 0) };
+    const result = await huntAll(context, new Map([["beef", { mob: "cow", count: 1 }]]), "food", newKnowledge());
+    assert.deepEqual(result, code === "HUNT_BOT_DIED" ? { status: "failed", detail: error } : { status: "stopped" });
+    assert.equal(reads, code === "HUNT_BOT_DIED" ? 0 : 1);
+  }
+});
+
+test("get_items chooses only a local non-hostile source with a sufficient known margin", async () => {
+  for (const margin of [1.49, 1.5]) {
+    const runtime = new FakeRuntime();
+    runtime.simulateInventory = true;
+    runtime.dropSources = { cod: [] };
+    runtime.mobDrops = { cod: [{ mob: "dolphin", chance: 1, hostile: false, loaded: 1, fight: { margin, fightMargin: 1.5, estimate: "species" } }] };
+    const result = await runStep({ skill: "get_items", items: [{ item: "cod", count: 1 }] }, contextFor(runtime));
+    assert.equal(result.status, margin === 1.49 ? "failed" : "done");
+    assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), margin === 1.49 ? [] : ["dolphin"]);
+    if (result.status === "failed") assert.match(result.detail, /no mob to hunt here for cod: dolphin: 1 loaded, margin 1.49 \(fight_margin 1.5\)/u);
+  }
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.dropSources = { rotten_flesh: [] };
+  runtime.mobDrops = { beef: [
+    { mob: "cow", chance: 1, hostile: false, loaded: 0, biomes: [] },
+    { mob: "mooshroom", chance: 1, hostile: false, loaded: 0, biomes: ["mushroom_fields"] },
+  ], rotten_flesh: [{ mob: "zombie", chance: 1, hostile: true, loaded: 1 }] };
+  assert.equal((await runStep({ skill: "get_items", items: [{ item: "beef", count: 1 }] }, contextFor(runtime))).status, "done");
+  const refused = await runStep({ skill: "get_items", items: [{ item: "rotten_flesh", count: 1 }] }, contextFor(runtime));
+  assert.match(refused.status === "failed" ? refused.detail : "", /no mob to hunt here for rotten_flesh: zombie:/u);
+  assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), ["mooshroom"]);
+});
+
+test("the model's hunt appends other sources after an outmatched refusal", async () => {
+  const runtime = new FakeRuntime();
+  runtime.mobDrops = { cod: [{ mob: "dolphin", chance: 1, hostile: false, loaded: 1 }] };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_OUTMATCHED] Refused before approaching." };
+  assert.deepEqual(await runStep({ skill: "hunt", mob: "guardian", drop: "cod", count: 1 }, contextFor(runtime)), {
+    status: "failed", detail: "[HUNT_OUTMATCHED] Refused before approaching. (hunted guardian for cod; other sources: dolphin: 1 loaded)",
+  });
+});
+
+test("an unreadable hunt assessment preserves the failure and honors cancellation", async () => {
+  for (const abort of [false, true]) {
+    const runtime = new FakeRuntime();
+    const controller = new AbortController();
+    runtime.failNext.collect_mob_drop = { error: "[HUNT_OUTMATCHED] Refused before approaching." };
+    runtime.mobSources = async () => {
+      if (abort) controller.abort();
+      throw new Error("view_block_drops unavailable");
+    };
+    const result = await runStep({ skill: "hunt", mob: "guardian", drop: "cod", count: 1 }, contextFor(runtime, { signal: controller.signal }));
+    assert.deepEqual(result, abort ? { status: "stopped" } : { status: "failed", detail: "[HUNT_OUTMATCHED] Refused before approaching." });
+    assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), ["guardian"]);
+  }
 });
 
 test("a pickaxe lost twice in one get_items is remade twice and the collect goes on; the third loss stops with the reason", async () => {
