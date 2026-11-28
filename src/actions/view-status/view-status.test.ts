@@ -13,6 +13,18 @@ import { createFakeBot, type FakeBotOptions } from "../../test-support/fake-bot/
 import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
 
+test("status action forwards changing source evidence without inventory changes", async (t) => {
+  const { bot } = createFakeBot({ carried: { wooden_pickaxe: 1, stick: 2 } });
+  let stone = "cobblestone";
+  const seen = (item: string) => ({ count: item === stone ? 10 : 0, nearest: item === stone ? 1 : null });
+  const action = createViewStatusAction(bot, temporaryBotData({ botId: bot.username, closeAfter: t }), idleActivity, undefined, undefined, undefined, seen);
+  for (const expected of ["cobblestone", "cobbled_deepslate"]) {
+    stone = expected;
+    const result = viewStatusResultSchema.parse(await action.execute({}, {}));
+    assert.ok(result.situation.toolUpgrade?.ingredients.includes(expected));
+  }
+});
+
 test("status reads current floored cave feet, preserving unknown and the 512-read budget", async (t) => {
   const cases: { name: string; options: FakeBotOptions; roof?: number; want: boolean | null }[] = [
     { name: "cave at negative fractional feet", options: { position: { x: -0.2, y: 64.9, z: 0.8 }, cells: { "-1,70,0": "stone" } }, want: true },

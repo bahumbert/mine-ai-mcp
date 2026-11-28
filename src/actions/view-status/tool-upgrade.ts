@@ -6,6 +6,8 @@ import { toolClassOf } from "../view-blocks/view-blocks.js";
 import { familyIndexOf, familyMembers, type FamilyIndex, type ItemFamily } from "../../world/item-families.js";
 import { snapshotTools, type ToolSnapshotEntry } from "../../world/tool-tiers.js";
 import { serverTagsOf } from "../../world/server-tags.js";
+import type { SeenSource } from "../../runtime/frontier.js";
+import { planCraftingFromInventory } from "../../utils/craft-plan.js";
 
 export interface ToolUpgrade { class: string; item: string; next: string; ingredients: string[]; tier: "lags" | "same" | "unknown"; harvestGain: number }
 type Recipes = (name: string) => PrismarineRecipe[];
@@ -16,7 +18,7 @@ export function compareUpgradePriority(a: Priority, b: Priority): number {
   return b.gap - a.gap || b.gain - a.gain || (a.gap ? 0 : b.durability - a.durability) || a.id - b.id;
 }
 const require = createRequire(import.meta.url);
-const memo = new WeakMap<Bot, { key: string; result: ToolUpgrade | null }>();
+const memo = new WeakMap<Bot, { key: string; selection: Omit<ToolUpgrade, "ingredients"> | null; result: ToolUpgrade | null }>();
 const inputs = (recipe: PrismarineRecipe) => new Set(recipe.delta.filter((item) => item.count < 0).map((item) => item.id));
 const intersects = (a: Set<number>, b: Set<number>) => [...a].some((id) => b.has(id));
 
@@ -34,12 +36,12 @@ function candidate(bot: Bot, index: FamilyIndex, entry: ToolSnapshotEntry, recip
 }
 
 /** The selection prefers a lagging class, then the most useful next tier. */
-export function toolUpgrade(bot: Bot): ToolUpgrade | null {
+export function toolUpgrade(bot: Bot, seen?: (item: string) => SeenSource): ToolUpgrade | null {
   const key = JSON.stringify([serverTagsOf(bot)?.revision ?? null, bot.heldItem?.slot ?? null,
     bot.inventory.slots.map((item) => item && [item.name, item.count, item.durabilityUsed])]);
   const cached = memo.get(bot);
-  if (cached?.key === key) return cached.result;
   const Recipe = (require("prismarine-recipe") as (registry: Bot["registry"]) => { Recipe: typeof PrismarineRecipe })(bot.registry).Recipe;
+  if (cached?.key === key) return projectIngredients(bot, cached, Recipe, seen);
   const recipeCache = new Map<string, PrismarineRecipe[]>();
   const recipes: Recipes = (name) => {
     if (!recipeCache.has(name)) {
@@ -78,9 +80,22 @@ export function toolUpgrade(bot: Bot): ToolUpgrade | null {
   const same = materials.length > 1 && materials.every((a, i) => materials.slice(i + 1).every((b) => intersects(a, b)));
   candidates.sort(compareUpgradePriority);
   const chosen = candidates[0];
-  const result: ToolUpgrade | null = chosen ? { class: chosen.family, item: chosen.entry.item!, next: chosen.next,
-    ingredients: [...inputs(recipes(chosen.next)[0]!)].flatMap((id) => bot.registry.items[id]?.name ?? []),
+  const selection: Omit<ToolUpgrade, "ingredients"> | null = chosen ? { class: chosen.family, item: chosen.entry.item!, next: chosen.next,
     tier: chosen.gap ? "lags" : same ? "same" : "unknown", harvestGain: chosen.gain } : null;
-  memo.set(bot, { key, result });
-  return result;
+  const entry: NonNullable<ReturnType<typeof memo.get>> = { key, selection, result: null };
+  memo.set(bot, entry);
+  return projectIngredients(bot, entry, Recipe, seen);
+}
+
+/** Project the current planner choice independently of the inventory-derived tier memo. */
+function projectIngredients(bot: Bot, entry: NonNullable<ReturnType<typeof memo.get>>, Recipe: typeof PrismarineRecipe, seen?: (item: string) => SeenSource): ToolUpgrade | null {
+  const selection = entry.selection;
+  if (!selection) return null;
+  const id = bot.registry.itemsByName[selection.next]!.id;
+  const plan = planCraftingFromInventory(bot, [{ id, name: selection.next, count: 1 }], { seen, recipes: (item) => Recipe.find(item, null) });
+  if (plan.kind !== "ready" && plan.kind !== "missing_materials") return null;
+  const step = plan.plan.steps.find((item) => item.item === selection.next);
+  if (!step) return null;
+  const ingredients = [...new Set(step.ingredients.map((item) => item.item))];
+  return entry.result = { ...selection, ingredients };
 }

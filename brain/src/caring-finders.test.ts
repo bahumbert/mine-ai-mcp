@@ -27,6 +27,14 @@ test("tool upgrades require a home and describe each tier", () => {
     const inventory = [...base.snapshot.inventory, ...(tier === "unknown" ? [] : [{ name: tier === "same" ? "stone_axe" : "iron_axe", count: 1, families: ["axe"] }])];
     assert.deepEqual(need({ ...base, ownHome: true, snapshot: { ...base.snapshot, inventory, toolUpgrade: { ...upgrade, tier } } }, "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.55, basic: false, item: "iron_pickaxe", text }]);
   }
+  for (const material of ["cobblestone", "cobbled_deepslate"]) {
+    const toolUpgrade = { class: "pickaxe", item: "wooden_pickaxe", next: "stone_pickaxe", ingredients: [material, "stick"], harvestGain: 75, tier: "unknown" as const };
+    const base = facts({ ...snapshotWith([{ name: "wooden_pickaxe", count: 1, families: ["pickaxe"] }]), toolUpgrade });
+    assert.deepEqual(need(base, "tool_upgrade"), []);
+    const result = need({ ...base, ownHome: true }, "tool_upgrade")[0];
+    assert.equal(result?.item, "stone_pickaxe");
+    assert.ok(result?.text.includes(material));
+  }
 });
 
 test("bare hands favour home and defer tools until an own home", () => {

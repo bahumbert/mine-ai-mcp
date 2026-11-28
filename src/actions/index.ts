@@ -151,7 +151,7 @@ export function createActions(
     createViewSmeltingRecipesAction(bot),
     createViewBlockDropsAction(bot, botData, () => combat.policy.effective.combat.fight_margin),
     createViewFrontierAction(botData, () => snapshotBotStatus(bot)),
-    createViewStatusAction(bot, botData, observeStatusActivity, () => navigation.coverExit(), () => combat.policy.effective.combat.fight_margin, combatContext),
+    createViewStatusAction(bot, botData, observeStatusActivity, () => navigation.coverExit(), () => combat.policy.effective.combat.fight_margin, combatContext, seen),
   ];
   if (options.debugExecuteJavaScript) {
     actions.push(createDebugSetPathfinderTelemetryAction(navigation), createDebugExecuteJavaScriptAction(bot));

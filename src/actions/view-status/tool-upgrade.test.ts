@@ -3,6 +3,39 @@ import test from "node:test";
 import { createFakeBot, itemOf } from "../../test-support/fake-bot/index.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { compareUpgradePriority, toolUpgrade } from "./tool-upgrade.js";
+import { createRequire } from "node:module";
+import type { Recipe as PrismarineRecipe } from "prismarine-recipe";
+import { viewCraftingRequirements } from "../view-crafting-requirements/view-crafting-requirements.js";
+
+test("upgrade ingredients follow the crafting plan as source evidence changes", async () => {
+  let Recipe: typeof PrismarineRecipe;
+  const { bot } = createFakeBot({ carried: { wooden_pickaxe: 1, stick: 2 }, overrides: {
+    recipesAll: (id, metadata, table) => Recipe.find(id, metadata).filter((recipe) => !recipe.requiresTable || Boolean(table)),
+  } });
+  const id = bot.registry.itemsByName.stone_pickaxe!.id;
+  const original = bot.registry;
+  try {
+    for (const reverse of [false, true]) {
+      bot.registry = Object.assign(Object.create(Object.getPrototypeOf(original)), original, {
+        recipes: { ...original.recipes, [id]: reverse ? [...original.recipes[id]!].reverse() : [...original.recipes[id]!] },
+      });
+      Recipe = (createRequire(import.meta.url)("prismarine-recipe") as (registry: typeof bot.registry) => { Recipe: typeof PrismarineRecipe })(bot.registry).Recipe;
+      let stone = "cobblestone";
+      const seen = (item: string) => ({ count: item === stone ? 10 : 0, nearest: item === stone ? 1 : null });
+      for (const expected of ["cobblestone", "cobbled_deepslate"] as const) {
+        stone = expected;
+        const readout = toolUpgrade(bot, seen);
+        const result = await viewCraftingRequirements(bot, { items: [{ itemName: "stone_pickaxe", count: 1 }] }, {}, seen);
+        const ingredients = result.requirements.plan?.steps.find((step) => step.item === "stone_pickaxe")?.ingredients.map(({ item }) => item);
+        assert.deepEqual(new Set(readout?.ingredients), new Set([expected, "stick"]));
+        assert.deepEqual(new Set(readout?.ingredients), new Set(ingredients));
+      }
+    }
+  } finally {
+    bot.registry = original;
+    createRequire(import.meta.url)("prismarine-recipe")(original);
+  }
+});
 
 test("tool upgrades follow carried tiers and registry harvest capability", () => {
   const rows = [
@@ -42,9 +75,10 @@ test("ties use registry durability and id, while absent upgrades return null", (
 test("inventory changes invalidate the memo", () => {
   const { bot } = createFakeBot({ carried: { stone_pickaxe: 1 } });
   const first = toolUpgrade(bot);
-  assert.strictEqual(toolUpgrade(bot), first);
+  assert.equal(first?.tier, "unknown");
   bot.inventory.updateSlot(10, itemOf(bot.registry, "iron_axe"));
-  assert.notStrictEqual(toolUpgrade(bot), first);
+  assert.equal(toolUpgrade(bot)?.tier, "lags");
+  assert.equal(toolUpgrade(bot)?.next, "iron_pickaxe");
 });
 
 test("equal tier and harvest gain prefer durability, then registry id", () => {

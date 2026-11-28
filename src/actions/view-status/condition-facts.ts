@@ -4,6 +4,7 @@
  * armour families come from `tool-tiers.ts`, the slot of a piece from `inferEquipmentDestination`, bow and arrow from the item families.
  */
 import type { Bot } from "mineflayer";
+import type { SeenSource } from "../../runtime/frontier.js";
 import { respawnPoint, wornArmour } from "../../runtime/respawn-point.js";
 import { combatReadout } from "../../survival/weapons/equipment.js";
 import { armourPoints } from "../../world/armour-points.js";
@@ -29,7 +30,7 @@ export type ConditionFacts = Pick<LiveSituation, "armourWorn" | "armourCarried" 
   readonly vitals: Pick<LiveSituation["vitals"], "armour" | "armourToughness">;
 };
 
-export function observeConditionFacts(bot: Bot): ConditionFacts {
+export function observeConditionFacts(bot: Bot, seen?: (item: string) => SeenSource): ConditionFacts {
   const points = armourPoints(bot);
   const worn = wornArmour(bot);
   const wornBySlot: Record<ArmourSlot, string | null> = { head: worn.head, torso: worn.chest, legs: worn.legs, feet: worn.feet };
@@ -40,7 +41,7 @@ export function observeConditionFacts(bot: Bot): ConditionFacts {
     armourCarried: carriedArmour(bot),
     gearBetter: gearBetterThanWorn(bot),
     gearCraftable: gearCraftable(bot),
-    toolUpgrade: toolUpgrade(bot),
+    toolUpgrade: toolUpgrade(bot, seen),
     light: observeLight(bot),
     combat: { ...combatReadout(bot), exposure: gearExposure(bot).exposure, rangedItems: rangedItems(bot) },
     respawn: spawn && {
