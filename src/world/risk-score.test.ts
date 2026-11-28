@@ -20,19 +20,16 @@ test("cave and night curves interpolate the approved anchors and reference expos
     [0.89, [0.90, 0.75, 0.50], [0.72, 0.60, 0.40]],
     [0.945, [0.925, 0.825, 0.675], [0.74, 0.66, 0.54]],
     [1, [0.95, 0.90, 0.85], [0.76, 0.72, 0.68]],
-    [0.98, [0.940909091, 0.872727273, 0.786363636], [0.752727273, 0.698181818, 0.629090909]],
+    [0.98, [0.940909090909, 0.872727272727, 0.786363636364], [0.752727272727, 0.698181818182, 0.629090909091]],
     [0.62, [0.6625, 0.3625, 0.096875], [0.53, 0.29, 0.0775]],
     [0.63, [0.66875, 0.36875, 0.1015625], [0.535, 0.295, 0.08125]],
     [0.53, [0.60625, 0.30625, 0.0546875], [0.485, 0.245, 0.04375]],
   ] as const;
   for (const [exposure, caves, nights] of rows) for (const [i, boldness] of BOLDNESS.entries()) {
     const cave = cautionChance(boldness, exposure);
-    assert.equal(cave, caves[i]!, `${boldness} cave ${exposure}`);
-    assert.equal(nightCautionChance(boldness, exposure), nights[i]!, `${boldness} night ${exposure}`);
-    assert.ok(Math.abs(nightCautionChance(boldness, exposure) - cave * 0.8) <= 5e-10);
-    assert.equal(nights[i]! < nightCautionChance(boldness, exposure), false, "a draw equal to the approved night chance is off");
-    if (nights[i]! > 0) assert.equal(nights[i]! - 1e-9 < nightCautionChance(boldness, exposure), true);
-    assert.equal(nights[i]! + 1e-9 < nightCautionChance(boldness, exposure), false);
+    assert.ok(Math.abs(cave - caves[i]!) < 1e-10, `${boldness} cave ${exposure}`);
+    assert.ok(Math.abs(nightCautionChance(boldness, exposure) - nights[i]!) < 1e-10, `${boldness} night ${exposure}`);
+    assert.equal(nightCautionChance(boldness, exposure), cave * 0.8);
   }
   assert.ok(Math.abs(nightCautionChance("cautious", 0.24) - 0.12) < 1e-12);
   assert.ok(Math.abs(cautionChance("cautious", 0.24 * 0.8) - 0.006) < 1e-12);
@@ -46,7 +43,7 @@ test("curve boundaries, input normalization and danger preserve ordering", () =>
       const above = cautionChance(boldness, anchor + 1e-8);
       assert.ok(below <= at && at <= above);
       assert.ok(above - below < 1e-6);
-      for (const e of [anchor - 1e-8, anchor, anchor + 1e-8]) assert.ok(Math.abs(nightCautionChance(boldness, e) - cautionChance(boldness, e) * 0.8) <= 5e-10);
+      for (const e of [anchor - 1e-8, anchor, anchor + 1e-8]) assert.equal(nightCautionChance(boldness, e), cautionChance(boldness, e) * 0.8);
     }
     for (const invalid of [NaN, Infinity, -Infinity]) {
       assert.equal(cautionChance(boldness, invalid), cautionChance(boldness, 1));
@@ -54,7 +51,7 @@ test("curve boundaries, input normalization and danger preserve ordering", () =>
       assert.equal(cautionChance(boldness, 0.52, invalid), cautionChance(boldness, 0.52, 1));
     }
     for (const e of [-1, 0, 1, 2]) {
-      assert.ok(Math.abs(nightCautionChance(boldness, e) - cautionChance(boldness, e) * 0.8) <= 5e-10);
+      assert.equal(nightCautionChance(boldness, e), cautionChance(boldness, e) * 0.8);
       assert.equal(cautionChance(boldness, e), cautionChance(boldness, e, 1));
     }
     assert.equal(cautionChance(boldness, -1, -1), 0);

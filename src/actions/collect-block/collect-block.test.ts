@@ -785,7 +785,7 @@ for (const ticksPerSecond of [20, 10]) {
       assert.deepEqual(caves.runs.map((receipt) => [receipt.exposure, receipt.brokeCave, receipt.brokeOpen]), [[1, 1, 0], [0.96, 0, 1]]);
       assert.equal(caves.runs[0]!.effectiveCaution, 1);
       assert.equal(caves.runs[1]!.effectiveCaution, 0);
-      assert.deepEqual(caves.runs.map((receipt) => [receipt.risk?.chance, receipt.risk?.draw]), [[0.9, 0], [0.845454545, 0.99]]);
+      assert.deepEqual(caves.runs.map((receipt) => [receipt.risk?.chance, receipt.risk?.draw]), [[0.9, 0], [0.8454545454545455, 0.99]]);
       assert.equal(draws, 2);
       assert.ok(Math.abs(costs[0]! - 64) < 1e-9);
       assert.equal(costs[1], 0);

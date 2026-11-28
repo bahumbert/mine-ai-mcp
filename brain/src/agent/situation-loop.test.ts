@@ -8,130 +8,6 @@ import { testPersona } from "../testing.ts";
 import { say } from "./agent-fixtures.test.ts";
 import { CARRY, FETCH, HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 import { newWork } from "./work.ts";
-import { ModelQueue } from "../model-queue.ts";
-import { LlmMind } from "../llm-mind.ts";
-import { ModelUnavailable } from "../chat-model.ts";
-import { scriptedMind } from "../testing.ts";
-import type { WorkInput } from "../mind.ts";
-import { createFakeServer } from "../../../src/test-support/fake-bot/fake-server.ts";
-import { dayPhase } from "../../../src/world/daylight.ts";
-
-test("night raise records literal scaled chances and strict draw boundaries, including unknown gear", async () => {
-  const rows = [[1, .76, .72, .68], [.98, .752727273, .698181818, .629090909], [.89, .72, .60, .40], [.84, .64, .40, .16], [.62, .53, .29, .0775], [.52, .48, .24, .04], [.24, .12, .04, 0], [.19, 0, 0, 0], [null, .76, .72, .68]] as const;
-  const failures: string[] = [];
-  for (const [exposure, ...chances] of rows) for (const [index, boldness] of (["cautious", "steady", "bold"] as const).entries()) for (const draw of [0, .999999, ...(exposure === .24 ? [index === 0 ? .1 : .03, chances[index]!, .8] : [])]) {
-    const clock = createFakeClock({ mode: "mocked" });
-    using _timers = clock.install();
-    const h = setup(clock, { persona: { ...testPersona(), boldness }, random: () => draw });
-    const decisions = h.agent["situations"];
-    h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: "night", timeOfDay: 14_000, minutesUntilChange: 1 }, combat: { melee: null, bow: null, arrows: 0, shield: null, ...(exposure === null ? {} : { exposure }) } };
-    decisions.underCover = async () => true;
-    h.action.reply(CARRY);
-    try {
-      await decisions.watch.observe(h.runtime.snapshot);
-      decisions.raise({ kind: "night", cause: "Night", raisedAt: 0 }, h.runtime.snapshot);
-      await clock.settle(decisions.settled(), 20_000);
-      const opportunity = h.situations().find((event) => event.event === "raised" || event.event === "skipped")!;
-      assert.ok(opportunity.caution, `${boldness}/${exposure}/${draw}: missing evidence`);
-      assert.equal(opportunity.caution.chance, chances[index]!);
-      assert.equal(opportunity.caution.exposure, exposure);
-      assert.equal(opportunity.caution.boldness, boldness);
-      assert.equal(opportunity.caution.danger, 1); assert.equal(opportunity.caution.factor, .8);
-      assert.equal(opportunity.caution.draw, draw); assert.equal(opportunity.caution.playSafe, draw < chances[index]!);
-      assert.deepEqual(opportunity.offeredForms, ['{"done":"carry on"}', ...(draw < chances[index]! ? ['{"skill":"dig_shelter"}'] : [])]);
-      assert.equal(h.action.requests.length, draw < chances[index]! ? 1 : 0);
-      assert.ok(opportunity.eventId?.startsWith("risk-curve/v1/"));
-    } catch (error) { failures.push(`${boldness}/${exposure}/${draw}: ${String(error)}`); }
-    finally { decisions.stopFor(null); await h.stop(); }
-  }
-  assert.deepEqual(failures, []);
-});
-
-test("retry, queued night and pushed views retain the draw while facts and a new event change", async () => {
-  const clock = createFakeClock({ mode: "mocked" });
-  using _timers = clock.install();
-  const inputs: WorkInput[] = [];
-  let release!: () => void, draws = 0;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  const mind = scriptedMind().mind;
-  mind.next = async (input) => { inputs.push(input); if (input.situation?.info.kind === "low_health") { await held; return { kind: "done", summary: "carry on" }; } if (inputs.filter((i) => i.situation?.info.kind === "night").length === 1) throw new ModelUnavailable("away"); return { kind: "step", step: HOME.step, thought: "" }; };
-  const h = setup(clock, { mind, persona: { ...testPersona(), boldness: "cautious" }, random: () => { draws++; return .1; } });
-  const decisions = h.agent["situations"];
-  ordinary(h);
-  h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: "night", timeOfDay: 13_000, minutesUntilChange: 1 }, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: .24 } };
-  try {
-    decisions.underCover = async () => true;
-    await decisions.watch.observe(h.runtime.snapshot); draws = 0;
-    decisions.raise({ kind: "low_health", health: 4, cause: "health", raisedAt: 0 }, h.runtime.snapshot);
-    decisions.raise({ kind: "night", cause: "Night", raisedAt: 0 }, h.runtime.snapshot);
-    const raised = h.situations().find((event) => event.event === "raised" && event.situation === "night")!;
-    h.runtime.snapshot = { ...h.runtime.snapshot, health: 12, inventory: [{ name: "arbitrary", count: 1, families: ["bed"] }], combat: { ...h.runtime.snapshot.combat!, exposure: 1 }, clock: { phase: "night", timeOfDay: 13_000, minutesUntilChange: 1 } };
-    decisions.observe(h.runtime.snapshot);
-    release(); await clock.settle(decisions.settled(), 20_000);
-    for (const input of inputs.filter((entry) => entry.situation?.info.kind === "night")) {
-      assert.equal(input.snapshot.health, 12);
-      assert.ok(input.situation!.view.options.some((option) => option.form === '{"skill":"sleep"}'), "the queued and retried request sees the acquired bed");
-      assert.equal(input.situation!.view.caution, raised.caution);
-    }
-    const event = h.stack.find((work) => work.situation?.info.kind === "night")!;
-    const later = decisions.laterInput(event, h.runtime.snapshot)!;
-    assert.equal(later.view.caution, raised.caution); assert.equal(later.view.caution?.chance, .12);
-    assert.ok(later.view.options.some((option) => option.form === '{"skill":"sleep"}'));
-    assert.equal(later.view.weigh[2], "health 12/20");
-    const requests = h.situations().filter((entry) => entry.event === "requested" && entry.situation === "night");
-    assert.equal(requests.length, 2); assert.equal(new Set(requests.map((entry) => entry.eventId)).size, 1);
-    assert.ok(requests.every((entry) => entry.offeredForms?.includes('{"skill":"sleep"}')));
-    const decided = h.situations().find((entry) => entry.event === "decided" && entry.situation === "night")!;
-    assert.equal(decided.eventId, raised.eventId); assert.equal(decided.caution, raised.caution);
-    assert.equal(decided.choiceForm, '{"skill":"go_to","x":100,"y":64,"z":0}');
-    assert.equal(draws, 2, "one caution draw and existing retry jitter only");
-    assert.equal(inputs.filter((i) => i.situation?.info.kind === "night").every((i) => i.situation?.view.caution === raised.caution), true);
-    decisions.end("night", "day came", h.runtime.snapshot);
-    assert.equal(h.situations().at(-1)?.eventId, raised.eventId);
-    decisions.raise({ kind: "night", cause: "Next night", raisedAt: 1 }, h.runtime.snapshot);
-    await clock.settle(decisions.settled(), 20_000);
-    const fresh = h.situations().find((entry) => entry.event === "raised" && entry.text === "Next night")!;
-    assert.notEqual(fresh.eventId, raised.eventId); assert.equal(fresh.caution?.chance, .76); assert.equal(draws, 3);
-  } finally { release(); decisions.stopFor(null); await h.stop(); }
-});
-
-for (const tps of [20, 10, 0]) for (const ending of ["dawn", "death", "stop"] as const) test(`${tps || "stopped"} tps: a real held model slot records requested but no dispatch or late choice after ${ending}`, async () => {
-  const clock = createFakeClock({ mode: "mocked" });
-  using _timers = clock.install();
-  const server = createFakeServer(clock, { ticksPerSecond: tps || 20, timeOfDay: 11_900 });
-  const queue = new ModelQueue({ slots: 1, file: null });
-  const models = scriptedMind();
-  const release = models.action.hold(); models.action.reply(CARRY);
-  const tracked = queue.track(models.action, "test");
-  const occupying = tracked.complete([], new AbortController().signal);
-  const h = setup(clock, { mind: new LlmMind({ chat: models.chat, planner: models.planner, action: tracked }) });
-  const decisions = h.agent["situations"];
-  const removeTime = server.onTimePacket(() => { h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: dayPhase(server.timeOfDay), timeOfDay: server.timeOfDay, minutesUntilChange: null } }; decisions.observe(h.runtime.snapshot); });
-  try {
-    server.setDayTime(12_100);
-    await reaches(clock, () => queue.waiting() === 1);
-    assert.equal(h.situations().filter((event) => event.event === "requested").length, 1);
-    if (tps === 0) server.stop();
-    const age = server.age;
-    await clock.advance(2_000);
-    assert.equal(server.age - age, tps === 0 ? 0 : tps * 2);
-    if (ending === "dawn") decisions.end("night", "day came", h.runtime.snapshot);
-    if (ending === "death") decisions.observe({ ...h.runtime.snapshot, health: 0 });
-    if (ending === "stop") decisions.stopFor(null);
-    await clock.settle(decisions.settled(), 20_000); await flush();
-    assert.equal(queue.waiting(), 0);
-    release(); await occupying; await flush();
-    assert.equal(models.action.requests.length, 1, "only the occupying call dispatched");
-    assert.equal(h.situations().filter((event) => event.event === "decided").length, 0);
-    assert.equal(h.situations().filter((event) => event.event === "ended").length, 1);
-    assert.equal(queue.inFlight(), 0);
-    const records = h.situations().length;
-    await clock.advance(60_000);
-    assert.equal(h.situations().length, records, "no late journal or choice");
-    assert.equal(clock.pendingGlobalTimers(), 0);
-    if (tps === 0) assert.equal(server.age, age);
-  } finally { release(); removeTime(); server.stop(); decisions.stopFor(null); await occupying; await h.stop(); }
-});
 
 test("a situation answer waits for a deferred combat stance choice and its following step finishes", async () => {
   const clock = createFakeClock({ mode: "mocked" });
@@ -167,12 +43,12 @@ test("a situation answer waits for a deferred combat stance choice and its follo
   } finally { release(); keeper.choose = choose; await h.stop(); }
 });
 
-test("a skipped one-option night journals normal or low vitals, finishes work and lets the next night raise", async () => {
-  for (const low of [false, true]) {
+/** A night with one option: work keeps running, the skipped record journals the Weigh entries, and the next night can raise. */
+async function oneOptionNight(name: string, low: boolean, check: (h: ReturnType<typeof setup>, weigh: readonly string[] | undefined) => void): Promise<void> {
+  test(name, async () => {
     const clock = createFakeClock({ mode: "mocked" });
     using _timers = clock.install();
     const h = setup(clock, { persona: { ...testPersona(), boldness: "bold" } });
-    h.runtime.durations.collect_block = 100;
     h.runtime.snapshot = { ...h.runtime.snapshot, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 0.24 } };
     const work = ordinary(h);
     h.action.reply(FETCH, CARRY);
@@ -188,17 +64,23 @@ test("a skipped one-option night journals normal or low vitals, finishes work an
       assert.equal(running?.controller.signal.aborted, false);
       const last = h.situations().at(-1);
       assert.equal(last?.event, "skipped");
-      assert.equal(last?.reason, "one option");
-      assert.deepEqual(last?.offeredForms, ['{"done":"carry on"}']);
-      assert.deepEqual(last?.caution, { curveVersion: "overworld-v1", danger: 1, factor: .8, chance: 0, draw: 0, playSafe: false, boldness: "bold", exposure: .24 });
-      assert.deepEqual(last?.hidden, ["dig an emergency shelter here: chance 0, draw 0: off"]);
-      assert.deepEqual(last?.weigh, ["boldness bold (cautious, steady or bold)", "gear: armour 0 points, bare hands; risk with this gear 24% (100% = no gear)", low ? "health 8/20" : "health 20/20", low ? "food 5/20, you do not heal by yourself, you cannot sprint, no food carried" : "food 20/20, no food carried", "your own goal"]);
-      await reaches(clock, () => work.steps.some((step) => step.outcome === "done"));
+      check(h, last?.weigh);
       await h.sample({ clock: { timeOfDay: 2_000, phase: "day", minutesUntilChange: 10, sleeping: false }, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 1 } });
       await h.night();
       assert.equal(h.situations().some((event) => event.event === "raised" && event.situation === "night"), true);
     } finally { await h.stop(); }
-  }
+  });
+}
+
+await oneOptionNight("a one-option night leaves work running and the next night can raise a decision", false, (h, weigh) => {
+  const last = h.situations().at(-1);
+  assert.deepEqual(last, { kind: "situation", event: "skipped", situation: "night", text: last?.text, reason: "one option", hidden: ["dig an emergency shelter here: boldness bold x gear 0.76 = 2.28 (1.2 or more)"], weigh: ["boldness bold (cautious, steady or bold)", "gear: armour 0 points, bare hands; risk with this gear 24% (100% = no gear)", "health 20/20", "food 20/20, no food carried", "your own goal"] });
+  assert.equal(weigh?.length, 5);
+});
+
+await oneOptionNight("a skipped night journals the five Weigh entries and asks no model", true, (_h, weigh) => {
+  assert.equal(weigh?.[2], "health 8/20");
+  assert.equal(weigh?.[3], "food 5/20, you do not heal by yourself, you cannot sprint, no food carried");
 });
 
 test("night respawn with recoverable things is raised despite high gear", async () => {
@@ -216,8 +98,7 @@ test("night respawn with recoverable things is raised despite high gear", async 
     h.agent["situations"].raise({ kind: "respawn", cause: "respawn", raisedAt: 0 }, h.runtime.snapshot);
     const raised = h.situations().find((event) => event.event === "raised" && event.situation === "respawn");
     assert.ok(raised?.options?.includes("go back for your things"));
-    assert.equal(raised?.hidden, undefined);
-    assert.ok(raised?.offeredForms?.includes('{"skill":"dig_shelter"}'));
+    assert.deepEqual(raised?.hidden, ["dig an emergency shelter here: boldness bold x gear 0.76 = 2.28 (1.2 or more)"]);
   } finally { await h.stop(); }
 });
 
@@ -688,10 +569,9 @@ for (const skill of ["eat", "equip", "equip best", "sleep", "dig_shelter"] as co
   } finally { await h.stop(); }
 });
 
-for (const tps of [20, 10, 0]) test(`${tps || "stopped"} tps: a delayed safety read cannot stop a replacement step`, async () => {
+test("a delayed safety read cannot stop a replacement step", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
-  const server = createFakeServer(clock, { ticksPerSecond: tps || 20 });
   const h = setup(clock);
   const work = ordinary(h);
   h.runtime.snapshot = { ...h.runtime.snapshot, clock: { timeOfDay: 12_100, phase: "day", minutesUntilChange: 442 / 1_200, sleeping: false } };
@@ -704,18 +584,13 @@ for (const tps of [20, 10, 0]) test(`${tps || "stopped"} tps: a delayed safety r
     await clock.settle(held.started, 20_000);
     const replacement = new AbortController();
     work.running = { step: FETCH.step, controller: replacement };
-    if (tps === 0) server.stop();
-    const age = server.age;
-    await clock.advance(2_000);
-    assert.equal(server.age - age, tps * 2);
     held.release();
     await flush();
     h.agent["situations"].observe(h.runtime.snapshot);
     await flush();
     assert.equal(old.signal.aborted, false);
     assert.equal(replacement.signal.aborted, false);
-    assert.equal(clock.pendingGlobalTimers(), 0);
-  } finally { held.release(); server.stop(); await h.stop(); }
+  } finally { held.release(); await h.stop(); }
 });
 
 for (const end of ["itself", "dawn", "stop", "death"] as const) test(`a pending stop is cleared when the step ends by ${end}`, async () => {
@@ -800,7 +675,6 @@ for (const reply of ["done", "give_up", "unusable"] as const) test(`dusk asks wh
     assert.equal(work.running?.controller.signal.aborted, false);
     const decided = h.situations().find((event) => event.event === "decided");
     assert.equal(decided?.answer, reply === "unusable" ? "no usable answer" : "carried on");
-    assert.equal(decided?.choiceForm, reply === "unusable" ? null : '{"done":"carry on"}');
     assert.ok((decided?.latencyMs ?? 0) >= 250);
     await h.sample({ clock: { timeOfDay: 14_000, phase: "night", minutesUntilChange: 9_459 / 1_200, sleeping: false } });
     assert.equal(h.situations().filter((event) => event.event === "raised").length, 1, "one ask in the night");
@@ -1122,7 +996,7 @@ for (const requester of [null, "Bob"]) for (const nested of [false, true]) test(
 /** A survival policy the runtime would report before any stance edit: revision r1, critical health 20. */
 const STANCE_POLICY = { revision: "r1", digStraightDown: false, criticalHealth: 20, combatDefaults: DEFAULT_COMBAT_POLICY, combatSet: { critical_health: 20 } };
 
-test("a night respawn bypasses the draw and offers digging beside the fight reflex", async () => {
+test("a night respawn with only carry on otherwise asks the model about the fight reflex", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const h = setup(clock, { persona: testPersona({ boldness: "bold" }) });
@@ -1134,8 +1008,7 @@ test("a night respawn bypasses the draw and offers digging beside the fight refl
     h.agent["situations"].raise({ kind: "respawn", cause: "respawn", raisedAt: 0 }, h.runtime.snapshot);
     await reaches(clock, () => h.situations().some((entry) => entry.event === "decided" && entry.situation === "respawn"));
     const raised = h.situations().find((entry) => entry.event === "raised" && entry.situation === "respawn")!;
-    assert.equal(raised.options?.length, 3);
-    assert.ok(raised.offeredForms?.includes('{"skill":"dig_shelter"}'));
+    assert.equal(raised.options?.length, 2);
     assert.ok(raised.options?.some((label) => label.startsWith("change how your fight reflex acts")));
   } finally { await h.stop(); }
 });

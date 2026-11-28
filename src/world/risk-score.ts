@@ -24,9 +24,6 @@ const CAUTION_ANCHORS = [
   [1, 0.95, 0.90, 0.85],
 ] as const;
 
-/** Normalize curve probabilities so a draw at an approved decimal boundary is off (master 392432a1, 2026-11-28). */
-const roundChance = (chance: number): number => Math.round(chance * 1e9) / 1e9;
-
 /** Interpolate the gear exposure and place danger into a caution probability. */
 export function cautionChance(boldness: Boldness, exposure: number, danger: number = OVERWORLD_CAVE_DANGER): number {
   const safeExposure = Number.isFinite(exposure) ? Math.max(0, exposure) : 1;
@@ -40,7 +37,7 @@ export function cautionChance(boldness: Boldness, exposure: number, danger: numb
     const upper = CAUTION_ANCHORS[i]!;
     if (x <= upper[0]) {
       const chance = lower[column]! + (upper[column]! - lower[column]!) * (x - lower[0]) / (upper[0] - lower[0]);
-      return roundChance(Math.max(0, Math.min(1, chance)));
+      return Math.max(0, Math.min(1, chance));
     }
   }
   return CAUTION_ANCHORS[CAUTION_ANCHORS.length - 1]![column]!;
@@ -48,7 +45,7 @@ export function cautionChance(boldness: Boldness, exposure: number, danger: numb
 
 /** Surface night scales the cave probability without changing gear exposure. */
 export const nightCautionChance = (boldness: Boldness, exposure: number): number =>
-  roundChance(cautionChance(boldness, exposure) * NIGHT_FACTOR);
+  cautionChance(boldness, exposure) * NIGHT_FACTOR;
 
 /** The ordinal factor used by the night and cave risk calculations. */
 export const boldnessLevel = (boldness: Boldness): number => BOLDNESS.indexOf(boldness) + 1;
