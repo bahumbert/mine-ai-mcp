@@ -3,8 +3,8 @@ import { carriesFamily } from "./inventory-room.ts";
 import type { OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 
-export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "home" | "bed";
-export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean }
+export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "bed";
+export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean; readonly item?: string }
 export interface RangedSources { readonly bow: { readonly item: string; readonly ingredients: readonly string[] } | null; readonly arrow: { readonly item: string; readonly ingredients: readonly string[]; readonly droppedBy: readonly string[] } | null; readonly arrows: number }
 /** A bow with fewer arrows than this needs more (estimate). */
 export const ARROWS_LOW = 16;
@@ -37,7 +37,7 @@ export interface CaringFacts {
 }
 export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
-const URGENCY = { toolWear: 0.6, weaponNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, home: 0.75, upgradeBeforeHome: 0.3 } as const;
+const URGENCY = { toolWear: 0.6, weaponNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, upgradeBeforeHome: 0.3 } as const;
 
 /** The weapon's night terms: night, 3 minutes or less to night, or a hostile in sight (estimates). */
 function nightDanger(snapshot: BotSnapshot): boolean {
@@ -133,7 +133,18 @@ const bed: CaringFinder = (facts) => {
 };
 
 /** Finders in tie-break order. */
-export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, home, bed];
+/** Suggest the runtime's next tool tier once the bot has a home. */
+const toolUpgrade: CaringFinder = ({ snapshot, ownHome }) => {
+  const upgrade = snapshot.toolUpgrade;
+  if (!ownHome || !upgrade) return [];
+  const next = `a ${upgrade.next} (from ${upgrade.ingredients.join(", ")})`;
+  const text = upgrade.tier === "lags" ? `your ${upgrade.item} lags your other tools: ${next} would be better`
+    : upgrade.tier === "same" ? `your tools share a tier: ${next} harvests ${upgrade.harvestGain} more kinds of blocks than your ${upgrade.item}`
+    : `${next} would improve your ${upgrade.item}`;
+  return [{ kind: "tool_upgrade", urgency: URGENCY.toolUpgrade, basic: false, item: upgrade.next, text }];
+};
+
+export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, home, bed];
 
 /** Find all needs in tie-break order. */
 export function findCaringNeeds(facts: CaringFacts): CaringNeed[] {

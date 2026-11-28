@@ -29,7 +29,7 @@ const BASIC_WORDS: Partial<Record<CaringKind, string>> = { weapon: "a weapon", r
 /** Family vocabulary answering each need; worn tools and empty armour slots are narrowed from the snapshot. */
 export const ANSWERED_BY: Readonly<Record<CaringKind, readonly string[]>> = {
   weapon: WEAPON_FAMILIES, ranged: ["bow", "arrow"], tools: FIRST_TOOL_FAMILIES, food: ["food"],
-  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], tool_wear: [], home: [], gear_craftable: [],
+  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], tool_wear: [], home: [], gear_craftable: [], tool_upgrade: [],
 };
 
 /** The feeling about caring relative to neutral, with a finite fallback for zero neutral. */
@@ -91,6 +91,7 @@ export function caringAnswer(before: BotSnapshot, after: Pick<BotSnapshot, "inve
   const gearNames = new Set([
     ...(needs.some((need) => need.kind === "gear_craftable") ? gearCraftableNames(before, needs.some((need) => need.kind === "weapon")) : []),
     ...(needs.some((need) => need.kind === "armour_unworn") ? gearBetterNames(before) : []),
+    ...needs.flatMap((need) => need.kind === "tool_upgrade" && need.item !== undefined ? [need.item] : []),
   ]);
   return after.inventory.some((stack) => targets.has(stack.name) && (answersFamily(stack, families) || gearNames.has(stack.name)) && carried(after.inventory, stack.name) > carried(before.inventory, stack.name));
 }

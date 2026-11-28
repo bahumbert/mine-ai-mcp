@@ -568,6 +568,22 @@ test("a bot with its basics and a home has no caring in the draw", async (t) => 
   assert.equal(own.chances?.some((entry) => entry.activity === "caring"), false);
 });
 
+test("an own objective journals the named tool upgrade", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "place", place: { name: "home", detail: "home", own: true } })];
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "stone_pickaxe", count: 1, families: ["pickaxe"] }], toolUpgrade: { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], tier: "unknown", harvestGain: 12 } };
+  const { events, planner, stop } = clockedJournaledAgent(clock, runtime, { goal: "live well", skills: ["eat"] });
+  try {
+    planner.reply({ objective: "improve tools" });
+    await untilInSlices(clock, () => events.some((event) => event.kind === "objective" && event.event === "own"));
+    const own = events.find((event) => event.kind === "objective" && event.event === "own");
+    assert.ok(own?.kind === "objective");
+    assert.ok(own.caring?.some((need) => need.kind === "tool_upgrade" && need.item === "iron_pickaxe" && !need.shown));
+  } finally { await stop(); }
+});
+
 test("a failed house read still sends basic needs and logs the failure", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();

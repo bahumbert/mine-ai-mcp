@@ -66,9 +66,12 @@ test("the worst case of every tier fits its budget with the room still reserved"
 });
 
 test("reachable caring combinations fit the goal room with and without a stance", () => {
-  const equipped = { ...snapshotWith([{ name: "kit", count: 1, families: ["sword", "pickaxe", "axe"] }]), foods: [{ name: "meal", count: 4, points: 6, saturation: 1 }] };
+  const equipped = { ...snapshotWith([{ name: "stone_sword", count: 1, families: ["sword"] }, { name: "stone_pickaxe", count: 1, families: ["pickaxe"] }, { name: "stone_axe", count: 1, families: ["axe"] }]), foods: [{ name: "meal", count: 4, points: 6, saturation: 1 }] };
   const armour = { gearBetter: [{ slot: "head" as const, item: "iron_helmet", sourceSlot: 3 }] };
+  const toolUpgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], tier: "same" as const, harvestGain: 12 };
   const cases = [
+    ["bed upgrade", { ...equipped, toolUpgrade }, true, 1, ["bed", "tool_upgrade"]],
+    ["armour upgrade", { ...equipped, ...armour, toolUpgrade, inventory: [...equipped.inventory, { name: "bed", count: 1, families: ["bed"] }] }, true, 1, ["armour_unworn", "tool_upgrade"]],
     ["home armour", { ...equipped, ...armour }, false, 1, ["armour_unworn", "home", "bed"]],
     ["home gear", { ...equipped, gearCraftable: [{ slot: "head" as const, item: "iron_helmet", table: true }] }, false, 2, ["home", "bed", "gear_craftable"]],
     ["starving home", { ...equipped, food: 5, foods: [] }, false, 1, ["food", "home", "bed"]],

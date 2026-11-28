@@ -12,7 +12,7 @@ import { isLostSession } from "./runtime-errors.ts";
 import type { LastDeath } from "./last-death.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
 export { readStartupFights } from "./event-page.ts";
-import { snapshotOf, type BotPolicy, type NearbyMob } from "./status-snapshot.ts";
+import { snapshotOf, type BotPolicy, type NearbyMob, type ToolUpgradeSnapshot } from "./status-snapshot.ts";
 export type { NearbyMob } from "./status-snapshot.ts";
 import { positionSchema, viewStatusSchema } from "./status-schema.ts";
 import { mobSourceSchema, type MobSource } from "./gathering/mob-source.ts";
@@ -64,7 +64,7 @@ export interface CarriedFood {
 
 
 /** The slice of `view_status` the brain reasons about. */
-export interface BotSnapshot {
+export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly position: Position;
   /** The dimension she is in, as `view_status` names it (`overworld` or `minecraft:overworld`, `the_nether`...). */
   readonly dimension: string;

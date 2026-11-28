@@ -462,6 +462,9 @@ test("status rejects a non-string carried armour slot", async () => {
 });
 
 test("status carries gear readouts and rejects malformed entries", async () => {
+  const toolUpgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], tier: "unknown", harvestGain: 12 };
+  assert.deepEqual((await McpBotRuntime.over(statusClient({ toolUpgrade })).status()).toolUpgrade, toolUpgrade);
+  assert.equal("toolUpgrade" in await McpBotRuntime.over(statusClient({})).status(), false);
   const gearBetter = [{ slot: "torso", item: "iron_chestplate", sourceSlot: 12 }];
   const gearCraftable = [{ slot: "hand", item: "iron_sword", table: false }];
   const current = await McpBotRuntime.over(statusClient({ gearBetter, gearCraftable })).status();

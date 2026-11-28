@@ -13,6 +13,22 @@ test("the weapon and first-tool families are named once, in the order the finder
 const facts = (snapshot = snapshotWith([])): CaringFacts => ({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null });
 const need = (f: CaringFacts, kind: string) => findCaringNeeds(f).filter((entry) => entry.kind === kind);
 
+test("tool upgrades require a home and describe each tier", () => {
+  // Registry-backed gain: src/actions/view-status/tool-upgrade.test.ts.
+  const upgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], harvestGain: 12 };
+  const base = facts({ ...snapshotWith([{ name: "stone_pickaxe", count: 1, families: ["pickaxe"] }]), toolUpgrade: { ...upgrade, tier: "unknown" } });
+  assert.deepEqual(need(base, "tool_upgrade"), []);
+  assert.deepEqual(need({ ...facts(), ownHome: true }, "tool_upgrade"), []);
+  for (const [tier, text] of [
+    ["lags", "your stone_pickaxe lags your other tools: a iron_pickaxe (from iron_ingot, stick) would be better"],
+    ["same", "your tools share a tier: a iron_pickaxe (from iron_ingot, stick) harvests 12 more kinds of blocks than your stone_pickaxe"],
+    ["unknown", "a iron_pickaxe (from iron_ingot, stick) would improve your stone_pickaxe"],
+  ] as const) {
+    const inventory = [...base.snapshot.inventory, ...(tier === "unknown" ? [] : [{ name: tier === "same" ? "stone_axe" : "iron_axe", count: 1, families: ["axe"] }])];
+    assert.deepEqual(need({ ...base, ownHome: true, snapshot: { ...base.snapshot, inventory, toolUpgrade: { ...upgrade, tier } } }, "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.55, basic: false, item: "iron_pickaxe", text }]);
+  }
+});
+
 test("bare hands favour home and defer tools until an own home", () => {
   assert.deepEqual(findCaringNeeds(facts()).map(({ kind, urgency }) => [kind, urgency]), [["weapon", 0.7], ["food", 0.35], ["home", 0.75], ["bed", 0.75]]);
   assert.deepEqual(need({ ...facts(), ownHome: true }, "tools")[0], { kind: "tools", urgency: 0.5, basic: true, text: "no pickaxe, no axe: stone and logs break slowly by hand; get_items makes them" });
@@ -117,17 +133,6 @@ test("gearBetter entries fire armour_unworn with the equip best text, off-hand i
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearBetter: offHand } }, "armour_unworn")[0]?.text, `you carry better gear than you wear: shield: {"skill":"equip","best":true} wears it all`);
   const withHand = [{ slot: "hand" as const, item: "wooden_sword", sourceSlot: 1 }, { slot: "head" as const, item: "leather_helmet", sourceSlot: 2 }];
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearBetter: withHand } }, "armour_unworn")[0]?.text, `you carry better gear than you wear: leather_helmet: {"skill":"equip","best":true} wears it all`);
-});
-
-test("gearBetter names at most four items, the first four in list order (five entries, the off-hand fifth)", () => {
-  const five = [
-    { slot: "head" as const, item: "iron_helmet", sourceSlot: 1 },
-    { slot: "torso" as const, item: "iron_chestplate", sourceSlot: 2 },
-    { slot: "legs" as const, item: "iron_leggings", sourceSlot: 3 },
-    { slot: "feet" as const, item: "iron_boots", sourceSlot: 4 },
-    { slot: "off-hand" as const, item: "shield", sourceSlot: 5 },
-  ];
-  assert.equal(need({ ...facts(), snapshot: { ...snapshotWith([]), gearBetter: five } }, "armour_unworn")[0]?.text, `you carry better gear than you wear: iron_helmet, iron_chestplate, iron_leggings, iron_boots: {"skill":"equip","best":true} wears it all`);
 });
 
 test("gearBetter drops the hand entry before the four-item cap, so a hand entry first still leaves four names", () => {

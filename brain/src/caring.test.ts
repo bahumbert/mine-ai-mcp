@@ -43,6 +43,23 @@ const defaultPersona = testPersona();
 const persona = (prefs: Preferences | undefined, multipliers = defaultPersona.settings.feelingMultipliers) => ({ preferences: prefs, settings: { ...defaultPersona.settings, feelingMultipliers: multipliers } });
 const equipped = () => ({ ...snapshotWith([{ name: "kit", count: 1, families: ["sword", "pickaxe", "axe"] }]), foods: [{ name: "meal", count: 4, points: 6, saturation: 1 }] });
 
+test("upgrade selection and gains respect other needs and home", () => {
+  const toolUpgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], tier: "unknown" as const, harvestGain: 12 };
+  const before = { ...equipped(), inventory: [{ name: "stone_pickaxe", count: 1, families: ["pickaxe"] }, { name: "sword", count: 1, families: ["sword"] }], toolUpgrade };
+  const after = (name: string) => ({ inventory: [...before.inventory, { name, count: 1 }] });
+  assert.equal(caringAnswer(before, after("iron_pickaxe"), false, true, new Set(["iron_pickaxe"])), true);
+  assert.equal(caringAnswer(before, after("iron_pickaxe"), false, false, new Set(["iron_pickaxe"])), false);
+  assert.equal(caringAnswer(before, after("other"), false, true, new Set(["other"])), false);
+  const only = { ...before, inventory: [...before.inventory, { name: "bed", count: 1, families: ["bed"] }] };
+  assert.deepEqual(caringNeeds({ ...facts(only), ownHome: true }, 1).filter((n) => n.shown).map((n) => n.kind), ["tool_upgrade", "tools"]);
+  const crowded = { ...before, inventory: [...before.inventory, { name: "worn", count: 1, durability: { remaining: 1, maximum: 100 } }], gearCraftable: [{ slot: "head" as const, item: "helmet", table: false }] };
+  const needs = caringNeeds({ ...facts(crowded), ownHome: true }, 1);
+  assert.deepEqual(needs.filter((n) => n.shown).map((n) => n.kind), ["bed", "tool_wear"]);
+  assert.equal(needs.find((n) => n.kind === "tool_upgrade")?.shown, false);
+  const night = caringNeeds({ ...facts({ ...before, clock: { phase: "night", minutesUntilChange: 8 }, gearCraftable: [{ slot: "head", item: "helmet", table: false }] }), ownHome: true }, 1);
+  assert.deepEqual(night.filter((n) => n.shown).map((n) => n.kind), ["gear_craftable", "bed"]);
+});
+
 test("feelings and multiplier overrides produce finite weights including zero neutral", () => {
   const base = defaultPersona.settings.feelingMultipliers;
   for (const [prefs, expected] of [[preferences, 2], [{ ...preferences, loves: "building", likes: "caring", hates: "farming" }, 1.5], [{ ...preferences, loves: "building", dislikes: "caring", hates: "mining" }, 0.6], [{ ...preferences, loves: "building", hates: "caring" }, 0.3], [{ ...preferences, loves: "building", hates: "crafting" }, 1]] as const) {

@@ -25,6 +25,7 @@ export const viewStatusSchema = z.object({
       armourCarried: z.array(z.object({ item: z.string(), count: z.number(), slot: z.string().optional() })).nullable().optional(),
       gearBetter: z.array(z.strictObject({ slot: gearSlot, item: z.string(), sourceSlot: z.number().int().nullable() })).optional(),
       gearCraftable: z.array(z.strictObject({ slot: gearSlot, item: z.string(), table: z.boolean() })).optional(),
+      toolUpgrade: z.strictObject({ class: z.string(), item: z.string(), next: z.string(), ingredients: z.array(z.string()), tier: z.enum(["lags", "same", "unknown"]), harvestGain: z.number().int() }).nullable().optional(),
       light: z.object({ sky: z.number().nullable(), block: z.number().nullable(), openSkyAbove: z.number().nullable() }).nullable().optional(),
       combat: z.object({ melee: z.string().nullable(), bow: z.string().nullable(), arrows: z.number(), shield: z.string().nullable(), exposure: z.number().optional(), rangedItems: z.object({ bow: z.string().nullable(), arrow: z.string().nullable() }).optional() }).nullable().optional(),
       respawn: z.object({ kind: z.enum(["bed", "world_spawn", "last_wake"]), position: positionSchema, distance: z.number().nullable() }).nullable().optional(),

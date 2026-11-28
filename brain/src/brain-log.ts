@@ -80,7 +80,7 @@ export type BrainEvent =
     /** For its own objectives: the two activities drawn, and the chances of the likeliest five. */
     readonly drawn?: readonly Activity[];
     readonly chances?: readonly ActivityChance[];
-    readonly caring?: readonly { readonly kind: import("./caring.ts").CaringKind; readonly weighted: number; readonly shown: boolean }[];
+    readonly caring?: readonly { readonly kind: import("./caring.ts").CaringKind; readonly weighted: number; readonly shown: boolean; readonly item?: string }[];
   }
   | {
     readonly kind: "step";

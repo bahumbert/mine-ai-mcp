@@ -4,6 +4,11 @@ import { parseLastDeath } from "./last-death.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import type { viewStatusSchema } from "./status-schema.ts";
 
+/** The optional upgrade readout supplied by recent runtimes. */
+export interface ToolUpgradeSnapshot {
+  readonly toolUpgrade?: { readonly class: string; readonly item: string; readonly next: string; readonly ingredients: readonly string[]; readonly tier: "lags" | "same" | "unknown"; readonly harvestGain: number } | null;
+}
+
 /** The survival policy's revision and the setting the brain manages. */
 export interface BotPolicy {
   readonly revision: string;
@@ -60,6 +65,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     ...(situation.armourWorn == null || situation.armourCarried == null ? {} : { armour: { worn: situation.armourWorn, carried: situation.armourCarried } }),
     ...(situation.gearBetter === undefined ? {} : { gearBetter: situation.gearBetter }),
     ...(situation.gearCraftable === undefined ? {} : { gearCraftable: situation.gearCraftable }),
+    ...(situation.toolUpgrade === undefined ? {} : { toolUpgrade: situation.toolUpgrade }),
     ...(situation.light == null ? {} : { light: situation.light }),
     ...(situation.combat == null ? {} : { combat: situation.combat }),
     ...(situation.respawn === undefined ? {} : { respawn: situation.respawn }),
