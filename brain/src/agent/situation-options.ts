@@ -8,7 +8,8 @@ import { boldnessLevel, riskScore, type Boldness } from "../../../src/world/risk
 export { boldnessLevel } from "../../../src/world/risk-score.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
-import { BEDTIME_START_TICK, RECOVERY_MINUTES, TICKS_PER_MINUTE, coordinates, type SituationInfo } from "./situations.ts";
+import { BEDTIME_START_TICK, RECOVERY_MINUTES, TICKS_PER_MINUTE, bedtimeActive, coordinates, type SituationInfo } from "./situations.ts";
+import { hasBed } from "./bed-availability.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
 // 2026-11-17-p4-18-night-options-a4 Task 6, owner 2026-11-17 ~11:40: 15 s is too close, "one minute away at most",
@@ -64,6 +65,7 @@ export interface SituationViewInput {
   /** Night holds in the overworld (`SituationWatch.nightActive()`). */
   readonly night: boolean;
   readonly timeOfDay: number | null;
+  readonly sheltering?: boolean;
 }
 
 /** The step object as the model writes it: one key, its JSON text. */
@@ -151,10 +153,6 @@ function bedsFact(timeOfDay: number): string {
   return `beds work in ${((BEDTIME_START_TICK - timeOfDay) / TICKS_PER_MINUTE).toFixed(1)} min`;
 }
 
-function hasBed(snapshot: BotSnapshot): boolean {
-  return snapshot.inventory.some((stack) => stack.families?.includes("bed") === true) || snapshot.respawn?.kind === "bed";
-}
-
 /** The most filling carried food, or null when none is carried. */
 function mostFilling(snapshot: BotSnapshot): { readonly name: string } | null {
   let best: { readonly name: string; readonly points: number } | null = null;
@@ -174,7 +172,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   const result: SituationOption[] = [carryOnOption(input, hearing)];
   const hidden: string[] = [];
   const home = nearestOwnHome(places, snapshot);
-  const nightEvent = night && info.kind !== "low_health";
+  const nightEvent = (info.kind === "bedtime" ? bedtimeActive(snapshot) : night) && info.kind !== "low_health";
   const availableHome = home !== null && has("go_to") && sameDimension(snapshot.dimension, "overworld") ? home : null;
   const distance = availableHome === null ? null : Math.round(availableHome.distance);
   const score = nightScore(input.boldness, snapshot);
@@ -203,6 +201,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
 export function situationView(input: SituationViewInput): SituationView {
   const { info, snapshot, deaths, night, timeOfDay } = input;
   const facts = [
+    ...(info.kind === "bedtime" && input.sheltering ? ["dig_shelter is running; choosing another step first ends the shelter and climbs out. A carried bed needs two supported flat cells; if there is no space, move and call sleep again."] : []),
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
     ...(info.kind === "respawn" ? deathFacts(snapshot) : []),
