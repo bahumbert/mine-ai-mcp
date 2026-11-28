@@ -12,35 +12,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import type { CombatDataFile, MeasuredItemAttack, MeasuredMob, MeasuredPart } from "./combat-data-file.js";
 import { isDeepStrictEqual } from "node:util";
 import { extractDamageTypes } from "./damage-types-extract.js";
-
-const MEASURED_MARK = "MEASURED ";
-
-/** The JSON object that starts at `from` (balanced braces, strings skipped); throws when the text ends inside it. */
-function objectTextAt(text: string, from: number): string {
-  let depth = 0;
-  let inString = false;
-  for (let index = from; index < text.length; index += 1) {
-    const char = text[index]!;
-    if (inString) {
-      if (char === "\\") index += 1;
-      else if (char === '"') inString = false;
-    } else if (char === '"') inString = true;
-    else if (char === "{") depth += 1;
-    else if (char === "}" && --depth === 0) return text.slice(from, index + 1);
-  }
-  throw new Error(`${MEASURED_MARK}line cut off: ${text.slice(from, from + 80)}`);
-}
+import { measuredObjects } from "./measured-lines.js";
 
 /** Every `MEASURED <json>` object in a scenario log, in order; a cut-off or invalid one throws (a partial measurement must not be shipped). */
 export function parseMeasuredLines(log: string): MeasuredPart[] {
-  const parts: MeasuredPart[] = [];
-  let at = log.indexOf(MEASURED_MARK);
-  while (at >= 0) {
-    const start = at + MEASURED_MARK.length;
-    parts.push(JSON.parse(objectTextAt(log, start)) as MeasuredPart);
-    at = log.indexOf(MEASURED_MARK, start);
-  }
-  return parts;
+  return measuredObjects(log).map((part) => part as MeasuredPart);
 }
 
 const sorted = <T>(record: Readonly<Record<string, T>>): Record<string, T> =>

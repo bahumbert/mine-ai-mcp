@@ -76,6 +76,7 @@ import { serverTags } from "./checks/server-tags.ts";
 import { combatDataMobs } from "./checks/combat-data-mobs.ts";
 import { COMBAT_DATA_ITEM_CHECKS } from "./checks/combat-data-items.ts";
 import { COMBAT_DATA_ARMOUR_CHECK } from "./checks/combat-data-armour.ts";
+import { BLOCK_CLASS_FALLING_CHECKS } from "./checks/block-classes-falling.ts";
 import { stopDiggingBothWindows } from "./checks/stop-digging-both-windows.ts";
 import { thinBlockShapes } from "./checks/thin-block-shapes.ts";
 import { tossCountAndEntity } from "./checks/toss-count-and-entity.ts";
@@ -147,6 +148,7 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   combatDataMobs,
   ...COMBAT_DATA_ITEM_CHECKS,
   COMBAT_DATA_ARMOUR_CHECK,
+  ...BLOCK_CLASS_FALLING_CHECKS,
   worldAgePerSecond,
   worldAgeAtSlowTick,
   waitForTicksAndAge,

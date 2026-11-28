@@ -3,7 +3,7 @@ import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { gameVersionArgument, mergeArmourOnly, mergeCombatData, parseMeasuredLines } from "./combat-data-write.js";
+import { gameVersionArgument, mergeArmourOnly, mergeCombatData } from "./combat-data-write.js";
 
 const MOBS = {
   mobs: {
@@ -43,6 +43,7 @@ test("the CLI's --armour mode writes the shipped file back", () => {
   try {
     const script = join(dir, "combat-data-write.ts");
     cpSync(new URL("./combat-data-write.ts", import.meta.url), script);
+    cpSync(new URL("./measured-lines.ts", import.meta.url), join(dir, "measured-lines.ts"));
     cpSync(new URL("./damage-types-extract.ts", import.meta.url), join(dir, "damage-types-extract.ts"));
     cpSync(new URL("./jar-layout.ts", import.meta.url), join(dir, "jar-layout.ts"));
     cpSync(new URL("./smelting-extract.ts", import.meta.url), join(dir, "smelting-extract.ts"));
@@ -63,8 +64,6 @@ test("the CLI's --armour mode writes the shipped file back", () => {
   }
 });
 
-const log = (part: unknown) => `[12:00:01] some line\nAssertionError [ERR_ASSERTION]: MEASURED ${JSON.stringify(part)}\n    at run (check.ts:10:3)\n`;
-
 test("the version argument reaches a file path, so only a game version is accepted", () => {
   assert.equal(gameVersionArgument("1.21.4"), "1.21.4");
   assert.equal(gameVersionArgument("1.21"), "1.21");
@@ -79,16 +78,6 @@ test("the script itself refuses a path as its version: it exits non-zero and wri
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /not a game version/u);
   assert.equal(existsSync(outside), false);
-});
-
-test("every MEASURED line of a log is read, other lines left out", () => {
-  const text = `${log(MOBS)}noise\n${log(ITEMS)}`;
-  assert.deepEqual(parseMeasuredLines(text), [MOBS, ITEMS]);
-  assert.deepEqual(parseMeasuredLines("PASS contract-combat-data-mobs holds\n"), [], "a log of a passing check holds none");
-});
-
-test("a MEASURED line whose JSON is cut off is refused with its line, not skipped", () => {
-  assert.throws(() => parseMeasuredLines('MEASURED {"mobs":{"zombie":'), /MEASURED/u);
 });
 
 test("parts merge: mobs, items, varies and skipped united, keys sorted, the jar's damage types added", () => {
