@@ -615,9 +615,9 @@ it can still mine caves when those are the available targets. Numeric effective
 caution is the supplied caution times gear exposure; inherited caution uses the
 shared night risk score without applying exposure a second time.
 
-Weighing runs only before time 12000, with known clear thunder state, positive
-effective caution and non-peaceful difficulty. Exact coordinates, night, thunder,
-peaceful difficulty, zero caution, or unknown time/weather keep the usual target
+Weighing runs at any time and in any weather, with known time and weather, positive
+effective caution and non-peaceful difficulty. Exact coordinates, peaceful
+difficulty, zero caution, or unknown time/weather keep the usual target
 order and report why. A cave is dry two-high air with at least four blocks over
 its head; a target is classified by cave cells within three blocks. The reader
 has a 512-read budget per scan. An unloaded or unread source stays unknown.

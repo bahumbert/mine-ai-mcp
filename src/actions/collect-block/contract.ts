@@ -269,7 +269,7 @@ const caveReceiptSchema = z.strictObject({
   exposure: z.number().min(0).max(1),
   effectiveCaution: z.number().min(0).max(1),
   weighed: z.boolean(),
-  notWeighed: z.enum(["night", "thunder", "peaceful", "caution 0", "exact target", "unknown conditions"]).nullable(),
+  notWeighed: z.enum(["peaceful", "caution 0", "exact target", "unknown conditions"]).nullable(),
   brokeCave: z.number().int().nonnegative(),
   brokeOpen: z.number().int().nonnegative(),
   brokeUnknown: z.number().int().nonnegative(),

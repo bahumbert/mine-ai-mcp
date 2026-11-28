@@ -32,7 +32,7 @@ test("legacy request creates no cave policy", () => {
   assert.equal(createCollectionCaves(createFakeBot().bot, parseCollectBlockRequest({ block_name: "stone" })), undefined);
 });
 
-test("scan weighing follows daylight, thunder, difficulty, exact target and unknown conditions", async () => {
+test("scan weighing ignores time and weather but respects difficulty, exact target and unknown conditions", async () => {
   const request = parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 });
   const { bot, server, clock } = createFakeBot();
   const caves = createCollectionCaves(bot, request)!;
@@ -41,14 +41,14 @@ test("scan weighing follows daylight, thunder, difficulty, exact target and unkn
   assert.equal(caves.targetCost.enabled!(), true);
   server.setDayTime(12_000);
   caves.targetCost.beginScan();
-  assert.deepEqual([caves.targetCost.enabled(), caves.receipt([]).weighed, caves.receipt([]).notWeighed], [false, false, "night"]);
+  assert.deepEqual([caves.targetCost.enabled(), caves.receipt([]).weighed, caves.receipt([]).notWeighed], [true, true, null]);
   server.setDayTime(1_000);
   caves.targetCost.beginScan();
   assert.equal(caves.targetCost.enabled(), true);
   server.setWeather("thunder");
   await clock.advance(50);
   caves.targetCost.beginScan();
-  assert.deepEqual([caves.targetCost.enabled(), caves.receipt([]).notWeighed], [false, "thunder"]);
+  assert.deepEqual([caves.targetCost.enabled(), caves.receipt([]).weighed, caves.receipt([]).notWeighed], [true, true, null]);
   server.setWeather("clear");
   await clock.advance(50);
   caves.targetCost.beginScan();
@@ -57,8 +57,9 @@ test("scan weighing follows daylight, thunder, difficulty, exact target and unkn
   thunder.server.setDayTime(1_000);
   const unknownWeather = createFakeBot().bot;
   Object.defineProperty(unknownWeather, "thunderState", { value: undefined });
+  const storm = createCollectionCaves(thunder.bot, request)!;
+  assert.deepEqual([storm.targetCost.enabled(), storm.receipt([]).weighed, storm.receipt([]).notWeighed], [true, true, null]);
   for (const [subject, reason] of [
-    [createCollectionCaves(thunder.bot, request)!, "thunder"],
     [createCollectionCaves(createFakeBot({ difficulty: "peaceful" }).bot, request)!, "peaceful"],
     [createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_caution: 0 }))!, "caution 0"],
     [createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1, x: 0, y: 64, z: 0 }))!, "exact target"],
@@ -149,20 +150,17 @@ test("cave result evidence rejects extra fields and invalid unknown counts", () 
   assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: { ...collected, brokenAt: [{ ...collected.brokenAt[0], extra: 1 }] } }).success, false);
 });
 
-test("the cave line drops the nearest clause when no cave was passed over and rounds the caution to two decimals", () => {
-  const receipt = { mode: "numeric" as const, caution: 0.9733333333333334, exposure: 1, effectiveCaution: 0.9733333333333334, weighed: true, notWeighed: null,
+test("the cave line omits absent nearest evidence and rounds numeric and inherited caution", () => {
+  const receipt = { exposure: 1, effectiveCaution: 0.9733333333333334, weighed: true, notWeighed: null,
     brokeCave: 0, brokeOpen: 1, brokeUnknown: 0, openInReach: true, caveInReach: false,
     passedOverCave: 0, passedOverNearest: null };
-  const [line] = caveCollectionLines({ ...receipt, sameNeed: null, runs: [] });
-  assert.equal(line, "Cave caution 0.97, gear exposure 1: took 1 open blocks and 0 in caves; passed over 0 cave blocks.");
-});
-
-test("an inherited effective caution also prints with two decimals", () => {
-  const receipt = { mode: "inherited" as const, boldness: "steady" as const, caution: 0.5, effectiveCaution: 0.9733333333333334, exposure: 1, weighed: true, notWeighed: null,
-    brokeCave: 0, brokeOpen: 1, brokeUnknown: 0, openInReach: true, caveInReach: false,
-    passedOverCave: 0, passedOverNearest: null };
-  const [line] = caveCollectionLines({ ...receipt, sameNeed: null, runs: [] });
-  assert.equal(line, "Cave caution 0.97, gear exposure 1: took 1 open blocks and 0 in caves; passed over 0 cave blocks. inherited from steady");
+  for (const [policy, suffix] of [
+    [{ mode: "numeric" as const, caution: 0.9733333333333334 }, ""],
+    [{ mode: "inherited" as const, boldness: "steady" as const, caution: 0.5 }, " inherited from steady"],
+  ] as const) {
+    const [line] = caveCollectionLines({ ...receipt, ...policy, sameNeed: null, runs: [] });
+    assert.equal(line, `Cave caution 0.97, gear exposure 1: took 1 open blocks and 0 in caves; passed over 0 cave blocks.${suffix}`);
+  }
 });
 
 test("an open source is classified without adding cave cost", () => {

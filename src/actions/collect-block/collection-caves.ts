@@ -80,8 +80,6 @@ function notWeighed(bot: Bot, request: CollectBlockRequest, effective: number): 
   const time = bot.time?.timeOfDay;
   const thunder = bot.thunderState;
   if (typeof time !== "number" || !Number.isFinite(time) || typeof thunder !== "number" || !Number.isFinite(thunder)) return "unknown conditions";
-  if (time >= 12_000) return "night";
-  if (thunder !== 0) return "thunder";
   return null;
 }
 

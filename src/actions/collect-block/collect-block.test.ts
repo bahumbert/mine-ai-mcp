@@ -645,14 +645,11 @@ for (const [name, options, input, reason] of [
   ["legacy", {}, {}, undefined],
   ["zero", {}, { cave_caution: 0 }, "caution 0"],
   ["peaceful", { difficulty: "peaceful" }, { cave_caution: 1 }, "peaceful"],
-  ["night", {}, { cave_caution: 1 }, "night"],
-  ["thunder", { server: { weather: "thunder" } }, { cave_caution: 1 }, "thunder"],
   ["exact", {}, { cave_caution: 1, x: 1, y: 66, z: 0 }, "exact target"],
   ["unknown", { server: { timePacketYet: false } }, { cave_caution: 1 }, "unknown conditions"],
 ] as const) {
   test(`cave collection ${name} keeps legacy ordering and reports its disabled reason`, async () => {
     const harness = caveCollectionHarness(options);
-    if (name === "night") harness.server.setDayTime(12_500);
     const source = new Vec3(1, 66, 0);
     const perform: MineRun = async (_bot, request) => {
       const scan = scanCollection(harness, request, [source, new Vec3(9, 78, 0)]);
@@ -674,7 +671,25 @@ for (const [name, options, input, reason] of [
   });
 }
 
-test("cave collection switches off at dusk and preserves a source label after its roof changes", async () => {
+for (const weather of ["night", "thunder"] as const) {
+  test(`cave collection weighs ${weather} targets and selects the open source`, async () => {
+    const harness = caveCollectionHarness(weather === "thunder" ? { server: { weather: "thunder" } } : {});
+    if (weather === "night") harness.server.setDayTime(12_500);
+    const cave = new Vec3(1, 66, 0);
+    const open = new Vec3(9, 78, 0);
+    const perform: MineRun = async (_bot, request) => {
+      const scan = scanCollection(harness, request, [cave, open]);
+      assert.equal(scan.targets[0]?.position, open);
+      request.onBroken?.(open);
+      carry(harness, "cobblestone", 1);
+      return { status: "satisfied", broken: [open], reason: null };
+    };
+    const result = await collectBlock(harness.bot, shoreNavigation(harness), parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }), {}, undefined, perform);
+    assert.deepEqual([result.collected.caves?.weighed, result.collected.caves?.notWeighed, result.collected.caves?.brokeOpen], [true, null, 1]);
+  });
+}
+
+test("cave collection keeps weighing at dusk and preserves a source label after its roof changes", async () => {
   const harness = caveCollectionHarness();
   const source = new Vec3(1, 66, 0);
   const perform: MineRun = async (_bot, request) => {
@@ -683,7 +698,7 @@ test("cave collection switches off at dusk and preserves a source label after it
     assert.equal(request.targetCost?.enabled?.(), true);
     harness.server.setDayTime(12_000);
     scanCollection(harness, request, [source]);
-    assert.equal(request.targetCost?.enabled?.(), false);
+    assert.equal(request.targetCost?.enabled?.(), true);
     request.onBroken?.(source);
     for (let y = 66; y <= 70; y++) harness.world.setCell(new Vec3(0, y, 0), "air");
     harness.world.setCell(source, "air");
@@ -694,7 +709,7 @@ test("cave collection switches off at dusk and preserves a source label after it
   const result = await collectBlock(harness.bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }), {}, undefined, perform);
   assert.equal(result.collected.brokenAt[0]?.cave, true);
   assert.equal(result.collected.caves?.brokeCave, 1);
-  assert.equal(result.collected.caves?.notWeighed, "night");
+  assert.equal(result.collected.caves?.notWeighed, null);
 });
 
 for (const loadedColumns of [undefined, []] as const) {
@@ -967,7 +982,7 @@ test("same-need default direct collect expands, but explicit false and incompati
   }
 });
 
-test("same-need eligibility clears on open, unknown, empty and disabled scans without false removal credit", async () => {
+test("same-need eligibility clears on open, unknown and empty scans but persists in night and thunder", async () => {
   for (const change of ["open", "unknown", "empty", "night", "thunder"]) {
     const harness = sameNeedHarness();
     const perform: MineRun = async (_bot, request) => {
@@ -990,9 +1005,11 @@ test("same-need eligibility clears on open, unknown, empty and disabled scans wi
         harness.server.setWeather("thunder");
         await harness.clock.advance(50);
       }
-      scanSameNeed(harness, request);
-      assert.equal(request.matches(open), false, change);
-      assert.equal(request.movements.evaluateBreak(interactive, open.position, harness.navigation.world).decision.kind, "prohibited", change);
+      const scan = scanSameNeed(harness, request);
+      const weather = change === "night" || change === "thunder";
+      assert.equal(request.matches(open), weather, change);
+      assert.equal(request.movements.evaluateBreak(interactive, open.position, harness.navigation.world).decision.kind, weather ? "penalized" : "prohibited", change);
+      if (weather) assert.equal(scan.targets[0]?.position.x, 9, change);
       assert.equal(request.matchesTracked?.(open, open), true, "an intact extra stays intact after eligibility ends");
       harness.world.setCell(open.position, "air");
       assert.equal(request.matchesTracked?.(harness.bot.blockAt(open.position)!, open), false);
@@ -1016,9 +1033,10 @@ test("same-need extras retain range and water admission; an open asked block and
       ...(kind === "range" && { max_distance: 8 }), ...(kind === "exact" && { x: 1, y: 66, z: 0 }) };
     const perform: MineRun = async (_bot, request) => {
       const scan = scanSameNeed(harness, request);
-      assert.ok(!scan.targets.some(({ position }) => position.x === 9), kind);
-      assert.ok(scan.targets.some(({ position }) => position.x === (kind === "asked open" ? 2 : 1)), `${kind}: an asked-kind target is retained`);
-      assert.equal(request.matches(harness.bot.blockAt(new Vec3(9, 78, 0))!), kind === "water", "wet extras still pass the predicate but fail safety");
+      assert.equal(scan.targets.some(({ position }) => position.x === 9), kind === "night", kind);
+      const asked = kind === "night" ? scan.candidates : scan.targets;
+      assert.ok(asked.some(({ position }) => position.x === (kind === "asked open" ? 2 : 1)), `${kind}: an asked-kind target is retained`);
+      assert.equal(request.matches(harness.bot.blockAt(new Vec3(9, 78, 0))!), kind === "water" || kind === "night", "wet extras still pass the predicate but fail safety");
       return { status: "stopped", broken: [], reason: "inspection complete" };
     };
     await collectBlock(harness.bot, harness.navigation, parseCollectBlockRequest(input), {}, undefined, perform);
