@@ -13,7 +13,7 @@ import { exactBlockGoal } from "../../navigation/goals/index.js";
 import { createMovementPolicy } from "../../navigation/movements/policy.js";
 import { createNavigationRuntime } from "../../navigation/runtime.js";
 import { huntCheckpointSchema } from "../checkpoint-schemas.js";
-import { huntMobOutcomes, parseHuntMobRequest } from "./contract.js";
+import { COLLECT_MOB_DROP_DESCRIPTION, huntMobOutcomes, huntTerminationSchema, parseHuntMobRequest } from "./contract.js";
 import { createCollectMobDropAction, engageTarget, formatHuntMobResult, fruitlessKillLimit, huntMob, HUNT_FRUITLESS_KILLS, type HuntMobDependencies } from "./hunt-mob.js";
 import { died, outcome, dependencies, fakeCombat, harnesses, huntBot, EntitySpec, mob, fakeNavigation, unseen, droppedItem } from "./hunt-mob-fixtures.test.js";
 
@@ -60,7 +60,7 @@ test("quota attainment waits for handoff and cannot report success when withdraw
   let returned = false;
   const pending = huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
     {},
     {
       ...effects,
@@ -98,7 +98,7 @@ test("a completed quantity is checked again after handoff consumes it", async ()
   const bot = huntBot([], inventory);
   const result = await huntMob(
     bot,
-    { mobName: "sheep", dropName: "white_wool", count: 1, campSpawner: false, allowWithoutShield: false, observeForMs: 0 },
+    { mobName: "sheep", dropName: "white_wool", count: 1, campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0 },
     {},
     {
       ...dependencies(bot, inventory, []),
@@ -144,7 +144,7 @@ for (const engagementEnd of ["target_lost on the predicate", "target_lost always
     let gathersAfterEngagement = 0;
     const result = await huntMob(
       bot,
-      { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
+      { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
       {},
       {
         ...dependencies(bot, inventory, []),
@@ -318,12 +318,27 @@ test("a terminal reflex interruption returns the hunt's uncollected drop sightin
 test("normalizes exact registry names and defaults to one requested drop", () => {
   assert.deepEqual(parseHuntMobRequest({ mob_name: "Minecraft:Sheep", drop_name: "White Wool" }), {
     campSpawner: false,
-    allowWithoutShield: false,
+    allowBelowMargin: false, allowWithoutShield: false,
     observeForMs: 0,
     mobName: "sheep",
     dropName: "white_wool",
     count: 1,
   });
+  assert.equal(parseHuntMobRequest({ mob_name: "zombie", drop_name: "rotten_flesh", allow_below_margin: true }).allowBelowMargin, true);
+  assert.equal(parseHuntMobRequest({ mob_name: "skeleton", drop_name: "bone", allow_without_shield: true }).allowWithoutShield, true);
+  assert.equal(huntTerminationSchema.parse("outmatched"), "outmatched");
+  assert.ok(COLLECT_MOB_DROP_DESCRIPTION.includes("A species that outmatches the bot (its melee margin under fight_margin, or unknown) is refused before the first step and on each later target unless allow_below_margin is passed."));
+});
+
+test("margin refusals describe the fresh estimate or selected target and keep the carried quantity", () => {
+  assert.equal(huntMobOutcomes.outmatched("zombie", 0.61, 1.5, "stone_sword", 4),
+    "[HUNT_OUTMATCHED] Refused before approaching: a fresh zombie leaves a melee margin of 0.61, under fight_margin 1.5, with stone_sword and armour 4; a better weapon or armour raises it.");
+  assert.equal(huntMobOutcomes.outmatchedUnknown("hoglin"),
+    "[HUNT_OUTMATCHED] Refused before approaching: a hoglin's melee damage varies and none has been observed, so the margin is unknown.");
+  for (const margin of [0.61, null]) {
+    assert.equal(huntMobOutcomes.outmatchedLater("zombie", margin, 1.5, 2, 5),
+      `[HUNT_OUTMATCHED] Refused to go on: the selected zombie leaves a melee margin of ${margin === null ? "unknown" : "0.61"}, under fight_margin 1.5; 2 of 5 carried.`);
+  }
 });
 
 test("hunts loaded targets until the requested inventory gain is observed", async () => {
@@ -335,7 +350,7 @@ test("hunts loaded targets until the requested inventory gain is observed", asyn
   );
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 2 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 2 },
     {},
     dependencies(bot, inventory, [died(4, 3), died(5, 5)], 1),
   );
@@ -389,7 +404,7 @@ test(`a ${missed} drop retires its kill and the hunt continues to the next loade
   let pickups = 0;
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "white_wool", count: 1 },
     {},
     {
       ...dependencies(bot, inventory, [died(2, 3), died(2, 5)]),
@@ -414,7 +429,7 @@ test("a hunt stops after the fruitless-kill limit and says the drop needs the mo
   const bot = huntBot(sheep, inventory);
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "cooked_mutton", count: 5 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "sheep", dropName: "cooked_mutton", count: 5 },
     {},
     {
       ...dependencies(bot, inventory, sheep.map((s) => died(2, s.position.x))),
@@ -448,7 +463,7 @@ test("a drop with a known chance stops the hunt at that chance's limit and the m
   const bot = huntBot(rabbits, inventory);
   const result = await huntMob(
     bot,
-    { campSpawner: false, allowWithoutShield: false, observeForMs: 0, mobName: "rabbit", dropName: "rabbit_foot", count: 1 },
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 0, mobName: "rabbit", dropName: "rabbit_foot", count: 1 },
     {},
     {
       ...dependencies(bot, inventory, rabbits.map((r) => died(2, r.position.x))),
@@ -556,7 +571,7 @@ function observing(clock: FakeClock, ticksPerSecond: number, server: FakeServerO
   const run = (observeForMs: number, signal?: AbortSignal) =>
     huntMob(
       bot,
-      { campSpawner: false, allowWithoutShield: false, observeForMs, mobName: "sheep", dropName: "white_wool", count: 1 },
+      { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs, mobName: "sheep", dropName: "white_wool", count: 1 },
       signal ? { signal } : {},
       dependencies(bot, inventory, [died(1, 3)]),
     );
@@ -654,7 +669,7 @@ for (const { ticksPerSecond, msPerTick } of WINDOW_RATES) {
     try {
       const hunt = huntMob(
         bot,
-        { campSpawner: false, allowWithoutShield: false, observeForMs: 2_000, mobName: "sheep", dropName: "white_wool", count: 1 },
+        { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 2_000, mobName: "sheep", dropName: "white_wool", count: 1 },
         {},
         dependencies(bot, inventory, []),
       );

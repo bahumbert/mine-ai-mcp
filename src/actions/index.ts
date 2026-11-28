@@ -121,7 +121,7 @@ export function createActions(
     createEatFoodAction(bot),
     createEquipAction(bot),
     createExploreFrontierAction(bot, navigation, frontier, botData),
-    createCollectMobDropAction(bot, navigation, combat, discarded, undefined, budgets),
+    createCollectMobDropAction(bot, navigation, combat, discarded, undefined, budgets, combatContext),
     createActivatePortalAction(bot, navigation),
     createLocateStrongholdAction(bot, navigation, botData, strongholdEyeFlights),
     createEnterNetherPortalAction(bot, navigation),

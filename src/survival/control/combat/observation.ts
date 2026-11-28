@@ -60,6 +60,22 @@ export function assessContacts(bot: Bot, contacts: readonly Pick<CombatContact, 
   });
 }
 
+/** Estimate one fresh member of a species, without borrowing any live entity's health or equipment. */
+export function assessSpecies(bot: Bot, species: string): ThreatAssessment {
+  return assessThreats({
+    bot: botDefence(bot), difficulty: serverDifficulty(bot),
+    mobAttackScaling: damageScaling("mob_attack", bot.version), explosionScaling: damageScaling("explosion", bot.version),
+    weapon: meleeWeapon(bot), bareHand: bareHand(bot.version), meleeReach: MELEE_RANGE,
+    contacts: [{
+      id: -1, species, distance: 0, inContact: true,
+      data: mobCombatData(species, bot.version), health: null, heldItemAttack: null,
+      observedHitDamage: null, observedIntervalTicks: null, fuseRemainingTicks: null,
+      unknownMelee: variesFields(species, bot.version).includes("attackDamage"),
+    }],
+    source: combatDataSource(bot.version),
+  });
+}
+
 /** Reopen disproved approach failures before selection and admission read the same target memory. */
 function observeAnsweredFights(bot: Bot, context: HostileContext, contacts: readonly CombatContact[]) {
   const policy = context.policy ?? DEFAULT_COMBAT_POLICY;

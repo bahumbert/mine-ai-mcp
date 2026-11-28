@@ -71,7 +71,8 @@ async function startHunt(h: Alcove, quarry: Vec3, neutral: boolean, asynchronous
     metadata: { [creepy]: !neutral }, drops: [{ name: "ender_pearl", count: 1 }] });
   const cancel = new AbortController();
   const action = runtime.actions.find(candidate => candidate.name === "collect_mob_drop")!;
-  const input = { mob_name: "enderman", drop_name: "ender_pearl" };
+  // Exercise the intended kit below the hunt's admission margin (T2 merge repair, 2026-11-28).
+  const input = { mob_name: "enderman", drop_name: "ender_pearl", allow_below_margin: true };
   const admission = asynchronous ? runtime.asyncActions.submit(action, input, { submission_id: "alcove" }, 1) : null;
   if (admission) assert.equal(admission.state, "accepted");
   const running = admission?.state === "accepted"
