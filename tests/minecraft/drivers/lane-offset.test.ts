@@ -31,6 +31,7 @@ const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), ".
 const SIDEWAYS = arenaFrame({ x: 64, z: 1536 });
 /** Physical waits have their own tests (boat cancellation) or real-server scenario (cleanup preemption); coordinates use arenaPoint. */
 const OWN_TEST = new Set([
+  "dragon-perch-reentry.ts", // dragon-perch-reentry.test.ts owns framed commands and cleanup.
   "cancel-mid-ride.ts", "cancel-after-get-off.ts", "life-saving-cleanup.ts", "lava-pool-region.ts", "hostile-boat.ts",
   "combat-margin.ts", "zombie-hit-formula.ts", "pacing-target.ts", "mining-body-edge.ts",
   "roofed-dive-witness.ts", // roofed-dive-witness.test.ts exercises the framed packets and moving follow-up.

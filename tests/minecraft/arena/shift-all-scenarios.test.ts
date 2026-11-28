@@ -20,6 +20,7 @@ const TICK: CommandContext = { where: "tick", cell: LANE.cell, renames: RENAMES 
 
 /** Files the shift refuses today, each with the reason the scenario gets a server of its own. */
 const REFUSED: ReadonlyMap<string, RegExp> = new Map([
+  ["scenarios/combat/dragon-perch-reentry.yaml", /world\.type/u],
   // A server-tick scoreboard paces this target every twenty ticks.
   ["scenarios/combat/pacing-target.yaml", /exclusive/u],
   // Its ten-tick-per-second sibling: the same scoreboard pacing, on a server whose rate it sets itself.
