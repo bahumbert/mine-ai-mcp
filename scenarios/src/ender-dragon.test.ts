@@ -4,6 +4,8 @@ import { getEventListeners } from "node:events";
 import { scenarioDefinitionSchema } from "mine-labs";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../src/test-support/fake-bot/index.ts";
 import { watch } from "../../src/test-support/pending.ts";
+import { interruptedEndCombatResult } from "../../src/actions/end-combat-result.ts";
+import { BodyAbort } from "../../src/session/abort.ts";
 import { clearCrystals, fightPerches, parseShortfall, prepare, type EndActionCall } from "./ender-dragon.ts";
 import type { MineAiScenarioContext } from "./scenario-client.ts";
 
@@ -132,14 +134,12 @@ for (const strategy of ["mixed", "bow", "melee"] as const) {
       entities: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, { name: "end_crystal", position: { x: i * 10, y: 70 + i, z: 0 } }])),
     });
     const calls: Array<{ entity_id: number; weapon: string }> = [];
-    let missed = false, interruptedBuild = false, prepared = 0;
-    bot.waitForTicks = async () => {};
+    let missed = false, prepared = 0;
     const call: EndActionCall = async (name, input) => {
       assert.equal(name, "destroy_end_crystal");
       const shot = input as { entity_id: number; weapon: string };
       calls.push(shot);
       if (shot.weapon === "bow" && !missed) { missed = true; return output("shot_missed", "failed"); }
-      if (shot.weapon === "melee" && !interruptedBuild) { interruptedBuild = true; return output("stopped", "failed", "[END_SHELTER_STOPPED] Shelter unsafe"); }
       bot.entities[shot.entity_id]!.isValid = false;
       return output("crystal_destroyed");
     };
@@ -147,29 +147,10 @@ for (const strategy of ["mixed", "bow", "melee"] as const) {
     const ids = [...new Set(calls.map(c => c.entity_id))];
     assert.deepEqual(ids, strategy === "mixed" ? [3, 4, 5, 6, 7, 8, 9, 10, 1, 2] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     assert.equal(prepared, 10);
-    assert.equal(calls.length, strategy === "mixed" ? 12 : 11);
+    assert.equal(calls.length, strategy === "melee" ? 10 : 11);
     for (const call of calls) assert.equal(call.weapon, strategy === "mixed" ? (call.entity_id <= 2 ? "melee" : "bow") : strategy);
   });
 }
-
-test("confirmed crystal destruction advances the sequence even when its return walk fails", async () => {
-  const { bot } = createFakeBot({
-    groundY: null,
-    entities: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, { name: "end_crystal", position: { x: (i + 1) * 10, y: 70, z: 0 } }])),
-  });
-  const visited: number[] = [];
-  bot.waitForTicks = async () => assert.fail("do not wait for an already destroyed crystal");
-  const call: EndActionCall = async (_name, input) => {
-    const id = (input as { entity_id: number }).entity_id;
-    visited.push(id);
-    bot.entities[id]!.isValid = false;
-    return { ...output("stopped", "failed", "Crystal destroyed; return route failed"),
-      request: { evidence: { completion: { kind: "event", observed: true } } },
-    } as Awaited<ReturnType<EndActionCall>>;
-  };
-  await clearCrystals(bot, call, "melee");
-  assert.deepEqual(visited, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-});
 
 test("shared perch caller attacks an early landing, resumes unfinished preparation, then reuses readiness", async () => {
   const metadata = { 9: 200, 16: 0 };
@@ -187,38 +168,88 @@ test("shared perch caller attacks an early landing, resumes unfinished preparati
   assert.deepEqual(calls, ["prepare_dragon_perch", "attack_dragon_perch", "prepare_dragon_perch", "attack_dragon_perch", "attack_dragon_perch"]);
 });
 
-test("perch failures retry preparation and attacking until the dragon dies", async () => {
-  const { bot } = createFakeBot({ dimension: "the_end", entities: { 42: { name: "ender_dragon", position: { x: 0, y: 70, z: 0 }, metadata: { 9: 200, 16: 0 } } } });
-  let preparations = 0, attacks = 0, waits = 0;
-  bot.waitForTicks = async () => { waits++; };
-  const call: EndActionCall = async (name, input) => {
-    assert.deepEqual(input, { entity_id: 42 });
-    if (name === "prepare_dragon_perch") return ++preparations <= 3
-      ? output("stopped", "failed", "[PERCH_PREPARATION_DAMAGED] escaped") : output("perch_ready");
-    return ++attacks <= 3 ? output("stopped", "failed", "route failed") : output("dragon_died");
-  };
-  await fightPerches(bot, call, new AbortController().signal);
-  assert.equal(preparations, 7);
-  assert.equal(attacks, 4);
-  assert.equal(waits, 6);
-  const cancelled = new AbortController();
-  cancelled.abort(new Error("scenario deadline"));
-  await assert.rejects(fightPerches(bot, call, cancelled.signal), /scenario deadline/);
-});
-
-test("clouded attack returns to preparation between requests without losing the dragon target", async () => {
-  const { bot } = createFakeBot({ dimension: "the_end", entities: { 42: { name: "ender_dragon", position: { x: 0, y: 70, z: 0 }, metadata: { 9: 200, 16: 0 } } } });
-  let waits = 0, attacks = 0;
-  bot.waitForTicks = async (ticks: number) => { waits += ticks; };
-  const calls: string[] = [];
-  const call: EndActionCall = async (name, input) => {
-    calls.push(name);
-    assert.deepEqual(input, { entity_id: 42 });
-    if (name === "prepare_dragon_perch") return output("perch_ready");
-    if (++attacks === 1) return output("stopped", "failed", "[PERCH_PASSAGE_CLOUDED] Wait for clearance");
-    return output("dragon_died");
-  };
-  await fightPerches(bot, call, new AbortController().signal);
-  assert.equal(waits, 20);
-  assert.deepEqual(calls, ["prepare_dragon_perch", "attack_dragon_perch", "prepare_dragon_perch", "attack_dragon_perch"]);
-});
+for (const rate of [20, 10]) {
+  for (const when of ["before", "between"] as const) test(`missing pending crystal fails unconfirmed rather than waiting (${when}, ${rate} tps)`, async () => {
+    const h = crystalPreparation(rate, "perch"); using _timers = h.clock.install();
+    let calls = 0;
+    const pending = clearCrystals(h.bot, async () => {
+      calls++; h.entities.remove(100); return output("shot_missed", "failed", "unconfirmed");
+    }, "bow", async () => { if (when === "before") h.entities.remove(100); }, h.controller.signal);
+    const state = watch(pending); const caught = pending.catch(error => error);
+    await h.clock.advance(4_000);
+    const settled = state.over, age = h.bot.time.age;
+    h.controller.abort(new Error("observation ended"));
+    const error = await h.clock.settle(caught, 1_000);
+    assert.equal(age, 1_000 + (rate === 20 ? 80 : 40));
+    assert.equal(settled, true, "missing terminal error: Crystal 100 at its recorded site is missing without observed destruction");
+    assert.match(String(error), /100.*\{"x":0,"y":70,"z":0\}.*missing without observed destruction/u);
+    assert.equal(calls, when === "before" ? 0 : 1); await h.assertClean();
+  });
+  for (const kind of ["failure", "nonterminal", "cancelled", "runtime"] as const) test(`loaded crystal ${kind} is unhandled once at ${rate} tps`, async () => {
+    const h = crystalPreparation(rate, "perch"); using _timers = h.clock.install(); let calls = 0;
+    const pending = clearCrystals(h.bot, async () => {
+      calls++; if (calls > 1) h.controller.abort(new Error("unexpected retry"));
+      if (kind === "runtime") return { action: "destroy_end_crystal", durationMs: 0, result: { kind: "runtime_failure", status: "failed", error: "runtime refused" } };
+      if (kind === "cancelled") return { ...output("stopped"), result: interruptedEndCombatResult({ outcome: "stopped", attacks: 0, healthBefore: null, healthAfter: null, reason: null }, new BodyAbort({ kind: "cancelled", by: "runtime" }, "runtime cancelled")) };
+      return output("stopped", kind === "nonterminal" ? "succeeded" : "failed", "[END_SHELTER_STOPPED] Shelter unsafe");
+    }, "melee", undefined, h.controller.signal);
+    const error = await h.clock.settle(pending.catch(error => error), 5_000);
+    assert.match(String(error), kind === "nonterminal" ? /destroy_end_crystal.*unconfirmed/u : kind === "runtime" ? /destroy_end_crystal.*runtime refused/u : kind === "cancelled" ? /destroy_end_crystal.*runtime cancelled/u : /destroy_end_crystal.*END_SHELTER_STOPPED/u);
+    assert.equal(calls, 1); await h.assertClean();
+  });
+  test(`unhandled attack_dragon_perch refusal is returned once without another preparation at ${rate} tps`, async () => {
+    const h = crystalPreparation(rate, "crystals"); using _timers = h.clock.install(); h.bot.game.dimension = "the_end";
+    h.entities.spawn({ name: "ender_dragon", position: { x: 0, y: 70, z: 0 } });
+    const calls: string[] = []; let refusals = 0;
+    const pending = fightPerches(h.bot, async name => {
+      calls.push(name); if (name === "prepare_dragon_perch") return output("perch_ready");
+      if (++refusals > 1) h.controller.abort(new Error("unexpected retry"));
+      return output("stopped", "failed", "[PERCH_PREPARATION_DAMAGED] escaped");
+    }, h.controller.signal);
+    const error = await h.clock.settle(pending.catch(error => error), 5_000);
+    assert.ok(String(error).includes("attack_dragon_perch: [PERCH_PREPARATION_DAMAGED] escaped"));
+    assert.deepEqual(calls, ["prepare_dragon_perch", "attack_dragon_perch"]); await h.assertClean();
+  });
+  for (const action of ["prepare_dragon_perch", "attack_dragon_perch"] as const) test(`${action} retries only explicit footing preemption at ${rate} tps`, async () => {
+    for (const by of ["recover_footing", "runtime"] as const) {
+      const h = crystalPreparation(rate, "crystals"); using _timers = h.clock.install(); h.bot.game.dimension = "the_end";
+      h.entities.spawn({ name: "ender_dragon", position: { x: 0, y: 70, z: 0 } });
+      const calls: string[] = []; let attempts = 0;
+      const pending = fightPerches(h.bot, async name => {
+        calls.push(name);
+        if (name !== action || ++attempts > 1) return output(name === "prepare_dragon_perch" ? "perch_ready" : "dragon_died");
+        return { ...output("stopped"), result: interruptedEndCombatResult({ outcome: "stopped", attacks: 0, healthBefore: null, healthAfter: null,
+          reason: "[PERCH_PASSAGE_CLOUDED] historical blocker" }, new BodyAbort(by === "runtime" ? { kind: "cancelled", by } : { kind: "preempted", by }, "original cancellation")) };
+      }, h.controller.signal);
+      const result = await h.clock.settle(pending.catch(error => error), 6_100);
+      if (by === "runtime") { assert.match(String(result), /original cancellation/u); assert.equal(attempts, 1); }
+      else assert.deepEqual(calls, action === "prepare_dragon_perch" ? [action, action, "attack_dragon_perch"] : ["prepare_dragon_perch", action, action]);
+      await h.assertClean();
+    }
+  });
+}
+for (const rate of [20, 10]) for (const branch of ["missing", "prepare_dragon_perch", "attack_dragon_perch"] as const) {
+  for (const end of ["answer", "cancel", "stopped"] as const) test(`perch ${branch} wait ${end} cleans up at ${rate} tps`, async () => {
+    const h = crystalPreparation(rate, "crystals"); using _timers = h.clock.install(); h.bot.game.dimension = "the_end";
+    const spawn = () => h.entities.spawn({ name: "ender_dragon", position: { x: 0, y: 70, z: 0 } });
+    let dragon = branch === "missing" ? undefined : spawn();
+    const calls: string[] = []; let blocked = false;
+    const pending = fightPerches(h.bot, async (name, input) => {
+      calls.push(name);
+      assert.deepEqual(input, { entity_id: dragon!.id });
+      if (name === branch && !blocked) { blocked = true; return output("stopped", "failed", "[PERCH_PASSAGE_CLOUDED] Wait for clearance"); }
+      return output(name === "prepare_dragon_perch" ? "perch_ready" : "dragon_died");
+    }, h.controller.signal);
+    const caught = pending.catch(error => error); await h.clock.advance(0); const before = calls.length;
+    if (end === "answer") { if (branch === "missing") dragon = spawn(); }
+    if (end === "cancel") h.controller.abort(new Error("cancel explicit wait"));
+    if (end === "stopped") h.server.stop();
+    const result = await h.clock.settle(caught, end === "stopped" ? 30_100 : 6_100);
+    if (end !== "answer") { assert.match(String(result), end === "cancel" ? /cancel explicit wait/u : /stalled/u); assert.equal(calls.length, before); }
+    else {
+      assert.ok(!(result instanceof Error)); assert.ok(h.bot.time.age >= 1_040);
+      if (branch === "attack_dragon_perch") assert.deepEqual(calls, ["prepare_dragon_perch", branch, "prepare_dragon_perch", branch]);
+    }
+    await h.assertClean();
+  });
+}

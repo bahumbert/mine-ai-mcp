@@ -83,6 +83,7 @@ import { waitForTicksAndAge } from "./checks/wait-for-ticks-and-age.ts";
 import { waterHeldCells } from "./checks/water-held-cells.ts";
 import { worldAgeAtSlowTick } from "./checks/world-age-at-slow-tick.ts";
 import { worldAgePerSecond } from "./checks/world-age-per-second.ts";
+import { dragonZeroHealth } from "./checks/dragon-zero-health.ts";
 
 type Cell = readonly [number, number, number];
 
@@ -141,6 +142,7 @@ export interface ContractCheck {
 }
 
 export const CONTRACT_CHECKS: readonly ContractCheck[] = [
+  dragonZeroHealth,
   heightmapInChunkPacket,
   serverTags,
   combatDataMobs,

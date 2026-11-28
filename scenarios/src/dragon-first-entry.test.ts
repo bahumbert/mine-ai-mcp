@@ -500,7 +500,7 @@ for (const rate of [20, 10]) isolatedDriverTest(`first-entry guards crystal admi
 });
 
 const receiptCases = [20, 10].flatMap(rate => ["shared", "first-entry"].flatMap(label =>
-  ["cancel", "preempted", "failed-return"].map(exit => ({ rate, label, exit }))));
+  ["cancel", "preempted", "completed-preemption", "failed-return"].map(exit => ({ rate, label, exit }))));
 isolatedDriverCases("crystal cancellation preemption and return credit preserve their policy", receiptCases, async ({ rate, label, exit }) => {
   await using h = await endTrial(rate); const towers = Array.from({ length: 10 }, (_, i) => h.spawnTower(i * 5));
   h.spawnCloud(); h.entities.spawn({ name: "ender_dragon", position: { x: 0, y: 70, z: 0 } });
@@ -514,6 +514,11 @@ isolatedDriverCases("crystal cancellation preemption and return credit preserve 
       if (exit === "failed-return") {
         h.entities.remove(entity_id);
         return { ...refusedCrystal("return failed"), request: { evidence: { completion: { observed: true } } } };
+      }
+      if (exit === "completed-preemption") {
+        h.entities.remove(entity_id);
+        return { result: interruptedEndCombatResult({ outcome: "crystal_destroyed", attacks: 0, healthBefore: null, healthAfter: null, reason: null },
+          new BodyAbort({ kind: "preempted", by: "recover_footing" }, "footing")) };
       }
       if (exit === "cancel") h.controller.abort(new Error("active cancellation"));
       return { result: interruptedEndCombatResult({ outcome: "stopped", attacks: 0, healthBefore: null, healthAfter: null, reason: cloudRefusal },
@@ -529,6 +534,38 @@ isolatedDriverCases("crystal cancellation preemption and return credit preserve 
   assert.deepEqual(requests, ids.map(entity_id => ({ entity_id, weapon: "melee", approach: "staircase" })));
   assert.equal(perches, label === "first-entry" && exit !== "cancel" ? 1 : 0);
   assert.deepEqual(h.progress, []); await h.assertClosed();
+});
+
+const refusalCases = [20, 10].flatMap(rate => ["shared", "first-entry"].flatMap(label =>
+  ["crystal", "living", "unloaded", "replacement", "dimension", "cancel", "dead"].map(exit => ({ rate, label, exit }))));
+isolatedDriverCases("unhandled refusals stop first entry and preparation death requires the same tracked dragon", refusalCases, async ({ rate, label, exit }) => {
+  await using h = await endTrial(rate);
+  if (label === "first-entry" || exit === "crystal") for (let i = 0; i < 10; i++) h.spawnTower(i * 5);
+  const dragon = h.entities.spawn({ name: "ender_dragon", position: { x: 0, y: 70, z: 0 } });
+  let refusals = 0, attacks = 0;
+  const pending = h.start(label === "shared" ? runDragon : driver.run, exit === "crystal" ? "crystals" : "perch", (name, input) => {
+    if (name === "destroy_end_crystal" && exit !== "crystal") { h.entities.remove((input as { entity_id: number }).entity_id); return endReceipt("crystal_destroyed"); }
+    if (name === "attack_dragon_perch") { attacks++; throw new Error("forbidden attack"); }
+    if (name !== (exit === "crystal" ? "destroy_end_crystal" : "prepare_dragon_perch")) return firstEntrySetup(name);
+    if (++refusals > 1) { h.controller.abort(new Error("unexpected retry")); return refusedCrystal("unexpected retry"); }
+    if (["dead", "dimension", "cancel"].includes(exit)) h.combat.updateEntityHealth(dragon.id, 0);
+    if (exit === "dead") h.combat.kill(dragon.id);
+    if (exit === "unloaded" || exit === "replacement") h.entities.remove(dragon.id);
+    if (exit === "replacement") { h.entities.spawn({ id: dragon.id, name: "ender_dragon", position: dragon.position }); h.combat.updateEntityHealth(dragon.id, 0); }
+    if (exit === "dimension") { h.combat.kill(dragon.id); h.bot.game.dimension = "overworld"; }
+    if (exit === "cancel") { h.combat.kill(dragon.id); h.controller.abort(new Error("cancel preparation")); }
+    return { ...refusedCrystal(exit === "living" ? "[PERCH_PREPARATION_DAMAGED] escaped" : "original refusal"), ...(exit === "crystal" ? {} : { request: { evidence: { completion: { observed: true } } } }) };
+  });
+  if (exit === "cancel") await h.clock.settle(assert.rejects(pending, /cancel preparation/u), 10_000);
+  else {
+    const state = watch(pending); await h.clock.advance(0);
+    if (exit === "dead") assert.equal(state.over, false, "a death observed during preparation still owes objective confirmation");
+    const result = await h.clock.settle(pending, 15_000);
+    assert.equal(result.status, exit === "dead" ? "succeeded" : "failed");
+    if (exit === "living") assert.ok(result.detail!.includes("prepare_dragon_perch: [PERCH_PREPARATION_DAMAGED] escaped"));
+    else if (exit !== "dead") assert.match(result.detail!, exit === "dimension" ? /left the End/u : /original refusal/u);
+  }
+  assert.equal(refusals, 1); assert.equal(attacks, 0); assert.deepEqual(h.progress, []); await h.assertClosed();
 });
 
 isolatedDriverCases("first entry fills to 70 after partial pickup", [[20, 64, [6, 3]], [10, 34, [32, 7]]] as const, async ([rate, start, requests]) => {
@@ -662,7 +699,7 @@ isolatedDriverCases("dragon confirmation keeps the live End fighter until the ob
     const state = watch(pending);
     await h.clock.advance(0);
     assert.equal(attacks, 1);
-    assert.equal(state.over, false, "a death witness starts confirmation and cannot complete the run immediately");
+    if (exit !== "unloaded") assert.equal(state.over, false, "a death witness starts confirmation and cannot complete the run immediately");
     const packetMs = 20_000 / rate;
     if (exit === "survives" || exit === "preempted") {
       if (label === "first-entry") {
@@ -681,15 +718,14 @@ isolatedDriverCases("dragon confirmation keeps the live End fighter until the ob
       assert.equal(state.over, true, "the death witness survives the footing handoff without another attack");
       assert.equal((await pending).status, "succeeded");
       assert.equal(attacks, 1);
-    } else if (exit === "cancelled" || exit === "unloaded") {
-      if (exit === "unloaded") {
-        await h.clock.advance(packetMs * 3);
-        assert.equal(state.over, false, "unloading a dragon is no death evidence");
-      }
+    } else if (exit === "unloaded") {
+      const result = await h.clock.settle(pending, packetMs);
+      assert.equal(result.status, "failed"); assert.match(result.detail!, /Dragon left observation/u);
+    } else if (exit === "cancelled") {
       const reason = new Error("cancel dragon confirmation");
       const cancelled = assert.rejects(pending, error => error === reason);
       h.controller.abort(reason);
-      await h.clock.settle(cancelled, exit === "unloaded" ? packetMs : 0);
+      await h.clock.settle(cancelled, 0);
       await h.clock.advance(packetMs);
     } else {
       if (exit === "dead") h.combat.setHealth(0);

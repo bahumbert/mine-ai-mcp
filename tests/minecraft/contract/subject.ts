@@ -52,6 +52,8 @@ export interface ContractSubject {
   hurtBot(amount: number, sourceId: number | null): Promise<void>;
   /** The server kills a mob (`/kill`); resolves once the client heard it die. */
   kill(entityId: number): Promise<void>;
+  /** Set a tracked entity's health through a server edit; the check waits for its metadata answer. */
+  setEntityHealth(entity: Entity, health: number): Promise<void>;
   /** The server kills the bot (`/kill` on her name); resolves once the client heard her die (`death`). The client asks to respawn by itself, as Mineflayer's `health.js` does. */
   killBot(): Promise<void>;
   /** A creeper ignited with no fuse explodes at `position`, breaking no block; resolves once the client heard the explosion. */
@@ -325,6 +327,9 @@ export function fakeContractSubject(harness: FakeHarness, arena: ArenaFrame): Co
     async kill(entityId) {
       await afterAnswer(() => combat.kill(entityId), "kill");
     },
+    async setEntityHealth(entity, health) {
+      await afterAnswer(() => combat.updateEntityHealth(entity.id, health), "setEntityHealth");
+    },
     async killBot() {
       await afterAnswer(() => combat.setHealth(0), "killBot");
     },
@@ -482,8 +487,9 @@ async function explodeOnServer(bot: Bot, position: Vec3, at: (cell: Vec3) => str
 }
 
 /** The subject's means on mobs, projectiles and fireballs on a real server (op commands), `at` writing a position for a command. */
-function serverMobActions(bot: Bot, at: (cell: Vec3) => string): Pick<ContractSubject, "summonMob" | "removeMob" | "launchFireball" | "clearFireballs" | "shootBot"> {
+function serverMobActions(bot: Bot, at: (cell: Vec3) => string): Pick<ContractSubject, "summonMob" | "removeMob" | "launchFireball" | "clearFireballs" | "shootBot" | "setEntityHealth"> {
   return {
+    async setEntityHealth(entity, health) { bot.chat(`/data merge entity ${entity.uuid} {Health:${health.toFixed(1)}f}`); },
     async summonMob(name, position, nbt) {
       const spawned = spawnedNear(bot, name, position, `/summon ${name}`);
       bot.chat(`/summon ${name} ${at(position)}${nbt === undefined ? "" : ` ${nbt}`}`);

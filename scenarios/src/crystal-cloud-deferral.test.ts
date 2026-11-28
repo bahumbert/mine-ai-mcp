@@ -110,20 +110,25 @@ for (const rate of [20, 10]) {
     }), "melee"), /433/u);
     assert.deepEqual(h.seen, [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 100, 101, 102, 100]); h.clean();
   });
-  test(`original methods and nonqualifying refusals preserve request order at ${rate} tps`, async () => {
-    const methods = (["melee", "mixed", "bow"] as const).flatMap(strategy => (["staircase", "pillar"] as const)
-      .map(approach => ({ strategy, approach, error: undefined as string | undefined })));
-    methods.push({ strategy: "bow", approach: "staircase", error: refusal }, { strategy: "melee", approach: "pillar", error: refusal },
-      { strategy: "melee", approach: "staircase", error: "no path" }, { strategy: "melee", approach: "staircase", error: refusal.replace("refused at", "corner at") });
-    for (const { strategy, approach, error } of methods) {
+  test(`original successful methods preserve request order at ${rate} tps`, async () => {
+    for (const strategy of ["melee", "mixed", "bow"] as const) for (const approach of ["staircase", "pillar"] as const) {
       const h = scene(rate); using _timers = h.clock.install(); h.world.setCell(new Vec3(2, 70, 0), "iron_bars");
       const calls: unknown[] = [];
       await clearCrystals(h.bot, async (_name, input) => {
-        calls.push(input); return calls.length === 1 && error ? receipt(error) : h.destroy((input as { entity_id: number }).entity_id);
+        calls.push(input); return h.destroy((input as { entity_id: number }).entity_id);
       }, strategy, undefined, undefined, approach);
       const ids = strategy === "mixed" ? [101, 102, 103, 104, 105, 106, 107, 108, 109, 100] : h.crystals.map(c => c.id);
-      assert.deepEqual(calls, [...(error ? [ids[0]!] : []), ...ids].map(id => ({ entity_id: id,
+      assert.deepEqual(calls, ids.map(id => ({ entity_id: id,
         weapon: strategy === "mixed" ? id === 100 ? "melee" : "bow" : strategy, approach }))); h.clean();
+    }
+  });
+  test(`nonqualifying refusals stop at the original receipt at ${rate} tps`, async () => {
+    for (const [strategy, approach, error] of [["bow", "staircase", refusal], ["melee", "pillar", refusal],
+      ["melee", "staircase", "no path"], ["melee", "staircase", refusal.replace("refused at", "corner at")]] as const) {
+      const h = scene(rate); using _timers = h.clock.install();
+      await assert.rejects(clearCrystals(h.bot, h.call(async id => h.seen.length === 1 ? receipt(error) : h.destroy(id)), strategy,
+        undefined, undefined, approach), cause => String(cause).includes(error));
+      assert.deepEqual(h.seen, [100]); assert.deepEqual(h.destroyed, []); h.clean();
     }
   });
   test(`shortfall no-gain survives deferral; each visit stages once at ${rate} tps`, async () => {
@@ -137,15 +142,17 @@ for (const rate of [20, 10]) {
     assert.deepEqual(callbacks, [null, { name: "end_stone", needed: 70, carried: 64 }, ...Array(10).fill(null)]); h.clean();
   });
   test(`abort and missing deferred entity stop selection at ${rate} tps`, async () => {
-    for (const end of ["abort", "callback", "missing"] as const) {
+    for (const end of ["abort", "callback", "missing", "missing-callback"] as const) {
       const h = scene(rate); using _timers = h.clock.install(); const stop = new AbortController(); let visits = 0;
       await assert.rejects(clearCrystals(h.bot, h.call(async id => {
         assert.ok(h.seen.length <= 10);
         if (id === 100) { if (end === "abort") stop.abort(new Error("cancel selection")); return receipt(refusal); }
         if (h.bot.entities[433]) h.entities.remove(433); if (end === "missing" && h.bot.entities[100]) h.entities.remove(100); return h.destroy(id);
-      }), "melee", async () => { if (++visits === 2 && end === "callback") stop.abort(new Error("cancel callback")); }, stop.signal),
-      end === "missing" ? /100.*(missing|observ)/u : /cancel/u);
-      assert.equal(h.seen.length, end === "missing" ? 10 : 1); h.clean();
+      }), "melee", async () => {
+        if (++visits === 2 && end === "callback") stop.abort(new Error("cancel callback"));
+        if (visits === 11 && end === "missing-callback") h.entities.remove(100);
+      }, stop.signal), end.startsWith("missing") ? /100.*(missing|observ)/u : /cancel/u);
+      assert.equal(h.seen.length, end.startsWith("missing") ? 10 : 1); h.clean();
     }
   });
 }

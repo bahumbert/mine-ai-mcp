@@ -150,6 +150,18 @@ function selectCrystalWork(bot: Bot, pending: readonly CrystalWork[]): CrystalWo
     pending.map(target => `${target.entity.id} at ${JSON.stringify(target.entity.position)}: ${target.deferred!.error}`).join("\n"));
 }
 
+/** Preserve runtime refusals as action errors instead of losing them to combat validation. */
+function readEndReceipt(output: Awaited<ReturnType<EndActionCall>>, action: string) {
+  if ("kind" in output.result && output.result.kind === "runtime_failure") throw new Error(`${action}: ${output.result.error}`);
+  return endCombatActionResultSchema.parse(output.result);
+}
+
+/** Await another observation without leaving cancellation dependent on client physics. */
+async function waitForPerchObservation(bot: Bot, signal: AbortSignal): Promise<void> {
+  const end = await waitServerTicks(bot, 20, { signal });
+  if (end !== "moved") throw new Error(`Waiting for perch observation ${end}`);
+}
+
 /** Shared by crystal-only and full fights. Replay callers can resupply before each tower. */
 export async function clearCrystals(bot: Bot, call: EndActionCall, strategy: CrystalStrategy,
   beforeCrystal?: CrystalRefill, signal?: AbortSignal, approach: CrystalApproach = "staircase"): Promise<void> {
@@ -170,15 +182,16 @@ export async function clearCrystals(bot: Bot, call: EndActionCall, strategy: Cry
       signal?.throwIfAborted();
       if (hasDeferred) requireLiveEndPlayer(bot);
       const observed = Object.values(bot.entities).find(candidate => candidate.isValid && candidate.name === "end_crystal" && candidate.position.distanceTo(entity.position) < 2);
-      if (!observed && target.deferred) throw new Error(`Deferred crystal ${entity.id} is missing without observed destruction`);
-      if (!observed) { await bot.waitForTicks(20); continue; }
+      if (!observed) throw new Error(`Crystal ${entity.id} at ${JSON.stringify(entity.position)} is missing without observed destruction; inspect the recorded site before retrying`);
       const output = await call("destroy_end_crystal", { entity_id: observed.id, weapon, approach });
-      const receipt = endCombatActionResultSchema.parse(output.result);
+      const receipt = readEndReceipt(output, "destroy_end_crystal");
       // A failed descent does not resurrect the crystal. The action retains
       // its native destruction observation independently of route success.
-      if (receipt.combat.outcome === "crystal_destroyed" || output.request?.evidence?.completion.observed === true) {
-        pending.splice(pending.indexOf(target), 1); break;
-      }
+      const destroyed = receipt.combat.outcome === "crystal_destroyed" || output.request?.evidence?.completion.observed === true;
+      if (destroyed) pending.splice(pending.indexOf(target), 1);
+      signal?.throwIfAborted();
+      if (destroyed) break;
+      if (receipt.status === "cancelled" && receipt.interruptedBy?.kind === "preempted" && receipt.interruptedBy.by === "recover_footing") continue;
       const refusal = receipt.status === "failed" ? receipt.error : undefined;
       const ids = weapon === "melee" && approach === "staircase" && refusal ? parseCrystalRouteClouds(refusal) : null;
       if (ids && refusal) {
@@ -190,12 +203,8 @@ export async function clearCrystals(bot: Bot, call: EndActionCall, strategy: Cry
         target.unfilledRefusal = await refillForCrystal(bot, beforeCrystal, shortfall, refusal, target.unfilledRefusal);
         continue;
       }
-      if (receipt.combat.outcome === "shot_missed") continue;
-      if (receipt.status !== "succeeded") {
-        await bot.waitForTicks(20);
-        continue;
-      }
-      await bot.waitForTicks(20);
+      if (receipt.status !== "cancelled" && receipt.combat.outcome === "shot_missed") continue;
+      throw new Error(`destroy_end_crystal: ${receipt.status === "succeeded" ? `unconfirmed destruction (${receipt.combat.outcome}); inspect the target before retrying` : receipt.error}`);
     }
   }
 }
@@ -205,31 +214,37 @@ export async function fightPerches(bot: Bot, call: EndActionCall, signal: AbortS
   let prepared = false;
   for (;;) {
     signal.throwIfAborted();
+    requireLiveEndPlayer(bot);
     const dragon = Object.values(bot.entities).find(e => e.isValid && e.name === "ender_dragon");
-    if (!dragon) { await bot.waitForTicks(20); continue; }
+    if (!dragon) { await waitForPerchObservation(bot, signal); continue; }
     if (entityHealth(bot, dragon) === 0) return dragon;
     if (!prepared) {
-      const receipt = endCombatActionResultSchema.parse((await call("prepare_dragon_perch", { entity_id: dragon.id })).result);
+      const output = await call("prepare_dragon_perch", { entity_id: dragon.id });
+      signal.throwIfAborted();
+      requireLiveEndPlayer(bot);
+      if (dragon.isValid && bot.entities[dragon.id] === dragon && entityHealth(bot, dragon) === 0) return dragon;
+      const receipt = readEndReceipt(output, "prepare_dragon_perch");
       if (receipt.status === "cancelled" && receipt.interruptedBy?.kind === "preempted" && receipt.interruptedBy.by === "recover_footing") continue;
-      if (receipt.combat.reason?.startsWith("[PERCH_PASSAGE_CLOUDED]")) {
-        await bot.waitForTicks(20);
+      if (receipt.status !== "cancelled" && receipt.combat.reason?.startsWith("[PERCH_PASSAGE_CLOUDED]")) {
+        await waitForPerchObservation(bot, signal);
         continue;
       }
-      if (receipt.status !== "succeeded") { await bot.waitForTicks(20); continue; }
+      if (receipt.status !== "succeeded") throw new Error(`prepare_dragon_perch: ${receipt.error}`);
       prepared = receipt.combat.outcome === "perch_ready";
       // An early landing yield attacks immediately; unfinished preparation
       // resumes between later requests rather than replacing this window.
     }
-    const receipt = endCombatActionResultSchema.parse((await call("attack_dragon_perch", { entity_id: dragon.id })).result);
+    const output = await call("attack_dragon_perch", { entity_id: dragon.id });
     signal.throwIfAborted();
+    const receipt = readEndReceipt(output, "attack_dragon_perch");
     if (receipt.combat.outcome === "dragon_died") return dragon;
     if (receipt.status === "cancelled" && receipt.interruptedBy?.kind === "preempted" && receipt.interruptedBy.by === "recover_footing") continue;
-    if (receipt.combat.reason?.startsWith("[PERCH_PASSAGE_CLOUDED]")) {
+    if (receipt.status !== "cancelled" && receipt.combat.reason?.startsWith("[PERCH_PASSAGE_CLOUDED]")) {
       prepared = false;
-      await bot.waitForTicks(20);
+      await waitForPerchObservation(bot, signal);
       continue;
     }
-    if (receipt.status !== "succeeded") { prepared = false; await bot.waitForTicks(20); continue; }
+    if (receipt.status !== "succeeded") throw new Error(`attack_dragon_perch: ${receipt.error}`);
   }
 }
 
