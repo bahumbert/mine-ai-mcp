@@ -18,18 +18,98 @@ test("cave input bounds, exclusivity and defaults are enforced", () => {
   assert.throws(() => parseCollectBlockRequest({ block_name: "stone", for_item: "not an item" }));
 });
 
-test("persona and numeric policies apply exposure once", () => {
-  for (const [boldness, expected, cost] of [["cautious", 0.84, 53.76], ["steady", 0.68, 43.52], ["bold", 0.52, 33.28]] as const) {
-    assert.equal(cavePolicyFigures({ caveBoldness: boldness }, 1).effectiveCaution, 1);
-    assert.ok(Math.abs(cavePolicyFigures({ caveBoldness: boldness }, 0.52).effectiveCaution - expected) < 1e-9);
-    assert.ok(Math.abs(cavePolicyFigures({ caveBoldness: boldness }, 0.52).effectiveCaution * 64 - cost) < 1e-9);
+test("inherited draws choose the whole cave penalty at the precise chance boundary; numeric policy stays deterministic", () => {
+  for (const [boldness, chance] of [["cautious", 0.6], ["steady", 0.3], ["bold", 0.05]] as const) {
+    for (const [draw, weight] of [[chance - 1e-8, 1], [chance, 0], [chance + 1e-8, 0]] as const) {
+      const figures = cavePolicyFigures({ caveBoldness: boldness }, 0.52, draw);
+      assert.equal(figures.effectiveCaution, weight);
+      assert.deepEqual(figures.risk, { curveVersion: "overworld-v1", danger: 1, factor: 1, chance, draw, playSafe: weight === 1 });
+    }
   }
+  assert.equal(cavePolicyFigures({ caveBoldness: "cautious" }, 0.24, 0.8).effectiveCaution * 64, 0);
+  assert.equal(cavePolicyFigures({ caveBoldness: "cautious" }, 1, 0).effectiveCaution * 64, 64);
+  assert.equal(cavePolicyFigures({ caveBoldness: "bold" }, 0.19, 0).effectiveCaution, 0);
+  assert.equal(cavePolicyFigures({ caveBoldness: "cautious" }, 0.53, 0).risk?.chance, 0.60625);
   assert.equal(cavePolicyFigures({ caveCaution: 0.5 }, 0.52).effectiveCaution, 0.26);
   assert.ok(Math.abs(cavePolicyFigures({ caveCaution: 0.5 }, 0.52).effectiveCaution * 64 - 16.64) < 1e-9);
+  assert.equal(cavePolicyFigures({ caveCaution: 0.5 }, 0.52).risk, undefined);
 });
 
 test("legacy request creates no cave policy", () => {
-  assert.equal(createCollectionCaves(createFakeBot().bot, parseCollectBlockRequest({ block_name: "stone" })), undefined);
+  const { bot } = createFakeBot();
+  const added = bot.listenerCount("blockUpdate");
+  assert.equal(createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone" }), undefined, () => assert.fail("legacy RNG")), undefined);
+  assert.equal(bot.listenerCount("blockUpdate"), added);
+  assert.equal(createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_caution: 0.5 }), undefined, () => assert.fail("numeric RNG"))!.receipt([]).risk, undefined);
+});
+
+test("one inherited draw survives weather and scans while disabled policies still classify sources", async () => {
+  for (const draw of [0, 0.99]) {
+    const { bot, server, clock } = createFakeBot({ groundY: 70, cells: { "0,64,0": "air", "0,65,0": "air" } });
+    let draws = 0;
+    const caves = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "cautious" }), undefined, () => { draws++; return draw; })!;
+    const position = { x: 1, y: 66, z: 0 };
+    for (const weather of ["clear", "thunder"] as const) {
+      server.setDayTime(weather === "clear" ? 1_000 : 13_000);
+      server.setWeather(weather);
+      await clock.advance(50);
+      caves.targetCost.beginScan();
+      assert.equal(caves.targetCost.enabled(), draw === 0);
+      if (caves.targetCost.enabled()) assert.equal(caves.targetCost.cost(position), 64);
+      caves.onScan({ candidates: [{ position }], passedOver: [] });
+    }
+    const receipt = caves.receipt([position]);
+    assert.equal(draws, 1);
+    assert.deepEqual([receipt.effectiveCaution, receipt.notWeighed, receipt.brokeCave, receipt.eligibleScans, receipt.appliedScans],
+      draw === 0 ? [1, null, 1, 2, 2] : [0, "chance draw", 1, 2, 0]);
+    assert.equal(receipt.risk?.draw, draw);
+  }
+});
+
+test("inherited skips keep their draw, reason and source class", () => {
+  for (const [options, input, reason] of [
+    [{ difficulty: "peaceful" }, {}, "peaceful"],
+    [{}, { x: 1, y: 66, z: 0 }, "exact target"],
+    [{ server: { timePacketYet: false } }, {}, "unknown conditions"],
+  ] as const) {
+    const { bot } = createFakeBot({ groundY: 70, cells: { "0,64,0": "air", "0,65,0": "air" }, ...options });
+    const caves = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady", ...input }), undefined, () => 0.99)!;
+    const position = { x: 1, y: 66, z: 0 };
+    caves.targetCost.beginScan();
+    caves.onScan({ candidates: [{ position }], passedOver: [] });
+    const receipt = caves.receipt([position]);
+    assert.deepEqual([receipt.notWeighed, receipt.brokeCave, receipt.risk?.draw, receipt.eligibleScans, receipt.appliedScans], [reason, 1, 0.99, 0, 0]);
+  }
+});
+
+test("scan counters retain observed eligibility and application across difficulty changes and unevaluated scans", () => {
+  for (const start of ["normal", "peaceful"] as const) for (const evaluated of [false, true]) {
+    const { bot } = createFakeBot({ difficulty: start });
+    const caves = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }), undefined, () => 0)!;
+    assert.deepEqual([caves.receipt([]).eligibleScans, caves.receipt([]).appliedScans], [0, 0]);
+    const position = { x: 0, y: 63, z: 0 };
+    const scan = { candidates: [{ position }], passedOver: [] };
+    caves.targetCost.beginScan();
+    if (caves.targetCost.enabled()) caves.targetCost.cost(position);
+    caves.onScan(scan);
+    caves.onScan(scan); // A repeated callback is still the same scan.
+    bot.game.difficulty = start === "normal" ? "peaceful" : "normal";
+    caves.targetCost.beginScan();
+    if (evaluated) {
+      if (caves.targetCost.enabled()) caves.targetCost.cost(position);
+      caves.onScan(scan);
+    }
+    assert.deepEqual([caves.receipt([]).eligibleScans, caves.receipt([]).appliedScans], start === "normal" || evaluated ? [1, 1] : [0, 0]);
+    caves.targetCost.beginScan();
+    caves.onScan(scan);
+    assert.equal(caves.receipt([]).appliedScans, start === "normal" || evaluated ? 1 : 0, "classification alone never proves application");
+  }
+  const { bot } = createFakeBot({ loadedColumns: [] });
+  const unknown = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }), undefined, () => 0)!;
+  unknown.targetCost.beginScan();
+  unknown.targetCost.cost({ x: 0, y: 63, z: 0 });
+  unknown.onScan({ candidates: [{ position: { x: 0, y: 63, z: 0 } }], passedOver: [] });
+  assert.deepEqual([unknown.receipt([]).eligibleScans, unknown.receipt([]).appliedScans], [0, 0]);
 });
 
 test("scan weighing ignores time and weather but respects difficulty, exact target and unknown conditions", async () => {
@@ -81,14 +161,8 @@ test("source labels survive a dig and unknown is never counted as open", () => {
   assert.equal(caves.classOf(position), true);
   const receipt = caves.receipt([position, { x: 900, y: 64, z: 900 }]);
   assert.deepEqual([receipt.brokeCave, receipt.brokeOpen, receipt.brokeUnknown], [1, 0, 1]);
-});
-
-test("the receipt counts the labels the attempt kept, not the scan's current classes", () => {
-  const { bot, server } = createFakeBot({ groundY: 70, cells: { "0,64,0": "air", "0,65,0": "air" } });
-  server.setDayTime(1_000);
-  const caves = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }))!;
-  const receipt = caves.receipt([{ x: 9, y: 66, z: 9 }], () => true);
-  assert.deepEqual([receipt.brokeCave, receipt.brokeOpen, receipt.brokeUnknown], [1, 0, 0]);
+  const frozen = caves.receipt([{ x: 9, y: 66, z: 9 }], () => true);
+  assert.deepEqual([frozen.brokeCave, frozen.brokeOpen, frozen.brokeUnknown], [1, 0, 0]);
 });
 
 test("a known cave target receives the numeric caution cost", () => {
@@ -103,11 +177,11 @@ test("a known cave target receives the numeric caution cost", () => {
   next.targetCost.beginScan();
   assert.deepEqual([next.receipt([]).mode, next.receipt([]).caution, next.receipt([]).exposure, next.receipt([]).effectiveCaution], ["numeric", 0.5, 0.98, 0.49]);
   assert.ok(Math.abs(next.targetCost.cost({ x: 1, y: 66, z: 0 })! - 31.36) < 1e-9);
-  const inherited = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }))!;
+  const inherited = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }), undefined, () => 0)!;
   inherited.targetCost.beginScan();
   assert.deepEqual([inherited.receipt([]).mode, inherited.receipt([]).boldness, inherited.receipt([]).exposure], ["inherited", "steady", 0.98]);
-  assert.ok(Math.abs(inherited.receipt([]).effectiveCaution - 0.9866666666666667) < 1e-9);
-  assert.ok(Math.abs(inherited.targetCost.cost({ x: 1, y: 66, z: 0 })! - 63.14666666666667) < 1e-9);
+  assert.equal(inherited.receipt([]).effectiveCaution, 1);
+  assert.equal(inherited.targetCost.cost({ x: 1, y: 66, z: 0 }), 64);
 });
 
 test("a passed-over cave keeps its witness, and an unloaded source remains unknown", () => {
@@ -148,6 +222,29 @@ test("cave result evidence rejects extra fields and invalid unknown counts", () 
   assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: { ...collected, caves: { ...collected.caves, extra: 1 } } }).success, false);
   assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: { ...collected, caves: { ...collected.caves, brokeUnknown: -1 } } }).success, false);
   assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: { ...collected, brokenAt: [{ ...collected.brokenAt[0], extra: 1 }] } }).success, false);
+  const risk = { curveVersion: "overworld-v1", danger: 1, factor: 1, chance: 0.3, draw: 0.2, playSafe: true };
+  const accepts = (fields: object) => collectBlockResultSchema.safeParse({ status: "failed", error: "x",
+    collected: { ...collected, caves: { ...collected.caves, runs: [{ ...receipt, ...fields }] } } }).success;
+  assert.equal(accepts({ risk, eligibleScans: 0, appliedScans: 0 }), true);
+  for (const fields of [{ chance: 0 }, { chance: 1 }, { draw: 0 }, { draw: 1 - Number.EPSILON }, { danger: 0 }, { factor: 0 }])
+    assert.equal(accepts({ risk: { ...risk, ...fields } }), true);
+  for (const fields of [{ chance: -1e-8 }, { chance: 1 + 1e-8 }, { draw: -1e-8 }, { draw: 1 }, { danger: -1e-8 }, { factor: -1e-8 }, { factor: 1 + 1e-8 }, { curveVersion: "other" }, { extra: 1 }])
+    assert.equal(accepts({ risk: { ...risk, ...fields } }), false);
+  for (const fields of [{ eligibleScans: -1 }, { appliedScans: -1 }, { eligibleScans: 0.5 }, { appliedScans: 0.5 }]) assert.equal(accepts({ risk, ...fields }), false);
+  for (const notWeighed of ["night", "thunder"]) assert.equal(accepts({ notWeighed }), true, "historical receipts remain readable");
+});
+
+test("every inherited invocation line distinguishes draws either side of the chance without rounding them together", () => {
+  const base = createCollectionCaves(createFakeBot().bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }), undefined, () => 0)!.receipt([]);
+  const runs = [0.3 - 1e-8, 0.3 + 1e-8].map((draw) => ({ ...base, ...cavePolicyFigures({ caveBoldness: "steady" }, 0.52, draw), weighed: draw < 0.3, notWeighed: draw < 0.3 ? null : "chance draw" as const }));
+  const lines = caveCollectionLines({ ...runs[1]!, sameNeed: null, runs });
+  assert.equal(lines.length, 2);
+  for (const [index, draw] of [0.3 - 1e-8, 0.3 + 1e-8].entries()) {
+    assert.ok(lines[index]!.includes(`chance 30%, draw ${draw}: ${index === 0 ? "on" : "off"}`));
+    assert.ok(lines[index]!.includes("took 0 open blocks and 0 in caves"));
+    assert.ok(lines[index]!.includes("gear exposure 0.52, danger 1, factor 1"));
+  }
+  assert.ok(lines[1]!.includes("not weighed (chance draw)"));
 });
 
 test("the cave line omits absent nearest evidence and rounds numeric and inherited caution", () => {

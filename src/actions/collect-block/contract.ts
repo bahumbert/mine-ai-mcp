@@ -7,7 +7,7 @@ import type { BlockColour } from "@aibengineering/minecraft-block-highlighter";
 import { actionOutputSchema, actionResultSchema, type ActionOutput } from "../action.js";
 import { asVec3, type Position3 } from "../../utils/index.js";
 import { isLiquid } from "../../world/block-classification.js";
-import { BOLDNESS } from "../../world/risk-score.js";
+import { BOLDNESS, CAUTION_CURVE_VERSION } from "../../world/risk-score.js";
 
 // ── Constants ─────────────────────────────────────────────────────────────────────────────
 
@@ -189,7 +189,7 @@ export const collectBlockInputSchema = z
     cave_caution: z.number().min(0).max(1).optional()
       .describe("Numeric cave caution (0 to 1) that ranks known cave targets against distance and weighs cave-only breaks. Not with cave_boldness."),
     cave_boldness: z.enum(BOLDNESS).optional()
-      .describe("Cave caution inherited from the persona and gear, as night caution does: cautious, steady or bold."),
+      .describe("Draw one cave preference per invocation from persona and gear: cautious, steady or bold. A resume draws again."),
     for_item: z.string().regex(/^[a-z0-9_]+$/u, "a Minecraft id such as oak_log").optional()
       .describe("The recipe result the same-need search serves, such as oak_log. Omit to consider all interchangeable recipes."),
     allow_same_need: z.boolean().default(true)
@@ -268,8 +268,18 @@ const caveReceiptSchema = z.strictObject({
   caution: z.number().min(0).max(1).optional(),
   exposure: z.number().min(0).max(1),
   effectiveCaution: z.number().min(0).max(1),
+  risk: z.strictObject({
+    curveVersion: z.literal(CAUTION_CURVE_VERSION),
+    danger: z.number().nonnegative(),
+    factor: z.number().min(0).max(1),
+    chance: z.number().min(0).max(1),
+    draw: z.number().min(0).lt(1),
+    playSafe: z.boolean(),
+  }).optional(),
+  eligibleScans: z.number().int().nonnegative().optional(),
+  appliedScans: z.number().int().nonnegative().optional(),
   weighed: z.boolean(),
-  notWeighed: z.enum(["peaceful", "caution 0", "exact target", "unknown conditions"]).nullable(),
+  notWeighed: z.enum(["peaceful", "caution 0", "exact target", "unknown conditions", "chance draw", "night", "thunder"]).nullable(),
   brokeCave: z.number().int().nonnegative(),
   brokeOpen: z.number().int().nonnegative(),
   brokeUnknown: z.number().int().nonnegative(),

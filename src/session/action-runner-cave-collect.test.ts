@@ -31,7 +31,7 @@ function collectionFixture(clock: FakeClock, ticksPerSecond: number, block = "oa
   const service = new AsyncActions(runner, runner.run);
   const action = { ...createCollectBlockAction(harness.bot, navigation),
     begin: (request: Parameters<typeof beginCollectBlock>[2], lifetime: AbortSignal, observe: Parameters<typeof beginCollectBlock>[4]) =>
-      beginCollectBlock(harness.bot, navigation, request, createDiscardedItems(), observe, lifetime, mineRun) };
+      beginCollectBlock(harness.bot, navigation, request, createDiscardedItems(), observe, lifetime, { mineRun, random: () => 0 }) };
   const added = listenersAddedSince(harness.bot);
   const clientAdded = listenersAddedSince(harness.bot._client);
   const inventoryAdded = listenersAddedSince(harness.bot.inventory);
@@ -89,7 +89,8 @@ async function assertNextAndCleanup(f: Fixture) {
   assert.deepEqual(f.runner.status(), { busy: false, activeAction: null, owner: "idle" });
   const next = await retrieve(f, submit(f, "next", "birch_log"));
   assert.equal(next.status, "failed");
-  assert.deepEqual([next.collected.blocksBroken, next.collected.gained, next.collected.caves?.runs], [0, 0, []]);
+  assert.deepEqual([next.collected.blocksBroken, next.collected.gained,
+    next.collected.caves?.runs.map((run) => [run.brokeCave, run.brokeOpen, run.brokeUnknown])], [0, 0, [[0, 0, 0]]]);
   await f.clock.advance(600_000, 1_000);
   for (const event of ["physicsTick", "heldItemChanged", "entityAttributes", "blockUpdate", "death", "respawn"]) assert.equal(f.added(event), 0, event);
   for (const event of ["map_chunk", "unload_chunk"]) assert.equal(f.clientAdded(event), 0, event);
@@ -148,7 +149,7 @@ for (const rate of [20, 10, "stopped"] as const) {
       assert.deepEqual(budgets, [5, 4, 3]);
       const caves = result.collected.caves!;
       assert.deepEqual([caves.brokeCave, caves.brokeOpen, caves.brokeUnknown], [1, 0, 0]);
-      assert.deepEqual(caves.runs.map((run) => [run.brokeCave, run.brokeOpen, run.brokeUnknown]), [[1, 0, 0], [0, 0, 0]]);
+      assert.deepEqual(caves.runs.map((run) => [run.brokeCave, run.brokeOpen, run.brokeUnknown]), [[1, 0, 0], [0, 0, 0], [0, 0, 0]]);
       await assertNextAndCleanup(f);
     } finally {
       f.bot.off("physicsTick", f.tick);
@@ -211,7 +212,7 @@ for (const rate of [20, 10, "stopped"] as const) {
         assert.equal(result.collected.blocksBroken, caves.brokeCave);
         if (ending === "resume") {
           assert.equal(caves.runs[1]!.exposure, 0.96);
-          assert.ok(Math.abs(caves.runs[1]!.effectiveCaution - 0.9733333333333334) < 1e-9);
+          assert.equal(caves.runs[1]!.effectiveCaution, 1);
         } else {
           assert.equal(result.collected.gained, 0);
           assert.match("error" in result ? result.error : "", ending === "death" ? /bot died/ : ending === "return" ? /look for another source/

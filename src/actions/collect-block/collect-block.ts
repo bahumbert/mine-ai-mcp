@@ -169,9 +169,10 @@ export async function collectBlock(
   context: ActionContext,
   discarded: DiscardedItems = createDiscardedItems(),
   mineRun: typeof mine = mine,
+  random?: () => number,
 ): Promise<CollectBlockResult> {
   const lifetime = new AbortController();
-  try { return await beginCollectBlock(bot, navigation, request, discarded, () => {}, lifetime.signal, mineRun)(context); }
+  try { return await beginCollectBlock(bot, navigation, request, discarded, () => {}, lifetime.signal, { mineRun, random })(context); }
   finally { lifetime.abort("Collection request settled."); }
 }
 
@@ -192,6 +193,7 @@ interface CollectionAttempt {
   lostDrops: number;
   /** The mine process; a test passes a fake that reports what a physical run would. */
   readonly mineRun: typeof mine;
+  readonly random?: () => number;
   readonly toolLoss: ReturnType<typeof observeToolTierLoss>;
   /** Net inventory gain of the collectable items since the request began. */
   readonly gained: () => number;
@@ -205,7 +207,7 @@ export function beginCollectBlock(
   discarded: DiscardedItems,
   observe: ObserveRequest = () => {},
   lifetime?: AbortSignal,
-  mineRun: typeof mine = mine,
+  dependencies: { mineRun?: typeof mine; random?: () => number } = {},
 ) {
   const inventoryBefore = inventoryCounts(bot);
   const target = collectionTarget(bot, request);
@@ -218,7 +220,8 @@ export function beginCollectBlock(
     broken: [],
     brokenClasses: new Map(),
     lostDrops: 0,
-    mineRun,
+    mineRun: dependencies.mineRun ?? mine,
+    random: dependencies.random,
     toolLoss: observeToolTierLoss(bot),
     gained: () => sumValues(inventoryGains(bot, inventoryBefore, target.itemNames)),
   };
@@ -265,7 +268,7 @@ function showTargets(pursued: () => readonly MineTarget[], signal: AbortSignal):
 
 /** Every invocation rebuilds its reader and exposure while the attempt retains breaks and finalized receipts. */
 async function runCollection(attempt: CollectionAttempt, context: ActionContext): Promise<CollectBlockResult> {
-  const caves = createCollectionCaves(attempt.bot, attempt.request, attempt.substitutes);
+  const caves = createCollectionCaves(attempt.bot, attempt.request, attempt.substitutes, attempt.random);
   const firstBreak = attempt.broken.length;
   let result: CollectBlockResult;
   try { result = await continueCollection(attempt, context, caves); }
@@ -548,6 +551,7 @@ export function createCollectBlockAction(
   bot: Bot,
   navigation: NavigationRuntime,
   discarded: DiscardedItems = createDiscardedItems(),
+  random: () => number = Math.random,
 ) {
   return defineAction({
     checkpointSchema: collectCheckpointSchema,
@@ -564,6 +568,6 @@ export function createCollectBlockAction(
       openWorldHint: true,
     },
     parse: parseCollectBlockRequest,
-    begin: (request, lifetime, observe) => beginCollectBlock(bot, navigation, request, discarded, observe, lifetime),
+    begin: (request, lifetime, observe) => beginCollectBlock(bot, navigation, request, discarded, observe, lifetime, { random }),
   });
 }

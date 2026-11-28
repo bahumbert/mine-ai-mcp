@@ -82,6 +82,7 @@ export interface ActionDependencies {
 
 export interface ActionCatalogOptions {
   readonly debugExecuteJavaScript?: boolean;
+  readonly collectionRandom?: () => number;
 }
 
 export function createActions(
@@ -114,7 +115,7 @@ export function createActions(
     createBuildStructureAction(bot, navigation, botData),
     createTendCropsAction(bot, navigation),
     createCancelForegroundAction(cancelForegroundAction),
-    createCollectBlockAction(bot, navigation, discarded),
+    createCollectBlockAction(bot, navigation, discarded, options.collectionRandom),
     createCraftItemAction(bot, navigation, seen),
     createDropItemAction(bot, navigation, discarded),
     createBarterAction(bot, navigation),

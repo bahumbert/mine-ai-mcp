@@ -78,6 +78,7 @@ export interface MinecraftRuntimeOptions {
   readonly onSurvivalReceipt?: (receipt: SurvivalReceipt) => void;
   readonly highlighter?: BlockHighlighter;
   readonly debugExecuteJavaScript?: boolean;
+  readonly collectionRandom?: () => number;
   readonly onDisconnect?: (reason: string) => void;
   /** Set: incoming lines that are command lines for the launcher (`!bots`) go to `chatCommands`, not the event log. */
   readonly chatCommandPrefix?: string | null;
@@ -568,7 +569,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
         return { owner, activeAction };
       },
     },
-    { debugExecuteJavaScript: options.debugExecuteJavaScript },
+    { debugExecuteJavaScript: options.debugExecuteJavaScript, collectionRandom: options.collectionRandom },
   );
   installActionQueryCatalog(botData, actionSqlQueries(actions));
   resources.use(attachBreathReflex(bot, reflexes, () => navigation.diveBackstop?.() ?? null));

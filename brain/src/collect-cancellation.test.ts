@@ -29,7 +29,7 @@ function collectionBodyFixture(clock: FakeClock, ticksPerSecond: number) {
   const tick = () => runner.observePhysicsTick();
   f.bot.on("physicsTick", tick);
   const service = new AsyncActions(runner, runner.run);
-  const action = createCollectBlockAction(f.bot, navigation);
+  const action = createCollectBlockAction(f.bot, navigation, undefined, () => 0);
   const receipts: unknown[] = [];
   const client: ToolClient = { close: async () => {}, callTool: async ({ name, arguments: args = {} }) => {
     let data: unknown;
@@ -119,7 +119,7 @@ for (const rate of [20, 10, "stopped"] as const) for (const ending of ["cancel",
       assert.equal(result.collected.caves?.runs[0]?.effectiveCaution, 1);
       if (ending === "resume") {
         assert.equal(result.collected.caves?.runs[1]?.exposure, 0.96);
-        assert.ok(Math.abs(result.collected.caves!.runs[1]!.effectiveCaution - 0.9733333333333334) < 1e-9);
+        assert.equal(result.collected.caves!.runs[1]!.effectiveCaution, 1);
       }
       if (rate === "stopped" && ending !== "resume") { assert.equal(f.bot.time.age, age); f.server.resume(); }
       if (reflexSignal) assert.equal(getEventListeners(reflexSignal, "abort").length, 0);
@@ -128,7 +128,8 @@ for (const rate of [20, 10, "stopped"] as const) for (const ending of ["cancel",
       for (const event of ["block_change", "multi_block_change"]) assert.equal(f.clientAdded(event), 0, event);
       const next = await clock.settle(f.body.act("collect_block", { block_name: "birch_log", count: 2, max_distance: 8, cave_boldness: "steady" }, "next"), 10_000);
       const nextResult = collectBlockResultSchema.parse(next.result);
-      assert.deepEqual([nextResult.collected.blocksBroken, nextResult.collected.gained, nextResult.collected.caves?.runs], [0, 0, []]);
+      assert.deepEqual([nextResult.collected.blocksBroken, nextResult.collected.gained,
+        nextResult.collected.caves?.runs.map((run) => [run.brokeCave, run.brokeOpen, run.brokeUnknown])], [0, 0, [[0, 0, 0]]]);
       assert.equal(outcomes.length, 2);
       assert.equal(clock.pendingGlobalTimers(), 0);
       const completedOutcomes = [...outcomes];
