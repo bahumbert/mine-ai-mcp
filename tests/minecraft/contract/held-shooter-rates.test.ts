@@ -18,6 +18,11 @@ for (const ticksPerSecond of [20, 10]) {
     const added = listenersAddedSince(h.bot);
     const timers = h.clock.pendingGlobalTimers();
     const tag = `held_${h.bot.username}`;
+    assert.deepEqual(heldWitnessCases(subject).find(item => item.label === "unbreakable_support"), {
+      label: "unbreakable_support",
+      yes: "if block 1025 -61 1536 bedrock",
+      no: "if block 1025 -61 1536 air",
+    });
     h.bot.chat(`/tag @e[type=minecraft:wither_skeleton,limit=1,sort=nearest] add ${tag}`);
     h.bot.chat("/data merge entity @e[type=minecraft:wither_skeleton,limit=1,sort=nearest] {NoAI:0b}");
     for (const { label, yes, no } of heldWitnessCases(subject)) {

@@ -17,6 +17,7 @@ setup:
   - fill -6 -61 -6 6 -61 6 stone
   - fill -6 -60 -6 6 -55 6 air
   - setblock 0 -61 0 nether_bricks
+  - setblock 1 -61 0 bedrock
   - setblock 3 -60 3 barrier
   - setblock 5 -60 3 barrier
   - setblock 4 -60 2 barrier

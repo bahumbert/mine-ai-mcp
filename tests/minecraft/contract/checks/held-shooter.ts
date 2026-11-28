@@ -10,6 +10,7 @@ import type { ContractSubject } from "../subject.ts";
 export function heldWitnessCases(subject: ContractSubject) {
   const { bot } = subject;
   const floor = subject.world([0, -61, 0]);
+  const unbreakable = subject.world([1, -61, 0]);
   const feet = subject.world([0, -60, 0]);
   const head = subject.world([0, -59, 0]);
   const start = subject.world([0.5, -60, 0.5]);
@@ -20,6 +21,7 @@ export function heldWitnessCases(subject: ContractSubject) {
   const at = `x=${start.x},y=${start.y},z=${start.z},distance=..0.5`;
   return [
     { label: "support", yes: `${support} ${air}`, no: `if block ${floor.x} ${floor.y} ${floor.z} air ${air}` },
+    { label: "unbreakable_support", yes: `if block ${unbreakable.x} ${unbreakable.y} ${unbreakable.z} bedrock`, no: `if block ${unbreakable.x} ${unbreakable.y} ${unbreakable.z} air` },
     { label: "feet_air", yes: `${support} ${air}`, no: `${support} if block ${feet.x} ${feet.y} ${feet.z} stone` },
     { label: "head_air", yes: `${support} ${air}`, no: `${support} if block ${head.x} ${head.y} ${head.z} stone` },
     { label: "native_contact", yes: `if entity ${native}`, no: `if entity ${native.replace(`tag=${tag}`, `tag=${tag}_absent`)}` },
@@ -92,7 +94,7 @@ async function measureHeldMob(subject: ContractSubject, mob: string) {
 export const heldShooter: ContractCheck = {
   name: "held-shooter",
   withoutRuntime: true,
-  fixture: { cells: { "0,-61,0": "nether_bricks", "3,-60,3": "barrier", "5,-60,3": "barrier", "4,-60,2": "barrier", "4,-60,4": "barrier" },
+  fixture: { cells: { "0,-61,0": "nether_bricks", "1,-61,0": "bedrock", "3,-60,3": "barrier", "5,-60,3": "barrier", "4,-60,2": "barrier", "4,-60,4": "barrier" },
     carried: {}, position: [0.5, -60, 0.5], timeOfDay: 18000,
     entities: [{ name: "skeleton", position: [0.5, -60, 3.5], nbt: "{NoAI:1b,PersistenceRequired:1b}" },
       { name: "wither_skeleton", position: [4.5, -60, 3.5], nbt: '{NoAI:0b,PersistenceRequired:1b,Tags:["held_native"]}' }] },
