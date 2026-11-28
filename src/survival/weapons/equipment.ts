@@ -4,7 +4,7 @@ import type { Bot } from "mineflayer";
 import type { Item } from "prismarine-item";
 import { raceSignal, type Position3 } from "../../utils/index.js";
 import { familyIndexOf, hasItemFamily, type FamilyIndex, type ItemFamily } from "../../world/item-families.js";
-import { handEmptiesWithoutToss } from "../../world/inventory-capacity.js";
+import { emptyHandWithoutToss } from "../../world/inventory-capacity.js";
 import { compareGear, fitsGearSlot, gearCandidates, gearDataFor, meleeCooldownTicks, OFF_HAND_SLOT, type GearData } from "../../world/gear-rank.js";
 // Re-export the off-hand slot from the shared equipment-slots.ts table for combat readers.
 export { OFF_HAND_SLOT };
@@ -161,8 +161,8 @@ export async function equipCombatLoadout(bot: Bot, loadout: CombatLoadout, signa
   signal?.throwIfAborted();
   if (loadout.weapon) {
     if (bot.heldItem?.name !== loadout.weapon.name) await raceSignal(bot.equip(loadout.weapon, "hand"), signal);
-  } else if (bot.heldItem && handEmptiesWithoutToss(bot)) {
+  } else if (bot.heldItem) {
     // A full bag would toss the held stack: a low tool then stays in hand (B2).
-    await raceSignal(bot.unequip("hand"), signal);
+    await raceSignal(emptyHandWithoutToss(bot), signal);
   }
 }

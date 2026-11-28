@@ -13,6 +13,14 @@ export function handEmptiesWithoutToss(bot: Bot): boolean {
   return hotbarHasFreeSlot || (bot.inventory.firstEmptyInventorySlot() ?? null) !== null;
 }
 
+/** Empty the hand only when Mineflayer will keep the stack (simple_inventory.js:62-72). */
+export async function emptyHandWithoutToss(bot: Bot): Promise<boolean> {
+  if (!bot.heldItem) return true;
+  if (!handEmptiesWithoutToss(bot)) return false;
+  await bot.unequip("hand");
+  return true;
+}
+
 /** Whether at least one named item can enter a free slot or a non-full stack. */
 export function hasInventorySpaceFor(inventory: Bot["inventory"], itemNames: ReadonlySet<string>): boolean {
   return (
