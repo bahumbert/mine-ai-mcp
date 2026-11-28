@@ -304,6 +304,57 @@ test("a batch that splits its stone over two materials takes the nearer one for 
   }
 });
 
+const FURNACE_ALTERNATIVES = [
+  craftingRecipe("furnace", 1, { cobbled_deepslate: 8 }, true),
+  craftingRecipe("furnace", 1, { cobblestone: 8 }, true),
+];
+const surfaceStone = (item: string) => item === "cobblestone" ? { count: 64, nearest: 2 }
+  : item === "cobbled_deepslate" ? { count: 0, nearest: 70 } : { count: 0, nearest: null };
+
+test("partly carried stone seen nowhere gives way to stone seen near, at the surface and underground", () => {
+  const underground = (item: string) => item === "cobbled_deepslate" ? { count: 64, nearest: 1 }
+    : item === "cobblestone" ? { count: 0, nearest: 36 } : { count: 0, nearest: null };
+  for (const row of [
+    { label: "surface", carried: "cobbled_deepslate", seen: surfaceStone, expected: "cobblestone" },
+    { label: "underground", carried: "cobblestone", seen: underground, expected: "cobbled_deepslate" },
+  ]) {
+    const { bot } = craftingBot({ [row.carried]: 2 }, true, FURNACE_ALTERNATIVES);
+    const result = planCraftingFromInventory(bot, [{ ...registry.itemsByName.furnace, count: 1 }], { seen: row.seen });
+    assert.deepEqual(result.plan.missingMaterials, [{ item: row.expected, count: 8 }], row.label);
+  }
+});
+
+test("a plan that misses nothing still wins", () => {
+  const { bot } = craftingBot({ cobbled_deepslate: 8 }, true, FURNACE_ALTERNATIVES);
+  const result = planCraftingFromInventory(bot, [{ ...registry.itemsByName.furnace, count: 1 }], { seen: surfaceStone });
+  assert.equal(result.kind, "ready");
+  assert.deepEqual(result.plan.carriedMaterials, [{ item: "cobbled_deepslate", count: 8 }]);
+});
+
+test("items no block drops weigh the same on every candidate", () => {
+  const recipes = [...FURNACE_ALTERNATIVES, craftingRecipe("iron_pickaxe", 1, { iron_ingot: 3, stick: 2 }, true)];
+  const { bot } = craftingBot({ oak_planks: 2 }, true, recipes);
+  const targets = ["iron_pickaxe", "furnace"].map((item) => ({ ...registry.itemsByName[item]!, count: 1 }));
+  assert.deepEqual(planCraftingFromInventory(bot, targets, { seen: surfaceStone }).plan.missingMaterials, [
+    { item: "cobblestone", count: 8 }, { item: "iron_ingot", count: 3 },
+  ]);
+});
+
+test("a carried wood seen nowhere gives way to a seen wood", () => {
+  const recipes = [craftingRecipe("chest", 1, { oak_planks: 8 }, true), craftingRecipe("chest", 1, { birch_planks: 8 }, true),
+    craftingRecipe("oak_planks", 4, { oak_log: 1 }), craftingRecipe("birch_planks", 4, { birch_log: 1 })];
+  const { bot } = craftingBot({ birch_planks: 4 }, true, recipes);
+  const seen = (item: string) => item === "oak_log" ? { count: 10, nearest: 4 } : { count: 0, nearest: null };
+  assert.deepEqual(planCraftingFromInventory(bot, [{ ...registry.itemsByName.chest, count: 1 }], { seen }).plan.missingMaterials, [{ item: "oak_log", count: 2 }]);
+});
+
+test("a carried charcoal seen nowhere gives way to coal seen near", () => {
+  const recipes = [craftingRecipe("torch", 4, { coal: 1, stick: 1 }), craftingRecipe("torch", 4, { charcoal: 1, stick: 1 })];
+  const { bot } = craftingBot({ charcoal: 1, stick: 2 }, true, recipes);
+  const seen = (item: string) => item === "coal" ? { count: 64, nearest: 5 } : { count: 0, nearest: null };
+  assert.deepEqual(planCraftingFromInventory(bot, [{ ...registry.itemsByName.torch, count: 8 }], { seen }).plan.missingMaterials, [{ item: "coal", count: 2 }]);
+});
+
 test("loaded sources and preference win before distance in either recipe order", () => {
   const recipes = [craftingRecipe("stone_pickaxe", 1, { cobbled_deepslate: 3, stick: 2 }, true), craftingRecipe("stone_pickaxe", 1, { cobblestone: 3, stick: 2 }, true)];
   for (const order of [recipes, [...recipes].reverse()]) {

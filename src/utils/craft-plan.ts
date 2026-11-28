@@ -128,16 +128,10 @@ function recipeInputs(recipe: MineflayerRecipe): readonly { id: number; count: n
 }
 
 /**
- * Lower is better: units missing, then units missing of materials the plan does
- * not already take from the inventory, then kinds missing, then crafts. The
- * second term breaks the tie between wood families: two oak logs short of a
- * table and a pickaxe were reported as one missing pale_oak_log, the first
- * planks recipe in registry order, and a gatherer then looked for pale oak in
- * an oak forest. A material it already carries is the one it can find again. Carrying none of them, the caller's
- * explored world has the most of comes next (items seen nowhere last), then the caller's preferred materials. Seen
- * evidence is weighed per missing unit, so splitting units over two kinds scores as one kind (spec C2). For
- * equal capped counts and preferences, loaded sources and their 3D distance break ties before kinds and crafts:
- * surface stone should win over deep deepslate, and the reverse underground (spec Evidence 4).
+ * Lower is better: unseen units, missing units, unfamiliar units, negative seen evidence per unit, preference,
+ * unloaded units, distance, missing kinds, then crafts. Seen comes first so a few carried units of a material
+ * seen nowhere near do not send the bot after it (spec C3, r51). Per-unit evidence keeps split materials equal
+ * to one kind (spec C2); loaded sources and distance break ties after preference.
  */
 export function missingScore(state: Pick<PlanningState, "missing" | "carried" | "seen" | "prefer" | "applications">): readonly number[] {
   let missingUnits = 0;
@@ -159,7 +153,7 @@ export function missingScore(state: Pick<PlanningState, "missing" | "carried" | 
     }
     unpreferred += count * (state.prefer.get(itemId) ?? state.prefer.size);
   }
-  return [missingUnits, unfamiliarUnits, unseenUnits, -seenUnits, unpreferred, unloadedUnits, nearSum, state.missing.size, state.applications.length];
+  return [unseenUnits, missingUnits, unfamiliarUnits, -seenUnits, unpreferred, unloadedUnits, nearSum, state.missing.size, state.applications.length];
 }
 
 function isBetterCandidate(candidate: PlannedCandidate, current: PlannedCandidate | null): boolean {
