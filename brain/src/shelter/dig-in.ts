@@ -223,14 +223,14 @@ async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: Shel
 }
 
 /** Digs, shelters until the requested end, and climbs out, resuming interruptions within a bound. */
-export async function digShelterFlow(context: ShelterContext, options: ShelterOptions = {}, shouldFinish?: () => boolean): Promise<SkillResult> {
+export async function digShelterFlow(context: ShelterContext, options: ShelterOptions = {}): Promise<SkillResult> {
   if (context.signal.aborted) return stopped;
   const startedByDay = await context.dayCame();
   if (startedByDay && options.minutes === undefined) return withResumes({ status: "done", detail: "no night here: nothing to shelter from; give minutes to stay in a while" }, []);
   const now = context.now ?? (() => performance.now());
   const deadline = options.minutes === undefined ? Infinity : now() + options.minutes * timingsOf(context).minuteMs;
   const originalDayCame = context.dayCame;
-  context = { ...context, dayCame: async () => shouldFinish?.() === true || now() >= deadline || (!startedByDay && await originalDayCame()) };
+  context = { ...context, dayCame: async () => now() >= deadline || (!startedByDay && await originalDayCame()) };
   const { body, signal } = context;
   const act: ShelterAct = (tool, input) => body.act(tool, input, WHY, { signal });
   return runShelter(context, retryBusy(context, act), act);

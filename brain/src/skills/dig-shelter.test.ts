@@ -7,7 +7,6 @@ import { describeStep, skillUsage, stepSchema } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { styleOrDefault } from "../building/plan.ts";
 import type { ShelterHole } from "../shelter/dig-in.ts";
-import { digShelterFlow } from "../shelter/dig-in.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 
@@ -58,7 +57,7 @@ function setShelterTime(runtime: FakeRuntime, timeOfDay: number): void {
 }
 
 /** Reuse the runtime's world; shelter/dig-in-and-climb-out measured the range-1 exit at y=63. */
-export function shelterRuntime(timeOfDay: number): FakeRuntime {
+function shelterRuntime(timeOfDay: number): FakeRuntime {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "dirt", count: 4 }] };
   setShelterTime(runtime, timeOfDay);
@@ -73,34 +72,6 @@ export function shelterRuntime(timeOfDay: number): FakeRuntime {
   };
   return runtime;
 }
-
-for (const start of [11_999, 12_100]) test(`a cooperative exit after the actual-clock check ends a shelter started at ${start}`, async () => {
-  const clock = createFakeClock({ mode: "mocked" });
-  using _timers = clock.install();
-  const runtime = shelterRuntime(start);
-  const controller = new AbortController();
-  let requested = false;
-  let reads = 0;
-  let finished = false;
-  const running = digShelterFlow({
-    runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: controller.signal, areas: [],
-    dayCame: async () => {
-      reads++;
-      const time = (await runtime.status()).clock!.timeOfDay!;
-      return time < 12_000 || time > 23_458 || requested;
-    },
-    onHole: () => { requested = true; setShelterTime(runtime, 13_000); },
-  }, { minutes: 1 }, () => requested).then((result) => { finished = true; return result; });
-  try {
-    await clock.advance(0);
-    assert.equal(requested, true, "the measured shelter fixture reached its roof before requesting exit");
-    assert.equal(finished, true, `the later termination callback must end the shelter; reads=${reads}`);
-    const result = await running;
-    assert.equal(result.status, "done");
-    assert.match(result.detail, /climbed out/u);
-    assert.equal(controller.signal.aborted, false, "the cooperative exit keeps the action signal live");
-  } finally { controller.abort(); await clock.settle(running, 15_000); }
-});
 
 for (const row of [
   { name: "a dig begun at 12100 waits until day and climbs out", start: 12_100, end: 23_459 },
