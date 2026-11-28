@@ -7,7 +7,7 @@ import { findLoadedBlockPositions } from "../world/loaded-block-scan.js";
 import { SqlBotData } from "../bot-data/index.js";
 import { ExecutionScope } from "../execution/execution-scope.js";
 import { sourcesOf } from "../world/block-drops.js";
-import { CHUNK_WIDTH, chunkPosition, loadedColumns } from "../world/chunks.js";
+import { CHUNK_WIDTH, chunkPosition, loadedColumns, ownColumnReady } from "../world/chunks.js";
 
 export interface SessionFrontierStatus {
   observedChunks: number;
@@ -97,7 +97,7 @@ const ROUTINE_MATERIALS = new Set([
   "deepslate_diamond_ore",
 ]);
 
-/** How far around the bot loaded blocks count as seen for the crafting planner (run 10: Mira, at the surface). */
+/** How far around the bot (3D, from the floored feet) a loaded block counts as seen for the crafting planner; the scan reaches this far horizontally through the whole column, so `nearest` can be farther (spec 2026-11-28-craft-source-by-distance D1). */
 export const SEEN_RADIUS = 32;
 /** Loaded blocks of one kind counted at most: enough to tell near from none, cheap to ask. */
 export const SEEN_CAP = 64;
@@ -115,7 +115,8 @@ export interface SeenSource {
  * the most of the loaded blocks of that kind within {@link SEEN_RADIUS} of the bot (up to {@link SEEN_CAP}) or the
  * recorded chunks that hold it (the frontier leaves out stone, deepslate and the like, so those count by what is
  * near). Run 10: a stone pickaxe planned cobbled_deepslate at the surface, Mira dug toward it for 18 minutes, with
- * stone underfoot. Each block kind is scanned once per {@link SEEN_TTL_MS}.
+ * stone underfoot. The count uses 3D distance from floored feet. Answers read while the bot's own column has no blocks
+ * are not cached (r51: 37 plans in the 9-11 seconds after respawn named cobbled_deepslate). Each block kind is otherwise scanned once per {@link SEEN_TTL_MS}.
  */
 export function seenInWorld(
   bot: Bot,
@@ -149,10 +150,13 @@ export function seenInWorld(
         const stateIds = new Set<number>();
         for (let stateId = definition.minStateId!; stateId <= definition.maxStateId!; stateId += 1) stateIds.add(stateId);
         const positions = findLoadedBlockPositions(bot, { center: position, radius: SEEN_RADIUS, stateIds, limit: SEEN_CAP });
-        near = positions.length;
-        if (positions[0]) nearest = positions[0].distanceTo(position.floored());
+        const feet = position.floored();
+        near = positions.filter((cell) => cell.distanceTo(feet) <= SEEN_RADIUS).length;
+        if (positions[0]) nearest = positions[0].distanceTo(feet);
       }
-      byBlock.set(block, (seen = { count: Math.max(near, frontier.chunksWithMaterial(block)), nearest }));
+      const ready = ownColumnReady(bot);
+      seen = { count: Math.max(near, frontier.chunksWithMaterial(block)), nearest };
+      if (ready) byBlock.set(block, seen);
     }
     return seen;
   };

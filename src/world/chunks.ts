@@ -1,4 +1,13 @@
+import type { Bot } from "mineflayer";
 import type { Position3 } from "../utils/index.js";
+
+/** Whether the bot's column holds blocks, rather than only light data. */
+export function ownColumnReady(bot: Pick<Bot, "entity" | "world">): boolean {
+  if (!bot.entity) return false;
+  const column = bot.world.getColumnAt(bot.entity.position) as unknown as
+    { sections: readonly ({ solidBlockCount: number } | undefined)[] } | null | undefined;
+  return column?.sections.some((section) => (section?.solidBlockCount ?? 0) > 0) ?? false;
+}
 
 export const CHUNK_WIDTH = 16;
 

@@ -422,6 +422,49 @@ test("nearest is the scan's distance from floored feet", () => {
   assert.equal(seenInWorld(bot, { chunksWithMaterial: () => 0 })("cobblestone").nearest, 5);
 });
 
+test("seen counts in 3D at the surface and underground", () => {
+  for (const row of [
+    { y: 70, near: "stone", far: "deepslate", nearY: 66, farY: -8, nearItem: "cobblestone", farItem: "cobbled_deepslate", distance: 75 },
+    { y: -30, near: "deepslate", far: "stone", nearY: -34, farY: 6, nearItem: "cobbled_deepslate", farItem: "cobblestone", distance: 36 },
+  ]) {
+    const { bot, world } = createFakeBot({ position: new Vec3(8, row.y, 8), groundY: null, loadedColumns: [[0, 0]] });
+    for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) for (let y = 0; y < 4; y++) {
+      world.setCell(new Vec3(x, row.nearY + y, z), row.near);
+      world.setCell(new Vec3(x, row.farY + y, z), row.far);
+    }
+    const seen = seenInWorld(bot, { chunksWithMaterial: () => 0 });
+    assert.deepEqual(seen(row.nearItem), { count: SEEN_CAP, nearest: 1 });
+    assert.deepEqual(seen(row.farItem), { count: 0, nearest: row.distance });
+  }
+});
+
+test("seen counts include the 3D radius edge but not beyond it", () => {
+  for (const [y, count] of [[8, 1], [7, 0]] as const) {
+    const { bot, world } = createFakeBot({ position: new Vec3(8, 40, 8), groundY: null, loadedColumns: [[0, 0]] });
+    world.setCell(new Vec3(8, y, 8), "deepslate");
+    assert.deepEqual(seenInWorld(bot, { chunksWithMaterial: () => 0 })("cobbled_deepslate"), { count, nearest: 40 - y });
+  }
+});
+
+test("unloaded and light-only columns do not cache answers", () => {
+  for (const loadedColumns of [[], [[0, 0]]] as Array<Array<[number, number]>>) {
+    const { bot, world } = createFakeBot({ position: new Vec3(8, 70, 8), groundY: null, loadedColumns });
+    let scans = 0;
+    const listColumns = bot.world.getColumns.bind(bot.world);
+    Object.assign(bot.world, { getColumns: () => { scans++; return listColumns(); } });
+    const seen = seenInWorld(bot, { chunksWithMaterial: () => 0 });
+    assert.deepEqual(seen("cobblestone"), { count: 0, nearest: null });
+    const first = scans;
+    seen("cobblestone");
+    assert.ok(scans > first);
+    world.setCell(new Vec3(8, 69, 8), "stone");
+    assert.deepEqual(seen("cobblestone"), { count: 1, nearest: 1 });
+    const loaded = scans;
+    seen("cobblestone");
+    assert.equal(scans, loaded);
+  }
+});
+
 test("a dimension change rescans", () => {
   const scans = { count: 0 };
   const bot = seeingBot({ stone: 3 }, scans);

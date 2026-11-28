@@ -273,15 +273,16 @@ test("the planner follows what is near the bot: stone at the surface, deepslate 
 
 test("capped sources choose the nearer surface or underground material", () => {
   for (const row of [
-    { near: "stone", far: "deepslate", farY: -32, first: "cobbled_deepslate", expected: "cobblestone" },
-    { near: "deepslate", far: "stone", farY: 38, first: "cobblestone", expected: "cobbled_deepslate" },
+    { near: "stone", far: "deepslate", farY: -32, first: "cobbled_deepslate", expected: "cobblestone", farCount: 0 },
+    { near: "deepslate", far: "stone", farY: 38, first: "cobblestone", expected: "cobbled_deepslate", farCount: SEEN_CAP },
+    { near: "stone", far: "deepslate", farY: -20, first: "cobbled_deepslate", expected: "cobblestone", farCount: SEEN_CAP },
   ]) {
     const alternatives = [row.first, row.expected].map((item) => craftingRecipe("stone_pickaxe", 1, { [item]: 3, stick: 2 }, true));
     const { bot, harness } = craftingBot({ oak_planks: 2 }, true, alternatives, { groundY: null });
     blocksNear(harness)({ [row.near]: 200 });
     for (let x = 0; x < 16; x += 1) for (let z = 0; z < 16; z += 1) harness.world.setCell(new Vec3(x, row.farY, z), row.far);
     const seen = seenInWorld(bot, { chunksWithMaterial: () => 0 });
-    assert.equal(seen(row.first).count, SEEN_CAP);
+    assert.equal(seen(row.first).count, row.farCount);
     assert.equal(seen(row.expected).count, SEEN_CAP);
     assert.deepEqual(planCraftingFromInventory(bot, [{ ...registry.itemsByName.stone_pickaxe, count: 1 }], { seen }).plan.missingMaterials, [{ item: row.expected, count: 3 }]);
   }

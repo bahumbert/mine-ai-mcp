@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Vec3 } from "vec3";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
-import { CHUNK_WIDTH, chunkCoordinate, chunkPosition, loadedColumns } from "./chunks.js";
+import { CHUNK_WIDTH, chunkCoordinate, chunkPosition, loadedColumns, ownColumnReady } from "./chunks.js";
 
 test("maps block coordinates to their containing chunks across zero and exact boundaries", () => {
   assert.equal(CHUNK_WIDTH, 16);
@@ -34,4 +35,13 @@ test("loadedColumns refuses a coordinate that is not an integer, naming the entr
     );
   }
   assert.throws(() => loadedColumns({ getColumns: () => [{ chunkX: "1.5", chunkZ: "0", column }] }), /chunkX.*"1\.5"/);
+});
+
+test("own column is ready only when it contains blocks", () => {
+  const missing = createFakeBot({ position: new Vec3(8, 70, 8), groundY: null, loadedColumns: [] });
+  assert.equal(ownColumnReady(missing.bot), false);
+  const empty = createFakeBot({ position: new Vec3(8, 70, 8), groundY: null, loadedColumns: [[0, 0]] });
+  assert.equal(ownColumnReady(empty.bot), false);
+  empty.world.setCell(new Vec3(8, 69, 8), "stone");
+  assert.equal(ownColumnReady(empty.bot), true);
 });
