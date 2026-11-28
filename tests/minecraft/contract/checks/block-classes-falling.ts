@@ -17,8 +17,8 @@ import { afterGameTicks, createMeasureReader, type MeasureReader } from "./comba
 
 export { sweptBlocks } from "../../../../src/world/block-classes-write.ts";
 
-/** CALIBRATE (T2): provisional settling window; replace with twice the measured maximum at 20 and 10 tps. */
-export const FALL_WAIT_TICKS = 40;
+/** 2 x 7 ticks maximum of 52 measured falls at 20 and 10 tps, rounded up to 10 (T2, 2026-11-28). */
+export const FALL_WAIT_TICKS = 20;
 /** Four batches per slice initially; T2 splits any slice exceeding 90 seconds at 10 tps. */
 const BATCHES_PER_SLICE = 4;
 const FALLING_ENTITY = "falling_block";
