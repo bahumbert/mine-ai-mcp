@@ -20,6 +20,9 @@ const TICK: CommandContext = { where: "tick", cell: LANE.cell, renames: RENAMES 
 
 /** Files the shift refuses today, each with the reason the scenario gets a server of its own. */
 const REFUSED: ReadonlyMap<string, RegExp> = new Map([
+  // A dropped-item statistic and @a reach every lane: a server of its own.
+  ["scenarios/pathfinder/dig-full-bag-keeps-tool.yaml", /exclusive/u],
+  ["scenarios/pathfinder/dig-full-bag-keeps-tool-slow-server.yaml", /exclusive/u],
   // A server-tick scoreboard paces this target every twenty ticks.
   ["scenarios/combat/pacing-target.yaml", /exclusive/u],
   // Its ten-tick-per-second sibling: the same scoreboard pacing, on a server whose rate it sets itself.
