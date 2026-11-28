@@ -11,6 +11,7 @@ export const VIEW_STATUS_DESCRIPTION =
   "the ticks until that changes, and whether the bot is asleep or it is raining; exact position, dimension, footing, " +
   "and compass heading; every carried stack with its slot, the free slot count, the held item, and worn equipment; " +
   "each carried food with the hunger points and saturation one restores; " +
+  "the next carried block tool upgrade and its ingredients; " +
   "the armour points, the armour worn per slot and carried unworn, the light at the feet with the open sky above, the fight reflex's gear, and the respawn point; " +
   "remaining item durability, best carried tool and armour (item, rank in its family, durability), bucket kinds, observed air supply in ticks, burning and lava contact, and current physical ownership/action; " +
   "which movements the inventory unlocks: no carried water bucket caps every route at a three-block fall and disarms the emergency fall save, and pillaring and bridging need a carried scaffold block; " +
@@ -184,6 +185,8 @@ export const liveSituationSchema = z.strictObject({
     .describe("Carried gear better than what the slot holds now (gear-rank: melee by damage per second, armour by armour then toughness, the rest by family rank); [] when the bot wears and holds its best."),
   gearCraftable: z.array(z.strictObject({ slot: z.enum(["hand", "off-hand", "head", "torso", "legs", "feet"]), item: z.string(), table: z.boolean() }))
     .describe("The best improvement per slot craftable from what is carried; table is true when a crafting table is needed and none is carried. Each slot is planned independently."),
+  toolUpgrade: z.strictObject({ class: z.string(), item: z.string(), next: z.string(), ingredients: z.array(z.string()), tier: z.enum(["lags", "same", "unknown"]), harvestGain: z.number().int() }).nullable().optional()
+    .describe("A carried block tool's next recipe tier and its ingredients, prioritised by lag and harvest gain; null when none has a next tier."),
   armourCarried: z
     .array(z.strictObject({ item: z.string(), count: z.number().int().positive(), slot: z.enum(["head", "torso", "legs", "feet"]) }))
     .describe("Armour pieces in the main inventory and hotbar (not worn), summed per item, each with the slot it is for."),

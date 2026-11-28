@@ -131,3 +131,10 @@ test("view_status exposes craftable improvements", (t) => {
   assert.ok(situation.gearCraftable.some((entry) => entry.slot === "torso" && entry.item === "iron_chestplate" && entry.table));
   assert.deepEqual(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.gearCraftable, situation.gearCraftable);
 });
+
+test("view_status exposes the next tool upgrade through its contract", (t) => {
+  const { bot } = createFakeBot({ carried: { stone_pickaxe: 1 } });
+  const situation = situationOf(bot, t);
+  assert.equal(situation.toolUpgrade?.next, "iron_pickaxe");
+  assert.deepEqual(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.toolUpgrade, situation.toolUpgrade);
+});
