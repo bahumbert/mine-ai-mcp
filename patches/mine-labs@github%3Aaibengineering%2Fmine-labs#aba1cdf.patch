@@ -1718,10 +1718,10 @@ index 1972e636589472673c03c9c035b25b3f8b235fc7..7bc46aeb2fc86c598df952304abd5739
    const server = {
      worldDir: join(root, "world"), host: "127.0.0.1", operatorNames: [], gamePort: 12345,
 diff --git a/src/trial/run.ts b/src/trial/run.ts
-index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf73b6b12c 100644
+index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d42e49b2b 100644
 --- a/src/trial/run.ts
 +++ b/src/trial/run.ts
-@@ -31,16 +31,16 @@ import {
+@@ -31,17 +31,18 @@ import {
    unpinCommands,
    UNLOADED_POSITION,
    writeDatapack,
@@ -1739,9 +1739,11 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
 -import { launchScenarioClient, type ScenarioClientProcess } from "../client/process.js";
 +import { launchScenarioClient, type ClientProvider, type ScenarioClientProcess } from "../client/process.js";
  import type { ClientCompletion } from "../client/protocol.js";
++import { createTerminalEvidence, isTerminalEvidenceError } from "./terminal-evidence.js";
  
  export interface RunResult {
-@@ -68,6 +68,7 @@ export interface RunResult {
+   /** Reproducible input and execution class, also retained for shared-world trials. */
+@@ -68,6 +69,7 @@ export interface RunResult {
    goal: GoalResult;
    goalText: string;
    error?: string;
@@ -1749,7 +1751,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    /** Game port the server listened on during this run (for client spectators). */
    gamePort?: number;
  }
-@@ -87,6 +88,20 @@ export interface ScenarioTrialOptions {
+@@ -87,6 +89,20 @@ export interface ScenarioTrialOptions {
    onGoalProgress?: (goal: GoalResult) => void;
    /** The arranged clients are waiting at the start line; a managed spectator may connect now. */
    onPrepared?: () => void | Promise<void>;
@@ -1770,7 +1772,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    /** World setup is complete; hold here before players join the frozen standby. */
    onWorldPrepared?: () => void | Promise<void>;
    /** Keep a speculative fixture frozen until its observer has joined. */
-@@ -101,11 +116,24 @@ export interface ScenarioTrialOptions {
+@@ -101,14 +117,28 @@ export interface ScenarioTrialOptions {
    waitForSpectator?: boolean;
    /** Clear server-side player state and non-player entities before a reused-server trial. */
    reuseServer?: boolean;
@@ -1795,7 +1797,38 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
  
  /** Run one isolated scenario with a fresh server and world. */
  export async function runScenario(opts: RunOptions): Promise<RunResult> {
-@@ -148,37 +176,48 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
++  createTerminalEvidence(opts);
+   const startedAt = Date.now();
+   try {
+     const server = await MinecraftServer.create({
+@@ -123,6 +153,7 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
+     // Nested so each block has one job: the inner one guarantees the server is
+     // stopped once it exists, the outer one turns any failure — including a
+     // server that never started — into a reported result rather than a throw.
++    let acquisitionError: unknown;
+     try {
+       await prepareWorldDir(server.worldDir);
+       await server.start();
+@@ -135,10 +166,17 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
+         onGoalProgress: opts.onGoalProgress,
+         signal: opts.signal,
+       });
++    } catch (error) {
++      if (isTerminalEvidenceError(error)) acquisitionError = error;
++      throw error;
+     } finally {
+-      await server.stop();
++      try { await server.stop(); } catch (error) {
++        if (isTerminalEvidenceError(acquisitionError)) acquisitionError.cleanupErrors.push(error);
++        else throw error;
++      }
+     }
+   } catch (error) {
++    if (isTerminalEvidenceError(error)) throw error;
+     const result = emptyResult(opts.scenario, startedAt);
+     result.outcome = "error";
+     result.error = error instanceof Error ? error.message : String(error);
+@@ -148,37 +186,49 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
    }
  }
  
@@ -1829,6 +1862,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
 +
 +/** Arrange and measure one trial on an already-running Mine Labs server. */
 +export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunResult> {
++  const terminal = createTerminalEvidence(opts);
 +  const { scenario, server, log } = opts;
 +  const rcon = server.rcon;
 +  const startCount = rcon?.transportFailures ?? 0;
@@ -1859,16 +1893,32 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
      try {
        await waitForClientPhase(Promise.resolve(opts.onWorldPrepared?.()), opts.signal, "trial cancelled while world was prepared");
        await connectScenarioClients({ ...opts, clients });
-@@ -210,15 +249,22 @@ export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunR
+@@ -195,7 +245,7 @@ export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunR
+     const initialGoalState = server.rcon
+       ? await observeInitialGoalState(scenario.goal, server.rcon)
+       : new Map<GoalCondition, Record<string, unknown>>();
+-    await measureClients(opts, clients, result, initialGoalState);
++    await measureClients(opts, clients, result, initialGoalState, terminal);
+   } catch (error) {
+     if (opts.signal?.aborted) {
+       const reason = typeof opts.signal.reason === "string" ? opts.signal.reason : "operator request";
+@@ -208,22 +258,34 @@ export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunR
+       log(`run error: ${result.error}`);
+     }
    } finally {
++    await terminal?.cutoff(result, rcon?.failureSince?.(startCount));
      result.elapsedMs = Date.now() - startedAt;
-     operatorWatch?.stop();
+-    operatorWatch?.stop();
+-    await stopScenarioClients(clients);
++    if (terminal) await terminal.attempt(() => operatorWatch?.stop());
++    else operatorWatch?.stop();
 +    // The mobs die while the player still keeps their chunks loaded: the restore pins the arena again after they
 +    // unloaded, and its kill, straight after the pin, misses the entities that load some ticks later (see `clearTrialEntities`).
 +    if (opts.reuseServer && server.rcon) {
 +      await clearTrialEntities(server.rcon, lane).catch((error: unknown) => log(`entity clear at the end of the trial failed: ${error instanceof Error ? error.message : String(error)}`));
 +    }
-     await stopScenarioClients(clients);
++    if (terminal) await Promise.all([...clients.processes.values()].map(client => terminal.attempt(() => client.stop("scenario finished"))));
++    else await stopScenarioClients(clients);
      // The session retains the world for inspection and restores it before reuse.
      if (opts.reuseServer && arenaBackup) {
        const backup = arenaBackup;
@@ -1880,10 +1930,32 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    }
 +  const failure = rcon?.failureSince?.(startCount);
 +  if (failure != null) result.transportFailure = failure;
++  await terminal?.finalize(result, failure);
    return result;
  }
  
-@@ -267,6 +313,7 @@ interface TrialClientState {
+ /** A shared-world attempt owns only its clients. World setup and disposal belong to its batch. */
+ export async function runVerificationTrial(opts: ScenarioTrialOptions): Promise<RunResult> {
++  createTerminalEvidence(opts, true);
+   const result = emptyResult(opts.scenario, Date.now());
+   result.gamePort = opts.server.gamePort;
+   const startedAt = Date.now();
+@@ -248,12 +310,14 @@ async function measureClients(
+   clients: TrialClientState,
+   result: RunResult,
+   initialGoalState?: Map<GoalCondition, Record<string, unknown>>,
++  terminal?: ReturnType<typeof createTerminalEvidence>,
+ ): Promise<void> {
+   if (!opts.signal?.aborted) {
+     await opts.onStarted?.();
+     opts.signal?.throwIfAborted();
+     if (opts.holdPreparedWorld) await opts.server.rcon!.executeChecked("tick unfreeze");
+     for (const client of clients.processes.values()) client.start();
++    if (terminal) terminal.measurementStarted = true;
+   }
+   const runningSince = Date.now();
+   const settlement = await awaitScenarioGoal({ ...opts, clients, initialGoalState });
+@@ -267,6 +331,7 @@ interface TrialClientState {
    processes: Map<string, ScenarioClientProcess>;
    chat: Map<string, string[]>;
    completions: Map<string, ClientCompletion>;
@@ -1891,7 +1963,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
  }
  
  function createTrialClientState(): TrialClientState {
-@@ -274,6 +321,7 @@ function createTrialClientState(): TrialClientState {
+@@ -274,6 +339,7 @@ function createTrialClientState(): TrialClientState {
      processes: new Map(),
      chat: new Map(),
      completions: new Map(),
@@ -1899,7 +1971,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    };
  }
  
-@@ -296,8 +344,10 @@ async function connectScenarioClients(
+@@ -296,8 +362,10 @@ async function connectScenarioClients(
        username: player.name,
        version: scenario.minecraft.version,
        artifactsDirectory,
@@ -1910,7 +1982,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
        onCompletion: (completion) => recordClientCompletion(player.name, completion, clients, log),
      });
      clients.processes.set(player.name, client);
-@@ -312,6 +362,8 @@ async function connectScenarioClients(
+@@ -312,6 +380,8 @@ async function connectScenarioClients(
        player,
        dimension: scenario.world.dimension,
        resetReusablePlayer: Boolean(opts.reuseServer),
@@ -1919,7 +1991,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
      });
      await server.rcon.preparePlayerMetrics(player.name);
      if (player.pos) await delay(300);
-@@ -349,77 +401,252 @@ interface GoalSettlement {
+@@ -349,77 +419,252 @@ interface GoalSettlement {
    log: string;
  }
  
@@ -2220,7 +2292,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    }
  }
  
-@@ -443,9 +670,10 @@ async function snapshotArena(
+@@ -443,9 +688,10 @@ async function snapshotArena(
    server: MinecraftServer,
    scenario: Scenario,
    log: (message: string) => void,
@@ -2232,7 +2304,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    if (!snapshot) throw new Error("Reused scenarios need absolute arena coordinates; use an isolated server for an undeclared arena");
    const pinned = await pinRegions(server.rcon, snapshot.pin, log);
    if (!pinned) throw new Error("Arena exceeds the force-load limit; use an isolated server for this scenario");
-@@ -455,7 +683,7 @@ async function snapshotArena(
+@@ -455,7 +701,7 @@ async function snapshotArena(
      }
      return snapshot;
    } finally {
@@ -2241,7 +2313,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    }
  }
  
-@@ -465,15 +693,22 @@ async function clearScenario(
+@@ -465,15 +711,22 @@ async function clearScenario(
    scenario: Scenario,
    backup: ArenaSnapshot,
    log: (message: string) => void,
@@ -2269,7 +2341,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    try {
      for (const command of [...teardown, ...backup.restore]) {
        try {
-@@ -485,7 +720,8 @@ async function clearScenario(
+@@ -485,7 +738,8 @@ async function clearScenario(
        }
      }
    } finally {
@@ -2279,7 +2351,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
    }
    if (failures.length) throw new AggregateError(failures, "Arena cleanup failed; refusing to reuse the dirty world");
  }
-@@ -496,40 +732,100 @@ async function clearScenario(
+@@ -496,40 +750,100 @@ async function clearScenario(
   * far-off arena — the Nether, say — then lands in chunks that are already
   * loaded, rather than in ones the server is still generating around it.
   */
@@ -2390,7 +2462,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
  /** Spawn the scenario's live entities only after every client is prepared. */
  async function activateScenario(server: MinecraftServer, scenario: Scenario, deferredTick: boolean): Promise<void> {
    if (!server.rcon) throw new Error("rcon unavailable before activation");
-@@ -586,8 +882,8 @@ async function pinRegions(
+@@ -586,8 +900,8 @@ async function pinRegions(
  const REGION_LOAD_TIMEOUT_MS = 30_000;
  
  /** Release what `pinRegions` pinned, in every dimension it pinned. */
@@ -2401,6 +2473,117 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..33cb7410ac353e6ebadf215a3ac603bf
  }
  
  async function waitForClientPhase(
+diff --git a/node_modules/mine-labs/src/trial/terminal-evidence.ts b/src/trial/terminal-evidence.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c92fd6b8f031c11c330eef16c92c0b94582beaca
+--- /dev/null
++++ b/src/trial/terminal-evidence.ts
+@@ -0,0 +1,105 @@
++// Opt-in per-run cutoff rendezvous and attestation of non-reused client cleanup.
++import { watch, existsSync } from "node:fs";
++import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
++import { join, resolve } from "node:path";
++import { createHash, randomUUID } from "node:crypto";
++import type { RunResult, ScenarioTrialOptions } from "./run.js";
++
++const REQUEST = "trial-terminal-request.json";
++const ACK = "trial-terminal-ack.json";
++const FINAL = "trial-terminal.json";
++const digest = (text: string) => createHash("sha256").update(text).digest("hex");
++type Ack = Record<string, unknown>;
++const acquisitionFailures = new WeakSet<Error>();
++
++/** Keep acquisition throws outside the native product-result catch, including isolated server release. */
++export function isTerminalEvidenceError(error: unknown): error is Error & { cleanupErrors: unknown[] } {
++  return error instanceof Error && acquisitionFailures.has(error);
++}
++
++/** Publish only complete records; a failed write or rename never attests completion. */
++async function publish(path: string, text: string): Promise<void> {
++  await writeFile(`${path}.tmp`, text, { flag: "wx" });
++  await rename(`${path}.tmp`, path);
++}
++
++/** Check both run identity and the exact bytes the consumer sealed, without comparing clocks. */
++function validateAck(ack: Ack, request: Ack, requestDigest: string): Ack {
++  for (const key of ["version", "token", "runDir", "scenario"]) {
++    if (ack[key] !== request[key]) throw new Error(`terminal ack mismatches ${key}`);
++  }
++  if (ack.requestDigest !== requestDigest || typeof ack.cutoffDigest !== "string" || !/^[a-f0-9]{64}$/u.test(ack.cutoffDigest)) throw new Error("terminal ack has invalid digest");
++  for (const key of ["lastAdmissibleFrame", "lastAdmissiblePacket", "lastAdmissibleEpoch"]) {
++    if (!Number.isSafeInteger(ack[key]) || Number(ack[key]) < 0) throw new Error(`terminal ack has invalid ${key}`);
++  }
++  return ack;
++}
++
++/** Observe before publishing; the caller's existing bounded signal is the only rendezvous deadline. */
++async function requestCutoff(dir: string, request: Ack, signal: AbortSignal): Promise<{ ack: Ack; requestDigest: string }> {
++  const text = JSON.stringify(request);
++  const requestDigest = digest(text);
++  const answer = Promise.withResolvers<Ack>();
++  void answer.promise.catch(() => {});
++  let reading = Promise.resolve();
++  let settled = false;
++  const reject = (error: unknown) => { if (!settled) { settled = true; answer.reject(error); } };
++  const read = async () => {
++    if (settled) return;
++    try {
++      const ack = validateAck(JSON.parse(await readFile(join(dir, ACK), "utf8")), request, requestDigest);
++      if (!settled) { settled = true; answer.resolve(ack); }
++    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") reject(error); }
++  };
++  const observer = watch(dir, (_event, name) => { if (name === ACK) reading = reading.then(read); });
++  observer.on("error", reject);
++  const abort = () => reject(new Error("terminal ack cancelled by trial signal", { cause: signal.reason }));
++  signal.addEventListener("abort", abort, { once: true });
++  try {
++    if (signal.aborted) abort();
++    await read();
++    await publish(join(dir, REQUEST), text);
++    return { ack: await answer.promise, requestDigest };
++  } finally {
++    settled = true;
++    observer.close();
++    signal.removeEventListener("abort", abort);
++    await reading;
++  }
++}
++
++/** Reject unsupported ownership scopes before arrangement or acquiring any cleanup resource. */
++export function createTerminalEvidence(opts: Pick<ScenarioTrialOptions, "scenario" | "signal" | "runDir" | "reuseServer" | "arena" | "holdPreparedWorld">, verification = false) {
++  if (opts.scenario.client.env.MINE_AI_RAISED_STEP_TERMINAL !== "1") return undefined;
++  if (verification || opts.reuseServer || opts.arena || opts.holdPreparedWorld || opts.scenario.verification) throw new Error("terminal evidence scope requires an original non-reused own-server trial");
++  if (!opts.signal) throw new Error("terminal evidence requires the existing bounded trial signal");
++  const signal = opts.signal;
++  const dir = join(resolve(opts.runDir), "artifacts");
++  if (existsSync(join(dir, REQUEST)) || existsSync(join(dir, FINAL))) throw new Error("terminal evidence requires a unique run directory");
++  const identity = { version: 1, token: randomUUID(), runDir: resolve(opts.runDir), scenario: opts.scenario.name ?? "unnamed" };
++  const errors: unknown[] = [];
++  let request: Ack | undefined;
++  let receipt: Awaited<ReturnType<typeof requestCutoff>> | undefined;
++  const state = {
++    measurementStarted: false,
++    async attempt(action: () => void | Promise<void>) { try { await action(); } catch (error) { errors.push(error); } },
++    async cutoff(result: RunResult, transportFailure?: string | null) {
++      request = { ...identity, measurementStarted: state.measurementStarted, outcome: result.outcome, goal: result.goal, transportFailure: transportFailure ?? null, cancelled: signal.aborted };
++      await state.attempt(async () => { await mkdir(dir, { recursive: true }); receipt = await requestCutoff(dir, request!, signal); });
++    },
++    async finalize(result: RunResult, transportFailure?: string | null) {
++      const finalized = receipt !== undefined && errors.length === 0;
++      const qualified = finalized && state.measurementStarted && !signal.aborted && !transportFailure && !request?.transportFailure && ["pass", "fail", "timeout"].includes(result.outcome);
++      await state.attempt(() => publish(join(dir, FINAL), JSON.stringify({ ...identity, measurementStarted: state.measurementStarted,
++        outcome: result.outcome, goal: result.goal, transportFailure: transportFailure ?? null, cancelled: signal.aborted,
++        finalized, qualified, cleanupScope: "non-reused-clients", requestDigest: request && digest(JSON.stringify(request)),
++        ack: receipt?.ack ?? null, errors: errors.map(error => error instanceof Error ? error.message : String(error)) })));
++      if (errors.length) {
++        const primary = errors[0] instanceof Error ? errors[0] : new Error(String(errors[0]));
++        acquisitionFailures.add(primary);
++        throw Object.assign(primary, { cleanupErrors: errors.slice(1) });
++      }
++    },
++  };
++  return state;
++}
 diff --git a/src/util/minecraft.ts b/src/util/minecraft.ts
 index 0dfa0ed1ec590720a1bdae1e912463958a8da8ce..e5450d022003bb75af1dcf883399704b2abc62fd 100644
 --- a/src/util/minecraft.ts
