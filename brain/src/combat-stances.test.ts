@@ -7,7 +7,6 @@ import {
   engagementPhrase,
   findStance,
   normaliseStanceName,
-  prefersRangedOf,
   stancesOf,
   wantedCombat,
   type CombatStance,
@@ -193,13 +192,6 @@ test("balanced merges to the live defaults, with nothing unknown or invalid", ()
   assert.deepEqual(wanted.combat, DEFAULTS);
   assert.deepEqual(wanted.unknown, []);
   assert.equal(wanted.invalid, null);
-});
-
-test("prefersRangedOf reads the chosen stance's prefer_ranged, not what the bot carries", () => {
-  assert.equal(prefersRangedOf(stance("defend_and_run")), true);
-  assert.equal(prefersRangedOf(stance("balanced")), false);
-  assert.equal(prefersRangedOf({ name: "silent", combat: {} }), false);
-  assert.equal(prefersRangedOf({ name: "loud", combat: { prefer_ranged: "yes" } }), false);
 });
 
 test("configuredCombat lays the overrides over the defaults", () => {

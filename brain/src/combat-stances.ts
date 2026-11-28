@@ -72,11 +72,6 @@ export function stancesOf(persona: StancePersona): readonly CombatStance[] {
   return [...replaced, ...appended];
 }
 
-/** Whether the chosen stance prefers the bow: its own `prefer_ranged`, not what the bot carries. */
-export function prefersRangedOf(stance: CombatStance): boolean {
-  return stance.combat.prefer_ranged === true;
-}
-
 /** Lower case, with every character that is not a letter or digit dropped. */
 export function normaliseStanceName(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]/gu, "");
