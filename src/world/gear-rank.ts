@@ -69,12 +69,12 @@ export function meleeCooldownTicks(data: GearData, item: string | null): number 
   return Math.ceil(20 / data.attack(item).attackSpeed);
 }
 
-/** The window slot of the off-hand (`equipment.ts` `OFF_HAND_SLOT`; not imported here, which would make an import cycle). */
-const OFF_HAND_WINDOW_SLOT = 45;
+/** The window slot of the off-hand: Mineflayer's `getEquipmentDestSlot("off-hand")` (`lib/plugins/simple_inventory.js:19`, `armorSlots['off-hand'] = 45`). */
+export const OFF_HAND_SLOT = 45;
 
 /** The candidate list the gear ranking, the gear facts, `equip best` and the combat readers all read: the held item, the off-hand, then the inventory (the held stack again among those; `bestGear` counts each window slot once). Worn armour is not in it: `bestGear` seeds each slot with what it holds. */
 export function gearCandidates(bot: Pick<Bot, "heldItem" | "inventory">): readonly Item[] {
-  return [bot.heldItem, bot.inventory.slots[OFF_HAND_WINDOW_SLOT], ...bot.inventory.items()].filter(
+  return [bot.heldItem, bot.inventory.slots[OFF_HAND_SLOT], ...bot.inventory.items()].filter(
     (item): item is Item => !!item,
   );
 }
