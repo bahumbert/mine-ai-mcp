@@ -1,11 +1,12 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { actionResultSchema, type ActionOutput } from "../action.js";
+import { type ActionOutput } from "../action.js";
+import { sqlActionResultSchema } from "../sql-action.js";
 import { registryNameSchema } from "../registry-name.js";
 
 export const VIEW_BLOCK_DROPS = "view_block_drops" as const;
 export const VIEW_BLOCK_DROPS_DESCRIPTION =
-  "List which blocks an ordinary break by hand gathers each requested item from (with how often one break yields it, wild blocks before crops someone planted) and which mobs drop it when killed (hostile ones marked), and everything each requested block drops (with the tool or block state a drop needs, such as shears, silk touch, or a crop's ripe age). Drops come from the game's own loot tables for this version; reads nothing in the world and changes nothing.";
+  "List which blocks an ordinary break by hand gathers each requested item from (with how often one break yields it, wild blocks before crops someone planted) and which mobs drop it when killed (hostile ones marked), and everything each requested block drops (with the tool or block state a drop needs, such as shears, silk touch, or a crop's ripe age). Drops come from the game's own loot tables for this version; reads loaded mobs, the frontier and the bot's gear, and changes nothing.";
 
 /** How many names one call looks up, per list. */
 export const MAX_DROP_NAMES = 16;
@@ -58,6 +59,11 @@ const mobSourceSchema = z.strictObject({
   spawnsInDimension: z.boolean(),
   /** How many of that species are loaded now; sources with some loaded come first. */
   loaded: z.number().int().nonnegative(),
+  spawnData: z.boolean(),
+  biomes: z.array(z.string()),
+  elsewhere: z.array(z.string()),
+  explored: z.strictObject({ biome: z.string(), x: z.number(), z: z.number(), distance: z.number() }).nullable(),
+  fight: z.strictObject({ margin: z.number().nullable(), fightMargin: z.number(), estimate: z.literal("species") }).optional(),
 });
 
 export const blockDropsEvidenceSchema = z.strictObject({
@@ -68,7 +74,7 @@ export const blockDropsEvidenceSchema = z.strictObject({
   blocks: z.array(z.strictObject({ block: z.string(), drops: z.array(dropSchema) })),
 });
 
-export const viewBlockDropsResultSchema = actionResultSchema({
+export const viewBlockDropsResultSchema = sqlActionResultSchema({
   drops: blockDropsEvidenceSchema,
 });
 

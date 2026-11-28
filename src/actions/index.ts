@@ -149,7 +149,7 @@ export function createActions(
     createViewCraftingRequirementsAction(bot, seen),
     createViewItemFamilyAction(bot),
     createViewSmeltingRecipesAction(bot),
-    createViewBlockDropsAction(bot),
+    createViewBlockDropsAction(bot, botData, () => combat.policy.effective.combat.fight_margin),
     createViewFrontierAction(botData, () => snapshotBotStatus(bot)),
     createViewStatusAction(bot, botData, observeStatusActivity, () => navigation.coverExit(), () => combat.policy.effective.combat.fight_margin, combatContext),
   ];

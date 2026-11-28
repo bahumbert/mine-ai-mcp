@@ -1,8 +1,14 @@
 import type { Bot } from "mineflayer";
+import type { SqlBotData } from "../../bot-data/index.js";
 import { blockDropsData, sourcesOf } from "../../world/block-drops.js";
+import { hasSpawnData, spawnBiomesIn, spawnDimensionsOf } from "../../world/mob-spawns.js";
+import { assessSpecies } from "../../survival/control/combat/observation.js";
 import { isHostileSpecies } from "../../survival/perception/combat/threats.js";
-import { rankedMobSources, unknownItemAnswer } from "../../world/mob-drops.js";
-import { defineAction, type ActionContext } from "../action.js";
+import { rankedMobSources, unknownItemAnswer, type RankedMobSource } from "../../world/mob-drops.js";
+import { speciesFight } from "../hunt-mob/margin-gate.js";
+import { type ActionContext } from "../action.js";
+import { defineSqlAction, sqlActionSource, type SqlAction } from "../sql-action.js";
+import { exploredBiomeQuery, nearestExploredBiome } from "./explored-biome.js";
 import {
   parseViewBlockDropsRequest,
   VIEW_BLOCK_DROPS,
@@ -16,10 +22,25 @@ import {
 } from "./contract.js";
 
 /** Where each requested item drops from and what each requested block drops, from the data shipped for the bot's version. */
+const QUERIES = [exploredBiomeQuery] as const;
+
+/** Add the remembered location and fresh-species melee assessment to one mob source. */
+function assessMobSource(bot: Bot, data: SqlBotData, fightMargin: number, source: RankedMobSource) {
+  const dimension = bot.game.dimension;
+  const biomes = spawnBiomesIn(source.mob, dimension, bot.version);
+  const elsewhere = spawnDimensionsOf(source.mob, bot.version).filter((name) => name !== dimension?.replace(/^minecraft:/u, ""));
+  const fight = speciesFight(assessSpecies(bot, source.mob), fightMargin);
+  return { ...source, hostile: isHostileSpecies(bot, source.mob), spawnData: hasSpawnData(bot.version),
+    biomes: [...biomes], elsewhere, explored: nearestExploredBiome(data, dimension, biomes, bot.entity.position),
+    ...(fight === undefined ? {} : { fight }) };
+}
+
 export async function viewBlockDrops(
-  bot: Pick<Bot, "registry" | "version" | "game" | "entities">,
+  bot: Bot,
   request: ViewBlockDropsRequest,
   context: ActionContext,
+  botData: SqlBotData,
+  fightMargin: number,
 ): Promise<ViewBlockDropsResult> {
   context.signal?.throwIfAborted();
   const data = blockDropsData(bot.version);
@@ -27,7 +48,10 @@ export async function viewBlockDrops(
     ...request.items.filter((item) => bot.registry.itemsByName[item] === undefined),
     ...request.blocks.filter((block) => bot.registry.blocksByName[block] === undefined),
   ];
-  const loaded = (mob: string) => Object.values(bot.entities).filter((entity) => entity.name === mob).length;
+  const loaded = (mob: string) => {
+    const id = bot.registry.entitiesByName[mob]?.id;
+    return id === undefined ? 0 : Object.values(bot.entities).filter((entity) => entity.entityType === id && entity.isValid).length;
+  };
   const drops = {
     version: bot.version,
     dataVersion: data?.version ?? null,
@@ -36,7 +60,7 @@ export async function viewBlockDrops(
       .map((item) => ({
         item,
         sources: data === null ? [] : sourcesOf(item, data.version).map((source) => ({ ...source })),
-        mobs: rankedMobSources(item, bot.version, bot.game.dimension, loaded).map((source) => ({ ...source, hostile: isHostileSpecies(bot, source.mob) })),
+        mobs: rankedMobSources(item, bot.version, bot.game.dimension, loaded).map((source) => assessMobSource(bot, botData, fightMargin, source)),
       })),
     blocks: request.blocks
       .filter((block) => !unknown.includes(block))
@@ -44,10 +68,10 @@ export async function viewBlockDrops(
   };
   if (unknown.length > 0) {
     const names = [...new Set([...Object.keys(bot.registry.itemsByName), ...Object.keys(bot.registry.blocksByName)])];
-    return { status: "failed", error: viewBlockDropsOutcomes.unknownNames(unknown.map((name) => unknownItemAnswer(name, names, bot.registry.entitiesByName, bot.version))), drops };
+    return { status: "failed", error: viewBlockDropsOutcomes.unknownNames(unknown.map((name) => unknownItemAnswer(name, names, bot.registry.entitiesByName, bot.version))), drops, source: sqlActionSource(QUERIES) };
   }
-  if (data === null) return { status: "failed", error: viewBlockDropsOutcomes.dataUnavailable(bot.version), drops };
-  return { status: "succeeded", drops };
+  if (data === null) return { status: "failed", error: viewBlockDropsOutcomes.dataUnavailable(bot.version), drops, source: sqlActionSource(QUERIES) };
+  return { status: "succeeded", drops, source: sqlActionSource(QUERIES) };
 }
 
 function describeChance(chance: number): string {
@@ -55,16 +79,29 @@ function describeChance(chance: number): string {
 }
 
 /** Where a mob source can be found now: how many are loaded, else whether it spawns in the bot's dimension. */
-function describeWhere(source: { readonly loaded: number; readonly spawnsInDimension: boolean }): string {
-  if (source.loaded > 0) return ` (${source.loaded} loaded nearby)`;
-  return source.spawnsInDimension ? "" : " (does not spawn in this dimension)";
+function describeWhere(source: ViewBlockDropsResult["drops"]["items"][number]["mobs"][number]): string {
+  if (source.loaded > 0) return ` (${source.loaded} loaded)`;
+  if (!source.spawnData) return " (none loaded; no spawn data for this version)";
+  if (source.biomes.length > 0) {
+    const explored = source.explored;
+    return ` (none loaded; spawns in ${source.biomes.join(", ")}, ${explored ? `nearest explored ${explored.biome} ${explored.distance} blocks away at ${explored.x} ${explored.z}` : "none explored"})`;
+  }
+  return source.elsewhere.length > 0 ? ` (none loaded; spawns only in ${source.elsewhere.join(", ")})`
+    : " (none loaded; no biome spawner lists it: it may spawn only in structures)";
+}
+
+/** Describe a species estimate, including hostile attacks without a melee price. */
+function describeFight(source: ViewBlockDropsResult["drops"]["items"][number]["mobs"][number]): string {
+  if (source.fight) return source.fight.margin === null ? "; margin unknown"
+    : `; margin ${source.fight.margin.toFixed(2)} (fight_margin ${source.fight.fightMargin})`;
+  return source.hostile ? "; melee margin not priced" : "";
 }
 
 export function formatViewBlockDropsResult(result: ViewBlockDropsResult): string {
   const { drops } = result;
   const lines = result.status === "succeeded" ? [] : [`**Observed stop:** ${result.error}`];
   for (const { item, sources, mobs } of drops.items) {
-    const hunted = mobs.length === 0 ? "" : `; hunted from ${mobs.map((source) => `${source.mob}${source.hostile ? " (hostile)" : ""}${describeChance(source.chance)}${describeWhere(source)}`).join(", ")}`;
+    const hunted = mobs.length === 0 ? "" : `; hunted from ${mobs.map((source) => `${source.mob}${source.hostile ? " (hostile)" : ""}${describeChance(source.chance)}${describeWhere(source)}${describeFight(source)}`).join(", ")}`;
     lines.push(sources.length === 0
       ? `- ${item}: no block drops it by an ordinary break${hunted}`
       : `- ${item}: from ${sources.map((source) => `${source.block}${source.planted ? ` (planted crop${source.seed === undefined ? "" : `, from ${source.seed}`})` : ""}${describeChance(source.chance)}`).join(", ")}${hunted}`);
@@ -77,8 +114,8 @@ export function formatViewBlockDropsResult(result: ViewBlockDropsResult): string
   return lines.join("\n");
 }
 
-export function createViewBlockDropsAction(bot: Bot) {
-  return defineAction({
+export function createViewBlockDropsAction(bot: Bot, botData: SqlBotData, fightMargin: () => number): SqlAction<typeof VIEW_BLOCK_DROPS, ViewBlockDropsRequest, ViewBlockDropsResult> {
+  return defineSqlAction({
     name: VIEW_BLOCK_DROPS,
     description: VIEW_BLOCK_DROPS_DESCRIPTION,
     inputSchema: viewBlockDropsInputSchema,
@@ -86,7 +123,8 @@ export function createViewBlockDropsAction(bot: Bot) {
     formatResult: formatViewBlockDropsResult,
     execution: { kind: "information" },
     annotations: viewBlockDropsAnnotations,
+    queries: QUERIES,
     parse: parseViewBlockDropsRequest,
-    execute: (request, context) => viewBlockDrops(bot, request, context),
+    execute: (request, context) => viewBlockDrops(bot, request, context, botData, fightMargin()),
   });
 }
