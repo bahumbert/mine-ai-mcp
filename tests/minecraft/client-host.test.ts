@@ -7,6 +7,11 @@ import test from "node:test";
 import * as mineLabs from "mine-labs";
 import { parseClientEvent, type ClientCompletion } from "mine-labs/client";
 import { CLIENT_BOOTED_MESSAGE } from "./client-boot-marker.ts";
+import { createFakeBot, createFakeClock, listenerCounts } from "../../src/test-support/fake-bot/index.ts";
+import { arenaFrame, ZERO_ARENA } from "./arena/frame.ts";
+import type { NodeClientSession } from "mine-labs/client";
+import { columnRevision } from "../../src/world/column-changes.ts";
+import { personalRespawnObservation } from "../../src/actions/portal-entry/respawn-knowledge.ts";
 
 /**
  * The real client host, booted ahead of its trial and handed over (Mine Labs' `clientProvider`), or started the old way.
@@ -118,4 +123,46 @@ test("a host booted ahead says so once its driver is loaded, and still waits for
   } finally {
     ahead.child.kill();
   }
+});
+
+test("driver loader preserves the optional runtime hook and old drivers", async () => {
+  const { loadDriver } = await import("./client-host.ts");
+  const old = await loadDriver("tests/minecraft/drivers/single-action.ts");
+  assert.equal(typeof old.run, "function");
+  assert.equal(old.scenarioRuntimeOptions, undefined);
+  const driver = await loadDriver("tests/minecraft/risk-curve/driver.ts");
+  assert.equal(typeof driver.scenarioRuntimeOptions, "function");
+});
+
+for (const exit of ["failure", "abort"] as const) test(`runtime is disposed when the driver ends in ${exit}`, async () => {
+  const { runWithRuntime } = await import("./client-host.ts");
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot } = createFakeBot({ clock });
+  bot.setMaxListeners(40);
+  columnRevision(bot);
+  personalRespawnObservation(bot);
+  const before = listenerCounts(bot);
+  const inventoryBefore = listenerCounts(bot.inventory);
+  const clientBefore = listenerCounts(bot._client);
+  const timersBefore = clock.pendingGlobalTimers();
+  const controller = new AbortController();
+  const { client: _client, ...scenario } = clientSpec("unused");
+  const session: NodeClientSession = {
+    host: "127.0.0.1", port: 1, username: "Walker", version: "1.21.4", scenario,
+    env: {}, arranged: Promise.resolve(), start: Promise.resolve(), signal: controller.signal,
+    ready() {}, prepared() {}, log() {}, progress() {}, chat() {}, finish() {},
+  };
+  const run = async () => {
+    if (exit === "abort") controller.abort(new Error("cancelled"));
+    throw new Error("driver failure");
+  };
+  if (exit === "abort") await assert.rejects(runWithRuntime({ run }, bot, session, arenaFrame(ZERO_ARENA)), /cancelled/);
+  else assert.equal((await runWithRuntime({ run }, bot, session, arenaFrame(ZERO_ARENA))).status, "failed");
+  assert.deepEqual(listenerCounts(bot), { ...before, windowOpen: (before.windowOpen ?? 0) + 1 });
+  assert.deepEqual(listenerCounts(bot.inventory), inventoryBefore);
+  assert.deepEqual(listenerCounts(bot._client), clientBefore);
+  assert.equal(clock.pendingGlobalTimers(), timersBefore);
+  await clock.advance(60_000);
+  assert.equal(clock.pendingGlobalTimers(), timersBefore);
 });

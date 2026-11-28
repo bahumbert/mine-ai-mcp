@@ -23,22 +23,22 @@ import { arenaFrame, decodeArena, type ArenaFrame } from "./arena/frame.ts";
 import { clientBootedLine } from "./client-boot-marker.ts";
 import type { SurvivalReceipt } from "../../src/survival/evidence/contract.ts";
 
-const { driverFile, withRuntime } = parseClientHostArgs(process.argv.slice(2));
+interface ScenarioDriver {
+  readonly run: ScenarioRun;
+  readonly scenarioRuntimeOptions?: (params: unknown) => Pick<MinecraftRuntimeOptions, "collectionRandom">;
+}
 
-// Started before init: a host booted ahead of its trial has its driver loaded when the trial's values arrive. A load
-// failure is kept and thrown inside the session, where it becomes the failed completion the trial reads.
-const driverLoading = loadDriver(driverFile).then(
-  (driver) => ({ driver }),
-  (cause: unknown) => ({ cause }),
-);
+if (import.meta.main) {
+  const { driverFile, withRuntime } = parseClientHostArgs(process.argv.slice(2));
+  const driverLoading = loadDriver(driverFile).then(
+    (driver) => ({ driver }),
+    (cause: unknown) => ({ cause }),
+  );
+  void driverLoading.then(() => process.stdout.write(clientBootedLine()));
+  await runNodeClient((session) => runScenario(withRuntime, session, driverLoading));
+}
 
-// The daemon times a host's boot from this line (client boot ahead, T7h-b); it comes whether the driver loaded or failed, a failure
-// being the trial's to report once init arrives.
-void driverLoading.then(() => process.stdout.write(clientBootedLine()));
-
-await runNodeClient((session) => runScenario(withRuntime, session));
-
-async function runScenario(withRuntime: boolean, session: NodeClientSession): Promise<void> {
+async function runScenario(withRuntime: boolean, session: NodeClientSession, driverLoading: Promise<{ driver: ScenarioDriver } | { cause: unknown }>): Promise<void> {
   // A host booted before its trial gets the lane's environment in init, over the one it was spawned with (the later
   // value wins); started the old way init carries none and the environment is the process's own.
   Object.assign(process.env, session.env);
@@ -50,7 +50,7 @@ async function runScenario(withRuntime: boolean, session: NodeClientSession): Pr
   const bot = createScenarioBot(session);
   try {
     await prepareScenarioBot(bot, session);
-    const completion = withRuntime ? await runWithRuntime(driver, bot, session, arena) : await runWithoutRuntime(driver, bot, session, arena);
+    const completion = withRuntime ? await runWithRuntime(driver, bot, session, arena) : await runWithoutRuntime(driver.run, bot, session, arena);
     session.signal.throwIfAborted();
     if (completion.status === "failed") session.log(`scenario driver failed: ${completion.detail}`);
     session.finish(completion);
@@ -62,7 +62,7 @@ async function runScenario(withRuntime: boolean, session: NodeClientSession): Pr
 }
 
 /** The runtime is disposed before this promise resolves and completion is reported. */
-async function runWithRuntime(driver: ScenarioRun, bot: Bot, session: NodeClientSession, arena: ArenaFrame): Promise<ClientCompletion> {
+export async function runWithRuntime(driver: ScenarioDriver, bot: Bot, session: NodeClientSession, arena: ArenaFrame): Promise<ClientCompletion> {
   const retainEvidence = process.env.MINE_AI_SCENARIO_EVIDENCE === "1";
   const artifacts = retainEvidence ? process.env.MINE_LABS_ARTIFACTS_DIR : undefined;
   if (retainEvidence && !artifacts) throw new Error("Retaining scenario evidence requires MINE_LABS_ARTIFACTS_DIR.");
@@ -75,7 +75,8 @@ async function runWithRuntime(driver: ScenarioRun, bot: Bot, session: NodeClient
   const observers = new Set<(receipt: SurvivalReceipt) => void>();
   const navigationObservers = new Set<Parameters<ScenarioContext["onNavigationEvent"] & {}>[0]>();
   let observerFailure: { error: unknown } | undefined;
-  await using runtime = await createMinecraftRuntime(bot, { ...runtimeOptions(session, artifacts, incidents), highlighter: overlay?.highlighter,
+  const collectionRandom = driver.scenarioRuntimeOptions?.(session.scenario.params).collectionRandom;
+  await using runtime = await createMinecraftRuntime(bot, { ...runtimeOptions(session, artifacts, incidents), collectionRandom, highlighter: overlay?.highlighter,
     onSurvivalReceipt: (receipt) => { for (const observer of observers) { try { observer(receipt); } catch (error) { observerFailure ??= { error }; } } } });
   const unsubscribeNavigation = runtime.navigation.onEvent(event => {
     const status = runtime.status().survival;
@@ -84,7 +85,7 @@ async function runWithRuntime(driver: ScenarioRun, bot: Bot, session: NodeClient
   try {
     overlay?.follow(runtime.navigation);
     const context = scenarioContextOf(bot, session, arena, (action, input) => callScenarioAction(runtime, session, action, input));
-    const completion = await runTimedDriver((input) => driver({ ...input, onSurvivalReceipt: (observer) => {
+    const completion = await runTimedDriver((input) => driver.run({ ...input, onSurvivalReceipt: (observer) => {
       observers.add(observer); return () => { observers.delete(observer); };
     }, onNavigationEvent: (observer) => { navigationObservers.add(observer); return () => { navigationObservers.delete(observer); }; } }), context, session);
     return observerFailure === undefined ? completion : { status: "failed", detail: `scenario observer failed: ${String(observerFailure.error)}` };
@@ -225,10 +226,11 @@ function runtimeOptions(session: NodeClientSession, artifacts: string | undefine
  * input and goals; only custom logic needs another driver module. Each module
  * exports run(context), which receives scenario data and recorded action calls.
  */
-async function loadDriver(file: string): Promise<ScenarioRun> {
+export async function loadDriver(file: string): Promise<ScenarioDriver> {
   const absolutePath = path.resolve(process.cwd(), file);
   const module = (await import(pathToFileURL(absolutePath).href)) as Record<string, unknown>;
   const { run } = module;
   if (typeof run !== "function") throw new Error(`scenario driver '${file}' must export run(context)`);
-  return run as ScenarioRun;
+  if (module.scenarioRuntimeOptions !== undefined && typeof module.scenarioRuntimeOptions !== "function") throw new Error(`scenario driver '${file}' has invalid runtime options hook`);
+  return { run: run as ScenarioRun, scenarioRuntimeOptions: module.scenarioRuntimeOptions as ScenarioDriver["scenarioRuntimeOptions"] };
 }
