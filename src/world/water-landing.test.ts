@@ -9,6 +9,147 @@ import { MemoryWorld } from "../navigation/world/memory-world.js";
 import { type FakeBotOptions, type FakeClock, createFakeBot, createFakeClock, flush, itemOf, listenersAddedSince } from "../test-support/fake-bot/index.js";
 import { decideFootingResponse } from "../survival/policy/environment.js";
 import { bucketAvailable, bucketDropTotals, placeWaterInto, predictWaterLanding, saveWaterLanding, waterLandingActive, waterableLanding } from "../navigation/mineflayer/water-landing.js";
+import { attachEndermanGazeControl } from "../survival/guards/enderman-gaze.js";
+import { acquireWaterLandingAim, waterLandingAimActive } from "./water-landing-aim.js";
+
+for (const rate of [20, 10]) {
+  test(`water aim preserves required pour and ends on ordinary, refused or throwing pour at ${rate} tps`, async () => {
+    for (const refusal of ["floor", "reach", "item", "permission", "throw", "ordinary", "required"] as const) {
+      const h = bucketBot(new Vec3(1.5, -57.9, .5), {}, {
+        groundY: -61, server: { ticksPerSecond: rate },
+        entities: { 7: { name: "enderman", position: new Vec3(1.5, -60, .5) } },
+      });
+      using _timers = h.clock.install();
+      using _guard = attachEndermanGazeControl(h.bot, () => null);
+      let permitted = true;
+      const look = h.bot.lookAt;
+      if (refusal !== "required") h.bot.lookAt = async (point, force) => {
+        if (refusal === "throw") throw new Error("aim failed");
+        if (refusal === "floor") h.world.setCell(new Vec3(1, -61, 0), "air");
+        if (refusal === "reach") h.bot.entity.position.y += 10;
+        if (refusal === "item") h.setSlot(36, null);
+        if (refusal === "permission") permitted = false;
+        if (refusal === "ordinary") assert.equal(waterLandingAimActive(h.bot), false);
+        await look(point, force);
+      };
+      const abort = new AbortController();
+      const result = placeWaterInto(h.bot, { x: 1, y: -60, z: 0 }, abort.signal, () => permitted,
+        refusal === "ordinary" ? {} : { lifeSaving: true });
+      if (refusal === "throw") await assert.rejects(result, /aim failed/);
+      else assert.equal(await result, refusal === "ordinary" || refusal === "required");
+      assert.equal(waterLandingAimActive(h.bot), false, refusal);
+      assert.equal(getEventListeners(abort.signal, "abort").length, 0);
+      const uses = h.server.packets.filter(p => p.name === "use_item");
+      assert.equal(uses.length, refusal === "ordinary" || refusal === "required" ? 1 : 0);
+      if (refusal === "required") {
+        assert.ok((uses[0]!.data as { rotation: { y: number } }).rotation.y > 89, "required water use must point down");
+        await h.clock.advance(1000 / rate);
+        assert.equal(h.bot.blockAt(new Vec3(1, -60, 0))?.name, "water");
+        assert.equal(h.bot.heldItem?.name, "bucket");
+      }
+      using _fresh = acquireWaterLandingAim(h.bot, new AbortController().signal);
+    }
+  });
+
+  test(`pending landing aim releases immediately on abort, death or body loss at ${rate} tps`, async () => {
+    for (const stop of ["abort", "death", "forcedMove", "permission"] as const) {
+      let finish!: () => void;
+      const h = bucketBot(new Vec3(1.5, -58.9, .5), {
+        lookAt: () => new Promise<void>(resolve => { finish = resolve; }),
+      }, { groundY: -61, server: { ticksPerSecond: rate } });
+      using _timers = h.clock.install();
+      const added = listenersAddedSince(h.bot), clientAdded = listenersAddedSince(h.bot._client);
+      const abort = new AbortController();
+      let permitted = true;
+      falling(h.bot, -.65);
+      const work = saveWaterLanding(h.bot, { signal: abort.signal, permitted: () => permitted });
+      const rejected = assert.rejects(work);
+      await flush();
+      assert.equal(waterLandingAimActive(h.bot), true);
+      h.server.stop();
+      if (stop === "permission") { permitted = false; await h.clock.advance(50); }
+      else {
+        h.bot.physicsEnabled = false;
+        if (stop === "abort") abort.abort(new Error("cancel pending aim"));
+        else h.bot.emit(stop);
+      }
+      await h.clock.settle(rejected, 50);
+      assert.equal(waterLandingAimActive(h.bot), false, "pending aim must release without its answer");
+      assert.equal(waterLandingActive(h.bot), false);
+      using _fresh = acquireWaterLandingAim(h.bot, new AbortController().signal);
+      finish();
+      await flush();
+      assert.equal(waterLandingAimActive(h.bot), true, "old completion must leave the new owner intact");
+      await h.clock.advance(15001);
+      assert.equal(h.server.packets.filter(p => p.name === "use_item").length, 0);
+      for (const event of ["death", "respawn", "forcedMove", "end", "game", "physicsTick", "move", "blockUpdate", "heldItemChanged"])
+        assert.equal(added(event), 0, event);
+      assert.equal(clientAdded("entity_velocity"), 0);
+      assert.equal(getEventListeners(abort.signal, "abort").length, 0);
+    }
+  });
+
+  for (const relaunch of [false, true]) {
+    test(`required scoop keeps aim and ${relaunch ? "relaunch replaces a pending ordinary scoop" : "ordinary recovery settles"} at ${rate} tps`, async () => {
+      const h = bucketBot(new Vec3(1.5, -58.9, .5), {}, {
+        groundY: -61, server: { ticksPerSecond: rate },
+        entities: { 7: { name: "enderman", position: new Vec3(1.5, -60, .5) } },
+      });
+      using _timers = h.clock.install();
+      using _guard = attachEndermanGazeControl(h.bot, () => null);
+      const abort = new AbortController();
+      falling(h.bot, -.65);
+      const work = saveWaterLanding(h.bot, { signal: abort.signal, permitted: () => true });
+      const settled = work.then(value => ({ value }), error => ({ error }));
+      try {
+        await h.clock.advance(1000 / rate);
+        assert.equal(h.bot.heldItem?.name, "bucket");
+        assert.equal(waterLandingAimActive(h.bot), false, "flight alone does not exempt gaze");
+        h.bot.entities[7]!.position.y = -61.8;
+        let aims = 0;
+        let finishOld!: () => void, finishNew!: () => void;
+        const look = h.bot.lookAt;
+        h.bot.lookAt = async (point, force) => {
+          await look(point, force);
+          aims++;
+          assert.equal(waterLandingAimActive(h.bot), true, "confirmed scoop owns its look/use pair");
+          if (relaunch) await new Promise<void>(resolve => {
+            if (aims === 1) finishOld = resolve; else finishNew = resolve;
+          });
+        };
+        landed(h.bot, -60, true);
+        await tickUntil(h.clock, () => aims > 0, 8);
+        if (relaunch) {
+          assert.equal(aims, 1);
+          h.bot.entity.velocity.y = 1.91175;
+          h.bot.entity.onGround = false;
+          h.bot._client.emit("entity_velocity", { entityId: h.bot.entity.id, velocity: { y: 15294 } });
+          await flush();
+          assert.equal(aims, 2, "relaunch must acquire without waiting for the obsolete aim");
+          finishOld();
+          await flush();
+          assert.equal(waterLandingAimActive(h.bot), true);
+          assert.equal(h.server.packets.filter(p => p.name === "use_item").length, 1, "obsolete scoop cannot use an item");
+          finishNew();
+          await h.clock.advance(1000 / rate);
+          assert.equal(h.bot.heldItem?.name, "water_bucket");
+          assert.equal(h.bot.blockAt(new Vec3(1, -60, 0))?.name, "air");
+          abort.abort(new Error("relaunch recovery witnessed"));
+          assert.ok("error" in await h.clock.settle(settled, 50));
+        } else {
+          const result = await h.clock.settle(settled, 400);
+          assert.ok("value" in result && result.value.waterRecovered);
+        }
+        const uses = h.server.packets.filter(p => p.name === "use_item");
+        assert.deepEqual(uses.map(use => (use.data as { rotation: { y: number } }).rotation.y > 89), [true, true], "pour and scoop rays point down");
+        assert.equal(waterLandingAimActive(h.bot), false);
+      } finally {
+        abort.abort();
+        await settled;
+      }
+    });
+  }
+}
 
 test("a water pour cancelled during aim releases its wait and cannot issue after aim finishes", async () => {
   const { bot } = createFakeBot({ carried: { water_bucket: 1 } });

@@ -24,6 +24,7 @@ import type { ScenarioContext, ScenarioRun } from "../scenario.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
 import { placeScenario, runsOurClientHost } from "../shared/placement.ts";
 import { sidewallCoordinates } from "./sidewall-fall-rescue.ts";
+import { plannedDropGazeCoordinates } from "./planned-drop-gaze.ts";
 
 // check-reads: tests/minecraft/scenarios/**/*.yaml, tests/minecraft/templates/**/*.yaml
 const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -36,6 +37,7 @@ const OWN_TEST = new Set([
   "combat-margin.ts", "zombie-hit-formula.ts", "pacing-target.ts", "mining-body-edge.ts",
   "roofed-dive-witness.ts", // roofed-dive-witness.test.ts exercises the framed packets and moving follow-up.
   "sidewall-fall-rescue.ts", // the sidewall lane test below checks its framed coordinates.
+  "planned-drop-gaze.ts", // both physical YAMLs use the coordinate reader checked below.
 ]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */
 const RESUME_FIXTURE = new Set(["scenarios/combat/evade-stationary-shooter-detour.yaml", "scenarios/combat/evade-stationary-shooter-no-cover.yaml"]);
@@ -264,6 +266,27 @@ test("the sidewall rescue shifts the native blast, wall, respawn and action into
 test("only the short roofed dive is handed to its framed witness test", () => {
   assert.deepEqual(scenarios.filter(({ driver }) => path.basename(driver) === "roofed-dive-witness.ts").map(({ name }) => name),
     ["scenarios/pathfinder/roofed-dive-fails-back.yaml"]);
+});
+
+test("both planned drops frame their source, queried floor and both navigation destinations", async () => {
+  assert.deepEqual(scenarios.filter(({ driver }) => path.basename(driver) === "planned-drop-gaze.ts").map(({ name }) => name).sort(),
+    ["scenarios/bucket/planned-drop-gaze-control.yaml", "scenarios/bucket/planned-drop-gaze.yaml"]);
+  const scenes = await Promise.all(["planned-drop-gaze", "planned-drop-gaze-control"].map(name =>
+    loadScenario(path.join(MINECRAFT_DIR, `scenarios/bucket/${name}.yaml`))));
+  for (const scene of scenes) {
+    const positions = plannedDropGazeCoordinates({ scenario: scene, arena: SIDEWAYS });
+    assert.deepEqual(positions.source, [65, -60, 1536]);
+    assert.deepEqual(positions.floor, [65, -61, 1536]);
+    assert.deepEqual(positions.destination, { x: 65, y: -60, z: 1536, range: 0, dig: false, scaffold: false });
+    assert.deepEqual(positions.nextDestination, { x: 67, y: -60, z: 1536, range: 0, dig: false, scaffold: false });
+  }
+  const [gaze, control] = scenes;
+  const { name: _name, description: _description, setup: _setup, ...gazeResolved } = gaze!;
+  const { name: _controlName, description: _controlDescription, setup: controlSetup, ...controlResolved } = control!;
+  assert.deepEqual(controlSetup, []);
+  assert.deepEqual(_setup, ["summon enderman 1.5 -60 0.5 {NoAI:1b,NoGravity:1b,Silent:1b,Invulnerable:1b,PersistenceRequired:1b}"]);
+  assert.deepEqual(gazeResolved, controlResolved);
+  assert.deepEqual(settingsOf(gaze!, FRESH_SERVER_GAMERULES).settings, settingsOf(control!, FRESH_SERVER_GAMERULES).settings);
 });
 
 for (const { file, driver, run, name } of scenarios.filter(({ driver, name }) => !OWN_TEST.has(path.basename(driver)) && !RESUME_FIXTURE.has(name))) {
