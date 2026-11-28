@@ -6,7 +6,7 @@ import { raceSignal, type Position3 } from "../../utils/index.js";
 import { familyIndexOf, hasItemFamily, type FamilyIndex, type ItemFamily } from "../../world/item-families.js";
 import { handEmptiesWithoutToss } from "../../world/inventory-capacity.js";
 import { compareGear, fitsGearSlot, gearCandidates, gearDataFor, meleeCooldownTicks, OFF_HAND_SLOT, type GearData } from "../../world/gear-rank.js";
-// The off-hand slot lives in gear-rank.ts; re-exported for the combat readers.
+// Re-export the off-hand slot from the shared equipment-slots.ts table for combat readers.
 export { OFF_HAND_SLOT };
 import type { CombatPolicy } from "../policy/combat/contract.js";
 import { permittedCombatItems } from "../policy/combat/permissions.js";

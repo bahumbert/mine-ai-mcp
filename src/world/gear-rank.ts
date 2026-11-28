@@ -7,7 +7,10 @@ import type { Bot, EquipmentDestination } from "mineflayer";
 import type { Item } from "prismarine-item";
 import { SLOT_OF_FAMILY } from "../actions/equip/contract.js";
 import { effectiveMeleeDps, armourValue, itemAttack, type ItemAttack } from "./combat-data.js";
+import { OFF_HAND_SLOT } from "./equipment-slots.js";
 import { familyIndexOf, type FamilyIndex, type ItemFamily } from "./item-families.js";
+
+export { OFF_HAND_SLOT };
 
 export type GearSlot = "hand" | "off-hand" | "head" | "torso" | "legs" | "feet";
 
@@ -68,9 +71,6 @@ export function armourProtects(data: GearData, item: string, slot: GearSlot): bo
 export function meleeCooldownTicks(data: GearData, item: string | null): number {
   return Math.ceil(20 / data.attack(item).attackSpeed);
 }
-
-/** The window slot of the off-hand: Mineflayer's `getEquipmentDestSlot("off-hand")` (`lib/plugins/simple_inventory.js:19`, `armorSlots['off-hand'] = 45`). */
-export const OFF_HAND_SLOT = 45;
 
 /** The candidate list the gear ranking, the gear facts, `equip best` and the combat readers all read: the held item, the off-hand, then the inventory (the held stack again among those; `bestGear` counts each window slot once). Worn armour is not in it: `bestGear` seeds each slot with what it holds. */
 export function gearCandidates(bot: Pick<Bot, "heldItem" | "inventory">): readonly Item[] {
