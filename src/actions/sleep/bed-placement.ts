@@ -1,5 +1,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
+import { hasItemFamily } from "../../world/item-families.js";
+import { tagsOf } from "../../world/block-tags.js";
 import {
   type FlatPlacementMiss,
   placeBlock,
@@ -37,8 +39,19 @@ const MISS_WORDS: Record<FlatPlacementMiss, string> = {
   unsupported: "without a full block under",
 };
 
-export function isBedBlock(name?: string | null): boolean {
-  return typeof name === "string" && name.endsWith("_bed");
+/** The beds tag: the game's own grouping of every bed block, one per colour. */
+const BEDS_TAG = "beds";
+/** The bed item family (`item-families.json`): every bed item, whose members the bot's version lists. */
+const BED_FAMILY = "bed";
+
+/** A bed item, by the bed item family of the bot's version; false for no name. */
+export function isBedItem(bot: Bot, name?: string | null): boolean {
+  return typeof name === "string" && hasItemFamily(bot, name, BED_FAMILY);
+}
+
+/** A bed block, by the beds tag of the bot's version; false for no name. */
+export function isBedBlock(bot: Bot, name?: string | null): boolean {
+  return typeof name === "string" && tagsOf(name, bot.version).includes(BEDS_TAG);
 }
 
 /** Describe bed meaning around the generic supported footprint search, summing its refusals over the four directions. */
@@ -92,7 +105,7 @@ export async function placeCarriedBed(
   signal?: AbortSignal,
   onPlacementSent?: (cells: readonly Vec3[]) => void,
 ): Promise<BedPlacementResult> {
-  const bedItem = bot.inventory.items().find((item) => isBedBlock(item.name));
+  const bedItem = bot.inventory.items().find((item) => isBedItem(bot, item.name));
   if (!bedItem) return { kind: "failed", reason: "missing_bed", error: "No bed found in inventory to place." };
 
   const search = findBedPlacementCandidates(bot, BED_SEARCH_RADIUS);
@@ -114,7 +127,7 @@ export async function placeCarriedBed(
       // Mineflayer can use either half, but the head avoids re-deriving the
       // other half from version-specific bed-state metadata.
       expectedCells: [candidate.head, candidate.foot],
-      matches: (block) => isBedBlock(block.name),
+      matches: (block) => isBedBlock(bot, block.name),
       lookDirection: candidate.direction,
       signal,
       onSent: () => onPlacementSent?.([candidate.foot, candidate.head]),

@@ -18,7 +18,7 @@ import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type RequestExecution } from "../action.js";
 import { describeNavigation } from "../navigation-result.js";
 import { recordPersonalRespawn } from "../portal-entry/respawn-knowledge.js";
-import { isBedBlock, placeCarriedBed } from "./bed-placement.js";
+import { isBedBlock, isBedItem, placeCarriedBed } from "./bed-placement.js";
 import {
   SLEEP,
   SLEEP_DESCRIPTION,
@@ -70,7 +70,7 @@ function isBedOccupied(block: WorldBlock): boolean {
 function findUnoccupiedBed(bot: Bot): WorldBlock | null {
   const stateIds = new Set<number>();
   for (const block of Object.values(bot.registry.blocksByName)) {
-    if (!isBedBlock(block.name)) continue;
+    if (!isBedBlock(bot, block.name)) continue;
     for (let state = block.minStateId; state <= block.maxStateId; state += 1) stateIds.add(state);
   }
   // Mineflayer's nearest-section search missed a diagonal section containing the camp bed. Scan the loaded columns
@@ -79,7 +79,7 @@ function findUnoccupiedBed(bot: Bot): WorldBlock | null {
 
   for (const position of positions) {
     const block = bot.blockAt(position);
-    if (block && isBedBlock(block.name) && !isBedOccupied(block)) return block;
+    if (block && isBedBlock(bot, block.name) && !isBedOccupied(block)) return block;
   }
   return null;
 }
@@ -93,7 +93,7 @@ function findUnoccupiedBed(bot: Bot): WorldBlock | null {
 async function findOrPlaceBed(bot: Bot, ownBed: OwnPlacement, signal?: AbortSignal): Promise<BedAvailability> {
   // The bed this request's own packet put down (foot and head cells, recorded at the send), kept across attempts so a
   // resumed sleep uses it and never places another; a bed in those cells that our packet did not put there is not ours.
-  const sent = await awaitOwnPlacement(bot, ownBed, (block) => isBedBlock(block.name), signal);
+  const sent = await awaitOwnPlacement(bot, ownBed, (block) => isBedBlock(bot, block.name), signal);
   if (sent.kind === "landed" && !isBedOccupied(sent.block)) {
     return { kind: "available", bed: { block: sent.block, placed: true } };
   }
@@ -144,7 +144,7 @@ function bedPosition(bed: AvailableBed) {
 
 function bedUseEvidence(bot: Bot, bed: AvailableBed): Pick<SleepEvidence, "placedBed" | "bedPosition" | "warning"> {
   const position = bedPosition(bed);
-  const hasCarriedBed = bot.inventory.items().some((item) => isBedBlock(item.name));
+  const hasCarriedBed = bot.inventory.items().some((item) => isBedItem(bot, item.name));
   return {
     placedBed: bed.placed,
     bedPosition: position,

@@ -238,6 +238,16 @@ test("End guard refuses unknown, distant, and visibly missing bed evidence while
   assert.equal(endRespawnProblem(bot, request, "overworld"), null, "End return is exempt");
 });
 
+test("End guard reads the recorded bed by the beds tag: red_bed at the respawn cell is no stale problem, stone is", () => {
+  const { bot, world } = createFakeBot({ version: "1.21.4" });
+  const request = parseEndPortalRequest({ x: 0, y: 64, z: 0 });
+  recordPersonalRespawn(bot, { x: 0, y: 64, z: 0 });
+  world.setCell(new Vec3(0, 64, 0), "red_bed");
+  assert.equal(endRespawnProblem(bot, request, "the_end"), null);
+  world.setCell(new Vec3(0, 64, 0), "stone");
+  assert.match(endRespawnProblem(bot, request, "the_end")!, /END_PORTAL_RESPAWN_STALE/);
+});
+
 test("supply thresholds count usable items and exempt return", () => {
   const harness = createFakeBot({ carried: { bread: 16, arrow: 32 } });
   const { bot } = harness;

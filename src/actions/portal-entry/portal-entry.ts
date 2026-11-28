@@ -32,6 +32,7 @@ import {
   type PortalEntryRequest,
   type PortalEntryResult,
 } from "./contract.js";
+import { isBedBlock } from "../sleep/bed-placement.js";
 import { personalRespawnObservation } from "./respawn-knowledge.js";
 import { portalSupplyWarning, type PortalDestination } from "./portal-policy.js";
 
@@ -92,7 +93,7 @@ export function endRespawnProblem(bot: Bot, request: PortalEntryRequest, destina
     return "[END_PORTAL_RESPAWN_UNKNOWN] No personal respawn bed has been confirmed through this session's sleep action. Mineflayer's spawnPoint is world spawn, not personal bed evidence. Use sleep near a bed, or set allow_distant_respawn: true to override this guard.";
   }
   const loaded = bot.blockAt(asVec3(observed.position));
-  if (loaded && !loaded.name.endsWith("_bed")) {
+  if (loaded && !isBedBlock(bot, loaded.name)) {
     return `[END_PORTAL_RESPAWN_STALE] The bed at the last confirmed personal respawn position now contains ${loaded.name}. Use sleep with an available bed, or set allow_distant_respawn: true to override this guard.`;
   }
   const distance = new Vec3(request.x, request.y, request.z).distanceTo(asVec3(observed.position));
