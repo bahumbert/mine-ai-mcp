@@ -1,7 +1,7 @@
 // Runs the step the model chose under a no-gain watch, gives the skill what it needs, and keeps what the step did.
 import { describeStep, stepKey, targetItems } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
-import type { ActionTime, ActivityPhase } from "../activities.ts";
+import { OWN_PURPOSE, type ActionTime, type ActivityPhase } from "../activities.ts";
 import type { Body } from "../body.ts";
 import { caringAnswer } from "../caring.ts";
 import { prefersRanged } from "../caring-finders.ts";
@@ -198,7 +198,7 @@ export class StepRunner {
     const { purpose } = work;
     const forCaring = room !== null && (decision.step.skill === "craft_item" || decision.step.skill === "get_items") && caringAnswer(snapshot, room, prefersRanged(snapshot), new Set(targetItems(decision.step).map(({ item }) => item)));
     const times = spans.map((span) => {
-      const spanPurpose = forCaring || span.activity === "caring" ? "caring" : purpose;
+      const spanPurpose = OWN_PURPOSE.has(span.activity) ? span.activity : forCaring ? "caring" : purpose;
       return { ...span, ...(spanPurpose !== null && { purpose: spanPurpose }) };
     });
     for (const span of times) {

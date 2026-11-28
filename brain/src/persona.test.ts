@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { STYLES } from "./building/styles.ts";
-import { loadPersona, personaSchema, personaSkills } from "./persona.ts";
+import { loadPersona, personaSchema, personaSkills, preferencesSchema } from "./persona.ts";
 
 /** The characters are not shipped with the code (`personas/`): checked only where they are present. */
 const PERSONAS = new URL("../../personas/", import.meta.url);
@@ -56,6 +56,12 @@ test("preferences name four different activities: one loved, one liked, one disl
   for (const slot of ["loves", "hates"] as const) {
     assert.equal(personaSchema.parse({ ...base, preferences: { ...preferences, [slot]: "caring" } }).preferences?.[slot], "caring");
   }
+});
+
+test("sheltering cannot be a preference", () => {
+  const result = preferencesSchema.safeParse({ loves: "sheltering", likes: "building", dislikes: "farming", hates: "mining" });
+  assert.equal(result.success, false);
+  if (!result.success) assert.equal(result.error.issues[0]?.message, "travelling and sheltering are nobody's love or hate: name another activity");
 });
 
 test("the characters live differently: Ayla farms and builds", noPersonas, async () => {

@@ -17,7 +17,8 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import type { GoalInput, WorkInput } from "../mind.ts";
 import { pickOwnObjective } from "./own-objective.ts";
 import { newWork } from "./work.ts";
-import { say, agentFor, clockedAgentFor, clockedJournaledAgent, others, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
+import { say, agentFor, clockedAgentFor, clockedJournaledAgent, others, steveAt, journaledAgent, stepRunnerFor } from "./agent-fixtures.test.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 
 function bodyCalls(runtime: FakeRuntime): string[] {
   return runtime.submitted.filter((call) => call.tool !== "send_message").map((call) => call.tool);
@@ -602,6 +603,28 @@ test("eating during building records caring time without changing the objective 
     assert.equal(remembered?.activity, "caring");
     assert.equal(remembered?.purpose, "caring");
   } finally { await stop(); }
+});
+
+test("sheltering during an exploring objective records its own purpose while travel keeps exploring", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { runner, events } = stepRunnerFor(runtime);
+  const work = newWork({ text: "explore", requester: null, purpose: "exploring" });
+  const snapshot = await runtime.status();
+  const started = monotonicNow();
+  await clock.advance(12_000);
+  await clock.settle(runner.recordStep(work, { kind: "step", thought: "", step: { skill: "dig_shelter" } }, {
+    label: "dig shelter", result: { status: "done", detail: "done" }, started,
+    actions: [{ tool: "navigate", input: {}, ms: 6_000 }], phases: [], after: snapshot, stalled: null, died: null,
+  }, snapshot), 1_000);
+  const step = events.find((event) => event.kind === "step");
+  assert.ok(step?.kind === "step");
+  assert.ok(step.times?.some((span) => span.activity === "sheltering" && span.purpose === "sheltering"));
+  assert.ok(step.times?.some((span) => span.activity === "travelling" && span.purpose === "exploring"));
+  const times = runner["host"].memory.times;
+  assert.ok(times.some((span) => span.activity === "sheltering" && span.purpose === "sheltering"));
+  assert.ok(times.some((span) => span.activity === "travelling" && span.purpose === "exploring"));
 });
 
 for (const scenario of ["first sword", "food cooking", "house planks", "second sword", "split stacks", "no after read", "archer arrow"] as const) {

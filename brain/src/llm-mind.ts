@@ -6,6 +6,7 @@ import type { ChatModel, ChatTurn } from "./chat-model.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, PLACES, ROUTES, sameWords, type ChatDecision, type ChatInput, type ChatLine, type ChosenObjective, type GoalInput, type Mind, type NarrateInput, type SignLinesInput, type Place, type StepRecord, type WorkDecision, type WorkInput } from "./mind.ts";
 import { ACTIVITIES, describeActivity, parseActivity, type Activity } from "./activities.ts";
+import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
 import { personaSkills, type Persona, type Stance } from "./persona.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
@@ -302,9 +303,8 @@ export class LlmMind implements Mind {
   }
 
   async chooseObjective(input: GoalInput, signal: AbortSignal): Promise<ChosenObjective> {
-    // The objective that just failed, chosen again in the same words, goes back once with its reason; chosen a second
-    // time, it stands (live 2026-10-03: "Build a small medieval house at my current position" three times in a row,
-    // each failing on logs that were all inside her protected houses).
+    // A just-failed objective chosen again goes back once with its reason; the second repetition stands (live
+    // 2026-10-03: a house objective failed on protected logs three times in a row).
     let sentBack = false;
     // In our own order, not the chances': the list says what exists, the draw says what is likely.
     const available = ACTIVITIES.filter((activity) => input.chances.some((entry) => entry.activity === activity));
@@ -317,7 +317,7 @@ export class LlmMind implements Mind {
       }
       // Caring can be a purpose even when no caring need was drawn.
       const named = parseActivity(purpose);
-      return { text: objective, purpose: named !== null && (named === "caring" || available.length === 0 || available.includes(named)) ? named : null };
+      return { text: objective, purpose: named !== null && (named === "caring" || (available.length === 0 ? DRAWABLE_ACTIVITIES : available).includes(named)) ? named : null };
     });
   }
 

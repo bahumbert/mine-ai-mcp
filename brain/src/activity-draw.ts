@@ -17,7 +17,10 @@ export type FeelingMultipliers = Persona["settings"]["feelingMultipliers"];
  * Never drawn: getting there is never a purpose (spec 2026-10-04), following and fighting players need someone and come
  * from requests. The activities no skill does yet (trading, guarding, storing) are out by having no skill.
  */
-const NOT_DRAWN: ReadonlySet<Activity> = new Set(["travelling", "following", "pvp"]);
+const NOT_DRAWN: ReadonlySet<Activity> = new Set(["travelling", "sheltering", "following", "pvp"]);
+
+/** Activities that can be offered for an own objective, before skill and situation checks. */
+export const DRAWABLE_ACTIVITIES: readonly Activity[] = ACTIVITIES.filter((activity) => !NOT_DRAWN.has(activity));
 
 /**
  * The activities a character can take on now: one a skill of its own does ({@link SKILL_ACTIVITIES}), judged from what
@@ -28,8 +31,8 @@ export function availableActivities(skills: readonly SkillName[], snapshot: BotS
   const can = new Set<Activity>(skills.flatMap((skill) => SKILL_ACTIVITIES[skill]));
   const animals = snapshot.mobs.some((mob) => !mob.hostile);
   const monsters = snapshot.mobs.some((mob) => mob.hostile);
-  return ACTIVITIES.filter((activity) => {
-    if (!can.has(activity) || NOT_DRAWN.has(activity)) return false;
+  return DRAWABLE_ACTIVITIES.filter((activity) => {
+    if (!can.has(activity)) return false;
     if (activity === "caring") return (caringNeeds ?? 0) > 0;
     if (activity === "hunting") return animals;
     if (activity === "mob_combat") return monsters;

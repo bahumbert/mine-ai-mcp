@@ -9,7 +9,7 @@ import type { ForegroundTool } from "./runtime-client.ts";
  */
 export const ACTIVITIES = [
   "building", "terraforming", "farming", "mining", "woodcutting", "digging", "foraging", "hunting", "mob_combat", "pvp",
-  "exploring", "following", "travelling", "crafting", "cooking", "storing", "trading", "guarding", "caring",
+  "exploring", "following", "travelling", "crafting", "cooking", "storing", "trading", "guarding", "caring", "sheltering",
 ] as const;
 export type Activity = (typeof ACTIVITIES)[number];
 
@@ -17,7 +17,10 @@ export type Activity = (typeof ACTIVITIES)[number];
  * Getting to where the work is (spec 2026-10-04-activity-time-travel-terraforming): counted and shown like the others,
  * but nobody loves or hates it, so no preference names it.
  */
-export const NEUTRAL_ACTIVITIES: ReadonlySet<Activity> = new Set(["travelling"]);
+export const NEUTRAL_ACTIVITIES: ReadonlySet<Activity> = new Set(["travelling", "sheltering"]);
+
+/** A span of one of these is for itself whatever its objective: spec P4-10 a2. */
+export const OWN_PURPOSE: ReadonlySet<Activity> = new Set(["caring", "sheltering"]);
 
 const WORDS: Readonly<Partial<Record<Activity, string>>> = {
   mob_combat: "fighting monsters",
@@ -125,9 +128,9 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
       return step.items.some(({ item }) => facts.foods.has(item)) ? "cooking" : "crafting";
     }
     case "eat":
-    case "equip":
+    case "equip": return "caring";
     case "sleep":
-    case "dig_shelter": return "caring";
+    case "dig_shelter": return "sheltering";
     case "give_item":
     case "combat_stance":
     case "drop_item":
@@ -157,8 +160,8 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   drop_item: [],
   eat: ["caring"],
   equip: ["caring"],
-  sleep: ["caring"],
-  dig_shelter: ["caring"],
+  sleep: ["sheltering"],
+  dig_shelter: ["sheltering"],
   combat_stance: [],
   protect_area: [],
   release_area: [],

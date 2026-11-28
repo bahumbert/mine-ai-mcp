@@ -25,7 +25,7 @@ export const preferencesSchema = z.strictObject({
   dislikes: z.enum(ACTIVITIES),
   hates: z.enum(ACTIVITIES),
 }).refine((preferences) => new Set(FEELINGS.map((feeling) => preferences[feeling])).size === FEELINGS.length, "loves, likes, dislikes and hates name four different activities")
-  .refine((preferences) => FEELINGS.every((feeling) => !NEUTRAL_ACTIVITIES.has(preferences[feeling])), "travelling is nobody's love or hate: name another activity");
+  .refine((preferences) => FEELINGS.every((feeling) => !NEUTRAL_ACTIVITIES.has(preferences[feeling])), "travelling and sheltering are nobody's love or hate: name another activity");
 
 export type Preferences = z.infer<typeof preferencesSchema>;
 

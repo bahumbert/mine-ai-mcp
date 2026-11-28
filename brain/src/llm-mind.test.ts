@@ -702,6 +702,22 @@ function goalInput(overrides: Partial<GoalInput> = {}): GoalInput {
 
 const chancesOf = (...activities: GoalInput["drawn"]) => activities.map((activity) => ({ activity, chance: 1 / activities.length }));
 
+for (const purpose of ["sheltering", "travelling", "following", "pvp"] as const) test(`an empty goal draw does not accept ${purpose} as a purpose`, async () => {
+  const { planner, mind } = scriptedMind();
+  planner.reply({ objective: "An idea", for: purpose });
+  assert.equal((await mind.chooseObjective(goalInput(), signal)).purpose, null);
+});
+
+test("goal purpose uses the available list while retaining caring", async () => {
+  const { planner, mind } = scriptedMind();
+  planner.reply({ objective: "Hide", for: "sheltering" }, { objective: "Mine", for: "mining" }, { objective: "Care", for: "caring" }, { objective: "Build", for: "building" });
+  const input = goalInput({ drawn: ["building"], chances: chancesOf("building") });
+  assert.equal((await mind.chooseObjective(input, signal)).purpose, null);
+  assert.equal((await mind.chooseObjective(input, signal)).purpose, null);
+  assert.equal((await mind.chooseObjective(input, signal)).purpose, "caring");
+  assert.equal((await mind.chooseObjective(input, signal)).purpose, "building");
+});
+
 test("the goal tier is told what it feels like doing now, before the things that could use doing", async () => {
   const { planner, mind } = scriptedMind();
   planner.reply({ objective: "Build a house.", for: "building" }, { objective: "Mine.", for: "mining" }, { objective: "Rest." });

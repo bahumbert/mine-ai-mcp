@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
-import { ACTIVITIES } from "./activities.ts";
+import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
@@ -152,7 +152,7 @@ test("the worst chat prompt with a stance fits the chat room at floor", () => {
 
 test("the worst goal prompt with a stance fits the goal room at floor", () => {
   const input = { ...goalWorst(), combatStance: stanceWorst() };
-  const fitted = fitPrompt(goalSystemPrompt(input.persona, ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
+  const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
   assert.match(fitted.text, /combat stance /u);
   assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
 });
