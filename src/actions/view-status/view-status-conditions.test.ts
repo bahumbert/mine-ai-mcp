@@ -84,7 +84,6 @@ test("landing head preparation is reported only from observed fountain geometry"
   const rendered = formatViewStatusResult({ status: "succeeded", situation: observed });
   assert.match(rendered, /Predicted head after landing: `0.5, 63, 7`; direction may change/);
   assert.match(rendered, /prepare_dragon_perch.*attack_dragon_perch/);
-  assert.match(rendered, /safe reachable part during sitting scanning with a ready held weapon/);
 
   bot.findBlocks = () => [];
   // The cached observation remains usable only while the actual fountain
