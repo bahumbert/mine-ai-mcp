@@ -1,5 +1,5 @@
 diff --git a/index.d.ts b/index.d.ts
-index f650743133708682ba69c0400c4dbc271be4db26..239b96a1ce89766296408b8b1981f5326dd6576b 100644
+index f650743133708682ba69c0400c4dbc271be4db26..afe15c1f7374f14368aeaa16d3ab8da97187980d 100644
 --- a/index.d.ts
 +++ b/index.d.ts
 @@ -359,7 +359,13 @@ export interface Bot extends TypedEmitter<BotEvents> {
@@ -17,6 +17,16 @@ index f650743133708682ba69c0400c4dbc271be4db26..239b96a1ce89766296408b8b1981f532
    ) => Promise<void>
  
    writeBook: (
+@@ -410,6 +416,9 @@ export interface Bot extends TypedEmitter<BotEvents> {
+ 
+   closeWindow: (window: Window) => Promise<void>
+ 
++  /** The world age of the last close that left a stack on its cursor; the server's answer to it is not applied. */
++  cursorHeldAtClose: { age: number | undefined } | null
++
+   transfer: (options: TransferOptions) => Promise<void>
+ 
+   openBlock: (block: Block, direction?: Vec3, cursorPos?: Vec3) => Promise<Window>
 diff --git a/lib/plugins/craft-late-table.js b/lib/plugins/craft-late-table.js
 new file mode 100644
 index 0000000000000000000000000000000000000000..153ef8a890dbdb12bb0573f852766d23ff25f8b1
@@ -569,7 +579,7 @@ index 7cfced604f35d999d27460cca6b31034ecca4982..43349bacc0bb75e3818e5c0b97e9dedd
    }
  
 diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
-index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c06cfb510f 100644
+index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3a0d0a60bd0b03e9618c084ddbb2e5f83ca94f9d 100644
 --- a/lib/plugins/inventory.js
 +++ b/lib/plugins/inventory.js
 @@ -1,7 +1,7 @@
@@ -590,7 +600,16 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c0
  
  const ALWAYS_CONSUMABLES = [
    'potion',
-@@ -171,45 +173,65 @@ function inject (bot, { hideErrors }) {
+@@ -43,6 +45,8 @@ function inject (bot, { hideErrors }) {
+   // windowId until then — those trailing packets still describe the player
+   // inventory (routed through the window's inventory region).
+   let lastClosedWindow = null
++  // The age of the last close that left a stack on its cursor: the server's answer is not applied, so craft's settle waits for it.
++  bot.cursorHeldAtClose = null
+ 
+   // 0-8, null = uninitialized
+   // which quick bar slot is selected
+@@ -171,45 +175,65 @@ function inject (bot, { hideErrors }) {
      bot.usingHeldItem = false
    }
  
@@ -663,7 +682,7 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c0
      // place block message
      // TODO: logic below can likely be simplified
      if (bot.supportFeature('blockPlaceHasHeldItem')) {
-@@ -303,6 +325,7 @@ function inject (bot, { hideErrors }) {
+@@ -303,6 +327,7 @@ function inject (bot, { hideErrors }) {
      await transferOne()
  
      async function transferOne () {
@@ -671,7 +690,7 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c0
        if (count === 0) {
          await putSelectedItemRange(sourceStart, sourceEnd, window, firstSourceSlot)
          return
-@@ -317,11 +340,12 @@ function inject (bot, { hideErrors }) {
+@@ -317,11 +342,12 @@ function inject (bot, { hideErrors }) {
          if (!sourceItem) throw new Error(`Can't find ${mcDataEntry.name} in slots [${sourceStart} - ${sourceEnd}], (item id: ${itemType})`)
          if (firstSourceSlot === null) firstSourceSlot = sourceItem.slot
          // number of item that can be moved from that slot
@@ -685,7 +704,7 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c0
          assert.notStrictEqual(window.selectedItem.type, null)
          assert.notStrictEqual(window.selectedItem.metadata, null)
          let destItem
-@@ -350,23 +374,23 @@ function inject (bot, { hideErrors }) {
+@@ -350,23 +376,23 @@ function inject (bot, { hideErrors }) {
          // if the number of item the left click moves is less than the number of item we want to move
          // several at the same time (left click)
          if (movedItems <= count) {
@@ -714,7 +733,15 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c0
            count -= 1
            await transferOne()
          }
-@@ -485,7 +509,8 @@ function inject (bot, { hideErrors }) {
+@@ -446,6 +472,7 @@ function inject (bot, { hideErrors }) {
+     bot._client.write('close_window', {
+       windowId: window.id
+     })
++    if (window.selectedItem) bot.cursorHeldAtClose = { age: bot.time?.age ?? undefined }
+     copyInventory(window)
+     lastClosedWindow = window
+     bot.currentWindow = null
+@@ -485,7 +512,8 @@ function inject (bot, { hideErrors }) {
      return hasItem !== satisfied
    }
  
@@ -724,7 +751,7 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c0
      let remainingUpdates = resultUpdates
      let lastState = stateIds.get(window.id) ?? -1
      let resolveResult
-@@ -499,7 +524,7 @@ function inject (bot, { hideErrors }) {
+@@ -499,7 +527,7 @@ function inject (bot, { hideErrors }) {
      }
      const onEnd = () => rejectResult(new Error('Connection ended while waiting for crafting result'))
      const onClose = closed => {
@@ -733,7 +760,7 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c0
      }
      const timer = setTimeout(() => rejectResult(new Error('Server did not update crafting result')), WINDOW_TIMEOUT)
      bot._client.on('set_slot', onSlot)
-@@ -600,7 +625,7 @@ function inject (bot, { hideErrors }) {
+@@ -600,7 +628,7 @@ function inject (bot, { hideErrors }) {
      return changedSlots
    }
  
@@ -742,7 +769,7 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c0
      // if you click on the quick bar and have dug recently,
      // wait a bit
      if (slot >= bot.QUICK_BAR_START && bot.lastDigTime != null) {
-@@ -609,6 +634,11 @@ function inject (bot, { hideErrors }) {
+@@ -609,6 +637,11 @@ function inject (bot, { hideErrors }) {
          await sleep(DIG_CLICK_TIMEOUT - timeSinceLastDig)
        }
      }
@@ -754,7 +781,7 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c0
      const window = bot.currentWindow || bot.inventory
  
      assert.ok(mode >= 0 && mode <= 6)
-@@ -670,7 +700,7 @@ function inject (bot, { hideErrors }) {
+@@ -670,7 +703,7 @@ function inject (bot, { hideErrors }) {
      const craftingResult = !bot.supportFeature('transactionPacketExists') && (slot !== 0 || craftingSlots) &&
        ((window.type === 'minecraft:inventory' && slot >= 0 && slot <= 4) ||
         (window.type === 'minecraft:crafting' && slot >= 0 && slot <= 9))
@@ -763,7 +790,7 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c0
        : null
      try {
      // WHEN ADDING SUPPORT FOR OTHER CLICKS, MAKE SURE TO CHANGE changedSlots TO SUPPORT THEM
-@@ -726,23 +756,29 @@ function inject (bot, { hideErrors }) {
+@@ -726,23 +759,29 @@ function inject (bot, { hideErrors }) {
      }
    }
  
@@ -809,7 +836,7 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c0
    }
  
    async function moveSlotItem (sourceSlot, destSlot) {
-@@ -907,9 +943,10 @@ function inject (bot, { hideErrors }) {
+@@ -907,9 +946,10 @@ function inject (bot, { hideErrors }) {
    // 1.17.1+ servers only answer a click when their record of the client is
    // stale, so a click they ignored is never reported. A no-op click carrying
    // an impossible stateId always gets the full window state back.
@@ -822,7 +849,7 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c0
      bot._client.write('window_click', {
        windowId: window.id,
        stateId: -1,
-@@ -953,14 +990,17 @@ function inject (bot, { hideErrors }) {
+@@ -953,14 +993,17 @@ function inject (bot, { hideErrors }) {
    bot.deactivateItem = deactivateItem
  
    // not really in the public API

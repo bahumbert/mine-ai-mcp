@@ -49,8 +49,12 @@ export interface ScenarioContext {
     /** Container windows the server opened for the bot since the trial started. */
     windowsOpened(): number;
   };
-  /** Run a registered action; the host owns cancellation, recording and cleanup. */
-  call(action: string, input: Record<string, unknown>): Promise<ScenarioCall>;
+  /**
+   * Run a registered action; the host owns cancellation, recording and cleanup. `options.signal` cancels this request
+   * alone, as an MCP client's cancel does: a reflex holding the body is left to finish (`cancel_foreground_action`
+   * cancels whatever holds the body, the reflex too).
+   */
+  call(action: string, input: Record<string, unknown>, options?: { readonly signal?: AbortSignal }): Promise<ScenarioCall>;
 }
 
 export type ScenarioRun = (context: ScenarioContext) => Promise<ClientCompletion>;

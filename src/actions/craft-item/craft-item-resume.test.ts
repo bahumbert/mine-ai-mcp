@@ -1,5 +1,6 @@
 // A craft request a reflex splits into attempts: the second crafts only what is left, with no effect doubled.
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import type { NavigationRuntime } from "../../navigation/index.js";
@@ -405,5 +406,48 @@ for (const ticksPerSecond of [20, 10]) {
     assert.match(result.error, /CRAFT_MATERIALS_MISSING/);
     assert.ok(scene.clock.now() - startedAt >= 20_000, "the wait held for the stopped-clock bound");
     assert.equal(scene.clock.pendingGlobalTimers(), 0);
+  });
+
+  /**
+   * A window closed holding `held` (what the patch's `closeWindow` records, set here: `craftingBot` stubs the close), the
+   * server's answer `answerAfterTicks` of ITS ticks later (an orchestration stand-in: the real server is
+   * `craft-cursor-cancel.yaml` and `craft-player-cancel.yaml`), then a fresh request for `item`.
+   */
+  async function requestAfterHoldingClose(held: string, item: string, carried: Readonly<Record<string, number>>, answer: (scene: { counts: Map<number, number>; bot: Bot }) => void) {
+    const clock = createFakeClock({ mode: "mocked" });
+    const installed = clock.install();
+    const { bot, counts, craftCalls, harness } = craftingBot(carried, false, [], { clock, server: { ticksPerSecond } });
+    const heldId = bot.registry.itemsByName[held]!.id;
+    const Item = (createRequire(import.meta.url)("prismarine-item") as (registry: Bot["registry"]) => typeof import("prismarine-item").Item)(bot.registry);
+    bot.inventory.selectedItem = new Item(heldId, 4, 0);
+    const closedAt = bot.time.age;
+    bot.cursorHeldAtClose = { age: closedAt };
+    const cursorAtCraft: unknown[] = [];
+    const original = bot.craft.bind(bot);
+    bot.craft = async (...argumentsValue) => {
+      cursorAtCraft.push(bot.inventory.selectedItem);
+      await original(...argumentsValue);
+    };
+    let ticks = 0;
+    const stopAnswer = harness.server.onTick(() => ++ticks === 20 && answer({ counts, bot }));
+    const result = beginCraftItem(bot, navigation, { items: [{ itemName: item, count: 4 }] }, () => {})(freshAttempt());
+    return { clock, closedAt, craftCalls, cursorAtCraft, result, bot, [Symbol.dispose]: () => (stopAnswer(), installed[Symbol.dispose]()) };
+  }
+
+  test(`a fresh request inside the 40 ticks after a close that held planks waits for them and plans with them (${ticksPerSecond} tps)`, async () => {
+    // Old: it planned at once, found no planks (the cursor's are in no count) and ended CRAFT_MATERIALS_MISSING in milliseconds.
+    using scene = await requestAfterHoldingClose("oak_planks", "stick", {}, ({ counts, bot }) => counts.set(bot.registry.itemsByName.oak_planks!.id, 4));
+    const result = await scene.clock.settle(scene.result, 6_000);
+    assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+    assert.deepEqual(scene.craftCalls, ["stick"]);
+    assert.ok(scene.bot.time.age >= scene.closedAt + 40, "planned only once the server's answer time had passed");
+  });
+
+  test(`a 2x2 request after a close that held a log finds an empty cursor at its first native craft (${ticksPerSecond} tps)`, async () => {
+    // Old: the craft found the stale log on the cursor, skipped its pickup and clicked the grid with an empty server cursor.
+    using scene = await requestAfterHoldingClose("oak_log", "oak_planks", { oak_log: 1 }, () => {});
+    const result = await scene.clock.settle(scene.result, 6_000);
+    assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+    assert.deepEqual(scene.cursorAtCraft, [null]);
   });
 }

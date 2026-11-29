@@ -100,7 +100,7 @@ export async function runWithRuntime(driver: ScenarioDriver, bot: Bot, session: 
   });
   try {
     overlay?.follow(runtime.navigation);
-    const context = scenarioContextOf(bot, session, arena, (action, input) => callScenarioAction(runtime, session, action, input));
+    const context = scenarioContextOf(bot, session, arena, (action, input, options) => callScenarioAction(runtime, session, action, input, options));
     const completion = await runTimedDriver((input) => driver.run({ ...input, onSurvivalReceipt: (observer) => {
       observers.add(observer); return () => { observers.delete(observer); };
     }, onNavigationEvent: (observer) => { navigationObservers.add(observer); return () => { navigationObservers.delete(observer); }; } }), context, session);
@@ -177,6 +177,7 @@ async function callScenarioAction(
   session: NodeClientSession,
   actionName: string,
   input: Record<string, unknown>,
+  options: { readonly signal?: AbortSignal } = {},
 ): Promise<ScenarioCall> {
   const action = runtime.actions.find((candidate) => candidate.name === actionName);
   if (!action) throw new Error(`The Minecraft runtime registers no '${actionName}' action.`);
@@ -188,7 +189,9 @@ async function callScenarioAction(
     requestedAt: new Date().toISOString(),
     request: input,
   });
-  const output: ActionOutput<string, ActionResult> = await runtime.run(action, input, session.signal, requestId);
+  const output: ActionOutput<string, ActionResult> = await runtime.run(
+    action, input, options.signal ? AbortSignal.any([session.signal, options.signal]) : session.signal, requestId,
+  );
   const summary = summarise(action, output);
   runtime.recordActionResponse({
     requestId,

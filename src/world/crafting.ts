@@ -4,7 +4,7 @@ import type { CraftApplication } from "../utils/craft-plan.js";
 import { raceSignal } from "../utils/race-signal.js";
 import { sleepMs } from "../utils/wall-timers.js";
 import { sameItemVariant } from "./item-variant.js";
-import { SERVER_ANSWER_TICKS, waitForServerTicks } from "./world-age.js";
+import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForServerAnswer, waitForServerTicks } from "./world-age.js";
 
 export type CraftExecution =
   | { readonly kind: "completed"; readonly completedSteps: number }
@@ -78,15 +78,28 @@ export function newPendingNativeCrafts(): PendingNativeCrafts {
 }
 
 /**
- * Before a resumed attempt plans: the earlier native calls end (read-only, bounded by their own timeouts), then, for an
- * abandoned 2x2 craft, the server's answer to our close of window 0 arrives (world age moved `SERVER_ANSWER_TICKS`, or
- * stopped for `SERVER_CLOCK_STOPPED_MS`: the plan then goes on with the client's counts). `signal` is the resume's: a
- * reflex interrupts the wait, and the grid is still waited for by the next resume.
+ * Before any attempt plans (a fresh request too): the earlier native calls end (read-only, bounded by their own
+ * timeouts), then the server's answer to a close that held the cursor arrives (the patch's `bot.cursorHeldAtClose`, the
+ * age of that close): world age moved `SERVER_ANSWER_TICKS` past it, which also covers an abandoned 2x2 craft's grid.
+ * The client's cursor then goes (the server's `set_cursor_item` is not applied by Mineflayer; the cursor of an
+ * answered close is empty or was returned as `set_slot`), never before and never on a stopped clock (no answer, no
+ * prediction). An abandoned 2x2 craft without a held cursor waits the same time from now. `signal` is the resume's: a
+ * reflex interrupts the wait and the next resume still waits.
  */
 export async function settlePendingNativeCrafts(bot: Bot, pending: PendingNativeCrafts, signal?: AbortSignal): Promise<void> {
   if (pending.settling.size > 0) await raceSignal(Promise.all([...pending.settling]), signal);
-  if (!pending.gridAbandoned) return;
-  await waitForServerTicks(bot, SERVER_ANSWER_TICKS, { signal });
+  const closed = bot.cursorHeldAtClose;
+  if (!closed && !pending.gridAbandoned) return;
+  if (!closed) {
+    await waitForServerTicks(bot, SERVER_ANSWER_TICKS, { signal });
+    pending.gridAbandoned = false;
+    return;
+  }
+  const answer = await waitForServerAnswer(bot, closed.age, { wallMs: Number.POSITIVE_INFINITY, stallMs: SERVER_CLOCK_STOPPED_MS, signal });
+  // A later close during the wait replaced the record: its answer is the next settle's to wait for.
+  if (bot.cursorHeldAtClose !== closed) return;
+  bot.cursorHeldAtClose = null;
+  if (answer === "until" || answer === "moved") bot.inventory.selectedItem = null;
   pending.gridAbandoned = false;
 }
 

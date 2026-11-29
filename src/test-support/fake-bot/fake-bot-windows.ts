@@ -76,6 +76,16 @@ function installWindowPlugins(bot: FakeBot): WindowApi {
     set currentWindow(window: Bot["currentWindow"]) {
       bot.currentWindow = window;
     },
+    // The patch's close record (`closeWindow` writes `bot.cursorHeldAtClose` with the server's age) lives on the bot, as on the real one.
+    get time() {
+      return bot.time;
+    },
+    get cursorHeldAtClose() {
+      return bot.cursorHeldAtClose;
+    },
+    set cursorHeldAtClose(record: Bot["cursorHeldAtClose"]) {
+      bot.cursorHeldAtClose = record;
+    },
     get usingHeldItem() {
       return bot.usingHeldItem;
     },
