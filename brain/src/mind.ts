@@ -174,6 +174,8 @@ export interface WorkInput {
     /** The step label running now, null when none runs. */
     readonly running: string | null;
     readonly deciding: boolean;
+    /** The step an earlier situation chose that has not started (it waits on the stack): another step replaces it, carry on lets it run. */
+    readonly chosen?: string;
   };
   /** Step key -> refusals since that step last ran; mutable, owned by the agent's work for this objective (counted here, reset there). */
   readonly refused?: Map<string, number>;

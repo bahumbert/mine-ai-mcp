@@ -345,8 +345,8 @@ export class Agent {
 
   /** Puts something the character took on above what it was doing, which is set aside (its step stopped) and resumes later. */
   private take(objective: Objective, whisperTo: string | null = null): void {
-    const current = this.stack.at(-1);
-    current?.step?.abort();
+    this.situations.dropWaitingChoice("an order");
+    this.stack.at(-1)?.step?.abort();
     this.stack.push(newWork(objective, whisperTo));
     this.journalObjective("taken", objective);
     this.wake?.();

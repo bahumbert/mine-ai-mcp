@@ -257,10 +257,11 @@ function eventObjectiveText(objective: Objective): string {
 
 /** The event's first line: the cause, then what runs now (deciding) or what is set aside (a later call), when there is one. */
 function eventLine(situation: NonNullable<WorkInput["situation"]>): string {
-  const { info, objective, running, deciding } = situation;
+  const { info, objective, running, deciding, chosen } = situation;
   let clause = "";
   if (deciding && running !== null) clause = ` Running now: ${running}${objective === null ? "" : ` for ${eventObjectiveText(objective)}`}.`;
   if (!deciding && objective !== null) clause = ` Set aside: ${eventObjectiveText(objective)}.`;
+  if (chosen !== undefined) clause += ` Chosen just before, not started yet: ${chosen}. Another step replaces it; carry on lets it run.`;
   return `- Event: ${info.cause}.${clause}`;
 }
 

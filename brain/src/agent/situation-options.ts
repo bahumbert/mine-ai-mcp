@@ -65,6 +65,8 @@ export interface SituationViewInput {
   readonly night: boolean;
   readonly timeOfDay: number | null;
   readonly sheltering?: boolean;
+  /** The step an earlier event chose that has not started: option 1 lets it run. */
+  readonly chosen?: string;
 }
 
 /** The step object as the model writes it: one key, its JSON text. */
@@ -161,7 +163,7 @@ function mostFilling(snapshot: BotSnapshot): { readonly name: string } | null {
 
 /** Option 1: carry on (or go back to own goals, or leave a pushed event); an order's requester hears the answer. */
 function carryOnOption(input: SituationViewInput, hearing: string): SituationOption {
-  const label = input.pushed ? "leave this event" : input.objective === null ? "go back to your own goals" : `carry on with ${JSON.stringify(cut(oneLine(input.objective.text), 120))}`;
+  const label = input.pushed ? "leave this event" : input.chosen !== undefined ? `carry on with the step chosen just before: ${input.chosen}` : input.objective === null ? "go back to your own goals" : `carry on with ${JSON.stringify(cut(oneLine(input.objective.text), 120))}`;
   return { label: `${label}${hearing}`, form: step({ done: "carry on" }) };
 }
 
