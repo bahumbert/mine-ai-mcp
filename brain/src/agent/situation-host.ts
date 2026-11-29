@@ -3,7 +3,9 @@ import { randomUUID } from "node:crypto";
 import { CAUTION_CURVE_VERSION, NIGHT_FACTOR, OVERWORLD_CAVE_DANGER, nightCautionChance } from "../../../src/world/risk-score.ts";
 import { describeStep, SKILL_TRAITS } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
-import type { BrainEvent } from "../brain-log.ts";
+import type { BrainEvent, SituationLogEvent } from "../brain-log.ts";
+
+type JournalEvidence = Pick<SituationLogEvent, "eventId" | "caution" | "offeredForms" | "home">;
 import type { CombatStanceView } from "../combat-stances.ts";
 import { ModelUnavailable } from "../chat-model.ts";
 import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
@@ -395,7 +397,7 @@ export class SituationDecisions implements SituationHost {
   }
 
   /** Journal exact menu forms beside evidence without adding another opportunity on later calls. */
-  private journalEvidence(info: SituationInfo, view: SituationView) {
+  private journalEvidence(info: SituationInfo, view: SituationView): JournalEvidence {
     return { ...this.evidence.get(info), offeredForms: view.options.map(({ form }) => form), home: view.home };
   }
 }

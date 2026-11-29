@@ -11,7 +11,7 @@ import type { CombatStanceEntry } from "./agent/stance-keeper.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { StepCaves } from "./cave-evidence.ts";
 import type { Boldness } from "./persona.ts";
-import type { SituationCaution } from "./agent/situation-options.ts";
+import type { SituationCaution, SituationView } from "./agent/situation-options.ts";
 
 /**
  * The brain's log, read by the monitor's Mind tab (spec 2026-10-02-monitor-shows-the-mind): one JSON line per event,
@@ -64,7 +64,7 @@ export interface StackEntry {
 export type BrainEvent =
   | CombatStanceEntry
   | ({ readonly kind: "model" } & ModelCall)
-  | { readonly kind: "situation"; readonly event: "raised" | "requested" | "decided" | "ended" | "skipped"; readonly situation: SituationKind; readonly text: string; readonly eventId?: string; readonly caution?: SituationCaution; readonly offeredForms?: readonly string[]; readonly choiceForm?: string | null; readonly options?: readonly string[]; readonly hidden?: readonly string[]; readonly reason?: string; readonly weigh?: readonly string[]; readonly running?: string | null; readonly setAside?: StackEntry | null; readonly answer?: string; readonly detail?: string; readonly latencyMs?: number }
+  | { readonly kind: "situation"; readonly event: "raised" | "requested" | "decided" | "ended" | "skipped"; readonly situation: SituationKind; readonly text: string; readonly eventId?: string; readonly caution?: SituationCaution; readonly offeredForms?: readonly string[]; readonly home?: SituationView["home"]; readonly choiceForm?: string | null; readonly options?: readonly string[]; readonly hidden?: readonly string[]; readonly reason?: string; readonly weigh?: readonly string[]; readonly running?: string | null; readonly setAside?: StackEntry | null; readonly answer?: string; readonly detail?: string; readonly latencyMs?: number }
   | {
     readonly kind: "objective";
     /** taken: on top now; queued: after the current one; own: from its own goal; finished: done or failed. */
@@ -131,6 +131,9 @@ export type BrainEvent =
     readonly goal: string | null;
     readonly preferences: Readonly<Record<"loves" | "likes" | "dislikes" | "hates", Activity>> | null;
   };
+
+/** The situation variant of `BrainEvent`, named for the situation host's journal fields. */
+export type SituationLogEvent = Extract<BrainEvent, { readonly kind: "situation" }>;
 
 export class BrainLog {
   private seq = 0;
