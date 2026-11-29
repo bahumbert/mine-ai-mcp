@@ -12,7 +12,7 @@ export function ownColumnReady(bot: Pick<Bot, "entity" | "world">): boolean {
 
 /** Twice T0's longest respawn-to-ready time (40 ticks, n=5 at 20 and 10 tps), rounded up to 20 (2026-11-28). */
 export const OWN_COLUMN_WAIT_TICKS = 80;
-/** Wall backstop under the MCP SDK's 60 s DEFAULT_REQUEST_TIMEOUT_MSEC. */
+/** Wall backstop under the MCP SDK's 60 s request timeout, at or above the 80-tick bound down to 1.6 tps (50 s). */
 export const OWN_COLUMN_WALL_MS = 50_000;
 
 /** Wait for blocks in the bot's column, bounded by world age, a stopped server clock and wall time. */

@@ -128,7 +128,8 @@ function recipeInputs(recipe: MineflayerRecipe): readonly { id: number; count: n
 }
 
 /**
- * Lower is better: unseen units, missing units, unfamiliar units, negative seen evidence per unit, preference,
+ * Lower is better: unseen units, missing units, unfamiliar units (missing units of a material the plan does not
+ * already take from the inventory: the pale_oak_log incident), negative seen evidence per unit, preference,
  * unloaded units, distance, missing kinds, then crafts. Seen comes first so a few carried units of a material
  * seen nowhere near do not send the bot after it (spec C3, r51). Per-unit evidence keeps split materials equal
  * to one kind (spec C2); loaded sources and distance break ties after preference.
