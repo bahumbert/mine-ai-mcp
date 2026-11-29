@@ -76,6 +76,7 @@ import { aimDragonBow } from "./dragon-bow-aim.js";
 import { enclosedInPlace, hideInPlace, WALL_IN_BLOCKS } from "../hide.js";
 import type { Facts } from "../../state/answered.js";
 import { supportedPerchDescent } from "./perch-descent.js";
+import { perchEntranceIsClear, selectPerchEntrance } from "./perch-entrance.js";
 
 export interface EndCombatResult {
   readonly outcome: "crystal_destroyed" | "shot_missed" | "dragon_damaged" | "weapon_unavailable" | "perch_ready" | "perch_approaching" | "perch_ended" | "dragon_died" | "evaded" | "stopped";
@@ -1073,23 +1074,24 @@ export class EndCombat {
     };
   }
 
-  private surfaceEntrance(pocket: Vec3): Vec3 | null {
-    const candidates: Vec3[] = [];
-    // Preparation can leave an open vertical shaft. Its centre no longer has
-    // a surface block; inspect the adjoining lip instead of accepting the
-    // underground pocket as its own entrance.
-    for (let x = pocket.x - 2; x <= pocket.x + 2; x++)
-      for (let z = pocket.z - 2; z <= pocket.z + 2; z++)
-        for (let y = pocket.y + 16; y > pocket.y; y--) {
-          const floor = new Vec3(x, y, z);
-          if (this.bot.blockAt(floor)?.boundingBox !== "block") continue;
-          if (this.bot.blockAt(floor.offset(0, 1, 0))?.boundingBox === "empty" &&
-              this.bot.blockAt(floor.offset(0, 2, 0))?.boundingBox === "empty")
-            candidates.push(floor.offset(0, 1, 0));
-          break;
-        }
-    candidates.sort((a, b) => a.offset(0.5, 0, 0.5).distanceTo(this.bot.entity.position) - b.offset(0.5, 0, 0.5).distanceTo(this.bot.entity.position));
-    return candidates[0] ?? null;
+  /** Expose the prepared passage only through a currently supported, breath-clear entrance. */
+  private async moveToPerchEntrance(
+    observation: PerchObservation, dragon: Bot["entity"], signal: AbortSignal,
+    report: (reason: string, details: Facts) => void,
+  ): Promise<EndMoveResult> {
+    const clouds = readDragonBreathHazards(this.bot);
+    const entrance = selectPerchEntrance(this.bot, this.navigation.world, observation.preparationTarget!, clouds);
+    if (!entrance) return { kind: "failed", reason: "[PERCH_ENTRANCE_UNAVAILABLE] No loaded supported breath-clear entrance is observed beside the prepared passage in this region; inspect the terrain and breath before choosing another exposed position." };
+    observation.stage = "waiting";
+    observation.blockedBy = "Giving the strafing dragon a surface sightline before returning to the prepared passage.";
+    report(this.bot.entity.position.floored().equals(entrance) ? "waiting_for_perched_head" : "moving_to_surface_entrance",
+      { destination: { x: entrance.x, y: entrance.y, z: entrance.z } });
+    const moved = await this.move(exactBlockGoal(entrance), signal,
+      () => this.danger || dragonPhase(this.bot, dragon) !== 1 ||
+        !perchEntranceIsClear(this.navigation.world, entrance, readDragonBreathHazards(this.bot)),
+      this.perchMovements(clouds));
+    return moved.kind === "failed"
+      ? { kind: "failed", reason: `Cannot reach the passage entrance to end the dragon's strafe: ${moved.reason}` } : moved;
   }
 
   /** Excavating a sightline must yield just like walking when breath, falling
@@ -1266,15 +1268,8 @@ export class EndCombat {
           // physical fight indefinitely. Reuse its surface entrance for this
           // phase, retaining ordinary fireball evasion and the low passage.
           if (dragonPhase(bot, dragon) === 1 && observation.preparationTarget) {
-            const entrance = this.surfaceEntrance(observation.preparationTarget);
-            if (!entrance) return finish("stopped", "[PERCH_ENTRANCE_NOT_OBSERVED] No loaded surface entrance beside the prepared passage; move to an exposed position so the strafing dragon can see you.");
-            observation.stage = "waiting";
-            observation.blockedBy = "Giving the strafing dragon a surface sightline before returning to the prepared passage.";
-            report(bot.entity.position.floored().equals(entrance) ? "waiting_for_perched_head" : "moving_to_surface_entrance",
-              { destination: point(entrance) });
-            const moved = await this.move(exactBlockGoal(entrance), signal, () => this.danger || dragonPhase(bot, dragon) !== 1,
-              this.perchMovements(readDragonBreathHazards(bot)));
-            if (moved.kind === "failed") return finish("stopped", `Cannot reach the passage entrance to end the dragon's strafe: ${moved.reason}`);
+            const moved = await this.moveToPerchEntrance(observation, dragon, signal, report);
+            if (moved.kind === "failed") return finish("stopped", moved.reason);
           }
           report("waiting_for_perched_head");
           await this.tick(signal);

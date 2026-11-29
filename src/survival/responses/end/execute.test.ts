@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import type { Entity } from "prismarine-entity";
 import test from "node:test";
 import { Vec3 } from "vec3";
@@ -29,7 +30,7 @@ import { ReflexDriver } from "../../control/driver.js";
 import { attachDragonReflex } from "../../reflexes/dragon.js";
 import { attachBreathReflex } from "../../reflexes/breath.js";
 import { serverTickPace } from "../../../world/server-tick-pace.js";
-import { physicsTicksUntil } from "../../../utils/physics-ticks.js";
+import { physicsTicksUntil, waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 
 for (const rate of [20, 10]) for (const kind of ["dragon", "crystal"] as const) {
   test(`the End's ${kind} bow draw counts twenty server ticks at ${rate} tps`, async () => {
@@ -474,6 +475,197 @@ function cloudColumn(ys: number[], radius: number): Record<number, FakeEntitySpe
 
 /** The clock an End response may take before the test calls it stuck. */
 const SETTLE_LIMIT_MS = 10_000;
+
+for (const rate of [20, 10]) test(`all clouded strafe entrances stop before requesting navigation at ${rate} tps`, async () => {
+  const { bot, clock } = endScene({ groundY: 59, simulatePhysics: true, position: new Vec3(0.5, 60, 6.5),
+    server: { ticksPerSecond: rate }, cells: { "1,61,6": "end_stone", "2,63,6": "end_stone" },
+    entities: { 42: dragonAt(new Vec3(0, 100, 0), 1),
+      123: breathCloud(new Vec3(2, 62.693065170322505, 6.442109866461404), 7),
+      124: breathCloud(new Vec3(2, 64, 6), 7) } });
+  using _timers = clock.install();
+  await using runtime = createNavigationRuntime(bot);
+  using observation = new PerchObservation(bot, 42);
+  observation.preparationTarget = new Vec3(0, 60, 6);
+  const caller = new AbortController();
+  const goals: string[] = [];
+  const navigate: NavigationRuntime["navigate"] = options => {
+    const goal = options.goal.resolve(navigationObservation(0, 60, 6));
+    assert.equal(goal.kind, "active");
+    goals.push(goal.revision);
+    caller.abort(new Error("dispose forbidden old entrance request"));
+    return runtime.navigate(options);
+  };
+  const result = await clock.settle(new EndCombat(bot, { ...runtime, navigate }, { needed: false } as FootingRecovery)
+    .perch(42, caller.signal, observation), SETTLE_LIMIT_MS).catch(error => {
+      if (!caller.signal.aborted) throw error;
+      return null;
+    });
+  assert.deepEqual(goals, [], "no forbidden exact destination is requested");
+  assert.equal(result?.outcome, "stopped");
+  assert.match(result?.reason ?? "", /PERCH_ENTRANCE_UNAVAILABLE.*loaded supported breath-clear/);
+  const next = await clock.settle(runtime.navigate({ goal: exactBlockGoal({ x: 0, y: 60, z: 7 }),
+    movements: createMovements(bot) }), SETTLE_LIMIT_MS);
+  assert.equal(next.status, "completed");
+});
+
+for (const rate of [20, 10]) for (const when of ["settling", "navigating"] as const)
+  for (const change of ["cloud", "support", "phase", "head"] as const) {
+    test(`strafe entrance revalidates ${change} while ${when} at ${rate} tps`, async () => {
+      const scene = endScene({ groundY: 63, simulatePhysics: true, position: new Vec3(0.5, 64, 6.5),
+        server: { ticksPerSecond: rate }, entities: { 42: dragonAt(new Vec3(0, 100, 0), 1) } });
+      const { bot, clock, server, entities, world } = scene;
+      using _timers = clock.install();
+      await using runtime = createNavigationRuntime(bot);
+      const caller = new AbortController(), endTest = new Error("phase/head changed after release");
+      const goals: string[] = [];
+      let changed = false, releases = 0, stop: AbortSignal | undefined;
+      const alter = () => {
+        if (changed) return;
+        changed = true;
+        if (change === "cloud") entities.spawn({ ...breathCloud(new Vec3(8.5, 64, 6.5), 7), id: 123 });
+        if (change === "support") world.setCell(new Vec3(8, 63, 6), "air");
+        if (change === "phase" || change === "head") Object.assign(bot.entities[42]!.metadata, { 16: change === "phase" ? 0 : 6 });
+      };
+      const navigate: NavigationRuntime["navigate"] = async options => {
+        const goal = options.goal.resolve(navigationObservation(0, 64, 6));
+        assert.equal(goal.kind, "active");
+        goals.push(goal.revision);
+        if (goals.length > 1) caller.abort(new Error("reselected after release"));
+        stop ??= options.stopSignal;
+        try { return await runtime.navigate({ ...options, searchLimits: { maximumRadius: 12 } }); }
+        finally { releases++; }
+      };
+      const end = new EndCombat(bot, { ...runtime, navigate }, { needed: false } as FootingRecovery, facts => {
+        const { reason } = facts as { reason: string };
+        if (reason === "moving_to_surface_entrance" && when === "settling" && !changed) {
+          bot.entity.onGround = false;
+          bot.once("physicsTick", alter);
+        }
+        if (changed && (change === "phase" || change === "head") &&
+            reason !== "moving_to_surface_entrance") caller.abort(endTest);
+      });
+      const added = listenersAddedSince(bot), clientAdded = listenersAddedSince(bot._client);
+      const timers = clock.pendingGlobalTimers(), localTimers = clock.pendingTimers();
+      const observation = new PerchObservation(bot, 42);
+      observation.preparationTarget = new Vec3(10, 62, 6);
+      const off = runtime.onEvent(event => {
+        if (when === "navigating" && event.kind === "route_committed") queueMicrotask(alter);
+      });
+      const pending = end.perch(42, caller.signal, observation);
+      try {
+        const result = await clock.settle(pending, 15_000).catch(error => {
+          if (!caller.signal.aborted) throw error;
+          return null;
+        });
+        assert.equal(changed, true);
+        assert.equal(goals.includes("block:8,64,6"), when === "navigating", "no stale admission after settling");
+        if (when === "navigating") assert.equal(stop?.aborted, true, "obsolete endpoint stops its owned route");
+        if (change === "cloud") assert.match(result?.reason ?? "", /PERCH_ENTRANCE_UNAVAILABLE/);
+        if (change === "support") assert.ok(goals.length > Number(when === "navigating"), "a clear column is reselected");
+        assert.equal(releases, goals.length, "each physical request releases once");
+        assert.ok(server.gameTime > 24_000, `world ${server.gameTime} at fake ms ${clock.now()}`);
+      } finally {
+        caller.abort(new Error("entrance fixture cleanup"));
+        await clock.settle(pending.catch(() => {}), 5_000);
+        off();
+        observation[Symbol.dispose]();
+      }
+      if (bot.entities[123]) entities.remove(123);
+      assert.equal(runtime.active, false);
+      assert.ok(Object.values(bot.controlState).every(value => !value));
+      for (const event of ["physicsTick", "entityDead", "entityUpdate", "move", "death", "end"]) assert.equal(added(event), 0, event);
+      for (const event of ["update_time", "position"]) assert.equal(clientAdded(event), 0, event);
+      assert.equal(clock.pendingGlobalTimers(), timers);
+      assert.equal(clock.pendingTimers(), localTimers);
+      assert.equal(getEventListeners(caller.signal, "abort").length, 0);
+      if (stop) assert.equal(getEventListeners(stop, "abort").length, 0);
+      const next = await clock.settle(runtime.navigate({ goal: exactBlockGoal({ x: 0, y: 64, z: 7 }),
+        movements: createMovements(bot) }), SETTLE_LIMIT_MS);
+      assert.equal(next.status, "completed", next.status === "stopped" ? next.reason : "");
+      await clock.advance(20_000);
+      assert.equal(releases, goals.length);
+      assert.equal(clock.pendingGlobalTimers(), timers);
+    });
+  }
+
+for (const rate of [20, 10]) for (const exit of ["completion", "abort", "active cancel", "reflex", "stopped settle", "stopped route"] as const) {
+  test(`strafe entrance releases movement after ${exit} at ${rate} tps`, async () => {
+    const { bot, clock, server } = endScene({ groundY: 63, simulatePhysics: true, position: new Vec3(0.5,64,6.5),
+      server: { ticksPerSecond: rate }, entities: { 42: dragonAt(new Vec3(0,100,0), 1) } });
+    using _timers = clock.install();
+    await using runtime = createNavigationRuntime(bot);
+    const runner = new ActionRunner({ clock, worldAge: () => bot.time.age, physicsStallMs: 1_000 });
+    const caller = new AbortController();
+    let releases = 0, fired = false, frozenAge = -1, reflex: Promise<unknown> | undefined;
+    const halt = () => {
+      if (fired) return;
+      fired = true;
+      if (exit === "abort") caller.abort(new Error("cancel entrance request"));
+      if (exit === "active cancel") runner.cancelActive("cancel active entrance");
+      if (exit.startsWith("stopped")) { server.stop(); frozenAge = server.gameTime; bot.physicsEnabled = false; bot.entity.onGround = false; }
+      if (exit === "reflex") {
+        const takeover = runner.claim("breath_reflex", "air owns the body", async signal => {
+          assert.equal(runtime.active, false, "predecessor physically releases before reflex steering");
+          assert.equal(releases, 1);
+          bot.setControlState("sneak", true);
+          try {
+            await waitForPhysicsTicks(bot, 2, signal);
+            assert.equal(bot.getControlState("sneak"), true, "old entrance cleanup never clears reflex controls");
+          } finally { bot.setControlState("sneak", false); }
+          return { value: null, continuation: { kind: "return", reason: null } };
+        });
+        assert.equal(takeover.kind, "claimed");
+        if (takeover.kind === "claimed") reflex = takeover.outcome;
+      }
+    };
+    const navigate: NavigationRuntime["navigate"] = async options => {
+      try {
+        const result = await runtime.navigate(options);
+        if (exit === "completion") assert.equal(result.status, "completed");
+        return result;
+      }
+      finally { releases++; if (exit === "completion") { fired = true; caller.abort(new Error("entrance arrived")); } }
+    };
+    const end = new EndCombat(bot, { ...runtime, navigate }, { needed: false } as FootingRecovery, facts => {
+      if (exit === "stopped settle" && (facts as { reason: string }).reason === "moving_to_surface_entrance") halt();
+    });
+    const added = listenersAddedSince(bot), clientAdded = listenersAddedSince(bot._client);
+    const timers = clock.pendingGlobalTimers(), localTimers = clock.pendingTimers(), observation = new PerchObservation(bot, 42);
+    observation.preparationTarget = new Vec3(10,62,6);
+    const tick = () => runner.observePhysicsTick();
+    bot.on("physicsTick", tick);
+    const off = runtime.onEvent(event => {
+      if (event.kind === "route_committed" && exit !== "completion") queueMicrotask(halt);
+    });
+    let settlements = 0;
+    const claim = runner.claim("hostile_reflex", "entrance body owner", async signal => {
+      try { await end.perch(42, AbortSignal.any([signal, caller.signal]), observation); }
+      finally { settlements++; }
+      return { value: null, continuation: { kind: "return", reason: null } };
+    });
+    assert.equal(claim.kind, "claimed");
+    if (claim.kind !== "claimed") throw new Error("entrance must own the body");
+    await assert.rejects(clock.settle(claim.outcome, 15_000), /cancel|air owns|physics|entrance arrived/i);
+    if (reflex) await clock.settle(reflex, 1_000);
+    assert.equal(fired, true);
+    assert.equal(releases, exit === "stopped settle" ? 0 : 1);
+    assert.equal(settlements, 1);
+    if (frozenAge >= 0) assert.equal(server.gameTime, frozenAge, `world stays frozen at fake ms ${clock.now()}`);
+    server.resume(); bot.physicsEnabled = true; bot.entity.onGround = true;
+    off(); bot.off("physicsTick", tick); observation[Symbol.dispose]();
+    assert.equal(runner.status().busy, false);
+    assert.equal(runtime.active, false);
+    assert.ok(Object.values(bot.controlState).every(value => !value));
+    for (const event of ["physicsTick", "entityDead", "entityUpdate", "move", "death", "end"]) assert.equal(added(event), 0, event);
+    for (const event of ["update_time", "position"]) assert.equal(clientAdded(event), 0, event);
+    assert.equal(clock.pendingGlobalTimers(), timers);
+    assert.equal(clock.pendingTimers(), localTimers);
+    assert.equal(getEventListeners(caller.signal, "abort").length, 0);
+    await clock.advance(20_000);
+    assert.equal(settlements, 1);
+    assert.equal(clock.pendingGlobalTimers(), timers);
+  });
+}
 
 test("perch diagnostics explain cloud-rejected endpoints without attempting navigation", async () => {
   const { bot, clock } = endScene({ position: new Vec3(30.5, 63, 0.5), entities: {
