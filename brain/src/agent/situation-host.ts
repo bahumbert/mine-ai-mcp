@@ -5,7 +5,7 @@ import { describeStep, SKILL_TRAITS } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import type { BrainEvent, SituationLogEvent } from "../brain-log.ts";
 
-type JournalEvidence = Pick<SituationLogEvent, "eventId" | "caution" | "offeredForms" | "home">;
+type JournalEvidence = Pick<SituationLogEvent, "eventId" | "caution" | "offeredForms" | "home" | "noGround" | "options" | "hidden">;
 import type { CombatStanceView } from "../combat-stances.ts";
 import { ModelUnavailable } from "../chat-model.ts";
 import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
@@ -13,10 +13,11 @@ import { chosenOfferedForm } from "./offered-form.ts";
 import { modelRetryDelay } from "../model-wait.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { personaSkills } from "../persona.ts";
-import type { BotSnapshot, Position } from "../runtime-client.ts";
+import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import { underCover } from "../shelter/spot.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { keepOpenSkyReport } from "./open-sky-keeper.ts";
+import { checkShelterOffer } from "./shelter-ground.ts";
 import { situationView, type SituationCaution, type SituationView } from "./situation-options.ts";
 import { bedtimeCause, bedtimeEligible, restsOnLand, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
 import { pushSituation, situationOf, topWork } from "./stack.ts";
@@ -26,6 +27,8 @@ export interface DecisionsHost {
   readonly options: AgentOptions;
   readonly stack: Work[];
   places(): readonly KnownPlace[];
+  /** The protected areas the shelter search keeps out of (the same the dig flow reads). */
+  areas(): readonly ProtectedArea[];
   runSignal(): AbortSignal;
   wake(): void;
   journal(event: BrainEvent): void;
@@ -43,6 +46,8 @@ interface PendingDecision {
   ordinary: Work | undefined;
   order: Work | null;
   input: WorkInput;
+  /** The menu as built, before any ground check: every request checks it again, so a retry reads the ground anew. */
+  offered: SituationView;
   readonly controller: AbortController;
   told: boolean;
 }
@@ -137,17 +142,14 @@ export class SituationDecisions implements SituationHost {
     const order = ordinary?.objective.requester != null ? ordinary : null;
     const combatStance = this.host.combatStanceView?.(snapshot);
     const view = this.view(info, snapshot, running, ordinary, false, combatStance);
-    if (info.kind !== "low_health" && this.watch.nightActive() && view.options.length === 1) {
-      this.host.journal({ kind: "situation", event: "skipped", situation: info.kind, text: info.cause, ...this.journalEvidence(info, view), reason: "one option", hidden: view.hidden, weigh: view.weigh });
-      return;
-    }
+    if (this.oneOption(info, view)) { this.skipped(info, view); return; }
     const label = runningStep === null ? null : describeStep(runningStep.step);
     const input: WorkInput = {
       persona: this.persona, objective: { text: objectiveText(info), requester: null, purpose: null }, snapshot,
       places: this.host.places(), areas: [], steps: [], paused: this.host.stack.map((work) => work.objective),
       situation: { info, view, objective: running?.objective ?? null, running: label, deciding: true }, combatStance,
     };
-    this.queue.push({ generation: ++this.generation, observedAtRaise: this.latest, info, running, runningStep, ordinary, order, input, controller: new AbortController(), told: false });
+    this.queue.push({ generation: ++this.generation, observedAtRaise: this.latest, info, running, runningStep, ordinary, order, input, offered: view, controller: new AbortController(), told: false });
     this.host.journal({ kind: "situation", event: "raised", situation: info.kind, text: info.cause, ...this.journalEvidence(info, view), options: view.options.map(({ label }) => label), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}), weigh: view.weigh, running: label, setAside: running === undefined ? null : { text: running.objective.text, requester: running.objective.requester } });
     this.startNext();
   }
@@ -171,6 +173,21 @@ export class SituationDecisions implements SituationHost {
 
   private isCurrent(pending: PendingDecision): boolean { return this.active?.generation === pending.generation; }
 
+  /** A night menu with carry on alone is no decision to ask the model (owner 2026-11-17, answer 2); also after the ground read withheld the dig. */
+  private oneOption(info: SituationInfo, view: SituationView): boolean {
+    return info.kind !== "low_health" && this.watch.nightActive() && view.options.length === 1;
+  }
+
+  private skipped(info: SituationInfo, view: SituationView): void {
+    this.host.journal({ kind: "situation", event: "skipped", situation: info.kind, text: info.cause, ...this.journalEvidence(info, view), reason: "one option", hidden: view.hidden, weigh: view.weigh });
+  }
+
+  /** The menu the model reads: the one built, without the dig when the flow's own search finds no ground now. */
+  private async checkGround(pending: PendingDecision, signal: AbortSignal): Promise<void> {
+    const view = await checkShelterOffer(pending.offered, { runtime: this.host.options.runtime, areas: this.host.areas(), signal });
+    pending.input = { ...pending.input, situation: { ...pending.input.situation!, view } };
+  }
+
   /** Unavailability preserves the event; two unusable decisions leave the running work alone. */
   private async decide(pending: PendingDecision): Promise<void> {
     const signal = AbortSignal.any([pending.controller.signal, this.host.runSignal()]);
@@ -181,6 +198,10 @@ export class SituationDecisions implements SituationHost {
       try {
         this.refreshNight(pending);
         this.refreshChosen(pending);
+        await this.checkGround(pending, signal);
+        if (!this.isCurrent(pending) || signal.aborted) return;
+        const view = pending.input.situation!.view;
+        if (view.noGround !== undefined && this.oneOption(pending.info, view)) { this.skipped(pending.info, view); return; }
         this.host.journal({ kind: "situation", event: "requested", situation: pending.info.kind, text: pending.info.cause, ...this.journalEvidence(pending.info, pending.input.situation!.view) });
         const answer = await this.host.options.mind.next(pending.input, signal);
         if (this.isCurrent(pending) && !signal.aborted) await this.apply(pending, answer);
@@ -205,6 +226,7 @@ export class SituationDecisions implements SituationHost {
     const snapshot = this.latest !== pending.observedAtRaise ? this.latest ?? pending.input.snapshot : pending.input.snapshot;
     const combatStance = this.host.combatStanceView?.(snapshot);
     pending.input = { ...pending.input, snapshot, combatStance, places: this.host.places(), situation: { ...pending.input.situation!, view: this.view(pending.info, snapshot, pending.running, pending.ordinary, false, combatStance) } };
+    pending.offered = pending.input.situation!.view;
   }
 
   /** The choice that waits: the top of the stack is a situation's work whose decided step has not started (`step-runner.ts` sets `running` before its first await). */
@@ -227,6 +249,7 @@ export class SituationDecisions implements SituationHost {
     const chosen = waiting === undefined ? undefined : describeStep(waiting.planned!.step);
     const { chosen: _earlier, ...rest } = input;
     pending.input = { ...pending.input, situation: { ...rest, ...(chosen === undefined ? {} : { chosen }), objective: real?.objective ?? null, running: runningStep === null ? null : describeStep(runningStep.step), view: this.view(pending.info, pending.input.snapshot, real, pending.ordinary, false, pending.input.combatStance, chosen) } };
+    pending.offered = pending.input.situation!.view;
   }
 
   /** A queued bedtime uses the work and menu actually present when its model slot opens. */
@@ -241,6 +264,7 @@ export class SituationDecisions implements SituationHost {
     pending.ordinary = topWork(this.host.stack); pending.order = pending.ordinary?.objective.requester != null ? pending.ordinary : null;
     const combatStance = this.host.combatStanceView?.(snapshot);
     pending.input = { ...pending.input, snapshot, combatStance, places: this.host.places(), paused: this.host.stack.map((work) => work.objective), situation: { info: pending.info, view: this.view(pending.info, snapshot, pending.running, pending.ordinary, false, combatStance), objective: pending.running?.objective ?? null, running: pending.runningStep === null ? null : describeStep(pending.runningStep.step), deciding: true } };
+    pending.offered = pending.input.situation!.view;
     return true;
   }
 
@@ -423,11 +447,13 @@ export class SituationDecisions implements SituationHost {
     this.tell(work.situation, detail);
   }
 
-  laterInput(work: Work, snapshot: BotSnapshot): WorkInput["situation"] {
+  async laterInput(work: Work, snapshot: BotSnapshot): Promise<WorkInput["situation"]> {
     if (work.situation === null) return undefined;
     const below = this.host.stack.slice(0, this.host.stack.indexOf(work));
     const running = below.at(-1);
-    return { info: work.situation.info, view: this.view(work.situation.info, snapshot, running, topWork(this.host.stack), true, this.host.combatStanceView?.(snapshot)), objective: running?.objective ?? null, running: null, deciding: false };
+    const offered = this.view(work.situation.info, snapshot, running, topWork(this.host.stack), true, this.host.combatStanceView?.(snapshot));
+    const view = await checkShelterOffer(offered, { runtime: this.host.options.runtime, areas: this.host.areas(), signal: this.host.runSignal() });
+    return { info: work.situation.info, view, objective: running?.objective ?? null, running: null, deciding: false };
   }
 
   private view(info: SituationInfo, snapshot: BotSnapshot, running: Work | undefined, ordinary: Work | undefined, pushed: boolean, combatStance: CombatStanceView | undefined, chosen?: string) {
@@ -450,6 +476,7 @@ export class SituationDecisions implements SituationHost {
 
   /** Journal exact menu forms beside evidence without adding another opportunity on later calls. */
   private journalEvidence(info: SituationInfo, view: SituationView): JournalEvidence {
-    return { ...this.evidence.get(info), offeredForms: view.options.map(({ form }) => form), home: view.home };
+    const asked = view.noGround === undefined ? {} : { noGround: view.noGround, options: view.options.map(({ label }) => label), hidden: view.hidden };
+    return { ...this.evidence.get(info), offeredForms: view.options.map(({ form }) => form), home: view.home, ...asked };
   }
 }

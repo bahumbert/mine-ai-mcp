@@ -1,7 +1,7 @@
 // The shelter flow: walk to a spot, dig the hole, step into it, roof it, wait inside for the day, climb out.
 import { sleepMs } from "../wall-timers.ts";
 import type { ActOutcome } from "../body.ts";
-import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotSearch } from "./spot.ts";
 import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, stopped, timingsOf, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
@@ -164,11 +164,15 @@ async function reachASpot(context: ShelterContext, act: ShelterAct, search: Spot
   return { status: "failed", detail: `the ${search.spots.length} best spots each had water or an unloaded cell around their hole (${dropped.open_walls} with water, ${dropped.unknown_cells} unloaded); the other columns were not read: go_to another place and dig in there` };
 }
 
+/** The one ground search of the flow and of the menu that offers it (`agent/shelter-ground.ts`): they cannot disagree on one world. */
+export async function searchShelter(runtime: Pick<BotRuntime, "blocksIn">, status: BotSnapshot, areas: readonly ProtectedArea[]): Promise<SpotSearch> {
+  const box = shelterBox(status.position);
+  return shelterSpots(await runtime.blocksIn(box.min, box.max), status.position, areas, occupantsOf(status));
+}
+
 /** Find and reach a fresh shelter from the current position. */
 async function findShelter(context: ShelterContext, act: ShelterAct): Promise<ShelterSpot | SkillResult> {
-  const status = await context.runtime.status();
-  const box = shelterBox(status.position);
-  const search = shelterSpots(await context.runtime.blocksIn(box.min, box.max), status.position, context.areas, occupantsOf(status));
+  const search = await searchShelter(context.runtime, await context.runtime.status(), context.areas);
   return search.spots.length === 0 ? { status: "failed", detail: describeNoSpot(search) } : reachASpot(context, act, search);
 }
 

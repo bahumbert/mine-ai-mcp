@@ -1,5 +1,6 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
 import type { MindTier } from "./brain-log.ts";
+import { SHELTER_HIDDEN_LABEL } from "./agent/situation-options.ts";
 import { conditionLine } from "./condition.ts";
 import { describeActivity } from "./activities.ts";
 import { MAX_STEP_FAILURES, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
@@ -269,7 +270,8 @@ function eventLine(situation: NonNullable<WorkInput["situation"]>): string {
 function eventOptionsLine(situation: NonNullable<WorkInput["situation"]>): string {
   const forms = situation.view.options.map((option) => `${option.label}: ${option.form}`).join("; ");
   const stop = situation.deciding && situation.running !== null ? " Any other answer stops the running step at a safe place first." : "";
-  return `- What you can do now (your choice): ${forms}.${stop}`;
+  const notListed = situation.view.noGround === undefined ? "" : ` Not listed: ${SHELTER_HIDDEN_LABEL}: ${situation.view.noGround}.`;
+  return `- What you can do now (your choice): ${forms}.${notListed}${stop}`;
 }
 
 /**

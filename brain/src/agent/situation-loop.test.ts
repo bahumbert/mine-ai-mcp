@@ -98,7 +98,7 @@ test("retry, queued night and pushed views retain the draw while facts and a new
       assert.equal(input.situation!.view.caution, raised.caution);
     }
     const event = h.stack.find((work) => work.situation?.info.kind === "night")!;
-    const later = decisions.laterInput(event, h.runtime.snapshot)!;
+    const later = (await decisions.laterInput(event, h.runtime.snapshot))!;
     assert.equal(later.view.caution, raised.caution); assert.equal(later.view.caution?.chance, .12);
     assert.ok(later.view.options.some((option) => option.form === '{"skill":"sleep"}'));
     assert.equal(later.view.weigh[2], "health 12/20");
@@ -1067,16 +1067,16 @@ test("poll reads nothing while samples come", async () => {
   const h = setup(clock);
   ordinary(h);
   h.action.reply(FETCH, CARRY);
-  let reads = 0;
-  const status = h.runtime.status.bind(h.runtime);
-  h.runtime.status = () => { reads++; return status(); };
+  let reads = 0, groundChecks = 0; // the night menu's ground check reads one fresh status and then the shelter box (15 wide): counted apart
+  const status = h.runtime.status.bind(h.runtime), blocksIn = h.runtime.blocksIn.bind(h.runtime);
+  h.runtime.status = () => { reads++; return status(); }; h.runtime.blocksIn = (min, max) => { if (max.x - min.x === 14) groundChecks++; return blocksIn(min, max); };
   try {
     await h.start();
     await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "collect_block"));
     const before = reads;
     h.runtime.snapshot = { ...h.runtime.snapshot, clock: { timeOfDay: 12_100, phase: "day", minutesUntilChange: 442 / 1_200, sleeping: false } };
     await clock.advance(20_000);
-    assert.equal(reads - before, 200, "only the 100 ms gain samples, no extra status polls");
+    assert.deepEqual([groundChecks, reads - before - groundChecks], [1, 200], "one ground check for the night request, and only the 100 ms gain samples besides it: no extra status polls");
     assert.equal(h.situations().filter((event) => event.event === "raised").length, 1, "the samples reach the event watch");
   } finally { await h.stop(); }
 });

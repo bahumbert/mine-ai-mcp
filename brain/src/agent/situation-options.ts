@@ -41,6 +41,10 @@ export interface SituationView {
   readonly options: readonly SituationOption[];
   /** Explanations for the journal and monitor only, never the prompt. */
   readonly hidden: readonly string[];
+  /** The flow's own no-ground text when the dig was withheld for the ground (`withoutShelter`); the model reads it on the options line. */
+  readonly noGround?: string;
+  /** A dig runs now (only when true): the ground where it would stand is not readable. */
+  readonly sheltering?: boolean;
 }
 
 export type SituationCaution = CautionDraw & { readonly boldness: Boldness; readonly exposure: number | null };
@@ -72,6 +76,16 @@ export interface SituationViewInput {
 /** The step object as the model writes it: one key, its JSON text. */
 function step(value: Record<string, string | number>): string {
   return JSON.stringify(value);
+}
+
+/** The dig option's form and its label (also the start of every reason it is withheld). */
+export const SHELTER_FORM = step({ skill: "dig_shelter" });
+export const SHELTER_HIDDEN_LABEL = "dig an emergency shelter here";
+
+/** The menu without the dig, for the ground the dig's own search found unfit; a view with no dig option is returned as it is. */
+export function withoutShelter(view: SituationView, noGround: string): SituationView {
+  if (!view.options.some(({ form }) => form === SHELTER_FORM)) return view;
+  return { ...view, options: view.options.filter(({ form }) => form !== SHELTER_FORM), hidden: [...view.hidden, `${SHELTER_HIDDEN_LABEL}: ${noGround}`], noGround };
 }
 
 /** A walk to a block, rounded down as the runtime's block convention reads it. */
@@ -188,9 +202,9 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   }
   if (nightEvent && timeOfDay !== null && timeOfDay >= BEDTIME_START_TICK && hasBed(snapshot) && has("sleep")) result.push({ label: "sleep", form: step({ skill: "sleep" }) });
   if (nightEvent && has("dig_shelter")) {
-    if (close) hidden.push(`dig an emergency shelter here: home ${distance} blocks away (close: ${limit} or less)`);
-    else if (!playSafe) hidden.push(`dig an emergency shelter here: ${drawReason}`);
-    else result.push({ label: "dig an emergency shelter here", form: step({ skill: "dig_shelter" }) });
+    if (close) hidden.push(`${SHELTER_HIDDEN_LABEL}: home ${distance} blocks away (close: ${limit} or less)`);
+    else if (!playSafe) hidden.push(`${SHELTER_HIDDEN_LABEL}: ${drawReason}`);
+    else result.push({ label: SHELTER_HIDDEN_LABEL, form: SHELTER_FORM });
   }
   const died = snapshot.lastDeath;
   if (info.kind === "respawn" && died != null && has("go_to") && sameDimension(died.dimension, snapshot.dimension) && died.minutesAgo < RECOVERY_MINUTES) {
@@ -215,7 +229,7 @@ export function situationView(input: SituationViewInput): SituationView {
   const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
   const menu = options(input, hearing);
   const reflex = fightReflexOption(input);
-  return { facts, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden: menu.hidden, home: menu.home, ...(input.caution === undefined ? {} : { caution: input.caution }) };
+  return { facts, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden: menu.hidden, home: menu.home, ...(input.sheltering === true ? { sheltering: true } : {}), ...(input.caution === undefined ? {} : { caution: input.caution }) };
 }
 
 /** The fight reflex option at low health and respawn only: its label shows the current stance, its state and the last fights (one line, no semicolon). */

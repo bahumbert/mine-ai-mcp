@@ -12,7 +12,7 @@ import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from
 import { goalParts, narrateParts, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
 import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { SKILL_NAMES } from "./actions.ts";
-import { situationView } from "./agent/situation-options.ts";
+import { SHELTER_FORM, SHELTER_HIDDEN_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 
@@ -266,6 +266,21 @@ test("hidden reasons stay out of prompts and digging renders without a home", ()
     assert.doesNotMatch(close, /close: 64\.5 or less|1\.2 or more|bold needed/u);
     assert.match(situationEventPart(nightSituation({ noHome: true })).render(level), /dig an emergency shelter here: \{"skill":"dig_shelter"\}/u);
   }
+});
+
+test("a withheld dig's reason is on the options line at both shrink levels, before the stop sentence, and only then", () => {
+  const dug = nightSituation({ noHome: true });
+  const reason = "no ground near here to dig a closed hole in (of 169 columns up to 6 blocks along each axis: 169 water or open walls): go_to another patch of dry, solid ground and dig_shelter there";
+  const withheld = { ...dug, view: withoutShelter(dug.view, reason) };
+  assert.equal(withheld.view.options.some((option) => option.form === SHELTER_FORM), false);
+  assert.equal(withoutShelter(withheld.view, "another reason"), withheld.view, "a view with no dig option comes back as it is, the first reason kept");
+  for (const level of [0, 1]) {
+    const options = situationEventPart(withheld).render(level).split("\n").find((line) => line.startsWith("- What you can do now"))!;
+    assert.ok(options.includes(` Not listed: ${SHELTER_HIDDEN_LABEL}: ${reason}. Any other answer stops the running step at a safe place first.`), `level ${level}: ${options}`);
+    assert.equal(options.includes(`${SHELTER_HIDDEN_LABEL}: ${SHELTER_FORM}`), false);
+    assert.doesNotMatch(situationEventPart(dug).render(level), /Not listed/u);
+  }
+  assert.ok(withheld.view.hidden.includes(`${SHELTER_HIDDEN_LABEL}: ${reason}`));
 });
 
 test("worst situation keeps all four options for the budget ledger", () => {
