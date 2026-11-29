@@ -1,21 +1,46 @@
-diff --git a/lib/plugins/craft.js b/lib/plugins/craft.js
-index f09298c0d3a6366889b30ea60a4f87caffc50fda..ee4b23516b8dacd9797ba2af9a4106919f15aa8e 100644
---- a/lib/plugins/craft.js
-+++ b/lib/plugins/craft.js
-@@ -3,14 +3,40 @@ const { once } = require('../promise_utils')
+diff --git a/index.d.ts b/index.d.ts
+index f650743133708682ba69c0400c4dbc271be4db26..239b96a1ce89766296408b8b1981f5326dd6576b 100644
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -359,7 +359,13 @@ export interface Bot extends TypedEmitter<BotEvents> {
+   craft: (
+     recipe: Recipe,
+     count?: number,
+-    craftingTable?: Block
++    craftingTable?: Block,
++    options?: {
++      /** Aborting it stops every later write of this call at once and closes the table it opened. */
++      signal?: AbortSignal
++      /** One application's output, once the server confirmed its take and storage; may come after an abort. */
++      onCrafted?: (output: { id: number, count: number }) => void
++    }
+   ) => Promise<void>
  
- module.exports = inject
- 
-+// ms to wait for the result slot to hold the recipe's result; the same bound as inventory.js WINDOW_TIMEOUT
-+const CRAFTING_RESULT_TIMEOUT = 5000
+   writeBook: (
+diff --git a/lib/plugins/craft-lifetime.js b/lib/plugins/craft-lifetime.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..24b7355c47c54200f662def3470554c20a6c1d5d
+--- /dev/null
++++ b/lib/plugins/craft-lifetime.js
+@@ -0,0 +1,149 @@
++// One native craft call's lifetime: what it may still write, the table it opened and the receipts it owes.
++// Not a plugin: craft.js makes one record per call, so overlapping calls share no table and no round-trip state.
++const { onceWithCleanup } = require('../promise_utils')
++
++module.exports = { createCraftLifetime }
++
 +// ms to wait for the server's answer to a tab_complete sent after a click (measured on Paper and vanilla: 1-10 ms)
 +const ROUND_TRIP_TIMEOUT = 2000
++// ms to wait for the table's window (promise_utils once's default)
++const TABLE_OPEN_TIMEOUT = 20000
++const ABANDONED = 'Crafting was abandoned (cancelled or disconnected): it sends no more inventory clicks'
 +
- function inject (bot) {
-   const Item = require('prismarine-item')(bot.registry)
-   const Recipe = require('prismarine-recipe')(bot.registry).Recipe
-   let windowCraftingTable
- 
++// `signal` (the caller's) or the connection's end abandons the call at once: no later write is permitted and its own
++// table is closed. A confirmation already in flight still ends read-only and may credit its output through `onCrafted`.
++function createCraftLifetime (bot, { signal, onCrafted } = {}) {
++  const abandonment = new AbortController()
++  const unconfirmed = []
++  let table = null
 +  // One click can be answered by several packets, each with a new stateId (Paper: nine within 3 ms after one
 +  // click). The next click is written with the last stateId received (inventory.js window_click); a server that is
 +  // already further along ignores it and resyncs, which leaves the client's model wrong (a craft that "put away" its
@@ -25,54 +50,253 @@ index f09298c0d3a6366889b30ea60a4f87caffc50fda..ee4b23516b8dacd9797ba2af9a410691
 +  // rest of this craft call goes without the round trip, as clicks always did, and only the wait for the result
 +  // slot (waitForRecipeResult) protects the take.
 +  let serverAnswersRoundTrips = true
-+  async function settled (clicking) {
-+    const result = await clicking
-+    if (!serverAnswersRoundTrips) return result
++
++  function assertPermitted () {
++    if (abandonment.signal.aborted) throw abandonment.signal.reason
++  }
++
++  // The permit travels with the write: inventory.js asks it again right before each packet, after its own waits.
++  function write (window, invoke) {
++    assertPermitted()
++    if (window !== (bot.currentWindow || bot.inventory)) throw new Error('Inventory window is no longer active')
++    return invoke({ window, assertMayWrite: assertPermitted })
++  }
++
++  // Closes the table this call opened, only while it is still the current window: never a successor's.
++  function closeTable () {
++    const own = table
++    table = null
++    if (own && bot.currentWindow === own) return bot.closeWindow(own)
++  }
++
++  function closeTableQuietly () {
++    // A close that fails (a lost socket) must not replace what ended the call or stop the rest of the cleanup.
++    try {
++      closeTable()?.catch(() => {})
++    } catch {}
++  }
++
++  function abandon () {
++    if (abandonment.signal.aborted) return
++    abandonment.abort(new Error(ABANDONED))
++    closeTableQuietly()
++  }
++
++  function onAbandon (listener) {
++    if (abandonment.signal.aborted) listener()
++    else abandonment.signal.addEventListener('abort', listener, { once: true })
++    return () => abandonment.signal.removeEventListener('abort', listener)
++  }
++
++  // `activate(assertMayUse)` looks at the table, asks `assertMayUse`, then uses it. The window wait ends on abandonment,
++  // any window close or its bound; the permit to use dies with it, and a window that opens later is not adopted.
++  async function openTable (activate) {
++    assertPermitted()
++    const waiting = new AbortController()
++    const onClose = () => waiting.abort(new Error('A window closed while crafting waited for its table to open; craft again'))
++    bot.once('windowClose', onClose)
++    const removeAbandon = onAbandon(() => waiting.abort(abandonment.signal.reason))
++    const assertMayUse = () => { assertPermitted(); waiting.signal.throwIfAborted() }
++    try {
++      const opened = onceWithCleanup(bot, 'windowOpen', { timeout: TABLE_OPEN_TIMEOUT, signal: waiting.signal })
++      activate(assertMayUse).catch(error => waiting.abort(error))
++      const [window] = await opened
++      assertPermitted()
++      table = window
++      return window
++    } finally {
++      waiting.abort()
++      bot.removeListener('windowClose', onClose)
++      removeAbandon()
++    }
++  }
++
++  async function roundTrip () {
++    if (!serverAnswersRoundTrips) return false
 +    try {
 +      await bot.tabComplete('/', false, false, ROUND_TRIP_TIMEOUT)
-+    } catch (err) {
++      return true
++    } catch {
 +      serverAnswersRoundTrips = false
++      return false
 +    }
++  }
++
++  async function settled (clicking) {
++    const result = await clicking
++    await roundTrip()
 +    return result
 +  }
 +
-   async function craft (recipe, count, craftingTable) {
++  // `output` left the result slot with the server's answer; its receipt waits for a server answer after its storage.
++  function taken (output) {
++    unconfirmed.push(output)
++  }
++
++  function confirm () {
++    for (const output of unconfirmed.splice(0)) onCrafted?.(output)
++  }
++
++  // Read-only, so it also runs after abandonment. Not stored: a cursor still held on the active window. A closed
++  // table counts as stored: the server returns its cursor (measured 2026-11-29 on 1.21.4: 4 stairs back at the close).
++  async function confirmStored (window) {
++    if (unconfirmed.length === 0 || !await roundTrip()) return
++    const held = window.selectedItem && window === (bot.currentWindow || bot.inventory)
++    if (!held) confirm()
++  }
++
++  // An abandoned call never succeeds here; only its receipts say what it made. For a table: the last put-away click
++  // is unconfirmed, and closing on a wrong model leaves items the server never placed.
++  async function finish () {
++    assertPermitted()
++    const own = table
++    if (!own) return
++    await write(own, () => bot._syncWindow(own, abandonment.signal))
++    confirm()
++    await closeTable()
++  }
++
++  function dispose () {
++    signal?.removeEventListener('abort', abandon)
++    bot._client.removeListener('end', abandon)
++    closeTableQuietly()
++  }
++
++  signal?.addEventListener('abort', abandon, { once: true })
++  bot._client.on('end', abandon)
++  if (signal?.aborted) abandon()
++
++  return {
++    get abandoned () { return abandonment.signal.aborted },
++    get table () { return table },
++    assertPermitted, write, onAbandon, openTable, roundTrip, settled, taken, confirmStored, finish, dispose
++  }
++}
+diff --git a/lib/plugins/craft.js b/lib/plugins/craft.js
+index f09298c0d3a6366889b30ea60a4f87caffc50fda..aee9733a6c30ba07d494de2bb49a29c2433c64ae 100644
+--- a/lib/plugins/craft.js
++++ b/lib/plugins/craft.js
+@@ -1,52 +1,52 @@
+ const assert = require('assert')
+-const { once } = require('../promise_utils')
++const { createCraftLifetime } = require('./craft-lifetime')
+ 
+ module.exports = inject
+ 
++// ms to wait for the result slot to hold the recipe's result; the same bound as inventory.js WINDOW_TIMEOUT
++const CRAFTING_RESULT_TIMEOUT = 5000
++
+ function inject (bot) {
+   const Item = require('prismarine-item')(bot.registry)
+   const Recipe = require('prismarine-recipe')(bot.registry).Recipe
+-  let windowCraftingTable
+ 
+-  async function craft (recipe, count, craftingTable) {
++  // options: { signal, onCrafted }. An aborted signal stops every later write at once; onCrafted hears each
++  // application's output once the server confirmed its take and storage (craft-lifetime.js).
++  async function craft (recipe, count, craftingTable, options) {
      assert.ok(recipe)
      count = parseInt(count ?? 1, 10)
-+    serverAnswersRoundTrips = true
      if (recipe.requiresTable && !craftingTable) {
        throw new Error('Recipe requires craftingTable, but one was not supplied: ' + JSON.stringify(recipe))
      }
-@@ -99,9 +125,9 @@ function inject (bot) {
+ 
++    const lifetime = createCraftLifetime(bot, options)
+     try {
+       for (let i = 0; i < count; i++) {
+-        await craftOnce(recipe, craftingTable)
+-      }
+-
+-      if (windowCraftingTable) {
+-        // The last put-away click is unconfirmed; closing on a wrong model
+-        // leaves items the server never placed.
+-        await bot._syncWindow(windowCraftingTable)
+-        await bot.closeWindow(windowCraftingTable)
+-        windowCraftingTable = undefined
++        lifetime.assertPermitted()
++        await craftOnce(recipe, craftingTable, lifetime)
+       }
++      await lifetime.finish()
+     } catch (err) {
+-      if (windowCraftingTable) {
+-        bot.closeWindow(windowCraftingTable)
+-        windowCraftingTable = undefined
+-      }
+       throw new Error(err)
++    } finally {
++      lifetime.dispose()
+     }
+   }
+ 
+-  async function craftOnce (recipe, craftingTable) {
++  // activateBlock split after its own look, so a craft that ended while looking never sends the use packet.
++  async function useTable (block, assertMayUse) {
++    await bot.lookAt(block.position.offset(0.5, 0.5, 0.5), false)
++    assertMayUse()
++    bot._sendBlockUse(block)
++  }
++
++  async function craftOnce (recipe, craftingTable, lifetime) {
+     if (craftingTable) {
+-      if (!windowCraftingTable) {
+-        bot.activateBlock(craftingTable)
+-        const [window] = await once(bot, 'windowOpen')
+-        windowCraftingTable = window
+-      }
+-      if (!windowCraftingTable.type.startsWith('minecraft:crafting')) {
+-        throw new Error('crafting: non craftingTable used as craftingTable: ' + windowCraftingTable.type)
++      const table = lifetime.table ?? await lifetime.openTable(assertMayUse => useTable(craftingTable, assertMayUse))
++      if (!table.type.startsWith('minecraft:crafting')) {
++        throw new Error('crafting: non craftingTable used as craftingTable: ' + table.type)
+       }
+-      await startClicking(windowCraftingTable, 3, 3)
++      await startClicking(table, 3, 3)
+     } else {
+       await startClicking(bot.inventory, 2, 2)
+     }
+@@ -99,9 +99,9 @@ function inject (bot) {
            const sourceItem = window.findInventoryItem(ingredient.id, ingredient.metadata)
            if (!sourceItem) throw new Error('missing ingredient')
            if (originalSourceSlot == null) originalSourceSlot = sourceItem.slot
 -          await bot.clickWindow(sourceItem.slot, 0, 0)
-+          await settled(bot.clickWindow(sourceItem.slot, 0, 0))
++          await click(sourceItem.slot, 0)
          }
 -        await bot.clickWindow(destSlot, 1, 0)
-+        await settled(bot.clickWindow(destSlot, 1, 0))
++        await click(destSlot, 1)
          await nextShapeClick()
        }
  
-@@ -115,9 +141,9 @@ function inject (bot) {
+@@ -115,9 +115,9 @@ function inject (bot) {
            const sourceItem = window.findInventoryItem(ingredient.id, ingredient.metadata)
            if (!sourceItem) throw new Error('missing ingredient')
            if (originalSourceSlot == null) originalSourceSlot = sourceItem.slot
 -          await bot.clickWindow(sourceItem.slot, 0, 0)
-+          await settled(bot.clickWindow(sourceItem.slot, 0, 0))
++          await click(sourceItem.slot, 0)
          }
 -        await bot.clickWindow(destSlot, 1, 0)
-+        await settled(bot.clickWindow(destSlot, 1, 0))
++        await click(destSlot, 1)
          if (++ingredientIndex < recipe.ingredients.length) {
            await nextIngredientsClick()
          } else {
-@@ -128,12 +154,41 @@ function inject (bot) {
+@@ -125,15 +125,55 @@ function inject (bot) {
+         }
+       }
+ 
++      // Every click on this application's window is written under the lifetime's permit.
++      function click (clicked, mouseButton) {
++        return lifetime.settled(lifetime.write(window, permit => bot.clickWindow(clicked, mouseButton, 0, permit)))
++      }
++
++      function storeCursor (fallbackSlot) {
++        const { inventoryStart, inventoryEnd } = window
++        return lifetime.write(window, permit => bot.putSelectedItemRange(inventoryStart, inventoryEnd, window, fallbackSlot, permit))
++      }
++
        async function putMaterialsAway () {
-         const start = window.inventoryStart
-         const end = window.inventoryEnd
+-        const start = window.inventoryStart
+-        const end = window.inventoryEnd
 -        await bot.putSelectedItemRange(start, end, window, originalSourceSlot)
-+        await settled(bot.putSelectedItemRange(start, end, window, originalSourceSlot))
++        await lifetime.settled(storeCursor(originalSourceSlot))
          await grabResult()
        }
  
@@ -88,11 +312,12 @@ index f09298c0d3a6366889b30ea60a4f87caffc50fda..ee4b23516b8dacd9797ba2af9a410691
 +        }
 +        if (holdsRecipeResult()) return Promise.resolve()
 +        return new Promise(resolve => {
++          let removeAbandon = () => {}
 +          const finish = () => {
 +            clearTimeout(timer)
 +            window.removeListener('updateSlot:0', onSlotZero)
 +            bot.removeListener('windowClose', onClose)
-+            bot._client.removeListener('end', finish)
++            removeAbandon()
 +            resolve()
 +          }
 +          const onSlotZero = () => { if (holdsRecipeResult()) finish() }
@@ -100,34 +325,49 @@ index f09298c0d3a6366889b30ea60a4f87caffc50fda..ee4b23516b8dacd9797ba2af9a410691
 +          const timer = setTimeout(finish, CRAFTING_RESULT_TIMEOUT)
 +          window.on('updateSlot:0', onSlotZero)
 +          bot.on('windowClose', onClose)
-+          bot._client.on('end', finish)
++          // A cancel or the connection's end: the connection's end abandons the craft too.
++          removeAbandon = lifetime.onAbandon(finish)
 +        })
 +      }
 +
        async function grabResult () {
          assert.strictEqual(window.selectedItem, null)
 +        await waitForRecipeResult()
++        lifetime.assertPermitted()
          const result = window.slots[0]
          assert.ok(result && result.type === recipe.result.id && result.count === recipe.result.count,
            'Server did not supply the expected crafting result')
-@@ -156,10 +211,10 @@ function inject (bot) {
+@@ -156,10 +196,22 @@ function inject (bot) {
          }
          // Taking the output also consumes its grid. Predict both in the same
          // click, before sending changedSlots, rather than correcting it later.
 -        await bot._takeCraftingResult(remaining, resultUpdates)
 -        await bot.putSelectedItemRange(window.inventoryStart, window.inventoryEnd, window, null)
-+        await settled(bot._takeCraftingResult(remaining, resultUpdates))
-+        await settled(bot.putSelectedItemRange(window.inventoryStart, window.inventoryEnd, window, null))
++        await takeAndStoreResult(remaining, resultUpdates)
          for (const { slot, item } of remaining) {
 -          if (item) await bot.putAway(slot)
-+          if (item) await settled(bot.putAway(slot))
++          if (item) await lifetime.settled(lifetime.write(window, permit => bot.putAway(slot, permit)))
++        }
++      }
++
++      // The receipt: the server answered the take, then answered again after the output left the cursor.
++      async function takeAndStoreResult (remaining, resultUpdates) {
++        // Once written, the take's confirmation runs on read-only after abandonment, whatever closed the window.
++        await lifetime.settled(lifetime.write(window, permit =>
++          bot._takeCraftingResult(remaining, resultUpdates, { ...permit, outlivesClose: () => lifetime.abandoned })))
++        lifetime.taken({ id: recipe.result.id, count: recipe.result.count })
++        try {
++          await storeCursor(null)
++        } finally {
++          await lifetime.confirmStored(window)
          }
        }
  
 diff --git a/lib/plugins/digging.js b/lib/plugins/digging.js
+index 7cfced604f35d999d27460cca6b31034ecca4982..43349bacc0bb75e3818e5c0b97e9deddcf12b837 100644
 --- a/lib/plugins/digging.js
 +++ b/lib/plugins/digging.js
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,7 @@ module.exports = inject
  function inject (bot) {
    let swingInterval = null
    let waitTimeout = null
@@ -135,7 +375,7 @@ diff --git a/lib/plugins/digging.js b/lib/plugins/digging.js
  
    let diggingTask = createDoneTask()
  
-@@ -134,7 +135,8 @@
+@@ -134,7 +135,8 @@ function inject (bot) {
        location: block.position,
        face: bot.targetDigFace // default face is 1 (top)
      })
@@ -145,7 +385,7 @@ diff --git a/lib/plugins/digging.js b/lib/plugins/digging.js
      bot.targetDigBlock = block
      bot.swingArm()
  
-@@ -155,17 +157,20 @@
+@@ -155,17 +157,20 @@ function inject (bot) {
            face: bot.targetDigFace // always the same as the start face
          })
        }
@@ -172,7 +412,7 @@ diff --git a/lib/plugins/digging.js b/lib/plugins/digging.js
        if (!bot.targetDigBlock) return
  
        // Replicate the odd vanilla cancellation face value.
-@@ -174,23 +179,31 @@
+@@ -174,23 +179,31 @@ function inject (bot) {
        const cancellationDiggingFace = !stoppedBecauseOfNewDigRequest ? bot.targetDigFace : 0
  
        bot.removeListener(eventName, onBlockUpdate)
@@ -212,7 +452,7 @@ diff --git a/lib/plugins/digging.js b/lib/plugins/digging.js
      }
  
      function onBlockUpdate (oldBlock, newBlock) {
-@@ -199,6 +212,8 @@
+@@ -199,6 +212,8 @@ function inject (bot) {
        // All block update listeners receive (null, null) when the world is unloaded. So newBlock can be null.
        if (newBlock?.type !== 0) return
        bot.removeListener(eventName, onBlockUpdate)
@@ -221,7 +461,7 @@ diff --git a/lib/plugins/digging.js b/lib/plugins/digging.js
        clearInterval(swingInterval)
        clearTimeout(waitTimeout)
        swingInterval = null
-@@ -210,6 +225,13 @@
+@@ -210,6 +225,13 @@ function inject (bot) {
        diggingTask.finish()
      }
  
@@ -236,6 +476,7 @@ diff --git a/lib/plugins/digging.js b/lib/plugins/digging.js
    }
  
 diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
+index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3b36885a0841434836925493b9dba4c06cfb510f 100644
 --- a/lib/plugins/inventory.js
 +++ b/lib/plugins/inventory.js
 @@ -1,7 +1,7 @@
@@ -247,7 +488,7 @@ diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
  const { toNotchianYaw, toNotchianPitch } = require('../conversions')
  
  module.exports = inject
-@@ -15,6 +15,8 @@
+@@ -15,6 +15,8 @@ const DIG_CLICK_TIMEOUT = 500
  const CONSUME_TIMEOUT = 2500
  // milliseconds to wait for the server to respond to a window click transaction
  const WINDOW_TIMEOUT = 5000
@@ -256,10 +497,11 @@ diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
  
  const ALWAYS_CONSUMABLES = [
    'potion',
-@@ -171,35 +173,48 @@
+@@ -171,45 +173,65 @@ function inject (bot, { hideErrors }) {
      bot.usingHeldItem = false
    }
  
+-  async function putSelectedItemRange (start, end, window, slot) {
 +  // A caller that keeps a window across awaits (storage, transfer, putAway) may write only while its clicks still go
 +  // to that window: clickWindow clicks bot.currentWindow || bot.inventory, so after a close or a replacement the old
 +  // window's cursor never changes and storage spun in microtasks on the successor (r52, 2026-11-29).
@@ -267,11 +509,13 @@ diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
 +    if (window !== (bot.currentWindow || bot.inventory)) throw new Error('Inventory window is no longer active')
 +  }
 +
-+  function clickInWindow (window, slot, mouseButton, mode) {
-+    return clickWindow(slot, mouseButton, mode, undefined, 1, window)
++  // A permit ({ assertMayWrite, outlivesClose }, craft-lifetime.js) lets the operation's owner refuse a write too:
++  // the player window stays the same object after a craft in it is cancelled.
++  function clickInWindow (window, slot, mouseButton, mode, permit) {
++    return clickWindow(slot, mouseButton, mode, undefined, 1, { ...permit, window })
 +  }
 +
-   async function putSelectedItemRange (start, end, window, slot) {
++  async function putSelectedItemRange (start, end, window, slot, permit) {
      // put the selected item back indow the slot range in window
  
      // try to put it in an item that already exists and just increase
@@ -284,7 +528,7 @@ diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
  
        if (item && item.stackSize !== item.count) { // something to join with
 -        await clickWindow(item.slot, 0, 0)
-+        await clickInWindow(window, item.slot, 0, 0)
++        await clickInWindow(window, item.slot, 0, 0, permit)
        } else { // nothing to join with
          const emptySlot = window.firstEmptySlotRange(start, end)
          if (emptySlot === null) { // no room left
@@ -292,12 +536,12 @@ diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
              await tossLeftover()
            } else { // if there is still some leftover and slot is not null, click slot
 -            await clickWindow(slot, 0, 0)
-+            await clickInWindow(window, slot, 0, 0)
++            await clickInWindow(window, slot, 0, 0, permit)
              await tossLeftover()
            }
          } else {
 -          await clickWindow(emptySlot, 0, 0)
-+          await clickInWindow(window, emptySlot, 0, 0)
++          await clickInWindow(window, emptySlot, 0, 0, permit)
          }
        }
      }
@@ -305,11 +549,28 @@ diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
      async function tossLeftover () {
        if (window.selectedItem) {
 -        await clickWindow(-999, 0, 0)
-+        await clickInWindow(window, -999, 0, 0)
++        await clickInWindow(window, -999, 0, 0, permit)
        }
      }
    }
-@@ -303,6 +318,7 @@
+ 
+   async function activateBlock (block, direction, cursorPos) {
++    // TODO: tell the server that we are not sneaking while doing this
++    await bot.lookAt(block.position.offset(0.5, 0.5, 0.5), false)
++    sendBlockUse(block, direction, cursorPos)
++  }
++
++  // activateBlock's send step, apart from its look: a caller that may be cancelled while looking checks in between.
++  function sendBlockUse (block, direction, cursorPos) {
+     direction = direction ?? new Vec3(0, 1, 0)
+     const directionNum = vectorToDirection(direction) // The packet needs a number as the direction
+     cursorPos = cursorPos ?? new Vec3(0.5, 0.5, 0.5)
+-    // TODO: tell the server that we are not sneaking while doing this
+-    await bot.lookAt(block.position.offset(0.5, 0.5, 0.5), false)
+     // place block message
+     // TODO: logic below can likely be simplified
+     if (bot.supportFeature('blockPlaceHasHeldItem')) {
+@@ -303,6 +325,7 @@ function inject (bot, { hideErrors }) {
      await transferOne()
  
      async function transferOne () {
@@ -317,7 +578,7 @@ diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
        if (count === 0) {
          await putSelectedItemRange(sourceStart, sourceEnd, window, firstSourceSlot)
          return
-@@ -317,11 +333,12 @@
+@@ -317,11 +340,12 @@ function inject (bot, { hideErrors }) {
          if (!sourceItem) throw new Error(`Can't find ${mcDataEntry.name} in slots [${sourceStart} - ${sourceEnd}], (item id: ${itemType})`)
          if (firstSourceSlot === null) firstSourceSlot = sourceItem.slot
          // number of item that can be moved from that slot
@@ -331,7 +592,7 @@ diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
          assert.notStrictEqual(window.selectedItem.type, null)
          assert.notStrictEqual(window.selectedItem.metadata, null)
          let destItem
-@@ -350,23 +367,23 @@
+@@ -350,23 +374,23 @@ function inject (bot, { hideErrors }) {
          // if the number of item the left click moves is less than the number of item we want to move
          // several at the same time (left click)
          if (movedItems <= count) {
@@ -360,28 +621,61 @@ diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
            count -= 1
            await transferOne()
          }
-@@ -600,7 +617,7 @@
+@@ -485,7 +509,8 @@ function inject (bot, { hideErrors }) {
+     return hasItem !== satisfied
+   }
+ 
+-  function observeCraftingResult (window, resultUpdates) {
++  // outlivesClose: the click is written, so its answer still comes; a close the permit allows does not end the wait.
++  function observeCraftingResult (window, resultUpdates, outlivesClose) {
+     let remainingUpdates = resultUpdates
+     let lastState = stateIds.get(window.id) ?? -1
+     let resolveResult
+@@ -499,7 +524,7 @@ function inject (bot, { hideErrors }) {
+     }
+     const onEnd = () => rejectResult(new Error('Connection ended while waiting for crafting result'))
+     const onClose = closed => {
+-      if (closed === window) rejectResult(new Error('Crafting window closed while waiting for result'))
++      if (closed === window && !outlivesClose?.()) rejectResult(new Error('Crafting window closed while waiting for result'))
+     }
+     const timer = setTimeout(() => rejectResult(new Error('Server did not update crafting result')), WINDOW_TIMEOUT)
+     bot._client.on('set_slot', onSlot)
+@@ -600,7 +625,7 @@ function inject (bot, { hideErrors }) {
      return changedSlots
    }
  
 -  async function clickWindow (slot, mouseButton, mode, craftingSlots, resultUpdates = 1) {
-+  async function clickWindow (slot, mouseButton, mode, craftingSlots, resultUpdates = 1, ownerWindow = null) {
++  async function clickWindow (slot, mouseButton, mode, craftingSlots, resultUpdates = 1, permit = null) {
      // if you click on the quick bar and have dug recently,
      // wait a bit
      if (slot >= bot.QUICK_BAR_START && bot.lastDigTime != null) {
-@@ -609,6 +626,8 @@
+@@ -609,6 +634,11 @@ function inject (bot, { hideErrors }) {
          await sleep(DIG_CLICK_TIMEOUT - timeSinceLastDig)
        }
      }
-+    // After the wait above: nothing awaits between this check and the write.
-+    if (ownerWindow) assertWindowActive(ownerWindow)
++    // After the wait above: nothing awaits between these checks and the write.
++    if (permit) {
++      permit.assertMayWrite?.()
++      assertWindowActive(permit.window)
++    }
      const window = bot.currentWindow || bot.inventory
  
      assert.ok(mode >= 0 && mode <= 6)
-@@ -728,21 +747,27 @@
+@@ -670,7 +700,7 @@ function inject (bot, { hideErrors }) {
+     const craftingResult = !bot.supportFeature('transactionPacketExists') && (slot !== 0 || craftingSlots) &&
+       ((window.type === 'minecraft:inventory' && slot >= 0 && slot <= 4) ||
+        (window.type === 'minecraft:crafting' && slot >= 0 && slot <= 9))
+-      ? observeCraftingResult(window, craftingSlots ? resultUpdates : emptiesInput ? 2 : 1)
++      ? observeCraftingResult(window, craftingSlots ? resultUpdates : emptiesInput ? 2 : 1, permit?.outlivesClose)
+       : null
+     try {
+     // WHEN ADDING SUPPORT FOR OTHER CLICKS, MAKE SURE TO CHANGE changedSlots TO SUPPORT THEM
+@@ -726,23 +756,29 @@ function inject (bot, { hideErrors }) {
+     }
+   }
  
-   async function putAway (slot) {
-     const window = bot.currentWindow || bot.inventory
+-  async function putAway (slot) {
+-    const window = bot.currentWindow || bot.inventory
 -    const promisePutAway = once(window, `updateSlot:${slot}`)
 -    const start = window.inventoryStart
 -    const end = window.inventoryEnd
@@ -395,6 +689,8 @@ diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
 -    } else {
 -      await clickWindow(slot, 0, 0)
 -      await putSelectedItemRange(start, end, window, null)
++  async function putAway (slot, permit) {
++    const window = permit?.window ?? (bot.currentWindow || bot.inventory)
 +    // A click refused because the window changed ends the slot wait with it, so no listener stays on the old window.
 +    const done = new AbortController()
 +    const promisePutAway = onceWithCleanup(window, `updateSlot:${slot}`, { timeout: PUT_AWAY_TIMEOUT, signal: done.signal })
@@ -407,10 +703,10 @@ diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
 +      const resultSlot = slot === window.craftingResultSlot || (window.type === 'minecraft:merchant' && slot === 2)
 +      const room = item && (window.findItemRange(start, end, item.type, item.metadata, true, item.nbt) || window.firstEmptySlotRange(start, end) !== null)
 +      if (room && !resultSlot) {
-+        await clickInWindow(window, slot, 0, 1)
++        await clickInWindow(window, slot, 0, 1, permit)
 +      } else {
-+        await clickInWindow(window, slot, 0, 0)
-+        await putSelectedItemRange(start, end, window, null)
++        await clickInWindow(window, slot, 0, 0, permit)
++        await putSelectedItemRange(start, end, window, null, permit)
 +      }
 +      await promisePutAway
 +    } finally {
@@ -420,3 +716,37 @@ diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
    }
  
    async function moveSlotItem (sourceSlot, destSlot) {
+@@ -907,9 +943,10 @@ function inject (bot, { hideErrors }) {
+   // 1.17.1+ servers only answer a click when their record of the client is
+   // stale, so a click they ignored is never reported. A no-op click carrying
+   // an impossible stateId always gets the full window state back.
+-  async function syncWindow (window) {
++  async function syncWindow (window, signal) {
+     if (!bot.supportFeature('stateIdUsed')) return
+-    const synced = once(bot, `setWindowItems:${window.id}`)
++    // once()'s 20 s bound; a caller's abort ends the wait too (a closed window's items never come back as this event).
++    const synced = onceWithCleanup(bot, `setWindowItems:${window.id}`, { timeout: 20000, signal })
+     bot._client.write('window_click', {
+       windowId: window.id,
+       stateId: -1,
+@@ -953,14 +990,17 @@ function inject (bot, { hideErrors }) {
+   bot.deactivateItem = deactivateItem
+ 
+   // not really in the public API
+-  bot._takeCraftingResult = async (slots, resultUpdates) => {
+-    await clickWindow(0, 0, 0, slots, resultUpdates)
++  bot._takeCraftingResult = async (slots, resultUpdates, permit) => {
++    await clickWindow(0, 0, 0, slots, resultUpdates, permit)
+     if (bot.supportFeature('transactionPacketExists')) {
+       const window = bot.currentWindow || bot.inventory
++      if (permit && window !== permit.window) return
+       for (const { slot, item } of slots) window.updateSlot(slot, item)
+     }
+   }
+-  bot.clickWindow = (slot, mouseButton, mode) => clickWindow(slot, mouseButton, mode)
++  bot._sendBlockUse = sendBlockUse
++  // The public click takes three arguments; the fourth is craft.js's permit.
++  bot.clickWindow = (slot, mouseButton, mode, permit) => clickWindow(slot, mouseButton, mode, undefined, 1, permit)
+   bot.putSelectedItemRange = putSelectedItemRange
+   bot.putAway = putAway
+   bot.closeWindow = closeWindow
