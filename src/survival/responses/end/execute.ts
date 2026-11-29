@@ -77,6 +77,7 @@ import { enclosedInPlace, hideInPlace, WALL_IN_BLOCKS } from "../hide.js";
 import type { Facts } from "../../state/answered.js";
 import { supportedPerchDescent } from "./perch-descent.js";
 import { perchEntranceIsClear, selectPerchEntrance } from "./perch-entrance.js";
+import { perchPassageStairs, perchRouteMovements } from "./perch-passage.js";
 
 export interface EndCombatResult {
   readonly outcome: "crystal_destroyed" | "shot_missed" | "dragon_damaged" | "weapon_unavailable" | "perch_ready" | "perch_approaching" | "perch_ended" | "dragon_died" | "evaded" | "stopped";
@@ -969,7 +970,6 @@ export class EndCombat {
       candidates.sort((a, b) => a.offset(0.5, 0, 0.5).distanceTo(this.bot.entity.position) - b.offset(0.5, 0, 0.5).distanceTo(this.bot.entity.position));
       observation.preparationTarget = candidates[0]!;
     }
-    this.perchPreparation.retain(observation);
     observation.stage = "preparing";
     observation.blockedBy = "Preparing a low passage before the head is available.";
     const clouds = readDragonBreathHazards(this.bot);
@@ -987,10 +987,12 @@ export class EndCombat {
     const notch = observation.preparationTarget;
     const innerX = Math.sign(Math.floor(center.x) - notch.x);
     const innerZ = Math.sign(Math.floor(center.z) - notch.z);
-    const outwardX = -innerX, outwardZ = -innerZ;
-    const travel = this.perchMovements(clouds);
+    const ascent = perchPassageStairs(notch, center), top = ascent.at(-1)!;
+    observation.passage = ascent;
+    this.perchPreparation.retain(observation);
+    const travel = this.perchMovements(observation, clouds);
     // Re-enter on observed support; the ordinary ascent repairs the upper tread (T25ai, 2026-11-28).
-    const stairs = [3, 2, 1, 0].map(step => notch.offset(outwardX * step, step, outwardZ * step));
+    const stairs = ascent.toReversed();
     const descent = stairs.every(cell => standingCell(this.navigation.world, cell)) ? [notch] : supportedPerchDescent(this.navigation.world, stairs);
     if (descent.length === 0) return { kind: "failed", reason: "[PERCH_DESCENT_UNSUPPORTED] No retained tread has observed safe support. Reload or inspect the passage before preparing this site again." };
     for (const destination of descent) {
@@ -1024,9 +1026,8 @@ export class EndCombat {
     }
     // Create an outward staircase from the low notch to head height. A shaft
     // with a viewing opening alone does not provide a reusable sword approach.
-    for (let step = 1; step <= 3; step++) {
+    for (const destination of ascent.slice(1)) {
       observation.blockedBy = "Preparing the short ascent from the staging notch.";
-      const destination = notch.offset(outwardX * step, step, outwardZ * step);
       const clouded = this.cloudedPassage(destination);
       if (clouded) {
         observation.blockedBy = clouded;
@@ -1036,7 +1037,6 @@ export class EndCombat {
       if (moved.kind !== "arrived") return moved;
     }
     const walking = { ...travel, allowDigging: false, allowPlacing: false, scaffold: null };
-    const top = notch.offset(outwardX * 3, 3, outwardZ * 3);
     for (const destination of [notch, top, notch]) {
       observation.blockedBy = "Verifying the short ascent and return without excavation or scaffolding.";
       const moved = await this.move(exactBlockGoal(destination), signal, approachChanged, walking, 4000);
@@ -1051,14 +1051,10 @@ export class EndCombat {
     return { kind: "arrived" };
   }
 
-  /** Perch structures must also be usable as dragon-resistant shelter. */
-  private perchMovements(clouds: ReturnType<typeof readDragonBreathHazards> = []): MovementPolicy {
-    const base = this.movements(clouds);
-    const resistant = createMovements(this.bot, {
-      protectedScaffoldNames: this.policy().navigation.scaffold_blocks.filter(name => !DRAGON_PROTECTION_BLOCKS.includes(name)),
-      scaffolding: this.policy().combat.terrain.place,
-    });
-    return { ...base, get scaffold() { return resistant.scaffold; } };
+  /** Perch structures must also be usable as dragon-resistant shelter, and stay out of the prepared passage. */
+  private perchMovements(observation: PerchObservation, clouds: ReturnType<typeof readDragonBreathHazards> = []): MovementPolicy {
+    return perchRouteMovements(this.bot, this.movements(clouds), { passage: observation.passage,
+      scaffoldNames: this.policy().navigation.scaffold_blocks, scaffolding: this.policy().combat.terrain.place });
   }
 
   private perchResult(observation: PerchObservation, outcome: EndCombatResult["outcome"], reason: string | null = null): EndCombatResult {
@@ -1089,7 +1085,7 @@ export class EndCombat {
     const moved = await this.move(exactBlockGoal(entrance), signal,
       () => this.danger || dragonPhase(this.bot, dragon) !== 1 ||
         !perchEntranceIsClear(this.navigation.world, entrance, readDragonBreathHazards(this.bot)),
-      this.perchMovements(clouds));
+      this.perchMovements(observation, clouds));
     return moved.kind === "failed"
       ? { kind: "failed", reason: `Cannot reach the passage entrance to end the dragon's strafe: ${moved.reason}` } : moved;
   }
@@ -1258,7 +1254,7 @@ export class EndCombat {
             report("returning_to_prepared_notch", { destination: point(observation.preparationTarget!) });
             const moved = await this.move(exactBlockGoal(observation.preparationTarget!), signal,
               () => this.danger || !dragon.isValid || perchedDragonHead(bot, dragon) !== null,
-              { ...this.perchMovements(), allowDigging: false, allowPlacing: false, scaffold: null });
+              { ...this.perchMovements(observation), allowDigging: false, allowPlacing: false, scaffold: null });
             if (moved.kind === "failed") {
               observation.blockedBy = `[PERCH_ACCESS_BLOCKED] Cannot return along the prepared passage: ${moved.reason}`;
             }
@@ -1353,7 +1349,7 @@ export class EndCombat {
               isSatisfied: ({ feet }) => usable(new Vec3(feet.x + 0.5, feet.y, feet.z + 0.5)),
             }),
           };
-          const approach = this.perchMovements(routeClouds);
+          const approach = this.perchMovements(observation, routeClouds);
           const routeCeiling = Math.max(Math.floor(bot.entity.position.y), maximumStrikeY);
           observation.blockedBy = `Approaching safe sword reach of ${targeting.blockedHeadRoute ? "another dragon part" : "the head"}.`;
           report(targeting.blockedHeadRoute ? "navigating_to_body" : "navigating_to_head", { candidates,
@@ -1441,7 +1437,7 @@ export class EndCombat {
           if (!this.cloudedPassage(notch, clouds) && observeDragonEscape(this.bot).clearAt(destination)) {
             const moved = await this.move(exactBlockGoal(notch), signal,
               () => this.cloudedPassage(notch) !== null,
-              { ...this.perchMovements(clouds), allowDigging: false, allowPlacing: false, scaffold: null },
+              { ...this.perchMovements(observation, clouds), allowDigging: false, allowPlacing: false, scaffold: null },
               Math.min(4000, deadline - monotonicNow()));
             if (moved.kind === "arrived" && !this.danger) continue;
           }

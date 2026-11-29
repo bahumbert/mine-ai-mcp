@@ -127,7 +127,8 @@ for (const rate of [20, 10]) for (const mode of ["cancel", "footing", "stopped"]
       calls++;
       return runtime.navigate({ ...options, searchLimits: { maximumRadius: 3 } });
     };
-    const pending = new TestEndCombat(bot, { ...runtime, navigate }, footing).preparePerch(42, caller.signal, observation);
+    const preparer = new TestEndCombat(bot, { ...runtime, navigate }, footing);
+    const pending = preparer.preparePerch(42, caller.signal, observation);
     try {
       if (mode === "cancel") await assert.rejects(clock.settle(pending, 15_000), /cancel lower re-entry/);
       else {
@@ -159,6 +160,12 @@ for (const rate of [20, 10]) for (const mode of ["cancel", "footing", "stopped"]
     for (const event of ["physicsTick", "entityDead", "entityUpdate", "blockUpdate", "health", "time"])
       assert.equal(added(event), 0, `${event} listeners released`);
     for (const event of ["block_change", "entity_velocity"]) assert.equal(clientAdded(event), 0, `${event} packet listeners released`);
+    if (mode === "cancel") {
+      // A thrown preparation reports no result: the next request must still keep the passage out of its routes.
+      using resumed = new PerchObservation(bot, 42);
+      await assert.rejects(preparer.preparePerch(42, AbortSignal.abort(new Error("second request")), resumed), /second request/);
+      assert.deepEqual(resumed.passage, [0, 1, 2, 3].map(step => new Vec3(6 + step, 60 + step, 0)));
+    }
     const next = await clock.settle(runtime.navigate({ goal: exactBlockGoal(new Vec3(7, 61, 0)), movements: createMovements(bot) }), 10_000);
     assert.equal(next.status, "completed");
   });

@@ -217,6 +217,8 @@ test("preparation opens and re-observes one staging sightline before reporting r
   assert.equal(result.outcome, "perch_ready");
   assert.deepEqual(observation.preparationTarget, new Vec3(6, 61, 0), "nearest cardinal notch is outside the fountain");
   assert.deepEqual(observation.preparedPosition, new Vec3(6.5, 61, 0.5));
+  assert.deepEqual(observation.passage, [0, 1, 2, 3].map(step => new Vec3(6 + step, 61 + step, 0)),
+    "the stairs it built, the notch first, going away from the fountain");
   assert.equal(observation.stage, "ready");
   assert.equal(cleared, 1);
   assert.deepEqual(clearedPosition, new Vec3(4, 64, -1), "the fountain-facing neighboring row is part of the small rim");
@@ -230,16 +232,19 @@ test("preparation retains the selected notch across calls but not across dragon 
   using first = new PerchObservation(bot, 42);
   first.preparationTarget = new Vec3(6, 61, 0);
   first.preparedPosition = new Vec3(6.5, 61, 0.5);
+  first.passage = [new Vec3(6, 61, 0), new Vec3(7, 62, 0)];
   preparation.retain(first);
   bot.entity.position = new Vec3(-6.5, 64, 0.5);
   using second = new PerchObservation(bot, 42);
   preparation.restore(second);
   assert.deepEqual(second.preparationTarget, first.preparationTarget);
   assert.notEqual(second.preparationTarget, first.preparationTarget);
+  assert.deepEqual(second.passage, first.passage, "a later request keeps the same passage");
   dragonAt(bot, new Vec3(0, 100, 0), 0, 200);
   using replacement = new PerchObservation(bot, 42);
   preparation.restore(replacement);
   assert.equal(replacement.preparationTarget, null);
+  assert.equal(replacement.passage, null);
   preparation.retain(first);
   bot.game.dimension = "the_nether";
   using elsewhere = new PerchObservation(bot, 42);
