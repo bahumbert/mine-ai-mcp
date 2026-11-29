@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createFakeBot, createFakeClock } from "../../../src/test-support/fake-bot/index.ts";
 import { arenaFrame } from "../arena/frame.ts";
-import { trialParams, responseEnded, qualifyKnock, qualifyArm, qualifyHold, qualifySecondFlight, type TrialParams, type TrialEvent, type TraceEvent } from "./hurt-no-food-judge.ts";
+import { trialParams, responseEnded, qualifyKnock, qualifyArm, qualifyHold, qualifySecondFlight, trialStatus, type TrialParams, type TrialEvent, type TraceEvent } from "./hurt-no-food-judge.ts";
 import { trialWait, trialCommand, run } from "./hurt-no-food.ts";
 import { SurvivalPolicyState } from "../../../src/survival/state/survival-policy.ts";
 import { policyEditSchema } from "../../../src/survival/policy/contract.ts";
@@ -54,6 +54,27 @@ test("arm selection belongs to its admission and exact recorded policy", () => {
 });
 const input = { mode: "knock", hide_policy: "never", mobs: [{ type: "zombie", at: [2, -60, 0] }],
   target: [48, -60, 0], next_target: [8, -60, 8], successor_ticks: 1100 };
+test("trial status preserves death and successor evidence in priority order", () => {
+  const arrived = { arrived: true, observationError: null, ticks: 1, result: { status: "succeeded" }, observed: null };
+  for (const mode of ["knock", "hold", "second_flight"] as const) {
+    const judge = (proof: string, died = false, late = false, next: Parameters<typeof trialStatus>[4] = arrived) => trialStatus(mode, proof, { died }, late, next);
+    assert.deepEqual(judge("green", true), { status: "failed", proof: "red", cause: "died" });
+    assert.deepEqual(judge("green", false, true), { status: "failed", proof: "red", cause: "died" });
+    assert.deepEqual(judge("red"), { status: "failed", proof: "red" });
+    assert.deepEqual(judge("not_exercised"), { status: "succeeded", proof: "not_exercised" });
+    assert.deepEqual(judge("green"), { status: "succeeded", proof: "green" });
+    assert.deepEqual(judge("green", false, false, { ...arrived, arrived: false, observationError: "query failed" }), { status: "succeeded", proof: "not_counted", cause: "query failed" });
+    assert.deepEqual(judge("green", false, false, { ...arrived, arrived: false, late: true, observationError: "query failed" }),
+      { status: "succeeded", proof: "not_counted", cause: "query failed" });
+    for (const next of [null, { ...arrived, arrived: false }, { ...arrived, arrived: false, late: true }]) {
+      const verdict = judge("green", false, false, next);
+      assert.equal(verdict.status, "failed"); assert.equal(verdict.proof, "red");
+      assert.match(verdict.cause!, /^next action did not arrive/);
+    }
+    assert.deepEqual(judge("not_counted"), { status: "succeeded", proof: "not_counted" });
+  }
+  assert.deepEqual(trialStatus("arm", "counted", { died: true }, true, null), { status: "succeeded", proof: "counted" });
+});
 test("captured pending knock belongs to its exact request and takeover interval", () => {
   // t00173, t1b-pilot20: ordered claim 14, pending 31, terminal 38 (2026-11-28).
   const status = { request: { requestId: 4 } } as TrialEvent["receipt"]["status"];
@@ -111,7 +132,8 @@ test("death, abort and throwing cleanup settle the order and retire trial resour
     const pending = clock.settle(run(context), 250_000, 1000);
     if (end !== "death") await assert.rejects(pending, end === "abort" ? /trial cancelled/ : end === "cleanup_error" ? /cleanup failed/
       : end === "no_trace" ? /P4-26 trace seam absent: run .agent\/scripts\/scenario\/p426-preflight.sh/ : /body ownership did not settle after threat cleanup/);
-    else { const detail = JSON.parse((await pending).detail!); assert.equal(detail.horizon.died, true); assert.equal(detail.food, food); }
+    else { const completion = await pending; const detail = JSON.parse(completion.detail!); assert.equal(completion.status, "failed");
+      assert.equal(detail.proof, "red"); assert.equal(detail.cause, "died"); assert.equal(detail.horizon.died, true); assert.equal(detail.food, food); }
     assert.equal(cancelled, 1); assert.equal(subscribed, 0); assert.equal(globalThis.__p426Trace, originalTrace);
     assert.deepEqual((["death", "messagestr", "blockUpdate"] as const).map(event => bot.listenerCount(event)), baseline);
     const settled = sends; await clock.advance(250_000, 1000); assert.equal(sends, settled);

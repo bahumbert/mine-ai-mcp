@@ -10,7 +10,7 @@ import { enclosedInPlace } from "../../../src/survival/responses/shelter-cells.t
 import { protectionShell } from "../../../src/survival/positioning/combat/planner.ts";
 import { readResumeObservation } from "./evade-flight-observation.ts";
 import type { ScenarioCall, ScenarioContext } from "../scenario.ts";
-import { trialParams, trialOutcome, qualifyKnock, qualifyArm, qualifySecondFlight, qualifyHold, type TrialParams, type TrialEvent, type TraceEvent } from "./hurt-no-food-judge.ts";
+import { trialParams, trialOutcome, qualifyKnock, qualifyArm, qualifySecondFlight, qualifyHold, trialStatus, type TrialParams, type TrialEvent, type TraceEvent } from "./hurt-no-food-judge.ts";
 type ClockContext = { readonly bot: Bot; readonly signal?: AbortSignal };
 /** Await the actual server clock. */
 export async function trialWait(context: ClockContext, ticks: number, until?: () => boolean): Promise<string> {
@@ -102,7 +102,7 @@ async function observeSuccessor(context: ScenarioContext, p: TrialParams, active
   let observationError: string | null = null;
   const observed = active.ended ? await readResumeObservation(context, "entity @s", `p426_${++commandOrdinal}`)
     .catch(error => { context.signal?.throwIfAborted(); observationError = String(error); return null; }) : null;
-  return { ticks: context.bot.time.age - began, result: active.result?.result, observed, observationError,
+  return { ticks: context.bot.time.age - began, late: context.bot.time.age - began > p.successor_ticks, result: active.result?.result, observed, observationError,
     arrived: context.bot.time.age - began <= p.successor_ticks && active.result?.result.status === "succeeded" && !!observed?.matched && observed.position.floored().distanceTo(new Vec3(...p.next_target)) <= 1 };
 }
 /** Collect first, clean lane threats, then prove a separate foreground request. */
@@ -178,8 +178,9 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   }
   const responseProof = p.mode === "knock" ? qualifyKnock(events, trace, p.hide_policy === "never" ? "evade" : "hide")
     : p.mode === "arm" ? qualifyArm(events, stored!.effective.combat) : p.mode === "second_flight" ? qualifySecondFlight(events) : qualifyHold(events, p, hold);
-  return { status: "succeeded", detail: JSON.stringify({ mode: p.mode, food, arm: `${p.mobs[0]!.type}/${p.hide_policy}`,
+  const verdict = trialStatus(p.mode, responseProof, horizon, lateDeath, successor);
+  return { status: verdict.status, detail: JSON.stringify({ mode: p.mode, food, arm: `${p.mobs[0]!.type}/${p.hide_policy}`,
     policy: stored, admission, horizon, foreground, successor, events, trace, hold, lateDeath, responseProof,
     outcomes: events.filter(e => e.receipt.source === "hostile_reflex" && e.receipt.kind === "outcome").map(e => ({ ...trialOutcome(e.receipt), tick: e.worldAge, inWindow: e.ordinal <= horizon.ordinal })),
-    proof: responseProof === "green" && (!successor?.arrived || lateDeath) ? "not_counted" : responseProof }) };
+    proof: verdict.proof, ...(verdict.cause !== undefined ? { cause: verdict.cause } : {}) }) };
 }

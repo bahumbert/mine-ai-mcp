@@ -23,6 +23,17 @@ export function trialParams(frame: ArenaFrame) {
     .refine(p => p.target.some((value, i) => value !== p.next_target[i]), "successor target must be distinct");
 }
 export type TrialParams = z.output<ReturnType<typeof trialParams>>;
+/** Report the trial outcome. */
+export function trialStatus(mode: TrialParams["mode"], proof: string, horizon: { died: boolean }, lateDeath: boolean,
+  successor: { arrived: boolean; observationError: string | null; late?: boolean } | null): { status: "succeeded" | "failed"; proof: string; cause?: string } {
+  if (mode === "arm") return { status: "succeeded", proof };
+  if (horizon.died || lateDeath) return { status: "failed", proof: "red", cause: "died" };
+  if (proof === "red") return { status: "failed", proof: "red" };
+  if (proof !== "green") return { status: "succeeded", proof };
+  if (successor?.arrived) return { status: "succeeded", proof: "green" };
+  if (successor?.observationError) return { status: "succeeded", proof: "not_counted", cause: successor.observationError };
+  return { status: "failed", proof: "red", cause: `next action did not arrive: ${JSON.stringify(successor)}` };
+}
 export interface TrialEvent { readonly ordinal: number; readonly worldAge: number; readonly receipt: SurvivalReceipt; readonly position?: { readonly x: number; readonly y: number; readonly z: number } }
 /** Admission failures and physical completions have different evidence envelopes. */
 export function trialOutcome(receipt: SurvivalReceipt): Record<string, unknown> {

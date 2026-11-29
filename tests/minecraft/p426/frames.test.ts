@@ -22,7 +22,7 @@ const files = readdirSync(directory).filter(file => file.endsWith(".yaml")).sort
 assert.equal(files.length, 6);
 /** Disposal may report both the original refusal and its failed cleanup. */
 const failures = (error: unknown): string => error instanceof SuppressedError ? `${failures(error.error)} ${failures(error.suppressed)}` : String(error);
-for (const file of files) for (const rate of [20, 10]) for (const exit of file === "evade-knocked-zombie.yaml" ? ["normal", "recovered", "refused", "pending", "late", "death", "abort", "stalled", "uncleared"] : ["normal"]) test(`${file}/${exit}: actual driver at ${rate} tps in both frames`, async () => {
+for (const file of files) for (const rate of [20, 10]) for (const exit of file === "evade-knocked-zombie.yaml" ? ["normal", "recovered", "refused", "pending", "late", "boundary", "after_boundary", "query_error", "mismatch", "not_exercised", "ambiguous", "death", "abort", "stalled", "uncleared"] : file === "hurt-no-food-zombie.yaml" || file === "hurt-no-food-zombies.yaml" ? ["normal", "death"] : ["normal"]) test(`${file}/${exit}: actual driver at ${rate} tps in both frames`, async () => {
   const loaded = await loadScenario(new URL(file, directory).pathname);
   const lifted = settingsOf(loaded, FRESH_SERVER_GAMERULES);
   const results: unknown[] = [];
@@ -32,7 +32,7 @@ for (const file of files) for (const rate of [20, 10]) for (const exit of file =
     const shifted = shiftScenario(lifted.scenario, lane);
     assert.ok(shifted.ok, shifted.ok ? "" : shifted.reason);
     const { client: _client, ...definition } = shifted.scenario;
-    const scenario = scenarioDefinitionSchema.parse(definition);
+    const scenario = scenarioDefinitionSchema.parse(exit === "after_boundary" ? { ...definition, params: { ...definition.params, successor_ticks: 679 } } : definition);
     const frame = arenaFrame(offset);
     const clock = createFakeClock({ mode: "mocked" });
     const actor = shifted.scenario.players[0]!;
@@ -61,17 +61,17 @@ for (const file of files) for (const rate of [20, 10]) for (const exit of file =
       commands.push(command);
       if (command.startsWith("/summon") && !admitted) {
         admitted = true; send("claim");
-        clock.after(50, () => globalThis.__p426Trace?.({ ordinal: ++traceOrdinal, worldAge: bot.time.age, monotonicMs: clock.now(), requestId: 4,
+        clock.after(50, () => globalThis.__p426Trace?.({ ordinal: ++traceOrdinal, worldAge: bot.time.age, monotonicMs: clock.now(), requestId: exit === "ambiguous" ? 5 : 4,
           session: { busy: true, owner: "takeover", activeAction: { action: "hostile_reflex", startedAt: "2026-11-28T15:59:48.238Z" } },
-          footing: { phase: "pending", support: bot.entity.position.floored(), impulse: { x: 0.4, y: 0.36075, z: 0 }, startedAt: 1795881588826, placement: null },
+          footing: exit === "not_exercised" ? null : { phase: "pending", support: bot.entity.position.floored(), impulse: { x: 0.4, y: 0.36075, z: 0 }, startedAt: 1795881588826, placement: null },
           phase: response === "hide" ? "center" : null }));
         clock.after(100, () => { send("outcome"); finish(result("navigate")); });
       }
       if (command.startsWith("/tellraw @s ")) {
         const message = JSON.parse(command.slice("/tellraw @s ".length));
-        const text = Array.isArray(message) ? `${message[0].text}${exit === "uncleared" ? 0 : 1}` : `${message.text}1 ${bot.time.age} [${bot.entity.position.toArray().join(", ")}]`;
+        const text = Array.isArray(message) ? `${message[0].text}${exit === "uncleared" ? 0 : 1}` : exit === "query_error" ? `${message.text}invalid` : `${message.text}1 ${bot.time.age} [${bot.entity.position.toArray().join(", ")}]`;
         const ChatMessage = (require("prismarine-chat") as typeof import("prismarine-chat").default)(bot.version);
-        h.server.answer(() => clock.after(exit === "late" && !Array.isArray(message) ? 40_000 / rate : 0, () => bot.emit("messagestr", text, "system", new ChatMessage("reply"))));
+        h.server.answer(() => clock.after(["late", "boundary", "after_boundary"].includes(exit) && !Array.isArray(message) ? (exit === "late" ? 40_000 : 20_000) / rate : 0, () => bot.emit("messagestr", text, "system", new ChatMessage("reply"))));
       }
     };
     using _trace = { [Symbol.dispose]: h.server.onTick(() => { if (admitted && clock.now() >= 350)
@@ -94,9 +94,10 @@ for (const file of files) for (const rate of [20, 10]) for (const exit of file =
         if (exit === "stalled") h.server.stop();
         if (exit === "abort") controller.abort(new Error("successor aborted"));
       });
-      if (exit === "late") await new Promise<void>(resolve => clock.after((p.successor_ticks - 20) * 1000 / rate, resolve));
+      if (["late", "boundary", "after_boundary"].includes(exit)) await new Promise<void>(resolve => clock.after((p.successor_ticks - (exit === "after_boundary" ? 19 : 20)) * 1000 / rate, resolve));
       if (exit === "death") bot.emit("death");
       bot.entity.position = new Vec3(Number(input.x) + 0.5, Number(input.y), Number(input.z) + 0.5);
+      if (exit === "mismatch") bot.entity.position.x += 10;
       bot.emit("move", bot.entity.position);
       return result(action);
     } }), signal: controller.signal, onSurvivalReceipt: (callback: typeof observer) => { observer = callback; return () => { observer = () => {}; }; } };
@@ -114,8 +115,13 @@ for (const file of files) for (const rate of [20, 10]) for (const exit of file =
     assert.equal(detail.horizon.died, false); assert.equal(detail.lateDeath, exit === "death");
     if (p.mode === "arm") assert.equal(detail.horizon.tick - detail.admission, 600);
     assert.equal(cancelled, exit === "pending" ? 1 : 0); assert.deepEqual((["death", "messagestr", "blockUpdate"] as const).map(event => bot.listenerCount(event)), baseline);
-    assert.equal(detail.proof, exit === "normal" ? p.mode === "arm" ? "counted" : "red" : exit === "recovered" ? "green" : "not_counted");
-    assert.equal(detail.successor.arrived, !["refused", "pending", "late"].includes(exit));
+    const expectedProof = p.mode === "arm" ? "counted" : exit === "not_exercised" ? "not_exercised" : ["query_error", "late", "ambiguous"].includes(exit) ? "not_counted" : ["recovered", "boundary"].includes(exit) ? "green" : "red";
+    assert.equal(detail.proof, expectedProof);
+    assert.equal(completion.status, ["counted", "not_exercised", "not_counted", "green"].includes(expectedProof) ? "succeeded" : "failed");
+    if (["query_error", "late"].includes(exit)) assert.equal(detail.cause, detail.successor.observationError);
+    if (exit === "boundary") assert.equal(detail.successor.ticks, p.successor_ticks);
+    if (exit === "after_boundary") assert.ok(detail.successor.ticks > p.successor_ticks);
+    assert.equal(detail.successor.arrived, !["refused", "pending", "late", "after_boundary", "query_error", "mismatch"].includes(exit));
     assert.deepEqual(calls, [{ x: offset.x + 48, y: -60, z: offset.z, range: 1, dig: true, scaffold: true },
       { x: offset.x + 8, y: -60, z: offset.z + 8, range: 1, dig: true, scaffold: true }]);
     const summons = commands.filter(command => command.startsWith("/summon"));
