@@ -10,7 +10,7 @@ import { clearCrystals, fightPerches, parseShortfall, prepare, type EndActionCal
 import type { MineAiScenarioContext } from "./scenario-client.ts";
 
 /** Preparation never uses navigation or pathfinder telemetry. Entity answers use the shared spawn/remove handlers. */
-function crystalPreparation(rate: number, phase: "crystals" | "perch") {
+function crystalPreparation(rate: number, phase: "crystals" | "perch" | "full") {
   const clock = createFakeClock({ mode: "mocked" });
   const h = createFakeBot({ clock, server: { startAge: 1_000, ticksPerSecond: rate }, overrides: {
     chat: () => {},
@@ -18,6 +18,8 @@ function crystalPreparation(rate: number, phase: "crystals" | "perch") {
     waitForChunksToLoad: async () => {},
   } });
   const controller = new AbortController();
+  const commands: string[] = [];
+  h.bot.chat = message => { commands.push(message); };
   const context: MineAiScenarioContext = {
     bot: h.bot, signal: controller.signal, log() {}, progress() {},
     scenario: scenarioDefinitionSchema.parse({ params: { phase }, goal: { kind: "completion" } }),
@@ -29,7 +31,7 @@ function crystalPreparation(rate: number, phase: "crystals" | "perch") {
     for (let i = 0; i < 10; i++) h.entities.spawn({ id: 100 + i, name: "end_crystal", position: { x: i * 10, y: 70, z: 0 } });
   };
   if (phase === "perch") spawn();
-  return { ...h, controller, context, spawn, remove() {
+  return { ...h, controller, context, commands, spawn, remove() {
     for (let i = 0; i < 10; i++) h.entities.remove(100 + i);
   }, async assertClean() {
     assert.equal(clock.pendingGlobalTimers(), 0);
@@ -41,12 +43,20 @@ function crystalPreparation(rate: number, phase: "crystals" | "perch") {
   } };
 }
 
+/** Consume crystals through the real sequence; action receipts remove only the chosen entity. */
+function consume(h: ReturnType<typeof crystalPreparation>) {
+  return clearCrystals(h.bot, async (_name, input) => {
+    h.entities.remove((input as { entity_id: number }).entity_id);
+    return output("crystal_destroyed");
+  }, "mixed", undefined, h.controller.signal);
+}
+
 for (const rate of [20, 10]) {
   for (const [phase, answerTicks, deadlineTicks] of [["crystals", 300, 420], ["perch", 80, 120]] as const) {
-    test(`${phase} preparation accepts its answer at +${answerTicks} server ticks at ${rate} tps`, async () => {
+    test(`${phase === "crystals" ? "initial crystal consumption" : "perch preparation"} accepts its answer at +${answerTicks} server ticks at ${rate} tps`, async () => {
       const h = crystalPreparation(rate, phase);
       using _timers = h.clock.install();
-      const pending = prepare(h.context);
+      const pending = phase === "crystals" ? consume(h) : prepare(h.context);
       const state = watch(pending);
       await h.clock.advance(answerTicks * 1_000 / rate);
       assert.equal(h.bot.time.age, 1_000 + answerTicks);
@@ -58,11 +68,11 @@ for (const rate of [20, 10]) {
       await h.assertClean();
     });
 
-    test(`${phase} preparation rejects a missing answer after +${deadlineTicks} at ${rate} tps`, async () => {
+    test(`${phase === "crystals" ? "initial crystal consumption" : "perch preparation"} rejects a missing answer after +${deadlineTicks} at ${rate} tps`, async () => {
       const h = crystalPreparation(rate, phase);
       using _timers = h.clock.install();
-      const pending = prepare(h.context);
-      const rejected = assert.rejects(pending, phase === "crystals" ? /Expected all ten native crystals.*ticks/u : /Zero-crystal setup.*ticks/u);
+      const pending = phase === "crystals" ? consume(h) : prepare(h.context);
+      const rejected = assert.rejects(pending, phase === "crystals" ? /Native crystal census.*ticks.*found 0/u : /Zero-crystal setup.*ticks/u);
       const state = watch(pending);
       await h.clock.advance(deadlineTicks * 1_000 / rate);
       assert.equal(h.bot.time.age, 1_000 + deadlineTicks);
@@ -74,22 +84,49 @@ for (const rate of [20, 10]) {
   }
 }
 
-for (const phase of ["crystals", "perch"] as const) {
-  for (const end of ["stopped", "cancelled"] as const) {
-    test(`${phase} preparation releases its wait when ${end}`, async () => {
-      const h = crystalPreparation(10, phase);
-      using _timers = h.clock.install();
-      if (end === "stopped") h.server.stop();
-      const pending = prepare(h.context);
-      const reason = new Error("scenario cancelled");
-      const rejected = assert.rejects(pending, end === "cancelled" ? error => error === reason : new RegExp(phase === "crystals" ? "native crystals.*stalled" : "Zero-crystal setup.*wall", "u"));
-      await h.clock.advance(0);
-      if (end === "cancelled") h.controller.abort(reason);
-      await h.clock.settle(rejected, end === "cancelled" ? 0 : phase === "crystals" ? 20_000 : 18_000);
-      assert.equal(h.bot.time.age, 1_000);
-      await h.assertClean();
-    });
-  }
+for (const end of ["stopped", "cancelled"] as const) {
+  test(`perch preparation releases its wait when ${end}`, async () => {
+    const h = crystalPreparation(10, "perch");
+    using _timers = h.clock.install();
+    if (end === "stopped") h.server.stop();
+    const pending = prepare(h.context);
+    const reason = new Error("scenario cancelled");
+    const rejected = assert.rejects(pending, end === "cancelled" ? error => error === reason : /Zero-crystal setup.*wall/u);
+    await h.clock.advance(0);
+    if (end === "cancelled") h.controller.abort(reason);
+    await h.clock.settle(rejected, end === "cancelled" ? 0 : 18_000);
+    assert.equal(h.bot.time.age, 1_000);
+    await h.assertClean();
+  });
+}
+
+for (const rate of [20, 10]) {
+  for (const phase of ["crystals", "full"] as const) test(`${phase} preparation leaves the census budget to consumption at ${rate} tps`, async () => {
+    const h = crystalPreparation(rate, phase); using _timers = h.clock.install();
+    await h.clock.settle(prepare(h.context), 0);
+    assert.deepEqual(h.commands, []); assert.equal(h.bot.time.age, 1_000);
+    await h.assertClean();
+  });
+  for (const end of ["answer", "expiry", "cancelled", "stopped"] as const) test(`perch initial census ${end} preserves its own budget at ${rate} tps`, async () => {
+    const h = crystalPreparation(rate, "perch"); using _timers = h.clock.install(); h.remove();
+    if (end === "stopped") h.server.stop();
+    const pending = prepare(h.context); const state = watch(pending);
+    const caught = pending.catch(error => error);
+    await h.clock.advance(40_000 / rate);
+    assert.equal(state.over, false); assert.deepEqual(h.commands, []);
+    if (end === "answer") {
+      assert.equal(h.bot.time.age, 1_040); h.spawn();
+      await h.clock.advance(50);
+      assert.deepEqual(h.commands, ["/execute in minecraft:the_end run kill @e[type=end_crystal]"]);
+      assert.equal(state.over, false); h.remove(); await h.clock.settle(pending, 50);
+    } else {
+      if (end === "cancelled") h.controller.abort(new Error("cancel initial census"));
+      const result = await h.clock.settle(caught, end === "stopped" ? 20_000 : 420_000 / rate);
+      assert.match(String(result), end === "cancelled" ? /cancel initial census/u : new RegExp(`native crystals.*${end === "stopped" ? "stalled" : "ticks"}`, "u"));
+      assert.deepEqual(h.commands, []);
+    }
+    await h.assertClean();
+  });
 }
 
 function output(outcome: string, status: "succeeded" | "failed" = "succeeded", reason: string | null = null) {

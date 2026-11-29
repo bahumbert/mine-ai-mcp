@@ -2,6 +2,7 @@ import type { BotEvents } from "mineflayer";
 import { isThreat } from "../../src/survival/perception/combat/threats.ts";
 import { meleeDistance } from "../../src/survival/weapons/melee.ts";
 import { hasExposedBody } from "../../src/world/entity-visibility.ts";
+import { waitForServerPaced } from "../../src/world/server-paced.ts";
 import { readEncounters } from "../flat/combat/reflex.ts";
 import { prepare as prepareEnd } from "./ender-dragon.ts";
 import { openRuntime } from "./runtime.ts";
@@ -9,7 +10,12 @@ import type { MineAiScenario, MineAiScenarioPreparation } from "./scenario-clien
 
 export const prepare: MineAiScenarioPreparation = async (context) => {
   await prepareEnd(context);
-  const { bot } = context;
+  const { bot, signal } = context;
+  // This retained caller consumes only the native count, not a crystal-clearing sequence (T25bj review, 2026-11-29).
+  const crystalsEnd = await waitForServerPaced(bot, 400, { signal,
+    until: () => Object.values(bot.entities).filter(entity => entity.isValid && entity.name === "end_crystal").length === 10,
+  });
+  if (crystalsEnd !== "until") throw new Error(`Expected all ten native crystals before mixed-contact setup (${crystalsEnd}); inspect the observed entities before retrying`);
   bot.chat("/kill @e[type=enderman]");
   // A native hovering dragon keeps the real perch action waiting. This focused
   // ownership test excludes dragon contact so only the Enderman requires defense.

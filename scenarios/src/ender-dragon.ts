@@ -15,6 +15,7 @@ import { waitForServerPaced } from "../../src/world/server-paced.ts";
 import { SERVER_ANSWER_TICKS } from "../../src/world/world-age.ts";
 import { declareProductiveProgress } from "../../tests/minecraft/drivers/productive-progress.ts";
 import { waitServerTicks } from "../../tests/minecraft/drivers/server-ticks.ts";
+import { awaitNativeCrystalCensus, readCrystalCage } from "./native-crystal-census.ts";
 
 const paramsSchema = z.object({
   phase: z.enum(["crystals", "perch", "full"]).default("full"),
@@ -82,12 +83,12 @@ export const prepare: MineAiScenarioPreparation = async context => {
   const pumpkin = bot.inventory.items().find(item => item.name === "carved_pumpkin");
   if (pumpkin) await bot.equip(pumpkin, "head");
   await bot.waitForChunksToLoad();
+  if (paramsSchema.parse(context.scenario.params ?? {}).phase !== "perch") return;
   const crystalsEnd = await waitForServerPaced(bot, 400, { signal,
     until: () => Object.values(bot.entities).filter(e => e.isValid && e.name === "end_crystal").length === 10,
   });
   if (crystalsEnd !== "until")
     throw new Error(`Expected all ten native crystals before the scenario starts (${crystalsEnd})`);
-  if (paramsSchema.parse(context.scenario.params ?? {}).phase !== "perch") return;
   // Arrange only the zero-crystal boundary. Landing and head direction remain native.
   bot.chat("/execute in minecraft:the_end run kill @e[type=end_crystal]");
   const zeroEnd = await waitForServerPaced(bot, 100, { signal,
@@ -98,13 +99,8 @@ export const prepare: MineAiScenarioPreparation = async context => {
 
 /** Classify observed cages, never seed-specific tower heights. */
 export function crystalIsCaged(bot: Bot, crystal: Bot["entity"]): boolean {
-  let caged = false;
-  const center = crystal.position.floored();
-  for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) for (let y = -1; y <= 3; y++) {
-    const block = bot.blockAt(center.offset(x, y, z));
-    if (!block) throw new Error("Crystal cage area is not loaded: " + crystal.id);
-    caged ||= block.name === "iron_bars";
-  }
+  const caged = readCrystalCage(bot, crystal);
+  if (caged === null) throw new Error("Crystal cage area is not loaded: " + crystal.id);
   return caged;
 }
 
@@ -165,9 +161,7 @@ async function waitForPerchObservation(bot: Bot, signal: AbortSignal): Promise<v
 /** Shared by crystal-only and full fights. Replay callers can resupply before each tower. */
 export async function clearCrystals(bot: Bot, call: EndActionCall, strategy: CrystalStrategy,
   beforeCrystal?: CrystalRefill, signal?: AbortSignal, approach: CrystalApproach = "staircase"): Promise<void> {
-  const targets = Object.values(bot.entities).filter(e => e.isValid && e.name === "end_crystal")
-    .map(entity => ({ entity, caged: crystalIsCaged(bot, entity) }));
-  if (targets.length !== 10) throw new Error("Expected ten observed crystals, found " + targets.length);
+  const targets = [...await awaitNativeCrystalCensus(bot, signal)];
   targets.sort((a, b) => (strategy === "mixed" ? Number(a.caged) - Number(b.caged) : 0) || a.entity.position.y - b.entity.position.y);
   const pending: CrystalWork[] = targets.map(({ entity, caged }) => ({ entity, unfilledRefusal: null,
     weapon: strategy === "mixed" ? (caged ? "melee" : "bow") : strategy }));
