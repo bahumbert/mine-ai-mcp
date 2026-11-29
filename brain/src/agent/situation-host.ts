@@ -7,6 +7,7 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { ModelUnavailable } from "../chat-model.ts";
 import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
+import { chosenOfferedForm } from "./offered-form.ts";
 import { modelRetryDelay } from "../model-wait.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { personaSkills } from "../persona.ts";
@@ -235,7 +236,7 @@ export class SituationDecisions implements SituationHost {
       this.tell(pending, "the work changed");
       return;
     }
-    this.decided(pending, describeStep(answer.step), JSON.stringify(answer.step));
+    this.decided(pending, describeStep(answer.step), chosenOfferedForm(pending.input.situation!.view.options.map(({ form }) => form), answer.step));
     const situation = pushSituation(this.host.stack, { info: pending.info, order: pending.order, told: pending.told }, pending.input.objective.text, answer);
     const stopped = this.stopped;
     if (pending.info.kind === "bedtime") situation.situation!.canStart = (snapshot, dispatch = false) => {

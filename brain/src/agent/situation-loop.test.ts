@@ -1264,3 +1264,28 @@ test("the fight reflex option, taken at low health, runs combat_stance in place 
     assert.equal(h.runtime.snapshot.position.x, 100);
   } finally { await h.stop(); }
 });
+
+test("a night answer journals the offered form it matched, or its raw step when it is off the menu", async () => {
+  const cases = [
+    { step: { skill: "dig_shelter", minutes: 5 }, choiceForm: '{"skill":"dig_shelter"}' },
+    { step: { skill: "go_to", x: 101, y: 64, z: 0 }, choiceForm: '{"skill":"go_to","x":101,"y":64,"z":0}' },
+  ] as const;
+  for (const { step, choiceForm } of cases) {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const mind = scriptedMind().mind;
+    mind.next = async () => ({ kind: "step" as const, step, thought: "" });
+    const h = setup(clock, { mind, persona: { ...testPersona(), boldness: "cautious" }, random: () => 0 });
+    const decisions = h.agent["situations"];
+    ordinary(h);
+    h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: "night", timeOfDay: 13_000, minutesUntilChange: 1 }, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 1 } };
+    decisions.underCover = async () => true;
+    try {
+      await decisions.watch.observe(h.runtime.snapshot);
+      decisions.raise({ kind: "night", cause: "Night", raisedAt: 0 }, h.runtime.snapshot);
+      await clock.settle(decisions.settled(), 20_000);
+      const decided = h.situations().find((entry) => entry.event === "decided" && entry.situation === "night")!;
+      assert.equal(decided.choiceForm, choiceForm, JSON.stringify(step));
+    } finally { decisions.stopFor(null); await h.stop(); }
+  }
+});
