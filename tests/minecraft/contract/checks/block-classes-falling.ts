@@ -1,4 +1,4 @@
-/** A default-state gravity sweep. T2 calibrates the waits and records the real server's answers before the fake can use them. */
+/** A default-state gravity sweep. T2 calibrated the waits and recorded the real server's answers before the fake used them. */
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import minecraftData from "minecraft-data";
@@ -17,9 +17,9 @@ import { afterGameTicks, createMeasureReader, type MeasureReader } from "./comba
 
 export { sweptBlocks } from "../../../../src/world/block-classes-write.ts";
 
-/** 2 x 7 ticks maximum of 52 measured falls at 20 and 10 tps, rounded up to 10 (T2, 2026-11-28). */
+/** 2 x 7 ticks maximum of 52 measured falls at 20 and 10 tps, rounded up to a multiple of 10 (T2, 2026-11-28). */
 export const FALL_WAIT_TICKS = 20;
-/** Four batches per slice initially; T2 splits any slice exceeding 90 seconds at 10 tps. */
+/** T2 kept four batches per slice, with every slice under 90 seconds at 10 tps. */
 const BATCHES_PER_SLICE = 4;
 const FALLING_ENTITY = "falling_block";
 /** Three advancing packets establish the packet pace before timing any falling entity (T1b, 2026-11-28). */
@@ -321,9 +321,16 @@ async function measureBatch(subject: ContractSubject, reader: MeasureReader, nam
     valid();
     falls.complete();
     recordBatch(subject, columns, falls.spawns, part);
-  } finally {
-    await clearBatch(subject, reader);
+  } catch (error) {
+    try { await clearBatch(subject, reader); }
+    catch (cleanupError) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      failure.cause = cleanupError;
+      throw failure;
+    }
+    throw error;
   }
+  await clearBatch(subject, reader);
 }
 
 /** One complete slice, never emitting measurements from a failed batch or a lost bot. */

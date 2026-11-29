@@ -114,6 +114,10 @@ function sweepTransport(fault: string, ticksPerSecond: number, frame = arenaFram
       if (fault === "read fails") throw new Error("read failed");
       if (fault === "reply missing") return createMeasureReader(subject).read(asked);
       if (fault === "death in setup") harness.bot.emit("death");
+      if (fault === "end in setup, then cleanup query stalls") {
+        harness.bot.emit("end", "setup disconnect");
+        subject.serverGameTime = () => new Promise<number>(() => {});
+      }
       if (fault === "end in second batch" && batches === 2) harness.bot.emit("end", "test disconnect");
       if (fault === "death in observation") harness.clock.after(100, () => harness.bot.emit("death"));
       if (fault === "stopped before query") harness.server.stop();
@@ -133,6 +137,7 @@ function sweepTransport(fault: string, ticksPerSecond: number, frame = arenaFram
     },
     send(command) {
       commands.push(command);
+      if (fault === "cleanup query stalls") subject.serverGameTime = () => new Promise<number>(() => {});
       if (fault === "cleanup throws" && command.startsWith("fill ")) throw new Error("cleanup failed");
     },
   };
@@ -158,6 +163,7 @@ test("the whole sweep settles and releases each batch on success, bot loss, read
     { fault: "rig stopped", failure: /server.*(?:stalled|answer)/u },
     { fault: "death in rig", failure: /bot died/u },
     { fault: "death in setup", failure: /bot died/u },
+    { fault: "end in setup, then cleanup query stalls", failure: /bot ended/u },
     { fault: "death in observation", failure: /bot died/u },
     { fault: "end in second batch", failure: /bot ended/u },
     { fault: "read fails", failure: /read failed/u },
@@ -167,6 +173,7 @@ test("the whole sweep settles and releases each batch on success, bot loss, read
     { fault: "stopped before query", failure: /server.*(?:stalled|answer)/u },
     { fault: "stopped during observation", failure: /server.*(?:stalled|answer)/u },
     { fault: "cleanup throws", failure: /cleanup failed/u },
+    { fault: "cleanup query stalls", failure: /server game time did not answer within its stall bound/u },
   ];
   for (const ticksPerSecond of [20, 10]) for (const row of rows) {
     const { harness, subject, reader, commands, batches, rigs } = sweepTransport(row.fault, ticksPerSecond);
@@ -182,6 +189,12 @@ test("the whole sweep settles and releases each batch on success, bot loss, read
     })(), maxBatchTicks / ticksPerSecond * 1000 + 3 * ANSWER_WALL_MS);
     if (row.failure) await assert.rejects(result, (error: Error) => {
       assert.match(error.message, row.failure!, `${row.fault} at ${ticksPerSecond} tps`);
+      if (row.fault === "end in setup, then cleanup query stalls") {
+        assert.ok(error.cause instanceof AggregateError, "the batch failure retains the cleanup failures as its cause");
+        assert.equal(error.cause.errors.length, 1);
+        assert.match(error.cause.errors[0].message, /server game time did not answer within its stall bound/u);
+      }
+      if (row.fault === "cleanup throws" || row.fault === "cleanup query stalls") assert.ok(error instanceof AggregateError);
       assert.equal(error.message.includes("MEASURED "), false, "invalid slices emit no partial measurement");
       return true;
     });
@@ -202,6 +215,7 @@ test("the whole sweep settles and releases each batch on success, bot loss, read
     await harness.clock.advance(3 * ANSWER_WALL_MS);
     assert.equal(commands.length, before, "no late batch, cleanup, or measurement");
     assert.equal(traces.length, beforeTraces, "no late timing diagnostic after disposal");
+    for (const event of SWEEP_EVENTS) assert.equal(added(event), 0, `${row.fault}: late ${event}`);
   }
 });
 
