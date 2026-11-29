@@ -60,6 +60,8 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   // A bot killed mid-action respawns at the world spawn, which must not be another lane's cell (same bed, `killed-mid-action.ts`).
   ["scenarios/pathfinder/killed-mid-navigate.yaml", /exclusive/u],
   ["scenarios/collect/killed-mid-sand-dig.yaml", /exclusive/u],
+  // A death at the crafting table with keepInventory off: the respawn cell and the gamerule are the whole server's (r52 T4b).
+  ["scenarios/craft/craft-death-cursor.yaml", /exclusive/u],
   // A contract check whose chat assertion is exact: another lane's join and leave lines reach every player.
   ["contract/scenarios/whisper-echo.yaml", /exclusive/u],
   // The arena and its scratch copy pin more than the 256 chunks Minecraft force-loads.
