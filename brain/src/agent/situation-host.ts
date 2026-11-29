@@ -113,9 +113,10 @@ export class SituationDecisions implements SituationHost {
   }
 
   answeringNight(): "night" | "for now" | null {
-    const step = this.host.stack.at(-1)?.running?.step;
+    const running = this.host.stack.at(-1)?.running;
+    const step = running?.step;
     if (step === undefined || SKILL_TRAITS[step.skill].answersNight !== true) return null;
-    return "night";
+    return step.skill === "dig_shelter" && running?.shelterBegunByDay === true ? "for now" : "night";
   }
 
   /** Waiters belong to decisions, never to the lifetime of a detached model request. */

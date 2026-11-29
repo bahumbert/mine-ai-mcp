@@ -41,12 +41,15 @@ test("a dig begun by day without minutes still does nothing; older statuses and 
   for (const setup of setups) {
     const runtime = new FakeRuntime();
     setup(runtime);
+    const begun: boolean[] = [];
     const result = await clock.settle(runStep({ skill: "dig_shelter" }, {
       runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: new AbortController().signal,
+      shelterBegunByDay: (byDay) => { begun.push(byDay); },
     }), 15_000);
     assert.equal(result.status, "done");
     assert.match(result.detail, /give minutes/u);
     assert.deepEqual(runtime.submitted, []);
+    assert.deepEqual(begun, [], "a daytime no-op never reports a shelter beginning");
   }
 });
 
@@ -98,8 +101,39 @@ for (const start of [11_999, 12_100]) test(`a cooperative exit after the actual-
     const result = await running;
     assert.equal(result.status, "done");
     assert.match(result.detail, /climbed out/u);
+    assert.doesNotMatch(result.detail, /minutes ignored/u, "a requested exit does not claim it waited for day");
     assert.equal(controller.signal.aborted, false, "the cooperative exit keeps the action signal live");
   } finally { controller.abort(); await clock.settle(running, 15_000); }
+});
+
+for (const row of [
+  { start: 11_000, minutes: 5, byDay: true },
+  { start: 13_000, minutes: 9, byDay: false },
+]) test(`a shelter begun at ${row.start} reports its finite daytime start once before roofing`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = shelterRuntime(row.start), controller = new AbortController();
+  if (row.byDay) runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: 64 }, { name: "cobblestone", count: 4 }] };
+  const begun: boolean[] = [];
+  const holes: ShelterHole[] = [];
+  const result = await clock.settle(runStep({ skill: "dig_shelter", minutes: row.minutes }, {
+    runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: controller.signal,
+    shelterBegunByDay: (byDay) => { begun.push(byDay); },
+    needed: () => new Set(row.byDay ? ["dirt"] : []),
+    rememberShelter: (hole) => {
+      assert.deepEqual(begun, [row.byDay], "the initial clock answer reaches the caller before the roof");
+      holes.push(hole);
+      controller.abort();
+    },
+  }), 15_000);
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(begun, [row.byDay]);
+  assert.deepEqual(holes, [{ x: 0, y: 64, z: 0, depth: 3, roofed: true }]);
+  if (row.byDay) assert.equal(runtime.submitted.find((call) => call.tool === "raw_action" && call.input.operation === "place")?.input.block_name, "cobblestone", "the daytime roof spares the objective's needed dirt");
+  const calls = runtime.submitted.length;
+  await clock.advance(60_000);
+  assert.equal(runtime.submitted.length, calls);
+  assert.equal(clock.pendingGlobalTimers(), 0);
 });
 
 for (const row of [
@@ -156,23 +190,6 @@ test("a dig begun by day at 6000 with nine minutes ends at its deadline", async 
   assert.equal(runtime.snapshot.position.y, 63);
 });
 
-test("a night dig with nine minutes stays sheltered until dawn and explains the ignored minutes", async () => {
-  const clock = createFakeClock({ mode: "mocked" }); using _timers = clock.install();
-  const runtime = shelterRuntime(13_000);
-  let finished = false;
-  const running = runStep({ skill: "dig_shelter", minutes: 9 }, {
-    runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: new AbortController().signal,
-  }).then((result) => { finished = true; return result; });
-  await clock.advance(540_000, 15_000);
-  assert.equal(finished, false, "nine minutes cannot end a night dig");
-  assert.equal(runtime.snapshot.position.y, 61);
-  setShelterTime(runtime, 23_459);
-  const result = await clock.settle(running, 15_000);
-  assert.equal(result.status, "done");
-  assert.match(result.detail, /minutes ignored.*waits for day/u);
-  assert.equal(runtime.snapshot.position.y, 63);
-});
-
 test("an older status without timeOfDay keeps sheltering at night", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
@@ -186,23 +203,4 @@ test("an older status without timeOfDay keeps sheltering at night", async () => 
   runtime.snapshot = { ...runtime.snapshot, clock: { phase: "day", minutesUntilChange: 5 } };
   assert.equal((await clock.settle(running, 15_000)).status, "done");
   assert.equal(runtime.snapshot.position.y, 63);
-});
-
-test("daytime shelter minutes dig and remember a roof that spares the objective's needed dirt", async () => {
-  const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, clock: { phase: "day", minutesUntilChange: 5 }, inventory: [{ name: "dirt", count: 64 }, { name: "cobblestone", count: 4 }] };
-  // Falling into a dug shaft is measured by shelter/dig-in-and-climb-out; use the shared runtime's effects.
-  runtime.succeedEffects.raw_action = (input) => {
-    if (input.operation === "dig") runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: Number(input.y), z: 0.5 } };
-  };
-  const controller = new AbortController();
-  const holes: ShelterHole[] = [];
-  const result = await runStep({ skill: "dig_shelter", minutes: 1 }, {
-    runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: controller.signal,
-    needed: () => new Set(["dirt"]),
-    rememberShelter: (hole) => { holes.push(hole); controller.abort(); },
-  });
-  assert.equal(result.status, "stopped");
-  assert.deepEqual(holes, [{ x: 0, y: 64, z: 0, depth: 3, roofed: true }]);
-  assert.equal(runtime.submitted.find((call) => call.tool === "raw_action" && call.input.operation === "place")?.input.block_name, "cobblestone");
 });

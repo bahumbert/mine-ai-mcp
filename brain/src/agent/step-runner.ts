@@ -100,7 +100,10 @@ export class StepRunner {
     const context = this.stepContext(work, controller, gain, started, phases, choice, (receipt) => {
       if (!sealed) evidence.record(receipt);
     });
-    if (decision.step.skill === "dig_shelter") Object.assign(context, { shelterExitRequested: () => exitRequested });
+    if (decision.step.skill === "dig_shelter") Object.assign(context, {
+      shelterExitRequested: () => exitRequested,
+      shelterBegunByDay: (byDay: boolean) => { running.shelterBegunByDay = byDay; },
+    });
     try {
       const canStart = work.situation?.canStart;
       if (work.situation !== null) delete work.situation.canStart;
@@ -116,6 +119,7 @@ export class StepRunner {
       result = { status: "failed", detail: error instanceof Error ? error.message : String(error) };
     } finally {
       delete running.requestShelterExit;
+      delete running.shelterBegunByDay;
       gain.stop();
       // Cleared only while they are still this step's: a newer step may have replaced them while this one unwound.
       if (work.step === controller) work.step = null;

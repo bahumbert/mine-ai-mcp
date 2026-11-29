@@ -30,6 +30,8 @@ import { collectBlock, eat, equip, goTo, hunt, sleep } from "./skills/single-act
 export interface SkillContext {
   /** A chosen bedtime step can cooperatively end only its captured shelter run. */
   readonly shelterExitRequested?: () => boolean;
+  /** Reports whether this shelter began by day with a finite minutes deadline. */
+  readonly shelterBegunByDay?: (byDay: boolean) => void;
   readonly combatStance?: import("./agent/stance-keeper.ts").StanceKeeper;
   readonly runtime: BotRuntime;
   readonly body: Body;
