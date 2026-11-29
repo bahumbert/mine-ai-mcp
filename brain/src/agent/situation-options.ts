@@ -203,7 +203,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
 export function situationView(input: SituationViewInput): SituationView {
   const { info, snapshot, deaths, night, timeOfDay } = input;
   const facts = [
-    ...(info.kind === "bedtime" && input.sheltering ? ["dig_shelter is running; choosing another step first ends the shelter and climbs out. A carried bed needs two supported flat cells; if there is no space, move and call sleep again."] : []),
+    ...(info.kind === "bedtime" && input.sheltering ? ["dig_shelter is running; any step you choose, dig_shelter included, first ends this shelter and climbs out; carry on keeps this shelter as it is. A carried bed needs two supported flat cells; if there is no space, move and call sleep again."] : []),
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
     ...(info.kind === "respawn" ? deathFacts(snapshot) : []),

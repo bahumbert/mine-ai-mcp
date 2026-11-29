@@ -49,6 +49,7 @@ interface Input {
   readonly night?: boolean;
   readonly timeOfDay?: number | null;
   readonly combatStance?: CombatStanceView;
+  readonly sheltering?: boolean;
 }
 function view(input: Input = {}) {
   const now = input.snapshot ?? snapshot();
@@ -59,9 +60,10 @@ function view(input: Input = {}) {
     timeOfDay: input.timeOfDay === undefined ? (now.clock?.timeOfDay ?? null) : input.timeOfDay,
     ...(input.combatStance === undefined ? {} : { combatStance: input.combatStance }),
     ...(input.caution === undefined ? {} : { caution: input.caution }),
+    ...(input.sheltering === undefined ? {} : { sheltering: input.sheltering }),
   });
 }
-const option = (v: ReturnType<typeof view>, label: string) => v.options.find((entry) => entry.label === label);
+const option =(v: ReturnType<typeof view>, label: string) => v.options.find((entry) => entry.label === label);
 const hasOption = (v: ReturnType<typeof view>, label: string): boolean => option(v, label) !== undefined;
 const fact = (v: ReturnType<typeof view>, text: string): boolean => v.facts.includes(text);
 
@@ -228,6 +230,17 @@ test("a carried bed (family bed) offers sleep at night from 12542, not at 12541 
   assert.equal(hasOption(before, "sleep"), false);
   const after = view({ snapshot: snapshot({ inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 12_542 } }) });
   assert.deepEqual(option(after, "sleep"), { label: "sleep", form: '{"skill":"sleep"}' });
+});
+
+test("the sheltering fact is true for every choice: any step ends a running shelter, carry on keeps it", () => {
+  const bedtime: SituationInfo = { kind: "bedtime", cause: "Night has just fallen", raisedAt: 0 };
+  const night = snapshot({ inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 12_600 } });
+  const sheltered = view({ info: bedtime, snapshot: night, sheltering: true });
+  const shelterFact = "dig_shelter is running; any step you choose, dig_shelter included, first ends this shelter and climbs out; carry on keeps this shelter as it is. A carried bed needs two supported flat cells; if there is no space, move and call sleep again.";
+  assert.equal(fact(sheltered, shelterFact), true);
+  assert.equal(sheltered.facts.some((text) => text.includes("choosing another step first ends the shelter")), false);
+  const unsheltered = view({ info: bedtime, snapshot: night, sheltering: false });
+  assert.equal(unsheltered.facts.some((text) => text.startsWith("dig_shelter is running")), false);
 });
 
 test("before 12542 dig is bare and sleep is not offered", () => {
