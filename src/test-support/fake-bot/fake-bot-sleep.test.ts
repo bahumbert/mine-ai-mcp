@@ -164,6 +164,24 @@ test("a sleep left alone is cut off 100 ticks on by the server skipping the nigh
   assert.equal(occupiedAt(h, BED_FOOT), "false");
 });
 
+test("playersSleepingPercentage above 100 never skips the night: one sleeper alone is still asleep 200 server ticks on, at 20 and at 10 ticks a second (plan 2026-11-08-p4-10-upkeep-purpose-a7 T1)", async () => {
+  for (const ticksPerSecond of [20, 10]) {
+    const h = bedroom({ server: { ticksPerSecond, playersSleepingPercentage: 101 } });
+    const events = watchSleep(h.bot);
+    await sleepIn(h);
+    const asleepAt = h.server.gameTime;
+    // Long enough for 200 server ticks at this rate (the clock runs 1000 / ticksPerSecond ms a tick), plus a second for the packets in flight.
+    await h.clock.advance((200 * 1_000) / ticksPerSecond + 1_000);
+    assert.ok(h.server.gameTime - asleepAt >= 200, `${h.server.gameTime - asleepAt} server ticks at ${ticksPerSecond} a second`);
+    assert.deepEqual(events, ["sleep"], `still asleep 200 ticks on at ${ticksPerSecond} a second`);
+    assert.equal(h.bot.isSleeping, true);
+  }
+});
+
+test("a playersSleepingPercentage below 100 is refused: no check measured a share under the game's own, so the fake does not guess it", () => {
+  assert.throws(() => createFakeBot({ server: { playersSleepingPercentage: 50 } }), /playersSleepingPercentage 50: 100 or above/u);
+});
+
 test("another player awake keeps the night: no skip, the sleeper stays asleep; the others asleep too, the skip comes", async () => {
   const awake = bedroom({ players: { Alice: { sleeping: false } } });
   await sleepIn(awake);

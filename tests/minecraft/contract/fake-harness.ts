@@ -37,7 +37,14 @@ export function fakeHarnessFor(fixture: ContractFixture, frame: ArenaFrame, serv
     entities,
     lagMs,
     simulatePhysics,
-    server: { timeOfDay: fixture.timeOfDay, weather: fixture.weather, ticksPerSecond: fixture.tickRate, seatPositionLeadTicks: SEAT_POSITION_LEAD_TICKS, ...server },
+    server: {
+      timeOfDay: fixture.timeOfDay,
+      weather: fixture.weather,
+      ticksPerSecond: fixture.tickRate,
+      playersSleepingPercentage: fixture.playersSleepingPercentage,
+      seatPositionLeadTicks: SEAT_POSITION_LEAD_TICKS,
+      ...server,
+    },
   });
   installNativeDigClock(harness.bot);
   return harness;
