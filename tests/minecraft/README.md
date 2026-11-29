@@ -310,7 +310,7 @@ name (body 1, 2...: `<name>L0<body>`), like the trials of a lane, so no air or h
   (evidence, default `.mine-labs`), `--isolated` (today's `mine-labs run`, one server per worker), `--stop` (daemon
   stops once its trials end; `bun run scenarios:stop`). The clients run from the YAML's own checkout, so a worker tests
   its own code; the submitter's `MINE_AI_*` variables reach the clients through `client.env`.
-- **The daemon** listens on `/tmp/mine-ai-scenarios.sock`, owns game ports 25400-25559, logs to
+- **The daemon** listens on `~/.cache/mine-ai/scenario-control/daemon.sock` (its lock is `<socket>.lock` beside it; outside `/tmp`, so a boot cleanup leaves it alone), owns game ports 25400-25559, logs to
   `.tmp/scenario-server/daemon.log` of the checkout that started it, exits after 10 idle minutes. A change to
   `tests/minecraft/arena`, `tests/minecraft/shared` or `patches/` is tested on a daemon of its own: `--socket
   /tmp/mine-<name>.sock --port <base>` (40 ports from `<base>`, below 25360 so it meets neither the default block nor

@@ -387,9 +387,15 @@ async function endTrial(rate = 20, dimension = "the_end", source: Promise<void> 
   return { ...h, controller, progress,
     async [Symbol.asyncDispose]() { timers[Symbol.dispose](); await artifacts.remove(); },
     spawnTower(x: number) { return h.entities.spawn({ name: "end_crystal", position: { x, y: 70, z: 0 } }); },
+    spawnCloud() {
+      const keys = h.bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!;
+      const metadata: unknown[] = [];
+      metadata[keys.indexOf("particle")] = { type: "dragon_breath" }; metadata[keys.indexOf("radius")] = 7;
+      h.entities.spawn({ id: 433, name: "area_effect_cloud", position: { x: -27.3, y: 63, z: -20.4 }, metadata });
+    },
     async assertClosed() { assert.equal(closed, 1); await h.assertClean(controller.signal); },
     start(run: MineAiScenario, phase: "crystals" | "perch" | "full", respond: (name: string, input: unknown) => unknown,
-      isBusy = () => false) {
+      isBusy = () => false, crystal_strategy = "mixed") {
       mock.module("./runtime.ts", () => ({ openRuntime: async () => ({
         actions: endActions.map(name => ({ ...action, name })), status: () => ({ busy: isBusy() }),
         run: async ({ name }: typeof action, input: unknown) => ({ action: name, durationMs: 0, ...await respond(name, input) as object }),
@@ -398,7 +404,7 @@ async function endTrial(rate = 20, dimension = "the_end", source: Promise<void> 
       }) }));
       return run({ bot: h.bot, signal: controller.signal, log() {}, progress: reason => { progress.push(reason); },
         scenario: scenarioDefinitionSchema.parse({ players: [{ name: h.bot.username, pos: [0, 70, 0] }],
-          params: { phase, call_gap_ticks: 0 }, goal: { kind: "completion" } }),
+          params: { phase, call_gap_ticks: 0, crystal_strategy }, goal: { kind: "completion" } }),
         get navigation(): never { throw new Error("the action boundary owns navigation"); },
         get pathfinder(): never { throw new Error("the action boundary owns pathfinding"); },
       });
@@ -415,6 +421,115 @@ function endReceipt(outcome: string) {
 function firstEntrySetup(name: string) {
   return { result: { status: "succeeded" }, ...(name === "view_status" ? { survivalPolicy: { revision: 1 } } : {}) };
 }
+
+const cloudRefusal = '[CRYSTAL_STAIRCASE_INCOMPLETE] 26 cells remain; refused at {"x":-31,"y":63,"z":-22}: no path found. Dragon breath #433 at -27.3, 63.0, -20.4 (radius 7.0) meets the staircase\'s work box. Inspect or clear the blocked way to the named cell, or choose a different approach.';
+/** Use the action-result seam; no destruction or packet is implied by a refusal. */
+function refusedCrystal(error = cloudRefusal) {
+  return { result: { ...endReceipt("stopped").result, status: "failed", error,
+    combat: { ...endReceipt("stopped").result.combat, reason: error } } };
+}
+const revisitCases = [20, 10].flatMap(rate => ["shared", "first-entry"].flatMap(label =>
+  [false, true].flatMap(admission => ["death", "cancel", "dimension", ...(label === "first-entry" && !admission ? ["staging", "refill"] : [])]
+    .map(exit => ({ rate, label, exit, admission })))));
+isolatedDriverCases("cloud revisit keeps terminal admission and staging boundaries", revisitCases, async ({ rate, label, exit, admission }) => {
+  await using h = await endTrial(rate);
+  const towers = Array.from({ length: 10 }, (_, i) => h.spawnTower(i * 5));
+  h.spawnCloud();
+  const requests: number[] = [], completed: number[] = [], stages: number[] = [];
+  let injected = false;
+  const inject = () => {
+    if (injected) return; injected = true;
+    if (exit === "death") h.combat.setHealth(0);
+    if (exit === "cancel") h.controller.abort(new Error("cancel revisit"));
+    if (exit === "dimension") h.bot.game.dimension = "overworld";
+  };
+  const pending = h.start(label === "shared" ? runDragon : driver.run, "crystals", (name, input) => {
+    if (name === "navigate") {
+      stages.push(requests.length);
+      if (requests.length === 10) {
+        if (!admission) inject();
+        if (exit === "staging") return { result: { status: "failed", error: "staging rejected" } };
+      }
+    }
+    if (name === "collect_block") return { result: { status: "failed", error: "refill rejected" } };
+    if (name !== "destroy_end_crystal") return firstEntrySetup(name);
+    const { entity_id, weapon, approach } = input as { entity_id: number; weapon: string; approach: string };
+    assert.equal(weapon, "melee"); assert.equal(approach, "staircase"); requests.push(entity_id);
+    assert.ok(requests.length <= 11, "terminal revisit must not submit another crystal");
+    if (requests.length === 1) return refusedCrystal();
+    if (requests.length === 11) {
+      assert.equal(exit, "refill", "terminal revisit must not submit the deferred crystal");
+      return refusedCrystal("[CRYSTAL_STAIRCASE_SHORTFALL] Tower: 70 end_stone blocks still needed; carrying 64.");
+    }
+    if (h.bot.entities[433]) h.entities.remove(433);
+    h.entities.remove(entity_id); completed.push(entity_id);
+    if (label === "shared" && requests.length === 10 && !admission) inject();
+    return endReceipt("crystal_destroyed");
+  }, () => { if (requests.length === 10 && admission) inject(); return false; }, "melee");
+  if (exit === "cancel") await h.clock.settle(assert.rejects(pending, /cancel revisit/u), 10_000);
+  else {
+    const result = await h.clock.settle(pending, 10_000);
+    assert.equal(result.status, "failed");
+    assert.match(result.detail!, exit === "death" ? /death|died/u : exit === "dimension" ? /left the End/u : new RegExp(`${exit} rejected`, "u"));
+  }
+  assert.deepEqual(requests, [...towers.map(t => t.id), ...(exit === "refill" ? [towers[0]!.id] : [])]);
+  assert.deepEqual(completed, towers.slice(1).map(t => t.id)); assert.equal(towers[0]!.isValid, true);
+  if (label === "first-entry") assert.deepEqual(stages, Array.from({ length: admission && exit !== "dimension" ? 10 : 11 }, (_, i) => i));
+  assert.deepEqual(h.progress, []); await h.assertClosed();
+});
+
+for (const rate of [20, 10]) isolatedDriverTest(`first-entry guards crystal admission after revisit staging at ${rate} tps`, async () => {
+  await using h = await endTrial(rate);
+  const towers = Array.from({ length: 10 }, (_, i) => h.spawnTower(i * 5)); h.spawnCloud();
+  const requests: number[] = []; let revisitStaged = false;
+  const pending = h.start(driver.run, "crystals", (name, input) => {
+    if (name === "navigate" && requests.length === 10) revisitStaged = true;
+    if (name !== "destroy_end_crystal") return firstEntrySetup(name);
+    const { entity_id } = input as { entity_id: number }; requests.push(entity_id);
+    if (requests.length === 1) return refusedCrystal();
+    if (requests.length === 11) throw new Error("forbidden outside-End crystal submission");
+    if (h.bot.entities[433]) h.entities.remove(433);
+    h.entities.remove(entity_id); return endReceipt("crystal_destroyed");
+  }, () => { if (revisitStaged) h.bot.game.dimension = "overworld"; return false; }, "melee");
+  const result = await h.clock.settle(pending, 10_000);
+  try {
+    assert.deepEqual(requests, towers.map(t => t.id), "dimension loss after revisit staging must prevent crystal submission");
+    assert.equal(result.status, "failed"); assert.match(result.detail!, /left the End/u);
+    assert.equal(towers[0]!.isValid, true); assert.deepEqual(h.progress, []);
+  } finally { await h.assertClosed(); }
+});
+
+const receiptCases = [20, 10].flatMap(rate => ["shared", "first-entry"].flatMap(label =>
+  ["cancel", "preempted", "failed-return"].map(exit => ({ rate, label, exit }))));
+isolatedDriverCases("crystal cancellation preemption and return credit preserve their policy", receiptCases, async ({ rate, label, exit }) => {
+  await using h = await endTrial(rate); const towers = Array.from({ length: 10 }, (_, i) => h.spawnTower(i * 5));
+  h.spawnCloud(); h.entities.spawn({ name: "ender_dragon", position: { x: 0, y: 70, z: 0 } });
+  const requests: unknown[] = []; let perches = 0;
+  const pending = h.start(label === "shared" ? runDragon : driver.run, "crystals", (name, input) => {
+    if (name === "prepare_dragon_perch") { perches++; h.controller.abort(new Error("crystals finished")); }
+    if (name !== "destroy_end_crystal") return firstEntrySetup(name);
+    requests.push(input); const { entity_id } = input as { entity_id: number };
+    if (requests.length === 1) return refusedCrystal();
+    if (requests.length === 11) {
+      if (exit === "failed-return") {
+        h.entities.remove(entity_id);
+        return { ...refusedCrystal("return failed"), request: { evidence: { completion: { observed: true } } } };
+      }
+      if (exit === "cancel") h.controller.abort(new Error("active cancellation"));
+      return { result: interruptedEndCombatResult({ outcome: "stopped", attacks: 0, healthBefore: null, healthAfter: null, reason: cloudRefusal },
+        new BodyAbort(exit === "preempted" ? { kind: "preempted", by: "recover_footing" } : { kind: "cancelled", by: "runtime" }, cloudRefusal)) };
+    }
+    if (h.bot.entities[433]) h.entities.remove(433);
+    h.entities.remove(entity_id); return endReceipt("crystal_destroyed");
+  }, () => false, "melee");
+  if (exit === "cancel" || label === "first-entry")
+    await h.clock.settle(assert.rejects(pending, exit === "cancel" ? /active cancellation/u : /crystals finished/u), 10_000);
+  else assert.equal((await h.clock.settle(pending, 10_000)).status, "succeeded");
+  const ids = [...towers.map(t => t.id), towers[0]!.id, ...(exit === "preempted" ? [towers[0]!.id] : [])];
+  assert.deepEqual(requests, ids.map(entity_id => ({ entity_id, weapon: "melee", approach: "staircase" })));
+  assert.equal(perches, label === "first-entry" && exit !== "cancel" ? 1 : 0);
+  assert.deepEqual(h.progress, []); await h.assertClosed();
+});
 
 isolatedDriverCases("first entry fills to 70 after partial pickup", [[20, 64, [6, 3]], [10, 34, [32, 7]]] as const, async ([rate, start, requests]) => {
   await using h = await endTrial(rate);

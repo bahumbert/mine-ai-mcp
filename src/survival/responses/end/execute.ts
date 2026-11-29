@@ -71,6 +71,7 @@ import {
   meleeDistance,
 } from "../../weapons/melee.js";
 import { FootingRecovery } from "../footing.js";
+import { crystalOpeningGoal, inCrystalFiringBand } from "./crystal-openings.js";
 import { aimDragonBow } from "./dragon-bow-aim.js";
 import { enclosedInPlace, hideInPlace, WALL_IN_BLOCKS } from "../hide.js";
 import type { Facts } from "../../state/answered.js";
@@ -93,10 +94,6 @@ export interface EndCombatResult {
 type EndMoveResult = { kind: "arrived" } | { kind: "changed" } | { kind: "failed"; reason: string };
 /** Health points held back beyond the blast estimate before an exposed swing. */
 const CRYSTAL_BLAST_MARGIN = 2;
-
-// Vanilla ServerLevel sends explosion packets only when distance squared is
-// below 4096. Beyond this range a destroyed crystal can vanish without a receipt.
-const EXPLOSION_RECEIPT_RANGE = 64;
 
 /** The combat controller delegates End mechanics here while retaining body ownership. */
 export class EndCombat {
@@ -501,6 +498,20 @@ export class EndCombat {
     }
   }
 
+  /** Find hints and walk the live goal under the same approach ownership. */
+  private moveToCrystalOpening(
+    target: Vec3, targetId: number, signal: AbortSignal, obsolete: () => boolean, eligible: (cell: Vec3) => boolean,
+  ): Promise<EndMoveResult> {
+    return this.phase("approach", async () => {
+      await this.settle(signal);
+      if (obsolete()) return { kind: "changed" };
+      const goal = await crystalOpeningGoal({ bot: this.bot, world: this.navigation.world, target,
+        revision: `crystal-shot:${targetId}`, signal, eligible,
+        obsolete: () => obsolete() || !this.supported || this.footing.needed });
+      return goal ? this.moveBody(goal, signal, obsolete, this.movements()) : { kind: "changed" };
+    });
+  }
+
   async crystal(targetId: number, signal: AbortSignal, observation: CrystalObservation): Promise<EndCombatResult> {
     const bot = this.bot;
     if (bot.game.dimension !== observation.dimension)
@@ -540,13 +551,16 @@ export class EndCombat {
     if (!this.policy().combat.bow)
       return this.crystalResult(observation, "stopped", "[COMBAT_CONSTRAINED] Bow use is prohibited.");
     const aim = target.position.offset(0, 1.75, 0);
+    const targetChanged = () => observation.destroyed || bot.game.dimension !== observation.dimension ||
+      bot.entities[targetId] !== target || !target.isValid;
+    const settleChangedTarget = () => observation.destroyed ? this.observeCrystalShot(observation, signal) :
+      this.crystalResult(observation, "stopped", bot.game.dimension !== observation.dimension
+        ? "Dimension changed during this crystal request." : "Selected crystal is no longer observed");
     // A power-six crystal explosion reaches twelve blocks. Keep the firing
     // body beyond that radius rather than relying on unverified blast cover.
     const canShoot = (feet: Vec3) => {
-      const distance = feet.distanceTo(target.position);
       if (
-        distance < 13 ||
-        distance >= EXPLOSION_RECEIPT_RANGE ||
+        !inCrystalFiringBand(feet.distanceSquared(target.position)) ||
         dragonExposure(bot, feet) > 0 ||
         perchedDragonContact(bot, feet)
       )
@@ -581,11 +595,11 @@ export class EndCombat {
     // whose actual arrival lost the narrow cage sightline so the next search
     // must choose a different firing stance instead of returning there forever.
     const unusableStances = new Set<string>();
+    const eligible = (cell: Vec3) => !unusableStances.has(cell.toString()) && canShoot(cell.offset(0.5, 0, 0.5));
     try {
       for (;;) {
         signal.throwIfAborted();
-        if (observation.destroyed) return this.observeCrystalShot(observation, signal);
-        if (!target.isValid) return this.crystalResult(observation, "stopped", "Selected crystal is no longer observed");
+        if (targetChanged()) return settleChangedTarget();
         const response = decideEndResponse(this.policy().combat, this.danger, "crystal");
         if (response.kind === "constrained") return this.crystalResult(observation, "stopped", response.reason);
         if (!rangedAvailable()) {
@@ -606,33 +620,9 @@ export class EndCombat {
         const foodFailure = await this.eatForRegeneration(signal);
         if (foodFailure) return this.crystalResult(observation, "stopped", foodFailure);
         while (!canShoot(bot.entity.position)) {
-          // Give navigation actual firing openings to approach, rather than
-          // the tower itself. Reachability remains the pathfinder's decision.
-          const openings = bot.findBlocks({
-            matching: block => block.boundingBox === "block",
-            useExtraInfo: block => {
-              const feet = block.position.offset(0, 1, 0);
-              return !unusableStances.has(`${feet.x},${feet.y},${feet.z}`) &&
-                standingCell(this.navigation.world, feet) && canShoot(feet.offset(0.5, 0, 0.5));
-            },
-            // Include the far side of the target's observable firing area,
-            // even when the bot starts across the island from this tower.
-            maxDistance: bot.entity.position.distanceTo(target.position) + EXPLOSION_RECEIPT_RANGE, count: 32,
-          }).map(floor => floor.offset(0, 1, 0));
-          const goal: Goal = {
-            resolve: () => ({
-              kind: "active",
-              revision: `crystal-shot:${targetId}`,
-              // With no sampled opening, keep searching reachable cells.
-              heuristic: ({ feet }) => openings.length === 0 ? 0 : Math.min(...openings.map(cell =>
-                Math.hypot(feet.x - cell.x, feet.y - cell.y, feet.z - cell.z))),
-              isSatisfied: ({ feet }) =>
-                !unusableStances.has(`${feet.x},${feet.y},${feet.z}`) &&
-                canShoot(new Vec3(feet.x + 0.5, feet.y, feet.z + 0.5)),
-            }),
-          };
-          const stopped = await this.move(goal, signal, () => this.danger || !target.isValid || observation.destroyed);
-          if (!target.isValid || observation.destroyed) return this.observeCrystalShot(observation, signal);
+          const stopped = await this.moveToCrystalOpening(target.position, targetId, signal,
+            () => this.danger || targetChanged(), eligible);
+          if (targetChanged()) return settleChangedTarget();
           if (stopped.kind !== "arrived") {
             if (this.danger) {
               const escaped = await this.evade(signal);
@@ -641,14 +631,15 @@ export class EndCombat {
           }
           await this.tick(signal);
           if (stopped.kind === "arrived" && !canShoot(bot.entity.position)) {
-            const feet = bot.entity.position.floored();
-            unusableStances.add(`${feet.x},${feet.y},${feet.z}`);
+            unusableStances.add(bot.entity.position.floored().toString());
           }
         }
         const loadout = permittedRangedLoadout(bot, readCombatItems(bot), this.policy().combat);
         if (!loadout) continue;
         await equipCombatLoadout(bot, loadout);
-        if (!target.isValid || observation.destroyed) return this.observeCrystalShot(observation, signal);
+        signal.throwIfAborted();
+        if (targetChanged()) return settleChangedTarget();
+        if (this.danger || !canShoot(bot.entity.position)) continue;
         const trajectory = bowTrajectory(bot.entity.position.offset(0, 1.52, 0), aim);
         if (!trajectory)
           return this.crystalResult(observation, "stopped", "No full-charge arrow trajectory reaches this crystal");
@@ -656,10 +647,8 @@ export class EndCombat {
         const drawn = await this.phase("shoot", async () => {
           using draw = use.drawBow();
           const progress = await drawUntilFull(bot, draw, async () => {
-            if (!target.isValid || observation.destroyed) return "destroyed";
-            if (this.danger || !canShoot(bot.entity.position)) {
-              return "interrupted";
-            }
+            if (targetChanged()) return "target_changed";
+            if (this.danger || !canShoot(bot.entity.position)) return "interrupted";
             await bot.look(
               Math.atan2(-trajectory.velocity.x, -trajectory.velocity.z),
               Math.atan2(trajectory.velocity.y, Math.hypot(trajectory.velocity.x, trajectory.velocity.z)),
@@ -667,9 +656,8 @@ export class EndCombat {
             );
             return "continue";
           }, signal, () => this.tick(signal));
-          if (progress === "destroyed") return this.observeCrystalShot(observation, signal);
+          if (progress === "target_changed" || targetChanged()) return settleChangedTarget();
           interrupted = progress === "interrupted";
-          if (!target.isValid || observation.destroyed) return this.observeCrystalShot(observation, signal);
           if (!interrupted && (this.danger || !canShoot(bot.entity.position))) interrupted = true;
           if (!interrupted) {
             observation.phase = "aiming";

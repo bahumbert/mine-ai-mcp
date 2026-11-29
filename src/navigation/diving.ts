@@ -390,6 +390,8 @@ export class Diving {
 
   /** The air the server has not reported yet, observed before the first route is planned. */
   async #observeAir(options: NavigateOptions, session: DiveSession, lifetime: AbortSignal): Promise<void> {
+    // A dry route consumes no breath; unknown air must not hold it before its first search.
+    if (!botEyesInWater(this.bot)) return;
     // Servers omit unchanged default air metadata on login. Observe the first
     // shallow head immersion before admitting any dive; full air is inferred only by
     // `air-supply.ts` (a body never under water since it spawned), never here.

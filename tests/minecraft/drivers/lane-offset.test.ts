@@ -5,11 +5,11 @@
  */
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
-import { readdirSync } from "node:fs";
+import { readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { loadScenario, scenarioDefinitionSchema } from "mine-labs";
+import { compileScenario, loadScenario, scenarioDefinitionSchema } from "mine-labs";
 import { Vec3 } from "vec3";
 import type { ActionResult } from "@aibengineering/mine-ai-mcp";
 import { observeLiveSituation } from "../../../src/actions/view-status/view-status.ts";
@@ -21,8 +21,14 @@ import { policyEditSchema } from "../../../src/survival/policy/contract.ts";
 import { listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
 import { run as stanceSurvivesDeath } from "./stance-survives-death.ts";
 import { ZERO_ARENA, arenaActionInput, arenaFrame, type ArenaFrame } from "../arena/frame.ts";
+import { FRESH_SERVER_GAMERULES } from "../arena/gamerule-defaults.ts";
+import { laneOf } from "../arena/lanes.ts";
+import { settingsOf } from "../arena/settings.ts";
+import { shiftScenario } from "../arena/shift-scenario.ts";
 import type { ScenarioContext, ScenarioRun } from "../scenario.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
+import { placeScenario, runsOurClientHost } from "../shared/placement.ts";
+import { sidewallCoordinates } from "./sidewall-fall-rescue.ts";
 
 // check-reads: tests/minecraft/scenarios/**/*.yaml, tests/minecraft/templates/**/*.yaml
 const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -33,7 +39,13 @@ const SIDEWAYS = arenaFrame({ x: 64, z: 1536 });
 // prefer-ranged.test.ts owns the translated target, release geometry and contact observations.
 // cave-collection.test.ts owns the input, witness and checkpoint coordinate frame.
 // idle-shallow-water.test.ts owns the action-free observation and translated next navigate.
-const OWN_TEST = new Set(["cancel-mid-ride.ts", "cancel-after-get-off.ts", "life-saving-cleanup.ts", "lava-pool-region.ts", "hostile-boat.ts", "combat-margin.ts", "zombie-hit-formula.ts", "pacing-target.ts", "mining-body-edge.ts", "poured-column-witness.ts", "stance-survives-death.ts", "prefer-ranged.ts", "cave-collection.ts", "idle-shallow-water.ts"]);
+const OWN_TEST = new Set([
+  "cancel-mid-ride.ts", "cancel-after-get-off.ts", "life-saving-cleanup.ts", "lava-pool-region.ts", "hostile-boat.ts",
+  "combat-margin.ts", "zombie-hit-formula.ts", "pacing-target.ts", "mining-body-edge.ts", "poured-column-witness.ts",
+  "stance-survives-death.ts", "prefer-ranged.ts", "cave-collection.ts", "idle-shallow-water.ts",
+  "roofed-dive-witness.ts", // roofed-dive-witness.test.ts exercises the framed packets and moving follow-up.
+  "sidewall-fall-rescue.ts", // the sidewall lane test below checks its framed coordinates.
+]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */
 const RESUME_FIXTURE = new Set(["scenarios/combat/evade-stationary-shooter-detour.yaml", "scenarios/combat/evade-stationary-shooter-no-cover.yaml"]);
 /** Wall-clock waits of a driver's params, cut to nothing: the census reads what the driver asks, not how long it waits. */
@@ -296,12 +308,39 @@ const shifted = (calls: readonly Recorded[], frame: ArenaFrame): Recorded[] =>
  * The cost is in the drivers' own `@aibengineering/mine-ai-mcp` imports (10 drivers); naming `src/actions/*\/contract.ts`
  * there instead would touch them all and is left open.
  */
+const loaded = await Promise.all(yamlFilesUnder(path.join(MINECRAFT_DIR, "scenarios"))
+  .map(async file => ({ file, scenario: await loadScenario(file) })));
+const dedicated = "scenarios/pathfinder/dry-eyed-unknown-air.yaml";
+const discovered: string[] = [];
+// Classify every entry before importing any driver: the standalone client has no run(context) export.
+const framed = loaded.flatMap(({ file, scenario }) => {
+  const name = path.relative(MINECRAFT_DIR, file).replaceAll("\\", "/");
+  if (name === dedicated) {
+    discovered.push(name);
+    assert.equal(scenario.client.command, "bun", name);
+    assert.deepEqual(scenario.client.args, ["dry-eyed-unknown-air-client.ts"], name);
+    assert.ok(scenario.client.cwd, name);
+    const resolved = path.resolve(scenario.client.cwd, scenario.client.args[0]!);
+    assert.doesNotThrow(() => realpathSync(resolved), name);
+    assert.equal(realpathSync(resolved), realpathSync(path.join(MINECRAFT_DIR, "dry-eyed-unknown-air-client.ts")), name);
+    const placement = placeScenario(scenario, FRESH_SERVER_GAMERULES);
+    assert.equal(placement.kind, "own", name);
+    assert.equal(scenario.tags.includes("exclusive"), false, name);
+    assert.ok(placement.kind === "own");
+    assert.equal(placement.exclusive, undefined, name);
+    assert.match(placement.reason, /does not read the arena frame \(MINE_AI_ARENA\): its coordinates would stay at offset zero/u);
+    return [];
+  }
+  assert.equal(runsOurClientHost(scenario), true, `${name}: unrecognized or malformed client entry`);
+  const driver = scenario.client.args.find(arg => arg.startsWith("drivers/"));
+  assert.ok(driver, `${name}: framed client is missing its driver entry`);
+  return [{ file, driver, name }];
+});
+assert.deepEqual(discovered, [dedicated], "the dedicated client must be present exactly once");
 const scenarios = await Promise.all(
-  yamlFilesUnder(path.join(MINECRAFT_DIR, "scenarios")).map(async (file) => {
-    const scenario = await loadScenario(file);
-    const driver = scenario.client.args.find((arg) => arg.startsWith("drivers/"))!;
+  framed.map(async ({ file, driver, name }) => {
     const { run } = (await import(path.join(MINECRAFT_DIR, driver))) as { run: ScenarioRun };
-    return { file, driver, run, name: path.relative(MINECRAFT_DIR, file) };
+    return { file, driver, run, name };
   }),
 );
 
@@ -318,6 +357,27 @@ const driversThatMoved = new Set<string>();
 
 test("both resume YAMLs are handed to the framed resume fixture", () => {
   assert.deepEqual(scenarios.filter(({ name }) => RESUME_FIXTURE.has(name)).map(({ name }) => name).sort(), [...RESUME_FIXTURE].sort());
+});
+
+test("the sidewall rescue shifts the native blast, wall, respawn and action into lane 2", async () => {
+  const scene = await loadScenario(path.join(MINECRAFT_DIR, "scenarios/bucket/sidewall-fall-rescue.yaml"));
+  const lane = laneOf(2);
+  const shifted = shiftScenario(settingsOf(scene, FRESH_SERVER_GAMERULES).scenario, lane);
+  assert.ok(shifted.ok);
+  const positions = sidewallCoordinates({ scenario: shifted.scenario, arena: arenaFrame(lane.offset) });
+  assert.deepEqual(positions.summon, [-2.77, -19, 1024.5]);
+  assert.deepEqual(positions.wall, [8, -60, 1024]);
+  assert.deepEqual(positions.respawn, [1, -60, 1028]);
+  assert.deepEqual(positions.destination, { x: 8, y: -60, z: 1027, range: 0, dig: false, scaffold: false });
+  const { setup, snapshot } = compileScenario(shifted.scenario);
+  assert.ok(setup.some(command => command.endsWith("setblock 8 -60 1024 obsidian")));
+  assert.ok(setup.some(command => command.endsWith("setblock 8 -59 1024 obsidian")));
+  assert.ok(snapshot);
+});
+
+test("only the short roofed dive is handed to its framed witness test", () => {
+  assert.deepEqual(scenarios.filter(({ driver }) => path.basename(driver) === "roofed-dive-witness.ts").map(({ name }) => name),
+    ["scenarios/pathfinder/roofed-dive-fails-back.yaml"]);
 });
 
 for (const { file, driver, run, name } of scenarios.filter(({ driver, name }) => !OWN_TEST.has(path.basename(driver)) && !RESUME_FIXTURE.has(name))) {

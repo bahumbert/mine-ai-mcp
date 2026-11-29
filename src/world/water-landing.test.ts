@@ -3,10 +3,10 @@ import test from "node:test";
 import { EventEmitter, getEventListeners } from "node:events";
 import type { Bot } from "mineflayer";
 import { blockClass, observeMineflayerBlock } from "../navigation/mineflayer/world.js";
-import { UNLOADED } from "../navigation/world/world.js";
+import { UNLOADED, type Position3 } from "../navigation/world/world.js";
 import { Vec3 } from "vec3";
 import { MemoryWorld } from "../navigation/world/memory-world.js";
-import { type FakeBotOptions, type FakeClock, createFakeBot, createFakeClock, flush, itemOf } from "../test-support/fake-bot/index.js";
+import { type FakeBotOptions, type FakeClock, createFakeBot, createFakeClock, flush, itemOf, listenersAddedSince } from "../test-support/fake-bot/index.js";
 import { decideFootingResponse } from "../survival/policy/environment.js";
 import { bucketAvailable, bucketDropTotals, placeWaterInto, predictWaterLanding, saveWaterLanding, waterLandingActive, waterableLanding } from "../navigation/mineflayer/water-landing.js";
 
@@ -92,6 +92,119 @@ test("the recorded eighth-tower diagonal corner gives two ticks to pour", () => 
   assert.deepEqual(prediction?.cell, { x: 15, y: 62, z: -12 });
 });
 
+const endWallCell = { x: 14, y: 60, z: 35 };
+const endWallApproach = [
+  {
+    position: { x: 14.516780823485927, y: 63.105261631592526, z: 35.308881666079316 },
+    velocity: { x: 0, y: -1.947672144161608, z: 0.20663342408641894 },
+    ticks: 2,
+  },
+  {
+    position: { x: 14.516780823485927, y: 61.15758948743092, z: 35.515515090165735 },
+    velocity: { x: 0, y: -1.9871187399531527, z: 0.18803641591864123 },
+    ticks: 1,
+  },
+];
+
+for (const { position, velocity, ticks } of endWallApproach) {
+  test(`t00356 forecasts the floor beside the wall ${ticks} tick(s) before contact`, () => {
+    const world = new MemoryWorld();
+    for (let z = 34; z <= 36; z++)
+      for (let y = 59; y <= 65; y++)
+        world.load({ x: 14, y, z }, { stateId: y === 59 || (z === 36 && y <= 61) ? 1 : 0 });
+    assert.deepEqual(predictWaterLanding(position, velocity, world),
+      { cell: endWallCell, ticks, drop: position.y - 60 });
+  });
+}
+
+function terminalWall(x: number, z: number) {
+  const world = new MemoryWorld();
+  for (let fx = -1; fx <= 4; fx++)
+    for (let fz = -1; fz <= 4; fz++)
+      for (let y = -1; y <= 5; y++)
+        world.load({ x: fx, y, z: fz }, { stateId: y === 0 || (fx === x && fz === z && (y === 1 || y === 2)) ? 1 : 0 });
+  return world;
+}
+
+for (const axis of ["x", "z"] as const) {
+  for (const direction of [1, -1]) {
+    test(`a terminal wall clips the supported fall on ${axis} in direction ${direction}`, () => {
+      const wallColumn = direction === 1 ? 2 : 1;
+      const startingAxis = direction === 1 ? 1.5 : 2.5;
+      const world = axis === "x" ? terminalWall(wallColumn, 0) : terminalWall(0, wallColumn);
+      const position = { x: 0.5, y: 2.1, z: 0.5, [axis]: startingAxis };
+      for (const speed of [0.199, 0.2, 0.202]) {
+        const velocity = { x: 0, y: -1.2, z: 0, [axis]: direction * speed };
+        assert.deepEqual(predictWaterLanding(position, velocity, world)?.cell,
+          { x: 0, y: 1, z: 0, [axis]: Math.floor(startingAxis) }, `at speed ${speed}`);
+      }
+    });
+  }
+}
+
+test("the other axis can touch its column boundary during a terminal clip", () => {
+  const world = terminalWall(2, 0);
+  const position = { x: 1.5, y: 2.1, z: 0.5 };
+  for (const z of [0.199, 0.2, 0.201]) {
+    assert.deepEqual(predictWaterLanding(position, { x: 0.3, y: -1.2, z }, world)?.cell,
+      z <= 0.2 ? { x: 1, y: 1, z: 0 } : undefined, `transverse displacement ${z}`);
+  }
+});
+
+test("a terminal clip keeps only the crossed floor still under the clipped footprint", () => {
+  const world = terminalWall(2, 0);
+  const position = { x: 0.9, y: 2.1, z: 0.5 };
+  const velocity = { x: 0.9, y: -1.2, z: 0 };
+  assert.deepEqual(predictWaterLanding(position, velocity, world)?.cell, { x: 1, y: 1, z: 0 });
+  world.load({ x: 1, y: 0, z: 0 }, { stateId: 0 });
+  assert.equal(predictWaterLanding(position, velocity, world), null, "the clip leaves the starting support behind");
+  world.load({ x: 0, y: 0, z: 0 }, { stateId: 0 });
+  assert.equal(predictWaterLanding(position, velocity, world), null, "there is no starting support");
+});
+
+test("a terminal clip requires the highest floor top within this vertical step", () => {
+  const world = terminalWall(2, 0);
+  const velocity = { x: 0.3, y: -1.2, z: 0 };
+  assert.equal(predictWaterLanding({ x: 1.5, y: 2.201, z: 0.5 }, velocity, world), null);
+  assert.deepEqual(predictWaterLanding({ x: 1.5, y: 2.199, z: 0.5 }, velocity, world)?.cell, { x: 1, y: 1, z: 0 });
+  world.load({ x: 0, y: 1, z: 0 }, { stateId: 1 });
+  assert.equal(predictWaterLanding({ x: 1.2, y: 1.999, z: 0.5 }, { ...velocity, x: 0.6 }, world), null,
+    "the starting body overlaps the raised floor");
+});
+
+const halfBlock = [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.5, maxZ: 1 }];
+const terminalRefusals = [
+  { name: "a partial side face", at: [2, 1, 0], block: { stateId: 1, collisionShapes: halfBlock } },
+  { name: "a one-block wall", at: [2, 1, 0], block: { stateId: 1 }, clearUpper: true },
+  { name: "an earlier partial top", at: [0, 1, 0], block: { stateId: 1, collisionShapes: halfBlock } },
+  { name: "an unsafe floor", at: [1, 0, 0], block: { stateId: 1, traits: { damaging: true } } },
+  { name: "a waterloggable floor", at: [1, 0, 0], block: { stateId: 1, traits: { waterloggable: true } } },
+  { name: "a damaging block in the clipped path", at: [1, 1, 0], block: { stateId: 0, traits: { damaging: true } } },
+  { name: "an entangling block in the clipped path", at: [1, 2, 0], block: { stateId: 0, traits: { entangling: true } } },
+  { name: "unknown geometry in the vertical sweep", at: [0, 3, 0] },
+  { name: "unknown geometry in the horizontal sweep", at: [1, 2, 0] },
+] as const;
+
+for (const { name, at: [x, y, z], ...fixture } of terminalRefusals) {
+  test(`the terminal fallback refuses ${name}`, () => {
+    const world = terminalWall(2, 0);
+    if ("block" in fixture) world.load({ x, y, z }, fixture.block);
+    if ("clearUpper" in fixture) world.load({ x: 2, y: 2, z: 0 }, { stateId: 0 });
+    const read = { blockAt: (bx: number, by: number, bz: number) =>
+      !("block" in fixture) && bx === x && by === y && bz === z ? UNLOADED : world.blockAt(bx, by, bz) };
+    const startsOverFloor = y === 0 || x === 2;
+    const position = { x: startsOverFloor ? 1.5 : 0.9, y: 1.9, z: 0.5 };
+    assert.equal(predictWaterLanding(position, { x: 1.8 - position.x, y: -1.1, z: 0 }, read), null);
+  });
+}
+
+test("the terminal fallback refuses a corner crossed on two axes and a body already inside the wall", () => {
+  const world = terminalWall(2, 0);
+  for (const y of [1, 2]) world.load({ x: 1, y, z: 1 }, { stateId: 1 });
+  assert.equal(predictWaterLanding({ x: 1.5, y: 1.9, z: 0.5 }, { x: 0.4, y: -1.1, z: 0.4 }, world), null);
+  assert.equal(predictWaterLanding({ x: 1.71, y: 1.9, z: 0.5 }, { x: 0.1, y: -1.1, z: 0 }, world), null);
+});
+
 test("Nether and unknown dimensions never admit a water bucket", () => {
   for (const dimension of ["the_nether", "custom:void"]) assert.equal(bucketAvailable(createFakeBot({ dimension, carried: { water_bucket: 1 } }).bot), false);
 });
@@ -136,6 +249,111 @@ async function tickUntil(clock: FakeClock, settled: () => boolean, most: number)
   return ticks;
 }
 
+function playEndSample(bot: Bot, { position, velocity }: { position: Position3; velocity: Position3 }) {
+  bot.entity.position.set(position.x, position.y, position.z);
+  bot.entity.velocity.set(velocity.x, velocity.y, velocity.z);
+}
+
+for (const [rate, end] of [[20, "recover"], [10, "recover"], [20, "cancel"], [10, "death"], [10, "stopped"]] as const) {
+  test(`the armed wall-side rescue settles after ${end} at ${rate} tps`, async () => {
+    let finishAim!: () => void;
+    const aim = new Promise<void>(resolve => { finishAim = resolve; });
+    const aims: Vec3[] = [];
+    const uses: number[] = [];
+    const receipts: Array<{ use: number; ms: number; age: number; gameTime: number }> = [];
+    const target = new Vec3(endWallCell.x, endWallCell.y, endWallCell.z);
+    const harness = bucketBot(new Vec3(14.5, 68, 35.5), {
+      lookAt: async (point: Vec3) => { aims.push(point); if (aims.length === 1) await aim; },
+      activateItem: () => {
+        const { server, clock, bot, world, setSlot } = harness;
+        uses.push(clock.now());
+        const use = uses.length;
+        // The bucket-pour-and-fill contract observes the empty/full slot and the independent source update.
+        const stop = server.onTick(() => {
+          stop();
+          setSlot(36, use === 1 ? "bucket" : "water_bucket");
+          world.setCell(target, use === 1 ? "water" : "air");
+          receipts.push({ use, ms: clock.now(), age: bot.time.age, gameTime: server.gameTime });
+        });
+      },
+    }, { groundY: 59, cells: { "14,60,36": "obsidian", "14,61,36": "obsidian" }, server: { ticksPerSecond: rate } });
+    const { bot, clock, server } = harness;
+    using _timers = clock.install();
+    const added = listenersAddedSince(bot);
+    const clientAdded = listenersAddedSince(bot._client);
+    const abort = new AbortController();
+    const read = { blockAt(x: number, y: number, z: number) {
+      const block = bot.blockAt(new Vec3(x, y, z));
+      return block ? observeMineflayerBlock(block) : UNLOADED;
+    } };
+    falling(bot, -1.8);
+    const work = saveWaterLanding(bot, { signal: abort.signal, permitted: () => true });
+    const settled = work.then(value => ({ value }), error => ({ error }));
+    try {
+      await flush();
+      assert.equal(waterLandingActive(bot), true);
+      assert.equal(bot.heldItem?.name, "water_bucket");
+      assert.deepEqual(predictWaterLanding(bot.entity.position, bot.entity.velocity, read)?.cell, endWallCell);
+      bot.entity.yaw = 0;
+      for (const sample of endWallApproach) {
+        playEndSample(bot, sample);
+        await clock.advance(50);
+        assert.deepEqual(aims, sample.ticks === 2 ? [] : [new Vec3(14.5, 60, 35.5)]);
+        assert.deepEqual(uses, [], "placement must wait for the look to finish");
+        if (sample.ticks === 2) assert.equal(bot.getControlState("forward"), true, "the owner brakes toward the nominated cell");
+      }
+      if (end === "stopped") server.stop();
+      finishAim();
+      await flush();
+      assert.deepEqual(uses, [100], "the same pose must still qualify after aim");
+      if (end === "stopped") {
+        bot.physicsEnabled = false;
+        await clock.advance(14_900);
+        assert.equal(clock.now(), 15_000);
+        assert.equal(server.gameTime, 24_001);
+        assert.equal(bot.time.age, 24_000);
+        assert.deepEqual(receipts, []);
+        const receipt = await clock.settle(settled, 0);
+        assert.ok("error" in receipt && receipt.error instanceof DOMException && receipt.error.name === "TimeoutError");
+      } else {
+        await clock.advance(1_000 / rate);
+        assert.deepEqual(receipts, [{ use: 1, ms: rate === 20 ? 150 : 200, age: 24_000, gameTime: rate === 20 ? 24_003 : 24_002 }]);
+        assert.equal(bot.heldItem?.name, "bucket");
+        assert.equal(bot.blockAt(target)?.name, "water");
+        if (end === "recover") {
+          landed(bot, 60, true);
+          const receipt = await clock.settle(settled, 400);
+          assert.ok("value" in receipt);
+          assert.equal(receipt.value.pours, 1);
+          assert.equal(receipt.value.waterRecovered, true);
+          assert.deepEqual(receipt.value.cell, endWallCell);
+          assert.deepEqual(receipts[1], { use: 2, ms: rate === 20 ? 350 : 400, age: 24_000, gameTime: rate === 20 ? 24_007 : 24_004 });
+          assert.equal(bot.blockAt(target)?.name, "air");
+          assert.equal(bot.heldItem?.name, "water_bucket");
+        } else {
+          if (end === "cancel") abort.abort(new Error("cancel after source"));
+          else bot.emit("death");
+          const receipt = await clock.settle(settled, 0);
+          assert.ok("error" in receipt);
+          assert.match(String(receipt.error), end === "cancel" ? /cancel after source/ : /lost its body/);
+        }
+      }
+      assert.equal(waterLandingActive(bot), false);
+      for (const control of ["forward", "back", "left", "right", "jump", "sprint", "sneak"] as const)
+        assert.equal(bot.getControlState(control), false, control);
+      for (const event of ["death", "respawn", "forcedMove", "end", "game", "physicsTick", "move", "blockUpdate", "heldItemChanged"])
+        assert.equal(added(event), 0, event);
+      assert.equal(clientAdded("entity_velocity"), 0);
+      assert.equal(getEventListeners(abort.signal, "abort").length, 0);
+      await clock.advance(15_001);
+      assert.equal(uses.length, end === "recover" ? 2 : 1);
+    } finally {
+      abort.abort();
+      finishAim();
+      await settled;
+    }
+  });
+}
 
 test("abort and body resets during one pending storage swap permit no later selection, click or use", async () => {
   for (const event of ["abort", "death", "end", "respawn", "forcedMove", "game"] as const) {

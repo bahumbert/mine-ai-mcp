@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
+import type { Entity } from "prismarine-entity";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { createNavigationRuntime, type NavigationRuntime } from "../../../navigation/index.js";
-import { TestEndCombat as EndCombat, attackedIds, onAttack } from "../../../test-support/combat.js";
+import { createMovements, createNavigationRuntime, exactBlockGoal, type NavigationRuntime } from "../../../navigation/index.js";
+import { ActionRunner } from "../../../session/action-runner.js";
+import { createDestroyEndCrystalAction } from "../../../actions/destroy-end-crystal/index.js";
+import { TestEndCombat as EndCombat, attackedIds, createTestCombatController, onAttack } from "../../../test-support/combat.js";
 import {
   type FakeBotOptions,
   type FakeEntitySpec,
   createFakeBot,
   createFakeClock,
   itemOf,
+  listenersAddedSince,
 } from "../../../test-support/fake-bot/index.js";
 import { addItemsToServerTag } from "../../../test-support/datapack-tags.js";
 import type { FootingRecovery } from "../footing.js";
@@ -21,16 +25,28 @@ import { DRAGON_PROTECTION_BLOCKS } from "../../positioning/combat/hide-blocks.j
 import { PerchObservation } from "../../perception/combat/perch.js";
 import { CrystalObservation } from "../../perception/combat/crystal.js";
 import { DragonShotObservation } from "../../perception/combat/dragon-shot.js";
+import { ReflexDriver } from "../../control/driver.js";
+import { attachDragonReflex } from "../../reflexes/dragon.js";
+import { attachBreathReflex } from "../../reflexes/breath.js";
 import { serverTickPace } from "../../../world/server-tick-pace.js";
+import { physicsTicksUntil } from "../../../utils/physics-ticks.js";
 
 for (const rate of [20, 10]) for (const kind of ["dragon", "crystal"] as const) {
   test(`the End's ${kind} bow draw counts twenty server ticks at ${rate} tps`, async () => {
-    const { bot, clock, server, combat } = endScene({ server: { ticksPerSecond: rate }, carried: { bow: 1, arrow: 3 },
+    const scene = endScene({ server: { ticksPerSecond: rate }, carried: { bow: 1, arrow: 3 },
       entities: { 42: kind === "dragon" ? dragonAt(new Vec3(30, 84, 0), 1) : { name: "end_crystal", position: new Vec3(20, 70, 0) } } });
+    const { bot, clock, server, combat } = scene;
     using _timers = clock.install();
     using _pace = serverTickPace(bot);
+    using _crystalReceipt = kind === "crystal" ? observeCrystalArrow(scene) : undefined;
     await clock.advance(40_000 / rate);
     let started = 0, releaseMs = 0, releaseTicks = 0, age = 0, speed = 0;
+    let acquisitions = 0;
+    if (kind === "crystal") {
+      bot.findBlocks = () => { acquisitions++; return []; };
+      const columns = bot.world.getColumns.bind(bot.world);
+      bot.world.getColumns = () => { acquisitions++; return columns(); };
+    }
     const activate = bot.activateItem.bind(bot), release = bot.deactivateItem.bind(bot);
     bot.activateItem = offHand => { started = clock.now(); age = server.gameTime; activate(offHand); };
     bot.deactivateItem = () => {
@@ -40,7 +56,7 @@ for (const rate of [20, 10]) for (const kind of ["dragon", "crystal"] as const) 
     bot.on("entitySpawn", entity => {
       if (entity.name !== "arrow") return;
       speed = entity.velocity.norm();
-      combat.kill(42); // Scripted finish: no arrow collision is simulated by the shared fake.
+      if (kind === "dragon") combat.kill(42);
     });
     using observation = kind === "dragon" ? new DragonShotObservation(bot, 42) : new CrystalObservation(bot, 42, "bow");
     const end = new EndCombat(bot, {} as NavigationRuntime, { needed: false } as FootingRecovery);
@@ -51,6 +67,7 @@ for (const rate of [20, 10]) for (const kind of ["dragon", "crystal"] as const) 
     assert.equal(releaseMs, 20_000 / rate);
     assert.equal(releaseTicks, 20);
     assert.ok(Math.abs(speed - 3) < 0.01);
+    if (kind === "crystal") assert.equal(acquisitions, 0, "the clear start never needs a firing search");
   });
 }
 import { swingReadiness } from "../../weapons/swing-readiness.js";
@@ -202,6 +219,241 @@ function endScene(options: FakeBotOptions = {}) {
   });
   swingReadiness(harness.bot); // Installed before actions by the connected runtime.
   return harness;
+}
+
+/** An obsidian face blocks the in-band start; the supported walk goes sideways to see around its edge. */
+function crystalBowDetour(rate: number) {
+  const cells: Record<string, string> = {};
+  for (let z = 0; z <= 24; z++) cells[`10,63,${z}`] = "end_stone";
+  for (let z = -3; z <= 6; z++) for (let y = 64; y <= 99; y++) cells[`20,${y},${z}`] = "obsidian";
+  return endScene({ cells, groundY: null, position: new Vec3(10.5, 64, 0.5), simulatePhysics: true,
+    loadedColumns: [[0, 0], [0, 1], [1, -1], [1, 0]], carried: { bow: 1, arrow: 3 },
+    server: { ticksPerSecond: rate }, entities: { 42: { name: "end_crystal", position: new Vec3(30.5, 64, 0.5) } } });
+}
+
+/** Script the selected crystal's exact explosion after flight as in after-10/t00030, separate from launch. */
+function observeCrystalArrow({ bot, server, entities }: ReturnType<typeof endScene>, onRelease?: () => void) {
+  const releases: Vec3[] = [];
+  let stop = () => {};
+  const launched = (entity: Entity) => {
+    if (entity.name !== "arrow") return;
+    releases.push(bot.entity.position.clone());
+    if (onRelease) return onRelease();
+    const impact = server.gameTime + 14;
+    const target = bot.entities[42]!.position.clone();
+    stop = server.onTick(() => {
+      if (server.gameTime < impact) return;
+      stop();
+      entities.remove(42);
+      bot._client.emit("explosion", { x: target.x, y: target.y, z: target.z });
+    });
+  };
+  bot.on("entitySpawn", launched);
+  return { releases, [Symbol.dispose]() { stop(); bot.off("entitySpawn", launched); } };
+}
+
+for (const [rate, limited] of [[20, false], [10, false], [20, true]] as const) test(limited
+  ? "a bounded crystal search without a reachable opening spends no arrow"
+  : `crystal bow clears an occluded start using a partial route at ${rate} tps`, async () => {
+  const scene = crystalBowDetour(rate);
+  const { bot, clock } = scene;
+  using _timers = clock.install();
+  using _pace = serverTickPace(bot);
+  using arrows = observeCrystalArrow(scene);
+  using observation = new CrystalObservation(bot, 42, "bow");
+  await using runtime = createNavigationRuntime(bot);
+  const partial: number[] = [];
+  let reducedScore = false, matcherCalls = 0, hitLimit = false;
+  bot.findBlocks = () => { matcherCalls++; return [new Vec3(10, 63, 16)]; };
+  using cleanup = new DisposableStack();
+  cleanup.defer(runtime.onEvent(event => {
+    if (event.kind === "search_finished" && event.exhausted === "radius") hitLimit = true;
+    if (event.kind === "route_committed" && !event.plan.complete) partial.push(event.plan.end.z);
+    if (event.kind === "search_slice" && event.checkpoint?.outcome === "segment_ready")
+      reducedScore ||= event.checkpoint.start.heuristic > event.checkpoint.selected.heuristic;
+  }));
+  const navigate: NavigationRuntime["navigate"] = options => runtime.navigate({
+    ...options, searchLimits: limited ? { maximumRadius: 0 } : { primaryTimeoutMs: 0, failureTimeoutMs: 1_000 },
+  });
+  const result = await clock.settle(new EndCombat(bot, { ...runtime, navigate }, { needed: false } as FootingRecovery)
+    .crystal(42, new AbortController().signal, observation), 15_000);
+  assert.equal(result.outcome, limited ? "stopped" : "crystal_destroyed", result.reason ?? "");
+  assert.equal(result.attacks, Number(!limited));
+  assert.equal(arrows.releases.length, Number(!limited));
+  assert.equal(bot.inventory.count(bot.registry.itemsByName.arrow!.id, null), limited ? 3 : 2);
+  if (limited) assert.equal(hitLimit, true);
+  else {
+    assert.ok(partial.some(z => z >= 5 && z < 16), `a partial segment must make progress toward the opening: ${partial}`);
+    assert.equal(reducedScore, true);
+    assert.ok(arrows.releases[0]!.z >= 13, "the released arrow starts beyond the wall's occlusion");
+    assert.equal(matcherCalls, 0);
+  }
+});
+
+test("a crystal route retries an off-centre arrival before drawing", async () => {
+  const scene = crystalBowDetour(20);
+  const { bot, clock, server, world } = scene;
+  using _timers = clock.install();
+  using _pace = serverTickPace(bot);
+  using arrows = observeCrystalArrow(scene);
+  for (const x of [42, 43, 44, 94]) world.setCell(new Vec3(x, 63, 0), "end_stone");
+  world.setCell(new Vec3(93, 63, 11), "end_stone"); // sqrt(63² + 11²) is just under 64 blocks.
+  using observation = new CrystalObservation(bot, 42, "bow");
+  await using runtime = createNavigationRuntime(bot);
+  let paths = 0;
+  const navigate: NavigationRuntime["navigate"] = async ({ goal, signal }) => {
+    assert.equal(bot.usingHeldItem, false);
+    const resolved = goal.resolve(navigationObservation(10, 64, 0));
+    assert.equal(resolved.kind, "active");
+    const eligible = (x: number, z = 0) => resolved.isSatisfied(planningStart(new Vec3(x, 64, z), 0).node, runtime.world);
+    if (++paths === 1) {
+      assert.deepEqual([eligible(42), eligible(43), eligible(93, 11), eligible(94)], [false, true, true, false]);
+      server.sendPosition(new Vec3(43.1, 64, 0.5)); // 12.6 blocks away, despite the cell centre being exactly 13.
+    } else {
+      assert.equal(eligible(43), false);
+      assert.equal(eligible(44), true);
+      server.sendPosition(new Vec3(44.5, 64, 0.5));
+    }
+    assert.ok(await physicsTicksUntil(bot, () => bot.entity.onGround, 3, signal!));
+    return { status: "completed", elapsedMs: 0 };
+  };
+  const result = await clock.settle(new EndCombat(bot, { ...runtime, navigate }, { needed: false } as FootingRecovery)
+    .crystal(42, new AbortController().signal, observation), SETTLE_LIMIT_MS);
+  assert.equal(paths, 2);
+  assert.equal(result.outcome, "crystal_destroyed", result.reason ?? "");
+  assert.deepEqual(arrows.releases, [new Vec3(44.5, 64, 0.5)]);
+});
+
+/** Verify action cleanup, including work that could fire after a previous wait. */
+async function checkCrystalHandBack({ bot, clock }: ReturnType<typeof crystalBowDetour>, runtime: NavigationRuntime) {
+  assert.equal(runtime.active, false);
+  assert.equal(bot.usingHeldItem, false);
+  assert.ok(Object.values(bot.controlState).every(state => !state));
+  await clock.advance(10_050);
+  const feet = bot.entity.position.floored();
+  const z = feet.z >= 24 ? feet.z - 1 : feet.z + 1;
+  const next = await clock.settle(runtime.navigate({ movements: createMovements(bot),
+    goal: exactBlockGoal({ x: feet.x, y: feet.y, z }) }), SETTLE_LIMIT_MS);
+  assert.equal(next.status, "completed");
+  assert.equal(bot.entity.position.floored().z, z);
+}
+
+const APPROACH_STOPS = ["opening", "request", "active run", "target", "dimension", "footing", "dragon breath", "air reflex", "server stop"] as const;
+for (const rate of [20, 10]) for (const stop of APPROACH_STOPS) {
+  test(`crystal approach hands the body back after ${stop} at ${rate} tps`, async () => {
+    const scene = crystalBowDetour(rate);
+    const { bot, breath, clock, entities, server, world } = scene;
+    using _timers = clock.install();
+    let announceStop!: (age: number) => void;
+    const frozen = new Promise<number>(resolve => { announceStop = resolve; });
+    using arrows = observeCrystalArrow(scene, stop === "server stop" ? () => { server.stop(); announceStop(server.gameTime); } : undefined);
+    await using runtime = createNavigationRuntime(bot);
+    const runner = new ActionRunner({ clock, worldAge: () => bot.time.age, physicsStallMs: 1_000 });
+    let request: CrystalObservation | undefined, attempts = 0, scans = 0, crystalSearches = 0, airControlTicks = 0;
+    let localStop = false, recoveries = 0, footingNeeded = false, routes = 0;
+    const footing = { get needed() { return footingNeeded; }, recover: async () => {
+      recoveries++;
+      footingNeeded = false;
+      return "landed" as const;
+    } } as unknown as FootingRecovery;
+    const navigate: NavigationRuntime["navigate"] = async options => {
+      const first = ++routes === 1;
+      const result = await runtime.navigate({ ...options, searchLimits: { primaryTimeoutMs: 0 } });
+      if (first && options.stopSignal?.aborted) localStop = true;
+      return result;
+    };
+    const combat = createTestCombatController(bot, { ...runtime, navigate }, undefined, footing);
+    const controller = { ...combat,
+      async runEnd(input, signal) {
+        if (input.kind === "crystal") {
+          if (request) assert.equal(input.observation, request);
+          request = input.observation;
+          attempts++;
+        }
+        return combat.runEnd(input, signal);
+      },
+    } satisfies typeof combat;
+    await using driver = new ReflexDriver(bot, runner, { now: clock.now });
+    await using _dragon = attachDragonReflex(bot, driver, controller);
+    await using _air = attachBreathReflex(bot, driver);
+    const pool = [64, 65].flatMap(y => [0, 1, 2].map(z => new Vec3(10, y, z)));
+    const onPhysics = () => {
+      runner.observePhysicsTick();
+      if (runner.status().activeAction?.action !== "breath_reflex" || !bot.getControlState("jump")) return;
+      assert.equal(runtime.active, false);
+      assert.equal(bot.usingHeldItem, false);
+      if (++airControlTicks === 2) for (const cell of pool) world.setCell(cell, "air");
+    };
+    using cleanup = new DisposableStack();
+    bot.on("physicsTick", onPhysics);
+    cleanup.defer(() => bot.off("physicsTick", onPhysics));
+    const botAdded = listenersAddedSince(bot), clientAdded = listenersAddedSince(bot._client);
+    const cancelRequest = () => assert.equal(runner.cancelRequest(runner.request()!.id, "cancel crystal request").kind, "cancellation_requested");
+    const getColumns = bot.world.getColumns.bind(bot.world);
+    bot.world.getColumns = () => {
+      if (++scans === 1 && stop === "opening") setImmediate(cancelRequest);
+      return getColumns();
+    };
+    cleanup.defer(runtime.onEvent(event => {
+      if (event.kind !== "search_started" || !event.goal.startsWith("crystal-shot:") || ++crystalSearches !== 1) return;
+      if (stop === "request") queueMicrotask(cancelRequest);
+      if (stop === "active run") queueMicrotask(() => runner.cancelActive("cancel crystal run"));
+      if (stop === "target") queueMicrotask(() => entities.remove(42));
+      if (stop === "dimension") queueMicrotask(() => { bot.game.dimension = "the_nether"; });
+      if (stop === "footing") queueMicrotask(() => { footingNeeded = true; });
+      if (stop === "dragon breath") queueMicrotask(() => entities.spawn({ ...breathCloud(bot.entity.position.clone(), 3), id: 7 }));
+      if (stop === "air reflex") queueMicrotask(() => {
+        assert.equal(combat.activeEngagement()?.kind, "end");
+        for (const cell of pool) world.setCell(cell, "water");
+        breath.setAirSupply(110);
+      });
+    }));
+    let settled = 0;
+    const pending = runner.run(createDestroyEndCrystalAction(bot, controller), { entity_id: 42, weapon: "bow" }).then(value => {
+      settled++;
+      return value;
+    });
+    let frozenAge: number | undefined;
+    if (stop === "server stop") {
+      frozenAge = await clock.settle(frozen, SETTLE_LIMIT_MS);
+      await clock.advance(1_050);
+      assert.equal(settled, 0, "the receipt remains pending while physics still ticks");
+      bot.physicsEnabled = false;
+    }
+    const result = await clock.settle(pending, frozenAge === undefined ? 15_000 : 2_000);
+    const resumes = stop === "footing" || stop === "dragon breath" || stop === "air reflex";
+    const targetLost = stop === "target" || stop === "dimension";
+    assert.equal(result.result.status, resumes ? "succeeded" : targetLost || frozenAge !== undefined ? "failed" : "cancelled");
+    if (frozenAge !== undefined) {
+      assert.equal(server.gameTime, frozenAge);
+      assert.deepEqual([request?.attacks, request?.destroyed], [1, false]);
+      assert.match("error" in result.result ? result.result.error : "", /physics/i);
+      bot.physicsEnabled = true;
+      server.resume();
+    }
+    if (targetLost) {
+      assert.ok("combat" in result.result);
+      assert.equal(result.result.combat.attacks, 0);
+      assert.match(result.result.combat.reason ?? "", stop === "dimension" ? /Dimension changed/ : /Selected crystal is no longer observed/);
+    }
+    assert.equal(attempts, stop === "air reflex" ? 2 : 1);
+    assert.equal(airControlTicks >= 2, stop === "air reflex");
+    assert.equal(recoveries, stop === "footing" ? 1 : 0);
+    assert.equal(localStop, targetLost || stop === "footing" || stop === "dragon breath");
+    if (stop === "opening") assert.equal(routes, 0, "cancelled opening work never hands a goal to navigation");
+    assert.equal(scans, resumes ? 2 : 1, "a resumed approach needs a fresh opening scan");
+    const finishedScans = scans;
+    await checkCrystalHandBack(scene, runtime);
+    assert.equal(scans, finishedScans);
+    const spent = Number(resumes || frozenAge !== undefined);
+    assert.equal(arrows.releases.length, spent);
+    assert.equal(bot.inventory.count(bot.registry.itemsByName.arrow!.id, null), 3 - spent);
+    assert.equal(settled, 1);
+    assert.equal(runner.status().owner, "idle");
+    for (const event of ["physicsTick", "entityDead", "time", "blockUpdate", "diggingCompleted", "blockPlaced", "playerCollect", "health"])
+      assert.equal(botAdded(event), 0, event);
+    for (const event of ["explosion", "damage_event"]) assert.equal(clientAdded(event), 0, event);
+  });
 }
 
 /** The ender dragon: metadata 9 is its health, 16 its native phase. */
