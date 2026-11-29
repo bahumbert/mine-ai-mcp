@@ -93,6 +93,8 @@ export interface CombatResult<Kind extends string> {
 export type CombatEngagement = { readonly kind: "mob" | "end"; readonly targetId: number };
 
 export interface CombatController {
+  /** Release the default controller's policy observer when its runtime closes or fails to open. */
+  releasePolicyObservation?(): void;
   readonly policy: SurvivalPolicyState;
   resourceRefusal(target: Parameters<Bot["attack"]>[0], policy: Readonly<CombatPolicy>): string | null;
   runEnd(

@@ -24,25 +24,15 @@ function message(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** One combat operation owns the body at a time; policy changes settle that operation before another begins. */
-
-export function createCombatController(
-  bot: Bot,
-  navigation: NavigationRuntime,
-  perception: CombatPerception,
-  footingRecovery: FootingRecovery,
-  survival: SurvivalResources,
-): CombatController {
-  const policy = new SurvivalPolicyState(bot);
-  const perchPreparation = new PerchPreparation();
+/** Keep the policy reconciliation callback within the controller's runtime lifetime. */
+function observeCombatPolicy(policy: SurvivalPolicyState, policyUse: () => string, stop: (reason: BodyAbort) => Promise<void>): () => void {
   let previousPolicy = policy.combat;
   let previousFood = policy.food;
-  let policyUse: "fight" | "recovery" | "handoff" | "end" = "fight";
-  policy.onChange(async () => {
+  return policy.onChange(async () => {
     const changed =
       !isDeepStrictEqual(previousFood, policy.food) ||
       responsePolicyChanged(previousPolicy, policy.combat, "fight") ||
-      (policyUse !== "fight" &&
+      (policyUse() !== "fight" &&
         (responsePolicyChanged(previousPolicy, policy.combat, "hide") ||
           responsePolicyChanged(previousPolicy, policy.combat, "evade")));
     previousPolicy = policy.combat;
@@ -55,6 +45,21 @@ export function createCombatController(
         ),
       );
   });
+}
+
+/** One combat operation owns the body at a time; policy changes settle that operation before another begins. */
+
+export function createCombatController(
+  bot: Bot,
+  navigation: NavigationRuntime,
+  perception: CombatPerception,
+  footingRecovery: FootingRecovery,
+  survival: SurvivalResources,
+): CombatController {
+  const policy = new SurvivalPolicyState(bot);
+  const perchPreparation = new PerchPreparation();
+  let policyUse: "fight" | "recovery" | "handoff" | "end" = "fight";
+  const releasePolicyObservation = observeCombatPolicy(policy, () => policyUse, stop);
   const decisionListeners = new Set<(event: CombatDecision) => void>();
   const reportDecision = (event: CombatDecision) => {
     for (const listener of decisionListeners) listener(event);
@@ -271,6 +276,7 @@ export function createCombatController(
 
   return {
     policy,
+    releasePolicyObservation,
     resourceRefusal: (target, admitted) =>
       combatResourceRefusal(bot, navigation, target, admitted, perception, survival.answered),
     runEnd,

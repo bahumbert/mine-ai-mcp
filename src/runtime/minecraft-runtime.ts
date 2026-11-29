@@ -446,13 +446,13 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   const frontier = resources.use(attachSessionFrontier(bot, botData));
   const perception = resources.use(new CombatPerception(bot));
   const footingRecovery = resources.use(new FootingRecovery(bot, navigation.world));
-  const combat = (options.createCombatController ?? createCombatController)(
+  const combat = resources.adopt((options.createCombatController ?? createCombatController)(
     bot,
     navigation,
     perception,
     footingRecovery,
     reflexes,
-  );
+  ), (owned) => owned.releasePolicyObservation?.());
   const survival = resources.use(new SurvivalObserver(bot, runner, reflexes, combat));
   const incidents = resources.adopt(
     observeIncidents(bot, navigation, {
