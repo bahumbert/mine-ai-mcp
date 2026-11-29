@@ -245,6 +245,11 @@ test("every inherited invocation line distinguishes draws either side of the cha
     assert.ok(lines[index]!.includes("gear exposure 0.52, danger 1, factor 1"));
   }
   assert.ok(lines[1]!.includes("not weighed (chance draw)"));
+  for (const [boldness, caution, percent] of [["cautious", 0.53, "60.625%"], ["steady", 0.96, "84.5454545%"]] as const) {
+    const run = { ...base, ...cavePolicyFigures({ caveBoldness: boldness }, caution, 0.123456789012345), weighed: true, notWeighed: null };
+    const [line] = caveCollectionLines({ ...run, sameNeed: null, runs: [run] });
+    assert.ok(line!.includes(`Cave preference chance ${percent}, draw 0.123456789012345:`), line);
+  }
 });
 
 test("the cave line omits absent nearest evidence and rounds numeric and inherited caution", () => {

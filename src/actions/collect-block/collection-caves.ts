@@ -206,7 +206,7 @@ function caveDrawLine(receipt: Receipt): string {
   const skipped = receipt.weighed ? "" : ` not weighed (${receipt.notWeighed});`;
   const nearest = receipt.passedOverNearest === null ? "" : ` (nearest ${decimal(receipt.passedOverNearest.distance)} blocks away)`;
   const allCaves = receipt.caveInReach && !receipt.openInReach ? " Among classified targets, every matching block in range is in a cave." : "";
-  return `Cave preference chance ${risk.chance * 100}%, draw ${risk.draw}: ${risk.playSafe ? "on" : "off"}; gear exposure ${receipt.exposure}, danger ${risk.danger}, factor ${risk.factor};${skipped} took ${receipt.brokeOpen} open blocks and ${receipt.brokeCave} in caves (${receipt.brokeUnknown} unknown); passed over ${receipt.passedOverCave} cave blocks${nearest}; scans ${receipt.appliedScans}/${receipt.eligibleScans} applied/eligible; inherited from ${receipt.boldness}.${allCaves}`;
+  return `Cave preference chance ${Number((risk.chance * 100).toPrecision(12))}%, draw ${risk.draw}: ${risk.playSafe ? "on" : "off"}; gear exposure ${receipt.exposure}, danger ${risk.danger}, factor ${risk.factor};${skipped} took ${receipt.brokeOpen} open blocks and ${receipt.brokeCave} in caves (${receipt.brokeUnknown} unknown); passed over ${receipt.passedOverCave} cave blocks${nearest}; scans ${receipt.appliedScans}/${receipt.eligibleScans} applied/eligible; inherited from ${receipt.boldness}.${allCaves}`;
 }
 
 /** Present policy and observed sources; same-need text describes gains even after a later disabled scan. */
