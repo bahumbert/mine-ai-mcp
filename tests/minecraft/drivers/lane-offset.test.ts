@@ -45,6 +45,7 @@ const OWN_TEST = new Set([
   "stance-survives-death.ts", "prefer-ranged.ts", "cave-collection.ts", "idle-shallow-water.ts",
   "roofed-dive-witness.ts", // roofed-dive-witness.test.ts exercises the framed packets and moving follow-up.
   "sidewall-fall-rescue.ts", // the sidewall lane test below checks its framed coordinates.
+  "craft-late-table.ts", // takes no coordinate: it finds its table and chest in reach (the stand-in has no crafting table).
 ]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */
 const RESUME_FIXTURE = new Set(["scenarios/combat/evade-stationary-shooter-detour.yaml", "scenarios/combat/evade-stationary-shooter-no-cover.yaml"]);

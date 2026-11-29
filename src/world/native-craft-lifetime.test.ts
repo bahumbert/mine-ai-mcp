@@ -4,90 +4,24 @@
  * sync; the fake server's chest windows stand for any window), and the native cases stop before a crafting answer.
  */
 import assert from "node:assert/strict";
-import { getEventListeners } from "node:events";
-import { createRequire } from "node:module";
 import test from "node:test";
-import { Vec3 } from "vec3";
-import { createFakeBot, createFakeClock, listenersAddedSince } from "../test-support/fake-bot/index.js";
+import {
+  ABANDONED, CHEST, HOTBAR, OTHER_CHEST, PAST_OLD_DEADLINES_MS, TABLE, craftScene, failureOf, nativeCraft, serveWindow,
+  type CraftScene as Scene, type Lifetime, type Output, type Permit,
+} from "../test-support/native-craft-scene.js";
 
-const require = createRequire(import.meta.url);
-type FakeBot = ReturnType<typeof createFakeBot>["bot"];
-type Window = FakeBot["inventory"];
-type Permit = { readonly window: Window; readonly assertMayWrite: () => void };
-type Output = { readonly id: number; readonly count: number };
-interface Lifetime {
-  readonly abandoned: boolean; readonly table: Window | null;
-  write<T>(window: Window, invoke: (permit: Permit) => T): T;
-  openTable(activate: () => Promise<void>): Promise<Window>;
-  roundTrip(): Promise<boolean>;
-  taken(output: Output): void;
-  confirmStored(window: Window): Promise<void>;
-  finish(): Promise<void>; dispose(): void;
-}
-type LifetimeOptions = { signal?: AbortSignal; onCrafted?: (output: Output) => void };
-type LifetimeModule = { createCraftLifetime: (bot: FakeBot, options?: LifetimeOptions) => Lifetime };
-/** Native calls with the private arguments the patch adds. */
-type NativeCalls = {
-  craft(recipe: unknown, count: number, table: unknown, options?: LifetimeOptions): Promise<void>;
-  putSelectedItemRange(start: number, end: number, window: Window, slot: null, permit?: Permit): Promise<void>;
-  putAway(slot: number, permit?: Permit): Promise<void>;
-};
-
-const ABANDONED = /Crafting was abandoned \(cancelled or disconnected\): it sends no more inventory clicks/u;
-const CHEST = new Vec3(3, 64, 0);
-const OTHER_CHEST = new Vec3(3, 64, 1);
-const TABLE = new Vec3(3, 64, -1);
-/** The first hotbar slot of the player window: a click there waits out a recent dig for 500 ms. */
-const HOTBAR = 36;
-/** Longer than every wait a case can leave behind: the window-open and `putAway` waits are 20 s. */
-const PAST_OLD_DEADLINES_MS = 25_000;
 const PLANKS: Output = { id: 36, count: 4 };
 
-/** A bot between two chests and a crafting table, with two logs in the hotbar, native crafting and an installed clock. */
-function craftScene(ticksPerSecond: number) {
-  const clock = createFakeClock({ mode: "mocked", startMs: 100_000 });
-  const installed = clock.install();
-  const harness = createFakeBot({
-    clock, server: { ticksPerSecond }, position: new Vec3(1.5, 64, 0.5),
-    cells: { "3,64,0": "chest", "3,64,1": "chest", "3,64,-1": "crafting_table" },
-    slots: { [HOTBAR]: { name: "oak_log", count: 2 } },
-    containers: { "3,64,0": {}, "3,64,1": { dirt: 5 } },
-  });
-  const { bot } = harness;
-  // The fake installs Mineflayer's window plugins and watches the player window at the first window call: before the listener counts.
-  void bot.closeWindow(bot.inventory);
-  bot.loadPlugin(require("mineflayer/lib/plugins/craft.js"));
-  const sent: string[] = [];
-  const write = bot._client.write.bind(bot._client);
-  bot._client.write = (name: string, data: unknown) => {
-    if (name === "window_click" || name === "block_place") sent.push(name);
-    if (name === "close_window") sent.push(`close_window ${(data as { windowId: number }).windowId}`);
-    return write(name, data);
-  };
-  const open = (cell: Vec3) => clock.settle(bot.openContainer(bot.blockAt(cell)!), 5_000) as unknown as Promise<Window>;
-  const caller = new AbortController();
-  const receipts: Output[] = [];
-  /** A craft call's lifetime, under the scene's caller signal and receipt list. */
-  const lifetime = () => (require("mineflayer/lib/plugins/craft-lifetime.js") as LifetimeModule)
-    .createCraftLifetime(bot, { signal: caller.signal, onCrafted: (output) => void receipts.push(output) });
-  const emitters = [bot, bot._client, bot.inventory].map((emitter) => ({ emitter, added: listenersAddedSince(emitter) }));
-  /** No listener of an ended craft stays, and nothing more is sent once the clock is past every old deadline. */
-  const nothingLeft = async () => {
-    const written = sent.length;
-    await clock.advance(PAST_OLD_DEADLINES_MS, 500);
-    assert.equal(sent.length, written, "a packet was sent after the craft had ended");
-    for (const { emitter, added } of emitters) for (const event of emitter.eventNames()) assert.equal(added(String(event)), 0, `${String(event)} listeners differ from the scene's own`);
-    assert.equal(getEventListeners(caller.signal, "abort").length, 0, "an abort listener was left on the caller's signal");
-  };
-  return { ...harness, native: bot as unknown as NativeCalls, sent, open, caller, receipts, lifetime, nothingLeft, [Symbol.dispose]: () => installed[Symbol.dispose]() };
-}
-type Scene = ReturnType<typeof craftScene>;
+/** A lifetime's activate that uses `cell` at once, as `craft.js` does after its look. */
+const useBlock = (scene: Scene, cell: typeof TABLE) => async (send: (use: () => void) => void) =>
+  send(() => (scene.bot as unknown as { _sendBlockUse(block: unknown): void })._sendBlockUse(scene.bot.blockAt(cell)));
 
-/** Opens the chest through the lifetime, as a craft opens its table: the fake server answers the block use with a window. */
-const openAsTable = (scene: Scene, craft: Lifetime) => scene.clock.settle(craft.openTable(() => scene.bot.activateBlock(scene.bot.blockAt(CHEST)!)), 5_000);
-const failureOf = (operation: Promise<unknown>) => operation.then(() => "resolved", (error: Error) => String(error.message ?? error));
-const nativeCraft = ({ bot, native, caller }: Scene, name: string, table: Vec3 | null) =>
-  failureOf(native.craft(bot.recipesAll(bot.registry.itemsByName[name]!.id, null, table !== null)[0]!, 1, table === null ? undefined : bot.blockAt(table), { signal: caller.signal }));
+/** Opens a table through the lifetime, as a craft does: the use is sent, then `serveWindow` stands for the server's table. */
+function openAsTable(scene: Scene, craft: Lifetime) {
+  const opening = craft.openTable(useBlock(scene, TABLE));
+  serveWindow(scene, 40);
+  return scene.clock.settle(opening, 5_000);
+}
 
 /** What can end the wait for a table's window before it arrives. The server is stopped, so no window comes. */
 const OPEN_ENDINGS: readonly { name: string; end?: (scene: Scene) => unknown; activate?: () => Promise<void>; failure: RegExp }[] = [
@@ -142,7 +76,7 @@ for (const ticksPerSecond of [20, 10]) {
   test(`abandoned after its block use, the late window is nobody's: the next craft ends at once and a later window opens ${at}`, async () => {
     using scene = craftScene(ticksPerSecond);
     const craft = scene.lifetime();
-    const waiting = failureOf(craft.openTable(() => scene.bot.activateBlock(scene.bot.blockAt(CHEST)!)));
+    const waiting = failureOf(craft.openTable(useBlock(scene, CHEST)));
     await scene.clock.advance(0);
     scene.caller.abort();
     assert.match(await scene.clock.settle(waiting, 100), ABANDONED);

@@ -17,15 +17,95 @@ index f650743133708682ba69c0400c4dbc271be4db26..239b96a1ce89766296408b8b1981f532
    ) => Promise<void>
  
    writeBook: (
+diff --git a/lib/plugins/craft-late-table.js b/lib/plugins/craft-late-table.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..153ef8a890dbdb12bb0573f852766d23ff25f8b1
+--- /dev/null
++++ b/lib/plugins/craft-late-table.js
+@@ -0,0 +1,73 @@
++// The crafting table that opens after its craft stopped waiting for it, and the count of uses that says whether it may
++// still be closed. Without a watch it stays open and current, and nobody owns it (r52, 2026-11-29).
++module.exports = { isCraftTable, countWindowUses, watchLateTable }
++
++// World-age ticks past a use after which its window is no longer expected: two time packets (code-changes.md).
++const LATE_TABLE_AGE_TICKS = 40
++// ms the world age may stand still before the watch ends: the backstop for a stopped server.
++const CLOCK_STOPPED_MS = 20000
++
++const useReaders = new WeakMap()
++const watchQueues = new WeakMap()
++
++function isCraftTable (window) {
++  return String(window.type).startsWith('minecraft:crafting')
++}
++
++// Counts each written packet that may open a window: a block use or placement, an entity use that is no attack
++// (mouse 1). Installed at plugin load, under every later wrapper, so raw writes count too. Returns the count's reader.
++function countWindowUses (client) {
++  const known = useReaders.get(client)
++  if (known) return known
++  let count = 0
++  const write = client.write
++  client.write = function (name, data, ...rest) {
++    if (name === 'block_place' || (name === 'use_entity' && data.mouse !== 1)) count++
++    return write.call(this, name, data, ...rest)
++  }
++  const read = () => count
++  useReaders.set(client, read)
++  return read
++}
++
++function closeLateTable (bot, window) {
++  window.abandonedByCraft = true
++  // Inside windowOpen's emit, in the client's packet read: a throw here would stop that read.
++  try {
++    bot.closeWindow(window)?.catch(() => {})
++  } catch {}
++}
++
++// Watches for the table of the use written at count `sentAt` and world age `sentAge`. The server answers uses in order,
++// so a table answers the bot's oldest watch. That watch closes it only if no use was written since: after one, the
++// server may already hold that use's window, and the close could reach it.
++function watchLateTable (bot, uses, { sentAt, sentAge }) {
++  const queue = watchQueues.get(bot) ?? new Set()
++  watchQueues.set(bot, queue)
++  let age = bot.time.age
++  let stalled = setTimeout(end, CLOCK_STOPPED_MS)
++  const watch = { onOpen, onTime, end }
++  queue.add(watch)
++  bot.on('windowOpen', onOpen).on('time', onTime)
++  bot._client.on('end', end)
++
++  function end () {
++    clearTimeout(stalled)
++    queue.delete(watch)
++    bot.removeListener('windowOpen', onOpen).removeListener('time', onTime)
++    bot._client.removeListener('end', end)
++  }
++  function onTime () {
++    if (bot.time.age - sentAge >= LATE_TABLE_AGE_TICKS) return end()
++    if (bot.time.age === age) return
++    age = bot.time.age
++    clearTimeout(stalled)
++    stalled = setTimeout(end, CLOCK_STOPPED_MS)
++  }
++  function onOpen (window) {
++    if (!isCraftTable(window) || window.lateTableSeen || queue.values().next().value !== watch) return
++    window.lateTableSeen = true
++    end()
++    if (uses() === sentAt && window === bot.currentWindow) closeLateTable(bot, window)
++  }
++}
 diff --git a/lib/plugins/craft-lifetime.js b/lib/plugins/craft-lifetime.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..24b7355c47c54200f662def3470554c20a6c1d5d
+index 0000000000000000000000000000000000000000..585adb966c28409e222572e197fb589e694c32a1
 --- /dev/null
 +++ b/lib/plugins/craft-lifetime.js
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,164 @@
 +// One native craft call's lifetime: what it may still write, the table it opened and the receipts it owes.
 +// Not a plugin: craft.js makes one record per call, so overlapping calls share no table and no round-trip state.
 +const { onceWithCleanup } = require('../promise_utils')
++const { countWindowUses, isCraftTable, watchLateTable } = require('./craft-late-table')
 +
 +module.exports = { createCraftLifetime }
 +
@@ -40,6 +120,8 @@ index 0000000000000000000000000000000000000000..24b7355c47c54200f662def3470554c2
 +function createCraftLifetime (bot, { signal, onCrafted } = {}) {
 +  const abandonment = new AbortController()
 +  const unconfirmed = []
++  const uses = countWindowUses(bot._client)
++  let connectionEnded = false
 +  let table = null
 +  // One click can be answered by several packets, each with a new stateId (Paper: nine within 3 ms after one
 +  // click). The next click is written with the last stateId received (inventory.js window_click); a server that is
@@ -88,21 +170,31 @@ index 0000000000000000000000000000000000000000..24b7355c47c54200f662def3470554c2
 +    return () => abandonment.signal.removeEventListener('abort', listener)
 +  }
 +
-+  // `activate(assertMayUse)` looks at the table, asks `assertMayUse`, then uses it. The window wait ends on abandonment,
-+  // any window close or its bound; the permit to use dies with it, and a window that opens later is not adopted.
++  // `activate(send)` looks, then calls `send(use)`. A used table the ended wait never took goes to the late-table watch, with no await.
 +  async function openTable (activate) {
 +    assertPermitted()
 +    const waiting = new AbortController()
-+    const onClose = () => waiting.abort(new Error('A window closed while crafting waited for its table to open; craft again'))
-+    bot.once('windowClose', onClose)
++    let sent = null
++    const watchUntaken = () => { if (sent && !sent.taken && !connectionEnded) watchLateTable(bot, uses, sent) }
++    const onClose = closed => { // null for a server close with no window open; a throw here stops the client's packet read
++      if (!closed?.abandonedByCraft) waiting.abort(new Error('A window closed while crafting waited for its table to open; craft again'))
++    }
++    const send = use => {
++      assertPermitted(); waiting.signal.throwIfAborted()
++      use()
++      sent = { sentAt: uses(), sentAge: bot.time.age }
++      if (waiting.signal.aborted) watchUntaken() // abandoned while `use` was writing it
++    }
++    const isOwnTable = window => sent !== null && isCraftTable(window) && (sent.taken = true)
++    waiting.signal.addEventListener('abort', watchUntaken)
++    bot.on('windowClose', onClose)
 +    const removeAbandon = onAbandon(() => waiting.abort(abandonment.signal.reason))
-+    const assertMayUse = () => { assertPermitted(); waiting.signal.throwIfAborted() }
 +    try {
-+      const opened = onceWithCleanup(bot, 'windowOpen', { timeout: TABLE_OPEN_TIMEOUT, signal: waiting.signal })
-+      activate(assertMayUse).catch(error => waiting.abort(error))
++      const opened = onceWithCleanup(bot, 'windowOpen', { timeout: TABLE_OPEN_TIMEOUT, signal: waiting.signal, checkCondition: isOwnTable })
++      activate(send).catch(error => waiting.abort(error))
 +      const [window] = await opened
-+      assertPermitted()
 +      table = window
++      assertPermitted()
 +      return window
 +    } finally {
 +      waiting.abort()
@@ -156,14 +248,16 @@ index 0000000000000000000000000000000000000000..24b7355c47c54200f662def3470554c2
 +    await closeTable()
 +  }
 +
++  const endConnection = () => { connectionEnded = true; abandon() }
++
 +  function dispose () {
 +    signal?.removeEventListener('abort', abandon)
-+    bot._client.removeListener('end', abandon)
++    bot._client.removeListener('end', endConnection)
 +    closeTableQuietly()
 +  }
 +
 +  signal?.addEventListener('abort', abandon, { once: true })
-+  bot._client.on('end', abandon)
++  bot._client.on('end', endConnection)
 +  if (signal?.aborted) abandon()
 +
 +  return {
@@ -173,13 +267,14 @@ index 0000000000000000000000000000000000000000..24b7355c47c54200f662def3470554c2
 +  }
 +}
 diff --git a/lib/plugins/craft.js b/lib/plugins/craft.js
-index f09298c0d3a6366889b30ea60a4f87caffc50fda..aee9733a6c30ba07d494de2bb49a29c2433c64ae 100644
+index f09298c0d3a6366889b30ea60a4f87caffc50fda..91ab33345b276ed4a8e93c83ceb4a30ab46eba86 100644
 --- a/lib/plugins/craft.js
 +++ b/lib/plugins/craft.js
-@@ -1,52 +1,52 @@
+@@ -1,52 +1,50 @@
  const assert = require('assert')
 -const { once } = require('../promise_utils')
 +const { createCraftLifetime } = require('./craft-lifetime')
++const { countWindowUses } = require('./craft-late-table')
  
  module.exports = inject
  
@@ -187,6 +282,7 @@ index f09298c0d3a6366889b30ea60a4f87caffc50fda..aee9733a6c30ba07d494de2bb49a29c2
 +const CRAFTING_RESULT_TIMEOUT = 5000
 +
  function inject (bot) {
++  countWindowUses(bot._client) // at plugin load, under every later write wrapper
    const Item = require('prismarine-item')(bot.registry)
    const Recipe = require('prismarine-recipe')(bot.registry).Recipe
 -  let windowCraftingTable
@@ -230,10 +326,9 @@ index f09298c0d3a6366889b30ea60a4f87caffc50fda..aee9733a6c30ba07d494de2bb49a29c2
  
 -  async function craftOnce (recipe, craftingTable) {
 +  // activateBlock split after its own look, so a craft that ended while looking never sends the use packet.
-+  async function useTable (block, assertMayUse) {
++  async function useTable (block, send) {
 +    await bot.lookAt(block.position.offset(0.5, 0.5, 0.5), false)
-+    assertMayUse()
-+    bot._sendBlockUse(block)
++    send(() => bot._sendBlockUse(block))
 +  }
 +
 +  async function craftOnce (recipe, craftingTable, lifetime) {
@@ -245,16 +340,14 @@ index f09298c0d3a6366889b30ea60a4f87caffc50fda..aee9733a6c30ba07d494de2bb49a29c2
 -      }
 -      if (!windowCraftingTable.type.startsWith('minecraft:crafting')) {
 -        throw new Error('crafting: non craftingTable used as craftingTable: ' + windowCraftingTable.type)
-+      const table = lifetime.table ?? await lifetime.openTable(assertMayUse => useTable(craftingTable, assertMayUse))
-+      if (!table.type.startsWith('minecraft:crafting')) {
-+        throw new Error('crafting: non craftingTable used as craftingTable: ' + table.type)
-       }
+-      }
 -      await startClicking(windowCraftingTable, 3, 3)
++      const table = lifetime.table ?? await lifetime.openTable(send => useTable(craftingTable, send))
 +      await startClicking(table, 3, 3)
      } else {
        await startClicking(bot.inventory, 2, 2)
      }
-@@ -99,9 +99,9 @@ function inject (bot) {
+@@ -99,9 +97,9 @@ function inject (bot) {
            const sourceItem = window.findInventoryItem(ingredient.id, ingredient.metadata)
            if (!sourceItem) throw new Error('missing ingredient')
            if (originalSourceSlot == null) originalSourceSlot = sourceItem.slot
@@ -266,7 +359,7 @@ index f09298c0d3a6366889b30ea60a4f87caffc50fda..aee9733a6c30ba07d494de2bb49a29c2
          await nextShapeClick()
        }
  
-@@ -115,9 +115,9 @@ function inject (bot) {
+@@ -115,9 +113,9 @@ function inject (bot) {
            const sourceItem = window.findInventoryItem(ingredient.id, ingredient.metadata)
            if (!sourceItem) throw new Error('missing ingredient')
            if (originalSourceSlot == null) originalSourceSlot = sourceItem.slot
@@ -278,7 +371,7 @@ index f09298c0d3a6366889b30ea60a4f87caffc50fda..aee9733a6c30ba07d494de2bb49a29c2
          if (++ingredientIndex < recipe.ingredients.length) {
            await nextIngredientsClick()
          } else {
-@@ -125,15 +125,55 @@ function inject (bot) {
+@@ -125,15 +123,55 @@ function inject (bot) {
          }
        }
  
@@ -337,7 +430,7 @@ index f09298c0d3a6366889b30ea60a4f87caffc50fda..aee9733a6c30ba07d494de2bb49a29c2
          const result = window.slots[0]
          assert.ok(result && result.type === recipe.result.id && result.count === recipe.result.count,
            'Server did not supply the expected crafting result')
-@@ -156,10 +196,22 @@ function inject (bot) {
+@@ -156,10 +194,22 @@ function inject (bot) {
          }
          // Taking the output also consumes its grid. Predict both in the same
          // click, before sending changedSlots, rather than correcting it later.
