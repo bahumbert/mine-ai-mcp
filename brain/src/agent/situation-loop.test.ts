@@ -691,7 +691,8 @@ for (const [where, change] of UNSAFE) test(`an answer ${where} waits for a fresh
   } finally { await h.stop(); }
 });
 
-for (const skill of ["eat", "equip", "equip best", "sleep", "dig_shelter"] as const) test(`an answer during ${skill} lets the step finish, even before sleeping metadata arrives`, async () => {
+// `sleep` is not here: a chosen step ends it (a7 Design C), tested in sleep-stop.test.ts.
+for (const skill of ["eat", "equip", "equip best", "dig_shelter"] as const) test(`an answer during ${skill} lets the step finish, even before sleeping metadata arrives`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const h = setup(clock);

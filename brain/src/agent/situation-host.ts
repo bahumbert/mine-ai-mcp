@@ -276,7 +276,11 @@ export class SituationDecisions implements SituationHost {
       const snapshot = await this.host.options.runtime.status();
       if (!this.ownsStop(stop)) { this.stops.delete(stop); return; }
       const traits = SKILL_TRAITS[stop.work.running!.step.skill];
-      if (stop.situation.situation?.canStart?.(snapshot) === false || !restsOnLand(snapshot) || snapshot.clock?.sleeping === true || traits.finishesInPlace === true) return;
+      // A step another event's answer chose ends a sleep (a7 Design C); the sleep's own event (`day came`) never cuts it.
+      const chosenOver = traits.endsForChoice === true && stop.situation !== stop.work;
+      if (stop.situation.situation?.canStart?.(snapshot) === false) return;
+      if (snapshot.clock?.sleeping === true ? !chosenOver : !restsOnLand(snapshot)) return;
+      if (traits.finishesInPlace === true && !chosenOver) return;
       if (stop.situation.situation?.info.kind === "bedtime" && stop.work.running?.step.skill === "dig_shelter") { stop.work.running.requestShelterExit?.(true); return; }
       if (traits.answersNight === true) return;
       this.stops.delete(stop);
