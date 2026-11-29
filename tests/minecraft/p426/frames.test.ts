@@ -37,7 +37,8 @@ for (const file of files) for (const rate of [20, 10]) for (const exit of file =
     const clock = createFakeClock({ mode: "mocked" });
     const actor = shifted.scenario.players[0]!;
     assert.ok(Array.isArray(actor.pos));
-    const h = createFakeBot({ clock, username: actor.name, health: 6, food: 4,
+    const food = offset.x === 0 ? 3 : 4;
+    const h = createFakeBot({ clock, username: actor.name, health: 6, food,
       position: new Vec3(...actor.pos), groundY: actor.pos[1] - 1, server: { ticksPerSecond: rate } });
     const { bot } = h;
     const baseline = (["death", "messagestr", "blockUpdate"] as const).map(event => bot.listenerCount(event));
@@ -109,6 +110,7 @@ for (const file of files) for (const rate of [20, 10]) for (const exit of file =
     }
     const completion = await pending;
     const detail = JSON.parse(completion.detail!);
+    assert.equal(detail.food, food);
     assert.equal(detail.horizon.died, false); assert.equal(detail.lateDeath, exit === "death");
     if (p.mode === "arm") assert.equal(detail.horizon.tick - detail.admission, 600);
     assert.equal(cancelled, exit === "pending" ? 1 : 0); assert.deepEqual((["death", "messagestr", "blockUpdate"] as const).map(event => bot.listenerCount(event)), baseline);

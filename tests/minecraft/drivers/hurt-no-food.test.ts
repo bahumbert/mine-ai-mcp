@@ -81,9 +81,9 @@ test("captured pending knock belongs to its exact request and takeover interval"
     receipt: { ...e.receipt, evidence: { outcome: { response: "evade", outcome: "capability_limit", elapsedTicks: 300, knocks: 0 } } } }), trace, "evade"), "red");
 });
 test("death, abort and throwing cleanup settle the order and retire trial resources", async () => {
-  for (const rate of [20, 10]) for (const end of ["death", "abort", "cleanup_error", "no_trace", "busy_trace"]) {
+  for (const rate of [20, 10]) for (const end of ["death", "abort", "cleanup_error", "no_trace", "busy_trace"]) for (const food of end === "death" ? [1, 3, 4] : [4]) {
     const clock = createFakeClock({ mode: "mocked" });
-    const { bot, server } = createFakeBot({ clock, health: 6, food: 4, server: { ticksPerSecond: rate } });
+    const { bot, server } = createFakeBot({ clock, health: 6, food, server: { ticksPerSecond: rate } });
     using _timers = clock.install();
     const controller = new AbortController(), policy = new SurvivalPolicyState(bot, clock.now);
     const baseline = (["death", "messagestr", "blockUpdate"] as const).map(event => bot.listenerCount(event));
@@ -111,10 +111,18 @@ test("death, abort and throwing cleanup settle the order and retire trial resour
     const pending = clock.settle(run(context), 250_000, 1000);
     if (end !== "death") await assert.rejects(pending, end === "abort" ? /trial cancelled/ : end === "cleanup_error" ? /cleanup failed/
       : end === "no_trace" ? /P4-26 trace seam absent: run .agent\/scripts\/scenario\/p426-preflight.sh/ : /body ownership did not settle after threat cleanup/);
-    else assert.equal(JSON.parse((await pending).detail!).horizon.died, true);
+    else { const detail = JSON.parse((await pending).detail!); assert.equal(detail.horizon.died, true); assert.equal(detail.food, food); }
     assert.equal(cancelled, 1); assert.equal(subscribed, 0); assert.equal(globalThis.__p426Trace, originalTrace);
     assert.deepEqual((["death", "messagestr", "blockUpdate"] as const).map(event => bot.listenerCount(event)), baseline);
     const settled = sends; await clock.advance(250_000, 1000); assert.equal(sends, settled);
+  }
+});
+test("preparation refuses food outside 1-4 before starting a trial", async () => {
+  for (const food of [0, 5]) {
+    const { bot } = createFakeBot({ health: 6, food });
+    const scenario = scenarioDefinitionSchema.parse({ params: input, players: [{ name: "Actor" }], goal: { kind: "completion", who: "Actor" } });
+    const context = scenarioTestContext({ bot, scenario, call: async () => { throw new Error("trial started"); } });
+    await assert.rejects(run(context), new RegExp(`P4-26 requires health 6 and food 1-4 \\(got \\[6, ${food}\\]\\)`));
   }
 });
 test("strict trial params translate each coordinate once and reject invalid contracts", () => {

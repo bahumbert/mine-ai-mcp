@@ -82,7 +82,8 @@ async function witnessHold(context: ScenarioContext, p: TrialParams, tag: string
 async function prepareTrial(context: ScenarioContext) {
   const p = trialParams(context.arena).parse(context.scenario.params);
   const { bot } = context;
-  assert.deepEqual([bot.health, bot.food], [6, 4], "P4-26 requires its declared wound and hunger");
+  const food = bot.food;
+  assert.ok(bot.health === 6 && food >= 1 && food <= 4, `P4-26 requires health 6 and food 1-4 (got [${bot.health}, ${food}])`);
   assert.ok(bot.inventory.items().every(item => !bot.registry.foodsByName[item.name]), "P4-26 actor carries food");
   const before = await context.call("view_status", {});
   assert.ok(before.survivalPolicy?.revision, "policy revision unavailable");
@@ -93,7 +94,7 @@ async function prepareTrial(context: ScenarioContext) {
   assert.equal(policy.result.status, "succeeded");
   const stored = (await context.call("view_status", {})).survivalPolicy;
   for (const [key, value] of Object.entries(combat)) assert.equal(Reflect.get(stored!.effective.combat, key), value);
-  return { p, bot, stored: stored! };
+  return { p, bot, food, stored: stored! };
 }
 /** Authoritative arrival, including its answer, must fit the same successor budget. */
 async function observeSuccessor(context: ScenarioContext, p: TrialParams, active: ReturnType<typeof navigate>, began: number) {
@@ -106,7 +107,7 @@ async function observeSuccessor(context: ScenarioContext, p: TrialParams, active
 }
 /** Collect first, clean lane threats, then prove a separate foreground request. */
 export async function run(context: ScenarioContext): Promise<ClientCompletion> {
-  const { p, bot, stored } = await prepareTrial(context);
+  const { p, bot, food, stored } = await prepareTrial(context);
   await using life = new AsyncDisposableStack();
   const events: TrialEvent[] = [];
   const trace: TraceEvent[] = [];
@@ -177,7 +178,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   }
   const responseProof = p.mode === "knock" ? qualifyKnock(events, trace, p.hide_policy === "never" ? "evade" : "hide")
     : p.mode === "arm" ? qualifyArm(events, stored!.effective.combat) : p.mode === "second_flight" ? qualifySecondFlight(events) : qualifyHold(events, p, hold);
-  return { status: "succeeded", detail: JSON.stringify({ mode: p.mode, arm: `${p.mobs[0]!.type}/${p.hide_policy}`,
+  return { status: "succeeded", detail: JSON.stringify({ mode: p.mode, food, arm: `${p.mobs[0]!.type}/${p.hide_policy}`,
     policy: stored, admission, horizon, foreground, successor, events, trace, hold, lateDeath, responseProof,
     outcomes: events.filter(e => e.receipt.source === "hostile_reflex" && e.receipt.kind === "outcome").map(e => ({ ...trialOutcome(e.receipt), tick: e.worldAge, inWindow: e.ordinal <= horizon.ordinal })),
     proof: responseProof === "green" && (!successor?.arrived || lateDeath) ? "not_counted" : responseProof }) };
