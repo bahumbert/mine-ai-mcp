@@ -132,18 +132,18 @@ const bed: CaringFinder = (facts) => {
   return [{ kind: "bed", urgency: URGENCY.home, basic: false, text: `you carry no bed${location}` }];
 };
 
-/** Finders in tie-break order. */
 /** Suggest the runtime's next tool tier once the bot has a home. */
 const toolUpgrade: CaringFinder = ({ snapshot, ownHome }) => {
   const upgrade = snapshot.toolUpgrade;
   if (!ownHome || !upgrade) return [];
   const next = `a ${upgrade.next} (from ${upgrade.ingredients.join(", ")})`;
   const text = upgrade.tier === "lags" ? `your ${upgrade.item} lags your other tools: ${next} would be better`
-    : upgrade.tier === "same" ? `your tools share a tier: ${next} harvests ${upgrade.harvestGain} more kinds of blocks than your ${upgrade.item}`
+    : upgrade.tier === "same" && upgrade.harvestGain > 0 ? `your tools share a tier: ${next} harvests ${upgrade.harvestGain} more kinds of blocks than your ${upgrade.item}`
     : `${next} would improve your ${upgrade.item}`;
   return [{ kind: "tool_upgrade", urgency: URGENCY.toolUpgrade, basic: false, item: upgrade.next, text }];
 };
 
+/** Finders in tie-break order. */
 export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, home, bed];
 
 /** Find all needs in tie-break order. */

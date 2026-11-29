@@ -19,13 +19,15 @@ test("tool upgrades require a home and describe each tier", () => {
   const base = facts({ ...snapshotWith([{ name: "stone_pickaxe", count: 1, families: ["pickaxe"] }]), toolUpgrade: { ...upgrade, tier: "unknown" } });
   assert.deepEqual(need(base, "tool_upgrade"), []);
   assert.deepEqual(need({ ...facts(), ownHome: true }, "tool_upgrade"), []);
-  for (const [tier, text] of [
-    ["lags", "your stone_pickaxe lags your other tools: a iron_pickaxe (from iron_ingot, stick) would be better"],
-    ["same", "your tools share a tier: a iron_pickaxe (from iron_ingot, stick) harvests 12 more kinds of blocks than your stone_pickaxe"],
-    ["unknown", "a iron_pickaxe (from iron_ingot, stick) would improve your stone_pickaxe"],
+  // A same tier with no harvest gain drops the harvest clause (the unknown wording).
+  for (const [tier, harvestGain, text] of [
+    ["lags", 12, "your stone_pickaxe lags your other tools: a iron_pickaxe (from iron_ingot, stick) would be better"],
+    ["same", 12, "your tools share a tier: a iron_pickaxe (from iron_ingot, stick) harvests 12 more kinds of blocks than your stone_pickaxe"],
+    ["same", 0, "a iron_pickaxe (from iron_ingot, stick) would improve your stone_pickaxe"],
+    ["unknown", 12, "a iron_pickaxe (from iron_ingot, stick) would improve your stone_pickaxe"],
   ] as const) {
     const inventory = [...base.snapshot.inventory, ...(tier === "unknown" ? [] : [{ name: tier === "same" ? "stone_axe" : "iron_axe", count: 1, families: ["axe"] }])];
-    assert.deepEqual(need({ ...base, ownHome: true, snapshot: { ...base.snapshot, inventory, toolUpgrade: { ...upgrade, tier } } }, "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.55, basic: false, item: "iron_pickaxe", text }]);
+    assert.deepEqual(need({ ...base, ownHome: true, snapshot: { ...base.snapshot, inventory, toolUpgrade: { ...upgrade, tier, harvestGain } } }, "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.55, basic: false, item: "iron_pickaxe", text }]);
   }
   for (const material of ["cobblestone", "cobbled_deepslate"]) {
     const toolUpgrade = { class: "pickaxe", item: "wooden_pickaxe", next: "stone_pickaxe", ingredients: [material, "stick"], harvestGain: 75, tier: "unknown" as const };
