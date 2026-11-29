@@ -235,3 +235,188 @@ diff --git a/lib/plugins/digging.js b/lib/plugins/digging.js
      await diggingTask.promise
    }
  
+diff --git a/lib/plugins/inventory.js b/lib/plugins/inventory.js
+--- a/lib/plugins/inventory.js
++++ b/lib/plugins/inventory.js
+@@ -1,7 +1,7 @@
+ const assert = require('assert')
+ const { nextInteractionSequence } = require('../interaction_sequence')
+ const { Vec3 } = require('vec3')
+-const { once, sleep, createDoneTask, createTask, withTimeout } = require('../promise_utils')
++const { once, onceWithCleanup, sleep, createDoneTask, createTask, withTimeout } = require('../promise_utils')
+ const { toNotchianYaw, toNotchianPitch } = require('../conversions')
+ 
+ module.exports = inject
+@@ -15,6 +15,8 @@
+ const CONSUME_TIMEOUT = 2500
+ // milliseconds to wait for the server to respond to a window click transaction
+ const WINDOW_TIMEOUT = 5000
++// milliseconds putAway waits for its slot to change (promise_utils once's default)
++const PUT_AWAY_TIMEOUT = 20000
+ 
+ const ALWAYS_CONSUMABLES = [
+   'potion',
+@@ -171,35 +173,48 @@
+     bot.usingHeldItem = false
+   }
+ 
++  // A caller that keeps a window across awaits (storage, transfer, putAway) may write only while its clicks still go
++  // to that window: clickWindow clicks bot.currentWindow || bot.inventory, so after a close or a replacement the old
++  // window's cursor never changes and storage spun in microtasks on the successor (r52, 2026-11-29).
++  function assertWindowActive (window) {
++    if (window !== (bot.currentWindow || bot.inventory)) throw new Error('Inventory window is no longer active')
++  }
++
++  function clickInWindow (window, slot, mouseButton, mode) {
++    return clickWindow(slot, mouseButton, mode, undefined, 1, window)
++  }
++
+   async function putSelectedItemRange (start, end, window, slot) {
+     // put the selected item back indow the slot range in window
+ 
+     // try to put it in an item that already exists and just increase
+     // the count.
+ 
++    assertWindowActive(window)
++
+     while (window.selectedItem) {
+       const item = window.findItemRange(start, end, window.selectedItem.type, window.selectedItem.metadata, true, window.selectedItem.nbt)
+ 
+       if (item && item.stackSize !== item.count) { // something to join with
+-        await clickWindow(item.slot, 0, 0)
++        await clickInWindow(window, item.slot, 0, 0)
+       } else { // nothing to join with
+         const emptySlot = window.firstEmptySlotRange(start, end)
+         if (emptySlot === null) { // no room left
+           if (slot === null) { // no room => drop it
+             await tossLeftover()
+           } else { // if there is still some leftover and slot is not null, click slot
+-            await clickWindow(slot, 0, 0)
++            await clickInWindow(window, slot, 0, 0)
+             await tossLeftover()
+           }
+         } else {
+-          await clickWindow(emptySlot, 0, 0)
++          await clickInWindow(window, emptySlot, 0, 0)
+         }
+       }
+     }
+ 
+     async function tossLeftover () {
+       if (window.selectedItem) {
+-        await clickWindow(-999, 0, 0)
++        await clickInWindow(window, -999, 0, 0)
+       }
+     }
+   }
+@@ -303,6 +318,7 @@
+     await transferOne()
+ 
+     async function transferOne () {
++      assertWindowActive(window)
+       if (count === 0) {
+         await putSelectedItemRange(sourceStart, sourceEnd, window, firstSourceSlot)
+         return
+@@ -317,11 +333,12 @@
+         if (!sourceItem) throw new Error(`Can't find ${mcDataEntry.name} in slots [${sourceStart} - ${sourceEnd}], (item id: ${itemType})`)
+         if (firstSourceSlot === null) firstSourceSlot = sourceItem.slot
+         // number of item that can be moved from that slot
+-        await clickWindow(sourceItem.slot, 0, 0)
++        await clickInWindow(window, sourceItem.slot, 0, 0)
+       }
+       await clickDest()
+ 
+       async function clickDest () {
++        assertWindowActive(window)
+         assert.notStrictEqual(window.selectedItem.type, null)
+         assert.notStrictEqual(window.selectedItem.metadata, null)
+         let destItem
+@@ -350,23 +367,23 @@
+         // if the number of item the left click moves is less than the number of item we want to move
+         // several at the same time (left click)
+         if (movedItems <= count) {
+-          await clickWindow(destSlot, 0, 0)
++          await clickInWindow(window, destSlot, 0, 0)
+           // update the number of item we want to move (count)
+           count -= movedItems
+           await transferOne()
+         } else if (destSlot !== -999 && half <= target && 3 + target - half < count) {
+           // A right click on a stack with an empty cursor takes the larger half.
+-          await clickWindow(destSlot, 0, 0)
++          await clickInWindow(window, destSlot, 0, 0)
+           if (window.selectedItem) await putSelectedItemRange(sourceStart, sourceEnd, window, firstSourceSlot)
+-          await clickWindow(destSlot, 1, 0)
++          await clickInWindow(window, destSlot, 1, 0)
+           for (let missing = target - half; missing > 0; missing--) {
+-            await clickWindow(destSlot, 1, 0)
++            await clickInWindow(window, destSlot, 1, 0)
+           }
+           count = 0
+           await transferOne()
+         } else {
+           // one by one (right click)
+-          await clickWindow(destSlot, 1, 0)
++          await clickInWindow(window, destSlot, 1, 0)
+           count -= 1
+           await transferOne()
+         }
+@@ -600,7 +617,7 @@
+     return changedSlots
+   }
+ 
+-  async function clickWindow (slot, mouseButton, mode, craftingSlots, resultUpdates = 1) {
++  async function clickWindow (slot, mouseButton, mode, craftingSlots, resultUpdates = 1, ownerWindow = null) {
+     // if you click on the quick bar and have dug recently,
+     // wait a bit
+     if (slot >= bot.QUICK_BAR_START && bot.lastDigTime != null) {
+@@ -609,6 +626,8 @@
+         await sleep(DIG_CLICK_TIMEOUT - timeSinceLastDig)
+       }
+     }
++    // After the wait above: nothing awaits between this check and the write.
++    if (ownerWindow) assertWindowActive(ownerWindow)
+     const window = bot.currentWindow || bot.inventory
+ 
+     assert.ok(mode >= 0 && mode <= 6)
+@@ -728,21 +747,27 @@
+ 
+   async function putAway (slot) {
+     const window = bot.currentWindow || bot.inventory
+-    const promisePutAway = once(window, `updateSlot:${slot}`)
+-    const start = window.inventoryStart
+-    const end = window.inventoryEnd
+-    const item = window.slots[slot]
+-    // A shift click on a result slot repeats the craft or trade while the
+-    // inputs cover it, and does nothing when the inventory has no room.
+-    const resultSlot = slot === window.craftingResultSlot || (window.type === 'minecraft:merchant' && slot === 2)
+-    const room = item && (window.findItemRange(start, end, item.type, item.metadata, true, item.nbt) || window.firstEmptySlotRange(start, end) !== null)
+-    if (room && !resultSlot) {
+-      await clickWindow(slot, 0, 1)
+-    } else {
+-      await clickWindow(slot, 0, 0)
+-      await putSelectedItemRange(start, end, window, null)
++    // A click refused because the window changed ends the slot wait with it, so no listener stays on the old window.
++    const done = new AbortController()
++    const promisePutAway = onceWithCleanup(window, `updateSlot:${slot}`, { timeout: PUT_AWAY_TIMEOUT, signal: done.signal })
++    try {
++      const start = window.inventoryStart
++      const end = window.inventoryEnd
++      const item = window.slots[slot]
++      // A shift click on a result slot repeats the craft or trade while the
++      // inputs cover it, and does nothing when the inventory has no room.
++      const resultSlot = slot === window.craftingResultSlot || (window.type === 'minecraft:merchant' && slot === 2)
++      const room = item && (window.findItemRange(start, end, item.type, item.metadata, true, item.nbt) || window.firstEmptySlotRange(start, end) !== null)
++      if (room && !resultSlot) {
++        await clickInWindow(window, slot, 0, 1)
++      } else {
++        await clickInWindow(window, slot, 0, 0)
++        await putSelectedItemRange(start, end, window, null)
++      }
++      await promisePutAway
++    } finally {
++      done.abort()
+     }
+-    await promisePutAway
+   }
+ 
+   async function moveSlotItem (sourceSlot, destSlot) {
