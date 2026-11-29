@@ -15,6 +15,8 @@ import { siteBreakRequest } from "../../actions/build-structure/build-structure.
 import { parseBuildStructureRequest } from "../../actions/build-structure/contract.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
 import { rememberSealedPit } from "../../world/sealed-pits.js";
+import { setNavigationPolicyProvider } from "../../survival/state/navigation-policy.js";
+import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
 
 /** Air around the origin: no liquid beside any cell these tests break. */
 const world = flatWorld();
@@ -115,6 +117,12 @@ test("the scaffold is whatever the inventory holds when it is read, and names th
   emptySlot(38);
   assert.equal(policy.scaffold, null);
   assert.equal(policy.allowPlacing, true);
+});
+
+test("scaffolding skips falling red sand for the next policy block", () => {
+  const bot = botCarrying({ red_sand: 8, dirt: 8 });
+  setNavigationPolicyProvider(bot, () => ({ ...DEFAULT_NAVIGATION_POLICY, scaffold_blocks: ["red_sand", "dirt"] }));
+  assert.equal(createMovements(bot).scaffold?.itemType, bot.registry.itemsByName.dirt!.id);
 });
 
 test("prices a walking route's terrain damage well above a tie-break", () => {

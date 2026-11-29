@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { type FakeHarness, createFakeBot } from "../../test-support/fake-bot/index.js";
+import classes from "../../world/data/block-classes/1.21.4.json" with { type: "json" };
 
 const { bot: registryBot } = createFakeBot();
 const registry = registryBot.registry;
@@ -36,6 +37,13 @@ const realBlock = (name: string, properties?: Record<string, string | number | b
   properties === undefined
     ? Block.fromStateId(registry.blocksByName[name]!.defaultState!, 0)
     : Block.fromProperties(registry.blocksByName[name]!.id, properties as Record<string, string | number>, 0);
+
+test("default-state falling traits match the measured class, including blocks that break", () => {
+  const falling = Object.keys(registry.blocksByName).filter((name) => observeMineflayerBlock(realBlock(name)).traits.falling).sort();
+  assert.deepEqual(falling, classes.falling);
+  for (const name of ["red_sand", "suspicious_sand"]) assert.equal(observeMineflayerBlock(realBlock(name)).traits.falling, true, name);
+  for (const name of ["dirt", "white_concrete"]) assert.equal(observeMineflayerBlock(realBlock(name)).traits.falling, false, name);
+});
 
 test("both growing and terminal Nether vine blocks are climbable", () => {
   for (const name of ["weeping_vines", "weeping_vines_plant", "twisting_vines", "twisting_vines_plant"]) {

@@ -9,7 +9,7 @@
  * `blockUpdate`, and dropped when its column loads or unloads.
  * `observeMineflayerBlock` reduces a state to its collision boxes and the
  * handful of traits planning cares about, once per state id, and is the only
- * place those traits are derived from block names.
+ * place those traits are derived. Climbability, contact damage, interaction and a few individual traits still use names.
  */
 import type { Bot } from "mineflayer";
 import prismarineBlock from "prismarine-block";
@@ -27,6 +27,7 @@ import {
 import { holdsWater } from "../world/deep-water.js";
 import { isWater } from "../world/block-geometry.js";
 import { inAnyVersionTag } from "../../world/block-tags.js";
+import { isFallingBlock } from "../../world/block-classes.js";
 
 /** Block tags the traits below read (the game's own groupings, spec D3 of 2026-11-28-block-classes-from-game-data). */
 const BEDS_TAG = "beds";
@@ -136,7 +137,7 @@ function traits(block: MineflayerBlock): BlockTraits {
     open: openable && properties.open === true,
     activationGroup: openable ? block.name : null,
     upperHalf: properties.half === "upper",
-    falling: block.name === "sand" || block.name === "gravel" || block.name.endsWith("concrete_powder"),
+    falling: isFallingBlock(block.name),
     yielding: block.name === "big_dripleaf",
     damaging: DAMAGING.has(block.name) || liquid === "lava",
     entangling: block.name === "cobweb",
