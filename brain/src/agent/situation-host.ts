@@ -391,6 +391,6 @@ export class SituationDecisions implements SituationHost {
 
   /** Journal exact menu forms beside evidence without adding another opportunity on later calls. */
   private journalEvidence(info: SituationInfo, view: SituationView) {
-    return { ...this.evidence.get(info), offeredForms: view.options.map(({ form }) => form) };
+    return { ...this.evidence.get(info), offeredForms: view.options.map(({ form }) => form), home: view.home };
   }
 }

@@ -103,7 +103,7 @@ test("draw-off cannot hide sleep or respawn choices, and unusable homes do not s
     }
     const noGo = view({ caution, skills: ["dig_shelter"], places: [house("Home", 25)] });
     const otherDimension = view({ caution, snapshot: snapshot({ dimension: "the_nether" }), places: [house("Home", 25)] });
-    for (const v of [noGo, otherDimension]) { assert.equal(hasOption(v, "go home"), false); assert.equal(hasOption(v, "dig an emergency shelter here"), playSafe); }
+    for (const v of [noGo, otherDimension]) { assert.equal(hasOption(v, "go home"), false); assert.equal(hasOption(v, "dig an emergency shelter here"), playSafe); assert.equal(v.home, null); }
   }
 });
 
@@ -125,6 +125,8 @@ test("a home exactly at the close limit is close, one block more is far", () => 
   assert.deepEqual(pastLimit.options.map((o) => o.label), ["go back to your own goals", "go home", "dig an emergency shelter here"]);
   assert.deepEqual(pastLimit.hidden, []);
   assert.equal(pastLimit.caution, undefined, "external legacy fixture has no risk evidence");
+  assert.deepEqual(view({ places: [house("Home", 114.4)], boldness: "cautious", snapshot: cautiousGear(0.3) }).home, { distance: 114, closeLimit: 114, class: "close" });
+  assert.deepEqual(view({ places: [house("Home", 114.5)], boldness: "cautious", snapshot: cautiousGear(0.3) }).home, { distance: 115, closeLimit: 114, class: "far" });
 });
 
 test("a home 150 blocks away is close only for a bold bot with gear, so only it loses its dug shelter", () => {
@@ -198,6 +200,7 @@ test("home offered at the door, its distance in the facts", () => {
 
 test("no own house: the fact says so, no home option", () => {
   const v = view({ places: [] });
+  assert.equal(v.home, null);
   assert.ok(fact(v, "you know no home of yours"));
   assert.equal(hasOption(v, "go home"), false);
 });

@@ -34,6 +34,7 @@ export interface SituationOption {
 
 export interface SituationView {
   readonly caution?: SituationCaution;
+  readonly home: { readonly distance: number; readonly closeLimit: number; readonly class: "close" | "far" } | null;
   readonly facts: readonly string[];
   /** Exactly five: boldness, gear, health, food, whose work. */
   readonly weigh: readonly string[];
@@ -164,7 +165,7 @@ function carryOnOption(input: SituationViewInput, hearing: string): SituationOpt
   return { label: `${label}${hearing}`, form: step({ done: "carry on" }) };
 }
 
-function options(input: SituationViewInput, hearing: string): { options: SituationOption[]; hidden: string[] } {
+function options(input: SituationViewInput, hearing: string): { options: SituationOption[]; hidden: string[]; home: SituationView["home"] } {
   const { info, snapshot, places, skills, night, timeOfDay } = input;
   const has = (skill: SkillName): boolean => skills.includes(skill);
   const result: SituationOption[] = [carryOnOption(input, hearing)];
@@ -195,7 +196,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   }
   const food = info.kind === "low_health" && snapshot.food < 20 && has("eat") ? mostFilling(snapshot) : null;
   if (food !== null) result.push({ label: "eat", form: step({ skill: "eat", food: food.name }) });
-  return { options: result, hidden };
+  return { options: result, hidden, home: distance === null ? null : { distance, closeLimit: limit, class: close ? "close" : "far" } };
 }
 
 /** The facts, the Weigh line and the options of one event, as the work tier's prompt part shows them (spec D5). */
@@ -212,7 +213,7 @@ export function situationView(input: SituationViewInput): SituationView {
   const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
   const menu = options(input, hearing);
   const reflex = fightReflexOption(input);
-  return { facts, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden: menu.hidden, ...(input.caution === undefined ? {} : { caution: input.caution }) };
+  return { facts, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden: menu.hidden, home: menu.home, ...(input.caution === undefined ? {} : { caution: input.caution }) };
 }
 
 /** The fight reflex option at low health and respawn only: its label shows the current stance, its state and the last fights (one line, no semicolon). */

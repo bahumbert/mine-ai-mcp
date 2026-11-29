@@ -15,6 +15,30 @@ import { scriptedMind } from "../testing.ts";
 import type { WorkInput } from "../mind.ts";
 import { createFakeServer } from "../../../src/test-support/fake-bot/fake-server.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
+import type { KnownPlace } from "../mind.ts";
+
+test("night journal records close, far and absent homes for each menu", async () => {
+  for (const [distance, expected] of [[3, { distance: 3, closeLimit: 114, class: "close" }], [200, { distance: 200, closeLimit: 114, class: "far" }], [null, null]] as const) {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const h = setup(clock, { persona: { ...testPersona(), boldness: "cautious" }, random: () => 0 });
+    const decisions = h.agent["situations"];
+    const places: KnownPlace[] = distance === null ? [] : [{ name: "Home", detail: "", own: true, house: { size: "small", style: "medieval", door: { x: distance, y: 64, z: 0 }, facing: "north", materials: {} } }];
+    h.agent["memory"].knownPlaces = () => places;
+    h.runtime.snapshot = { ...h.runtime.snapshot, position: { x: 0, y: 64, z: 0 }, clock: { phase: "night", timeOfDay: 13_000, minutesUntilChange: 1 }, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: .3 } };
+    h.action.reply(CARRY);
+    try {
+      await decisions.watch.observe(h.runtime.snapshot);
+      decisions.raise({ kind: "night", cause: "Night", raisedAt: 0 }, h.runtime.snapshot);
+      await clock.settle(decisions.settled(), 20_000);
+      for (const phase of ["raised", "requested", "decided"]) {
+        const row = h.situations().find((event) => event.event === phase);
+        assert.ok(row, phase);
+        assert.deepEqual(Reflect.get(row, "home"), expected, `${distance} ${phase}`);
+      }
+    } finally { decisions.stopFor(null); await h.stop(); }
+  }
+});
 
 test("night raise records literal scaled chances and strict draw boundaries, including unknown gear", async () => {
   const rows = [[1, .76, .72, .68], [.98, .752727273, .698181818, .629090909], [.89, .72, .60, .40], [.84, .64, .40, .16], [.62, .53, .29, .0775], [.52, .48, .24, .04], [.24, .12, .04, 0], [.19, 0, 0, 0], [null, .76, .72, .68]] as const;
