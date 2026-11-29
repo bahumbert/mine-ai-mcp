@@ -1,6 +1,7 @@
 // The skills that are one body action: go_to, collect_block, eat, equip, sleep, hunt, and `once`, which runs them.
 import { collectBlockResultSchema, sameNeedClause } from "#src/actions/collect-block/contract.js";
 import { equipResultSchema } from "#src/actions/equip/contract.js";
+import { sleepResultSchema } from "#src/actions/sleep/contract.js";
 import type { Step } from "../actions.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { FETCH_RANGE, notNear } from "../gathering/fetch-farther.ts";
@@ -37,11 +38,12 @@ export async function wearGained(context: SkillContext, before: BotSnapshot, res
   return { ...result, detail: `${result.detail}; ${detail}` };
 }
 
-export async function once(context: SkillContext, tool: ForegroundTool, input: Record<string, unknown>, rationale: string, doneDetail: string, extra?: (result: unknown) => readonly string[]): Promise<SkillResult> {
+/** `doneDetail` is a fixed text, or a function of the action's result for an action whose answer says what happened. */
+export async function once(context: SkillContext, tool: ForegroundTool, input: Record<string, unknown>, rationale: string, doneDetail: string | ((result: unknown) => string), extra?: (result: unknown) => readonly string[]): Promise<SkillResult> {
   const outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
   const parts = extra?.(outcome.result) ?? [];
-  if (outcome.status === "succeeded") return { status: "done", detail: [doneDetail, ...parts].join("; ") };
+  if (outcome.status === "succeeded") return { status: "done", detail: [typeof doneDetail === "function" ? doneDetail(outcome.result) : doneDetail, ...parts].join("; ") };
   return { status: "failed", detail: [outcome.error ?? `${tool} ${outcome.status}`, ...parts].join("; ") };
 }
 
@@ -109,7 +111,9 @@ function bestParts(result: unknown): string[] | null {
 }
 
 export async function sleep(context: SkillContext, _step: Extract<Step, { skill: "sleep" }>, why: string): Promise<SkillResult> {
-  return await once(context, "sleep", {}, why, "slept");
+  // A night call answers only once the bot is out of bed and a day call only sets the respawn point: the detail is what the
+  // action observed, "slept" only for an answer this brain cannot read (report 2026-11-29-p410sc-sleep-answer-analysis).
+  return await once(context, "sleep", {}, why, (result) => sleepResultSchema.safeParse(result).data?.sleep?.observation ?? "slept");
 }
 
 export async function hunt(context: SkillContext, step: Extract<Step, { skill: "hunt" }>, why: string): Promise<SkillResult> {

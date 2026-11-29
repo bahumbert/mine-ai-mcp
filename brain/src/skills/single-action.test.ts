@@ -1,6 +1,7 @@
 // One-action skills keep the walk's tool losses in both successful and failed model details.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { sleepOutcomes } from "#src/actions/sleep/contract.js";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
@@ -45,6 +46,33 @@ test("equip best failed without evidence keeps the runtime error", async () => {
   runtime.failNext.equip = { error: "[EQUIP_NOT_CARRIED] No iron_sword is carried." };
   const result = await runStep({ skill: "equip", best: true }, contextFor(runtime));
   assert.deepEqual(result, { status: "failed", detail: "[EQUIP_NOT_CARRIED] No iron_sword is carried." });
+});
+
+// The sleep answer as the runtime sends it (`src/actions/sleep/contract.ts`): a night call returns when the bot is out of
+// bed, so the skill reports what the action observed, not a fixed "slept" (plan 2026-11-08-p4-10-upkeep-purpose-a7 Task 3,
+// report 2026-11-29-p410sc-sleep-answer-analysis: a daytime respawn call was reported as `slept`).
+const sleepEvidence = (observation: string, morning: boolean) => ({ asleep: false, morning, respawnSet: true, timeOfDay: 6000, placedBed: false, observation });
+const wokeAtNight = "[BED_WOKE_AT_NIGHT] You are out of bed and it is still night (time of day 18000). Your respawn point is set.";
+
+for (const [name, observation, morning] of [
+  ["by day reports the respawn point it set, not slept", sleepOutcomes.daytimeRespawnSet(6000), false],
+  ["through the night reports the morning it woke in", sleepOutcomes.sleptMorning, true],
+] as const) test(`sleep ${name}`, async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.sleep = { result: { status: "succeeded", sleep: sleepEvidence(observation, morning) } };
+  assert.deepEqual(await runStep({ skill: "sleep" }, contextFor(runtime)), { status: "done", detail: observation });
+});
+
+test("sleep that woke at night is failed with the runtime's error", async () => {
+  const runtime = new FakeRuntime();
+  runtime.failNext.sleep = { error: wokeAtNight, status: "partial", result: { status: "partial", error: wokeAtNight, sleep: sleepEvidence(wokeAtNight, false) } };
+  assert.deepEqual(await runStep({ skill: "sleep" }, contextFor(runtime)), { status: "failed", detail: wokeAtNight });
+});
+
+test("sleep with a result it cannot read keeps the old detail", async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.sleep = { result: { status: "succeeded", nonsense: true } };
+  assert.deepEqual(await runStep({ skill: "sleep" }, contextFor(runtime)), { status: "done", detail: "slept" });
 });
 
 test("equip best aborted during the call is stopped", async () => {
