@@ -12,6 +12,7 @@ import { snapshotWith } from "../prompt-fixtures.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { foodFact, gearFact, healthFact, homeCloseBlocks, situationView } from "./situation-options.ts";
 import type { SituationInfo } from "./situations.ts";
+import type { CautionDraw } from "../../../src/world/risk-score.ts";
 
 const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({
   ...snapshotWith([]),
@@ -35,6 +36,7 @@ const bed = [{ name: "white_bed", count: 1, families: ["bed"] }];
 const bedRespawn = { kind: "bed" as const, position: { x: 3, y: 64, z: 0 }, distance: 3 };
 
 interface Input {
+  readonly caution?: CautionDraw & { readonly boldness: Boldness; readonly exposure: number | null };
   readonly info?: SituationInfo;
   readonly snapshot?: BotSnapshot;
   readonly places?: readonly KnownPlace[];
@@ -56,45 +58,52 @@ function view(input: Input = {}) {
     ordinary: input.ordinary ?? null, deaths: input.deaths ?? { total: 0, atNight: 0 }, night: input.night ?? true,
     timeOfDay: input.timeOfDay === undefined ? (now.clock?.timeOfDay ?? null) : input.timeOfDay,
     ...(input.combatStance === undefined ? {} : { combatStance: input.combatStance }),
+    ...(input.caution === undefined ? {} : { caution: input.caution }),
   });
 }
 const option = (v: ReturnType<typeof view>, label: string) => v.options.find((entry) => entry.label === label);
 const hasOption = (v: ReturnType<typeof view>, label: string): boolean => option(v, label) !== undefined;
 const fact = (v: ReturnType<typeof view>, text: string): boolean => v.facts.includes(text);
 
-test("night menu filters home and digging at the distance and gear bounds", () => {
-  const geared = (exposure: number) => snapshot({ combat: { melee: null, bow: null, arrows: 0, shield: null, exposure } });
-  for (const x of [92.4]) {
-    const v = view({ places: [house("Home", x)], boldness: "cautious", snapshot: geared(1) });
-    assert.deepEqual(v.options.map((o) => o.label), ["go back to your own goals", "go home"]);
-    assert.deepEqual(v.hidden, ["dig an emergency shelter here: home 92 blocks away (close: 92.4 or less)"]);
-  }
-  const far = view({ places: [house("Home", 92.5)], boldness: "cautious", snapshot: geared(1) });
-  assert.deepEqual(far.options.map((o) => o.label), ["go back to your own goals", "dig an emergency shelter here"]);
-  assert.deepEqual(far.hidden, ["go home: home 93 blocks away (over 92.4) and boldness cautious (bold needed)"]);
-  for (const [boldness, exposure, shown] of [["steady", 0.4, false], ["steady", 0.41, true], ["bold", 0.6, false], ["bold", 0.61, true], ["cautious", 0.15, true]] as const) {
-    assert.equal(hasOption(view({ boldness, snapshot: geared(exposure) }), "dig an emergency shelter here"), shown);
+test("night draw evidence controls far-home and dig offers across all reference rows", () => {
+  const rows = [
+    [1, .76, .72, .68], [.98, .752727273, .698181818, .629090909],
+    [.89, .72, .60, .40], [.84, .64, .40, .16], [.62, .53, .29, .0775],
+    [.52, .48, .24, .04], [.24, .12, .04, 0], [.19, 0, 0, 0],
+  ] as const;
+  for (const [exposure, ...chances] of rows) for (const [index, boldness] of (["cautious", "steady", "bold"] as const).entries()) for (const draw of [0, .999999]) {
+    const chance = chances[index]!;
+    const caution = { curveVersion: "overworld-v1", danger: 1, factor: .8, chance, draw, playSafe: draw < chance, boldness, exposure } as const;
+    for (const home of [0, 25, 400]) {
+      const v = view({ caution, boldness, snapshot: snapshot({ combat: { melee: null, bow: null, arrows: 0, shield: null, exposure } }), places: home === 0 ? [] : [house("Home", home)] });
+      assert.equal(hasOption(v, "go home"), home === 25 || home === 400 && draw < chance, `${boldness}/${exposure}/${draw}/${home}`);
+      assert.equal(hasOption(v, "dig an emergency shelter here"), home !== 25 && draw < chance);
+      assert.equal(v.caution, caution, "pure view retains authoritative evidence unchanged");
+    }
   }
 });
 
-test("night menu and hidden reasons across boldness, gear and home", () => {
-  // [boldness, exposure, dig shown at home 400, dig reason when hidden, the close limit of the row's night score]
-  const rows = [
-    ["cautious", 1, true, "", "92.4"], ["cautious", 0.53, true, "", "106.9"], ["cautious", 0.24, true, "", "115.8"],
-    ["steady", 1, true, "", "92.4"], ["steady", 0.53, true, "", "121.4"], ["steady", 0.24, false, "boldness steady x gear 0.76 = 1.52", "139.2"],
-    ["bold", 1, true, "", "92.4"], ["bold", 0.53, false, "boldness bold x gear 0.47 = 1.41", "135.8"], ["bold", 0.24, false, "boldness bold x gear 0.76 = 2.28", "162.6"],
-  ] as const;
-  for (const [boldness, exposure, dig, score, limit] of rows) for (const home of [0, 25, 400]) {
-    const v = view({ boldness, snapshot: snapshot({ combat: { melee: null, bow: null, arrows: 0, shield: null, exposure } }), places: home === 0 ? [] : [house("Home", home)] });
-    const labels = ["go back to your own goals"];
-    const hidden: string[] = [];
-    if (home === 25 || (home === 400 && boldness === "bold")) labels.push("go home");
-    if (home === 400 && boldness !== "bold") hidden.push(`go home: home 400 blocks away (over ${limit}) and boldness ${boldness} (bold needed)`);
-    if (home === 25) hidden.push(`dig an emergency shelter here: home 25 blocks away (close: ${limit} or less)`);
-    else if (dig) labels.push("dig an emergency shelter here");
-    else hidden.push(`dig an emergency shelter here: ${score} (1.2 or more)`);
-    assert.deepEqual(v.options.map((o) => o.label), labels, `${boldness}/${exposure}/${home}`);
-    assert.deepEqual(v.hidden, hidden, `${boldness}/${exposure}/${home}`);
+test("the rounded 107.2-block close-home boundary overrides either draw", () => {
+  for (const draw of [0, .999999]) for (const x of [106.99, 107.2, 107.49, 107.5]) {
+    const caution = { curveVersion: "overworld-v1", danger: 1, factor: .8, chance: .48, draw, playSafe: draw < .48, boldness: "cautious", exposure: .52 } as const;
+    const v = view({ caution, boldness: "cautious", snapshot: snapshot({ combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: .52 } }), places: [house("Home", x)] });
+    assert.equal(hasOption(v, "go home"), x < 107.5 || draw === 0);
+    assert.equal(hasOption(v, "dig an emergency shelter here"), x >= 107.5 && draw === 0);
+  }
+});
+
+test("draw-off cannot hide sleep or respawn choices, and unusable homes do not suppress digging", () => {
+  for (const playSafe of [false, true]) {
+    const caution = { curveVersion: "overworld-v1", danger: 1, factor: .8, chance: .12, draw: playSafe ? .1 : .8, playSafe, boldness: "cautious", exposure: .24 } as const;
+    for (const info of [nightInfo, { ...nightInfo, kind: "bedtime" as const }, respawnInfo]) {
+      const v = view({ caution, info, places: [house("Home", 400)], snapshot: snapshot({ inventory: bed }) });
+      assert.equal(hasOption(v, "sleep"), true);
+      if (info.kind === "respawn") assert.equal(hasOption(v, "dig an emergency shelter here"), true);
+      assert.equal(hasOption(view({ caution, info }), "sleep"), false);
+    }
+    const noGo = view({ caution, skills: ["dig_shelter"], places: [house("Home", 25)] });
+    const otherDimension = view({ caution, snapshot: snapshot({ dimension: "the_nether" }), places: [house("Home", 25)] });
+    for (const v of [noGo, otherDimension]) { assert.equal(hasOption(v, "go home"), false); assert.equal(hasOption(v, "dig an emergency shelter here"), playSafe); }
   }
 });
 
@@ -113,16 +122,17 @@ test("a home exactly at the close limit is close, one block more is far", () => 
   assert.deepEqual(atLimit.options.map((o) => o.label), ["go back to your own goals", "go home"]);
   assert.deepEqual(atLimit.hidden, ["dig an emergency shelter here: home 114 blocks away (close: 114 or less)"]);
   const pastLimit = view({ places: [house("Home", 115)], boldness: "cautious", snapshot: cautiousGear(0.3) });
-  assert.deepEqual(pastLimit.options.map((o) => o.label), ["go back to your own goals", "dig an emergency shelter here"]);
-  assert.deepEqual(pastLimit.hidden, ["go home: home 115 blocks away (over 114) and boldness cautious (bold needed)"]);
+  assert.deepEqual(pastLimit.options.map((o) => o.label), ["go back to your own goals", "go home", "dig an emergency shelter here"]);
+  assert.deepEqual(pastLimit.hidden, []);
+  assert.equal(pastLimit.caution, undefined, "external legacy fixture has no risk evidence");
 });
 
 test("a home 150 blocks away is close only for a bold bot with gear, so only it loses its dug shelter", () => {
   const geared = (exposure: number) => snapshot({ combat: { melee: null, bow: null, arrows: 0, shield: null, exposure } });
   // [boldness, exposure, offered labels, hidden reasons]: the 150-block home is close only at the bold score 2.28 (limit 162.6).
   const cases = [
-    ["cautious", 1, ["go back to your own goals", "dig an emergency shelter here"], ["go home: home 150 blocks away (over 92.4) and boldness cautious (bold needed)"]],
-    ["steady", 0.53, ["go back to your own goals", "dig an emergency shelter here"], ["go home: home 150 blocks away (over 121.4) and boldness steady (bold needed)"]],
+    ["cautious", 1, ["go back to your own goals", "go home", "dig an emergency shelter here"], []],
+    ["steady", 0.53, ["go back to your own goals", "go home", "dig an emergency shelter here"], []],
     ["bold", 0.24, ["go back to your own goals", "go home"], ["dig an emergency shelter here: home 150 blocks away (close: 162.6 or less)"]],
   ] as const;
   for (const [boldness, exposure, labels, hidden] of cases) {
@@ -150,8 +160,8 @@ test("unavailable home and non-night events retain their choices", () => {
 test("night respawn retains recovery and close home retains sleep", () => {
   const geared = snapshot({ lastDeath: death(), combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 0.24 } });
   const respawn = view({ info: respawnInfo, boldness: "bold", snapshot: geared, places: [house("Home", 400)] });
-  assert.deepEqual(respawn.options.map((o) => o.label), ["go back to your own goals", "go home", "go back for your things"]);
-  assert.deepEqual(respawn.hidden, ["dig an emergency shelter here: boldness bold x gear 0.76 = 2.28 (1.2 or more)"]);
+  assert.deepEqual(respawn.options.map((o) => o.label), ["go back to your own goals", "go home", "dig an emergency shelter here", "go back for your things"]);
+  assert.deepEqual(respawn.hidden, []);
   const sleep = view({ boldness: "bold", snapshot: { ...geared, inventory: bed }, places: [house("Home", 25)] });
   assert.deepEqual(sleep.options.map((o) => o.label), ["go back to your own goals", "go home", "sleep"]);
 });
