@@ -1091,6 +1091,10 @@ Use `sleep` to skip the night or set the player's respawn point. It
 takes no tool-specific arguments. Success proves the bot reached a bed within 32
 blocks or placed one from inventory, entered the bed without hostile
 interference, and woke when morning arrived or the respawn point was set.
+At night the call returns when you are out of bed: in the morning, or earlier
+with the reason (`[BED_WOKE_AT_NIGHT]`: out of bed with the night still on;
+`[BED_NIGHT_NOT_OVER]`: still in bed when the wait ended). The wait counts
+server ticks, so a slow server gets the same game time.
 Defined in [src/actions/sleep/contract.ts](../../src/actions/sleep/contract.ts).
 
 ### `raw_action`

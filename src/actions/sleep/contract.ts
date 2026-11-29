@@ -6,7 +6,7 @@ import type { Position3 } from "../../utils/index.js";
 export const SLEEP = "sleep" as const;
 
 export const SLEEP_DESCRIPTION =
-  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach from where you stand, else places the carried one on flat ground nearby; with no bed carried, walks to the nearest free loaded bed.";
+  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach from where you stand, else places the carried one on flat ground nearby; with no bed carried, walks to the nearest free loaded bed. At night the call returns when you are out of bed: in the morning, or earlier with the reason.";
 
 export const bedPositionSchema = z.strictObject({
   x: z.number(),
@@ -78,8 +78,17 @@ export const sleepOutcomes = {
       .map((hostile) => `${hostile.name} (${hostile.distance.toFixed(2)} blocks)`)
       .join(", ")}.`,
   sleptMorning: "Slept through the night and woke up in the morning.",
-  restingInBed: "Resting in bed; waiting for night to advance.",
-  wokeUp: "Woke up from bed.",
+  /** Out of bed with the night still on: facts only, what to do next is the model's choice. */
+  wokeAtNight: (timeOfDay: number) =>
+    `[BED_WOKE_AT_NIGHT] You are out of bed and it is still night (time of day ${timeOfDay}). Your respawn point is set.`,
+  /** Still in bed when the wait ended: `why` is one of `stillInBedWhy`. */
+  stillInBed: (ticks: number, timeOfDay: number, why: string) =>
+    `[BED_NIGHT_NOT_OVER] Still in bed after ${ticks} server ticks (time of day ${timeOfDay}): ${why}.`,
+  stillInBedWhy: {
+    nightContinues: "the night did not end",
+    clockStopped: "the server clock stopped",
+    dayCameNoWake: "the day came but the server did not wake you",
+  },
   noBedInInventory: (bedName: string, position: Position3) =>
     `No bed remains in inventory. If travel is planned and coordinating sleep with others is more important than retaining this respawn point, collect the ${bedName} at ${position.x},${position.y},${position.z} afterward with collect_block.`,
 } as const;

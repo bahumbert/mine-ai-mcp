@@ -2,36 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { Vec3 } from "vec3";
-import { type FakeBotOptions, type FakeCell, type FakeHarness, createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
+import { type FakeBotOptions, type FakeHarness, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { recordPlacementSent, startOwnPlacement } from "../../world/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { parseSleepRequest, sleepOutcomes } from "./contract.js";
 import { beginSleep, executeSleep, formatSleepResult } from "./sleep.js";
-
-const NIGHT = 14_000;
-const DAY = 6_000;
-/** The bed's head lies one block from its foot toward the way it faces (`bed.js` `parseBedMetadata`). */
-const HEAD_OFFSETS = { east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0), north: new Vec3(0, 0, -1), south: new Vec3(0, 0, 1) };
-type Facing = keyof typeof HEAD_OFFSETS;
-
-/** Both halves of a bed as the game stores them: the foot at `foot`, the head one block toward `facing`. */
-function bedCells(name: string, foot: Vec3, { facing = "east", occupied = false }: { facing?: Facing; occupied?: boolean } = {}): Record<string, FakeCell> {
-  const half = (part: string, at: Vec3): [string, FakeCell] => [at.toArray().join(","), { name, properties: { facing, occupied: String(occupied), part } }];
-  return Object.fromEntries([half("foot", foot), half("head", foot.plus(HEAD_OFFSETS[facing]))]);
-}
-
-/** Put a bed in the world after the start (a bed placed, taken, or occupied by another player). */
-function setBed(harness: FakeHarness, name: string, foot: Vec3, options: { facing?: Facing; occupied?: boolean } = {}): void {
-  for (const [key, cell] of Object.entries(bedCells(name, foot, options))) harness.world.setCell(new Vec3(...key.split(",").map(Number) as [number, number, number]), cell);
-}
-
-/** A bot at night on the fake's mocked clock, standing at the origin of the old tests. */
-function sleeper(options: FakeBotOptions = {}): FakeHarness {
-  const clock = options.clock ?? createFakeClock({ mode: "mocked" });
-  return createFakeBot({ position: { x: 0, y: 64, z: 0 }, ...options, clock, server: { timeOfDay: NIGHT, ...options.server } });
-}
-
-const fakeNavigation = { cancel: () => undefined } as unknown as NavigationRuntime;
+import { DAY, type Facing, HEAD_OFFSETS, bedCells, fakeNavigation, setBed, sleeper } from "./sleep-fixtures.test.js";
 
 /** Bed blocks written to the server by a `block_place`: how many times the bot used a block. */
 const blockUses = (harness: FakeHarness): number => harness.server.packets.filter((packet) => packet.name === "block_place").length;
@@ -68,17 +44,6 @@ test("refuses to sleep in the Nether or the End to avoid explosions", async () =
   if (result.status === "failed") {
     assert.equal(result.error, sleepOutcomes.dimensionUnsafe);
   }
-});
-
-test("reports immediately if bot is already sleeping", async () => {
-  const h = sleeper();
-  using _installed = h.clock.install();
-  h.bot.isSleeping = true;
-  const result = await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 1_000);
-
-  assert.equal(result.status, "succeeded");
-  assert.equal(result.sleep?.asleep, true);
-  assert.equal(result.sleep?.observation, sleepOutcomes.alreadySleeping);
 });
 
 test("refuses if no bed is nearby and none is in inventory, advising wool and wood", async () => {
@@ -191,26 +156,6 @@ test("sleeps through the night and wakes up in the morning", async () => {
   assert.match(markdown, /Alice: sleeping/);
   assert.match(markdown, /Bob: awake/);
   assert.match(markdown, /Carol: sleep state unknown/);
-});
-
-test("keeps waiting for morning if the bot leaves bed early", async () => {
-  const controller = new AbortController();
-  const h = sleeper({ server: { timeOfDay: 15_000 }, cells: bedCells("red_bed", new Vec3(2, 64, 0)) });
-  using _installed = h.clock.install();
-
-  let settled = false;
-  const execution = executeSleep(h.bot, fakeNavigation, {}, controller.signal).finally(() => {
-    settled = true;
-  });
-  await h.clock.advance(2_000);
-  assert.equal(h.bot.isSleeping, true);
-  await h.bot.wake();
-  await h.clock.advance(2_000);
-
-  assert.equal(h.bot.isSleeping, false);
-  assert.equal(settled, false);
-  controller.abort();
-  await assert.rejects(execution, { name: "AbortError" });
 });
 
 test("reports an observed nearby hostile instead of Mineflayer's generic sleep timeout", async () => {

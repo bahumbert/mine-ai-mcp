@@ -2,7 +2,8 @@ import { sleepCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { createMovements, nearGoal, type NavigationRuntime } from "../../navigation/index.js";
-import { raceSignal, waitForSignal } from "../../utils/index.js";
+import { raceSignal } from "../../utils/index.js";
+import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForWorldAge } from "../../world/world-age.js";
 import {
   awaitOwnPlacement,
   findLoadedBlockPositions,
@@ -11,6 +12,7 @@ import {
   recordPlacementSent,
   startOwnPlacement,
   ticksToMinutes,
+  ticksUntilDay,
   ticksUntilNight,
   type OwnPlacement,
   type WorldBlock,
@@ -45,7 +47,6 @@ const BED_USE_DISTANCE = 3.2;
  */
 const BED_USABLE_RANGE = 2;
 const BED_ROUTE_TIMEOUT_MS = 30_000;
-const MORNING_WAIT_MS = 30_000;
 const HOSTILE_SLEEP_HORIZONTAL_RANGE = 8;
 const HOSTILE_SLEEP_VERTICAL_RANGE = 5;
 
@@ -337,32 +338,56 @@ async function sleepInBed(
     };
   }
 
-  await waitForSignal(() => (!isBedSleepTime(bot.time.timeOfDay) ? true : null), bot, ["wake", "time"], {
-    timeoutMs: MORNING_WAIT_MS,
-    context: { signal },
-  });
+  if (isBedSleepTime(bot.time.timeOfDay)) return awaitWake(bot, bed, signal);
+  // A thunderstorm by day: a bed slept in outside the bed window. How the server ends that sleep is unmeasured, so it answers as it did before.
+  signal?.throwIfAborted();
+  return { status: "succeeded", sleep: wakeEvidence(bot, bed, sleepOutcomes.sleptMorning) };
+}
+
+/** The evidence of a sleep that ended: `bed` is null when the bot was already asleep, so no bed was found or placed. */
+function wakeEvidence(bot: Bot, bed: AvailableBed | null, observation: string): SleepEvidence {
+  const timeOfDay = bot.time.timeOfDay;
+  const otherPlayers = otherPlayerSleepStates(bot);
+  return {
+    asleep: bot.isSleeping,
+    morning: !isBedSleepTime(timeOfDay),
+    respawnSet: true,
+    timeOfDay,
+    ...(bed ? bedUseEvidence(bot, bed) : { placedBed: false }),
+    otherPlayers: otherPlayers.length > 0 ? otherPlayers : undefined,
+    observation,
+  };
+}
+
+/**
+ * A night sleep lasts until the bot is out of bed (plan 2026-11-08-p4-10-upkeep-purpose-a7 Design A; report 2026-11-29-p410sc-sleep-answer-analysis:
+ * the old 30 s wall wait answered `succeeded` in the middle of the night, 8 of 8 stored sleeps). With too few sleepers for a skip the server wakes
+ * her itself at the dawn (contract check `bed-wake-at-dawn`: client time 23441-23459 when heard). The wait counts world age, so a slow server gets
+ * the same game time, and a stopped one ends it by the stall bound. It ends when she is out of bed, then waits up to one server answer for the
+ * client's time to leave the window (the client's time is up to 19 ticks old), and answers from what it sees: the morning, a wake at night, or still in bed.
+ * The time at the start is read at each call, a resumed one included: the bound belongs to the night that is left.
+ */
+async function awaitWake(bot: Bot, bed: AvailableBed | null, signal?: AbortSignal): Promise<SleepResult> {
+  const ageAtStart = bot.time.age ?? 0;
+  const wait = { signal, wallMs: Number.POSITIVE_INFINITY, stallMs: SERVER_CLOCK_STOPPED_MS } as const;
+  let ended = await waitForWorldAge(bot, ticksUntilDay(bot.time.timeOfDay) + SERVER_ANSWER_TICKS, { ...wait, until: () => !bot.isSleeping });
+  if (!bot.isSleeping && isBedSleepTime(bot.time.timeOfDay)) {
+    ended = await waitForWorldAge(bot, SERVER_ANSWER_TICKS, { ...wait, until: () => !isBedSleepTime(bot.time.timeOfDay) });
+  }
   signal?.throwIfAborted();
 
-  const timeAfter = bot.time.timeOfDay;
-  const morning = !isBedSleepTime(timeAfter);
-  const otherPlayers = otherPlayerSleepStates(bot);
-
-  return {
-    status: "succeeded",
-    sleep: {
-      asleep: bot.isSleeping,
-      morning,
-      respawnSet: true,
-      timeOfDay: timeAfter,
-      ...bedUseEvidence(bot, bed),
-      otherPlayers: otherPlayers.length > 0 ? otherPlayers : undefined,
-      observation: morning
-        ? sleepOutcomes.sleptMorning
-        : bot.isSleeping
-          ? sleepOutcomes.restingInBed
-          : sleepOutcomes.wokeUp,
-    },
-  };
+  const timeOfDay = bot.time.timeOfDay;
+  const nightOver = !isBedSleepTime(timeOfDay);
+  if (!bot.isSleeping && nightOver) return { status: "succeeded", sleep: wakeEvidence(bot, bed, sleepOutcomes.sleptMorning) };
+  const { stillInBedWhy } = sleepOutcomes;
+  const error = bot.isSleeping
+    ? sleepOutcomes.stillInBed(
+        Math.max(0, (bot.time.age ?? ageAtStart) - ageAtStart),
+        timeOfDay,
+        ended === "stalled" ? stillInBedWhy.clockStopped : nightOver ? stillInBedWhy.dayCameNoWake : stillInBedWhy.nightContinues,
+      )
+    : sleepOutcomes.wokeAtNight(timeOfDay);
+  return { status: "partial", error, sleep: wakeEvidence(bot, bed, error) };
 }
 
 /** Execute the complete sleep lifecycle: finding, approaching, placing if needed, and sleeping/setting respawn. */
@@ -382,6 +407,8 @@ export async function executeSleep(
   }
 
   if (bot.isSleeping) {
+    // At night a sleeper is waited for like one this call put to bed (a resumed sleep, or a reflex that gave the body back with her in bed).
+    if (isBedSleepTime(bot.time.timeOfDay)) return awaitWake(bot, null, signal);
     const timeOfDay = bot.time.timeOfDay;
     return {
       status: "succeeded",

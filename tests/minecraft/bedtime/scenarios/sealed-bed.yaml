@@ -5,6 +5,9 @@ description: A loaded bed sealed in bedrock is not taken over the carried bed. S
 params:
   action: sleep
   input: {}
+  # The day cycle is off, so the server wakes the lone sleeper without moving the time (measured here, 2026-11-29: out of bed at time of day 14000):
+  # the sleep answers that she is out of bed with the night still on. The old 30 s wait answered succeeded.
+  expect: { status: partial, errorContains: "[BED_WOKE_AT_NIGHT]" }
 setup:
   - difficulty peaceful
   - gamerule doDaylightCycle false
