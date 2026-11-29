@@ -25,7 +25,7 @@ import {
   perchedDragonContact,
   readDragonBreathHazards,
 } from "../../../world/dragon-hazards.js";
-import { entityHealth, dragonPhase, isDragonLanding, isDragonPerched, observedDragonLandingCenter, perchAttackCell, perchedDragonHead, perchedDragonBodyParts } from "../../../world/end-fight.js";
+import { entityHealth, dragonPhase, isDragonLanding, isDragonPerched, observedDragonLandingCenter, perchedDragonHead, perchedDragonBodyParts } from "../../../world/end-fight.js";
 import { nearestBodyPoint } from "../../../world/entity-geometry.js";
 import { REGENERATION_HUNGER } from "../../../world/food.js";
 import { hasItemFamily } from "../../../world/item-families.js";
@@ -62,11 +62,10 @@ import {
 } from "../../weapons/equipment.js";
 import { CombatItemUse } from "../../weapons/item-use.js";
 import { drawUntilFull } from "../../weapons/draw-progress.js";
-import { attackAndRestart } from "../../weapons/swing-readiness.js";
+import { attackAndRestart, swingReadiness } from "../../weapons/swing-readiness.js";
 import {
   canMeleeTarget,
   combatItemsForTarget,
-  distanceToBody,
   hasSweepBystander,
   meleeDistance,
 } from "../../weapons/melee.js";
@@ -76,6 +75,7 @@ import { aimDragonBow } from "./dragon-bow-aim.js";
 import { enclosedInPlace, hideInPlace, WALL_IN_BLOCKS } from "../hide.js";
 import type { Facts } from "../../state/answered.js";
 import { supportedPerchDescent } from "./perch-descent.js";
+import { ALTERNATE_PERCH_STOP, perchApproachGoal, scanPerchStances, selectPerchAlternate, swingPerchAlternate } from "./perch-targeting.js";
 
 export interface EndCombatResult {
   readonly outcome: "crystal_destroyed" | "shot_missed" | "dragon_damaged" | "weapon_unavailable" | "perch_ready" | "perch_approaching" | "perch_ended" | "dragon_died" | "evaded" | "stopped";
@@ -92,7 +92,7 @@ export interface EndCombatResult {
     readonly timing?: PerchObservation["timing"];
   };
 }
-type EndMoveResult = { kind: "arrived" } | { kind: "changed" } | { kind: "failed"; reason: string };
+type EndMoveResult = { kind: "arrived" } | { kind: "changed"; reason?: string } | { kind: "alternate"; reason: string } | { kind: "failed"; reason: string };
 /** Health points held back beyond the blast estimate before an exposed swing. */
 const CRYSTAL_BLAST_MARGIN = 2;
 
@@ -457,25 +457,31 @@ export class EndCombat {
   private async move(
     goal: Goal,
     signal: AbortSignal,
-    obsolete: () => boolean = () => this.danger,
+    obsolete: () => boolean | typeof ALTERNATE_PERCH_STOP = () => this.danger,
     movements: MovementPolicy = this.movements(),
     maximumMs?: number,
+    headApproach = false,
   ): Promise<EndMoveResult> {
-    return this.phase("approach", () => this.moveBody(goal, signal, obsolete, movements, maximumMs));
+    return this.phase("approach", () => this.moveBody(goal, signal, obsolete, movements, maximumMs, headApproach));
   }
 
   private async moveBody(
     goal: Goal,
     signal: AbortSignal,
-    obsolete: () => boolean,
+    obsolete: () => boolean | typeof ALTERNATE_PERCH_STOP,
     movements: MovementPolicy,
     maximumMs?: number,
+    headApproach = false,
   ): Promise<EndMoveResult> {
     await this.settle(signal);
-    if (obsolete()) return { kind: "changed" };
+    if (headApproach) signal.throwIfAborted();
+    const before = obsolete();
+    if (before) return before === ALTERNATE_PERCH_STOP ? { kind: "alternate", reason: before } : { kind: "changed" };
     const stop = new AbortController();
     const watch = () => {
-      if (obsolete() || this.footing.needed) stop.abort("End combat observations changed");
+      if (headApproach && signal.aborted) return;
+      const reason = obsolete();
+      if (reason || this.footing.needed) stop.abort(reason === ALTERNATE_PERCH_STOP ? reason : "End combat observations changed");
     };
     this.bot.on("physicsTick", watch);
     try {
@@ -488,11 +494,14 @@ export class EndCombat {
         ...(maximumMs !== undefined ? { timeoutMs: Math.max(1, maximumMs) } : {}),
       });
       signal.throwIfAborted();
+      if (headApproach && result.status === "stopped" && result.routeFailed) return { kind: "failed", reason: result.reason };
+      if (headApproach && stop.signal.reason === ALTERNATE_PERCH_STOP && result.status === "stopped")
+        return { kind: result.reason.startsWith(ALTERNATE_PERCH_STOP) ? "alternate" : "failed", reason: result.reason };
       if (!this.supported) {
         await this.settle(signal);
-        return { kind: "changed" };
+        return { kind: "changed", ...(headApproach && result.status === "stopped" ? { reason: result.reason } : {}) };
       }
-      if (stop.signal.aborted) return { kind: "changed" };
+      if (stop.signal.aborted) return { kind: "changed", ...(headApproach && result.status === "stopped" ? { reason: result.reason } : {}) };
       return result.status === "completed" ? { kind: "arrived" } : { kind: "failed", reason: result.reason };
     } finally {
       this.bot.off("physicsTick", watch);
@@ -1167,6 +1176,9 @@ export class EndCombat {
     const targeting: { blockedHeadRoute: { head: Vec3; clouds: string; reason: string } | null } = { blockedHeadRoute: null };
     let blockedBodyRoute: string | null = null;
     let selectedPart: Parameters<Bot["attack"]>[0] | null = null;
+    swingReadiness(bot);
+    const alternate = () => selectPerchAlternate(bot, { observation, signal,
+      footingNeeded: this.footing.needed, policy: this.policy().combat, danger: this.danger });
     observation.refresh();
     if (observation.died) return finish("dragon_died");
     if (bot.game.dimension !== observation.dimension)
@@ -1239,6 +1251,16 @@ export class EndCombat {
         if (foodFailure) return finish("stopped", foodFailure);
         if (this.danger) continue;
         const head = perchedDragonHead(bot, dragon);
+        const immediate = alternate();
+        if (immediate) {
+          selectedPart = immediate.part;
+          const swung = await swingPerchAlternate(bot, {
+            selected: immediate, select: alternate, observation, signal,
+            effect: send => this.phase("swing", send), onSwing: () => report("swinging"),
+          });
+          if (swung) await this.tick(signal);
+          continue;
+        }
         if (!head) {
           selectedPart = null;
           observation.stage = "waiting";
@@ -1299,37 +1321,18 @@ export class EndCombat {
         const contact = observeDragonEscape(bot);
         const safe = (p: Vec3) => p.y <= maximumStrikeY &&
           routeClouds.every(cloud => cloudExposure(cloud, p) === 0) && !contact.contactAt(p);
-        const usable = (p: Vec3) => safe(p) && parts.some(part => distanceToBody(p, part) <= 2.95);
         const headMoved = () => {
           const current = perchedDragonHead(bot, dragon);
           return current === null || current.position.distanceTo(head.position) > 0.5;
         };
         const cloudsChanged = () => JSON.stringify(readDragonBreathHazards(bot)) !== routeCloudRevision;
-        // Prefer an exposed part already in reach; otherwise navigation searches
-        // the union of safe endpoints, so an unreachable nearest part cannot
-        // prevent it reaching another part.
+        // Search a union so an unreachable part cannot hide a reachable one.
         const target = [...parts].sort((a, b) =>
           Number(canMeleeTarget(bot, b)) - Number(canMeleeTarget(bot, a)) || meleeDistance(bot, a) - meleeDistance(bot, b))[0]!;
         selectedPart = target;
         if (meleeDistance(bot, target) > 3 || !safe(bot.entity.position)) {
           observation.stage = "approaching_head";
-          const candidates = { scanned: 0, tooHigh: 0, outOfReach: 0, cloudBlocked: 0, contactBlocked: 0, usable: 0 };
-          let firstUsable: Facts = null;
-          for (const part of parts) {
-            const stance = perchAttackCell(part.position), radius = Math.ceil(part.width / 2 + 3);
-            for (let x = stance.x - radius; x <= stance.x + radius && !firstUsable; x++)
-              for (let z = stance.z - radius; z <= stance.z + radius && !firstUsable; z++)
-                for (let y = Math.floor(part.position.y) - 5; y <= Math.floor(part.position.y); y++) {
-                  const p = new Vec3(x + 0.5, y, z + 0.5);
-                  candidates.scanned++;
-                  if (p.y > maximumStrikeY) candidates.tooHigh++;
-                  else if (distanceToBody(p, part) > 2.95) candidates.outOfReach++;
-                  else if (routeClouds.some(cloud => cloudExposure(cloud, p) > 0)) candidates.cloudBlocked++;
-                  else if (contact.contactAt(p)) candidates.contactBlocked++;
-                  else { candidates.usable++; firstUsable = point(p); break; }
-                }
-            if (firstUsable) break;
-          }
+          const { candidates, firstUsable } = scanPerchStances(parts, maximumStrikeY, routeClouds, contact);
           if (!firstUsable) {
             if (!targeting.blockedHeadRoute) {
               blockHead("No head stance is clear of breath and contact.");
@@ -1348,22 +1351,17 @@ export class EndCombat {
             await this.tick(signal);
             continue;
           }
-          const goal: Goal = {
-            resolve: () => ({
-              kind: "active",
-              revision: `dragon-${targeting.blockedHeadRoute ? "body" : "head"}:${targetId}:${head.position}`,
-              heuristic: ({ feet }) => Math.min(...parts.map(part =>
-                Math.max(0, distanceToBody({ x: feet.x + 0.5, y: feet.y, z: feet.z + 0.5 }, part) - 2.95,
-                  feet.y - maximumStrikeY))) * 4,
-              isSatisfied: ({ feet }) => usable(new Vec3(feet.x + 0.5, feet.y, feet.z + 0.5)),
-            }),
-          };
+          const goal = perchApproachGoal(parts, maximumStrikeY, safe,
+            `dragon-${targeting.blockedHeadRoute ? "body" : "head"}:${targetId}:${head.position}`);
           const approach = this.perchMovements(routeClouds);
           const routeCeiling = Math.max(Math.floor(bot.entity.position.y), maximumStrikeY);
           observation.blockedBy = `Approaching safe sword reach of ${targeting.blockedHeadRoute ? "another dragon part" : "the head"}.`;
           report(targeting.blockedHeadRoute ? "navigating_to_body" : "navigating_to_head", { candidates,
             targetParts: parts.map(part => part.name ?? null), firstGeometricallyUsablePosition: firstUsable, routeCeiling, planningReach: 2.95 });
-          const stop = await this.move(goal, signal, () => this.danger || headMoved() || cloudsChanged(),
+          const headRoute = !targeting.blockedHeadRoute;
+          const stop = await this.move(goal, signal, () => this.danger || observation.ended || observation.died ||
+            bot.health <= 0 || bot.game.dimension !== observation.dimension || bot.entities[targetId] !== dragon || !dragon.isValid ||
+            (headRoute && alternate() ? ALTERNATE_PERCH_STOP : headMoved() || cloudsChanged()),
             { ...approach,
               get scaffold() { return approach.scaffold; },
               decideMovement(kind, from, to) {
@@ -1371,16 +1369,17 @@ export class EndCombat {
                   return { kind: "prohibited", reason: "Dragon approach must not climb above its low strike route" };
                 return approach.decideMovement!(kind, from, to);
               },
-            });
+            }, undefined, headRoute);
           report(targeting.blockedHeadRoute ? "body_route_result" : "head_route_result", { result: stop.kind,
-            failure: stop.kind === "failed" ? stop.reason : null, dangerNow: this.danger,
+            failure: stop.kind === "failed" ? stop.reason : null, routeReason: "reason" in stop ? stop.reason ?? null : null,
+            alternateStop: stop.kind === "alternate" ? stop.reason : null, dangerNow: this.danger,
             headChanged: headMoved(), cloudsChanged: cloudsChanged() });
           if (stop.kind === "failed") {
             observation.blockedBy = `[PERCH_ROUTE_BLOCKED] ${stop.reason}`;
             if (!targeting.blockedHeadRoute) blockHead(observation.blockedBy);
             else blockedBodyRoute = `${head.position}:${routeCloudRevision}:${bot.entity.position.floored()}`;
           }
-          await this.tick(signal);
+          if (stop.kind !== "alternate" && !(headRoute && stop.kind === "changed" && alternate())) await this.tick(signal);
           continue;
         }
         const aim = nearestBodyPoint(bot.entity.position.offset(0, 1.62, 0), target);

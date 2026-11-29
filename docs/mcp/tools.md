@@ -778,6 +778,11 @@ and responds to breath, projectiles and observed perched contact geometry.
 Navigation can excavate an immediate head stance, using only permitted
 dragon-resistant scaffold materials. Active attacking and retreat never repeat
 general preparation. Scanning duration does not abort a usable head approach.
+During sitting scanning, when the head is beyond melee reach, a safe reachable
+part can take priority for a ready strike with the currently held permitted
+weapon. An active head route releases and finishes cleanup before that part is
+selected again from live observations; aiming rechecks stance, reach, hazards,
+gear and cooldown before sending. Other sitting phases keep the ordinary approach.
 Head routes remain low, and jump clearance is checked for actual jumping
 transitions so level walking beneath an overhead cloud remains available.
 On observed takeoff it withdraws from danger and requires ten consecutive clear,
