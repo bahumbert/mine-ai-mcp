@@ -2,10 +2,14 @@
 import type { MaterialCount } from "../building/blueprint.ts";
 import type { HousePlan } from "../building/plan.ts";
 import { ToolLosses } from "../building/tool-loss.ts";
+import { inAnyVersionTag } from "../../../src/world/block-tags.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import type { Position } from "../runtime-client.ts";
 import { getItems } from "./get-items.ts";
 import { auditSuffix, refusedCells, sameCell, type Cell } from "./structure-audit.ts";
+
+/** The game's door blocks, every wood and metal (iron doors included). */
+const DOORS_TAG = "doors";
 
 /** What stops {@link buildParts} short, and what it tells the model. */
 interface PartsOptions {
@@ -44,7 +48,7 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
   plan.batches.forEach((batch, part) => batch.forEach((cell) => {
     lastPart.set(`${cell.x},${cell.y},${cell.z}`, part);
     // A door fills the cell above its own too.
-    if (cell.block.endsWith("_door")) lastPart.set(`${cell.x},${cell.y + 1},${cell.z}`, part);
+    if (inAnyVersionTag(cell.block, DOORS_TAG)) lastPart.set(`${cell.x},${cell.y + 1},${cell.z}`, part);
   }));
   // A tool worn out mid-build is made again once per kind, and the part is built again (live 2026-10-09: Tom's house
   // stopped at part 1/9, "stone_pickaxe was lost").

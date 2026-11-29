@@ -40,6 +40,16 @@ for (const state of ["wrong", "correct", "unloaded", "abort"] as const) test(`a 
   assert.equal((await runStep({ skill: "go_to", x: 2, y: 64, z: 0 }, { ...context, signal: new AbortController().signal })).status, "done");
 });
 
+test("an iron door's upper cell is built with its door: no part sends the cell above as air", async () => {
+  const runtime = new FakeRuntime();
+  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" }, { door: "iron_door" });
+  const result = await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here" });
+  assert.equal(result, null);
+  const sent = runtime.submitted.filter((call) => call.tool === "build_structure").flatMap((call) => call.input.blocks as { x: number; y: number; z: number; block_name: string }[]);
+  assert.deepEqual(sent.filter((cell) => cell.x === 0 && cell.y === 65 && cell.z === 2), [], "the upper cell of the iron door is never sent as air");
+  assert.ok(sent.some((cell) => cell.x === 0 && cell.y === 64 && cell.z === 2 && cell.block_name === "iron_door"), "the iron door is sent");
+});
+
 test("kept supports are refused to the movement policy", () => {
   const support = { x: 1, y: 64, z: 2 };
   const request = parseBuildStructureRequest({ blocks: [{ ...support, block_name: "oak_planks" }], keep: [support], remove_wrong_blocks: true });

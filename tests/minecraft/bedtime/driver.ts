@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import type { ClientCompletion } from "mine-labs/client";
 import type { ScenarioContext } from "../scenario.ts";
 import type { BrainEvent } from "../../../brain/src/brain-log.ts";
+import { isBedItem } from "../../../src/actions/sleep/bed-placement.ts";
 import { sleepMetadataOf } from "../contract/checks/bed-scene.ts";
 import { createBedtimeAgent } from "./agent.ts";
 import { waitServerTicks } from "../drivers/server-ticks.ts";
@@ -56,7 +57,7 @@ function assertSleepOutcome(scene: Awaited<ReturnType<typeof createBedtimeAgent>
   assert.ok(scene.calls.some(call => JSON.stringify(call.response).includes('"placedBed":true')), "real sleep reports placedBed");
   const beds = bot.findBlocks({ matching: block => bot.isABed(block), maxDistance: 16, count: 2 }).map(position => bot.blockAt(position));
   assert.deepEqual(beds.map(block => block?.getProperties().part).sort(), ["foot", "head"]);
-  assert.equal(bot.inventory.items().filter(item => item.name.endsWith("_bed")).reduce((sum, item) => sum + item.count, 0), 0);
+  assert.equal(bot.inventory.items().filter(item => isBedItem(bot, item.name)).reduce((sum, item) => sum + item.count, 0), 0);
   assert.equal(scene.events.filter(event => event.kind === "situation" && event.event === "raised" && String(event.situation) === "bedtime").length, 1);
   assert.equal(steps.filter(event => stepSkill(event) === "sleep").length, 1);
 }
