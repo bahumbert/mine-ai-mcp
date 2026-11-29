@@ -226,7 +226,7 @@ export class SituationDecisions implements SituationHost {
     if (pending.info.kind === "bedtime") {
       const snapshot = await this.status().catch(() => null);
       if (!this.isCurrent(pending) || pending.controller.signal.aborted) return;
-      if (!this.validBedtime(pending, snapshot) || (pending.running?.running ?? null) !== pending.runningStep) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return; }
+      if (!this.validBedtime(pending, snapshot)) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return; }
     }
     if (answer.kind !== "step") { this.decided(pending, "carried on", '{"done":"carry on"}'); if (pending.info.kind === "bedtime") this.ended(pending.info, "carried on"); return; }
     if (topWork(this.host.stack) !== pending.ordinary) {
@@ -242,7 +242,10 @@ export class SituationDecisions implements SituationHost {
       if (!valid) { situation.planned = null; this.end("bedtime", "no longer eligible", snapshot ?? pending.input.snapshot); }
       return valid;
     };
-    if (pending.runningStep !== null) this.stopAtSafePoint(situation, pending.runningStep.controller);
+    const controller = pending.info.kind === "bedtime"
+      ? pending.running !== undefined && this.host.stack.includes(pending.running) ? pending.running.running?.controller : undefined
+      : pending.runningStep?.controller;
+    if (controller !== undefined) this.stopAtSafePoint(situation, controller);
     this.host.wake();
   }
 

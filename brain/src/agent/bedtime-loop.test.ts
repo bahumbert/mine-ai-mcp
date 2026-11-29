@@ -20,7 +20,9 @@ function gate() { let release!: () => void; const promise = new Promise<void>((r
 const sleep: WorkDecision = { kind: "step", step: { skill: "sleep" }, thought: "" };
 const carry: WorkDecision = { kind: "done", summary: "carry on" };
 
-for (const tps of [20, 10]) for (const stage of ["answer", "safe", "climb", "baseline"] as const) for (const change of ["valid", "carry", "dawn", "bed", "skill", "stop", "order", "death", "last", "status", "unsafe", "reflex", "climb_failed", "asleep", "unusable", "newer", "stalled"] as const) {
+for (const tps of [20, 10]) for (const stage of ["answer", "safe", "climb", "baseline"] as const) for (const change of ["valid", "carry", "dawn", "bed", "skill", "stop", "order", "death", "last", "status", "unsafe", "reflex", "climb_failed", "asleep", "unusable", "newer", "stalled", "step ended while thinking", "next step started while thinking"] as const) {
+  const stepChanged = change === "step ended while thinking" || change === "next step started while thinking";
+  if (stepChanged && stage !== "answer") continue;
   if (change === "stalled" && stage !== "climb") continue;
   if ((change === "carry" || change === "unsafe") && stage !== "answer" || change === "status" && stage !== "baseline") continue;
   if (change === "reflex" && stage !== "answer" && stage !== "climb" || change === "climb_failed" && stage !== "climb") continue;
@@ -36,6 +38,8 @@ for (const tps of [20, 10]) for (const stage of ["answer", "safe", "climb", "bas
     const answer = gate(), transport = gate();
     const inputs: WorkInput[] = [];
     let newerController: AbortController | undefined;
+    let replacement: NonNullable<typeof work.running> | undefined;
+    let replacementRun: ReturnType<typeof runner.runChosenStep> | undefined;
     let held = false, nextRan = false, reflexHeld = false, blocked = false;
     let oldSettlements = 0, stalledAge = 0;
     let stalledOutcome: ActOutcome | undefined;
@@ -74,7 +78,7 @@ for (const tps of [20, 10]) for (const stage of ["answer", "safe", "climb", "bas
       return result;
     };
     runner.runChosenStep = async (...args) => {
-      if (args[0] === work) return runChosen(...args).finally(() => { oldSettlements++; });
+      if (args[0] === work) return runChosen(...args).finally(async () => { oldSettlements++; if (change === "next step started while thinking") await transport.promise; });
       if (stage !== "baseline" || args[0].situation?.info.kind !== "bedtime") { const run = runChosen(...args); if (args[0].situation?.info.kind === "low_health") newerController = args[0].running?.controller; return run; }
       runtime.status = async () => { const fresh = await status(); held = true; await transport.promise; if (change === "status") throw new Error("status unavailable"); return fresh; };
       return runChosen(...args);
@@ -101,6 +105,18 @@ for (const tps of [20, 10]) for (const stage of ["answer", "safe", "climb", "bas
       assert.equal(runtime.submitted.some(({ tool }) => tool === "sleep"), false, "thinking does not end shelter");
       assert.ok(inputs[0]!.situation!.view.options.some(({ label }) => label === "sleep"));
       assert.ok(inputs[0]!.situation!.view.facts.some((fact) => fact.includes("two supported flat cells")));
+      if (stepChanged) {
+        captured.requestShelterExit!(true);
+        await reaches(clock, () => work.running === null);
+        assert.equal(work.running, null, "the captured step ended while the model still thinks");
+        if (change === "next step started while thinking") {
+          runtime.durations.navigate = 100_000;
+          replacementRun = runChosen(work, { kind: "step", step: HOME.step, thought: "" }, runtime.snapshot);
+          await reaches(clock, () => runtime.submitted.some(({ tool }) => tool === "navigate" && work.running?.step.skill === "go_to"));
+          replacement = work.running!;
+          observe({ footing: { onGround: true, inWater: true, inLava: false } });
+        }
+      }
       if (stage !== "answer") { answer.release(); await reaches(clock, () => held); }
       if (change === "dawn") server.setDayTime(23_459);
       if (change === "last") { server.setDayTime(23_458); server.stop(); }
@@ -116,6 +132,16 @@ for (const tps of [20, 10]) for (const stage of ["answer", "safe", "climb", "bas
       if (change === "climb_failed") runtime.failures.navigate = "[NO_PATH] blocked";
       answer.release();
       await flush();
+      if (stepChanged) assert.deepEqual(h.situations().filter((event) => event.situation === "bedtime" && event.event === "ended" && event.detail === "no longer eligible").map((event) => event.detail), [], "ending the captured step does not invalidate bedtime");
+      if (replacement !== undefined) {
+        assert.equal(replacement.controller.signal.aborted, false, "the replacement waits for safe footing");
+        assert.equal(runtime.submitted.some(({ tool }) => tool === "sleep"), false);
+        observe({ footing: { onGround: true, inWater: false, inLava: false } });
+        await reaches(clock, () => replacement!.controller.signal.aborted);
+        const run = await clock.settle(replacementRun!, 20_000);
+        assert.equal(run.result.status, "stopped", "the replacement returns before sleep runs");
+        runtime.durations.navigate = 0;
+      }
       if (change === "carry" || change === "unsafe" || change === "unusable") {
         assert.equal(runtime.submitted.slice(beforeExit).some(({ tool, input }) => tool === "raw_action" && input.operation === "dig" && input.y === 63), false);
         assert.equal(captured.controller.signal.aborted, false);
@@ -133,7 +159,7 @@ for (const tps of [20, 10]) for (const stage of ["answer", "safe", "climb", "bas
         runtime.wait = wait; server.resume(); await flush();
       }
       if (change === "reflex") { await reaches(clock, () => blocked); const cancelled = runtime.cancelled.length; h.agent["stopAll"](); await reaches(clock, () => work.running === null); assert.equal(runtime.cancelled.length, cancelled, "the reflex is never cancelled"); reflexHeld = false; }
-      const valid = ["valid", "last", "unsafe", "climb_failed"].includes(change);
+      const valid = stepChanged || ["valid", "last", "unsafe", "climb_failed"].includes(change);
       if (change === "newer") { await reaches(clock, () => h.events.some((event) => event.kind === "step" && event.objective.startsWith("your health is low") && event.outcome === "done")); assert.equal(runtime.submitted.some(({ tool }) => tool === "sleep"), false, "newer work owns dispatch after the held baseline"); }
       if (stage === "safe" && !valid) { await clock.advance(15_000, 15_000); assert.equal(runtime.submitted.slice(beforeExit).some(({ tool, input }) => tool === "raw_action" && input.operation === "dig" && input.y === 63), false, "a stale safe-point read never requests exit"); }
       if (valid) await reaches(clock, () => h.events.some((event) => event.kind === "step" && event.step === "sleep"));
@@ -162,6 +188,7 @@ for (const tps of [20, 10]) for (const stage of ["answer", "safe", "climb", "bas
       }
     } finally {
       answer.release(); transport.release(); runtime.status = status; runtime.wait = wait; removeTime(); server.stop(); await h.stop();
+      if (replacementRun !== undefined) await clock.settle(replacementRun, 20_000);
       const actions = runtime.submitted.length, events = h.events.length;
       await clock.advance(60_000 + STOP_GIVE_UP_MS + WAIT_SLICE_MS);
       assert.equal(oldSettlements, 1, "the captured run settles once, even past its old deadline");
@@ -218,4 +245,38 @@ for (const kind of ["night", "respawn"] as const) for (const change of ["fresh",
       assert.equal(decided.setAside?.text, "fresh work"); assert.ok(decided.options?.includes("sleep"));
     }
   } finally { first.release(); decisions.stopFor(null); await h.stop(); }
+});
+
+for (const tps of [20, 10]) for (const kind of ["night", "low_health"] as const) test(`${tps} tps ${kind}: a held answer never stops a replacement step`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const server = createFakeServer(clock, { ticksPerSecond: tps, timeOfDay: 13_000 });
+  const answer = gate(), inputs: WorkInput[] = [];
+  const mind = scriptedMind().mind;
+  mind.next = async (input) => { inputs.push(input); await answer.promise; return sleep; };
+  const h = setup(clock, { mind }), decisions = h.agent["situations"];
+  const work = ordinary(h), captured = new AbortController(), replacement = new AbortController();
+  work.running = { step: HOME.step, controller: captured };
+  h.runtime.snapshot = { ...h.runtime.snapshot, health: kind === "low_health" ? 4 : 20, inventory: [{ name: "arbitrary", count: 1, families: ["bed"] }], clock: { phase: "night", timeOfDay: server.timeOfDay, minutesUntilChange: null, sleeping: false } };
+  try {
+    decisions.raise({ kind, cause: kind, raisedAt: clock.now(), ...(kind === "low_health" ? { health: 4 } : {}) }, h.runtime.snapshot);
+    await reaches(clock, () => inputs.length === 1);
+    work.running = null;
+    work.running = { step: HOME.step, controller: replacement };
+    answer.release();
+    await clock.settle(decisions.settled(), 20_000);
+    const age = server.age;
+    await clock.advance(2_000);
+    assert.equal(server.age - age, tps * 2);
+    assert.equal(h.stack.at(-1)?.situation?.info.kind, kind);
+    assert.equal(replacement.signal.aborted, false, "only bedtime may target the step now running");
+    assert.equal(captured.signal.aborted, false, "an ended step needs no stop");
+  } finally {
+    answer.release(); decisions.stopFor(null); server.stop(); await h.stop();
+    const events = h.events.length;
+    await clock.advance(60_000);
+    assert.equal(h.events.length, events);
+    assert.equal(getEventListeners(replacement.signal, "abort").length, 0);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  }
 });
