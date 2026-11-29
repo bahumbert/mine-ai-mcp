@@ -513,7 +513,7 @@ function endFightLines(endFight: LiveSituation["endFight"]): string[] {
       d.landingHeadEstimate ? [`- Predicted head after landing: ${at(d.landingHeadEstimate)}; direction may change.`] : [],
     ),
     ...(endFight.dragons.length
-      ? ["- Perch hint: use `prepare_dragon_perch` before the first landing; it opens a low staging sightline and yields on observed landing. Then use `attack_dragon_perch` to follow the settled head. The head can turn, and breath can enter tunnels. A roofed first scan can leave the dragon treating you as unseen even after the roof is removed, shortening later perches."]
+      ? ["- Perch hint: use `prepare_dragon_perch` before the first landing; it opens a low staging sightline and yields on observed landing. Then use `attack_dragon_perch` to follow the settled head or strike a safe reachable part during sitting scanning with a ready held weapon. The head can turn, and breath can enter tunnels. A roofed first scan can leave the dragon treating you as unseen even after the roof is removed, shortening later perches."]
       : []),
     ...endFight.crystals.map((c) => `- Crystal #${c.entityId} at ${at(c.position)}; cage ${c.cage.replaceAll("_", " ")}`),
     ...(endFight.crystals.length

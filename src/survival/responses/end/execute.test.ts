@@ -30,6 +30,10 @@ import { attachDragonReflex } from "../../reflexes/dragon.js";
 import { attachBreathReflex } from "../../reflexes/breath.js";
 import { serverTickPace } from "../../../world/server-tick-pace.js";
 import { physicsTicksUntil } from "../../../utils/physics-ticks.js";
+import { createAttackDragonPerchAction } from "../../../actions/attack-dragon-perch/index.js";
+import { ALTERNATE_PERCH_STOP } from "./perch-targeting.js";
+import { perchedDragonBodyParts, perchedDragonHead } from "../../../world/end-fight.js";
+import { canMeleeTarget, meleeDistance } from "../../weapons/melee.js";
 
 for (const rate of [20, 10]) for (const kind of ["dragon", "crystal"] as const) {
   test(`the End's ${kind} bow draw counts twenty server ticks at ${rate} tps`, async () => {
@@ -474,6 +478,301 @@ function cloudColumn(ys: number[], radius: number): Record<number, FakeEntitySpe
 
 /** The clock an End response may take before the test calls it stuck. */
 const SETTLE_LIMIT_MS = 10_000;
+
+/** Native t00734/call29, cached age 5340: parent 72 -> 42, neck 74 -> 44. */
+function shortScanScene(rate: number, travelling = false, weapon = "diamond_sword") {
+  return endScene({ server: { ticksPerSecond: rate }, groundY: 61,
+    position: travelling ? new Vec3(0.4726461342258645, 62, -3.4944441442171432) : new Vec3(1.3911411088420917, 63, -3.4959835089931888),
+    cells: Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`1,62,${-3 - i}`, "end_stone"])), slots: { 36: { name: weapon } },
+    entities: { 42: dragonAt(new Vec3(0.821017909844322, 67.68963479240222, 0.051160369561273455), 6,
+      { yaw: Math.atan2(1.2991875732421623 - 0.821017909844322, -6.431227598850213 - 0.051160369561273455) }) } });
+}
+
+const SCAN_CHANGES = ["head blocked at reach", "head blocked beyond reach", "phase5", "phase7", "ceiling", "above ceiling",
+  "airborne", "support removed", "support unloaded", "alternate too far", "alternate at reach", "carried only",
+  "sword bystander", "axe bystander", "footing", "permission", "replacement", "dimension", "bot death", "dragon death",
+  "takeoff", "danger", "gear", "ray", "reach", "cancel", "nearest", "tie", "new aim"] as const;
+
+/** Change only observed pose/world/gear; parts and damage still come from the existing adapters. */
+function changeScanScene(scene: ReturnType<typeof shortScanScene>, change: typeof SCAN_CHANGES[number], caller: AbortController) {
+  const { bot, world, entities, inventory } = scene, dragon = bot.entities[42]!;
+  if (change === "replacement") { entities.remove(42); entities.spawn({ id: 42, ...dragonAt(dragon.position.clone(), 6, { yaw: dragon.yaw }) }); }
+  if (change === "dimension") bot.game.dimension = "the_nether";
+  if (change === "bot death") bot.health = 0;
+  if (change === "dragon death") Object.assign(dragon.metadata, { 9: 0 });
+  if (change === "phase5" || change === "phase7" || change === "takeoff") Object.assign(dragon.metadata, { 16: change === "phase5" ? 5 : change === "phase7" ? 7 : 0 });
+  if (change === "takeoff") dragon.position.set(30, 90, 0);
+  if (change === "ceiling" || change === "above ceiling") { dragon.position.y = 66.8 - (change === "above ceiling" ? 0.000001 : 0); dragon.position.z -= 1; }
+  if (change.startsWith("head blocked")) {
+    const head = perchedDragonHead(bot, dragon)!, dy = head.position.y - 64.62;
+    bot.entity.position.set(head.position.x, 63, head.position.z + 0.5 + Math.sqrt(9 - dy * dy) + (change.endsWith("beyond reach") ? 0.000001 : 0));
+    for (let x = 0; x <= 2; x++) for (let y = 65; y <= 67; y++) world.setCell(new Vec3(x, y, -5), "obsidian");
+    assert.equal(meleeDistance(bot, head) > 3, change.endsWith("beyond reach")); assert.equal(canMeleeTarget(bot, head), false);
+  }
+  if (change === "alternate at reach" || change === "alternate too far") {
+    const neck = perchedDragonBodyParts(bot, dragon)[0]!, dy = neck.position.y - 64.62;
+    bot.entity.position.z = neck.position.z + neck.width / 2 + Math.sqrt(9 - dy * dy) + (change === "alternate too far" ? 0.000001 : 0);
+    assert.equal(meleeDistance(bot, neck) > 3, change === "alternate too far");
+  }
+  if (change === "nearest" || change === "tie") {
+    dragon.position.set(0, 68.12, 0); dragon.yaw = 0; bot.entity.position.set(0, 64, change === "tie" ? 2 : 1.5);
+    if (change === "tie") assert.equal(...perchedDragonBodyParts(bot, dragon).slice(0, 2).map(part => meleeDistance(bot, part)) as [number, number]);
+  }
+  if (change === "support unloaded") bot.entity.position.x = 2.01;
+  else world.setCell(bot.entity.position.floored().offset(0, -1, 0), change === "support removed" ? "air" : "end_stone");
+  if (change === "airborne") bot.entity.onGround = false;
+  if (change === "carried only") inventory.setQuickBarSlot(1);
+  if (change === "gear") inventory.updateSlot(36, itemOf(bot.registry, "iron_axe", 1));
+  if (change.endsWith("bystander")) entities.spawn({ id: 60, name: "cow", position: bot.entity.position.offset(0, 0, 1) });
+  if (change === "danger") entities.spawn({ id: 60, ...breathCloud(bot.entity.position.clone(), 3) });
+  if (change === "ray") { bot.entity.position.x += 0.1; world.setCell(new Vec3(1, 65, -4), "obsidian"); }
+  if (change === "reach") bot.entity.position.z += 0.49;
+  if (change === "new aim") bot.entity.position.x += 0.01;
+  if (change === "cancel") caller.abort(new Error("scan cancelled"));
+}
+
+for (const rate of [20, 10]) for (const when of ["route", "release", "look"] as const) for (const change of SCAN_CHANGES) test(`short scan ${when} revalidates ${change} at ${rate} tps`, async () => {
+  const scene = shortScanScene(rate, when !== "look", change === "axe bystander" ? "iron_axe" : "diamond_sword");
+  const { bot, clock, server, world } = scene; bot.setMaxListeners(40);
+  using _timers = clock.install();
+  if (change === "reach" && when === "look") bot.entity.position.z += 1.3;
+  if (change === "support unloaded") world.setCell(new Vec3(2, 62, -4), "void");
+  await using runtime = createNavigationRuntime(bot);
+  const caller = new AbortController(), packets: number[] = [], reasons: unknown[] = [];
+  let changed = false, needed = false, looks = 0, released = false, withdrawing = false;
+  const footing = { get needed() { return needed; }, recover: async () => { caller.abort(new Error("fresh footing recovery")); } } as unknown as FootingRecovery;
+  const mutate = async () => {
+    if (changed) return; changed = true; changeScanScene(scene, change, caller); needed = change === "footing";
+    if (change === "permission") await combat.policy.edit({ operation: "set", expected_revision: combat.policy.snapshot().revision,
+      changes: { combat: { melee: false } }, lifetime: { kind: "session" }, reason: "final permission veto" });
+  };
+  const navigate: NavigationRuntime["navigate"] = async options => {
+    if (changed) { caller.abort(new Error("fresh ordinary route")); caller.signal.throwIfAborted(); }
+    const result = await runtime.navigate({ ...options, signal: AbortSignal.any([options.signal!, caller.signal]) });
+    reasons.push(options.stopSignal?.reason); released = true;
+    if (when === "release") await mutate();
+    return result;
+  };
+  const combat = createTestCombatController(bot, { ...runtime, navigate }, undefined, footing);
+  using subscriptions = new DisposableStack();
+  subscriptions.defer(runtime.onEvent(event => {
+    if (event.kind !== "step_started" || changed) return;
+    queueMicrotask(async () => {
+      server.sendPosition(new Vec3(1.3911411088420917, 63, -3.4959835089931888 + (change === "reach" ? 1.3 : 0))); bot.entity.onGround = true;
+      if (when === "route") await mutate();
+    });
+  }));
+  const look = bot.lookAt.bind(bot);
+  bot.lookAt = async (...args) => { looks++; if (when === "look") await mutate(); return look(...args); };
+  subscriptions.defer(combat.onDecision(event => {
+    if (event.kind === "response" && (event.evidence as { reason?: string })?.reason === "takeoff_withdrawal") withdrawing = true;
+  }));
+  subscriptions.defer(onAttack(server, id => {
+    packets.push(id); Object.assign(bot.entities[42]!.metadata, { 16: 0 }); bot.entities[42]!.position.set(30, 90, 0);
+  }));
+  subscriptions.defer(clock.after(500, () => caller.abort(new Error("bounded scan control"))));
+  using observation = new PerchObservation(bot, 42);
+  await clock.settle(combat.runEnd({ kind: "perch", targetId: 42, observation }, caller.signal), SETTLE_LIMIT_MS)
+    .catch(error => { if (!caller.signal.aborted && change !== "bot death" && change !== "permission") throw error; });
+  assert.equal(changed, true);
+  const allowed = ["head blocked beyond reach", "ceiling", "axe bystander", "alternate at reach", "nearest", "tie", "new aim"].includes(change);
+  const expected = change === "nearest" ? 45 : 44;
+  assert.deepEqual(packets.filter(id => id !== 43), allowed ? [expected] : []);
+  if (when === "route" && !allowed) assert.ok(reasons.every(reason => reason !== ALTERNATE_PERCH_STOP));
+  if (when === "release") assert.equal(released, true);
+  if (when === "look" && ["nearest", "new aim"].includes(change)) assert.equal(looks, 2);
+  if (change === "takeoff") assert.equal(withdrawing, true);
+  const sent = packets.slice(); await clock.advance(10_050); assert.deepEqual(packets, sent);
+});
+
+for (const rate of [20, 10]) for (const silent of [false, true]) test(`short scan stops head travel on the first ready body tick at ${rate} tps${silent ? " with age silence" : ""}`, async () => {
+  const { bot, clock, server } = shortScanScene(rate);
+  using _timers = clock.install(), _pace = serverTickPace(bot);
+  await clock.advance(40_000 / rate);
+  const mark = { ms: clock.now(), server: server.gameTime, cached: Number(bot.time.age) };
+  swingReadiness(bot).restart();
+  if (silent) server.stop();
+  const caller = new AbortController();
+  let stopAge = 0, sentAge = 0, sentMs = 0, sentCached = 0;
+  using subscriptions = new DisposableStack();
+  subscriptions.defer(onAttack(server, () => {
+    sentAge = server.gameTime; sentMs = clock.now(); sentCached = Number(bot.time.age); caller.abort(new Error("ready strike"));
+  }));
+  const navigation = { navigate: async ({ stopSignal }: Parameters<NavigationRuntime["navigate"]>[0]) => {
+    await new Promise<void>(resolve => stopSignal!.addEventListener("abort", () => { stopAge = server.gameTime; resolve(); }, { once: true }));
+    return { status: "stopped", reason: String(stopSignal!.reason), elapsedMs: 0 } as const;
+  } } as unknown as NavigationRuntime;
+  using observation = new PerchObservation(bot, 42);
+  const rejected = assert.rejects(new EndCombat(bot, navigation, { needed: false } as FootingRecovery).perch(42, caller.signal, observation), /ready strike/);
+  await clock.advance(12_000 / rate);
+  assert.equal(server.gameTime - mark.server, silent ? 0 : 12);
+  assert.deepEqual([stopAge, sentAge], [0, 0]);
+  await clock.settle(rejected, SETTLE_LIMIT_MS);
+  assert.equal(stopAge - mark.server, silent ? 0 : 13); assert.equal(sentAge, stopAge);
+  assert.equal(sentMs - mark.ms, 13_000 / rate);
+  assert.equal(sentCached, mark.cached, "cached age has not received the next twenty-tick packet");
+});
+
+for (const rate of [20, 10]) for (const stop of ["release", "generic", "ordinary airborne", "gear", "request", "active", "reflex", "reflex request", "reflex active", "failure", "passage", "target", "server", "physics"] as const) test(`short scan real route hand-back: ${stop} at ${rate} tps`, async () => {
+  const { bot, clock, server, entities, inventory } = shortScanScene(rate, true); bot.setMaxListeners(40);
+  const source = { position: bot.entities[42]!.position.clone(), yaw: bot.entities[42]!.yaw };
+  using _timers = clock.install();
+  await using runtime = createNavigationRuntime(bot);
+  const runner = new ActionRunner({ clock, worldAge: () => bot.time.age, physicsStallMs: 1_000 });
+  const events: string[] = [], packets: number[] = [], claims: Promise<unknown>[] = [];
+  const navigationEvents: { kind: string; runId: string }[] = [];
+  let routeFacts: Record<string, unknown> | undefined;
+  let routes = 0, releasedAt = -1, sentAt = -1, attempts = 0, settled = 0, changed = false, reflexTicks = 0;
+  const routeFailure = stop === "failure" ? "native route failed" : `${ALTERNATE_PERCH_STOP}; passage restoration pending`;
+  const failed = stop === "failure" || stop === "passage";
+  using subscriptions = new DisposableStack();
+  const onPhysics = () => runner.observePhysicsTick(); bot.on("physicsTick", onPhysics); subscriptions.defer(() => bot.off("physicsTick", onPhysics));
+  subscriptions.defer(runtime.onEvent(event => {
+    navigationEvents.push(event); events.push(event.kind);
+    if (event.kind !== "step_started" || changed) return;
+    changed = true;
+    queueMicrotask(() => {
+      if (["generic", "ordinary airborne", "failure"].includes(stop)) bot.entities[42]!.yaw += 0.3;
+      else { server.sendPosition(new Vec3(1.3911411088420917, 63, -3.4959835089931888)); bot.entity.onGround = true; }
+      if (stop === "server") { server.stop(); bot.physicsEnabled = false; }
+      if (stop === "physics") bot.physicsEnabled = false;
+      if (stop === "target") entities.remove(42);
+    });
+  }));
+  const navigate: NavigationRuntime["navigate"] = async options => {
+    const first = ++routes === 1;
+    const interrupted = () => {
+      if (["generic", "ordinary airborne", "failure"].includes(stop)) {
+        bot.entities[42]!.yaw = source.yaw; server.sendPosition(new Vec3(1.3911411088420917, 63, -3.4959835089931888)); bot.entity.onGround = true;
+      }
+      if (stop === "request") runner.cancelRequest(runner.request()!.id, "cancel pending local stop");
+      if (stop === "active") runner.cancelActive("cancel pending local stop");
+      if (stop.startsWith("reflex")) {
+        const claim = runner.claim("hostile_reflex", "contact control", async signal => {
+          assert.equal(runtime.active, false); bot.setControlState("jump", true);
+          if (stop === "reflex request") runner.cancelRequest(runner.request()!.id, "cancel under reflex");
+          if (stop === "reflex active") runner.cancelActive("cancel reflex run");
+          try {
+            if (stop !== "reflex active") {
+              const onTick = () => { reflexTicks++; }; bot.on("physicsTick", onTick);
+              try { await physicsTicksUntil(bot, () => reflexTicks >= 2, 3, signal); } finally { bot.off("physicsTick", onTick); }
+              assert.equal(signal.aborted, false); assert.equal(bot.getControlState("jump"), true);
+            } else assert.equal(signal.aborted, true);
+          } finally { bot.setControlState("jump", false); }
+          return { value: null, continuation: { kind: "resume" as const } };
+        });
+        assert.equal(claim.kind, "claimed"); if (claim.kind === "claimed") claims.push(claim.outcome);
+      }
+    };
+    if (first) options.stopSignal!.addEventListener("abort", interrupted, { once: true });
+    try {
+      const result = await runtime.navigate(options);
+      if (first && stop === "ordinary airborne" && result.status === "stopped") { bot.entity.onGround = false; subscriptions.defer(clock.after(50, () => { bot.entity.onGround = true; })); return { ...result, reason: `${result.reason}; passage restoration pending` }; }
+      if (first && stop === "gear") inventory.updateSlot(36, itemOf(bot.registry, "iron_axe", 1));
+      if (first && failed) return { status: "stopped", reason: routeFailure, routeFailed: true, elapsedMs: 0 };
+      return result;
+    } finally {
+      if (first) { assert.equal(runtime.active, false); releasedAt = clock.now(); events.push("released"); }
+      options.stopSignal?.removeEventListener("abort", interrupted);
+    }
+  };
+  const combat = createTestCombatController(bot, { ...runtime, navigate }, undefined, { needed: false } as FootingRecovery);
+  subscriptions.defer(combat.onDecision(event => {
+    if (event.kind !== "response") return;
+    const facts = event.evidence as { reason?: string; details?: Record<string, unknown> };
+    if (facts?.reason === "swinging") events.push("decision");
+    if ((failed || stop === "ordinary airborne") && facts?.reason === "head_route_result") { routeFacts = facts.details; if (failed) runner.cancelRequest(runner.request()!.id, "failure observed"); }
+  }));
+  const controller = { ...combat, runEnd: (input, signal) => { attempts++; return combat.runEnd(input, signal); } } satisfies typeof combat;
+  subscriptions.defer(onAttack(server, id => {
+    assert.equal(runtime.active, false); packets.push(id); sentAt = clock.now(); events.push("packet");
+    Object.assign(bot.entities[42]!.metadata, { 16: 0 }); bot.entities[42]!.position.set(30, 90, 0);
+    bot.emit("entityUpdate", bot.entities[42]!);
+  }));
+  const botAdded = listenersAddedSince(bot), clientAdded = listenersAddedSince(bot._client);
+  const pending = runner.run(createAttackDragonPerchAction(bot, controller), { entity_id: 42 }).then(value => { settled++; return value; });
+  const result = await clock.settle(pending, 20_000);
+  assert.equal(changed, true, events.join(","));
+  const strikes = ["release", "generic", "ordinary airborne", "reflex", "gear"].includes(stop);
+  assert.deepEqual(packets, strikes ? [44] : []);
+  assert.equal(result.result.status, strikes ? "succeeded" : stop === "request" || stop === "active" || stop.startsWith("reflex") || failed ? "cancelled" : "failed");
+  if (failed) assert.deepEqual([routeFacts?.result, routeFacts?.failure, routeFacts?.alternateStop], ["failed", routeFailure, null]);
+  if (stop === "ordinary airborne") assert.deepEqual([routeFacts?.result, routeFacts?.routeReason, routeFacts?.alternateStop], ["changed", "End combat observations changed; passage restoration pending", null]);
+  const firstRun = navigationEvents.find(event => event.kind === "run_started"); assert.ok(firstRun);
+  assert.deepEqual(navigationEvents.filter(event => event.runId === firstRun.runId &&
+    ["cleanup_completed", "run_settled"].includes(event.kind)).map(event => event.kind), ["cleanup_completed", "run_settled"]);
+  if (strikes) {
+    assert.ok(events.indexOf("cleanup_completed") < events.indexOf("released"));
+    assert.ok(events.indexOf("decision") >= 0 && events.indexOf("run_settled") < events.indexOf("decision"));
+    if (stop === "release" || stop === "generic") assert.equal(sentAt, releasedAt, "no extra physics tick after stable release");
+    if (stop === "gear") assert.ok(sentAt - releasedAt >= 25_000 / rate, "cleanup hand change restarts recovery");
+  }
+  await Promise.all(claims);
+  if (stop === "reflex" || stop === "reflex request") assert.equal(reflexTicks, 2);
+  assert.equal(attempts, stop === "reflex" ? 2 : 1); assert.equal(settled, 1);
+  assert.equal(runtime.active, false); assert.equal(runner.status().owner, "idle");
+  assert.equal(runner.request(), null); assert.ok(Object.values(bot.controlState).every(state => !state));
+  bot.physicsEnabled = true; if (stop === "server") server.resume();
+  await clock.advance(10_050); assert.deepEqual(packets, strikes ? [44] : []);
+  assert.equal((await clock.settle(runtime.navigate({ movements: createMovements(bot), goal: exactBlockGoal(bot.entity.position.floored()) }), SETTLE_LIMIT_MS)).status, "completed");
+  if (stop === "release") {
+    Object.assign(bot.entities[42]!, { position: source.position.clone(), yaw: source.yaw }); Object.assign(bot.entities[42]!.metadata, { 16: 6 });
+    const again = await clock.settle(runner.run(createAttackDragonPerchAction(bot, controller), { entity_id: 42 }), SETTLE_LIMIT_MS);
+    assert.equal(again.result.status, "succeeded"); assert.deepEqual(packets, [44, 44]);
+  }
+  for (const event of ["physicsTick", "entityDead", "entityUpdate", "heldItemChanged", "time"]) assert.equal(botAdded(event), 0, event);
+  for (const event of ["damage_event", "explosion"]) assert.equal(clientAdded(event), 0, event);
+});
+for (const rate of [20, 10]) for (const carried of [false, true]) test(`short scan keeps the reachable head first at ${rate} tps, carried=${carried}`, async () => {
+  const { bot, clock, server, inventory } = shortScanScene(rate);
+  using _timers = clock.install(); bot.entity.position.z -= 1;
+  if (carried) inventory.setQuickBarSlot(1);
+  const equip = bot.equip.bind(bot); let equips = 0;
+  bot.equip = async (...args) => { equips++; await equip(...args); };
+  const caller = new AbortController();
+  using subscriptions = new DisposableStack(); subscriptions.defer(onAttack(server, () => caller.abort(new Error("head first"))));
+  using observation = new PerchObservation(bot, 42);
+  await assert.rejects(clock.settle(new EndCombat(bot, {} as NavigationRuntime, { needed: false } as FootingRecovery)
+    .perch(42, caller.signal, observation), SETTLE_LIMIT_MS), /head first/);
+  assert.deepEqual(attackedIds(server), [43]); assert.equal(equips, Number(carried));
+});
+
+for (const rate of [20, 10]) for (const travelling of [false, true]) test(`short scan selects the reachable neck ${travelling ? "after releasing head travel" : "before head travel"} at ${rate} tps`, async () => {
+  const { bot, clock, server } = shortScanScene(rate, travelling);
+  using _timers = clock.install();
+  const events: string[] = [], packets: number[] = [];
+  const endAt = clock.now() + (travelling ? 100 : 50);
+  using subscriptions = new DisposableStack();
+  subscriptions.defer(clock.after(endAt - clock.now(), () => {
+    Object.assign(bot.entities[42]!.metadata, { 16: 0 }); bot.entities[42]!.position.set(30, 90, 0);
+    bot.emit("entityUpdate", bot.entities[42]!);
+  }));
+  subscriptions.defer(onAttack(server, id => { packets.push(id); events.push("swing"); }));
+  let routes = 0, stopped = 0;
+  const navigation = { navigate: async ({ stopSignal }: Parameters<NavigationRuntime["navigate"]>[0]) => {
+    routes++; events.push("admit");
+    if (travelling) {
+      server.sendPosition(new Vec3(1.3911411088420917, 63, -3.4959835089931888)); bot.entity.onGround = true; events.push("pose");
+    }
+    await new Promise<void>(resolve => {
+      const check = () => { if (stopSignal?.aborted || clock.now() >= endAt) { bot.off("physicsTick", check); resolve(); } };
+      bot.on("physicsTick", check); check();
+    });
+    stopped += Number(stopSignal?.aborted); events.push("release");
+    return { status: "stopped", reason: String(stopSignal?.reason), elapsedMs: 0 } as const;
+  } } as unknown as NavigationRuntime;
+  const observation = new PerchObservation(bot, 42);
+  const result = await clock.settle(new EndCombat(bot, navigation, { needed: false } as FootingRecovery, facts => {
+    const event = facts as { reason?: string; selectedPart?: { id: number } };
+    if (event.reason === "swinging" && event.selectedPart?.id === 44) events.push("select");
+  }).perch(42, new AbortController().signal, observation), SETTLE_LIMIT_MS);
+  observation[Symbol.dispose]();
+  assert.deepEqual(packets, [44], JSON.stringify(events));
+  assert.equal(result.outcome, "perch_ended", JSON.stringify(result));
+  assert.deepEqual([routes, stopped], [Number(travelling), Number(travelling)], "no new head travel before the reachable strike");
+  if (travelling) assert.ok(events.indexOf("release") < events.indexOf("select"));
+  await clock.advance(2_000); assert.deepEqual(packets, [44], "no late packet after release");
+});
 
 test("perch diagnostics explain cloud-rejected endpoints without attempting navigation", async () => {
   const { bot, clock } = endScene({ position: new Vec3(30.5, 63, 0.5), entities: {
