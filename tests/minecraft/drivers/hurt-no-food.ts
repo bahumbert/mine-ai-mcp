@@ -1,4 +1,5 @@
 // P4-26 observation lifetime, independent of the shared flight driver.
+// Run .agent/scripts/scenario/p426-preflight.sh and apply .agent/scripts/scenario/p426-temporary-trace.patch before submitting.
 import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
 import { Vec3 } from "vec3";
@@ -166,7 +167,8 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   assert.ok(active.ended, "foreground is still active");
   const cleanupOrdinal = ordinal;
   const released = await trialWait(context, p.foreground_ticks, () => horizon.died || lateDeath || (trace.at(-1)?.ordinal ?? 0) > cleanupOrdinal && trace.at(-1)?.sample.session.busy === false);
-  assert.equal(released, "until", "body ownership did not settle after threat cleanup");
+  assert.equal(released, "until", trace.length === 0 ? "P4-26 trace seam absent: run .agent/scripts/scenario/p426-preflight.sh"
+    : "body ownership did not settle after threat cleanup");
   const foreground = active.result?.result;
   let successor: Awaited<ReturnType<typeof observeSuccessor>> | null = null;
   if (!horizon.died && !lateDeath) {

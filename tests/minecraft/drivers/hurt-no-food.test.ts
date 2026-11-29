@@ -81,7 +81,7 @@ test("captured pending knock belongs to its exact request and takeover interval"
     receipt: { ...e.receipt, evidence: { outcome: { response: "evade", outcome: "capability_limit", elapsedTicks: 300, knocks: 0 } } } }), trace, "evade"), "red");
 });
 test("death, abort and throwing cleanup settle the order and retire trial resources", async () => {
-  for (const rate of [20, 10]) for (const end of ["death", "abort", "cleanup_error"]) {
+  for (const rate of [20, 10]) for (const end of ["death", "abort", "cleanup_error", "no_trace", "busy_trace"]) {
     const clock = createFakeClock({ mode: "mocked" });
     const { bot, server } = createFakeBot({ clock, health: 6, food: 4, server: { ticksPerSecond: rate } });
     using _timers = clock.install();
@@ -95,18 +95,22 @@ test("death, abort and throwing cleanup settle the order and retire trial resour
       const ChatMessage = (require("prismarine-chat") as typeof import("prismarine-chat").default)(bot.version);
       server.answer(() => bot.emit("messagestr", `${message[0].text}1`, "system", new ChatMessage("reply")));
     } };
-    const context = { ...scenarioTestContext({ bot, scenario: scenarioDefinitionSchema.parse({ params: input, players: [{ name: "Actor" }], goal: { kind: "completion", who: "Actor" } }), call: async (action, value) => {
+    const context = { ...scenarioTestContext({ bot, scenario: scenarioDefinitionSchema.parse({ params: { ...input, observe_ticks: 20, foreground_ticks: 20 }, players: [{ name: "Actor" }], goal: { kind: "completion", who: "Actor" } }), call: async (action, value) => {
       if (action === "view_status") return { ...result(action), survivalPolicy: policy.snapshot() };
       if (action === "set_survival_policy") { await policy.edit(policyEditSchema.parse(value)); return result(action); }
       if (action === "cancel_foreground_action") { cancelled++; finish(result("navigate")); return result(action); }
       return await new Promise<ScenarioCall>(resolve => { finish = resolve; clock.after(50, () => {
         bot.entity.position.x += 0.25;
-        if (end !== "abort") bot.emit("death"); else controller.abort(new Error("trial cancelled"));
+        if (end === "death" || end === "cleanup_error") bot.emit("death");
+        else if (end === "abort") controller.abort(new Error("trial cancelled"));
+        else if (end === "busy_trace") globalThis.__p426Trace?.({ ordinal: 1, worldAge: bot.time.age, monotonicMs: 0,
+          requestId: null, session: { busy: true } as never, footing: null, phase: null });
       }); });
     } }), signal: controller.signal, onSurvivalReceipt: () => { subscribed++; return () => { subscribed--; if (end === "cleanup_error") throw new Error("cleanup failed"); }; } };
     const originalTrace = globalThis.__p426Trace;
     const pending = clock.settle(run(context), 250_000, 1000);
-    if (end !== "death") await assert.rejects(pending, end === "abort" ? /trial cancelled/ : /cleanup failed/);
+    if (end !== "death") await assert.rejects(pending, end === "abort" ? /trial cancelled/ : end === "cleanup_error" ? /cleanup failed/
+      : end === "no_trace" ? /P4-26 trace seam absent: run .agent\/scripts\/scenario\/p426-preflight.sh/ : /body ownership did not settle after threat cleanup/);
     else assert.equal(JSON.parse((await pending).detail!).horizon.died, true);
     assert.equal(cancelled, 1); assert.equal(subscribed, 0); assert.equal(globalThis.__p426Trace, originalTrace);
     assert.deepEqual((["death", "messagestr", "blockUpdate"] as const).map(event => bot.listenerCount(event)), baseline);

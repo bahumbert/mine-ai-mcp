@@ -1,7 +1,7 @@
 template: ../../../templates/flat-single-action.yaml
 name: p426-evade-knocked-zombie
 tags: [reliability]
-description: Independent P4-26 owned-phase knock evidence and successor request.
+description: Independent P4-26 owned-phase knock evidence and successor request. Run .agent/scripts/scenario/p426-preflight.sh and apply .agent/scripts/scenario/p426-temporary-trace.patch first.
 world:
   type: flat
   time: midnight

@@ -1,7 +1,7 @@
 template: ../../../templates/flat-single-action.yaml
 name: p426-hurt-no-food-skeleton
 tags: [reliability]
-description: Record a fixed admission-relative no-food comparison window, including every response and death.
+description: Record a fixed admission-relative no-food comparison window, including every response and death. Run .agent/scripts/scenario/p426-preflight.sh and apply .agent/scripts/scenario/p426-temporary-trace.patch first.
 world:
   type: flat
   time: midnight
