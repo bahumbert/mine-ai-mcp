@@ -147,7 +147,11 @@ async function waitOneTick(
   } catch (cause) {
     if (!(cause instanceof PhysicsStoppedError)) throw cause;
     const noHealing = options.protective ? `${unavailableRecoveryText(bot, selectPolicyFood(bot, options.policy().food))}; ` : "";
-    return held("unavailable", `${noHealing}client physics stopped: ${cause.message}, so the hold could not wait for health ${bot.health} (required ${options.recoverTo}); try again once the body ticks again`, false);
+    const stopped = `client physics stopped: ${cause.message}`;
+    const aim = options.protective
+      ? "could not keep the shell closed while the threat is near"
+      : `could not wait for health ${bot.health} (required ${options.recoverTo})`;
+    return held("unavailable", `${noHealing}${stopped}, so the hold ${aim}; try again once the body ticks again`, false);
   }
 }
 

@@ -28,6 +28,11 @@ for (const ticksPerSecond of [20, 10]) for (const stopped of ["none", "server", 
       survival, policy: () => DEFAULT_SURVIVAL_POLICY,
     }), 40_000);
     assert.equal(result.kind === "held" && result.stop, stopped === "physics" ? "unavailable" : "exhausted");
+    if (stopped === "physics") {
+      const reason = result.kind === "held" ? result.reason : "";
+      assert.match(reason, /could not keep the shell closed while the threat is near; try again once the body ticks again$/);
+      assert.doesNotMatch(reason, /could not wait for health/);
+    }
     const elapsed = clock.now() - start;
     if (stopped === "none") {
       assert.equal(bot.time.age - startAge, 220);
@@ -47,3 +52,24 @@ for (const ticksPerSecond of [20, 10]) for (const stopped of ["none", "server", 
     assert.equal(added("physicsTick"), 0);
   });
 }
+
+test("healing hold with physics stopped keeps the old wait-for-health text", async () => {
+  const harness = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), health: 6, food: 20,
+    server: { ticksPerSecond: 20 } });
+  const { bot, clock } = harness;
+  using _timers = clock.install();
+  const survival = survivalResources();
+  const signal = new AbortController().signal;
+  bot.physicsEnabled = false;
+  const result = await clock.settle(recoverUnderCover(bot, {
+    signal, recoverTo: 18, maximumMs: 10_000,
+    isProtected: () => true,
+    defendIntruder: async () => {}, releaseItemUse: () => {},
+    wait: ticks => waitForPhysicsTicks(bot, ticks, signal, { wallMs: PHYSICS_TICK_WALL_MS * ticks }),
+    survival, policy: () => DEFAULT_SURVIVAL_POLICY,
+  }), 40_000);
+  const reason = result.kind === "held" ? result.reason : "";
+  assert.equal(result.kind === "held" && result.stop, "unavailable");
+  assert.match(reason, /client physics stopped: .*, so the hold could not wait for health 6 \(required 18\); try again once the body ticks again$/);
+  assert.doesNotMatch(reason, /could not keep the shell closed/);
+});
