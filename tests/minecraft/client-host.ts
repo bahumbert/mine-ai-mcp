@@ -3,7 +3,8 @@ import { monotonicNow } from "../../src/utils/monotonic-clock.ts";
 import path from "node:path";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { runNodeClient, type ClientCompletion, type NodeClientSession } from "mine-labs/client";
@@ -28,7 +29,22 @@ interface ScenarioDriver {
   readonly scenarioRuntimeOptions?: (params: unknown) => Pick<MinecraftRuntimeOptions, "collectionRandom">;
 }
 
-if (import.meta.main) {
+/** True when this file is the process's entry: run directly, or named by `process.argv[1]` (the ESM entry idiom). */
+function isProcessEntry(): boolean {
+  if (import.meta.main) return true;
+  const entry = process.argv[1];
+  if (entry === undefined) return false;
+  try {
+    return realpathSync(path.resolve(entry)) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    // A missing entry path is not this file.
+    return false;
+  }
+}
+
+// Runs as the process's entry: `bun run` of this file, or a probe that sets `process.argv[1]` to this file before importing it.
+// Imported by a test runner (argv[1] is the runner), it stays inert.
+if (isProcessEntry()) {
   const { driverFile, withRuntime } = parseClientHostArgs(process.argv.slice(2));
   const driverLoading = loadDriver(driverFile).then(
     (driver) => ({ driver }),
