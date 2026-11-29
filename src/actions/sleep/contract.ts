@@ -6,7 +6,7 @@ import type { Position3 } from "../../utils/index.js";
 export const SLEEP = "sleep" as const;
 
 export const SLEEP_DESCRIPTION =
-  "Rest in a bed to sleep through the night or set your respawn point. Automatically finds the nearest unoccupied bed or places one from inventory if carried.";
+  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach from where you stand, else places the carried one on flat ground nearby; with no bed carried, walks to the nearest free loaded bed.";
 
 export const bedPositionSchema = z.strictObject({
   x: z.number(),

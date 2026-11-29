@@ -1,5 +1,6 @@
 import { sleepCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
+import type { Vec3 } from "vec3";
 import { createMovements, nearGoal, type NavigationRuntime } from "../../navigation/index.js";
 import { raceSignal, waitForSignal } from "../../utils/index.js";
 import {
@@ -35,6 +36,14 @@ import {
 /** Bed blocks examined, nearest first, for a free one: the scan is bounded by this work, not by a radius. */
 const BED_SCAN_BUDGET = 64;
 const BED_USE_DISTANCE = 3.2;
+/**
+ * A free bed is used from where the bot stands when its head lies within this many blocks of the bot in x and z, and in
+ * y. Mineflayer's click box (`node_modules/mineflayer/lib/plugins/bed.js`, clickRange [2, -3, -3, 2] by facing) holds at
+ * least -3..+2 in x and z for every facing, and -2..+2 in y. The server measured 2.0 blocks above the bed: slept 3/3;
+ * 2.5 above: refused 0/3 (`.agent/plans/2026-11-08-p4-10-upkeep-purpose-a6.md`, Cause; `.agent/reports/2026-11-29-sleep-far-bed-analysis.md`).
+ * The x and z limits and the bot below the bed are not measured on the server **(unverified)**.
+ */
+const BED_USABLE_RANGE = 2;
 const BED_ROUTE_TIMEOUT_MS = 30_000;
 const MORNING_WAIT_MS = 30_000;
 const HOSTILE_SLEEP_HORIZONTAL_RANGE = 8;
@@ -67,7 +76,8 @@ function isBedOccupied(block: WorldBlock): boolean {
   return occupied === "true" || occupied === true;
 }
 
-function findUnoccupiedBed(bot: Bot): WorldBlock | null {
+/** The nearest free bed block in the scan that `accept` takes; the scan is bounded by BED_SCAN_BUDGET. */
+function findUnoccupiedBed(bot: Bot, accept: (block: WorldBlock) => boolean = () => true): WorldBlock | null {
   const stateIds = new Set<number>();
   for (const block of Object.values(bot.registry.blocksByName)) {
     if (!isBedBlock(bot, block.name)) continue;
@@ -79,16 +89,49 @@ function findUnoccupiedBed(bot: Bot): WorldBlock | null {
 
   for (const position of positions) {
     const block = bot.blockAt(position);
-    if (block && isBedBlock(bot, block.name) && !isBedOccupied(block)) return block;
+    if (block && isBedBlock(bot, block.name) && !isBedOccupied(block) && accept(block)) return block;
   }
   return null;
 }
 
+/** The head cell of a bed block: the block itself when it is the head, else the cell its facing points at (`bed.js`). */
+function bedHead(block: WorldBlock): Vec3 {
+  const { part, facing } = block.getProperties();
+  if (part === "head") return block.position;
+  switch (facing) {
+    case "east":
+      return block.position.offset(1, 0, 0);
+    case "west":
+      return block.position.offset(-1, 0, 0);
+    case "north":
+      return block.position.offset(0, 0, -1);
+    default:
+      return block.position.offset(0, 0, 1);
+  }
+}
 
 /**
- * The bed to sleep in: the request's own, any other free one nearby, or one placed from the inventory. `placed` is true
- * only for a bed standing in the request's own cells: a free bed found instead is not ours, whatever the carried count
- * says (review 2026-10-19: carried fewer beds because a reflex or another action used one).
+ * A bed the bot can sleep in from where it stands: its head within BED_USABLE_RANGE in x, z and y, and the block itself
+ * clickable (`bot.canDigBlock`, `digging.js`, which `bed.js` asks of the block it is given: the foot of a resumed sleep).
+ */
+function usableFromHere(bot: Bot, block: WorldBlock): boolean {
+  const head = bedHead(block);
+  const feet = bot.entity.position;
+  const cell = feet.floored();
+  return (
+    Math.abs(cell.x - head.x) <= BED_USABLE_RANGE &&
+    Math.abs(cell.z - head.z) <= BED_USABLE_RANGE &&
+    Math.abs(feet.y - head.y) <= BED_USABLE_RANGE &&
+    bot.canDigBlock(block)
+  );
+}
+
+
+/**
+ * The bed to sleep in: the request's own, a free one the bot can use from where it stands, one placed from the inventory,
+ * or, with no bed carried, the nearest free one however far (approachBed walks to it). `placed` is true only for a bed
+ * standing in the request's own cells: a free bed found instead is not ours, whatever the carried count says (review
+ * 2026-10-19: carried fewer beds because a reflex or another action used one).
  */
 async function findOrPlaceBed(bot: Bot, ownBed: OwnPlacement, signal?: AbortSignal): Promise<BedAvailability> {
   // The bed this request's own packet put down (foot and head cells, recorded at the send), kept across attempts so a
@@ -99,17 +142,20 @@ async function findOrPlaceBed(bot: Bot, ownBed: OwnPlacement, signal?: AbortSign
   }
   if (sent.kind === "unloaded") return { kind: "failed", error: sleepOutcomes.placedBedNotLoaded(sent.cell) };
   if (sent.kind === "not_landed") forgetPlacement(ownBed);
-  const existing = findUnoccupiedBed(bot);
-  if (existing) return { kind: "available", bed: { block: existing, placed: false } };
+  // A free bed in reach comes before any walk: a bed the bot would have to walk to is not used while one is carried.
+  const inReach = findUnoccupiedBed(bot, (block) => usableFromHere(bot, block));
+  if (inReach) return { kind: "available", bed: { block: inReach, placed: false } };
 
   const placement = await placeCarriedBed(bot, signal, (cells) => recordPlacementSent(ownBed, cells, bot.time?.age));
   if (placement.kind === "placed") return { kind: "available", bed: { block: placement.block, placed: true } };
   forgetPlacement(ownBed); // no bed went down: a bed another player puts there later is not ours
-  return {
-    kind: "failed",
-    error:
-      placement.reason === "missing_bed" ? sleepOutcomes.noBedFound : sleepOutcomes.placementFailed(placement.error),
-  };
+  if (placement.reason !== "missing_bed") {
+    return { kind: "failed", error: sleepOutcomes.placementFailed(placement.error) };
+  }
+  // No bed carried: the nearest free bed, however far, is walked to (approachBed's route and its time bound).
+  const nearest = findUnoccupiedBed(bot);
+  if (nearest) return { kind: "available", bed: { block: nearest, placed: false } };
+  return { kind: "failed", error: sleepOutcomes.noBedFound };
 }
 
 async function approachBed(
@@ -118,7 +164,7 @@ async function approachBed(
   bed: WorldBlock,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  if (bot.entity.position.distanceTo(bed.position) <= BED_USE_DISTANCE) return null;
+  if (usableFromHere(bot, bed) || bot.entity.position.distanceTo(bed.position) <= BED_USE_DISTANCE) return null;
 
   try {
     const route = await navigation.navigate({
