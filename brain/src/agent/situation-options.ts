@@ -80,12 +80,12 @@ function step(value: Record<string, string | number>): string {
 
 /** The dig option's form and its label (also the start of every reason it is withheld). */
 export const SHELTER_FORM = step({ skill: "dig_shelter" });
-export const SHELTER_HIDDEN_LABEL = "dig an emergency shelter here";
+export const SHELTER_OPTION_LABEL = "dig an emergency shelter here";
 
 /** The menu without the dig, for the ground the dig's own search found unfit; a view with no dig option is returned as it is. */
 export function withoutShelter(view: SituationView, noGround: string): SituationView {
   if (!view.options.some(({ form }) => form === SHELTER_FORM)) return view;
-  return { ...view, options: view.options.filter(({ form }) => form !== SHELTER_FORM), hidden: [...view.hidden, `${SHELTER_HIDDEN_LABEL}: ${noGround}`], noGround };
+  return { ...view, options: view.options.filter(({ form }) => form !== SHELTER_FORM), hidden: [...view.hidden, `${SHELTER_OPTION_LABEL}: ${noGround}`], noGround };
 }
 
 /** A walk to a block, rounded down as the runtime's block convention reads it. */
@@ -202,9 +202,9 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   }
   if (nightEvent && timeOfDay !== null && timeOfDay >= BEDTIME_START_TICK && hasBed(snapshot) && has("sleep")) result.push({ label: "sleep", form: step({ skill: "sleep" }) });
   if (nightEvent && has("dig_shelter")) {
-    if (close) hidden.push(`${SHELTER_HIDDEN_LABEL}: home ${distance} blocks away (close: ${limit} or less)`);
-    else if (!playSafe) hidden.push(`${SHELTER_HIDDEN_LABEL}: ${drawReason}`);
-    else result.push({ label: SHELTER_HIDDEN_LABEL, form: SHELTER_FORM });
+    if (close) hidden.push(`${SHELTER_OPTION_LABEL}: home ${distance} blocks away (close: ${limit} or less)`);
+    else if (!playSafe) hidden.push(`${SHELTER_OPTION_LABEL}: ${drawReason}`);
+    else result.push({ label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
   }
   const died = snapshot.lastDeath;
   if (info.kind === "respawn" && died != null && has("go_to") && sameDimension(died.dimension, snapshot.dimension) && died.minutesAgo < RECOVERY_MINUTES) {

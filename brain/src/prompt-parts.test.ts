@@ -12,7 +12,7 @@ import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from
 import { goalParts, narrateParts, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
 import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { SKILL_NAMES } from "./actions.ts";
-import { SHELTER_FORM, SHELTER_HIDDEN_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
+import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 
@@ -276,11 +276,11 @@ test("a withheld dig's reason is on the options line at both shrink levels, befo
   assert.equal(withoutShelter(withheld.view, "another reason"), withheld.view, "a view with no dig option comes back as it is, the first reason kept");
   for (const level of [0, 1]) {
     const options = situationEventPart(withheld).render(level).split("\n").find((line) => line.startsWith("- What you can do now"))!;
-    assert.ok(options.includes(` Not listed: ${SHELTER_HIDDEN_LABEL}: ${reason}. Any other answer stops the running step at a safe place first.`), `level ${level}: ${options}`);
-    assert.equal(options.includes(`${SHELTER_HIDDEN_LABEL}: ${SHELTER_FORM}`), false);
+    assert.ok(options.includes(` Not listed: ${SHELTER_OPTION_LABEL}: ${reason}. Any other answer stops the running step at a safe place first.`), `level ${level}: ${options}`);
+    assert.equal(options.includes(`${SHELTER_OPTION_LABEL}: ${SHELTER_FORM}`), false);
     assert.doesNotMatch(situationEventPart(dug).render(level), /Not listed/u);
   }
-  assert.ok(withheld.view.hidden.includes(`${SHELTER_HIDDEN_LABEL}: ${reason}`));
+  assert.ok(withheld.view.hidden.includes(`${SHELTER_OPTION_LABEL}: ${reason}`));
 });
 
 test("worst situation keeps all four options for the budget ledger", () => {

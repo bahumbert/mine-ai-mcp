@@ -82,8 +82,8 @@ export function newPendingNativeCrafts(): PendingNativeCrafts {
  * timeouts), then the server's answer to a close that held the cursor arrives (the patch's `bot.cursorHeldAtClose`, the
  * age of that close): world age moved `SERVER_ANSWER_TICKS` past it, which also covers an abandoned 2x2 craft's grid.
  * The client's cursor then goes (the server's `set_cursor_item` is not applied by Mineflayer; the cursor of an
- * answered close is empty or was returned as `set_slot`), never before and never on a stopped clock (no answer, no
- * prediction). An abandoned 2x2 craft without a held cursor waits the same time from now. `signal` is the resume's: a
+ * answered close is empty or was returned as `set_slot`; `window-answer.ts:62` and the scenarios `craft-player-cancel`
+ * and `craft-cursor-cancel` measure it), never before and never on a stopped clock (no answer, no prediction). An abandoned 2x2 craft without a held cursor waits the same time from now. `signal` is the resume's: a
  * reflex interrupts the wait and the next resume still waits.
  */
 export async function settlePendingNativeCrafts(bot: Bot, pending: PendingNativeCrafts, signal?: AbortSignal): Promise<void> {
@@ -99,7 +99,7 @@ export async function settlePendingNativeCrafts(bot: Bot, pending: PendingNative
   // A later close during the wait replaced the record: its answer is the next settle's to wait for.
   if (bot.cursorHeldAtClose !== closed) return;
   bot.cursorHeldAtClose = null;
-  if (answer === "until" || answer === "moved") bot.inventory.selectedItem = null;
+  if (answer === "moved") bot.inventory.selectedItem = null;
   pending.gridAbandoned = false;
 }
 

@@ -63,7 +63,7 @@ function view(input: Input = {}) {
     ...(input.sheltering === undefined ? {} : { sheltering: input.sheltering }),
   });
 }
-const option =(v: ReturnType<typeof view>, label: string) => v.options.find((entry) => entry.label === label);
+const option = (v: ReturnType<typeof view>, label: string) => v.options.find((entry) => entry.label === label);
 const hasOption = (v: ReturnType<typeof view>, label: string): boolean => option(v, label) !== undefined;
 const fact = (v: ReturnType<typeof view>, text: string): boolean => v.facts.includes(text);
 

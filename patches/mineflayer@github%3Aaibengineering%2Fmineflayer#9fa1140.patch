@@ -73,8 +73,8 @@ index 0000000000000000000000000000000000000000..153ef8a890dbdb12bb0573f852766d23
 +  } catch {}
 +}
 +
-+// Watches for the table of the use written at count `sentAt` and world age `sentAge`. The server answers uses in order,
-+// so a table answers the bot's oldest watch. That watch closes it only if no use was written since: after one, the
++// Watches for the table of the use written at count `sentAt` and world age `sentAge`. The server answers uses in order
++// (unverified for two uses; design `native-late-table-design.md:40`), so a table answers the bot's oldest watch (chest-then-table close measured: `native-craft-window-ownership.md:68-69`). That watch closes it only if no use was written since: after one, the
 +// server may already hold that use's window, and the close could reach it.
 +function watchLateTable (bot, uses, { sentAt, sentAge }) {
 +  const queue = watchQueues.get(bot) ?? new Set()
@@ -239,8 +239,8 @@ index 0000000000000000000000000000000000000000..585adb966c28409e222572e197fb589e
 +    for (const output of unconfirmed.splice(0)) onCrafted?.(output)
 +  }
 +
-+  // Read-only, so it also runs after abandonment. Not stored: a cursor still held on the active window. A closed
-+  // table counts as stored: the server returns its cursor (measured 2026-11-29 on 1.21.4: 4 stairs back at the close).
++  // Read-only, so it also runs after abandonment. Not stored: a cursor still held on the active window. A closed table
++  // counts as stored with room: the server returns its cursor (measured 2026-11-29 on 1.21.4: 4 stairs back). A full inventory drops it, and the receipt still comes (T4b close-full, capped by `creditedGain`).
 +  async function confirmStored (window) {
 +    if (unconfirmed.length === 0 || !await roundTrip()) return
 +    const held = window.selectedItem && window === (bot.currentWindow || bot.inventory)
