@@ -52,6 +52,7 @@ import { createCombatController, type CombatController } from "../survival/index
 import { CombatPerception } from "../survival/perception/combat/observations.js";
 import { attachBreathReflex } from "../survival/reflexes/breath.js";
 import { isInWater } from "../survival/perception/body.js";
+import { createRuntimeResources } from "./runtime-resources.js";
 import { attachDragonReflex } from "../survival/reflexes/dragon.js";
 import { attachFireReflex } from "../survival/reflexes/fire.js";
 import { attachFootingReflex } from "../survival/reflexes/footing.js";
@@ -430,7 +431,7 @@ function notifySurvivalReceipt(observer: MinecraftRuntimeOptions["onSurvivalRece
 
 /** Own every long-lived facility attached to one connected Minecraft bot. */
 export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntimeOptions): Promise<MinecraftRuntime> {
-  await using resources = new AsyncDisposableStack();
+  await using resources = createRuntimeResources(bot);
   const botData = resources.use(SqlBotData.create(options.botData));
   // One list per bot: routes read it through the provider, the region tools write it (ADR-012).
   const protectedRegions = new ProtectedRegionStore(botData);
