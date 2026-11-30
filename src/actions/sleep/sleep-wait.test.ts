@@ -301,7 +301,7 @@ test("already sleeping at night waits for the morning like a sleep it started, w
   }
 });
 
-test("a sleep by day under a thunderstorm answers at once as before, with no wait for the morning, at both rates (the day side of the bed window)", async () => {
+test("a sleep by day under a thunderstorm answers at once as before, with no wait for the morning, and says the storm, the day and the bed it sees, at both rates (the day side of the bed window, a7 S1)", async () => {
   for (const rate of RATES) {
     const h = nightRoom(DAY, rate, { server: { weather: "thunder" } });
     using _installed = h.clock.install();
@@ -313,6 +313,45 @@ test("a sleep by day under a thunderstorm answers at once as before, with no wai
     assert.equal(result.sleep?.morning, true, at(h, `${rate} tps`));
     // The bed use and its answer take about a second of clock; a wait for the dawn (about 480 s at 20 tps) would take far longer.
     assert.ok(h.clock.now() - started < 5_000, at(h, `${rate} tps: answered ${h.clock.now() - started} ms after the call`));
+    const observation = result.sleep?.observation ?? "";
+    assert.ok(observation.includes("thunderstorm"), at(h, `${rate} tps: ${observation}`));
+    assert.ok(observation.includes("by day"), at(h, `${rate} tps: ${observation}`));
+    assert.ok(!observation.includes("morning") && !observation.includes("night"), at(h, `${rate} tps: ${observation}`));
+    assert.ok(observation.includes(": in bed."), at(h, `${rate} tps: ${observation}`));
+    assert.ok(observation.includes("respawn point is set"), at(h, `${rate} tps: ${observation}`));
+  }
+});
+
+test("a thunderstorm sleep by day that she is out of bed by the answer says out of bed, at both rates (a7 S1, the bed the bot sees)", async () => {
+  for (const rate of RATES) {
+    const h = nightRoom(DAY, rate, { server: { weather: "thunder" } });
+    using _installed = h.clock.install();
+    // A hit as she gets into the bed wakes her before the answer, so the answer sees her out of bed.
+    h.bot.once("sleep", () => h.combat.hurtBot(1, null));
+    const result = await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 20_000);
+
+    assert.equal(result.status, "succeeded", at(h, `${rate} tps: ${JSON.stringify(result)}`));
+    assert.equal(result.sleep?.asleep, false, at(h, `${rate} tps`));
+    const observation = result.sleep?.observation ?? "";
+    assert.ok(observation.includes(": out of bed."), at(h, `${rate} tps: ${observation}`));
+    assert.ok(observation.includes("thunderstorm"), at(h, `${rate} tps: ${observation}`));
+  }
+});
+
+test("a clear-weather sleep answered just past the window's end says by day, not a thunderstorm, at both rates (a7 S1, the late answer)", async () => {
+  for (const rate of RATES) {
+    const h = nightRoom(23_450, rate, { server: { weather: "clear" } });
+    using _installed = h.clock.install();
+    // The bed is entered in the window's last seconds: the client's time is past 23459 when the sleep answers.
+    h.bot.once("sleep", () => h.server.setDayTime(23_470));
+    const result = await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 20_000);
+
+    assert.equal(result.status, "succeeded", at(h, `${rate} tps: ${JSON.stringify(result)}`));
+    const observation = result.sleep?.observation ?? "";
+    assert.ok(observation.includes("by day"), at(h, `${rate} tps: ${observation}`));
+    assert.ok(!observation.includes("thunderstorm"), at(h, `${rate} tps: ${observation}`));
+    assert.ok(observation.includes(": in bed."), at(h, `${rate} tps: ${observation}`));
+    assert.ok(observation.includes("respawn point is set"), at(h, `${rate} tps: ${observation}`));
   }
 });
 

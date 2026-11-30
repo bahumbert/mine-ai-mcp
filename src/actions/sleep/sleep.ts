@@ -339,9 +339,12 @@ async function sleepInBed(
   }
 
   if (isBedSleepTime(bot.time.timeOfDay)) return awaitWake(bot, bed, signal);
-  // A thunderstorm by day: a bed slept in outside the bed window. How the server ends that sleep is unmeasured, so it answers as it did before.
+  // A bed used outside the bed window: a thunderstorm by day, or a bed entered in the window's last seconds and answered after 23459 (clear weather).
+  // How the server ends that sleep is unmeasured, so it answers as it did before, with what the bot sees (the weather, whether she is in bed)
+  // instead of a night slept or a morning.
   signal?.throwIfAborted();
-  return { status: "succeeded", sleep: wakeEvidence(bot, bed, sleepOutcomes.sleptMorning) };
+  const observation = sleepOutcomes.inBedByDay({ thunder: bot.thunderState > 0, inBed: bot.isSleeping, timeOfDay: bot.time.timeOfDay });
+  return { status: "succeeded", sleep: wakeEvidence(bot, bed, observation) };
 }
 
 /** The evidence of a sleep that ended: `bed` is null when the bot was already asleep, so no bed was found or placed. */

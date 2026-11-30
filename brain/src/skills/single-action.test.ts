@@ -57,6 +57,7 @@ const wokeAtNight = "[BED_WOKE_AT_NIGHT] You are out of bed and it is still nigh
 for (const [name, observation, morning] of [
   ["by day reports the respawn point it set, not slept", sleepOutcomes.daytimeRespawnSet(6000), false],
   ["through the night reports the morning it woke in", sleepOutcomes.sleptMorning, true],
+  ["by day in a thunderstorm reports the weather and the bed it saw", sleepOutcomes.inBedByDay({ thunder: true, inBed: true, timeOfDay: 6000 }), false],
 ] as const) test(`sleep ${name}`, async () => {
   const runtime = new FakeRuntime();
   runtime.succeedNext.sleep = { result: { status: "succeeded", sleep: sleepEvidence(observation, morning) } };

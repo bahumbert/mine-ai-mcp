@@ -78,6 +78,9 @@ export const sleepOutcomes = {
       .map((hostile) => `${hostile.name} (${hostile.distance.toFixed(2)} blocks)`)
       .join(", ")}.`,
   sleptMorning: "Slept through the night and woke up in the morning.",
+  /** A bed used outside the bed window (by day, a thunderstorm or a late answer past 23459): the weather is named only when it is seen, the bed only when she is in it. */
+  inBedByDay: (state: { thunder: boolean; inBed: boolean; timeOfDay: number }) =>
+    `Bed used by day (time of day ${state.timeOfDay}${state.thunder ? ", thunderstorm" : ""}): ${state.inBed ? "in bed" : "out of bed"}. Your respawn point is set.`,
   /** Out of bed with the night still on: facts only, what to do next is the model's choice. */
   wokeAtNight: (timeOfDay: number) =>
     `[BED_WOKE_AT_NIGHT] You are out of bed and it is still night (time of day ${timeOfDay}). Your respawn point is set.`,
