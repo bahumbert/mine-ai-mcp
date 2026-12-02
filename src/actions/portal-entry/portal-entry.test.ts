@@ -27,6 +27,20 @@ test("portal inputs live only on their dedicated actions", () => {
   assert.equal(parseEndPortalRequest({ x: 1, y: 64, z: 1, respawn_within: 32, allow_distant_respawn: true }).respawnWithin, 32);
 });
 
+for (const cancel of [false, true]) {
+  test(`portal entry releases its deadline after ${cancel ? "cancellation" : "settlement"}`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { bot } = crossingBot({ clock });
+    const lifetime = new AbortController(), caller = new AbortController();
+    const navigate = async () => { if (cancel) caller.abort(new Error("cancelled")); return { status: "completed" as const, elapsedMs: 0 }; };
+    const work = enterPortalAction(bot, parseEndPortalRequest({ x: 0, y: 64, z: 0, allow_distant_respawn: true, allow_low_supplies: true }), { signal: caller.signal }, { createMovements: () => ({}) as never, navigate }, lifetime.signal);
+    if (cancel) await assert.rejects(work, /cancelled/); else assert.equal((await work).status, "failed");
+    lifetime.abort();
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
+
 /**
  * A bot in open air beside an End portal block at 0,64,0, carrying nothing. `controls` records every control the code
  * sets; `deathListeners` is the harness's own count of `death` listeners (its digging and physics each keep one), the

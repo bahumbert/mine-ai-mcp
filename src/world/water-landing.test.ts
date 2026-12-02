@@ -74,6 +74,7 @@ for (const rate of [20, 10]) {
         else h.bot.emit(stop);
       }
       await h.clock.settle(rejected, 50);
+      assert.equal(h.clock.pendingGlobalTimers(), 0);
       assert.equal(waterLandingAimActive(h.bot), false, "pending aim must release without its answer");
       assert.equal(waterLandingActive(h.bot), false);
       using _fresh = acquireWaterLandingAim(h.bot, new AbortController().signal);
@@ -141,6 +142,7 @@ for (const rate of [20, 10]) {
           assert.ok("value" in result && result.value.waterRecovered);
         }
         const uses = h.server.packets.filter(p => p.name === "use_item");
+        assert.equal(h.clock.pendingGlobalTimers(), 0);
         assert.deepEqual(uses.map(use => (use.data as { rotation: { y: number } }).rotation.y > 89), [true, true], "pour and scoop rays point down");
         assert.equal(waterLandingAimActive(h.bot), false);
       } finally {
@@ -480,6 +482,7 @@ for (const [rate, end] of [[20, "recover"], [10, "recover"], [20, "cancel"], [10
         }
       }
       assert.equal(waterLandingActive(bot), false);
+      assert.equal(clock.pendingGlobalTimers(), 0);
       for (const control of ["forward", "back", "left", "right", "jump", "sprint", "sneak"] as const)
         assert.equal(bot.getControlState(control), false, control);
       for (const event of ["death", "respawn", "forcedMove", "end", "game", "physicsTick", "move", "blockUpdate", "heldItemChanged"])

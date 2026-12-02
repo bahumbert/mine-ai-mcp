@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFakeClock } from "../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
 import { exactBlockGoal } from "./goals/index.js";
 import { createMovementPolicy } from "./movements/policy.js";
 import { runNavigation } from "./navigate.js";
@@ -58,6 +58,40 @@ const whenStopped = (request: NavigationRequest) =>
   });
 
 const request = { movements: createMovementPolicy(), goal: exactBlockGoal({ x: 6, y: 63, z: 0 }) };
+
+for (const exit of ["completed", "stopped", "busy", "cancelled"] as const) {
+  test(`navigation releases its deadline when ${exit}`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const caller = new AbortController();
+    const { navigator, requests } = fakeNavigator(() => {
+      if (exit === "cancelled") caller.abort(new Error("cancelled"));
+      return exit === "stopped" ? { kind: "stopped", reason: "done", evidence: evidence() } : { kind: "completed", evidence: evidence() };
+    }, exit === "busy" ? "other" : null);
+    const work = runNavigation(navigator, { ...request, timeoutMs: 100, signal: caller.signal });
+    if (exit === "busy" || exit === "cancelled") await assert.rejects(work, /busy|cancelled/);
+    else assert.equal((await work).status, exit);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+    await clock.advance(101);
+    assert.equal(requests[0]!.signal!.aborted, exit === "cancelled");
+    const next = runNavigation(fakeNavigator(whenStopped).navigator, { ...request, timeoutMs: 200 });
+    assert.equal((await clock.settle(next, 200)).status, "stopped");
+  });
+}
+
+for (const rate of [20, 10, "stopped"] as const) {
+  test(`navigation still stops at its wall deadline with server ${rate}`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    const h = createFakeBot({ clock, server: { ticksPerSecond: rate === "stopped" ? 20 : rate } });
+    using _timers = clock.install();
+    if (rate === "stopped") h.server.stop();
+    const work = runNavigation(fakeNavigator(whenStopped).navigator, { ...request, timeoutMs: 2_000 });
+    const result = await clock.settle(work, 2_000);
+    assert.equal(result.status === "stopped" && result.reason, "TimeoutError");
+    assert.equal(h.bot.time.age, rate === "stopped" ? 24_000 : 24_000 + rate * 2);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
 
 test("every way a route may stop is composed into the one signal the engine takes, and only the action's is rethrown", async () => {
   // A stop signal's words survive as the reason.

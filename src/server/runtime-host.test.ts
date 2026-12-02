@@ -10,7 +10,7 @@ import mineflayer from "mineflayer";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { SqlBotData } from "../bot-data/index.js";
 import { plugin as toolPlugin } from "mineflayer-tool";
-import { createFakeBot, type FakeBotOptions } from "../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, type FakeBotOptions } from "../test-support/fake-bot/index.js";
 import { emitFakeTags } from "../test-support/fake-bot/fake-bot-tags.js";
 import { serverTagsOf } from "../world/server-tags.js";
 import { sleepMs } from "../utils/wall-timers.js";
@@ -43,6 +43,7 @@ async function configuration(t: TestContext) {
 
 function connectedBot(t: TestContext, slots: FakeBotOptions["slots"] = {}) {
   const { bot, clock } = createFakeBot({
+    clock: createFakeClock({ mode: "mocked" }),
     slots,
     // No chunk column is loaded: the frontier observes none.
     loadedColumns: [],
@@ -225,6 +226,8 @@ test("a host with --chat-command-prefix serves the command lines it heard and wh
   assert.ok(address && typeof address === "object");
   const url = `http://127.0.0.1:${address.port}`;
   const control = { "x-mine-ai-control": "1" };
+  using _timers = clock.install();
+  const pending = clock.pendingGlobalTimers();
 
   bot.emit("chat", "Tom", "!bots", null, {} as never, null);
   const heard = await (await fetch(`${url}/chat-commands?after=0`, { headers: control })).json();
@@ -238,6 +241,7 @@ test("a host with --chat-command-prefix serves the command lines it heard and wh
   });
   assert.equal(whisper.status, 502);
   assert.match((await whisper.json()).error, /PLAYER_NOT_ONLINE/u);
+  assert.equal(clock.pendingGlobalTimers(), pending);
 
   // Tom is online: the fake bot's own whisper answers as the 1.21.4 server does (`fake-bot-chat.ts`, contract check
   // `whisper-echo`), a server tick after the command, so the clock is moved on until the route answers.
@@ -249,6 +253,15 @@ test("a host with --chat-command-prefix serves the command lines it heard and wh
   });
   const answer = await answeredWhileClockMoves(clock, delivered);
   assert.deepEqual([answer.status, await answer.json()], [200, { ok: true }]);
+  assert.equal(clock.pendingGlobalTimers(), pending);
+  t.mock.method(bot, "whisper", () => { throw new Error("transport failed"); });
+  const failed = await answeredWhileClockMoves(clock, fetch(`${url}/chat-commands/whisper`, {
+    method: "POST",
+    headers: { ...control, "content-type": "application/json" },
+    body: JSON.stringify({ to: "Tom", message: "hi" }),
+  }));
+  assert.equal(failed.status, 502);
+  assert.equal(clock.pendingGlobalTimers(), pending);
 });
 
 test("a host without --chat-command-prefix answers 404 on the command routes", async (t) => {
