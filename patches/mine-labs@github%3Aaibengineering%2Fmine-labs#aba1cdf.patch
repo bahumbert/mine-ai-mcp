@@ -1596,6 +1596,26 @@ index 0000000000000000000000000000000000000000..02bc518048e62b92393e1c15e73b0cd5
 +  await rcon.command(clearEntitiesOf(lane));
 +  if (lane) await rcon.command(clearEntitiesOf(lane));
 +}
+diff --git a/node_modules/mine-labs/src/trial/command-source.ts b/src/trial/command-source.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..86aecaad236571d09c7f5093837d9f88cc893793
+--- /dev/null
++++ b/src/trial/command-source.ts
+@@ -0,0 +1,14 @@
++// Optional source registration at actual trial operations, scoped to one owned command target.
++import type { Scenario } from "../scenario/schema.js";
++
++export type TrialCommandSource =
++  | { kind: "ancillary"; operation: string }
++  | { kind: "setup" | "activation"; scenario: Scenario; index: number; command: string };
++export type TrialCommandSourceHook = <T>(source: TrialCommandSource, operation: () => T) => T;
++export const trialCommandSources = new WeakMap<object, TrialCommandSourceHook>();
++
++/** Without an observer, execute the original operation unchanged. */
++export function withTrialCommandSource<T>(target: object, source: TrialCommandSource, operation: () => T): T {
++  const hook = trialCommandSources.get(target);
++  return hook ? hook(source, operation) : operation();
++}
 diff --git a/src/trial/goals.test.ts b/src/trial/goals.test.ts
 index 8a80c59717ae5b2ef229684b633613e0f15bf58a..80d2d36f7bbeba73b19de82e9763b53aca21fa20 100644
 --- a/src/trial/goals.test.ts
@@ -1718,10 +1738,10 @@ index 1972e636589472673c03c9c035b25b3f8b235fc7..7bc46aeb2fc86c598df952304abd5739
    const server = {
      worldDir: join(root, "world"), host: "127.0.0.1", operatorNames: [], gamePort: 12345,
 diff --git a/src/trial/run.ts b/src/trial/run.ts
-index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d42e49b2b 100644
+index 2465cf9c9b2f22c55e754543ec34d44f60b11202..87bf17beafc91a622e3fdca0a9a2a082135e0b64 100644
 --- a/src/trial/run.ts
 +++ b/src/trial/run.ts
-@@ -31,17 +31,18 @@ import {
+@@ -31,17 +31,19 @@ import {
    unpinCommands,
    UNLOADED_POSITION,
    writeDatapack,
@@ -1740,10 +1760,11 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 +import { launchScenarioClient, type ClientProvider, type ScenarioClientProcess } from "../client/process.js";
  import type { ClientCompletion } from "../client/protocol.js";
 +import { createTerminalEvidence, isTerminalEvidenceError } from "./terminal-evidence.js";
++import { withTrialCommandSource } from "./command-source.js";
  
  export interface RunResult {
    /** Reproducible input and execution class, also retained for shared-world trials. */
-@@ -68,6 +69,7 @@ export interface RunResult {
+@@ -68,6 +70,7 @@ export interface RunResult {
    goal: GoalResult;
    goalText: string;
    error?: string;
@@ -1751,7 +1772,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
    /** Game port the server listened on during this run (for client spectators). */
    gamePort?: number;
  }
-@@ -87,6 +89,20 @@ export interface ScenarioTrialOptions {
+@@ -87,6 +90,20 @@ export interface ScenarioTrialOptions {
    onGoalProgress?: (goal: GoalResult) => void;
    /** The arranged clients are waiting at the start line; a managed spectator may connect now. */
    onPrepared?: () => void | Promise<void>;
@@ -1772,7 +1793,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
    /** World setup is complete; hold here before players join the frozen standby. */
    onWorldPrepared?: () => void | Promise<void>;
    /** Keep a speculative fixture frozen until its observer has joined. */
-@@ -101,14 +117,28 @@ export interface ScenarioTrialOptions {
+@@ -101,14 +118,28 @@ export interface ScenarioTrialOptions {
    waitForSpectator?: boolean;
    /** Clear server-side player state and non-player entities before a reused-server trial. */
    reuseServer?: boolean;
@@ -1801,7 +1822,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
    const startedAt = Date.now();
    try {
      const server = await MinecraftServer.create({
-@@ -123,6 +153,7 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
+@@ -123,6 +154,7 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
      // Nested so each block has one job: the inner one guarantees the server is
      // stopped once it exists, the outer one turns any failure — including a
      // server that never started — into a reported result rather than a throw.
@@ -1809,7 +1830,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
      try {
        await prepareWorldDir(server.worldDir);
        await server.start();
-@@ -135,10 +166,17 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
+@@ -135,10 +167,17 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
          onGoalProgress: opts.onGoalProgress,
          signal: opts.signal,
        });
@@ -1828,50 +1849,53 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
      const result = emptyResult(opts.scenario, startedAt);
      result.outcome = "error";
      result.error = error instanceof Error ? error.message : String(error);
-@@ -148,37 +186,49 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
+@@ -148,37 +187,52 @@ export async function runScenario(opts: RunOptions): Promise<RunResult> {
    }
  }
  
--/** Arrange and measure one trial on an already-running Mine Labs server. */
--export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunResult> {
--  const { scenario, server, log } = opts;
--  const startedAt = opts.startedAt ?? Date.now();
--  const result = emptyResult(scenario, startedAt);
--  result.gamePort = server.gamePort;
--  const clients = createTrialClientState();
--  let clientsPrepared = false;
--  // Armed before the world is arranged, so a human who is already connected —
--  // or who joins while the fixture is being built — is a spectator before the
--  // mobs exist rather than a survival body standing in the arrangement.
--  const operatorWatch = server.rcon
 +/** Arm the spectator before arrangement, except on headless shared lanes. */
 +function watchTrialOperators(opts: ScenarioTrialOptions, viewpointReady: () => boolean) {
 +  const { server, scenario, log } = opts;
 +  return server.rcon && !opts.arena
-     ? watchOperatorSpectators({
-         commands: server.rcon,
-         operatorNames: server.operatorNames,
-         clientPlayerNames: scenario.players.map((player) => player.name),
-         viewpointPlayer: scenario.players[0]?.name,
--        viewpointReady: () => clientsPrepared,
++    ? watchOperatorSpectators({
++        commands: {
++          command: command => withTrialCommandSource(server.rcon!, { kind: "ancillary", operation: "operator-command" }, () => server.rcon!.command(command)),
++          playerOnline: name => withTrialCommandSource(server.rcon!, { kind: "ancillary", operation: "operator-online" }, () => server.rcon!.playerOnline(name)),
++        },
++        operatorNames: server.operatorNames,
++        clientPlayerNames: scenario.players.map((player) => player.name),
++        viewpointPlayer: scenario.players[0]?.name,
 +        viewpointReady,
-         log,
-       })
-     : undefined;
++        log,
++      })
++    : undefined;
 +}
 +
-+/** Arrange and measure one trial on an already-running Mine Labs server. */
-+export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunResult> {
+ /** Arrange and measure one trial on an already-running Mine Labs server. */
+ export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunResult> {
 +  const terminal = createTerminalEvidence(opts);
-+  const { scenario, server, log } = opts;
+   const { scenario, server, log } = opts;
 +  const rcon = server.rcon;
 +  const startCount = rcon?.transportFailures ?? 0;
 +  assertLaneTrial(opts);
-+  const startedAt = opts.startedAt ?? Date.now();
-+  const result = emptyResult(scenario, startedAt);
-+  result.gamePort = server.gamePort;
-+  const clients = createTrialClientState();
-+  let clientsPrepared = false;
+   const startedAt = opts.startedAt ?? Date.now();
+   const result = emptyResult(scenario, startedAt);
+   result.gamePort = server.gamePort;
+   const clients = createTrialClientState();
+   let clientsPrepared = false;
+-  // Armed before the world is arranged, so a human who is already connected —
+-  // or who joins while the fixture is being built — is a spectator before the
+-  // mobs exist rather than a survival body standing in the arrangement.
+-  const operatorWatch = server.rcon
+-    ? watchOperatorSpectators({
+-        commands: server.rcon,
+-        operatorNames: server.operatorNames,
+-        clientPlayerNames: scenario.players.map((player) => player.name),
+-        viewpointPlayer: scenario.players[0]?.name,
+-        viewpointReady: () => clientsPrepared,
+-        log,
+-      })
+-    : undefined;
 +  const operatorWatch = watchTrialOperators(opts, () => clientsPrepared);
  
    // Taken before anything touches the world and held for the `finally` below.
@@ -1893,16 +1917,19 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
      try {
        await waitForClientPhase(Promise.resolve(opts.onWorldPrepared?.()), opts.signal, "trial cancelled while world was prepared");
        await connectScenarioClients({ ...opts, clients });
-@@ -195,7 +245,7 @@ export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunR
+@@ -193,9 +247,9 @@ export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunR
+     await operatorWatch?.place();
+     await activateScenario(server, scenario, Boolean(opts.holdPreparedWorld));
      const initialGoalState = server.rcon
-       ? await observeInitialGoalState(scenario.goal, server.rcon)
+-      ? await observeInitialGoalState(scenario.goal, server.rcon)
++      ? await withTrialCommandSource(server.rcon, { kind: "ancillary", operation: "initial-goal" }, () => observeInitialGoalState(scenario.goal, server.rcon!))
        : new Map<GoalCondition, Record<string, unknown>>();
 -    await measureClients(opts, clients, result, initialGoalState);
 +    await measureClients(opts, clients, result, initialGoalState, terminal);
    } catch (error) {
      if (opts.signal?.aborted) {
        const reason = typeof opts.signal.reason === "string" ? opts.signal.reason : "operator request";
-@@ -208,22 +258,34 @@ export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunR
+@@ -208,22 +262,34 @@ export async function runScenarioTrial(opts: ScenarioTrialOptions): Promise<RunR
        log(`run error: ${result.error}`);
      }
    } finally {
@@ -1915,7 +1942,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 +    // The mobs die while the player still keeps their chunks loaded: the restore pins the arena again after they
 +    // unloaded, and its kill, straight after the pin, misses the entities that load some ticks later (see `clearTrialEntities`).
 +    if (opts.reuseServer && server.rcon) {
-+      await clearTrialEntities(server.rcon, lane).catch((error: unknown) => log(`entity clear at the end of the trial failed: ${error instanceof Error ? error.message : String(error)}`));
++      await withTrialCommandSource(server.rcon, { kind: "ancillary", operation: "clear-entities" }, () => clearTrialEntities(server.rcon!, lane)).catch((error: unknown) => log(`entity clear at the end of the trial failed: ${error instanceof Error ? error.message : String(error)}`));
 +    }
 +    if (terminal) await Promise.all([...clients.processes.values()].map(client => terminal.attempt(() => client.stop("scenario finished"))));
 +    else await stopScenarioClients(clients);
@@ -1940,7 +1967,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
    const result = emptyResult(opts.scenario, Date.now());
    result.gamePort = opts.server.gamePort;
    const startedAt = Date.now();
-@@ -248,12 +310,14 @@ async function measureClients(
+@@ -248,12 +314,14 @@ async function measureClients(
    clients: TrialClientState,
    result: RunResult,
    initialGoalState?: Map<GoalCondition, Record<string, unknown>>,
@@ -1949,13 +1976,14 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
    if (!opts.signal?.aborted) {
      await opts.onStarted?.();
      opts.signal?.throwIfAborted();
-     if (opts.holdPreparedWorld) await opts.server.rcon!.executeChecked("tick unfreeze");
+-    if (opts.holdPreparedWorld) await opts.server.rcon!.executeChecked("tick unfreeze");
++    if (opts.holdPreparedWorld) await withTrialCommandSource(opts.server.rcon!, { kind: "ancillary", operation: "unfreeze" }, () => opts.server.rcon!.executeChecked("tick unfreeze"));
      for (const client of clients.processes.values()) client.start();
 +    if (terminal) terminal.measurementStarted = true;
    }
    const runningSince = Date.now();
    const settlement = await awaitScenarioGoal({ ...opts, clients, initialGoalState });
-@@ -267,6 +331,7 @@ interface TrialClientState {
+@@ -267,6 +335,7 @@ interface TrialClientState {
    processes: Map<string, ScenarioClientProcess>;
    chat: Map<string, string[]>;
    completions: Map<string, ClientCompletion>;
@@ -1963,7 +1991,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
  }
  
  function createTrialClientState(): TrialClientState {
-@@ -274,6 +339,7 @@ function createTrialClientState(): TrialClientState {
+@@ -274,6 +343,7 @@ function createTrialClientState(): TrialClientState {
      processes: new Map(),
      chat: new Map(),
      completions: new Map(),
@@ -1971,7 +1999,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
    };
  }
  
-@@ -296,8 +362,10 @@ async function connectScenarioClients(
+@@ -296,8 +366,10 @@ async function connectScenarioClients(
        username: player.name,
        version: scenario.minecraft.version,
        artifactsDirectory,
@@ -1982,16 +2010,27 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
        onCompletion: (completion) => recordClientCompletion(player.name, completion, clients, log),
      });
      clients.processes.set(player.name, client);
-@@ -312,6 +380,8 @@ async function connectScenarioClients(
+@@ -307,13 +379,15 @@ async function connectScenarioClients(
+       `trial cancelled before client '${player.name}' became ready`,
+     );
+     await waitForPlayer(server, player.name, opts.signal);
+-    await preparePlayerForTrial({
+-      commands: server.rcon,
++    await withTrialCommandSource(server.rcon, { kind: "ancillary", operation: "prepare-player" }, () => preparePlayerForTrial({
++      commands: server.rcon!,
        player,
        dimension: scenario.world.dimension,
        resetReusablePlayer: Boolean(opts.reuseServer),
+-    });
+-    await server.rcon.preparePlayerMetrics(player.name);
 +      goalStallMs: opts.goalStallMs,
 +      signal: opts.signal,
-     });
-     await server.rcon.preparePlayerMetrics(player.name);
++    }));
++    await withTrialCommandSource(server.rcon, { kind: "ancillary", operation: "player-metrics" }, () => server.rcon!.preparePlayerMetrics(player.name));
      if (player.pos) await delay(300);
-@@ -349,77 +419,252 @@ interface GoalSettlement {
+     log(`client '${player.name}' arranged`);
+   }
+@@ -349,77 +423,252 @@ interface GoalSettlement {
    log: string;
  }
  
@@ -2036,7 +2075,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 +async function readPlayerBlockPositions(options: Parameters<typeof awaitScenarioGoal>[0], progress: GoalProgress): Promise<void> {
 +  for (const player of options.scenario.players) {
 +    if (options.signal?.aborted) return;
-+    const answer = await options.server.rcon!.command(`data get entity ${player.name} Pos`).catch(() => "");
++    const answer = await withTrialCommandSource(options.server.rcon!, { kind: "ancillary", operation: "position" }, () => options.server.rcon!.command(`data get entity ${player.name} Pos`)).catch(() => "");
 +    if (options.signal?.aborted) return;
 +    const coordinates = /: \[([^\]]+)\]\s*$/u.exec(answer)?.[1]?.split(",").map(value => Number(value.trim().replace(/d$/u, "")));
 +    if (coordinates?.length === 3 && coordinates.every(Number.isFinite)) {
@@ -2119,7 +2158,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 +
 +/** Unreadable or rejected RCON reads leave the last observation and its stall deadline intact. */
 +async function readGoalClock(server: MinecraftServer, clock: GoalClock, now: () => number): Promise<number | null> {
-+  const tick = await server.rcon!.command("time query gametime").then(parseGameTime).catch(() => null);
++  const tick = await withTrialCommandSource(server.rcon!, { kind: "ancillary", operation: "clock" }, () => server.rcon!.command("time query gametime")).then(parseGameTime).catch(() => null);
 +  if (tick === null) return null;
 +  clock.startTick ??= tick;
 +  if (tick !== clock.tick) clock.movedAt = now();
@@ -2137,13 +2176,13 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 +  stallMs: number,
 +  progress: GoalProgress,
 +): Promise<GoalSettlement> {
-+  let goal = await evaluateGoal(options.scenario.goal, context);
++  let goal = await withTrialCommandSource(options.server.rcon!, { kind: "ancillary", operation: "goal" }, () => evaluateGoal(options.scenario.goal, context));
 +  const cancelled = cancelledGoal(options.signal);
 +  if (cancelled) return cancelled;
 +  if (goal.state === "pending") {
 +    const stopped = await waitForCompletionTicks(options, clock, now, sleep, goal, stallMs, progress);
 +    if (stopped) return stopped;
-+    goal = await evaluateGoal(options.scenario.goal, context);
++    goal = await withTrialCommandSource(options.server.rcon!, { kind: "ancillary", operation: "goal" }, () => evaluateGoal(options.scenario.goal, context));
 +    const cancelledAfterRead = cancelledGoal(options.signal);
 +    if (cancelledAfterRead) return cancelledAfterRead;
 +  }
@@ -2162,10 +2201,10 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 +  for (const player of options.scenario.players) {
 +    const pos = player.pos;
 +    if (!Array.isArray(pos)) throw new Error("verification requires an absolute player position");
-+    if (await options.server.rcon!.playerWithinHorizontalRadius(
-+      player.name, pos[0], pos[2], options.scenario.verification.radius,
-+    )) continue;
-+    const deaths = await options.server.rcon!.playerDeaths(player.name);
++    if (await withTrialCommandSource(options.server.rcon!, { kind: "ancillary", operation: "radius" }, () => options.server.rcon!.playerWithinHorizontalRadius(
++      player.name, pos[0], pos[2], options.scenario.verification!.radius,
++    ))) continue;
++    const deaths = await withTrialCommandSource(options.server.rcon!, { kind: "ancillary", operation: "deaths" }, () => options.server.rcon!.playerDeaths(player.name));
 +    const detail = `${player.name} was not observed within its verification radius; recorded deaths: ${deaths}`;
 +    const goal = { state: "failed", detail } as const;
 +    return { outcome: "fail", goal, log: goal.detail };
@@ -2232,7 +2271,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 +      if (cancelled) return cancelled;
 +      const radiusFailure = await verifyScenarioRadius(options);
 +      if (radiusFailure) return radiusFailure;
-+      const goal = await evaluateGoal(options.scenario.goal, context);
++      const goal = await withTrialCommandSource(options.server.rcon, { kind: "ancillary", operation: "goal" }, () => evaluateGoal(options.scenario.goal, context));
 +      await recordGoalProgress(options, progress, clock, goal);
 +      const cancelledAfterProgress = cancelledGoal(options.signal);
 +      if (cancelledAfterProgress) return cancelledAfterProgress;
@@ -2273,15 +2312,15 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 -        goal: settled,
 -        log: `goal not satisfied on client completion: ${settled.detail}`,
 -      };
--    }
--    if (Date.now() > deadline) {
--      return { outcome: "timeout", goal, log: `goal not satisfied within ${timeout}s: ${goal.detail}` };
 +      const stopped = stoppedGoalClock(clock, now(), stallMs, goal);
 +      if (stopped) return stopped;
 +      const still = stillGoal(options, progress, clock, goal);
 +      if (still) return still;
 +      await sleep(GOAL_POLL_MS);
      }
+-    if (Date.now() > deadline) {
+-      return { outcome: "timeout", goal, log: `goal not satisfied within ${timeout}s: ${goal.detail}` };
+-    }
 -    await delay(GOAL_POLL_MS);
 +  } finally {
 +    delete options.clients.progress;
@@ -2292,7 +2331,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
    }
  }
  
-@@ -443,9 +688,10 @@ async function snapshotArena(
+@@ -443,19 +692,20 @@ async function snapshotArena(
    server: MinecraftServer,
    scenario: Scenario,
    log: (message: string) => void,
@@ -2304,7 +2343,10 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
    if (!snapshot) throw new Error("Reused scenarios need absolute arena coordinates; use an isolated server for an undeclared arena");
    const pinned = await pinRegions(server.rcon, snapshot.pin, log);
    if (!pinned) throw new Error("Arena exceeds the force-load limit; use an isolated server for this scenario");
-@@ -455,7 +701,7 @@ async function snapshotArena(
+   try {
+     for (const command of snapshot.save) {
+-      await server.rcon.executeChecked(command, { acceptedNoOp: acceptedNoOp(command) });
++      await withTrialCommandSource(server.rcon, { kind: "ancillary", operation: "save-arena" }, () => server.rcon!.executeChecked(command, { acceptedNoOp: acceptedNoOp(command) }));
      }
      return snapshot;
    } finally {
@@ -2313,7 +2355,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
    }
  }
  
-@@ -465,15 +711,22 @@ async function clearScenario(
+@@ -465,19 +715,26 @@ async function clearScenario(
    scenario: Scenario,
    backup: ArenaSnapshot,
    log: (message: string) => void,
@@ -2328,7 +2370,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 +  if (lane) await stopTickBlocks(server.rcon, lane, log, failures);
 +  else {
 +    await writeDatapack({ ...scenario, tick: [] }, server.worldDir);
-+    await server.rcon.executeChecked("reload");
++    await withTrialCommandSource(server.rcon, { kind: "ancillary", operation: "reset-reload" }, () => server.rcon!.executeChecked("reload"));
 +  }
 +  const { teardown } = compileScenario(scenario, compileOptionsOf(lane));
    const pinned = await pinRegions(server.rcon, backup.pin, log);
@@ -2341,7 +2383,12 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
    try {
      for (const command of [...teardown, ...backup.restore]) {
        try {
-@@ -485,7 +738,8 @@ async function clearScenario(
+-        await server.rcon.executeChecked(command, { acceptedNoOp: acceptedNoOp(command) });
++        await withTrialCommandSource(server.rcon, { kind: "ancillary", operation: "restore-arena" }, () => server.rcon!.executeChecked(command, { acceptedNoOp: acceptedNoOp(command) }));
+       } catch (error) {
+         // Finish the other cleanup commands even when one reset command fails.
+         failures.push(error);
+@@ -485,7 +742,8 @@ async function clearScenario(
        }
      }
    } finally {
@@ -2351,7 +2398,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
    }
    if (failures.length) throw new AggregateError(failures, "Arena cleanup failed; refusing to reuse the dirty world");
  }
-@@ -496,40 +750,100 @@ async function clearScenario(
+@@ -496,49 +754,109 @@ async function clearScenario(
   * far-off arena — the Nether, say — then lands in chunks that are already
   * loaded, rather than in ones the server is still generating around it.
   */
@@ -2381,12 +2428,12 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 -  await rcon.command("reload");
 -  const { setup, region } = compileScenario(scenario);
 +  if (reuseServer) {
-+    await clearTrialEntities(rcon, lane);
++    await withTrialCommandSource(rcon, { kind: "ancillary", operation: "clear-entities" }, () => clearTrialEntities(rcon, lane));
 +  }
 +  if (!lane) {
 +    // A standby's tick commands must not run during setup or the selection wait.
 +    await writeDatapack(holdPreparedWorld ? { ...scenario, tick: [] } : scenario, server.worldDir);
-+    await rcon.command("reload");
++    await withTrialCommandSource(rcon, { kind: "ancillary", operation: "arrange-reload" }, () => rcon.command("reload"));
 +  }
 +  const { setup, region } = compileScenario(scenario, compileOptionsOf(lane));
    const regions = region ? [region] : [];
@@ -2401,9 +2448,12 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 +    pinned = await pinRegions(rcon, regions, log);
      // Chunks must load first; then no redstone, fluid, or scheduled block tick
      // can advance between the first setup command and the start boundary.
-     if (holdPreparedWorld) await rcon.executeChecked("tick freeze");
-     for (const command of setup) {
-       await rcon.executeChecked(command, { acceptedNoOp: acceptedNoOp(command) });
+-    if (holdPreparedWorld) await rcon.executeChecked("tick freeze");
+-    for (const command of setup) {
+-      await rcon.executeChecked(command, { acceptedNoOp: acceptedNoOp(command) });
++    if (holdPreparedWorld) await withTrialCommandSource(rcon, { kind: "ancillary", operation: "freeze" }, () => rcon.executeChecked("tick freeze"));
++    for (const [index, command] of setup.entries()) {
++      await withTrialCommandSource(rcon, { kind: "setup", scenario, index, command }, () => rcon.executeChecked(command, { acceptedNoOp: acceptedNoOp(command) }));
      }
 +    await onArranged?.();
    } catch (error) {
@@ -2427,7 +2477,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 +  const blocks = lane.tickBlocks;
 +  if (!blocks) return;
 +  if (!(await pinRegions(rcon, [blocks.region], log))) throw new Error(`${lane.arena.id}: the chunk of the tick command blocks cannot be pinned (more than the force-load limit or none); run this scenario on a server of its own`);
-+  for (const command of blocks.install) await rcon.executeChecked(command);
++  for (const command of blocks.install) await withTrialCommandSource(rcon, { kind: "ancillary", operation: "install-ticks" }, () => rcon.executeChecked(command));
 +}
 +
 +/** What vanilla answers a `setblock ... air` over air: the block is already gone, which is what the removal wants. */
@@ -2446,7 +2496,7 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
 +): Promise<void> {
 +  for (const command of lane.tickBlocks?.remove ?? []) {
 +    try {
-+      await rcon.executeChecked(command, { acceptedNoOp: BLOCK_ALREADY_AIR });
++      await withTrialCommandSource(rcon, { kind: "ancillary", operation: "remove-ticks" }, () => rcon.executeChecked(command, { acceptedNoOp: BLOCK_ALREADY_AIR }));
 +    } catch (error) {
 +      failures.push(error);
 +      log(`${lane.arena.id}: tick block removal failed: ${command} → ${error instanceof Error ? error.message : String(error)}`);
@@ -2462,17 +2512,66 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..cdce4f1fee611b3b16d1c7444300da2d
  /** Spawn the scenario's live entities only after every client is prepared. */
  async function activateScenario(server: MinecraftServer, scenario: Scenario, deferredTick: boolean): Promise<void> {
    if (!server.rcon) throw new Error("rcon unavailable before activation");
-@@ -586,8 +900,8 @@ async function pinRegions(
+   if (deferredTick && scenario.tick.length) {
+     await writeDatapack(scenario, server.worldDir);
+-    await server.rcon.executeChecked("reload");
++    await withTrialCommandSource(server.rcon, { kind: "ancillary", operation: "activation-reload" }, () => server.rcon!.executeChecked("reload"));
+   }
+   const { activation } = compileScenario(scenario);
+-  for (const command of activation) {
+-    await server.rcon.executeChecked(command, { acceptedNoOp: acceptedNoOp(command) });
++  for (const [index, command] of activation.entries()) {
++    await withTrialCommandSource(server.rcon, { kind: "activation", scenario, index, command }, () => server.rcon!.executeChecked(command, { acceptedNoOp: acceptedNoOp(command) }));
+   }
+ }
+@@ -565,14 +883,14 @@ async function pinRegions(
+     return false;
+   }
+   for (const region of regions) {
+-    await rcon.command(pinRegionCommand(region));
++    await withTrialCommandSource(rcon, { kind: "ancillary", operation: "pin" }, () => rcon.command(pinRegionCommand(region)));
+   }
+   // Forceload marks the chunks; the server still loads them on later ticks,
+   // and a generated arena far from spawn can take a while to appear.
+   const deadline = Date.now() + REGION_LOAD_TIMEOUT_MS;
+   for (const region of regions) {
+     for (const probe of regionLoadedProbes(region)) {
+-      while (UNLOADED_POSITION.test(await rcon.command(probe))) {
++      while (UNLOADED_POSITION.test(await withTrialCommandSource(rcon, { kind: "ancillary", operation: "probe" }, () => rcon.command(probe)))) {
+         if (Date.now() > deadline) {
+           throw new Error(`arena chunks in ${region.dimension} did not load within ${REGION_LOAD_TIMEOUT_MS / 1000}s`);
+         }
+@@ -586,8 +904,8 @@ async function pinRegions(
  const REGION_LOAD_TIMEOUT_MS = 30_000;
  
  /** Release what `pinRegions` pinned, in every dimension it pinned. */
 -async function unpinRegions(rcon: NonNullable<MinecraftServer["rcon"]>, regions: readonly SetupRegion[]): Promise<void> {
 -  for (const command of unpinCommands(regions)) await rcon.command(command);
 +async function unpinRegions(rcon: NonNullable<MinecraftServer["rcon"]>, regions: readonly SetupRegion[], scoped = false): Promise<void> {
-+  for (const command of unpinCommands(regions, { scoped })) await rcon.command(command);
++  for (const command of unpinCommands(regions, { scoped })) await withTrialCommandSource(rcon, { kind: "ancillary", operation: "unpin" }, () => rcon.command(command));
  }
  
  async function waitForClientPhase(
+@@ -610,7 +928,7 @@ async function waitForClientPhase(
+ async function waitForPlayer(server: MinecraftServer, name: string, signal: AbortSignal | undefined): Promise<void> {
+   if (!server.rcon) throw new Error("rcon unavailable while waiting for a client player");
+   const deadline = Date.now() + 5_000;
+-  while (!(await server.rcon.playerOnline(name))) {
++  while (!(await withTrialCommandSource(server.rcon, { kind: "ancillary", operation: "player-online" }, () => server.rcon!.playerOnline(name)))) {
+     if (signal?.aborted) throw new Error("trial cancelled before the client player joined");
+     if (Date.now() >= deadline) throw new Error(`client '${name}' reported ready but its player did not join the server`);
+     await delay(50);
+@@ -630,8 +948,8 @@ async function waitForSpectator(
+   for (;;) {
+     if (signal?.aborted) throw new Error("trial cancelled before spectator connected");
+     const joined = username
+-      ? await server.rcon.playerOnline(username)
+-      : Number((await server.rcon.command("list")).match(/\d+/u)?.[0] ?? 0) > clientPlayerCount;
++      ? await withTrialCommandSource(server.rcon, { kind: "ancillary", operation: "spectator-online" }, () => server.rcon!.playerOnline(username))
++      : Number((await withTrialCommandSource(server.rcon, { kind: "ancillary", operation: "spectator-list" }, () => server.rcon!.command("list"))).match(/\d+/u)?.[0] ?? 0) > clientPlayerCount;
+     if (joined) break;
+     waitedForJoin = true;
+     await delay(username ? 100 : 1000, signal);
 diff --git a/node_modules/mine-labs/src/trial/terminal-evidence.ts b/src/trial/terminal-evidence.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..c92fd6b8f031c11c330eef16c92c0b94582beaca
