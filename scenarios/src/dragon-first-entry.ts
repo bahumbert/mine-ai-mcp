@@ -9,7 +9,7 @@ import { dragonPhase, entityHealth } from "../../src/world/end-fight.ts";
 import { carriedCount } from "../../src/world/inventory-count.ts";
 import { serverPacedElapsed, serverPacedSignal, waitForServerPaced } from "../../src/world/server-paced.ts";
 import { SERVER_ANSWER_TICKS } from "../../src/world/world-age.ts";
-import { declareProductiveProgress } from "../../tests/minecraft/drivers/productive-progress.ts";
+import { declareProductiveProgress, type ProductiveProgress } from "../../tests/minecraft/drivers/productive-progress.ts";
 import { openRuntime, type Runtime } from "./runtime.ts";
 import type { MineAiScenario, MineAiScenarioPreparation } from "./scenario-client.ts";
 import { recordSourceIdentity } from "./source-identity.ts";
@@ -24,10 +24,25 @@ const ACTION_BUDGET_TICKS = 3_600;
 const ACTION_STOPPED_MS = 180_000;
 
 /** Bound a first-entry action while preserving its caller's cancellation. */
-export async function runActionWithin(runtime: Pick<Runtime, "run">, action: Parameters<Runtime["run"]>[0], input: unknown, bot: Bot, signal: AbortSignal) {
+export async function runActionWithin(runtime: Pick<Runtime, "run"> & { status?: () => { owner: string; activeAction: { action: string } | null } }, action: Parameters<Runtime["run"]>[0], input: unknown, bot: Bot, signal: AbortSignal, progress?: ProductiveProgress) {
   signal.throwIfAborted();
   using budget = serverPacedSignal(bot, ACTION_BUDGET_TICKS, { stoppedMs: ACTION_STOPPED_MS });
-  return await runtime.run(action, input, AbortSignal.any([signal, budget.signal]));
+  const active = AbortSignal.any([signal, budget.signal]);
+  const stopProgress = () => { progress?.preparing(false); progress?.observing(false); };
+  if (action.name === "prepare_dragon_perch" || action.name === "attack_dragon_perch") {
+    progress?.preparing(action.name === "prepare_dragon_perch", () => {
+      const status = runtime.status?.();
+      return status?.owner === "foreground" && status.activeAction?.action === action.name;
+    });
+    progress?.observing(true);
+    active.addEventListener("abort", stopProgress, { once: true });
+  }
+  try {
+    return await runtime.run(action, input, active);
+  } finally {
+    active.removeEventListener("abort", stopProgress);
+    stopProgress();
+  }
 }
 
 /** Observe the native dragon removal before declaring the fight complete. */
@@ -90,6 +105,7 @@ interface FirstEntryCallOptions {
   readonly log: (line: string) => void;
   readonly artifacts: string;
   readonly observation: ReturnType<typeof observeFirstEntry>;
+  readonly progress: ProductiveProgress;
 }
 
 /** Wait for admission, execute under a fresh action budget, and retain the observed call/result. */
@@ -106,7 +122,7 @@ async function callFirstEntryAction(name: string, input: unknown, options: First
   if (!action) throw new Error(`Missing action ${name}`);
   const start = snapshot();
   log(`CALL ${++state.calls} ${name} ${JSON.stringify(input)}`);
-  const output = await runActionWithin(runtime, action, input, bot, signal);
+  const output = await runActionWithin(runtime, action, input, bot, signal, options.progress);
   appendFileSync(path.join(artifacts, "fight-calls.jsonl"), JSON.stringify({ name, input, start, end: snapshot(), output }) + "\n");
   log(`RESULT ${name} ${output.result.status}`);
   signal.throwIfAborted();
@@ -141,7 +157,7 @@ export const run: MineAiScenario = async (context) => {
   using observation = observeFirstEntry(bot, artifacts, log, stop);
   const { state, snapshot } = observation;
   const call = (name: string, input: unknown) => callFirstEntryAction(name, input, {
-    runtime, bot, signal, log, artifacts, observation,
+    runtime, bot, signal, log, artifacts, observation, progress: _progress,
   });
   const requireCall = async (name: string, input: unknown) => {
     const output = await call(name, input);

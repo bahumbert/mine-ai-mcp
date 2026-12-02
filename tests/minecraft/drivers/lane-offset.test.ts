@@ -37,6 +37,7 @@ const OWN_TEST = new Set([
   "combat-margin.ts", "zombie-hit-formula.ts", "pacing-target.ts", "mining-body-edge.ts",
   "roofed-dive-witness.ts", // roofed-dive-witness.test.ts exercises the framed packets and moving follow-up.
   "sidewall-fall-rescue.ts", // the sidewall lane test below checks its framed coordinates.
+  "raised-step-fall-rescue.ts", // raised-step-fall-rescue.test.ts owns this exclusive fixture's framed parser and lifecycle.
   "planned-drop-gaze.ts", // both physical YAMLs use the coordinate reader checked below.
 ]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */

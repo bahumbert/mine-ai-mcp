@@ -6,15 +6,20 @@ import { mkdtempDisposable } from "node:fs/promises";
 import test from "node:test";
 import { scenarioDefinitionSchema } from "mine-labs";
 import { z } from "zod";
+import { Vec3 } from "vec3";
 import { defineAction } from "../../src/actions/action.ts";
+import { installNativeDigClock } from "../../src/navigation/index.ts";
 import { outcomes as collectionOutcomes } from "../../src/actions/collect-block/contract.ts";
 import { endCombatActionResult, interruptedEndCombatResult } from "../../src/actions/end-combat-result.ts";
 import { BodyAbort } from "../../src/session/abort.ts";
+import { ActionRunner } from "../../src/session/action-runner.ts";
 import { createFakeBot, createFakeClock, itemOf, listenersAddedSince, NEW_LIFE_SETTLE_MS } from "../../src/test-support/fake-bot/index.ts";
+import { useNativeDigging } from "../../src/test-support/fake-bot/native-digging.ts";
 import { watch } from "../../src/test-support/pending.ts";
 import { carriedCount } from "../../src/world/inventory-count.ts";
 import { ServerPacedExpired } from "../../src/world/server-paced.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "../../tests/minecraft/drivers/server-ticks.ts";
+import { declareProductiveProgress } from "../../tests/minecraft/drivers/productive-progress.ts";
 import { run as runBow } from "./dragon-bow.ts";
 import * as driver from "./dragon-first-entry.ts";
 import { run as runDragon } from "./ender-dragon.ts";
@@ -29,7 +34,10 @@ const action = defineAction({
 
 /** An action blocked on its caller's signal, without any game answers invented by the runtime stub. */
 function waitingRuntime() {
-  const runtime: Pick<Runtime, "run"> = { run: async (_action, _input, signal) => {
+  let activeAction: { action: string } | null = null;
+  const runtime: Pick<Runtime, "run"> & { status: () => { owner: string; activeAction: { action: string } | null } } = {
+    status: () => ({ owner: "foreground", activeAction }), run: async (_action, _input, signal) => {
+    activeAction = { action: _action.name };
     assert.ok(signal);
     signal.throwIfAborted();
     return new Promise<never>((_resolve, reject) => {
@@ -40,9 +48,10 @@ function waitingRuntime() {
 }
 
 /** World age, entity removal and health packets use the shared fake's measured contracts. */
-function trial(rate = 20, timePacketYet = true, dimension = "overworld") {
+function trial(rate = 20, timePacketYet = true, dimension = "overworld", nativeDigging = false) {
   const clock = createFakeClock({ mode: "mocked" });
   const harness = createFakeBot({ clock, dimension, server: { startAge: 1_000, ticksPerSecond: rate, timePacketYet } });
+  if (nativeDigging) { useNativeDigging(harness); installNativeDigClock(harness.bot); }
   const added = listenersAddedSince(harness.bot);
   const clientAdded = listenersAddedSince(harness.bot._client);
   return { ...harness, assertClean: async (signal: AbortSignal) => {
@@ -58,6 +67,90 @@ function trial(rate = 20, timePacketYet = true, dimension = "overworld") {
 }
 
 for (const rate of [20, 10]) {
+  test(`a reflex's native dig cannot count as suspended preparation at ${rate} tps`, async () => {
+    const h = trial(rate, true, "overworld", true);
+    const { bot, clock, assertClean } = h;
+    using _timers = clock.install();
+    const runner = new ActionRunner();
+    const controller = new AbortController();
+    const reasons: string[] = [];
+    const progress = declareProductiveProgress(bot, reason => reasons.push(reason), controller.signal);
+    const started = Promise.withResolvers<void>();
+    let attemptSignal: AbortSignal | undefined;
+    const preparation = { ...action, name: "prepare_dragon_perch", execution: { kind: "task" as const },
+      execute: async (_input: {}, context: { signal?: AbortSignal }) => {
+        attemptSignal = context.signal;
+        started.resolve();
+        return await new Promise<never>((_resolve, reject) => context.signal!.addEventListener("abort", () => reject(context.signal!.reason), { once: true }));
+      } };
+    const pending = driver.runActionWithin(runner, preparation, {}, bot, controller.signal, progress);
+    const state = watch(pending);
+    await started.promise;
+    const released = Promise.withResolvers<void>();
+    const dug = Promise.withResolvers<void>();
+    const cell = new Vec3(1, 63, 0);
+    h.world.setCell(cell, "dirt");
+    const claim = runner.claim("fire_reflex", "escape fire", async signal => {
+      await bot.dig(bot.blockAt(cell)!, "ignore");
+      dug.resolve();
+      await released.promise;
+      assert.equal(signal.aborted, false, "progress accounting must not interrupt the reflex");
+      return { value: null, continuation: { kind: "return" as const, reason: null } };
+    });
+    assert.equal(claim.kind, "claimed");
+    if (claim.kind !== "claimed") throw new Error("reflex was not admitted");
+    try {
+      await clock.settle(dug.promise, 8_000);
+      assert.equal(attemptSignal?.aborted, true);
+      assert.equal(state.over, false, "the caller still waits for the reflex verdict");
+      assert.equal(reasons.filter(reason => reason === "prepared").length, 0);
+    } finally {
+      released.resolve();
+      await claim.outcome;
+      await pending;
+      progress[Symbol.dispose]();
+    }
+    // The released body can start a fresh preparation and credit this same cell.
+    const nextProgress = declareProductiveProgress(bot, reason => reasons.push(reason), controller.signal);
+    const next = driver.runActionWithin(runner, preparation, {}, bot, controller.signal, nextProgress);
+    await clock.advance(0);
+    h.world.setCell(cell, "dirt");
+    await clock.settle(bot.dig(bot.blockAt(cell)!, "ignore"), 8_000);
+    assert.equal(reasons.filter(reason => reason === "prepared").length, 1);
+    controller.abort(new Error("done"));
+    await next;
+    nextProgress[Symbol.dispose]();
+    await assertClean(controller.signal);
+  });
+
+  test(`bounded fight requests declare observation only while active at ${rate} tps`, async () => {
+    for (const name of ["prepare_dragon_perch", "attack_dragon_perch", "navigate"]) {
+      const h = trial(rate, true, "overworld", true);
+      const { bot, clock, assertClean } = h;
+      using _timers = clock.install();
+      const controller = new AbortController();
+      const reasons: string[] = [];
+      const progress = declareProductiveProgress(bot, reason => reasons.push(reason), controller.signal);
+      const pending = driver.runActionWithin(waitingRuntime(), { ...action, name }, {}, bot, controller.signal, progress);
+      const rejected = assert.rejects(pending, /stop request/u);
+      await clock.advance(20_000 / rate);
+      assert.deepEqual(reasons, name === "navigate" ? [] : ["observing"], "a pending admitted fight observes server time");
+      const cell = new Vec3(1, 63, 0);
+      h.world.setCell(cell, "dirt");
+      await clock.settle(bot.dig(bot.blockAt(cell)!, "ignore"), 8_000);
+      assert.equal(reasons.filter(reason => reason === "prepared").length, name === "prepare_dragon_perch" ? 1 : 0,
+        "only preparation activates confirmed-work evidence");
+      controller.abort(new Error("stop request"));
+      await clock.advance(0);
+      await rejected;
+      const declared = reasons.length;
+      await clock.advance(40_000 / rate);
+      assert.equal(reasons.length, declared, "abort ends observation before another packet");
+      progress[Symbol.dispose]();
+      await assertClean(controller.signal);
+    }
+  });
+
   test(`action budget aborts only after the +3620 packet at ${rate} tps`, async () => {
     const { bot, clock, assertClean } = trial(rate);
     using _timers = clock.install();
@@ -82,6 +175,50 @@ for (const rate of [20, 10]) {
     await rejected;
     assert.equal(clock.now(), packetMs + 50);
     await assertClean(controller.signal);
+  });
+
+  test(`fight progress ends with its receipt, exception or original budget at ${rate} tps`, async () => {
+    for (const exit of ["completed", "rejected", "ticks", "stopped", "plain-completed", "plain-rejected"]) {
+      const { bot, clock, server, assertClean } = trial(rate);
+      using _timers = clock.install();
+      const controller = new AbortController();
+      const reasons: string[] = [];
+      const progress = exit.startsWith("plain-") ? undefined : declareProductiveProgress(bot, reason => reasons.push(reason), controller.signal);
+      const receipt = Promise.withResolvers<void>();
+      const reason = new Error("request rejected");
+      const runtime: Pick<Runtime, "run"> = exit === "ticks" || exit === "stopped" ? waitingRuntime() : { run: async (definition, input, signal) => {
+        await receipt.promise;
+        if (!definition.execute) throw new Error("test action must be one-shot");
+        return { action: definition.name, durationMs: 0, result: await definition.execute(definition.parse(input), { signal }) };
+      } };
+      const requested = progress ? { ...action, name: "prepare_dragon_perch" } : action;
+      const pending = driver.runActionWithin(runtime, requested, {}, bot, controller.signal, progress);
+      const settled = exit.endsWith("rejected") ? assert.rejects(pending, error => error === reason)
+        : exit === "ticks" || exit === "stopped" ? assert.rejects(pending, error => error instanceof ServerPacedExpired)
+          : pending.then(output => assert.equal(output.result.status, "succeeded"));
+      await clock.advance(20_000 / rate);
+      assert.deepEqual(reasons, progress ? ["observing"] : []);
+      // The budget samples age on its existing 50ms look, after the packet callback.
+      await clock.advance(50);
+      if (exit === "ticks") await clock.advance(3_600_000 / rate + 50);
+      else if (exit === "stopped") { server.stop(); await clock.advance(180_000); }
+      else if (exit.endsWith("rejected")) receipt.reject(reason);
+      else receipt.resolve();
+      await clock.settle(settled, 0);
+      const declared = reasons.length;
+      server.resume();
+      await clock.advance(40_000 / rate);
+      assert.equal(reasons.length, declared, "neither a receipt nor an expired request observes later packets");
+      // The same observer can admit the next action without inheriting the old window.
+      const next = driver.runActionWithin(waitingRuntime(), { ...action, name: "attack_dragon_perch" }, {}, bot, controller.signal, progress);
+      const cancelled = assert.rejects(next, /next request/u);
+      await clock.advance(20_000 / rate);
+      assert.equal(reasons.length, declared + (progress ? 1 : 0));
+      controller.abort(new Error("next request"));
+      await clock.settle(cancelled, 0);
+      progress?.[Symbol.dispose]();
+      await assertClean(controller.signal);
+    }
   });
 
   test(`dragon removal at +220 ticks beats the removal budget at ${rate} tps`, async () => {
@@ -199,24 +336,6 @@ test("already removed dragon and settled death need no interval", async () => {
   await clock.settle(new Promise<void>(resolve => bot.once("physicsTick", resolve)), NEW_LIFE_SETTLE_MS);
   await assertClean(controller.signal);
 });
-
-for (const fails of [false, true]) {
-  test(`action ${fails ? "failure" : "completion"} releases its unused budget`, async () => {
-    const { bot, clock, assertClean } = trial();
-    using _timers = clock.install();
-    const controller = new AbortController();
-    const reason = new Error("runtime rejected");
-    const runtime: Pick<Runtime, "run"> = { run: async (definition, input, signal) => {
-      if (fails) throw reason;
-      if (!definition.execute) throw new Error("test action must be one-shot");
-      return { action: definition.name, durationMs: 0, result: await definition.execute(definition.parse(input), { signal }) };
-    } };
-    const pending = driver.runActionWithin(runtime, action, {}, bot, controller.signal);
-    if (fails) await assert.rejects(pending, error => error === reason);
-    else assert.equal((await pending).result.status, "succeeded");
-    await assertClean(controller.signal);
-  });
-}
 
 // Defensive case outside measured game behaviour: Mineflayer's `time.age` is null until the first time packet and never goes
 // back to null, so no game answer loses the age mid-wait. The detail must still not be a difference with a missing age.
@@ -394,11 +513,11 @@ async function endTrial(rate = 20, dimension = "the_end", source: Promise<void> 
       h.entities.spawn({ id: 433, name: "area_effect_cloud", position: { x: -27.3, y: 63, z: -20.4 }, metadata });
     },
     async assertClosed() { assert.equal(closed, 1); await h.assertClean(controller.signal); },
-    start(run: MineAiScenario, phase: "crystals" | "perch" | "full", respond: (name: string, input: unknown) => unknown,
+    start(run: MineAiScenario, phase: "crystals" | "perch" | "full", respond: (name: string, input: unknown, signal: AbortSignal) => unknown,
       isBusy = () => false, crystal_strategy = "mixed") {
       mock.module("./runtime.ts", () => ({ openRuntime: async () => ({
         actions: endActions.map(name => ({ ...action, name })), status: () => ({ busy: isBusy() }),
-        run: async ({ name }: typeof action, input: unknown) => ({ action: name, durationMs: 0, ...await respond(name, input) as object }),
+        run: async ({ name }: typeof action, input: unknown, signal: AbortSignal) => ({ action: name, durationMs: 0, ...await respond(name, input, signal) as object }),
         captureIncident: async () => ({}), flushIncidents: async () => {},
         [Symbol.asyncDispose]: async () => { closed++; },
       }) }));
@@ -421,6 +540,41 @@ function endReceipt(outcome: string) {
 function firstEntrySetup(name: string) {
   return { result: { status: "succeeded" }, ...(name === "view_status" ? { survivalPolicy: { revision: 1 } } : {}) };
 }
+
+isolatedDriverCases("first-entry forwards scoped progress and closes it on death cancellation or receipts", [20, 10].flatMap(rate =>
+  ["death", "cancel", "refused", "preempted", "dimension"].map(exit => ({ rate, exit }))), async ({ rate, exit }) => {
+  await using h = await endTrial(rate);
+  for (let i = 0; i < 10; i++) h.spawnTower(i * 5);
+  const dragon = h.entities.spawn({ name: "ender_dragon", position: { x: 0, y: 70, z: 0 } });
+  const admitted = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let prepares = 0;
+  const pending = h.start(driver.run, "full", async (name, input, signal) => {
+    if (name === "destroy_end_crystal") { h.entities.remove((input as { entity_id: number }).entity_id); return endReceipt("crystal_destroyed"); }
+    if (name !== "prepare_dragon_perch") return firstEntrySetup(name);
+    if (++prepares > 1) return refusedCrystal("end preparation replay");
+    admitted.resolve();
+    if (exit === "refused" || exit === "preempted" || exit === "dimension") {
+      await finish.promise;
+      if (exit === "dimension") return refusedCrystal("left the End");
+      if (exit === "refused") { h.combat.hurtBot(1, dragon.id); return refusedCrystal("preparation damaged"); }
+      return { result: interruptedEndCombatResult({ outcome: "stopped", attacks: 0, healthBefore: null, healthAfter: null, reason: null },
+        new BodyAbort({ kind: "preempted", by: "recover_footing" }, "footing")) };
+    }
+    return waitingRuntime().run(action, {}, signal);
+  });
+  const outcome = pending.then(result => result.status, error => String(error));
+  await h.clock.settle(admitted.promise, 10_000);
+  await h.clock.advance(20_000 / rate);
+  assert.deepEqual(h.progress, ["observing"]);
+  if (exit === "death") h.combat.setHealth(0);
+  else if (exit === "cancel") h.controller.abort(new Error("cancel active preparation"));
+  else { if (exit === "dimension") h.bot.game.dimension = "overworld"; finish.resolve(); }
+  assert.match(await h.clock.settle(outcome, exit === "death" || exit === "cancel" ? 0 : 9_000), exit === "cancel" ? /cancel active preparation/u : /^failed$/u);
+  await h.clock.advance(40_000 / rate);
+  assert.deepEqual(h.progress, ["observing"]);
+  await h.assertClosed();
+});
 
 const cloudRefusal = '[CRYSTAL_STAIRCASE_INCOMPLETE] 26 cells remain; refused at {"x":-31,"y":63,"z":-22}: no path found. Dragon breath #433 at -27.3, 63.0, -20.4 (radius 7.0) meets the staircase\'s work box. Inspect or clear the blocked way to the named cell, or choose a different approach.';
 /** Use the action-result seam; no destruction or packet is implied by a refusal. */

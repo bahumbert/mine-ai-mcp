@@ -25,6 +25,8 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["scenarios/combat/pacing-target.yaml", /exclusive/u],
   // Its ten-tick-per-second sibling: the same scoreboard pacing, on a server whose rate it sets itself.
   ["scenarios/combat/pacing-target-slow-server.yaml", /exclusive/u],
+  ["scenarios/bucket/raised-step-fall-rescue-20.yaml", /exclusive/u],
+  ["scenarios/bucket/raised-step-fall-rescue-10.yaml", /exclusive/u],
   // Passenger-gated hurts use execute on; the lane grammar cannot translate entity relations.
   ["scenarios/boat/hostile-at-sea-seated.yaml", /execute on/u],
   ["scenarios/boat/hostile-near-shore-take-back.yaml", /execute on/u],
