@@ -36,6 +36,27 @@ export interface Reading {
 /** A command that answers a number: its text after `execute store ... ` (`run attribute ...`, `run data get entity ...`, or `if entity ...`). */
 export type ReadCommand = string;
 
+export type MeasureDeclaration = ReturnType<typeof declareMeasureBatch>;
+export const measureDeclarations = new WeakMap<ContractSubject["bot"], MeasureDeclaration>();
+
+/** Freeze the real sender's batch before acquisition without registering a listener or sending. */
+export function declareMeasureBatch(username: string, commands: readonly ReadCommand[], previousBatch = 0) {
+  assert(Number.isSafeInteger(previousBatch) && previousBatch >= 0, "Invalid measure declaration batch");
+  const number = previousBatch + 1, prefix = `${LINE}${number} `;
+  const key = (kind: "p" | "v", index: number) => `${kind}${index}_${username}`;
+  const extra = commands.flatMap((_, index) => [{ nbt: key("p", index), storage: STORAGE }, { text: " " }, { nbt: key("v", index), storage: STORAGE }, { text: " " }]);
+  const sends = commands.map((command, index) => `/execute store success storage ${STORAGE} ${key("p", index)} int 1 store result storage ${STORAGE} ${key("v", index)} int 1 ${command}`);
+  sends.push(`/tellraw @s ${JSON.stringify({ text: prefix, extra })}`);
+  return Object.freeze({ username, commands: Object.freeze([...commands]), number, prefix, sends: Object.freeze(sends) });
+}
+
+/** Consume only the unchanged next batch for this actor; rejected reservations allocate nothing. */
+export function consumeMeasureDeclaration(bot: ContractSubject["bot"], declaration: MeasureDeclaration, commands = declaration.commands) {
+  assert.deepEqual(declaration, declareMeasureBatch(bot.username, commands, BATCHES.get(bot) ?? 0), "Invalid or consumed measure declaration");
+  BATCHES.set(bot, declaration.number);
+  return declaration;
+}
+
 /** The attribute a reading returned at `ATTRIBUTE_SCALE`, to four decimals (the game's numbers have at most that many); null when the attribute is missing. */
 export function attributeOf(reading: Reading): number | null {
   return reading.present ? Number((reading.raw / ATTRIBUTE_SCALE).toFixed(ATTRIBUTE_DIGITS)) : null;
@@ -78,24 +99,18 @@ export async function waitForCommandReply(bot: Pick<ContractSubject["bot"], "tim
 
 export function createMeasureReader(subject: Pick<ContractSubject, "bot"> & Partial<Pick<ContractSubject, "now" | "wait">>, timing?: { responseWithinTicks: number; stallMs: number }): MeasureReader {
   const { bot } = subject;
-  const readBatch = async (number: number, commands: readonly ReadCommand[], signal?: AbortSignal): Promise<Reading[]> => {
+  const readBatch = async ({ number, commands, prefix, sends }: MeasureDeclaration, signal?: AbortSignal): Promise<Reading[]> => {
     signal?.throwIfAborted();
-    const prefix = `${LINE}${number} `;
     let answer: string | undefined;
     const onMessage = (text: string) => {
       if (text.startsWith(prefix)) answer = text.slice(prefix.length);
     };
     bot.on("messagestr", onMessage as never);
     try {
-      // Keys carry the bot's name: lanes share the server, and their commands interleave between a store and its tellraw.
-      const key = (kind: "p" | "v", index: number) => `${kind}${index}_${bot.username}`;
-      const extra = commands.flatMap((_, index) => [{ nbt: key("p", index), storage: STORAGE }, { text: " " }, { nbt: key("v", index), storage: STORAGE }, { text: " " }]);
-      commands.forEach((command, index) => {
+      for (const command of sends) {
         signal?.throwIfAborted();
-        bot.chat(`/execute store success storage ${STORAGE} ${key("p", index)} int 1 store result storage ${STORAGE} ${key("v", index)} int 1 ${command}`);
-      });
-      signal?.throwIfAborted();
-      bot.chat(`/tellraw @s ${JSON.stringify({ text: prefix, extra })}`);
+        bot.chat(command);
+      }
       signal?.throwIfAborted();
       await waitForCommandReply(bot, () => answer !== undefined, {
         observedTicks: timing ? timing.responseWithinTicks + STALE_AGE_TICKS : SERVER_ANSWER_TICKS,
@@ -113,9 +128,9 @@ export function createMeasureReader(subject: Pick<ContractSubject, "bot"> & Part
   return {
     send: (command) => void bot.chat(`/${command}`),
     read: (commands, signal) => {
-      const number = (BATCHES.get(bot) ?? 0) + 1;
-      BATCHES.set(bot, number);
-      return readBatch(number, commands, signal);
+      const declaration = consumeMeasureDeclaration(bot, measureDeclarations.get(bot) ?? declareMeasureBatch(bot.username, commands, BATCHES.get(bot) ?? 0), commands);
+      measureDeclarations.delete(bot);
+      return readBatch(declaration, signal);
     },
   };
 }
