@@ -27,15 +27,23 @@ test("portal inputs live only on their dedicated actions", () => {
   assert.equal(parseEndPortalRequest({ x: 1, y: 64, z: 1, respawn_within: 32, allow_distant_respawn: true }).respawnWithin, 32);
 });
 
-for (const cancel of [false, true]) {
-  test(`portal entry releases its deadline after ${cancel ? "cancellation" : "settlement"}`, async () => {
+for (const cancel of [false, true, "timeout"] as const) {
+  test(`portal entry releases its deadline after ${cancel}`, async () => {
     const clock = createFakeClock({ mode: "mocked" });
     using _timers = clock.install();
-    const { bot } = crossingBot({ clock });
+    const { bot } = crossingBot({ clock, position: new Vec3(-0.5, 65, 0.5), groundY: 64 });
     const lifetime = new AbortController(), caller = new AbortController();
-    const navigate = async () => { if (cancel) caller.abort(new Error("cancelled")); return { status: "completed" as const, elapsedMs: 0 }; };
+    clock.after(100, () => {
+      bot.entity.position.x = 0.5;
+      if (cancel !== "timeout") { bot.game.dimension = "the_end"; bot.emit("forcedMove"); }
+    });
+    const navigate = async () => { if (cancel === true) caller.abort(new Error("cancelled")); return { status: "completed" as const, elapsedMs: 0 }; };
     const work = enterPortalAction(bot, parseEndPortalRequest({ x: 0, y: 64, z: 0, allow_distant_respawn: true, allow_low_supplies: true }), { signal: caller.signal }, { createMovements: () => ({}) as never, navigate }, lifetime.signal);
-    if (cancel) await assert.rejects(work, /cancelled/); else assert.equal((await work).status, "failed");
+    if (cancel === true) await assert.rejects(work, /cancelled/); else {
+      const result = await clock.settle(work, 30_000);
+      assert.equal(result.status, cancel === "timeout" ? "failed" : "succeeded");
+      assert.match("error" in result ? result.error : "", cancel === "timeout" ? /PORTAL_ENTRY_TIMEOUT/ : /^$/);
+    }
     lifetime.abort();
     assert.equal(clock.pendingGlobalTimers(), 0);
   });

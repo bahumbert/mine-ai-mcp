@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { FakeNavigationBot, flatWorld, observation, onEvent, settle } from "../../test-support/navigation.js";
 import { createFakeClock, flush } from "../../test-support/fake-bot/index.js";
-import { timeoutSignal } from "../../utils/wall-timers.js";
 import { walking } from "./navigation-run-fixtures.test.js";
 
 /** Each row breaks one thing a run depends on; the run must still release the navigator and say what failed. */
@@ -125,13 +124,7 @@ test("a run stops in the words of whoever asked, before it moves, and a timeout 
   if (byCaller.kind === "stopped") assert.equal(byCaller.reason, "the requested quantity is in the inventory");
   assert.equal(bot.current.position.x, 0.5);
 
-  const clock = createFakeClock({ mode: "mocked" });
-  let timeout: AbortSignal;
-  {
-    using _timers = clock.install();
-    timeout = timeoutSignal(0);
-    await clock.advance(10);
-  }
+  const timeout = AbortSignal.abort(new DOMException("The operation timed out.", "TimeoutError"));
   const byTimeout = await settle(createNavigator({ world: flatWorld(), bot: new FakeNavigationBot() }), {
     ...far,
     signal: timeout,

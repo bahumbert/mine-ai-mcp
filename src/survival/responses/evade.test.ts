@@ -145,7 +145,7 @@ async function settledArrowEscape(ticksPerSecond: number, mode: ArrowEscapeMode)
     if (mode === "shield" && arrow?.isValid && server.gameTime >= spawnAt + 10) entities.remove(arrow.id);
   });
   const routed: NavigationRuntime = { ...navigation, navigate: async (options) => {
-    // The evade clock already owns stopSignal; omit navigation's independent, uncancellable timeoutSignal timer.
+    // The evade clock owns stopSignal; exercise it without navigation's independent deadline.
     const { timeoutMs: _timeout, ...routeOptions } = options;
     if (++routes === 1) {
       const route = await navigate({ ...routeOptions, goal: exactBlockGoal({ x: mode === "reached" ? -30 : 0, y: 64, z: 0 }) });

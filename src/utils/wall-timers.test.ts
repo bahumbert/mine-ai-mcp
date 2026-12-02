@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { describeAbort } from "../navigation/orchestration/describe-abort.js";
 import { createFakeClock } from "../test-support/fake-bot/fake-clock.js";
-import { sleepMs, timeoutSignal } from "./wall-timers.js";
+import { armTimeout, sleepMs } from "./wall-timers.js";
 
 /** Counts the timers armed and cleared through the global functions while the body runs. */
 async function countingTimers(body: (counts: { armed: number; cleared: number }) => Promise<void>): Promise<void> {
@@ -84,10 +84,11 @@ test("sleepMs: a sleep that ends removes its abort listener", async () => {
   assert.equal(attached(), 0);
 });
 
-test("timeoutSignal: aborts at its deadline of mocked time with a reason that reads as a timeout", async () => {
+test("armTimeout: aborts at its deadline of mocked time with a reason that reads as a timeout", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
-  const signal = timeoutSignal(100);
+  using deadline = armTimeout(100);
+  const signal = deadline.signal;
   await clock.advance(99);
   assert.equal(signal.aborted, false);
   await clock.advance(1);
@@ -95,4 +96,17 @@ test("timeoutSignal: aborts at its deadline of mocked time with a reason that re
   assert.ok(signal.reason instanceof DOMException);
   assert.equal(signal.reason.name, "TimeoutError", "the name AbortSignal.timeout gives and portal-entry checks");
   assert.equal(describeAbort(signal.reason), "navigation timeout");
+});
+
+test("a released deadline leaves no timer and never aborts", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  let signal: AbortSignal;
+  {
+    using deadline = armTimeout(100);
+    signal = deadline.signal;
+  }
+  assert.equal(clock.pendingGlobalTimers(), 0);
+  await clock.advance(101);
+  assert.equal(signal.aborted, false);
 });
