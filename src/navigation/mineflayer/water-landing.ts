@@ -123,6 +123,11 @@ async function scoopAfterLanding(bot: Bot, cell: BlockPosition, options: {
     throw error;
   }
 }
+/** Revoke the landing owner when its original dimension no longer matches. */
+function resetAfterDimensionChange(bot: Bot, dimension: string, reset: () => void): void {
+  if (bot.game.dimension !== dimension) reset();
+}
+
 /** One already-admitted body owner owns equip, aim, controls, placement and recovery through settlement. */
 export async function saveWaterLanding(bot: Bot, options: {
   signal: AbortSignal;
@@ -151,9 +156,7 @@ export async function saveWaterLanding(bot: Bot, options: {
   using deadline = armTimeout(15000);
   const signal = AbortSignal.any([options.signal, lifetime.signal, deadline.signal]);
   const reset = () => lifetime.abort("Water landing lost its body or dimension.");
-  const game = () => {
-    if (bot.game.dimension !== dimension) reset();
-  };
+  const game = () => resetAfterDimensionChange(bot, dimension, reset);
   let tickNumber = 0, issued = false, aiming = false, reclaiming = false, airborne = !bot.entity.onGround;
   let recoveryEpoch = 0;
   let ordinaryScoop: AbortController | null = null;

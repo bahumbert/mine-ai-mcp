@@ -112,6 +112,13 @@ export async function enterPortalAction(
   return beginPortalEntry(bot, request, dependencies, lifetime, observe)(context);
 }
 
+/** Keep the portal deadline alive until entry settles, including rejection. */
+async function enterPortalWithDeadline(bot: Bot, cell: Vec3, block: PortalBlock, callerSignal: AbortSignal) {
+  using deadline = armTimeout(30_000);
+  const entrySignal = AbortSignal.any([callerSignal, deadline.signal]);
+  return await enterPortal(bot, cell, block, entrySignal);
+}
+
 export function beginPortalEntry(
   bot: Bot,
   request: PortalEntryRequest,
@@ -175,9 +182,7 @@ export function beginPortalEntry(
       if (lost) return { status: "partial", error: lost.reason, navigation: receipt() };
       if (bot.game.dimension === startDimension && route.status === "completed") {
         const callerSignal = context.signal ?? new AbortController().signal;
-        using deadline = armTimeout(30_000);
-        const entrySignal = AbortSignal.any([callerSignal, deadline.signal]);
-        const entry = await enterPortal(bot, cell, block, entrySignal);
+        const entry = await enterPortalWithDeadline(bot, cell, block, callerSignal);
         elapsedMs += entry.elapsedMs;
         route = entry;
       }
