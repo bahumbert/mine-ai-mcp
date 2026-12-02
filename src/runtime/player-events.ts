@@ -3,7 +3,7 @@ import { guardObservedWrite, recordEvent, type PlayerDeathContext, type SqlBotDa
 import { describeDeathContext } from "../bot-data/death-context-text.js";
 import { isChatCommandLine, type ChatCommandRing } from "./chat-commands.js";
 import { aliveReading, readDeathContext, type LastAliveReading } from "./death-context.js";
-import { recordWake } from "../actions/portal-entry/respawn-knowledge.js";
+import { recordWake, retainRespawnKnowledge } from "../actions/portal-entry/respawn-knowledge.js";
 
 type PlayerMessageListener = BotEvents["chat"];
 type DeathListener = BotEvents["death"];
@@ -42,6 +42,7 @@ export function observePlayerEvents(
   commands?: { readonly prefix: string; readonly ring: ChatCommandRing },
 ): () => void {
   const guarded = guardObservedWrite("player-events");
+  const releaseRespawn = retainRespawnKnowledge(bot);
   const observeMessage =
     (channel: "chat" | "whisper"): PlayerMessageListener =>
     (username, message) => {
@@ -96,6 +97,7 @@ export function observePlayerEvents(
   bot._client?.on("death_combat_event", onCombatDeath);
 
   return () => {
+    releaseRespawn();
     bot._client?.removeListener("death_combat_event", onCombatDeath);
     bot.off("health", onHealth);
     bot.off("respawn", onRespawn);

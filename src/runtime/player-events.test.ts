@@ -5,7 +5,7 @@ import { readRecentEvents } from "../actions/read-recent-events/read-recent-even
 import { botEventInputSchema, readLastDeath, readNotificationSummary, SqlBotData } from "../bot-data/index.js";
 import { closeSqlDatabase } from "../bot-data/sql-bot-data.js";
 import { persistentBotData } from "../test-support/bot-data.js";
-import { recordPersonalRespawn } from "../actions/portal-entry/respawn-knowledge.js";
+import { personalRespawnObservation, recordPersonalRespawn } from "../actions/portal-entry/respawn-knowledge.js";
 import { Vec3 } from "vec3";
 import { type FakeBot, type FakeBotOptions, createFakeBot, createFakeClock, listenersAddedSince } from "../test-support/fake-bot/index.js";
 import { captureStderr } from "../test-support/stderr.js";
@@ -17,6 +17,33 @@ function playerBot(username = "MineAI") {
   const { bot } = createFakeBot({ username, position: { x: 12.5, y: 64, z: -3.25 } });
   return { bot, added: listenersAddedSince(bot) };
 }
+
+test("closing the last player observer releases lazy respawn knowledge and reuse observes resets", () => {
+  const { bot, added } = playerBot();
+  const data = SqlBotData.create({ storage: { kind: "temporary" },
+    identity: { worldId: "respawn-release", scope: { kind: "bot", botId: bot.username } } });
+  const first = observePlayerEvents(bot, data, () => undefined);
+  const second = observePlayerEvents(bot, data, () => undefined);
+  try {
+    assert.equal(added("spawnReset"), 0, "retaining a consumer must remain lazy");
+    recordPersonalRespawn(bot, { x: 8, y: 64, z: 8 });
+    first(); first();
+    assert.equal(added("spawnReset"), 1, "another live consumer keeps invalidation");
+    bot.emit("spawnReset");
+    assert.equal(personalRespawnObservation(bot), null);
+    recordPersonalRespawn(bot, { x: 9, y: 64, z: 9 });
+    second(); second();
+    assert.equal(added("spawnReset"), 0, "last close removes the original lazy listener");
+    const next = observePlayerEvents(bot, data, () => undefined);
+    try {
+      assert.equal(personalRespawnObservation(bot), null, "unobserved gaps cannot retain a bed claim");
+      recordPersonalRespawn(bot, { x: 10, y: 64, z: 10 });
+      bot.emit("spawnReset");
+      assert.equal(personalRespawnObservation(bot), null);
+    } finally { next(); }
+    assert.equal(added("spawnReset"), 0);
+  } finally { first(); second(); data.close(); }
+});
 
 test("records incoming and outgoing player messages while notifying only for incoming ones", (t) => {
   const { bot, added } = playerBot();

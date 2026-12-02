@@ -8,12 +8,31 @@ export interface PersonalRespawnObservation {
 
 const observations = new WeakMap<Bot, PersonalRespawnObservation>();
 const wakes = new WeakMap<Bot, { position: { x: number; y: number; z: number }; dimension: string; observedAt: number }>();
-const watched = new WeakSet<Bot>();
+const watched = new WeakMap<Bot, () => void>();
+const consumers = new WeakMap<Bot, number>();
 
 function watchReset(bot: Bot): void {
   if (watched.has(bot)) return;
-  watched.add(bot);
-  bot.on("spawnReset", () => { observations.delete(bot); });
+  const reset = () => { observations.delete(bot); };
+  watched.set(bot, reset);
+  bot.on("spawnReset", reset);
+}
+
+/** Retain lazy invalidation while a runtime uses this bot; the final release invalidates unobserved knowledge. */
+export function retainRespawnKnowledge(bot: Bot): () => void {
+  consumers.set(bot, (consumers.get(bot) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = consumers.get(bot)! - 1;
+    if (remaining) { consumers.set(bot, remaining); return; }
+    consumers.delete(bot);
+    const reset = watched.get(bot);
+    if (reset) bot.off("spawnReset", reset);
+    watched.delete(bot);
+    observations.delete(bot);
+  };
 }
 
 /** Record only a server-accepted bed use, never Mineflayer's world-spawn coordinate. */
