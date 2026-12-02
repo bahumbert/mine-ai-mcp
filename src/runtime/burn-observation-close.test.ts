@@ -1,4 +1,4 @@
-// Lazy burn observation belongs to the runtime, not the connected bot's remaining lifetime.
+// Lazy body observations belong to their consumers, not the connected bot's remaining lifetime.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter } from "node:events";
@@ -7,13 +7,13 @@ import { listenersAddedSince } from "../test-support/fake-bot/listener-counts.js
 import { burnLeft, recordFireContact } from "../survival/perception/burn.js";
 import { createCombatController } from "../survival/control/combat/controller.js";
 import { createMinecraftRuntime } from "./minecraft-runtime.js";
-import { diedSince, startBite } from "../actions/eat-food/bite.js";
+import { diedSince, retainBiteObservation, startBite } from "../actions/eat-food/bite.js";
 
 for (const mode of ["close", "failed open", "throwing shutdown", "death", "no contact"] as const) {
   test(`runtime releases its burn observation after ${mode}`, async () => {
     const clock = createFakeClock({ mode: "mocked" });
     using _timers = clock.install();
-    const { bot } = createFakeBot({ clock, simulatePhysics: false });
+    const { bot } = createFakeBot({ clock, simulatePhysics: false, carried: { cooked_beef: 1 } });
     const added = listenersAddedSince(bot);
     let burnDeath: Function | undefined;
     let removals = 0;
@@ -32,6 +32,8 @@ for (const mode of ["close", "failed open", "throwing shutdown", "death", "no co
             const before = bot.listeners("death");
             recordFireContact(bot, "lava", bot.time.age);
             burnDeath = bot.listeners("death").find(listener => !before.includes(listener));
+            const bite = startBite(bot, () => Promise.resolve(), bot.inventory.slots[36]!);
+            assert.equal(diedSince(bot, bite.mark), false);
           }
 
           return { ...real, onDecision: listener => {
@@ -43,6 +45,7 @@ for (const mode of ["close", "failed open", "throwing shutdown", "death", "no co
                 const before = bot.listeners("death");
                 recordFireContact(bot, "lava", bot.time.age);
                 burnDeath ??= bot.listeners("death").find(callback => !before.includes(callback));
+                startBite(bot, () => Promise.resolve(), bot.inventory.slots[36]!);
                 shutdownThrew = true;
                 throw new Error("planted shutdown failure");
               }
@@ -61,7 +64,7 @@ for (const mode of ["close", "failed open", "throwing shutdown", "death", "no co
           await assert.rejects(runtime.close(), /planted shutdown failure/);
         } else { await closing; await runtime.close(); }
       }
-      assert.equal(added("death"), 0, "runtime disposal must remove the lazy burn death callback");
+      assert.equal(added("death"), 0, "runtime disposal must remove its lazy burn and bite death callbacks");
       assert.deepEqual(burnLeft(bot), { ticks: 0, hp: 0 }, "runtime disposal must forget its burn episode");
       assert.equal(removals, mode === "no contact" ? 0 : 1, "detach the exact burn callback once");
       await clock.advance(40_000);
@@ -80,6 +83,7 @@ test("successive runtime burn cleanup preserves the independent bite death histo
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const { bot } = createFakeBot({ clock, simulatePhysics: false, carried: { cooked_beef: 2 } });
+  const releaseBite = retainBiteObservation(bot);
   const beforeBite = EventEmitter.prototype.listeners.call(bot, "death");
   const bite = startBite(bot, () => Promise.resolve(), bot.inventory.slots[36]!);
   const biteDeath = EventEmitter.prototype.listeners.call(bot, "death").find(listener => !beforeBite.includes(listener))!;
@@ -103,6 +107,7 @@ test("successive runtime burn cleanup preserves the independent bite death histo
   } finally {
     await runtime?.close();
     bot.emit("death");
-    EventEmitter.prototype.off.call(bot, "death", biteDeath);
+    releaseBite();
+    assert.ok(!bot.listeners("death").includes(biteDeath));
   }
 });
