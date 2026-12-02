@@ -73,8 +73,10 @@ for (const exit of ["completed", "stopped", "busy", "cancelled"] as const) {
     else assert.equal((await work).status, exit);
     assert.equal(clock.pendingGlobalTimers(), 0);
     await clock.advance(101);
-    const next = runNavigation(fakeNavigator(whenStopped).navigator, { ...request, timeoutMs: 200 });
-    assert.equal((await clock.settle(next, 200)).status, "stopped");
+    const completed = fakeNavigator(() => ({ kind: "completed", evidence: evidence() }));
+    assert.equal((await runNavigation(completed.navigator, { ...request, timeoutMs: 100 })).status, "completed");
+    const next = await clock.settle(runNavigation(fakeNavigator(whenStopped).navigator, { ...request, timeoutMs: 200 }), 200);
+    assert.equal(next.status === "stopped" && next.reason, "TimeoutError");
   });
 }
 
@@ -103,12 +105,6 @@ test("every way a route may stop is composed into the one signal the engine take
     ["stopped", "the requested quantity is in the inventory"],
   );
 
-  // The wrapper's own patience arms a timeout the engine reads as one.
-  const { navigator: patient } = fakeNavigator(whenStopped);
-  const timedOut = await runNavigation(patient, { ...request, timeoutMs: 5 });
-  assert.equal(timedOut.status, "stopped");
-  if (timedOut.status === "stopped") assert.equal(timedOut.reason, "TimeoutError");
-
   // The action's own cancellation is not a route result: before the run it
   // never starts one, and during the run it is rethrown to the action runner.
   const early = new AbortController();
@@ -126,12 +122,6 @@ test("every way a route may stop is composed into the one signal the engine take
 });
 
 test("a settled outcome becomes one result: failures in their own words, doorways left open appended, busy refused", async () => {
-  const completed = await runNavigation(
-    fakeNavigator(() => ({ kind: "completed", evidence: evidence() })).navigator,
-    request,
-  );
-  assert.equal(completed.status, "completed");
-
   const failed = await runNavigation(
     fakeNavigator(() => ({
       kind: "failed",
@@ -178,7 +168,6 @@ test("a settled outcome becomes one result: failures in their own words, doorway
     /Navigation cancelled\. Doorway at 1,63,2: still open/,
   );
 
-  await assert.rejects(runNavigation(fakeNavigator(whenStopped, "run-7").navigator, request), /busy with run run-7/);
 });
 
 test("a route ended by a failed break names the block, and only a break is named", async () => {
@@ -268,14 +257,8 @@ async function elapsedAcrossWallStep(legMs: number, wallStepMs: number): Promise
   return result.elapsedMs;
 }
 
-test("the wall clock steps back 0.8 s during a 3 s route: elapsedMs is 3000", async () => {
-  assert.equal(await elapsedAcrossWallStep(3_000, -800), 3_000);
-});
-
-test("a 200 ms route with a 0.8 s step back reports 200, never negative", async () => {
-  assert.equal(await elapsedAcrossWallStep(200, -800), 200);
-});
-
-test("a 3 s route with a 1.2 s step forward reports 3000", async () => {
-  assert.equal(await elapsedAcrossWallStep(3_000, 1_200), 3_000);
+test("elapsedMs ignores backwards and forwards wall-clock steps on short and long routes", async () => {
+  for (const [legMs, wallStepMs] of [[3_000, -800], [200, -800], [3_000, 1_200]] as const) {
+    assert.equal(await elapsedAcrossWallStep(legMs, wallStepMs), legMs);
+  }
 });

@@ -228,7 +228,6 @@ test("a host with --chat-command-prefix serves the command lines it heard and wh
   const control = { "x-mine-ai-control": "1" };
   host.server.keepAliveTimeout = 0;
   using _timers = clock.install();
-  const pending = clock.pendingGlobalTimers();
 
   bot.emit("chat", "Tom", "!bots", null, {} as never, null);
   const heard = await (await fetch(`${url}/chat-commands?after=0`, { headers: control })).json();
@@ -253,15 +252,15 @@ test("a host with --chat-command-prefix serves the command lines it heard and wh
   });
   const answer = await answeredWhileClockMoves(clock, delivered);
   assert.deepEqual([answer.status, await answer.json()], [200, { ok: true }]);
-  const timers = [clock.pendingGlobalTimers()];
-  t.mock.method(bot, "whisper", () => { throw new Error("transport failed"); });
+  assert.equal(clock.pendingGlobalTimers(), 0);
+  t.mock.method(bot, "on", () => { throw new Error("observer failed"); });
   const failed = await answeredWhileClockMoves(clock, fetch(`${url}/chat-commands/whisper`, {
     method: "POST",
     headers: { ...control, "content-type": "application/json" },
     body: JSON.stringify({ to: "Tom", message: "hi" }),
   }));
-  assert.equal(failed.status, 502);
-  assert.deepEqual([...timers, clock.pendingGlobalTimers()], [pending, pending]);
+  assert.equal(failed.status, 500);
+  assert.equal(clock.pendingGlobalTimers(), 0);
 });
 
 test("a host without --chat-command-prefix answers 404 on the command routes", async (t) => {

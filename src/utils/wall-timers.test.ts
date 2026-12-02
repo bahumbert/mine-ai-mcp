@@ -84,7 +84,7 @@ test("sleepMs: a sleep that ends removes its abort listener", async () => {
   assert.equal(attached(), 0);
 });
 
-test("armTimeout: aborts at its deadline of mocked time with a reason that reads as a timeout", async () => {
+test("armTimeout: expires with a timeout reason, or is released without ever aborting", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   using deadline = armTimeout(100);
@@ -96,17 +96,12 @@ test("armTimeout: aborts at its deadline of mocked time with a reason that reads
   assert.ok(signal.reason instanceof DOMException);
   assert.equal(signal.reason.name, "TimeoutError", "the name AbortSignal.timeout gives and portal-entry checks");
   assert.equal(describeAbort(signal.reason), "navigation timeout");
-});
-
-test("a released deadline leaves no timer and never aborts", async () => {
-  const clock = createFakeClock({ mode: "mocked" });
-  using _timers = clock.install();
-  let signal: AbortSignal;
+  let released: AbortSignal;
   {
     using deadline = armTimeout(100);
-    signal = deadline.signal;
+    released = deadline.signal;
   }
   assert.equal(clock.pendingGlobalTimers(), 0);
   await clock.advance(101);
-  assert.equal(signal.aborted, false);
+  assert.equal(released.aborted, false);
 });
