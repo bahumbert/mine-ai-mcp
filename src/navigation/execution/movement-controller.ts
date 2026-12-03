@@ -1,20 +1,4 @@
-/**
- * Movement controllers: which controls to hold on this physics tick to carry
- * out one planned step.
- *
- * A controller is created when a step's move begins, from the snapshot the
- * previous step handed over, and is then advanced once per tick with a new
- * snapshot. It answers `running` with a control intent and a steering target,
- * `arrived` with the cell it landed in, or `failed`. It never decides whether
- * the step belonged in the route; that was search's job.
- *
- * `WaterMovementController` owns swimming and transitions through water.
- * `PlannedMovementController` handles walking, sprinting, drops, climbing, step-ups, and
- * pillaring, with braking distance and arrival tolerance derived from the
- * observed velocity. `GapController` handles the jumps as a run-up, launch,
- * flight, landing sequence, because a standing jump cannot clear the spans
- * the catalogue offers.
- */
+/** Turn observed body motion into the next tick's controls for one planned movement. */
 import { AIR_COAST_TICKS, COAST_TICKS, PLAYER_HALF_WIDTH, stoppingDistance } from "../../world/player-physics.js";
 import type { PlannedOperation, PlannedStep } from "../movements/movement.js";
 import { horizontalControlsToward } from "../steering/local-steering.js";
@@ -31,7 +15,20 @@ export type MovementExecution = Readonly<{
   stepUpHeadBonkClear?: boolean;
   /** Earlier launch required when the run-up would put feet on a damaging gap floor. */
   gapTakeoffPosition?: number;
+  /** A request-local veto, run before the actuator sends a preparation look. */
+  supportedWalkGuard?: SupportedWalkGuard;
 }>;
+
+/** Admit the proposed Mineflayer yaw in radians, or return the current reason to stop walking. */
+export type SupportedWalkGuard = (yaw: number) => string | null;
+
+/** The yaw the actuator would send. A missing or effectively vertical target keeps the held yaw. */
+export function proposedMovementYaw(position: Position3, target?: Position3): number | undefined {
+  if (!target) return undefined;
+  const dx = target.x - position.x;
+  const dz = target.z - position.z;
+  return Math.hypot(dx, dz) <= 0.001 ? undefined : Math.atan2(-dx, -dz);
+}
 
 export interface MovementSnapshot {
   readonly position: Position3;

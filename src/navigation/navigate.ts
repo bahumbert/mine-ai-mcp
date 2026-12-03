@@ -11,6 +11,7 @@
  * {@link Navigate}, so nothing above this file ever passes a bot to navigate.
  */
 import type { Goal } from "./goals/goal.js";
+import type { SupportedWalkGuard } from "./execution/movement-controller.js";
 import type { MovementPolicy } from "./movements/policy.js";
 import type { Navigator } from "./orchestration/navigator.js";
 import type { MovementFailure, NavigationFailure, NavigationOutcome } from "./orchestration/outcome.js";
@@ -64,6 +65,8 @@ export interface NavigateOptions {
   readonly goal: Goal;
   /** Additional veto for this navigation, checked after the runtime's obligation at existing route boundaries. */
   readonly routeAdmission?: RouteAdmissionProvider;
+  /** Veto any proposed heading or live loss of protection while this route owns a supported walk. */
+  readonly supportedWalkGuard?: SupportedWalkGuard;
   /** Decide whether reaching one current goal ends or continues this process. */
   readonly onArrival?: (arrival: NavigationArrival) => NavigationArrivalResult | Promise<NavigationArrivalResult>;
   /** Decide whether a failed inline calculation ends or revises this process. */
@@ -144,6 +147,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     goal: options.goal,
     policy: options.movements,
     ...(options.routeAdmission && { routeAdmission: options.routeAdmission }),
+    ...(options.supportedWalkGuard && { supportedWalkGuard: options.supportedWalkGuard }),
     ...(options.onArrival && { onArrival: options.onArrival }),
     ...(options.onCalculationFailure && { onCalculationFailure: options.onCalculationFailure }),
     ...(options.onPlacement && { onPlacement: options.onPlacement }),

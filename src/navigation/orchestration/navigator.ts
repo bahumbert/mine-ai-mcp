@@ -5,6 +5,7 @@
  * not execute — those belong to `search/` and `execution/`.
  */
 import type { NavigationBot } from "../bot.js";
+import type { SupportedWalkGuard } from "../execution/movement-controller.js";
 import { ExpectedMutationLedger } from "../execution/mutations.js";
 import type { Goal } from "../goals/goal.js";
 import { FailedEdges } from "./failed-edges.js";
@@ -30,6 +31,7 @@ export interface NavigationRequest {
   readonly policy: MovementPolicy;
   /** Additional run-local veto; cannot waive the shared runtime obligation or interrupt an executing operation. */
   readonly routeAdmission?: RouteAdmissionProvider;
+  readonly supportedWalkGuard?: SupportedWalkGuard;
   /**
    * Resolve a reached spatial goal without necessarily ending this run.
    *

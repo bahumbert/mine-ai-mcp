@@ -10,6 +10,7 @@ import { isRangedAttacker } from "../../perception/combat/observations.js";
 import { isThreat } from "../../perception/combat/threats.js";
 import { bowApproachGoal } from "../../positioning/combat/bow-approach.js";
 import { COMBAT_APPROACH_RADIUS, CombatPosition } from "../../positioning/combat/position.js";
+import { supportedBowStepGoal } from "../../positioning/combat/supported-bow-step.js";
 import { aimPoint, facing } from "../../weapons/aim.js";
 import { MELEE_RANGE, permittedRangedLoadout } from "../../weapons/equipment.js";
 import {
@@ -218,6 +219,46 @@ export class FightMovement {
         stopObserving();
         if (handsUsed || !this.scene.bot.usingHeldItem) this.weapons.itemUse.invalidateShield();
         this.footing.start();
+      }
+    });
+  /** Give a protected route the body only while its proposed heading still covers the defence. */
+  readonly approachObstructedBow = (): Promise<string | null> =>
+    this.scene.execution.run("approach", async () => {
+      const { scene, weapons, footing } = this;
+      const signal = scene.signal;
+      const stop = new AbortController();
+      const guard = (yaw: number): string | null =>
+        stop.signal.aborted ? String(stop.signal.reason) : weapons.obstructedBowWalkRefusal(yaw);
+      const watch = () => {
+        const reason = guard(scene.bot.entity.yaw);
+        if (reason !== null) stop.abort(reason);
+      };
+      const died = () => stop.abort("the bot died");
+      scene.bot.on("death", died);
+      try {
+        signal.throwIfAborted();
+        await footing.stop(AbortSignal.any([signal, stop.signal]));
+        signal.throwIfAborted();
+        scene.bot.on("physicsTick", watch);
+        watch();
+        if (stop.signal.aborted) return null;
+        const route = await scene.navigation.navigate({
+          movements: createMovements(scene.bot, { allowSprinting: false, allowDigging: false, scaffolding: false, allowDoors: false }),
+          goal: supportedBowStepGoal(scene.bot, scene.target.id, (yaw) => weapons.obstructedBowWalkRefusal(yaw) === null),
+          signal,
+          stopSignal: stop.signal,
+          supportedWalkGuard: guard,
+          stepField: null,
+          searchLimits: { maximumRadius: COMBAT_APPROACH_RADIUS },
+        });
+        signal.throwIfAborted();
+        return route.status === "stopped" && !route.routeFailed && !route.routeRefused && !stop.signal.aborted
+          ? route.reason : null;
+      } finally {
+        scene.bot.off("physicsTick", watch);
+        scene.bot.off("death", died);
+        stop.abort("the guarded approach ended");
+        if (!signal.aborted && !scene.ownerSignal.aborted && scene.bot.health > 0) footing.start();
       }
     });
   readonly approachRoof = async (opening: Parameters<CombatPosition["approachRoof"]>[0]) =>

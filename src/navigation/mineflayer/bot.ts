@@ -23,6 +23,7 @@ import { AIR_COAST_TICKS, COAST_TICKS, PLAYER_HALF_WIDTH } from "../../world/pla
 import type { EffectFailureCause, EffectHandle, MovementPreparation, NavigationBot, CellResync } from "../bot.js";
 import {
   createMovementController,
+  proposedMovementYaw,
   recenterControls,
   releasedControls,
   type MovementControl,
@@ -430,18 +431,9 @@ export class MineflayerBot implements NavigationBot {
     }
   }
   applyMovementSteering(target: Position3) {
-    const position = this.bot.entity.position;
-    const dx = target.x - position.x;
-    const dz = target.z - position.z;
-    if (Math.hypot(dx, dz) <= 0.001) return;
-    const yaw = Math.atan2(-dx, -dz);
-    const pitch = this.bot.entity.pitch ?? 0;
-    // `force=true` applies the rotation immediately; Mineflayer retains a
-    // Promise-shaped API because an unforced look can be spread across ticks.
-    // This is intentionally issued without awaiting inside the physics tick.
-    // Connected Mineflayer bots provide `look`. Test ports may omit it; their
-    // preparation-time `lookAt` remains the only heading effect in that case.
-    if (this.bot.look) void this.bot.look(yaw, pitch, true);
+    const yaw = proposedMovementYaw(this.bot.entity.position, target);
+    // A forced look is immediate even though the unforced API can await physics.
+    if (yaw !== undefined) void this.bot.look?.(yaw, this.bot.entity.pitch ?? 0, true);
   }
   subscribePhysicsTick(listener: () => void): () => void {
     this.bot.on("physicsTick", listener);
@@ -551,65 +543,14 @@ export class MineflayerBot implements NavigationBot {
     ) {
       return { kind: "completed", arrival: targetCell } as const;
     }
-    const observedBeforeAlignment = this.bot.entity.position;
-    const startCell = blockPosition(observedBeforeAlignment);
-    const startCenter = { x: startCell.x + 0.5, y: observedBeforeAlignment.y, z: startCell.z + 0.5 };
-    const incoming = snapshot();
     const dx = step.to.x - step.from.x;
     const dz = step.to.z - step.from.z;
     const length = Math.hypot(dx, dz);
-    const lateralCoast =
-      length === 0
-        ? 0
-        : ((incoming.position.x - startCenter.x + incoming.velocity.x * AIR_COAST_TICKS) * -dz +
-            (incoming.position.z - startCenter.z + incoming.velocity.z * AIR_COAST_TICKS) * dx) /
-          length;
-    if (
-      step.kind === "step_up" &&
-      length > 0 &&
-      incoming.onGround &&
-      (Math.abs(lateralCoast) > 0.5 - PLAYER_HALF_WIDTH ||
-        (execution.end === "settled" &&
-          Math.hypot(observedBeforeAlignment.x - startCenter.x, observedBeforeAlignment.z - startCenter.z) > 0.2))
-    ) {
-      // Jumping removes ground friction. Request 205 turned west with residual
-      // northward speed and brushed lava on its very first airborne tick.
-      // Cancel cross-corridor momentum on the tread before committing the jump;
-      // forward momentum can still pass through a continuous straight ascent.
-      const aligned = () => {
-        const now = snapshot();
-        return (
-          now.onGround &&
-          Math.hypot(
-            now.position.x + now.velocity.x * COAST_TICKS - startCenter.x,
-            now.position.z + now.velocity.z * COAST_TICKS - startCenter.z,
-          ) <=
-            0.5 - PLAYER_HALF_WIDTH &&
-          Math.hypot(now.velocity.x, now.velocity.z) <= 0.03
-        );
-      };
-      // Use the route's existing velocity sample even on the first tick. The
-      // generic centering loop starts with no displacement history; releasing
-      // input for that tick let the recorded body coast into the stream.
-      // One second detects a blocked correction before this preparation can
-      // retain the route indefinitely; failure asks navigation to reassess.
-      try {
-        for (let tick = 0; tick < 20 && !aligned(); tick++) {
-          this.applyMovementControls(recenterControls(snapshot(), startCenter, 0.5 - PLAYER_HALF_WIDTH));
-          await waitForPhysicsTicks(this.bot, 1, signal);
-        }
-      } finally {
-        this.clearOwnedControls();
-      }
-      if (!aligned())
-        return {
-          kind: "failed",
-          observation: "Could not settle the step-up's lateral momentum inside its takeoff cell.",
-        };
-    }
-    // The route samples movement once per physics tick. Reuse that observation
-    // at a controller handoff: taking a second displacement sample in the same
-    // tick reports zero and makes inherited momentum look like rest.
+    const incoming = snapshot();
+    const center = step.kind === "step_up" ? this.#stepUpAlignmentCenter(incoming, { dx, dz, length }, execution.end) : null;
+    if (center && !(await this.#alignStepUp(center, snapshot, signal)))
+      return { kind: "failed", observation: "Could not settle the step-up's lateral momentum inside its takeoff cell." };
+    // Reuse the route's velocity sample rather than reading the same displacement twice.
     const controller = createMovementController(
       step,
       snapshot(),
@@ -620,26 +561,54 @@ export class MineflayerBot implements NavigationBot {
       },
       this.#waterRise(step),
     );
-    // A movement that stays in its own column has no heading to face. Its aim
-    // sits directly above or below the bot, so `lookAt` resolves a yaw from a
-    // near-zero horizontal vector and snaps to an arbitrary one — once per
-    // block of a shaft, which is the spin. Baritone holds the current yaw
-    // through `MovementDownward` for the same reason. A centre the body has
-    // already reached or passed has no heading to offer either: looking at it
-    // from behind turned the bot around at every overshot handoff. Keep
-    // whatever heading the last movement left behind in both cases.
-    const headingX = step.to.x - step.from.x;
-    const headingZ = step.to.z - step.from.z;
-    const headingLength = Math.hypot(headingX, headingZ);
-    if (headingLength > 0) {
-      const { position } = this.bot.entity;
-      const ahead =
-        ((controller.aim.x - position.x) * headingX + (controller.aim.z - position.z) * headingZ) / headingLength;
-      if (ahead > PLAYER_HALF_WIDTH)
-        await this.bot.lookAt(new Vec3(controller.aim.x, controller.aim.y, controller.aim.z), true);
+    const { position, yaw } = this.bot.entity;
+    // Keep the held heading when the aim is vertical or the body passed it.
+    const look = length > 0 &&
+      ((controller.aim.x - position.x) * dx + (controller.aim.z - position.z) * dz) / length > PLAYER_HALF_WIDTH;
+    if (execution.supportedWalkGuard) {
+      signal.throwIfAborted();
+      const refusal = execution.supportedWalkGuard(proposedMovementYaw(position, look ? controller.aim : undefined) ?? yaw ?? 0);
+      signal.throwIfAborted();
+      if (refusal !== null) return { kind: "failed", observation: refusal };
     }
+    if (look) await this.bot.lookAt(new Vec3(controller.aim.x, controller.aim.y, controller.aim.z), true);
     if (step.kind === "drop") this.#control("sneak", false);
     return { kind: "ready", controller } as const;
+  }
+  /** Identify landings that need to brake sideways before the next jump removes ground friction (request 205). */
+  #stepUpAlignmentCenter(
+    incoming: MovementSnapshot,
+    { dx, dz, length }: { dx: number; dz: number; length: number },
+    end: MovementExecution["end"],
+  ): Position3 | null {
+    if (!incoming.onGround || length === 0) return null;
+    const position = this.bot.entity.position;
+    const cell = blockPosition(position);
+    const center = { x: cell.x + 0.5, y: position.y, z: cell.z + 0.5 };
+    const lateralCoast = ((incoming.position.x - center.x + incoming.velocity.x * AIR_COAST_TICKS) * -dz +
+      (incoming.position.z - center.z + incoming.velocity.z * AIR_COAST_TICKS) * dx) / length;
+    return Math.abs(lateralCoast) > 0.5 - PLAYER_HALF_WIDTH ||
+      (end === "settled" && Math.hypot(position.x - center.x, position.z - center.z) > 0.2) ? center : null;
+  }
+  /** Let ground friction settle sideways momentum within the takeoff cell. */
+  async #alignStepUp(center: Position3, snapshot: () => MovementSnapshot, signal: AbortSignal): Promise<boolean> {
+    const clearance = 0.5 - PLAYER_HALF_WIDTH;
+    const aligned = () => {
+      const now = snapshot();
+      return now.onGround && Math.hypot(
+        now.position.x + now.velocity.x * COAST_TICKS - center.x,
+        now.position.z + now.velocity.z * COAST_TICKS - center.z,
+      ) <= clearance && Math.hypot(now.velocity.x, now.velocity.z) <= 0.03;
+    };
+    try {
+      for (let tick = 0; tick < 20 && !aligned(); tick++) {
+        this.applyMovementControls(recenterControls(snapshot(), center, clearance));
+        await waitForPhysicsTicks(this.bot, 1, signal);
+      }
+    } finally {
+      this.clearOwnedControls();
+    }
+    return aligned();
   }
   /**
    * Aim at a block directly beneath the feet: keep the current yaw and pitch

@@ -106,6 +106,53 @@ export class FightWeapons {
     const allowance = Math.hypot(velocity?.x ?? 0, velocity?.z ?? 0) * 5;
     return observeProjectileDefence(this.scene.bot, allowance);
   };
+  /** An exposed warning and an already operating guard qualify the obstructed bow for a protected handoff. */
+  readonly canProtectObstructedBow = (): boolean =>
+    this.scene.policy.combat.shield && this.itemUse.shieldOperating && this.projectileDefence() !== null;
+
+  /** Recheck before route admission, the actual look, and each subsequent movement write. */
+  readonly obstructedBowWalkRefusal = (yaw: number): string | null => {
+    const interruption = this.obstructedBowInterruption();
+    if (interruption !== null) return interruption;
+    if (!this.scene.policy.combat.shield || !this.itemUse.shieldReady) return "the off-hand shield is no longer ready";
+    const defence = this.projectileDefence();
+    if (!defence) return "the ranged warning cleared";
+    return defence.imminent || !defence.aligned || !defence.coversHeading(yaw)
+      ? "incoming projectile needs combat facing" : null;
+  };
+
+  /** These observations return ownership to the normal fight turn. */
+  private readonly obstructedBowInterruption = (): string | null => {
+    const { scene } = this;
+    if (scene.signal.aborted || scene.ownerSignal.aborted || scene.settled() || scene.bot.health <= 0)
+      return "the fight ended";
+    if (scene.footingRecovery.needed) return "external impulse requires footing recovery";
+    if (canMeleeTarget(scene.bot, scene.target) || this.contact()) return "a hostile entered melee reach";
+    return this.hasClearShot() ? "the bow has a clear shot" : null;
+  };
+
+  /** Keep the guard under one volley budget after the route has released, including a refused dry-walk admission. */
+  readonly holdObstructedGuard = (): Promise<"windup_limit" | null> =>
+    this.scene.execution.run("guard", async () => {
+      const { scene, itemUse } = this;
+      const budget = volleyBudget(scene.bot, scene.policy.combat.volley_wait_ticks);
+      while (this.obstructedBowInterruption() === null && this.projectileDefence()) {
+        if (!scene.policy.combat.shield || !this.currentLoadout().shield) {
+          if (itemUse.shieldRaised) itemUse.lowerShield();
+          return null;
+        }
+        if (budget.spent()) return "windup_limit";
+        if (!itemUse.shieldOperating) {
+          if (itemUse.shieldRaised) itemUse.lowerShield();
+          await this.raiseGuard({ wallEnd: budget.wallEnd, stop: budget.spent });
+          if (this.obstructedBowInterruption() !== null || !this.projectileDefence()) return null;
+        }
+        if (budget.spent()) return "windup_limit";
+        await this.faceGuard();
+        if (!(await this.waitTickBefore(budget.wallEnd))) return "windup_limit";
+      }
+      return null;
+    });
   /** Mineflayer sends movement immediately after physicsTick listeners return.
    * Forced look applies synchronously; awaiting the next tick would miss that send. */
   readonly aimGuardBeforeMovement = (): void => {
@@ -434,7 +481,7 @@ export class FightWeapons {
     this.scene.signal.throwIfAborted();
     await this.raiseGuard();
   };
-  readonly raiseGuard = async () => {
+  readonly raiseGuard = async (limit?: { readonly wallEnd: number; readonly stop: () => boolean }) => {
     if (!this.scene.policy.combat.shield) return;
     const shield = this.currentLoadout().shield;
     if (!shield || (this.itemUse.shieldRaised && shieldInOffHand(this.scene.bot))) return;
@@ -444,7 +491,8 @@ export class FightWeapons {
         this.itemUse.invalidateShield();
       }
       this.scene.signal.throwIfAborted();
-      await this.itemUse.raiseShield(() => this.scene.settled() || this.interruptions.returnToCover());
+      if (limit?.stop()) return;
+      await this.itemUse.raiseShield(() => this.scene.settled() || this.interruptions.returnToCover() || !!limit?.stop(), limit?.wallEnd);
     });
   };
   readonly canAttackFrom = (feet: Vec3) => {

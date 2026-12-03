@@ -1,42 +1,10 @@
 /**
- * One navigation run: the loop that turns a goal into a settled outcome.
- *
- *   observe -> resolve the goal -> plan -> execute -> observe again
- *
- * Each pass takes one fresh look at the bot and the world, resolves the goal
- * against it, gets a route (or reuses the one searched while walking the
- * last segment), walks it, and then decides from what the executor reports
- * whether to go round again, hand the arrival to the process, or settle.
- *
- * Three nouns carry the loop:
- * - An *observation* is one reading of the bot and the world: position,
- *   stance, scaffold count, entities, and the world and resource revisions.
- *   It comes from the bot port, `NavigationBot`, the one place the engine looks.
- * - A *resolved goal* is the request's goal frozen against one observation.
- *   A goal is a question that can move (an entity goal follows its entity),
- *   so it is never judged directly; `Goal.resolve(observation)` yields a
- *   revision, a heuristic, and a satisfaction test that hold for that
- *   observation only.
- * - A *node* is where the bot stands in planning terms: feet, scaffold count,
- *   and the identity of the overlay of predicted edits, empty for the live
- *   world. Goals and plans are judged against nodes, never raw positions.
- *
- * Three kinds of value flow through the loop:
- * - `PlanningResult`: a plan to walk, a reason to search again, or a final
- *   outcome. `ExecutionResult` is the same without the plan.
- * - Identities. A search is identified by goal revision, feet, world and
- *   resource revisions, and the movement-failure count; a movement failure by
- *   the step and the cell it failed from. Meeting the same identity twice is
- *   how the run knows it is going in circles and reports `no_progress`
- *   instead of trying forever.
- * - Counters, which become the `NavigationEvidence` every outcome carries.
- *
- * The run owns the world subscription. Every change is classified by the
- * mutation ledger against the dependencies of the route being walked, and an
- * invalidating change stops the executor so the next pass replans. The run
- * also owns cleanup: a scoped resource stack releases controls, the world
- * listener, and the continuation search before `execute` measures what was
- * left behind rather than asserting zero.
+ * Resolve a goal against observed footing, plan or reuse a route, execute it,
+ * and repeat from the observed result. Search and failed-edge identities
+ * let the run distinguish a useful retry from a repeated question.
+ * The world subscription invalidates only the committed route's dependencies.
+ * Cleanup releases controls, the subscription and plan-ahead work before
+ * evidence measures the resources left behind.
  */
 import type { MutationClassification } from "../execution/mutations.js";
 import { executeWorldEffect } from "../execution/world-effect.js";
@@ -689,10 +657,9 @@ export class NavigationRun {
     field: StepField | null,
     ahead: PlanAhead | null,
   ): Promise<SearchAnswer> {
-    // Plan-ahead shares time with movement, which already owns the controls.
-    // A stationary search must resist currents and knockback from its starting cell.
+    // Guarded search leaves the caller's heading and inputs alone.
     if (ahead) return this.#search(goal, node, reason, signal, field, ahead);
-    const release = this.context.bot.holdPosition(this.context.world);
+    const release = this.request.supportedWalkGuard ? undefined : this.context.bot.holdPosition(this.context.world);
     try {
       return await this.#search(goal, node, reason, signal, field, null);
     } finally {
@@ -701,7 +668,7 @@ export class NavigationRun {
         // be free to establish the landing itself (P4-29 a10, 2026-11-17).
         if (this.context.bot.observe().stance === "airborne") await awaitLanding(this.context.bot, this.#terminated.signal);
       } finally {
-        release();
+        release?.();
       }
     }
   }
@@ -908,6 +875,7 @@ export class NavigationRun {
       context: this.context,
       passages: this.#passages,
       allowDoors: this.#policy.allowDoors,
+      ...(this.request.supportedWalkGuard && { supportedWalkGuard: this.request.supportedWalkGuard }),
       plan,
       stepStarted: (step) => this.#onStepStarted(plan, step),
       phase: (step, phase) => this.#onStepPhase(goal, plan, step, phase),
@@ -928,6 +896,8 @@ export class NavigationRun {
     switch (result.kind) {
       case "cancelled":
         return { kind: "outcome", outcome: this.#stopped() };
+      case "refused":
+        return this.#refused(plan.goalRevision, plan.id, result.observation);
       case "invalidated":
         return { kind: "retry", reason: "world_changed" };
       case "goal_revised":
@@ -1163,9 +1133,14 @@ export class NavigationRun {
   #snapshotPolicy(policy: MovementPolicy): MovementPolicy {
     const failedEdges = this.context.failedEdges;
     const base = this.#relaxedRules.length > 0 ? relaxedForEscape(policy) : policy;
+    const guarded = this.request.supportedWalkGuard !== undefined;
     return Object.freeze({
       ...base,
-      ...(failedEdges && { decideMovement: (kind, from, to) => failedEdges.isFailed(kind, from, to) ? FAILED_EDGE_STEP : (policy.decideMovement?.(kind, from, to) ?? ALLOWED_MOVEMENT) }),
+      ...(guarded && { allowDigging: false, allowPlacing: false, allowDoors: false, allowSprinting: false, allowSwimming: false }),
+      ...((guarded || failedEdges) && { decideMovement: (kind, from, to): PolicyDecision => {
+        if (guarded && kind !== "walk") return { kind: "prohibited", reason: "The guarded route requires a supported walk." };
+        return failedEdges?.isFailed(kind, from, to) ? FAILED_EDGE_STEP : (policy.decideMovement?.(kind, from, to) ?? ALLOWED_MOVEMENT);
+      } }),
     });
   }
   /** Set the escape's rules aside for the rest of this run, saying so. */
