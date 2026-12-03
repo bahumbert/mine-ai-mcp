@@ -46,7 +46,7 @@ function matchesConditions(state: CommandState, conditions: string): boolean {
     const block = /^if block (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (\w+)$/.exec(part);
     if (block) return state.bot.blockAt(new Vec3(Number(block[1]), Number(block[2]), Number(block[3])))?.name === block[4];
     const absent = /^unless data entity (@\S+) NoAI$/.exec(part);
-    if (absent) return selectedEntities(state, absent[1]!).some(entity => state.noAI.get(entity.id) === false);
+    if (absent) return selectedEntities(state, absent[1]!).some(entity => state.noAI.get(entity.id) !== true);
     const entity = /^(if|unless) entity (@\S+)$/.exec(part);
     if (!entity) return false;
     const present = entity[2]!.startsWith("@s") ? matchesSelf(state.bot, entity[2]!) : selectedEntities(state, entity[2]!).length > 0;

@@ -24,6 +24,15 @@ for (const ticksPerSecond of [20, 10]) {
       no: "if block 1025 -61 1536 air",
     });
     h.bot.chat(`/tag @e[type=minecraft:wither_skeleton,limit=1,sort=nearest] add ${tag}`);
+    const untouched = heldWitnessCases(subject).find(item => item.label === "native_no_ai")!;
+    const replies: string[] = [];
+    const receive = (text: string) => { replies.push(text); };
+    h.bot.on("messagestr", receive);
+    try {
+      h.bot.chat(`/execute ${untouched.yes} run tellraw @s {"text":"untouched"}`);
+      await h.clock.settle(waitForCommandReply(h.bot, () => replies.length > 0, { observedTicks: 40, stallMs: 30_000 }), 1_000 / ticksPerSecond);
+      assert.deepEqual(replies, ["untouched"]);
+    } finally { h.bot.off("messagestr", receive); }
     h.bot.chat("/data merge entity @e[type=minecraft:wither_skeleton,limit=1,sort=nearest] {NoAI:0b}");
     for (const { label, yes, no } of heldWitnessCases(subject)) {
       const answers: string[] = [];

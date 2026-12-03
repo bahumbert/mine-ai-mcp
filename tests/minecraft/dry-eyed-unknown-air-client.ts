@@ -45,7 +45,9 @@ await runNodeClient(async session => {
           firstSearchAge, delta: firstSearchAge === null ? null : firstSearchAge - startAge,
           air: airSupplyTicks(bot), result: result.status, position: bot.entity.position }));
         assert.equal(result.status, "completed");
-        assert.equal(firstSearchAge, startAge, "dry-eyed navigation must start before the optional air window");
+        // The delayed search measured 100–117 age ticks in six native trials (2026-11-26 end-death trace).
+        assert.ok(firstSearchAge !== null && firstSearchAge >= startAge && firstSearchAge - startAge < 100,
+          "dry-eyed navigation must start before the optional air window");
         assert.equal(airSupplyTicks(bot), null);
         unsubscribe(); // A later call can never supply the first call's missing event.
         const next = await nav.navigate({ movements: createMovements(bot),
