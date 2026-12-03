@@ -11,6 +11,7 @@ import type { ScenarioCall, ScenarioContext, ScenarioRun } from "../scenario.ts"
 import { confirmsCollection, matchesStagingFooting, stagingFootingQuery, type StagingFooting } from "./supported-staging-condition.ts";
 import { observeResidual } from "./residual-observation.ts";
 import { installResidualInput } from "./residual-input.ts";
+import { readResumeObservation } from "./evade-flight-observation.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
 /** Translate the fixture's recorded column and its separately declared crystal. */
@@ -187,15 +188,22 @@ async function callForeground(
   }
 }
 
-/** Run the original caller and the next crystal with the residual recorder owning native evidence. */
+/** Ordinary regressions use the same server probes; explicit proof inputs still require the complete frozen capture. */
+function stagingObservation(context: ScenarioContext, rate: number, signal: AbortSignal, fail: (error: unknown) => void) {
+  const artifacts = process.env.MINE_LABS_ARTIFACTS_DIR, manifestDigest = process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST;
+  const proof = process.env.MINE_AI_RAISED_STEP_TERMINAL === "1" || manifestDigest !== undefined || process.env.MINE_AI_RESIDUAL_INPUT !== undefined;
+  if (!proof) return { context, probe: (condition: string, id: string) => readResumeObservation(context, condition, id), runtimeEnded() {} };
+  if (!artifacts || !manifestDigest || !context.scenario.name) throw new Error("Supported staging requires residual artifacts and manifest");
+  installResidualInput(context, artifacts);
+  return observeResidual(context, { artifacts, scenario: context.scenario.name, rate, manifestDigest, signal, fail });
+}
+
+/** Run the original caller and next crystal, retaining residual evidence only for an opted-in proof. */
 export const run: ScenarioRun = async context => {
   if (!context.signal) throw new Error("Supported staging requires the host signal");
   context.signal.throwIfAborted();
   const { bot } = context, fixture = supportedStagingCoordinates(context);
   if (!fixture.staircase || !fixture.loadout) throw new Error("Supported staging requires the frozen plan and recorded loadout");
-  const artifacts = process.env.MINE_LABS_ARTIFACTS_DIR, manifestDigest = process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST;
-  if (!artifacts || !manifestDigest || !context.scenario.name) throw new Error("Supported staging requires residual artifacts and manifest");
-  installResidualInput(context, artifacts);
   const stop = new AbortController(), signal = AbortSignal.any([context.signal, stop.signal]);
   const death = () => stop.abort(new Error("Actor died during supported staging"));
   const end = (reason: string) => stop.abort(new Error(`Supported staging transport ended: ${reason}`));
@@ -203,8 +211,7 @@ export const run: ScenarioRun = async context => {
   bot.on("end", end);
   try {
     const scoped = { ...context, signal };
-    const observer = observeResidual(scoped, { artifacts, scenario: context.scenario.name, rate: fixture.rate,
-      manifestDigest, signal, fail: error => stop.abort(error) });
+    const observer = stagingObservation(scoped, fixture.rate, signal, error => stop.abort(error));
     let failure: { error: unknown } | undefined;
     try {
       await restoreRecordedLoadout(bot, fixture.loadout, signal);

@@ -68,7 +68,7 @@ test("the two exclusive End scenes differ only in name and actual/reset tick rat
     assert.equal(scene.world.dimension, "the_end");
     assert.ok(scene.setup?.includes(`tick rate ${rate}`));
     assert.ok(scene.reset?.includes(`tick rate ${rate}`));
-    assert.equal(scene.client.env.MINE_AI_RAISED_STEP_TERMINAL, "1");
+    assert.equal(scene.client.env.MINE_AI_RAISED_STEP_TERMINAL, undefined);
     const region = compileScenario(scene).region;
     assert.ok(region, "fixture geometry must be pinned");
     assert.ok(region.minX <= -15 && region.maxX >= 15 && region.minZ <= -6 && region.maxZ >= 36,
@@ -99,7 +99,7 @@ test("the actual host loads the declared driver and passes the frozen witness id
       client: { ...scene.client, cwd: undefined, command: process.execPath,
         args: ["--preload", path.join(import.meta.dirname, "residual-host-lifetime.test.ts"),
           path.resolve("tests/minecraft/client-host.ts"), driver],
-        env: { ...scene.client.env, RESIDUAL_HOST_CONTROL: "1", RESIDUAL_HOST_RATE: String(rate), RESIDUAL_HOST_FAULT: "none",
+        env: { ...scene.client.env, MINE_AI_RAISED_STEP_TERMINAL: "1", RESIDUAL_HOST_CONTROL: "1", RESIDUAL_HOST_RATE: String(rate), RESIDUAL_HOST_FAULT: "none",
           MINE_AI_RESIDUAL_INPUT: fault === "missing" ? "" : manifestFile,
           MINE_AI_RESIDUAL_MANIFEST_DIGEST: fault === "digest" ? "0".repeat(64) :
             residualDigest(fault === "json" ? "{" : manifest) } } });
@@ -228,6 +228,7 @@ for (const rate of [20, 10]) for (const mode of [
       } });
     const scene = await loadScenario(`tests/minecraft/scenarios/dragon/supported-staging-${rate}.yaml`);
     const { client: _client, ...definition } = scene;
+    scene.client.env.MINE_AI_RAISED_STEP_TERMINAL = "1";
     const scenario = scenarioDefinitionSchema.parse({ ...definition, params: { ...scene.params, loadout: [] } });
     const controller = new AbortController(), calls: ScenarioCall[] = [];
     let requestId = 100;

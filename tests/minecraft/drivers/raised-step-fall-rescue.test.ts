@@ -167,8 +167,8 @@ for (const rate of [20, 10]) test(`raised-step observer boundaries and teardown 
 test("directed YAMLs establish their own immutable world rate and differ only by rate/name", async () => {
   const [fast, slow] = await Promise.all([20, 10].map(rate => loadScenario(`tests/minecraft/scenarios/bucket/raised-step-fall-rescue-${rate}.yaml`)));
   assert.deepEqual(fast.tags, ["regression", "exclusive"]);
-  assert.equal(fast.client.env.MINE_AI_RAISED_STEP_TERMINAL, "1");
-  assert.equal(fast.client.env.MINE_AI_RAISED_STEP_INSTRUMENT, "../../../.tmp/raised-step-directed.ts");
+  assert.equal(fast.client.env.MINE_AI_RAISED_STEP_TERMINAL, undefined);
+  assert.equal(fast.client.env.MINE_AI_RAISED_STEP_INSTRUMENT, undefined);
   const normalized = (scene: typeof fast, rate: number) => {
     assert.ok(scene.setup!.includes(`tick rate ${rate}`));
     assert.ok(scene.reset!.includes(`tick rate ${rate}`));

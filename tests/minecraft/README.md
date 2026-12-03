@@ -22,6 +22,17 @@ Group scenarios by behavior: `collect`, `craft`, `build`, `bucket`, `barter`,
 verification belong in the fixture's YAML, so flat and natural-world cases
 appear together when reviewing a capability.
 
+The `bucket/raised-step-fall-rescue-{20,10}.yaml` and
+`dragon/supported-staging-{20,10}.yaml` regressions run directly through
+`bun tests/minecraft/shared/submit.ts <yaml>` without proof inputs. For a frozen
+proof invocation, an external YAML wrapper sets `MINE_AI_RAISED_STEP_TERMINAL=1`
+in `client.env`. Raised-step additionally requires `MINE_AI_RAISED_STEP_INSTRUMENT`
+pointing to the frozen module exporting `captureDirected`. Supported staging
+requires `MINE_AI_RESIDUAL_INPUT` (an absolute frozen manifest path) and
+`MINE_AI_RESIDUAL_MANIFEST_DIGEST` (its SHA-256). The native runner provides the
+artifacts directory. Missing proof inputs fail before the fixture acts; ordinary
+runs retain the same physical checks without starting the proof producer.
+
 ## One action, specified in YAML
 
 Each scenario also declares its purpose in `description` and its type in `tags`:

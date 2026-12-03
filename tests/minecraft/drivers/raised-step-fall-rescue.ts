@@ -69,6 +69,8 @@ async function runNative(context: ScenarioContext) {
 export const run: ScenarioRun = async context => {
   context.signal?.throwIfAborted();
   const instrument = process.env.MINE_AI_RAISED_STEP_INSTRUMENT;
+  if (process.env.MINE_AI_RAISED_STEP_TERMINAL === "1" && !instrument)
+    throw new Error("Raised-step proof requires MINE_AI_RAISED_STEP_INSTRUMENT; supply the frozen instrument.");
   if (!instrument) return runNative(context);
   const module: { captureDirected?: (context: ScenarioContext, native: ScenarioRun) => ReturnType<ScenarioRun> } =
     await import(new URL(instrument, import.meta.url).href);

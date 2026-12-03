@@ -29,7 +29,6 @@ players:
 client:
   command: bun
   cwd: ../..
-  env: { MINE_AI_RAISED_STEP_TERMINAL: "1" }
   args: [client-host.ts, drivers/supported-staging.ts]
 params:
   column: [12, 61, 0]

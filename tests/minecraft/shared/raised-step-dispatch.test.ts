@@ -11,6 +11,7 @@ import { loadScenario, MinecraftServer, type ClientAhead } from "mine-labs";
 import { runScenarioTrial } from "../../../node_modules/mine-labs/src/trial/run.ts";
 import { createTerminalEvidence } from "../../../node_modules/mine-labs/src/trial/terminal-evidence.ts";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { createFakeServer } from "../../../src/test-support/fake-bot/fake-server.ts";
 import { laneOf } from "../arena/lanes.ts";
 import { settingsOf } from "../arena/settings.ts";
 import { shiftScenario } from "../arena/shift-scenario.ts";
@@ -22,6 +23,31 @@ import { Scheduler, type SubmissionEvent, type SubmissionHandle } from "./schedu
 import type { TrialRunInput } from "./trial.ts";
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** Construct the injected RCON boundary shared by isolated and overlapping trials. */
+function dispatchServer(clock: FakeClock, rate: number, worldDir: string, failureSince: () => string | undefined = () => undefined) {
+  const server = new MinecraftServer({ version: "1.21.4", host: "127.0.0.1", worldDir, gamePort: 0, rconPort: 0,
+    rconPassword: "x", worldType: "flat", structures: false, operators: [] }, "unused.jar", () => {}, { gamePort: 0, rconPort: 0, release() {} });
+  const serverClock = createFakeServer(clock, { ticksPerSecond: rate, startAge: 0 });
+  server.rcon = { command: async (command: string) => command === "time query gametime" ? `The time is ${serverClock.gameTime}` : "",
+    executeChecked: async () => "", playerOnline: async () => true, preparePlayerMetrics: async () => {},
+    playerDeaths: async () => 0, countPlayerItems: async () => 1, transportFailures: 0, failureSince } as unknown as NonNullable<typeof server.rcon>;
+  return { server, stop: () => serverClock.stop(), [Symbol.dispose]: () => serverClock.stop() };
+}
+
+for (const rate of [20, 10]) test(`dispatch RCON reads the shared clock without creating ticks at ${rate} tps`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  using rig = dispatchServer(clock, rate, "unused-world");
+  const read = () => rig.server.rcon!.command("time query gametime");
+  assert.equal(await read(), "The time is 0");
+  assert.equal(await read(), "The time is 0");
+  await clock.advance(1_000);
+  assert.equal(await read(), `The time is ${rate}`);
+  rig.stop();
+  await clock.advance(1_000);
+  assert.equal(await read(), `The time is ${rate}`);
+});
 
 /** Cancel and join submissions before stopping their pool, preserving any earlier error. */
 function submissionCleanup(clock: FakeClock, pool: ServerPool, handles: SubmissionHandle[]): AsyncDisposable {
@@ -52,6 +78,7 @@ function client(events: string[], onStart: () => void): ClientAhead {
 
 for (const rate of [20, 10]) for (const mode of ["normal", "abort", "transport", "deadline", "observer"] as const) test(`directed ${rate} tps ${mode} reaches native terminal with own-server ownership`, async () => {
   const scenario = await loadScenario(`tests/minecraft/scenarios/bucket/raised-step-fall-rescue-${rate}.yaml`);
+  scenario.client.env.MINE_AI_RAISED_STEP_TERMINAL = "1";
   const placement = placeScenario(scenario, {});
   assert.equal(placement.kind, "own");
   if (placement.kind !== "own") throw new Error("directed scenario placed in a lane");
@@ -86,13 +113,9 @@ for (const rate of [20, 10]) for (const mode of ["normal", "abort", "transport",
           observedSignal = input.signal; assert.equal(input.signal.aborted, false);
           const artifacts = join(input.runDir, "artifacts"); await mkdir(artifacts, { recursive: true });
           const worldDir = join(root, "world"); await mkdir(worldDir, { recursive: true });
-          const server = new MinecraftServer({ version: "1.21.4", host: "127.0.0.1", worldDir, gamePort: 0, rconPort: 0,
-            rconPassword: "x", worldType: "flat", structures: false, operators: [] }, "unused.jar", () => {}, { gamePort: 0, rconPort: 0, release() {} });
-          let age = 0, transportFailure: string | undefined;
-          const rcon = { command: async (command: string) => command === "time query gametime" ? `The time is ${age += 20}` : "",
-            executeChecked: async () => "", playerOnline: async () => true, preparePlayerMetrics: async () => {},
-            playerDeaths: async () => 0, countPlayerItems: async () => 1, transportFailures: 0, failureSince: () => transportFailure };
-          server.rcon = rcon as unknown as NonNullable<typeof server.rcon>;
+          let transportFailure: string | undefined;
+          using rig = dispatchServer(clock, rate, worldDir, () => transportFailure);
+          const { server } = rig;
           const ahead = client(phases, () => { if (mode === "abort") cancelSubmission(); if (mode === "transport") transportFailure = "disconnected"; });
           closed = ahead.closed;
           let reading: Promise<void> | undefined;
@@ -193,6 +216,7 @@ for (const rate of [20, 10]) for (const mode of ["normal", "abort", "transport",
 
 for (const rate of [20, 10]) for (const cross of [false, true]) test(`directed ${rate} tps interleaved ${cross ? "cross" : "own"} acknowledgements`, async () => {
   const scenario = await loadScenario(`tests/minecraft/scenarios/bucket/raised-step-fall-rescue-${rate}.yaml`);
+  scenario.client.env.MINE_AI_RAISED_STEP_TERMINAL = "1";
   const placement = placeScenario(scenario, {});
   const root = await mkdtemp("/dev/shm/raised-step-interleaved-");
   try {
@@ -215,13 +239,8 @@ for (const rate of [20, 10]) for (const cross of [false, true]) test(`directed $
         try {
           const artifacts = join(input.runDir, "artifacts");
           await mkdir(artifacts, { recursive: true });
-          const server = new MinecraftServer({ version: "1.21.4", host: "127.0.0.1", worldDir: join(root, `world-${index}`),
-            gamePort: 0, rconPort: 0, rconPassword: "x", worldType: "flat", structures: false, operators: [] },
-          "unused.jar", () => {}, { gamePort: 0, rconPort: 0, release() {} });
-          let age = 0;
-          server.rcon = { command: async (command: string) => command === "time query gametime" ? `The time is ${age += 20}` : "",
-            executeChecked: async () => "", playerOnline: async () => true, preparePlayerMetrics: async () => {},
-            playerDeaths: async () => 0, countPlayerItems: async () => 1, transportFailures: 0, failureSince: () => undefined } as unknown as NonNullable<typeof server.rcon>;
+          using rig = dispatchServer(clock, rate, join(root, `world-${index}`));
+          const { server } = rig;
           const ahead = client(phases[index]!, () => {});
           clients[index] = ahead;
           let reading: Promise<void> | undefined;
@@ -303,6 +322,7 @@ for (const rate of [20, 10]) for (const cross of [false, true]) test(`directed $
 test("directed YAML refuses reused or lane terminal ownership before acquiring resources", async () => {
   for (const rate of [20, 10]) {
     const scenario = await loadScenario(`tests/minecraft/scenarios/bucket/raised-step-fall-rescue-${rate}.yaml`);
+    scenario.client.env.MINE_AI_RAISED_STEP_TERMINAL = "1";
     const signal = new AbortController().signal;
     const base = { scenario, signal, runDir: "/dev/shm/unused-directed-scope" };
     const arena = { id: "lane", entityBox: { minX: 0, minY: -64, minZ: 0, maxX: 10, maxY: 100, maxZ: 10 }, controlChunk: { x: 0, z: 0 } };
