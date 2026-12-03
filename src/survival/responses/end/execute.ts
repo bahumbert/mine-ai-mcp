@@ -7,7 +7,6 @@ import {
   createMovements,
   exactBlockGoal,
   nearXzGoal,
-  packKey,
   type Goal,
   type NavigationRuntime,
 } from "../../../navigation/index.js";
@@ -72,6 +71,7 @@ import {
 } from "../../weapons/melee.js";
 import { FootingRecovery } from "../footing.js";
 import { crystalOpeningGoal, inCrystalFiringBand } from "./crystal-openings.js";
+import { crystalReturnMovements } from "./crystal-return-policy.js";
 import { aimDragonBow } from "./dragon-bow-aim.js";
 import { enclosedInPlace, hideInPlace, WALL_IN_BLOCKS } from "../hide.js";
 import type { Facts } from "../../state/answered.js";
@@ -785,12 +785,8 @@ export class EndCombat {
     // The pillar approach is the exception: its route is the scaffolding, and
     // the descent digs back through it. The tower stays protected either way.
     const pillar = observation.approach === "pillar";
-    const movements = () => createMovements(bot, {
-      allowDigging: this.policy().combat.terrain.dig, scaffolding: pillar && this.policy().combat.terrain.place,
-      protectedCells: new Set([packKey(pedestal.x, pedestal.y, pedestal.z),
-        ...(observation.staircase?.tower.map(p => packKey(p.x, p.y, p.z)) ?? []),
-        ...(observation.staircase?.cells.filter(cell => cell.blockName !== "air")
-          .map(({ position: p }) => packKey(p.x, p.y, p.z)) ?? [])]),
+    const movements = () => crystalReturnMovements(bot, this.policy(), {
+      approach: observation.approach, pedestal, staircase: observation.staircase,
     });
     while (!observation.destroyed && !observation.shot) {
       signal.throwIfAborted();
