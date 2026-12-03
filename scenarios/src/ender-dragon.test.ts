@@ -8,6 +8,51 @@ import { interruptedEndCombatResult } from "../../src/actions/end-combat-result.
 import { BodyAbort } from "../../src/session/abort.ts";
 import { clearCrystals, fightPerches, parseShortfall, prepare, type EndActionCall } from "./ender-dragon.ts";
 import type { MineAiScenarioContext } from "./scenario-client.ts";
+import { Vec3 } from "vec3";
+import { createDestroyEndCrystalAction } from "../../src/actions/destroy-end-crystal/index.ts";
+import { endCombatActionResult } from "../../src/actions/end-combat-result.ts";
+import { createNavigationRuntime } from "../../src/navigation/index.ts";
+import { createTestCombatController } from "../../src/test-support/combat.ts";
+import { fixtureCell } from "../../src/test-support/crystal-shelter-scene.ts";
+import tower from "../../src/survival/positioning/combat/first-entry-64510673-tower.fixture.json" with { type: "json" };
+
+for (const rate of [20, 10]) test(`a real staircase refusal reaches crystal deferral and the next call at ${rate} tps`, async () => {
+  const h = createFakeBot({
+    cells: Object.fromEntries(Object.entries(tower.cells).map(([key, state]) => [key, fixtureCell(state)])),
+    position: new Vec3(tower.position.x, tower.position.y, tower.position.z), dimension: "the_end", groundY: null,
+    carried: { end_stone: 64, stone_pickaxe: 1, iron_sword: 1 }, simulatePhysics: true,
+    clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: rate },
+  });
+  using _timers = h.clock.install();
+  const crystal = h.entities.spawn({ id: 100, name: "end_crystal", position: tower.crystal });
+  // The retained route fixture's cloud is outside the player's body but covers the first tread.
+  // Its packet/geometry control is crystal-staircase-routes.test.ts, "the receipt names each cloud".
+  h.entities.spawn({ id: 51, name: "area_effect_cloud", position: { x: -45.5, y: 80, z: -2.5 },
+    metadata: { 8: 7, 10: { type: "dragon_breath" } } });
+  await using navigation = createNavigationRuntime(h.bot);
+  const action = createDestroyEndCrystalAction(h.bot, createTestCombatController(h.bot, navigation));
+  const lifetime = new AbortController();
+  try {
+    const execute = action.begin(action.parse({ entity_id: crystal.id, weapon: "melee" }), lifetime.signal, () => {});
+    const result = await h.clock.settle(execute({ signal: lifetime.signal }), 45_000);
+    assert.equal(result.status, "failed");
+    assert.deepEqual(result.blockingCloudIds, [51]);
+    const refusal = action.outputSchema.parse({ action: action.name, durationMs: 0, result });
+    for (let i = 1; i < 10; i++) h.entities.spawn({ id: 100 + i, name: "end_crystal",
+      position: { x: tower.crystal.x + i * 10, y: tower.crystal.y, z: tower.crystal.z } });
+    const calls: number[] = [];
+    await h.clock.settle(clearCrystals(h.bot, async (_name, input) => {
+      const { entity_id } = input as { entity_id: number }; calls.push(entity_id);
+      if (calls.length === 1) return refusal;
+      if (h.bot.entities[51]) h.entities.remove(51);
+      h.entities.remove(entity_id);
+      return { action: action.name, durationMs: 0, result: endCombatActionResult({ outcome: "crystal_destroyed",
+        reason: null, attacks: 1, healthBefore: null, healthAfter: null }) };
+    }, "melee"), 10_000);
+    assert.deepEqual(calls, [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 100]);
+    assert.equal(navigation.active, false);
+  } finally { lifetime.abort(); }
+});
 
 /** Preparation never uses navigation or pathfinder telemetry. Entity answers use the shared spawn/remove handlers. */
 function crystalPreparation(rate: number, phase: "crystals" | "perch" | "full") {

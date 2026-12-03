@@ -4,6 +4,7 @@ import { appendFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { endCombatActionResultSchema } from "../../src/actions/end-combat-result.ts";
+import { destroyEndCrystalResultSchema } from "../../src/actions/destroy-end-crystal/contract.ts";
 import { dragonPhase, entityHealth } from "../../src/world/end-fight.ts";
 import { readDragonClouds, readDragonCloudHazards } from "../../src/world/dragon-hazards.ts";
 import { openRuntime, wearArmor } from "./runtime.ts";
@@ -114,14 +115,6 @@ async function refillForCrystal(bot: Bot, refill: CrystalRefill | undefined, sho
   return carriedCount(bot, shortfall.name) > carried ? null : refusal;
 }
 
-/** Read only the complete named-cloud clauses from a staircase route refusal. */
-export function parseCrystalRouteClouds(error: string): readonly number[] | null {
-  if (!error.startsWith("[CRYSTAL_STAIRCASE_INCOMPLETE]") || !/; refused at \{"x":-?\d+,"y":-?\d+,"z":-?\d+\}:/u.test(error)) return null;
-  const clauses = [...error.matchAll(/Dragon breath #(\d+) at (-?\d+\.\d), (-?\d+\.\d), (-?\d+\.\d) \(radius (\d+\.\d)\) meets the staircase's work box\./gu)];
-  if (!clauses.length || clauses.length !== (error.match(/Dragon breath #/gu)?.length ?? 0)) return null;
-  return [...new Set(clauses.map(match => Number(match[1])))].sort((a, b) => a - b);
-}
-
 interface CrystalWork {
   readonly entity: Bot["entity"];
   readonly weapon: "bow" | "melee";
@@ -200,7 +193,8 @@ export async function awaitCrystalAdmission(bot: Bot, signal: AbortSignal, admit
 /** Preserve runtime refusals as action errors instead of losing them to combat validation. */
 function readEndReceipt(output: Awaited<ReturnType<EndActionCall>>, action: string) {
   if ("kind" in output.result && output.result.kind === "runtime_failure") throw new Error(`${action}: ${output.result.error}`);
-  return endCombatActionResultSchema.parse(output.result);
+  if (action === "destroy_end_crystal") return destroyEndCrystalResultSchema.parse(output.result);
+  return { ...endCombatActionResultSchema.parse(output.result), blockingCloudIds: undefined };
 }
 
 /** Await another observation without leaving cancellation dependent on client physics. */
@@ -253,7 +247,8 @@ export async function clearCrystals(bot: Bot, call: EndActionCall, strategy: Cry
       if (destroyed) break;
       if (receipt.status === "cancelled" && receipt.interruptedBy?.kind === "preempted" && receipt.interruptedBy.by === "recover_footing") continue;
       const refusal = receipt.status === "failed" ? receipt.error : undefined;
-      const ids = weapon === "melee" && approach === "staircase" && refusal ? parseCrystalRouteClouds(refusal) : null;
+      const ids = weapon === "melee" && approach === "staircase" && refusal
+        ? receipt.blockingCloudIds : undefined;
       if (ids && refusal) {
         target.deferred = { ids, stamp: crystalCloudStamp(bot, ids), error: refusal };
         pending.splice(pending.indexOf(target), 1); pending.push(target); hasDeferred = true; break;

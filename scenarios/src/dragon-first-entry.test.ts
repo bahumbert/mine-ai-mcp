@@ -548,10 +548,34 @@ isolatedDriverCases("first-entry forwards scoped progress and closes it on death
 
 const cloudRefusal = '[CRYSTAL_STAIRCASE_INCOMPLETE] 26 cells remain; refused at {"x":-31,"y":63,"z":-22}: no path found. Dragon breath #433 at -27.3, 63.0, -20.4 (radius 7.0) meets the staircase\'s work box. Inspect or clear the blocked way to the named cell, or choose a different approach.';
 /** Use the action-result seam; no destruction or packet is implied by a refusal. */
-function refusedCrystal(error = cloudRefusal) {
+function refusedCrystal(error = cloudRefusal, blockingCloudIds: number[] | null = error === cloudRefusal ? [433] : null) {
   return { result: { ...endReceipt("stopped").result, status: "failed", error,
+    ...(blockingCloudIds ? { blockingCloudIds } : {}),
     combat: { ...endReceipt("stopped").result.combat, reason: error } } };
 }
+isolatedDriverCases("structured cloud refusal survives rewording and retries the deferred crystal", [20, 10].flatMap(rate =>
+  ["shared", "first-entry"].map(label => ({ rate, label }))), async ({ rate, label }) => {
+  await using h = await endTrial(rate);
+  const towers = Array.from({ length: 10 }, (_, i) => h.spawnTower(i * 5)); h.spawnCloud();
+  h.entities.spawn({ name: "ender_dragon", position: { x: 0, y: 70, z: 0 } });
+  const requests: number[] = [];
+  const pending = h.start(label === "shared" ? runDragon : driver.run, "crystals", (name, input) => {
+    if (name === "prepare_dragon_perch") h.controller.abort(new Error("crystals finished"));
+    if (name !== "destroy_end_crystal") return firstEntrySetup(name);
+    const { entity_id } = input as { entity_id: number }; requests.push(entity_id);
+    if (requests.length === 1) {
+      return refusedCrystal("The staircase route is blocked; inspect the work area or choose another approach.", [433]);
+    }
+    if (h.bot.entities[433]) h.entities.remove(433);
+    h.entities.remove(entity_id); return endReceipt("crystal_destroyed");
+  }, () => false, "melee");
+  if (label === "first-entry") {
+    // First-entry continues to the perch after clearing, unlike the crystal-only shared driver.
+    await h.clock.settle(assert.rejects(pending, /crystals finished/u), 10_000);
+  } else assert.equal((await h.clock.settle(pending, 10_000)).status, "succeeded");
+  assert.deepEqual(requests, [...towers.map(t => t.id), towers[0]!.id]);
+  await h.assertClosed();
+});
 const revisitCases = [20, 10].flatMap(rate => ["shared", "first-entry"].flatMap(label =>
   [false, true].flatMap(admission => ["death", "cancel", "dimension", ...(label === "first-entry" && !admission ? ["staging", "refill"] : [])]
     .map(exit => ({ rate, label, exit, admission })))));
@@ -583,7 +607,7 @@ isolatedDriverCases("cloud revisit keeps terminal admission and staging boundari
     if (requests.length === 1) return refusedCrystal();
     if (requests.length === 11) {
       assert.equal(exit, "refill", "terminal revisit must not submit the deferred crystal");
-      return refusedCrystal("[CRYSTAL_STAIRCASE_SHORTFALL] Tower: 70 end_stone blocks still needed; carrying 64.");
+      return refusedCrystal("[CRYSTAL_STAIRCASE_SHORTFALL] Tower: 70 end_stone blocks still needed; carrying 64.", null);
     }
     if (h.bot.entities[433]) h.entities.remove(433);
     h.entities.remove(entity_id); completed.push(entity_id);
@@ -637,7 +661,7 @@ isolatedDriverCases("crystal cancellation preemption and return credit preserve 
     if (requests.length === 11) {
       if (exit === "failed-return") {
         h.entities.remove(entity_id);
-        return { ...refusedCrystal("return failed"), request: { evidence: { completion: { observed: true } } } };
+        return { ...refusedCrystal("return failed", null), request: { evidence: { completion: { observed: true } } } };
       }
       if (exit === "completed-preemption") {
         h.entities.remove(entity_id);

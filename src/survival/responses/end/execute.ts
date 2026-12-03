@@ -85,6 +85,7 @@ export interface EndCombatResult {
   readonly healthBefore: number | null;
   readonly healthAfter: number | null;
   readonly reason: string | null;
+  readonly blockingCloudIds?: readonly number[];
   readonly crystal?: CrystalEvidence;
   readonly bow?: DragonShotObservation["evidence"];
   readonly perch?: {
@@ -94,7 +95,7 @@ export interface EndCombatResult {
     readonly timing?: PerchObservation["timing"];
   };
 }
-type EndMoveResult = { kind: "arrived" } | { kind: "changed" } | { kind: "failed"; reason: string };
+type EndMoveResult = { kind: "arrived" } | { kind: "changed" } | { kind: "failed"; reason: string; blockingCloudIds?: readonly number[] };
 /** Health points held back beyond the blast estimate before an exposed swing. */
 const CRYSTAL_BLAST_MARGIN = 2;
 
@@ -750,19 +751,13 @@ export class EndCombat {
       );
   }
 
-  private crystalResult(
-    observation: CrystalObservation,
-    outcome: EndCombatResult["outcome"],
-    reason: string | null = null,
-  ): EndCombatResult {
+  private crystalResult(observation: CrystalObservation, outcome: EndCombatResult["outcome"], reason: string | null = null): EndCombatResult {
     return {
       ...this.result(outcome, reason),
       attacks: observation.attacks,
       crystal: {
-        weapon: observation.weapon,
-        approach: observation.approach,
-        usedWeapon: observation.usedWeapon,
-        phase: observation.phase,
+        weapon: observation.weapon, approach: observation.approach,
+        usedWeapon: observation.usedWeapon, phase: observation.phase,
         melee: observation.meleeEvidence(),
       },
     };
@@ -772,8 +767,7 @@ export class EndCombat {
     observation.beginMelee();
     if (!this.policy().combat.melee)
       return this.crystalResult(observation, "stopped", "[COMBAT_CONSTRAINED] Melee is prohibited.");
-    const bot = this.bot,
-      crystal = observation.target;
+    const bot = this.bot, crystal = observation.target;
     if (!crystal || (!crystal.isValid && !observation.destroyed && !observation.shot))
       return this.crystalResult(observation, "stopped", "Selected crystal is no longer observed");
     const start = (observation.meleeReturn ??= bot.entity.position.floored());
@@ -782,10 +776,34 @@ export class EndCombat {
     // places the declared staircase, so supply estimates exclude hidden routes.
     // The pillar approach is the exception: its route is the scaffolding, and
     // the descent digs back through it. The tower stays protected either way.
-    const pillar = observation.approach === "pillar";
     const movements = () => crystalReturnMovements(bot, this.policy(), {
       approach: observation.approach, pedestal, staircase: observation.staircase,
     });
+    const stopped = await this.strikeCrystal(observation, signal, crystal, movements);
+    if (stopped) return stopped;
+    const receipt = await this.observeCrystalShot(observation, signal);
+    if (receipt.outcome !== "crystal_destroyed") return receipt;
+    observation.beginReturn();
+    for (;;) {
+      if (this.danger) {
+        const escape = await this.evade(signal);
+        if (escape.outcome !== "evaded") {
+          observation.fail("dragon_contact");
+          return this.crystalResult(observation, "stopped", `Crystal destroyed; return interrupted: ${escape.reason}`);
+        }
+      }
+      const descended = await this.move(crystalReturnGoal(start), signal, () => this.danger, movements());
+      if (descended.kind === "changed") continue;
+      observation.finishReturn(descended.kind === "arrived");
+      return descended.kind === "arrived"
+        ? this.crystalResult(observation, "crystal_destroyed")
+        : this.crystalResult(observation, "stopped", `Crystal destroyed; return route failed: ${descended.reason}`);
+    }
+  }
+
+  /** Reach a safe melee stance and release the selected crystal's swing, retaining the approach on interruption. */
+  private async strikeCrystal(observation: CrystalObservation, signal: AbortSignal, crystal: Bot["entity"], movements: () => MovementPolicy): Promise<EndCombatResult | null> {
+    const bot = this.bot;
     while (!observation.destroyed && !observation.shot) {
       signal.throwIfAborted();
       if (this.danger) {
@@ -799,13 +817,14 @@ export class EndCombat {
       if (foodFailure) return this.crystalResult(observation, "stopped", foodFailure);
       try { observation.staircase ??= planCrystalStaircase(bot, crystal.position); }
       catch (error) { return this.crystalResult(observation, "stopped", String(error)); }
-      if (pillar) {
+      if (observation.approach === "pillar") {
         const short = pillarShortfall(bot, this.policy(), observation.staircase);
         if (short) return this.crystalResult(observation, "stopped", short);
       } else {
         const built = await this.buildCrystalApproach(observation, signal);
         if (built.kind === "changed") continue;
-        if (built.kind === "failed") return this.crystalResult(observation, "stopped", built.reason);
+        if (built.kind === "failed") return { ...this.crystalResult(observation, "stopped", built.reason),
+          ...(built.blockingCloudIds ? { blockingCloudIds: built.blockingCloudIds } : {}) };
       }
       const moved = await this.move(exactBlockGoal(observation.staircase.stance), signal,
         () => this.danger || !crystal.isValid, movements());
@@ -853,26 +872,7 @@ export class EndCombat {
       observation.beginBlastObservation();
       attackAndRestart(bot, crystal);
     }
-    const receipt = await this.observeCrystalShot(observation, signal);
-    if (receipt.outcome !== "crystal_destroyed") return receipt;
-    observation.beginReturn();
-    for (;;) {
-      if (this.danger) {
-        const escape = await this.evade(signal);
-        if (escape.outcome !== "evaded") {
-          observation.fail("dragon_contact");
-          return {
-            ...this.crystalResult(observation, "stopped", `Crystal destroyed; return interrupted: ${escape.reason}`),
-          };
-        }
-      }
-      const descended = await this.move(crystalReturnGoal(start), signal, () => this.danger, movements());
-      if (descended.kind === "changed") continue;
-      observation.finishReturn(descended.kind === "arrived");
-      return descended.kind === "arrived"
-        ? this.crystalResult(observation, "crystal_destroyed")
-        : this.crystalResult(observation, "stopped", `Crystal destroyed; return route failed: ${descended.reason}`);
-    }
+    return null;
   }
 
   private async buildCrystalApproach(observation: CrystalObservation, signal: AbortSignal): Promise<EndMoveResult> {
@@ -887,7 +887,7 @@ export class EndCombat {
       if (stop.signal.aborted) return { kind: "changed" };
       const failure = await this.phase("approach", () => buildCrystalStaircase(this.bot, this.navigation,
         this.policy(), observation.staircase!, AbortSignal.any([signal, stop.signal]), () => enclosedInPlace(this.bot)));
-      return failure ? { kind: "failed", reason: failure } : { kind: "arrived" };
+      return failure ? { kind: "failed", ...failure } : { kind: "arrived" };
     } catch (error) {
       signal.throwIfAborted();
       if (stop.signal.aborted) return { kind: "changed" };

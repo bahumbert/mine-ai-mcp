@@ -115,8 +115,9 @@ function oneTreadPlan(owner: string | "own") {
 test("a tread inside another owner's region is not built: the build names the region and sends no placement", async () => {
   const { bot, clock, server, plan } = oneTreadPlan("Tom");
   const result = await clock.settle(buildCrystalStaircase(bot, {} as NavigationRuntime, DEFAULT_SURVIVAL_POLICY, plan, new AbortController().signal), 30_000);
-  assert.match(result ?? "", /CRYSTAL_STAIRCASE_INCOMPLETE/);
-  assert.ok(result?.includes("(owner Tom)"), String(result));
+  assert.match(result?.reason ?? "", /CRYSTAL_STAIRCASE_INCOMPLETE/);
+  assert.ok(result?.reason.includes("(owner Tom)"), String(result));
+  assert.equal(result?.blockingCloudIds, undefined, "a region refusal names no cloud blocker");
   assert.equal(server.packets.filter((packet) => packet.name === "block_place").length, 0);
   assert.equal(bot.blockAt(new Vec3(1, 64, 0))?.name, "air");
 });

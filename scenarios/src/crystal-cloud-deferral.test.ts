@@ -6,15 +6,16 @@ import { Vec3 } from "vec3";
 import { endCombatActionResult } from "../../src/actions/end-combat-result.ts";
 import { createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../../src/test-support/fake-bot/index.ts";
 import { clearCrystals, type EndActionCall } from "./ender-dragon.ts";
-import * as driver from "./ender-dragon.ts";
+import { destroyEndCrystalResultSchema } from "../../src/actions/destroy-end-crystal/contract.ts";
 import { createMinecraftRuntime } from "../../src/runtime/minecraft-runtime.ts";
 import { createMovements } from "../../src/navigation/index.ts";
 
 const refusal = '[CRYSTAL_STAIRCASE_INCOMPLETE] 26 cells remain; refused at {"x":-31,"y":63,"z":-22}: no path found after 2 ms compute; visited 132 nodes, generated 162; closest node was -32,63,-27; tried again when the clouds near the build, its cells or the bot\'s feet change. Dragon breath #433 at -27.3, 63.0, -20.4 (radius 7.0) meets the staircase\'s work box. Inspect or clear the blocked way to the named cell, or choose a different approach.';
 /** Retain t00797's action receipt without inventing a bot or native pathfinding answer. */
-function receipt(error?: string): Awaited<ReturnType<EndActionCall>> {
-  return { action: "destroy_end_crystal", durationMs: 0, result: endCombatActionResult({ outcome: error ? "stopped" : "crystal_destroyed",
-    reason: error ?? null, attacks: error ? 0 : 1, healthBefore: null, healthAfter: null }) };
+function receipt(error?: string, blockingCloudIds: number[] | null = [433]): Awaited<ReturnType<EndActionCall>> {
+  return { action: "destroy_end_crystal", durationMs: 0, result: { ...endCombatActionResult({ outcome: error ? "stopped" : "crystal_destroyed",
+    reason: error ?? null, attacks: error ? 0 : 1, healthBefore: null, healthAfter: null }),
+    ...(error && blockingCloudIds ? { blockingCloudIds } : {}) } };
 }
 /** The pre-existing call-gap override isolates ordering; cloud packets match crystal-staircase-routes.test.ts. */
 function scene(rate: number) {
@@ -169,13 +170,11 @@ for (const rate of [20, 10]) test(`cloud refusal chooses another remaining cryst
   assert.equal(Object.values(h.bot.entities).filter(e => e.isValid && e.name === "end_crystal").length, 0); h.clean();
 });
 
-test("only complete staircase route cloud clauses qualify, with sorted unique IDs", () => {
-  const two = refusal + " Dragon breath #9 at 1.0, 2.0, 3.0 (radius 5.0) meets the staircase's work box. " + refusal;
-  assert.deepEqual(driver.parseCrystalRouteClouds(two), [9, 433]);
-  for (const text of ["no path", refusal.replace("INCOMPLETE", "SHORTFALL"), refusal.replace("refused at", "corner at"),
-    refusal.replace("radius 7.0", "radius nope"), refusal.replace("work box.", "work box"), refusal.replace("#433", "#-1"),
-    refusal.replace('{"x":-31,"y":63,"z":-22}', "malformed-cell"), refusal + " Dragon breath #bad at unknown"])
-    assert.equal(driver.parseCrystalRouteClouds(text), null, text);
+test("crystal refusals validate cloud IDs as optional nonempty nonnegative integers", () => {
+  assert.deepEqual(destroyEndCrystalResultSchema.parse(receipt("reworded refusal", [0, 9, 433]).result).blockingCloudIds, [0, 9, 433]);
+  assert.equal(destroyEndCrystalResultSchema.parse(receipt(refusal, null).result).blockingCloudIds, undefined);
+  for (const blockingCloudIds of [[], [-1], [1.5], ["433"], [NaN], [Infinity]])
+    assert.equal(destroyEndCrystalResultSchema.safeParse({ ...receipt(refusal).result, blockingCloudIds }).success, false);
 });
 
 for (const rate of [20, 10]) {
@@ -239,7 +238,7 @@ for (const rate of [20, 10]) {
       if (id > 102) { if (id === 109) h.cloud(433, 2); return h.destroy(id); }
       if (h.seen.length === 11) h.entities.remove(9);
       if (h.seen.length === 12) { h.cloud(9); h.cloud(433, 3); }
-      return receipt(h.seen.length % 2 ? error : error.replace(/Dragon breath #433.*?box\. /u, "") + " " + refusal);
+      return receipt(`${error} receipt ${h.seen.length}`, [9, 433]);
     }), "melee"), /433/u);
     assert.deepEqual(h.seen, [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 100, 101, 102, 100]); h.clean();
   });
@@ -256,10 +255,10 @@ for (const rate of [20, 10]) {
     }
   });
   test(`nonqualifying refusals stop at the original receipt at ${rate} tps`, async () => {
-    for (const [strategy, approach, error] of [["bow", "staircase", refusal], ["melee", "pillar", refusal],
-      ["melee", "staircase", "no path"], ["melee", "staircase", refusal.replace("refused at", "corner at")]] as const) {
+    for (const [strategy, approach, error, ids] of [["bow", "staircase", refusal, [433]], ["melee", "pillar", refusal, [433]],
+      ["melee", "staircase", "no path", null], ["melee", "staircase", refusal, null]] as const) {
       const h = scene(rate); using _timers = h.clock.install();
-      await assert.rejects(clearCrystals(h.bot, h.call(async id => h.seen.length === 1 ? receipt(error) : h.destroy(id)), strategy,
+      await assert.rejects(clearCrystals(h.bot, h.call(async id => h.seen.length === 1 ? receipt(error, ids ? [...ids] : null) : h.destroy(id)), strategy,
         undefined, undefined, approach), cause => String(cause).includes(error));
       assert.deepEqual(h.seen, [100]); assert.deepEqual(h.destroyed, []); h.clean();
     }
@@ -269,7 +268,7 @@ for (const rate of [20, 10]) {
     const shortfall = "[CRYSTAL_STAIRCASE_SHORTFALL] Tower: 70 end_stone blocks still needed; carrying 64.";
     await assert.rejects(clearCrystals(h.bot, h.call(async id => {
       assert.ok(h.seen.length <= 12); if (id !== 100) { if (h.bot.entities[433]) h.entities.remove(433); return h.destroy(id); }
-      return receipt(h.seen.length === 2 ? refusal : shortfall);
+      return h.seen.length === 2 ? receipt(refusal) : receipt(shortfall, null);
     }), "melee", async value => { callbacks.push(value); }), error => String(error).includes(shortfall));
     assert.deepEqual(h.seen, [100, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 100]);
     assert.deepEqual(callbacks, [null, { name: "end_stone", needed: 70, carried: 64 }, ...Array(10).fill(null)]); h.clean();

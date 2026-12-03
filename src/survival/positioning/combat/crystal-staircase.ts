@@ -13,6 +13,11 @@ import type { SurvivalPolicy } from "../../policy/contract.js";
 
 type WorkBox = { readonly min: Vec3; readonly max: Vec3 };
 
+export interface CrystalStaircaseRefusal {
+  readonly reason: string;
+  readonly blockingCloudIds?: readonly number[];
+}
+
 export interface CrystalStaircase {
   readonly cells: readonly BuildCell[];
   /** Feet cell of the swing: on the covered rim below the pedestal when reach allows, else on top of the tower. */
@@ -283,13 +288,13 @@ export function staircaseShortfall(bot: Bot, plan: CrystalStaircase): string | n
  * cell first steps out of it, digging within the box as the policy permits; the work legs dig nothing. */
 export async function buildCrystalStaircase(bot: Bot, navigation: NavigationRuntime,
   policy: Readonly<SurvivalPolicy>, plan: CrystalStaircase, signal: AbortSignal,
-  startEnclosed?: () => boolean): Promise<string | null> {
+  startEnclosed?: () => boolean): Promise<CrystalStaircaseRefusal | null> {
   const needsBlocks = plan.cells.some(cell => cell.blockName !== "air" &&
     bot.blockAt(new Vec3(cell.position.x, cell.position.y, cell.position.z))?.name !== cell.blockName);
   if (needsBlocks && (!policy.combat.terrain.place || !policy.navigation.scaffold_blocks.includes("end_stone")))
-    return "[CRYSTAL_STAIRCASE_CONSTRAINED] Building this reusable staircase requires end_stone placement permitted by the survival policy.";
+    return { reason: "[CRYSTAL_STAIRCASE_CONSTRAINED] Building this reusable staircase requires end_stone placement permitted by the survival policy." };
   const shortfall = staircaseShortfall(bot, plan);
-  if (shortfall) return shortfall;
+  if (shortfall) return { reason: shortfall };
   const towerKeys = new Set(plan.tower.map(keyOf));
   const planKeys = new Set(plan.cells.filter(cell => !isAir({ name: cell.blockName })).map(({ position }) => keyOf(position)));
   const digs: BuildRequest["movements"] = live => createMovements(bot, {
@@ -312,14 +317,14 @@ export async function buildCrystalStaircase(bot: Bot, navigation: NavigationRunt
       const foot = await navigation.navigate({ goal: nearGoal(plan.foot, BUILD_REACH), movements: digs(planKeys), signal });
       signal.throwIfAborted();
       if (foot.status === "stopped")
-        return `[CRYSTAL_STAIRCASE_INCOMPLETE] The way to the staircase's foot failed: ${foot.reason} Reach the foot at ${plan.foot} before retrying this crystal.`;
+        return { reason: `[CRYSTAL_STAIRCASE_INCOMPLETE] The way to the staircase's foot failed: ${foot.reason} Reach the foot at ${plan.foot} before retrying this crystal.` };
     } else if (policy.combat.terrain.dig && startEnclosed?.()) {
       const cell = feetOf(bot);
       const out = await navigation.navigate({ goal: leaveCellGoal(cell, plan.box), signal,
         movements: crystalWorkRoutePolicy(bot, plan, keptWith(planKeys, towerKeys), { allowDigging: true }) });
       signal.throwIfAborted();
       if (out.status === "stopped")
-        return `[CRYSTAL_STAIRCASE_INCOMPLETE] The way out of the closed cell at ${JSON.stringify(cell)} failed: ${out.reason} Open a side of the cell or choose another approach.`;
+        return { reason: `[CRYSTAL_STAIRCASE_INCOMPLETE] The way out of the closed cell at ${JSON.stringify(cell)} failed: ${out.reason} Open a side of the cell or choose another approach.` };
     }
     const placedBefore = progress.placed;
     const result = await build(bot, request, false, progress);
@@ -369,7 +374,7 @@ function workRouteObservation(bot: Bot, plan: CrystalStaircase): string {
 }
 
 /** Tell the caller which observed refusal is holding up the repair. */
-function incompleteStaircase(bot: Bot, plan: CrystalStaircase, result: BuildResult): string {
+function incompleteStaircase(bot: Bot, plan: CrystalStaircase, result: BuildResult): CrystalStaircaseRefusal {
   const left = result.cells.filter(cell => cell.state.kind !== "correct");
   const refused = left.find(cell => cell.state.kind === "refused" && cell.state.cause === "route");
   const first = refused ?? left[0];
@@ -381,7 +386,12 @@ function incompleteStaircase(bot: Bot, plan: CrystalStaircase, result: BuildResu
   const next = refused ? "Inspect or clear the blocked way to the named cell, or choose a different approach."
     : "Retry this crystal to repair and reuse the same staircase.";
   // Name the clouds meeting the box, so a caller can tell a cloud from terrain in a refused route.
-  const clouds = refused ? cloudsMeetingBox(bot, plan).map(({ id, x, y, z, radius }) =>
-    `Dragon breath #${id} at ${[x, y, z].map(value => value.toFixed(1)).join(", ")} (radius ${radius.toFixed(1)}) meets the staircase's work box. `).join("") : "";
-  return staircaseShortfall(bot, plan) ?? `[CRYSTAL_STAIRCASE_INCOMPLETE] ${left.length} cells remain; ${refused ? why : result.reason ?? why}. ${clouds}${next}`;
+  const blockers = refused ? cloudsMeetingBox(bot, plan) : [];
+  const clouds = blockers.map(({ id, x, y, z, radius }) =>
+    `Dragon breath #${id} at ${[x, y, z].map(value => value.toFixed(1)).join(", ")} (radius ${radius.toFixed(1)}) meets the staircase's work box. `).join("");
+  const shortfall = staircaseShortfall(bot, plan);
+  return shortfall ? { reason: shortfall } : {
+    reason: `[CRYSTAL_STAIRCASE_INCOMPLETE] ${left.length} cells remain; ${refused ? why : result.reason ?? why}. ${clouds}${next}`,
+    ...(blockers.length ? { blockingCloudIds: blockers.map(cloud => cloud.id) } : {}),
+  };
 }

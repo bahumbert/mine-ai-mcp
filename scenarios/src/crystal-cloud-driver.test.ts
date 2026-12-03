@@ -6,7 +6,7 @@ import { run } from "./ender-dragon.ts";
 
 const refusal = '[CRYSTAL_STAIRCASE_INCOMPLETE] 1 cells remain; refused at {"x":0,"y":70,"z":0}: no path. Dragon breath #433 at -27.3, 63.0, -20.4 (radius 7.0) meets the staircase\'s work box.';
 function receipt(error?: string) {
-  return { result: { status: error ? "failed" : "succeeded", ...(error ? { error } : {}), combat: {
+  return { result: { status: error ? "failed" : "succeeded", ...(error ? { error, blockingCloudIds: [433] } : {}), combat: {
     outcome: error ? "stopped" : "crystal_destroyed", attacks: 0, healthBefore: null, healthAfter: null, reason: error ?? null,
   } } };
 }
