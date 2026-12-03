@@ -28,6 +28,8 @@ import type {
 export interface NavigationRequest {
   readonly goal: Goal;
   readonly policy: MovementPolicy;
+  /** Additional run-local veto; cannot waive the shared runtime obligation or interrupt an executing operation. */
+  readonly routeAdmission?: RouteAdmissionProvider;
   /**
    * Resolve a reached spatial goal without necessarily ending this run.
    *
@@ -121,6 +123,15 @@ interface SharedRunState {
   readonly routeAdmission: () => RouteAdmission | null;
 }
 
+/** Read both obligations at each check, short-circuiting on the shared refusal before consulting the request. */
+function composeRouteAdmission(global: RouteAdmissionProvider, local: RouteAdmissionProvider | undefined): RouteAdmissionProvider {
+  if (!local) return global;
+  return () => ({
+    refuteEndpoints: (plan, world) => global()?.refuteEndpoints?.(plan, world) ?? local()?.refuteEndpoints?.(plan, world) ?? null,
+    check: (plan, world) => global()?.check(plan, world) ?? local()?.check(plan, world) ?? null,
+  });
+}
+
 function createRunContext(
   dependencies: { readonly world: WorldView; readonly bot: NavigationBot; readonly now?: () => number },
   shared: SharedRunState,
@@ -144,7 +155,7 @@ function createRunContext(
     // and gets whatever is registered - which is itself null until the
     // session registers one.
     stepField: request.stepField === null ? null : shared.stepFieldProvider,
-    routeAdmission: shared.routeAdmission,
+    routeAdmission: composeRouteAdmission(shared.routeAdmission, request.routeAdmission),
   };
   return { context, revoke: scoped.revoke };
 }

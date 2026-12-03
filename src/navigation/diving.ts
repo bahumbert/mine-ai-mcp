@@ -474,6 +474,7 @@ export class Diving {
       const air = airSupplyTicks(this.bot) ?? FULL_AIR_TICKS;
       const dive = options.movements.allowSwimming ? { dive: { origin: this.bot.entity.position.clone(), airTicks: air, toAir: true } } : {};
       return await navigate({ movements: { ...options.movements, ...dive }, goal, signal: options.signal,
+        ...(options.routeAdmission && { routeAdmission: options.routeAdmission }),
         timeoutMs: serverPacedWallMs(budget.ticks),
         stopSignal: AbortSignal.any([budget.signal, session.cancelled.signal, ended.signal, ...(stopSignal ? [stopSignal] : [])]) });
     } finally {

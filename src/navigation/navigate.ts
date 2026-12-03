@@ -23,6 +23,7 @@ import {
   type NavigationCalculationFailureResult,
 } from "./orchestration/process-events.js";
 import type { SearchLimits } from "./search/search-result.js";
+import type { RouteAdmissionProvider } from "./route-admission.js";
 import { elapsedSince, monotonicNow } from "../utils/monotonic-clock.js";
 import { armTimeout } from "../utils/wall-timers.js";
 
@@ -61,6 +62,8 @@ export type NavigationResult =
 export interface NavigateOptions {
   readonly movements: MovementPolicy;
   readonly goal: Goal;
+  /** Additional veto for this navigation, checked after the runtime's obligation at existing route boundaries. */
+  readonly routeAdmission?: RouteAdmissionProvider;
   /** Decide whether reaching one current goal ends or continues this process. */
   readonly onArrival?: (arrival: NavigationArrival) => NavigationArrivalResult | Promise<NavigationArrivalResult>;
   /** Decide whether a failed inline calculation ends or revises this process. */
@@ -140,6 +143,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
   const admission = navigator.startRun({
     goal: options.goal,
     policy: options.movements,
+    ...(options.routeAdmission && { routeAdmission: options.routeAdmission }),
     ...(options.onArrival && { onArrival: options.onArrival }),
     ...(options.onCalculationFailure && { onCalculationFailure: options.onCalculationFailure }),
     ...(options.onPlacement && { onPlacement: options.onPlacement }),
