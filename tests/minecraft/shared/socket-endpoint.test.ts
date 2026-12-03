@@ -2,6 +2,7 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
+import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readlink, readdir, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -12,10 +13,29 @@ import { createSocketEndpoint } from "./socket-endpoint.ts";
 
 const handlers: SocketHandlers = { submit: () => { throw new Error("no trial requested"); }, status: () => "ok", requestStop: () => {}, isStopping: () => false, touch: () => {} };
 
+test("an injected generation root leaves HOME untouched", async () => {
+  const dir = await mkdtemp("/dev/shm/endpoint-home-");
+  const home = join(dir, "home");
+  const root = join(dir, "generations");
+  await mkdir(home);
+  try {
+    const code = `import { createSocketEndpoint } from ${JSON.stringify(import.meta.resolve("./socket-endpoint.ts"))};
+      const endpoint = await createSocketEndpoint(${JSON.stringify(join(dir, "d.sock"))}, undefined, ${JSON.stringify(root)});
+      await endpoint.dispose();`;
+    // limit: whole test including child took 59–62 ms in three runs (WSL, 2026-12-03); 10 s detects a hung child.
+    const child = spawnSync(process.execPath, ["-e", code], { env: { ...process.env, HOME: home }, timeout: 10_000 });
+    assert.equal(child.status, 0, child.stderr.toString());
+    assert.deepEqual(await readdir(home), []);
+    assert.deepEqual(await readdir(root), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("publication follows listen and disposal cannot traverse or delete the public alias", async () => {
   const dir = await mkdtemp("/dev/shm/endpoint-");
   const path = join(dir, "parent", "d.sock");
-  const endpoint = await createSocketEndpoint(path);
+  const endpoint = await createSocketEndpoint(path, undefined, join(dir, "generations"));
   const server = net.createServer(socket => socket.end());
   try {
     assert.equal(existsSync(path), false);
@@ -46,9 +66,9 @@ test("a stale regular file is replaced, but a live competing endpoint is preserv
   const guard = await acquireDaemonOwnership(path);
   try {
     await writeFile(path, "stale");
-    const server = await serveSocket(path, handlers, guard);
+    const server = await serveSocket(path, handlers, guard, join(dir, "generations"));
     try {
-      await assert.rejects(serveSocket(path, handlers, guard), /already listens/u);
+      await assert.rejects(serveSocket(path, handlers, guard, join(dir, "generations")), /already listens/u);
       const replies: unknown[] = [];
       const session = await exchange(path, { type: "status" }, reply => replies.push(reply));
       await session.closed;
@@ -81,7 +101,7 @@ test("bind and publication failures close private listeners, preserve prior name
       if (mode !== "bind") await mkdir(path);
       else await writeFile(path, "prior stale file");
       try {
-        await assert.rejects(serveSocket(path, { ...handlers, cleanupFailed: (error: unknown) => { logs.push(error); throw new Error("logger failed"); } }, guard),
+        await assert.rejects(serveSocket(path, { ...handlers, cleanupFailed: (error: unknown) => { logs.push(error); throw new Error("logger failed"); } }, guard, join(dir, "generations")),
           error => (error as NodeJS.ErrnoException).code === (mode === "bind" ? "EADDRINUSE" : "EISDIR"));
         assert.equal(listener?.listening, false);
         assert.equal(await daemonListens(generation), false);

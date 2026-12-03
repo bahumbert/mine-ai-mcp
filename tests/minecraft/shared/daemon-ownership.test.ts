@@ -21,7 +21,7 @@ const handlers: SocketHandlers = { submit: () => { throw new Error("no submissio
 
 function options(dir: string): DaemonOptions {
   return {
-    socketPath: join(dir, "d.sock"), stateDir: join(dir, "state"),
+    socketPath: join(dir, "d.sock"), generationRoot: join(dir, "generations"), stateDir: join(dir, "state"),
     config: loadScenarioServerConfig({ MINE_AI_SCENARIO_WORLD_RAM: "0", MINE_AI_SCENARIO_WORLD_TEMPLATE: "0" }),
     portBlock: { first: 24_080, last: 24_119 }, log: () => {}, factory: new FakeFactory(),
     runTrial: async () => { throw new Error("no trial requested"); },
@@ -76,7 +76,7 @@ test("a start paused before publication owns the lock against another start", as
           import {loadScenarioServerConfig} from ${JSON.stringify(fileURLToPath(new URL("./config.ts", import.meta.url)))};
           try { const d=await startDaemon({socketPath:${JSON.stringify(input.socketPath)},stateDir:${JSON.stringify(join(dir, "other"))},config:loadScenarioServerConfig({MINE_AI_SCENARIO_WORLD_RAM:"0",MINE_AI_SCENARIO_WORLD_TEMPLATE:"0",MINE_AI_SCENARIO_MIRROR:"0"}),portBlock:{first:24080,last:24119},log:()=>{},get factory(){throw Error("competing factory accessed");}});await d.stop();process.exit(0); } catch(error) {if(error instanceof Error && error.message.startsWith("another daemon owns "))process.exit(42);console.error(error);process.exit(43);}`;
         // limit: Bun import + refused startup 114.49–119.86 ms, n=3 parallel (2026-11-27); existing 60 s cap is >500x max.
-        const result = spawnSync(process.execPath, ["-e", code], { timeout: 60_000 });
+        const result = spawnSync(process.execPath, ["-e", code], { timeout: 60_000, env: { ...process.env, HOME: dir } });
         assert.equal(result.status, 42, result.stderr.toString());
       }
       return input.factory;
@@ -100,7 +100,7 @@ test("socket publication rejects absent, fabricated, wrong-path, released and de
     await assert.rejects(serveSocket(path, handlers, guard), /ownership/u);
     assert.equal((await stat(`${path}.lock`)).ino, lock.ino, "release never deletes the lock inode");
     const next = await acquireDaemonOwnership(path);
-    const socket = await serveSocket(path, handlers, next);
+    const socket = await serveSocket(path, handlers, next, join(dir, "generations"));
     await socket.close();
     await next.release();
   } finally { await guard.release(); await rm(dir, { recursive: true, force: true }); }

@@ -200,7 +200,7 @@ test("real submit exits INFRA 3 after two native finalization failures that woul
   const config = loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" });
   const attempts: string[][] = [];
   const results: string[] = [];
-  const daemon = await startDaemon({ socketPath, config, stateDir: join(root, "state"), portBlock: { first: 25200, last: 25239 },
+  const daemon = await startDaemon({ socketPath, generationRoot: join(root, "generations"), config, stateDir: join(root, "state"), portBlock: { first: 25200, last: 25239 },
     log: () => {}, factory: new FakeFactory(), machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }) },
     residentMbOf: async () => 0, runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async (_dir, result) => { results.push(result.outcome); } },
     runTrial: async input => {

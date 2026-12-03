@@ -46,10 +46,10 @@ function answer(socket: net.Socket, handlers: SocketHandlers, state: { submissio
   }
 }
 
-export async function serveSocket(socketPath: string, handlers: SocketHandlers, guard: DaemonOwnership): Promise<SocketServer> {
+export async function serveSocket(socketPath: string, handlers: SocketHandlers, guard: DaemonOwnership, generationRoot?: string): Promise<SocketServer> {
   assertDaemonOwnership(guard, socketPath);
   if (await daemonListens(socketPath)) throw new Error(`another daemon already listens on ${socketPath}`);
-  const endpoint = await createSocketEndpoint(socketPath, handlers.cleanupFailed);
+  const endpoint = await createSocketEndpoint(socketPath, handlers.cleanupFailed, generationRoot);
   const sockets = new Set<net.Socket>();
   const server = net.createServer(socket => {
     sockets.add(socket);

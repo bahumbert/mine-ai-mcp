@@ -18,9 +18,8 @@ async function removeOwned(remove: () => Promise<void>, cleanupFailed: (error: u
 }
 
 /** Keeps Bun's implicit unlink on a private path, even after the public alias has been displaced. */
-export async function createSocketEndpoint(socketPath: string, cleanupFailed: (error: unknown) => void = () => {}): Promise<SocketEndpoint> {
+export async function createSocketEndpoint(socketPath: string, cleanupFailed: (error: unknown) => void = () => {}, root = join(homedir(), ".cache", "mine-ai", "scenario-control")): Promise<SocketEndpoint> {
   const parent = dirname(socketPath);
-  const root = join(homedir(), ".cache", "mine-ai", "scenario-control");
   await mkdir(parent, { recursive: true });
   await mkdir(root, { recursive: true });
   const generation = await mkdtemp(join(root, "g-"));

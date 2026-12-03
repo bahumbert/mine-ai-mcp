@@ -52,7 +52,7 @@ test("real submit keeps terminal acquisition on originals and the bench canary k
   const factory = new FakeFactory();
   factory.onCreate = server => { server.defaultReply = command => command.startsWith("gamerule ") ? `Gamerule ${command.slice(9)} is currently set to: true` : ""; };
   const seen: { terminal: string | undefined; evidence: string | undefined; source: string | undefined; trace: string | undefined }[] = [];
-  const daemon = await startDaemon({ socketPath, config: loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" }),
+  const daemon = await startDaemon({ socketPath, generationRoot: join(root, "generations"), config: loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" }),
     stateDir: join(root, "state"), portBlock: { first: 24900, last: 24939 }, log: () => {}, factory,
     machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }) }, residentMbOf: async () => 0,
     runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async () => {} },

@@ -39,7 +39,7 @@ test("a pending build resident read holds neither successive daemon samples nor 
   try {
     const socketPath = join(dir, "d.sock");
     daemon = await startDaemon({
-      socketPath, config: loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" }),
+      socketPath, generationRoot: join(dir, "generations"), config: loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" }),
       stateDir: join(dir, "state"), portBlock: { first: 25_320, last: 25_359 },
       log: line => { if (line.startsWith("sample:")) sampled.resolve(); },
       factory, templateBuilds: rig.builds,
@@ -157,7 +157,7 @@ test("a daemon stop ends the template build its rig left running: the stop does 
   let stopping: Promise<void> | undefined;
   try {
     daemon = await startDaemon({
-      socketPath,
+      socketPath, generationRoot: join(dir, "generations"),
       config: loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" }),
       stateDir: join(dir, "state"),
       portBlock: { first: 25_400, last: 25_559 },

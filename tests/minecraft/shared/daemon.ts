@@ -32,6 +32,7 @@ import { LaneWorldTemplates } from "./world-template-use.ts";
 
 export interface DaemonOptions {
   readonly socketPath: string;
+  readonly generationRoot?: string;
   readonly config: ScenarioServerConfig;
   /** Servers' worlds, the pid file; `.tmp/scenario-server` of the checkout that started the daemon. */
   readonly stateDir: string;
@@ -236,7 +237,7 @@ async function startOwnedDaemon(options: DaemonOptions, ownership: DaemonOwnersh
     isStopping: () => stopRequested || stopping !== undefined,
     touch: () => { lastActivityAt = now(); },
     cleanupFailed: error => log(`socket cleanup failed: ${error instanceof Error ? error.message : String(error)}`),
-  }, ownership);
+  }, ownership, options.generationRoot);
   const timer = setInterval(() => { void sample(); }, config.sampleEveryMs);
   const stop = (): Promise<void> => stopping ??= finishDaemonCleanup([
     () => clearInterval(timer),

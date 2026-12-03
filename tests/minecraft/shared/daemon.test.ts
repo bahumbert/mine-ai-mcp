@@ -45,7 +45,7 @@ async function withDaemon(
   probeAnswers(factory);
   const config = loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20", MINE_AI_SCENARIO_SOCKET_PATH: socketPath, ...overrides.env });
   const daemon = await startDaemon({
-    socketPath, config, stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: line => logs.push(line),
+    socketPath, generationRoot: join(dir, "generations"), config, stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: line => logs.push(line),
     factory, runTrial: overrides.runTrial ?? passing, mirror: overrides.mirror, templateBuilds: overrides.templateBuilds,
     machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 20_000, threads: 24 }) }, residentMbOf: async () => 900,
     runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async () => {} },
@@ -93,7 +93,7 @@ test("a featured socket submission runs a canary before its batch and sends no i
 test("a second daemon on a live socket refuses to start", async () => {
   await withDaemon(async ({ socketPath, dir }) => {
     const second = startDaemon({
-      socketPath, config: loadScenarioServerConfig({}), stateDir: join(dir, "never"), portBlock: { first: 25_400, last: 25_559 }, log: () => {},
+      socketPath, generationRoot: join(dir, "generations"), config: loadScenarioServerConfig({}), stateDir: join(dir, "never"), portBlock: { first: 25_400, last: 25_559 }, log: () => {},
       factory: new FakeFactory(), runTrial: passing, machine: { read: async () => ({ cpuBusy: 0, memAvailableMb: 1, threads: 1 }) },
       residentMbOf: async () => 0,
     });
@@ -107,7 +107,7 @@ test("a stale socket file with nothing listening is replaced", async () => {
   try {
     await writeFile(socketPath, "");
     const daemon = await startDaemon({
-      socketPath, config: loadScenarioServerConfig({}), stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: () => {},
+      socketPath, generationRoot: join(dir, "generations"), config: loadScenarioServerConfig({}), stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: () => {},
       factory: new FakeFactory(), runTrial: passing, machine: { read: async () => ({ cpuBusy: 0, memAvailableMb: 20_000, threads: 1 }) },
       residentMbOf: async () => 0,
     });
@@ -209,7 +209,7 @@ test("a daemon given clients ahead boots one for the scenario it runs and kills 
   probeAnswers(factory);
   const config = loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20", MINE_AI_SCENARIO_SOCKET_PATH: socketPath });
   const daemon = await startDaemon({
-    socketPath, config, stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: line => logs.push(line),
+    socketPath, generationRoot: join(dir, "generations"), config, stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: line => logs.push(line),
     factory, runTrial: passing, clientsAhead: new ClientsAhead({ config, log: line => logs.push(line), spawn: clients.spawn }),
     machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 20_000, threads: 24 }) }, residentMbOf: async () => 900,
     runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async () => {} },
@@ -442,7 +442,7 @@ async function withRamDaemon(env: Record<string, string>, body: (daemon: RamDaem
   seed(ramDir); // what other daemons left, before this one starts
   const config = loadScenarioServerConfig({ MINE_AI_SCENARIO_SOCKET_PATH: socketPath, MINE_AI_SCENARIO_WORLD_RAM_DIR: ramDir, ...env });
   const daemon = await startDaemon({
-    socketPath, config, stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: line => logs.push(line), runTrial: passing, templateBuilds: builds.builds,
+    socketPath, generationRoot: join(dir, "generations"), config, stateDir: join(dir, "state"), portBlock: { first: 25_400, last: 25_559 }, log: line => logs.push(line), runTrial: passing, templateBuilds: builds.builds,
     machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 20_000, threads: 24 }) }, residentMbOf: async () => 900,
     runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async () => {} },
   });

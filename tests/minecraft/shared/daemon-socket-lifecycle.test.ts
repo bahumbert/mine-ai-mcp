@@ -38,7 +38,7 @@ async function displacedPair(): Promise<void> {
   try {
     old = await serveSocket(path, { ...handlers, submit: () => {
       accepted.resolve(); return { finished: finished.promise, connectionClosed: () => { disconnected++; finished.resolve(); } };
-    } }, oldGuard);
+    } }, oldGuard, join(dir, "generations"));
     const active = await exchange(path, { type: "submit", paths: ["/unused"], out: dir, repeat: 1, lanes: 1, lock: false, env: {} }, () => {});
     await accepted.promise;
     await link(path, join(dir, "old.sock"));
@@ -47,7 +47,7 @@ async function displacedPair(): Promise<void> {
     await unlink(`${path}.lock`);
     nextGuard = await acquireDaemonOwnership(path);
     assert.notEqual((await stat(`${path}.lock`)).ino, oldInode);
-    next = await serveSocket(path, handlers, nextGuard);
+    next = await serveSocket(path, handlers, nextGuard, join(dir, "generations"));
     await link(path, join(dir, "next.sock"));
     assert.equal(await status(path), "successor");
     await old.close();
@@ -76,11 +76,12 @@ test("three concurrent displaced generations keep their successors reachable aft
 for (const bytes of [106, 107, 108, 117]) {
   test(`${bytes}-byte override publishes an exact alias, stops and restarts across filesystems`, async () => {
     const dir = await mkdtemp("/dev/shm/socket-length-");
+    const root = await mkdtemp("/tmp/socket-length-");
     const path = join(dir, "s".repeat(bytes - Buffer.byteLength(dir) - 1));
     const guard = await acquireDaemonOwnership(path);
     let server: SocketServer | undefined;
     try {
-      server = await serveSocket(path, { ...handlers, requestStop: () => { void server!.close(); } }, guard);
+      server = await serveSocket(path, { ...handlers, requestStop: () => { void server!.close(); } }, guard, root);
       assert.equal(Buffer.byteLength(path), bytes);
       assert.equal(existsSync(path), true);
       const generation = await readlink(path);
@@ -93,9 +94,9 @@ for (const bytes of [106, 107, 108, 117]) {
       assert.equal(await daemonListens(path), false);
       assert.equal((await lstat(path)).isSymbolicLink(), true);
       assert.equal(existsSync(generation), false);
-      server = await serveSocket(path, handlers, guard);
+      server = await serveSocket(path, handlers, guard, root);
       assert.equal(await status(path), "successor");
-    } finally { await server?.close(); await guard.release(); await rm(dir, { recursive: true, force: true }); }
+    } finally { await server?.close(); await guard.release(); await rm(dir, { recursive: true, force: true }); await rm(root, { recursive: true, force: true }); }
   });
 }
 
@@ -106,7 +107,7 @@ test("real ENOTEMPTY cleanup logs once, settles both daemon surfaces, closes cli
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const input = {
-    socketPath: path, stateDir: join(dir, "state"), portBlock: { first: 22_800, last: 22_839 },
+    socketPath: path, generationRoot: join(dir, "generations"), stateDir: join(dir, "state"), portBlock: { first: 22_800, last: 22_839 },
     config: loadScenarioServerConfig({}), log: (line: string) => { logs.push(line); }, factory: new FakeFactory(),
     runTrial: async (): Promise<never> => { throw new Error("no trial requested"); },
     machine: { read: async () => ({ cpuBusy: 0, memAvailableMb: 20_000, threads: 24 }) },

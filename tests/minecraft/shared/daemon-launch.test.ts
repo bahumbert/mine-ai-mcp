@@ -68,7 +68,7 @@ test("two real auto-start CLI commands on one private inode publish exactly one 
   const socketPath = join(dir, "d.sock");
   const daemonFile = fileURLToPath(new URL("./daemon.ts", import.meta.url));
   const [program, ...args] = daemonCommand(daemonFile, socketPath, 24_160, process.execPath);
-  const env = { ...process.env, MINE_AI_SCENARIO_WORLD_TEMPLATE: "0", MINE_AI_SCENARIO_WORLD_RAM: "0", MINE_AI_SCENARIO_MIRROR: "0", MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" };
+  const env = { ...process.env, HOME: dir, MINE_AI_SCENARIO_WORLD_TEMPLATE: "0", MINE_AI_SCENARIO_WORLD_RAM: "0", MINE_AI_SCENARIO_MIRROR: "0", MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" };
   const children = [spawn(program!, args, { cwd: dir, env }), spawn(program!, args, { cwd: dir, env })];
   const exited = children.map(child => once(child, "exit"));
   const output = ["", ""];
