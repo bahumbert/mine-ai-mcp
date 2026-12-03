@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { once } from "node:events";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import net from "node:net";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -38,6 +39,38 @@ async function restartWithStatus(input: DaemonOptions): Promise<void> {
     assert.equal(status, "0 running, 0 queued, servers: none");
   } finally { await next.stop(); }
 }
+
+test("a live listener protects its servers until a later restart", async () => {
+  const dir = await mkdtemp("/dev/shm/ownership-live-");
+  const input = options(dir);
+  const listener = net.createServer(socket => socket.destroy());
+  const child = spawn(process.execPath, ["-e", 'console.log("ready"); process.stdin.resume()', "--", "-jar", "server.jar"], { cwd: dir });
+  const exited = once(child, "exit");
+  let listening = false;
+  try {
+    await once(child.stdout, "data");
+    await new Promise<void>((resolve, reject) => { listener.once("error", reject); listener.listen(input.socketPath, resolve); });
+    listening = true;
+    const pidFile = `${input.socketPath}.pids`;
+    const contents = `${child.pid} ${dir}\n`;
+    await writeFile(pidFile, contents);
+    await assert.rejects(startDaemon(input), /another daemon already listens/u);
+    assert.equal(child.exitCode, null);
+    assert.equal(child.signalCode, null, "the live daemon's server remains alive");
+    assert.equal(await readFile(pidFile, "utf8"), contents);
+    await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
+    listening = false;
+    await restartWithStatus(input);
+    const [, signal] = await exited;
+    assert.equal(signal, "SIGKILL", "a later restart reaps the dead daemon's server");
+    assert.equal(await readFile(pidFile, "utf8"), "");
+  } finally {
+    if (listening) await new Promise<void>(resolve => listener.close(() => resolve()));
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await exited;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("an unpublished owner's actual flock refuses start before factory or listener", async () => {
   await Promise.all(Array.from({ length: 3 }, async () => {

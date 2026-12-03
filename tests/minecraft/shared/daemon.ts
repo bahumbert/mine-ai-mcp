@@ -7,6 +7,7 @@ import { BenchState } from "./bench-canary.ts";
 import { ClientsAhead } from "./client-ahead.ts";
 import { loadScenarioServerConfig, portBlockOf, type PortBlock, type ScenarioServerConfig } from "./config.ts";
 import { sampleLine } from "./daemon-lines.ts";
+import { daemonListens } from "./daemon-client.ts";
 import { acquireDaemonOwnership, type DaemonOwnership } from "./daemon-ownership.ts";
 import { serveSocket } from "./daemon-socket.ts";
 import { GameruleDefaultsCache } from "./gamerule-defaults.ts";
@@ -148,6 +149,7 @@ async function serverParts(options: DaemonOptions): Promise<{
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const ownership = await acquireDaemonOwnership(options.socketPath);
   try {
+    if (await daemonListens(options.socketPath)) throw new Error(`another daemon already listens on ${options.socketPath}`);
     const daemon = await startOwnedDaemon(options, ownership);
     return {
       stopped: daemon.stopped.finally(() => ownership.release()),
