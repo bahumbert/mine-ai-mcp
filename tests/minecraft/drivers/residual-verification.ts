@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { assertResidualTerminal, type ResidualCutoff } from "./residual-terminal.ts";
+import { assertResidualDependencies } from "./residual-input.ts";
 
 const ROW_KINDS = ["start", "frame", "packet", "prediction", "message", "death", "receipt", "navigation", "call",
   "response", "call-error", "query", "answer", "runtime-ended", "cutoff"] as const;
@@ -62,12 +63,7 @@ function assertFrozenFile(root: string, name: string, files: Record<string, stri
   const text = readFileSync(file, "utf8");
   assert.equal(residualDigest(text), files[name], `source digest: ${name}`);
   if (!/\.[cm]?[jt]s$/u.test(name)) return;
-  for (const dependency of new Bun.Transpiler({ loader: "ts" }).scanImports(text)) {
-    assert.ok(dependency.path.startsWith("."), `external dependency: ${dependency.path}`);
-    const relative = path.relative(root, path.resolve(path.dirname(file), dependency.path));
-    assert.ok(Object.hasOwn(files, relative), `unfrozen dependency: ${relative}`);
-  }
-  assert.ok(!/\b(?:require|eval)\s*\(|\bimport\s*\(/u.test(text), "dynamic source dependency");
+  assertResidualDependencies(root, file, text, files);
 }
 
 /** Closure imports must resolve inside this captured tree; the verifier never imports a live candidate dependency. */

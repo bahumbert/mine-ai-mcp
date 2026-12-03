@@ -2,9 +2,11 @@
 import { appendFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { MAX_COLLECT_BLOCKS } from "../../src/actions/collect-block/contract.ts";
+import { isDry, isPassable, isSafeSupport, liveBlockReader, standsOnDryGround } from "../../src/navigation/index.ts";
 import { dragonPhase, entityHealth } from "../../src/world/end-fight.ts";
 import { carriedCount } from "../../src/world/inventory-count.ts";
 import { serverPacedElapsed, serverPacedSignal, waitForServerPaced } from "../../src/world/server-paced.ts";
@@ -140,12 +142,30 @@ async function refillStaircase(bot: Bot, call: EndActionCall, { name, needed }: 
   }
 }
 
-/** Use the first-entry caller's original pre-crystal staging request. */
+/** Follow the original column downward through observed clearance; never build back to a mined-away floor. */
 export async function returnToStaging(
   call: (name: string, input: { x: number; y: number; z: number; range: number; build: boolean }) => Promise<unknown>,
   staging: { x: number; y: number; z: number },
+  bot: Bot,
 ): Promise<void> {
-  await call("navigate", { x: staging.x, y: staging.y, z: staging.z, range: 1, build: true });
+  // Prismarine's 1.18+ column supplies these bounds; its public typings omit them.
+  const column = bot.world.getColumnAt(new Vec3(staging.x, staging.y, staging.z)) as unknown as
+    { minY: number; worldHeight: number } | null | undefined;
+  if (!column || !Number.isSafeInteger(column.minY) || !Number.isSafeInteger(column.worldHeight) || column.worldHeight <= 0)
+    throw new Error("No loaded supported staging column");
+  const read = liveBlockReader(bot), { x, z } = staging;
+  for (let floorY = Math.min(staging.y - 1, column.minY + column.worldHeight - 3); floorY >= column.minY; floorY--) {
+    const floor = read(x, floorY, z);
+    if (isDry(floor) && isPassable(floor) && !isSafeSupport(floor)) continue;
+    if (floor.kind === "loaded" && isDry(floor) && isSafeSupport(floor) &&
+      floor.collisionShapes.some(box => box.maxY === 1 && box.minX === 0 && box.minZ === 0 && box.maxX === 1 && box.maxZ === 1) &&
+      standsOnDryGround(read, { x, y: floorY + 1, z })) {
+      await call("navigate", { x, y: floorY + 1, z, range: 1, build: true });
+      return;
+    }
+    break; // An unknown, hazardous or partial floor cannot establish a lower safe destination.
+  }
+  throw new Error("No loaded supported staging footing");
 }
 
 /** A small scripted caller: mine carried scaffolding, clear towers, then prepare/attack perches. */
@@ -186,7 +206,7 @@ export const run: MineAiScenario = async (context) => {
     await clearCrystals(bot, call, "melee", async shortfall => {
       // Return to staging before a new tower. A return after resupply could spend the blocks the retry needs.
       if (shortfall) await refillStaircase(bot, requireCall, shortfall);
-      else await returnToStaging(requireCall, staging);
+      else await returnToStaging(requireCall, staging, bot);
     }, signal);
     state.stage = "perches";
     const dragon = await fightPerches(bot, call, signal);

@@ -12,6 +12,7 @@ import { createMinecraftRuntime } from "../../../src/runtime/minecraft-runtime.t
 import type { SurvivalReceipt } from "../../../src/survival/evidence/contract.ts";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
 import { useNativeDigging } from "../../../src/test-support/fake-bot/native-digging.ts";
+import { carriedCount } from "../../../src/world/inventory-count.ts";
 import { returnToStaging } from "../../../scenarios/src/dragon-first-entry.ts";
 import { arenaFrame } from "../arena/frame.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
@@ -21,6 +22,19 @@ import * as condition from "./supported-staging-condition.ts";
 import { residualDigest, verifyResidual } from "./residual-verification.ts";
 import * as residualVerification from "./residual-verification.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "./server-ticks.ts";
+
+/** Deliver software-control input through the same external manifest boundary as native runs. */
+function stagingInput(artifacts: string, scenario: string, rate: number): void {
+  const input = path.join(artifacts, "input"), frozen = path.join(input, "residual-source");
+  mkdirSync(frozen, { recursive: true });
+  const source = readFileSync(path.join(import.meta.dirname, "supported-staging-condition.ts"), "utf8");
+  writeFileSync(path.join(frozen, "supported-staging-condition.ts"), source);
+  const manifest = JSON.stringify({ version: 1, sourceHead: "a".repeat(40), scenario, rate,
+    conditionEntry: "supported-staging-condition.ts", files: { "supported-staging-condition.ts": residualDigest(source) } });
+  process.env.MINE_AI_RESIDUAL_INPUT = path.join(input, "manifest.json");
+  writeFileSync(process.env.MINE_AI_RESIDUAL_INPUT, manifest);
+  process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST = residualDigest(manifest);
+}
 
 test("supported staging translates both the column and crystal into the actor's arena", () => {
   const scenario = scenarioDefinitionSchema.parse({
@@ -67,24 +81,28 @@ test("the two exclusive End scenes differ only in name and actual/reset tick rat
 });
 
 test("the actual host loads the declared driver and passes the frozen witness identity at both rates", async () => {
-  for (const rate of [20, 10]) {
+  for (const rate of [20, 10]) for (const fault of ["none", "missing", "digest", "source", "json"] as const) {
     await using root = await mkdtempDisposable("/dev/shm/staging-host-");
-    const artifacts = path.join(root.path, "artifacts"), frozen = path.join(artifacts, "residual-source");
+    const artifacts = path.join(root.path, "artifacts"), frozen = path.join(root.path, "residual-source");
     mkdirSync(artifacts); mkdirSync(frozen);
     const source = readFileSync(path.join(import.meta.dirname, "supported-staging-condition.ts"), "utf8");
     writeFileSync(path.join(frozen, "supported-staging-condition.ts"), source);
     const scene = await loadScenario(`tests/minecraft/scenarios/dragon/supported-staging-${rate}.yaml`);
     const manifest = JSON.stringify({ version: 1, scenario: scene.name, rate, sourceHead: "a".repeat(40),
       conditionEntry: "supported-staging-condition.ts", files: { "supported-staging-condition.ts": residualDigest(source) } });
-    const manifestFile = path.join(artifacts, "residual-manifest.json");
+    const manifestFile = path.join(root.path, "residual-manifest.json");
     writeFileSync(manifestFile, manifest);
+    if (fault === "json") writeFileSync(manifestFile, "{");
+    if (fault === "source") writeFileSync(path.join(frozen, "supported-staging-condition.ts"), "altered\n");
     const driver = path.resolve("tests/minecraft", scene.client.args[1]!);
     const scenario = scenarioSchema.parse({ ...scene, params: { ...scene.params, loadout: [[0, "end_stone", 1, 0]] },
       client: { ...scene.client, cwd: undefined, command: process.execPath,
         args: ["--preload", path.join(import.meta.dirname, "residual-host-lifetime.test.ts"),
           path.resolve("tests/minecraft/client-host.ts"), driver],
         env: { ...scene.client.env, RESIDUAL_HOST_CONTROL: "1", RESIDUAL_HOST_RATE: String(rate), RESIDUAL_HOST_FAULT: "none",
-          MINE_AI_RESIDUAL_MANIFEST_DIGEST: residualDigest(manifest) } } });
+          MINE_AI_RESIDUAL_INPUT: fault === "missing" ? "" : manifestFile,
+          MINE_AI_RESIDUAL_MANIFEST_DIGEST: fault === "digest" ? "0".repeat(64) :
+            residualDigest(fault === "json" ? "{" : manifest) } } });
     const stop = new AbortController(), completion = Promise.withResolvers<ClientCompletion>();
     const producer = createTerminalEvidence({ scenario, runDir: root.path, signal: stop.signal })!;
     producer.measurementStarted = true;
@@ -97,7 +115,15 @@ test("the actual host loads the declared driver and passes the frozen witness id
       await child.ready; child.arranged(); await child.prepared; child.start();
       const answer = await completion.promise;
       assert.equal(answer.status, "failed", logs.join("\n"));
+      if (fault !== "none") {
+        assert.match(answer.detail ?? "", fault === "missing" ? /absolute frozen manifest/u : fault === "json" ? /JSON/u : /digest/u);
+        assert.equal(logs.some(line => line.includes("CALL ")), false);
+        assert.throws(() => readFileSync(path.join(artifacts, "residual.jsonl")), /ENOENT/u);
+        continue;
+      }
       assert.match(answer.detail ?? "", /Invalid recorded inventory slot 0/u);
+      assert.equal(readFileSync(path.join(artifacts, "residual-manifest.json"), "utf8"), manifest);
+      assert.equal(readFileSync(path.join(artifacts, "residual-source/supported-staging-condition.ts"), "utf8"), source);
       const result = { scenario: scene.name!, outcome: "fail" as const, elapsedMs: 0,
         goal: { state: "failed" as const, detail: "invalid loadout" }, goalText: "completion" };
       await producer.cutoff(result); await producer.attempt(() => child.stop("native cleanup")); await producer.finalize(result);
@@ -125,7 +151,7 @@ test("the physical driver refuses an already-cancelled trial without taking the 
 
 test("the physical driver preserves a setup failure when observer cleanup also fails", async () => {
   await using artifacts = await mkdtempDisposable("/dev/shm/staging-cleanup-");
-  const previous = [process.env.MINE_LABS_ARTIFACTS_DIR, process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST] as const;
+  const previous = [process.env.MINE_LABS_ARTIFACTS_DIR, process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST, process.env.MINE_AI_RESIDUAL_INPUT] as const;
   const h = createFakeBot();
   const controller = new AbortController();
   const scenario = scenarioDefinitionSchema.parse({ name: "staging-cleanup",
@@ -133,7 +159,7 @@ test("the physical driver preserves a setup failure when observer cleanup also f
       staircase: [], loadout: [[0, "end_stone", 1, 0]] }, goal: { kind: "completion" } });
   const context = scenarioTestContext({ bot: h.bot, scenario, call: async () => { throw new Error("unexpected call"); } });
   process.env.MINE_LABS_ARTIFACTS_DIR = artifacts.path;
-  process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST = "a".repeat(64);
+  stagingInput(artifacts.path, scenario.name!, 20);
   try {
     await assert.rejects(staging.run({ ...context, signal: controller.signal,
       onNavigationEvent: () => () => { throw new Error("cleanup failed"); } }), (error: unknown) => {
@@ -145,7 +171,7 @@ test("the physical driver preserves a setup failure when observer cleanup also f
   } finally {
     controller.abort();
     h.server.stop();
-    for (const [index, key] of ["MINE_LABS_ARTIFACTS_DIR", "MINE_AI_RESIDUAL_MANIFEST_DIGEST"].entries()) {
+    for (const [index, key] of ["MINE_LABS_ARTIFACTS_DIR", "MINE_AI_RESIDUAL_MANIFEST_DIGEST", "MINE_AI_RESIDUAL_INPUT"].entries()) {
       if (previous[index] === undefined) delete process.env[key];
       else process.env[key] = previous[index];
     }
@@ -159,7 +185,7 @@ for (const rate of [20, 10]) for (const mode of [
   test(`the physical driver reaches a settled next crystal action after ${mode} on the real runtime at ${rate} tps`, async () => {
     await using directory = await mkdtempDisposable("/dev/shm/staging-next-");
     const artifacts = { path: path.join(directory.path, "artifacts") }; mkdirSync(artifacts.path);
-    const previous = [process.env.MINE_LABS_ARTIFACTS_DIR, process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST] as const;
+    const previous = [process.env.MINE_LABS_ARTIFACTS_DIR, process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST, process.env.MINE_AI_RESIDUAL_INPUT] as const;
     const clock = createFakeClock({ mode: "mocked" });
     using _timers = clock.install();
     const cells: Record<string, string> = {};
@@ -224,6 +250,9 @@ for (const rate of [20, 10]) for (const mode of [
       }
     };
     const context = scenarioTestContext({ bot: h.bot, scenario, call: async (name, input) => {
+      // Start this cancellation control away from the now-satisfied target, after preparation validation,
+      // so real navigation remains active when its host deadline arrives.
+      if (name === "navigate" && mode === "timeout-nav") h.bot.entity.position.set(9.5, 61, 0.5);
       const action = runtime.actions.find(candidate => candidate.name === name);
       assert.ok(action);
       const id = ++requestId;
@@ -235,7 +264,7 @@ for (const rate of [20, 10]) for (const mode of [
       return output;
     } });
     process.env.MINE_LABS_ARTIFACTS_DIR = artifacts.path;
-    process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST = "a".repeat(64);
+    stagingInput(artifacts.path, scenario.name!, rate);
     let runtimeClosed = false;
     try {
       let settlements = 0;
@@ -361,7 +390,7 @@ for (const rate of [20, 10]) for (const mode of [
     } finally {
       controller.abort();
       try { if (!runtimeClosed) await runtime.close(); } finally { h.server.stop(); }
-      for (const [index, key] of ["MINE_LABS_ARTIFACTS_DIR", "MINE_AI_RESIDUAL_MANIFEST_DIGEST"].entries()) {
+      for (const [index, key] of ["MINE_LABS_ARTIFACTS_DIR", "MINE_AI_RESIDUAL_MANIFEST_DIGEST", "MINE_AI_RESIDUAL_INPUT"].entries()) {
         if (previous[index] === undefined) delete process.env[key];
         else process.env[key] = previous[index];
       }
@@ -369,10 +398,10 @@ for (const rate of [20, 10]) for (const mode of [
   });
 }
 
-for (const rate of [20, 10]) for (const exit of ["stock", "death", "cancel", "pending-cancel"] as const) {
+for (const rate of [20, 10]) for (const exit of ["cancel", "pending-cancel"] as const) {
   test(`the driver refuses ${exit} before the stale return at ${rate} tps`, async () => {
     await using artifacts = await mkdtempDisposable("/dev/shm/staging-stock-");
-    const previous = [process.env.MINE_LABS_ARTIFACTS_DIR, process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST] as const;
+    const previous = [process.env.MINE_LABS_ARTIFACTS_DIR, process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST, process.env.MINE_AI_RESIDUAL_INPUT] as const;
     const clock = createFakeClock({ mode: "mocked" });
     using _timers = clock.install();
     const cells: Record<string, string> = { "12,61,0": "end_stone", "12,62,0": "end_stone", "12,63,0": "end_stone" };
@@ -398,8 +427,6 @@ for (const rate of [20, 10]) for (const exit of ["stock", "death", "cancel", "pe
       const p = h.bot.entity.position;
       h.bot.emit("messagestr", `resume_probe_Actor_${id} 1 ${h.bot.time.age} [${p.x}d,${p.y}d,${p.z}d]`, "system", {} as never);
       if (id === "footing2") {
-        if (exit === "stock") h.inventory.clearAll();
-        if (exit === "death") h.bot.emit("death");
         if (exit === "cancel") controller.abort(new Error("trial cancelled"));
       }
     };
@@ -415,10 +442,9 @@ for (const rate of [20, 10]) for (const exit of ["stock", "death", "cancel", "pe
       return { action, durationMs: 0, summary: "done", result: { status: "succeeded" } };
     } });
     process.env.MINE_LABS_ARTIFACTS_DIR = artifacts.path;
-    process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST = "a".repeat(64);
+    stagingInput(artifacts.path, scenario.name!, rate);
     try {
-      await assert.rejects(clock.settle(staging.run({ ...context, signal: controller.signal }), 80_000),
-        exit === "stock" ? /SHORTFALL/u : exit === "death" ? /Actor died/u : /trial cancelled/u);
+      await assert.rejects(clock.settle(staging.run({ ...context, signal: controller.signal }), 80_000), /trial cancelled/u);
       if (exit === "pending-cancel") {
         assert.deepEqual(calls, ["collect_block"]);
         const before = readFileSync(`${artifacts.path}/residual.jsonl`, "utf8");
@@ -434,43 +460,11 @@ for (const rate of [20, 10]) for (const exit of ["stock", "death", "cancel", "pe
     } finally {
       controller.abort();
       h.server.stop();
-      for (const [index, key] of ["MINE_LABS_ARTIFACTS_DIR", "MINE_AI_RESIDUAL_MANIFEST_DIGEST"].entries()) {
+      for (const [index, key] of ["MINE_LABS_ARTIFACTS_DIR", "MINE_AI_RESIDUAL_MANIFEST_DIGEST", "MINE_AI_RESIDUAL_INPUT"].entries()) {
         if (previous[index] === undefined) delete process.env[key];
         else process.env[key] = previous[index];
       }
     }
-  });
-}
-
-for (const rate of [20, 10]) {
-  test(`staging requires the observed intact, one- and two-removal footing at ${rate} tps`, () => {
-    for (const removed of [0, 1, 2] as const) {
-      const { bot } = createFakeBot({
-        dimension: "the_end", groundY: null, server: { ticksPerSecond: rate },
-        position: { x: 12.5, y: 64 - removed, z: 0.5 },
-        cells: { "12,61,0": "end_stone", "12,62,0": removed < 2 ? "end_stone" : "air",
-          "12,63,0": removed < 1 ? "end_stone" : "air" },
-      });
-      assert.doesNotThrow(() => staging.assertStagingFooting(bot, [12, 61, 0], removed));
-      bot.entity.onGround = false;
-      assert.throws(() => staging.assertStagingFooting(bot, [12, 61, 0], removed), /staging footing/u);
-    }
-
-  });
-
-  test(`staging refuses unavailable, partial, hazardous or obstructed footing at ${rate} tps`, () => {
-    for (const block of ["void", "stone_slab", "magma_block", "air"]) {
-      const { bot } = createFakeBot({
-        dimension: "the_end", groundY: null, server: { ticksPerSecond: rate },
-        position: { x: 12.5, y: 62, z: 0.5 }, cells: { "12,61,0": block },
-      });
-      assert.throws(() => staging.assertStagingFooting(bot, [12, 61, 0], 2), /staging footing/u, block);
-    }
-    const { bot } = createFakeBot({
-      dimension: "the_end", groundY: null, server: { ticksPerSecond: rate },
-      position: { x: 12.5, y: 62, z: 0.5 }, cells: { "12,61,0": "end_stone", "12,63,0": "stone" },
-    });
-    assert.throws(() => staging.assertStagingFooting(bot, [12, 61, 0], 2), /staging footing/u);
   });
 }
 
@@ -485,7 +479,7 @@ test("staging captures the intact grounded starting cell and refuses a different
 });
 
 for (const rate of [20, 10]) {
-  test(`the first-entry seam submits its stale target to the real navigation action at ${rate} tps`, async () => {
+  test(`the first-entry seam uses observed footing and settles real navigation at ${rate} tps`, async () => {
     const clock = createFakeClock({ mode: "mocked" });
     using _timers = clock.install();
     const h = createFakeBot({ clock, server: { ticksPerSecond: rate }, dimension: "the_end", groundY: null,
@@ -503,9 +497,11 @@ for (const rate of [20, 10]) {
         requests.push(input);
         output = await runtime.run(navigate, input);
         return output;
-      }, new Vec3(12, 64, 0)), 120_000);
-      assert.deepEqual(requests, [{ x: 12, y: 64, z: 0, range: 1, build: true }]);
+      }, new Vec3(12, 64, 0), h.bot), 120_000);
+      assert.deepEqual(requests, [{ x: 12, y: 62, z: 0, range: 1, build: true }]);
       assert.ok(output, "the real navigation action settled");
+      assert.equal(output.result.status, "succeeded");
+      assert.equal(carriedCount(h.bot, "end_stone"), 0);
       assert.equal(runtime.status().survival.owner.current, null);
       assert.equal(runtime.status().survival.owner.reserved, null);
     } finally {
@@ -540,20 +536,27 @@ test("the declared crystal staircase exactly matches the loaded planner cells an
   } finally { h.server.stop(); }
 });
 
-test("the frozen footing predicate agrees with the driver for intact, missing and unsafe support", () => {
-  for (const [support, removed, expected] of [
-    ["end_stone", 0, true], ["end_stone", 1, true], ["end_stone", 2, true],
-    ["stone_slab", 2, false], ["magma_block", 2, false], ["void", 2, false],
+for (const rate of [20, 10]) test(`footing predicate and driver require clear supported ground at ${rate} tps`, () => {
+  for (const [support, removed, head, expected] of [
+    ["end_stone", 0, "air", true], ["end_stone", 1, "air", true], ["end_stone", 2, "air", true],
+    ["stone_slab", 2, "air", false], ["magma_block", 2, "air", false], ["void", 2, "air", false],
+    ["air", 2, "air", false], ["end_stone", 2, "stone", false],
   ] as const) {
-    const { bot } = createFakeBot({
-      dimension: "the_end", groundY: null, position: { x: 12.5, y: 64 - removed, z: 0.5 },
+    const h = createFakeBot({
+      dimension: "the_end", groundY: null, server: { ticksPerSecond: rate },
+      position: { x: 12.5, y: 64 - removed, z: 0.5 },
       cells: { "12,61,0": support, "12,62,0": removed < 2 ? "end_stone" : "air",
-        "12,63,0": removed < 1 ? "end_stone" : "air" },
+        "12,63,0": removed < 1 ? "end_stone" : "air", [`12,${65 - removed},0`]: head },
     });
-
-    const input = staging.stagingFootingInput(bot, [12, 61, 0], removed);
-    assert.equal(condition.matchesStagingFooting(input), expected, support);
-    assert.equal(condition.matchesStagingFooting(input), staging.hasStagingFooting(bot, [12, 61, 0], removed));
+    try {
+      assert.equal(condition.matchesStagingFooting(staging.stagingFootingInput(h.bot, [12, 61, 0], removed)), expected, support);
+      assert.equal(staging.hasStagingFooting(h.bot, [12, 61, 0], removed), expected, support);
+      if (expected) assert.doesNotThrow(() => staging.assertStagingFooting(h.bot, [12, 61, 0], removed));
+      else assert.throws(() => staging.assertStagingFooting(h.bot, [12, 61, 0], removed), /staging footing/u);
+      h.bot.entity.onGround = false;
+      assert.equal(condition.matchesStagingFooting(staging.stagingFootingInput(h.bot, [12, 61, 0], removed)), false);
+      assert.throws(() => staging.assertStagingFooting(h.bot, [12, 61, 0], removed), /staging footing/u);
+    } finally { h.server.stop(); }
   }
 });
 

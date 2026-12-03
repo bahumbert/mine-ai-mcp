@@ -34,14 +34,33 @@ const action = defineAction({
   parse: () => ({}), formatResult: () => "done", execute: async () => ({ status: "succeeded" as const }),
 });
 
-test("the staging seam preserves the original target and navigation options", async () => {
+for (const floor of [63, 62, 61, 48]) test(`staging observes support at y${floor} without spending a block`, async () => {
+  const h = createFakeBot({ dimension: "the_end", groundY: null,
+    position: { x: 12.5, y: floor + 1, z: 0.5 }, cells: { [`12,${floor},0`]: "end_stone" } });
   const calls: { name: string; input: unknown }[] = [];
   const call: ScenarioContext["call"] = async (name, input) => {
     calls.push({ name, input });
     return { action: name, durationMs: 0, result: { status: "succeeded" }, summary: "done" };
   };
-  await driver.returnToStaging(call, new Vec3(12, 64, 0));
-  assert.deepEqual(calls, [{ name: "navigate", input: { x: 12, y: 64, z: 0, range: 1, build: true } }]);
+  try {
+    await driver.returnToStaging(call, new Vec3(12, 64, 0), h.bot);
+    assert.deepEqual(calls, [{ name: "navigate", input: { x: 12, y: floor + 1, z: 0, range: 1, build: true } }]);
+  } finally { h.server.stop(); }
+});
+
+for (const [label, cells] of Object.entries<Record<string, string>>({
+  unloaded: {}, unknown: { "12,63,0": "void" }, absent: {}, magma: { "12,63,0": "magma_block" },
+  slab: { "12,63,0": "stone_slab" }, stairs: { "12,63,0": "stone_stairs" },
+  water: { "12,63,0": "water" }, head: { "12,63,0": "end_stone", "12,65,0": "stone" },
+  feet: { "12,63,0": "end_stone", "12,64,0": "stone" },
+})) test(`staging refuses ${label} with zero navigation`, async () => {
+  const h = createFakeBot({ dimension: "the_end", groundY: null, position: { x: 12.5, y: 64, z: 0.5 }, cells,
+    ...(label === "unloaded" ? { loadedColumns: [] } : {}) });
+  let calls = 0;
+  try {
+    await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, 64, 0), h.bot), /supported staging/u);
+    assert.equal(calls, 0);
+  } finally { h.server.stop(); }
 });
 
 for (const rate of [20, 10]) for (const caller of ["first-entry", "fixture"] as const) {

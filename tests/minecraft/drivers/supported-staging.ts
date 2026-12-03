@@ -10,6 +10,7 @@ import { arenaPoint } from "../arena/params.ts";
 import type { ScenarioCall, ScenarioContext, ScenarioRun } from "../scenario.ts";
 import { confirmsCollection, matchesStagingFooting, stagingFootingQuery, type StagingFooting } from "./supported-staging-condition.ts";
 import { observeResidual } from "./residual-observation.ts";
+import { installResidualInput } from "./residual-input.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
 /** Translate the fixture's recorded column and its separately declared crystal. */
@@ -194,6 +195,7 @@ export const run: ScenarioRun = async context => {
   if (!fixture.staircase || !fixture.loadout) throw new Error("Supported staging requires the frozen plan and recorded loadout");
   const artifacts = process.env.MINE_LABS_ARTIFACTS_DIR, manifestDigest = process.env.MINE_AI_RESIDUAL_MANIFEST_DIGEST;
   if (!artifacts || !manifestDigest || !context.scenario.name) throw new Error("Supported staging requires residual artifacts and manifest");
+  installResidualInput(context, artifacts);
   const stop = new AbortController(), signal = AbortSignal.any([context.signal, stop.signal]);
   const death = () => stop.abort(new Error("Actor died during supported staging"));
   const end = (reason: string) => stop.abort(new Error(`Supported staging transport ended: ${reason}`));
@@ -215,7 +217,7 @@ export const run: ScenarioRun = async context => {
         const answer = await callForeground(observer.context, context, signal, action, input);
         navigation.push(answer);
         return answer;
-      }, original);
+      }, original, bot);
       const result = navigation[0];
       if (!result || result.result.status !== "succeeded")
         return { status: "failed", detail: `Staging return: ${JSON.stringify(result?.result)}` };

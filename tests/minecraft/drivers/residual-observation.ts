@@ -125,9 +125,11 @@ function listenRaw(capture: ResidualCapture, bot: Bot): void {
     capture.raw.push(() => emitter.off(event, listener));
     capture.coverage.push(() => assert.ok(emitter.listeners(event).includes(listener), `residual listener lost: ${event}`));
   };
-  const incoming = capture.guard((data: object, meta: { name: string }) => {
-    if (seen.has(data)) return;
-    seen.add(data);
+  const incoming = capture.guard((data: unknown, meta: { name: string }) => {
+    if (data !== null && typeof data === "object") {
+      if (seen.has(data)) return;
+      seen.add(data);
+    }
     counts.packet++;
     capture.emit("packet", { name: meta.name, value: data });
   });

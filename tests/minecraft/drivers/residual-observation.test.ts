@@ -6,6 +6,7 @@ import { mkdtempDisposable } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { scenarioSchema } from "mine-labs";
+import { createDeserializer, createSerializer, states } from "minecraft-protocol";
 import { createTerminalEvidence } from "../../../node_modules/mine-labs/src/trial/terminal-evidence.ts";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
 import type { SurvivalReceipt } from "../../../src/survival/evidence/contract.ts";
@@ -81,6 +82,17 @@ for (const rate of [20, 10]) test(`native packets remain distinct from predictio
   await using f = await fixture(rate); const observer = observeResidual(f.context, f.options);
   f.harness.bot.emit("blockUpdate", null, f.harness.world.blockAt(f.harness.bot.entity.position)!);
   assert.equal(f.rows().filter(row => row.kind === "packet").length, 0);
+  const serializer = createSerializer({ state: states.PLAY, isServer: true, version: "1.21.4", customPackets: {} });
+  const parser = createDeserializer({ state: states.PLAY, isServer: false, version: "1.21.4", customPackets: {} });
+  const decoded = parser.parsePacketBuffer(serializer.createPacketBuffer({ name: "bundle_delimiter", params: {} })).data;
+  serializer.destroy(); parser.destroy();
+  assert.equal(decoded.name, "bundle_delimiter");
+  assert.equal(decoded.params, undefined, "the real1.21.4 protocol decodes a void packet");
+  // minecraft-protocol/client.js:84,90-92 emits the decoded params, including void, on the raw packet event.
+  for (const data of [decoded.params, decoded.params, null, 0, false])
+    f.harness.bot._client.emit("packet", data, { name: decoded.name });
+  assert.deepEqual(f.errors, [], "legitimate primitive packet data must not stop capture");
+  assert.equal(f.rows().filter(row => row.kind === "packet" && row.data.name === "bundle_delimiter").length, 5);
   await observer.context.call("navigate", { target: [1, 64, 0] });
   observer.runtimeEnded(); observer.runtimeEnded();
   // minecraft-protocol client.js:84 emits packet before named dispatch; fake's named dispatch is a separate measured seam.
@@ -236,6 +248,8 @@ test("offline verifier names the guard that refuses each shortened, edited, unjo
   const frozen: readonly [string, RegExp][] = [
     [`import "vec3";\n${honest}`, /external dependency/u], [`import "./other.mjs";\n${honest}`, /unfrozen dependency/u],
     [`eval("1");\n${honest}`, /dynamic source dependency/u], [judged("{ exercised: false, condition: true, success: true }"), /success without exercise/u],
+    [`const name="node:fs"; export function unused(){ return import /*comment*/ (name); }\n${honest}`, /dynamic source dependency/u],
+    [`const name="node:fs"; export function unused(){ return (require) /*comment*/ (name); }\n${honest}`, /dynamic source dependency/u],
     [judged("{ exercised, condition: false, success: true }"), /success without exercise/u],
   ];
   for (const [source, expected] of frozen) {
