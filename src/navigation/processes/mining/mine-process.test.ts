@@ -16,6 +16,7 @@ import { WORKING_OFFSETS } from "./drowned-target.js";
 import { DROP_PICKUP_TIMEOUT_MS } from "./mine-drops.js";
 import { mine, type MineRequest, type MineScan, type MineTarget } from "./mine-process.js";
 import { MineTargeting } from "./mine-targeting.js";
+import { scanMineTargets } from "./mine-target-scan.js";
 import { standsOnBlock } from "./target-safety.js";
 
 const goalTestWorld = new GoalTestWorld();
@@ -239,6 +240,61 @@ test("a non-exploratory run with nothing matching in range stops", async () => {
   assert.deepEqual(result.broken, []);
 });
 
+test("an intact extra whose eligibility is revoked is never credited as broken", () => {
+  using scene = mineScene({ blocks: [new Vec3(2, 64, 0)], solids: [new Vec3(4, 64, 0)] });
+  let eligible = true;
+  const broken: string[] = [];
+  const targeting = new MineTargeting(scene.bot, request(scene, {
+    matches: (block) => block.name === "stone" || eligible && block.name === "dirt",
+    matchesTracked: (block, before) => block.name === "stone" || block.type === before?.type,
+    additionalTargets: () => eligible ? [new Vec3(4, 64, 0)] : [],
+    targetCost: { beginScan() {}, cost: (position) => position.x === 2 ? 64 : 0 },
+    onBroken: (position) => broken.push(`${position.x},${position.y},${position.z}`),
+  }));
+  assert.deepEqual(targeting.targets().map((target) => target.position.x), [4]);
+  eligible = false;
+  assert.deepEqual(targeting.refresh().map((target) => target.position.x), [2]);
+  assert.equal(scene.bot.blockAt(new Vec3(4, 64, 0))?.name, "dirt");
+  assert.deepEqual(targeting.broken, []);
+  assert.deepEqual(broken, []);
+  assert.equal(targeting.anticipatingDrop, false, "deselection anticipates no gain");
+});
+
+test("an extra's actual swing and removal is credited once and the next request has no extras", async () => {
+  for (const [rate, stopped] of [[20, false], [10, false], [20, true]] as const) {
+    using scene = mineScene({ blocks: [new Vec3(2, 64, 0)], solids: [new Vec3(1, 64, 0)] });
+    scene.server.setTickRate(rate);
+    if (stopped) scene.server.stop();
+    let eligible = true;
+    const broken: string[] = [];
+    let swings = 0;
+    const result = await runMine(scene, {
+      matches: (block) => block.name === "stone" || eligible && block.name === "dirt",
+      canMine: () => ({ kind: "mineable", routeMayBreak: false }),
+      matchesTracked: (block, before) => block.name === "stone" || block.type === before?.type,
+      additionalTargets: () => eligible ? [new Vec3(1, 64, 0)] : [],
+      targetCost: { beginScan() {}, cost: (position) => position.x === 2 ? 64 : 0 },
+      onBroken: (position) => broken.push(`${position.x},${position.y},${position.z}`),
+      isSatisfied: () => broken.length === 1,
+      breakInPlace: async ({ position }) => {
+        assert.equal(position.x, 1);
+        swings += 1;
+        scene.world.setCell(new Vec3(1, 64, 0), "air");
+        eligible = false;
+        return { status: "broken" };
+      },
+      route: noRouteNeeded,
+    });
+    assert.equal(result.status, "satisfied");
+    assert.equal(swings, 1);
+    assert.deepEqual(result.broken, [new Vec3(1, 64, 0)]);
+    assert.deepEqual(broken, ["1,64,0"]);
+    const next = new MineTargeting(scene.bot, request(scene));
+    assert.deepEqual(next.targets().map((target) => target.position.x), [2]);
+    assert.deepEqual(next.broken, []);
+  }
+});
+
 test("no targetCost keeps today's order and cut", async () => {
   const blocks = Array.from({ length: 70 }, (_, index) => new Vec3(index + 5, 64, 0));
   using scene = mineScene({ blocks });
@@ -253,6 +309,53 @@ test("no targetCost keeps today's order and cut", async () => {
     },
   });
   assert.deepEqual(offered, Array.from({ length: 64 }, (_, index) => index + 5));
+});
+
+test("disabled target cost retains the legacy block and drop order and scan limits", () => {
+  const blocks = Array.from({ length: 300 }, (_, index) => new Vec3(index + 5, 64, 0));
+  using scene = mineScene({ blocks, drops: [new Vec3(10, 64, 1), new Vec3(100, 64, 0)] });
+  let enabledCalls = 0;
+  let begun = false;
+  const scan = scanMineTargets(scene.bot, request(scene, {
+    targetCost: {
+      beginScan: () => { begun = true; },
+      enabled: () => { assert.equal(begun, true); enabledCalls += 1; return false; },
+      cost: () => { throw new Error("disabled cost called"); },
+    },
+  }), { blockCells: new Set(), blockStances: new Map(), stanceRefusals: new Map(), dropEntities: new Set() });
+  assert.equal(enabledCalls, 1);
+  assert.equal(scan.candidates.length, 64);
+  assert.deepEqual(scan.passedOver, []);
+  assert.deepEqual(scan.targets.map((target) => [target.kind, target.position.x]), [
+    ...Array.from({ length: 6 }, (_, index) => ["block", index + 5]),
+    ["drop", 10],
+    ...Array.from({ length: 57 }, (_, index) => ["block", index + 11]),
+  ]);
+});
+
+test("cost activation is refreshed after beginScan on each actual scan", () => {
+  const blocks = Array.from({ length: 1030 }, (_, index) => new Vec3(index + 5, 64, 0));
+  using scene = mineScene({ blocks });
+  let active = false;
+  let begins = 0;
+  let costs = 0;
+  const scans: MineScan[] = [];
+  const targeting = new MineTargeting(scene.bot, request(scene, {
+    targetCost: {
+      beginScan: () => { begins += 1; active = begins === 1; },
+      enabled: () => active,
+      cost: () => { costs += 1; return 0; },
+    },
+    onScan: (scan) => { scans.push(scan); },
+  }));
+  targeting.refresh();
+  assert.equal(scans[0]?.candidates.length, 1024);
+  assert.equal(costs, 1024);
+  targeting.refresh();
+  assert.equal(begins, 2);
+  assert.equal(scans[1]?.candidates.length, 64);
+  assert.equal(scans[1]?.passedOver.length, 0);
+  assert.equal(costs, 1024);
 });
 
 test("targetCost reorders blocks, never drops", async () => {
@@ -315,22 +418,25 @@ test("with a cost the scan looks past the 64 nearest and passedOver is the run's
   assert.deepEqual(result.passedOverNearest, { x: 5, y: 64, z: 0, distance: Math.sqrt(30.75) });
 });
 
-test("the under-water rejection count covers the widened scan", async () => {
+test("the under-water rejection count respects enabled and disabled scan limits", async () => {
   const blocks = Array.from({ length: 1030 }, (_, index) => new Vec3(index + 5, 64, 0));
-  using scene = mineScene({ blocks });
-  let inspected = false;
-  const result = await runMine(scene, {
-    targetCost: { beginScan() {}, cost: () => 0 },
-    canMine: () => ({ kind: "prohibited", reason: "in water: no dry ground", underWater: true }),
-    onScan: (scan) => {
-      inspected = true;
-      assert.equal(scan.underWaterRejections, 1024);
-      assert.deepEqual(scan.candidates, []);
-    },
-    route: noRouteNeeded,
-  });
-  assert.equal(inspected, true);
-  assert.equal(result.underWater, true);
+  for (const enabled of [true, false]) {
+    using scene = mineScene({ blocks });
+    let inspected = false;
+    const result = await runMine(scene, {
+      targetCost: { beginScan() {}, ...(enabled ? {} : { enabled: () => false }),
+        cost: () => { if (!enabled) throw new Error("disabled cost called"); return 0; } },
+      canMine: () => ({ kind: "prohibited", reason: "in water: no dry ground", underWater: true }),
+      onScan: (scan) => {
+        inspected = true;
+        assert.equal(scan.underWaterRejections, enabled ? 1024 : 256);
+        assert.deepEqual(scan.candidates, []);
+      },
+      route: noRouteNeeded,
+    });
+    assert.equal(inspected, true);
+    assert.equal(result.underWater, true);
+  }
 });
 
 test("a drained target excludes wet stances with and without weighing, preserving weighed identity and metadata", async () => {

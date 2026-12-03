@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { listenersAddedSince } from "../../test-support/fake-bot/listener-counts.js";
+import { Vec3 } from "vec3";
+import { fireAt } from "./body.js";
 import { burnLeft, recordFireContact, releaseBurnObservation } from "./burn.js";
 import { readFireDanger } from "./fire-danger.js";
 
@@ -180,4 +182,12 @@ test("releasing burn observation detaches once, forgets lava and rearms for a la
     bot.emit("death");
     releaseBurnObservation(bot);
   }
+});
+
+test("fireAt is true on fire and soul fire, false on a campfire and on an unloaded cell (1.21.4)", () => {
+  const { bot } = createFakeBot({ cells: { "0,64,0": "fire", "1,64,0": "soul_fire", "2,64,0": "campfire" } });
+  assert.equal(fireAt(bot, new Vec3(0, 64, 0)), true);
+  assert.equal(fireAt(bot, new Vec3(1, 64, 0)), true);
+  assert.equal(fireAt(bot, new Vec3(2, 64, 0)), false, "campfire is not in the 1.21.4 fire tag");
+  assert.equal(fireAt(bot, new Vec3(1000, 64, 1000)), false, "a cell in an unloaded chunk is not fire");
 });

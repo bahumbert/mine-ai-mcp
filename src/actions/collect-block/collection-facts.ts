@@ -1,5 +1,5 @@
 /** Collect-specific interpretations over Mineflayer's versioned facts. */
-import { blockDropsData, likeliestOrdinaryDrop, sourcesOf } from "../../world/block-drops.js";
+import { blockDropsData, likeliestOrdinaryDrop, ordinaryDrops, sourcesOf } from "../../world/block-drops.js";
 import { tagNamesOf, tagsOf } from "../../world/block-tags.js";
 import { enchantmentsOf } from "../../world/enchantments.js";
 import { similarNames } from "../../world/similar-names.js";
@@ -94,6 +94,12 @@ export function expectedDropName(bot: Bot, blockName: string): string {
   const firstDrop = bot.registry.blocksByName[blockName]?.drops?.[0];
   const itemId = registryDropId(firstDrop);
   return (itemId === null ? null : bot.registry.items[itemId]?.name) ?? blockName;
+}
+
+/** Loaded block kinds whose ordinary loot includes one of these items; silk-only loot cannot add a source. */
+export function blocksDropping(bot: Bot, items: ReadonlySet<string>): readonly string[] {
+  if (items.size === 0) return [];
+  return Object.keys(bot.registry.blocksByName).filter((name) => ordinaryDrops(name, bot.version).some((drop) => items.has(drop.item)));
 }
 
 export function inventoryCounts(bot: Bot): Record<string, number> {

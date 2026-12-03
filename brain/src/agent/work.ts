@@ -1,6 +1,7 @@
 // One objective on the agent's stack (Work), the step decision and run it is worked with, and the kinds of work that end an objective.
 import type { Step } from "../actions.ts";
 import type { Activity, ActionTime, ActivityPhase } from "../activities.ts";
+import type { StepCaves } from "../cave-evidence.ts";
 import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -14,6 +15,8 @@ export interface SituationState {
   readonly order: Work | null;
   /** Whether the model was told this situation's latest decision (a decision per situation, not per poll). */
   told: boolean;
+  /** Bedtime's exact life/order guard, checked with the final fresh status before skill dispatch. */
+  canStart?: (snapshot: BotSnapshot | null, dispatch?: boolean) => boolean;
 }
 
 /** One objective on the stack and what was done for it. */
@@ -28,7 +31,7 @@ export interface Work {
   /** Aborts the step running now: the objective is set aside or stopped, the agent goes on. */
   step: AbortController | null;
   /** The step running now and its controller, for the monitor and the situation events (null when none runs). */
-  running: { readonly step: Step; readonly controller: AbortController } | null;
+  running: { readonly step: Step; readonly controller: AbortController; requestShelterExit?: (requested: boolean) => void; shelterBegunByDay?: boolean } | null;
   /** A situation's state, or null for an objective the character or a player took on. */
   situation: SituationState | null;
   /** The step a situation chose already, run next without a model call (its decision was made when it was raised). */
@@ -52,7 +55,8 @@ export interface Work {
   readonly toolsLost: Set<string>;
   /**
    * What its time counts for: the objective's purpose, until one of its steps builds, improves a house or farms; from
-   * then on that (run 11, 2026-10-14: houses were labelled crafting, mining or woodcutting by the goal tier).
+   * then on that, except that a caring build keeps caring (run 11, 2026-10-14: houses were labelled crafting, mining or
+   * woodcutting by the goal tier).
    */
   purpose: Activity | null;
 }
@@ -62,6 +66,8 @@ export type StepDecision = Extract<WorkDecision, { readonly kind: "step" }>;
 
 /** What a step run left, before it is recorded: its result, when it started, the runtime actions and phases it went through. */
 export interface StepRun {
+  /** Sealed collect receipts for this step; absent when no exact evidence reached the brain. */
+  readonly caves?: StepCaves;
   readonly after: BotSnapshot | null;
   readonly label: string;
   readonly result: SkillResult;

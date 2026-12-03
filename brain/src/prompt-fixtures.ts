@@ -1,13 +1,34 @@
 // Test inputs of the brain's prompts at measured sizes: the median fixtures (golden texts) and the worst case per tier.
 import { SKILL_NAMES } from "./actions.ts";
+import { caringHints, caringNeeds } from "./caring.ts";
 import { situationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
+import type { CombatStanceView } from "./combat-stances.ts";
+import { summariseFights, type FightRecord } from "./fight-record.ts";
 import type { ChatLine, ChatInput, EarlierFailure, GoalInput, KnownPlace, NarrateInput, Objective, StepRecord, WorkInput } from "./mind.ts";
 import { findOpportunities, type Opportunity } from "./opportunities.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
 import type { BotSnapshot, ProtectedArea } from "./runtime-client.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
+
+/**
+ * The stance of the worst cases (spec D3, D5-D7): a 24-character name and a 120-character refusal; eight fights of
+ * eight distinct 24-character stances, each fight losing the most health a fight can (20 to 0), through `summariseFights`.
+ * `unknownLast` gives the oldest fight a revision the lookup does not know: the variant that reads "other stance".
+ */
+export function stanceWorst(unknownLast = false): CombatStanceView {
+  const stances: Record<string, string> = Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`rev-${index}`, filler(24, `stance-${index}`)]));
+  const records = Array.from({ length: 8 }, (_, index): FightRecord => ({
+    at: "2026-11-27T10:00:00Z", response: "fight", outcome: index === 0 ? "bot_died" : "target_died", threats: ["zombie"],
+    healthBefore: 20, healthAfter: 0, policyRevision: unknownLast && index === 7 ? "unknown" : `rev-${index}`, killedTargetIds: [],
+  }));
+  return {
+    name: filler(24, "stance-0"), inForce: false, refused: filler(120, "refusal"),
+    configured: { engagement: "defend_only", engage_min_health: 16, critical_health: 12, recover_to_health: 20, prefer_ranged: true },
+    fights: summariseFights(records, (revision) => stances[revision] ?? null),
+  };
+}
 
 /**
  * Inputs of the brain's prompts at the sizes the runs measured (spec 2026-11-06-p4-02a-prompt-budget, "Measured" and D5),
@@ -146,11 +167,14 @@ export function farmPromptFacts() {
   // A fixture's known 6 near-minutes of 30; production samples are covered by agent-memory.test.ts.
   const nearMinutes = () => ({ near: 6, unknown: 0, since: 30 });
   memory.nearMinutes = nearMinutes;
-  const opportunities = findOpportunities({
+  const facts = {
     now: Date.parse(now), snapshot: { ...runtime.snapshot, inventory: ["iron_sword", "iron_pickaxe", "iron_axe"].map((name) => ({ name, count: 1 })), foods: [{ name: "bread", count: 8, points: 5, saturation: 6 }] },
-    farms: memory.farms, nearMinutes, unfinished: { kind: "small medieval house", site: { door: { x: 5, y: 64, z: 5 }, facing: "north" }, part: 1 }, ownHome: false,
+    farms: memory.farms, nearMinutes, unfinished: { kind: "small medieval house", site: { door: { x: 5, y: 64, z: 5 }, facing: "north" as const }, part: 1 }, ownHome: false,
     houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null,
-  }, ["farming"]);
+  };
+  const families = ["sword", "pickaxe", "axe"];
+  const snapshot = { ...facts.snapshot, inventory: facts.snapshot.inventory.map((stack, index) => ({ ...stack, families: [families[index]!] })) };
+  const opportunities = findOpportunities({ ...facts, snapshot }, ["farming"], caringNeeds({ snapshot, ownHome: false, unfinished: true, smallHouse: [], carriedBlocks: [], ranged: null }, 1));
   return { places: memory.knownPlaces(), opportunities };
 }
 
@@ -177,6 +201,8 @@ function crowdedSnapshotAndAreas() {
       worn: ["head", "torso", "legs", "feet"].map((slot, index) => ({ slot, item: item(index) })),
       carried: Array.from({ length: 12 }, (_, index) => ({ item: item(index), count: 2 })),
     },
+    gearBetter: ["head", "torso", "legs", "feet", "off-hand"].map((slot, index) => ({ slot: slot as "head" | "torso" | "legs" | "feet" | "off-hand", item: item(index), sourceSlot: index })),
+    gearCraftable: (["head", "torso", "legs", "feet", "off-hand", "hand"] as const).map((slot, index) => ({ slot, item: item(index), table: true })),
     combat: { melee: item(0), bow: item(1), arrows: 128, shield: item(2) },
     clock: { phase: "day", minutesUntilChange: 4.2 },
     light: { sky: 0, block: 0, openSkyAbove: 85 },
@@ -193,7 +219,7 @@ function crowdedSnapshotAndAreas() {
  * a 16-character name, that the running step works on (the order is on top, so the carry-on option names it and the
  * requester hears the answer).
  */
-export function situationWorst(): NonNullable<WorkInput["situation"]> {
+export function situationWorst(combatStance?: CombatStanceView): NonNullable<WorkInput["situation"]> {
   const order: Objective = { text: `bring "the iron", the coal and the bread to the farm, ${filler(280, "order")}`, requester: "Requester".padEnd(16, "x"), purpose: null };
   const home: KnownPlace = { name: filler(40, "home"), detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 400, y: 64, z: 0 }, facing: "north", materials: {} } };
   // The longest gear of spec D5: melee, bow and shield ids of 30 characters; exposure 1 gives the longest risk suffix (100%).
@@ -202,7 +228,7 @@ export function situationWorst(): NonNullable<WorkInput["situation"]> {
   const info: SituationInfo = { kind: "respawn", cause: "It is night (day comes in 7.9 min). You died 1 min ago at -645 53 -27 (Zombie) and respawned at 912 64 0", raisedAt: 0 };
   const view = situationView({
     info, snapshot, places: [home], objective: order, pushed: false, skills: SKILL_NAMES, boldness: "bold", ordinary: order,
-    deaths: { total: 2, atNight: 1 }, night: true, timeOfDay: 12_100,
+    deaths: { total: 2, atNight: 1 }, night: true, timeOfDay: 12_100, combatStance,
   });
   return { info, view, objective: order, running: "get_items", deciding: true };
 }
@@ -222,14 +248,48 @@ export function workWorst(): WorkInput {
   };
 }
 
-/** The goal tier's worst case: 5 lately lines of 560 characters, 4 real farm hints plus a house and bed. */
+/** Synthetic envelope: home, armour and craftable hints from different snapshots, plus four activity hints. */
 export function goalWorst(): GoalInput {
+  const home = caringNeeds({
+    snapshot: goalP50().snapshot, ownHome: false, unfinished: false, ranged: null,
+    smallHouse: (["foundation", "floor", "wall", "roof"] as const).map((role) => ({ role, count: 999 })),
+    carriedBlocks: Array.from({ length: 5 }, (_, index) => ({ name: filler(24, `block${index}`), count: 999 })),
+  }, 2);
+  // The gear hints at their worst: four better worn-slot entries and six craftable entries, two of them needing a table.
+  // The names are fillers of a real item name's length (16 characters), not game names: the length is what the ledger measures.
+  const gearName = (seed: string) => filler(16, seed).replaceAll(" ", "_");
+  const gearSnapshot = {
+    ...goalP50().snapshot,
+    gearBetter: [
+      { slot: "head" as const, item: gearName("better0"), sourceSlot: 3 },
+      { slot: "torso" as const, item: gearName("better1"), sourceSlot: 4 },
+      { slot: "legs" as const, item: gearName("better2"), sourceSlot: 5 },
+      { slot: "feet" as const, item: gearName("better3"), sourceSlot: 6 },
+    ],
+    gearCraftable: [
+      { slot: "head" as const, item: gearName("craft0"), table: false },
+      { slot: "torso" as const, item: gearName("craft1"), table: false },
+      { slot: "legs" as const, item: gearName("craft2"), table: false },
+      { slot: "feet" as const, item: gearName("craft3"), table: false },
+      { slot: "head" as const, item: gearName("craft4"), table: true },
+      { slot: "torso" as const, item: gearName("craft5"), table: true },
+    ],
+  };
+  const gear = caringNeeds({ snapshot: gearSnapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [] }, 1);
+  const armour = gear.find((need) => need.kind === "armour_unworn")!;
+  const craftable = gear.find((need) => need.kind === "gear_craftable")!;
   return {
     ...goalP50(),
     persona: bigPersona(),
     ...crowdedSnapshotAndAreas(),
     lately: Array.from({ length: 5 }, (_, index) => filler(560, `lately${index + 1}`)),
-    opportunities: farmPromptFacts().opportunities,
+    opportunities: [
+      ...caringHints(home.filter((need) => need.kind === "home" || need.kind === "bed")),
+      { activities: ["caring"], pressing: true, text: armour.text },
+      { activities: ["caring"], pressing: true, text: craftable.text },
+      ...Array.from({ length: 4 }, (_, index) => ({ activities: ["farming" as const], text: filler(230, `farm${index}`) })),
+    ],
+    basics: ["a weapon", "tools", "food"],
   };
 }
 

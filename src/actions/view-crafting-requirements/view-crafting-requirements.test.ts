@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Vec3 } from "vec3";
+import { seenInWorld } from "../../runtime/frontier.js";
 import { craftingBot, craftingRecipe } from "../../test-support/crafting.js";
-import { formatViewCraftingRequirementsResult, parseViewCraftingRequirementsRequest, viewCraftingRequirements } from "./index.js";
+import { createFakeClock, type FakeClock } from "../../test-support/fake-bot/index.js";
+import { watch } from "../../test-support/pending.js";
+import { createViewCraftingRequirementsAction, formatViewCraftingRequirementsResult, parseViewCraftingRequirementsRequest, viewCraftingRequirements, viewCraftingRequirementsResultSchema } from "./index.js";
 
 /**
  * Every requirements answer over the same planner, varying only what is carried
@@ -84,29 +88,24 @@ test("reports what a craft batch would need without crafting anything", async ()
   }
 });
 
-test("prefer names the wood to plan with when none is carried; the parsed request keeps it", async () => {
+test("with nothing carried, wood choices follow default, parsed preference or explored sources", async () => {
   const { bot } = craftingBot({}, true, [
     craftingRecipe("oak_planks", 4, { oak_log: 1 }),
     craftingRecipe("birch_planks", 4, { birch_log: 1 }),
     craftingRecipe("stick", 4, { oak_planks: 2 }),
     craftingRecipe("stick", 4, { birch_planks: 2 }),
   ]);
-  const ask = (prefer?: string[]) => viewCraftingRequirements(bot, parseViewCraftingRequirementsRequest({ items: [{ item_name: "stick", count: 4 }], ...(prefer && { prefer }) }), {});
-  assert.deepEqual((await ask()).requirements.plan?.requiredMaterials, [{ item: "oak_log", count: 1 }]);
-  assert.deepEqual((await ask(["birch_log"])).requirements.plan?.requiredMaterials, [{ item: "birch_log", count: 1 }]);
-  assert.deepEqual(parseViewCraftingRequirementsRequest({ items: [{ item_name: "stick", count: 1 }] }).prefer, []);
-});
-
-test("with nothing carried, the plan names the wood the explored world has", async () => {
-  const { bot } = craftingBot({}, true, [
-    craftingRecipe("oak_planks", 4, { oak_log: 1 }),
-    craftingRecipe("birch_planks", 4, { birch_log: 1 }),
-    craftingRecipe("stick", 4, { oak_planks: 2 }),
-    craftingRecipe("stick", 4, { birch_planks: 2 }),
-  ]);
-  const request = parseViewCraftingRequirementsRequest({ items: [{ item_name: "stick", count: 4 }] });
-  const seen = (item: string) => (item === "birch_log" ? 7 : 0);
-  assert.deepEqual((await viewCraftingRequirements(bot, request, {}, seen)).requirements.plan?.requiredMaterials, [{ item: "birch_log", count: 1 }]);
+  const seen = (item: string) => ({ count: item === "birch_log" ? 7 : 0, nearest: null });
+  for (const row of [
+    { name: "default", prefer: undefined, seen: undefined, expected: "oak_log" },
+    { name: "preference", prefer: ["birch_log"], seen: undefined, expected: "birch_log" },
+    { name: "explored source", prefer: undefined, seen, expected: "birch_log" },
+  ]) {
+    const request = parseViewCraftingRequirementsRequest({ items: [{ item_name: "stick", count: 4 }], ...(row.prefer && { prefer: row.prefer }) });
+    assert.deepEqual(request.prefer, row.prefer ?? [], row.name);
+    assert.deepEqual((await viewCraftingRequirements(bot, request, {}, row.seen)).requirements.plan?.requiredMaterials,
+      [{ item: row.expected, count: 1 }], row.name);
+  }
 });
 
 test("an unknown item that is a mob is answered with what the mob drops; other unknown names with closest ids", async () => {
@@ -114,4 +113,99 @@ test("an unknown item that is a mob is answered with what the mob drops; other u
   const result = await viewCraftingRequirements(bot, { items: [{ itemName: "cow", count: 1 }, { itemName: "sticks", count: 1 }] }, {});
   assert.equal(result.status, "failed");
   assert.match(result.error ?? "", /cow is a mob, not an item: it drops beef, leather \(get_items beef hunts it\), sticks \(closest: stick/u);
+});
+
+/** A surface respawn with no column; table recipes are inspected even without a table nearby. */
+function respawnPlanner(clock: FakeClock, ticksPerSecond = 20) {
+  const setup = craftingBot({}, false, [
+    craftingRecipe("furnace", 1, { cobbled_deepslate: 8 }, true),
+    craftingRecipe("furnace", 1, { cobblestone: 8 }, true),
+  ], { clock, groundY: null, loadedColumns: [], server: { startAge: 1_000, ticksPerSecond } });
+  setup.bot.entity.position = new Vec3(8, 70, 8);
+  const seen = seenInWorld(setup.bot, { chunksWithMaterial: () => 0 });
+  const action = createViewCraftingRequirementsAction(setup.bot, seen);
+  const ask = async (signal?: AbortSignal) => viewCraftingRequirementsResultSchema.parse(
+    await action.execute({ items: [{ itemName: "furnace", count: 1 }] }, { signal }),
+  );
+  return { ...setup, ask };
+}
+
+test("a plan asked before the bot's own column has blocks waits, then takes the stone", async () => {
+  for (const ticksPerSecond of [20, 10]) {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { bot, harness, ask } = respawnPlanner(clock, ticksPerSecond);
+    const pending = ask();
+    await clock.advance(1_000);
+    for (let x = 0; x < 16; x += 1) for (let z = 0; z < 16; z += 1) {
+      for (let y = 66; y < 70; y += 1) harness.world.setCell(new Vec3(x, y, z), "stone");
+      for (let y = -8; y < -4; y += 1) harness.world.setCell(new Vec3(x, y, z), "deepslate");
+    }
+    const result = await clock.settle(pending, 50);
+    assert.deepEqual(result.requirements.plan?.missingMaterials, [{ item: "cobblestone", count: 8 }]);
+    assert.equal(clock.now(), 1_050);
+    assert.equal(bot.time.age, ticksPerSecond === 20 ? 1_020 : 1_000);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  }
+});
+
+test("after a wait ran out, nearby questions skip it; moving farther waits again and readiness resets it", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, harness, ask } = respawnPlanner(clock);
+  await clock.settle(ask(), 4_000);
+  assert.equal(clock.now(), 4_000);
+  assert.equal(bot.time.age, 1_080);
+  bot.entity.position.x += 8;
+  await clock.settle(ask(), 0);
+  assert.equal(clock.now(), 4_000);
+  assert.equal(bot.time.age, 1_080);
+  bot.entity.position.x += 1;
+  const moved = ask();
+  const state = watch(moved);
+  await clock.advance(1_000);
+  assert.equal(state.over, false, "past eight blocks, a missing column gets a fresh wait");
+  harness.world.setCell(new Vec3(17, 69, 8), "stone");
+  assert.deepEqual((await clock.settle(moved, 50)).requirements.plan?.missingMaterials, [{ item: "cobblestone", count: 8 }]);
+  const age = bot.time.age;
+  await clock.settle(ask(), 0);
+  assert.equal(bot.time.age, age, "a ready column skips waiting");
+  harness.world.setCell(new Vec3(17, 69, 8), "air");
+  const reset = ask();
+  const resetState = watch(reset);
+  await clock.advance(50);
+  assert.equal(resetState.over, false, "observing readiness clears the expired position");
+  await clock.settle(reset, 4_000);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("no seen, no wait", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot } = craftingBot({}, false, [], { clock, groundY: null, loadedColumns: [], server: { startAge: 1_000 } });
+  const action = createViewCraftingRequirementsAction(bot);
+  await clock.settle(action.execute({ items: [{ itemName: "stick", count: 4 }] }, {}), 0);
+  assert.equal(clock.now(), 0);
+  assert.equal(bot.time.age, 1_000);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("cancelling a waiting plan preserves the reason and the next request can wait for blocks", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { harness, ask } = respawnPlanner(clock);
+  const stop = new AbortController();
+  const reason = new Error("planning cancelled");
+  const pending = ask(stop.signal);
+  const rejected = assert.rejects(pending, (error) => error === reason);
+  await clock.advance(1_000);
+  stop.abort(reason);
+  await clock.settle(rejected, 0);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+  const next = ask();
+  const state = watch(next);
+  await clock.advance(50);
+  assert.equal(state.over, false);
+  harness.world.setCell(new Vec3(8, 69, 8), "stone");
+  assert.deepEqual((await clock.settle(next, 50)).requirements.plan?.missingMaterials, [{ item: "cobblestone", count: 8 }]);
 });

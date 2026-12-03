@@ -1,28 +1,31 @@
 import { sleepMs } from "./wall-timers.ts";
 import { parseActivity } from "./activities.ts";
-import { activityChances, availableActivities, drawTwo } from "./activity-draw.ts";
 import { Body, HUMAN_TYPING, type TypingPace } from "./body.ts";
 import { ModelUnavailable } from "./chat-model.ts";
 import { Inbox, type Heard } from "./inbox.ts";
 import type { BrainEvent } from "./brain-log.ts";
+import { describeStep } from "./actions.ts";
+import { stancesOf, type CombatStanceView } from "./combat-stances.ts";
 import { MAX_ERROR_WAIT_MS, modelRetryDelay } from "./model-wait.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
 import { sameWords, type ChatLine, type Mind, type Objective, type WorkDecision } from "./mind.ts";
-import { personaSkills, type Persona } from "./persona.ts";
-import type { BotRuntime, BotSnapshot, PlayerMessage } from "./runtime-client.ts";
+import type { Persona } from "./persona.ts";
+import { readStartupFights, type BotRuntime, type BotSnapshot, type PlayerMessage } from "./runtime-client.ts";
+import { summariseFights } from "./fight-record.ts";
 import { TillFacts } from "./farming/site.ts";
 import { loopVerdict } from "./step-loop-rules.ts";
-import { lastOfPlay, minutesByActivity, minutesByPurpose } from "./time-spent.ts";
 import { WhoWasNamed } from "./who-was-named.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { decideChat, listensTo, type ChatRoutingHost } from "./agent/chat-routing.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
 import { GameFacts } from "./agent/game-facts.ts";
 import { AgentNarration } from "./agent/narration.ts";
-import { opportunitiesFor } from "./agent/house-opportunities.ts";
+import { pickOwnObjective, type OwnObjectiveHost } from "./agent/own-objective.ts";
 import { StepGuards } from "./agent/step-guards.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { SituationDecisions } from "./agent/situation-host.ts";
+import { StanceKeeper } from "./agent/stance-keeper.ts";
+import { keepAgentSettings } from "./agent/settings-keeper.ts";
 import { neededWork, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { newWork, stageWorkValidation, type Work } from "./agent/work.ts";
 
@@ -31,8 +34,6 @@ const DEFAULT_POLL_MS = 500;
 const STARTUP_RETRY_MS = 10_000;
 /** Chat lines kept as conversational context. */
 const HISTORY_LINES = 12;
-/** Chances of the likeliest activities kept in the brain log with each own objective. */
-const TOP_CHANCES = 5;
 /** Unusable model replies in a row before an objective is dropped. */
 const MAX_BAD_REPLIES = 2;
 /** Decisions in a row that a content check kept sending back (not a format failure: those are bad replies). */
@@ -94,10 +95,14 @@ export class Agent {
   private readonly chatHost: ChatRoutingHost;
   /** Runs the step the model chose and keeps what it did. */
   private readonly runner: StepRunner;
+  private readonly ownObjective: OwnObjectiveHost;
   /** The goal tier's pace. */
   private readonly guards: StepGuards;
   private readonly narration: AgentNarration;
   private readonly situations: SituationDecisions;
+  private readonly stanceKeeper: StanceKeeper;
+  private combatStance: CombatStanceView | undefined;
+  private stanceObservation = 0;
   private restUntil = 0;
   private wake: (() => void) | null = null;
   private runSignal: AbortSignal = new AbortController().signal;
@@ -111,8 +116,12 @@ export class Agent {
     this.body = new Body(options.runtime, options.log, options.typing ?? HUMAN_TYPING);
     this.facts = new GameFacts(options.runtime, options.log);
     this.memory = new AgentMemory(options, this.body);
+    this.stanceKeeper = new StanceKeeper({ runtime: options.runtime, stances: stancesOf(options.persona), log: options.log,
+      journal: (entry) => { options.journal?.(entry); if (entry.by === "model") void this.publishCombatStance(); },
+      note: async (name) => { this.memory.noteCombatStance(name); }, fights: () => summariseFights(options.runtime.recentFights(), (revision) => this.stanceKeeper.stanceAt(revision)),
+    }, options.persona.settings.combatStance);
     this.narration = new AgentNarration({ options, stack: this.stack, history: this.history, runSignal: () => this.runSignal, speak: (line, whisperTo) => this.speak(line, undefined, undefined, whisperTo) });
-    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), runSignal: () => this.runSignal, wake: () => this.wake?.(), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); } });
+    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), areas: () => this.memory.areas, runSignal: () => this.runSignal, wake: () => this.wake?.(), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot) });
     this.guards = new StepGuards({
       options,
       pollMs: options.pollMs ?? DEFAULT_POLL_MS,
@@ -134,6 +143,7 @@ export class Agent {
       modelFailed: (error) => this.modelFailed(error),
       resetModelFailures: () => { this.modelFailures = 0; },
       runSignal: () => this.runSignal,
+      combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot),
     };
     this.runner = new StepRunner({
       options,
@@ -148,7 +158,22 @@ export class Agent {
       runSignal: () => this.runSignal,
       neededWork: (work) => neededWork(this.stack, work),
       observe: (snapshot) => this.situations.observe(snapshot),
+      combatStance: this.stanceKeeper,
     });
+    this.ownObjective = {
+      options,
+      memory: this.memory,
+      facts: this.facts,
+      stack: this.stack,
+      guards: this.guards,
+      situations: this.situations,
+      runSignal: () => this.runSignal,
+      restUntil: () => this.restUntil,
+      lastFailed: () => this.lastFailed,
+      resetModelFailures: () => { this.modelFailures = 0; },
+      journalState: (step) => this.journalState(step),
+      keepSettings: (snapshot) => this.keepSettings(snapshot),
+    };
   }
 
   get activity(): string {
@@ -163,10 +188,11 @@ export class Agent {
     this.runSignal = signal;
     signal.addEventListener("abort", () => { this.situations.stopFor(null); this.wake?.(); }, { once: true });
     const { persona } = this.options;
-    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: persona.preferences ?? null });
+    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: persona.preferences ?? null, boldness: persona.boldness });
     // The runtime keeps chat from before this brain started; answering it now would be confusing.
-    await this.options.runtime.readMessages();
+    await readStartupFights(this.options.runtime, persona.username, this.options.log);
     await this.memory.recallMemory();
+    if (this.memory.combatStance !== null && !this.stanceKeeper.setStart(this.memory.combatStance)) this.options.log(`remembered combat stance ${JSON.stringify(this.memory.combatStance)} is not one of its stances; starts with ${this.stanceKeeper.chosen}`);
     await this.memory.rotateActivityNotes();
     await this.memory.recallAreas();
     // One failed read must not end the brain (live 2026-10-05: an unreadable modded item on the ground failed
@@ -175,7 +201,9 @@ export class Agent {
       try {
         const snapshot = await this.options.runtime.status();
         this.situations.observe(snapshot);
-        await this.keepSettings(snapshot);
+        const configured = await this.keepSettings(snapshot);
+        const stance = configured.combatStance!;
+        this.options.journal?.({ kind: "combat_stance", name: stance.name, by: "start", applied: stance.inForce, refused: stance.refused });
         break;
       } catch (error) {
         if (signal.aborted) return;
@@ -317,8 +345,8 @@ export class Agent {
 
   /** Puts something the character took on above what it was doing, which is set aside (its step stopped) and resumes later. */
   private take(objective: Objective, whisperTo: string | null = null): void {
-    const current = this.stack.at(-1);
-    current?.step?.abort();
+    this.situations.dropWaitingChoice("an order");
+    this.stack.at(-1)?.step?.abort();
     this.stack.push(newWork(objective, whisperTo));
     this.journalObjective("taken", objective);
     this.wake?.();
@@ -343,7 +371,7 @@ export class Agent {
       const work = this.stack.at(-1);
       try {
         if (work !== undefined) await this.advance(work);
-        else if (!(await this.pickOwnObjective())) await this.idle(this.options.pollMs ?? DEFAULT_POLL_MS);
+        else if (!(await pickOwnObjective(this.ownObjective))) await this.idle(this.options.pollMs ?? DEFAULT_POLL_MS);
         repeated = { error: "", count: 0 };
       } catch (error) {
         if (signal.aborted) break;
@@ -378,45 +406,6 @@ export class Agent {
     return modelRetryDelay(this.modelFailures, this.options.pollMs ?? DEFAULT_POLL_MS, this.options.random ?? Math.random);
   }
 
-  /** Asks the goal tier for the next objective of the character's own goal; false when there is none to pick now. */
-  private async pickOwnObjective(): Promise<boolean> {
-    await this.situations.settled();
-    if (this.runSignal.aborted || this.stack.length > 0) return true;
-    const { persona, mind, runtime, log } = this.options;
-    if (persona.goal === undefined || monotonicNow() < this.restUntil) return false;
-    if (!(await this.guards.waitForGoalBudget())) return true;
-    const snapshot = await runtime.status();
-    this.situations.observe(snapshot);
-    this.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow());
-    const hour = lastOfPlay(this.memory.times);
-    const time = minutesByActivity(hour);
-    // What it feels like doing now (spec 2026-10-09-activity-draw): two activities drawn by their chances, which count
-    // the hour's time spent *for* each, not the kind of work the body did.
-    const spent = new Map(minutesByPurpose(hour).map(({ activity, minutes }) => [activity, minutes]));
-    const chances = activityChances(availableActivities(personaSkills(persona), snapshot), persona.preferences, persona.settings.feelingMultipliers, (activity) => spent.get(activity) ?? 0);
-    const drawn = drawTwo(chances, this.options.random ?? Math.random);
-    const opportunities = await opportunitiesFor({ memory: this.memory, facts: this.facts, runtime, style: persona.style, log }, snapshot, drawn);
-    let chosen;
-    try {
-      chosen = await mind.chooseObjective({ persona, snapshot, places: this.memory.knownPlaces(), areas: [...this.memory.areas], lately: [...this.memory.lately], lastFailed: this.lastFailed, opportunities, time, drawn, chances }, this.runSignal);
-    } catch (error) {
-      await this.situations.settled();
-      if (this.runSignal.aborted || this.stack.length > 0) return true;
-      throw error;
-    }
-    await this.situations.settled();
-    if (this.runSignal.aborted || this.stack.length > 0) return true;
-    const { text, purpose } = chosen;
-    this.modelFailures = 0;
-    // An order that arrived while it was thinking comes first; its own idea is dropped, it will think again.
-    if (this.stack.length > 0 || monotonicNow() < this.restUntil) return true;
-    log(`own objective: ${JSON.stringify(text)}${purpose === null ? " (no kind of work named for it)" : ` (for ${purpose})`}`);
-    this.stack.push(newWork({ text, requester: null, purpose }));
-    this.options.journal?.({ kind: "objective", event: "own", text, requester: null, opportunities, time, purpose, drawn, chances: chances.slice(0, TOP_CHANCES) });
-    this.journalState(null);
-    return true;
-  }
-
   /** Takes one step towards `work`: one model call, then the chosen skill. */
   private async advance(work: Work): Promise<void> {
     await this.situations.settled();
@@ -424,11 +413,12 @@ export class Agent {
     const { persona, runtime } = this.options;
     if (work.situation === null && work.objective.requester === null && !(await this.guards.waitForGoalBudget())) return;
     if (this.stack.at(-1) !== work) return;
-    const snapshot = await runtime.status();
+    let snapshot = await runtime.status();
     this.situations.observe(snapshot);
     if (this.stack.at(-1) !== work) return;
     this.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow());
-    await this.keepSettings(snapshot);
+    snapshot = await this.keepSettings(snapshot);
+    if (this.runSignal.aborted || this.stack.at(-1) !== work) return;
     // A planned step (a situation's, decided when it was raised) runs without a model call, once.
     const decision = work.planned ?? (await this.decideStep(work, snapshot));
     await this.situations.settled();
@@ -455,7 +445,7 @@ export class Agent {
     const validation = stageWorkValidation(work);
     try {
       const paused = this.stack.slice(0, -1).map((below) => below.objective);
-      const decision = await mind.next({ persona, objective: work.objective, snapshot, places: this.memory.knownPlaces(), areas: [...this.memory.areas], steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.temporaryHouse() !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: this.situations.laterInput(work, snapshot) }, this.runSignal);
+      const decision = await mind.next({ persona, objective: work.objective, snapshot, combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.temporaryHouse() !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, this.runSignal);
       await this.situations.settled();
       if (this.runSignal.aborted || this.stack.at(-1) !== work) return null;
       validation.commit();
@@ -524,13 +514,27 @@ export class Agent {
 
   /**
    * Settings the runtime keeps (ADR-011: preferences are settings, not code paths). Checked from each snapshot because
-   * the runtime resets its survival policy on death and dimension change.
+   * navigation settings may reset on death; standing combat settings are repaired after a runtime restart.
    */
-  private async keepSettings(snapshot: BotSnapshot): Promise<void> {
-    const wanted = this.options.persona.settings.digStraightDown;
-    if (snapshot.policy === null || snapshot.policy.digStraightDown === wanted) return;
-    const applied = await this.options.runtime.setDigStraightDown(wanted, snapshot.policy.revision).catch(() => false);
-    this.options.log(`${wanted ? "may" : "never"} dig straight down: ${applied ? "set" : "not set yet"}`);
+  private async keepSettings(snapshot: BotSnapshot): Promise<BotSnapshot> {
+    const observation = ++this.stanceObservation;
+    const fresh = await keepAgentSettings(snapshot, { ...this.options, keeper: this.stanceKeeper });
+    if (observation === this.stanceObservation) {
+      this.combatStance = fresh.combatStance;
+      this.journalState(this.stack.at(-1)?.running ? describeStep(this.stack.at(-1)!.running!.step) : null);
+    }
+    return fresh;
+  }
+
+  /** A model choice can finish beside a running step; publish its fresh state without waiting for that step. */
+  private async publishCombatStance(): Promise<void> {
+    const observation = ++this.stanceObservation;
+    try {
+      const snapshot = await this.options.runtime.status();
+      if (observation !== this.stanceObservation) return;
+      this.combatStance = this.stanceKeeper.view(snapshot);
+      this.journalState(this.stack.at(-1)?.running ? describeStep(this.stack.at(-1)!.running!.step) : null);
+    } catch (error) { this.options.log(`combat stance state unreadable: ${String(error)}; refreshed before the next step`); }
   }
 
   private journalObjective(event: "taken" | "queued" | "own", objective: Objective): void {
@@ -540,7 +544,7 @@ export class Agent {
 
   /** The stack as it is now (top last) and the step running, for the monitor. */
   private journalState(step: string | null): void {
-    this.options.journal?.({ kind: "state", stack: this.stack.map(({ objective }) => ({ text: objective.text, requester: objective.requester })), step });
+    this.options.journal?.({ kind: "state", stack: this.stack.map(({ objective }) => ({ text: objective.text, requester: objective.requester })), step, ...(this.combatStance && { combatStance: { name: this.combatStance.name, inForce: this.combatStance.inForce, refused: this.combatStance.refused } }) });
   }
 
   /** "stop": everything on the stack ends, its own goal included. */

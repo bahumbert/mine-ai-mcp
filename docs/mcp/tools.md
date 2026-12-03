@@ -57,8 +57,10 @@ restores every default. `expected_revision` comes from `survivalPolicy` in any
 reply, and every edit carries a `reason` in the model's own words, kept beside
 the override and in the policy's history. Lifetimes are the connected
 `session`, the named active `encounter`, an `until` health or carried-item
-condition, or `for` a fixed duration. Death, dimension change and disconnect
-restore defaults; normal actions never touch overrides.
+condition, `for` a fixed duration, or `standing`. Standing overrides survive
+death and dimension changes until the model changes, clears or resets them,
+or the bot disconnects. Death and dimension change clear every other lifetime
+and end the encounter; normal actions never touch overrides.
 
 Changing policy awaits affected physical cleanup. Prohibiting hiding releases
 its hold but leaves the shelter in place. Other permitted defence can continue;
@@ -76,6 +78,17 @@ defends in reach. Explosive contacts use measured explosion data: a weapon no
 stronger than bare hands, or multiple explosives without a permitted usable
 ranged weapon, trigger `explosive`. The interruption explains the estimate;
 completed combat notifications show the margin, threshold and carried weapon.
+
+`combat.prefer_ranged` defaults to `false`. In an admitted fight, `true` uses a
+permitted bow and arrows outside melee reach and seeks a clear standing firing
+line. Contact still uses melee; losing or reserving the arrows, or prohibiting
+`combat.bow`, restores the ordinary melee approach. `false` keeps the existing
+selection, including bows beyond six blocks and against ranged attackers.
+This preference does not change which threats admit an automatic response.
+
+`combat.guard_min_health` sets the health below which stationary projectile
+guard is refused. It accepts `0`–`20` or `null` (the default), which follows
+the policy's `combat.critical_health`. At `0` health alone never refuses guard.
 
 `navigation.hostile_avoidance_multiplier` scales capped hostile proximity
 costs during ordinary navigation and evasion: `1` is normal, `2` doubles the
@@ -139,6 +152,11 @@ species with its count, whether it is in the game's hostile category (the one `c
 a shield), and the nearest one's entity ID, distance and position, at any distance. Defined in
 [src/actions/view-status/contract.ts](../../src/actions/view-status/contract.ts).
 
+`situation.inCave` is a fresh observation at the bot's floored feet: `true` in a
+cave, `false` outside, or `null` when unloaded cells or the 512-block-read budget
+prevent classification. It does not wait for the runtime's five-second
+`cave_entered` / `cave_left` history sampler; every status call gets a fresh budget.
+
 Each nearby hostile's `threat` gives estimated damage per hit, hits to kill the bot and hits the bot needs,
 and whether it explodes. `nearby.fight` is null with no nearby hostiles; otherwise it reports the best carried
 melee weapon, margin, estimated health lost and ticks to clear damaging contacts, ticks to die, current
@@ -160,11 +178,16 @@ The condition facts (plan p4-03) are read in the game, never advice. `vitals.arm
 `vitals.armourToughness` are the server's armour points (0 with no piece worn, null when a piece is worn and
 the server told none). `armourWorn` is the four slots (`head`, `torso`, `legs`, `feet`) with the item or null;
 `armourCarried` lists the armour pieces carried in the inventory and hotbar, not worn, summed per item with the
-slot each is for (`gear`/`tools.armour` is the best carried piece, worn or not: not "worn"). `light` is the
+slot each is for (`gear`/`tools.armour` is the best carried piece, worn or not: not "worn"). `gearBetter` lists
+the slots (`hand`, `off-hand`, `head`, `torso`, `legs`, `feet`) whose carried gear ranks above what the slot holds
+now, each with its `item` and `sourceSlot` (the window slot it sits in); `[]` when the bot wears and holds its best.
+`gearCraftable` lists the best improvement per slot craftable from carried items, with `table` true when a crafting
+table is needed and none is carried. Slots are planned independently and may require the same ingredients.
+`light` is the
 sky and block light at the feet and, when the feet are below full sky light, `openSkyAbove`, the blocks up to the first cell of
 full sky light; each is null where the client holds no light data (never 0 for unknown). `combat` is the fight
 reflex's gear: `melee` (null: bare hands), the best `bow` with or without arrows, the `arrows` carried and the
-`shield`, and `exposure`, the share of fight risk left by its gear (0.15–1; 1 means no gear). `respawn` is the bed slept in this session, else where the bot last woke after a death, else the world spawn,
+`shield`, and `exposure`, the share of fight risk left by its gear (0.15–1; 1 means no gear). `rangedItems` names the first registry bow and arrow with a recipe consuming no item of its own family; either is null when none exists. `respawn` is the bed slept in this session, else where the bot last woke after a death, else the world spawn,
 with its distance (null in another dimension). The last wake is an observation, not a promise of the next respawn.
 The text carries the other condition facts as one `Condition facts:` line under the best tools; exposure is in the structured result.
 
@@ -395,10 +418,9 @@ location. Primary arguments are `x`, `z`, optional feet coordinate `y` (omit to
 target ground level), acceptance `range`, `scaffold` to allow block placement,
 and `build` to deliberately scaffold into mid-air. Success proves the bot's
 feet arrived within the specified range of the destination.
-When digging is enabled, loss of the starting best pickaxe, shovel, or axe
-harvest capability stops at Pathfinder's safe cancellation point and returns
-`partial` with `[TOOL_TIER_LOST]`. Reissue the same request to continue with the
-remaining tool; `navigate` has no continuation flag.
+When digging is enabled, the route continues after a selected tool's tier is lost (pickaxe, shovel, axe, hoe, sword). The result reports each loss and the remaining tool in
+`navigation.toolsLost`. If progress slows to a crawl, the slow-walk window
+ends the route with `[NAVIGATION_SLOW]`.
 
 Routes never set off across deep open water (water at least three deep, nine or more blocks across both ways: the
 sea, wide lakes; rivers and coasts are swum), for every action that moves the bot; a bot already out on it swims
@@ -583,6 +605,54 @@ it lists the blocks that drop the item, or says to craft or smelt it, or lists t
 break (otherwise the drop chance sets the budget: a rare drop may break hundreds). The best carried tool for each block is
 equipped automatically. The response lists every cell broken with its distance
 from where the run started, so the model can see which deposit was mined.
+
+Supply `cave_caution` (0 to 1) for a numeric preference, or `cave_boldness`
+(`cautious`, `steady`, `bold`) to draw a preference from the persona and current
+gear exposure. These inputs are mutually exclusive. With neither supplied,
+collection keeps its usual scan and result. A supplied policy classifies sources
+and ranks known cave targets by distance plus effective caution times 64 blocks;
+it can still mine caves when those are the available targets. Numeric effective
+caution is the supplied caution times gear exposure. Inherited policy draws once
+per invocation from the shared caution curve: effective caution is 1 when the draw
+is below the chance, otherwise 0. It adds the whole 64-block cost or none, without
+multiplying by exposure or probability again. Cave chance uses danger 1 and factor
+1; surface night's separate 0.8 factor does not affect collection.
+
+Weighing runs at any time and in any weather, with known time and weather, positive
+effective caution and non-peaceful difficulty. Exact coordinates, peaceful
+difficulty, zero caution, or unknown time/weather keep the usual target
+order and report why. An inherited draw that turns preference off reports
+`chance draw`; classification still runs. A cave is dry two-high air with at least four blocks over
+its head; a target is classified by cave cells within three blocks. The reader
+has a 512-read budget per scan. An unloaded or unread source stays unknown.
+
+`collected.caves` reports the policy, exposure, effective caution, observed cave,
+open and unknown breaks, candidate reach, and the maximum passed-over cave count
+with that scan's nearest witness. Known sources also carry `brokenAt[].cave`.
+These totals span resumes of the request; `caves.runs` retains one receipt per
+invocation, including zero breaks, early stops, failures and cancellation, using
+the gear observed at that invocation's start. Each inherited receipt adds `risk`
+with curve version, danger, factor, precise chance, draw and `playSafe`, and
+`eligibleScans`/`appliedScans` counting actual scan eligibility and evaluated
+weighting independently of the final skip reason. Its result line preserves the
+precise draw, even beside the chance boundary. A resumed request rebuilds its
+reader and gear and draws again. Physical cave counters credit each cell only
+once across resumes. Source labels are
+retained at the observed break, so later roof changes cannot relabel the result;
+unknown sources never count as open. A fresh request starts fresh totals.
+
+While weighing, if every admitted candidate of the requested kind is known to
+be in a cave, collection also searches for blocks whose ordinary drops serve
+the same recipe need. `for_item` limits that need to one recipe result; without
+it, a direct collect considers all interchangeable recipes. `allow_same_need`
+defaults to true; set it to false when the item itself is the goal. Unknown or
+empty candidate sets, an open requested-kind candidate, and disabled weighing
+do not expand the search. Alternatives obey the same range and mining safety
+checks. Their admitted drops count toward inventory gains and stay reserved
+from scaffold and liquid isolation across resumes. `collected.caves.sameNeed`
+names the asked drop, the alternative items actually gained, and `forItem`
+(null when omitted); candidate names alone never populate it. Replan crafting
+with the reported inventory when a substitute is gathered.
 
 Unless `allow_full_inventory` is true, capacity is checked both at admission
 and during collection. Admission asks whether any item the selector could yield
@@ -996,6 +1066,17 @@ and anything else to the hand unless told otherwise. The result reports what
 every equipment slot holds afterwards. Defined in
 [src/actions/equip/contract.ts](../../src/actions/equip/contract.ts).
 
+Instead of `items`, pass `{"best":true}` to wear the best carried armor in
+head, torso, legs, and feet order, then put the best shield in the off-hand and
+hold the best melee weapon. Ranking uses the game's measured armor points,
+toughness, and damage per second, with remaining durability breaking ties.
+Slots already holding their best are left alone. The selected list is resolved
+once on the first attempt, and its copies are followed through earlier swaps
+and reflex resumes. Finished entries remain in the report; the slot summary
+always shows current equipment, including after a death. With nothing better,
+the action succeeds with no entries and says `Nothing better is carried.`
+Give either `items` or `best: true`; giving both or neither is refused.
+
 To choose one copy, read the inventory slots and durability in `view_status`
 and pass `source_slot`, for example
 `{"items":[{"item_name":"shield","source_slot":24}]}`. The slot is checked when
@@ -1010,6 +1091,10 @@ Use `sleep` to skip the night or set the player's respawn point. It
 takes no tool-specific arguments. Success proves the bot reached a bed within 32
 blocks or placed one from inventory, entered the bed without hostile
 interference, and woke when morning arrived or the respawn point was set.
+At night the call returns when you are out of bed: in the morning, or earlier
+with the reason (`[BED_WOKE_AT_NIGHT]`: out of bed with the night still on;
+`[BED_NIGHT_NOT_OVER]`: still in bed when the wait ended). The wait counts
+server ticks, so a slow server gets the same game time.
 Defined in [src/actions/sleep/contract.ts](../../src/actions/sleep/contract.ts).
 
 ### `raw_action`

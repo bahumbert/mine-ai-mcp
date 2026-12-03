@@ -15,10 +15,13 @@ test("the brain log appends numbered events; a new run keeps only the previous r
   writeFileSync(path, "{\"seq\":1}\n");
   const log = new BrainLog(path);
   log.write({ kind: "progress", objective: "get 2 dirt", fact: "gathering 2 dirt for getting 2 dirt", asked: false }, new Date("2026-10-02T18:00:00Z"));
-  log.write({ kind: "state", stack: [], step: null });
-  const [first, second] = lines(path);
+  log.write({ kind: "combat_stance", name: "defend_and_run", by: "model", applied: true, refused: null });
+  log.write({ kind: "state", stack: [], step: null, combatStance: { name: "defend_and_run", inForce: true, refused: null } });
+  const [first, second, third] = lines(path);
   assert.deepEqual(first, { seq: 1, at: "2026-10-02T18:00:00.000Z", kind: "progress", objective: "get 2 dirt", fact: "gathering 2 dirt for getting 2 dirt", asked: false });
   assert.equal(second?.seq, 2);
+  assert.equal(second?.kind, "combat_stance");
+  assert.deepEqual(third?.combatStance, { name: "defend_and_run", inForce: true, refused: null });
   assert.deepEqual(lines(join(dir, PREVIOUS_BRAIN_LOG_FILE)), [{ seq: 1 }]);
 });
 

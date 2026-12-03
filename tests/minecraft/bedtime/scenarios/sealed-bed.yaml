@@ -1,0 +1,32 @@
+template: ../../templates/flat-single-action.yaml
+name: bedtime-sealed-bed
+tags: [regression, exclusive]
+description: A loaded bed sealed in bedrock is not taken over the carried bed. Sleep at night places the carried bed.
+params:
+  action: sleep
+  input: {}
+  # The day cycle is off, so the server wakes the lone sleeper without moving the time (measured here, 2026-11-29: out of bed at time of day 14000):
+  # the sleep answers that she is out of bed with the night still on. The old 30 s wait answered succeeded.
+  expect: { status: partial, errorContains: "[BED_WOKE_AT_NIGHT]" }
+setup:
+  - difficulty peaceful
+  - gamerule doDaylightCycle false
+  - time set 14000
+  - setblock 14 -59 0 minecraft:white_bed[part=foot,facing=east]
+  - setblock 15 -59 0 minecraft:white_bed[part=head,facing=east]
+geometry:
+  - fill: { block: bedrock, from: [-8, -64, -8], to: [8, -64, 8] }
+  - fill: { block: dirt, from: [-8, -63, -8], to: [8, -60, 8] }
+  - fill: { block: bedrock, from: [10, -64, -4], to: [19, -54, 4] }
+  - fill: { block: air, from: [11, -59, -3], to: [18, -55, 3] }
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    op: true
+    inventory:
+      - { item: red_bed, count: 1 }
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - { kind: completion, who: Actor }

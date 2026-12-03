@@ -67,7 +67,7 @@ const DEBUG_ONLY = [
   ["debug_execute_javascript", "task", false, true],
 ] as const;
 
-function published(t: { after(fn: () => void): void }, options: ActionCatalogOptions = {}) {
+function catalog(t: { after(fn: () => void): void }, options: ActionCatalogOptions = {}) {
   // Every factory only stores what it is given; nothing here is exercised.
   const botData = temporaryBotData({ closeAfter: t });
   return createActions(
@@ -84,7 +84,11 @@ function published(t: { after(fn: () => void): void }, options: ActionCatalogOpt
       observeStatusActivity: () => ({}) as never,
     },
     options,
-  ).map((action) => {
+  );
+}
+
+function published(t: { after(fn: () => void): void }, options: ActionCatalogOptions = {}) {
+  return catalog(t, options).map((action) => {
     if (action.execution.kind === "task" || action.execution.kind === "resumable_task") {
       assert.ok(action.checkpointSchema, `${action.name} must declare its typed progress checkpoint`);
     }
@@ -102,6 +106,26 @@ test("every action publishes its name, execution, and read-only and destructive 
   assert.deepEqual(published(t, { debugExecuteJavaScript: true }), [...PUBLISHED, ...DEBUG_ONLY]);
 });
 
+test("catalog collection randomness reaches each invocation without becoming an MCP input", async (t) => {
+  let draws = 0;
+  const action = catalog(t, { collectionRandom: () => [0, 0.99][draws++]! }).find((action) => action.name === "collect_block")!;
+  assert.equal("collectionRandom" in action.inputSchema.shape, false);
+  const lifetime = new AbortController();
+  try {
+    assert.ok(action.begin);
+    const run = action.begin(action.parse({ block_name: "stone", cave_boldness: "steady" }), lifetime.signal, () => {});
+    for (const draw of [0, 0.99]) {
+      const result = await run({ signal: AbortSignal.abort("handoff") });
+      assert.ok("collected" in result);
+      if (!("collected" in result)) return;
+      const caves = (result.collected as import("./collect-block/contract.js").CollectBlockResult["collected"]).caves!;
+      assert.equal(caves.runs.at(-1)?.risk?.draw, draw);
+      assert.equal(caves.runs.length, draws);
+    }
+    assert.equal(draws, 2);
+  } finally { lifetime.abort(); }
+});
+
 test("discovery agrees with execution ownership and publishes the async inputs", () => {
   const descriptions = describeActionTools();
   const expected = [...PUBLISHED, ...DEBUG_ONLY];
@@ -117,4 +141,14 @@ test("discovery agrees with execution ownership and publishes the async inputs",
   for (const name of ["wait_for_action", "cancel_foreground_action"]) {
     assert.ok("action_id" in descriptions.find((tool) => tool.name === name)!.inputSchema.shape);
   }
+  const tool = descriptions.find((entry) => entry.name === "set_survival_policy")!;
+  const input = {
+    operation: "set", expected_revision: "current", changes: { combat: { critical_health: 12 } }, reason: "stance",
+  };
+  for (const lifetime of [
+    { kind: "standing" }, { kind: "session" }, { kind: "encounter", encounter_id: "active" },
+    { kind: "until", condition: { kind: "health_at_least", value: 20 } }, { kind: "for", duration_ms: 1_000 },
+  ]) assert.equal(tool.inputSchema.safeParse({ ...input, lifetime }).success, true, lifetime.kind);
+  for (const lifetime of [{ kind: "unknown" }, { kind: "standing", duration_ms: 1_000 }])
+    assert.equal(tool.inputSchema.safeParse({ ...input, lifetime }).success, false);
 });

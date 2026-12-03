@@ -10,9 +10,21 @@
  * arrays alongside, in the same index. This is Baritone's PathNode with
  * primitive fields, laid out the way JavaScript can keep it unboxed.
  */
-import type { GeneratedMovement, PlanningState } from "../movements/catalogue.js";
+import type { GeneratedMovement, PlanningState, RouteFeet } from "../movements/catalogue.js";
 
 const INITIAL_CAPACITY = 1024;
+
+/** Build the route's feet lazily, only when a dig needs them. */
+export function routeFeetOf(store: NodeStore, node: number): RouteFeet {
+  let feet: Set<number> | undefined;
+  return { has(key) {
+    if (!feet) {
+      feet = new Set();
+      for (let cursor = node; cursor !== -1; cursor = store.parent[cursor]!) feet.add(store.key[cursor]!);
+    }
+    return feet.has(key);
+  } };
+}
 
 export class NodeStore {
   #capacity = INITIAL_CAPACITY;

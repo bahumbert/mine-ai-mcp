@@ -20,6 +20,8 @@ interface ResponseStart extends CoverCapture {
   readonly firstDistances: ReadonlyMap<number, number>;
   /** Why the request ended this response, set by the fight's `satisfied` read the first time it answers true. */
   released: HostileSettlement["released"] | null;
+  /** The policy revision at entry: every evidence this response settles with names it, whatever changed meanwhile. */
+  readonly policyRevision: string;
 }
 
 /** The request each scene last released a fight for: one goal-met release per request, so no claim loop can form. */
@@ -182,7 +184,7 @@ function finalizeHostileResponse(scene: HostileScene, start: ResponseStart, sett
   const stall = continued && settlement.kind === "completed" && (settlement.response === "fight" || settlement.response === "evade")
     ? scene.stalls.recordResponse(continued, generation, settlement.response, settlement.evidence.threats, age, endedAtMs) : null;
   recordCoverObligations(scene, start, settlement);
-  return { ...settlement, stall,
+  return { ...settlement, evidence: { ...settlement.evidence, policyRevision: start.policyRevision }, stall,
     chain: scene.chains.record({ generation, startedAtMs, endedAtMs, settlement,
       firstDistances: settlement.physical?.response === "evade"
         ? new Map(settlement.physical.ends.map((end) => [end.id, end.firstDistance])) : firstDistances }) };
@@ -200,14 +202,15 @@ export async function respondToHostile(
   const startedAtMs = monotonicNow();
   scene.stalls.observe(request, generation, bot.time.age ?? null, startedAtMs);
   const firstDistances = new Map(directive.threats.map((threat) => [threat.id, threat.distance]));
-  const start: ResponseStart = { request, generation, startedAtMs, firstDistances, released: null,
+  const policyRevision = policy.snapshot().revision;
+  const start: ResponseStart = { request, generation, startedAtMs, firstDistances, released: null, policyRevision,
     safeRange: directive.kind === "evade" ? directive.safeRange : null };
   const finalize = (settlement: HostileSettlement) => finalizeHostileResponse(scene, start, settlement);
   const { resolvedIds, attackerIds } = perception;
   scene.activeResponse = directive.kind;
   policy.observeResponse({
     kind: directive.kind,
-    revision: policy.snapshot().revision,
+    revision: policyRevision,
     reason: directive.kind === "fight" ? "Permitted response to hostile contact." : directive.reason,
   });
   const healthBefore = bot.health;

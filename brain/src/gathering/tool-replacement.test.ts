@@ -1,0 +1,268 @@
+// A gathering replaces lost tools from carried stock at its next planning boundary.
+import assert from "node:assert/strict";
+import test from "node:test";
+import minecraftData from "minecraft-data";
+import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
+import { craftItemResultSchema } from "#src/actions/craft-item/contract.ts";
+import { runStep } from "../skills.ts";
+import { FakeRuntime } from "../testing.ts";
+import { contextFor, describeCall, HOUSE_RECIPES } from "../skills/skill-fixtures.test.ts";
+import { act } from "./gather-action.ts";
+import { gatherMaterials, type GatherContext, type GatherResult } from "./gather-materials.ts";
+import { HostileInterruptions } from "./hostile-interruptions.ts";
+import { newKnowledge } from "./how-to-get.ts";
+import { planRound } from "./plan-round.ts";
+
+const HOME = { x: 8, y: 64, z: -12 };
+const TUNNEL = { x: 40, y: 30, z: -20 };
+const STONE = [{ item: "cobblestone", count: 2 }];
+const FAILED_CRAFT = "[CRAFT_EXECUTION_FAILED] tool craft failed";
+
+/** Stock-only recipe leaves credit carried intermediates, which FakeRuntime otherwise expands unconditionally. */
+function replacementRuntime(): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = {
+    crafting_table: HOUSE_RECIPES.crafting_table, wooden_pickaxe: HOUSE_RECIPES.wooden_pickaxe,
+    stone_pickaxe: { makes: 1, needs: [{ item: "cobblestone", count: 3 }, { item: "stick", count: 2 }] },
+    wooden_shovel: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] },
+    stone_shovel: { makes: 1, needs: [{ item: "cobblestone", count: 1 }, { item: "stick", count: 2 }] },
+  };
+  const registry = minecraftData("1.21.4");
+  for (const block of ["stone", "iron_ore", "furnace"]) {
+    runtime.harvestTools = { ...runtime.harvestTools, [block]: Object.keys(registry.blocksByName[block]!.harvestTools!).map(Number).sort((a, b) => a - b).map((id) => registry.items[id]!.name) };
+    runtime.toolClasses = { ...runtime.toolClasses, [block]: "pickaxe" };
+  }
+  runtime.snapshot = { ...runtime.snapshot, position: HOME, inventory: [
+    { name: "wooden_pickaxe", count: 1 }, { name: "crafting_table", count: 1 },
+    { name: "oak_planks", count: 3 }, { name: "stick", count: 2 },
+  ] };
+  runtime.succeedEffects.navigate = (input) => {
+    runtime.snapshot = { ...runtime.snapshot, position: { x: Number(input.x), y: Number(input.y ?? TUNNEL.y), z: Number(input.z) } };
+  };
+  return runtime;
+}
+
+/** collect-block.ts settle: requested 2/gained 1 and one broken coordinate settle partial, never succeeded. */
+function loseTool(runtime: FakeRuntime, item = "wooden_pickaxe", kind = "pickaxe", drop = "cobblestone", remaining: string | null = null): void {
+  const error = `[TOOL_TIER_LOST] ${item} was lost; family: ${kind}; gained 1/2.`;
+  const result = { status: "partial", error, collected: {
+    requested: 2, gained: 1, gainedByItem: { [drop]: 1 }, blocksBroken: 1, lostDrops: 0,
+    brokenAt: [{ ...TUNNEL, distanceFromStart: 47.3 }], toolLost: { item, class: kind, remaining },
+  } };
+  collectBlockResultSchema.parse(result);
+  runtime.failNext.collect_block = {
+    status: "partial", error, result,
+    effect: () => {
+      const before = runtime.snapshot.inventory.find(({ name }) => name === drop)?.count ?? 0;
+      runtime.addItem(item, -1); runtime.addItem(drop, 1);
+      runtime.snapshot = { ...runtime.snapshot, position: TUNNEL };
+      assert.equal(runtime.snapshot.inventory.find(({ name }) => name === drop)?.count, before + result.collected.gained);
+      assert.equal(result.collected.blocksBroken, result.collected.brokenAt.length);
+      assert.equal(result.collected.gainedByItem[drop], 1);
+    },
+  };
+}
+
+/** Reuse this Body for the gathering and its following action, replacing only an aborted signal. */
+function gathering(runtime: FakeRuntime, toolsLost = new Set<string>()): GatherContext {
+  return { ...contextFor(runtime, { toolsLost }), hostileInterruptions: new HostileInterruptions(() => 0) };
+}
+async function nextEquip(context: GatherContext): Promise<void> {
+  const signal = context.signal.aborted ? new AbortController().signal : context.signal;
+  assert.equal((await runStep({ skill: "equip", best: true }, { ...context, signal })).status, "done");
+}
+function failedDetail(result: GatherResult): string {
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  return result.status === "failed" ? result.detail : "";
+}
+
+for (const stoneOnly of [false, true]) test(`a pickaxe lost at y 30 is remade there: ${stoneOnly ? "only stone stock" : "wooden ready"}`, async () => {
+  const runtime = replacementRuntime();
+  if (stoneOnly) { runtime.addItem("oak_planks", -3); runtime.addItem("cobblestone", 3); }
+  loseTool(runtime);
+  let craftedAt = HOME;
+  runtime.succeedEffects.craft_item = () => { craftedAt = runtime.snapshot.position; };
+  const context = gathering(runtime);
+  const result = await gatherMaterials(context, [{ item: "cobblestone", count: stoneOnly ? 5 : 2 }], "supplies", HOME);
+  const tool = stoneOnly ? "stone_pickaxe" : "wooden_pickaxe";
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", `craft ${tool} at table`, "collect stone"]);
+  assert.deepEqual(craftedAt, TUNNEL);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === tool)?.count, 1);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "cobblestone")?.count, stoneOnly ? 5 : 2);
+});
+
+test("no cell without a gain: home x y z, craft, then collect", async () => {
+  const runtime = replacementRuntime(); loseTool(runtime);
+  runtime.failNext.craft_item = { error: "[WORKSTATION_PLACEMENT_FAILED] crafting_table: no_cell (no dry, clear cell within 8 blocks)" };
+  assert.equal((await gatherMaterials(gathering(runtime), STONE, "supplies", HOME)).status, "done");
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "craft wooden_pickaxe at table", "navigate", "craft wooden_pickaxe at table", "collect stone"]);
+  assert.deepEqual(runtime.submitted[2]?.input, { ...HOME, range: 1 });
+});
+
+test("an unconfirmed placement that left its table returns the original failure without home fallback", async () => {
+  const runtime = replacementRuntime(); loseTool(runtime);
+  const error = "[WORKSTATION_PLACEMENT_FAILED] slot update missing [WORKSTATION_NOT_RECOVERED] crafting_table at (41, 30, -20): recovery refused";
+  const position = { x: 41, y: 30, z: -20 };
+  const result = craftItemResultSchema.parse({ status: "failed", error, craft: {
+    items: [{ item: "wooden_pickaxe", requested: 1, gained: 0, usedForWorkstation: 0, inventoryBefore: 0, inventoryAfter: 0, confirmed: true }],
+    completedSteps: 0, craftingTablePlaced: position,
+  }, workstation: { block: "crafting_table", position, recovered: false } });
+  runtime.failNext.craft_item = { error, result, effect: () => {
+    runtime.addItem("crafting_table", -1); runtime.world.set("41,30,-20", "crafting_table");
+  } };
+  runtime.failures.craft_item = FAILED_CRAFT;
+  const context = gathering(runtime);
+  assert.equal(failedDetail(await gatherMaterials(context, STONE, "supplies", HOME)), error);
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "craft wooden_pickaxe at table"]);
+  assert.equal(context.toolsLost?.has("pickaxe"), true);
+  await nextEquip(context);
+});
+
+for (const inherited of [false, true]) test(`missing replacement stock: no trip, ${inherited ? "unknown inherited item" : "observed broken item"}`, async () => {
+  const runtime = replacementRuntime();
+  runtime.addItem("oak_planks", -3); runtime.addItem("stick", -2);
+  if (inherited) runtime.addItem("wooden_pickaxe", -1); else loseTool(runtime);
+  const context = gathering(runtime, new Set(inherited ? ["pickaxe"] : []));
+  const detail = failedDetail(await gatherMaterials(context, STONE, "supplies", HOME));
+  assert.deepEqual(runtime.submitted.map(describeCall), inherited ? [] : ["collect stone"]);
+  assert.ok(detail.includes(inherited ? "a pickaxe broke earlier (item unknown) and no pickaxe remains" : "wooden_pickaxe broke and no pickaxe remains"), detail);
+  assert.ok(detail.includes("another wooden_pickaxe needs 3 oak_planks, 2 stick"), detail);
+  if (!inherited) assert.match(detail, /carried now: 1 cobblestone/u);
+  await nextEquip(context);
+});
+
+test("lost shovel with no stock: next dirt collect completes by hand", async () => {
+  const runtime = replacementRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }] };
+  loseTool(runtime, "wooden_shovel", "shovel", "dirt");
+  assert.equal((await gatherMaterials(gathering(runtime), [{ item: "dirt", count: 2 }], "soil", HOME)).status, "done");
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect dirt", "collect dirt"]);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "dirt")?.count, 2);
+});
+
+for (const planks of [7, 6, 3]) test(`table prerequisite spends carried stock then replans: ${planks} planks`, async () => {
+  const runtime = replacementRuntime(); loseTool(runtime);
+  runtime.addItem("crafting_table", -1); runtime.addItem("oak_planks", planks - 3);
+  const context = gathering(runtime);
+  runtime.succeedEffects.craft_item = (input) => {
+    assert.equal(context.toolsLost?.has("pickaxe"), true, "a table alone cannot clear the pending class");
+    if (input.temporary_workstation !== true) assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "oak_planks")?.count, planks - 4);
+  };
+  const result = await gatherMaterials(context, STONE, "supplies", HOME);
+  if (planks === 7) {
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "craft crafting_table", "craft wooden_pickaxe at table", "collect stone"]);
+    assert.equal(context.toolsLost?.has("pickaxe"), false);
+  } else {
+    const detail = failedDetail(result);
+    assert.ok(detail.includes("wooden_pickaxe broke and no pickaxe remains"), detail);
+    assert.ok(detail.includes(planks === 6 ? "another wooden_pickaxe needs 1 oak_planks" : "crafting_table needs 1 oak_planks"), detail);
+    assert.deepEqual(runtime.submitted.map(describeCall), planks === 6 ? ["collect stone", "craft crafting_table"] : ["collect stone"]);
+    if (planks === 6) assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "crafting_table")?.count, 1);
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "oak_planks")?.count, planks === 6 ? 2 : 3);
+    assert.equal(context.toolsLost?.has("pickaxe"), true);
+    await nextEquip(context);
+  }
+});
+
+for (const phase of ["table", "tool", "stopped table", "stopped tool"] as const) test(`a failed or stopped ${phase} step leaves the loss pending and dispatches equip next`, async () => {
+  const runtime = replacementRuntime(); loseTool(runtime);
+  runtime.addItem("crafting_table", -1); runtime.addItem("oak_planks", 4);
+  const controller = new AbortController();
+  const context = { ...gathering(runtime), signal: controller.signal };
+  const failure = { error: FAILED_CRAFT, effect: () => { if (phase.startsWith("stopped")) controller.abort(); } };
+  if (phase.endsWith("table")) runtime.failNext.craft_item = failure;
+  else runtime.succeedEffects.craft_item = () => { runtime.failNext.craft_item = failure; };
+  const result = await gatherMaterials(context, STONE, "supplies", HOME);
+  if (phase.startsWith("stopped")) assert.equal(result.status, "stopped");
+  else assert.equal(failedDetail(result), FAILED_CRAFT);
+  assert.deepEqual(runtime.submitted.map(describeCall), phase.endsWith("table") ? ["collect stone", "craft crafting_table"] : ["collect stone", "craft crafting_table", "craft wooden_pickaxe at table"]);
+  assert.equal(context.toolsLost?.has("pickaxe"), true);
+  await nextEquip(context);
+});
+
+test("a stopped local no-cell craft makes no home fallback", async () => {
+  const runtime = replacementRuntime(); loseTool(runtime);
+  const controller = new AbortController();
+  const context = { ...gathering(runtime), signal: controller.signal };
+  runtime.failNext.craft_item = { error: "[WORKSTATION_PLACEMENT_FAILED] crafting_table: no_cell", effect: () => controller.abort() };
+  assert.equal((await gatherMaterials(context, STONE, "supplies", HOME)).status, "stopped");
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "craft wooden_pickaxe at table"]);
+  await nextEquip(context);
+});
+
+for (const suitable of [true, false]) test(`a lower carried spare ${suitable ? "satisfies stone" : "cannot replace the iron-ore tool after a failed craft"}`, async () => {
+  const runtime = replacementRuntime(); runtime.addItem("stone_pickaxe", 1); runtime.addItem("cobblestone", 3);
+  loseTool(runtime, "stone_pickaxe", "pickaxe", suitable ? "cobblestone" : "raw_iron", "wooden_pickaxe");
+  const context = gathering(runtime);
+  if (!suitable) runtime.failNext.craft_item = { error: FAILED_CRAFT };
+  const result = await gatherMaterials(context, [{ item: suitable ? "cobblestone" : "raw_iron", count: suitable ? 5 : 2 }], "supplies", HOME);
+  if (suitable) {
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "collect stone"]);
+  } else {
+    assert.equal(failedDetail(result), FAILED_CRAFT);
+    assert.deepEqual(runtime.submitted.map(describeCall), ["collect iron_ore", "craft stone_pickaxe at table"]);
+    await nextEquip(context);
+  }
+  assert.equal(context.toolsLost?.has("pickaxe"), !suitable);
+});
+
+for (const fails of [false, true]) test(`placed replacement table: ${fails ? "failed walk starts no craft" : "walk, craft, collect"}`, async () => {
+  const runtime = replacementRuntime(); loseTool(runtime);
+  runtime.world.set("44,30,-20", "crafting_table");
+  if (fails) runtime.failNext.navigate = { error: "[NAVIGATION_FAILED] no route to the table" };
+  const context = gathering(runtime);
+  const result = await gatherMaterials(context, STONE, "supplies", HOME);
+  if (fails) {
+    assert.equal(failedDetail(result), "[NAVIGATION_FAILED] no route to the table");
+    assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "navigate"]);
+    await nextEquip(context);
+  } else {
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(runtime.submitted.map(describeCall), ["collect stone", "navigate", "craft wooden_pickaxe", "collect stone"]);
+    assert.deepEqual(runtime.submitted[1]?.input, { x: 44, y: 30, z: -20, range: 2 });
+  }
+});
+
+for (const stock of [false, true]) test(`furnace-only work after a lost pickaxe: ${stock ? "craft then smelt" : "missing need before any action"}`, async () => {
+  const runtime = replacementRuntime(); runtime.addItem("wooden_pickaxe", -1);
+  runtime.addItem("furnace", 1); runtime.addItem("beef", 1); runtime.addItem("coal", 1);
+  if (!stock) { runtime.addItem("oak_planks", -3); runtime.addItem("stick", -2); }
+  runtime.smelting = { cooked_beef: ["beef"] };
+  const context = gathering(runtime, new Set(["pickaxe"]));
+  const result = await gatherMaterials(context, [{ item: "cooked_beef", count: 1 }], "food", HOME);
+  if (stock) {
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(runtime.submitted.map(describeCall), ["craft wooden_pickaxe at table", "smelt_item"]);
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "cooked_beef")?.count, 1);
+  } else {
+    const detail = failedDetail(result);
+    assert.ok(detail.includes("another wooden_pickaxe needs 3 oak_planks, 2 stick"), detail);
+    assert.deepEqual(runtime.submitted, []);
+    await nextEquip(context);
+  }
+});
+
+test("one loss reader retains the latest observed item; only a suitable spare clears both fields", async () => {
+  const runtime = replacementRuntime();
+  const wear = newKnowledge(new Set(["pickaxe"]));
+  assert.equal(wear.lostItems?.size, 0, "inherited classes carry no invented item");
+  const context = { ...gathering(runtime), wear };
+  runtime.addItem("iron_pickaxe", 1); runtime.addItem("stone_pickaxe", 1);
+  runtime.succeedNext.navigate = { result: { status: "succeeded", navigation: { toolsLost: [
+    { item: "iron_pickaxe", class: "pickaxe", remaining: "wooden_pickaxe" },
+    { item: "stone_pickaxe", class: "pickaxe", remaining: "wooden_pickaxe" },
+  ] } }, effect: () => { runtime.addItem("iron_pickaxe", -1); runtime.addItem("stone_pickaxe", -1); } };
+  await act(context, "navigate", { ...HOME }, "Walk.");
+  assert.equal(wear.lostItems.get("pickaxe"), "stone_pickaxe");
+  const plan = await planRound(runtime, [{ item: "raw_iron", count: 1 }], (await runtime.status()).inventory, wear);
+  assert.notEqual(typeof plan, "string");
+  assert.equal(wear.lost.has("pickaxe"), true);
+  assert.equal(wear.lostItems.get("pickaxe"), "stone_pickaxe");
+  await planRound(runtime, STONE, (await runtime.status()).inventory, wear);
+  assert.equal(wear.lost.has("pickaxe"), false);
+  assert.equal(wear.lostItems.has("pickaxe"), false);
+});

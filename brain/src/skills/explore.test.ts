@@ -11,6 +11,27 @@ import { contextFor } from "./skill-fixtures.test.ts";
 /** An explore result without its closing list of how far unseen land is each way. */
 const withoutWays = (detail: string) => detail.split("; unseen land from here: ")[0]!;
 
+for (const secondLoss of [false, true]) test(secondLoss ? "two legs, two losses" : "a leg that lost the tier goes on and the report says so", async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.navigate = {
+    result: { status: "succeeded", navigation: { toolsLost: [{ item: "iron_pickaxe", class: "pickaxe", remaining: "wooden_pickaxe" }] } },
+    effect: () => {
+      runtime.snapshot = { ...runtime.snapshot, position: { x: 96, y: 60, z: 0 } };
+      runtime.succeedNext.navigate = {
+        result: { status: "succeeded", navigation: { ...(secondLoss && { toolsLost: [{ item: "wooden_pickaxe", class: "pickaxe", remaining: null }] }) } },
+        effect: () => { runtime.snapshot = { ...runtime.snapshot, position: { x: 128, y: 58, z: 0 } }; },
+      };
+    },
+  };
+  const result = await runStep({ skill: "explore", toward: "east", chunks: 8 }, contextFor(runtime));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(runtime.snapshot.position, { x: 128, y: 58, z: 0 });
+  const detail = "detail" in result ? result.detail : "";
+  assert.match(detail, /iron_pickaxe broke on the way; wooden_pickaxe remains;/u);
+  if (secondLoss) assert.match(detail, /wooden_pickaxe broke on the way; no pickaxe remains; unseen land/u);
+  else assert.match(detail, /wooden_pickaxe remains; unseen land/u);
+});
+
 test("explore names a drowned or roofed nearest log and offers only the open one as the trip", async () => {
   for (const situation of ["under_water", "roofed"] as const) for (const open of [true, false]) {
     const runtime = new FakeRuntime();

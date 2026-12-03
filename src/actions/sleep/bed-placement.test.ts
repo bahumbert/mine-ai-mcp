@@ -3,7 +3,19 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
-import { placeCarriedBed } from "./bed-placement.js";
+import { isBedBlock, isBedItem, placeCarriedBed } from "./bed-placement.js";
+
+test("bed items and bed blocks on 1.21.4: red and white beds are beds; bedrock, red wool and no name are not", () => {
+  const { bot } = createFakeBot({ version: "1.21.4" });
+  for (const name of ["red_bed", "white_bed"]) {
+    assert.equal(isBedItem(bot, name), true, `item ${name}`);
+    assert.equal(isBedBlock(bot, name), true, `block ${name}`);
+  }
+  for (const name of ["bedrock", "red_wool", undefined, null]) {
+    assert.equal(isBedItem(bot, name), false, `item ${String(name)}`);
+    assert.equal(isBedBlock(bot, name), false, `block ${String(name)}`);
+  }
+});
 
 /** Protected regions at the carried bed (plan 2026-11-07-p4-06a-threat T5b, ADR-012): the placement core refuses a footprint of another's region. */
 function bedScene(owner: string | "own") {

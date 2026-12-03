@@ -23,6 +23,7 @@ import type { ObserveRequest } from "../../session/request.js";
 import { asVec3, elapsedSince, monotonicNow, type Position3 } from "../../utils/index.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
+import { hasItemFamily } from "../../world/item-families.js";
 import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-crossing.js";
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
@@ -30,8 +31,8 @@ import { describeEscape } from "./describe-escape.js";
 import { startFromSeat } from "./seated-leg.js";
 import { digCounterOf, walkLegDistance, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
 import { standsAtSea, watchSwim } from "./swim-watch.js";
+import { describeToolsLost, settleToolsLost } from "./tool-lost.js";
 import { groundBelow, highestFloor, SHORE_SEARCH_RADIUS, shoreNear, standable, surfaceAt, targetSupported } from "./target-ground.js";
-
 /** Deep-water crossings one request makes by boat: there and on to the far side, then once more at most. */
 const MAX_CROSSINGS = 2;
 /** Deep open water in a row on the straight way that a bot with a boat crosses by boat before trying a way round. */
@@ -104,7 +105,7 @@ function navigationEvidence(
     bucketDrops: { count: bucketDropTotals(bot).count - bucketBefore.count, waterRecovered: bucketDropTotals(bot).waterRecovered - bucketBefore.waterRecovered },
     missingDigTools: request.dig
       ? (["shovel", "pickaxe", "axe"] as const).filter(
-          (tool) => !bot.inventory.items().some((item) => item.name.endsWith(`_${tool}`)),
+          (tool) => !bot.inventory.items().some((item) => hasItemFamily(bot, item.name, tool)),
         )
       : [],
     digs,
@@ -120,7 +121,7 @@ export async function navigate(
 ): Promise<NavigateResult> {
   const lifetime = new AbortController();
   try {
-    return await beginNavigate(bot, request, dependencies, lifetime.signal)(context);
+    return settleToolsLost(bot, await beginNavigate(bot, request, dependencies, lifetime.signal)(context), toolLossObservers.get(lifetime.signal) ?? null);
   } finally {
     lifetime.abort("Navigation request settled.");
   }
@@ -135,7 +136,7 @@ const toolLossObservers = new WeakMap<AbortSignal, ReturnType<typeof observeTool
 export function toolLossObserverOf(bot: Bot, lifetime: AbortSignal): ReturnType<typeof observeToolTierLoss> {
   const known = toolLossObservers.get(lifetime);
   if (known !== undefined) return known;
-  const observer = observeToolTierLoss(bot);
+  const observer = observeToolTierLoss(bot, { continuing: true });
   toolLossObservers.set(lifetime, observer);
   lifetime.addEventListener("abort", observer.close, { once: true });
   return observer;
@@ -322,6 +323,7 @@ async function swimToLandFirst(leg: NavigateLeg, context: ActionContext): Promis
     movements: dependencies.createMovements(bot, { scaffolding: request.scaffold, allowDigging: request.dig }),
     goal: dryLandGoal(Math.floor(bot.entity.position.y)),
     signal: context.signal,
+    ...(leg.toolLoss && { onToolSelected: leg.toolLoss.select }),
   });
   if (swim.status === "completed") return { kind: "reached", spot: bot.entity.position.floored(), elapsedMs: swim.elapsedMs };
   if (swim.calculationFailed) {
@@ -432,19 +434,18 @@ async function crossByBoatFirst(leg: NavigateLeg, context: ActionContext): Promi
   }, undefined, context);
 }
 
-/** A planned and walked route, or the result that ended the leg before one (a lost tool, a failed execution). */
+/** A planned and walked route, or a failed execution that ended the leg before one. */
 type PlannedRoute =
   | { readonly kind: "routed"; readonly route: NavigationResult; readonly swim: ReturnType<typeof watchSwim> | null }
   | { readonly kind: "ended"; readonly result: NavigateResult };
 
 /** Plans and walks the route (`startedAt`: a `monotonicNow()` reading) under the swim watch, once more with a fallback scaffold when none of the policy's is carried. */
 async function planRoute(leg: NavigateLeg, context: ActionContext, startedAt: number): Promise<PlannedRoute> {
-  const { bot, request, toolLoss } = leg;
+  const { bot, request } = leg;
   const goal = destinationGoal(leg);
   const swim = leg.swimFree || carriesBoat(bot) ? null : watchSwim(bot);
   try {
-    const stopSignals = [toolLoss?.signal, swim?.signal, walkWindowOf(leg).signal].filter((signal) => signal !== undefined);
-    const stopSignal = stopSignals.length > 0 ? AbortSignal.any(stopSignals) : undefined;
+    const stopSignal = AbortSignal.any([...(swim ? [swim.signal] : []), walkWindowOf(leg).signal]);
     let route = await attemptRoute(leg, goal, context, stopSignal, false);
     // No path and none of the policy's scaffold blocks carried (a bot stranded on a perch with only stone): plan
     // once more with the common block it holds the most of, and report the stock it spends beside the others.
@@ -456,11 +457,6 @@ async function planRoute(leg: NavigateLeg, context: ActionContext, startedAt: nu
         route = await attemptRoute(leg, goal, context, stopSignal, true);
         route = { ...route, elapsedMs: route.elapsedMs + firstElapsedMs };
       }
-    }
-    const lost = toolLoss?.loss();
-    if (lost) {
-      leg.elapsedMs += elapsedSince(startedAt);
-      return { kind: "ended", result: { status: "partial", error: lost.reason, navigation: legEvidence(leg) } };
     }
     return { kind: "routed", route, swim };
   } catch (cause) {
@@ -661,6 +657,7 @@ export function formatNavigateResult(result: NavigateResult): string {
     ...(navigation.afloat ? ["- Arrived, afloat in its boat at " + Math.round(navigation.end.x) + " " + Math.round(navigation.end.z)] : []),
     ...(navigation.boatLeft ? [describeBoatLeft(navigation.boatLeft)] : []),
     ...(navigation.escapeRelaxed?.length ? [describeEscape(navigation.escapeRelaxed)] : []),
+    ...describeToolsLost(navigation.toolsLost),
     ...(navigation.landLeg ? [`- Swam to land first: \`${navigation.landLeg.x}, ${navigation.landLeg.y}, ${navigation.landLeg.z}\``] : []),
     `- Pathfinder elapsed: ${navigation.elapsedMs} ms`,
     "- Scaffold stocks:",
@@ -695,6 +692,9 @@ export function createNavigateAction(
       openWorldHint: true,
     },
     parse: parseNavigateRequest,
-    begin: (request, lifetime, observe) => beginNavigate(bot, request, { ...dependencies, events: navigation }, lifetime, { observe }),
+    begin: (request, lifetime, observe) => {
+      const run = beginNavigate(bot, request, { ...dependencies, events: navigation }, lifetime, { observe });
+      return async (context) => settleToolsLost(bot, await run(context), toolLossObservers.get(lifetime) ?? null);
+    },
   });
 }

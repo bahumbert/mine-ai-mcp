@@ -2,12 +2,21 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
-import { calledNames, chatSystemPrompt, describeConversation, LlmMind, personaPrompt } from "./llm-mind.ts";
+import { calledNames, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type WorkInput } from "./mind.ts";
 import { describeStep, stepKey } from "./actions.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "./testing.ts";
 
 const signal = new AbortController().signal;
+
+test("work and goal offer the persona's own combat stances with short health and weapon facts", () => {
+  const persona = testPersona({ combatStances: { careful: { engage_min_health: 17, critical_health: 13, recover_to_health: 19, prefer_ranged: true }, inherited: {} } });
+  for (const prompt of [workSystemPrompt(persona, false), goalSystemPrompt(persona, [])]) {
+    assert.ok(prompt.includes("careful = pursue 17+, cover below 13, heal to 19, bow with arrows, else up close"));
+    assert.ok(prompt.includes("inherited = runtime defaults"));
+    assert.ok(prompt.includes('"skill":"combat_stance"'));
+  }
+});
 
 const signInput = { persona: testPersona(), occasion: "claim" as const, owner: "Steve", what: "a house" };
 
@@ -148,6 +157,14 @@ test("a skill outside the catalog, or one this character cannot use, is rejected
   action.reply(collect, collect, collect);
   const walker = testPersona({ skills: ["follow_player", "go_to"] });
   await assert.rejects(mind.next(workInput("dig", { persona: walker }), signal), /you cannot use collect_block/u);
+});
+
+test("the work request states the chosen combat stance on its condition line, with its last fights", async () => {
+  const { action, mind } = scriptedMind();
+  action.reply({ done: "ok" });
+  const combatStance = { name: "defend_and_run", inForce: true, refused: null, configured: { engagement: "defend_only" }, fights: "last 2 fights: zombie won, skeleton lost" };
+  await mind.next(workInput("go to the roof", { combatStance }), signal);
+  assert.match(action.requests[0]?.[1]?.content ?? "", /combat stance defend_and_run: fights only what attacks it, last 2 fights: zombie won, skeleton lost; /u);
 });
 
 test("the work tier sees the objective, who asked, what was set aside, places and the steps so far", async () => {
@@ -685,6 +702,22 @@ function goalInput(overrides: Partial<GoalInput> = {}): GoalInput {
 
 const chancesOf = (...activities: GoalInput["drawn"]) => activities.map((activity) => ({ activity, chance: 1 / activities.length }));
 
+for (const purpose of ["sheltering", "travelling", "following", "pvp"] as const) test(`an empty goal draw does not accept ${purpose} as a purpose`, async () => {
+  const { planner, mind } = scriptedMind();
+  planner.reply({ objective: "An idea", for: purpose });
+  assert.equal((await mind.chooseObjective(goalInput(), signal)).purpose, null);
+});
+
+test("goal purpose uses the available list while retaining caring", async () => {
+  const { planner, mind } = scriptedMind();
+  planner.reply({ objective: "Hide", for: "sheltering" }, { objective: "Mine", for: "mining" }, { objective: "Care", for: "caring" }, { objective: "Build", for: "building" });
+  const input = goalInput({ drawn: ["building"], chances: chancesOf("building") });
+  assert.equal((await mind.chooseObjective(input, signal)).purpose, null);
+  assert.equal((await mind.chooseObjective(input, signal)).purpose, null);
+  assert.equal((await mind.chooseObjective(input, signal)).purpose, "caring");
+  assert.equal((await mind.chooseObjective(input, signal)).purpose, "building");
+});
+
 test("the goal tier is told what it feels like doing now, before the things that could use doing", async () => {
   const { planner, mind } = scriptedMind();
   planner.reply({ objective: "Build a house.", for: "building" }, { objective: "Mine.", for: "mining" }, { objective: "Rest." });
@@ -720,16 +753,29 @@ test("the goal prompt asks for what it feels like now, urgent things first, and 
   await mind.chooseObjective(goalInput({ drawn: ["building"], chances: chancesOf("building", "mob_combat") }), signal);
   const system = planner.requests[0]?.[0]?.content ?? "";
   assert.match(system, /Pick an objective for what you feel like now \(the\s+first, else the second\)/u);
-  assert.match(system, /something urgent comes first \(starving, no tools for\s+it, night\), and then say so/u);
+  assert.match(system, /Things marked \(caring\) keep you alive[\s\S]*urgent ones \(starving, no weapon at\s+night\) come first/u);
   assert.match(system, /\{"objective": "<one sentence>", "for": "<kind of work>"\}/u);
-  assert.match(system, /"for" is what the objective\nserves in the end, not the work it takes on the way: stone, wood or anything fetched for a house is building[\s\S]*one of building, fighting monsters/u);
+  assert.match(system, /your first house is caring[\s\S]*one of building, fighting monsters, caring/u);
   assert.doesNotMatch(system, /follow your tastes, or vary/u);
 });
 
-test("a \"for\" outside the available activities is no purpose", async () => {
+test("caring is offered once whether drawn or absent, and tier facts stay in the goal tier", () => {
+  const persona = testPersona();
+  for (const available of [[], ["building"], ["building", "caring"]] as const) {
+    const system = goalSystemPrompt(persona, available);
+    const choices = system.slice(system.lastIndexOf(": one of ") + 2);
+    assert.equal((choices.match(/\bcaring\b/gu) ?? []).length, 1);
+    assert.match(system, /Tools and weapons come in tiers/u);
+  }
+  assert.doesNotMatch(workSystemPrompt(persona, false), /Tools and weapons come in tiers/u);
+  assert.doesNotMatch(chatSystemPrompt(persona, false), /Tools and weapons come in tiers/u);
+});
+
+test("caring is accepted outside the available activities, but other unavailable purposes are refused", async () => {
   const { planner, mind } = scriptedMind();
-  planner.reply({ objective: "Hunt.", for: "hunting" }, { objective: "Mine.", for: "mining" });
+  planner.reply({ objective: "Make a sword.", for: "caring" }, { objective: "Hunt.", for: "hunting" }, { objective: "Mine.", for: "mining" });
   const input = goalInput({ drawn: ["building", "mining"], chances: chancesOf("building", "mining") });
+  assert.deepEqual(await mind.chooseObjective(input, signal), { text: "Make a sword.", purpose: "caring" });
   assert.deepEqual(await mind.chooseObjective(input, signal), { text: "Hunt.", purpose: null });
   assert.deepEqual(await mind.chooseObjective(input, signal), { text: "Mine.", purpose: "mining" });
 });
@@ -766,6 +812,18 @@ test("a step that failed twice is allowed again once the inventory or the place 
   assert.equal(allowed.action.requests.length, 1, "accepted at once, not sent back");
   const prompt = allowed.action.requests[0]?.[1]?.content ?? "";
   assert.doesNotMatch(prompt, /failed lately|refused now|cooked_beef, /u, "a failure whose cause changed is not shown (A1b)");
+  // Live 2026-10-11, run 10: the boat refusal persisted after Vex crafted boats.
+  const swim = { step: "go to 10 64 10", key: "go_to", detail: "[NAVIGATION_DEEP_WATER] no boat is carried", objective: "Cross the lake", minutesAgo: 2, count: 1, changed: false };
+  const boat = { skill: "craft_item", item: "oak_boat", count: 1 } as const;
+  for (const changed of [false, true]) {
+    const model = scriptedMind();
+    model.action.reply({ thought: "Boat.", step: boat });
+    assert.deepEqual(await model.mind.next(workInput("Cross the lake", { earlierFailures: [{ ...swim, changed }] }), signal), { kind: "step", step: boat, thought: "Boat." });
+    assert.equal(model.action.requests.length, 1);
+    const text = model.action.requests[0]?.[1]?.content ?? "";
+    if (changed) assert.doesNotMatch(text, /no boat is carried|failed lately/u);
+    else assert.match(text, /no boat is carried/u);
+  }
 });
 
 test("a step refused three times without a run in between ends the objective, across repair rounds and calls; a run resets nothing here (the agent does)", async () => {
@@ -909,19 +967,6 @@ test("only this objective's failed steps are shown; another objective's still re
   refused.action.reply({ thought: "Again.", step: craft }, { thought: "Other.", step: { skill: "collect_block", block: "oak_log", count: 1 } });
   await refused.mind.next(workInput("Cook beef", { earlierFailures: [{ ...other, count: 2 }] }), signal);
   assert.equal(refused.action.requests.length, 2, "refused by key although not shown");
-});
-
-test("a failed step whose cause changed is left out (A1b)", async () => {
-  // Live 2026-10-11, run 10: "no boat is carried" stayed in Vex's prompt while he crafted 13 boats.
-  const swim = { step: "go to 10 64 10", key: "go_to", detail: "[NAVIGATION_DEEP_WATER] no boat is carried", objective: "Cross the lake", minutesAgo: 2, count: 1, changed: false };
-  const before = scriptedMind();
-  before.action.reply({ thought: "Boat.", step: { skill: "craft_item", item: "oak_boat", count: 1 } });
-  await before.mind.next(workInput("Cross the lake", { earlierFailures: [swim] }), signal);
-  assert.match(before.action.requests[0]?.[1]?.content ?? "", /no boat is carried/u);
-  const after = scriptedMind();
-  after.action.reply({ thought: "Cross.", step: { skill: "craft_item", item: "oak_boat", count: 1 } });
-  await after.mind.next(workInput("Cross the lake", { earlierFailures: [{ ...swim, changed: true }] }), signal);
-  assert.doesNotMatch(after.action.requests[0]?.[1]?.content ?? "", /no boat is carried|failed lately/u);
 });
 
 test("an area order around you, given with the requester's name, goes back once; with place \"speaker\" the same step stands (A3)", async () => {

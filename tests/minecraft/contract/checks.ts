@@ -33,6 +33,7 @@ import { heightmapInChunkPacket } from "./checks/heightmap-in-chunk-packet.ts";
 import { lightInCells } from "./checks/light-in-cells.ts";
 import { bedRefusedMonsterNear } from "./checks/bed-refused-monster-near.ts";
 import { bedSleepAndWake } from "./checks/bed-sleep-and-wake.ts";
+import { bedWakeAtDawn } from "./checks/bed-wake-at-dawn.ts";
 import { boatDismountIgnored } from "./checks/boat-dismount-ignored.ts";
 import { useEntitySneakInBoat } from "./checks/use-entity-sneak-in-boat.ts";
 import { boatFollowsVehicleMove } from "./checks/boat-follows-vehicle-move.ts";
@@ -75,6 +76,8 @@ import { stateIdAgrees } from "./checks/state-id-agrees.ts";
 import { serverTags } from "./checks/server-tags.ts";
 import { combatDataMobs } from "./checks/combat-data-mobs.ts";
 import { COMBAT_DATA_ITEM_CHECKS } from "./checks/combat-data-items.ts";
+import { COMBAT_DATA_ARMOUR_CHECK } from "./checks/combat-data-armour.ts";
+import { BLOCK_CLASS_FALLING_CHECKS } from "./checks/block-classes-falling.ts";
 import { stopDiggingBothWindows } from "./checks/stop-digging-both-windows.ts";
 import { thinBlockShapes } from "./checks/thin-block-shapes.ts";
 import { tossCountAndEntity } from "./checks/toss-count-and-entity.ts";
@@ -106,6 +109,11 @@ export interface ContractFixture {
   readonly difficulty?: "easy" | "normal" | "hard";
   /** Whether the day cycle runs: the template stops it, and a night is skipped only by a world whose time runs. */
   readonly daylightCycle?: boolean;
+  /**
+   * The `playersSleepingPercentage` gamerule set before the check (`gamerule`); the game's own 100 when omitted. Above 100 no share of sleepers skips the
+   * night (the fake server reads it too: `FakeServerOptions.playersSleepingPercentage`).
+   */
+  readonly playersSleepingPercentage?: number;
   /** The weather set before the check; the template's world is clear. */
   readonly weather?: Weather;
   /** The server's ticks a second set before the check (`tick rate`); the fake server runs at it too, as a server behind its schedule (`FakeServerOptions.ticksPerSecond`: no catch-up after a stop, which a game at a set rate may do, unmeasured). 20 when omitted. */
@@ -147,6 +155,8 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   serverTags,
   combatDataMobs,
   ...COMBAT_DATA_ITEM_CHECKS,
+  COMBAT_DATA_ARMOUR_CHECK,
+  ...BLOCK_CLASS_FALLING_CHECKS,
   worldAgePerSecond,
   worldAgeAtSlowTick,
   waitForTicksAndAge,
@@ -177,6 +187,7 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   waterExtinguishesBurning,
   fireBlockBurn,
   bedSleepAndWake,
+  bedWakeAtDawn,
   bedRefusedMonsterNear,
   rainAndThunderState,
   clickWindowHotbarSwap,

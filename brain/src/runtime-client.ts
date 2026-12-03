@@ -1,14 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { z } from "zod";
 import { exploredChunksSql, nearestLandSql, ownContainersSql, seenAtSql, seenPlacesSql, waterShareSql } from "./bot-data-sql.ts";
 import type { CarriedStack } from "./carried-stack.ts";
+import type { CombatStanceView } from "./combat-stances.ts";
+import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
+import { readEventPage } from "./event-page.ts";
+import { isLostSession } from "./runtime-errors.ts";
 import type { LastDeath } from "./last-death.ts";
-import { snapshotOf } from "./status-snapshot.ts";
+import { FightHistory, type FightRecord } from "./fight-record.ts";
+export { readStartupFights } from "./event-page.ts";
+import { snapshotOf, type BotPolicy, type NearbyMob, type ToolUpgradeSnapshot } from "./status-snapshot.ts";
+export type { NearbyMob } from "./status-snapshot.ts";
 import { positionSchema, viewStatusSchema } from "./status-schema.ts";
+import { mobSourceSchema, type MobSource } from "./gathering/mob-source.ts";
+export type { MobSource } from "./gathering/mob-source.ts";
 
 export interface Position {
   readonly x: number;
@@ -54,18 +62,9 @@ export interface CarriedFood {
   readonly saturation: number;
 }
 
-/** A loaded mob species: whether the game files it as hostile, how many are loaded, how far the nearest is. */
-export interface NearbyMob {
-  readonly name: string;
-  readonly hostile: boolean;
-  readonly count: number;
-  readonly distance: number;
-  /** Where the nearest one stands, when the runtime said. */
-  readonly position?: Position;
-}
 
 /** The slice of `view_status` the brain reasons about. */
-export interface BotSnapshot {
+export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly position: Position;
   /** The dimension she is in, as `view_status` names it (`overworld` or `minecraft:overworld`, `the_nether`...). */
   readonly dimension: string;
@@ -77,10 +76,12 @@ export interface BotSnapshot {
   readonly burn?: { readonly ticks: number; readonly hp: number } | null;
   readonly armour?: {
     readonly worn: readonly { readonly slot: string; readonly item: string | null }[];
-    readonly carried: readonly { readonly item: string; readonly count: number }[];
+    readonly carried: readonly { readonly item: string; readonly count: number; readonly slot?: string }[];
   };
+  readonly gearBetter?: readonly { readonly slot: "hand" | "off-hand" | "head" | "torso" | "legs" | "feet"; readonly item: string; readonly sourceSlot: number | null }[];
+  readonly gearCraftable?: readonly { readonly slot: "hand" | "off-hand" | "head" | "torso" | "legs" | "feet"; readonly item: string; readonly table: boolean }[];
   readonly light?: { readonly sky: number | null; readonly block: number | null; readonly openSkyAbove: number | null };
-  readonly combat?: { readonly melee: string | null; readonly bow: string | null; readonly arrows: number; readonly shield: string | null; readonly exposure?: number };
+  readonly combat?: { readonly melee: string | null; readonly bow: string | null; readonly arrows: number; readonly shield: string | null; readonly exposure?: number; readonly rangedItems?: { readonly bow: string | null; readonly arrow: string | null } };
   readonly respawn?: { readonly kind: "bed" | "world_spawn" | "last_wake"; readonly position: Position; readonly distance: number | null } | null;
   /** The server difficulty (`peaceful`...); `unknown` or unset when the runtime did not say. */
   readonly difficulty?: string;
@@ -91,14 +92,9 @@ export interface BotSnapshot {
   readonly mobs: readonly NearbyMob[];
   readonly players: readonly NearbyPlayer[];
   /** The survival policy's revision and the setting the brain manages; null when the runtime did not report it. */
-  readonly policy: {
-    readonly revision: string;
-    readonly digStraightDown: boolean;
-    readonly scaffoldBlocks?: readonly string[];
-    readonly reportOpenSky?: boolean;
-    /** The effective health at or below which the bot is in danger (the survival policy's `combat.critical_health`). */
-    readonly criticalHealth?: number;
-  } | null;
+  readonly policy: BotPolicy | null;
+  /** The chosen combat stance, brain-enriched (never an MCP field): the brain sets it, MCP never invents its name. */
+  readonly combatStance?: CombatStanceView;
   readonly coverExit?: { readonly at: Position; readonly plannedAt: string; readonly reached: boolean } | null;
   /** The overworld's day or night (null elsewhere) and minutes until it changes; unset when the runtime did not say. */
   readonly clock?: {
@@ -170,6 +166,8 @@ export interface CraftingNeeds {
   readonly error?: string;
   /** Every item the plan consumes, carried or not: the raw leaves and what the intermediate steps take (what a craft must never drop to make room). */
   readonly inputs?: readonly string[];
+  /** Chosen recipe edges, when the runtime provided complete provenance. */
+  readonly recipes?: readonly { readonly result: string; readonly ingredients: readonly ItemCount[] }[];
 }
 
 /** One furnace recipe: any one of `inputs` cooks into `count` of `output`. */
@@ -188,18 +186,6 @@ export interface DropSource {
   readonly planted: boolean;
   /** For a planted source, the item the crop is planted from (wheat_seeds for wheat). */
   readonly seed?: string;
-}
-
-/** One mob an item drops from when killed (`view_block_drops`). */
-export interface MobSource {
-  readonly mob: string;
-  readonly chance: number;
-  /** The game counts the species as hostile: a fight, not a hunt. */
-  readonly hostile: boolean;
-  /** The mob spawns naturally in the bot's dimension (the runtime orders sources by it). */
-  readonly spawnsInDimension?: boolean;
-  /** How many of that mob are loaded now. */
-  readonly loaded?: number;
 }
 
 /** A storage block that is the bot's own: one it placed, or one it opened inside a protected region it owns. */
@@ -315,6 +301,7 @@ export function firstUnseen(from: { readonly x: number; readonly z: number }, ch
 }
 
 export interface BotRuntime {
+  setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<CombatEditOutcome>;
   status(): Promise<BotSnapshot>;
   /** Registry members of an item family, in registry order. */
   itemFamily(family: string): Promise<readonly string[]>;
@@ -390,6 +377,8 @@ export interface BotRuntime {
   toolEnum(tool: string, property: string): Promise<readonly string[]>;
   /** Incoming player messages since the last call (the runtime keeps the read cursor). */
   readMessages(): Promise<readonly PlayerMessage[]>;
+  recentFights(): readonly FightRecord[];
+  loadFights(username: string): Promise<void>;
 /**
    * The containers `owner` placed itself (`placed_containers`), plus the ones it opened inside a protected region it
    * owns, in `dimension` (`BotSnapshot.dimension`, either spelling), within `within` blocks of `near` (horizontally),
@@ -415,20 +404,14 @@ const toolSchemaSchema = z.object({ properties: z.record(z.string(), z.object({ 
 
 const policyEditSchema = z.object({ result: z.object({ status: z.string() }) });
 
-const craftingRequirementsSchema = z.object({
-  result: z.object({
-    status: z.string(),
-    error: z.string().optional(),
-    requirements: z.object({
-      plan: z.object({
-        status: z.enum(["ready", "missing_materials", "uncraftable", "planner_failed"]),
-        missingMaterials: z.array(z.object({ item: z.string(), count: z.number() })),
+const craftingRequirementsSchema = z.object({ result: z.object({
+    status: z.string(), error: z.string().optional(),
+    requirements: z.object({ plan: z.object({
+        status: z.enum(["ready", "missing_materials", "uncraftable", "planner_failed"]), missingMaterials: z.array(z.object({ item: z.string(), count: z.number() })),
         requiredMaterials: z.array(z.object({ item: z.string() })).default([]),
-        steps: z.array(z.object({ ingredients: z.array(z.object({ item: z.string() })).default([]) })).default([]),
-      }).optional(),
-    }).optional(),
-  }),
-});
+        steps: z.array(z.object({ item: z.string().optional(), ingredients: z.array(z.object({ item: z.string(), count: z.number().optional() })).optional() })).optional(),
+      }).optional() }).optional(),
+  }) });
 
 const smeltingRecipesSchema = z.object({
   result: z.object({
@@ -446,7 +429,7 @@ const blockDropsSchema = z.object({
       items: z.array(z.object({
         item: z.string(),
         sources: z.array(z.object({ block: z.string(), chance: z.number(), planted: z.boolean(), seed: z.string().optional() })),
-        mobs: z.array(z.object({ mob: z.string(), chance: z.number(), hostile: z.boolean(), spawnsInDimension: z.boolean().optional(), loaded: z.number().optional() })).default([]),
+        mobs: z.array(mobSourceSchema).default([]),
       })),
       blocks: z.array(z.object({
         block: z.string(),
@@ -519,21 +502,6 @@ const queryResultSchema = z.object({
   }),
 });
 
-const eventsSchema = z.object({
-  result: z.object({
-    events: z.array(z.object({ type: z.string(), payload: z.unknown() })),
-    remainingEventCount: z.number(),
-  }),
-});
-
-const playerMessagePayloadSchema = z.object({
-  username: z.string(),
-  channel: z.enum(["chat", "whisper"]),
-  direction: z.enum(["incoming", "outgoing"]),
-  message: z.string(),
-  addressed: z.boolean(),
-});
-
 const actionOutputSchema = z.object({
   result: z.looseObject({ status: z.enum(["succeeded", "partial", "failed", "cancelled"]), error: z.string().optional() }),
 });
@@ -594,6 +562,7 @@ export interface ToolClient {
 }
 
 export class McpBotRuntime implements BotRuntime {
+  private readonly fights = new FightHistory();
   /** The failure that made the client stale, until a new session is open. */
   private lost: Error | null = null;
 
@@ -638,6 +607,15 @@ export class McpBotRuntime implements BotRuntime {
     return result.status === "succeeded";
   }
 
+  async setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<CombatEditOutcome> {
+    const input = { operation: "set", expected_revision: revision, changes: { combat: changes }, lifetime: { kind: "standing" }, reason };
+    try {
+      return parseCombatEdit(await this.call("set_survival_policy", input, reason));
+    } catch (error) {
+      return { ok: false, revision: null, error: combatCallError(error) };
+    }
+  }
+
   async setDigStraightDown(allowed: boolean, revision: string): Promise<boolean> {
     const reason = allowed ? "I may dig straight down." : "I never dig straight down: I go down by staircase.";
     const input = { operation: "set", expected_revision: revision, changes: { navigation: { dig_straight_down: allowed } }, lifetime: { kind: "session" }, reason };
@@ -658,8 +636,12 @@ export class McpBotRuntime implements BotRuntime {
     // Only an item Minecraft does not have fails without a plan.
     const plan = result.requirements?.plan;
     if (plan === undefined) return { status: "unknown", missing: [], ...(result.error !== undefined && { error: result.error }) };
-    const inputs = new Set([...plan.requiredMaterials, ...plan.steps.flatMap(({ ingredients }) => ingredients)].map(({ item }) => item));
-    return { status: plan.status, missing: plan.missingMaterials.map(({ item, count }) => ({ item, count })), inputs: [...inputs] };
+    const steps = plan.steps ?? [];
+    const inputs = new Set([...plan.requiredMaterials, ...steps.flatMap(({ ingredients }) => ingredients ?? [])].map(({ item }) => item));
+    const recipes = steps.flatMap(({ item, ingredients }) => item !== undefined && ingredients !== undefined && ingredients.every((entry) => entry.count !== undefined)
+      ? [{ result: item, ingredients: ingredients.map(({ item: name, count }) => ({ item: name, count: count! })) }] : []);
+    const complete = plan.steps !== undefined && recipes.length === steps.length && (plan.status === "ready" || plan.status === "missing_materials");
+    return { status: plan.status, missing: plan.missingMaterials.map(({ item, count }) => ({ item, count })), inputs: [...inputs], ...(complete && { recipes }) };
   }
 
   async smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge> {
@@ -841,17 +823,13 @@ export class McpBotRuntime implements BotRuntime {
   async readMessages(): Promise<readonly PlayerMessage[]> {
     const messages: PlayerMessage[] = [];
     for (;;) {
-      const { result } = eventsSchema.parse(await this.call("read_recent_events", { limit: EVENT_PAGE }, "Check for players talking to me."));
-      for (const event of result.events) {
-        if (event.type !== "player_message") continue;
-        const payload = playerMessagePayloadSchema.parse(event.payload);
-        if (payload.direction !== "incoming") continue;
-        messages.push({ username: payload.username, channel: payload.channel, message: payload.message, addressed: payload.addressed });
-      }
-      if (result.remainingEventCount === 0) return messages;
+      const page = readEventPage(await this.call("read_recent_events", { limit: EVENT_PAGE }, "Check for players talking to me."), (fight) => this.fights.recordFights([fight]));
+      messages.push(...page.messages);
+      if (page.remainingEventCount === 0) return messages;
     }
   }
-
+  recentFights(): readonly FightRecord[] { return this.fights.recentFights(); }
+  async loadFights(username: string): Promise<void> { await this.fights.loadFights(username, (sql) => this.queryBotData(sql)); }
   async submit(tool: ForegroundTool, input: Readonly<Record<string, unknown>>, rationale: string, waitMs: number): Promise<ForegroundState> {
     return foregroundState(await this.call(tool, { ...input, submission_id: randomUUID(), wait_timeout_ms: waitMs }, rationale));
   }
@@ -911,19 +889,6 @@ export class McpBotRuntime implements BotRuntime {
     if (/\[RUNTIME_(?:UNRESPONSIVE|EXITED)\]/u.test(text)) throw new LostSession(failure);
     throw failure;
   }
-}
-
-/**
- * A thrown call that means the runtime may have been restarted: the session is gone (HTTP 404), the connection failed
- * or closed, or the supervisor answered a pending call with the failure of a killed runtime. Anything else (a request
- * timeout, another JSON-RPC error) leaves a live session alone: closing it could cut the action it is running.
- */
-function isLostSession(error: Error): boolean {
-  if (error instanceof StreamableHTTPError && error.code === 404) return true;
-  if (error instanceof McpError && error.code === ErrorCode.ConnectionClosed) return true;
-  if (/\[RUNTIME_(?:UNRESPONSIVE|EXITED)\]|session not found|\b404\b|fetch failed|ECONNREFUSED|ECONNRESET/iu.test(error.message)) return true;
-  const code = (error.cause as { code?: unknown } | undefined)?.code;
-  return code === "ECONNREFUSED" || code === "ECONNRESET";
 }
 
 /** The session with the runtime is gone (a thrown call, or a reply naming a killed runtime): it may have been restarted. */

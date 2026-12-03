@@ -31,12 +31,13 @@ import type { PartialRouteCheckpoint, SearchLimits, SearchEvidence } from "./sea
 import { lavaWatchCells, routeLavaDependencies } from "../world/lava-watch.js";
 import { blockKey, packKey, type NavigationObservation, type WorldView } from "../world/world.js";
 import { breakRemovesEdgeSupport } from "../world/body-support.js";
-import type { GenerationContext, MovementCatalogue, PlanningState, RouteFeet } from "../movements/catalogue.js";
+import type { GenerationContext, MovementCatalogue, PlanningState } from "../movements/catalogue.js";
 import { digContextAt } from "./dig-context.js";
 import { ArrivalFrontier } from "./arrival-frontier.js";
 import { endsStrandedUnderWater } from "./stranded-segment.js";
 import { countStartRefusals } from "./start-refusals.js";
-import { NodeStore } from "./node-store.js";
+import { NodeStore, routeFeetOf } from "./node-store.js";
+import { startWaterRegion } from "./start-water.js";
 import { OpenSet } from "./open-set.js";
 
 export type { SearchEvidence } from "./search-result.js";
@@ -231,18 +232,6 @@ function routeNodes(store: NodeStore, node: number): readonly number[] {
   return nodes;
 }
 
-/** Build the route's feet lazily, only when a dig needs them. */
-function routeFeetOf(store: NodeStore, node: number): RouteFeet {
-  let feet: Set<number> | undefined;
-  return { has(key) {
-    if (!feet) {
-      feet = new Set();
-      for (let cursor = node; cursor !== NO_NODE; cursor = store.parent[cursor]!) feet.add(store.key[cursor]!);
-    }
-    return feet.has(key);
-  } };
-}
-
 function reconstructStep(options: SearchOptions, store: NodeStore, node: number): PlannedStep | null {
   const finish = store.finish[node];
   if (finish) return finish.step;
@@ -358,6 +347,7 @@ function attemptSegment(
  */
 export class IncrementalSearch {
   readonly #options: SearchOptions;
+  readonly #context: SearchOptions["context"];
   readonly #now: () => number;
   /** The goal with its heuristic scaled by the policy's weight; nothing reads `options.goal` after construction. */
   readonly #goal: SearchOptions["goal"];
@@ -386,7 +376,9 @@ export class IncrementalSearch {
   #slice: { began: number; checkpoint: PartialRouteCheckpoint | undefined } = { began: 0, checkpoint: undefined };
 
   constructor(options: SearchOptions) {
-    this.#options = options;
+    const region = options.observedStart && startWaterRegion(options.context.world, options.context.policy, options.start.node.feet);
+    this.#context = region && region.size ? { ...options.context, startWater: region } : options.context;
+    this.#options = { ...options, context: this.#context };
     this.#now = options.now ?? performance.now.bind(performance);
     // Goals report ticks, the same unit as costs, so nothing is converted here.
     // They used to report blocks and be scaled by the cheapest per-block edge,
@@ -398,8 +390,8 @@ export class IncrementalSearch {
     // visited nodes to 6,230 and failed.
     this.#goal = {
       ...options.goal,
-      heuristic: (node) => options.goal.heuristic(node) * options.context.policy.heuristicWeight,
-      progress: (node) => (options.goal.progress ?? options.goal.heuristic)(node) * options.context.policy.heuristicWeight,
+      heuristic: (node) => options.goal.heuristic(node) * this.#context.policy.heuristicWeight,
+      progress: (node) => (options.goal.progress ?? options.goal.heuristic)(node) * this.#context.policy.heuristicWeight,
     };
     const heuristic = this.#goal.heuristic(options.start.node);
     this.#root = this.#store.add(
@@ -445,7 +437,7 @@ export class IncrementalSearch {
         store.finish[current] ||
         this.#goal.isSatisfied(
           store.state[current]!.node,
-          store.state[current]!.overlay.view(this.#options.context.world),
+          store.state[current]!.overlay.view(this.#context.world),
         )
       ) {
         return this.#finish(() => {
@@ -500,7 +492,7 @@ export class IncrementalSearch {
         evidence: this.#evidence(),
       };
     }
-    const { world, policy } = this.#options.context;
+    const { world, policy } = this.#context;
     return {
       kind: "no_path",
       closest: this.#closestEvidence(),
@@ -601,11 +593,11 @@ export class IncrementalSearch {
 
   /** Ask the catalogue for every transition out of `current`; queue the ones that improve on a known arrival. */
   #expand(current: number): void {
-    const { context } = this.#options;
+    const context = this.#context;
     const store = this.#store;
     const state = store.state[current]!;
     const depth = store.depth[current]! + 1;
-    const digContext = digContextAt(this.#options.context, state);
+    const digContext = digContextAt(context, state);
     const actualStart = current === this.#root ? this.#options.observedStart : undefined;
     const finish = this.#goal.finish?.(state, context, digContext, actualStart);
     if (finish && this.#withinRadius(finish.to.x, finish.to.y, finish.to.z)) {
@@ -651,7 +643,7 @@ export class IncrementalSearch {
       store.progress[node] = this.#goal.progress!(arrival.node);
       this.#arrivals.keep(node);
       if (
-        this.#goal.isSatisfied(arrival.node, arrival.overlay.view(this.#options.context.world)) &&
+        this.#goal.isSatisfied(arrival.node, arrival.overlay.view(context.world)) &&
         (this.#bestGoal === NO_NODE || cost < store.cost[this.#bestGoal]!)
       ) {
         this.#bestGoal = node;

@@ -101,7 +101,8 @@ For example, use `set_survival_policy` with the current revision:
 | `combat.melee`, `combat.bow`, `combat.shield` | `true`                 | Permitted attack and guard capabilities.                                                                                          |
 | `combat.terrain.dig`, `combat.terrain.place` | `true`                  | Combat-owned excavation and construction.                                                                                         |
 | `combat.engage_min_health`                  | `12`                     | Minimum health for pursuing a hostile; immediate contact defence is separate.                                                     |
-| `combat.critical_health`                    | `8`                      | Below this health, observed nearby threats can trigger protection before contact; a stationary retreat guard stops below it.      |
+| `combat.critical_health`                    | `8`                      | Below this health, observed nearby threats can trigger protection before contact.                                                  |
+| `combat.guard_min_health`                   | `null`                   | Health below which a stationary retreat guard stops; `null` follows `critical_health`.                                             |
 | `combat.recover_to_health`                  | `18`                     | Recovery target; hostile pursuit uses at least `engage_min_health`.                                                               |
 | `combat.protected_wait_ticks`               | `300`                    | Protected waiting without confirmed quarry damage before rejecting the position.                                                  |
 | `combat.quarry_wait_ticks`                  | `600`                    | Server ticks without confirmed quarry damage across the engagement. Recovery and the guard execution phase pause this clock. |

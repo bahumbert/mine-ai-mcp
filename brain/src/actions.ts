@@ -5,6 +5,7 @@ import { chooseSite, planHouse } from "./building/plan.ts";
 import type { Style } from "./building/styles.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
 import { FAR_TRIES } from "./gathering/limits.ts";
+import { BUILT_IN_STANCES, type CombatStance } from "./combat-stances.ts";
 
 const playerName = z.string().regex(/^[A-Za-z0-9_]{1,16}$/u, "a Minecraft username");
 const minecraftId = z.string().regex(/^[a-z0-9_]+$/u, "a Minecraft id such as oak_log");
@@ -45,7 +46,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
     chunks: z.number().int().min(1).max(MAX_EXPLORE_CHUNKS).default(4),
     for: minecraftId.optional(),
   }),
-  z.strictObject({ skill: z.literal("collect_block"), block: minecraftId, count: z.number().int().min(1).max(MAX_COLLECT).default(1) }),
+  z.strictObject({ skill: z.literal("collect_block"), block: minecraftId, count: z.number().int().min(1).max(MAX_COLLECT).default(1), caves: z.enum(["avoid", "accept"]).optional() }),
   z.strictObject({ skill: z.literal("give_item"), player: playerName, item: minecraftId, count: z.number().int().min(1).max(64).default(1) }),
   // Several at once (live 2026-10-04: a full inventory took 20 steps of dropping one item each); one item still reads.
   z.strictObject({
@@ -58,11 +59,14 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({
     skill: z.literal("get_items"),
     items: z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(256) })).min(1).max(MAX_GET_ITEMS),
+    caves: z.enum(["avoid", "accept"]).optional(),
   }),
   z.strictObject({ skill: z.literal("eat"), food: minecraftId }),
-  z.strictObject({ skill: z.literal("equip"), item: minecraftId }),
+  z.strictObject({ skill: z.literal("equip"), item: minecraftId.optional(), best: z.literal(true).optional() })
+    .refine((step) => (step.item === undefined) !== (step.best === undefined), { message: "equip takes item or best: true" }),
   z.strictObject({ skill: z.literal("sleep") }),
   z.strictObject({ skill: z.literal("dig_shelter"), minutes: z.number().int().min(1).max(15).optional() }),
+  z.strictObject({ skill: z.literal("combat_stance"), stance: z.string().trim().min(1).max(40) }),
   z.strictObject({ skill: z.literal("hunt"), mob: minecraftId, drop: minecraftId, count: z.number().int().min(1).max(16).default(1) }),
   z.strictObject({
     skill: z.literal("protect_area"),
@@ -132,13 +136,14 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "explore", "collect_block", "give_item", "drop_item", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "farm",
+  "follow_player", "go_to_player", "go_to", "explore", "collect_block", "give_item", "drop_item", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "farm",
 ] as const satisfies readonly SkillName[];
 
-/** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2. */
-export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; readonly answersNight?: true }> = {
+/** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep). */
+export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }> = {
   follow_player: {}, go_to_player: {}, go_to: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, craft_item: {}, get_items: {},
-  eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true }, dig_shelter: { answersNight: true },
+  eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
+  combat_stance: { finishesInPlace: true },
   hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, farm: {},
 };
 
@@ -146,7 +151,7 @@ export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; 
  * One line per skill for the prompts: exact JSON shape, then what it does. The house line lists what the character's
  * own style needs, so the model can fetch it with `get_items` before building.
  */
-export function skillUsage(skill: SkillName, style: Style): string {
+export function skillUsage(skill: SkillName, style: Style, stances: readonly CombatStance[] = BUILT_IN_STANCES): string {
   switch (skill) {
     case "follow_player": return `{"skill":"follow_player","player":"<username>","distance":3}  follow that player: asked by them, it lasts until they stop talking to you for 10 minutes (or say stop); on your own, add "minutes":<1-15> for how long`;
     case "go_to_player": return `{"skill":"go_to_player","player":"<username>"}  walk up to that player once`;
@@ -156,12 +161,13 @@ export function skillUsage(skill: SkillName, style: Style): string {
     case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>}  walk to the player and hand over items you carry`;
     case "drop_item": return `{"skill":"drop_item","items":[{"item":"<item id>","count":<n>}, ...]}  get rid of items you carry (buried in a small hole beside you, so you do not pick them up again), up to ${MAX_DROP_ITEMS} kinds in one step (no "count": all of that item), e.g. to make room: crafting and gathering stop when all 36 inventory slots are taken, and a slot is freed only when a whole stack goes, so drop all of everything you do not need at once; what you drop is lost`;
     case "craft_item": return `{"skill":"craft_item","item":"<item id>","count":<1-64>}  craft from your inventory; intermediate items (planks, sticks) are crafted automatically and a carried crafting_table is placed when needed; it never gathers missing materials`;
-    case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} kinds of items the way a player would: chop, dig (crafting a wooden pickaxe when stone is needed), craft with a carried crafting table and smelt in a carried furnace (glass, ingots from raw ore, charcoal, stone: it gathers the input and the fuel and crafts the furnace itself), keeping everything you already carry, then come back here; it fetches within 64 blocks, else walks to the nearest places where you saw some (up to ${FAR_TRIES}) and gathers there; when it knows of none, it says so (explore for it); takes minutes`;
+    case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} item kinds: chop, dig (crafts a wooden pickaxe for stone), craft with a carried table or smelt (gathers input/fuel and crafts a furnace); keep carried items, then return here; it fetches within 64 blocks, else walks to the nearest places where you saw some (up to ${FAR_TRIES}) and gathers there; when it knows of none, it says so (explore for it); takes minutes; optional "caves":"avoid"|"accept": omit for your own caution; avoid prefers open blocks, accept takes the nearest even in caves`;
     case "eat": return `{"skill":"eat","food":"<carried food id>"}  eat something you carry`;
-    case "equip": return `{"skill":"equip","item":"<carried item id>"}  hold or wear a carried item (armour goes to its slot)`;
+    case "equip": return `{"skill":"equip","item":"<carried item id>"} or {"skill":"equip","best":true}  hold or wear a carried item; best: the best carried armour, shield and weapon, each in its slot`;
     case "sleep": return `{"skill":"sleep"}  sleep in a bed, which also makes it your respawn point: a free bed nearby, else the one you carry, placed on flat ground nearby and left there (sleeping at night or in a thunderstorm only; by day it only sets the respawn point)`;
-    case "dig_shelter": return `{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out; add "minutes":<1-15> only to come out sooner, or to hide by day`;
-    case "hunt": return `{"skill":"hunt","mob":"<entity id>","drop":"<item id>","count":<1-16>}  kill nearby mobs of that type until you picked up that many drops (hostile mobs need a carried shield)`;
+    case "dig_shelter": return `{"skill":"dig_shelter"}  dig a closed hole near you (about 20 s; not with a monster on you), roof it with a carried block and wait inside until day, then climb out; add "minutes":<1-15> only to hide by day`;
+    case "combat_stance": return `{"skill":"combat_stance","stance":"<name>"}  choose your fight reflex until changed (also after death), by your character and last fights: ${stances.map(stanceUsage).join("; ")}. Takes effect at once, even mid-fight.`;
+    case "hunt": return `{"skill":"hunt","mob":"<entity id>","drop":"<item id>","count":<1-16>}  hunt nearby mobs for that many drops (hostile mobs need a carried shield; a mob that outmatches your weapon and armour is refused)`;
     case "level_area": return `{"skill":"level_area","markers":"<block id>"}  flatten (level, terraform) the zone between the nearest 2-4 blocks of that kind a player placed as markers: it finds the markers itself (do not look for them first) and keeps them, digs everything above their level and fills holes below, with the right tool for each block; add "y":<walking level> for another height. Or {"skill":"level_area","around":"<username>","radius":<2-16>} for a square around a player at their level (your own name for around yourself, never the speaker's name for "around you"), or "x1","z1","x2","z2" corners with "y" (they keep no block: when a player placed markers, use "markers" so they stay, even after walking up to them); at most 32 by 32; holes, water and drops get a one-block floor of dirt (or cobblestone), or of the block in "fill":"<block id>" when one is asked for; takes minutes`;
     case "protect_area": return `{"skill":"protect_area","player":"<username>","radius":8,"label":"<short name>"}  never dig or place blocks within radius (1-${MAX_AREA_RADIUS}) of where that player stands, or give "x","y","z" instead of "player"; omit "player" (or give your own name) for the area around yourself, never the speaker's name for "around you"; e.g. around a build someone asked you to respect; you can still walk there`;
     case "release_area": return `{"skill":"release_area","area":<area number>}  stop protecting one of your protected areas, so you may dig and place blocks there again: whatever it protects can then be dug up (leveling over your own house digs the house); an area owned by another player is theirs, released only when they say so`;
@@ -172,6 +178,17 @@ export function skillUsage(skill: SkillName, style: Style): string {
     }
     case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap the temporary parts of your own house (all of them, or the roles listed) for your style's blocks, in place; every block needed must be carried first`;
   }
+}
+
+/** The approved short usage keeps three health thresholds and weapon preference; results retain full facts. */
+function stanceUsage({ name, combat }: CombatStance): string {
+  const facts = [
+    typeof combat.engage_min_health === "number" ? `pursue ${combat.engage_min_health}+` : null,
+    typeof combat.critical_health === "number" ? `cover below ${combat.critical_health}` : null,
+    typeof combat.recover_to_health === "number" ? `heal to ${combat.recover_to_health}` : null,
+    typeof combat.prefer_ranged === "boolean" ? combat.prefer_ranged ? "bow with arrows, else up close" : "up close" : null,
+  ].filter((fact) => fact !== null);
+  return `${name} = ${facts.length ? facts.join(", ") : Object.keys(combat).length ? "custom settings (full facts on choice)" : "runtime defaults"}`;
 }
 
 /**
@@ -214,9 +231,10 @@ export function describeStep(step: Step): string {
     case "craft_item": return `craft ${step.count} ${step.item}`;
     case "get_items": return `get ${describeMaterials(step.items)}`;
     case "eat": return `eat ${step.food}`;
-    case "equip": return `equip ${step.item}`;
+    case "equip": return `equip ${step.best ? "best" : step.item}`;
     case "sleep": return "sleep";
-    case "dig_shelter": return step.minutes === undefined ? "dig in and wait for the day" : `dig in for ${step.minutes} min`;
+    case "dig_shelter": return step.minutes === undefined ? "dig in and wait for the day" : `dig in and wait for the day (${step.minutes} min if begun by day)`;
+    case "combat_stance": return `combat stance ${step.stance}`;
     case "hunt": return `hunt ${step.mob} for ${step.count} ${step.drop}`;
     case "level_area": return `level ${step.markers !== undefined ? `the zone between the ${step.markers} markers` : step.around !== undefined ? `${step.radius} blocks around ${step.around}` : `${step.x1} ${step.z1} to ${step.x2} ${step.z2}`}${step.y === undefined ? "" : ` at y ${step.y}`}${step.fill === undefined ? "" : `, filled with ${step.fill}`}`;
     case "protect_area": return `protect ${step.label} (${step.radius} blocks around ${step.player ?? `${step.x} ${step.y} ${step.z}`})`;

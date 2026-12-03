@@ -2,10 +2,10 @@
  * The fake bot's beds and weather: Mineflayer's own `bed.js` and `rain.js` run on the bot (so `sleep`, `wake`,
  * `isSleeping`, the refusals thrown before any packet, `isRaining`, `thunderState` and `rainState` are the library's code,
  * not a copy of it), `activateBlock` writes the use packet as `inventory.js:207-260` does, and the server answers a bed use
- * as measured by the contract checks `bed-sleep-and-wake`, `bed-refused-monster-near` and `rain-and-thunder-state`
+ * as measured by the contract checks `bed-sleep-and-wake`, `bed-wake-at-dawn` (the wake at the window's end with the share above 100), `bed-refused-monster-near` and `rain-and-thunder-state`
  * (Mine Labs 2026-10-23): accepted at night or under a dark sky, refused with an action-bar message by day or with a monster
  * near, the sleeper's pose and bed in her metadata, the bed shown occupied, and the night skipped once every player has slept
- * 100 ticks, which wakes her at the dawn. Not measured (the contract driver runs one bot): the other players' sleep, which
+ * 100 ticks, which wakes her at the dawn (never, with the `playersSleepingPercentage` gamerule above 100: `fake-server.ts`). Not measured (the contract driver runs one bot): the other players' sleep, which
  * the server reads from their metadata here; the spawn point a day use sets, with its `block.minecraft.set_spawn` message (the fake sends only the refusal); a bed too far or obstructed (Mineflayer refuses first); a bed another player sleeps in.
  */
 import { createRequire } from "node:module";
@@ -18,7 +18,7 @@ import type { FakeBot } from "./fake-bot.js";
 import type { FakeCombat } from "./fake-bot-combat.js";
 import type { FakeEntities } from "./fake-bot-items.js";
 import { onServerTick } from "./fake-bot-server-ticks.js";
-import type { FakeServer } from "./fake-server.js";
+import { GAME_SLEEPING_PERCENTAGE, type FakeServer } from "./fake-server.js";
 import type { FakeWorld } from "./fake-world.js";
 
 declare module "mineflayer" {
@@ -254,6 +254,7 @@ export function attachFakeSleep(bot: FakeBot, parts: FakeSleepParts): void {
 
   /** Everyone asleep (the others by their metadata) and the bot's 100 ticks done: the night goes, the sleepers wake (`ServerLevel.tick`). */
   const skipNightIfEveryoneSleeps = () => {
+    if (server.playersSleepingPercentage > GAME_SLEEPING_PERCENTAGE) return; // no share of sleepers reaches a gamerule above the game's: the night is never skipped
     const others = Object.values(bot.players).filter((player) => player.entity !== bot.entity);
     if (sleeper === null || sleeper.ticks < SLEEP_TICKS_TO_SKIP || !others.every((player) => sleepsOnServer(bot, player.entity))) return;
     // The server's own weather, not the client's; the weather-cycle gamerule is not modelled (unmeasured).

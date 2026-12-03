@@ -1,10 +1,12 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
 import type { MindTier } from "./brain-log.ts";
+import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import { conditionLine } from "./condition.ts";
 import { describeActivity } from "./activities.ts";
 import { MAX_STEP_FAILURES, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
+import type { CombatStanceView } from "./combat-stances.ts";
 import type { BotSnapshot, ProtectedArea } from "./runtime-client.ts";
 import { describeTime } from "./time-spent.ts";
 
@@ -139,11 +141,11 @@ function fixedPart(key: string, text: string, before = "\n"): PromptPart {
  * The Situation block as parts: position, inventory, places and "doing" are never shrunk; players and areas are, and the
  * players named in `keepPlayers` (the requester, the speaker, those the message names) stay at every level.
  */
-export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], areas: readonly ProtectedArea[], keepPlayers: readonly string[]): PromptPart[] {
+export function situationParts(snapshot: BotSnapshot, activity: string, places: readonly KnownPlace[], areas: readonly ProtectedArea[], keepPlayers: readonly string[], combatStance?: CombatStanceView): PromptPart[] {
   const { x, y, z } = snapshot.position;
   return [
     fixedPart("position", `Situation:\n- Position ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}.`, "\n\n"),
-    fixedPart("condition", conditionLine(snapshot, places)),
+    fixedPart("condition", conditionLine(snapshot, places, combatStance)),
     fixedPart("inventory", `- Inventory: ${describeInventory(snapshot)}.`),
     playersPart(snapshot, keepPlayers),
     fixedPart("places", `- Places you know: ${places.length === 0 ? "none" : places.map((place) => `${place.name} (${place.detail})`).join("; ")}.`),
@@ -256,10 +258,11 @@ function eventObjectiveText(objective: Objective): string {
 
 /** The event's first line: the cause, then what runs now (deciding) or what is set aside (a later call), when there is one. */
 function eventLine(situation: NonNullable<WorkInput["situation"]>): string {
-  const { info, objective, running, deciding } = situation;
+  const { info, objective, running, deciding, chosen } = situation;
   let clause = "";
   if (deciding && running !== null) clause = ` Running now: ${running}${objective === null ? "" : ` for ${eventObjectiveText(objective)}`}.`;
   if (!deciding && objective !== null) clause = ` Set aside: ${eventObjectiveText(objective)}.`;
+  if (chosen !== undefined) clause += ` Chosen just before, not started yet: ${chosen}. Another step replaces it; carry on lets it run.`;
   return `- Event: ${info.cause}.${clause}`;
 }
 
@@ -267,7 +270,8 @@ function eventLine(situation: NonNullable<WorkInput["situation"]>): string {
 function eventOptionsLine(situation: NonNullable<WorkInput["situation"]>): string {
   const forms = situation.view.options.map((option) => `${option.label}: ${option.form}`).join("; ");
   const stop = situation.deciding && situation.running !== null ? " Any other answer stops the running step at a safe place first." : "";
-  return `- What you can do now (your choice): ${forms}.${stop}`;
+  const notListed = situation.view.noGround === undefined ? "" : ` Not listed: ${SHELTER_OPTION_LABEL}: ${situation.view.noGround}.`;
+  return `- What you can do now (your choice): ${forms}.${notListed}${stop}`;
 }
 
 /**
@@ -289,7 +293,7 @@ export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
   return [
-    ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester]),
+    ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester], input.combatStance),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(objective.text)}`, "\n\n"),
     pausedPart(input.paused),
@@ -314,8 +318,10 @@ function hintsKept(opportunities: readonly Opportunity[], level: number): Opport
 }
 
 function hintsPart(input: GoalInput): PromptPart {
-  const render = (level: number): string =>
-    `Things that could use doing, by what they are for: ${describeOpportunities(drawnFirst(hintsKept(input.opportunities, level), input.drawn))}`;
+  const render = (level: number): string => {
+    const kept = hintsKept(input.opportunities, level);
+    return `Things that could use doing, by what they are for: ${describeOpportunities([...kept.filter((hint) => hint.pressing), ...drawnFirst(kept.filter((hint) => !hint.pressing), input.drawn)])}`;
+  };
   const label = (level: number) => `hints: ${hintsKept(input.opportunities, level).length} of ${input.opportunities.length} lines`;
   return { key: "hints", render, maxLevel: HINT_LINES_SHOWN.length - 1, label };
 }
@@ -333,8 +339,9 @@ function latelyPart(lately: readonly string[]): PromptPart {
 /** The goal tier's user message as parts, in the order it has always had them. */
 export function goalParts(input: GoalInput): PromptPart[] {
   return [
-    ...situationParts(input.snapshot, "nothing", input.places, input.areas, []),
+    ...situationParts(input.snapshot, "nothing", input.places, input.areas, [], input.combatStance),
     fixedPart("drawn", input.drawn.length === 0 ? "" : `Right now you feel most like ${input.drawn.map(describeActivity).join(", or else ")}.`, "\n\n"),
+    fixedPart("basics", !input.basics?.length ? "" : `Basics you still lack: ${input.basics.join(", ")}.`, "\n\n"),
     hintsPart(input),
     fixedPart("time", `How you spent the last hour: ${describeTime(input.time)}.`, "\n\n"),
     latelyPart(input.lately),

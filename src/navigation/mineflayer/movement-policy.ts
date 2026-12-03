@@ -109,7 +109,7 @@ export interface CellKeys {
 
 export interface MineflayerMovementPolicyOptions {
   readonly protectedBlockNames?: readonly string[];
-  readonly protectedScaffoldNames?: readonly string[];
+  readonly protectedScaffoldNames?: readonly string[] | ReadonlySet<string>;
   readonly scaffolding?: boolean;
   /** Also bridge with a common block the bot carries when it has none of the policy's scaffold blocks (`fallbackScaffoldItem`). */
   readonly scaffoldFallback?: boolean;
@@ -440,7 +440,7 @@ export function createMineflayerMovementPolicy(
     for (let stateId = block.minStateId; stateId <= block.maxStateId; stateId += 1) avoidedStates[stateId] = 1;
   }
   const scaffolding = options.scaffolding ?? true;
-  const protectedScaffolds = new Set(options.protectedScaffoldNames ?? []);
+  const protectedScaffolds = options.protectedScaffoldNames instanceof Set ? options.protectedScaffoldNames : new Set(options.protectedScaffoldNames ?? []);
   const planner = breakPlanner(bot);
   // The refusals name no cell, so each is one shared evaluation.
   const unavailable = (reason: string): BreakEvaluation => ({

@@ -1,7 +1,9 @@
 import { sleepCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
+import type { Vec3 } from "vec3";
 import { createMovements, nearGoal, type NavigationRuntime } from "../../navigation/index.js";
-import { raceSignal, waitForSignal } from "../../utils/index.js";
+import { raceSignal } from "../../utils/index.js";
+import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForWorldAge } from "../../world/world-age.js";
 import {
   awaitOwnPlacement,
   findLoadedBlockPositions,
@@ -10,6 +12,7 @@ import {
   recordPlacementSent,
   startOwnPlacement,
   ticksToMinutes,
+  ticksUntilDay,
   ticksUntilNight,
   type OwnPlacement,
   type WorldBlock,
@@ -18,7 +21,7 @@ import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type RequestExecution } from "../action.js";
 import { describeNavigation } from "../navigation-result.js";
 import { recordPersonalRespawn } from "../portal-entry/respawn-knowledge.js";
-import { isBedBlock, placeCarriedBed } from "./bed-placement.js";
+import { isBedBlock, isBedItem, placeCarriedBed } from "./bed-placement.js";
 import {
   SLEEP,
   SLEEP_DESCRIPTION,
@@ -35,8 +38,15 @@ import {
 /** Bed blocks examined, nearest first, for a free one: the scan is bounded by this work, not by a radius. */
 const BED_SCAN_BUDGET = 64;
 const BED_USE_DISTANCE = 3.2;
+/**
+ * A free bed is used from where the bot stands when its head lies within this many blocks of the bot in x and z, and in
+ * y. Mineflayer's click box (`node_modules/mineflayer/lib/plugins/bed.js`, clickRange [2, -3, -3, 2] by facing) holds at
+ * least -3..+2 in x and z for every facing, and -2..+2 in y. The server measured 2.0 blocks above the bed: slept 3/3;
+ * 2.5 above: refused 0/3 (`.agent/plans/2026-11-08-p4-10-upkeep-purpose-a6.md`, Cause; `.agent/reports/2026-11-29-sleep-far-bed-analysis.md`).
+ * The x and z limits and the bot below the bed are not measured on the server **(unverified)**.
+ */
+const BED_USABLE_RANGE = 2;
 const BED_ROUTE_TIMEOUT_MS = 30_000;
-const MORNING_WAIT_MS = 30_000;
 const HOSTILE_SLEEP_HORIZONTAL_RANGE = 8;
 const HOSTILE_SLEEP_VERTICAL_RANGE = 5;
 
@@ -67,10 +77,11 @@ function isBedOccupied(block: WorldBlock): boolean {
   return occupied === "true" || occupied === true;
 }
 
-function findUnoccupiedBed(bot: Bot): WorldBlock | null {
+/** The nearest free bed block in the scan that `accept` takes; the scan is bounded by BED_SCAN_BUDGET. */
+function findUnoccupiedBed(bot: Bot, accept: (block: WorldBlock) => boolean = () => true): WorldBlock | null {
   const stateIds = new Set<number>();
   for (const block of Object.values(bot.registry.blocksByName)) {
-    if (!isBedBlock(block.name)) continue;
+    if (!isBedBlock(bot, block.name)) continue;
     for (let state = block.minStateId; state <= block.maxStateId; state += 1) stateIds.add(state);
   }
   // Mineflayer's nearest-section search missed a diagonal section containing the camp bed. Scan the loaded columns
@@ -79,37 +90,73 @@ function findUnoccupiedBed(bot: Bot): WorldBlock | null {
 
   for (const position of positions) {
     const block = bot.blockAt(position);
-    if (block && isBedBlock(block.name) && !isBedOccupied(block)) return block;
+    if (block && isBedBlock(bot, block.name) && !isBedOccupied(block) && accept(block)) return block;
   }
   return null;
 }
 
+/** The head cell of a bed block: the block itself when it is the head, else the cell its facing points at (`bed.js`). */
+function bedHead(block: WorldBlock): Vec3 {
+  const { part, facing } = block.getProperties();
+  if (part === "head") return block.position;
+  switch (facing) {
+    case "east":
+      return block.position.offset(1, 0, 0);
+    case "west":
+      return block.position.offset(-1, 0, 0);
+    case "north":
+      return block.position.offset(0, 0, -1);
+    default:
+      return block.position.offset(0, 0, 1);
+  }
+}
 
 /**
- * The bed to sleep in: the request's own, any other free one nearby, or one placed from the inventory. `placed` is true
- * only for a bed standing in the request's own cells: a free bed found instead is not ours, whatever the carried count
- * says (review 2026-10-19: carried fewer beds because a reflex or another action used one).
+ * A bed the bot can sleep in from where it stands: its head within BED_USABLE_RANGE in x, z and y, and the block itself
+ * clickable (`bot.canDigBlock`, `digging.js`, which `bed.js` asks of the block it is given: the foot of a resumed sleep).
+ */
+function usableFromHere(bot: Bot, block: WorldBlock): boolean {
+  const head = bedHead(block);
+  const feet = bot.entity.position;
+  const cell = feet.floored();
+  return (
+    Math.abs(cell.x - head.x) <= BED_USABLE_RANGE &&
+    Math.abs(cell.z - head.z) <= BED_USABLE_RANGE &&
+    Math.abs(feet.y - head.y) <= BED_USABLE_RANGE &&
+    bot.canDigBlock(block)
+  );
+}
+
+
+/**
+ * The bed to sleep in: the request's own, a free one the bot can use from where it stands, one placed from the inventory,
+ * or, with no bed carried, the nearest free one however far (approachBed walks to it). `placed` is true only for a bed
+ * standing in the request's own cells: a free bed found instead is not ours, whatever the carried count says (review
+ * 2026-10-19: carried fewer beds because a reflex or another action used one).
  */
 async function findOrPlaceBed(bot: Bot, ownBed: OwnPlacement, signal?: AbortSignal): Promise<BedAvailability> {
   // The bed this request's own packet put down (foot and head cells, recorded at the send), kept across attempts so a
   // resumed sleep uses it and never places another; a bed in those cells that our packet did not put there is not ours.
-  const sent = await awaitOwnPlacement(bot, ownBed, (block) => isBedBlock(block.name), signal);
+  const sent = await awaitOwnPlacement(bot, ownBed, (block) => isBedBlock(bot, block.name), signal);
   if (sent.kind === "landed" && !isBedOccupied(sent.block)) {
     return { kind: "available", bed: { block: sent.block, placed: true } };
   }
   if (sent.kind === "unloaded") return { kind: "failed", error: sleepOutcomes.placedBedNotLoaded(sent.cell) };
   if (sent.kind === "not_landed") forgetPlacement(ownBed);
-  const existing = findUnoccupiedBed(bot);
-  if (existing) return { kind: "available", bed: { block: existing, placed: false } };
+  // A free bed in reach comes before any walk: a bed the bot would have to walk to is not used while one is carried.
+  const inReach = findUnoccupiedBed(bot, (block) => usableFromHere(bot, block));
+  if (inReach) return { kind: "available", bed: { block: inReach, placed: false } };
 
   const placement = await placeCarriedBed(bot, signal, (cells) => recordPlacementSent(ownBed, cells, bot.time?.age));
   if (placement.kind === "placed") return { kind: "available", bed: { block: placement.block, placed: true } };
   forgetPlacement(ownBed); // no bed went down: a bed another player puts there later is not ours
-  return {
-    kind: "failed",
-    error:
-      placement.reason === "missing_bed" ? sleepOutcomes.noBedFound : sleepOutcomes.placementFailed(placement.error),
-  };
+  if (placement.reason !== "missing_bed") {
+    return { kind: "failed", error: sleepOutcomes.placementFailed(placement.error) };
+  }
+  // No bed carried: the nearest free bed, however far, is walked to (approachBed's route and its time bound).
+  const nearest = findUnoccupiedBed(bot);
+  if (nearest) return { kind: "available", bed: { block: nearest, placed: false } };
+  return { kind: "failed", error: sleepOutcomes.noBedFound };
 }
 
 async function approachBed(
@@ -118,7 +165,7 @@ async function approachBed(
   bed: WorldBlock,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  if (bot.entity.position.distanceTo(bed.position) <= BED_USE_DISTANCE) return null;
+  if (usableFromHere(bot, bed) || bot.entity.position.distanceTo(bed.position) <= BED_USE_DISTANCE) return null;
 
   try {
     const route = await navigation.navigate({
@@ -144,7 +191,7 @@ function bedPosition(bed: AvailableBed) {
 
 function bedUseEvidence(bot: Bot, bed: AvailableBed): Pick<SleepEvidence, "placedBed" | "bedPosition" | "warning"> {
   const position = bedPosition(bed);
-  const hasCarriedBed = bot.inventory.items().some((item) => isBedBlock(item.name));
+  const hasCarriedBed = bot.inventory.items().some((item) => isBedItem(bot, item.name));
   return {
     placedBed: bed.placed,
     bedPosition: position,
@@ -291,32 +338,59 @@ async function sleepInBed(
     };
   }
 
-  await waitForSignal(() => (!isBedSleepTime(bot.time.timeOfDay) ? true : null), bot, ["wake", "time"], {
-    timeoutMs: MORNING_WAIT_MS,
-    context: { signal },
-  });
+  if (isBedSleepTime(bot.time.timeOfDay)) return awaitWake(bot, bed, signal);
+  // A bed used outside the bed window: a thunderstorm by day, or a bed entered in the window's last seconds and answered after 23459 (clear weather).
+  // How the server ends that sleep is unmeasured, so it answers as it did before, with what the bot sees (the weather, whether she is in bed)
+  // instead of a night slept or a morning.
+  signal?.throwIfAborted();
+  const observation = sleepOutcomes.inBedByDay({ thunder: bot.thunderState > 0, inBed: bot.isSleeping, timeOfDay: bot.time.timeOfDay });
+  return { status: "succeeded", sleep: wakeEvidence(bot, bed, observation) };
+}
+
+/** The evidence of a sleep that ended: `bed` is null when the bot was already asleep, so no bed was found or placed. */
+function wakeEvidence(bot: Bot, bed: AvailableBed | null, observation: string): SleepEvidence {
+  const timeOfDay = bot.time.timeOfDay;
+  const otherPlayers = otherPlayerSleepStates(bot);
+  return {
+    asleep: bot.isSleeping,
+    morning: !isBedSleepTime(timeOfDay),
+    respawnSet: true,
+    timeOfDay,
+    ...(bed ? bedUseEvidence(bot, bed) : { placedBed: false }),
+    otherPlayers: otherPlayers.length > 0 ? otherPlayers : undefined,
+    observation,
+  };
+}
+
+/**
+ * A night sleep lasts until the bot is out of bed (plan 2026-11-08-p4-10-upkeep-purpose-a7 Design A; report 2026-11-29-p410sc-sleep-answer-analysis:
+ * the old 30 s wall wait answered `succeeded` in the middle of the night, 8 of 8 stored sleeps). With too few sleepers for a skip the server wakes
+ * her itself at the dawn (contract check `bed-wake-at-dawn`: client time 23441-23459 when heard). The wait counts world age, so a slow server gets
+ * the same game time, and a stopped one ends it by the stall bound. It ends when she is out of bed, then waits up to one server answer for the
+ * client's time to leave the window (the client's time is up to 19 ticks old), and answers from what it sees: the morning, a wake at night, or still in bed.
+ * The time at the start is read at each call, a resumed one included: the bound belongs to the night that is left.
+ */
+async function awaitWake(bot: Bot, bed: AvailableBed | null, signal?: AbortSignal): Promise<SleepResult> {
+  const ageAtStart = bot.time.age ?? 0;
+  const wait = { signal, wallMs: Number.POSITIVE_INFINITY, stallMs: SERVER_CLOCK_STOPPED_MS } as const;
+  let ended = await waitForWorldAge(bot, ticksUntilDay(bot.time.timeOfDay) + SERVER_ANSWER_TICKS, { ...wait, until: () => !bot.isSleeping });
+  if (!bot.isSleeping && isBedSleepTime(bot.time.timeOfDay)) {
+    ended = await waitForWorldAge(bot, SERVER_ANSWER_TICKS, { ...wait, until: () => !isBedSleepTime(bot.time.timeOfDay) });
+  }
   signal?.throwIfAborted();
 
-  const timeAfter = bot.time.timeOfDay;
-  const morning = !isBedSleepTime(timeAfter);
-  const otherPlayers = otherPlayerSleepStates(bot);
-
-  return {
-    status: "succeeded",
-    sleep: {
-      asleep: bot.isSleeping,
-      morning,
-      respawnSet: true,
-      timeOfDay: timeAfter,
-      ...bedUseEvidence(bot, bed),
-      otherPlayers: otherPlayers.length > 0 ? otherPlayers : undefined,
-      observation: morning
-        ? sleepOutcomes.sleptMorning
-        : bot.isSleeping
-          ? sleepOutcomes.restingInBed
-          : sleepOutcomes.wokeUp,
-    },
-  };
+  const timeOfDay = bot.time.timeOfDay;
+  const nightOver = !isBedSleepTime(timeOfDay);
+  if (!bot.isSleeping && nightOver) return { status: "succeeded", sleep: wakeEvidence(bot, bed, sleepOutcomes.sleptMorning) };
+  const { stillInBedWhy } = sleepOutcomes;
+  const error = bot.isSleeping
+    ? sleepOutcomes.stillInBed(
+        Math.max(0, (bot.time.age ?? ageAtStart) - ageAtStart),
+        timeOfDay,
+        ended === "stalled" ? stillInBedWhy.clockStopped : nightOver ? stillInBedWhy.dayCameNoWake : stillInBedWhy.nightContinues,
+      )
+    : sleepOutcomes.wokeAtNight(timeOfDay);
+  return { status: "partial", error, sleep: wakeEvidence(bot, bed, error) };
 }
 
 /** Execute the complete sleep lifecycle: finding, approaching, placing if needed, and sleeping/setting respawn. */
@@ -336,6 +410,8 @@ export async function executeSleep(
   }
 
   if (bot.isSleeping) {
+    // At night a sleeper is waited for like one this call put to bed (a resumed sleep, or a reflex that gave the body back with her in bed).
+    if (isBedSleepTime(bot.time.timeOfDay)) return awaitWake(bot, null, signal);
     const timeOfDay = bot.time.timeOfDay;
     return {
       status: "succeeded",

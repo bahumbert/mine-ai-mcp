@@ -1,0 +1,261 @@
+// Tests persona-weighted caring needs and their presentation.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ANSWERED_BY, basicsMissing, caringAnswer, caringHints, caringNeeds, caringWeight, rangedSources, type CaringFacts } from "./caring.ts";
+import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES } from "./caring-finders.ts";
+
+test("the answer vocabulary reads the named families, so each family is written once", () => {
+  assert.deepEqual(ANSWERED_BY.weapon, WEAPON_FAMILIES);
+  assert.deepEqual(ANSWERED_BY.tools, FIRST_TOOL_FAMILIES);
+});
+import { snapshotWith } from "./prompt-fixtures.ts";
+import { FakeRuntime, testPersona } from "./testing.ts";
+import { personaSchema, type Preferences } from "./persona.ts";
+
+test("ranged sources preserve available recipes and likely mob drops when one lookup fails", async () => {
+  const runtime = new FakeRuntime();
+  runtime.craftingNeeds = async ([item]) => {
+    if (item?.item === "bow-item") throw new Error("unavailable");
+    return { status: "ready", missing: [], inputs: ["stick", "flint"] };
+  };
+  runtime.mobDrops = { "arrow-item": [{ mob: "first", chance: 0.5, hostile: true }, { mob: "rare", chance: 0.49, hostile: false }, { mob: "last", chance: 1, hostile: true }] };
+  const snapshot = { ...snapshotWith([]), combat: { melee: null, bow: null, arrows: 3, shield: null, rangedItems: { bow: "bow-item", arrow: "arrow-item" } } };
+  assert.deepEqual(await rangedSources(runtime, snapshot), { bow: { item: "bow-item", ingredients: [] }, arrow: { item: "arrow-item", ingredients: ["stick", "flint"], droppedBy: ["first", "last"] }, arrows: 3 });
+  assert.equal(await rangedSources(runtime, { ...snapshot, combat: { ...snapshot.combat, rangedItems: undefined } }), null);
+});
+
+test("an archer's bow and arrows answer the missing ranged basic, but not a melee need", () => {
+  const before = { ...snapshotWith([]), combat: { melee: null, bow: null, arrows: 0, shield: null } };
+  const facts = { snapshot: before, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, prefersRanged: true };
+  assert.ok(basicsMissing(caringNeeds(facts, 1)).includes("a bow and arrows"));
+  for (const family of ["bow", "arrow"]) {
+    const after = { inventory: [{ name: "new item", count: 1, families: [family] }] };
+    assert.equal(caringAnswer(before, after, true, false, new Set(["new item"])), true, family);
+    assert.equal(caringAnswer(before, after, false, false, new Set(["new item"])), false, family);
+  }
+  const armed = { ...before, combat: { ...before.combat, bow: "bow", arrows: 16 } };
+  assert.equal(caringAnswer(armed, { inventory: [{ name: "arrow", count: 1, families: ["arrow"] }] }, true, false, new Set(["arrow"])), false);
+});
+
+const facts = (snapshot = snapshotWith([])): CaringFacts => ({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null });
+const preferences: Preferences = { loves: "caring", likes: "farming", dislikes: "mining", hates: "building" };
+const defaultPersona = testPersona();
+const persona = (prefs: Preferences | undefined, multipliers = defaultPersona.settings.feelingMultipliers) => ({ preferences: prefs, settings: { ...defaultPersona.settings, feelingMultipliers: multipliers } });
+const equipped = () => ({ ...snapshotWith([{ name: "kit", count: 1, families: ["sword", "pickaxe", "axe"] }]), foods: [{ name: "meal", count: 4, points: 6, saturation: 1 }] });
+
+test("upgrade selection and gains respect other needs and home", () => {
+  const toolUpgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], tier: "unknown" as const, harvestGain: 12 };
+  const before = { ...equipped(), inventory: [{ name: "stone_pickaxe", count: 1, families: ["pickaxe"] }, { name: "sword", count: 1, families: ["sword"] }], toolUpgrade };
+  const after = (name: string) => ({ inventory: [...before.inventory, { name, count: 1 }] });
+  assert.equal(caringAnswer(before, after("iron_pickaxe"), false, true, new Set(["iron_pickaxe"])), true);
+  assert.equal(caringAnswer(before, after("iron_pickaxe"), false, false, new Set(["iron_pickaxe"])), false);
+  assert.equal(caringAnswer(before, after("other"), false, true, new Set(["other"])), false);
+  const only = { ...before, inventory: [...before.inventory, { name: "bed", count: 1, families: ["bed"] }] };
+  assert.deepEqual(caringNeeds({ ...facts(only), ownHome: true }, 1).filter((n) => n.shown).map((n) => n.kind), ["tool_upgrade", "tools"]);
+  const crowded = { ...before, inventory: [...before.inventory, { name: "worn", count: 1, durability: { remaining: 1, maximum: 100 } }], gearCraftable: [{ slot: "head" as const, item: "helmet", table: false }] };
+  const needs = caringNeeds({ ...facts(crowded), ownHome: true }, 1);
+  assert.deepEqual(needs.filter((n) => n.shown).map((n) => n.kind), ["bed", "tool_wear"]);
+  assert.equal(needs.find((n) => n.kind === "tool_upgrade")?.shown, false);
+  const night = caringNeeds({ ...facts({ ...before, clock: { phase: "night", minutesUntilChange: 8 }, gearCraftable: [{ slot: "head", item: "helmet", table: false }] }), ownHome: true }, 1);
+  assert.deepEqual(night.filter((n) => n.shown).map((n) => n.kind), ["gear_craftable", "bed"]);
+});
+
+test("feelings and multiplier overrides produce finite weights including zero neutral", () => {
+  const base = defaultPersona.settings.feelingMultipliers;
+  for (const [prefs, expected] of [[preferences, 2], [{ ...preferences, loves: "building", likes: "caring", hates: "farming" }, 1.5], [{ ...preferences, loves: "building", dislikes: "caring", hates: "mining" }, 0.6], [{ ...preferences, loves: "building", hates: "caring" }, 0.3], [{ ...preferences, loves: "building", hates: "crafting" }, 1]] as const) {
+    assert.equal(caringWeight(persona(prefs)), expected);
+  }
+  for (const [prefs, multipliers, expected] of [
+    [undefined, { ...base, neutral: 0 }, 1],
+    [preferences, { ...base, neutral: 0, loves: 2 }, 2],
+    [{ ...preferences, loves: "building", hates: "caring" }, { ...base, neutral: 0, hates: 0 }, 0],
+    [preferences, { loves: 0, likes: 0, neutral: 0, dislikes: 0, hates: 0 }, 0],
+    [preferences, { ...base, neutral: 2, loves: 3 }, 1.5],
+  ] as const) assert.equal(caringWeight(persona(prefs, multipliers)), expected);
+});
+
+test("tiny valid neutral multiplier keeps weights finite and urgency ordering intact", () => {
+  const parsed = personaSchema.parse({ ...defaultPersona, preferences, settings: { feelingMultipliers: { neutral: 1e-309, loves: 2 } } });
+  const weight = caringWeight(parsed);
+  assert.ok(Number.isFinite(weight));
+  const snapshot = { ...snapshotWith([]), armour: { worn: [{ slot: "head", item: null }], carried: [{ item: "hat", count: 1, slot: "head" }] } };
+  const needs = caringNeeds(facts(snapshot), weight);
+  assert.ok(needs.every((need) => Number.isFinite(need.weighted)));
+  assert.deepEqual(needs.filter((need) => need.shown).map((need) => need.kind), ["armour_unworn", "home", "bed"]);
+});
+
+test("spawn basics respect threshold and tastes even when not shown", () => {
+  const base = facts();
+  const neutral = caringNeeds(base, 1);
+  assert.deepEqual(neutral.filter((n) => n.shown).map((n) => n.kind), ["home", "bed", "weapon"]);
+  const text = (needs: typeof neutral, kind: string) => needs.find((need) => need.kind === kind)!.text;
+  assert.deepEqual(caringHints(neutral).map((hint) => hint.text), [`${text(neutral, "home")}; ${text(neutral, "bed")}`, text(neutral, "weapon")]);
+  assert.deepEqual(basicsMissing(neutral), ["a weapon"]);
+  const hungry = caringNeeds({ ...base, snapshot: { ...base.snapshot, food: 12 } }, 1);
+  assert.deepEqual(hungry.filter((n) => n.shown).map((n) => n.kind), ["home", "bed", "weapon"]);
+  assert.deepEqual(basicsMissing(hungry), ["a weapon", "food"]);
+  const hated = caringNeeds({ ...base, snapshot: { ...base.snapshot, clock: { phase: "night", minutesUntilChange: 8 } } }, 0.3);
+  assert.equal(hated.find((n) => n.kind === "weapon")?.shown, true);
+  assert.equal(hated.find((n) => n.kind === "weapon")?.weighted, 0.3);
+  assert.deepEqual(basicsMissing(hated), ["a weapon"]);
+  const loved = caringNeeds(base, 2);
+  assert.deepEqual(loved.filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["home", 1.5], ["bed", 1.5], ["weapon", 1.4]]);
+  const night = caringNeeds({ ...base, snapshot: { ...base.snapshot, clock: { phase: "night", minutesUntilChange: 8 } } }, 1);
+  assert.deepEqual(night.filter((n) => n.shown).map((n) => n.kind), ["weapon", "home", "bed"]);
+  assert.deepEqual(caringHints(night).map((hint) => hint.text), [text(night, "weapon"), `${text(night, "home")}; ${text(night, "bed")}`]);
+  for (const [ownHome, expected] of [[false, ["weapon"]], [true, ["weapon", "tools"]]] as const) {
+    assert.deepEqual(caringNeeds({ ...base, ownHome }, 1).filter((n) => n.kind === "weapon" || n.kind === "tools").map((n) => n.kind), expected);
+  }
+});
+
+test("starving food precedes the night weapon while daytime ties retain finder order", () => {
+  const base = facts();
+  const armour = { worn: [{ slot: "head", item: null }], carried: [{ item: "hat", count: 1, slot: "head" }] };
+  const night = { ...base.snapshot, food: 5, armour, clock: { phase: "night" as const, minutesUntilChange: 8 } };
+  for (const weight of [0, 0.3, 1, 2]) {
+    const needs = caringNeeds({ ...base, snapshot: night }, weight);
+    assert.deepEqual(needs.filter((n) => n.shown).map((n) => [n.kind, n.urgency]), [["food", 1], ["weapon", 1]]);
+    assert.deepEqual(basicsMissing(needs), ["food", "a weapon"]);
+    assert.deepEqual(caringHints(needs).map((hint) => hint.text), [needs.find((n) => n.kind === "food")!.text, needs.find((n) => n.kind === "weapon")!.text]);
+    assert.ok(needs.filter((n) => ["home", "bed", "armour_unworn"].includes(n.kind)).every((n) => !n.shown));
+    const fed = caringNeeds({ ...base, snapshot: { ...night, food: 20 } }, weight);
+    assert.equal(fed[0]?.kind, "weapon");
+    assert.equal(fed[0]?.shown, true);
+    assert.ok(Number.isFinite(fed[0]!.weighted));
+    assert.ok(basicsMissing(fed).includes("a weapon"));
+    if (weight === 0) assert.deepEqual(fed.filter((n) => n.shown).map((n) => n.kind), ["weapon"]);
+  }
+  const day = { ...base.snapshot, food: 12, clock: { phase: "day" as const, minutesUntilChange: 8 } };
+  const ordinary = caringNeeds({ ...base, ownHome: true, snapshot: { ...day, inventory: [{ name: "bed", count: 1, families: ["bed"] }] } }, 1).filter((n) => n.shown);
+  assert.deepEqual(ordinary.map((n) => n.kind), ["weapon", "food"]);
+  const hatedDay = caringNeeds({ ...base, snapshot: { ...day, food: 20 } }, 0.3);
+  assert.equal(hatedDay.find((n) => n.kind === "weapon")?.weighted, 0.21);
+  assert.ok(!caringHints(hatedDay).some((hint) => hint.text.startsWith("no weapon")));
+  assert.ok(!basicsMissing(hatedDay).includes("a weapon"));
+});
+
+test("home and bed share one line", () => {
+  const needs = caringNeeds(facts(equipped()), 2);
+  assert.deepEqual(needs.filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["home", 1.5], ["bed", 1.5]]);
+  assert.deepEqual(caringHints(needs).map((hint) => hint.text), [needs.filter((n) => n.shown).map((n) => n.text).join("; ")]);
+  assert.deepEqual(basicsMissing(needs), []);
+  const base = facts();
+  const night = { ...base.snapshot, clock: { phase: "night" as const, minutesUntilChange: 8 } };
+  const cases = [
+    [{ ...base, snapshot: { ...equipped(), food: 12, foods: [] } }, 1, ["home", "bed", "food"], [["home", "bed"], ["food"]]],
+    [{ ...base, snapshot: { ...night, food: 5, foods: [] } }, 1, ["food", "weapon"], [["food"], ["weapon"]]],
+    [{ ...base, ownHome: true, snapshot: equipped() }, 1, ["bed"], [["bed"]]],
+    [{ ...base, snapshot: { ...night, food: 5, foods: [] } }, 0.3, ["food", "weapon"], [["food"], ["weapon"]]],
+  ] as const;
+  for (const [input, weight, expected, hintKinds] of cases) {
+    const selected = caringNeeds(input, weight);
+    assert.deepEqual(selected.filter((n) => n.shown).map((n) => n.kind), expected);
+    assert.deepEqual(caringHints(selected).map((hint) => hint.text), hintKinds.map((kinds) => kinds.map((kind) => selected.find((n) => n.kind === kind)!.text).join("; ")));
+  }
+});
+
+test("starvation outranks loved home and shows even at zero weight", () => {
+  const snapshot = { ...equipped(), food: 5, foods: [{ name: "meal", count: 1, points: 8, saturation: 1 }] };
+  const loved = caringNeeds(facts(snapshot), 2);
+  assert.deepEqual(loved.filter((n) => n.shown).map((n) => n.kind), ["food", "home", "bed"]);
+  const zero = caringNeeds(facts(snapshot), 0);
+  assert.deepEqual(zero.filter((n) => n.shown).map((n) => n.kind), ["food"]);
+  assert.deepEqual(basicsMissing(zero), ["food"]);
+  assert.ok(zero.every((n) => Number.isFinite(n.weighted)));
+});
+
+test("two highest needs become pressing caring hints", () => {
+  const snapshot = { ...snapshotWith([{ name: "worn", count: 1, durability: { remaining: 1, maximum: 100 } }]), food: 12, clock: { phase: "night" as const, minutesUntilChange: 8 }, armour: { worn: [{ slot: "head", item: null }], carried: [{ item: "hat", count: 1, slot: "head" }] } };
+  const needs = caringNeeds(facts(snapshot), 1);
+  assert.deepEqual(needs.filter((n) => n.shown).map((n) => n.kind), ["weapon", "armour_unworn"]);
+  assert.deepEqual(needs.filter((n) => n.kind === "home" || n.kind === "bed").map((n) => n.shown), [false, false]);
+  assert.deepEqual(caringHints(needs), needs.filter((n) => n.shown).map((n) => ({ activities: ["caring"], text: n.text, pressing: true })));
+});
+
+test("threshold includes equality and excludes values just below it", () => {
+  for (const [weight, expected] of [[0.8, true], [0.799, false]] as const) {
+    const needs = caringNeeds({ ...facts(snapshotWith([{ name: "bed", count: 1, families: ["bed"] }])), ownHome: true }, weight);
+    assert.equal(needs.find((n) => n.kind === "tools")?.shown, expected);
+    assert.equal(basicsMissing(needs).includes("tools"), expected);
+    assert.equal(needs.find((n) => n.kind === "weapon")?.shown, true);
+  }
+});
+
+test("a lover sees a deferred upgrade after home", () => {
+  const snapshot = { ...equipped(), gearCraftable: [{ slot: "torso" as const, item: "iron_chestplate", table: false }] };
+  assert.deepEqual(caringNeeds(facts(snapshot), 2).filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["home", 1.5], ["bed", 1.5], ["gear_craftable", 0.6]]);
+});
+
+test("gains answer raw basic needs even when the hint would be hidden", () => {
+  const empty = snapshotWith([]);
+  const pickaxe = { inventory: [{ name: "pickaxe", count: 1, families: ["pickaxe"] }] };
+  assert.equal(caringAnswer(empty, pickaxe, false, false, new Set(["pickaxe"])), false);
+  assert.equal(caringAnswer(empty, pickaxe, false, true, new Set(["pickaxe"])), true);
+  for (const family of ["sword", "axe", "food", "bed"]) {
+    const before = snapshotWith([]);
+    assert.equal(caringAnswer(before, { inventory: [{ name: "modded_item", count: 1, families: [family] }] }, false, true, new Set(["modded_item"])), true, family);
+  }
+  const ready = equipped();
+  assert.equal(caringAnswer(ready, { inventory: [...ready.inventory, { name: "meal", count: 1, families: ["food"] }] }, false, false, new Set(["meal"])), false);
+});
+
+test("gains sum each item across stacks so splits, moves and losses earn no caring time", () => {
+  const before = snapshotWith([{ name: "meal", count: 3, families: ["food"] }, { name: "meal", count: 2, families: ["food"] }]);
+  for (const [counts, expected] of [[[2, 3], false], [[5], false], [[1, 3], false], [[3, 3], true]] as const) {
+    assert.equal(caringAnswer(before, { inventory: counts.map((count) => ({ name: "meal", count, families: ["food"] })) }, false, false, new Set(["meal"])), expected, String(counts));
+  }
+  assert.equal(caringAnswer(before, { inventory: [{ name: "meal", count: 6 }] }, false, false, new Set(["meal"])), false, "unknown families prove no answer");
+});
+
+test("new armour answers only its empty worn slot, even without a carried piece", () => {
+  for (const [slot, family] of [["head", "helmet"], ["torso", "chestplate"], ["legs", "leggings"], ["feet", "boots"]] as const) {
+    const before = { ...equipped(), armour: { worn: [{ slot, item: null }], carried: [] } };
+    const after = { inventory: [...before.inventory, { name: "piece", count: 1, families: [family] }] };
+    assert.equal(caringAnswer(before, after, false, false, new Set(["piece"])), true, slot);
+    assert.equal(caringAnswer({ ...before, armour: { worn: [{ slot, item: "worn_piece" }], carried: [] } }, after, false, false, new Set(["piece"])), false, slot);
+    assert.equal(caringAnswer({ ...before, armour: undefined }, after, false, false, new Set(["piece"])), false, "unknown slots");
+  }
+  const before = { ...equipped(), armour: { worn: [{ slot: "head", item: null }, { slot: "feet", item: "boots" }], carried: [] } };
+  assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name: "spare_boots", count: 1, families: ["boots"] }] }, false, false, new Set(["spare_boots"])), false);
+});
+
+test("a gained stack named in gearCraftable answers gear_craftable, an unrelated gain does not", () => {
+  const before = { ...equipped(), gearCraftable: [{ slot: "hand" as const, item: "iron_pickaxe", table: false }, { slot: "off-hand" as const, item: "iron_shovel", table: false }, { slot: "torso" as const, item: "iron_chestplate", table: false }] };
+  for (const name of ["iron_pickaxe", "iron_shovel", "iron_chestplate"]) {
+    assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name, count: 1 }] }, false, false, new Set([name])), true, name);
+  }
+  assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name: "stone_axe", count: 1, families: ["axe"] }] }, false, false, new Set(["stone_axe"])), false, "unrelated gain");
+  assert.equal(caringAnswer({ ...before, inventory: [...before.inventory, { name: "iron_chestplate", count: 1 }] }, { inventory: [...before.inventory, { name: "iron_chestplate", count: 1 }] }, false, false, new Set(["iron_chestplate"])), false, "already carried, unchanged count");
+  assert.equal(caringAnswer({ ...before, gearCraftable: undefined }, { inventory: [...before.inventory, { name: "iron_chestplate", count: 1 }] }, false, false, new Set(["iron_chestplate"])), false, "no gearCraftable entry");
+});
+
+test("a gained stack named in gearBetter answers armour_unworn, an unrelated gain does not", () => {
+  const before = { ...equipped(), armour: { worn: [{ slot: "head" as const, item: "leather_cap" }], carried: [] }, gearBetter: [{ slot: "head" as const, item: "iron_helmet", sourceSlot: null }] };
+  assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name: "iron_helmet", count: 1 }] }, false, false, new Set(["iron_helmet"])), true, "named gain");
+  assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name: "stone_axe", count: 1, families: ["axe"] }] }, false, false, new Set(["stone_axe"])), false, "unrelated gain");
+  assert.equal(caringAnswer({ ...before, gearBetter: undefined }, { inventory: [...before.inventory, { name: "iron_helmet", count: 1 }] }, false, false, new Set(["iron_helmet"])), false, "no gearBetter entry");
+});
+
+test("a replacement answers only the family of a worn tool", () => {
+  const before = { ...equipped(), inventory: [{ name: "old_shovel", count: 1, families: ["shovel"], durability: { remaining: 16, maximum: 100 } }, ...equipped().inventory] };
+  for (const [family, expected] of [["shovel", true], ["hoe", false], ["sword", false]] as const) {
+    const after = { inventory: [...before.inventory, { name: "replacement", count: 1, families: [family] }] };
+    assert.equal(caringAnswer(before, after, false, false, new Set(["replacement"])), expected, family);
+    assert.equal(caringAnswer({ ...before, inventory: before.inventory.map((stack) => ({ ...stack, durability: { remaining: 17, maximum: 100 } })) }, after, false, false, new Set(["replacement"])), false, "not worn");
+  }
+});
+
+test("a grown stack answers a need only when the step named it", () => {
+  const kit = () => ({
+    ...snapshotWith([{ name: "stone_sword", count: 1, families: ["sword"] }, { name: "stone_pickaxe", count: 1, families: ["pickaxe"] }, { name: "bed", count: 1, families: ["bed"] }, { name: "bread", count: 2, families: ["food"] }]),
+    foods: [{ name: "bread", count: 2, points: 5, saturation: 6 }],
+  });
+  const before = kit();
+  const gained = (name: string, families: string[]) => ({ inventory: [...before.inventory, { name, count: 2, families }] });
+  assert.equal(caringAnswer(before, gained("mutton", ["food"]), false, false, new Set(["white_wool"])), false, "get_items white_wool, unnamed mutton gained");
+  assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name: "rotten_flesh", count: 1, families: ["food", "avoided_food"] }] }, false, false, new Set(["cobblestone"])), false, "get_items cobblestone, unnamed rotten flesh gained");
+  assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name: "rotten_flesh", count: 1, families: ["food", "avoided_food"] }] }, false, false, new Set(["rotten_flesh"])), false, "an avoided food never answers the food need");
+  assert.equal(caringAnswer(before, gained("bread", ["food"]), false, false, new Set(["bread"])), true, "the named food answers the food need");
+  const noSword = { ...before, inventory: before.inventory.filter((stack) => stack.name !== "stone_sword") };
+  assert.equal(caringAnswer(noSword, { inventory: [...noSword.inventory, { name: "stone_sword", count: 1, families: ["sword"] }] }, false, false, new Set(["stone_sword"])), true, "craft_item stone_sword answers the weapon need");
+});

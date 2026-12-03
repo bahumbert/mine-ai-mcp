@@ -3,6 +3,7 @@ import { describeStep, type Step } from "./actions.ts";
 import type { Materials, Site } from "./building/plan.ts";
 import type { Variants } from "./building/blueprint.ts";
 import type { Body } from "./body.ts";
+import type { CavePolicy } from "./cave-caution.ts";
 import type { KnownPlace, SignLinesInput } from "./mind.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 import type { KnownFarm } from "./memory.ts";
@@ -12,6 +13,7 @@ import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts"
 import type { BotRuntime, BotSnapshot, ProtectedArea } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
+import { combatStance } from "./skills/combat-stance.ts";
 import { dropItems } from "./skills/drop-items.ts";
 import { digShelter } from "./skills/dig-shelter.ts";
 import type { ShelterHole } from "./shelter/dig-in.ts";
@@ -26,9 +28,20 @@ import { protectArea, releaseArea } from "./skills/protect-area.ts";
 import { collectBlock, eat, equip, goTo, hunt, sleep } from "./skills/single-action.ts";
 
 export interface SkillContext {
+  /** A chosen bedtime step can cooperatively end only its captured shelter run. */
+  readonly shelterExitRequested?: () => boolean;
+  /** Reports whether this shelter began by day with a finite minutes deadline. */
+  readonly shelterBegunByDay?: (byDay: boolean) => void;
+  readonly combatStance?: import("./agent/stance-keeper.ts").StanceKeeper;
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;
+  /** Inherited persona risk or an explicit cave choice; absent preserves legacy collection. */
+  readonly cavePolicy?: CavePolicy;
+  /** Whether the model explicitly accepted caves for this step. */
+  readonly accepted?: boolean;
+  /** Receives a settled collect result before an aborted step returns. */
+  readonly onCollectEvidence?: (result: unknown) => void;
   /** Who asked: a house faces them. */
   readonly requester?: string;
   /** The persona's building style (always its own: the model cannot pick another). */
@@ -129,6 +142,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "equip": return await equip(context, step, why);
       case "sleep": return await sleep(context, step, why);
       case "dig_shelter": return await digShelter(context, step);
+      case "combat_stance": return await combatStance(context, step.stance);
       case "hunt": return await hunt(context, step, why);
       case "level_area": return await levelArea(context, step);
       case "protect_area": return await protectArea(context, step);

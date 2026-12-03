@@ -2,34 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { Vec3 } from "vec3";
-import { type FakeBotOptions, type FakeCell, type FakeHarness, createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
+import { type FakeBotOptions, type FakeHarness, createFakeClock } from "../../test-support/fake-bot/index.js";
+import { recordPlacementSent, startOwnPlacement } from "../../world/index.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { parseSleepRequest, sleepOutcomes } from "./contract.js";
 import { beginSleep, executeSleep, formatSleepResult } from "./sleep.js";
-
-const NIGHT = 14_000;
-const DAY = 6_000;
-/** The bed's head lies one block from its foot toward the way it faces (`bed.js` `parseBedMetadata`). */
-const HEAD_OFFSETS = { east: new Vec3(1, 0, 0), west: new Vec3(-1, 0, 0), north: new Vec3(0, 0, -1), south: new Vec3(0, 0, 1) };
-type Facing = keyof typeof HEAD_OFFSETS;
-
-/** Both halves of a bed as the game stores them: the foot at `foot`, the head one block toward `facing`. */
-function bedCells(name: string, foot: Vec3, { facing = "east", occupied = false }: { facing?: Facing; occupied?: boolean } = {}): Record<string, FakeCell> {
-  const half = (part: string, at: Vec3): [string, FakeCell] => [at.toArray().join(","), { name, properties: { facing, occupied: String(occupied), part } }];
-  return Object.fromEntries([half("foot", foot), half("head", foot.plus(HEAD_OFFSETS[facing]))]);
-}
-
-/** Put a bed in the world after the start (a bed placed, taken, or occupied by another player). */
-function setBed(harness: FakeHarness, name: string, foot: Vec3, options: { facing?: Facing; occupied?: boolean } = {}): void {
-  for (const [key, cell] of Object.entries(bedCells(name, foot, options))) harness.world.setCell(new Vec3(...key.split(",").map(Number) as [number, number, number]), cell);
-}
-
-/** A bot at night on the fake's mocked clock, standing at the origin of the old tests. */
-function sleeper(options: FakeBotOptions = {}): FakeHarness {
-  const clock = options.clock ?? createFakeClock({ mode: "mocked" });
-  return createFakeBot({ position: { x: 0, y: 64, z: 0 }, ...options, clock, server: { timeOfDay: NIGHT, ...options.server } });
-}
-
-const fakeNavigation = { cancel: () => undefined } as unknown as NavigationRuntime;
+import { DAY, type Facing, HEAD_OFFSETS, bedCells, fakeNavigation, setBed, sleeper } from "./sleep-fixtures.test.js";
 
 /** Bed blocks written to the server by a `block_place`: how many times the bot used a block. */
 const blockUses = (harness: FakeHarness): number => harness.server.packets.filter((packet) => packet.name === "block_place").length;
@@ -66,17 +44,6 @@ test("refuses to sleep in the Nether or the End to avoid explosions", async () =
   if (result.status === "failed") {
     assert.equal(result.error, sleepOutcomes.dimensionUnsafe);
   }
-});
-
-test("reports immediately if bot is already sleeping", async () => {
-  const h = sleeper();
-  using _installed = h.clock.install();
-  h.bot.isSleeping = true;
-  const result = await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 1_000);
-
-  assert.equal(result.status, "succeeded");
-  assert.equal(result.sleep?.asleep, true);
-  assert.equal(result.sleep?.observation, sleepOutcomes.alreadySleeping);
 });
 
 test("refuses if no bed is nearby and none is in inventory, advising wool and wood", async () => {
@@ -133,7 +100,7 @@ test("sets respawn point during daytime when night sleep is unavailable", async 
 });
 
 test("does not warn when another bed remains in inventory", async () => {
-  const h = sleeper({ server: { timeOfDay: DAY }, carried: { cyan_bed: 1 }, cells: bedCells("white_bed", new Vec3(2, 64, 0)) });
+  const h = sleeper({ server: { timeOfDay: DAY }, carried: { cyan_bed: 1 }, cells: bedCells("white_bed", new Vec3(1, 64, 0)) });
   using _installed = h.clock.install();
 
   const result = await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 10_000);
@@ -191,26 +158,6 @@ test("sleeps through the night and wakes up in the morning", async () => {
   assert.match(markdown, /Carol: sleep state unknown/);
 });
 
-test("keeps waiting for morning if the bot leaves bed early", async () => {
-  const controller = new AbortController();
-  const h = sleeper({ server: { timeOfDay: 15_000 }, cells: bedCells("red_bed", new Vec3(2, 64, 0)) });
-  using _installed = h.clock.install();
-
-  let settled = false;
-  const execution = executeSleep(h.bot, fakeNavigation, {}, controller.signal).finally(() => {
-    settled = true;
-  });
-  await h.clock.advance(2_000);
-  assert.equal(h.bot.isSleeping, true);
-  await h.bot.wake();
-  await h.clock.advance(2_000);
-
-  assert.equal(h.bot.isSleeping, false);
-  assert.equal(settled, false);
-  controller.abort();
-  await assert.rejects(execution, { name: "AbortError" });
-});
-
 test("reports an observed nearby hostile instead of Mineflayer's generic sleep timeout", async () => {
   const h = sleeper({
     cells: bedCells("white_bed", new Vec3(2, 64, 0)),
@@ -231,11 +178,14 @@ test("reports an observed nearby hostile instead of Mineflayer's generic sleep t
   assert.match(formatSleepResult(result), /`4, 64, 1`/);
 });
 
-/** A bot carrying one bed that places it on the stone at y 63; `placements` counts how many beds were put down. */
-function bedPlacingBot(clock = createFakeClock({ mode: "mocked" }), walksOff = true) {
+/**
+ * A bot carrying one bed that places it on the stone at y 63; `placements` counts how many beds were put down. `extra`
+ * sets the server's options (a tick rate) or the world's cells.
+ */
+function bedPlacingBot(clock = createFakeClock({ mode: "mocked" }), walksOff = true, extra: { server?: FakeBotOptions["server"]; cells?: FakeBotOptions["cells"] } = {}) {
   const state = { placedAt: null as Vec3 | null, facing: "east" as Facing, placements: 0 };
   // The bot ends up eight blocks from the bed it places (placement walked it off), so every sleep has a route to take.
-  const h = sleeper({ clock, server: { timeOfDay: 15_000, startAge: 24_000 }, carried: { cyan_bed: 1 } });
+  const h = sleeper({ clock, cells: extra.cells, server: { timeOfDay: 15_000, startAge: 24_000, ...extra.server }, carried: { cyan_bed: 1 } });
   // The fake server puts the bed whole, facing as she looks, and takes it from the stack (contract check `place-block-with-options`);
   // the test notes where and how, once the server has answered the click, and walks the bot off.
   h.server.onPacket("block_place", (data) => {
@@ -264,22 +214,6 @@ test("places a carried bed and sleeps in it when no bed is around", async () => 
   assert.match(result.sleep?.warning ?? "", /No bed remains in inventory/);
   assert.match(result.sleep?.warning ?? "", /cyan_bed/);
   assert.match(result.sleep?.warning ?? "", /collect_block/);
-});
-
-test("a bed refused for want of flat ground keeps the BED_PLACEMENT_FAILED prefix and says to call sleep again", async () => {
-  const cells: Record<string, string> = {};
-  for (let x = -5; x <= 5; x += 1) for (let z = -5; z <= 5; z += 1) for (const y of [64, 65, 66]) cells[`${x},${y},${z}`] = "stone";
-  delete cells["0,64,0"];
-  delete cells["0,65,0"];
-  const h = sleeper({ carried: { white_bed: 1 }, cells });
-  using _installed = h.clock.install();
-
-  const result = await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 60_000);
-
-  assert.equal(result.status, "failed");
-  if (result.status !== "failed") return;
-  assert.ok(result.error.startsWith("[BED_PLACEMENT_FAILED] No nearby supported 2-block flat ground"), result.error);
-  assert.ok(result.error.includes("call sleep again"), result.error);
 });
 
 /** A navigation that walks to the placed bed; given an owner, its first route is the one a reflex aborts. */
@@ -316,26 +250,32 @@ test("a sleep cut off on the way to the bed it placed sleeps in that bed next ti
   assert.equal(result.sleep?.morning, true);
 });
 
+/** The bot's next bed placement lands on the server, then the attempt is aborted before the bot learns of it. */
+function abortAfterPlacement(h: FakeHarness, owner: AbortController, reason: string): { placeCalls: number } {
+  const place = (h.bot as unknown as { _placeBlockWithOptions: (...args: unknown[]) => Promise<void> })._placeBlockWithOptions;
+  const counter = { placeCalls: 0 };
+  Object.assign(h.bot, {
+    _placeBlockWithOptions: async (...args: unknown[]) => {
+      counter.placeCalls += 1;
+      await place(...args);
+      owner.abort(new Error(reason));
+      throw owner.signal.reason;
+    },
+  });
+  return counter;
+}
+
 test("a bed placed just before the abort is found again by the next attempt, not replaced from an empty inventory", async () => {
   const { h, state } = bedPlacingBot();
   using _installed = h.clock.install();
   const owner = new AbortController();
-  const place = (h.bot as unknown as { _placeBlockWithOptions: (...args: unknown[]) => Promise<void> })._placeBlockWithOptions;
-  let placeCalls = 0;
-  Object.assign(h.bot, {
-    _placeBlockWithOptions: async (...args: unknown[]) => {
-      placeCalls += 1;
-      await place(...args);
-      owner.abort(new Error("fall reflex"));
-      throw owner.signal.reason;
-    },
-  });
+  const placed = abortAfterPlacement(h, owner, "fall reflex");
   const attempt = sleepAttempts(h, walkToPlacedBed(h, state));
 
   await assert.rejects(attempt(owner.signal), /fall reflex/);
   const result = await attempt(new AbortController().signal);
 
-  assert.equal(placeCalls, 1);
+  assert.equal(placed.placeCalls, 1);
   assert.equal(result.status, "succeeded");
   assert.equal(result.sleep?.placedBed, true);
 });
@@ -462,4 +402,250 @@ test("two sleep requests on two bots keep their own beds", async () => {
   assert.deepEqual(results.map((result) => result.status), ["succeeded", "succeeded"]);
   assert.deepEqual(requests.map(({ state }) => state.placements), [1, 1]);
   assert.deepEqual(results.map((result) => result.sleep?.placedBed), [true, true]);
+});
+
+/** The foot of a bed whose head lies at `head` facing `facing`: the head is one block toward the facing from the foot. */
+function bedFoot(head: Vec3, facing: Facing): Vec3 {
+  return head.minus(HEAD_OFFSETS[facing]);
+}
+
+/** A navigation that finds no route and counts the routes asked for: a bed it is sent to is out of reach. */
+function noRouteNavigation() {
+  const routes = { count: 0 };
+  const navigation = {
+    navigate: async () => {
+      routes.count += 1;
+      return { status: "stopped", reason: "no route", elapsedMs: 0 };
+    },
+  } as unknown as NavigationRuntime;
+  return { navigation, routes };
+}
+
+/** One night sleep of a bot carrying a bed, with the given free beds (by foot, facing east unless said). */
+async function sleepWithCarriedBed(beds: readonly { foot: Vec3; facing?: Facing }[], server: FakeBotOptions["server"] = {}) {
+  const { h, state } = bedPlacingBot(undefined, false, { server });
+  using _installed = h.clock.install();
+  for (const bed of beds) setBed(h, "white_bed", bed.foot, { facing: bed.facing ?? "east" });
+  const nav = noRouteNavigation();
+  const result = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}), 60_000);
+  return { h, state, result, routes: nav.routes.count };
+}
+
+type CarriedBedRun = Awaited<ReturnType<typeof sleepWithCarriedBed>>;
+
+/** The carried bed was put down where the bot stands and slept in: one placement, and no route walked. */
+function assertPlacedAndSlept(run: { result: Awaited<ReturnType<typeof executeSleep>>; state: { placements: number }; routes: number }, why: string): void {
+  assert.equal(run.result.status, "succeeded", `${why}: ${JSON.stringify(run.result)}`);
+  assert.equal(run.result.sleep?.placedBed, true, why);
+  assert.equal(run.state.placements, 1, why);
+  assert.equal(run.routes, 0, `${why}: no route walked`);
+}
+
+/** The free bed was slept in, at one of `cells`: nothing placed, and no route walked. */
+function assertUsedBed(run: CarriedBedRun, cells: Vec3[], why: string): void {
+  assert.equal(run.result.status, "succeeded", `${why}: ${JSON.stringify(run.result)}`);
+  assert.equal(run.result.sleep?.placedBed, false, why);
+  assert.equal(run.state.placements, 0, why);
+  assert.equal(run.routes, 0, `${why}: no route walked`);
+  const bed = run.result.sleep?.bedPosition;
+  assert.ok(cells.some((cell) => bed && cell.x === bed.x && cell.y === bed.y && cell.z === bed.z), `${why}: bed ${JSON.stringify(bed)}`);
+}
+
+test("a carried bed is placed where the bot stands, not after a walk to a free bed 20 blocks off, at 20 and 10 tps", async () => {
+  for (const ticksPerSecond of [20, 10]) {
+    assertPlacedAndSlept(await sleepWithCarriedBed([{ foot: new Vec3(20, 20, 0) }], { ticksPerSecond }), `free bed at 20,20,0, ${ticksPerSecond} tps`);
+  }
+});
+
+test("a carried bed refused for want of flat ground fails with its prefix and a call-again hint, no route, and the next call places it", async () => {
+  const cells: Record<string, string> = {};
+  for (let x = -5; x <= 5; x += 1) for (let z = -5; z <= 5; z += 1) for (const y of [64, 65, 66]) cells[`${x},${y},${z}`] = "stone";
+  delete cells["0,64,0"];
+  delete cells["0,65,0"];
+  const { h, state } = bedPlacingBot(undefined, false, { cells });
+  using _installed = h.clock.install();
+  setBed(h, "white_bed", new Vec3(20, 20, 0));
+  const nav = noRouteNavigation();
+
+  const refused = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}), 60_000);
+
+  assert.equal(refused.status, "failed");
+  if (refused.status === "failed") {
+    assert.ok(refused.error.startsWith("[BED_PLACEMENT_FAILED] No nearby supported 2-block flat ground"), refused.error);
+    assert.ok(refused.error.includes("call sleep again"), refused.error);
+  }
+  assert.equal(nav.routes.count, 0, "no route walked to the far bed");
+  assert.equal(state.placements, 0);
+  for (const [key] of Object.entries(cells)) h.world.setCell(new Vec3(...(key.split(",").map(Number) as [number, number, number])), "air");
+
+  const placed = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}), 60_000);
+  assertPlacedAndSlept({ result: placed, state, routes: nav.routes.count }, "the next call, after the ground is clear");
+});
+
+// STOPGAP (code-changes.md, fake answers only measured answers): the fake accepts a bed use at x/z offset 2 and the diagonal
+// row (2 up, foot 4.12 away), which no contract check measured. It waits for a bed-use reach contract check; these rows prove
+// the runtime's ranking, not server acceptance.
+test("a free bed whose head lies within 2 blocks of the bot in x and z is used, not replaced by the carried bed", async () => {
+  const used: [Vec3, Facing][] = [
+    [new Vec3(2, 64, 0), "east"],
+    [new Vec3(0, 64, 2), "south"],
+    [new Vec3(-2, 64, 1), "west"],
+    [new Vec3(1, 64, -2), "north"],
+    // The two tight edges of Mineflayer's click box: the head is reached first in the scan.
+    [new Vec3(-2, 64, 0), "south"],
+    [new Vec3(0, 64, -2), "east"],
+    // A diagonal head 2 off in x and z and 2 up (foot 4.12 from the bot): used with no route walked.
+    [new Vec3(-2, 66, -2), "east"],
+  ];
+  for (const [head, facing] of used) {
+    const foot = bedFoot(head, facing);
+    assertUsedBed(await sleepWithCarriedBed([{ foot, facing }]), [foot, head], `head ${head.toArray()} facing ${facing}`);
+  }
+});
+
+test("a free bed whose head lies 3 blocks from the bot in x or z is not used: the carried bed is placed", async () => {
+  const own: [Vec3, Facing][] = [
+    [new Vec3(3, 64, 0), "east"],
+    [new Vec3(-3, 64, 0), "west"],
+    [new Vec3(0, 64, 3), "south"],
+    [new Vec3(0, 64, -3), "north"],
+  ];
+  for (const [head, facing] of own) {
+    assertPlacedAndSlept(await sleepWithCarriedBed([{ foot: bedFoot(head, facing), facing }]), `head ${head.toArray()} facing ${facing}`);
+  }
+});
+
+// STOPGAP (code-changes.md): the y 62 and y 66 rows (bot 2 below or above the head, measured only 2.0 above, 3/3) and the
+// bot-below rows reach the fake's bed use unmeasured, and the fake's buried-bed geometry is not the measured scene. It waits
+// for a bed-use reach contract check; these rows prove the runtime's ranking, not server acceptance.
+test("a free bed whose head lies 2 blocks above or below the bot is used in each facing, and 3 is not", async () => {
+  const facings: Facing[] = ["east", "west", "north", "south"];
+  for (const facing of facings) {
+    for (const y of [66, 62]) {
+      const head = new Vec3(0, y, 0);
+      const foot = bedFoot(head, facing);
+      assertUsedBed(await sleepWithCarriedBed([{ foot, facing }]), [foot, head], `head ${y} facing ${facing}`);
+    }
+    for (const y of [67, 61]) {
+      const head = new Vec3(0, y, 0);
+      assertPlacedAndSlept(await sleepWithCarriedBed([{ foot: bedFoot(head, facing), facing }]), `head ${y} facing ${facing}`);
+    }
+  }
+});
+
+test("the bot's height is read unfloored: at y 66.5, 2.5 above a free bed's head, the bed is not usable, so the carried bed is placed", async () => {
+  // Stone at y 65 gives the own bed footing beside the test bed; the cells straight over the bed stay air.
+  const cells: Record<string, string> = {};
+  for (let x = -4; x <= 4; x += 1) for (let z = -4; z <= 4; z += 1) if (!(z === 0 && (x === -1 || x === 0))) cells[`${x},65,${z}`] = "stone";
+  const { h, state } = bedPlacingBot(undefined, false, { cells });
+  using _installed = h.clock.install();
+  h.bot.entity.position = new Vec3(0, 66.5, 0);
+  setBed(h, "white_bed", new Vec3(-1, 64, 0), { facing: "east" });
+  const nav = noRouteNavigation();
+
+  const result = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}), 60_000);
+
+  assertPlacedAndSlept({ result, state, routes: nav.routes.count }, "bot at y 66.5, free bed head at 0,64,0");
+});
+
+test("a resumed sleep walks to its own bed when the head is in reach but the foot cannot be clicked (bot 5.26 from the foot)", async () => {
+  // The own placement recorded [foot, head]; a resumed sleep takes the foot first, and bed.js asks canDigBlock of it.
+  const foot = new Vec3(-3, 62, -2);
+  const h = sleeper({ position: { x: 0.9, y: 64, z: 0.9 }, cells: bedCells("white_bed", foot) });
+  using _installed = h.clock.install();
+  const own = startOwnPlacement();
+  recordPlacementSent(own, [foot, foot.offset(1, 0, 0)], h.bot.time.age);
+  let routes = 0;
+  const navigation = {
+    navigate: async () => {
+      routes += 1;
+      h.bot.entity.position = new Vec3(-3.5, 62, -1.5);
+      return { status: "completed", elapsedMs: 0 };
+    },
+  } as unknown as NavigationRuntime;
+
+  const result = await h.clock.settle(executeSleep(h.bot, navigation, {}, undefined, own), 60_000);
+
+  assert.equal(result.status, "succeeded", JSON.stringify(result));
+  assert.equal(result.sleep?.placedBed, true);
+  assert.equal(routes, 1, "one route to the own foot");
+});
+
+test("a carried bed refused inside another owner's region fails naming the owner, and no route walks to a farther free bed", async () => {
+  const { h, state } = bedPlacingBot(undefined, false);
+  using _installed = h.clock.install();
+  setProtectedRegionsProvider(h.bot, () => [
+    { regionId: 5, dimension: "overworld", owner: "Tom", label: "Tom's yard", min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 70, z: 10 } },
+  ]);
+  setBed(h, "white_bed", new Vec3(20, 20, 0));
+  const nav = noRouteNavigation();
+
+  const result = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}), 60_000);
+
+  assert.equal(result.status, "failed");
+  if (result.status === "failed") assert.ok(result.error.startsWith("[BED_PLACEMENT_FAILED]") && result.error.includes("(owner Tom)"), result.error);
+  assert.equal(nav.routes.count, 0, "no route walked to the far bed");
+  assert.equal(state.placements, 0);
+});
+
+/** One night sleep of a bot carrying a bed, standing at `position`, with one free bed at `foot`. */
+async function sleepFromAt(position: Vec3, foot: Vec3, facing: Facing): Promise<CarriedBedRun> {
+  const { h, state } = bedPlacingBot(undefined, false);
+  using _installed = h.clock.install();
+  h.bot.entity.position = position;
+  setBed(h, "white_bed", foot, { facing });
+  const nav = noRouteNavigation();
+  const result = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}), 60_000);
+  return { h, state, result, routes: nav.routes.count };
+}
+
+test("the bot's x and z are read floored: at (0.9, 64, 0.9) a head 2 blocks off in x or z is used, and the own bed is kept for 3", async () => {
+  // Unfloored, head x -2 is 2.9 away: only the floored cell reads it as 2, so these used rows are what kills a float read.
+  // The own rows (head 3 off) are the far boundary; a float read also places there.
+  const used: [Vec3, Facing][] = [
+    [new Vec3(-2, 64, 0), "east"],
+    [new Vec3(0, 64, -2), "north"],
+  ];
+  for (const [head, facing] of used) {
+    const foot = bedFoot(head, facing);
+    assertUsedBed(await sleepFromAt(new Vec3(0.9, 64, 0.9), foot, facing), [foot, head], `head ${head.toArray()} facing ${facing}, bot at 0.9`);
+  }
+  const own: [Vec3, Facing][] = [
+    [new Vec3(3, 64, 0), "east"],
+    [new Vec3(0, 64, 3), "south"],
+  ];
+  for (const [head, facing] of own) {
+    assertPlacedAndSlept(await sleepFromAt(new Vec3(0.9, 64, 0.9), bedFoot(head, facing), facing), `head ${head.toArray()} facing ${facing}, bot at 0.9`);
+  }
+});
+
+test("with no bed carried, the nearest free bed out of reach is walked to once, and the error names its cell", async () => {
+  const nav = noRouteNavigation();
+  const h = sleeper({ cells: { ...bedCells("white_bed", new Vec3(12, 64, 0)), ...bedCells("white_bed", new Vec3(20, 64, 0)) } });
+  using _installed = h.clock.install();
+
+  const result = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}), 60_000);
+
+  assert.equal(result.status, "failed");
+  assert.equal(nav.routes.count, 1);
+  if (result.status === "failed") assert.match(result.error, /\[BED_UNREACHABLE\] Could not navigate to bed at 12,64,0/);
+});
+
+test("the bed this request placed is slept in before a free bed next to it that is in reach", async () => {
+  const { h, state } = bedPlacingBot();
+  using _installed = h.clock.install();
+  const owner = new AbortController();
+  abortAfterPlacement(h, owner, "fall reflex");
+  const attempt = sleepAttempts(h, walkToPlacedBed(h, state));
+  await assert.rejects(attempt(owner.signal), /fall reflex/);
+  const placedAt = state.placedAt!;
+  // A free bed in reach of the bot (which stands eight blocks east of its own bed) is loaded beside it.
+  setBed(h, "white_bed", placedAt.offset(7, 0, 0), { facing: "west" });
+
+  const result = await attempt(new AbortController().signal);
+
+  assert.equal(result.status, "succeeded");
+  assert.equal(state.placements, 1);
+  assert.equal(result.sleep?.placedBed, true, "the bed slept in is the one this request placed");
+  assert.deepEqual(result.sleep?.bedPosition, { x: placedAt.x, y: placedAt.y, z: placedAt.z });
 });

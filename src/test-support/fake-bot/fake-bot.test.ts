@@ -31,6 +31,16 @@ function lookMsToward(bot: ReturnType<typeof createFakeBot>["bot"], point: Vec3)
 
 const BOAT = { 7: { name: "oak_boat", position: new Vec3(0.5, 62.5, 0.5) } };
 
+test("difficulty defaults to normal", () => {
+  assert.equal(createFakeBot().bot.game.difficulty, "normal");
+});
+
+for (const difficulty of ["peaceful", "easy", "normal", "hard"] as const) {
+  test(`the configured ${difficulty} difficulty reaches the bot`, () => {
+    assert.equal(createFakeBot({ difficulty }).bot.game.difficulty, difficulty);
+  });
+}
+
 test("the bot's version and its registry's version agree, the project's default when none is given", () => {
   const { bot } = createFakeBot();
   assert.equal(bot.version, DEFAULT_MINECRAFT_VERSION);

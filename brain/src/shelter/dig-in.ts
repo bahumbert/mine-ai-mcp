@@ -1,7 +1,7 @@
 // The shelter flow: walk to a spot, dig the hole, step into it, roof it, wait inside for the day, climb out.
 import { sleepMs } from "../wall-timers.ts";
 import type { ActOutcome } from "../body.ts";
-import type { BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotSearch } from "./spot.ts";
 import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, stopped, timingsOf, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
@@ -26,7 +26,7 @@ const WALK_BLOCKS_PER_TICK = 0.2;
 const WHY = "Night is dangerous: I dig in and wait for the day.";
 
 export interface ShelterOptions {
-  /** Minutes to stay sheltered, unless day comes first after starting at night. */
+  /** Minutes to hide when begun by day; a shelter begun at night waits for day. */
   readonly minutes?: number;
 }
 
@@ -164,11 +164,15 @@ async function reachASpot(context: ShelterContext, act: ShelterAct, search: Spot
   return { status: "failed", detail: `the ${search.spots.length} best spots each had water or an unloaded cell around their hole (${dropped.open_walls} with water, ${dropped.unknown_cells} unloaded); the other columns were not read: go_to another place and dig in there` };
 }
 
+/** The one ground search of the flow and of the menu that offers it (`agent/shelter-ground.ts`): they cannot disagree on one world. */
+export async function searchShelter(runtime: Pick<BotRuntime, "blocksIn">, status: BotSnapshot, areas: readonly ProtectedArea[]): Promise<SpotSearch> {
+  const box = shelterBox(status.position);
+  return shelterSpots(await runtime.blocksIn(box.min, box.max), status.position, areas, occupantsOf(status));
+}
+
 /** Find and reach a fresh shelter from the current position. */
 async function findShelter(context: ShelterContext, act: ShelterAct): Promise<ShelterSpot | SkillResult> {
-  const status = await context.runtime.status();
-  const box = shelterBox(status.position);
-  const search = shelterSpots(await context.runtime.blocksIn(box.min, box.max), status.position, context.areas, occupantsOf(status));
+  const search = await searchShelter(context.runtime, await context.runtime.status(), context.areas);
   return search.spots.length === 0 ? { status: "failed", detail: describeNoSpot(search) } : reachASpot(context, act, search);
 }
 
@@ -223,15 +227,22 @@ async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: Shel
 }
 
 /** Digs, shelters until the requested end, and climbs out, resuming interruptions within a bound. */
-export async function digShelterFlow(context: ShelterContext, options: ShelterOptions = {}): Promise<SkillResult> {
+export async function digShelterFlow(context: ShelterContext, options: ShelterOptions = {}, shouldFinish?: () => boolean, onBegun?: (byDay: boolean) => void): Promise<SkillResult> {
   if (context.signal.aborted) return stopped;
   const startedByDay = await context.dayCame();
   if (startedByDay && options.minutes === undefined) return withResumes({ status: "done", detail: "no night here: nothing to shelter from; give minutes to stay in a while" }, []);
+  onBegun?.(startedByDay && options.minutes !== undefined);
   const now = context.now ?? (() => performance.now());
-  const deadline = options.minutes === undefined ? Infinity : now() + options.minutes * timingsOf(context).minuteMs;
+  const deadline = !startedByDay || options.minutes === undefined ? Infinity : now() + options.minutes * timingsOf(context).minuteMs;
   const originalDayCame = context.dayCame;
-  context = { ...context, dayCame: async () => now() >= deadline || (!startedByDay && await originalDayCame()) };
+  let finishedOnRequest = false;
+  context = { ...context, dayCame: async () => {
+    if (shouldFinish?.() === true) { finishedOnRequest = true; return true; }
+    return now() >= deadline || (!startedByDay && await originalDayCame());
+  } };
   const { body, signal } = context;
   const act: ShelterAct = (tool, input) => body.act(tool, input, WHY, { signal });
-  return runShelter(context, retryBusy(context, act), act);
+  const result = await runShelter(context, retryBusy(context, act), act);
+  return result.status !== "stopped" && !finishedOnRequest && !startedByDay && options.minutes !== undefined
+    ? { ...result, detail: `${result.detail}; minutes ignored because a shelter begun at night waits for day` } : result;
 }

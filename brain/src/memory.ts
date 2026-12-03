@@ -66,7 +66,9 @@ export type Memory =
   /** Monitor only: {@link recall} and {@link recallQuery} leave it out, so no prompt carries it. */
   | { readonly kind: "shelter"; readonly hole: ShelterHole }
   /** One finished step's activity and time (spec 2026-10-03-specialisations-preferences): the time per activity. */
-  | { readonly kind: "activity_time"; readonly time: ActivityTime };
+  | { readonly kind: "activity_time"; readonly time: ActivityTime }
+  /** The combat stance last chosen with `StanceKeeper.choose`; the latest one is the start stance of the next brain. */
+  | { readonly kind: "combat_stance"; readonly name: string };
 
 export interface Recalled {
   /** Oldest first, one per name (the latest wins). */
@@ -78,6 +80,8 @@ export interface Recalled {
   readonly farms: readonly KnownFarm[];
   /** Oldest first. */
   readonly times: readonly ActivityTime[];
+  /** The latest chosen combat stance's name, or null when none was ever noted. */
+  readonly combatStance: string | null;
 }
 
 /** How many of each kind are read back; the agent keeps no more than this in its prompts anyway. */
@@ -90,7 +94,7 @@ export interface RecallLimits {
 }
 
 const PREFIX = "brain memory";
-const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time"] as const; // not "shelter": the monitor reads those notes
+const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "combat_stance"] as const; // not "shelter": the monitor reads those notes
 
 const position = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const facing = z.enum(["north", "south", "east", "west"]);
@@ -147,6 +151,7 @@ const memorySchema = z.discriminatedUnion("kind", [
     kind: z.literal("activity_time"),
     time: z.object({ activity: z.enum(ACTIVITIES), purpose: z.enum(ACTIVITIES).optional(), ended: z.string(), minutes: z.number().min(0) }),
   }),
+  z.object({ kind: z.literal("combat_stance"), name: z.string().min(1) }),
 ]);
 
 /** The note and context `note_save` stores for one memory. */
@@ -171,6 +176,7 @@ function describe(memory: Memory): string {
     }
     case "shelter": return `I dug in at ${memory.hole.x} ${memory.hole.y} ${memory.hole.z}, ${memory.hole.depth} deep, ${memory.hole.roofed ? "roofed" : "open"} (${memory.hole.at}).`;
     case "activity_time": return `I spent ${memory.time.minutes.toFixed(1)} min ${memory.time.activity}${memory.time.purpose === undefined || memory.time.purpose === memory.time.activity ? "" : ` for ${memory.time.purpose}`} (until ${memory.time.ended}).`;
+    case "combat_stance": return `I chose combat stance ${memory.name}.`;
   }
 }
 
@@ -185,7 +191,7 @@ export function recallQuery(username: string, limits: RecallLimits): string {
       `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC LIMIT ${limit})`;
   };
   // A farm is noted at every tend: read enough notes to find the latest of each of the farms kept.
-  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times)].join(" UNION ALL ")} ORDER BY note_id DESC`;
+  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("combat_stance", 1)].join(" UNION ALL ")} ORDER BY note_id DESC`;
 }
 
 /** Rebuilds the memory from note contexts, newest first; anything that does not parse is skipped. */
@@ -195,9 +201,11 @@ export function recall(contexts: readonly string[], limits: RecallLimits): Recal
   let unfinished: UnfinishedHouse | null | undefined;
   const farms = new Map<string, KnownFarm>();
   const times: ActivityTime[] = [];
+  let combatStance: string | undefined;
   for (const context of contexts) {
     const memory = parse(context);
     if (memory === null) continue;
+    if (memory.kind === "combat_stance" && combatStance === undefined) combatStance = memory.name;
     if (memory.kind === "place" && !places.has(memory.place.name) && places.size < limits.places) places.set(memory.place.name, memory.place);
     if (memory.kind === "own_objective" && lately.length < limits.lately) lately.push(memory.outcome);
     if (memory.kind === "unfinished_house" && unfinished === undefined) unfinished = memory.house;
@@ -207,7 +215,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits): Recal
     }
     if (memory.kind === "activity_time" && times.length < limits.times) times.push(memory.time);
   }
-  return { places: [...places.values()].reverse(), lately: lately.reverse(), unfinished: unfinished ?? null, farms: [...farms.values()].reverse(), times: times.reverse() };
+  return { places: [...places.values()].reverse(), lately: lately.reverse(), unfinished: unfinished ?? null, farms: [...farms.values()].reverse(), times: times.reverse(), combatStance: combatStance ?? null };
 }
 
 function parse(context: string): Memory | null {

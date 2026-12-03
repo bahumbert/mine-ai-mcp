@@ -1,12 +1,15 @@
 // What a situation event shows the model (spec D5): the facts, the Weigh line and the options, all from the snapshot and the stack.
 import { sameDimension } from "../bot-data-sql.ts";
-import { nearestOwnHome, oneLine } from "../condition.ts";
+import type { CombatStanceView } from "../combat-stances.ts";
+import { decimal, nearestOwnHome, oneLine, promptFact } from "../condition.ts";
 import type { SkillName } from "../actions.ts";
 import type { KnownPlace, Objective } from "../mind.ts";
-import { BOLDNESS, type Boldness } from "../persona.ts";
+import { riskScore, type Boldness, type CautionDraw } from "../../../src/world/risk-score.ts";
+export { boldnessLevel } from "../../../src/world/risk-score.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
-import { BEDTIME_START_TICK, RECOVERY_MINUTES, TICKS_PER_MINUTE, coordinates, type SituationInfo } from "./situations.ts";
+import { BEDTIME_START_TICK, RECOVERY_MINUTES, TICKS_PER_MINUTE, bedtimeActive, coordinates, type SituationInfo } from "./situations.ts";
+import { hasBed } from "./bed-availability.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
 // 2026-11-17-p4-18-night-options-a4 Task 6, owner 2026-11-17 ~11:40: 15 s is too close, "one minute away at most",
@@ -17,14 +20,7 @@ export const HOME_WALK_BLOCKS_PER_SECOND = 3.08;
 export const HOME_CLOSE_MIN_SECONDS = 30;
 export const HOME_CLOSE_SECONDS_PER_SCORE = 10;
 export const HOME_CLOSE_MAX_SECONDS = 60;
-// Owner's high and somewhat-enough boldness, and high gear score (plan 2026-11-17-p4-18-night-options-a4).
-export const FAR_HOME_BOLDNESS: Boldness = "bold";
-export const NO_DIG_BOLDNESS: Boldness = "steady";
-export const NO_DIG_SCORE = 1.2;
-
-const round2 = (value: number): number => Math.round(value * 100) / 100;
-export const boldnessLevel = (boldness: Boldness): number => BOLDNESS.indexOf(boldness) + 1;
-export const nightScore = (boldness: Boldness, snapshot: BotSnapshot): number => round2(boldnessLevel(boldness) * (1 - (snapshot.combat?.exposure ?? 1)));
+export const nightScore = (boldness: Boldness, snapshot: BotSnapshot): number => riskScore(boldness, snapshot.combat?.exposure);
 const round1 = (value: number): number => Math.round(10 * value) / 10;
 /** The farthest straight distance (blocks) that still counts as a close home at this night score (plan Task 6). */
 export const homeCloseBlocks = (score: number): number =>
@@ -37,15 +33,24 @@ export interface SituationOption {
 }
 
 export interface SituationView {
+  readonly caution?: SituationCaution;
+  readonly home: { readonly distance: number; readonly closeLimit: number; readonly class: "close" | "far" } | null;
   readonly facts: readonly string[];
-  /** Exactly three: boldness, gear, whose work. */
+  /** Exactly five: boldness, gear, health, food, whose work. */
   readonly weigh: readonly string[];
   readonly options: readonly SituationOption[];
   /** Explanations for the journal and monitor only, never the prompt. */
   readonly hidden: readonly string[];
+  /** The flow's own no-ground text when the dig was withheld for the ground (`withoutShelter`); the model reads it on the options line. */
+  readonly noGround?: string;
+  /** A dig runs now (only when true): the ground where it would stand is not readable. */
+  readonly sheltering?: boolean;
 }
 
+export type SituationCaution = CautionDraw & { readonly boldness: Boldness; readonly exposure: number | null };
+
 export interface SituationViewInput {
+  readonly caution?: SituationCaution;
   readonly info: SituationInfo;
   readonly snapshot: BotSnapshot;
   readonly places: readonly KnownPlace[];
@@ -53,6 +58,8 @@ export interface SituationViewInput {
   readonly objective: Objective | null;
   /** A pushed situation's later call: option 1 leaves the event. */
   readonly pushed: boolean;
+  /** The fight reflex's current view; absent or malformed, the reflex option is not offered. */
+  readonly combatStance?: CombatStanceView;
   readonly skills: readonly SkillName[];
   readonly boldness: Boldness;
   /** The top ordinary work's objective (situations skipped): whose work. */
@@ -61,11 +68,24 @@ export interface SituationViewInput {
   /** Night holds in the overworld (`SituationWatch.nightActive()`). */
   readonly night: boolean;
   readonly timeOfDay: number | null;
+  readonly sheltering?: boolean;
+  /** The step an earlier event chose that has not started: option 1 lets it run. */
+  readonly chosen?: string;
 }
 
 /** The step object as the model writes it: one key, its JSON text. */
 function step(value: Record<string, string | number>): string {
   return JSON.stringify(value);
+}
+
+/** The dig option's form and its label (also the start of every reason it is withheld). */
+export const SHELTER_FORM = step({ skill: "dig_shelter" });
+export const SHELTER_OPTION_LABEL = "dig an emergency shelter here";
+
+/** The menu without the dig, for the ground the dig's own search found unfit; a view with no dig option is returned as it is. */
+export function withoutShelter(view: SituationView, noGround: string): SituationView {
+  if (!view.options.some(({ form }) => form === SHELTER_FORM)) return view;
+  return { ...view, options: view.options.filter(({ form }) => form !== SHELTER_FORM), hidden: [...view.hidden, `${SHELTER_OPTION_LABEL}: ${noGround}`], noGround };
 }
 
 /** A walk to a block, rounded down as the runtime's block convention reads it. */
@@ -119,12 +139,18 @@ function deathsFact(deaths: { readonly total: number; readonly atNight: number }
   return `you died ${deaths.total} times since you woke, ${deaths.atNight} of them at night`;
 }
 
-/** Hunger facts: only at low health, where a missed heal or a sprint matters (minecraft.wiki "Hunger", unverified here). */
-function hungerFacts(food: number): string[] {
-  const facts: string[] = [];
-  if (food < 18) facts.push(`food ${food}/20: you do not heal by yourself`);
-  if (food <= 6) facts.push(`food ${food}/20: you cannot sprint`);
-  return facts;
+/** The health entry of the Weigh line: the condition line's one decimal (spec D1). */
+export function healthFact(snapshot: BotSnapshot): string {
+  return `health ${decimal(snapshot.health)}/20`;
+}
+
+/** The food entry of the Weigh line: the hunger glosses (minecraft.wiki "Hunger", unverified here) and the carried food (spec D2). */
+export function foodFact(snapshot: BotSnapshot): string {
+  const food = snapshot.food;
+  const heal = food < 18 ? ", you do not heal by yourself" : "";
+  const sprint = food <= 6 ? ", you cannot sprint" : "";
+  const carried = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
+  return `food ${food}/20${heal}${sprint}, ${carried > 0 ? `carried food ${carried} points` : "no food carried"}`;
 }
 
 /** Where the last death's things are, from the fresh snapshot (spec D5 respawn facts). */
@@ -142,10 +168,6 @@ function bedsFact(timeOfDay: number): string {
   return `beds work in ${((BEDTIME_START_TICK - timeOfDay) / TICKS_PER_MINUTE).toFixed(1)} min`;
 }
 
-function hasBed(snapshot: BotSnapshot): boolean {
-  return snapshot.inventory.some((stack) => stack.families?.includes("bed") === true) || snapshot.respawn?.kind === "bed";
-}
-
 /** The most filling carried food, or null when none is carried. */
 function mostFilling(snapshot: BotSnapshot): { readonly name: string } | null {
   let best: { readonly name: string; readonly points: number } | null = null;
@@ -155,31 +177,34 @@ function mostFilling(snapshot: BotSnapshot): { readonly name: string } | null {
 
 /** Option 1: carry on (or go back to own goals, or leave a pushed event); an order's requester hears the answer. */
 function carryOnOption(input: SituationViewInput, hearing: string): SituationOption {
-  const label = input.pushed ? "leave this event" : input.objective === null ? "go back to your own goals" : `carry on with ${JSON.stringify(cut(oneLine(input.objective.text), 120))}`;
+  const label = input.pushed ? "leave this event" : input.chosen !== undefined ? `carry on with the step chosen just before: ${input.chosen}` : input.objective === null ? "go back to your own goals" : `carry on with ${JSON.stringify(cut(oneLine(input.objective.text), 120))}`;
   return { label: `${label}${hearing}`, form: step({ done: "carry on" }) };
 }
 
-function options(input: SituationViewInput, hearing: string): { options: SituationOption[]; hidden: string[] } {
+function options(input: SituationViewInput, hearing: string): { options: SituationOption[]; hidden: string[]; home: SituationView["home"] } {
   const { info, snapshot, places, skills, night, timeOfDay } = input;
   const has = (skill: SkillName): boolean => skills.includes(skill);
   const result: SituationOption[] = [carryOnOption(input, hearing)];
   const hidden: string[] = [];
   const home = nearestOwnHome(places, snapshot);
-  const nightEvent = night && info.kind !== "low_health";
+  const nightEvent = (info.kind === "bedtime" ? bedtimeActive(snapshot) : night) && info.kind !== "low_health";
   const availableHome = home !== null && has("go_to") && sameDimension(snapshot.dimension, "overworld") ? home : null;
   const distance = availableHome === null ? null : Math.round(availableHome.distance);
   const score = nightScore(input.boldness, snapshot);
   const limit = homeCloseBlocks(score);
   const close = distance !== null && distance <= limit;
+  // External legacy fixtures draw on without risk evidence; production supplies one frozen draw (risk-curve T4, 2026-11-28).
+  const playSafe = info.kind !== "night" || input.caution?.playSafe !== false;
+  const drawReason = input.caution === undefined ? "legacy draw-on (no risk evidence)" : `chance ${input.caution.chance}, draw ${input.caution.draw}: off`;
   if (availableHome !== null) {
-    if (nightEvent && !close && boldnessLevel(input.boldness) < boldnessLevel(FAR_HOME_BOLDNESS)) hidden.push(`go home: home ${distance} blocks away (over ${limit}) and boldness ${input.boldness} (${FAR_HOME_BOLDNESS} needed)`);
+    if (nightEvent && !close && !playSafe) hidden.push(`go home: ${drawReason}`);
     else result.push({ label: "go home", form: goTo(availableHome.door) });
   }
   if (nightEvent && timeOfDay !== null && timeOfDay >= BEDTIME_START_TICK && hasBed(snapshot) && has("sleep")) result.push({ label: "sleep", form: step({ skill: "sleep" }) });
   if (nightEvent && has("dig_shelter")) {
-    if (close) hidden.push(`dig an emergency shelter here: home ${distance} blocks away (close: ${limit} or less)`);
-    else if (boldnessLevel(input.boldness) >= boldnessLevel(NO_DIG_BOLDNESS) && score >= NO_DIG_SCORE) hidden.push(`dig an emergency shelter here: boldness ${input.boldness} x gear ${round2(1 - (snapshot.combat?.exposure ?? 1))} = ${score} (${NO_DIG_SCORE} or more)`);
-    else result.push({ label: "dig an emergency shelter here", form: step({ skill: "dig_shelter" }) });
+    if (close) hidden.push(`${SHELTER_OPTION_LABEL}: home ${distance} blocks away (close: ${limit} or less)`);
+    else if (!playSafe) hidden.push(`${SHELTER_OPTION_LABEL}: ${drawReason}`);
+    else result.push({ label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
   }
   const died = snapshot.lastDeath;
   if (info.kind === "respawn" && died != null && has("go_to") && sameDimension(died.dimension, snapshot.dimension) && died.minutesAgo < RECOVERY_MINUTES) {
@@ -187,20 +212,37 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   }
   const food = info.kind === "low_health" && snapshot.food < 20 && has("eat") ? mostFilling(snapshot) : null;
   if (food !== null) result.push({ label: "eat", form: step({ skill: "eat", food: food.name }) });
-  return { options: result, hidden };
+  return { options: result, hidden, home: distance === null ? null : { distance, closeLimit: limit, class: close ? "close" : "far" } };
 }
 
 /** The facts, the Weigh line and the options of one event, as the work tier's prompt part shows them (spec D5). */
 export function situationView(input: SituationViewInput): SituationView {
   const { info, snapshot, deaths, night, timeOfDay } = input;
   const facts = [
+    ...(info.kind === "bedtime" && input.sheltering ? ["dig_shelter is running; any step you choose, dig_shelter included, first ends this shelter and climbs out; carry on keeps this shelter as it is. A carried bed needs two supported flat cells; if there is no space, move and call sleep again."] : []),
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
-    ...(info.kind === "low_health" ? hungerFacts(snapshot.food) : []),
     ...(info.kind === "respawn" ? deathFacts(snapshot) : []),
     ...(night && info.kind !== "low_health" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
   ];
-  const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), whoseWork(input.ordinary)];
+  const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];
   const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
-  return { facts, weigh, ...options(input, hearing) };
+  const menu = options(input, hearing);
+  const reflex = fightReflexOption(input);
+  return { facts, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden: menu.hidden, home: menu.home, ...(input.sheltering === true ? { sheltering: true } : {}), ...(input.caution === undefined ? {} : { caution: input.caution }) };
+}
+
+/** The fight reflex option at low health and respawn only: its label shows the current stance, its state and the last fights (one line, no semicolon). */
+function fightReflexOption(input: SituationViewInput): SituationOption | null {
+  const { info, combatStance: view, skills } = input;
+  if (info.kind !== "low_health" && info.kind !== "respawn") return null;
+  if (!skills.includes("combat_stance") || view == null || typeof view !== "object") return null;
+  const { name: rawName } = view;
+  if (typeof rawName !== "string" || typeof view.inForce !== "boolean") return null;
+  if ((view.refused !== null && typeof view.refused !== "string") || (view.fights !== null && typeof view.fights !== "string")) return null;
+  const name = oneLine(rawName);
+  if (name.length === 0) return null;
+  const state = view.inForce ? "in force" : view.refused !== null ? `refused: ${view.refused}` : "not in force";
+  const fights = view.fights === null ? "" : `, last fights: ${oneLine(view.fights)}`;
+  return { label: promptFact(`change how your fight reflex acts (now ${name}, ${state}${fights})`), form: step({ skill: "combat_stance", stance: "<name>" }) };
 }

@@ -1,0 +1,130 @@
+// Extra mining cells share asked-target admission and remain bounded before weighing.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Vec3 } from "vec3";
+import { createFakeBot } from "../../../test-support/fake-bot/index.js";
+import { cellKey } from "../../../utils/index.js";
+import { createMovementPolicy } from "../../movements/policy.js";
+import type { MineRequest } from "./mine-process.js";
+import { scanMineTargets } from "./mine-target-scan.js";
+import { WORKING_OFFSETS } from "./drowned-target.js";
+
+const asked = new Vec3(2, 64, 0);
+const extra = new Vec3(4, 64, 0);
+
+/** Ordinary loaded cells use the shared fake's registry and packed-column scanner. */
+function scanScene(cells: Record<string, string> = {}) {
+  const scene = createFakeBot({ groundY: null, cells: { "2,64,0": "stone", "4,64,0": "dirt", ...cells } });
+  const request: MineRequest = {
+    matches: (block) => block.name === "stone" || block.name === "dirt",
+    matchingStateIds: new Set([scene.bot.registry.blocksByName.stone!.defaultState!]),
+    canMine: () => ({ kind: "mineable", routeMayBreak: true }),
+    collects: () => true,
+    isSatisfied: () => false,
+    observedInventoryGain: () => 0,
+    movements: createMovementPolicy(),
+    castSearchRadius: 64,
+    explore: false,
+    maximumBreaks: 4,
+    cast: null,
+    route: async () => ({ status: "completed", elapsedMs: 0 }),
+    breakInPlace: async () => ({ status: "broken" }),
+    placeInto: async () => ({ kind: "failed", error: "No placement needed." }),
+    targetCost: { beginScan() {}, cost: () => 0 },
+  };
+  const blacklist = {
+    blockCells: new Set<string>(), blockStances: new Map<string, ReadonlySet<string>>(),
+    stanceRefusals: new Map<string, string>(), dropEntities: new Set<number>(),
+  };
+  return { ...scene, request, blacklist };
+}
+
+test("expansion runs once for admitted asked blocks only with an enabled cost", () => {
+  for (const mode of ["absent", "disabled", "empty", "enabled"] as const) {
+    const scene = scanScene();
+    let calls = 0;
+    const scan = scanMineTargets(scene.bot, {
+      ...scene.request,
+      ...(mode === "absent" ? { targetCost: undefined } : {}),
+      ...(mode === "disabled" ? { targetCost: { beginScan() {}, enabled: () => false, cost: () => 0 } } : {}),
+      ...(mode === "empty" ? { canMine: () => ({ kind: "prohibited" as const, reason: "not available" }) } : {}),
+      additionalTargets: (admitted) => {
+        calls += 1;
+        assert.deepEqual(admitted.map((target) => target.position), [asked]);
+        return [extra];
+      },
+    }, scene.blacklist);
+    assert.equal(calls, mode === "enabled" ? 1 : 0, mode);
+    assert.deepEqual(scan.candidates.map((target) => target.position), mode === "empty" ? [] : mode === "enabled" ? [asked, extra] : [asked]);
+  }
+});
+
+test("extra cells share duplicate, range, blacklist, water and working-stance admission", () => {
+  const scene = scanScene({ "6,64,0": "dirt", "8,64,0": "dirt", "10,64,0": "dirt", "12,64,0": "cobblestone", "18,64,0": "dirt" });
+  scene.blacklist.blockStances.set("18,64,0", new Set(WORKING_OFFSETS.map((offset) => cellKey(new Vec3(18 + offset.x, 64 + offset.y, offset.z)))));
+  scene.blacklist.stanceRefusals.set("18,64,0", "no face in view");
+  scene.blacklist.blockCells.add("6,64,0");
+  const safetyReads: number[] = [];
+  const scan = scanMineTargets(scene.bot, {
+    ...scene.request,
+    matches: (block) => (block.name === "stone" || block.name === "dirt") && block.position.x !== 10,
+    canMine: (block) => {
+      safetyReads.push(block.position.x);
+      if (block.position.x === 8) return { kind: "prohibited", reason: "under water", underWater: true };
+      return { kind: "mineable", routeMayBreak: block.position.x !== 18 };
+    },
+    additionalTargets: () => [asked, extra, extra, ...[6, 8, 10, 12, 14, 18].map((x) => new Vec3(x, 64, 0))],
+  }, scene.blacklist);
+  assert.deepEqual(scan.candidates.map((target) => target.position), [asked, extra]);
+  assert.deepEqual(safetyReads, [2, 4, 8, 18]);
+  assert.equal(scan.underWaterRejections, 1);
+  assert.deepEqual([...scan.rejections], [["under water", 1], ["every working stance was refused: no face in view", 1]]);
+});
+
+test("a drained extra retains wet and blacklisted stance exclusions and target identity", () => {
+  const scene = scanScene({ "5,63,0": "cobblestone" });
+  scene.blacklist.blockStances.set(cellKey(extra), new Set(["4,64,1"]));
+  const scan = scanMineTargets(scene.bot, {
+    ...scene.request,
+    canMine: (block) => block.name === "stone" ? { kind: "mineable", routeMayBreak: true }
+      : { kind: "mineable", routeMayBreak: false, drained: { wetStances: [new Vec3(3, 64, 0)] } },
+    additionalTargets: () => [extra],
+  }, scene.blacklist);
+  const target = scan.candidates.find((candidate) => cellKey(candidate.position) === cellKey(extra));
+  assert.ok(target);
+  assert.equal(target.drained, true);
+  assert.equal(target.routeMayBreak, false);
+  assert.deepEqual([...target.excludedStances], ["4,64,1", "3,64,0"]);
+  assert.ok(scan.targets.includes(target));
+});
+
+test("expansion admits at most 1024 supplied extra cells without widening the asked-state search", () => {
+  const positions = Array.from({ length: 1025 }, (_, x) => new Vec3(x, 80, 0));
+  const cells = Object.fromEntries([...positions, new Vec3(2000, 80, 0)].map((position) => [cellKey(position), "dirt"]));
+  const scene = scanScene(cells);
+  let safetyReads = 0;
+  const scan = scanMineTargets(scene.bot, {
+    ...scene.request,
+    canMine: () => { safetyReads += 1; return { kind: "mineable", routeMayBreak: true }; },
+    targetCost: { beginScan() {}, cost: () => null },
+    additionalTargets: () => positions,
+  }, scene.blacklist);
+  assert.equal(scan.candidates.length, 1025, "one asked cell plus 1024 extras");
+  assert.equal(safetyReads, 1025);
+  assert.deepEqual(scan.candidates.at(-1)?.position, positions[1023]);
+  assert.equal(scan.targets.length, 64);
+});
+
+test("an admitted readable extra survives weighing when the asked cost is unread or more expensive", () => {
+  for (const askedCost of [null, 64]) {
+    const scene = scanScene();
+    const scan = scanMineTargets(scene.bot, {
+      ...scene.request,
+      targetCost: { beginScan() {}, cost: (position) => position.x === asked.x ? askedCost : 0 },
+      additionalTargets: () => [extra],
+    }, scene.blacklist);
+    assert.deepEqual(scan.targets.map((target) => target.position), [extra]);
+    assert.deepEqual(scan.candidates.map((target) => target.position), [asked, extra]);
+    assert.deepEqual(scan.passedOver.map((target) => target.position), askedCost === null ? [] : [asked]);
+  }
+});

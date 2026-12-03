@@ -1,6 +1,8 @@
 // How an item is obtained, from the runtime's game data: crafted, smelted, grown, broken from a block or hunted.
 import type { BotRuntime, MobSource, SmeltingRecipe } from "../runtime-client.ts";
 import { carried } from "./stacks.ts";
+import type { GatherResult } from "./gather-materials.ts";
+import { describeSources } from "./hunt-drops.ts";
 
 /** A drop this unlikely per break (apple from leaves, 0.5%) is rare: a fetch of it is bounded, and says the drop is rare. */
 const RARE_DROP_CHANCE = 0.1;
@@ -25,12 +27,16 @@ export interface Knowledge {
    * is carried yet: a block of that class gets another before it is dug, though it drops by hand (run 13: a shovel).
    */
   readonly lost: Set<string>;
+  /** Latest observed broken item per pending class; inherited objective losses have no invented item. */
+  readonly lostItems: Map<string, string>;
   /** Per tool class, how many times its tool broke in this gathering (a tool that keeps dying ends the step). */
   readonly losses: Map<string, number>;
   /** Per gathered item, the block collect_block breaks for it (game data: cobblestone from stone); null when none drops it. */
   readonly source: Map<string, string | null>;
   /** Per item, the mob hunted for it (game data: white wool from sheep), passive ones first; null when none drops it. */
   readonly mob: Map<string, MobSource | null>;
+  /** Source failures are returned again instead of submitting another hunt during this gathering. */
+  readonly huntFailed: Map<string, GatherResult>;
   /** Items that only come from crops someone grows (wheat): a farm, not gathering, gets them. */
   readonly cropOnly: Set<string>;
   /** Nearby woods, open logs first then other hits, nearest within each group; looked up once for any-wood recipes. */
@@ -67,7 +73,7 @@ export async function dropSourcesNote(runtime: BotRuntime, item: string): Promis
 
 /** `lost`: the tool classes broken earlier in the objective, shared with the next gathering of it. */
 export function newKnowledge(lost: Set<string> = new Set()): Knowledge {
-  return { craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), lost, losses: new Map(), source: new Map(), mob: new Map(), cropOnly: new Set(), woods: null, rare: new Map() };
+  return { craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), cropOnly: new Set(), woods: null, rare: new Map() };
 }
 
 /** How a player gets an item, as `get_items` would: crafted, smelted, grown on a farm, broken from `block`, or hunted. */
@@ -150,6 +156,8 @@ export async function firstOfOwnSeed(runtime: BotRuntime, item: string): Promise
 }
 
 export async function notDropped(runtime: BotRuntime, item: string, knowledge: Knowledge): Promise<string> {
+  const failed = knowledge.huntFailed.get(item);
+  if (failed?.status === "failed") return failed.detail;
   // A farm's crops are someone's work, and routes never break them: gathering would only fail at them.
   if (knowledge.cropOnly.has(item)) {
     const first = await firstOfOwnSeed(runtime, item);
@@ -160,6 +168,14 @@ export async function notDropped(runtime: BotRuntime, item: string, knowledge: K
   const known: Readonly<Record<string, readonly string[]>> = await runtime.blockDrops([item]).catch(() => ({}));
   const drops = (known[item] ?? []).filter((drop) => drop !== item);
   if (drops.length > 0) return `${item} is never got as itself: broken, it drops ${drops.join(", ")}; get_items ${drops[0]}`;
+  const sources = await huntSources(runtime, item);
+  if (sources.length > 0) {
+    const hostile = sources.find((source) => source.hostile);
+    if (hostile !== undefined && sources.every((source) => source.hostile) && (await runtime.status()).difficulty === "peaceful") {
+      return `no ${hostile.mob} spawns on this peaceful server: ${item} cannot be hunted here`;
+    }
+    return `no mob to hunt here for ${item}: ${describeSources(sources, "")}`;
+  }
   return `no block or mob drops ${item}, and it is not crafted or smelted`;
 }
 
@@ -171,14 +187,14 @@ export async function huntSources(runtime: BotRuntime, item: string): Promise<re
   return ((await runtime.mobSources([item]).catch(() => ({})))[item] ?? []).filter((source) => source.chance >= HUNT_CHANCE);
 }
 
-/** The mob to hunt for `item` (game data): the first non-hostile source, else the first; null when none. */
+/** The first local non-hostile source the bot can fight; only successful hunts enter the cache. */
 async function huntedFrom(runtime: BotRuntime, item: string, knowledge: Knowledge): Promise<MobSource | null> {
   const known = knowledge.mob.get(item);
   if (known !== undefined) return known;
   const sources = await huntSources(runtime, item);
-  const mob = sources.find((source) => !source.hostile) ?? sources[0] ?? null;
-  knowledge.mob.set(item, mob);
-  return mob;
+  return sources.find((source) => !source.hostile
+    && ((source.loaded ?? 0) > 0 || (source.biomes?.length ?? 0) > 0)
+    && (source.fight === undefined || (source.fight.margin !== null && source.fight.margin >= source.fight.fightMargin))) ?? null;
 }
 
 /**

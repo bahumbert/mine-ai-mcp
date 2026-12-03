@@ -9,9 +9,13 @@ import { sourcesOf } from "../../world/block-drops.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { CarriedCounts } from "../../test-support/carried-counts.js";
 import { type FakeHarness, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
-import { liveBlockReader } from "../../navigation/mineflayer/world.js";
+import { liveBlockReader, observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 import { mine } from "../../navigation/processes/mining/mine-process.js";
 import { watch } from "../../test-support/pending.js";
+import { scanTargets } from "../../navigation/processes/mining/target-weighing.js";
+import { caveReader } from "../../world/cave.js";
+import { armourPoints } from "../../world/armour-points.js";
+import { scanMineTargets } from "../../navigation/processes/mining/mine-target-scan.js";
 
 /** Rewrite how many of `name` the harness's window carries, as the server's slot updates would. */
 function carry(harness: FakeHarness, name: string, total: number): void {
@@ -163,10 +167,13 @@ test("collection completion, cancellation and death release the watch and caller
     void result.then(() => { settled += 1; }, () => { settled += 1; });
     if (end === "done") assert.equal((await clock.settle(result, 1_000)).status, "succeeded");
     else {
-      await clock.advance(100);
+      assert.ok(mineSignal, "mining reached its cancellable wait");
       assert.equal(pending.over, false);
       stop.abort(reason);
-      await assert.rejects(result, (error) => error === reason);
+      const cancelled = await result;
+      assert.equal(cancelled.status, "cancelled");
+      assert.equal("error" in cancelled ? cancelled.error : null, reason.message);
+      assert.equal(cancelled.collected.gained, 0);
     }
     assert.equal(clock.pendingGlobalTimers(), 0);
     assert.equal(clock.pendingTimers(), 0);
@@ -233,6 +240,7 @@ test("collect_block parses MCP arguments into its normalized action model", () =
       onToolLoss: "stop",
       maxDistance: null,
       maxBreaks: null,
+      allowSameNeed: true,
     },
   );
   assert.deepEqual(parseCollectBlockRequest({ block_name: "oak_log", x: 8, y: 64, z: -3 }), {
@@ -244,6 +252,7 @@ test("collect_block parses MCP arguments into its normalized action model", () =
     onToolLoss: "stop",
     maxDistance: null,
     maxBreaks: null,
+    allowSameNeed: true,
   });
   assert.throws(() => parseCollectBlockRequest({ block_name: "minecraft:" }), /must identify a block/);
   assert.throws(
@@ -343,11 +352,22 @@ test("a tool that broke during the run is reported as a field of the result, not
     class: "shovel" as const,
     before: { class: "shovel" as const, rank: 2, item: "wooden_shovel", slot: 36, durabilityLeft: 1, maximumDurability: 59 },
     now: { class: "shovel" as const, rank: 0, item: null, slot: null, durabilityLeft: null, maximumDurability: null },
+    remaining: null,
     reason: "[TOOL_TIER_LOST] wooden_shovel was lost at 1,64,2; family: shovel; no shovel remains.",
   };
-  assert.deepEqual(reportToolLoss(stopped, lost).collected.toolLost, { item: "wooden_shovel", class: "shovel" });
+  assert.deepEqual(reportToolLoss(stopped, lost).collected.toolLost, { item: "wooden_shovel", class: "shovel", remaining: null });
+  // A spare carried: the field names it.
+  assert.deepEqual(reportToolLoss(stopped, { ...lost, remaining: "stone_shovel" }).collected.toolLost, { item: "wooden_shovel", class: "shovel", remaining: "stone_shovel" });
   // No loss, no field.
   assert.equal("toolLost" in reportToolLoss(stopped, null).collected, false);
+  // Spec S1 (2026-11-25): the result schema accepts the remaining item (none or a spare), and the text line prints it.
+  const base = { requested: 4, gained: 2, gainedByItem: { dirt: 2 }, blocksBroken: 2, brokenAt: [] };
+  const none = { ...base, toolLost: { item: "wooden_shovel", class: "shovel", remaining: null } };
+  const spare = { ...base, toolLost: { item: "wooden_shovel", class: "shovel", remaining: "stone_shovel" } };
+  assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: none }).success, true);
+  assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: spare }).success, true);
+  assert.match(formatCollectBlockResult({ status: "failed", error: "x", collected: none }), /^- Tool lost: wooden_shovel \(shovel; no shovel remained at the loss\)$/mu);
+  assert.match(formatCollectBlockResult({ status: "failed", error: "x", collected: spare }), /^- Tool lost: wooden_shovel \(shovel; stone_shovel remained at the loss\)$/mu);
 });
 
 /** Run 14 review SF7: `get_items apple 5` asked for 5 drops at 0.5%, a budget of 2004 breaks, while the brain bounds a rare fetch at 64 blocks. */
@@ -390,36 +410,46 @@ test("a sea-only area says TARGETS_UNDER_WATER and walks nowhere", async () => {
   assert.deepEqual(harness.bot.entity.position, start);
 });
 
-test("given the blocks it named, the next collect mines it; an exact in-water cell is TARGET_UNMINEABLE in water", async () => {
-  const clock = createFakeClock({ mode: "mocked" });
-  using _timers = clock.install();
-  const harness = createFakeBot({ clock, groundY: 63, cells: { "1,64,0": "oak_log", "2,64,0": "water" }, position: new Vec3(0.5, 64, 0.5) });
-  const navigation = shoreNavigation(harness);
-  const request = parseCollectBlockRequest({ block_name: "oak_log", count: 1, max_distance: 16 });
-  const refused = await clock.settle(collectBlock(harness.bot, navigation, request, {}), 5_000);
-  assert.match("error" in refused ? refused.error : "", /TARGETS_UNDER_WATER.*takes 1 block to place, 0 carried/u);
-  const exactRequest = parseCollectBlockRequest({ block_name: "oak_log", x: 1, y: 64, z: 0 });
-  const exact = await clock.settle(collectBlock(harness.bot, navigation, exactRequest, {}), 5_000);
-  assert.match("error" in exact ? exact.error : "", /TARGET_UNMINEABLE.*in water:/u);
-  carry(harness, "cobblestone", 1);
-  // The server-confirmed cell and slot changes are the boundary; the live drain placement is proved by drowned-trunk-drained.
-  const perform: MineRun = (bot, mining) => mine(bot, {
-    ...mining,
-    placeInto: async (_bot, cell) => {
-      harness.world.setCell(new Vec3(cell.x, cell.y, cell.z), "cobblestone");
-      carry(harness, "cobblestone", 0);
-      return { kind: "placed", block: bot.blockAt(new Vec3(cell.x, cell.y, cell.z))! };
-    },
-    breakInPlace: async ({ position }) => {
-      harness.world.setCell(new Vec3(position.x, position.y, position.z), "air");
-      carry(harness, "oak_log", 1);
-      return { status: "broken" };
-    },
-  });
-  const collected = await clock.settle(collectBlock(harness.bot, navigation, request, {}, undefined, perform), 5_000);
-  assert.equal(collected.status, "succeeded");
-  assert.equal(collected.collected.gained, 1);
-  assert.equal(harness.bot.blockAt(new Vec3(2, 64, 0))?.name, "cobblestone");
+test("legacy and cave collections refuse undrainable water, then mine with the named blocks and retain source evidence", async () => {
+  for (const cave of [false, true]) {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const harness = createFakeBot({ clock, groundY: cave ? 70 : 63, cells: {
+      "1,64,0": "oak_log", "2,64,0": "water", ...(cave ? { "0,64,0": "air", "0,65,0": "air" } : {}),
+    }, position: new Vec3(0.5, 64, 0.5) });
+    const navigation = shoreNavigation(harness);
+    const request = parseCollectBlockRequest({ block_name: "oak_log", count: 1, max_distance: 16, ...(cave ? { cave_caution: 1 } : {}) });
+    const refused = await clock.settle(collectBlock(harness.bot, navigation, request, {}), 5_000);
+    assert.match("error" in refused ? refused.error : "", /TARGETS_UNDER_WATER.*takes 1 block to place, 0 carried/u);
+    const exactRequest = parseCollectBlockRequest({ block_name: "oak_log", x: 1, y: 64, z: 0 });
+    const exact = await clock.settle(collectBlock(harness.bot, navigation, exactRequest, {}), 5_000);
+    assert.match("error" in exact ? exact.error : "", /TARGET_UNMINEABLE.*in water:/u);
+    carry(harness, "cobblestone", 1);
+    // The server-confirmed cell and slot changes are the boundary; the live drain placement is proved by drowned-trunk-drained.
+    const perform: MineRun = (bot, mining) => mine(bot, {
+      ...mining,
+      placeInto: async (_bot, cell) => {
+        harness.world.setCell(new Vec3(cell.x, cell.y, cell.z), "cobblestone");
+        carry(harness, "cobblestone", 0);
+        return { kind: "placed", block: bot.blockAt(new Vec3(cell.x, cell.y, cell.z))! };
+      },
+      breakInPlace: async ({ position }) => {
+        harness.world.setCell(new Vec3(position.x, position.y, position.z), "air");
+        carry(harness, "oak_log", 1);
+        return { status: "broken" };
+      },
+    });
+    const collected = await clock.settle(collectBlock(harness.bot, navigation, request, {}, undefined, perform), 5_000);
+    assert.equal(collected.status, "succeeded");
+    assert.equal(collected.collected.gained, 1);
+    assert.equal(harness.bot.blockAt(new Vec3(2, 64, 0))?.name, "cobblestone");
+    if (cave) {
+      assert.deepEqual([collected.collected.caves?.brokeCave, collected.collected.caves?.openInReach, collected.collected.brokenAt[0]?.cave], [1, false, true]);
+      assert.ok(formatCollectBlockResult(collected).includes("every matching block in range is in a cave"));
+      const next = await clock.settle(collectBlock(harness.bot, navigation, request, {}, undefined, perform), 5_000);
+      assert.deepEqual([next.status, next.collected.gained, next.collected.blocksBroken, next.collected.caves?.runs.length], ["failed", 0, 0, 1]);
+    }
+  }
 });
 
 /** `version` only sets the string the tag lookups read: the shared fake builds no registry older than 1.19.4. */
@@ -496,16 +526,35 @@ async function collectWith(mineRun: MineRun, count = 1) {
   return collectBlock(bot, untouchedNavigation, request, {}, undefined, mineRun);
 }
 
-test("a break whose drop never appeared is reported as lostDrops and as a line of the text", async () => {
-  const result = await collectWith(mineLosing(1));
-  assert.equal(result.collected.lostDrops, 1);
-  assert.match(formatCollectBlockResult(result), /^- Expected drops never seen: 1$/mu);
-});
+for (const caveBoldness of [undefined, "steady"] as const) {
+  test(`repeated gravel breaks count physical work with cave policy ${caveBoldness ?? "legacy"}`, async () => {
+    const { bot } = createFakeBot({ version: "1.21.4" });
+    const cell = { x: 3, y: 63, z: 0 };
+    const perform: MineRun = async (_bot, request) => {
+      request.onBroken?.(cell);
+      request.onBroken?.(cell);
+      return { status: "exhausted", broken: [cell, cell], reason: null };
+    };
+    const request = parseCollectBlockRequest({ block_name: "gravel", count: 2,
+      ...(caveBoldness && { cave_boldness: caveBoldness }) });
+    const result = await collectBlock(bot, untouchedNavigation, request, {}, undefined, perform);
+    assert.equal(result.collected.blocksBroken, 2);
+    assert.equal(result.collected.brokenAt.length, 2);
+    if (caveBoldness) {
+      const caves = result.collected.caves!;
+      assert.equal(caves.brokeCave + caves.brokeOpen + caves.brokeUnknown, 1);
+      assert.equal(caves.runs.length, 1);
+    } else assert.equal(result.collected.caves, undefined);
+  });
+}
 
-test("a collection that lost no drop reports 0 and prints no line", async () => {
-  const result = await collectWith(mineLosing(0));
-  assert.equal(result.collected.lostDrops, 0);
-  assert.doesNotMatch(formatCollectBlockResult(result), /drops never seen/iu);
+test("lost drops are reported as a field, with a text line only when nonzero", async () => {
+  for (const lost of [0, 1]) {
+    const result = await collectWith(mineLosing(lost));
+    assert.equal(result.collected.lostDrops, lost);
+    if (lost === 1) assert.match(formatCollectBlockResult(result), /^- Expected drops never seen: 1$/mu);
+    else assert.doesNotMatch(formatCollectBlockResult(result), /drops never seen/iu);
+  }
 });
 
 test("an old result with no lostDrops field still parses and prints no line", () => {
@@ -536,7 +585,7 @@ test("a lost drop, a stop that makes mine() throw, the resume and a second lost 
   const lifetime = new AbortController();
   try {
     let current = stopWhileLosing(1);
-    const run = beginCollectBlock(harness.bot, untouchedNavigation, request, createDiscardedItems(), () => {}, lifetime.signal, (...args) => current(...args));
+    const run = beginCollectBlock(harness.bot, untouchedNavigation, request, createDiscardedItems(), () => {}, lifetime.signal, { mineRun: (...args) => current(...args) });
     const first = await run({});
     assert.match("error" in first ? first.error : "", /INVENTORY_FULL/u, "the first run ended by the capacity stop, not by a normal result");
     assert.equal(first.collected.lostDrops, 1);
@@ -546,3 +595,580 @@ test("a lost drop, a stop that makes mine() throw, the resume and a second lost 
     lifetime.abort("test done");
   }
 });
+
+/** Exercise the real scan ordering and policy callbacks at the mine-process boundary. */
+function scanCollection(harness: FakeHarness, request: Parameters<MineRun>[1], positions: readonly Vec3[]) {
+  request.targetCost?.beginScan();
+  const blocks = positions.map((position) => ({ kind: "block" as const, position, routeMayBreak: true, excludedStances: new Set<string>() }));
+  const cost = request.targetCost?.enabled?.() === false ? undefined : request.targetCost;
+  const scan = { ...scanTargets(blocks, [], harness.bot.entity.position, cost, 64), rejections: new Map<string, number>(), underWaterRejections: 0 };
+  request.onScan?.(scan);
+  return scan;
+}
+
+/** A two-high pocket under six blocks of roof and a separate open source. */
+function caveCollectionHarness(options: Parameters<typeof createFakeBot>[0] = {}) {
+  const harness = createFakeBot({ groundY: 70, carried: { wooden_pickaxe: 1 }, cells: { "0,64,0": "air", "0,65,0": "air", "9,78,0": "stone" }, ...options });
+  if (options?.server?.timePacketYet !== false) harness.server.setDayTime(1_000);
+  return harness;
+}
+
+for (const caveX of [30, 1]) {
+  test(`cave collection retains the maximum scan's witness with cave at x${caveX}`, async () => {
+    const harness = caveCollectionHarness({ cells: { [`${caveX - 1},64,0`]: "air", [`${caveX - 1},65,0`]: "air", "9,78,0": "stone" } });
+    const cave = new Vec3(caveX, 66, 0), second = new Vec3(caveX + 1, 66, 0), open = new Vec3(9, 78, 0);
+    const perform: MineRun = async (_bot, request) => {
+      const scan = scanCollection(harness, request, [cave, second, open]);
+      assert.deepEqual(scan.targets.map(({ position }) => position), [open]);
+      request.onBroken?.(open);
+      // Later scans cannot replace the witness belonging to the larger passed-over count.
+      scanCollection(harness, request, [second, open]);
+      carry(harness, "cobblestone", 1);
+      return { status: "satisfied", broken: [open], reason: null };
+    };
+    const result = await collectBlock(harness.bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }), {}, undefined, perform);
+    assert.equal(result.status, "succeeded");
+    const caves = result.collected.caves!;
+    assert.deepEqual([caves.brokeOpen, caves.brokeCave, caves.brokeUnknown, caves.openInReach, caves.caveInReach, caves.passedOverCave], [1, 0, 0, true, true, 2]);
+    assert.equal(caves.passedOverNearest?.x, caveX);
+    const distance = caveX === 1 ? Math.sqrt(7.25) : Math.sqrt(906.25);
+    assert.ok(Math.abs(caves.passedOverNearest!.distance - distance) < 1e-9);
+    assert.equal(caves.runs.length, 1);
+    assert.equal(result.collected.brokenAt[0]?.cave, false);
+    const text = formatCollectBlockResult(result);
+    assert.doesNotMatch(text, /nearer cave blocks/u, "passed-over targets can already be farther than the selected open source");
+    assert.ok(text.includes(`Cave caution 1, gear exposure 1: took 1 open blocks and 0 in caves; passed over 2 cave blocks (nearest ${caveX === 1 ? "2.7" : "30.1"} blocks away).`));
+  });
+}
+
+for (const [name, options, input, reason] of [
+  ["legacy", {}, {}, undefined],
+  ["zero", {}, { cave_caution: 0 }, "caution 0"],
+  ["peaceful", { difficulty: "peaceful" }, { cave_caution: 1 }, "peaceful"],
+  ["exact", {}, { cave_caution: 1, x: 1, y: 66, z: 0 }, "exact target"],
+  ["unknown", { server: { timePacketYet: false } }, { cave_caution: 1 }, "unknown conditions"],
+] as const) {
+  test(`cave collection ${name} keeps legacy ordering and reports its disabled reason`, async () => {
+    const harness = caveCollectionHarness(options);
+    const source = new Vec3(1, 66, 0);
+    const perform: MineRun = async (_bot, request) => {
+      const scan = scanCollection(harness, request, [source, new Vec3(9, 78, 0)]);
+      assert.equal(scan.targets[0]?.position, source);
+      if (name === "legacy") assert.deepEqual([request.targetCost, request.onScan], [undefined, undefined]);
+      request.onBroken?.(source);
+      carry(harness, "cobblestone", 1);
+      return { status: "satisfied", broken: [source], reason: null };
+    };
+    const result = await collectBlock(harness.bot, shoreNavigation(harness), parseCollectBlockRequest({ block_name: "stone", ...input }), {}, undefined, perform);
+    assert.equal(result.status, "succeeded", "error" in result ? result.error : "");
+    if (name === "legacy") {
+      assert.equal("caves" in result.collected, false);
+      assert.equal("cave" in result.collected.brokenAt[0]!, false);
+    } else {
+      assert.deepEqual([result.collected.caves?.weighed, result.collected.caves?.notWeighed, result.collected.caves?.brokeCave], [false, reason, 1]);
+      assert.ok(formatCollectBlockResult(result).includes(`Cave caution: not weighed (${reason}).`));
+    }
+  });
+}
+
+for (const weather of ["night", "thunder"] as const) {
+  test(`cave collection weighs ${weather} targets and selects the open source`, async () => {
+    const harness = caveCollectionHarness(weather === "thunder" ? { server: { weather: "thunder" } } : {});
+    if (weather === "night") harness.server.setDayTime(12_500);
+    const cave = new Vec3(1, 66, 0);
+    const open = new Vec3(9, 78, 0);
+    const perform: MineRun = async (_bot, request) => {
+      const scan = scanCollection(harness, request, [cave, open]);
+      assert.equal(scan.targets[0]?.position, open);
+      request.onBroken?.(open);
+      carry(harness, "cobblestone", 1);
+      return { status: "satisfied", broken: [open], reason: null };
+    };
+    const result = await collectBlock(harness.bot, shoreNavigation(harness), parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }), {}, undefined, perform);
+    assert.deepEqual([result.collected.caves?.weighed, result.collected.caves?.notWeighed, result.collected.caves?.brokeOpen], [true, null, 1]);
+  });
+}
+
+test("cave collection keeps weighing at dusk and preserves a source label after its roof changes", async () => {
+  const harness = caveCollectionHarness();
+  const source = new Vec3(1, 66, 0);
+  const perform: MineRun = async (_bot, request) => {
+    harness.server.setDayTime(11_999);
+    scanCollection(harness, request, [source]);
+    assert.equal(request.targetCost?.enabled?.(), true);
+    harness.server.setDayTime(12_000);
+    scanCollection(harness, request, [source]);
+    assert.equal(request.targetCost?.enabled?.(), true);
+    request.onBroken?.(source);
+    for (let y = 66; y <= 70; y++) harness.world.setCell(new Vec3(0, y, 0), "air");
+    harness.world.setCell(source, "air");
+    scanCollection(harness, request, [source]);
+    carry(harness, "cobblestone", 1);
+    return { status: "satisfied", broken: [source], reason: null };
+  };
+  const result = await collectBlock(harness.bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }), {}, undefined, perform);
+  assert.equal(result.collected.brokenAt[0]?.cave, true);
+  assert.equal(result.collected.caves?.brokeCave, 1);
+  assert.equal(result.collected.caves?.notWeighed, null);
+});
+
+for (const loadedColumns of [undefined, []] as const) {
+  test(`cave collection keeps ${loadedColumns ? "unloaded" : "budget-limited"} sources unknown`, async () => {
+    // A full-height pillar raises the section hint without inventing a cave or a heightmap packet.
+    const cells = Object.fromEntries(Array.from({ length: 256 }, (_, i) => [`0,${64 + i},0`, "stone"]));
+    const harness = caveCollectionHarness({ groundY: 63, cells, loadedColumns });
+    const source = new Vec3(1, 63, 0);
+    assert.equal(harness.bot.blockAt(source) === null, loadedColumns !== undefined);
+    const perform: MineRun = async (_bot, request) => {
+      scanCollection(harness, request, [source]);
+      request.onBroken?.(source);
+      carry(harness, "cobblestone", 1);
+      return { status: "satisfied", broken: [source], reason: null };
+    };
+    const result = await collectBlock(harness.bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }), {}, undefined, perform);
+    assert.deepEqual([result.collected.caves?.brokeUnknown, result.collected.caves?.brokeOpen, result.collected.caves?.openInReach], [1, 0, false]);
+    assert.equal("cave" in result.collected.brokenAt[0]!, false);
+  });
+}
+
+for (const ticksPerSecond of [20, 10]) {
+    test(`cave collection interruption at ${ticksPerSecond} tps resumes with fresh gear and distinct cave evidence`, async () => {
+      const clock = createFakeClock({ mode: "mocked" });
+      using _timers = clock.install();
+      const harness = caveCollectionHarness({ clock, server: { ticksPerSecond }, carried: { iron_chestplate: 1, wooden_pickaxe: 1 } });
+      createMovements(harness.bot); // Bot-lifetime break-plan cache, as in the stall tests above.
+      caveReader(harness.bot); // The shared column revision observer also lives as long as the bot.
+      const added = listenersAddedSince(harness.bot);
+      const clientAdded = listenersAddedSince(harness.bot._client);
+      const inventoryAdded = listenersAddedSince(harness.bot.inventory);
+      const lifetime = new AbortController(), interrupted = new AbortController();
+      const source = new Vec3(1, 66, 0), open = new Vec3(9, 78, 0);
+      let first = true;
+      let draws = 0;
+      const costs: (number | null | undefined)[] = [];
+      const perform: MineRun = async (_bot, request) => {
+        scanCollection(harness, request, [source]);
+        costs.push(request.targetCost?.cost(source));
+        request.onBroken?.(source);
+        if (first) {
+          first = false;
+          carry(harness, "cobblestone", 1);
+          request.onLostDrop?.();
+          interrupted.abort("cancel");
+          request.signal?.throwIfAborted();
+        }
+        scanCollection(harness, request, [open]);
+        request.onBroken?.(open);
+        carry(harness, "cobblestone", 2);
+        return { status: "satisfied", broken: [source, open], reason: null };
+      };
+      const run = beginCollectBlock(harness.bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "stone", count: 2, cave_boldness: "steady" }), createDiscardedItems(), () => {}, lifetime.signal,
+        { mineRun: perform, random: () => [0, 0.99][draws++]! });
+      const cancelled = await run({ signal: interrupted.signal });
+      assert.equal(cancelled.status, "cancelled");
+      assert.equal("error" in cancelled ? cancelled.error : null, "cancel");
+      assert.deepEqual([cancelled.collected.gained, cancelled.collected.blocksBroken, cancelled.collected.caves?.runs.length], [1, 1, 1]);
+      const attributes = new Promise<void>((resolve) => harness.bot.once("entityAttributes", () => resolve()));
+      const equip = harness.bot.equip(harness.bot.inventory.items().find((item) => item.name === "iron_chestplate")!, "torso");
+      await clock.settle(Promise.all([equip, attributes]), 1_000);
+      assert.deepEqual(armourPoints(harness.bot), { armor: 6, toughness: 0 });
+      assert.equal(clock.now(), 50);
+      assert.equal(harness.server.gameTime, ticksPerSecond === 20 ? 24_001 : 24_000);
+      assert.equal(harness.bot.time.age, 24_000);
+      const result = await run({});
+      lifetime.abort();
+      assert.equal(result.status, "succeeded");
+      assert.equal(result.collected.gained, 2);
+      assert.equal(result.collected.blocksBroken, 3);
+      assert.equal(result.collected.lostDrops, 1);
+      const caves = result.collected.caves!;
+      assert.deepEqual(caves.runs.map((receipt) => [receipt.exposure, receipt.brokeCave, receipt.brokeOpen]), [[1, 1, 0], [0.96, 0, 1]]);
+      assert.equal(caves.runs[0]!.effectiveCaution, 1);
+      assert.equal(caves.runs[1]!.effectiveCaution, 0);
+      assert.deepEqual(caves.runs.map((receipt) => [receipt.risk?.chance, receipt.risk?.draw]), [[0.9, 0], [0.845454545, 0.99]]);
+      assert.equal(draws, 2);
+      assert.ok(Math.abs(costs[0]! - 64) < 1e-9);
+      assert.equal(costs[1], 0);
+      assert.ok(formatCollectBlockResult(result).includes("inherited from steady"));
+      assert.equal(collectBlockResultSchema.safeParse(result).success, true);
+      const next = await collectBlock(harness.bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }), {}, undefined, mineLosing(0, "no_targets"));
+      assert.deepEqual([next.collected.blocksBroken, next.collected.gained, next.collected.caves?.brokeCave, next.collected.caves?.runs.length], [0, 0, 0, 1]);
+      await clock.advance(600_000);
+      for (const event of ["physicsTick", "entityAttributes", "heldItemChanged", "death", "blockUpdate", "respawn"]) assert.equal(added(event), 0);
+      for (const event of ["unload_chunk", "map_chunk"]) assert.equal(clientAdded(event), 0);
+      assert.equal(inventoryAdded("updateSlot"), 0);
+      assert.equal(clock.pendingGlobalTimers(), 0);
+    });
+}
+
+for (const rate of [20, 10, "stopped"] as const) {
+  test(`cave collection retains a stalled run's receipt with server ${rate}`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const harness = caveCollectionHarness({ clock, server: { ticksPerSecond: rate === "stopped" ? 20 : rate } });
+    createMovements(harness.bot);
+    caveReader(harness.bot);
+    const added = listenersAddedSince(harness.bot);
+    const inventoryAdded = listenersAddedSince(harness.bot.inventory);
+    if (rate === "stopped") harness.server.stop();
+    const age = harness.bot.time.age;
+    const perform: MineRun = async (_bot, request) => {
+      const source = new Vec3(1, 66, 0);
+      scanCollection(harness, request, [source]);
+      request.onBroken?.(source);
+      request.onLostDrop?.();
+      await clock.sleep(600_000, request.signal);
+      throw new Error("the stall did not release mining");
+    };
+    const pending = collectBlock(harness.bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }), {}, undefined, perform);
+    const result = await clock.settle(pending, 400_000, 1_000);
+    assert.equal(result.status, "partial");
+    assert.match(result.error ?? "", /COLLECTION_STALLED/u);
+    assert.deepEqual([result.collected.caves?.brokeCave, result.collected.caves?.runs.length, result.collected.lostDrops], [1, 1, 1]);
+    if (rate === "stopped") assert.equal(harness.bot.time.age, age);
+    else assert.equal(harness.bot.time.age - age, rate === 20 ? 3_640 : 3_620);
+    await clock.advance(600_000, 1_000);
+    assert.equal(added("physicsTick"), 0);
+    assert.equal(added("heldItemChanged"), 0);
+    assert.equal(inventoryAdded("updateSlot"), 0);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
+
+test("cave collection early capacity settlement retains earlier receipt and scan evidence", async () => {
+  const harness = caveCollectionHarness();
+  const lifetime = new AbortController();
+  const perform: MineRun = async (_bot, request) => {
+    const source = new Vec3(1, 66, 0);
+    scanCollection(harness, request, [source]);
+    request.onBroken?.(source);
+    return { status: "stopped", broken: [source], reason: "work interrupted" };
+  };
+  const run = beginCollectBlock(harness.bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }), createDiscardedItems(), () => {}, lifetime.signal, { mineRun: perform });
+  try {
+    const first = await run({});
+    carry(harness, "dirt", stoneStacks(35));
+    const next = await run({});
+    assert.match("error" in next ? next.error : "", /INVENTORY_FULL/u);
+    assert.equal(next.collected.caves?.runs.length, 2);
+    assert.deepEqual(next.collected.caves?.runs[0], first.collected.caves?.runs[0]);
+    assert.equal(next.collected.caves?.runs[1]?.brokeCave, 0);
+    assert.equal(next.collected.caves?.brokeCave, 1);
+    assert.equal(next.collected.caves?.caveInReach, true);
+  } finally { lifetime.abort(); }
+});
+
+test("zero-break stopped, cancelled and failed invocations each retain one draw before successful resume", async () => {
+  for (const rate of [20, 10, "stopped"] as const) for (const end of ["stop", "cancel", "throw"] as const) {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const harness = caveCollectionHarness({ clock, server: { ticksPerSecond: rate === "stopped" ? 20 : rate } });
+    createMovements(harness.bot);
+    caveReader(harness.bot);
+    const added = listenersAddedSince(harness.bot), inventoryAdded = listenersAddedSince(harness.bot.inventory);
+    if (rate === "stopped") harness.server.stop();
+    const lifetime = new AbortController(), interrupted = new AbortController();
+    let calls = 0, draws = 0, settlements = 0;
+    const run = beginCollectBlock(harness.bot, untouchedNavigation,
+      parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }), createDiscardedItems(), () => {}, lifetime.signal, {
+        random: () => [0, 0.99][draws++]!,
+        mineRun: async (_bot, request) => {
+          if (calls++ === 0) {
+            if (end === "throw") throw new Error("failed mining cleanup");
+            if (end === "cancel") { interrupted.abort("reflex handoff"); request.signal?.throwIfAborted(); }
+            return { status: "no_targets", broken: [], reason: null };
+          }
+          const source = new Vec3(1, 66, 0);
+          scanCollection(harness, request, [source]);
+          request.onBroken?.(source);
+          carry(harness, "cobblestone", 1);
+          return { status: "satisfied", broken: [source], reason: null };
+        },
+      });
+    try {
+      const first = run({ signal: interrupted.signal }).finally(() => { settlements++; });
+      if (end === "throw") await assert.rejects(first, /failed mining cleanup/u);
+      else {
+        const result = await first;
+        assert.equal(result.status, end === "cancel" ? "cancelled" : "failed");
+        assert.deepEqual([result.collected.blocksBroken, result.collected.caves?.runs.length, result.collected.caves?.runs[0]?.eligibleScans], [0, 1, 0]);
+      }
+      const result = await run({});
+      assert.equal(result.status, "succeeded");
+      assert.deepEqual(result.collected.caves?.runs.map((receipt) => [receipt.risk?.draw, receipt.brokeCave, receipt.eligibleScans, receipt.appliedScans]),
+        [[0, 0, 0, 0], [0.99, 1, 1, 0]]);
+      assert.equal(draws, 2);
+    } finally { lifetime.abort(); }
+    await clock.advance(600_000, 1_000);
+    assert.equal(settlements, 1);
+    for (const event of ["physicsTick", "heldItemChanged", "death", "blockUpdate", "respawn"]) assert.equal(added(event), 0);
+    assert.equal(inventoryAdded("updateSlot"), 0);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  }
+});
+
+test("an already cancelled collection owns its zero-gain evidence without reaching navigation", async () => {
+  const harness = caveCollectionHarness();
+  const result = await collectBlock(harness.bot, untouchedNavigation,
+    parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }), { signal: AbortSignal.abort("choose another source") });
+  assert.equal(result.status, "cancelled");
+  assert.equal("error" in result ? result.error : null, "choose another source");
+  assert.deepEqual([result.collected.gained, result.collected.blocksBroken, result.collected.caves?.runs.length], [0, 0, 1]);
+  assert.equal(collectBlockResultSchema.safeParse(result).success, true);
+});
+
+test("cancellation retains a met inventory target and lost drops, while an unexpected mining fault still throws", async () => {
+  for (const rejects of [true, false]) {
+    const harness = caveCollectionHarness();
+    const request = parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 });
+    const stop = new AbortController();
+    const perform: MineRun = async (_bot, mining) => {
+      const source = new Vec3(1, 66, 0);
+      scanCollection(harness, mining, [source]);
+      mining.onBroken?.(source);
+      mining.onLostDrop?.();
+      carry(harness, "cobblestone", 1);
+      stop.abort(new Error("stop after pickup"));
+      if (rejects) mining.signal?.throwIfAborted();
+      return { status: "satisfied", broken: [source], reason: null };
+    };
+    const result = await collectBlock(harness.bot, untouchedNavigation, request, { signal: stop.signal }, undefined, perform);
+    assert.equal(result.status, "cancelled");
+    assert.equal("error" in result ? result.error : null, "stop after pickup");
+    assert.deepEqual([result.collected.gained, result.collected.lostDrops, result.collected.caves?.brokeCave], [1, 1, 1]);
+    const fault = new Error("unexpected mining fault");
+    await assert.rejects(collectBlock(harness.bot, untouchedNavigation, request, {}, undefined, async () => { throw fault; }), (error) => error === fault);
+  }
+});
+
+/** Real scanner admission at the injectable mine boundary; no simulated movement or dig answer. */
+function scanSameNeed(harness: FakeHarness, request: Parameters<MineRun>[1]) {
+  const scan = scanMineTargets(harness.bot, request, {
+    blockCells: new Set(), blockStances: new Map(), stanceRefusals: new Map(), dropEntities: new Set(),
+  });
+  request.onScan?.(scan);
+  return scan;
+}
+
+/** One asked deepslate source by a measured-shape cave pocket, and open stone above the roof. */
+function sameNeedHarness(options: Parameters<typeof createFakeBot>[0] = {}) {
+  const harness = caveCollectionHarness({ groundY: null, ...options, cells: {
+    "0,63,0": "dirt", "0,70,0": "dirt", "1,65,0": "dirt", "1,66,0": "deepslate",
+    "9,77,0": "dirt", "9,78,0": "stone", "2,77,0": "dirt", "1,62,0": "dirt",
+    ...options?.cells,
+  } });
+  return { ...harness, navigation: shoreNavigation(harness) };
+}
+
+test("unadmitted cobblestone funds a lava face and remains scaffold at night", async () => {
+  for (const night of [false, true]) {
+    const harness = sameNeedHarness({ carried: { cobblestone: 1, wooden_pickaxe: 1 }, cells: { "2,66,0": "lava" } });
+    if (night) harness.server.setDayTime(12_000);
+    await collectBlock(harness.bot, harness.navigation,
+      parseCollectBlockRequest({ block_name: "deepslate", cave_boldness: "steady" }), {}, undefined,
+      async (_bot, request) => {
+        const decision = request.canMine(harness.bot.blockAt(new Vec3(1, 66, 0))!);
+        assert.equal(decision.kind, "mineable", JSON.stringify(decision));
+        assert.notEqual(request.movements.scaffold, null);
+        return { status: "no_targets", broken: [], reason: null };
+      });
+  }
+});
+
+test("an admitted substitute is reserved live while unrelated scaffold remains available", async () => {
+  const harness = sameNeedHarness({ carried: { cobblestone: 1, wooden_pickaxe: 1 } });
+  await collectBlock(harness.bot, harness.navigation,
+    parseCollectBlockRequest({ block_name: "deepslate", cave_boldness: "steady" }), {}, undefined,
+    async (_bot, request) => {
+      const scaffold = () => request.movements.scaffold;
+      assert.notEqual(scaffold(), null);
+      scanSameNeed(harness, request);
+      carry(harness, "cobblestone", 2);
+      assert.equal(scaffold(), null);
+      harness.world.setCell(new Vec3(2, 66, 0), "lava");
+      assert.equal(request.canMine(harness.bot.blockAt(new Vec3(1, 66, 0))!).kind, "prohibited");
+      carry(harness, "dirt", 1);
+      assert.equal(scaffold()?.itemType, harness.bot.registry.itemsByName.dirt!.id);
+      assert.equal(request.canMine(harness.bot.blockAt(new Vec3(1, 66, 0))!).kind, "mineable");
+      return { status: "no_targets", broken: [], reason: null };
+    }, () => 0);
+});
+
+test("same-need collection takes open stone, credits its drop, reserves scaffold and tells the model", async () => {
+  const harness = sameNeedHarness({ carried: { wooden_pickaxe: 1, cobblestone: 2 } });
+  const perform: MineRun = async (_bot, request) => {
+    const scan = scanSameNeed(harness, request);
+    assert.deepEqual(scan.targets.map(({ position }) => position), [new Vec3(9, 78, 0)], JSON.stringify([...scan.rejections]));
+    assert.equal(request.matchingStateIds.has(harness.bot.registry.blocksByName.stone!.minStateId), false);
+    assert.equal(request.collects("cobblestone"), true);
+    assert.equal(request.movements.scaffold, null);
+    assert.equal(request.matches(harness.bot.blockAt(new Vec3(8, 70, 0))!), false, "same family outside admitted cells stays unrequested");
+    const open = scan.targets[0]!.position;
+    request.onBroken?.(open);
+    carry(harness, "cobblestone", 3);
+    assert.equal(request.observedInventoryGain?.(), 1);
+    return { status: "satisfied", broken: [open], reason: null };
+  };
+  const result = await collectBlock(harness.bot, harness.navigation,
+    parseCollectBlockRequest({ block_name: "deepslate", cave_caution: 1, for_item: "stone_pickaxe", max_distance: 9 }), {}, undefined, perform);
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(result.collected.gainedByItem, { cobblestone: 1 });
+  assert.deepEqual(result.collected.caves?.sameNeed, { asked: "cobbled_deepslate", took: ["cobblestone"], forItem: "stone_pickaxe" });
+  assert.deepEqual([result.collected.caves?.brokeOpen, result.collected.caves?.passedOverCave], [1, 1]);
+  assert.match(formatCollectBlockResult(result), /took cobblestone for the same need as cobbled_deepslate/u);
+  assert.equal(collectBlockResultSchema.safeParse(result).success, true);
+});
+
+test("same-need default direct collect expands, but explicit false and incompatible needs do not", async () => {
+  for (const [extra, expands] of [
+    [{}, true], [{ allow_same_need: true }, true], [{ allow_same_need: false, for_item: "stone_pickaxe" }, false],
+    [{ for_item: "polished_deepslate" }, false], [{ for_item: "unknown_item" }, false],
+  ] as const) {
+    const harness = sameNeedHarness();
+    const perform: MineRun = async (_bot, request) => {
+      const scan = scanSameNeed(harness, request);
+      assert.equal(scan.targets[0]?.position.x, expands ? 9 : 1);
+      assert.equal(request.collects("cobblestone"), expands);
+      return { status: "stopped", broken: [], reason: "inspection complete" };
+    };
+    const result = await collectBlock(harness.bot, harness.navigation,
+      parseCollectBlockRequest({ block_name: "deepslate", cave_caution: 1, ...extra }), {}, undefined, perform);
+    assert.equal(result.collected.caves?.sameNeed, null, "candidates alone are not observed gains");
+  }
+});
+
+test("same-need eligibility clears on open, unknown and empty scans but persists in night and thunder", async () => {
+  for (const change of ["open", "unknown", "empty", "night", "thunder"]) {
+    const harness = sameNeedHarness();
+    const perform: MineRun = async (_bot, request) => {
+      scanSameNeed(harness, request);
+      const open = harness.bot.blockAt(new Vec3(9, 78, 0))!;
+      assert.equal(request.matches(open), true);
+      const observed = observeMineflayerBlock(open);
+      const interactive = { ...observed, traits: { ...observed.traits, interactive: true } };
+      assert.equal(request.movements.evaluateBreak(interactive, open.position, harness.navigation.world).decision.kind, "penalized");
+      if (change === "open") harness.world.setCell(new Vec3(2, 78, 0), "deepslate");
+      if (change === "unknown") {
+        for (let x = -2; x <= 4; x++) for (let z = -3; z <= 3; z++) for (let y = 63; y <= 69; y++) {
+          if (x === 1 && z === 0 && (y === 65 || y === 66)) continue;
+          harness.world.setCell(new Vec3(x, y, z), "void");
+        }
+      }
+      if (change === "empty") harness.world.setCell(new Vec3(1, 66, 0), "air");
+      if (change === "night") harness.server.setDayTime(12_000);
+      if (change === "thunder") {
+        harness.server.setWeather("thunder");
+        await harness.clock.advance(50);
+      }
+      const scan = scanSameNeed(harness, request);
+      const weather = change === "night" || change === "thunder";
+      assert.equal(request.matches(open), weather, change);
+      assert.equal(request.movements.evaluateBreak(interactive, open.position, harness.navigation.world).decision.kind, weather ? "penalized" : "prohibited", change);
+      if (weather) assert.equal(scan.targets[0]?.position.x, 9, change);
+      assert.equal(request.matchesTracked?.(open, open), true, "an intact extra stays intact after eligibility ends");
+      harness.world.setCell(open.position, "air");
+      assert.equal(request.matchesTracked?.(harness.bot.blockAt(open.position)!, open), false);
+      assert.equal(request.collects("cobblestone"), true, "already admitted drops remain collectable");
+      return { status: "stopped", broken: [], reason: "inspection complete" };
+    };
+    await collectBlock(harness.bot, harness.navigation, parseCollectBlockRequest({ block_name: "deepslate", cave_caution: 1 }), {}, undefined, perform);
+  }
+});
+
+test("same-need extras retain range and water admission; an open asked block and disabled policies do not expand", async () => {
+  for (const kind of ["range", "water", "asked open", "exact", "zero", "night", "peaceful", "legacy", "no need"]) {
+    const harness = sameNeedHarness(kind === "peaceful" ? { difficulty: "peaceful" }
+      : kind === "no need" ? { carried: { iron_pickaxe: 1 } } : {});
+    if (kind === "water") harness.world.setCell(new Vec3(9, 79, 0), "water");
+    if (kind === "asked open") harness.world.setCell(new Vec3(2, 78, 0), "deepslate");
+    if (kind === "no need") harness.world.setCell(new Vec3(1, 66, 0), "diamond_ore");
+    if (kind === "night") harness.server.setDayTime(12_000);
+    const input = { block_name: kind === "no need" ? "diamond_ore" : "deepslate",
+      ...(kind !== "legacy" && { cave_caution: kind === "zero" ? 0 : 1 }),
+      ...(kind === "range" && { max_distance: 8 }), ...(kind === "exact" && { x: 1, y: 66, z: 0 }) };
+    const perform: MineRun = async (_bot, request) => {
+      const scan = scanSameNeed(harness, request);
+      assert.equal(scan.targets.some(({ position }) => position.x === 9), kind === "night", kind);
+      const asked = kind === "night" ? scan.candidates : scan.targets;
+      assert.ok(asked.some(({ position }) => position.x === (kind === "asked open" ? 2 : 1)), `${kind}: an asked-kind target is retained`);
+      assert.equal(request.matches(harness.bot.blockAt(new Vec3(9, 78, 0))!), kind === "water" || kind === "night", "wet extras still pass the predicate but fail safety");
+      return { status: "stopped", broken: [], reason: "inspection complete" };
+    };
+    await collectBlock(harness.bot, harness.navigation, parseCollectBlockRequest(input), {}, undefined, perform);
+  }
+});
+
+test("a possible substitute cannot provide capacity before admission", async () => {
+  for (const [block, carried] of [
+    ["stone", { cobbled_deepslate: 63, dirt: stoneStacks(35) }],
+    ["deepslate", { cobblestone: 63, dirt: stoneStacks(34), wooden_pickaxe: 1 }],
+    ["deepslate", { cobblestone: 64, dirt: stoneStacks(34), wooden_pickaxe: 1 }],
+  ] as const) {
+    const harness = sameNeedHarness({ carried });
+    let entered = false;
+    const result = await collectBlock(harness.bot, harness.navigation,
+      parseCollectBlockRequest({ block_name: block, cave_boldness: "steady" }), {}, undefined,
+      async () => { entered = true; return { status: "no_targets", broken: [], reason: null }; });
+    assert.match("error" in result ? result.error : "", /INVENTORY_FULL/u);
+    assert.equal(entered, false);
+    assert.equal(result.status, "failed");
+    assert.equal(result.collected.gained, 0);
+  }
+});
+
+for (const rate of [20, 10, "stopped"] as const) {
+  test(`same-need cancellation retains gains and resume reservations with server ${rate}`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const harness = sameNeedHarness({ clock, server: { ticksPerSecond: rate === "stopped" ? 20 : rate } });
+    createMovements(harness.bot);
+    caveReader(harness.bot);
+    const added = listenersAddedSince(harness.bot), inventoryAdded = listenersAddedSince(harness.bot.inventory);
+    if (rate === "stopped") harness.server.stop();
+    const age = harness.bot.time.age;
+    const lifetime = new AbortController(), cancelled = new AbortController();
+    let first = true;
+    const perform: MineRun = async (_bot, request) => {
+      if (first) {
+        first = false;
+        scanSameNeed(harness, request);
+        request.onBroken?.(new Vec3(9, 78, 0));
+        harness.world.setCell(new Vec3(9, 78, 0), "air");
+        carry(harness, "cobblestone", 1);
+        cancelled.abort("reflex handoff");
+        request.signal?.throwIfAborted();
+      }
+      harness.server.setDayTime(12_000);
+      scanSameNeed(harness, request);
+      assert.equal(request.collects("cobblestone"), true);
+      assert.equal(request.movements.scaffold, null);
+      harness.world.setCell(new Vec3(2, 66, 0), "lava");
+      assert.equal(request.canMine(harness.bot.blockAt(new Vec3(1, 66, 0))!).kind, "prohibited");
+      harness.world.setCell(new Vec3(2, 66, 0), "air");
+      carry(harness, "cobblestone", 2);
+      return { status: "satisfied", broken: [], reason: null };
+    };
+    const run = beginCollectBlock(harness.bot, harness.navigation,
+      parseCollectBlockRequest({ block_name: "deepslate", count: 2, cave_caution: 1 }), createDiscardedItems(), () => {}, lifetime.signal, { mineRun: perform });
+    const firstResult = await run({ signal: cancelled.signal });
+    assert.equal(firstResult.status, "cancelled");
+    assert.deepEqual(firstResult.collected.caves?.sameNeed?.took, ["cobblestone"]);
+    const result = await run({});
+    lifetime.abort();
+    assert.deepEqual([result.status, result.collected.gained, result.collected.blocksBroken], ["succeeded", 2, 1]);
+    assert.deepEqual(result.collected.caves?.sameNeed, firstResult.collected.caves?.sameNeed);
+    assert.deepEqual([result.collected.caves?.brokeOpen, result.collected.caves?.runs.length], [1, 2]);
+    assert.equal(harness.bot.time.age, age, "no elapsed game time is fabricated by the boundary stub");
+    const next = await collectBlock(harness.bot, harness.navigation,
+      parseCollectBlockRequest({ block_name: "deepslate", cave_caution: 1, allow_same_need: false }), {}, undefined,
+      async (_bot, request) => {
+        assert.equal(request.collects("cobblestone"), false);
+        return { status: "no_targets", broken: [], reason: null };
+      });
+    assert.equal(next.collected.gained, 0);
+    await clock.advance(600_000, 1_000);
+    for (const event of ["physicsTick", "heldItemChanged", "death", "blockUpdate", "respawn"]) assert.equal(added(event), 0);
+    assert.equal(inventoryAdded("updateSlot"), 0);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}

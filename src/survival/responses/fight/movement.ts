@@ -15,7 +15,6 @@ import { aimPoint, facing } from "../../weapons/aim.js";
 import { MELEE_RANGE, permittedRangedLoadout } from "../../weapons/equipment.js";
 import {
   canMeleeTarget,
-  combatItemsForTarget,
   meleeStanceSafe,
   meleeApproachGoal,
   meleeDistance,
@@ -23,6 +22,7 @@ import {
   waitingForDescendingCube,
 } from "../../weapons/melee.js";
 import { retreatFromCreepers } from "./creeper-retreat.js";
+import { fightItems } from "./items.js";
 
 import type { FightScene } from "./scene.js";
 import { meleeAttackers } from "./melee-stance.js";
@@ -133,23 +133,22 @@ export class FightMovement {
   readonly approachGoal = (beganOutsideContact: boolean): Goal => {
     const permittedBow = permittedRangedLoadout(
       this.scene.bot,
-      combatItemsForTarget(this.scene.bot, this.scene.target),
+      fightItems(this.scene.bot, this.scene.target, this.scene.policy.combat),
       this.scene.policy.combat,
     );
     // No permitted bow: a body hovering over open cells is waited for, not climbed to (the bow answers it otherwise).
     const melee = meleeApproachGoal(this.scene.bot, this.scene.target.id, this.scene.navigation.world, () => meleeAttackers(this.scene), {
       hovering: !permittedBow,
     });
-    if (!beganOutsideContact || !isRangedAttacker(this.scene.bot, this.scene.target) || !permittedBow) return melee;
-    return anyGoal([
-      melee,
-      bowApproachGoal(
-        this.scene.bot,
-        this.scene.target.id,
-        () => aimPoint(this.scene.bot, this.scene.target),
-        () => this.weapons.hasClearShot(),
-      ),
-    ]);
+    const preferRanged = this.scene.policy.combat.prefer_ranged && permittedBow;
+    if (!preferRanged && (!beganOutsideContact || !isRangedAttacker(this.scene.bot, this.scene.target) || !permittedBow)) return melee;
+    const bow = bowApproachGoal(
+      this.scene.bot,
+      this.scene.target.id,
+      () => aimPoint(this.scene.bot, this.scene.target),
+      () => this.weapons.hasClearShot(),
+    );
+    return preferRanged && beganOutsideContact ? bow : anyGoal([melee, bow]);
   };
   readonly approach = async (
     guarded: boolean,

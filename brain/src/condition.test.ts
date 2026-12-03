@@ -1,7 +1,8 @@
 // The bot's condition as the model reads it, including missing facts and bounded lists.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conditionLine, homeOf } from "./condition.ts";
+import { conditionLine, homeOf, promptFact } from "./condition.ts";
+import type { CombatStanceView } from "./combat-stances.ts";
 import type { KnownPlace } from "./mind.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
@@ -9,6 +10,12 @@ import { snapshotWith } from "./prompt-fixtures.ts";
 const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({ ...snapshotWith([]), ...facts });
 const house = (x: number): KnownPlace => ({ name: "home", detail: "door", own: true, house: { size: "small", style: "medieval", door: { x, y: 64, z: 0 }, facing: "north", materials: {} } });
 const worn = ["head", "torso", "legs", "feet"].map((slot) => ({ slot, item: null }));
+test("a prompt fact is one line with no ; or |, cut at its limit with an ellipsis", () => {
+  assert.equal(promptFact("bad;value|x\nnext"), "bad,value,x next");
+  assert.equal(promptFact("x".repeat(80), 80), "x".repeat(80));
+  assert.equal(promptFact("x".repeat(81), 80), `${"x".repeat(79)}…`);
+  assert.equal(promptFact("x".repeat(81)), "x".repeat(81));
+});
 const death = { dimension: "overworld", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 12, cause: "Anselm was slain by Zombie" };
 
 test("the full line in the spec's order", () => {
@@ -28,6 +35,17 @@ test("the full line in the spec's order", () => {
 test("Ayla's unworn iron set", () => {
   const items = ["iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots"];
   assert.ok(conditionLine(snapshot({ armour: { worn, carried: items.map((item) => ({ item, count: 1 })) } }), []).includes(`armour: none worn; carried, not worn: ${items.join(", ")};`));
+});
+
+test("better carried armour and off-hand gear are marked, while old readouts stay unchanged", () => {
+  const facts = { armour: { worn, carried: [{ item: "iron_chestplate", count: 1 }] }, combat: { melee: null, bow: null, arrows: 0, shield: null } };
+  const old = conditionLine(snapshot(facts), []);
+  assert.ok(old.includes("carried, not worn: iron_chestplate;"));
+  assert.ok(!old.includes("(better"));
+  const gearBetter = [{ slot: "torso" as const, item: "iron_chestplate", sourceSlot: 12 }, { slot: "off-hand" as const, item: "shield", sourceSlot: 13 }];
+  const line = conditionLine(snapshot({ ...facts, gearBetter }), []);
+  assert.ok(line.includes("carried, not worn: iron_chestplate (better)"));
+  assert.ok(line.includes("shield in the bag (better than the off-hand)"));
 });
 
 test("carried armour past 4 says how many more", () => {
@@ -118,4 +136,66 @@ test("the clock is left out when its phase or its minutes are unknown", () => {
 
 test("an older view_status gives the short line", () => {
   assert.equal(conditionLine(snapshot(), []), "- Condition: health 20/20, food 20/20, no food carried; no home.");
+});
+
+const stanceView = (view: Partial<CombatStanceView> = {}): CombatStanceView => ({
+  name: "defend_and_run",
+  inForce: true,
+  refused: null,
+  configured: { engagement: "defend_only", engage_min_health: 16, critical_health: 12, prefer_ranged: true },
+  fights: null,
+  ...view,
+});
+const fightGear = { melee: "iron_sword", bow: "bow", arrows: 3, shield: "shield" } as const;
+
+test("a configured field the view lacks is not named in the facts", () => {
+  const line = conditionLine(snapshot(), [], stanceView({ configured: { engagement: "defend_only" } }));
+  assert.ok(line.includes("combat stance defend_and_run: fights only what attacks it; "));
+  assert.doesNotMatch(line, /undefined/u);
+});
+
+test("the stance segment follows the fight readout and states the configured facts in force", () => {
+  const line = conditionLine(snapshot({ combat: { melee: "iron_sword", bow: "bow", arrows: 12, shield: null } }), [], stanceView());
+  assert.ok(line.includes("your fight reflex uses by itself: iron_sword, bow with 12 arrows; combat stance defend_and_run: fights only what attacks it, pursues only at health 16 or more, takes cover or runs below health 12, shoots from a distance when it carries a bow and arrows, else fights up close; no home."));
+});
+
+test("a stance not yet in force says so; a refused one shows its text cut to 80 characters with no semicolon", () => {
+  const notYet = conditionLine(snapshot(), [], stanceView({ inForce: false }));
+  assert.ok(notYet.includes("combat stance defend_and_run: fights only what attacks it, pursues only at health 16 or more, takes cover or runs below health 12, shoots from a distance when it carries a bow and arrows, else fights up close (not in force yet); "));
+  const exactly80 = "a".repeat(80);
+  assert.ok(conditionLine(snapshot(), [], stanceView({ inForce: false, refused: exactly80 })).includes(`(refused: ${exactly80})`));
+  const refused = `${"x".repeat(70)};${"y".repeat(30)}`;
+  const line = conditionLine(snapshot(), [], stanceView({ inForce: false, refused }));
+  assert.ok(line.includes(`(refused: ${"x".repeat(70)},${"y".repeat(8)}…)`));
+  assert.ok(!line.includes(`${"x".repeat(70)};`));
+  assert.ok(conditionLine(snapshot(), [], stanceView({ inForce: false, refused: "no\nnewline" })).includes("(refused: no newline)"));
+  assert.ok(conditionLine(snapshot(), [], stanceView({ inForce: false, refused: "bow|unknown" })).includes("(refused: bow,unknown)"));
+});
+
+test("the fights of the stance follow after the facts or the refusal", () => {
+  const fights = "last 2 fights: zombie won; skeleton lost";
+  assert.ok(conditionLine(snapshot(), [], stanceView({ fights })).includes(`shoots from a distance when it carries a bow and arrows, else fights up close, ${fights};`));
+  assert.ok(conditionLine(snapshot(), [], stanceView({ inForce: false, refused: "no", fights })).includes(`(refused: no), ${fights};`));
+});
+
+test("an older runtime with no configured part shows the name alone, with its fights", () => {
+  const line = conditionLine(snapshot(), [], stanceView({ configured: null, inForce: false, fights: "last 1 fight: zombie won" }));
+  assert.ok(line.includes("combat stance defend_and_run, last 1 fight: zombie won;"));
+  assert.ok(!line.includes("not in force"));
+});
+
+test("off in the stance: melee, bow and shield say so (a bow with no arrows keeps its readout); weapons on show no off text", () => {
+  const configured = { melee: false, bow: false, shield: false };
+  const line = conditionLine(snapshot({ combat: fightGear }), [], stanceView({ configured }));
+  assert.ok(line.includes("your fight reflex uses by itself: no melee (off in this stance), bow with 3 arrows (off in this stance), shield (off in this stance);"));
+  const noArrows = conditionLine(snapshot({ combat: { melee: null, bow: "bow", arrows: 0, shield: null } }), [], stanceView({ configured: { bow: false } }));
+  assert.ok(noArrows.includes("your fight reflex uses by itself: bare hands, bow (no arrows: not used) (off in this stance);"));
+  const on = conditionLine(snapshot({ combat: fightGear }), [], stanceView({ configured: { melee: true, bow: true } }));
+  assert.ok(on.includes("iron_sword, bow with 3 arrows, shield;"));
+  assert.doesNotMatch(on, /off in this stance/u);
+});
+
+test("without a stance argument the line is as before", () => {
+  assert.equal(conditionLine(snapshot(), [], undefined), conditionLine(snapshot(), []));
+  assert.doesNotMatch(conditionLine(snapshot({ combat: fightGear }), []), /combat stance/u);
 });

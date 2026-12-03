@@ -9,6 +9,7 @@ import { Vec3 } from "vec3";
 import { createTerminalEvidence } from "../../../node_modules/mine-labs/src/trial/terminal-evidence.ts";
 import { installNativeDigClock } from "../../../src/navigation/index.ts";
 import { createMinecraftRuntime } from "../../../src/runtime/minecraft-runtime.ts";
+import { columnRevision } from "../../../src/world/column-changes.ts";
 import type { SurvivalReceipt } from "../../../src/survival/evidence/contract.ts";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
 import { useNativeDigging } from "../../../src/test-support/fake-bot/native-digging.ts";
@@ -79,6 +80,7 @@ for (const rate of [20, 10]) for (const mode of [
     h.bot.setMaxListeners(50);
     useNativeDigging(h);
     installNativeDigClock(h.bot);
+    columnRevision(h.bot); // Cave observation shares this bot-lifetime cache (2026-12-03 join).
     const receipts: SurvivalReceipt[] = [], observers = new Set<(receipt: SurvivalReceipt) => void>();
     const botListeners = listenersAddedSince(h.bot), clientListeners = listenersAddedSince(h.bot._client);
     let injected = false;

@@ -1,25 +1,26 @@
 // Gets a bill of items into the inventory the way a player would: round after round of collect, hunt, craft and smelt.
 import { describeMaterials, shortfall } from "../building/blueprint.ts";
-import { MAX_TOOL_LOSSES } from "../building/tool-loss.ts";
 import type { Body } from "../body.ts";
+import { carriesFamily } from "../inventory-room.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { errorCode, type BotRuntime, type ItemCount, type Position } from "../runtime-client.ts";
-import { act } from "./gather-action.ts";
+import type { SkillContext } from "../skills.ts";
+import { act, wornOutTool } from "./gather-action.ts";
 import { collectAll } from "./fetch-farther.ts";
 import { huntAll } from "./hunt-drops.ts";
 import { SAME_HOSTILE_LIMIT, type HostileInterruptions } from "./hostile-interruptions.ts";
 import { howToGet, newKnowledge, RARE_DROP_BREAKS, rareNote, type Knowledge } from "./how-to-get.ts";
 import { itemsNeeding } from "./made-from.ts";
-import { planRound, readyCrafts, requiresTool, smeltReady, TABLE, toolMissing, type Round } from "./plan-round.ts";
+import { planRound, readyCrafts, requiresTool, smeltReady, TABLE, type Round } from "./plan-round.ts";
 import { carried, type Stacks } from "./stacks.ts";
-import { craft, craftAtHome, smeltAtHome, type Site } from "./stations.ts";
+import { craft, craftAtHome, craftReplacement, smeltAtHome, type Site } from "./stations.ts";
 
 /** Gather/craft/smelt rounds before giving up; a house takes about five (logs, table, pickaxe, stone, crafting),
  * replacing what crafting used up of the kept items (fences eat planks, planks eat logs) a few more, and glass panes
  * about ten (sand, logs, table, pickaxe, stone, furnace and fuel, glass, panes). */
 const MAX_ROUNDS = 24;
 
-export interface GatherContext {
+export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accepted" | "onCollectEvidence"> {
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;
@@ -36,6 +37,10 @@ export interface GatherContext {
   readonly makeRoom?: (inputs: ReadonlySet<string>) => Promise<boolean>;
   /** See {@link SkillContext.toolsLost}. */
   readonly toolsLost?: Set<string>;
+  /** Wear recorded by every action in this gathering, including its walks to workstations. */
+  readonly wear?: Knowledge;
+  /** Confirmed replacement crafts by class, counted separately from losses of carried spares. */
+  readonly toolRemakes?: Map<string, number>;
 }
 
 export type GatherResult =
@@ -54,7 +59,7 @@ export type Spent = (before: Stacks, after: Stacks) => void;
  * (the table and furnace are set down and picked up again). The runtime's crafting planner and its furnace recipes
  * (game data) pick the recipes; each round starts again from the real inventory, so a recipe that used another wood
  * than planned only costs another round. Crafting and smelting happen back at `home` (the build site: open ground),
- * never at the bottom of the shaft the stone came from.
+ * except a lost tool, remade from carried stock at the work before collecting again.
  *
  * `keep`: what the character carried before and still wants afterwards. A craft that uses some of it up (the fences
  * asked for eat the planks it carried for the walls) adds it back to what is gathered, so fetching a few items never
@@ -74,7 +79,7 @@ export async function gatherMaterials(
   const knowledge = newKnowledge(context.toolsLost);
   const kept = await madeItems(context.runtime, keep, knowledge);
   const items = [...bill, ...kept].map((entry) => entry.item);
-  return withMaterialsKept(context.runtime, items, () => gatherRounds(context, bill, purpose, home, kept, knowledge));
+  return withMaterialsKept(context.runtime, items, () => gatherRounds({ ...context, wear: knowledge, toolRemakes: new Map() }, bill, purpose, home, kept, knowledge));
 }
 
 /**
@@ -122,21 +127,77 @@ interface RoundInput {
   readonly spent: Spent;
 }
 
-/** The one step of a round (or why there is none): collect, hunt, make a table or tool, craft or smelt, whichever the plan puts first. */
-async function roundStep(input: RoundInput): Promise<GatherResult | string> {
+/** The result and whether this step actually attempted a replacement craft or its table prerequisite. */
+interface RoundStep {
+  readonly result: GatherResult | string;
+  readonly replacement?: "table" | "tool";
+}
+
+/** Checks the wear cap before replacing a tool or doing the round's ordinary work. */
+async function roundStep(input: RoundInput): Promise<RoundStep> {
+  const worn = wornOutTool(input.knowledge, input.context.toolRemakes);
+  if (worn !== null) return { result: { status: "failed", detail: `${worn}: stopping here` } };
+  return await replaceLostTool(input) ?? { result: await workRound(input) };
+}
+
+/** A replacement uses only carried stock, including its table; table spending is followed by fresh planning. */
+async function replaceLostTool(input: RoundInput): Promise<RoundStep | null> {
+  const { context, plan, inventory, purpose, site, knowledge, spent } = input;
+  const replacement = plan.replacement;
+  if (replacement === null) return null;
+  if (replacement.tool === null) {
+    if (!replacement.required) return null;
+    const need = replacement.candidate === null ? "no suitable replacement is known"
+      : `another ${replacement.candidate} needs ${describeMaterials(replacement.need)}`;
+    return { result: { status: "failed", detail: `${brokenToolDetail(replacement.kind, inventory, knowledge)}; ${need}` } };
+  }
+  if (plan.tableFirst) {
+    const needs = await context.runtime.craftingNeeds([TABLE]);
+    if (needs.status !== "ready") {
+      return { result: { status: "failed", detail: `${brokenToolDetail(replacement.kind, inventory, knowledge)}; ${TABLE.item} needs ${describeMaterials(needs.missing)}` } };
+    }
+    return { result: await craft(context, [TABLE], purpose, false, spent), replacement: "table" };
+  }
+  return { result: await craftReplacement(context, replacement.tool, purpose, site, countToolRemake(input, replacement.tool, replacement.kind)), replacement: "tool" };
+}
+
+/** Says only the broken item actually observed, and distinguishes an unsuitable carried spare from no spare. */
+function brokenToolDetail(kind: string, inventory: Stacks, knowledge: Knowledge): string {
+  const item = knowledge.lostItems.get(kind);
+  const broken = item === undefined ? `a ${kind} broke earlier (item unknown)` : `${item} broke`;
+  return `${broken} and no ${carriesFamily(inventory, kind) ? "suitable " : ""}${kind} remains`;
+}
+
+/** Collects, hunts, crafts or smelts once replacement and its prerequisites have been settled. */
+async function workRound(input: RoundInput): Promise<GatherResult | string> {
   const { context, plan, inventory, missing, purpose, site, knowledge, spent } = input;
-  const ungated = [...plan.collect].filter(([block]) => toolMissing(block, inventory, knowledge) === null);
-  const gated = [...plan.collect].filter(([block]) => toolMissing(block, inventory, knowledge) !== null);
-  if (ungated.length > 0) return collectAll(context, ungated, purpose, knowledge);
+  const replacement = plan.replacement;
+  const ungated = [...plan.collect].filter(([block]) => !requiresTool(block, inventory, knowledge));
+  const gated = [...plan.collect].filter(([block]) => requiresTool(block, inventory, knowledge));
+  if (ungated.length > 0) return collectAll(context, ungated, purpose, knowledge, plan.forItems);
   if (plan.hunt.size > 0) return huntAll(context, plan.hunt, purpose, knowledge);
   if (plan.tableFirst) return craft(context, [TABLE], purpose, false, spent);
-  if (plan.toolFirst !== null) return craftAtHome(context, [{ item: plan.toolFirst, count: 1 }], purpose, site, spent);
-  if (gated.length > 0) return collectAll(context, gated, purpose, knowledge);
+  if (plan.toolFirst !== null && plan.toolFirstKind !== replacement?.kind) {
+    const item = plan.toolFirst;
+    const kind = plan.toolFirstKind;
+    return craftAtHome(context, [{ item, count: 1 }], purpose, site, countToolRemake(input, item, kind));
+  }
+  if (gated.length > 0) return collectAll(context, gated, purpose, knowledge, plan.forItems);
   const ready = await readyCrafts(context.runtime, plan.craft);
   const job = plan.smelt.find((candidate) => smeltReady(candidate, inventory));
   if (ready.length > 0) return craftAtHome(context, ready, purpose, site, spent);
   if (job !== undefined) return smeltAtHome(context, job, purpose, site);
   return `cannot work out how to get ${describeMaterials(missing)}: nothing left to gather, craft or smelt`;
+}
+
+/** Keeps T4a's remake count tied to inventory gains, separately from carried spares lost along the way. */
+function countToolRemake(input: RoundInput, item: string, kind: string | null): Spent {
+  return (before, after) => {
+    input.spent(before, after);
+    if (kind !== null && input.knowledge.losses.has(kind) && carried(after, item) > carried(before, item)) {
+      input.context.toolRemakes?.set(kind, (input.context.toolRemakes.get(kind) ?? 0) + 1);
+    }
+  };
 }
 
 async function gatherRounds(
@@ -162,20 +223,22 @@ async function gatherRounds(
       continue;
     }
     const plan = await planRound(context.runtime, missing.map((entry) => entry === filling ? { item: "bucket", count: entry.count } : entry), inventory, knowledge);
-    if (typeof plan === "string") return { status: "failed", detail: plan };
+    if (typeof plan === "string") return failedWithProgress(context, state, bill, { status: "failed", detail: plan }, knowledge);
 
     // Only the craft itself counts as using kept items up: dirt spent as scaffold on the walk back home
     // is not fetched again (observed live 2026-10-01: a detour to collect 11 dirt).
     const spent: Spent = (before, after) => {
       state.wanted = keepWhatCraftingUsed(state.wanted, keep, before, after);
     };
-    const stepped = await roundStep({ context, plan, inventory, missing, purpose, site, knowledge, spent });
-    if (typeof stepped === "string") return { status: "failed", detail: stepped };
+    const lossesBefore = toolLossCount(knowledge);
+    const work = await roundStep({ context, plan, inventory, missing, purpose, site, knowledge, spent });
+    const stepped = work.result;
+    if (typeof stepped === "string") return failedWithProgress(context, state, bill, { status: "failed", detail: stepped }, knowledge);
     if (stepped.status === "stopped") return stepped;
-    const next = await afterFailedRound({ context, step: stepped, plan, state, bill, keep, missing, knowledge });
+    const next = await afterFailedRound({ context, step: stepped, plan, state, bill, keep, missing, knowledge, lossesBefore, replacementStep: work.replacement });
     if (next === "continue") {
       // Slow progress needs a new decision even when this round gained items (P4-02c T3b, 2026-11-08).
-      if (stepped.status === "failed" && errorCode(stepped.detail) === "NAVIGATION_SLOW") {
+      if (stepped.status === "failed" && errorCode(stepped.detail) === "NAVIGATION_SLOW" && toolLossCount(knowledge) === lossesBefore) {
         const now = (await context.runtime.status()).inventory;
         const carriedNow = describeMaterials(bill.map((entry) => ({ item: entry.item, count: carried(now, entry.item) })).filter((entry) => entry.count > 0));
         return { status: "failed", detail: `${stepped.detail} (carried now: ${carriedNow || "none of the requested items"}).` };
@@ -227,6 +290,8 @@ interface RoundOutcome {
   readonly keep: readonly ItemCount[];
   readonly missing: readonly ItemCount[];
   readonly knowledge: Knowledge;
+  readonly lossesBefore: number;
+  readonly replacementStep: RoundStep["replacement"];
 }
 
 /**
@@ -241,18 +306,21 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
     const detail = `stopped: ${hostile.name}#${hostile.id} at ${hostile.cell} interrupted gathering ${hostile.count} times in ${minutes} min and ${hostile.moved ? "keeps coming back" : "has not moved"}`;
     return failedWithProgress(context, state, bill, { status: "failed", detail }, knowledge);
   }
-  const worn = wornOutTool(knowledge);
-  if (worn !== null && step.status === "failed" && shortfall(state.wanted, (await context.runtime.status()).inventory).length > 0) {
+  const worn = wornOutTool(knowledge, context.toolRemakes);
+  if (worn !== null && shortfall(state.wanted, (await context.runtime.status()).inventory).length > 0) {
     return { status: "failed", detail: `${worn}: stopping here; ${step.detail}` };
   }
-  // A broken tool is replaced once: if the replacement cannot be made, the work goes on without it (a hand digs dirt).
-  const remade = plan.toolFirstKind;
-  if (remade !== null && knowledge.lost.delete(remade) && step.status === "failed") {
-    // A block that drops nothing without the tool cannot go on without it: the gather ends here, not a round later.
-    const now = (await context.runtime.status()).inventory;
-    if ([...plan.collect.keys()].some((block) => requiresTool(block, now, knowledge))) return step;
-    state.actions.push(`setback (could not make another ${plan.toolFirst}: ${step.detail}); going on without it`);
+  if (step.status === "failed" && toolLossCount(knowledge) > outcome.lossesBefore) {
+    state.actions.push(`setback (${step.detail})`);
     return "continue";
+  }
+  if (outcome.replacementStep !== undefined) {
+    const now = (await context.runtime.status()).inventory;
+    if (outcome.replacementStep === "tool" && plan.replacement?.tool != null && carried(now, plan.replacement.tool) > 0) {
+      knowledge.lost.delete(plan.replacement.kind);
+      knowledge.lostItems.delete(plan.replacement.kind);
+    }
+    if (step.status === "failed") return step;
   }
   const fruitless = rareFruitless(knowledge, (await context.runtime.status()).inventory);
   if (fruitless !== null) return { status: "failed", detail: fruitless };
@@ -311,10 +379,9 @@ function keepWhatCraftingUsed(wanted: readonly ItemCount[], keep: readonly ItemC
   return next;
 }
 
-/** Says so when a tool class broke {@link MAX_TOOL_LOSSES} times in this gathering: a tool that keeps dying ends the step. */
-function wornOutTool(knowledge: Knowledge): string | null {
-  const worn = [...knowledge.losses].find(([, count]) => count >= MAX_TOOL_LOSSES);
-  return worn === undefined ? null : `the ${worn[0]} was lost ${worn[1]} times in this step (remade ${worn[1] - 1} times)`;
+/** The losses recorded before and after one round, across every tool class. */
+function toolLossCount(knowledge: Knowledge): number {
+  return [...knowledge.losses.values()].reduce((sum, count) => sum + count, 0);
 }
 
 function units(items: readonly ItemCount[]): number {

@@ -98,6 +98,24 @@ test("portal action accepts only a server-positioned destination and releases ob
   assert.equal(bot.listenerCount("death"), deathListeners);
 });
 
+test("portal evidence reports missing dig tool families", async () => {
+  for (const [slots, expected] of [
+    [{ 36: { name: "wooden_pickaxe" } }, ["shovel", "axe"]],
+    [{}, ["shovel", "pickaxe", "axe"]],
+  ] as const) {
+    const { bot } = crossingBot({ slots });
+    const lifetime = new AbortController();
+    try {
+      const result = await enterPortalAction(bot,
+        parseEndPortalRequest({ x: 0, y: 64, z: 0, allow_distant_respawn: true, allow_low_supplies: true }),
+        {} as never,
+        { createMovements: () => ({}) as never, navigate: async () => ({ status: "stopped", reason: "no path", elapsedMs: 1 }) },
+        lifetime.signal);
+      assert.deepEqual(result.navigation.missingDigTools, expected);
+    } finally { lifetime.abort(); }
+  }
+});
+
 test("portal evidence carries the digs of the approach, and its dig counter goes with the lifetime", async () => {
   const { bot } = crossingBot();
   const lifetime = new AbortController();
@@ -258,6 +276,16 @@ test("End guard refuses unknown, distant, and visibly missing bed evidence while
   const override = parseEndPortalRequest({ x: 0, y: 64, z: 0, allow_distant_respawn: true });
   assert.equal(endRespawnProblem(bot, override, "the_end"), null);
   assert.equal(endRespawnProblem(bot, request, "overworld"), null, "End return is exempt");
+});
+
+test("End guard reads the recorded bed by the beds tag: red_bed at the respawn cell is no stale problem, stone is", () => {
+  const { bot, world } = createFakeBot({ version: "1.21.4" });
+  const request = parseEndPortalRequest({ x: 0, y: 64, z: 0 });
+  recordPersonalRespawn(bot, { x: 0, y: 64, z: 0 });
+  world.setCell(new Vec3(0, 64, 0), "red_bed");
+  assert.equal(endRespawnProblem(bot, request, "the_end"), null);
+  world.setCell(new Vec3(0, 64, 0), "stone");
+  assert.match(endRespawnProblem(bot, request, "the_end")!, /END_PORTAL_RESPAWN_STALE/);
 });
 
 test("supply thresholds count usable items and exempt return", () => {

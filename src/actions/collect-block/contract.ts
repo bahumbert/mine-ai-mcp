@@ -7,6 +7,7 @@ import type { BlockColour } from "@aibengineering/minecraft-block-highlighter";
 import { actionOutputSchema, actionResultSchema, type ActionOutput } from "../action.js";
 import { asVec3, type Position3 } from "../../utils/index.js";
 import { isLiquid } from "../../world/block-classification.js";
+import { BOLDNESS, CAUTION_CURVE_VERSION } from "../../world/risk-score.js";
 
 // ── Constants ─────────────────────────────────────────────────────────────────────────────
 
@@ -19,7 +20,7 @@ export const COLLECT_BLOCK_DESCRIPTION =
   "The best carried tool for each block is equipped automatically, so equip is not needed first. " +
   "A run that breaks and picks up nothing for 3 600 world ticks (180 s at 20 tps) stops with what it got and says how far it walked meanwhile. " +
   "By default a required tool-tier loss stops with partial progress; on_tool_loss=continue keeps mining with the remaining tool. " +
-  "The response lists every cell broken and its distance from where the run started, and names a tool that broke during the run (collected.toolLost). " +
+  "The response lists every cell broken and its distance from where the run started, and names a tool that broke during the run (collected.toolLost) with what was left of its class at the moment of that loss (remaining: the carried item then, or null when none was carried; later breaks in the same call are not reflected). " +
   "Water beside or above a target is harmless; lava is closed with a carried block before the break, so collecting obsidian means carrying cobblestone, and a target that cannot be taken says why in numbers. " +
   "Obsidian is the one block the bot makes rather than finds: ask for it while carrying a water bucket and, with no obsidian loaded, the process walks to lava, pours, scoops the water back, and mines what formed. " +
   "Name the block to break, not the item wanted, as an exact block name or a block tag such as logs (every natural log); a name that is no block and no tag fails at once and lists the blocks that drop the item. Cobblestone and cobbled_deepslate are the no-silk-touch drops of stone and deepslate, which are almost everywhere underground, while naturally placed cobblestone is structure-bound and most often the walls of a dungeon around a spawner. " +
@@ -63,6 +64,11 @@ export function cellLabel(position: Position3): string {
 
 export function decimal(value: number): number {
   return Number(value.toFixed(1));
+}
+
+/** The same-need sentence both the runtime's reports and the brain's details print; `recipeNote` is " (item)" or "" */
+export function sameNeedClause(sameNeed: NonNullable<CollectCaves["sameNeed"]>, recipeNote = ""): string {
+  return `took ${sameNeed.took.join(", ")} for the same need as ${sameNeed.asked}${recipeNote}; every asked-kind candidate was in a cave when alternatives joined. Replan with the carried items.`;
 }
 
 /**
@@ -180,6 +186,14 @@ export const collectBlockInputSchema = z
       .describe("Keep the run within this many blocks (horizontal) of where it starts: farther blocks are never targeted and it does not explore. Omit for no bound."),
     max_breaks: z.number().int().min(1).max(MAX_COLLECT_BREAKS).optional()
       .describe("Break at most this many blocks, however rare the drop: the run then stops with what it gained. Omit to let the drop chance set the budget."),
+    cave_caution: z.number().min(0).max(1).optional()
+      .describe("Numeric cave caution (0 to 1) that ranks known cave targets against distance and weighs cave-only breaks. Not with cave_boldness."),
+    cave_boldness: z.enum(BOLDNESS).optional()
+      .describe("Draw one cave preference per invocation from persona and gear: cautious, steady or bold. A resume draws again."),
+    for_item: z.string().regex(/^[a-z0-9_]+$/u, "a Minecraft id such as oak_log").optional()
+      .describe("The recipe result the same-need search serves, such as oak_log. Omit to consider all interchangeable recipes."),
+    allow_same_need: z.boolean().default(true)
+      .describe("While weighing caves, when every candidate of the asked kind is known to be in a cave, also search for blocks whose drops serve the same recipe need. Set false when the item itself is the goal."),
   })
   .superRefine((value, context) => {
     const coordinates = [value.x, value.y, value.z].filter((coordinate) => coordinate !== undefined).length;
@@ -188,6 +202,9 @@ export const collectBlockInputSchema = z
     }
     if (coordinates === 3 && value.count !== 1) {
       context.addIssue({ code: "custom", path: ["count"], message: outcomes.exactTargetCount });
+    }
+    if (value.cave_caution !== undefined && value.cave_boldness !== undefined) {
+      context.addIssue({ code: "custom", message: "Provide cave_caution or cave_boldness, not both." });
     }
   });
 
@@ -202,6 +219,10 @@ export interface CollectBlockRequest {
   maxDistance: number | null;
   /** Most blocks the run may break, whatever the drop chance would allow; null: the budget of the drop chance. */
   maxBreaks: number | null;
+  caveCaution?: number;
+  caveBoldness?: (typeof BOLDNESS)[number];
+  forItem?: string;
+  allowSameNeed?: boolean;
   /**
    * Internal, never from the tool input: the bot's own protected regions do not refuse this collection. Only for
    * picking a temporary workstation back up, set down a moment ago inside a region of its own (live 2026-10-02: a
@@ -225,6 +246,10 @@ export function parseCollectBlockRequest(input: unknown): CollectBlockRequest {
     onToolLoss: value.on_tool_loss,
     maxDistance: value.max_distance ?? null,
     maxBreaks: value.max_breaks ?? null,
+    ...(value.cave_caution === undefined ? {} : { caveCaution: value.cave_caution }),
+    ...(value.cave_boldness === undefined ? {} : { caveBoldness: value.cave_boldness }),
+    ...(value.for_item === undefined ? {} : { forItem: value.for_item }),
+    allowSameNeed: value.allow_same_need,
   };
 }
 
@@ -234,7 +259,42 @@ const brokenCellSchema = z.strictObject({
   y: z.number().int(),
   z: z.number().int(),
   distanceFromStart: z.number().nonnegative(),
+  cave: z.boolean().optional(),
 });
+
+const caveReceiptSchema = z.strictObject({
+  mode: z.enum(["inherited", "numeric"]),
+  boldness: z.enum(BOLDNESS).optional(),
+  caution: z.number().min(0).max(1).optional(),
+  exposure: z.number().min(0).max(1),
+  effectiveCaution: z.number().min(0).max(1),
+  risk: z.strictObject({
+    curveVersion: z.literal(CAUTION_CURVE_VERSION),
+    danger: z.number().nonnegative(),
+    factor: z.number().min(0).max(1),
+    chance: z.number().min(0).max(1),
+    draw: z.number().min(0).lt(1),
+    playSafe: z.boolean(),
+  }).optional(),
+  eligibleScans: z.number().int().nonnegative().optional(),
+  appliedScans: z.number().int().nonnegative().optional(),
+  weighed: z.boolean(),
+  notWeighed: z.enum(["peaceful", "caution 0", "exact target", "unknown conditions", "chance draw", "night", "thunder"]).nullable(),
+  brokeCave: z.number().int().nonnegative(),
+  brokeOpen: z.number().int().nonnegative(),
+  brokeUnknown: z.number().int().nonnegative(),
+  openInReach: z.boolean(),
+  caveInReach: z.boolean(),
+  passedOverCave: z.number().int().nonnegative(),
+  passedOverNearest: z.strictObject({ x: z.number(), y: z.number(), z: z.number(), distance: z.number().nonnegative() }).nullable(),
+});
+
+const collectCavesSchema = caveReceiptSchema.extend({
+  sameNeed: z.strictObject({ asked: z.string(), took: z.array(z.string()), forItem: z.string().nullable() }).nullable(),
+  runs: z.array(caveReceiptSchema),
+});
+
+export type CollectCaves = z.output<typeof collectCavesSchema>;
 
 const collectionEvidenceSchema = z.strictObject({
   requested: z.number().int().nonnegative(),
@@ -242,6 +302,7 @@ const collectionEvidenceSchema = z.strictObject({
   gainedByItem: z.record(z.string(), z.number().int().nonnegative()),
   blocksBroken: z.number().int().nonnegative(),
   brokenAt: z.array(brokenCellSchema),
+  caves: collectCavesSchema.optional(),
   /**
    * Broken blocks that should have dropped an item and showed no item entity within the mine process's wait, over the
    * whole request. A block whose loot table guarantees nothing with the tool used (leaves without shears, ore with a
@@ -250,7 +311,7 @@ const collectionEvidenceSchema = z.strictObject({
    */
   lostDrops: z.number().int().nonnegative().optional(),
   /** The tool (carried item and its class) that broke or wore down to a lower tier during the run; absent when none did. */
-  toolLost: z.strictObject({ item: z.string(), class: z.string() }).optional(),
+  toolLost: z.strictObject({ item: z.string(), class: z.string(), remaining: z.string().nullable() }).optional(),
 });
 
 export type BrokenCell = z.output<typeof brokenCellSchema>;

@@ -66,7 +66,7 @@ function watchHostilePolicy(scene: HostileScene): () => void {
     scene.chains.clear();
     scene.stalls.clear();
     scene.covers.clear();
-    transition(policy.reset("Death or dimension change; defaults restored."));
+    transition(policy.resetForNewLife("Death or dimension change; standing overrides kept, the rest restored."));
   };
   bot.on("death", resetPolicy);
   let dimension = bot.game.dimension;

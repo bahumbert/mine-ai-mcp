@@ -1,10 +1,12 @@
 import { z } from "zod";
 import { describeStep, describeStepError, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { stancesOf } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import type { ChatModel, ChatTurn } from "./chat-model.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, PLACES, ROUTES, sameWords, type ChatDecision, type ChatInput, type ChatLine, type ChosenObjective, type GoalInput, type Mind, type NarrateInput, type SignLinesInput, type Place, type StepRecord, type WorkDecision, type WorkInput } from "./mind.ts";
 import { ACTIVITIES, describeActivity, parseActivity, type Activity } from "./activities.ts";
+import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
 import { personaSkills, type Persona, type Stance } from "./persona.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
@@ -301,9 +303,8 @@ export class LlmMind implements Mind {
   }
 
   async chooseObjective(input: GoalInput, signal: AbortSignal): Promise<ChosenObjective> {
-    // The objective that just failed, chosen again in the same words, goes back once with its reason; chosen a second
-    // time, it stands (live 2026-10-03: "Build a small medieval house at my current position" three times in a row,
-    // each failing on logs that were all inside her protected houses).
+    // A just-failed objective chosen again goes back once with its reason; the second repetition stands (live
+    // 2026-10-03: a house objective failed on protected logs three times in a row).
     let sentBack = false;
     // In our own order, not the chances': the list says what exists, the draw says what is likely.
     const available = ACTIVITIES.filter((activity) => input.chances.some((entry) => entry.activity === activity));
@@ -314,9 +315,9 @@ export class LlmMind implements Mind {
         sentBack = true;
         throw new SendBack(`"${objective}" is what you just tried, and it failed: ${failed.reason}. Pick an objective that does not run into the same problem, or, if you still want this one, say in it what you will do differently`);
       }
-      // Only a kind of work it could take on now is a purpose (none known: any of ours).
+      // Caring can be a purpose even when no caring need was drawn.
       const named = parseActivity(purpose);
-      return { text: objective, purpose: named !== null && (available.length === 0 || available.includes(named)) ? named : null };
+      return { text: objective, purpose: named !== null && (named === "caring" || (available.length === 0 ? DRAWABLE_ACTIVITIES : available).includes(named)) ? named : null };
     });
   }
 
@@ -522,8 +523,7 @@ export function signLinesSystemPrompt(persona: Persona): string {
 }
 
 function skillList(persona: Persona, improveHouse = true): string {
-  const style = styleOrDefault(persona.style);
-  return personaSkills(persona).filter((skill) => improveHouse || skill !== "improve_house").map((skill) => `- ${skillUsage(skill, style)}`).join("\n");
+  return personaSkills(persona).filter((skill) => improveHouse || skill !== "improve_house").map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
 }
 
 /** The work tier (ADR-011): one step at a time, with the results of the last ones in view. */
@@ -557,19 +557,18 @@ or {"give_up": "<why>"}.`;
 
 /** The goal tier (ADR-011): the next concrete objective towards the character's own goal. */
 export function goalSystemPrompt(persona: Persona, available: readonly Activity[]): string {
-  const kinds = available.length === 0 ? "none of the kinds of work you know" : `one of ${available.map(describeActivity).join(", ")}`;
+  const kinds = `one of ${[...available, ...(available.includes("caring") ? [] : ["caring" as const])].map(describeActivity).join(", ")}`;
   return `${personaPrompt(persona)}
 
 Nobody needs you right now. Pick your next objective towards your own goal: one concrete thing to do now that a few
 steps of these skills can achieve, given what you carry, where you are and what you did lately. The situation says
 what you feel like doing now and lists things that could use doing. Pick an objective for what you feel like now (the
-first, else the second), using the things that could use doing; something urgent comes first (starving, no tools for
-it, night), and then say so:
+first, else the second), using the things that could use doing. Things marked (caring) keep you alive (food, gear, a bed, a safe night); urgent ones (starving, no weapon at night) come first, and then say so:
 ${skillList(persona)}
 ${MINECRAFT_FACTS}
+- Tools and weapons come in tiers: wooden (planks), stone (cobblestone), iron (iron_ingot), diamond. Players usually get a weapon, a pickaxe, an axe and some food before going far from where they start: far from them a night or a fight kills.
 Reply with only a JSON object: {"objective": "<one sentence>", "for": "<kind of work>"}. "for" is what the objective
-serves in the end, not the work it takes on the way: stone, wood or anything fetched for a house is building, seeds or a
-bucket for a farm is farming, wood for tools is crafting: ${kinds}, or "none".`;
+serves in the end, not the work it takes on the way: stone, wood or anything fetched for a house beyond your first one is building; food, a weapon, tools, armour, a bed or your first house is caring; seeds or a bucket for a farm is farming; wood for other tools is crafting: ${kinds}, or "none".`;
 }
 
 /**
@@ -791,7 +790,7 @@ export function chatParts(input: ChatInput, canWait: boolean): PromptPart[] {
   const { message } = input;
   const channel = message.channel === "whisper" ? "whispers to you" : message.addressed ? "says in chat, naming you" : "says in chat";
   return [
-    ...situationParts(input.snapshot, input.activity, input.places, input.areas, namesToKeep(input)),
+    ...situationParts(input.snapshot, input.activity, input.places, input.areas, namesToKeep(input), input.combatStance),
     // Live 2026-10-03, farming on her own goal: "I'll build it right after this harvest!" while taking the order on at
     // once. The reply is written from what she knows: that it stops now.
     { key: "taking-on", maxLevel: 0, render: () => canWait || input.activity === "idle" ? "" : "What you are doing now is your own: taking a request on (act) stops it at once, so you start right away and never finish it first." },

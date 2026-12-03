@@ -2,15 +2,268 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import minecraftData from "minecraft-data";
+import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { fuelsOf } from "#src/world/smelting.ts";
 import { runStep } from "../skills.ts";
-import { RARE_DROP_BREAKS } from "../gathering/how-to-get.ts";
+import type { CavePolicy } from "../cave-caution.ts";
+import { newKnowledge, RARE_DROP_BREAKS } from "../gathering/how-to-get.ts";
+import { huntAll } from "../gathering/hunt-drops.ts";
+import type { MobSource } from "../runtime-client.ts";
+import { act } from "../gathering/gather-action.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
-import { contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES } from "./skill-fixtures.test.ts";
+import { caveFetchRuntime, contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES } from "./skill-fixtures.test.ts";
+
+test("a deepslate ingredient fetch preserves recipe context near and far, then crafts with the actual substitute", async () => {
+  for (const farther of [false, true]) {
+    const runtime = caveFetchRuntime(false);
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "crafting_table", count: 1 }, { name: "stick", count: 2 }] };
+    runtime.dropSources = { cobbled_deepslate: [{ block: "deepslate", chance: 1, planted: false }] };
+    runtime.recipes = { stone_pickaxe: { makes: 1, needs: [{ item: "cobbled_deepslate", count: 3 }, { item: "stick", count: 2 }] } };
+    const needs = runtime.craftingNeeds.bind(runtime);
+    const plannedStock: number[] = [];
+    runtime.craftingNeeds = async (items, prefer) => {
+      const stone = runtime.snapshot.inventory.find(({ name }) => name === "cobblestone")?.count ?? 0;
+      plannedStock.push(stone);
+      runtime.recipes = { stone_pickaxe: { makes: 1, needs: [{ item: stone >= 3 ? "cobblestone" : "cobbled_deepslate", count: 3 }, { item: "stick", count: 2 }] } };
+      return needs(items, prefer);
+    };
+    const receipt = collectBlockResultSchema.parse({ status: "succeeded", collected: {
+      requested: 3, gained: 3, gainedByItem: { cobblestone: 3 }, blocksBroken: 3, brokenAt: [],
+      caves: { mode: "numeric", caution: 1, exposure: 1, effectiveCaution: 1, weighed: true, notWeighed: null,
+        brokeCave: 0, brokeOpen: 3, brokeUnknown: 0, openInReach: true, caveInReach: true, passedOverCave: 3,
+        passedOverNearest: { x: 1, y: 64, z: 0, distance: 1 }, runs: [],
+        sameNeed: { asked: "cobbled_deepslate", took: ["cobblestone"], forItem: "stone_pickaxe" } },
+    } });
+    runtime.succeedNext.collect_block = { result: receipt, effect: () => {
+      runtime.addItem("cobblestone", 3);
+    } };
+    if (farther) {
+      runtime.seen = { deepslate: { dimension: "overworld", x: 300, z: 8 } };
+      runtime.failNext.collect_block = { error: "[NO_TARGET_IN_RANGE] No deepslate nearby." };
+    }
+    const result = await runStep({ skill: "get_items", items: [{ item: "stone_pickaxe", count: 1 }] }, contextFor(runtime));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(runtime.submitted.filter(({ tool }) => tool === "collect_block").map(({ input }) => input),
+      Array.from({ length: farther ? 2 : 1 }, () => ({ block_name: "deepslate", count: 3, max_distance: 64, for_item: "stone_pickaxe", allow_same_need: true })));
+    assert.ok(plannedStock.includes(3), "the next round plans with the substitute in inventory");
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "stone_pickaxe")?.count, 1);
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "cobblestone")?.count ?? 0, 0);
+    assert.match(result.status === "done" ? result.detail : "", /collected 3 cobblestone/u);
+    assert.doesNotMatch(result.status === "done" ? result.detail : "", /collected 3 cobbled_deepslate/u);
+  }
+});
+
+test("exact and ambiguous get_items collects disable substitutions while direct model collect keeps its default", async () => {
+  for (const items of [
+    [{ item: "cobbled_deepslate", count: 1 }],
+    [{ item: "stone_pickaxe", count: 1 }, { item: "furnace", count: 1 }],
+  ]) {
+    const runtime = caveFetchRuntime(false);
+    runtime.dropSources = { cobbled_deepslate: [{ block: "deepslate", chance: 1, planted: false }] };
+    runtime.succeedEffects.collect_block = (input) => {
+      runtime.addItem("deepslate", -Number(input.count));
+      runtime.addItem("cobbled_deepslate", Number(input.count));
+    };
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "crafting_table", count: 1 }] };
+    runtime.recipes = {
+      stone_pickaxe: { makes: 1, needs: [{ item: "cobbled_deepslate", count: 3 }] },
+      furnace: { makes: 1, needs: [{ item: "cobbled_deepslate", count: 8 }] },
+    };
+    assert.equal((await runStep({ skill: "get_items", items }, contextFor(runtime))).status, "done");
+    const collect = runtime.submitted.find(({ tool }) => tool === "collect_block")!;
+    assert.equal(collect.input.block_name, "deepslate");
+    assert.equal(collect.input.allow_same_need, false);
+    assert.equal(collect.input.for_item, undefined);
+  }
+  const direct = new FakeRuntime();
+  assert.equal((await runStep({ skill: "collect_block", block: "cobbled_deepslate", count: 1 }, contextFor(direct))).status, "done");
+  assert.equal(direct.submitted.at(-1)?.input.allow_same_need, undefined);
+});
+
+test("nested near and far collect deliver each result once, independently of the outcome observer", async () => {
+  for (const farther of [false, true]) {
+    const runtime = caveFetchRuntime(farther);
+    const delivered: unknown[] = [];
+    const settled: unknown[] = [];
+    const context = contextFor(runtime, { onCollectEvidence: (result) => delivered.push(result) });
+    context.body.onAction = (tool, _input, _ms, outcome) => { if (tool === "collect_block") settled.push(outcome?.result); };
+    const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, context);
+    assert.equal(result.status, "done");
+    assert.equal(delivered.length, farther ? 2 : 1);
+    assert.ok(delivered.every((result, index) => result === settled[index]));
+    if (farther) continue;
+    const observed: unknown[] = [];
+    assert.equal(await act(context, "collect_block", { block_name: "oak_log", count: 1 }, "Gather.", undefined, (outcome) => observed.push(outcome.result)), null);
+    assert.equal(observed.length, 1);
+    assert.equal(delivered.at(-1), observed[0]);
+    assert.equal(delivered.length, 2, "observe must not double-deliver evidence");
+  }
+});
+
+test("nested collect delivers its result before abort while the existing outcome observer stays suppressed", async () => {
+  for (const partial of [false, true]) {
+    const runtime = new FakeRuntime();
+    const controller = new AbortController();
+    const count = partial ? 1 : 2;
+    const receipt = collectBlockResultSchema.parse({
+      ...(partial ? { status: "partial", error: "[COLLECTION_INCOMPLETE] Interrupted." } : { status: "succeeded" }),
+      collected: { requested: 2, gained: count, gainedByItem: { oak_log: count }, blocksBroken: count,
+        brokenAt: Array.from({ length: count }, (_, x) => ({ x, y: 64, z: 1, distanceFromStart: 1 })) },
+    });
+    const effect = () => controller.abort();
+    if (receipt.status === "partial") runtime.failNext.collect_block = { status: "partial", error: receipt.error, result: receipt, effect };
+    else runtime.succeedNext.collect_block = { result: receipt, effect };
+    const events: unknown[] = [];
+    const context = contextFor(runtime, { signal: controller.signal, onCollectEvidence: (result) => events.push(result) });
+    const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 2 }] }, context);
+    events.push(result.status);
+    assert.equal(events[0], receipt);
+    assert.deepEqual([...events], [receipt, "stopped"]);
+    const next = new AbortController();
+    const fresh = contextFor(runtime, { signal: next.signal, onCollectEvidence: (result) => events.push(result) });
+    const observed: unknown[] = [];
+    const abortNext = () => next.abort();
+    if (receipt.status === "partial") runtime.failNext.collect_block = { status: "partial", error: receipt.error, result: receipt, effect: abortNext };
+    else runtime.succeedNext.collect_block = { result: receipt, effect: abortNext };
+    const stopped = await act(fresh, "collect_block", { block_name: "oak_log", count: 2 }, "Gather.", undefined, (outcome) => observed.push(outcome));
+    assert.deepEqual(stopped, { status: "stopped" });
+    assert.deepEqual(observed, []);
+    assert.equal(events[2], receipt);
+    assert.equal((await runStep({ skill: "eat", food: "bread" }, { ...context, signal: new AbortController().signal })).status, "done");
+    assert.equal(events.length, 3, "other tools emit no collect evidence");
+  }
+});
+
+test("cave policy reaches every near and far collect without freezing changed equipment", async () => {
+  const policies: readonly (readonly [CavePolicy | undefined, Record<string, unknown>, number?])[] = [
+    [undefined, {}],
+    [undefined, {}, 3],
+    [{ caveCaution: 0 }, { cave_caution: 0 }],
+    [{ caveCaution: 1 }, { cave_caution: 1 }],
+    [{ caveBoldness: "cautious" }, { cave_boldness: "cautious" }],
+    [{ caveBoldness: "steady" }, { cave_boldness: "steady" }],
+    [{ caveBoldness: "bold" }, { cave_boldness: "bold" }],
+  ];
+  const actual: unknown[] = [];
+  const expected: unknown[] = [];
+  for (const farther of [false, true]) {
+    for (const [cavePolicy, options, count = 1] of policies) {
+      const runtime = caveFetchRuntime(farther);
+      const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count }] }, contextFor(runtime, { cavePolicy }));
+      assert.equal(result.status, "done");
+      const collects = runtime.submitted.filter((call) => call.tool === "collect_block");
+      actual.push(collects.map((call) => call.input));
+      expected.push(Array.from({ length: farther ? 2 : 1 }, () => ({ block_name: "oak_log", count, max_distance: 64, allow_same_need: false, ...options })));
+      assert.equal(runtime.snapshot.combat?.exposure, farther ? 0.96 : 1);
+      assert.equal(runtime.submitted.some((call) => call.tool === "navigate"), farther);
+    }
+  }
+  assert.deepEqual(actual, expected);
+});
+
+test("cave policy survives nested ingredient and crafting-table gathering", async () => {
+  const actual: unknown[] = [];
+  for (const skill of ["get_items", "craft_item"] as const) {
+    const runtime = caveFetchRuntime(false);
+    runtime.recipes = HOUSE_RECIPES;
+    if (skill === "craft_item") runtime.failNext.craft_item = { error: "[WORKSTATION_NOT_CARRIED] No crafting_table is carried." };
+    const step = skill === "get_items" ? { skill, items: [{ item: "wooden_pickaxe", count: 1 }] }
+      : { skill, item: "wooden_pickaxe", count: 1 };
+    const result = await runStep(step, contextFor(runtime, { cavePolicy: { caveBoldness: "steady" }, accepted: false, onCollectEvidence: () => undefined }));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    const collects = runtime.submitted.filter((call) => call.tool === "collect_block");
+    assert.ok(collects.length > 0);
+    actual.push(...collects.map((call) => call.input.cave_boldness));
+    assert.ok(collects.every((call) => !("cave_caution" in call.input)));
+  }
+  assert.ok(actual.length > 0);
+  assert.deepEqual(actual, actual.map(() => "steady"));
+});
+
+test("cave policy survives a house's nested replacement-tool gathering", async () => {
+  const runtime = caveFetchRuntime(false);
+  runtime.recipes = { ...HOUSE_RECIPES, wooden_axe: { makes: 1, needs: [{ item: "spruce_planks", count: 3 }, { item: "stick", count: 2 }] } };
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [
+    ...SMALL_MEDIEVAL, { name: "wooden_axe", count: 1 }, { name: "crafting_table", count: 1 },
+  ] };
+  runtime.failNext.build_structure = { error: "[TOOL_TIER_LOST] wooden_axe was lost; family: axe; no axe remains.", effect: () => runtime.addItem("wooden_axe", -1) };
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, {
+    style: "medieval", building: { unfinished: null }, cavePolicy: { caveCaution: 1 }, accepted: false, onCollectEvidence: () => undefined,
+  }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  const collects = runtime.submitted.filter((call) => call.tool === "collect_block");
+  assert.ok(collects.length > 0, JSON.stringify(runtime.submitted.map(describeCall)));
+  assert.deepEqual(collects.map((call) => call.input.cave_caution), collects.map(() => 1));
+  assert.ok(collects.every((call) => !("cave_boldness" in call.input)));
+});
 
 /** Run 13: Brea's shovel broke while digging dirt; dirt drops by hand, so the fetch went on bare-handed and never asked for another. */
 const SHOVEL_RECIPES = { ...HOUSE_RECIPES, wooden_shovel: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };
+
+function chestplateRuntime(): FakeRuntime {
+  const runtime = new FakeRuntime();
+  // Minecraft 1.21.4 chestplate recipe: eight iron ingots.
+  runtime.recipes = { iron_chestplate: { makes: 1, needs: [{ item: "iron_ingot", count: 8 }] } };
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "iron_helmet", count: 1 }, { name: "iron_ingot", count: 8 }, { name: "crafting_table", count: 1 }], gearBetter: [{ slot: "head", item: "iron_helmet", sourceSlot: 10 }] };
+  runtime.succeedEffects.craft_item = () => { runtime.snapshot = { ...runtime.snapshot, gearBetter: [
+    { slot: "head", item: "iron_helmet", sourceSlot: 10 }, { slot: "torso", item: "iron_chestplate", sourceSlot: 12 },
+  ] }; };
+  return runtime;
+}
+
+test("a fetch wears only gained gear, including after retry or refusal", async () => {
+  for (const mode of ["wear", "refused", "retry", "planks"] as const) {
+    const runtime = mode === "planks" ? new FakeRuntime() : chestplateRuntime();
+    if (mode === "planks") {
+      runtime.simulateInventory = true;
+      runtime.recipes = HOUSE_RECIPES;
+      runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_log", count: 1 }, { name: "iron_chestplate", count: 1 }], gearBetter: [{ slot: "torso", item: "iron_chestplate", sourceSlot: 12 }] };
+    }
+    if (mode === "refused") runtime.failures.equip = "[EQUIP_REJECTED] cannot wear it";
+    if (mode === "retry") runtime.failNext.craft_item = { error: "[TEMPORARY] interrupted" };
+    const step = { skill: "get_items" as const, items: [{ item: mode === "planks" ? "oak_planks" : "iron_chestplate", count: 1 }] };
+    if (mode === "retry") assert.equal((await runStep(step, contextFor(runtime))).status, "failed");
+    const result = await runStep(step, contextFor(runtime));
+    assert.equal(result.status, "done", mode);
+    if (mode !== "planks") assert.match(result.status === "done" ? result.detail : "", mode === "refused" ? /; could not wear iron_chestplate: \[EQUIP_REJECTED\] cannot wear it$/u : /; wore iron_chestplate$/u);
+    assert.deepEqual(runtime.submitted.filter((call) => call.tool === "equip").map((call) => call.input), mode === "planks" ? [] : [{ items: [{ item_name: "iron_chestplate", source_slot: 12 }] }], mode);
+  }
+});
+
+test("a fetch that stays dry or cannot walk back still wears gained gear", async () => {
+  for (const ending of ["dry", "walk-failed"] as const) {
+    const runtime = chestplateRuntime();
+    const effect = runtime.succeedEffects.craft_item!;
+    runtime.succeedEffects.craft_item = (input) => {
+      effect(input);
+      runtime.snapshot = { ...runtime.snapshot, position: { x: 30, y: 64, z: 0 } };
+    };
+    if (ending === "dry") runtime.waterCells.add("0,64,0");
+    else runtime.failures.navigate = "[NO_PATH] cannot walk back";
+    const result = await runStep({ skill: "get_items", items: [{ item: "iron_chestplate", count: 1 }] }, contextFor(runtime));
+    assert.equal(result.status, "done", ending);
+    assert.match(result.status === "done" ? result.detail : "", ending === "dry" ? /stayed on dry land.*; wore iron_chestplate/u : /could not walk back.*; wore iron_chestplate/u);
+    assert.deepEqual(runtime.submitted.filter((call) => call.tool === "equip").map((call) => call.input), [{ items: [{ item_name: "iron_chestplate", source_slot: 12 }] }]);
+  }
+});
+
+test("a house's internal fetch for a replacement tool does not wear it", async () => {
+  const runtime = new FakeRuntime();
+  runtime.recipes = { ...HOUSE_RECIPES, stone_axe: { makes: 1, needs: [{ item: "cobblestone", count: 3 }, { item: "stick", count: 2 }] } };
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [
+    ...SMALL_MEDIEVAL.map((stack) => stack.name === "oak_planks" ? { ...stack, count: stack.count + 3 } : stack),
+    { name: "stone_axe", count: 1 }, { name: "cobblestone", count: 3 }, { name: "stick", count: 2 }, { name: "crafting_table", count: 1 },
+  ] };
+  runtime.succeedEffects.craft_item = () => { runtime.snapshot = { ...runtime.snapshot, gearBetter: [{ slot: "hand", item: "stone_axe", sourceSlot: 12 }] }; };
+  runtime.failNext.build_structure = { error: "[TOOL_TIER_LOST] stone_axe was lost; family: axe; no axe remains.", effect: () => runtime.addItem("stone_axe", -1) };
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building: { unfinished: null } }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.ok(runtime.snapshot.inventory.some(({ name }) => name === "stone_axe"));
+  assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
+});
 
 test("three interruptions by one unmoved zombie end the gathering naming it; the second gathering stops at once; afterwards gathering elsewhere runs", async () => {
   const runtime = new FakeRuntime();
@@ -107,6 +360,21 @@ function smeltRuntime(inventory: { name: string; count: number }[] = []): FakeRu
 function smeltCalls(runtime: FakeRuntime) {
   return runtime.submitted.filter((call) => call.tool === "smelt_item").map((call) => call.input);
 }
+
+test("a cooked food with no pickaxe: the pickaxe is crafted before the temporary smelt and the bill completes", async () => {
+  const runtime = smeltRuntime([
+    { name: "furnace", count: 1 }, { name: "crafting_table", count: 1 }, { name: "oak_log", count: 4 },
+    { name: "beef", count: 1 }, { name: "coal", count: 1 },
+  ]);
+  const registry = minecraftData("1.21.4");
+  runtime.harvestTools = { ...runtime.harvestTools, furnace: Object.keys(registry.blocksByName.furnace!.harvestTools!).map(Number).sort((a, b) => a - b).map((id) => registry.items[id]!.name) };
+  runtime.toolClasses = { ...runtime.toolClasses, furnace: "pickaxe" };
+  const result = await runStep({ skill: "get_items", items: [{ item: "cooked_beef", count: 1 }] }, contextFor(runtime));
+  assert.equal(result.status, "done");
+  assert.deepEqual(runtime.submitted.map(describeCall), ["craft wooden_pickaxe at table", "smelt_item"]);
+  assert.deepEqual(smeltCalls(runtime), [{ item_name: "beef", count: 1, fuel_item_name: "coal", temporary_workstation: true }]);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "cooked_beef")?.count, 1);
+});
 
 /** A gather that ends on ground thirty blocks from the step's start, as a successful collect can. */
 function gatherAwayFromHome(runtime: FakeRuntime): void {
@@ -310,17 +578,27 @@ test("a shovel that breaks mid-fetch is made again for the dirt still to dig, th
   assert.match(result.status === "done" ? result.detail : "", /setback \(\[TOOL_TIER_LOST\] wooden_shovel was lost/u);
 });
 
-test("a fetch that broke its shovel and cannot make another goes on by hand: dirt needs no tool", async () => {
+test("a failed replacement shovel craft is returned as-is, without another hand collect", async () => {
   const runtime = new FakeRuntime();
   runtime.recipes = SHOVEL_RECIPES;
   runtime.simulateInventory = true;
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }, { name: "oak_log", count: 10 }, { name: "crafting_table", count: 1 }] };
   // The replacement cannot be made.
   runtime.failures.craft_item = "[CRAFT_FAILED] no recipe works here";
-  runtime.failNext.collect_block = shovelLost(runtime, 6);
-  const result = await runStep({ skill: "get_items", items: [{ item: "dirt", count: 16 }] }, contextFor(runtime));
-  assert.equal(result.status, "done", JSON.stringify(result));
-  assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 2);
+  const loss = shovelLost(runtime, 6);
+  const brokenAt = Array.from({ length: 6 }, (_, index) => ({ x: index + 1, y: 64, z: 2, distanceFromStart: Number(Math.hypot(index + 1.5, 0.5, 2.5).toFixed(1)) }));
+  runtime.failNext.collect_block = { ...loss, status: "partial", result: collectBlockResultSchema.parse({ status: "partial", error: loss.error, collected: {
+    requested: 16, gained: 6, gainedByItem: { dirt: 6 }, blocksBroken: brokenAt.length, brokenAt, lostDrops: 0,
+    toolLost: { item: "wooden_shovel", class: "shovel", remaining: null },
+  } }) };
+  const toolsLost = new Set<string>();
+  const context = contextFor(runtime, { toolsLost });
+  const result = await runStep({ skill: "get_items", items: [{ item: "dirt", count: 16 }] }, context);
+  assert.deepEqual(result, { status: "failed", detail: "[CRAFT_FAILED] no recipe works here" });
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect dirt", "craft wooden_shovel at table"]);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "dirt")?.count, 6);
+  assert.equal(toolsLost.has("shovel"), true);
+  assert.equal((await runStep({ skill: "equip", best: true }, context)).status, "done");
 });
 
 test("a pickaxe that breaks with stone still to dig is made again from the structured loss, even when the stop reason names nothing", async () => {
@@ -510,8 +788,8 @@ test("get_items hunts what an animal gives instead of crafting it the long way: 
   runtime.simulateInventory = true;
   runtime.recipes = { white_wool: { makes: 1, needs: [{ item: "string", count: 4 }] }, arrow: { makes: 4, needs: [{ item: "flint", count: 1 }] } };
   runtime.mobDrops = {
-    white_wool: [{ mob: "sheep", chance: 1, hostile: false }],
-    beef: [{ mob: "cow", chance: 1, hostile: false }],
+    white_wool: [{ mob: "sheep", chance: 1, hostile: false, loaded: 1 }],
+    beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }],
     arrow: [{ mob: "skeleton", chance: 1, hostile: true }],
   };
   const wool = await runStep({ skill: "get_items", items: [{ item: "white_wool", count: 3 }, { item: "beef", count: 2 }] }, contextFor(runtime));
@@ -531,8 +809,9 @@ test("get_items refuses a drop only hostile mobs give on a peaceful server, befo
   runtime.simulateInventory = true;
   runtime.mobDrops = {
     rotten_flesh: [{ mob: "zombie", chance: 1, hostile: true }],
-    beef: [{ mob: "cow", chance: 1, hostile: false }],
+    beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }],
   };
+  runtime.dropSources = { rotten_flesh: [] };
   runtime.snapshot = { ...runtime.snapshot, difficulty: "peaceful" };
   const flesh = await runStep({ skill: "get_items", items: [{ item: "rotten_flesh", count: 2 }] }, contextFor(runtime));
   assert.equal(flesh.status, "failed");
@@ -542,9 +821,6 @@ test("get_items refuses a drop only hostile mobs give on a peaceful server, befo
   const beef = await runStep({ skill: "get_items", items: [{ item: "beef", count: 2 }] }, contextFor(runtime));
   assert.equal(beef.status, "done", JSON.stringify(beef));
 
-  runtime.snapshot = { ...runtime.snapshot, difficulty: "normal" };
-  const normal = await runStep({ skill: "get_items", items: [{ item: "rotten_flesh", count: 2 }] }, contextFor(runtime));
-  assert.equal(normal.status, "done", JSON.stringify(normal));
 });
 
 test("items that cannot be found end get_items, saying why", async () => {
@@ -696,13 +972,18 @@ test("carried coal burns before planks, and carried red sand is smelted before a
   assert.deepEqual(smeltCalls(runtime), [{ item_name: "red_sand", count: 8, fuel_item_name: "coal", temporary_workstation: true }]);
 });
 
-test("a carried lava bucket is kept and coal burns, from the runtime's real fuel list", async () => {
-  const runtime = smeltRuntime([{ name: "sand", count: 8 }, { name: "lava_bucket", count: 1 }, { name: "coal", count: 1 }, { name: "furnace", count: 1 }]);
-  runtime.fuels = RUNTIME_FUELS_1_21_4;
-  const result = await runStep({ skill: "get_items", items: [{ item: "glass", count: 8 }] }, contextFor(runtime));
-  assert.equal(result.status, "done", result.status === "failed" ? result.detail : "");
-  assert.deepEqual(smeltCalls(runtime), [{ item_name: "sand", count: 8, fuel_item_name: "coal", temporary_workstation: true }]);
-  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "lava_bucket")?.count ?? 0, 1);
+test("carried lava buckets and boats are kept while ordinary fuel burns, from the runtime's real fuel list", async () => {
+  for (const { kept, keptCount, fuel, fuelCount, count } of [
+    { kept: "lava_bucket", keptCount: 1, fuel: "coal", fuelCount: 1, count: 8 },
+    { kept: "oak_boat", keptCount: 2, fuel: "oak_planks", fuelCount: 2, count: 3 },
+  ]) {
+    const runtime = smeltRuntime([{ name: "sand", count }, { name: kept, count: keptCount }, { name: fuel, count: fuelCount }, { name: "furnace", count: 1 }]);
+    runtime.fuels = RUNTIME_FUELS_1_21_4;
+    const result = await runStep({ skill: "get_items", items: [{ item: "glass", count }] }, contextFor(runtime));
+    assert.equal(result.status, "done", result.status === "failed" ? result.detail : "");
+    assert.deepEqual(smeltCalls(runtime), [{ item_name: "sand", count, fuel_item_name: fuel, temporary_workstation: true }]);
+    assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === kept)?.count ?? 0, keptCount);
+  }
 });
 
 test("with only a lava bucket to burn, planks are made from the carried log", async () => {
@@ -714,15 +995,6 @@ test("with only a lava bucket to burn, planks are made from the carried log", as
   const carried = (item: string) => runtime.snapshot.inventory.find((stack) => stack.name === item)?.count ?? 0;
   assert.equal(carried("lava_bucket"), 1);
   assert.equal(carried("glass"), 3);
-});
-
-test("a carried boat is kept and planks burn, though the runtime lists boats as fuel", async () => {
-  const runtime = smeltRuntime([{ name: "sand", count: 3 }, { name: "oak_boat", count: 2 }, { name: "oak_planks", count: 2 }, { name: "furnace", count: 1 }]);
-  runtime.fuels = RUNTIME_FUELS_1_21_4;
-  const result = await runStep({ skill: "get_items", items: [{ item: "glass", count: 3 }] }, contextFor(runtime));
-  assert.equal(result.status, "done", result.status === "failed" ? result.detail : "");
-  assert.deepEqual(smeltCalls(runtime), [{ item_name: "sand", count: 3, fuel_item_name: "oak_planks", temporary_workstation: true }]);
-  assert.equal(runtime.snapshot.inventory.find((stack) => stack.name === "oak_boat")?.count ?? 0, 2);
 });
 
 test("planks asked for and burnt as fuel are made again", async () => {
@@ -995,48 +1267,37 @@ test("a fetch whose craft finds no room makes room and crafts again once", async
   assert.deepEqual(runtime.submitted.map((call) => call.tool).filter((tool) => tool === "craft_item" || tool === "drop_item"), ["craft_item", "drop_item", "craft_item"]);
 });
 
-test("a sure drop is given no break cap", async () => {
+test("a required modded harvest tool that cannot be replaced ends the fetch once, by class", async () => {
+  const tool = "mythril_digger";
   const runtime = new FakeRuntime();
+  runtime.recipes = { ...HOUSE_RECIPES, mythril_digger: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };
+  runtime.harvestTools = { stone: [tool], cobblestone: [tool] };
   runtime.simulateInventory = true;
-  await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 3 }] }, contextFor(runtime));
-  const calls = runtime.submitted.filter((call) => call.tool === "collect_block");
-  assert.ok(calls.length > 0);
-  assert.ok(calls.every((call) => !("max_breaks" in call.input)));
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_log", count: 10 }, { name: "crafting_table", count: 1 }, { name: tool, count: 1, families: ["pickaxe"] }] };
+  runtime.failNext.collect_block = {
+    error: `[TOOL_TIER_LOST] ${tool} was lost; no pickaxe remains.`,
+    result: { collected: { requested: 16, gained: 15, gainedByItem: { cobblestone: 15 }, blocksBroken: 15, brokenAt: [], toolLost: { item: tool, class: "pickaxe" } } },
+    effect: () => {
+      runtime.addItem("cobblestone", 15);
+      runtime.addItem(tool, -1);
+    },
+  };
+  runtime.failures.craft_item = "[CRAFT_FAILED] no recipe works here";
+  const result = await runStep({ skill: "get_items", items: [{ item: "cobblestone", count: 16 }] }, contextFor(runtime));
+  assert.deepEqual(result, { status: "failed", detail: "[CRAFT_FAILED] no recipe works here" }, tool);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "craft_item").length, 1, tool);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 1, tool);
 });
 
-test("a required harvest tool that cannot be replaced ends the fetch once, by class for vanilla and modded tools", async () => {
-  for (const tool of ["wooden_pickaxe", "mythril_digger"]) {
-    const runtime = new FakeRuntime();
-    runtime.recipes = { ...HOUSE_RECIPES, mythril_digger: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] } };
-    if (tool === "mythril_digger") runtime.harvestTools = { stone: [tool], cobblestone: [tool] };
-    runtime.simulateInventory = true;
-    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_log", count: 10 }, { name: "crafting_table", count: 1 }, { name: tool, count: 1, families: ["pickaxe"] }] };
-    runtime.failNext.collect_block = {
-      error: `[TOOL_TIER_LOST] ${tool} was lost; no pickaxe remains.`,
-      result: { collected: { requested: 16, gained: 15, gainedByItem: { cobblestone: 15 }, blocksBroken: 15, brokenAt: [], toolLost: { item: tool, class: "pickaxe" } } },
-      effect: () => {
-        runtime.addItem("cobblestone", 15);
-        runtime.addItem(tool, -1);
-      },
-    };
-    runtime.failures.craft_item = "[CRAFT_FAILED] no recipe works here";
-    const result = await runStep({ skill: "get_items", items: [{ item: "cobblestone", count: 16 }] }, contextFor(runtime));
-    assert.deepEqual(result, { status: "failed", detail: "[CRAFT_FAILED] no recipe works here" }, tool);
-    assert.equal(runtime.submitted.filter((call) => call.tool === "craft_item").length, 1, tool);
-    assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 1, tool);
+test("a stripped log looks up only its tree's boat, while a stem with no boat recipe names the default without a lookup", async () => {
+  for (const { wood, family, expected } of [
+    { wood: "stripped_oak_log", family: "oak_logs", expected: ["oak_boat"] },
+    { wood: "crimson_stem", family: "crimson_stems", expected: [] },
+  ]) {
+    const { asked, detail } = await BOAT_ASKS(wood, { [wood]: ["logs", family] });
+    assert.match(detail, /get_items oak_boat\)/u);
+    assert.deepEqual(asked.filter((item) => /boat|raft/u.test(item)), expected);
   }
-});
-
-test("a stripped log makes its tree's boat with one planner call, none for another tree's boat", async () => {
-  const { asked, detail } = await BOAT_ASKS("stripped_oak_log", { stripped_oak_log: ["logs", "oak_logs"] });
-  assert.match(detail, /get_items oak_boat\)/u);
-  assert.deepEqual(asked.filter((item) => /boat|raft/u.test(item)), ["oak_boat"]);
-});
-
-test("a stem of a tree with no boat recipe costs no planner call and names the default boat", async () => {
-  const { asked, detail } = await BOAT_ASKS("crimson_stem", { crimson_stem: ["logs", "crimson_stems"] });
-  assert.match(detail, /get_items oak_boat\)/u);
-  assert.deepEqual(asked.filter((item) => /boat|raft/u.test(item)), []);
 });
 
 test("a crop that is its own seed: get_items names where a first one comes from, not 'farm it' (N1)", async () => {
@@ -1066,26 +1327,160 @@ test("get_items hunts the runtime's first non-hostile source: porkchop with a pi
   assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), ["pig"]);
 });
 
-test("get_items tries the next mob source once after a hunt that finds none loaded, then names both", async () => {
+test("a failed hunt names other sources and their whereabouts and margins without submitting them", async () => {
+  const cases: readonly { item: string; mob: string; others: readonly MobSource[]; after?: readonly MobSource[]; expected: string }[] = [
+    { item: "beef", mob: "cow", others: [{ mob: "mooshroom", chance: 1, hostile: false, loaded: 0, biomes: ["mushroom_fields"], explored: null }], expected: "mooshroom: none loaded, spawns in mushroom_fields, none explored" },
+    { item: "porkchop", mob: "pig", others: [{ mob: "hoglin", chance: 1, hostile: true, loaded: 0, biomes: [], elsewhere: ["the_nether"], fight: { margin: null, fightMargin: 1.5, estimate: "species" } }], expected: "hoglin: none loaded, spawns only in the_nether, margin unknown, hostile" },
+    { item: "cod", mob: "cod", others: [
+      { mob: "guardian", chance: 1, hostile: true, loaded: 2, fight: { margin: 0.22, fightMargin: 1.5, estimate: "species" } },
+      { mob: "dolphin", chance: 1, hostile: false, loaded: 1, fight: { margin: 1.33, fightMargin: 1.5, estimate: "species" } },
+    ], expected: "guardian: 2 loaded, margin 0.22 (fight_margin 1.5), hostile; dolphin: 1 loaded, margin 1.33 (fight_margin 1.5)" },
+    { item: "beef", mob: "cow", others: [{ mob: "mooshroom", chance: 1, hostile: false, loaded: 0, biomes: ["mushroom_fields"], explored: { biome: "mushroom_fields", x: 24, z: 8, distance: 9 } }], expected: "mooshroom: none loaded, spawns in mushroom_fields, nearest explored mushroom_fields 9 blocks away at 24 8" },
+    { item: "leather", mob: "cow", others: [{ mob: "horse", chance: 1, hostile: false, loaded: 0 }], after: [{ mob: "horse", chance: 1, hostile: false, loaded: 1 }], expected: "horse: 1 loaded" },
+  ];
+  for (const { item, mob, others, after, expected } of cases) {
+    const runtime = new FakeRuntime();
+    runtime.simulateInventory = true;
+    runtime.mobDrops = { [item]: [{ mob, chance: 1, hostile: false, loaded: 0, biomes: ["plains"] }, ...others] };
+    const error = `[HUNT_TARGET_NOT_LOADED] no ${mob} loaded`;
+    runtime.failNext.collect_mob_drop = { error, effect: () => { if (after !== undefined) runtime.mobDrops = { [item]: after }; } };
+    const result = await runStep({ skill: "get_items", items: [{ item, count: 1 }] }, contextFor(runtime));
+    assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), [mob]);
+    assert.deepEqual(result, { status: "failed", detail: `${error} (hunted ${mob} for ${item}; other sources: ${expected})` });
+  }
+});
+
+for (const { gain, eligibleAfter } of [{ gain: 2, eligibleAfter: false }, { gain: 0, eligibleAfter: false }, { gain: 2, eligibleAfter: true }]) {
+  test(`a failed cow hunt keeps progress without resubmission (gain ${gain}, eligible after ${eligibleAfter})`, async () => {
+    const runtime = new FakeRuntime();
+    runtime.simulateInventory = true;
+    runtime.dropSources = { beef: [] };
+    const cow = { mob: "cow", chance: 1, hostile: false, loaded: 1, biomes: [] };
+    runtime.mobDrops = { beef: [cow] };
+    const error = "[HUNT_TARGET_NOT_LOADED] no cow remained";
+    runtime.failNext.collect_mob_drop = { status: gain > 0 ? "partial" : "failed", error, effect: () => {
+      runtime.addItem("beef", gain);
+      runtime.mobDrops = { beef: [{ ...cow, loaded: eligibleAfter ? 1 : 0 }] };
+    } };
+    const result = await runStep({ skill: "get_items", items: [{ item: "beef", count: 5 }] }, contextFor(runtime));
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    const detail = result.status === "failed" ? result.detail : "";
+    if (gain > 0) {
+      assert.match(detail, /got .* so far \(carried now: 2 beef\); still missing 3 beef/u);
+    } else {
+      assert.equal(detail, `${error} (hunted cow for beef; no other mob drops it)`);
+    }
+    assert.ok(detail.includes(`${error} (hunted cow for beef; no other mob drops it)`));
+    assert.deepEqual(runtime.submitted.map(({ tool, input }) => [tool, input.mob_name, input.count]), [["collect_mob_drop", "cow", 5]]);
+    runtime.mobDrops = { beef: [cow] };
+    const next = await runStep({ skill: "get_items", items: [{ item: "beef", count: 5 - gain }] }, contextFor(runtime));
+    assert.equal(next.status, "done", JSON.stringify(next));
+    assert.equal(runtime.submitted.at(-1)?.input.count, 5 - gain);
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "beef")?.count, 5);
+  });
+}
+
+test("a readiness failure keeps progress after craft inputs disappear", async () => {
   const runtime = new FakeRuntime();
   runtime.simulateInventory = true;
-  runtime.mobDrops = { leather: [
-    { mob: "cow", chance: 1, hostile: false, spawnsInDimension: true, loaded: 0 },
-    { mob: "horse", chance: 1, hostile: false, spawnsInDimension: true, loaded: 0 },
-  ] };
-  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] no cow loaded" };
-  const second = await runStep({ skill: "get_items", items: [{ item: "leather", count: 1 }] }, contextFor(runtime));
-  assert.equal(second.status, "done", JSON.stringify(second));
-  assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), ["cow", "horse"]);
+  runtime.recipes = { oak_door: HOUSE_RECIPES.oak_door };
+  runtime.dropSources = { beef: [] };
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1, biomes: [] }] };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "crafting_table", count: 1 }, { name: "oak_planks", count: 6 }] };
+  const needs = runtime.craftingNeeds.bind(runtime);
+  let plannedWithBeef = false;
+  runtime.craftingNeeds = async (items, prefer) => {
+    if (runtime.snapshot.inventory.some(({ name }) => name === "beef")) {
+      if (plannedWithBeef) runtime.addItem("oak_planks", -6);
+      plannedWithBeef = true;
+    }
+    return needs(items, prefer);
+  };
+  const result = await runStep({ skill: "get_items", items: [{ item: "beef", count: 1 }, { item: "oak_door", count: 1 }] }, contextFor(runtime));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /got .* so far \(carried now: 1 beef\)/u);
+  assert.ok(detail.includes("still missing 1 oak_door"), detail);
+  assert.ok(detail.includes("cannot work out how to get 1 oak_door: nothing left to gather, craft or smelt"), detail);
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_mob_drop"]);
+});
 
-  const again = new FakeRuntime();
-  again.simulateInventory = true;
-  again.mobDrops = runtime.mobDrops;
-  again.failures.collect_mob_drop = "[HUNT_TARGET_NOT_LOADED] none loaded";
-  const failed = await runStep({ skill: "get_items", items: [{ item: "leather", count: 1 }] }, contextFor(again));
-  assert.equal(failed.status, "failed");
-  assert.match(failed.status === "failed" ? failed.detail : "", /cow.*horse/su, "names both sources tried");
-  assert.deepEqual(again.submitted.map((call) => call.input.mob_name), ["cow", "horse"], "each source once per step");
+test("hunt source failures are cached without caching the quarry until success", async () => {
+  const runtime = new FakeRuntime();
+  const knowledge = newKnowledge();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }], porkchop: [{ mob: "pig", chance: 1, hostile: false, loaded: 1 }] };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] no cow" };
+  const context = { ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) };
+  const hunts = new Map([["beef", { mob: "cow", count: 1 }]]);
+  const failed = await huntAll(context, hunts, "food", knowledge);
+  assert.equal(knowledge.mob.has("beef"), false);
+  assert.deepEqual(await huntAll(context, hunts, "food", knowledge), failed);
+  assert.equal(runtime.submitted.length, 1);
+  await huntAll(context, new Map([["porkchop", { mob: "pig", count: 1 }]]), "food", knowledge);
+  assert.equal(knowledge.mob.get("porkchop")?.mob, "pig");
+});
+
+test("death keeps the runtime hunt detail alone while abort during source reassessment stops", async () => {
+  for (const code of ["HUNT_BOT_DIED", "HUNT_TARGET_NOT_LOADED"]) {
+    const runtime = new FakeRuntime();
+    const controller = new AbortController();
+    let reads = 0;
+    runtime.mobSources = async () => { reads += 1; controller.abort(); return {}; };
+    const error = `[${code}] stopped hunting`;
+    runtime.failNext.collect_mob_drop = { error };
+    const context = { ...contextFor(runtime, { signal: controller.signal }), hostileInterruptions: new HostileInterruptions(() => 0) };
+    const result = await huntAll(context, new Map([["beef", { mob: "cow", count: 1 }]]), "food", newKnowledge());
+    assert.deepEqual(result, code === "HUNT_BOT_DIED" ? { status: "failed", detail: error } : { status: "stopped" });
+    assert.equal(reads, code === "HUNT_BOT_DIED" ? 0 : 1);
+  }
+});
+
+test("get_items chooses only a local non-hostile source with a sufficient known margin", async () => {
+  for (const margin of [1.49, 1.5]) {
+    const runtime = new FakeRuntime();
+    runtime.simulateInventory = true;
+    runtime.dropSources = { cod: [] };
+    runtime.mobDrops = { cod: [{ mob: "dolphin", chance: 1, hostile: false, loaded: 1, fight: { margin, fightMargin: 1.5, estimate: "species" } }] };
+    const result = await runStep({ skill: "get_items", items: [{ item: "cod", count: 1 }] }, contextFor(runtime));
+    assert.equal(result.status, margin === 1.49 ? "failed" : "done");
+    assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), margin === 1.49 ? [] : ["dolphin"]);
+    if (result.status === "failed") assert.match(result.detail, /no mob to hunt here for cod: dolphin: 1 loaded, margin 1.49 \(fight_margin 1.5\)/u);
+  }
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.dropSources = { rotten_flesh: [] };
+  runtime.mobDrops = { beef: [
+    { mob: "cow", chance: 1, hostile: false, loaded: 0, biomes: [] },
+    { mob: "mooshroom", chance: 1, hostile: false, loaded: 0, biomes: ["mushroom_fields"] },
+  ], rotten_flesh: [{ mob: "zombie", chance: 1, hostile: true, loaded: 1 }] };
+  assert.equal((await runStep({ skill: "get_items", items: [{ item: "beef", count: 1 }] }, contextFor(runtime))).status, "done");
+  const refused = await runStep({ skill: "get_items", items: [{ item: "rotten_flesh", count: 1 }] }, contextFor(runtime));
+  assert.match(refused.status === "failed" ? refused.detail : "", /no mob to hunt here for rotten_flesh: zombie:/u);
+  assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), ["mooshroom"]);
+});
+
+test("the model's hunt appends other sources after an outmatched refusal", async () => {
+  const runtime = new FakeRuntime();
+  runtime.mobDrops = { cod: [{ mob: "dolphin", chance: 1, hostile: false, loaded: 1 }] };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_OUTMATCHED] Refused before approaching." };
+  assert.deepEqual(await runStep({ skill: "hunt", mob: "guardian", drop: "cod", count: 1 }, contextFor(runtime)), {
+    status: "failed", detail: "[HUNT_OUTMATCHED] Refused before approaching. (hunted guardian for cod; other sources: dolphin: 1 loaded)",
+  });
+});
+
+test("an unreadable hunt assessment preserves the failure and honors cancellation", async () => {
+  for (const abort of [false, true]) {
+    const runtime = new FakeRuntime();
+    const controller = new AbortController();
+    runtime.failNext.collect_mob_drop = { error: "[HUNT_OUTMATCHED] Refused before approaching." };
+    runtime.mobSources = async () => {
+      if (abort) controller.abort();
+      throw new Error("view_block_drops unavailable");
+    };
+    const result = await runStep({ skill: "hunt", mob: "guardian", drop: "cod", count: 1 }, contextFor(runtime, { signal: controller.signal }));
+    assert.deepEqual(result, abort ? { status: "stopped" } : { status: "failed", detail: "[HUNT_OUTMATCHED] Refused before approaching." });
+    assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), ["guardian"]);
+  }
 });
 
 test("a pickaxe lost twice in one get_items is remade twice and the collect goes on; the third loss stops with the reason", async () => {

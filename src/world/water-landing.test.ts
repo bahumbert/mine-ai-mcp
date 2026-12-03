@@ -323,7 +323,9 @@ test("water admission rejects partial floors, lava, existing sources and unloade
   assert.equal(waterableLanding(world, cell), true);
   // A waterloggable floor is the fatal case: leaves pass every other check,
   // then absorb the pour instead of holding a source above them.
-  for (const block of [{ stateId: 1, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.5, maxZ: 1 }] }, { stateId: 1, traits: { liquid: "lava" as const } }, { stateId: 1, traits: { damaging: true } }, {stateId: 1, traits: {waterlogged: true}}, {stateId: 1, traits: {waterloggable: true}}, {stateId: 1, traits: {falling: true}}]) {
+  const { bot } = createFakeBot();
+  const redSand = observeMineflayerBlock(blockClass(bot).fromStateId(bot.registry.blocksByName.red_sand!.defaultState, 0));
+  for (const block of [{ stateId: 1, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.5, maxZ: 1 }] }, { stateId: 1, traits: { liquid: "lava" as const } }, { stateId: 1, traits: { damaging: true } }, {stateId: 1, traits: {waterlogged: true}}, {stateId: 1, traits: {waterloggable: true}}, redSand]) {
     world.load({ x: 0, y: 0, z: 0 }, block);
     assert.equal(waterableLanding(world, cell), false);
   }

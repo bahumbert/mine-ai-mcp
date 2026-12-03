@@ -7,8 +7,62 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { sameDimensionSql } from "./bot-data-sql.ts";
 import { McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
+import { stanceErrorKind } from "./combat-policy.ts";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
+
+test("fight history merges paged events with startup rows without losing chat", async () => {
+  const encounter = { response: "fight", outcome: "target_died", threats: [], healthBefore: 20, healthAfter: 18 };
+  const event = (n: number) => ({ type: n === 9 ? "survival_outcome" : "hostile_encounter", observedAt: `2026-01-01T00:00:0${n}Z`, payload: n === 9 ? { kind: "outcome", source: "hostile_reflex", evidence: { outcome: encounter } } : encounter });
+  const message = (text: string, direction: "incoming" | "outgoing" = "incoming") => ({ type: "player_message", payload: { username: "Alex", channel: "chat", direction, message: text, addressed: true } });
+  let page = 0;
+  let failQuery = false;
+  const client: ToolClient = { close: async () => {}, callTool: async (input) => {
+    if (input.name === "query_bot_data" && failQuery) throw new Error("query unavailable");
+    const data = input.name === "read_recent_events"
+      ? { result: page++ === 0 ? { events: [event(1), event(2), event(3), event(4), event(5), message("hi"), message("sent", "outgoing")], remainingEventCount: 1 } : { events: [event(6), event(7), event(8), event(9), message("later"), { type: "hostile_encounter", payload: encounter }, { type: "other", observedAt: "bad", payload: encounter }], remainingEventCount: 0 } }
+      : { result: { status: "succeeded", query: { rows: [...[event(8), event(7), event(6), event(5), event(4), event(3), event(2), event(1)].map((e) => [e.type, e.observedAt, JSON.stringify(e.payload)]), ["hostile_encounter", null, "{}"], ["hostile_encounter", "2026-01-10", "bad json"], ["other", "2026-01-11", "{}"]] } } };
+    return { structuredContent: { response: { format: "json", data } } };
+  } };
+  const runtime = McpBotRuntime.over(client);
+  assert.deepEqual((await runtime.readMessages()).map((entry) => entry.message), ["hi", "later"]);
+  assert.deepEqual(runtime.recentFights().map((fight) => fight.at), [2, 3, 4, 5, 6, 7, 8, 9].map((n) => event(n).observedAt));
+  await runtime.loadFights("Alex");
+  await runtime.loadFights("Alex");
+  assert.deepEqual(runtime.recentFights().map((fight) => fight.at), [2, 3, 4, 5, 6, 7, 8, 9].map((n) => event(n).observedAt));
+  failQuery = true;
+  await assert.rejects(runtime.loadFights("Alex"), /query unavailable/u);
+  assert.deepEqual(runtime.recentFights().map((fight) => fight.at), [2, 3, 4, 5, 6, 7, 8, 9].map((n) => event(n).observedAt));
+});
+
+test("combat policy writes standing changes and reads both revision locations", async () => {
+  let request: Parameters<ToolClient["callTool"]>[0] | undefined;
+  let data: unknown = { result: { status: "succeeded", policy: { revision: "r2" } } };
+  const client: ToolClient = { callTool: async (input) => { request = input; return { structuredContent: { response: { format: "json", data } } }; }, close: async () => {} };
+  const runtime = McpBotRuntime.over(client);
+  assert.deepEqual(await runtime.setCombatPolicy({ critical_health: 12 }, "r1", "stance"), { ok: true, revision: "r2", error: null });
+  assert.deepEqual(request?.arguments, { operation: "set", expected_revision: "r1", changes: { combat: { critical_health: 12 } }, lifetime: { kind: "standing" }, reason: "stance", rationale: "stance", response_format: "json" });
+  data = { result: { status: "failed", error: "Error: [POLICY_SETTLING] wait", policy: { revision: "r3" } }, survivalPolicy: { revision: "old" } };
+  assert.deepEqual(await runtime.setCombatPolicy({}, "r2", "stance"), { ok: false, revision: "r3", error: "Error: [POLICY_SETTLING] wait" });
+  data = { result: { status: "failed", error: "refused" }, survivalPolicy: { revision: "r4" } };
+  assert.equal((await runtime.setCombatPolicy({}, "r2", "stance")).revision, "r4");
+});
+
+test("combat policy classifies transport failures before validation failures", async () => {
+  for (const text of ["[POLICY_REVISION_STALE] read", "[POLICY_SETTLING] wait", "[BODY_RESTARTED]", "[MCP_CALL_FAILED] [RUNTIME_EXITED]", "session not found", "HTTP 404", "fetch failed", "ECONNRESET", "ConnectionClosed", "RequestTimeout", "timed out"]) assert.equal(stanceErrorKind(text), "transient", text);
+  for (const text of ["[MINECRAFT_DISCONNECTED] Connection lost.", "AggregateError: Policy applied, but physical reconciliation failed.", "Error: unexpected failure"]) assert.equal(stanceErrorKind(text), "transient", text);
+  for (const text of ["[MCP_CALL_FAILED] invalid", "[POLICY_UNKNOWN_PATH] invalid", "[POLICY_EMPTY_CHANGE] The set names no fields."]) assert.equal(stanceErrorKind(text), "refused", text);
+  const failed = sessionClient([() => Promise.reject(Object.assign(new Error("opaque"), { code: ErrorCode.RequestTimeout }))]);
+  const outcome = await McpBotRuntime.over(failed).setCombatPolicy({}, "r1", "stance");
+  assert.equal(stanceErrorKind(outcome.error!), "transient");
+  assert.match(outcome.error!, /opaque/u);
+  const validation = McpBotRuntime.over(sessionClient([async () => ({ isError: true, content: [{ type: "text", text: "invalid input" }] })]));
+  assert.equal(stanceErrorKind((await validation.setCombatPolicy({}, "r1", "stance")).error!), "refused");
+  const restarted = McpBotRuntime.over(sessionClient([lost]), async () => sessionClient([]));
+  assert.match((await restarted.setCombatPolicy({}, "r1", "stance")).error!, /\[BODY_RESTARTED\]/u);
+  const unavailable = McpBotRuntime.over(sessionClient([lost]), async () => { throw new Error("unavailable"); });
+  assert.match((await unavailable.setCombatPolicy({}, "r1", "stance")).error!, /404 session not found/u);
+});
 
 test("readSigns parses four lines a side and preserves unknown text", async () => {
   const position = { x: 3, y: 64, z: -2 };
@@ -72,6 +126,17 @@ function dropsClient(sources: readonly Record<string, unknown>[]): ToolClient {
   const data = { result: { drops: { items: [{ item: "wheat", sources, mobs: [] }], blocks: [] } } };
   return { callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} };
 }
+
+test("mobSources preserves every source assessment and accepts older runtime replies", async () => {
+  const sources = [
+    { mob: "mooshroom", chance: 1, hostile: false, loaded: 0, spawnsInDimension: true, spawnData: true, biomes: ["mushroom_fields"], elsewhere: [], explored: { biome: "mushroom_fields", x: 24, z: 8, distance: 9 }, fight: { margin: 1.33, fightMargin: 1.5, estimate: "species" } },
+    { mob: "hoglin", chance: 1, hostile: true, spawnData: true, biomes: [], elsewhere: ["the_nether"], explored: null, fight: { margin: null, fightMargin: 1.5, estimate: "species" } },
+    { mob: "cow", chance: 1, hostile: false },
+  ];
+  const data = { result: { drops: { items: [{ item: "beef", sources: [], mobs: sources }], blocks: [] } } };
+  const client: ToolClient = { callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} };
+  assert.deepEqual(await McpBotRuntime.over(client).mobSources(["beef"]), { beef: sources });
+});
 
 test("drop sources preserve planted seeds, wild sources and replies from an older runtime", async () => {
   for (const { sources, expected } of [
@@ -382,7 +447,7 @@ test("status reads coverExit and the policy's reportOpenSky (plan 2026-11-07-p4-
 
 test("status reads the condition facts", async () => {
   const worn = [{ slot: "head", item: "iron_helmet" }, { slot: "torso", item: null }];
-  const carried = [{ item: "iron_chestplate", count: 2 }];
+  const carried = [{ item: "iron_chestplate", count: 2, slot: "torso" }, { item: "iron_helmet", count: 1 }];
   const light = { sky: 0, block: null, openSkyAbove: 85 };
   const combat = { melee: "iron_sword", bow: "bow", arrows: 12, shield: "shield" };
   const respawn = { kind: "bed", position: { x: 100, y: 64, z: 0 }, distance: null };
@@ -391,12 +456,39 @@ test("status reads the condition facts", async () => {
   assert.deepEqual({ saturation: result.saturation, armourPoints: result.armourPoints, armourToughness: result.armourToughness, burn: result.burn, armour: result.armour, light: result.light, combat: result.combat, respawn: result.respawn }, { saturation: 0.5, armourPoints: 7, armourToughness: 8, burn, armour: { worn, carried }, light, combat, respawn });
 });
 
-test("status retains gear exposure and accepts older combat readouts without it", async () => {
-  const combat = { melee: "iron_sword", bow: null, arrows: 0, shield: "shield" };
-  const current = await McpBotRuntime.over(statusClient({ combat: { ...combat, exposure: 0.53 } })).status();
-  assert.equal(current.combat?.exposure, 0.53);
-  const older = await McpBotRuntime.over(statusClient({ combat })).status();
-  assert.equal(older.combat?.exposure, undefined);
+test("status rejects a non-string carried armour slot", async () => {
+  const client = statusClient({ armourWorn: [], armourCarried: [{ item: "iron_helmet", count: 1, slot: 42 }] });
+  await assert.rejects(McpBotRuntime.over(client).status());
+});
+
+test("status carries gear readouts and rejects malformed entries", async () => {
+  const toolUpgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], tier: "unknown", harvestGain: 12 };
+  assert.deepEqual((await McpBotRuntime.over(statusClient({ toolUpgrade })).status()).toolUpgrade, toolUpgrade);
+  assert.equal("toolUpgrade" in await McpBotRuntime.over(statusClient({})).status(), false);
+  const gearBetter = [{ slot: "torso", item: "iron_chestplate", sourceSlot: 12 }];
+  const gearCraftable = [{ slot: "hand", item: "iron_sword", table: false }];
+  const current = await McpBotRuntime.over(statusClient({ gearBetter, gearCraftable })).status();
+  assert.deepEqual(current.gearBetter, gearBetter);
+  assert.deepEqual(current.gearCraftable, gearCraftable);
+  const old = await McpBotRuntime.over(statusClient({})).status();
+  assert.equal("gearBetter" in old, false);
+  assert.equal("gearCraftable" in old, false);
+  const unknownSlot = [{ ...gearBetter[0], sourceSlot: null }];
+  assert.deepEqual((await McpBotRuntime.over(statusClient({ gearBetter: unknownSlot })).status()).gearBetter, unknownSlot);
+  await assert.rejects(McpBotRuntime.over(statusClient({ gearBetter: [{ ...gearBetter[0], sourceSlot: 12.5 }] })).status());
+  await assert.rejects(McpBotRuntime.over(statusClient({ gearBetter: [{ ...gearBetter[0], sourceSlot: "12" }] })).status());
+  await assert.rejects(McpBotRuntime.over(statusClient({ gearCraftable: [{ ...gearCraftable[0], table: "no" }] })).status());
+});
+
+test("status preserves ranged item names and nullable members alongside exposure", async () => {
+  for (const rangedItems of [{ bow: "bow", arrow: null }, { bow: null, arrow: "arrow" }, { bow: null, arrow: null }, { bow: "bow", arrow: "arrow" }]) {
+    const combat = { melee: null, bow: null, arrows: 0, shield: null, exposure: 0.53, rangedItems };
+    const current = await McpBotRuntime.over(statusClient({ combat })).status();
+    assert.deepEqual(current.combat, combat);
+  }
+  const old = await McpBotRuntime.over(statusClient({ combat: { melee: null, bow: null, arrows: 0, shield: null } })).status();
+  assert.equal(old.combat?.rangedItems, undefined);
+  assert.equal(old.combat?.exposure, undefined);
 });
 
 test("status accepts last wake and world spawn respawn records", async () => {
@@ -447,6 +539,40 @@ test("status reads time of day, sleeping, vehicle and footing; an older status w
 test("status reads the effective critical health (plan 2026-11-15-p4-18-night-reflex-l2 T1)", async () => {
   const policy = { revision: "r4", effective: { navigation: { dig_straight_down: true, scaffold_blocks: [] }, combat: { critical_health: 12 } } };
   assert.equal((await McpBotRuntime.over(statusClient({}, policy)).status()).policy?.criticalHealth, 12);
+});
+
+test("status projects the combat defaults, the standing combat overrides and whether the bot responds (plan 2026-11-08-p4-06d-combat-stance-a1 T1c)", async () => {
+  // Copied from DEFAULT_COMBAT_POLICY (src/survival/policy/combat/contract.ts:85), DEFAULT_NAVIGATION_POLICY (contract.ts:82) and DEFAULT_FOOD_POLICY (contract.ts:47).
+  // scaffold_blocks is [] here: this test does not read it.
+  const combatDefaults = {
+    engagement: "respond_to_threats", hide: "when_recovery_possible", recover: "when_possible", retreat: true, melee: true, bow: true,
+    prefer_ranged: false, shield: true, fight_margin: 1.5, terrain: { dig: true, place: true }, engage_min_health: 12, critical_health: 8,
+    recover_to_health: 18, protected_wait_ticks: 300, quarry_wait_ticks: 600, enderman_wait_ticks: 300, volley_wait_ticks: 100,
+    recovery_timeout_ms: 90_000, evade_timeout_ms: 15_000, evade_safe_range: 36, evade_clear_range: 16, evade_cover_range: 8,
+  };
+  const navigationDefaults = { scaffold_blocks: [], hostile_avoidance_multiplier: 1, bucket_fall_save: true, bucket_drops: true, dig_straight_down: true, report_open_sky: false };
+  const foodDefaults = { raw: { allow: "emergency_only", hunger_at_most: 6, health_below: 10 } };
+  const overrides = [
+    { path: "combat.hide", value: "when_exposed", lifetime: { kind: "standing" }, reason: "stance", since: 1, expiresAt: null },
+    { path: "combat.terrain.dig", value: false, lifetime: { kind: "standing" }, reason: "stance", since: 1, expiresAt: null },
+    { path: "combat.bow", value: false, lifetime: { kind: "encounter", encounter_id: "e1" }, reason: "hunt", since: 2, expiresAt: null },
+    { path: "navigation.dig_straight_down", value: false, lifetime: { kind: "standing" }, reason: "nav", since: 1, expiresAt: null },
+    { path: "combat.engagement", value: "defend_only", lifetime: { kind: "for", duration_ms: 1000 }, reason: "timed", since: 1, expiresAt: 5 },
+    { path: "combat.retreat", value: false, lifetime: { kind: "session" }, reason: "session", since: 1, expiresAt: null },
+    { path: "combat.melee", value: false, lifetime: { kind: "until", condition: { kind: "health_at_least", value: 6 } }, reason: "until", since: 1, expiresAt: null },
+  ];
+  // The hunt's encounter override suppresses the bow in effective; the projection reads the defaults, not effective.
+  const defaults = { navigation: navigationDefaults, combat: combatDefaults, food: foodDefaults };
+  const effective = { navigation: { ...navigationDefaults, dig_straight_down: false }, combat: { ...combatDefaults, bow: false, hide: "when_exposed" }, food: foodDefaults };
+  const policy = { revision: "r5", defaults, effective, overrides, encounter: "e1", response: null, settling: false, lastChange: "x", constraint: null };
+  const status = await McpBotRuntime.over(statusClient({}, policy)).status();
+  assert.deepEqual(status.policy?.combatDefaults, combatDefaults, "defaults, not effective: the hunt's bow false is not read");
+  assert.deepEqual(status.policy?.combatSet, { hide: "when_exposed", "terrain.dig": false }, "standing combat overrides only; terrain.dig stays dotted");
+  assert.equal(status.policy?.responding, false);
+  const responding = await McpBotRuntime.over(statusClient({}, { ...policy, response: { kind: "fight", reason: "zombie", revision: "r5" } })).status();
+  assert.equal(responding.policy?.responding, true);
+  const older = await McpBotRuntime.over(statusClient({}, { revision: "r1", effective: { navigation: { dig_straight_down: true, scaffold_blocks: [] } } })).status();
+  for (const field of ["combatDefaults", "combatSet", "responding"]) assert.equal(field in (older.policy ?? {}), false, field);
 });
 
 test("families parse from the runtime's stacks; a runtime that sends none means empty", async () => {

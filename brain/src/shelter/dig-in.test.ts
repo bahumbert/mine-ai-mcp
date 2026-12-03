@@ -412,10 +412,18 @@ test("a busy walk to the first spot until the deadline ends without another cand
   assert.equal(r.calls("dig").length, 0);
 });
 
-test("minutes expire at night even if dawn never comes", async () => {
+test("night shelter ignores nine scaled minutes and stays inside until dawn", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _timers = clock.install();
   const r = rig({ timings: { minuteMs: 10 } });
-  const result = await digShelterFlow(r.context, { minutes: 2 });
+  let finished = false;
+  const running = digShelterFlow(r.context, { minutes: 9 }).then((result) => { finished = true; return result; });
+  await clock.advance(90);
+  assert.equal(finished, false, "nine minutes cannot end a night shelter");
+  assert.equal(r.runtime.snapshot.position.y, 61);
+  r.dayIn(0);
+  const result = await clock.settle(running, 10);
   assert.equal(result.status, "done", detailOf(result));
+  assert.match(detailOf(result), /minutes ignored.*waits for day/u);
   assert.equal(r.runtime.snapshot.position.y, 64);
 });
 

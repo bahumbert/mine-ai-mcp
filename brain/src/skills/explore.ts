@@ -3,6 +3,7 @@ import minecraftData from "minecraft-data";
 import { COMPASS_HEADINGS, type Step } from "../actions.ts";
 import { MOSTLY_WATER } from "../bot-data-sql.ts";
 import { describeWay, FETCH_RANGE, knownPlaces } from "../gathering/fetch-farther.ts";
+import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { dropSourcesNote, obtainedBy } from "../gathering/how-to-get.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { NEWEST_REGISTRY_VERSION as ENTITY_REGISTRY_VERSION } from "../newest-registry.ts";
@@ -166,6 +167,7 @@ interface ExploreWalk extends ExploreWay {
 interface Walked {
   readonly here: Position;
   readonly stop: string | null;
+  readonly toolsLost: ReturnType<typeof lostTools>;
   readonly found?: FreeBlocks;
   readonly sighted?: { readonly mob: BotSnapshot["mobs"][number]; readonly from: Position };
 }
@@ -208,6 +210,7 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
   const { start, total, boat, creature, block, knownNote } = walk;
   let here = start;
   let stop: string | null = null;
+  const toolsLost: ReturnType<typeof lostTools>[number][] = [];
   let found: FreeBlocks | undefined;
   let sighted: { readonly mob: BotSnapshot["mobs"][number]; readonly from: Position } | undefined;
   for (let walked = 0; walked < total;) {
@@ -223,6 +226,7 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
     // Caves under the ground and trees over it make the column ambiguous: the walk is to the ground nearest her own
     // height (live 2026-10-04: "observed standable feet heights: 70, -19, -47"; live 2026-10-07: the highest was a canopy).
     const outcome = await context.body.act("navigate", { x: target.x, z: target.z, near_y: Math.floor(here.y), range: 4 }, why, { signal: context.signal });
+    toolsLost.push(...lostTools(outcome.result));
     if (context.signal.aborted) return { status: "stopped" };
     const before = here;
     const after = await context.runtime.status();
@@ -250,11 +254,11 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
       }
     }
   }
-  return { here, stop, found, sighted };
+  return { here, stop, found, sighted, toolsLost };
 }
 
 /** What explore tells after its walk: where she ended, the water crossed, what she looked for, and the unseen land left. */
-async function exploreReport(context: SkillContext, step: ExploreStep, looked: { readonly start: Position; readonly creature: string | undefined; readonly block: string | undefined; readonly knownBefore: FreeBlocks | undefined }, { here, stop, found, sighted }: Walked): Promise<SkillResult> {
+async function exploreReport(context: SkillContext, step: ExploreStep, looked: { readonly start: Position; readonly creature: string | undefined; readonly block: string | undefined; readonly knownBefore: FreeBlocks | undefined }, { here, stop, found, sighted, toolsLost }: Walked): Promise<SkillResult> {
   const { start, creature, block, knownBefore } = looked;
   const crossed = await context.runtime.waterAlong(start, here).catch(() => null);
   const parts = [
@@ -270,7 +274,7 @@ async function exploreReport(context: SkillContext, step: ExploreStep, looked: {
       ? `no ${block} seen on the way`
       : blockHint(block, here, known));
   }
-  parts.push(`unseen land from here: ${await unseenWays(context, here)}`);
+  parts.push(...toolsLost.map(lostToolDetail), `unseen land from here: ${await unseenWays(context, here)}`);
   const noLand = /no land within (\d+) blocks/u.exec(stop ?? "");
   if (noLand !== null) openSeaWays(context.runtime).push({ toward: step.toward, from: { x: start.x, z: start.z }, to: { x: here.x, z: here.z }, blocks: Number(noLand[1]) });
   // Done only when the walk went its whole way or found what it was for within reach: a walk that stopped says why,

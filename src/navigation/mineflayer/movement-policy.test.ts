@@ -15,6 +15,8 @@ import { siteBreakRequest } from "../../actions/build-structure/build-structure.
 import { parseBuildStructureRequest } from "../../actions/build-structure/contract.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
 import { rememberSealedPit } from "../../world/sealed-pits.js";
+import { setNavigationPolicyProvider } from "../../survival/state/navigation-policy.js";
+import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
 
 /** Air around the origin: no liquid beside any cell these tests break. */
 const world = flatWorld();
@@ -117,6 +119,12 @@ test("the scaffold is whatever the inventory holds when it is read, and names th
   assert.equal(policy.allowPlacing, true);
 });
 
+test("scaffolding skips falling red sand for the next policy block", () => {
+  const bot = botCarrying({ red_sand: 8, dirt: 8 });
+  setNavigationPolicyProvider(bot, () => ({ ...DEFAULT_NAVIGATION_POLICY, scaffold_blocks: ["red_sand", "dirt"] }));
+  assert.equal(createMovements(bot).scaffold?.itemType, bot.registry.itemsByName.dirt!.id);
+});
+
 test("prices a walking route's terrain damage well above a tie-break", () => {
   // Baritone's `blockBreakAdditionalPenalty` is two, about half a block of
   // sprinting, which only settles ties between equally fast routes. A bot told
@@ -134,6 +142,19 @@ test("prices a walking route's terrain damage well above a tie-break", () => {
   if (breaking.kind !== "penalized") return;
   assert.equal(breaking.cost, TERRAIN_BREAK_PENALTY);
   assert.ok(breaking.cost > HORIZONTAL_TICKS_PER_BLOCK * 4);
+});
+
+test("scaffold protection follows set admissions while arrays remain snapshots", () => {
+  const bot = botCarrying({ netherrack: 32 });
+  const names = new Set<string>();
+  const array: string[] = [];
+  const live = createMovements(bot, { protectedScaffoldNames: names });
+  const snapshot = createMovements(bot, { protectedScaffoldNames: array });
+  assert.notEqual(live.scaffold, null);
+  names.add("netherrack");
+  array.push("netherrack");
+  assert.equal(live.scaffold, null);
+  assert.notEqual(snapshot.scaffold, null);
 });
 
 /**

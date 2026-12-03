@@ -12,7 +12,7 @@ import {
   isWater,
 } from "../world/block-geometry.js";
 import { waterOccupancy } from "../world/water.js";
-import { admitsDive } from "../world/swimming.js";
+import { canOccupyWater } from "./water-admission.js";
 import { type CellRole, ExpansionCells, FEET, HEAD, NO_CELL, policyPenalty } from "./expansion-cells.js";
 import { type GeneratedMovements, MovementCandidates } from "./movement-candidates.js";
 /**
@@ -100,6 +100,7 @@ export interface GeneratedMovement {
 
 /** What is true for every expansion of one search: the world, the policy, the player, and the cells to keep. */
 export interface GenerationContext {
+  readonly startWater?: ReadonlySet<number>;
   readonly world: WorldView;
   readonly policy: MovementPolicy;
   readonly player: PlayerState;
@@ -207,14 +208,6 @@ function prepare(x: number, y: number, z: number, context: MovementGenerationCon
   const cells = context.cells;
   const slot = cells.prepareSlot(x, y, z);
   return cells.prepared(slot, role) ?? evaluateCell(x, y, z, context, role, slot);
-}
-
-function canOccupyWater(context: MovementGenerationContext, x: number, y: number, z: number): boolean {
-  if (!context.policy.allowSwimming) return false;
-  const occupancy = waterOccupancy(context.view.blockAt, x, y, z);
-  if (occupancy === "submerged") return context.policy.dive !== undefined &&
-    admitsDive(context.view.blockAt, { x, y, z }, context.policy.dive);
-  return occupancy !== "unavailable";
 }
 
 /** Whether the cell may be passed as it stands: wading for water, the block's own geometry otherwise. */
@@ -966,6 +959,7 @@ export function createMovementCatalogue(): MovementCatalogue {
         policy: generation.policy,
         player: generation.player,
         protectedFeet: generation.protectedFeet,
+        startWater: generation.startWater,
         routeFeet,
         stepField: generation.stepField,
         scaffold: generation.policy.scaffold,

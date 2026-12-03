@@ -19,25 +19,48 @@ function biomeDimensionName(dimension: string): string {
   return dimension.replace(/^minecraft:/u, "").replace(/^the_/u, "");
 }
 
-const dimensionMobs = new Map<string, ReadonlySet<string>>();
+const biomeCache = new Map<string, readonly string[]>();
+const dimensionCache = new Map<string, readonly string[]>();
 
-/** Every mob some biome of `dimension` spawns, for `version` (cached). */
-function mobsSpawningIn(dimension: string, version: string): ReadonlySet<string> {
+/** Whether a spawn list is shipped for the requested version. */
+export function hasSpawnData(version: string): boolean {
+  return nearestShipped(version, SHIPPED) !== null;
+}
+
+/** Biomes in a dimension whose spawner lists contain the mob. */
+export function spawnBiomesIn(mob: string, dimension: string | undefined, version: string): readonly string[] {
   const data = nearestShipped(version, SHIPPED);
-  if (data === null) return new Set();
-  const key = `${data.version}/${version}/${dimension}`;
-  let mobs = dimensionMobs.get(key);
-  if (mobs === undefined) {
-    const biomeDimensions = minecraftData(version)?.biomesByName ?? {};
-    mobs = new Set(Object.entries(data.biomes)
-      .filter(([biome]) => biomeDimensions[biome]?.dimension === dimension)
-      .flatMap(([, list]) => list));
-    dimensionMobs.set(key, mobs);
-  }
-  return mobs;
+  if (data === null || dimension === undefined) return [];
+  const key = `${version}/${biomeDimensionName(dimension)}/${mob}`;
+  const cached = biomeCache.get(key);
+  if (cached !== undefined) return cached;
+  const biomeDimensions = minecraftData(version)?.biomesByName ?? {};
+  const biomes = Object.entries(data.biomes)
+    .filter(([biome, mobs]) => biomeDimensions[biome]?.dimension === biomeDimensionName(dimension) && mobs.includes(mob))
+    .map(([biome]) => biome).sort();
+  biomeCache.set(key, biomes);
+  return biomes;
+}
+
+/** Game dimension names containing a biome that lists the mob. */
+export function spawnDimensionsOf(mob: string, version: string): readonly string[] {
+  const data = nearestShipped(version, SHIPPED);
+  if (data === null) return [];
+  const key = `${version}/${mob}`;
+  const cached = dimensionCache.get(key);
+  if (cached !== undefined) return cached;
+  const biomeDimensions = minecraftData(version)?.biomesByName ?? {};
+  const dimensions = Object.entries(data.biomes)
+    .filter(([, mobs]) => mobs.includes(mob))
+    .map(([biome]) => biomeDimensions[biome]?.dimension)
+    .filter((dimension): dimension is string => dimension !== undefined)
+    .map((dimension) => dimension === "overworld" ? dimension : `the_${dimension}`);
+  const result = [...new Set(dimensions)].sort();
+  dimensionCache.set(key, result);
+  return result;
 }
 
 /** Whether `mob` spawns naturally in some biome of the bot's `dimension` (`overworld`, `the_nether`, `the_end`); false when there is no data or no dimension. */
 export function spawnsIn(mob: string, dimension: string | undefined, version: string): boolean {
-  return dimension !== undefined && mobsSpawningIn(biomeDimensionName(dimension), version).has(mob);
+  return spawnBiomesIn(mob, dimension, version).length > 0;
 }

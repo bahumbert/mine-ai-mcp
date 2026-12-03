@@ -1,8 +1,12 @@
 // Runs the step the model chose under a no-gain watch, gives the skill what it needs, and keeps what the step did.
 import { describeStep, stepKey, targetItems } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
-import type { ActionTime, ActivityPhase } from "../activities.ts";
+import { OWN_PURPOSE, type ActionTime, type ActivityPhase } from "../activities.ts";
 import type { Body } from "../body.ts";
+import { caringAnswer } from "../caring.ts";
+import { prefersRanged } from "../caring-finders.ts";
+import { resolveCavePolicy } from "../cave-caution.ts";
+import { createCaveEvidence } from "../cave-evidence.ts";
 import { watchDeath } from "../death-watch.ts";
 import type { HouseSize } from "../building/house.ts";
 import { planHouse, styleOrDefault } from "../building/plan.ts";
@@ -29,6 +33,7 @@ const MIN_RECORDED_MS = 5_000;
 
 /** What the step runner reads from the agent it belongs to. `runSignal` is a getter: `Agent.run` replaces the signal at start. */
 interface StepRunnerHost {
+  readonly combatStance?: import("./stance-keeper.ts").StanceKeeper;
   readonly options: AgentOptions;
   readonly body: Body;
   readonly memory: AgentMemory;
@@ -51,6 +56,12 @@ export class StepRunner {
 
   constructor(private readonly host: StepRunnerHost) {}
 
+  /** A status the step reads is recorded under the stance in force (record only: no policy set, no read of its own). */
+  private recordReading(snapshot: BotSnapshot): BotSnapshot {
+    this.host.combatStance?.view(snapshot);
+    return snapshot;
+  }
+
   /** Runs the step the model chose under a no-gain watch, timing it and the runtime actions and phases it went through. */
   async runChosenStep(work: Work, decision: StepDecision, snapshot: BotSnapshot): Promise<StepRun> {
     const { options, body } = this.host;
@@ -58,7 +69,9 @@ export class StepRunner {
     options.log(`step ${work.taken} for ${JSON.stringify(work.objective.text)}: ${label}${decision.thought === "" ? "" : ` (${decision.thought})`}`);
     const controller = new AbortController();
     work.step = controller;
-    work.running = { step: decision.step, controller };
+    let exitRequested = false;
+    const running: NonNullable<Work["running"]> = { step: decision.step, controller, ...(decision.step.skill === "dig_shelter" ? { requestShelterExit: (requested: boolean) => { exitRequested = requested; } } : {}) };
+    work.running = running;
     this.host.journalState(label);
     const started = monotonicNow();
     // The runtime actions the step runs, timed: what a get_items step mostly did is its activity, and its walking is
@@ -69,30 +82,44 @@ export class StepRunner {
     for (const { item } of targetItems(decision.step)) work.wanted.add(item);
     if (decision.step.skill === "collect_block") await this.wantMinedDrops(work, decision.step.block);
     // A death during the model call is not "during this step": the baseline is read now, not taken from the decision.
-    const baseline = await options.runtime.status().then((current) => current.lastDeath, () => snapshot.lastDeath);
-    const death = watchDeath({ baseline, controller, status: () => options.runtime.status(), log: options.log });
-    const gain = watchGain(decision.step, snapshot, controller, { runtime: options.runtime, log: options.log, ...(options.noGain ?? { minutes: NO_GAIN_MINUTES, sampleMs: GAIN_SAMPLE_MS }), onSnapshot: [death.sample, (s) => this.host.memory.notePosition(s.position, s.dimension, monotonicNow()), (s) => this.host.observe?.(s)] });
+    const fresh = await options.runtime.status().then((current) => this.recordReading(current), () => null);
+    const baseline = fresh === null ? snapshot.lastDeath : fresh.lastDeath;
+    const death = watchDeath({ baseline, controller, status: () => options.runtime.status().then((current) => this.recordReading(current)), log: options.log });
+    const gain = watchGain(decision.step, snapshot, controller, { runtime: options.runtime, log: options.log, ...(options.noGain ?? { minutes: NO_GAIN_MINUTES, sampleMs: GAIN_SAMPLE_MS }), onSnapshot: [death.sample, (s) => this.host.memory.notePosition(s.position, s.dimension, monotonicNow()), (s) => this.host.observe?.(s), (s) => this.recordReading(s)] });
     body.onAction = (tool, input, ms, outcome) => {
       gain.alive();
       death.actionEnded(outcome);
       if (tool !== "note_save" && tool !== "note_delete") actions.push({ tool, input, ms, ended: monotonicNow() });
     };
     const phases: ActivityPhase[] = [];
+    const choice = "caves" in decision.step ? decision.step.caves : undefined;
+    const evidence = createCaveEvidence(choice === "accept");
+    let sealed = false;
     let result: SkillResult;
     let after: BotSnapshot | null = null;
-    const context = this.stepContext(work, controller, gain, started, phases);
+    const context = this.stepContext(work, controller, gain, started, phases, choice, (receipt) => {
+      if (!sealed) evidence.record(receipt);
+    });
+    if (decision.step.skill === "dig_shelter") Object.assign(context, {
+      shelterExitRequested: () => exitRequested,
+      shelterBegunByDay: (byDay: boolean) => { running.shelterBegunByDay = byDay; },
+    });
     try {
-      result = await runStep(decision.step, context);
-      after = await options.runtime.status().catch(() => null);
+      const canStart = work.situation?.canStart;
+      if (work.situation !== null) delete work.situation.canStart;
+      result = canStart?.(fresh, true) === false ? { status: "stopped" } : await runStep(decision.step, context);
+      after = await options.runtime.status().then((current) => this.recordReading(current), () => null);
       if (!context.signal.aborted && death.died() === null && result.status !== "stopped" && after !== null
         && after.lastDeath?.observedAt === baseline?.observedAt) {
         await this.checkVisit(context, after);
         // The visit's own awaits (a sign read, a model call, a placement) can change the snapshot: read it again once.
-        after = await options.runtime.status().catch(() => after);
+        after = await options.runtime.status().then((current) => this.recordReading(current), () => after);
       }
     } catch (error) {
       result = { status: "failed", detail: error instanceof Error ? error.message : String(error) };
     } finally {
+      delete running.requestShelterExit;
+      delete running.shelterBegunByDay;
       gain.stop();
       // Cleared only while they are still this step's: a newer step may have replaced them while this one unwound.
       if (work.step === controller) work.step = null;
@@ -100,7 +127,10 @@ export class StepRunner {
       body.onAction = null;
     }
     await death.settled();
-    return { label, result, started, actions, phases, after, stalled: gain.stalled(), died: death.died() };
+    sealed = true;
+    const caves = evidence.snapshot();
+    return { label, result, started, actions, phases, after, stalled: gain.stalled(), died: death.died(),
+      ...(caves !== undefined && { caves: Object.freeze(caves) }) };
   }
 
   /** Claim trouble belongs in the log, never in the result of the chosen step. */
@@ -114,13 +144,17 @@ export class StepRunner {
   }
 
   /** What a skill gets to run `work`'s step: the runtime, the body, what the agent knows and keeps, and the signals it reports back through. */
-  private stepContext(work: Work, controller: AbortController, gain: GainWatch, started: number, phases: ActivityPhase[]): SkillContext {
+  private stepContext(work: Work, controller: AbortController, gain: GainWatch, started: number, phases: ActivityPhase[], choice: "avoid" | "accept" | undefined, onCollectEvidence: (result: unknown) => void): SkillContext {
     const { options, body, memory } = this.host;
     const { persona, runtime } = options;
     const { requester } = work.objective;
     return {
+      combatStance: this.host.combatStance,
       runtime,
       body,
+      cavePolicy: resolveCavePolicy(persona.boldness, choice),
+      accepted: choice === "accept",
+      onCollectEvidence,
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
       requester: requester ?? undefined,
       self: persona.username,
@@ -169,11 +203,18 @@ export class StepRunner {
     const endedAt = new Date().toISOString();
     const ms = Math.round(ended - started);
     const { activity, spans, carried, position, room } = await this.host.facts.activityOf(decision.step, run.actions, snapshot, started, ended, run.phases, run.after);
-    // A house or a farm is what the objective turned out to be for, whatever its label said (the end decides).
+    // A house or farm decides the purpose, except that a caring build stays caring (P4-10 D1).
     const endPurpose = ENDS.get(decision.step.skill);
-    if (endPurpose !== undefined) work.purpose = endPurpose;
+    if (endPurpose !== undefined && !(work.purpose === "caring" && decision.step.skill === "build")) work.purpose = endPurpose;
     const { purpose } = work;
-    for (const span of spans) memory.spent({ activity: span.activity, ...(purpose !== null && { purpose }), ended: endedAt, minutes: span.ms / 60_000 }, span.ms >= MIN_RECORDED_MS);
+    const forCaring = room !== null && (decision.step.skill === "craft_item" || decision.step.skill === "get_items") && caringAnswer(snapshot, room, prefersRanged(snapshot), this.host.memory.places.some((place) => place.own === true), new Set(targetItems(decision.step).map(({ item }) => item)));
+    const times = spans.map((span) => {
+      const spanPurpose = OWN_PURPOSE.has(span.activity) ? span.activity : forCaring ? "caring" : purpose;
+      return { ...span, ...(spanPurpose !== null && { purpose: spanPurpose }) };
+    });
+    for (const span of times) {
+      memory.spent({ activity: span.activity, ...(span.purpose !== undefined && { purpose: span.purpose }), ended: endedAt, minutes: span.ms / 60_000 }, span.ms >= MIN_RECORDED_MS);
+    }
     if (memory.activityNotesDue()) await memory.rotateActivityNotes();
     // A death ended the step: interrupted, not failed (it is not the step's fault, the same step may be sent again at once).
     // Else stopped for gaining nothing (not by an order or a "stop"): it failed, and the model is told how far it got.
@@ -190,7 +231,7 @@ export class StepRunner {
     work.carried.push(carried);
     const restarted = record.outcome === "failed" && record.detail.includes(BODY_RESTARTED);
     if (record.outcome === "failed" && !restarted) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position);
-    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ms, activity, times: spans, purpose });
+    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ms, activity, times, purpose, ...(run.caves !== undefined && { caves: run.caves }) });
     this.host.journalState(null);
     if (work.steps.length > STEP_MEMORY) {
       work.steps.splice(0, work.steps.length - STEP_MEMORY);

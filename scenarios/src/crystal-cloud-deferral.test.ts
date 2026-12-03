@@ -9,6 +9,7 @@ import { clearCrystals, type EndActionCall } from "./ender-dragon.ts";
 import { destroyEndCrystalResultSchema } from "../../src/actions/destroy-end-crystal/contract.ts";
 import { createMinecraftRuntime } from "../../src/runtime/minecraft-runtime.ts";
 import { createMovements } from "../../src/navigation/index.ts";
+import { columnRevision } from "../../src/world/column-changes.ts";
 
 const refusal = '[CRYSTAL_STAIRCASE_INCOMPLETE] 26 cells remain; refused at {"x":-31,"y":63,"z":-22}: no path found after 2 ms compute; visited 132 nodes, generated 162; closest node was -32,63,-27; tried again when the clouds near the build, its cells or the bot\'s feet change. Dragon breath #433 at -27.3, 63.0, -20.4 (radius 7.0) meets the staircase\'s work box. Inspect or clear the blocked way to the named cell, or choose a different approach.';
 /** Retain t00797's action receipt without inventing a bot or native pathfinding answer. */
@@ -33,6 +34,7 @@ function scene(rate: number) {
   cloud();
   const seen: number[] = [], destroyed: number[] = [];
   createMovements(h.bot); // Establish movement-policy.ts's per-bot break cache before measuring call-scoped listeners.
+  columnRevision(h.bot); // Cave observation shares this bot-lifetime cache (2026-12-03 join).
   const added = listenersAddedSince(h.bot);
   const call = (respond: (id: number) => ReturnType<EndActionCall>): EndActionCall => async (_name, input, admit) => {
     admit?.();

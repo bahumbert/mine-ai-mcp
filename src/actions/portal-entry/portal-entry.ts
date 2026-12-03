@@ -11,6 +11,7 @@ import {
 import { scaffoldBlockNames } from "../../navigation/mineflayer/movement-policy.js";
 import { bucketDropTotals } from "../../navigation/mineflayer/water-landing.js";
 import { observeToolTierLoss } from "../../world/tool-loss.js";
+import { hasItemFamily } from "../../world/item-families.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { armSignal, armTimeout, asVec3, elapsedSince, monotonicNow, type Position3 } from "../../utils/index.js";
@@ -32,6 +33,7 @@ import {
   type PortalEntryRequest,
   type PortalEntryResult,
 } from "./contract.js";
+import { isBedBlock } from "../sleep/bed-placement.js";
 import { personalRespawnObservation } from "./respawn-knowledge.js";
 import { portalSupplyWarning, type PortalDestination } from "./portal-policy.js";
 
@@ -80,7 +82,7 @@ function evidence(bot: Bot, request: PortalEntryRequest, start: Position3, start
       consumed: Math.max(0, (scaffoldBefore.get(item) ?? 0) - bot.inventory.count(bot.registry.itemsByName[item]?.id ?? -1, null)),
     })),
     bucketDrops: { count: bucketDropTotals(bot).count - bucketBefore.count, waterRecovered: bucketDropTotals(bot).waterRecovered - bucketBefore.waterRecovered },
-    missingDigTools: (["shovel", "pickaxe", "axe"] as const).filter((tool) => !bot.inventory.items().some((item) => item.name.endsWith(`_${tool}`))),
+    missingDigTools: (["shovel", "pickaxe", "axe"] as const).filter((tool) => !bot.inventory.items().some((item) => hasItemFamily(bot, item.name, tool))),
     digs: digs.facts(),
   };
 }
@@ -92,7 +94,7 @@ export function endRespawnProblem(bot: Bot, request: PortalEntryRequest, destina
     return "[END_PORTAL_RESPAWN_UNKNOWN] No personal respawn bed has been confirmed through this session's sleep action. Mineflayer's spawnPoint is world spawn, not personal bed evidence. Use sleep near a bed, or set allow_distant_respawn: true to override this guard.";
   }
   const loaded = bot.blockAt(asVec3(observed.position));
-  if (loaded && !loaded.name.endsWith("_bed")) {
+  if (loaded && !isBedBlock(bot, loaded.name)) {
     return `[END_PORTAL_RESPAWN_STALE] The bed at the last confirmed personal respawn position now contains ${loaded.name}. Use sleep with an available bed, or set allow_distant_respawn: true to override this guard.`;
   }
   const distance = new Vec3(request.x, request.y, request.z).distanceTo(asVec3(observed.position));

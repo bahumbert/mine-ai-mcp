@@ -7,7 +7,7 @@ import { findLoadedBlockPositions } from "../world/loaded-block-scan.js";
 import { SqlBotData } from "../bot-data/index.js";
 import { ExecutionScope } from "../execution/execution-scope.js";
 import { sourcesOf } from "../world/block-drops.js";
-import { CHUNK_WIDTH, chunkPosition, loadedColumns } from "../world/chunks.js";
+import { CHUNK_WIDTH, chunkPosition, loadedColumns, ownColumnReady } from "../world/chunks.js";
 
 export interface SessionFrontierStatus {
   observedChunks: number;
@@ -97,7 +97,7 @@ const ROUTINE_MATERIALS = new Set([
   "deepslate_diamond_ore",
 ]);
 
-/** How far around the bot loaded blocks count as seen for the crafting planner (run 10: Mira, at the surface). */
+/** How far around the bot (3D, from the floored feet) a loaded block counts as seen for the crafting planner; the scan reaches this far horizontally through the whole column, so `nearest` can be farther (spec 2026-11-28-craft-source-by-distance D1). */
 export const SEEN_RADIUS = 32;
 /** Loaded blocks of one kind counted at most: enough to tell near from none, cheap to ask. */
 export const SEEN_CAP = 64;
@@ -105,50 +105,66 @@ export const SEEN_CAP = 64;
 export const SEEN_TTL_MS = 20_000;
 export const SEEN_MOVED = 8;
 
+export interface SeenSource {
+  readonly count: number;
+  readonly nearest: number | null;
+}
+
 /**
  * How much of an item the explored world has, for the crafting planner's ties: over the blocks it is gathered from,
  * the most of the loaded blocks of that kind within {@link SEEN_RADIUS} of the bot (up to {@link SEEN_CAP}) or the
  * recorded chunks that hold it (the frontier leaves out stone, deepslate and the like, so those count by what is
  * near). Run 10: a stone pickaxe planned cobbled_deepslate at the surface, Mira dug toward it for 18 minutes, with
- * stone underfoot. Each block kind is scanned once per {@link SEEN_TTL_MS}.
+ * stone underfoot. The count uses 3D distance from floored feet. Answers read while the bot's own column has no blocks
+ * are not cached (r51: 37 plans in the 9-11 seconds after respawn named cobbled_deepslate). Each block kind is otherwise scanned once per {@link SEEN_TTL_MS}.
  */
 export function seenInWorld(
   bot: Bot,
   frontier: Pick<SessionFrontier, "chunksWithMaterial">,
   now: () => number = monotonicNow,
-): (item: string) => number {
-  let byBlock = new Map<string, number>();
+): (item: string) => SeenSource {
+  let byBlock = new Map<string, SeenSource>();
   let askedAt = Number.NEGATIVE_INFINITY;
   let askedFrom: Vec3 | null = null;
+  let askedDimension: string | null = null;
   // The planner asks for every wood kind of every recipe, and the brain asks again within seconds: the answers are
   // kept while the bot stays about where it was (run 12: 70 of 86 runtime stalls were this scan, 0.4-0.5 s a call).
   const refresh = (): Vec3 | null => {
     const position = bot.entity?.position ?? null;
     const moved = position !== null && askedFrom !== null && position.distanceTo(askedFrom) > SEEN_MOVED;
-    if (moved || now() - askedAt > SEEN_TTL_MS) {
+    if (moved || bot.game.dimension !== askedDimension || now() - askedAt > SEEN_TTL_MS) {
       byBlock = new Map();
       askedAt = now();
       askedFrom = position?.clone() ?? null;
+      askedDimension = bot.game.dimension;
     }
     return position;
   };
-  const blockSeen = (block: string, position: Vec3 | null): number => {
+  const blockSeen = (block: string, position: Vec3 | null): SeenSource => {
     let seen = byBlock.get(block);
     if (seen === undefined) {
       const definition = bot.registry.blocksByName[block];
       let near = 0;
+      let nearest: number | null = null;
       if (definition !== undefined && position !== null) {
         const stateIds = new Set<number>();
         for (let stateId = definition.minStateId!; stateId <= definition.maxStateId!; stateId += 1) stateIds.add(stateId);
-        near = findLoadedBlockPositions(bot, { center: position, radius: SEEN_RADIUS, stateIds, limit: SEEN_CAP }).length;
+        const positions = findLoadedBlockPositions(bot, { center: position, radius: SEEN_RADIUS, stateIds, limit: SEEN_CAP });
+        const feet = position.floored();
+        near = positions.filter((cell) => cell.distanceTo(feet) <= SEEN_RADIUS).length;
+        if (positions[0]) nearest = positions[0].distanceTo(feet);
       }
-      byBlock.set(block, (seen = Math.max(near, frontier.chunksWithMaterial(block))));
+      const ready = ownColumnReady(bot);
+      seen = { count: Math.max(near, frontier.chunksWithMaterial(block)), nearest };
+      if (ready) byBlock.set(block, seen);
     }
     return seen;
   };
   return (item) => {
     const position = refresh();
-    return Math.max(0, ...sourcesOf(item, bot.version).map(({ block }) => blockSeen(block, position)));
+    const sources = sourcesOf(item, bot.version).map(({ block }) => blockSeen(block, position));
+    const distances = sources.flatMap(({ nearest }) => nearest === null ? [] : [nearest]);
+    return { count: Math.max(0, ...sources.map(({ count }) => count)), nearest: distances.length ? Math.min(...distances) : null };
   };
 }
 

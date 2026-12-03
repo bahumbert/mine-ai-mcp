@@ -21,6 +21,9 @@ const TICK: CommandContext = { where: "tick", cell: LANE.cell, renames: RENAMES 
 /** Files the shift refuses today, each with the reason the scenario gets a server of its own. */
 const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["scenarios/combat/dragon-perch-reentry.yaml", /world\.type/u],
+  // A dropped-item statistic and @a reach every lane: a server of its own.
+  ["scenarios/pathfinder/dig-full-bag-keeps-tool.yaml", /exclusive/u],
+  ["scenarios/pathfinder/dig-full-bag-keeps-tool-slow-server.yaml", /exclusive/u],
   // A server-tick scoreboard paces this target every twenty ticks.
   ["scenarios/combat/pacing-target.yaml", /exclusive/u],
   // Its ten-tick-per-second sibling: the same scoreboard pacing, on a server whose rate it sets itself.
@@ -44,7 +47,10 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["contract/scenarios/rain-and-thunder-state.yaml", /exclusive/u],
   // A contract check that sleeps: the sleeping share and the night skip are the whole server's (a second sleeper, or a `time set` at another's trial, changes them).
   ["contract/scenarios/bed-sleep-and-wake.yaml", /exclusive/u],
+  ["contract/scenarios/bed-wake-at-dawn.yaml", /exclusive/u],
   ["contract/scenarios/bed-refused-monster-near.yaml", /exclusive/u],
+  // A night the server does not skip (playersSleepingPercentage 101, the daylight cycle on, a time set): all three are the whole server's.
+  ["scenarios/sleep/night-not-skipped.yaml", /exclusive/u],
   // A contract check that measures server ticks from the wall clock: another lane's clone would stall the server thread under it.
   ["contract/scenarios/bow-draw-and-release.yaml", /exclusive/u],
   // A contract check that sets the server's tick rate while it runs.
@@ -54,9 +60,13 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   // The hostile-night bed: midnight and the difficulty are the whole server's, and a death reader must not share a server with another lane's mob.
   ["scenarios/combat/zombie-at-night.yaml", /exclusive/u],
   ["scenarios/combat/death-is-read.yaml", /exclusive/u],
+  ["scenarios/combat/stance-survives-death.yaml", /exclusive/u],
+  ["scenarios/combat/prefer-ranged.yaml", /exclusive/u],
   // A bot killed mid-action respawns at the world spawn, which must not be another lane's cell (same bed, `killed-mid-action.ts`).
   ["scenarios/pathfinder/killed-mid-navigate.yaml", /exclusive/u],
   ["scenarios/collect/killed-mid-sand-dig.yaml", /exclusive/u],
+  // A death at the crafting table with keepInventory off: the respawn cell and the gamerule are the whole server's (r52 T4b).
+  ["scenarios/craft/craft-death-cursor.yaml", /exclusive/u],
   // A contract check whose chat assertion is exact: another lane's join and leave lines reach every player.
   ["contract/scenarios/whisper-echo.yaml", /exclusive/u],
   // The arena and its scratch copy pin more than the 256 chunks Minecraft force-loads.

@@ -2,14 +2,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { MindTier } from "./brain-log.ts";
+import type { CombatStanceView } from "./combat-stances.ts";
 import { chatParts, chatSystemPrompt, goalSystemPrompt, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { ACTIVITIES } from "./activities.ts";
+import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
+import { caringHints, caringNeeds } from "./caring.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, narrateParts, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
+import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { SKILL_NAMES } from "./actions.ts";
-import { situationView } from "./agent/situation-options.ts";
+import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 
@@ -59,6 +62,31 @@ test("the worst case of every tier fits its budget with the room still reserved"
   for (const [tier, system, parts] of cases) {
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], PROMPT_BUDGET[tier] - reservedTokens(tier), 3.4);
     assert.equal(fitted.overBudget, false, `${tier}: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
+  }
+});
+
+test("reachable caring combinations fit the goal room with and without a stance", () => {
+  const equipped = { ...snapshotWith([{ name: "stone_sword", count: 1, families: ["sword"] }, { name: "stone_pickaxe", count: 1, families: ["pickaxe"] }, { name: "stone_axe", count: 1, families: ["axe"] }]), foods: [{ name: "meal", count: 4, points: 6, saturation: 1 }] };
+  const armour = { gearBetter: [{ slot: "head" as const, item: "iron_helmet", sourceSlot: 3 }] };
+  const toolUpgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], tier: "same" as const, harvestGain: 12 };
+  const cases = [
+    ["bed upgrade", { ...equipped, toolUpgrade }, true, 1, ["bed", "tool_upgrade"]],
+    ["armour upgrade", { ...equipped, ...armour, toolUpgrade, inventory: [...equipped.inventory, { name: "bed", count: 1, families: ["bed"] }] }, true, 1, ["armour_unworn", "tool_upgrade"]],
+    ["home armour", { ...equipped, ...armour }, false, 1, ["armour_unworn", "home", "bed"]],
+    ["home gear", { ...equipped, gearCraftable: [{ slot: "head" as const, item: "iron_helmet", table: true }] }, false, 2, ["home", "bed", "gear_craftable"]],
+    ["starving home", { ...equipped, food: 5, foods: [] }, false, 1, ["food", "home", "bed"]],
+    ["starving armour", { ...equipped, ...armour, food: 5, foods: [] }, true, 1, ["food", "armour_unworn"]],
+  ] as const;
+  const room = PROMPT_BUDGET.goal - reservedTokens("goal");
+  for (const [name, snapshot, ownHome, weight, expected] of cases) {
+    const needs = caringNeeds({ snapshot, ownHome, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null }, weight);
+    assert.deepEqual(needs.filter((need) => need.shown).map((need) => need.kind), expected, name);
+    for (const stance of [false, true]) {
+      const input = { ...goalWorst(), opportunities: [...caringHints(needs), ...goalWorst().opportunities.slice(3)], ...(stance ? { combatStance: stanceWorst() } : {}) };
+      const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room, 3.4);
+      assert.ok(fitted.estimated <= room, `${name}, stance ${stance}: ${fitted.estimated} > ${room}`);
+      console.log(`${name}, stance ${stance}: ${fitted.estimated}/${room}`);
+    }
   }
 });
 
@@ -167,13 +195,21 @@ test("the hint part keeps pressing lines when it shrinks: level 0 keeps 6 lines 
   const lines = (level: number) => text(level).split("\n").filter((line) => line.startsWith("- "));
   assert.equal(lines(0).length, 6);
   assert.equal(lines(1).length, 4);
-  // Level 2 keeps the 3 pressing lines (hints 1-3), shown in drawnFirst order: farming (hint2) first, then building.
+  // Level 2 keeps all three pressing lines in their original order.
   assert.equal(lines(2).length, 3);
-  assert.ok(lines(2)[0]!.includes("hint2") && lines(2)[1]!.includes("hint1") && lines(2)[2]!.includes("hint3"));
+  assert.ok(lines(2)[0]!.includes("hint1") && lines(2)[1]!.includes("hint2") && lines(2)[2]!.includes("hint3"));
+  for (const level of [0, 1, 2]) assert.ok(lines(level)[0]!.includes("hint1") && lines(level)[1]!.includes("hint2"));
   assert.equal(HINTS.lines, 6);
   // Past 1600 characters a hint goes at level 0 too: 3 lines of 400 characters fit, the fourth does not.
   const long: GoalInput = { ...input, opportunities: hints(6, 0, 400) };
   assert.equal(part(goalParts(long), "hints").render(0).split("\n").filter((line) => line.startsWith("- ")).length, 3);
+});
+
+test("basics follow the draw and are omitted when empty", () => {
+  const parts = goalParts({ ...goalP50(), drawn: ["farming"], basics: ["a weapon", "tools"] });
+  assert.equal(parts.findIndex((entry) => entry.key === "basics"), parts.findIndex((entry) => entry.key === "drawn") + 1);
+  assert.equal(part(parts, "basics").render(0), "Basics you still lack: a weapon, tools.");
+  assert.equal(part(goalParts({ ...goalP50(), basics: [] }), "basics").render(0), "");
 });
 
 test("lately, paused and history have their shrink levels, and the order of every tier names real parts", () => {
@@ -232,10 +268,48 @@ test("hidden reasons stay out of prompts and digging renders without a home", ()
   }
 });
 
+test("a withheld dig's reason is on the options line at both shrink levels, before the stop sentence, and only then", () => {
+  const dug = nightSituation({ noHome: true });
+  const reason = "no ground near here to dig a closed hole in (of 169 columns up to 6 blocks along each axis: 169 water or open walls): go_to another patch of dry, solid ground and dig_shelter there";
+  const withheld = { ...dug, view: withoutShelter(dug.view, reason) };
+  assert.equal(withheld.view.options.some((option) => option.form === SHELTER_FORM), false);
+  assert.equal(withoutShelter(withheld.view, "another reason"), withheld.view, "a view with no dig option comes back as it is, the first reason kept");
+  for (const level of [0, 1]) {
+    const options = situationEventPart(withheld).render(level).split("\n").find((line) => line.startsWith("- What you can do now"))!;
+    assert.ok(options.includes(` Not listed: ${SHELTER_OPTION_LABEL}: ${reason}. Any other answer stops the running step at a safe place first.`), `level ${level}: ${options}`);
+    assert.equal(options.includes(`${SHELTER_OPTION_LABEL}: ${SHELTER_FORM}`), false);
+    assert.doesNotMatch(situationEventPart(dug).render(level), /Not listed/u);
+  }
+  assert.ok(withheld.view.hidden.includes(`${SHELTER_OPTION_LABEL}: ${reason}`));
+});
+
 test("worst situation keeps all four options for the budget ledger", () => {
   const options = situationWorst().view.options;
   assert.equal(options[0]?.form, '{"done":"carry on"}');
   assert.deepEqual(options.slice(1).map((o) => o.label), ["go home", "dig an emergency shelter here", "go back for your things"]);
+});
+
+test("the worst respawn menu keeps the fight reflex option with its stance and fights", () => {
+  const view: CombatStanceView = {
+    name: "defend_and_run",
+    inForce: false,
+    refused: "the health rule: recover_to_health below engage_min_health",
+    configured: { engagement: "defend_only", engage_min_health: 16, critical_health: 12, prefer_ranged: true },
+    fights: "last 8 fights: zombie won, skeleton lost",
+  };
+  const options = situationWorst(view).view.options;
+  assert.equal(options.length, 5);
+  assert.equal(options[4]?.form, '{"skill":"combat_stance","stance":"<name>"}');
+  assert.ok(options[4]?.label.startsWith("change how your fight reflex acts (now defend_and_run, refused: the health rule"));
+  assert.ok(options[4]?.label.includes("zombie won, skeleton lost)"));
+});
+
+test("the stance of the input reaches the condition line of work, goal and chat prompts", () => {
+  const view: CombatStanceView = { name: "defend_and_run", inForce: true, refused: null, configured: { engagement: "defend_only" }, fights: null };
+  for (const parts of [workParts({ ...workP50(), combatStance: view }), goalParts({ ...goalP50(), combatStance: view }), chatParts({ ...chatP50(), combatStance: view }, true)]) {
+    assert.match(part(parts, "condition").render(0), /combat stance defend_and_run: fights only what attacks it;/u);
+  }
+  assert.doesNotMatch(part(workParts(workP50()), "condition").render(0), /combat stance/u);
 });
 
 test("the situation part lists facts, weigh, then options in order", () => {
@@ -243,7 +317,7 @@ test("the situation part lists facts, weigh, then options in order", () => {
   assert.equal(text, [
     '- Event: Night has just fallen (day comes in 2.0 min). Running now: get_items for "gather the iron".',
     '- Facts: your home "Hillcrest" is 3 blocks away (door at 3 64 0)',
-    "- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; your own goal",
+    "- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal",
     '- What you can do now (your choice): carry on with "gather the iron": {"done":"carry on"}; go home: {"skill":"go_to","x":3,"y":64,"z":0}; sleep: {"skill":"sleep"}. Any other answer stops the running step at a safe place first.',
   ].join("\n"));
 });
@@ -277,7 +351,7 @@ test("level 1 drops the facts and keeps the weigh line and every form", () => {
   const situation = nightSituation();
   const text = situationEventPart(situation).render(1);
   assert.doesNotMatch(text, /- Facts: /u);
-  assert.ok(text.includes("\n- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; your own goal\n- What you can do now"));
+  assert.ok(text.includes("\n- Weigh: boldness steady (cautious, steady or bold); gear: armour 0 points, bare hands; health 20/20; food 20/20, no food carried; your own goal\n- What you can do now"));
   for (const option of situation.view.options) assert.ok(text.includes(`${option.label}: ${option.form}`), option.label);
 });
 

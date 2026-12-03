@@ -1,7 +1,9 @@
-// House claims through the step runner's persona-bound model callback.
+// Persona-bound step context and the evidence sealed for each journal entry.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import { collectBlockResultSchema, type CollectCaves } from "#src/actions/collect-block/contract.ts";
+import type { Step } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { TillFacts } from "../farming/site.ts";
 import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
@@ -9,7 +11,8 @@ import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
 import { StepRunner } from "./step-runner.ts";
-import { newWork } from "./work.ts";
+import { stepRunnerFor } from "./agent-fixtures.test.ts";
+import { newWork, type StepDecision } from "./work.ts";
 
 for (const throws of [false, true]) test(`a house claim uses the persona's sign model${throws ? "; its failure keeps the owner line" : ""}`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
@@ -47,3 +50,156 @@ for (const throws of [false, true]) test(`a house claim uses the persona's sign 
   assert.equal(work.step, null);
   assert.equal(body.onAction, null);
 });
+
+const caveRun = { mode: "inherited", boldness: "steady", exposure: 1, effectiveCaution: 1,
+  weighed: true, notWeighed: null, brokeCave: 1, brokeOpen: 0, brokeUnknown: 0, openInReach: true,
+  caveInReach: true, passedOverCave: 0, passedOverNearest: null } satisfies CollectCaves["runs"][number];
+
+/** Synthetic receipts exercise the journal math, not runtime gear measurement (4d1). */
+function caveResult(runs: CollectCaves["runs"], partial = false) {
+  return collectBlockResultSchema.parse({ status: partial ? "partial" : "succeeded",
+    ...(partial && { error: "[COLLECTION_INCOMPLETE] Stopped after an observed gain." }),
+    collected: { requested: 2, gained: 1, gainedByItem: { oak_log: 1 }, blocksBroken: 1, brokenAt: [],
+      caves: { ...caveRun, sameNeed: null, runs } } });
+}
+
+function decision(step: Step): StepDecision { return { kind: "step", thought: "", step }; }
+
+for (const skill of ["collect_block", "get_items"] as const) {
+  for (const boldness of ["cautious", "steady", "bold"] as const) {
+    test(`${skill} inherits actual ${boldness} boldness again after step-only cave overrides`, async () => {
+      const clock = createFakeClock({ mode: "mocked" });
+      using _timers = clock.install();
+      const runtime = new FakeRuntime();
+      runtime.simulateInventory = true;
+      const { runner } = stepRunnerFor(runtime, { boldness });
+      const work = newWork({ text: "gather wood", requester: null, purpose: null });
+      for (const caves of [undefined, "avoid", "accept", undefined] as const) {
+        if (skill === "collect_block" && caves === "accept") runtime.succeedNext.collect_block = {
+          result: caveResult([{ ...caveRun, mode: "numeric", boldness: undefined, caution: 0,
+            effectiveCaution: 0, openInReach: false }]), effect: () => runtime.addItem("oak_log", 1),
+        };
+        const step: Step = skill === "collect_block" ? { skill, block: "oak_log", count: 1, caves }
+          : { skill, items: [{ item: "oak_log", count: 1 }], caves };
+        const run = await clock.settle(runner.runChosenStep(work, decision(step), await runtime.status()), 1_000);
+        assert.equal(run.result.status, "done");
+        if (skill === "collect_block" && caves === "accept") {
+          assert.equal(run.caves?.accepted, true);
+          assert.equal(run.caves.byChoice, 1);
+          assert.equal(run.caves.forced, 0);
+          assert.equal(run.caves.expectedSum, 1);
+        }
+      }
+      assert.deepEqual(runtime.submitted.filter(({ tool }) => tool === "collect_block").map(({ input }) =>
+        [input.cave_boldness, input.cave_caution]), [[boldness, undefined], [undefined, 1], [undefined, 0], [boldness, undefined]]);
+      assert.equal(clock.pendingGlobalTimers(), 0);
+    });
+  }
+
+  test(`${skill} journals interrupted receipts with their own weights; the next step starts empty`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const runtime = new FakeRuntime();
+    const { runner, events, body } = stepRunnerFor(runtime);
+    const work = newWork({ text: "gather wood", requester: null, purpose: null });
+    const chosen = decision(skill === "collect_block" ? { skill, block: "oak_log", count: 2 }
+      : { skill, items: [{ item: "oak_log", count: 2 }] });
+    const result = caveResult([caveRun, { ...caveRun, exposure: 0.52, effectiveCaution: 0.68,
+      brokeCave: 0, brokeOpen: 1, passedOverCave: 1 }], true);
+    runtime.failNext.collect_block = { status: "partial", error: result.status === "partial" ? result.error : "",
+      result, effect: () => work.step!.abort() };
+    const before = await runtime.status();
+    const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+    assert.equal(run.result.status, "stopped");
+    assert.ok(run.caves, "interrupted receipt survives the step abort");
+    assert.deepEqual([run.caves.byChoice, run.caves.avoided, run.caves.expectedCount], [1, 1, 2]);
+    assert.ok(Math.abs(run.caves.expectedSum - 0.32) < 1e-10);
+    assert.equal(Object.isFrozen(run.caves), true);
+    await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+    const journal = events.find((event) => event.kind === "step");
+    assert.ok(journal?.kind === "step");
+    assert.equal(journal.outcome, "interrupted");
+    assert.equal(journal.caves, run.caves);
+    const next = decision({ skill: "collect_block", block: "oak_log", count: 1 });
+    const fresh = await clock.settle(runner.runChosenStep(work, next, before), 1_000);
+    assert.equal(fresh.result.status, "done");
+    assert.equal(Object.hasOwn(fresh, "caves"), false);
+    await clock.settle(runner.recordStep(work, next, fresh, before), 1_000);
+    assert.equal(Object.hasOwn(events.filter((event) => event.kind === "step")[1]!, "caves"), false);
+    assert.equal(body.onAction, null);
+    assert.equal(work.running, null);
+    await clock.advance(301_000);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+    assert.equal(events.filter((event) => event.kind === "step").length, 2);
+  });
+}
+
+test("nested collect calls accumulate separate receipts before the journal handoff", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  const { runner } = stepRunnerFor(runtime);
+  const work = newWork({ text: "gather wood", requester: null, purpose: null });
+  runtime.succeedNext.collect_block = { result: caveResult([caveRun]), effect: () => {
+    runtime.addItem("oak_log", 1);
+    runtime.succeedNext.collect_block = { result: caveResult([{ ...caveRun, exposure: 0.52, effectiveCaution: 0.68 }]),
+      effect: () => runtime.addItem("birch_log", 1) };
+  } };
+  const chosen = decision({ skill: "get_items", items: [{ item: "oak_log", count: 1 }, { item: "birch_log", count: 1 }] });
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  assert.equal(run.result.status, "done");
+  assert.equal(run.caves?.expectedCount, 2);
+  assert.equal(run.caves.byChoice, 2);
+  assert.ok(Math.abs(run.caves.expectedSum - 0.32) < 1e-10);
+});
+
+test("a sealed callback cannot change its journal or contaminate a following step", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { runner, events } = stepRunnerFor(runtime);
+  const work = newWork({ text: "gather wood", requester: null, purpose: null });
+  // Retain the callback given to the real skill, to model a retired caller delivering late.
+  const stepContext = runner["stepContext"].bind(runner);
+  let late: ((result: unknown) => void) | undefined;
+  runner["stepContext"] = (...args) => {
+    const context = stepContext(...args);
+    late ??= context.onCollectEvidence;
+    return context;
+  };
+  runtime.succeedNext.collect_block = { result: caveResult([caveRun]) };
+  const chosen = decision({ skill: "collect_block", block: "oak_log", count: 1 });
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  assert.ok(late, "the real skill received an evidence callback");
+  const saved = structuredClone(run.caves);
+  late(caveResult([caveRun]));
+  await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+  runtime.succeedEffects.collect_block = () => late!(caveResult([caveRun]));
+  const fresh = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  assert.deepEqual(run.caves, saved);
+  assert.deepEqual(events.find((event) => event.kind === "step")?.caves, saved);
+  assert.equal(Object.hasOwn(fresh, "caves"), false);
+});
+
+for (const missing of ["cancelled", "connection"] as const) {
+  test(`a ${missing} collect without receipts stays unobserved in the journal`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const runtime = new FakeRuntime();
+    const { runner, events } = stepRunnerFor(runtime);
+    const work = newWork({ text: "gather wood", requester: null, purpose: null });
+    if (missing === "cancelled") runtime.failNext.collect_block = { error: "cancelled without a receipt", effect: () => work.step!.abort() };
+    if (missing === "connection") runtime.throwNext.collect_block = "connection lost";
+    const chosen = decision({ skill: "collect_block", block: "oak_log", count: 1 });
+    const before = await runtime.status();
+    const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+    assert.equal(run.result.status, missing === "cancelled" ? "stopped" : "failed");
+    assert.equal(Object.hasOwn(run, "caves"), false);
+    await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+    assert.equal(Object.hasOwn(events.find((event) => event.kind === "step")!, "caves"), false);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}

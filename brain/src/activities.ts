@@ -9,7 +9,7 @@ import type { ForegroundTool } from "./runtime-client.ts";
  */
 export const ACTIVITIES = [
   "building", "terraforming", "farming", "mining", "woodcutting", "digging", "foraging", "hunting", "mob_combat", "pvp",
-  "exploring", "following", "travelling", "crafting", "cooking", "storing", "trading", "guarding",
+  "exploring", "following", "travelling", "crafting", "cooking", "storing", "trading", "guarding", "caring", "sheltering",
 ] as const;
 export type Activity = (typeof ACTIVITIES)[number];
 
@@ -17,7 +17,10 @@ export type Activity = (typeof ACTIVITIES)[number];
  * Getting to where the work is (spec 2026-10-04-activity-time-travel-terraforming): counted and shown like the others,
  * but nobody loves or hates it, so no preference names it.
  */
-export const NEUTRAL_ACTIVITIES: ReadonlySet<Activity> = new Set(["travelling"]);
+export const NEUTRAL_ACTIVITIES: ReadonlySet<Activity> = new Set(["travelling", "sheltering"]);
+
+/** A span of one of these is for itself whatever its objective: spec P4-10 a2. */
+export const OWN_PURPOSE: ReadonlySet<Activity> = new Set(["caring", "sheltering"]);
 
 const WORDS: Readonly<Partial<Record<Activity, string>>> = {
   mob_combat: "fighting monsters",
@@ -99,7 +102,7 @@ function actionActivity(action: ActionTime, facts: ActivityFacts): Activity | nu
 /**
  * The activity of one finished step: by its skill, and for `get_items` by the work it spent most time on (the runtime
  * actions its body ran, `actions`), since fetching a house's materials is mostly chopping or mining. Errands (giving,
- * dropping, eating, protecting an area) are none.
+ * dropping, protecting an area) are none.
  */
 export function activityOf(step: Step, actions: readonly ActionTime[], facts: ActivityFacts): Activity | null {
   switch (step.skill) {
@@ -124,12 +127,13 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
       if (longest !== undefined) return longest[0];
       return step.items.some(({ item }) => facts.foods.has(item)) ? "cooking" : "crafting";
     }
-    case "give_item":
-    case "drop_item":
     case "eat":
-    case "equip":
+    case "equip": return "caring";
     case "sleep":
-    case "dig_shelter":
+    case "dig_shelter": return "sheltering";
+    case "give_item":
+    case "combat_stance":
+    case "drop_item":
     case "protect_area":
     case "release_area": return null;
   }
@@ -154,10 +158,11 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   get_items: ["woodcutting", "mining", "digging", "foraging", "crafting", "cooking"],
   give_item: [],
   drop_item: [],
-  eat: [],
-  equip: [],
-  sleep: [],
-  dig_shelter: [],
+  eat: ["caring"],
+  equip: ["caring"],
+  sleep: ["sheltering"],
+  dig_shelter: ["sheltering"],
+  combat_stance: [],
   protect_area: [],
   release_area: [],
 };

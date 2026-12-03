@@ -4,13 +4,15 @@ import test from "node:test";
 import type { SkillName } from "../actions.ts";
 import { SKILL_NAMES } from "../actions.ts";
 import { nearestOwnHome } from "../condition.ts";
+import type { CombatStanceView } from "../combat-stances.ts";
 import type { LastDeath } from "../last-death.ts";
 import type { Objective, KnownPlace } from "../mind.ts";
 import type { Boldness } from "../persona.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import { gearFact, homeCloseBlocks, situationView } from "./situation-options.ts";
+import { foodFact, gearFact, healthFact, homeCloseBlocks, situationView } from "./situation-options.ts";
 import type { SituationInfo } from "./situations.ts";
+import type { CautionDraw } from "../../../src/world/risk-score.ts";
 
 const snapshot = (facts: Partial<BotSnapshot> = {}): BotSnapshot => ({
   ...snapshotWith([]),
@@ -34,6 +36,7 @@ const bed = [{ name: "white_bed", count: 1, families: ["bed"] }];
 const bedRespawn = { kind: "bed" as const, position: { x: 3, y: 64, z: 0 }, distance: 3 };
 
 interface Input {
+  readonly caution?: CautionDraw & { readonly boldness: Boldness; readonly exposure: number | null };
   readonly info?: SituationInfo;
   readonly snapshot?: BotSnapshot;
   readonly places?: readonly KnownPlace[];
@@ -45,6 +48,8 @@ interface Input {
   readonly deaths?: { readonly total: number; readonly atNight: number };
   readonly night?: boolean;
   readonly timeOfDay?: number | null;
+  readonly combatStance?: CombatStanceView;
+  readonly sheltering?: boolean;
 }
 function view(input: Input = {}) {
   const now = input.snapshot ?? snapshot();
@@ -53,45 +58,54 @@ function view(input: Input = {}) {
     pushed: input.pushed ?? false, skills: input.skills ?? SKILL_NAMES, boldness: input.boldness ?? "steady",
     ordinary: input.ordinary ?? null, deaths: input.deaths ?? { total: 0, atNight: 0 }, night: input.night ?? true,
     timeOfDay: input.timeOfDay === undefined ? (now.clock?.timeOfDay ?? null) : input.timeOfDay,
+    ...(input.combatStance === undefined ? {} : { combatStance: input.combatStance }),
+    ...(input.caution === undefined ? {} : { caution: input.caution }),
+    ...(input.sheltering === undefined ? {} : { sheltering: input.sheltering }),
   });
 }
 const option = (v: ReturnType<typeof view>, label: string) => v.options.find((entry) => entry.label === label);
 const hasOption = (v: ReturnType<typeof view>, label: string): boolean => option(v, label) !== undefined;
 const fact = (v: ReturnType<typeof view>, text: string): boolean => v.facts.includes(text);
 
-test("night menu filters home and digging at the distance and gear bounds", () => {
-  const geared = (exposure: number) => snapshot({ combat: { melee: null, bow: null, arrows: 0, shield: null, exposure } });
-  for (const x of [92.4]) {
-    const v = view({ places: [house("Home", x)], boldness: "cautious", snapshot: geared(1) });
-    assert.deepEqual(v.options.map((o) => o.label), ["go back to your own goals", "go home"]);
-    assert.deepEqual(v.hidden, ["dig an emergency shelter here: home 92 blocks away (close: 92.4 or less)"]);
-  }
-  const far = view({ places: [house("Home", 92.5)], boldness: "cautious", snapshot: geared(1) });
-  assert.deepEqual(far.options.map((o) => o.label), ["go back to your own goals", "dig an emergency shelter here"]);
-  assert.deepEqual(far.hidden, ["go home: home 93 blocks away (over 92.4) and boldness cautious (bold needed)"]);
-  for (const [boldness, exposure, shown] of [["steady", 0.4, false], ["steady", 0.41, true], ["bold", 0.6, false], ["bold", 0.61, true], ["cautious", 0.15, true]] as const) {
-    assert.equal(hasOption(view({ boldness, snapshot: geared(exposure) }), "dig an emergency shelter here"), shown);
+test("night draw evidence controls far-home and dig offers across all reference rows", () => {
+  const rows = [
+    [1, .76, .72, .68], [.98, .752727273, .698181818, .629090909],
+    [.89, .72, .60, .40], [.84, .64, .40, .16], [.62, .53, .29, .0775],
+    [.52, .48, .24, .04], [.24, .12, .04, 0], [.19, 0, 0, 0],
+  ] as const;
+  for (const [exposure, ...chances] of rows) for (const [index, boldness] of (["cautious", "steady", "bold"] as const).entries()) for (const draw of [0, .999999]) {
+    const chance = chances[index]!;
+    const caution = { curveVersion: "overworld-v1", danger: 1, factor: .8, chance, draw, playSafe: draw < chance, boldness, exposure } as const;
+    for (const home of [0, 25, 400]) {
+      const v = view({ caution, boldness, snapshot: snapshot({ combat: { melee: null, bow: null, arrows: 0, shield: null, exposure } }), places: home === 0 ? [] : [house("Home", home)] });
+      assert.equal(hasOption(v, "go home"), home === 25 || home === 400 && draw < chance, `${boldness}/${exposure}/${draw}/${home}`);
+      assert.equal(hasOption(v, "dig an emergency shelter here"), home !== 25 && draw < chance);
+      assert.equal(v.caution, caution, "pure view retains authoritative evidence unchanged");
+    }
   }
 });
 
-test("night menu and hidden reasons across boldness, gear and home", () => {
-  // [boldness, exposure, dig shown at home 400, dig reason when hidden, the close limit of the row's night score]
-  const rows = [
-    ["cautious", 1, true, "", "92.4"], ["cautious", 0.53, true, "", "106.9"], ["cautious", 0.24, true, "", "115.8"],
-    ["steady", 1, true, "", "92.4"], ["steady", 0.53, true, "", "121.4"], ["steady", 0.24, false, "boldness steady x gear 0.76 = 1.52", "139.2"],
-    ["bold", 1, true, "", "92.4"], ["bold", 0.53, false, "boldness bold x gear 0.47 = 1.41", "135.8"], ["bold", 0.24, false, "boldness bold x gear 0.76 = 2.28", "162.6"],
-  ] as const;
-  for (const [boldness, exposure, dig, score, limit] of rows) for (const home of [0, 25, 400]) {
-    const v = view({ boldness, snapshot: snapshot({ combat: { melee: null, bow: null, arrows: 0, shield: null, exposure } }), places: home === 0 ? [] : [house("Home", home)] });
-    const labels = ["go back to your own goals"];
-    const hidden: string[] = [];
-    if (home === 25 || (home === 400 && boldness === "bold")) labels.push("go home");
-    if (home === 400 && boldness !== "bold") hidden.push(`go home: home 400 blocks away (over ${limit}) and boldness ${boldness} (bold needed)`);
-    if (home === 25) hidden.push(`dig an emergency shelter here: home 25 blocks away (close: ${limit} or less)`);
-    else if (dig) labels.push("dig an emergency shelter here");
-    else hidden.push(`dig an emergency shelter here: ${score} (1.2 or more)`);
-    assert.deepEqual(v.options.map((o) => o.label), labels, `${boldness}/${exposure}/${home}`);
-    assert.deepEqual(v.hidden, hidden, `${boldness}/${exposure}/${home}`);
+test("the rounded 107.2-block close-home boundary overrides either draw", () => {
+  for (const draw of [0, .999999]) for (const x of [106.99, 107.2, 107.49, 107.5]) {
+    const caution = { curveVersion: "overworld-v1", danger: 1, factor: .8, chance: .48, draw, playSafe: draw < .48, boldness: "cautious", exposure: .52 } as const;
+    const v = view({ caution, boldness: "cautious", snapshot: snapshot({ combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: .52 } }), places: [house("Home", x)] });
+    assert.equal(hasOption(v, "go home"), x < 107.5 || draw === 0);
+    assert.equal(hasOption(v, "dig an emergency shelter here"), x >= 107.5 && draw === 0);
+  }
+});
+
+test("draw-off cannot hide sleep or respawn choices, and unusable homes do not suppress digging", () => {
+  for (const playSafe of [false, true]) {
+    const caution = { curveVersion: "overworld-v1", danger: 1, factor: .8, chance: .12, draw: playSafe ? .1 : .8, playSafe, boldness: "cautious", exposure: .24 } as const;
+    for (const info of [nightInfo, { ...nightInfo, kind: "bedtime" as const }, respawnInfo]) {
+      const v = view({ caution, info, places: [house("Home", 400)], snapshot: snapshot({ inventory: bed }) });
+      assert.equal(hasOption(v, "sleep"), true);
+      if (info.kind === "respawn") assert.equal(hasOption(v, "dig an emergency shelter here"), true);
+      assert.equal(hasOption(view({ caution, info }), "sleep"), false);
+    }
+    const noGo = view({ caution, skills: ["dig_shelter"], places: [house("Home", 25)] });
+    const otherDimension = view({ caution, snapshot: snapshot({ dimension: "the_nether" }), places: [house("Home", 25)] });
+    for (const v of [noGo, otherDimension]) { assert.equal(hasOption(v, "go home"), false); assert.equal(hasOption(v, "dig an emergency shelter here"), playSafe); assert.equal(v.home, null); }
   }
 });
 
@@ -110,16 +124,19 @@ test("a home exactly at the close limit is close, one block more is far", () => 
   assert.deepEqual(atLimit.options.map((o) => o.label), ["go back to your own goals", "go home"]);
   assert.deepEqual(atLimit.hidden, ["dig an emergency shelter here: home 114 blocks away (close: 114 or less)"]);
   const pastLimit = view({ places: [house("Home", 115)], boldness: "cautious", snapshot: cautiousGear(0.3) });
-  assert.deepEqual(pastLimit.options.map((o) => o.label), ["go back to your own goals", "dig an emergency shelter here"]);
-  assert.deepEqual(pastLimit.hidden, ["go home: home 115 blocks away (over 114) and boldness cautious (bold needed)"]);
+  assert.deepEqual(pastLimit.options.map((o) => o.label), ["go back to your own goals", "go home", "dig an emergency shelter here"]);
+  assert.deepEqual(pastLimit.hidden, []);
+  assert.equal(pastLimit.caution, undefined, "external legacy fixture has no risk evidence");
+  assert.deepEqual(view({ places: [house("Home", 114.4)], boldness: "cautious", snapshot: cautiousGear(0.3) }).home, { distance: 114, closeLimit: 114, class: "close" });
+  assert.deepEqual(view({ places: [house("Home", 114.5)], boldness: "cautious", snapshot: cautiousGear(0.3) }).home, { distance: 115, closeLimit: 114, class: "far" });
 });
 
 test("a home 150 blocks away is close only for a bold bot with gear, so only it loses its dug shelter", () => {
   const geared = (exposure: number) => snapshot({ combat: { melee: null, bow: null, arrows: 0, shield: null, exposure } });
   // [boldness, exposure, offered labels, hidden reasons]: the 150-block home is close only at the bold score 2.28 (limit 162.6).
   const cases = [
-    ["cautious", 1, ["go back to your own goals", "dig an emergency shelter here"], ["go home: home 150 blocks away (over 92.4) and boldness cautious (bold needed)"]],
-    ["steady", 0.53, ["go back to your own goals", "dig an emergency shelter here"], ["go home: home 150 blocks away (over 121.4) and boldness steady (bold needed)"]],
+    ["cautious", 1, ["go back to your own goals", "go home", "dig an emergency shelter here"], []],
+    ["steady", 0.53, ["go back to your own goals", "go home", "dig an emergency shelter here"], []],
     ["bold", 0.24, ["go back to your own goals", "go home"], ["dig an emergency shelter here: home 150 blocks away (close: 162.6 or less)"]],
   ] as const;
   for (const [boldness, exposure, labels, hidden] of cases) {
@@ -147,8 +164,8 @@ test("unavailable home and non-night events retain their choices", () => {
 test("night respawn retains recovery and close home retains sleep", () => {
   const geared = snapshot({ lastDeath: death(), combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: 0.24 } });
   const respawn = view({ info: respawnInfo, boldness: "bold", snapshot: geared, places: [house("Home", 400)] });
-  assert.deepEqual(respawn.options.map((o) => o.label), ["go back to your own goals", "go home", "go back for your things"]);
-  assert.deepEqual(respawn.hidden, ["dig an emergency shelter here: boldness bold x gear 0.76 = 2.28 (1.2 or more)"]);
+  assert.deepEqual(respawn.options.map((o) => o.label), ["go back to your own goals", "go home", "dig an emergency shelter here", "go back for your things"]);
+  assert.deepEqual(respawn.hidden, []);
   const sleep = view({ boldness: "bold", snapshot: { ...geared, inventory: bed }, places: [house("Home", 25)] });
   assert.deepEqual(sleep.options.map((o) => o.label), ["go back to your own goals", "go home", "sleep"]);
 });
@@ -156,13 +173,13 @@ test("night respawn retains recovery and close home retains sleep", () => {
 test("nothing set aside: go back to your own goals, and weighed as no work", () => {
   const v = view();
   assert.deepEqual(v.options[0], { label: "go back to your own goals", form: '{"done":"carry on"}' });
-  assert.equal(v.weigh[2], "no work");
+  assert.equal(v.weigh[4], "no work");
 });
 
 test("an order set aside names the requester in option 1 and in the Weigh line", () => {
   const v = view({ objective: order("dig the well", "Bob"), ordinary: order("dig the well", "Bob") });
   assert.equal(v.options[0]!.label, 'carry on with "dig the well" (Bob hears what you decide)');
-  assert.equal(v.weigh[2], "order from Bob");
+  assert.equal(v.weigh[4], "order from Bob");
 });
 
 test("a quoted objective is JSON text in its option label, so its quotes cannot end the label", () => {
@@ -174,7 +191,7 @@ test("an own goal is weighed as your own goal", () => {
   const goal = order("gather wood");
   const v = view({ objective: goal, ordinary: goal });
   assert.equal(v.options[0]!.label, 'carry on with "gather wood"');
-  assert.equal(v.weigh[2], "your own goal");
+  assert.equal(v.weigh[4], "your own goal");
 });
 
 test("home offered at the door, its distance in the facts", () => {
@@ -185,6 +202,7 @@ test("home offered at the door, its distance in the facts", () => {
 
 test("no own house: the fact says so, no home option", () => {
   const v = view({ places: [] });
+  assert.equal(v.home, null);
   assert.ok(fact(v, "you know no home of yours"));
   assert.equal(hasOption(v, "go home"), false);
 });
@@ -212,6 +230,17 @@ test("a carried bed (family bed) offers sleep at night from 12542, not at 12541 
   assert.equal(hasOption(before, "sleep"), false);
   const after = view({ snapshot: snapshot({ inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 12_542 } }) });
   assert.deepEqual(option(after, "sleep"), { label: "sleep", form: '{"skill":"sleep"}' });
+});
+
+test("the sheltering fact is true for every choice: any step ends a running shelter, carry on keeps it", () => {
+  const bedtime: SituationInfo = { kind: "bedtime", cause: "Night has just fallen", raisedAt: 0 };
+  const night = snapshot({ inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 12_600 } });
+  const sheltered = view({ info: bedtime, snapshot: night, sheltering: true });
+  const shelterFact = "dig_shelter is running; any step you choose, dig_shelter included, first ends this shelter and climbs out; carry on keeps this shelter as it is. A carried bed needs two supported flat cells; if there is no space, move and call sleep again.";
+  assert.equal(fact(sheltered, shelterFact), true);
+  assert.equal(sheltered.facts.some((text) => text.includes("choosing another step first ends the shelter")), false);
+  const unsheltered = view({ info: bedtime, snapshot: night, sheltering: false });
+  assert.equal(unsheltered.facts.some((text) => text.startsWith("dig_shelter is running")), false);
 });
 
 test("before 12542 dig is bare and sleep is not offered", () => {
@@ -323,18 +352,40 @@ test("low health with food: eat the most filling", () => {
   assert.deepEqual(option(v, "eat"), { label: "eat", form: '{"skill":"eat","food":"cooked_beef"}' });
 });
 
-test("food 5: both hunger facts", () => {
+test("low health: the hunger glosses are in the food entry, not in the facts", () => {
   const v = view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, food: 5 }) });
-  assert.ok(fact(v, "food 5/20: you do not heal by yourself"));
-  assert.ok(fact(v, "food 5/20: you cannot sprint"));
+  assert.equal(v.facts.some((text) => text.includes("food 5/20")), false);
+  assert.equal(v.weigh[3], "food 5/20, you do not heal by yourself, you cannot sprint, no food carried");
+  assert.equal(v.weigh[2], "health 6/20");
 });
 
-test("hunger thresholds: no heal from 18 up, no sprint from 7 up, each side of the bound", () => {
-  const at = (food: number) => view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, food }) });
-  assert.ok(fact(at(17), "food 17/20: you do not heal by yourself"));
-  assert.equal(at(18).facts.some((text) => text.includes("do not heal")), false);
-  assert.ok(fact(at(6), "food 6/20: you cannot sprint"));
-  assert.equal(at(7).facts.some((text) => text.includes("cannot sprint")), false);
+test("food glosses on each side of their bounds", () => {
+  assert.equal(foodFact(snapshot({ food: 18 })), "food 18/20, no food carried");
+  assert.equal(foodFact(snapshot({ food: 17 })), "food 17/20, you do not heal by yourself, no food carried");
+  assert.equal(foodFact(snapshot({ food: 7 })), "food 7/20, you do not heal by yourself, no food carried");
+  assert.equal(foodFact(snapshot({ food: 6 })), "food 6/20, you do not heal by yourself, you cannot sprint, no food carried");
+});
+
+test("the food entry sums the carried food", () => {
+  const foods = [{ name: "bread", count: 2, points: 5, saturation: 6 }, { name: "cooked_beef", count: 1, points: 8, saturation: 12 }];
+  assert.equal(foodFact(snapshot({ food: 20, foods })), "food 20/20, carried food 18 points");
+});
+
+test("health keeps one decimal, as the condition line", () => {
+  assert.equal(healthFact(snapshot({ health: 7.25 })), "health 7.3/20");
+  assert.equal(healthFact(snapshot({ health: 8 })), "health 8/20");
+});
+
+test("the same health and food entries at a respawn and at night", () => {
+  const respawn = view({ info: respawnInfo, snapshot: snapshot({ health: 12, food: 9 }) });
+  const night = view({ info: nightInfo, snapshot: snapshot({ health: 12, food: 9 }) });
+  assert.equal(respawn.weigh[2], night.weigh[2]);
+  assert.equal(respawn.weigh[3], night.weigh[3]);
+});
+
+test("the Weigh entries do not match the night-metrics condition pattern", () => {
+  const text = view({ snapshot: snapshot({ health: 8, food: 5 }) }).weigh.join("; ");
+  assert.equal(/health ([\d.]+)\/20, food (\d+)\/20/u.test(text), false);
 });
 
 test("eat from 19 down and not at 20 (the bound of food < 20)", () => {
@@ -411,14 +462,62 @@ test("the risk part is left out when the runtime sends no exposure (an older run
   assert.equal(gearFact(snapshot({ combat: { melee: "iron_sword", bow: null, arrows: 0, shield: "shield" } })), "gear: melee iron_sword, shield");
 });
 
-test("the Weigh line keeps three entries, the risk inside the gear entry", () => {
+test("the Weigh line holds five entries: boldness, gear, health, food, whose work", () => {
+  const plain = view();
+  assert.equal(plain.weigh.length, 5);
+  assert.equal(plain.weigh[2], "health 20/20");
+  assert.equal(plain.weigh[3], "food 20/20, no food carried");
+  assert.equal(plain.weigh[4], "no work");
   const v = view({ snapshot: snapshot({ combat: { melee: "iron_sword", bow: null, arrows: 0, shield: "shield", exposure: 0.53 } }) });
-  assert.equal(v.weigh.length, 3);
+  assert.equal(v.weigh.length, 5);
   assert.equal(v.weigh[1], "gear: melee iron_sword, shield; risk with this gear 53% (100% = no gear)");
+});
+
+const stanceView = (facts: Partial<CombatStanceView> = {}): CombatStanceView => ({ name: "balanced", inForce: true, refused: null, configured: null, fights: null, ...facts });
+const reflexLabel = "change how your fight reflex acts";
+
+test("low health and respawn offer the fight reflex option with its form, name and fights", () => {
+  for (const info of [lowHealthInfo, respawnInfo]) {
+    const v = view({ info, night: false, combatStance: stanceView({ fights: "2 fights, zombie won" }) });
+    const reflex = v.options.find((entry) => entry.label.startsWith(reflexLabel));
+    assert.equal(reflex?.label, `${reflexLabel} (now balanced, in force, last fights: 2 fights, zombie won)`, `${info.kind} label`);
+    assert.deepEqual(JSON.parse(reflex!.form), { skill: "combat_stance", stance: "<name>" });
+  }
+});
+
+test("the fight reflex label says refused with its reason, and carries no semicolon or pipe", () => {
+  for (const [refused, fights, expected] of [
+    ["bow unknown, retry later", "1 fight; lost", "(now ranged, refused: bow unknown, retry later, last fights: 1 fight, lost)"],
+    ["bow|unknown; retry", "1 fight|lost", "(now ranged, refused: bow,unknown, retry, last fights: 1 fight,lost)"],
+  ] as const) {
+    const v = view({ info: lowHealthInfo, combatStance: stanceView({ name: "ranged", inForce: false, refused, fights }) });
+    const entry = v.options.find((item) => item.label.startsWith(reflexLabel));
+    assert.equal(entry?.label, `${reflexLabel} ${expected}`);
+  }
+});
+
+test("the fight reflex option is absent at night, without a view, without the skill, or with a malformed view", () => {
+  const withView = { info: lowHealthInfo, combatStance: stanceView() };
+  const offered = (v: ReturnType<typeof view>): boolean => v.options.some((entry) => entry.label.startsWith(reflexLabel));
+  assert.equal(offered(view({ info: lowHealthInfo })), false, "no view");
+  assert.equal(offered(view({ ...withView, skills: SKILL_NAMES.filter((skill) => skill !== "combat_stance") })), false, "disallowed skill");
+  for (const [malformed, facts] of [["an empty name", { name: "" }], ["a missing fights", { fights: undefined }], ["a missing refused", { refused: undefined }]] as const) {
+    assert.equal(offered(view({ ...withView, combatStance: stanceView(facts as Partial<CombatStanceView>) })), false, `malformed view: ${malformed}`);
+  }
+  for (const bad of [null, { ...stanceView(), name: 123 }, { ...stanceView(), fights: 123 }, { ...stanceView(), inForce: false, refused: {} }]) {
+    assert.equal(offered(view({ ...withView, combatStance: bad as CombatStanceView })), false);
+  }
+  assert.equal(offered(view(withView)), true, "the same input with a sound view offers it");
+});
+
+test("the night menu with a view has the same options as without one", () => {
+  const plain = view({ info: nightInfo, places: [house("home", 40)], timeOfDay: 13_000 });
+  const withStance = view({ info: nightInfo, places: [house("home", 40)], timeOfDay: 13_000, combatStance: stanceView() });
+  assert.deepEqual(withStance.options, plain.options);
 });
 
 test("whose work comes from the ordinary work, not the running situation", () => {
   const v = view({ objective: order("Shelter for the night"), ordinary: order("build the farm", "Bob") });
-  assert.equal(v.weigh[2], "order from Bob");
+  assert.equal(v.weigh[4], "order from Bob");
   assert.ok(v.options[0]!.label.endsWith(" (Bob hears what you decide)"));
 });

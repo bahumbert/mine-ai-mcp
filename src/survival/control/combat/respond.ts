@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import { BodyAbort } from "../../../session/abort.js";
 import { type NavigationRuntime } from "../../../navigation/index.js";
 import { defendsOnContact, inDefensiveContact } from "../../perception/combat/contact.js";
+import { recoveryAvailable } from "../../perception/combat/recovery.js";
 import { decideCombatResponse, decideFightMovement } from "../../policy/combat/decision.js";
 import { recoveryHealth } from "../../policy/combat/health.js";
 import { responsePolicyChanged } from "../../policy/combat/permissions.js";
@@ -47,7 +48,7 @@ export type FightOptions = NonNullable<Parameters<CombatController["engage"]>[3]
 export type HostileResponseRequest = Exclude<HostileResponse, { kind: "hide" | "fight" }> |
   (Extract<HostileResponse, { kind: "fight" }> & { readonly caller?: FightOptions }) |
   (Extract<HostileResponse, { kind: "hide" }> & {
-    readonly recovery?: Pick<HideOptions, "recoverTo" | "maximumMs" | "holdWhile">;
+    readonly recovery?: Pick<HideOptions, "recoverTo" | "maximumMs" | "holdWhile" | "protective">;
   });
 
 /**
@@ -228,6 +229,12 @@ async function hide(
     recoverTo: recoveryHealth(context.policy),
     maximumMs: context.policy.recovery_timeout_ms,
     ...request.recovery,
+    ...(!recoveryAvailable(bot, context.food) && {
+      protective: { near: () => request.threats.some(threat => {
+        const entity = bot.entities[threat.id];
+        return entity?.isValid === true && entity.position.distanceTo(bot.entity.position) <= context.policy.evade_safe_range;
+      }) },
+    }),
   });
   signal.throwIfAborted();
   const followUp = bot.health > 0 && result.kind === "failed" && result.refusal?.cause === "occupied"

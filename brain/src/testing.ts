@@ -3,6 +3,7 @@ import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, 
 import { chunksAlong, firstUnseen } from "./runtime-client.ts";
 import { MOSTLY_WATER, sameDimension } from "./bot-data-sql.ts";
 import { vanillaItemFamilies } from "./testing-item-families.ts";
+import type { FightRecord } from "./fight-record.ts";
 
 export { vanillaItemFamilies };
 export { testPersona, ScriptedModel, scriptedMind, until, steppedClocks, type ReplyCounts } from "./testing-model.ts";
@@ -32,6 +33,40 @@ export const SMALL_MEDIEVAL_HOUSE: BotSnapshot["inventory"] = [
 
 /** Test double for one bot: scripted durations, recorded calls, no Minecraft. */
 export class FakeRuntime implements BotRuntime {
+  fights: FightRecord[] = [];
+  recentFights(): readonly FightRecord[] { return [...this.fights]; }
+  async loadFights(_username: string): Promise<void> {}
+  readonly combatEdits: { changes: Readonly<Record<string, unknown>>; revision: string; reason: string }[] = [];
+  combatAnswer?: { error: string } | { throws: string };
+  private heldCombat: { started: () => void; released: Promise<void> } | undefined;
+
+  holdNextCombat(): { started: Promise<void>; release: () => void } {
+    let start!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { start = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    this.heldCombat = { started: start, released };
+    return { started, release };
+  }
+
+  async setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<import("./combat-policy.ts").CombatEditOutcome> {
+    this.combatEdits.push({ changes, revision, reason });
+    const held = this.heldCombat;
+    this.heldCombat = undefined;
+    held?.started();
+    if (held) await held.released;
+    const answer = this.combatAnswer;
+    this.combatAnswer = undefined;
+    if (answer && "throws" in answer) throw new Error(answer.throws);
+    if (answer) return { ok: false, revision: null, error: answer.error };
+    if (this.snapshot.policy === null || this.snapshot.policy.revision !== revision) return { ok: false, revision: null, error: "Error: [POLICY_REVISION_STALE] Read the current survival policy before editing." };
+    const leaves = Object.fromEntries(Object.entries(changes).flatMap(([key, value]) => key === "terrain" && value !== null && typeof value === "object" ? Object.entries(value).map(([field, entry]) => [`terrain.${field}`, entry]) : [[key, value]]));
+    if (Object.keys(leaves).length === 0) return { ok: false, revision: null, error: "Error: [POLICY_EMPTY_CHANGE] The set names no fields." };
+    const combatSet = { ...this.snapshot.policy.combatSet, ...leaves };
+    const criticalHealth = combatSet.critical_health ?? this.snapshot.policy?.combatDefaults?.critical_health;
+    this.editPolicy(revision, { combatSet, ...(typeof criticalHealth === "number" ? { criticalHealth } : {}) });
+    return { ok: true, revision: `${revision}+`, error: null };
+  }
   /** Registry members returned by item-family queries. */
   itemFamilies: Readonly<Record<string, readonly string[]>> = {};
 
@@ -77,8 +112,10 @@ export class FakeRuntime implements BotRuntime {
   dropOutcomes: { readonly status: "succeeded" | "partial" | "failed"; readonly error: string | null; readonly dropped: readonly { readonly item: string; readonly dropped: number }[]; readonly effect?: () => void }[] = [];
   /** Returned by the next submit instead of accepting it. */
   refuseNext: Extract<ForegroundState, { state: "refused" }> | null = null;
-  /** The next call of that tool fails once with this error, after `effect` (what it got done before failing). */
-  failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
+  /** The next call settles once with this error/status after `effect` (what it got done before stopping). */
+  failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly status?: "failed" | "partial"; readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
+  /** A one-call success with structured runtime evidence; its effect supplies any world or inventory changes. */
+  succeedNext: Partial<Record<ForegroundTool, { readonly result: Readonly<Record<string, unknown>>; readonly effect?: () => void }>> = {};
   /** What a tool does to the fake world when a call of it settles as succeeded (a shelter test moves the bot down on each dig). */
   succeedEffects: Partial<Record<ForegroundTool, (input: Readonly<Record<string, unknown>>) => void>> = {};
   /** Recipes known to the fake crafting planner; items without one are uncraftable. */
@@ -201,13 +238,14 @@ export class FakeRuntime implements BotRuntime {
     if (items.some(({ item }) => this.unplannable.includes(item))) return { status: "planner_failed", missing: [] };
     if (items.some(({ item }) => this.recipes[item] === undefined)) return { status: "uncraftable", missing: [] };
     const leaves = new Map<string, number>();
-    for (const { item, count } of items) this.leaves(item, count, leaves);
+    const recipes: NonNullable<CraftingNeeds["recipes"]>[number][] = [];
+    for (const { item, count } of items) this.leaves(item, count, leaves, recipes);
     const missing = [...leaves]
       .map(([item, count]) => ({ item, count: count - this.carried(item) }))
       .filter((entry) => entry.count > 0);
     const inputs = new Set<string>();
     for (const { item } of items) this.inputsOf(item, inputs);
-    return { status: missing.length === 0 ? "ready" : "missing_materials", missing, inputs: [...inputs] };
+    return { status: missing.length === 0 ? "ready" : "missing_materials", missing, inputs: [...inputs], recipes };
   }
 
   async smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge> {
@@ -467,14 +505,16 @@ export class FakeRuntime implements BotRuntime {
     }
   }
 
-  private leaves(item: string, count: number, into: Map<string, number>): void {
+  private leaves(item: string, count: number, into: Map<string, number>, recipes?: NonNullable<CraftingNeeds["recipes"]>[number][]): void {
     const recipe = this.recipes[item];
     if (recipe === undefined) {
       into.set(item, (into.get(item) ?? 0) + count);
       return;
     }
     const applications = Math.ceil(count / recipe.makes);
-    for (const need of recipe.needs) this.leaves(need.item, need.count * applications, into);
+    const ingredients = recipe.needs.map((need) => ({ item: need.item, count: need.count * applications }));
+    for (const need of ingredients) this.leaves(need.item, need.count, into, recipes);
+    recipes?.push({ result: item, ingredients });
   }
 
   /** Adds (or with a negative delta removes) carried items. */
@@ -568,12 +608,18 @@ export class FakeRuntime implements BotRuntime {
     if (once !== undefined) {
       delete this.failNext[action.tool];
       once.effect?.();
-      return { state: "settled", actionId, status: "failed", error: once.error, ...(once.result !== undefined && { result: once.result }) };
+      return { state: "settled", actionId, status: once.status ?? "failed", error: once.error, ...(once.result !== undefined && { result: once.result }) };
     }
     const failure = this.failures[action.tool];
     if (failure !== undefined) {
       const result = this.failureResults[action.tool];
       return { state: "settled", actionId, status: "failed", error: failure, ...(result !== undefined && { result }) };
+    }
+    const success = this.succeedNext[action.tool];
+    if (success !== undefined) {
+      delete this.succeedNext[action.tool];
+      success.effect?.();
+      return { state: "settled", actionId, status: "succeeded", error: null, result: success.result };
     }
     this.applyEffects(action.tool, action.input);
     this.succeedEffects[action.tool]?.(action.input);

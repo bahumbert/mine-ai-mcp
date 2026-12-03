@@ -115,17 +115,15 @@ export interface MineRequest extends DropLossObserver {
   readonly now?: () => number;
   /** Which blocks count as ore. */
   readonly matches: (block: MinecraftBlock) => boolean;
-  /**
-   * Whether this loaded target can come out, and what must happen first.
-   * `target-safety.ts` holds the rule; the caller supplies its policy and world.
-   */
+  /** Identity of a previously selected block, independent of its current mining permission. */
+  readonly matchesTracked?: (block: MinecraftBlock, before: MinecraftBlock | null) => boolean;
+  /** Target-safety's rule for whether this loaded target can come out, given the caller's policy and world. */
   readonly canMine: (block: MinecraftBlock) => MineTargetDecision;
-  /** Every raw block-state ID accepted by `matches`. */
+  /** Raw block-state IDs of the original asked kind, excluding additional targets. */
   readonly matchingStateIds: ReadonlySet<number>;
-  /**
-   * Optional exact loaded cell. Kept separate because Mineflayer also calls
-   * `matches` on palette blocks with null positions.
-   */
+  /** Once per enabled cost scan with admitted asked blocks; returned cells share ordinary admission. */
+  readonly additionalTargets?: (asked: readonly MineBlockTarget[]) => readonly BlockPosition[];
+  /** Exact loaded cell, separate because Mineflayer also calls `matches` on palette blocks with null positions. */
   readonly exactTarget?: BlockPosition;
   /** Which dropped item names are worth walking to. */
   readonly collects: (itemName: string) => boolean;
@@ -150,7 +148,7 @@ export interface MineRequest extends DropLossObserver {
   /** Synchronous observer of each changed target set, including refreshes during a route. */
   readonly onTargets?: (targets: readonly MineTarget[]) => void;
   /** Optional per-scan cost budget and additional target distance; absent preserves the legacy scan. */
-  readonly targetCost?: { beginScan(): void; cost(position: BlockPosition): number | null };
+  readonly targetCost?: { beginScan(): void; enabled?(): boolean; cost(position: BlockPosition): number | null };
   /** Every actual scan, including unchanged target sets and candidates passed over by weighing. */
   readonly onScan?: (scan: MineScan) => void;
   /** Preserve observed matching-block removals even when this attempt is cancelled. */

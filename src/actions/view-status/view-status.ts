@@ -1,4 +1,6 @@
 import type { Bot } from "mineflayer";
+import type { SeenSource } from "../../runtime/frontier.js";
+import { caveReader } from "../../world/cave.js";
 import type { CoverExit } from "../../navigation/index.js";
 import { Vec3 } from "vec3";
 import {
@@ -66,6 +68,7 @@ export function observeLiveSituation(
   observeCoverExit: () => CoverExit | null = () => null,
   fightMargin: () => number = () => DEFAULT_COMBAT_POLICY.fight_margin,
   combatContext: HostileContext = EMPTY_COMBAT_CONTEXT,
+  seen?: (item: string) => SeenSource,
 ): LiveSituation {
   const snapshot = snapshotBotStatus(bot);
   updateBotStatus(data, snapshot);
@@ -77,12 +80,13 @@ export function observeLiveSituation(
     phase === null ? null : phase === "night" ? ticksUntilDay(snapshot.timeOfDay) : ticksUntilNight(snapshot.timeOfDay);
   const carried = carriedStacks(snapshot.inventory);
   const lastDeath = readLastDeath(data, bot.username);
-  const { vitals: armourVitals, ...conditionFacts } = observeConditionFacts(bot);
+  const { vitals: armourVitals, ...conditionFacts } = observeConditionFacts(bot, seen);
   return {
     botId: snapshot.botId,
     observedAt: snapshot.updatedAt ?? new Date().toISOString(),
     dimension: snapshot.dimension,
     gameMode: snapshot.gameMode,
+    inCave: caveReader(bot).inCave(bot.entity.position.floored()),
     difficulty: snapshot.difficulty,
     lastDeath: lastDeath ? {
       dimension: lastDeath.dimension,
@@ -408,7 +412,7 @@ export function formatViewStatusResult(result: ViewStatusResult): string {
     "",
     "### Position",
     `- ${at(position)}, chunk \`${position.chunkX}, ${position.chunkZ}\`, heading ${position.headingDegrees}°`,
-    `- ${position.onGround ? "On the ground" : "Not on the ground"}; ${position.inWater ? "in water" : "not in water"}`,
+    `- ${position.onGround ? "On the ground" : "Not on the ground"}; ${position.inWater ? "in water" : "not in water"}; in cave: ${yesNo(situation.inCave)}`,
     ...(situation.vehicle ? [`- Riding ${situation.vehicle.name} #${situation.vehicle.id}`] : []),
     `- Last death: ${situation.lastDeath ? `${at(situation.lastDeath.position)} in \`${situation.lastDeath.dimension}\` at ${situation.lastDeath.observedAt}${situation.lastDeath.cause ? ` (${situation.lastDeath.cause})` : ""}` : "none recorded"}`,
     "",
@@ -575,7 +579,7 @@ function groupCarried(
   return [...groups.values()].sort((left, right) => right.count - left.count || left.name.localeCompare(right.name));
 }
 
-export function createViewStatusAction(bot: Bot, data: SqlBotData, observeActivity: ObserveStatusActivity, observeCoverExit: () => CoverExit | null = () => null, fightMargin: () => number = () => DEFAULT_COMBAT_POLICY.fight_margin, combatContext: HostileContext = EMPTY_COMBAT_CONTEXT) {
+export function createViewStatusAction(bot: Bot, data: SqlBotData, observeActivity: ObserveStatusActivity, observeCoverExit: () => CoverExit | null = () => null, fightMargin: () => number = () => DEFAULT_COMBAT_POLICY.fight_margin, combatContext: HostileContext = EMPTY_COMBAT_CONTEXT, seen?: (item: string) => SeenSource) {
   return defineAction({
     name: VIEW_STATUS,
     description: VIEW_STATUS_DESCRIPTION,
@@ -585,6 +589,6 @@ export function createViewStatusAction(bot: Bot, data: SqlBotData, observeActivi
     execution: { kind: "information" },
     annotations: viewStatusAnnotations,
     parse: parseViewStatusRequest,
-    execute: async () => ({ status: "succeeded", situation: observeLiveSituation(bot, data, observeActivity, observeCoverExit, fightMargin, combatContext) }),
+    execute: async () => ({ status: "succeeded", situation: observeLiveSituation(bot, data, observeActivity, observeCoverExit, fightMargin, combatContext, seen) }),
   });
 }
