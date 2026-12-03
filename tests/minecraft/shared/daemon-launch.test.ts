@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { daemonCommand, daemonEnv, daemonLockPath, ensureDaemon } from "./daemon-launch.ts";
 import { daemonListens, exchange } from "./daemon-client.ts";
@@ -10,6 +10,7 @@ import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
+import { createServer } from "node:net";
 
 // A stand-in daemon: listens on --socket, exits when a client sends "stop".
 const STUB_DAEMON = `import net from "node:net";
@@ -36,13 +37,22 @@ test("the daemon command enters Bun directly with only the provided socket and p
   ] as const) assert.deepEqual(daemonCommand(file, socket, port, "/usr/bin/bun"), expected);
 });
 
-test("the first start creates a socket parent that does not exist yet, and the daemon it starts binds there", async () => {
-  const root = await mkdtemp(join(tmpdir(), "mine-ai-launch-"));
+test("an answering legacy daemon blocks startup; after it stops, the daemon starts in a new socket parent", async () => {
+  const root = await mkdtemp("/dev/shm/mine-ai-launch-");
+  const legacySocketPath = join(root, "legacy.sock");
+  const socketPath = join(root, "absent", "nested", "d.sock");
+  const server = createServer();
+  let listening = false;
   try {
-    const socketPath = join(root, "absent", "nested", "d.sock");
     const stub = join(root, "stub-daemon.mjs");
     writeFileSync(stub, STUB_DAEMON);
-    await ensureDaemon({ socketPath, port: undefined, daemonFile: stub, repoRoot: root });
+    await new Promise<void>(resolve => server.listen(legacySocketPath, resolve));
+    listening = true;
+    await assert.rejects(ensureDaemon({ socketPath, legacySocketPath, port: undefined, daemonFile: stub, repoRoot: root }), /legacy.*stop/iu);
+    assert.equal(await daemonListens(socketPath), false);
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    listening = false;
+    await ensureDaemon({ socketPath, legacySocketPath, port: undefined, daemonFile: stub, repoRoot: root });
     assert.equal(await daemonListens(socketPath), true);
     const stopping = await exchange(socketPath, { type: "stop" }, () => {});
     await stopping.closed;
@@ -54,6 +64,11 @@ test("the first start creates a socket parent that does not exist yet, and the d
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   } finally {
+    if (await daemonListens(socketPath)) {
+      const stopping = await exchange(socketPath, { type: "stop" }, () => {});
+      await stopping.closed;
+    }
+    if (listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await rm(root, { recursive: true, force: true });
   }
 });

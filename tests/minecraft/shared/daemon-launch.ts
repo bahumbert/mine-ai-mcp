@@ -26,8 +26,12 @@ export function daemonEnv(env: Readonly<Record<string, string | undefined>>): Re
 }
 
 /** Connects to the daemon on `socketPath`, starting one (detached, logging to `<repo>/.tmp/scenario-server/daemon.log`) when none listens. */
-export async function ensureDaemon(options: { readonly socketPath: string; readonly port: number | undefined; readonly daemonFile: string; readonly repoRoot: string }): Promise<void> {
+export async function ensureDaemon(options: { readonly socketPath: string; readonly legacySocketPath?: string; readonly port: number | undefined; readonly daemonFile: string; readonly repoRoot: string }): Promise<void> {
   if (await daemonListens(options.socketPath)) return;
+  const legacySocketPath = options.legacySocketPath ?? "/tmp/mine-ai-scenarios.sock";
+  if (await daemonListens(legacySocketPath)) {
+    throw new Error(`A legacy daemon is listening on ${legacySocketPath}; stop it before starting a new daemon.`);
+  }
   const logDir = join(options.repoRoot, ".tmp", "scenario-server");
   mkdirSync(logDir, { recursive: true });
   // The flock child opens the lock beside the socket, so its folder must exist before it starts (a first start, fresh home).

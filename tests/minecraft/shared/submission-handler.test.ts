@@ -21,7 +21,7 @@ import type { SubmitMessage } from "./protocol.ts";
 import type { SubmissionSpec, SubmissionSummary } from "./scheduler-types.ts";
 import { startDaemon } from "./daemon.ts";
 import { loadScenarioServerConfig } from "./config.ts";
-import { FakeFactory } from "./fake-servers.ts";
+import { FakeFactory, freshGameruleReply } from "./fake-servers.ts";
 
 // check-reads: tests/minecraft/contract/scenarios/air-supply-under-water.yaml, tests/minecraft/templates/**/*.yaml
 const CONTRACT_DIR = fileURLToPath(new URL("../contract/scenarios", import.meta.url));
@@ -50,7 +50,7 @@ test("real submit keeps terminal acquisition on originals and the bench canary k
   writeFileSync(yaml, JSON.stringify({ name: "original", world: { type: "default" }, players: [{ name: "Actor" }],
     client: { command: "unused", env: { MINE_AI_SCENARIO_EVIDENCE: "yaml" } }, goal: { kind: "completion" } }));
   const factory = new FakeFactory();
-  factory.onCreate = server => { server.defaultReply = command => command.startsWith("gamerule ") ? `Gamerule ${command.slice(9)} is currently set to: true` : ""; };
+  factory.onCreate = server => { server.defaultReply = freshGameruleReply; };
   const seen: { terminal: string | undefined; evidence: string | undefined; source: string | undefined; trace: string | undefined }[] = [];
   const daemon = await startDaemon({ socketPath, generationRoot: join(root, "generations"), config: loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" }),
     stateDir: join(root, "state"), portBlock: { first: 24900, last: 24939 }, log: () => {}, factory,
@@ -267,7 +267,7 @@ function setup() {
   const sent: DaemonMessage[] = [];
   const probe: ScenarioServer = {
     id: "probe", kind: "shared", gamePort: 25_400, heapMb: 3_072, javaPid: () => null, stop: async () => {},
-    command: async command => `Gamerule ${command.slice("gamerule ".length)} is currently set to: true`,
+    command: async command => freshGameruleReply(command),
   };
   const cache = new GameruleDefaultsCache(async () => probe);
   const base = { scheduler: rig.scheduler, defaults: cache, config: rig.config, send: (message: DaemonMessage) => sent.push(message) };
@@ -590,7 +590,7 @@ test("a lane trial's client is the one booted ahead: the shifted copy and the en
     writeSnapshotTree(join(folder, "g1"));
     const probe: ScenarioServer = {
       id: "probe", kind: "shared", gamePort: 25_400, heapMb: 3_072, javaPid: () => null, stop: async () => {},
-      command: async command => `Gamerule ${command.slice("gamerule ".length)} is currently set to: true`,
+      command: async command => freshGameruleReply(command),
     };
     const mirror = new FakeMirror(folder);
     const running = handleSubmit({ scheduler: rig.scheduler, defaults: new GameruleDefaultsCache(async () => probe), config: rig.config, send: () => {}, mirror: asMirror(mirror) }, submitMessage([ONE_FILE]));
