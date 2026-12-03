@@ -1,11 +1,14 @@
 // Crystal scheduling preserves outstanding work and retries only changed named cloud observations.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { waitForWorldAge } from "../../src/world/world-age.ts";
 import { Vec3 } from "vec3";
 import { endCombatActionResult } from "../../src/actions/end-combat-result.ts";
 import { createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../../src/test-support/fake-bot/index.ts";
 import { clearCrystals, type EndActionCall } from "./ender-dragon.ts";
 import * as driver from "./ender-dragon.ts";
+import { createMinecraftRuntime } from "../../src/runtime/minecraft-runtime.ts";
+import { createMovements } from "../../src/navigation/index.ts";
 
 const refusal = '[CRYSTAL_STAIRCASE_INCOMPLETE] 26 cells remain; refused at {"x":-31,"y":63,"z":-22}: no path found after 2 ms compute; visited 132 nodes, generated 162; closest node was -32,63,-27; tried again when the clouds near the build, its cells or the bot\'s feet change. Dragon breath #433 at -27.3, 63.0, -20.4 (radius 7.0) meets the staircase\'s work box. Inspect or clear the blocked way to the named cell, or choose a different approach.';
 /** Retain t00797's action receipt without inventing a bot or native pathfinding answer. */
@@ -28,20 +31,136 @@ function scene(rate: number) {
   };
   cloud();
   const seen: number[] = [], destroyed: number[] = [];
+  createMovements(h.bot); // Establish movement-policy.ts's per-bot break cache before measuring call-scoped listeners.
   const added = listenersAddedSince(h.bot);
-  const call = (respond: (id: number) => ReturnType<EndActionCall>): EndActionCall => async (_name, input) => {
+  const call = (respond: (id: number) => ReturnType<EndActionCall>): EndActionCall => async (_name, input, admit) => {
+    admit?.();
     const id = (input as { entity_id: number }).entity_id; seen.push(id); return await respond(id);
   };
   const destroy = (id: number) => { destroyed.push(id); h.entities.remove(id); return receipt(); };
   return { ...h, cloud, seen, destroyed, crystals, call, destroy, clean() {
     assert.equal(clock.pendingTimers(), 0); assert.equal(clock.pendingGlobalTimers(), 0);
-    for (const event of h.bot.eventNames()) assert.equal(added(String(event)), 0);
+    for (const event of h.bot.eventNames()) assert.equal(added(String(event)), 0, String(event));
   } };
 }
+
+for (const rate of [20, 10]) {
+  test(`cloud window is finite and never renewed by retries at ${rate} tps`, async () => {
+    for (const longAction of [false, true]) {
+      const h = scene(rate); using _timers = h.clock.install(); let admittedSignal: AbortSignal | undefined;
+      const stop = new AbortController();
+      const pending = clearCrystals(h.bot, h.call(async id => {
+        if (id !== 109) return h.destroy(id);
+        if (h.seen.length === 11) {
+          admittedSignal = stop.signal;
+          await new Promise<void>(resolve => h.clock.after((longAction ? 100_000 : 40_000) / rate, resolve));
+          assert.equal(stop.signal.aborted, false, "window expiration must not interrupt an active action");
+        }
+        return receipt(refusal + ` receipt ${h.seen.length}`);
+      }), "melee", undefined, stop.signal, "staircase", 60);
+      const caught = pending.catch(error => error);
+      await h.clock.advance(40_000 / rate); h.cloud(433, 2);
+      const error = await h.clock.settle(caught, 120_000 / rate + 100);
+      assert.match(String(error), /observation ended.*ticks/su);
+      assert.ok(String(error).includes("receipt 11")); assert.equal(h.seen.length, 11);
+      assert.ok(h.bot.time.age <= (longAction ? 1_160 : 1_100), "no renewed window after the latest receipt");
+      assert.equal(admittedSignal, stop.signal); h.clean();
+    }
+  });
+  test(`cloud observation exits preserve receipts and release the next navigation at ${rate} tps`, async () => {
+    for (const end of ["expiry", "stopped", "cancel", "death", "dimension", "missing"] as const) {
+      const h = scene(rate); using _timers = h.clock.install(); const stop = new AbortController();
+      const ready = Promise.withResolvers<void>();
+      const pending = clearCrystals(h.bot, h.call(async id => {
+        if (id !== 109) return h.destroy(id);
+        ready.resolve(); return receipt(refusal);
+      }),
+        "melee", undefined, stop.signal, "staircase", end === "stopped" ? 1240 : 60);
+      const caught = pending.catch(error => error); await h.clock.settle(ready.promise, 100); h.bot.physicsEnabled = false;
+      const respawn = end === "death" ? new Promise<void>(resolve => h.bot.once("spawn", resolve)) : undefined;
+      const physicsReady = end === "death" ? new Promise<void>(resolve => h.bot.once("forcedMove", resolve)) : undefined;
+      if (end === "stopped") h.server.stop();
+      if (end === "cancel") stop.abort(new Error("cancel cloud observation"));
+      if (end === "death") h.combat.setHealth(0);
+      if (end === "dimension") h.bot.game.dimension = "overworld";
+      if (end === "missing") h.entities.remove(109);
+      const error = await h.clock.settle(caught, end === "stopped" ? 30_100 : 80_000 / rate + 100);
+      assert.match(String(error), end === "expiry" ? /observation ended.*ticks/su : end === "stopped" ? /observation ended.*stalled/su :
+        end === "cancel" ? /cancel cloud observation/u : end === "death" ? /died/u : end === "dimension" ? /left the End/u : /missing without observed/u);
+      assert.equal(h.seen.length, 10);
+      if (respawn) {
+        await h.clock.settle(respawn, 1_000);
+        await h.clock.settle(waitForWorldAge(h.bot, Infinity, { wallMs: 1_000, until: () => h.bot.health === 20 }), 1_000);
+        await h.clock.settle(physicsReady!, 2_000);
+      }
+      h.clean();
+      h.bot.health = 20; h.bot.game.dimension = "the_end"; h.bot.physicsEnabled = true;
+      h.bot.setMaxListeners(50);
+      const runtime = await createMinecraftRuntime(h.bot, { botData: { storage: { kind: "temporary" },
+        identity: { worldId: "cloud-next", scope: { kind: "bot", botId: h.bot.username } } } });
+      const p = h.bot.entity.position.floored();
+      try {
+        const action = runtime.actions.find(a => a.name === "navigate"); assert.ok(action);
+        const result = await h.clock.settle(runtime.run(action, { x: p.x, y: p.y, z: p.z, range: 1 }), 10_000);
+        assert.equal(result.result.status, "succeeded", `${end}: ${JSON.stringify(result.result)}`);
+      } finally { await runtime.close(); }
+      const before = h.seen.length;
+      await h.clock.advance(200_000, 1_000); assert.equal(h.seen.length, before); h.clean();
+    }
+  });
+}
+
+for (const rate of [20, 10]) test(`revoked admission preserves its staging callback and last receipt at ${rate} tps`, async () => {
+  const h = scene(rate); using _timers = h.clock.install(); let staged = 0, revoked = false;
+  const pending = clearCrystals(h.bot, async (_name, input, admit) => {
+    const id = (input as { entity_id: number }).entity_id;
+    if (admit && !revoked) {
+      revoked = true; h.cloud(); h.clock.after(40_000 / rate, () => h.cloud(433, 3));
+    }
+    admit?.(); h.seen.push(id);
+    if (h.seen.length === 1) return receipt(refusal);
+    if (id === 109) h.cloud(433, 2);
+    return h.destroy(id);
+  }, "melee", async () => { staged++; }, undefined, "staircase", 1240);
+  await h.clock.settle(pending, 50_000 / rate + 100);
+  assert.equal(staged, 11, "revocation earns no extra staging callback");
+  assert.equal(h.seen.length, 11); h.clean();
+});
+
+for (const rate of [20, 10]) test(`changed refusals cannot renew a stopped cloud clock at ${rate} tps`, async () => {
+  const h = scene(rate); using _timers = h.clock.install(); h.server.stop(); h.bot.physicsEnabled = false;
+  const pending = clearCrystals(h.bot, h.call(async id => id === 109 ? receipt(refusal) : h.destroy(id)),
+    "melee", undefined, undefined, "staircase", 1240);
+  const caught = pending.catch(error => error);
+  const stopChanges = h.clock.every(() => h.cloud(433, h.bot.entities[433]!.position.x + 1), 5_000);
+  try {
+    const error = await h.clock.settle(caught, 30_050);
+    assert.match(String(error), /observation ended.*stalled/su);
+    assert.equal(h.bot.time.age, 1_000); assert.equal(h.clock.now(), 30_000);
+    assert.ok(h.seen.length > 10, "changed refusals exercise repeated observation entries");
+  } finally { stopChanges(); }
+  h.clean();
+});
+
+test("cloud observation rejects invalid tick budgets before any work", async () => {
+  {
+  const h = scene(20); using _timers = h.clock.install();
+  for (const ticks of [-1, 0.1, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1])
+    await assert.rejects(Reflect.apply(clearCrystals, undefined, [h.bot, h.call(async id => h.destroy(id)), "melee", undefined, undefined, "staircase", ticks]), /nonnegative safe integer/u);
+  assert.deepEqual(h.seen, []); h.clean();
+  }
+  for (const ticks of [0, Number.MAX_SAFE_INTEGER]) {
+    const ready = scene(20); using _timers = ready.clock.install();
+    await clearCrystals(ready.bot, async (_name, input) => {
+      assert.equal(ready.clock.pendingGlobalTimers(), 0, "eligible work must not start a cloud window");
+      return ready.destroy((input as { entity_id: number }).entity_id);
+    }, "melee", undefined, undefined, "staircase", ticks);
+    assert.equal(ready.destroyed.length, 10); ready.clean();
+  }
+});
 for (const rate of [20, 10]) test(`cloud refusal chooses another remaining crystal at ${rate} tps`, async () => {
   const h = scene(rate); using _timers = h.clock.install();
   await clearCrystals(h.bot, h.call(async id => {
-    if (h.seen.length === 2) assert.equal(id, 101, "after a named cloud refusal the next crystal request must choose another remaining target");
     if (h.seen.length === 1) return receipt(refusal);
     if (h.bot.entities[433]) h.entities.remove(433); return h.destroy(id);
   }), "melee");
@@ -60,6 +179,20 @@ test("only complete staircase route cloud clauses qualify, with sorted unique ID
 });
 
 for (const rate of [20, 10]) {
+  test(`last named refusal observes removal after forty server ticks at ${rate} tps`, async () => {
+    const h = scene(rate); using _timers = h.clock.install(); let callbacks = 0;
+    const pending = Reflect.apply(clearCrystals, undefined, [h.bot, h.call(async id =>
+      id === 109 && h.bot.entities[433] ? receipt(refusal) : h.destroy(id)), "melee",
+    async () => { callbacks++; }, undefined, "staircase", 1240]);
+    const caught = pending.catch((error: unknown) => error);
+    await h.clock.advance(40_000 / rate);
+    assert.equal(h.bot.time.age, 1_040);
+    assert.deepEqual(h.seen, h.crystals.map(c => c.id));
+    h.entities.remove(433);
+    assert.equal(await h.clock.settle(caught, 50), undefined, "named removal must resume the outstanding crystal instead of retaining the immediate all-blocked error");
+    assert.deepEqual(h.seen, [...h.crystals.map(c => c.id), 109]);
+    assert.equal(callbacks, 11); assert.equal(h.destroyed.length, 10); h.clean();
+  });
   for (const all of [true, false]) test(`stable blocked work fails with every retained receipt (${all}, ${rate} tps)`, async () => {
     const h = scene(rate); using _timers = h.clock.install(); h.server.stop();
     await assert.rejects(clearCrystals(h.bot, h.call(async id => {

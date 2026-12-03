@@ -15,7 +15,7 @@ import { declareProductiveProgress, type ProductiveProgress } from "../../tests/
 import { openRuntime, type Runtime } from "./runtime.ts";
 import type { MineAiScenario, MineAiScenarioPreparation } from "./scenario-client.ts";
 import { recordSourceIdentity } from "./source-identity.ts";
-import { clearCrystals, confirmEndObjective, fightPerches, requireLiveEndPlayer, type CrystalShortfall, type EndActionCall } from "./ender-dragon.ts";
+import { awaitCrystalAdmission, clearCrystals, confirmEndObjective, fightPerches, requireLiveEndPlayer, type CrystalShortfall, type EndActionCall } from "./ender-dragon.ts";
 import { recordedLoadoutSchema, restoreRecordedLoadout } from "./recorded-loadout.ts";
 
 const paramsSchema = z.object({
@@ -26,7 +26,7 @@ const ACTION_BUDGET_TICKS = 3_600;
 const ACTION_STOPPED_MS = 180_000;
 
 /** Bound a first-entry action while preserving its caller's cancellation. */
-export async function runActionWithin(runtime: Pick<Runtime, "run"> & { status?: () => { owner: string; activeAction: { action: string } | null } }, action: Parameters<Runtime["run"]>[0], input: unknown, bot: Bot, signal: AbortSignal, progress?: ProductiveProgress) {
+export async function runActionWithin(runtime: Pick<Runtime, "run"> & { status?: () => { owner: string; activeAction: { action: string } | null } }, action: Parameters<Runtime["run"]>[0], input: unknown, bot: Bot, signal: AbortSignal, progress?: ProductiveProgress, admit?: () => void) {
   signal.throwIfAborted();
   using budget = serverPacedSignal(bot, ACTION_BUDGET_TICKS, { stoppedMs: ACTION_STOPPED_MS });
   const active = AbortSignal.any([signal, budget.signal]);
@@ -40,6 +40,7 @@ export async function runActionWithin(runtime: Pick<Runtime, "run"> & { status?:
     active.addEventListener("abort", stopProgress, { once: true });
   }
   try {
+    admit?.();
     return await runtime.run(action, input, active);
   } finally {
     active.removeEventListener("abort", stopProgress);
@@ -111,20 +112,24 @@ interface FirstEntryCallOptions {
 }
 
 /** Wait for admission, execute under a fresh action budget, and retain the observed call/result. */
-async function callFirstEntryAction(name: string, input: unknown, options: FirstEntryCallOptions) {
+async function callFirstEntryAction(name: string, input: unknown, options: FirstEntryCallOptions, admit?: () => void) {
   const { runtime, bot, signal, log, artifacts, observation: { state, snapshot } } = options;
   signal.throwIfAborted();
   const elapsed = serverPacedElapsed(bot);
+  if (admit) await awaitCrystalAdmission(bot, signal, admit, () => runtime.status().busy);
+  else {
   const ready = await waitForServerPaced(bot, ACTION_BUDGET_TICKS, {
     until: () => !runtime.status().busy, stoppedMs: ACTION_STOPPED_MS, signal,
   });
   if (ready !== "until") throw new Error(`Runtime remained busy: ${JSON.stringify({ end: ready, ...elapsed() })}`);
+  }
   if (name === "destroy_end_crystal") requireLiveEndPlayer(bot);
   const action = runtime.actions.find(a => a.name === name);
   if (!action) throw new Error(`Missing action ${name}`);
   const start = snapshot();
+  admit?.();
   log(`CALL ${++state.calls} ${name} ${JSON.stringify(input)}`);
-  const output = await runActionWithin(runtime, action, input, bot, signal, options.progress);
+  const output = await runActionWithin(runtime, action, input, bot, signal, options.progress, admit);
   appendFileSync(path.join(artifacts, "fight-calls.jsonl"), JSON.stringify({ name, input, start, end: snapshot(), output }) + "\n");
   log(`RESULT ${name} ${output.result.status}`);
   signal.throwIfAborted();
@@ -184,9 +189,9 @@ export const run: MineAiScenario = async (context) => {
   });
   using observation = observeFirstEntry(bot, artifacts, log, stop);
   const { state, snapshot } = observation;
-  const call = (name: string, input: unknown) => callFirstEntryAction(name, input, {
+  const call: EndActionCall = (name, input, admit) => callFirstEntryAction(name, input, {
     runtime, bot, signal, log, artifacts, observation, progress: _progress,
-  });
+  }, admit);
   const requireCall = async (name: string, input: unknown) => {
     const output = await call(name, input);
     // Partial collection is usable when the inventory really gained supplies.

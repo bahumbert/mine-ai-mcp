@@ -11,10 +11,10 @@ import type { MineAiScenario, MineAiScenarioPreparation } from "./scenario-clien
 import { recordSourceIdentity } from "./source-identity.ts";
 import { createCombatController } from "../../src/survival/control/combat/controller.ts";
 import { carriedCount } from "../../src/world/inventory-count.ts";
-import { waitForServerPaced } from "../../src/world/server-paced.ts";
-import { SERVER_ANSWER_TICKS } from "../../src/world/world-age.ts";
+import { serverPacedSignal, waitForServerPaced, type ServerPacedSignal } from "../../src/world/server-paced.ts";
+import { SERVER_ANSWER_TICKS, waitForWorldAge } from "../../src/world/world-age.ts";
 import { declareProductiveProgress } from "../../tests/minecraft/drivers/productive-progress.ts";
-import { waitServerTicks } from "../../tests/minecraft/drivers/server-ticks.ts";
+import { DRIVER_CLOCK_STOPPED_MS, waitServerTicks } from "../../tests/minecraft/drivers/server-ticks.ts";
 import { awaitNativeCrystalCensus, readCrystalCage } from "./native-crystal-census.ts";
 
 const paramsSchema = z.object({
@@ -23,8 +23,9 @@ const paramsSchema = z.object({
   /** How melee climbs: the reusable spiral, or a scaffold pillar straight up beside the tower. */
   crystal_approach: z.enum(["staircase", "pillar"]).default("staircase"),
   call_gap_ticks: z.number().int().nonnegative().default(20),
+  crystal_cloud_wait_ticks: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).default(0),
 });
-export type EndActionCall = (name: string, input: unknown) => ReturnType<Awaited<ReturnType<typeof openRuntime>>["run"]>;
+export type EndActionCall = (name: string, input: unknown, admit?: () => void) => ReturnType<Awaited<ReturnType<typeof openRuntime>>["run"]>;
 type CrystalStrategy = z.infer<typeof paramsSchema>["crystal_strategy"];
 type CrystalApproach = z.infer<typeof paramsSchema>["crystal_approach"];
 /** Total material the next staircase attempt needs to carry, with the refused attempt's count. */
@@ -138,12 +139,62 @@ function crystalCloudStamp(bot: Bot, ids: readonly number[]): string {
 }
 
 /** Prefer untouched work, then the first changed entry in deferred FIFO order. */
-function selectCrystalWork(bot: Bot, pending: readonly CrystalWork[]): CrystalWork {
-  const eligible = pending.find(target => !target.deferred) ?? pending.find(target =>
+function selectCrystalWork(bot: Bot, pending: readonly CrystalWork[]): CrystalWork | undefined {
+  return pending.find(target => !target.deferred) ?? pending.find(target =>
     target.deferred && crystalCloudStamp(bot, target.deferred.ids) !== target.deferred.stamp);
-  if (eligible) return eligible;
-  throw new Error("All outstanding crystals remain cloud-blocked; inspect or clear their named obstructions: " +
+}
+
+/** Preserve every last real refusal when observation is unavailable or exhausted. */
+function blockedCrystals(pending: readonly CrystalWork[], end = ""): Error {
+  return new Error("All outstanding crystals remain cloud-blocked" + end + "; inspect or clear their named obstructions: " +
     pending.map(target => `${target.entity.id} at ${JSON.stringify(target.entity.position)}: ${target.deferred!.error}`).join("\n"));
+}
+
+/** Never infer destruction from a missing pending entity. */
+function observedCrystal(bot: Bot, entity: Bot["entity"]): Bot["entity"] {
+  const observed = Object.values(bot.entities).find(candidate => candidate.isValid && candidate.name === "end_crystal" && candidate.position.distanceTo(entity.position) < 2);
+  if (!observed) throw new Error(`Crystal ${entity.id} at ${JSON.stringify(entity.position)} is missing without observed destruction; inspect the recorded site before retrying`);
+  return observed;
+}
+
+class CrystalAdmissionChanged extends Error {}
+interface CrystalObservation { readonly ticks: number; budget?: ServerPacedSignal }
+
+/** One lazy window survives changed jobs and intervening actions; only observation uses its signal. */
+async function nextCrystalWork(bot: Bot, pending: readonly CrystalWork[], window: CrystalObservation, signal?: AbortSignal): Promise<CrystalWork> {
+  const selected = selectCrystalWork(bot, pending);
+  if (selected) return selected;
+  if (!window.ticks) throw blockedCrystals(pending);
+  window.budget ??= serverPacedSignal(bot, window.ticks, { stoppedMs: DRIVER_CLOCK_STOPPED_MS });
+  const observing = signal ? AbortSignal.any([signal, window.budget.signal]) : window.budget.signal;
+  try {
+    await waitForWorldAge(bot, Infinity, { wallMs: Infinity, signal: observing, until: () => {
+      requireLiveEndPlayer(bot);
+      for (const target of pending) observedCrystal(bot, target.entity);
+      return !!selectCrystalWork(bot, pending);
+    } });
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (window.budget.signal.aborted && error === window.budget.signal.reason)
+      throw blockedCrystals(pending, ` (observation ended: ${String(error)})`);
+    throw error;
+  }
+  signal?.throwIfAborted();
+  return (await nextCrystalWork(bot, pending, window, signal));
+}
+
+/** Revalidate opted-in work throughout driver admission without touching a busy reflex's signal. */
+export async function awaitCrystalAdmission(bot: Bot, signal: AbortSignal, admit: () => void, busy: () => boolean, gapTicks = 0): Promise<void> {
+  signal.throwIfAborted(); admit();
+  if (gapTicks) {
+    const gap = await waitServerTicks(bot, gapTicks, { signal, until: () => { admit(); return false; } });
+    signal.throwIfAborted(); admit();
+    if (gap !== "moved") throw new Error(`Crystal call gap ${gap}`);
+  }
+  const end = await waitForWorldAge(bot, Infinity, { wallMs: Infinity, stallMs: DRIVER_CLOCK_STOPPED_MS, signal,
+    until: () => { admit(); return !busy(); } });
+  signal.throwIfAborted(); admit();
+  if (end !== "until") throw new Error(`Runtime remained busy: ${end}`);
 }
 
 /** Preserve runtime refusals as action errors instead of losing them to combat validation. */
@@ -160,24 +211,39 @@ async function waitForPerchObservation(bot: Bot, signal: AbortSignal): Promise<v
 
 /** Shared by crystal-only and full fights. Replay callers can resupply before each tower. */
 export async function clearCrystals(bot: Bot, call: EndActionCall, strategy: CrystalStrategy,
-  beforeCrystal?: CrystalRefill, signal?: AbortSignal, approach: CrystalApproach = "staircase"): Promise<void> {
+  beforeCrystal?: CrystalRefill, signal?: AbortSignal, approach: CrystalApproach = "staircase", cloudWaitTicks = 0): Promise<void> {
+  if (!Number.isSafeInteger(cloudWaitTicks) || cloudWaitTicks < 0) throw new Error("crystal cloud wait ticks must be a nonnegative safe integer");
   const targets = [...await awaitNativeCrystalCensus(bot, signal)];
   targets.sort((a, b) => (strategy === "mixed" ? Number(a.caged) - Number(b.caged) : 0) || a.entity.position.y - b.entity.position.y);
   const pending: CrystalWork[] = targets.map(({ entity, caged }) => ({ entity, unfilledRefusal: null,
     weapon: strategy === "mixed" ? (caged ? "melee" : "bow") : strategy }));
   let hasDeferred = false;
+  let staged: CrystalWork | undefined;
+  const window: CrystalObservation = { ticks: cloudWaitTicks };
+  const death = new AbortController();
+  const onDeath = () => death.abort(new Error("Player died during End scenario"));
+  if (cloudWaitTicks) {
+    bot.on("death", onDeath);
+    signal = signal ? AbortSignal.any([signal, death.signal]) : death.signal;
+  }
+  try {
   while (pending.length) {
     signal?.throwIfAborted();
     if (hasDeferred) requireLiveEndPlayer(bot);
-    const target = selectCrystalWork(bot, pending);
+    const target = await nextCrystalWork(bot, pending, window, signal);
     const { entity, weapon } = target;
-    await beforeCrystal?.(null);
+    if (staged !== target) { await beforeCrystal?.(null); staged = target; }
     for (;;) {
       signal?.throwIfAborted();
       if (hasDeferred) requireLiveEndPlayer(bot);
-      const observed = Object.values(bot.entities).find(candidate => candidate.isValid && candidate.name === "end_crystal" && candidate.position.distanceTo(entity.position) < 2);
-      if (!observed) throw new Error(`Crystal ${entity.id} at ${JSON.stringify(entity.position)} is missing without observed destruction; inspect the recorded site before retrying`);
-      const output = await call("destroy_end_crystal", { entity_id: observed.id, weapon, approach });
+      const observed = observedCrystal(bot, entity);
+      const admit = cloudWaitTicks && target.deferred ? () => {
+        signal?.throwIfAborted(); requireLiveEndPlayer(bot); observedCrystal(bot, entity);
+        if (crystalCloudStamp(bot, target.deferred!.ids) === target.deferred!.stamp) throw new CrystalAdmissionChanged();
+      } : undefined;
+      let output: Awaited<ReturnType<EndActionCall>>;
+      try { output = await call("destroy_end_crystal", { entity_id: observed.id, weapon, approach }, admit); staged = undefined; }
+      catch (error) { if (error instanceof CrystalAdmissionChanged) break; throw error; }
       const receipt = readEndReceipt(output, "destroy_end_crystal");
       // A failed descent does not resurrect the crystal. The action retains
       // its native destruction observation independently of route success.
@@ -201,6 +267,7 @@ export async function clearCrystals(bot: Bot, call: EndActionCall, strategy: Cry
       throw new Error(`destroy_end_crystal: ${receipt.status === "succeeded" ? `unconfirmed destruction (${receipt.combat.outcome}); inspect the target before retrying` : receipt.error}`);
     }
   }
+  } finally { window.budget?.[Symbol.dispose](); bot.off("death", onDeath); }
 }
 
 /** One preparation/attack caller for fresh perch fights and complete runs, returning the observed dead dragon. */
@@ -252,6 +319,16 @@ function recordPerchDecisions(combat: ReturnType<typeof createCombatController>,
   });
 }
 
+/** Read the same fight evidence for periodic observations and terminal failures. */
+function endFightSnapshot(bot: Bot, startedAt: number, stage: string, deaths: number, lowestHealth: number) {
+  return { ms: monotonicNow() - startedAt, stage, health: bot.health, lowestHealth, deaths,
+    position: bot.entity.position, grounded: bot.entity.onGround,
+    crystals: Object.values(bot.entities).filter(e => e.isValid && e.name === "end_crystal").length,
+    dragons: Object.values(bot.entities).filter(e => e.isValid && e.name === "ender_dragon")
+      .map(e => ({ id: e.id, health: entityHealth(bot, e), phase: dragonPhase(bot, e) })),
+    clouds: readDragonClouds(bot) };
+}
+
 /** Report completion after observing the objective with a surviving End fighter. */
 export const run: MineAiScenario = async context => {
   const { bot, log } = context;
@@ -275,12 +352,7 @@ export const run: MineAiScenario = async context => {
   });
   let stage: "crystals" | "perch" = params.phase === "perch" ? "perch" : "crystals";
   let ticks = 0, deaths = 0, lowestHealth = bot.health;
-  const snapshot = () => ({ ms: monotonicNow() - startedAt, stage, health: bot.health, lowestHealth, deaths,
-    position: bot.entity.position, grounded: bot.entity.onGround,
-    crystals: Object.values(bot.entities).filter(e => e.isValid && e.name === "end_crystal").length,
-    dragons: Object.values(bot.entities).filter(e => e.isValid && e.name === "ender_dragon")
-      .map(e => ({ id: e.id, health: entityHealth(bot, e), phase: dragonPhase(bot, e) })),
-    clouds: readDragonClouds(bot) });
+  const snapshot = () => endFightSnapshot(bot, startedAt, stage, deaths, lowestHealth);
   const observe = () => {
     lowestHealth = Math.min(lowestHealth, bot.health);
     if (++ticks % 20 === 0) appendFileSync(path.join(artifacts, "fight-observations.jsonl"), JSON.stringify(snapshot()) + "\n");
@@ -289,15 +361,19 @@ export const run: MineAiScenario = async context => {
   const death = () => { deaths++; lowestHealth = 0; stop.abort(new Error("Player died during End scenario")); };
   bot.on("physicsTick", observe);
   bot.on("death", death);
-  const call: EndActionCall = async (name, input) => {
+  const call: EndActionCall = async (name, input, admit) => {
     signal.throwIfAborted();
+    if (admit) await awaitCrystalAdmission(bot, signal, admit, () => runtime.status().busy, params.call_gap_ticks);
+    else {
     for (let t = 0; t < params.call_gap_ticks; t++) { signal.throwIfAborted(); await bot.waitForTicks(1); }
     while (runtime.status().busy) { signal.throwIfAborted(); await bot.waitForTicks(1); }
+    }
     signal.throwIfAborted();
     if (name === "destroy_end_crystal") requireLiveEndPlayer(bot);
     const action = runtime.actions.find(a => a.name === name);
     if (!action) throw new Error("Missing action " + name);
     const at = monotonicNow();
+    admit?.();
     callSequence++;
     currentAction = name;
     appendFileSync(path.join(artifacts, "calls.jsonl"), JSON.stringify({ ms: at - startedAt, callSequence, name, input }) + "\n");
@@ -309,7 +385,7 @@ export const run: MineAiScenario = async context => {
     return output;
   };
   try {
-    if (params.phase !== "perch") await clearCrystals(bot, call, params.crystal_strategy, undefined, signal, params.crystal_approach);
+    if (params.phase !== "perch") await clearCrystals(bot, call, params.crystal_strategy, undefined, signal, params.crystal_approach, params.crystal_cloud_wait_ticks);
     if (params.phase === "crystals") await confirmCrystalAbsence(bot, signal);
     else {
       stage = "perch";

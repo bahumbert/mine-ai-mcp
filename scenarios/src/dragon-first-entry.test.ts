@@ -1,21 +1,17 @@
 /** First-entry waits preserve server time, cancellation and cleanup at both game rates. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import test from "node:test";
-import { scenarioDefinitionSchema } from "mine-labs";
 import { z } from "zod";
 import { Vec3 } from "vec3";
 import { defineAction } from "../../src/actions/action.ts";
-import { installNativeDigClock } from "../../src/navigation/index.ts";
 import { outcomes as collectionOutcomes } from "../../src/actions/collect-block/contract.ts";
 import { endCombatActionResult, interruptedEndCombatResult } from "../../src/actions/end-combat-result.ts";
 import { BodyAbort } from "../../src/session/abort.ts";
 import { ActionRunner } from "../../src/session/action-runner.ts";
-import { createFakeBot, createFakeClock, itemOf, listenersAddedSince, NEW_LIFE_SETTLE_MS } from "../../src/test-support/fake-bot/index.ts";
-import { useNativeDigging } from "../../src/test-support/fake-bot/native-digging.ts";
+import { createFakeBot, itemOf, NEW_LIFE_SETTLE_MS } from "../../src/test-support/fake-bot/index.ts";
 import { watch } from "../../src/test-support/pending.ts";
 import { carriedCount } from "../../src/world/inventory-count.ts";
 import { ServerPacedExpired } from "../../src/world/server-paced.ts";
@@ -26,7 +22,7 @@ import { run as runBow } from "./dragon-bow.ts";
 import * as driver from "./dragon-first-entry.ts";
 import { run as runDragon } from "./ender-dragon.ts";
 import type { Runtime } from "./runtime.ts";
-import type { MineAiScenario } from "./scenario-client.ts";
+import { endTrial, trial, isolatedDriverTest as isolatedTest, isolatedDriverCases as isolatedCases } from "./end-driver-fixtures.test.ts";
 
 const action = defineAction({
   name: "first_entry_test", description: "Wait for cancellation", execution: { kind: "information" },
@@ -101,25 +97,6 @@ function waitingRuntime() {
     });
   } };
   return runtime;
-}
-
-/** World age, entity removal and health packets use the shared fake's measured contracts. */
-function trial(rate = 20, timePacketYet = true, dimension = "overworld", nativeDigging = false) {
-  const clock = createFakeClock({ mode: "mocked" });
-  const harness = createFakeBot({ clock, dimension, server: { startAge: 1_000, ticksPerSecond: rate, timePacketYet } });
-  if (nativeDigging) { useNativeDigging(harness); installNativeDigClock(harness.bot); }
-  const added = listenersAddedSince(harness.bot);
-  const clientAdded = listenersAddedSince(harness.bot._client);
-  return { ...harness, assertClean: async (signal: AbortSignal) => {
-    for (const event of harness.bot.eventNames()) assert.equal(added(String(event)), 0, String(event));
-    for (const event of harness.bot._client.eventNames()) assert.equal(clientAdded(String(event)), 0, String(event));
-    assert.equal(getEventListeners(signal, "abort").length, 0);
-    assert.equal(clock.pendingTimers(), 0);
-    assert.equal(clock.pendingGlobalTimers(), 0);
-    await clock.advance(550_000, 1_000);
-    assert.equal(clock.pendingTimers(), 0);
-    assert.equal(clock.pendingGlobalTimers(), 0);
-  } };
 }
 
 for (const rate of [20, 10]) {
@@ -438,33 +415,12 @@ const driverCases = [
 
 /** Keep Bun's module replacements out of the rest of the suite. */
 function isolatedDriverTest(name: string, exercise: () => Promise<void>): void {
-  test(name, async () => {
-    if (process.env.FIRST_ENTRY_CANCEL_CHILD === "1") return await exercise();
-    const result = spawnSync(process.execPath, ["test", "--timeout", "30000", import.meta.filename,
-      "--test-name-pattern", `^${name}$`], {
-      encoding: "utf8", env: { ...process.env, FIRST_ENTRY_CANCEL_CHILD: "1" },
-      timeout: 30_000, // limit: all five child groups took 4.87 s together on 2026-11-20; standard Bun hang bound.
-    });
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stderr);
-  });
+  isolatedTest(import.meta.filename, name, exercise);
 }
 
 /** Keep the case name and original failure while sharing child startup across fake clocks. */
 function isolatedDriverCases<Case>(name: string, cases: readonly Case[], exercise: (sample: Case) => Promise<void>): void {
-  isolatedDriverTest(name, async () => {
-    const previousArtifacts = process.env.MINE_LABS_ARTIFACTS_DIR;
-    for (const sample of cases) {
-      try {
-        await exercise(sample);
-      } catch (cause) {
-        throw new Error(`${name} ${JSON.stringify(sample)}`, { cause });
-      } finally {
-        if (previousArtifacts === undefined) delete process.env.MINE_LABS_ARTIFACTS_DIR;
-        else process.env.MINE_LABS_ARTIFACTS_DIR = previousArtifacts;
-      }
-    }
-  });
+  isolatedCases(import.meta.filename, name, cases, exercise);
 }
 
 isolatedDriverCases("driver admission preserves budgets and cleanup", driverCases, async ({ mode, rate }) => {
@@ -544,48 +500,6 @@ isolatedDriverCases("driver admission preserves budgets and cleanup", driverCase
   assert.equal(closed, 1);
   await assertClean(controller.signal);
 });
-
-const endActions = ["view_status", "set_survival_policy", "drop_item", "collect_block", "navigate",
-  "destroy_end_crystal", "prepare_dragon_perch", "attack_dragon_perch", "shoot_dragon"];
-
-/** Substitute the runtime's slow action boundary, using the real driver, clock, and entity observations. */
-async function endTrial(rate = 20, dimension = "the_end", source: Promise<void> = Promise.resolve()) {
-  const { mock } = await import("bun:test");
-  const h = trial(rate, true, dimension);
-  const artifacts = await mkdtempDisposable("/dev/shm/end-driver-");
-  const timers = h.clock.install();
-  process.env.MINE_LABS_ARTIFACTS_DIR = artifacts.path;
-  const controller = new AbortController();
-  const progress: string[] = [];
-  let closed = 0;
-  mock.module("./source-identity.ts", () => ({ recordSourceIdentity: () => source }));
-  return { ...h, controller, progress,
-    async [Symbol.asyncDispose]() { timers[Symbol.dispose](); await artifacts.remove(); },
-    spawnTower(x: number) { return h.entities.spawn({ name: "end_crystal", position: { x, y: 70, z: 0 } }); },
-    spawnCloud() {
-      const keys = h.bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!;
-      const metadata: unknown[] = [];
-      metadata[keys.indexOf("particle")] = { type: "dragon_breath" }; metadata[keys.indexOf("radius")] = 7;
-      h.entities.spawn({ id: 433, name: "area_effect_cloud", position: { x: -27.3, y: 63, z: -20.4 }, metadata });
-    },
-    async assertClosed() { assert.equal(closed, 1); await h.assertClean(controller.signal); },
-    start(run: MineAiScenario, phase: "crystals" | "perch" | "full", respond: (name: string, input: unknown, signal: AbortSignal) => unknown,
-      isBusy = () => false, crystal_strategy = "mixed") {
-      mock.module("./runtime.ts", () => ({ openRuntime: async () => ({
-        actions: endActions.map(name => ({ ...action, name })), status: () => ({ busy: isBusy() }),
-        run: async ({ name }: typeof action, input: unknown, signal: AbortSignal) => ({ action: name, durationMs: 0, ...await respond(name, input, signal) as object }),
-        captureIncident: async () => ({}), flushIncidents: async () => {},
-        [Symbol.asyncDispose]: async () => { closed++; },
-      }) }));
-      return run({ bot: h.bot, signal: controller.signal, log() {}, progress: reason => { progress.push(reason); },
-        scenario: scenarioDefinitionSchema.parse({ players: [{ name: h.bot.username, pos: [0, 70, 0] }],
-          params: { phase, call_gap_ticks: 0, crystal_strategy }, goal: { kind: "completion" } }),
-        get navigation(): never { throw new Error("the action boundary owns navigation"); },
-        get pathfinder(): never { throw new Error("the action boundary owns pathfinding"); },
-      });
-    },
-  };
-}
 
 /** Action receipts and server packets are independent evidence. */
 function endReceipt(outcome: string) {
