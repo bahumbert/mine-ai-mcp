@@ -338,6 +338,59 @@ async function checkCrystalHandBack({ bot, clock }: ReturnType<typeof crystalBow
   assert.equal(bot.entity.position.floored().z, z);
 }
 
+for (const rate of [20, 10]) for (const [driftSlices, outcome, stoppedServer] of [
+  [2, "crystal_destroyed", false], [3, "stopped", false],
+  [Infinity, "stopped", false], [Infinity, "stopped", true],
+] as const) {
+  test(`crystal opening ${outcome} after ${driftSlices} drifting slices at ${rate} tps${stoppedServer ? " with server stopped" : ""}`, async () => {
+    const scene = crystalBowDetour(rate);
+    const { bot, clock, server } = scene;
+    using _timers = clock.install();
+    using _pace = serverTickPace(bot);
+    using arrows = observeCrystalArrow(scene);
+    using observation = new CrystalObservation(bot, 42, "bow");
+    await using runtime = createNavigationRuntime(bot);
+    const botAdded = listenersAddedSince(bot);
+    const caller = new AbortController();
+    const getColumns = bot.world.getColumns.bind(bot.world);
+    let scans = 0, drifting = true;
+    bot.world.getColumns = () => {
+      // The scan yields after its snapshot; position packets can cross a cell in that turn.
+      if (++scans <= driftSlices) setImmediate(() => {
+        if (drifting) server.sendPosition(new Vec3(10.5, 64, scans % 2 + 0.5));
+      });
+      return getColumns();
+    };
+    const pending = new EndCombat(bot, runtime, { needed: false } as FootingRecovery)
+      .crystal(42, caller.signal, observation);
+    const age = server.gameTime;
+    if (stoppedServer) server.stop();
+    try {
+      const result = await clock.settle(pending, 15_000);
+      assert.equal(result.outcome, outcome, result.reason ?? "");
+      if (outcome === "stopped") {
+        assert.match(result.reason ?? "", /CRYSTAL_OPENING_UNSTABLE/);
+        assert.match(result.reason ?? "", /retry/i);
+        assert.equal(result.attacks, 0);
+        assert.equal(arrows.releases.length, 0);
+        assert.equal(bot.inventory.count(bot.registry.itemsByName.arrow!.id, null), 3);
+      }
+      if (stoppedServer) assert.equal(server.gameTime, age);
+      drifting = false;
+      bot.world.getColumns = getColumns;
+      server.resume();
+      await checkCrystalHandBack(scene, runtime);
+      for (const event of ["physicsTick", "time", "blockUpdate"])
+        assert.equal(botAdded(event), 0, event);
+    } finally {
+      drifting = false;
+      bot.world.getColumns = getColumns;
+      caller.abort(new Error("drift test cleanup"));
+      await pending.catch(() => {});
+    }
+  });
+}
+
 const APPROACH_STOPS = ["opening", "request", "active run", "target", "dimension", "footing", "dragon breath", "air reflex", "server stop"] as const;
 for (const rate of [20, 10]) for (const stop of APPROACH_STOPS) {
   test(`crystal approach hands the body back after ${stop} at ${rate} tps`, async () => {

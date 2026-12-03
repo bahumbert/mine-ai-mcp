@@ -35,6 +35,28 @@ interface OpeningSearch {
   readonly eligible: (cell: Vec3) => boolean;
 }
 
+interface OpeningAttempt extends OpeningSearch {
+  readonly settle: () => Promise<void>;
+  readonly interrupted: () => boolean;
+}
+
+type OpeningResult = { readonly kind: "ready"; readonly goal: Goal } |
+  { readonly kind: "changed" } | { readonly kind: "failed"; readonly reason: string };
+
+/** Retry transient snapshot invalidations without keeping the approach body forever. */
+export async function crystalOpeningAttempt(search: OpeningAttempt): Promise<OpeningResult> {
+  // One snapshot and two fresh attempts tolerate transient drift without an endless rescan (QW7, 2026-12-03).
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await search.settle();
+    search.signal.throwIfAborted();
+    if (search.interrupted()) return { kind: "changed" };
+    const goal = await crystalOpeningGoal(search);
+    if (goal) return { kind: "ready", goal };
+    if (search.interrupted()) return { kind: "changed" };
+  }
+  return { kind: "failed", reason: "[CRYSTAL_OPENING_UNSTABLE] Three opening scans were invalidated before a navigation goal was ready. Let position and footing settle, then retry the crystal request." };
+}
+
 /** The feet must be outside the blast and inside the explosion receipt range. */
 export function inCrystalFiringBand(distanceSquared: number): boolean {
   return distanceSquared >= MINIMUM_SHOT_RANGE_SQUARED && distanceSquared < EXPLOSION_RECEIPT_RANGE_SQUARED;

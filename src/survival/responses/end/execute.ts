@@ -70,7 +70,7 @@ import {
   meleeDistance,
 } from "../../weapons/melee.js";
 import { FootingRecovery } from "../footing.js";
-import { crystalOpeningGoal, inCrystalFiringBand } from "./crystal-openings.js";
+import { crystalOpeningAttempt, inCrystalFiringBand } from "./crystal-openings.js";
 import { crystalReturnMovements } from "./crystal-return-policy.js";
 import { aimDragonBow } from "./dragon-bow-aim.js";
 import { enclosedInPlace, hideInPlace, WALL_IN_BLOCKS } from "../hide.js";
@@ -506,12 +506,10 @@ export class EndCombat {
     target: Vec3, targetId: number, signal: AbortSignal, obsolete: () => boolean, eligible: (cell: Vec3) => boolean,
   ): Promise<EndMoveResult> {
     return this.phase("approach", async () => {
-      await this.settle(signal);
-      if (obsolete()) return { kind: "changed" };
-      const goal = await crystalOpeningGoal({ bot: this.bot, world: this.navigation.world, target,
-        revision: `crystal-shot:${targetId}`, signal, eligible,
+      const result = await crystalOpeningAttempt({ bot: this.bot, world: this.navigation.world, target,
+        revision: `crystal-shot:${targetId}`, signal, eligible, settle: () => this.settle(signal), interrupted: obsolete,
         obsolete: () => obsolete() || !this.supported || this.footing.needed });
-      return goal ? this.moveBody(goal, signal, obsolete, this.movements()) : { kind: "changed" };
+      return result.kind === "ready" ? this.moveBody(result.goal, signal, obsolete, this.movements()) : result;
     });
   }
 
