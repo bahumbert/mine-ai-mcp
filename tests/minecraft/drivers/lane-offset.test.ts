@@ -39,6 +39,7 @@ const OWN_TEST = new Set([
   "sidewall-fall-rescue.ts", // the sidewall lane test below checks its framed coordinates.
   "raised-step-fall-rescue.ts", // raised-step-fall-rescue.test.ts owns this exclusive fixture's framed parser and lifecycle.
   "planned-drop-gaze.ts", // both physical YAMLs use the coordinate reader checked below.
+  "supported-staging.ts", // supported-staging.test.ts checks the framed column, crystal and staircase.
 ]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */
 const RESUME_FIXTURE = new Set(["scenarios/combat/evade-stationary-shooter-detour.yaml", "scenarios/combat/evade-stationary-shooter-no-cover.yaml"]);

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { getEventListeners } from "node:events";
+import { readFileSync } from "node:fs";
 import { mkdtempDisposable } from "node:fs/promises";
 import test from "node:test";
 import { scenarioDefinitionSchema } from "mine-labs";
@@ -20,6 +21,7 @@ import { carriedCount } from "../../src/world/inventory-count.ts";
 import { ServerPacedExpired } from "../../src/world/server-paced.ts";
 import { DRIVER_CLOCK_STOPPED_MS } from "../../tests/minecraft/drivers/server-ticks.ts";
 import { declareProductiveProgress } from "../../tests/minecraft/drivers/productive-progress.ts";
+import type { ScenarioContext } from "../../tests/minecraft/scenario.ts";
 import { run as runBow } from "./dragon-bow.ts";
 import * as driver from "./dragon-first-entry.ts";
 import { run as runDragon } from "./ender-dragon.ts";
@@ -31,6 +33,41 @@ const action = defineAction({
   inputSchema: z.strictObject({}), resultSchema: z.strictObject({ status: z.literal("succeeded") }),
   parse: () => ({}), formatResult: () => "done", execute: async () => ({ status: "succeeded" as const }),
 });
+
+test("the staging seam preserves the original target and navigation options", async () => {
+  const calls: { name: string; input: unknown }[] = [];
+  const call: ScenarioContext["call"] = async (name, input) => {
+    calls.push({ name, input });
+    return { action: name, durationMs: 0, result: { status: "succeeded" }, summary: "done" };
+  };
+  await driver.returnToStaging(call, new Vec3(12, 64, 0));
+  assert.deepEqual(calls, [{ name: "navigate", input: { x: 12, y: 64, z: 0, range: 1, build: true } }]);
+});
+
+for (const rate of [20, 10]) for (const caller of ["first-entry", "fixture"] as const) {
+  test(`${caller} executes the shared staging seam at ${rate} tps`, async () => {
+    await using coverage = await mkdtempDisposable("/dev/shm/staging-seam-");
+    const file = caller === "first-entry" ? "scenarios/src/dragon-first-entry.test.ts" :
+      "tests/minecraft/drivers/supported-staging.test.ts";
+    const name = caller === "first-entry" ? `first-entry guards crystal admission after revisit staging at ${rate} tps` :
+      `the physical driver reaches a settled next crystal action after normal on the real runtime at ${rate} tps`;
+    const child = spawnSync(process.execPath, ["test", "--timeout", "30000", "--coverage", "--coverage-reporter=lcov",
+      "--coverage-dir", coverage.path, file, "--test-name-pattern", `^${name}$`], {
+      encoding: "utf8", env: { ...process.env, FIRST_ENTRY_CANCEL_CHILD: "1" },
+      timeout: 30_000, // limit: all four coverage children took 3.29 s on 2026-12-02; standard Bun hang bound.
+    });
+    assert.equal(child.error, undefined);
+    assert.equal(child.status, 0, child.stderr);
+    const source = readFileSync(new URL("./dragon-first-entry.ts", import.meta.url), "utf8");
+    const line = source.split("\n").findIndex(text => text.startsWith("export async function returnToStaging(")) + 1;
+    assert.ok(line > 0, "the original staging seam body must exist");
+    const records = readFileSync(`${coverage.path}/lcov.info`, "utf8").split("end_of_record");
+    const record = records.find(text => text.includes("SF:scenarios/src/dragon-first-entry.ts\n"));
+    assert.ok(record, "the child must report coverage for the staging seam");
+    const hit = new RegExp(`^DA:${line},(\\d+)$`, "mu").exec(record);
+    assert.ok(hit && Number(hit[1]) > 0, `${caller} did not execute returnToStaging`);
+  });
+}
 
 /** An action blocked on its caller's signal, without any game answers invented by the runtime stub. */
 function waitingRuntime() {

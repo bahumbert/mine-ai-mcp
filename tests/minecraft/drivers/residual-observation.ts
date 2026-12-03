@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
 import type { ScenarioContext } from "../scenario.ts";
 import { readResumeObservation } from "./evade-flight-observation.ts";
 import { observeResidualTerminal } from "./residual-terminal.ts";
@@ -12,6 +13,20 @@ import { STALE_AGE_TICKS } from "../../../src/world/world-age.ts";
 
 interface ObservationOptions { artifacts: string; scenario: string; rate: number; manifestDigest: string; signal: AbortSignal; fail(error: unknown): void }
 type Terminal = ReturnType<typeof observeResidualTerminal>;
+
+/** Capture loaded client state before any fixture action or query. */
+function initialClientSnapshot(bot: Bot) {
+  const feet = bot.entity.position.floored();
+  const cells = Array.from({ length: 5 }, (_, i) => {
+    const position = feet.offset(0, i - 3, 0), block = bot.blockAt(new Vec3(position.x, position.y, position.z));
+    return { position, name: block?.name ?? null, stateId: block?.stateId ?? null };
+  });
+  const entities = Object.values(bot.entities).filter(entity => entity.isValid).map(entity => ({
+    id: entity.id, name: entity.name ?? null, position: entity.position,
+  })).sort((a, b) => a.id - b.id);
+  return { dimension: bot.game.dimension, health: bot.health, onGround: bot.entity.onGround,
+    position: bot.entity.position, cells, entities };
+}
 
 /** Dispose in reverse order; every disposer runs even when an earlier one throws. */
 function releaseAll(disposers: (() => void)[]): void {
@@ -223,7 +238,8 @@ export function observeResidual(context: ScenarioContext, options: ObservationOp
   let terminal: Terminal;
   try {
     capture.emit("start", { version: 1, runDir: path.resolve(options.artifacts, ".."), scenario: options.scenario,
-      rate: options.rate, manifestDigest: options.manifestDigest, username: bot.username, entityId: bot.entity.id });
+      rate: options.rate, manifestDigest: options.manifestDigest, username: bot.username, entityId: bot.entity.id,
+      snapshot: initialClientSnapshot(bot) });
     listenRaw(capture, bot);
     listenRuntime(capture, context);
     terminal = capture.terminal = observeResidualTerminal({ ...options, fail: error => capture.fail(error),

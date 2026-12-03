@@ -140,6 +140,14 @@ async function refillStaircase(bot: Bot, call: EndActionCall, { name, needed }: 
   }
 }
 
+/** Use the first-entry caller's original pre-crystal staging request. */
+export async function returnToStaging(
+  call: (name: string, input: { x: number; y: number; z: number; range: number; build: boolean }) => Promise<unknown>,
+  staging: { x: number; y: number; z: number },
+): Promise<void> {
+  await call("navigate", { x: staging.x, y: staging.y, z: staging.z, range: 1, build: true });
+}
+
 /** A small scripted caller: mine carried scaffolding, clear towers, then prepare/attack perches. */
 export const run: MineAiScenario = async (context) => {
   const { bot, log } = context;
@@ -178,7 +186,7 @@ export const run: MineAiScenario = async (context) => {
     await clearCrystals(bot, call, "melee", async shortfall => {
       // Return to staging before a new tower. A return after resupply could spend the blocks the retry needs.
       if (shortfall) await refillStaircase(bot, requireCall, shortfall);
-      else await requireCall("navigate", { x: staging.x, y: staging.y, z: staging.z, range: 1, build: true });
+      else await returnToStaging(requireCall, staging);
     }, signal);
     state.stage = "perches";
     const dragon = await fightPerches(bot, call, signal);

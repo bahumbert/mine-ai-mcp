@@ -17,6 +17,42 @@ export interface ResidualRow { seq: number; kind: ResidualKind; age: number; fra
 export const residualDigest = (text: string) => createHash("sha256").update(text).digest("hex");
 const readJson = (file: string) => JSON.parse(readFileSync(file, "utf8"));
 
+/** Refuse malformed client observations rather than turning missing data into a valid witness. */
+export function verifyInitialSnapshot(snapshot: unknown): void {
+  assert.ok(snapshot && typeof snapshot === "object", "snapshot missing");
+  const data = snapshot as Record<string, unknown>;
+  const position = (value: unknown) => {
+    assert.ok(value && typeof value === "object", "snapshot position missing");
+    const point = value as Record<string, unknown>;
+    for (const axis of ["x", "y", "z"]) assert.ok(typeof point[axis] === "number" && Number.isFinite(point[axis]), "snapshot position");
+    return point;
+  };
+  assert.equal(typeof data.dimension, "string", "snapshot dimension");
+  assert.ok(typeof data.health === "number" && Number.isFinite(data.health), "snapshot health");
+  assert.equal(typeof data.onGround, "boolean", "snapshot grounding");
+  const feet = position(data.position);
+  assert.ok(Array.isArray(data.cells) && data.cells.length === 5, "snapshot cells");
+  data.cells.forEach((value: unknown, i: number) => {
+    assert.ok(value && typeof value === "object", "snapshot cell");
+    const cell = value as Record<string, unknown>, point = position(cell.position);
+    assert.equal(point.x, Math.floor(feet.x as number), "snapshot cell x");
+    assert.equal(point.y, Math.floor(feet.y as number) - 3 + i, "snapshot cell y");
+    assert.equal(point.z, Math.floor(feet.z as number), "snapshot cell z");
+    assert.ok((cell.name === null && cell.stateId === null) ||
+      (typeof cell.name === "string" && Number.isSafeInteger(cell.stateId)), "snapshot cell state");
+  });
+  assert.ok(Array.isArray(data.entities), "snapshot entities");
+  const ids = new Set<number>();
+  for (const value of data.entities) {
+    assert.ok(value && typeof value === "object", "snapshot entity");
+    const entity = value as Record<string, unknown>;
+    assert.ok(typeof entity.id === "number" && Number.isSafeInteger(entity.id) && !ids.has(entity.id), "snapshot entity id");
+    ids.add(entity.id);
+    assert.ok(entity.name === null || typeof entity.name === "string", "snapshot entity name");
+    position(entity.position);
+  }
+}
+
 /** One frozen file: inside the captured tree, unchanged, and importing only other frozen files. */
 function assertFrozenFile(root: string, name: string, files: Record<string, string>): void {
   assert.ok(!path.isAbsolute(name) && !name.split(/[\\/]/u).includes(".."), "source path escape");
@@ -137,6 +173,7 @@ export async function verifyResidual(runDir: string, manifestFile: string) {
   verifyJoins(rows, live);
   const start = rows[0]!.data;
   assert.equal(start.version, 1, "stream version");
+  verifyInitialSnapshot(start.snapshot);
   assert.equal(start.runDir, runDir, "stream run directory");
   assert.equal(start.scenario, manifest.scenario, "stream scenario");
   assert.equal(start.rate, manifest.rate, "stream rate");
