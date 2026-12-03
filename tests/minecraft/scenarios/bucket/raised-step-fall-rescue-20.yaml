@@ -1,7 +1,7 @@
 template: ../../templates/flat-single-action.yaml
 name: raised-step-fall-rescue-20
 tags: [regression, exclusive]
-description: A native TNT fall approaches a one-high step over lower support. Protect the raised source, recover water and walk away.
+description: A native TNT fall approaches a one-high step over lower support. Protect the actual landing, recover its water and walk to the raised destination.
 world:
   gamerules: { naturalRegeneration: false, fallDamage: true }
 setup:

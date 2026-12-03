@@ -1,4 +1,4 @@
-import { footprintColumns, PLAYER_HALF_WIDTH, PLAYER_STANDING_HEIGHT } from "../../world/player-physics.js";
+import { footprintColumns, PLAYER_HALF_WIDTH, PLAYER_STANDING_HEIGHT, PLAYER_STEP_HEIGHT, PLAYER_VELOCITY_EPSILON } from "../../world/player-physics.js";
 import type { BlockObservation, BlockPosition, Position3, WorldView } from "./world.js";
 import { isDry, isSafeSupport } from "./block-geometry.js";
 
@@ -153,6 +153,105 @@ function terminalContact(world: LandingWorld, from: Position3, to: Position3): B
   return nearestWaterable(world, remaining, clip.endpoint) ?? null;
 }
 
+type Axis = HorizontalAxis | "y";
+type BodyBox = Record<Axis, Interval>;
+
+/** Preserve native bound-offset arithmetic instead of rebuilding a box from its rounded centre. */
+function offsetBox(box: BodyBox, axis: Axis, distance: number): void {
+  box[axis].min += distance;
+  box[axis].max += distance;
+}
+
+/** Strict transverse overlap and full-cube offsets in native collider order. */
+function clipBox(box: BodyBox, blocks: BlockPosition[], axis: Axis, distance: number): number {
+  for (const block of blocks) {
+    if (!(["x", "y", "z"] as const).every(other => other === axis || overlaps(box[other], block[other]))) continue;
+    if (distance > 0 && box[axis].max <= block[axis]) distance = Math.min(block[axis] - box[axis].max, distance);
+    else if (distance < 0 && box[axis].min >= block[axis] + 1) distance = Math.max(block[axis] + 1 - box[axis].min, distance);
+  }
+  return distance;
+}
+
+/** Only isolated full dry steps qualify here; existing terminal walls keep their conservative resolver. */
+function stepBlocks(world: LandingWorld, footprint: Footprint, feet: number): BlockPosition[] | null | undefined {
+  const blocks: BlockPosition[] = [];
+  for (let z = Math.floor(footprint.z.min); z <= footprint.z.max; z++)
+    for (let x = Math.floor(footprint.x.min); x <= footprint.x.max; x++) {
+      const block = world.blockAt(x, feet, z);
+      if (!dryAndSafe(block)) return null;
+      if (!block.collisionShapes.length) continue;
+      if (!waterableLanding(world, { x, y: feet + 1, z })) {
+        const head = world.blockAt(x, feet + 1, z);
+        return head.kind === "loaded" && head.geometry.fullCube && isSafeSupport(head) ? undefined : null;
+      }
+      blocks.push({ x, y: feet, z });
+    }
+  return blocks;
+}
+
+/** Native X then Z clipping, starting from the already resolved vertical box. */
+function moveHorizontal(box: BodyBox, blocks: BlockPosition[], velocity: Position3) {
+  const x = clipBox(box, blocks, "x", velocity.x);
+  offsetBox(box, "x", x);
+  const z = clipBox(box, blocks, "z", velocity.z);
+  offsetBox(box, "z", z);
+  return { box, x, z, distance: x * x + z * z };
+}
+
+/** Native compares two raised alternatives, then settles the chosen box down by its own rise. */
+function raisedMove(original: BodyBox, blocks: BlockPosition[], velocity: Position3) {
+  const swept = structuredClone(original);
+  for (const axis of ["x", "z"] as const) swept[axis][velocity[axis] < 0 ? "min" : "max"] += velocity[axis];
+  const alternatives = [swept, original].map(clearance => {
+    const box = structuredClone(original);
+    const rise = clipBox(clearance, blocks, "y", PLAYER_STEP_HEIGHT);
+    offsetBox(box, "y", rise);
+    return { ...moveHorizontal(box, blocks, velocity), rise };
+  });
+  const chosen = alternatives[0]!.distance > alternatives[1]!.distance ? alternatives[0]! : alternatives[1]!;
+  offsetBox(chosen.box, "y", clipBox(chosen.box, blocks, "y", -chosen.rise));
+  return chosen;
+}
+
+/** Resolve only qualified supported steps; undefined leaves legacy flat/free-flight arithmetic unchanged. */
+function supportedStep(world: LandingWorld, from: Position3, velocity: Position3, groundedFloor?: number) {
+  const cut = (speed: number) => Math.abs(speed) < PLAYER_VELOCITY_EPSILON ? 0 : speed;
+  const input = { x: cut(velocity.x), y: cut(velocity.y), z: cut(velocity.z) };
+  const contacts = verticalContacts(world, from, groundedFloor ?? from.y + input.y, { x: span(from.x), z: span(from.z) });
+  if (!contacts?.length || (groundedFloor === undefined && from.y + input.y >= contacts[0]!.y)) return undefined;
+  const feet = contacts[0]!.y;
+  if (from.y >= feet + 1) return undefined;
+  const sweep = { x: span(from.x, from.x + velocity.x), z: span(from.z, from.z + velocity.z) };
+  const blocks = stepBlocks(world, sweep, feet);
+  if (!blocks || !blocks.length) return blocks === null ? null : undefined;
+  if (!clearStandingSweep(world, sweep, feet + 1, from.y + PLAYER_STEP_HEIGHT + PLAYER_STANDING_HEIGHT)) return null;
+  if (feet + 1 > from.y + PLAYER_STEP_HEIGHT) return null;
+  if ([...footprintColumns(from)].some(({ x, z }) => !waterableLanding(world, { x, y: feet, z }))) return null;
+  const original = { x: span(from.x), y: { min: from.y, max: from.y + PLAYER_STANDING_HEIGHT }, z: span(from.z) };
+  if (!clearStandingSweep(world, original, Math.floor(from.y), from.y + PLAYER_STEP_HEIGHT + PLAYER_STANDING_HEIGHT)) return null;
+  const lower = structuredClone(original);
+  offsetBox(lower, "y", Math.max(input.y, feet - from.y));
+  const ordinary = moveHorizontal(lower, blocks, input);
+  const raised = raisedMove(original, blocks, input);
+  // Equality belongs to ordinary, including exact negative touches (LC8a, 2026-12-03).
+  const chosen = ordinary.distance >= raised.distance ? ordinary : raised;
+  const to = { x: chosen.box.x.min + PLAYER_HALF_WIDTH, y: chosen.box.y.min, z: chosen.box.z.min + PLAYER_HALF_WIDTH };
+  if (!clearStandingSweep(world, chosen.box, Math.floor(to.y), to.y + PLAYER_STANDING_HEIGHT)) return null;
+  const supports = to.y === feet ? contacts : blocks.map(cell => ({ ...cell, y: cell.y + 1 }));
+  const cell = nearestWaterable(world, supports.filter(cell => cell.y === to.y &&
+    overlaps(chosen.box.x, cell.x) && overlaps(chosen.box.z, cell.z)), to) ?? null;
+  return { cell, to, floor: feet, velocity: { x: chosen.x === input.x ? input.x * .91 : 0, y: -.08 * .98, z: chosen.z === input.z ? input.z * .91 : 0 } };
+}
+
+/** An elevated exact-touch result is retained only when native selected it, then continued for one move. */
+function forecastSupportedStep(world: LandingWorld, from: Position3, velocity: Position3): { cell: BlockPosition; ticks: number } | null | undefined {
+  const first = supportedStep(world, from, velocity);
+  if (!first) return first;
+  if (first.cell) return { cell: first.cell, ticks: 1 };
+  const next = supportedStep(world, first.to, first.velocity, first.floor);
+  return next?.cell ? { cell: next.cell, ticks: 2 } : null;
+}
+
 /** Forecast the unpowered body, using Mineflayer's post-physics velocity (the next tick's displacement). */
 export function predictWaterLanding(position: Position3, velocity: Position3, world: Pick<WorldView, "blockAt">): WaterLanding | null {
   let { x, y, z } = position;
@@ -160,6 +259,9 @@ export function predictWaterLanding(position: Position3, velocity: Position3, wo
   let peak = y;
   for (let ticks = 1; ticks <= 100; ticks++) {
     const from = { x, y, z };
+    const stepped = vy < 0 ? forecastSupportedStep(world, from, { x: vx, y: vy, z: vz }) : undefined;
+    if (stepped === null) return null;
+    if (stepped) return { cell: stepped.cell, ticks: ticks + stepped.ticks - 1, drop: peak - stepped.cell.y };
     const nextY = y + vy;
     x += vx;
     z += vz;

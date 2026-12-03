@@ -14,10 +14,10 @@ import { raisedStepCoordinates, run } from "./raised-step-fall-rescue.ts";
 const step = new Vec3(8, -60, 0), source = step.offset(0, 1, 0);
 const destination = { x: 11, y: -59, z: 0, range: 0, dig: false, scaffold: false };
 const params = { step: step.toArray(), summon: [-2.77, -19, 0.5], respawn: [1, -60, 4], destination, observeTicks: 120 };
-const SUCCEEDED = ["protected", "delayed", "barely-alive"];
+const SUCCEEDED = ["protected", "delayed", "barely-alive", "safe-lower"];
 const INTERRUPTED = ["ready", "observation", "handback", "navigate", "destination"].flatMap(phase => ["abort", "death", "transport"].map(stop => `${phase}-${stop}`));
 const BAD_GEOMETRY = ["no-step", "two-high", "unloaded", "partial", "hazard", "lower-air", "lower-unloaded", "lower-partial", "lower-hazard", "head-obstructed", "approach-obstructed"];
-const CASES = [...SUCCEEDED, "late-source", "wrong-source", "fall-hit", "no-receipt", "undrained", "no-bucket", "two-buckets", "two-blasts",
+const CASES = [...SUCCEEDED, "late-source", "unrelated-source", "mismatched-receipt", "unsafe-lower", "unconfirmed-lower", "missing-landing", "drifted-handback", "lower-next-fails", "fall-hit", "no-receipt", "undrained", "no-bucket", "two-buckets", "two-blasts",
   "zero-health", ...BAD_GEOMETRY, "wrong-destination", "next-fails", "ready-refused", "query-missing", "stopped", "sink", "cleanup-throws",
   "observation-abort-cleanup", "instrument-missing", "instrument-throws", ...INTERRUPTED];
 
@@ -38,7 +38,7 @@ for (const rate of [20, 10]) test(`raised-step observer boundaries and teardown 
     const harness = createFakeBot({ clock, groundY: null, server: { ticksPerSecond: rate, startAge: 0 }, position: { x: 8.5, y: -59, z: 0.5 },
       health: fault === "zero-health" ? 0 : fault === "barely-alive" ? 1 : 20,
       cells: { "8,-60,0": fault === "unloaded" ? "void" : fault === "no-step" ? "air" : fault === "partial" ? "stone_slab" : fault === "hazard" ? "magma_block" : "obsidian",
-        "7,-61,0": fault === "lower-air" ? "air" : fault === "lower-unloaded" ? "void" : fault === "lower-partial" ?
+        "6,-61,0": "stone", "7,-61,0": fault === "lower-air" ? "air" : fault === "lower-unloaded" ? "void" : fault === "lower-partial" ?
           { name: "stone_slab", properties: { type: "top" } } : fault === "lower-hazard" ? "magma_block" : "stone",
         ...(fault === "two-high" ? { "8,-59,0": "obsidian" } : {}), ...(fault === "head-obstructed" ? { "8,-58,0": "glass" } : {}),
         ...(fault === "approach-obstructed" ? { "7,-60,0": "glass" } : {}) },
@@ -69,15 +69,22 @@ for (const rate of [20, 10]) test(`raised-step observer boundaries and teardown 
           if (fault === "two-blasts") bot._client.emit("explosion", {});
           bot._client.emit("entity_velocity", { entityId: bot.entity.id });
           receipt("claim", "recover_footing");
-          const used = fault === "wrong-source" ? source.offset(-1, -1, 0) : source;
+          // Retained native s4/s5 lower rescue: source (6,-60,0), feet on its stone floor.
+          const lowerRescue = ["safe-lower", "lower-next-fails", "unsafe-lower", "unconfirmed-lower", "unrelated-source", "mismatched-receipt"].includes(fault);
+          const used = lowerRescue ? new Vec3(6, -60, 0) : source;
+          if (fault === "unsafe-lower") harness.world.setCell(used.offset(0, -1, 0), "magma_block");
+          if (fault === "unconfirmed-lower") harness.world.setCell(used.offset(0, 1, 0), "void");
+          if (lowerRescue && !["unrelated-source", "mismatched-receipt"].includes(fault)) bot.entity.position = used.offset(0.5, 0, 0.5);
           if (fault !== "late-source") change(used, "water");
+          if (fault !== "missing-landing") {
+            bot.entity.onGround = true; Reflect.set(bot.entity, "isInWater", true); bot.emit("physicsTick");
+          }
           if (fault !== "no-receipt") receipt("outcome", null, { response: "recover_footing", cancelled: false,
-            outcome: { kind: "landed", water: { cell: used, waterRecovered: true, pours: 1 } } });
+            outcome: { kind: "landed", water: { cell: fault === "mismatched-receipt" ? source : used, waterRecovered: true, pours: 1 } } });
           receipt("claim", null);
           if (fault === "late-source") change(used, "water");
           if (fault !== "undrained") change(used, "air");
           if (fault === "fall-hit") bot._client.emit("damage_event", { entityId: bot.entity.id, sourceTypeId: 0 });
-          bot.entity.onGround = true; Reflect.set(bot.entity, "isInWater", true); bot.emit("physicsTick");
     };
     bot.chat = command => {
       if (command.startsWith("/execute")) queries.push(command);
@@ -91,14 +98,17 @@ for (const rate of [20, 10]) test(`raised-step observer boundaries and teardown 
         const prefix = JSON.parse(command.slice(command.indexOf("{"))).text;
         const phase = ++probes === 1 ? "ready" : probes === 2 ? "handback" : "destination";
         if (fault.startsWith(`${phase}-`) && INTERRUPTED.includes(fault)) { harness.server.answer(() => interrupt(phase)); return; }
-        const x = probes === 3 && fault !== "wrong-destination" ? 11.5 : 8.5;
-        bot.emit("messagestr", `${prefix}${fault === "ready-refused" ? 0 : 1} ${bot.time.age} [${x}d,-59d,0.5d]`, "system", {} as never);
+        const at = probes === 3 && fault !== "wrong-destination" ? new Vec3(11.5, -59, 0.5) :
+          fault === "drifted-handback" && probes === 2 ? new Vec3(6.5, -60, 0.5) : bot.entity.position;
+        bot.emit("messagestr", `${prefix}${fault === "ready-refused" ? 0 : 1} ${bot.time.age} [${at.x}d,${at.y}d,${at.z}d]`, "system", {} as never);
       }
     };
     const base = scenarioTestContext({ bot, scenario: scenarioSchema.parse({ name: "raised-step-test", client: { command: "unused" },
-      goal: { kind: "completion" }, params }), call: async action => {
+      goal: { kind: "completion" }, params }), call: async (action, input) => {
       if (fault.startsWith("navigate-")) await new Promise<void>(resolve => harness.server.answer(() => { interrupt("navigate"); resolve(); }));
-      calls++; return { action, durationMs: 0, summary: action, result: fault === "next-fails" ? { status: "failed", error: "no route" } : { status: "succeeded" } };
+      assert.equal(action, "navigate");
+      assert.deepEqual(input, destination, "lower and raised rescues use the unchanged raised destination");
+      calls++; return { action, durationMs: 0, summary: action, result: ["next-fails", "lower-next-fails"].includes(fault) ? { status: "failed", error: "no route" } : { status: "succeeded" } };
     } });
     let error: unknown, result: Awaited<ReturnType<typeof run>> | undefined;
     const pending = run({ ...base, signal: abort.signal, onSurvivalReceipt: observer => {
@@ -140,7 +150,7 @@ for (const rate of [20, 10]) test(`raised-step observer boundaries and teardown 
       if (fault === "delayed" || fault === "no-receipt") assert.deepEqual([JSON.parse(result!.detail!).waiting, clock.now(), harness.bot.time.age],
         [fault === "delayed" ? "until" : "moved", (fault === "delayed" ? 40 : 140) * 1_000 / rate, fault === "delayed" ? 40 : 140]);
     }
-    const moved = SUCCEEDED.includes(fault) || ["wrong-destination", "next-fails", "sink", "cleanup-throws"].includes(fault) ||
+    const moved = SUCCEEDED.includes(fault) || ["wrong-destination", "next-fails", "lower-next-fails", "drifted-handback", "sink", "cleanup-throws"].includes(fault) ||
       fault.startsWith("navigate-") || fault.startsWith("destination-");
     assert.equal(calls, moved ? 1 : 0, fault);
     const leftovers = () => ({ removed, receive, write: bot._client.write === write, settled,

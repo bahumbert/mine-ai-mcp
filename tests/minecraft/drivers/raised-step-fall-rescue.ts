@@ -1,12 +1,12 @@
 /** A native TNT fall onto a one-high step; software receipts cannot substitute for physical qualification. */
 import { Vec3 } from "vec3";
 import { z } from "zod";
-import { isDryAir, isSafeSupport, observeMineflayerBlock } from "../../../src/navigation/index.ts";
+import { isDryAir, isSafeSupport, liveBlockReader, observeMineflayerBlock, waterableLanding } from "../../../src/navigation/index.ts";
 import { arenaActionInput } from "../arena/frame.ts";
 import { arenaPoint } from "../arena/params.ts";
 import type { ScenarioContext, ScenarioRun } from "../scenario.ts";
 import { readResumeObservation } from "./evade-flight-observation.ts";
-import { navigateAfterHandBack, observeFall } from "./fall-rescue-observation.ts";
+import { fallSourceOverlaps, navigateAfterHandBack, observeFall } from "./fall-rescue-observation.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
 export function raisedStepCoordinates({ arena, scenario }: Pick<ScenarioContext, "arena" | "scenario">) {
@@ -48,17 +48,20 @@ async function runNative(context: ScenarioContext) {
     const handedBack = () => !!(witness.recovered && witness.release) && !witness.water.size;
     const waiting = await waitServerTicks(bot, observeTicks, { signal, until: handedBack });
     signal.throwIfAborted();
-    const { blasts, velocities, armed, recovered, release, wet, fallHits } = witness;
-    const source = witness.sources.get(target.toString());
+    const { blasts, velocities, armed, recovered, release, wet, fallHits, landing } = witness;
+    const source = recovered && witness.sources.get(recovered.toString());
     const buckets = bot.inventory.items().filter(item => item.name === "water_bucket").reduce((n, item) => n + item.count, 0);
     const saved = blasts === 1 && velocities > 0 && armed && !fallHits && wet && bot.health > 0 && buckets === 1 &&
-      recovered?.equals(target) && !!source?.closed && !!release && source.opened.seq < source.closed.seq &&
+      !!recovered && waterableLanding({ blockAt: liveBlockReader(bot) }, recovered) && !!source?.closed && !!release &&
+      !!landing?.source?.equals(recovered) && fallSourceOverlaps(landing.position, recovered) &&
+      source.opened.seq < landing.seq && landing.seq < source.closed.seq && source.opened.seq < source.closed.seq &&
       source.opened.seq < release.seq && handedBack();
     const next = saved ? await navigateAfterHandBack(scoped, destination) : undefined;
+    const protectedHandback = !!(recovered && next?.before.matched && fallSourceOverlaps(next.before.position, recovered));
     const detail = JSON.stringify({ step, target, summon, destination, ready, waiting, blasts, velocities, armed, recovered, release,
-      source, buckets, wet, fallHits, approach: witness.approach, pour: witness.pour, scoop: witness.scoop, drained: witness.drained, next });
+      source, landing, protectedHandback, buckets, wet, fallHits, approach: witness.approach, pour: witness.pour, scoop: witness.scoop, drained: witness.drained, next });
     context.log?.(`RAISED_STEP ${detail}`);
-    return { status: next?.succeeded ? "succeeded" as const : "failed" as const, detail };
+    return { status: next?.succeeded && protectedHandback ? "succeeded" as const : "failed" as const, detail };
   } finally { bot.off("end", ended); }
 }
 

@@ -23,6 +23,13 @@ test("bucket sends after the blast stamp one pour and one scoop, batched water c
     const batch = () => bot._client.emit("multi_block_change", { chunkCoordinates: { x: 0, y: 4, z: 0 }, records: [(5 << 8) | (3 << 4) | 6] });
     world.setCell(cell, "water"); batch();
     assert.ok(witness.sources.get(key)?.opened); assert.deepEqual([...witness.water], [key]); assert.equal(witness.drained, undefined);
+    bot.entity.position = new Vec3(4.8, 70, 3.5);
+    bot.entity.onGround = true; Reflect.set(bot.entity, "isInWater", true); bot.emit("physicsTick");
+    assert.deepEqual(witness.landing?.source, cell, "strict footprint overlap, not centre equality");
+    const landing = witness.landing!;
+    bot.entity.position.x = 9; bot.emit("physicsTick");
+    assert.equal(witness.landing, landing, "later wet samples cannot replace the first contact");
+    assert.equal(landing.position.x, 4.8, "the first position is cloned");
     world.setCell(cell, "air"); batch();
     assert.ok(witness.sources.get(key)!.closed!.seq > witness.sources.get(key)!.opened.seq); assert.ok(witness.drained); assert.equal(witness.water.size, 0);
     harness.inventory.updateSlot(36, itemOf(bot.registry, "bucket"));

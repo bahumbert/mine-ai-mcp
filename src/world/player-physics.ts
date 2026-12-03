@@ -17,6 +17,10 @@ export const PLAYER_HALF_WIDTH = 0.3;
 /** Height of a standing player in blocks. */
 export const PLAYER_STANDING_HEIGHT = 1.8;
 
+/** Native prismarine-physics step rise and per-component movement cutoff (index.js, 2026-12-03). */
+export const PLAYER_STEP_HEIGHT = 0.6;
+export const PLAYER_VELOCITY_EPSILON = 0.003;
+
 /** Every block column strictly overlapped by the player's collision footprint. */
 export function* footprintColumns(feet: Position3): Generator<{ x: number; z: number }> {
   for (let x = Math.floor(feet.x - PLAYER_HALF_WIDTH); x < feet.x + PLAYER_HALF_WIDTH; x++)

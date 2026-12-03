@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter, getEventListeners } from "node:events";
+import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import { blockClass, observeMineflayerBlock } from "../navigation/mineflayer/world.js";
 import { UNLOADED, type Position3 } from "../navigation/world/world.js";
@@ -174,6 +175,142 @@ function floor(y: number) {
         world.load({ x, y: height, z }, { stateId: height === y - 1 ? 1 : 0 });
   return world;
 }
+/** Constructed dry surroundings; only the recorded poses/supports below are measured End inputs. */
+function raisedFloor(step: Position3) {
+  const world = new MemoryWorld();
+  for (let x = step.x - 3; x <= step.x + 3; x++)
+    for (let z = step.z - 3; z <= step.z + 3; z++)
+      for (let y = step.y - 1; y <= step.y + 5; y++)
+        world.load({ x, y, z }, { stateId: y < step.y ? 1 : 0 });
+  world.load(step, { stateId: 1 });
+  return world;
+}
+
+/** Independent pinned engine, with the shared fake supplying real block shapes and no control input. */
+function nativeMoves(step: Position3, position: Position3, velocity: Position3, cells: Record<string, string> = {}) {
+  const h = createFakeBot({ groundY: step.y - 1, position, cells: { [`${step.x},${step.y},${step.z}`]: "stone", ...cells } });
+  try {
+    const { Physics, PlayerState } = createRequire(import.meta.url)("prismarine-physics");
+    h.bot.entity.onGround = false;
+    h.bot.entity.velocity.set(velocity.x, velocity.y, velocity.z);
+    const state = new PlayerState(h.bot, { ...h.bot.controlState });
+    const physics = Physics(h.bot.registry, h.bot.world);
+    return [1, 2].map(() => {
+      physics.simulatePlayer(state, h.bot.world);
+      return { position: { x: state.pos.x, y: state.pos.y, z: state.pos.z }, grounded: state.onGround };
+    });
+  } finally { h.server.stop(); }
+}
+
+const recordedSteps = [
+  { step: { x: 9, y: 61, z: 22 }, poses: [
+    [{ x: 9.396117068479699, y: 63.26991250340526, z: 23.883070776105573 }, { x: -0.003443804351156527, y: -1.7740878430634515, z: -0.3683773324848578 }],
+    [{ x: 9.392673264128542, y: 61.49582466034181, z: 23.514693443620715 }, { x: -0.0031338619595524396, y: -1.8170061215661015, z: -0.33522337256122064 }],
+  ] },
+  { step: { x: 2, y: 60, z: 44 }, poses: [
+    [{ x: 3.354909968928724, y: 62.17316704351719, z: 44.45735412639507 }, { x: -0.039486909823252384, y: -1.5635637632876598, z: 0 }],
+    [{ x: 3.3154230591054716, y: 60.60960328022953, z: 44.45735412639507 }, { x: -0.03593308793915967, y: -1.6106925193703976, z: 0 }],
+  ] },
+  // old20 census s4, frames 59/60, independently raw-contact revalidated (LC8 analysis, 2026-12-03).
+  { step: { x: 8, y: -60, z: 0 }, poses: [
+    [{ x: 7.641872002741573, y: -57.29960327224609, z: .5 }, { x: .05798973376494608, y: -2.0034891752711106, z: 0 }],
+    [{ x: 7.699861736506519, y: -59.3030924475172, z: .5 }, { x: .052770657726100935, y: -2.0418194315050906, z: 0 }],
+  ] },
+] as const;
+for (const { step, poses } of recordedSteps) for (const [index, [position, velocity]] of poses.entries())
+  test(`raised landing from recorded ${step.x} pose ${index} keeps native cell and warning`, () => {
+    const moves = nativeMoves(step, position, velocity);
+    assert.equal(moves[1 - index]!.position.y, step.y + 1);
+    assert.equal(moves[1 - index]!.grounded, true);
+    const prediction = predictWaterLanding(position, velocity, raisedFloor(step));
+    assert.deepEqual(prediction?.cell, { ...step, y: step.y + 1 });
+    assert.equal(prediction?.ticks, 2 - index);
+  });
+
+const signedSteps = [
+  { sign: 1, speed: .1999, feet: [[.6999, 1], [.7, 1]], upper: false, ticks: 1 },
+  { sign: 1, speed: .2, feet: [[.7, 1.5], [.8819999999999999, 2]], upper: true, ticks: 2 },
+  { sign: 1, speed: .2001, feet: [[.7001, 2], [.882191, 2]], upper: true, ticks: 1 },
+  { sign: -1, speed: .1999, feet: [[1.3001, 1], [1.3, 1]], upper: false, ticks: 1 },
+  { sign: -1, speed: .2, feet: [[1.3, 1], [1.3, 1]], upper: false, ticks: 1 },
+  { sign: -1, speed: .2001, feet: [[1.2999, 2], [1.117809, 2]], upper: true, ticks: 1 },
+] as const;
+for (const axis of ["x", "z"] as const) for (const { sign, speed, feet, upper, ticks } of signedSteps)
+  test(`raised landing selects native ${axis} ${sign} branch at ${speed}`, () => {
+    const step = { x: 0, y: 1, z: 0, [axis]: sign > 0 ? 1 : 0 };
+    const position = { x: .5, y: 1.5, z: .5, [axis]: sign > 0 ? .5 : 1.5 };
+    const velocity = { x: 0, y: -1, z: 0, [axis]: sign * speed };
+    const moves = nativeMoves(step, position, velocity);
+    for (const [index, [horizontal, y]] of feet.entries())
+      assert.deepEqual(moves[index], { position: { x: .5, y, z: .5, [axis]: horizontal }, grounded: true });
+    const cell = upper ? { ...step, y: 2 } : { x: 0, y: 1, z: 0, [axis]: sign > 0 ? 0 : 1 };
+    assert.deepEqual(predictWaterLanding(position, velocity, raisedFloor(step)), { cell, ticks, drop: 1.5 - cell.y });
+  });
+
+test("raised landing keeps native rise, downward clipping, cutoff and strict support boundaries", () => {
+  const step = { x: 1, y: 1, z: 0 }, world = raisedFloor(step);
+  for (const y of [1.399, 1.4, 1.401]) {
+    assert.equal(nativeMoves(step, { x: .5, y, z: .5 }, { x: .5, y: -1, z: 0 })[0]!.position.y, y < 1.4 ? 1 : 2);
+    assert.deepEqual(predictWaterLanding({ x: .5, y, z: .5 }, { x: .5, y: -1, z: 0 }, world)?.cell,
+      y < 1.4 ? undefined : { x: 1, y: 2, z: 0 }, `rise from ${y}`);
+  }
+  for (const y of [-.4999, -.5, -.5001]) {
+    const move = nativeMoves(step, { x: .5, y: 1.5, z: .5 }, { x: .5, y, z: 0 })[0]!;
+    assert.equal(move.grounded, y < -.5);
+    assert.deepEqual(predictWaterLanding({ x: .5, y: 1.5, z: .5 }, { x: .5, y, z: 0 }, world)?.cell,
+      y >= -.5 ? undefined : { x: 1, y: 2, z: 0 }, `vertical speed ${y}`);
+  }
+  assert.deepEqual(predictWaterLanding({ x: .5, y: 1.5, z: .5 }, { x: 0, y: -1, z: 0 }, world)?.cell, { x: 0, y: 1, z: 0 });
+  for (const axis of ["x", "z"] as const) for (const sign of [1, -1]) {
+    const at = { x: .5, y: 1.5, z: .5, [axis]: sign > 0 ? .6999 : .3001 };
+    const support = { x: 0, y: 1, z: 0, [axis]: sign > 0 ? 1 : -1 }, view = raisedFloor(support);
+    for (const speed of [.0029, .003, .0031]) {
+      const velocity = { x: 0, y: -1, z: 0, [axis]: sign * speed };
+      assert.equal(nativeMoves(support, at, velocity)[0]!.position.y, speed < .003 ? 1 : 2);
+      assert.deepEqual(predictWaterLanding(at, velocity, view)?.cell,
+        speed < .003 ? { x: 0, y: 1, z: 0 } : { ...support, y: 2 });
+    }
+    view.load(support, { stateId: 0 });
+    assert.deepEqual(predictWaterLanding({ x: .5, y: 2, z: .5, [axis]: sign > 0 ? .999 : .001 },
+      { x: 0, y: -1, z: 0, [axis]: sign * .0029 }, view)?.cell, { x: 0, y: 1, z: 0, [axis]: sign > 0 ? 1 : -1 });
+  }
+});
+
+test("raised landing refuses unknown, partial, liquid, unsafe and obstructed geometry", () => {
+  const step = { x: 1, y: 1, z: 0 }, position = { x: .5, y: 1.5, z: .5 }, velocity = { x: .5, y: -1, z: 0 };
+  const world = raisedFloor(step);
+  assert.deepEqual(predictWaterLanding(position, velocity, world)?.cell, { x: 1, y: 2, z: 0 });
+  for (const traits of [{ waterloggable: true }, { waterlogged: true }, { falling: true }, { damaging: true },
+    { entangling: true }, { liquid: "lava" as const }, { liquid: "water" as const }]) {
+    world.load(step, { stateId: 1, traits });
+    assert.equal(predictWaterLanding(position, velocity, world), null);
+  }
+  world.load(step, { stateId: 1, collisionShapes: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: .5, maxZ: 1 }] });
+  assert.equal(predictWaterLanding(position, velocity, world), null);
+  world.load(step, { stateId: 1 });
+  world.load({ x: 1, y: 3, z: 0 }, { stateId: 1 });
+  assert.equal(predictWaterLanding(position, velocity, world), null);
+  world.load({ x: 1, y: 3, z: 0 }, { stateId: 0 });
+  const missing = { blockAt: (x: number, y: number, z: number) => x === 1 && y === 2 && z === 0 ? UNLOADED : world.blockAt(x, y, z) };
+  assert.equal(predictWaterLanding(position, velocity, missing), null);
+  const forecasts: ReturnType<typeof predictWaterLanding>[] = [];
+  for (const axis of ["x", "z"] as const) for (const sign of [1, -1]) {
+    const farStep = { x: 0, y: 1, z: 0, [axis]: sign * 3 };
+    const obstacle = { x: 0, y: 2, z: 0, [axis]: sign > 0 ? 1 : -1 };
+    const fast = { x: 0, y: -1, z: 0, [axis]: sign * 3 };
+    const moves = nativeMoves(farStep, position, fast, { [`${obstacle.x},2,${obstacle.z}`]: "stone" });
+    for (const move of moves)
+      assert.deepEqual(move, { position: { x: .5, y: 1, z: .5, [axis]: sign > 0 ? .7 : .3 }, grounded: true });
+    const crossed = raisedFloor(farStep);
+    crossed.load(obstacle, { stateId: 1 });
+    forecasts.push(predictWaterLanding(position, fast, crossed));
+    const unknown = { blockAt: (x: number, y: number, z: number) =>
+      x === obstacle.x && y === obstacle.y && z === obstacle.z ? UNLOADED : crossed.blockAt(x, y, z) };
+    forecasts.push(predictWaterLanding(position, fast, unknown));
+  }
+  assert.deepEqual(forecasts, Array(8).fill(null), "intermediate head blocks and unknown cells must refuse raised landing");
+});
+
 test("recorded last End fall gives two ticks warning at y65.1477 above y63", () => {
   const world = floor(63);
   const prediction = predictWaterLanding({ x: 31.323681772084086, y: 65.14768631197818, z: 5.989563027916829 }, { x: -0.19148831448772918, y: -2.0903660598821356, z: -0.006973863590911662 }, world);
@@ -316,7 +453,7 @@ test("a terminal clip requires the highest floor top within this vertical step",
 const halfBlock = [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 0.5, maxZ: 1 }];
 const terminalRefusals = [
   { name: "a partial side face", at: [2, 1, 0], block: { stateId: 1, collisionShapes: halfBlock } },
-  { name: "a one-block wall", at: [2, 1, 0], block: { stateId: 1 }, clearUpper: true },
+  { name: "a one-block wall above native step reach", at: [2, 1, 0], block: { stateId: 1 }, clearUpper: true, fromY: 1.3 },
   { name: "an earlier partial top", at: [0, 1, 0], block: { stateId: 1, collisionShapes: halfBlock } },
   { name: "an unsafe floor", at: [1, 0, 0], block: { stateId: 1, traits: { damaging: true } } },
   { name: "a waterloggable floor", at: [1, 0, 0], block: { stateId: 1, traits: { waterloggable: true } } },
@@ -334,7 +471,7 @@ for (const { name, at: [x, y, z], ...fixture } of terminalRefusals) {
     const read = { blockAt: (bx: number, by: number, bz: number) =>
       !("block" in fixture) && bx === x && by === y && bz === z ? UNLOADED : world.blockAt(bx, by, bz) };
     const startsOverFloor = y === 0 || x === 2;
-    const position = { x: startsOverFloor ? 1.5 : 0.9, y: 1.9, z: 0.5 };
+    const position = { x: startsOverFloor ? 1.5 : 0.9, y: "fromY" in fixture ? fixture.fromY : 1.9, z: 0.5 };
     assert.equal(predictWaterLanding(position, { x: 1.8 - position.x, y: -1.1, z: 0 }, read), null);
   });
 }
