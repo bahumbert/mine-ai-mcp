@@ -41,7 +41,7 @@ export const measureDeclarations = new WeakMap<ContractSubject["bot"], MeasureDe
 
 /** Freeze the real sender's batch before acquisition without registering a listener or sending. */
 export function declareMeasureBatch(username: string, commands: readonly ReadCommand[], previousBatch = 0) {
-  assert(Number.isSafeInteger(previousBatch) && previousBatch >= 0, "Invalid measure declaration batch");
+  assert(Number.isSafeInteger(previousBatch) && previousBatch >= 0 && previousBatch < Number.MAX_SAFE_INTEGER, "Invalid measure declaration batch");
   const number = previousBatch + 1, prefix = `${LINE}${number} `;
   const key = (kind: "p" | "v", index: number) => `${kind}${index}_${username}`;
   const extra = commands.flatMap((_, index) => [{ nbt: key("p", index), storage: STORAGE }, { text: " " }, { nbt: key("v", index), storage: STORAGE }, { text: " " }]);

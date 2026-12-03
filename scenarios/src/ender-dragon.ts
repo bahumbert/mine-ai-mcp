@@ -203,6 +203,39 @@ async function waitForPerchObservation(bot: Bot, signal: AbortSignal): Promise<v
   if (end !== "moved") throw new Error(`Waiting for perch observation ${end}`);
 }
 
+/** Attempt one crystal and classify the receipt for the outer work rotation. */
+async function attemptCrystalWork(options: { bot: Bot; call: EndActionCall; target: CrystalWork; approach: CrystalApproach;
+  beforeCrystal?: CrystalRefill; signal?: AbortSignal; cloudWaitTicks: number }): Promise<"destroyed" | "deferred" | "retry" | "reselect"> {
+  const { bot, call, target, approach, beforeCrystal, signal, cloudWaitTicks } = options;
+  const { entity, weapon } = target;
+  const observed = observedCrystal(bot, entity);
+  const admit = cloudWaitTicks && target.deferred ? () => {
+    signal?.throwIfAborted(); requireLiveEndPlayer(bot); observedCrystal(bot, entity);
+    if (crystalCloudStamp(bot, target.deferred!.ids) === target.deferred!.stamp) throw new CrystalAdmissionChanged();
+  } : undefined;
+  let output: Awaited<ReturnType<EndActionCall>>;
+  try { output = await call("destroy_end_crystal", { entity_id: observed.id, weapon, approach }, admit); }
+  catch (error) { if (error instanceof CrystalAdmissionChanged) return "reselect"; throw error; }
+  const receipt = readEndReceipt(output, "destroy_end_crystal");
+  // A failed descent does not resurrect a crystal whose destruction was observed.
+  if (receipt.combat.outcome === "crystal_destroyed" || output.request?.evidence?.completion.observed === true) return "destroyed";
+  signal?.throwIfAborted();
+  if (receipt.status === "cancelled" && receipt.interruptedBy?.kind === "preempted" && receipt.interruptedBy.by === "recover_footing") return "retry";
+  const refusal = receipt.status === "failed" ? receipt.error : undefined;
+  const ids = weapon === "melee" && approach === "staircase" && refusal ? receipt.blockingCloudIds : undefined;
+  if (ids && refusal) {
+    target.deferred = { ids, stamp: crystalCloudStamp(bot, ids), error: refusal };
+    return "deferred";
+  }
+  const shortfall = refusal ? parseShortfall(refusal) : null;
+  if (refusal && shortfall) {
+    target.unfilledRefusal = await refillForCrystal(bot, beforeCrystal, shortfall, refusal, target.unfilledRefusal);
+    return "retry";
+  }
+  if (receipt.status !== "cancelled" && receipt.combat.outcome === "shot_missed") return "retry";
+  throw new Error(`destroy_end_crystal: ${receipt.status === "succeeded" ? `unconfirmed destruction (${receipt.combat.outcome}); inspect the target before retrying` : receipt.error}`);
+}
+
 /** Shared by crystal-only and full fights. Replay callers can resupply before each tower. */
 export async function clearCrystals(bot: Bot, call: EndActionCall, strategy: CrystalStrategy,
   beforeCrystal?: CrystalRefill, signal?: AbortSignal, approach: CrystalApproach = "staircase", cloudWaitTicks = 0): Promise<void> {
@@ -213,6 +246,7 @@ export async function clearCrystals(bot: Bot, call: EndActionCall, strategy: Cry
     weapon: strategy === "mixed" ? (caged ? "melee" : "bow") : strategy }));
   let hasDeferred = false;
   let staged: CrystalWork | undefined;
+  let target: CrystalWork | undefined;
   const window: CrystalObservation = { ticks: cloudWaitTicks };
   const death = new AbortController();
   const onDeath = () => death.abort(new Error("Player died during End scenario"));
@@ -221,47 +255,24 @@ export async function clearCrystals(bot: Bot, call: EndActionCall, strategy: Cry
     signal = signal ? AbortSignal.any([signal, death.signal]) : death.signal;
   }
   try {
-  while (pending.length) {
-    signal?.throwIfAborted();
-    if (hasDeferred) requireLiveEndPlayer(bot);
-    const target = await nextCrystalWork(bot, pending, window, signal);
-    const { entity, weapon } = target;
-    if (staged !== target) { await beforeCrystal?.(null); staged = target; }
-    for (;;) {
+    while (pending.length) {
       signal?.throwIfAborted();
       if (hasDeferred) requireLiveEndPlayer(bot);
-      const observed = observedCrystal(bot, entity);
-      const admit = cloudWaitTicks && target.deferred ? () => {
-        signal?.throwIfAborted(); requireLiveEndPlayer(bot); observedCrystal(bot, entity);
-        if (crystalCloudStamp(bot, target.deferred!.ids) === target.deferred!.stamp) throw new CrystalAdmissionChanged();
-      } : undefined;
-      let output: Awaited<ReturnType<EndActionCall>>;
-      try { output = await call("destroy_end_crystal", { entity_id: observed.id, weapon, approach }, admit); staged = undefined; }
-      catch (error) { if (error instanceof CrystalAdmissionChanged) break; throw error; }
-      const receipt = readEndReceipt(output, "destroy_end_crystal");
-      // A failed descent does not resurrect the crystal. The action retains
-      // its native destruction observation independently of route success.
-      const destroyed = receipt.combat.outcome === "crystal_destroyed" || output.request?.evidence?.completion.observed === true;
-      if (destroyed) pending.splice(pending.indexOf(target), 1);
+      const selecting = target === undefined;
+      target ??= await nextCrystalWork(bot, pending, window, signal);
+      if (selecting && staged !== target) { await beforeCrystal?.(null); staged = target; }
       signal?.throwIfAborted();
-      if (destroyed) break;
-      if (receipt.status === "cancelled" && receipt.interruptedBy?.kind === "preempted" && receipt.interruptedBy.by === "recover_footing") continue;
-      const refusal = receipt.status === "failed" ? receipt.error : undefined;
-      const ids = weapon === "melee" && approach === "staircase" && refusal
-        ? receipt.blockingCloudIds : undefined;
-      if (ids && refusal) {
-        target.deferred = { ids, stamp: crystalCloudStamp(bot, ids), error: refusal };
-        pending.splice(pending.indexOf(target), 1); pending.push(target); hasDeferred = true; break;
+      if (hasDeferred) requireLiveEndPlayer(bot);
+      const result = await attemptCrystalWork({ bot, call, target, approach, beforeCrystal, signal, cloudWaitTicks });
+      if (result === "reselect") { target = undefined; continue; }
+      staged = undefined;
+      if (result === "destroyed") pending.splice(pending.indexOf(target), 1);
+      signal?.throwIfAborted();
+      if (result === "deferred") {
+        pending.splice(pending.indexOf(target), 1); pending.push(target); hasDeferred = true;
       }
-      const shortfall = refusal ? parseShortfall(refusal) : null;
-      if (refusal && shortfall) {
-        target.unfilledRefusal = await refillForCrystal(bot, beforeCrystal, shortfall, refusal, target.unfilledRefusal);
-        continue;
-      }
-      if (receipt.status !== "cancelled" && receipt.combat.outcome === "shot_missed") continue;
-      throw new Error(`destroy_end_crystal: ${receipt.status === "succeeded" ? `unconfirmed destruction (${receipt.combat.outcome}); inspect the target before retrying` : receipt.error}`);
+      if (result !== "retry") target = undefined;
     }
-  }
   } finally { window.budget?.[Symbol.dispose](); bot.off("death", onDeath); }
 }
 

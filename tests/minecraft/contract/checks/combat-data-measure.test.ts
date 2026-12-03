@@ -137,8 +137,10 @@ for (const rate of [20, 10]) {
     const sent: string[] = [], send = h.bot.chat, commands = ["if entity @s"];
     h.bot.chat = command => { sent.push(command); send(command); };
     const declared = declareMeasureBatch(h.bot.username, commands);
-    for (const previous of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1])
+    for (const previous of [-1, 0.5, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1])
       assert.throws(() => declareMeasureBatch(h.bot.username, commands, previous), /declaration batch/i);
+    const last = declareMeasureBatch(h.bot.username, commands, Number.MAX_SAFE_INTEGER - 1);
+    assert.equal(last.prefix, "combat-measure 9007199254740991 ");
     commands[0] = "if entity @s[nbt={Health:1f}]";
     assert.deepEqual(declared.sends, ['/execute store success storage mine_ai:cm p0_ReservedActor int 1 store result storage mine_ai:cm v0_ReservedActor int 1 if entity @s',
       '/tellraw @s {"text":"combat-measure 1 ","extra":[{"nbt":"p0_ReservedActor","storage":"mine_ai:cm"},{"text":" "},{"nbt":"v0_ReservedActor","storage":"mine_ai:cm"},{"text":" "}]}']);
