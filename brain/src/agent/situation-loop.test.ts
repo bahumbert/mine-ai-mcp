@@ -1,6 +1,7 @@
 // Concurrent situation decisions and the work loop's fences around their answers.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { getEventListeners } from "node:events";
 import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { DEFAULT_COMBAT_POLICY } from "../../../src/survival/policy/combat/contract.ts";
 import { describeStep, stepKey, stepSchema } from "../actions.ts";
@@ -16,6 +17,149 @@ import type { WorkInput } from "../mind.ts";
 import { createFakeServer } from "../../../src/test-support/fake-bot/fake-server.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
 import type { KnownPlace } from "../mind.ts";
+import { shelterRuntime } from "../skills/dig-shelter.test.ts";
+
+for (const running of [false, true]) test(`low-health request journals why the night dig is hidden (${running ? "running dig" : "close home"})`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const decisions = h.agent["situations"];
+  const work = ordinary(h);
+  const controller = new AbortController();
+  h.agent["memory"].knownPlaces = () => [{ name: "Home", detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 3, y: 64, z: 0 }, facing: "north", materials: {} } }];
+  h.action.reply(CARRY);
+  try {
+    h.runtime.snapshot = { ...h.runtime.snapshot, position: { x: 0, y: 64, z: 0 }, clock: { phase: "night", timeOfDay: 14_000, minutesUntilChange: 1 } };
+    decisions.underCover = async () => true;
+    await decisions.watch.observe(h.runtime.snapshot);
+    if (running) work.running = { step: { skill: "dig_shelter" }, controller };
+    h.runtime.snapshot = { ...h.runtime.snapshot, health: 6 };
+    decisions.raise({ kind: "low_health", health: 6, cause: "health", raisedAt: 0 }, h.runtime.snapshot);
+    await clock.settle(decisions.settled(), 20_000);
+    const requested = h.situations().find((e) => e.event === "requested" && e.situation === "low_health")!;
+    assert.deepEqual(requested.hidden, [running ? "dig an emergency shelter here: dig_shelter is running" : "dig an emergency shelter here: home 3 blocks away (close: 92.4 or less)"]);
+    assert.equal(requested.offeredForms?.includes('{"skill":"dig_shelter"}'), false);
+  } finally { controller.abort(); decisions.stopFor(null); await h.stop(); }
+});
+
+for (const tps of [20, 10]) for (const [start, later, offered] of [[11_900, 13_000, true], [14_000, 23_500, false]] as const) test(`${tps} tps: a waiting low-health decision is asked with the night's menu at the request (${start})`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const server = createFakeServer(clock, { ticksPerSecond: tps, timeOfDay: start });
+  const mind = scriptedMind().mind;
+  let calls = 0;
+  mind.next = async (input) => { if (input.situation?.info.kind === "low_health" && ++calls === 1) throw new ModelUnavailable("away"); return { kind: "done", summary: "carry on" }; };
+  const h = setup(clock, { mind });
+  const work = ordinary(h), decisions = h.agent["situations"];
+  const observe = () => { h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: dayPhase(server.timeOfDay), timeOfDay: server.timeOfDay, minutesUntilChange: null } }; decisions.observe(h.runtime.snapshot); };
+  const removeTime = server.onTimePacket(observe);
+  try {
+    observe();
+    await decisions.watch.observe(h.runtime.snapshot);
+    h.runtime.snapshot = { ...h.runtime.snapshot, health: 6 };
+    decisions.raise({ kind: "low_health", health: 6, cause: "health", raisedAt: 0 }, h.runtime.snapshot);
+    await reaches(clock, () => calls === 1);
+    server.setDayTime(later); observe();
+    await clock.settle(decisions.settled(), 20_000);
+    const rows = h.situations().filter((e) => e.situation === "low_health");
+    const raised = rows.find((e) => e.event === "raised")!;
+    const requests = rows.filter((e) => e.event === "requested");
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1]!.eventId, raised.eventId);
+    assert.equal(requests[1]!.offeredForms?.includes('{"skill":"dig_shelter"}'), offered);
+    if (!offered) assert.equal(requests[1]!.hidden, undefined, "an empty hidden list is omitted");
+    assert.equal(work.running, null);
+    assert.deepEqual(h.runtime.cancelled, []);
+  } finally { removeTime(); server.stop(); decisions.stopFor(null); await h.stop(); }
+});
+
+test("a low-health event at night with no ground is still asked, the dig withheld", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const decisions = h.agent["situations"];
+  const blocksIn = h.runtime.blocksIn.bind(h.runtime);
+  h.runtime.blocksIn = async (min, max) => {
+    const area = await blocksIn(min, max);
+    return max.x - min.x !== 14 ? area : { blocks: new Map([...area.blocks].map(([key, name]) => [key, name === "dirt" ? "water" : name])), kinds: { ...area.kinds, water: { tool: null, solid: false, fullCube: false, harvest: null, fluid: true } } };
+  };
+  h.action.reply(CARRY);
+  try {
+    h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: "night", timeOfDay: 14_000, minutesUntilChange: 1 } };
+    decisions.underCover = async () => true;
+    await decisions.watch.observe(h.runtime.snapshot);
+    h.runtime.snapshot = { ...h.runtime.snapshot, health: 6 };
+    decisions.raise({ kind: "low_health", health: 6, cause: "health", raisedAt: 0 }, h.runtime.snapshot);
+    await clock.settle(decisions.settled(), 20_000);
+    const requested = h.situations().find((e) => e.event === "requested" && e.situation === "low_health")!;
+    assert.ok(requested.noGround);
+    assert.equal(requested.offeredForms?.includes('{"skill":"dig_shelter"}'), false);
+    assert.equal(h.action.requests.length, 1);
+  } finally { decisions.stopFor(null); await h.stop(); }
+});
+
+for (const tps of [20, 10]) test(`${tps} tps: a dig chosen on a low-health event at night shelters until dawn, then the next step runs`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const server = createFakeServer(clock, { ticksPerSecond: tps, timeOfDay: 14_000 });
+  const runtime = shelterRuntime(14_000), mind = scriptedMind().mind;
+  mind.next = async () => ({ kind: "step", step: { skill: "dig_shelter" }, thought: "" });
+  const h = setup(clock, { runtime, mind });
+  const decisions = h.agent["situations"];
+  const observe = () => { runtime.snapshot = { ...runtime.snapshot, clock: { phase: dayPhase(server.timeOfDay), timeOfDay: server.timeOfDay, minutesUntilChange: null } }; decisions.observe(runtime.snapshot); };
+  const removeTime = server.onTimePacket(observe);
+  let running: Promise<void> | undefined;
+  let controller: AbortController | undefined;
+  let work: (typeof h.stack)[number] | undefined;
+  try {
+    decisions.underCover = async () => true;
+    runtime.snapshot = { ...runtime.snapshot, clock: { phase: dayPhase(server.timeOfDay), timeOfDay: server.timeOfDay, minutesUntilChange: null } };
+    await decisions.watch.observe(runtime.snapshot);
+    assert.equal(h.situations().filter((e) => e.event === "raised" && e.situation === "night").length, 0);
+    runtime.snapshot = { ...runtime.snapshot, health: 6 };
+    await decisions.watch.observe(runtime.snapshot);
+    await clock.settle(decisions.settled(), 20_000);
+    const raised = h.situations().find((e) => e.event === "raised" && e.situation === "low_health")!;
+    assert.ok(raised.offeredForms?.includes('{"skill":"dig_shelter"}'));
+    work = h.stack.at(-1)!;
+    assert.equal(work.situation?.info.kind, "low_health");
+    running = h.agent["advance"](work);
+    await reaches(clock, () => h.agent["memory"].shelter !== null);
+    const captured = work.running!;
+    controller = captured.controller;
+    assert.equal(captured.step.skill, "dig_shelter");
+    assert.equal(runtime.snapshot.position.y, 61);
+    const age = server.age; await clock.advance(2_000); assert.equal(server.age - age, tps * 2);
+    runtime.snapshot = { ...runtime.snapshot, health: 20 }; await decisions.watch.observe(runtime.snapshot);
+    assert.equal(captured.controller.signal.aborted, false);
+    decisions.underCover = async () => false;
+    assert.equal(decisions.answeringNight(), "night");
+    server.setDayTime(13_400); observe(); await decisions.watch.observe(runtime.snapshot);
+    assert.equal(h.situations().filter((e) => e.event === "raised" && e.situation === "night").length, 0);
+    server.setDayTime(23_459); observe();
+    await clock.settle(running, 20_000);
+    await decisions.settled();
+    assert.ok(work.steps.some((step) => step.step === "dig in and wait for the day" && step.outcome === "done"));
+    assert.equal(runtime.snapshot.position.y, 63);
+    assert.equal(h.situations().filter((e) => e.event === "ended" && e.situation === "low_health").length, 1);
+    assert.equal(h.stack.includes(work), false);
+    assert.equal((await h.agent["body"].act("navigate", { x: 2, y: 64, z: 0, range: 0 }, "leave shelter")).status, "succeeded");
+  } finally {
+    removeTime(); server.stop(); decisions.stopFor(null);
+    controller ??= work?.running?.controller;
+    controller?.abort();
+    h.agent["stopAll"]();
+    if (running !== undefined) await clock.settle(running, 20_000);
+    await h.stop();
+    const calls = runtime.submitted.length;
+    const records = h.events.length;
+    await clock.advance(600_000, 15_000);
+    assert.equal(runtime.submitted.length, calls);
+    assert.equal(h.events.length, records);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+    if (controller !== undefined) assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  }
+});
 
 test("night journal records close, far and absent homes for each menu", async () => {
   for (const [distance, expected] of [[3, { distance: 3, closeLimit: 114, class: "close" }], [200, { distance: 200, closeLimit: 114, class: "far" }], [null, null]] as const) {

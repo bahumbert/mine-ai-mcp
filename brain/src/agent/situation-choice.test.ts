@@ -163,8 +163,7 @@ test("a night choice that waits for dispatch is told to a low-health question, r
     await r.sample({ clock: at(13_300) });
     await clock.settle(held.reached, 20_000);
     assert.equal(r.ran("navigate", 100), false, "the night's step has not started");
-    r.runtime.snapshot = { ...r.runtime.snapshot, health: 4 };
-    r.agent["situations"].raise({ kind: "low_health", health: 4, cause: "health", raisedAt: 0 }, r.runtime.snapshot);
+    await r.sample({ health: 4 });
     await reaches(clock, () => askedOf(r, "low_health").length === 1);
     assert.equal(only(askedOf(r, "low_health")).situation!.chosen, describeStep(HOME_STEP));
     await reaches(clock, () => r.journaled("dropped").length === 1);

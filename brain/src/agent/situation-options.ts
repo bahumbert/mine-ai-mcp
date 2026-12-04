@@ -188,6 +188,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   const hidden: string[] = [];
   const home = nearestOwnHome(places, snapshot);
   const nightEvent = (info.kind === "bedtime" ? bedtimeActive(snapshot) : night) && info.kind !== "low_health";
+  const lowHealthNight = info.kind === "low_health" && night;
   const availableHome = home !== null && has("go_to") && sameDimension(snapshot.dimension, "overworld") ? home : null;
   const distance = availableHome === null ? null : Math.round(availableHome.distance);
   const score = nightScore(input.boldness, snapshot);
@@ -201,8 +202,9 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
     else result.push({ label: "go home", form: goTo(availableHome.door) });
   }
   if (nightEvent && timeOfDay !== null && timeOfDay >= BEDTIME_START_TICK && hasBed(snapshot) && has("sleep")) result.push({ label: "sleep", form: step({ skill: "sleep" }) });
-  if (nightEvent && has("dig_shelter")) {
-    if (close) hidden.push(`${SHELTER_OPTION_LABEL}: home ${distance} blocks away (close: ${limit} or less)`);
+  if ((nightEvent || lowHealthNight) && has("dig_shelter")) {
+    if (lowHealthNight && input.sheltering === true) hidden.push(`${SHELTER_OPTION_LABEL}: dig_shelter is running`);
+    else if (close) hidden.push(`${SHELTER_OPTION_LABEL}: home ${distance} blocks away (close: ${limit} or less)`);
     else if (!playSafe) hidden.push(`${SHELTER_OPTION_LABEL}: ${drawReason}`);
     else result.push({ label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
   }

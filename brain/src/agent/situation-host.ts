@@ -202,7 +202,7 @@ export class SituationDecisions implements SituationHost {
         if (!this.isCurrent(pending) || signal.aborted) return;
         const view = pending.input.situation!.view;
         if (view.noGround !== undefined && this.oneOption(pending.info, view)) { this.skipped(pending.info, view); return; }
-        this.host.journal({ kind: "situation", event: "requested", situation: pending.info.kind, text: pending.info.cause, ...this.journalEvidence(pending.info, pending.input.situation!.view) });
+        this.host.journal({ kind: "situation", event: "requested", situation: pending.info.kind, text: pending.info.cause, ...this.journalEvidence(pending.info, view), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}) });
         const answer = await this.host.options.mind.next(pending.input, signal);
         if (this.isCurrent(pending) && !signal.aborted) await this.apply(pending, answer);
         return;
@@ -220,9 +220,9 @@ export class SituationDecisions implements SituationHost {
     }
   }
 
-  /** Rebuild queued/retried menus from newer observations without changing the captured work or draw. */
+  /** Rebuild queued/retried night and low-health menus without changing the captured work or draw. */
   private refreshNight(pending: PendingDecision): void {
-    if (pending.info.kind !== "night") return;
+    if (pending.info.kind !== "night" && pending.info.kind !== "low_health") return;
     const snapshot = this.latest !== pending.observedAtRaise ? this.latest ?? pending.input.snapshot : pending.input.snapshot;
     const combatStance = this.host.combatStanceView?.(snapshot);
     pending.input = { ...pending.input, snapshot, combatStance, places: this.host.places(), situation: { ...pending.input.situation!, view: this.view(pending.info, snapshot, pending.running, pending.ordinary, false, combatStance) } };

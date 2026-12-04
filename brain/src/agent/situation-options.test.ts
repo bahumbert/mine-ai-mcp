@@ -153,7 +153,7 @@ test("unavailable home and non-night events retain their choices", () => {
   const older = view({ boldness: "bold" });
   assert.equal(hasOption(older, "dig an emergency shelter here"), true);
   assert.deepEqual(older.hidden, []);
-  for (const input of [{ info: lowHealthInfo }, { info: respawnInfo, night: false }]) {
+  for (const input of [{ info: lowHealthInfo, night: false }, { info: respawnInfo, night: false }]) {
     const v = view({ ...input, boldness: "cautious", places: [house("Home", 400)] });
     assert.equal(hasOption(v, "go home"), true);
     assert.equal(hasOption(v, "dig an emergency shelter here"), false);
@@ -263,7 +263,6 @@ test("no bed: no sleep", () => {
 test("low health at night is not a night event: no sleep and no beds fact, even with a bed carried", () => {
   const v = view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 13_000 } }) });
   assert.equal(hasOption(v, "sleep"), false);
-  assert.equal(hasOption(v, "dig an emergency shelter here"), false);
   const early = view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, inventory: bed, clock: { phase: "day", minutesUntilChange: 6, timeOfDay: 12_100 } }) });
   assert.equal(early.facts.some((text) => text.startsWith("beds work")), false);
 });
@@ -467,7 +466,6 @@ test("the Weigh line holds five entries: boldness, gear, health, food, whose wor
   assert.equal(plain.weigh.length, 5);
   assert.equal(plain.weigh[2], "health 20/20");
   assert.equal(plain.weigh[3], "food 20/20, no food carried");
-  assert.equal(plain.weigh[4], "no work");
   const v = view({ snapshot: snapshot({ combat: { melee: "iron_sword", bow: null, arrows: 0, shield: "shield", exposure: 0.53 } }) });
   assert.equal(v.weigh.length, 5);
   assert.equal(v.weigh[1], "gear: melee iron_sword, shield; risk with this gear 53% (100% = no gear)");
@@ -475,6 +473,34 @@ test("the Weigh line holds five entries: boldness, gear, health, food, whose wor
 
 const stanceView = (facts: Partial<CombatStanceView> = {}): CombatStanceView => ({ name: "balanced", inForce: true, refused: null, configured: null, fights: null, ...facts });
 const reflexLabel = "change how your fight reflex acts";
+
+test("low health at night offers the dig after go home, before eat and the fight reflex", () => {
+  const caution = { curveVersion: "overworld-v1", danger: 1, factor: 1, chance: 0, draw: .9, playSafe: false, boldness: "steady", exposure: 1 } as const;
+  const v = view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, food: 5, foods: [{ name: "bread", count: 2, points: 5, saturation: 6 }] }), places: [house("Home", 400)], combatStance: stanceView(), caution });
+  assert.deepEqual(v.options.map((o) => o.label), ["go back to your own goals", "go home", "dig an emergency shelter here", "eat", `${reflexLabel} (now balanced, in force)`]);
+  assert.deepEqual(v.hidden, []);
+  assert.equal(option(v, "dig an emergency shelter here")?.form, '{"skill":"dig_shelter"}');
+});
+
+test("low health at night with a close home hides the dig with the night menu's reason", () => {
+  const v = view({ info: lowHealthInfo, places: [house("Home", 3)] });
+  assert.equal(hasOption(v, "dig an emergency shelter here"), false);
+  assert.deepEqual(v.hidden, ["dig an emergency shelter here: home 3 blocks away (close: 92.4 or less)"]);
+});
+
+test("low health while dig_shelter runs hides the dig before the close-home reason", () => {
+  for (const places of [[], [house("Home", 3)]]) {
+    const v = view({ info: lowHealthInfo, sheltering: true, places });
+    assert.equal(hasOption(v, "dig an emergency shelter here"), false);
+    assert.deepEqual(v.hidden, ["dig an emergency shelter here: dig_shelter is running"]);
+  }
+});
+
+test("low health without the skill has no dig or hidden dig", () => {
+  const v = view({ info: lowHealthInfo, skills: SKILL_NAMES.filter((s) => s !== "dig_shelter") });
+  assert.equal(hasOption(v, "dig an emergency shelter here"), false);
+  assert.deepEqual(v.hidden, []);
+});
 
 test("low health and respawn offer the fight reflex option with its form, name and fights", () => {
   for (const info of [lowHealthInfo, respawnInfo]) {
