@@ -3,7 +3,8 @@ export const BOLDNESS = ["cautious", "steady", "bold"] as const;
 export type Boldness = (typeof BOLDNESS)[number];
 
 export const OVERWORLD_CAVE_DANGER = 1;
-export const NIGHT_FACTOR = 0.8;
+// ADR-030 (owner 2026-12-04): the night chance equals the cave chance.
+export const NIGHT_FACTOR = 1;
 export const CAUTION_CURVE_VERSION = "overworld-v1";
 
 export type CautionDraw = Readonly<{

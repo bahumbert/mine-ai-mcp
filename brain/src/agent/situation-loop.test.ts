@@ -41,7 +41,7 @@ test("night journal records close, far and absent homes for each menu", async ()
 });
 
 test("night raise records literal scaled chances and strict draw boundaries, including unknown gear", async () => {
-  const rows = [[1, .76, .72, .68], [.98, .752727273, .698181818, .629090909], [.89, .72, .60, .40], [.84, .64, .40, .16], [.62, .53, .29, .0775], [.52, .48, .24, .04], [.24, .12, .04, 0], [.19, 0, 0, 0], [null, .76, .72, .68]] as const;
+  const rows = [[1, .95, .90, .85], [.98, .940909091, .872727273, .786363636], [.89, .90, .75, .50], [.84, .80, .50, .20], [.62, .6625, .3625, .096875], [.52, .60, .30, .05], [.24, .15, .05, 0], [.19, 0, 0, 0], [null, .95, .90, .85]] as const;
   const failures: string[] = [];
   for (const [exposure, ...chances] of rows) for (const [index, boldness] of (["cautious", "steady", "bold"] as const).entries()) for (const draw of [0, .999999, ...(exposure === .24 ? [index === 0 ? .1 : .03, chances[index]!, .8] : [])]) {
     const clock = createFakeClock({ mode: "mocked" });
@@ -60,7 +60,7 @@ test("night raise records literal scaled chances and strict draw boundaries, inc
       assert.equal(opportunity.caution.chance, chances[index]!);
       assert.equal(opportunity.caution.exposure, exposure);
       assert.equal(opportunity.caution.boldness, boldness);
-      assert.equal(opportunity.caution.danger, 1); assert.equal(opportunity.caution.factor, .8);
+      assert.equal(opportunity.caution.danger, 1); assert.equal(opportunity.caution.factor, 1);
       assert.equal(opportunity.caution.draw, draw); assert.equal(opportunity.caution.playSafe, draw < chances[index]!);
       assert.deepEqual(opportunity.offeredForms, ['{"done":"carry on"}', ...(draw < chances[index]! ? ['{"skill":"dig_shelter"}'] : [])]);
       assert.equal(h.action.requests.length, draw < chances[index]! ? 1 : 0);
@@ -99,7 +99,7 @@ test("retry, queued night and pushed views retain the draw while facts and a new
     }
     const event = h.stack.find((work) => work.situation?.info.kind === "night")!;
     const later = (await decisions.laterInput(event, h.runtime.snapshot))!;
-    assert.equal(later.view.caution, raised.caution); assert.equal(later.view.caution?.chance, .12);
+    assert.equal(later.view.caution, raised.caution); assert.equal(later.view.caution?.chance, .15);
     assert.ok(later.view.options.some((option) => option.form === '{"skill":"sleep"}'));
     assert.equal(later.view.weigh[2], "health 12/20");
     const requests = h.situations().filter((entry) => entry.event === "requested" && entry.situation === "night");
@@ -115,7 +115,7 @@ test("retry, queued night and pushed views retain the draw while facts and a new
     decisions.raise({ kind: "night", cause: "Next night", raisedAt: 1 }, h.runtime.snapshot);
     await clock.settle(decisions.settled(), 20_000);
     const fresh = h.situations().find((entry) => entry.event === "raised" && entry.text === "Next night")!;
-    assert.notEqual(fresh.eventId, raised.eventId); assert.equal(fresh.caution?.chance, .76); assert.equal(draws, 3);
+    assert.notEqual(fresh.eventId, raised.eventId); assert.equal(fresh.caution?.chance, .95); assert.equal(draws, 3);
   } finally { release(); decisions.stopFor(null); await h.stop(); }
 });
 
@@ -214,7 +214,7 @@ test("a skipped one-option night journals normal or low vitals, finishes work an
       assert.equal(last?.event, "skipped");
       assert.equal(last?.reason, "one option");
       assert.deepEqual(last?.offeredForms, ['{"done":"carry on"}']);
-      assert.deepEqual(last?.caution, { curveVersion: "overworld-v1", danger: 1, factor: .8, chance: 0, draw: 0, playSafe: false, boldness: "bold", exposure: .24 });
+      assert.deepEqual(last?.caution, { curveVersion: "overworld-v1", danger: 1, factor: 1, chance: 0, draw: 0, playSafe: false, boldness: "bold", exposure: .24 });
       assert.deepEqual(last?.hidden, ["dig an emergency shelter here: chance 0, draw 0: off"]);
       assert.deepEqual(last?.weigh, ["boldness bold (cautious, steady or bold)", "gear: armour 0 points, bare hands; risk with this gear 24% (100% = no gear)", low ? "health 8/20" : "health 20/20", low ? "food 5/20, you do not heal by yourself, you cannot sprint, no food carried" : "food 20/20, no food carried", "your own goal"]);
       await reaches(clock, () => work.steps.some((step) => step.outcome === "done"));

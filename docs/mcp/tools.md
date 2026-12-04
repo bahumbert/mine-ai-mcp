@@ -616,7 +616,7 @@ caution is the supplied caution times gear exposure. Inherited policy draws once
 per invocation from the shared caution curve: effective caution is 1 when the draw
 is below the chance, otherwise 0. It adds the whole 64-block cost or none, without
 multiplying by exposure or probability again. Cave chance uses danger 1 and factor
-1; surface night's separate 0.8 factor does not affect collection.
+1; surface night uses the same chance (factor 1, ADR-030) and does not affect collection.
 
 Weighing runs at any time and in any weather, with known time and weather, positive
 effective caution and non-peaceful difficulty. Exact coordinates, peaceful
