@@ -311,7 +311,7 @@ export interface BotRuntime {
    * What crafting these items would take from the current inventory; crafts nothing. `prefer`: materials to plan with,
    * in order, where recipes accept several and none is carried (the woods growing nearby).
    */
-  craftingNeeds(items: readonly ItemCount[], prefer?: readonly string[]): Promise<CraftingNeeds>;
+  craftingNeeds(items: readonly ItemCount[], prefer?: readonly string[], avoid?: readonly string[]): Promise<CraftingNeeds>;
   /** The furnace recipes making these items, from the game data the runtime ships (`view_smelting_recipes`). */
   smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge>;
   /**
@@ -630,8 +630,8 @@ export class McpBotRuntime implements BotRuntime {
     return result.status === "succeeded";
   }
 
-  async craftingNeeds(items: readonly ItemCount[], prefer: readonly string[] = []): Promise<CraftingNeeds> {
-    const input = { items: items.map(({ item, count }) => ({ item_name: item, count })), ...(prefer.length > 0 && { prefer: [...prefer] }) };
+  async craftingNeeds(items: readonly ItemCount[], prefer: readonly string[] = [], avoid: readonly string[] = []): Promise<CraftingNeeds> {
+    const input = { items: items.map(({ item, count }) => ({ item_name: item, count })), ...(prefer.length > 0 && { prefer: [...prefer] }), ...(avoid.length > 0 && { avoid: [...avoid] }) };
     const { result } = craftingRequirementsSchema.parse(await this.call("view_crafting_requirements", input, "Work out what crafting these would take."));
     // Only an item Minecraft does not have fails without a plan.
     const plan = result.requirements?.plan;

@@ -108,6 +108,20 @@ test("with nothing carried, wood choices follow default, parsed preference or ex
   }
 });
 
+test("avoid passes through the requirements request and keeps carried materials usable", async () => {
+  const recipes = [craftingRecipe("furnace", 1, { cobbled_deepslate: 8 }, true), craftingRecipe("furnace", 1, { cobblestone: 8 }, true)];
+  const input = { items: [{ item_name: "furnace", count: 1 }], prefer: ["cobbled_deepslate"] };
+  const seen = (item: string) => ({ count: item === "cobbled_deepslate" ? 64 : 1, nearest: 1 });
+  const request = parseViewCraftingRequirementsRequest({ ...input, avoid: ["cobbled_deepslate"] });
+  assert.deepEqual(request.avoid, ["cobbled_deepslate"]);
+  assert.deepEqual((await viewCraftingRequirements(craftingBot({}, true, recipes).bot, request, {}, seen)).requirements.plan?.missingMaterials, [{ item: "cobblestone", count: 8 }]);
+  assert.equal((await viewCraftingRequirements(craftingBot({ cobbled_deepslate: 8 }, true, recipes).bot, request, {}, seen)).requirements.plan?.status, "ready");
+  const omitted = parseViewCraftingRequirementsRequest(input);
+  assert.deepEqual(omitted.avoid, []);
+  assert.deepEqual((await viewCraftingRequirements(craftingBot({}, true, recipes).bot, omitted, {}, seen)).requirements.plan?.missingMaterials, [{ item: "cobbled_deepslate", count: 8 }]);
+  for (const avoid of [[""], "cobblestone"]) assert.throws(() => parseViewCraftingRequirementsRequest({ ...input, avoid }));
+});
+
 test("an unknown item that is a mob is answered with what the mob drops; other unknown names with closest ids", async () => {
   const { bot } = craftingBot({}, false);
   const result = await viewCraftingRequirements(bot, { items: [{ itemName: "cow", count: 1 }, { itemName: "sticks", count: 1 }] }, {});

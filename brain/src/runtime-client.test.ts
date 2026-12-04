@@ -7,6 +7,34 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { sameDimensionSql } from "./bot-data-sql.ts";
 import { McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
+import { viewCraftingRequirementsResultSchema } from "../../src/actions/view-crafting-requirements/contract.js";
+
+test("crafting needs forwards optional avoided materials", async () => {
+  let request: Parameters<ToolClient["callTool"]>[0] | undefined;
+  const ingredients = [{ item: "cobblestone", count: 3 }, { item: "stick", count: 2 }];
+  const result = viewCraftingRequirementsResultSchema.parse({ status: "succeeded", requirements: {
+    items: [{ item: "stone_pickaxe", count: 1 }], plan: {
+      status: "missing_materials", missingMaterials: [ingredients[0]], requiredMaterials: ingredients,
+      carriedMaterials: [ingredients[1]], requiresCraftingTable: true, tree: "stone_pickaxe x1",
+      steps: [{ item: "stone_pickaxe", count: 1, applications: 1, ingredients, requiresCraftingTable: true }],
+    },
+  } });
+  const client: ToolClient = { close: async () => {}, callTool: async (input) => {
+    request = input;
+    return { structuredContent: { response: { format: "json", data: { result } } } };
+  } };
+  const runtime = McpBotRuntime.over(client);
+  const items = [{ item: "stone_pickaxe", count: 1 }];
+  const needs = await runtime.craftingNeeds(items, ["cobbled_deepslate"], ["cobbled_deepslate"]);
+  assert.equal(request?.name, "view_crafting_requirements");
+  assert.deepEqual(request?.arguments, { items: [{ item_name: "stone_pickaxe", count: 1 }], prefer: ["cobbled_deepslate"], avoid: ["cobbled_deepslate"], rationale: "Work out what crafting these would take.", response_format: "json" });
+  assert.deepEqual(needs.missing, [{ item: "cobblestone", count: 3 }]);
+  assert.deepEqual(needs.recipes, [{ result: "stone_pickaxe", ingredients }]);
+  for (const avoid of [undefined, []]) {
+    await runtime.craftingNeeds(items, [], avoid);
+    assert.deepEqual(request?.arguments, { items: [{ item_name: "stone_pickaxe", count: 1 }], rationale: "Work out what crafting these would take.", response_format: "json" });
+  }
+});
 import { stanceErrorKind } from "./combat-policy.ts";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";

@@ -308,6 +308,38 @@ const FURNACE_ALTERNATIVES = [
   craftingRecipe("furnace", 1, { cobbled_deepslate: 8 }, true),
   craftingRecipe("furnace", 1, { cobblestone: 8 }, true),
 ];
+test("avoid penalizes missing leaves before preference and evidence", () => {
+  const recipes = [craftingRecipe("stone_pickaxe", 1, { cobbled_deepslate: 3, stick: 2 }, true), craftingRecipe("stone_pickaxe", 1, { cobblestone: 3, stick: 2 }, true)];
+  const target = [{ ...registry.itemsByName.stone_pickaxe, count: 1 }];
+  const seen = () => ({ count: 64, nearest: 1 });
+  const options = { prefer: ["cobbled_deepslate"], seen };
+  const plan = (carried: Record<string, number>, avoid?: string[]) =>
+    planCraftingFromInventory(craftingBot({ stick: 2, ...carried }, true, recipes).bot, target, { ...options, avoid });
+  const preferred = plan({});
+  assert.deepEqual(preferred.plan.missingMaterials, [{ item: "cobbled_deepslate", count: 3 }]);
+  assert.deepEqual(preferred.plan.steps.at(-1)?.ingredients, [{ item: "cobbled_deepslate", count: 3 }, { item: "stick", count: 2 }]);
+  const alternative = plan({}, ["cobbled_deepslate"]);
+  assert.deepEqual(alternative.plan.missingMaterials, [{ item: "cobblestone", count: 3 }]);
+  assert.deepEqual(alternative.plan.steps.at(-1)?.ingredients, [{ item: "cobblestone", count: 3 }, { item: "stick", count: 2 }]);
+  const unseenAlternative = planCraftingFromInventory(craftingBot({ stick: 2 }, true, recipes).bot, target, {
+    ...options, avoid: ["cobbled_deepslate"], seen: (item) => ({ count: item === "cobbled_deepslate" ? 64 : 0, nearest: 1 }),
+  });
+  assert.deepEqual(unseenAlternative.plan.missingMaterials, [{ item: "cobblestone", count: 3 }]);
+  assert.deepEqual(unseenAlternative.plan.steps.at(-1)?.ingredients, [{ item: "cobblestone", count: 3 }, { item: "stick", count: 2 }]);
+  assert.deepEqual(plan({}, ["unknown_item", "cobbled_deepslate", "cobbled_deepslate"]).plan, alternative.plan);
+  assert.deepEqual(plan({}, []).plan, preferred.plan);
+  assert.equal(plan({ cobbled_deepslate: 3 }, ["cobbled_deepslate"]).kind, "ready");
+  assert.deepEqual(plan({ cobbled_deepslate: 2 }, ["cobbled_deepslate"]).plan.missingMaterials, [{ item: "cobblestone", count: 3 }]);
+  assert.equal(plan({}, ["cobbled_deepslate", "cobblestone"]).kind, "missing_materials");
+});
+
+test("avoid selects another wood leaf for sticks", () => {
+  const { bot } = craftingBot({}, true, TWO_WOODS);
+  const target = [{ ...registry.itemsByName.stick, count: 1 }];
+  const options = { prefer: ["birch_log"], seen: () => ({ count: 64, nearest: 1 }) };
+  assert.deepEqual(planCraftingFromInventory(bot, target, options).plan.missingMaterials, [{ item: "birch_log", count: 1 }]);
+  assert.deepEqual(planCraftingFromInventory(bot, target, { ...options, avoid: ["birch_log"] }).plan.missingMaterials, [{ item: "pale_oak_log", count: 1 }]);
+});
 const surfaceStone = (item: string) => item === "cobblestone" ? { count: 64, nearest: 2 }
   : item === "cobbled_deepslate" ? { count: 0, nearest: 70 } : { count: 0, nearest: null };
 
@@ -380,6 +412,6 @@ test("equal evidence falls to fewer missing kinds", () => {
   const state = { available: new Map(), craftedSurplus: new Map(), required: new Map(), carried: new Map(), applications: [], prefer: new Map(), seen: null };
   const one = missingScore({ ...state, missing: new Map([[1, 2]]) });
   const two = missingScore({ ...state, missing: new Map([[1, 1], [2, 1]]) });
-  assert.deepEqual(one.slice(0, 7), two.slice(0, 7));
-  assert.ok(one[7]! < two[7]!);
+  assert.deepEqual(one.slice(0, 8), two.slice(0, 8));
+  assert.ok(one[8]! < two[8]!);
 });

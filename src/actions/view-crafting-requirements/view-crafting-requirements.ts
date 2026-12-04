@@ -60,7 +60,7 @@ export async function viewCraftingRequirements(
 
   await waitForColumn?.(context);
   context.signal?.throwIfAborted();
-  const preparation = planCraftingFromInventory(bot, targets, { prefer: request.prefer, ...(seen && { seen }) });
+  const preparation = planCraftingFromInventory(bot, targets, { prefer: request.prefer, avoid: request.avoid, ...(seen && { seen }) });
   if (preparation.kind === "planner_failed") {
     return {
       status: "failed",
