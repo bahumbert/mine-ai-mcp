@@ -46,6 +46,8 @@ export interface CombatDecisionFacts {
   readonly answeredFights: ReadonlyMap<number, number>;
   /** Quarry damage exhaustion remains answered even when contact is reachable. */
   readonly quarryAnsweredFights?: ReadonlySet<number>;
+  /** Targets whose retained fight failure is a refused stance, kept although their contact is in reach. */
+  readonly reachHeldFights?: ReadonlySet<number>;
   readonly answered: ReadonlySet<string>;
 }
 
@@ -90,6 +92,7 @@ export function combatDecisionEvidence(
       fireball: facts.fireball ? { ...facts.fireball, position: { ...facts.fireball.position } } : null,
       answeredFights: [...facts.answeredFights],
       quarryAnsweredFights: [...(facts.quarryAnsweredFights ?? [])],
+      reachHeldFights: [...(facts.reachHeldFights ?? [])],
       answered: [...facts.answered],
     },
     decision:
@@ -175,6 +178,7 @@ function fightAnswered(facts: CombatDecisionFacts, targetId: number): boolean {
   const inReach = facts.health >= facts.policy.engage_min_health &&
     facts.contacts.some(contact => contact.id === targetId && contact.inReach);
   return facts.answered.has("fight") || facts.quarryAnsweredFights?.has(targetId) === true ||
+    facts.reachHeldFights?.has(targetId) === true ||
     (!inReach && facts.answeredFights.has(targetId));
 }
 

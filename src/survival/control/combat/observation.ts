@@ -81,13 +81,15 @@ function observeAnsweredFights(bot: Bot, context: HostileContext, contacts: read
   const policy = context.policy ?? DEFAULT_COMBAT_POLICY;
   const answeredFights = new Map<number, number>();
   const quarryAnsweredFights = new Set<number>();
-  if (!context.survival) return { answeredFights, quarryAnsweredFights };
+  const reachHeldFights = new Set<number>();
+  if (!context.survival) return { answeredFights, quarryAnsweredFights, reachHeldFights };
   for (const contact of contacts) {
     const scope = responseScope(bot, contextPolicy(context), "fight", contact.id);
     const entry = context.survival.answered.find(scope.capability, scope.scope);
     // A reachable attacker disproves an approach failure; clear admission's veto too.
-    // Limit stand-downs remain time-only (P4-06c T2, 2026-11-09).
+    // Reach disproves neither a refused stance nor exhausted damage (combat L4 T1, 2026-12-04).
     if (entry && entry.failure.kind !== "reflex_limit" && entry.failure.kind !== "no_confirmed_damage" &&
+      entry.failure.kind !== "no_melee_stance" &&
       bot.health >= policy.engage_min_health && contact.inReach) {
       context.survival.answered.forget(scope.capability, scope.scope);
       continue;
@@ -95,9 +97,10 @@ function observeAnsweredFights(bot: Bot, context: HostileContext, contacts: read
     if (entry) {
       answeredFights.set(contact.id, entry.id);
       if (entry.failure.kind === "no_confirmed_damage") quarryAnsweredFights.add(contact.id);
+      if (entry.failure.kind === "no_melee_stance" && contact.inReach) reachHeldFights.add(contact.id);
     }
   }
-  return { answeredFights, quarryAnsweredFights };
+  return { answeredFights, quarryAnsweredFights, reachHeldFights };
 }
 
 /** Read shared relationship, exposure and equipment once before deciding. */

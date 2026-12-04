@@ -1391,6 +1391,7 @@ test("a carried bow cannot satisfy a route that is finding a safe melee stance",
     },
   }).engage(7, new AbortController().signal, "pursue");
   assert.equal(result.kind, "unreachable");
+  assert.equal(result.kind === "unreachable" ? result.premise : undefined, "no_melee_stance");
   assert.equal(result.attacks, 0);
   assert.equal(routes, 1);
 });

@@ -121,6 +121,27 @@ for (const boundary of ["selection", "fight", "reflex"] as const) {
   });
 }
 
+test("a recorded reach-held stance replays while a record without the key keeps its decision", () => {
+  const contacts: CombatDecisionFacts["contacts"] = [{ id: 7, name: "zombie", position: { x: 2, y: 64, z: 0 }, distance: 2,
+    relationship: { avoid: true, defend: true, attention: "on_sight" }, inContact: true, inReach: true,
+    defendsOnContact: false, ranged: false,
+    utility: { inReach: true, visible: true, hasHitUs: false, safeDropGround: true, distance: 2 } }];
+  const facts = { policy: DEFAULT_COMBAT_POLICY, contacts,
+    assessment: legacyAssessment(contacts, true, DEFAULT_MINECRAFT_VERSION), health: 20, burning: false, hideAllowed: false,
+    recoveryAvailable: true, weapon: true, rangedWeapon: false, shield: false, fireball: null,
+    answered: new Set<string>(), answeredFights: new Map([[7, 1]]), reachHeldFights: new Set([7]) };
+  const purpose = { kind: "contact_defence", targetId: 7 } as const;
+  const threats = [{ id: 7, name: "zombie", position: contacts[0]!.position, distance: 2 }];
+  const decision = { kind: "evade", threats, safeRange: 36, reason: "unreachable" } as const;
+  const recorded = JSON.parse(JSON.stringify(combatDecisionEvidence(facts, purpose, decision)));
+  assert.deepEqual(recorded.inputs.reachHeldFights, [7]);
+  assert.deepEqual(replayCombatDecision(recorded), decision);
+  const old = structuredClone(recorded);
+  Reflect.deleteProperty(old.inputs, "reachHeldFights");
+  old.decision = { kind: "fight", targetId: 7, threats };
+  assert.deepEqual(replayCombatDecision(old), old.decision);
+});
+
 test("legacy unreachable receipt fields are optional and ignored", () => {
   const contact = { id: 7, name: "skeleton", position: { x: 6, y: 68, z: 0 }, distance: 7,
     relationship: { avoid: true, defend: true, attention: "on_sight" }, inContact: true, inReach: false,

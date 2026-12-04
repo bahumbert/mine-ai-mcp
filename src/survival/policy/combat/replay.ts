@@ -51,6 +51,7 @@ const inputs = z.object({
   // Older incident captures predate target-specific exclusion inputs.
   answeredFights: z.array(z.tuple([z.number(), z.number()])).default([]),
   quarryAnsweredFights: z.array(z.number()).default([]),
+  reachHeldFights: z.array(z.number()).default([]),
   answered: z.array(z.string()),
   contacts: z.array(
     threat.extend({
@@ -125,6 +126,7 @@ export function replayCombatDecision(recorded: unknown) {
     assessment: selected.inputs.assessment ?? legacyAssessment(selected.inputs.contacts, selected.inputs.weapon, DEFAULT_MINECRAFT_VERSION),
     answeredFights: new Map(selected.inputs.answeredFights),
     quarryAnsweredFights: new Set(selected.inputs.quarryAnsweredFights),
+    reachHeldFights: new Set(selected.inputs.reachHeldFights),
     answered: new Set(selected.inputs.answered),
   };
   if ("boundary" in record) {

@@ -363,6 +363,71 @@ test(`${quarry ? "a reachable quarry with no confirmed damage retains its time-o
   }
 });
 
+/** A refused stance on an exposed contact; the real reflex owns the remembered answer and its clock. */
+function refusedStanceFixture(ticksPerSecond: number) {
+  return reflexFixture(async id => ({ ...died(id), kind: "unreachable", premise: "no_melee_stance",
+    observation: "No supported melee stance: no path found." }),
+    async () => ({ status: "stopped", reason: "no path", elapsedMs: 0 }),
+    { clock: createFakeClock({ mode: "mocked" }), entities: { 7: hostile("zombie", 2) }, server: { ticksPerSecond } });
+}
+
+for (const ticksPerSecond of [20, 10])
+test(`a refused stance in reach is not fought again until the packet of age A + 620 (${ticksPerSecond} tps)`, async () => {
+  const fixture = refusedStanceFixture(ticksPerSecond);
+  using _clock = fixture.clock.install();
+  try {
+    await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+      changes: { combat: { hide: "never" } }, lifetime: { kind: "session" }, reason: "Observe the refused stance's retry." });
+    fixture.tick();
+    assert.ok(await until(() => fixture.recorded().length === 1));
+    const remembered = fixture.driver.answered.snapshot().find(entry => entry.response === "fight");
+    assert.ok(remembered);
+    const age = fixture.bot.time.age;
+    const fights = () => fixture.recorded().filter(outcome => outcome.startsWith("fight ->")).length;
+    await fixture.clock.advance(50);
+    assert.equal(fights(), 1, `age ${fixture.bot.time.age}, before ${age + 620}`);
+    assert.equal(remembered.failure.kind, "no_melee_stance");
+    assert.equal(remembered.temporal?.premise, "unreachable");
+    assert.notEqual(observeHostileResponse(fixture.bot, fixture.observer.threats).kind, "fight");
+    while (fixture.bot.time.age < age + 600) {
+      assert.equal(fights(), 1, `age ${fixture.bot.time.age}, before ${age + 620}`);
+      await fixture.clock.advance(50);
+    }
+    await fixture.clock.advance(50);
+    assert.equal(fights(), 1, `age ${fixture.bot.time.age}, before ${age + 620}`);
+    while (fixture.bot.time.age < age + 620) await fixture.clock.advance(50);
+    await fixture.clock.advance(50);
+    assert.equal(fixture.bot.time.age, age + 620);
+    assert.equal(fights(), 2, `age ${fixture.bot.time.age}: the answer expired`);
+  } finally {
+    await fixture.observer.close();
+    fixture.data.close();
+  }
+});
+
+test("a refused stance on a stopped server holds until its wall backstop", async () => {
+  const fixture = refusedStanceFixture(20);
+  using _clock = fixture.clock.install();
+  try {
+    await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+      changes: { combat: { hide: "never" } }, lifetime: { kind: "session" }, reason: "Observe the stopped-server retry." });
+    fixture.tick();
+    assert.ok(await until(() => fixture.recorded().length === 1));
+    const age = fixture.bot.time.age;
+    fixture.server.stop();
+    const fights = () => fixture.recorded().filter(outcome => outcome.startsWith("fight ->")).length;
+    await fixture.clock.advance(serverPacedWallMs(600) - 50, 50);
+    assert.equal(fixture.bot.time.age, age);
+    assert.equal(fights(), 1, `stopped at age ${age}, just before the wall backstop`);
+    await fixture.clock.advance(100, 50);
+    assert.equal(fixture.bot.time.age, age);
+    assert.equal(fights(), 2, "the wall backstop reopens the fight with world age unchanged");
+  } finally {
+    await fixture.observer.close();
+    fixture.data.close();
+  }
+});
+
 for (const { description, targetId, distance } of [
   { description: "a formerly unreachable attacker in reach is fought by a healthy defender with a sword above fight_margin", targetId: 7, distance: 2 },
   { description: "a remembered unreachable fight against target 7 does not prevent fighting target 8", targetId: 8, distance: 6 },

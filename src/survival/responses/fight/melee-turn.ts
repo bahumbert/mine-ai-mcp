@@ -52,7 +52,7 @@ export async function prepareMeleeStance(
   const unchangedHazard = attemptedStance === meleeStanceKey(scene, defender) && needsMeleeStance(scene, roof, immediateGuard, defender);
   if (stopped || unchangedHazard) scene.refusedStance = meleeStanceKey(scene, defender);
   if (stopped && !immediateGuard)
-    return { ...scene.result("unreachable"), observation: `No supported melee stance: ${stopped}.` };
+    return { ...scene.result("unreachable"), premise: "no_melee_stance", observation: `No supported melee stance: ${stopped}.` };
   if (!stopped) {
     await waitForPhysicsTicks(scene.bot, 1, scene.signal);
     return null;

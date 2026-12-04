@@ -83,6 +83,19 @@ test("only exhausted evades and unreflected deflections hold a living request; a
   }
 });
 
+test("a refused stance is remembered under its premise", () => {
+  const original = responseResults()[7]!;
+  if (original.response !== "fight" || original.result.kind !== "unreachable") throw new Error("expected unreachable fight fixture");
+  const observation = "No supported melee stance: no path found.";
+  const physical = { ...original, result: { ...original.result, premise: "no_melee_stance" as const, observation } };
+  const settlement = completeResponse(physical, new AbortController().signal);
+  assert.equal(settlement.kind, "completed");
+  assert.deepEqual(responseFailure(settlement), { kind: "no_melee_stance", why: observation });
+  const receipt = encounterReceipt(settlement);
+  assert.equal(receipt.outcome, "target_unreachable");
+  assert.equal(receipt.error, observation);
+});
+
 test("a chain's successful last response resumes with a receipt naming the whole chain", () => {
   const completed = completeResponse(responseResults()[5]!, new AbortController().signal);
   const chain = { threatId: 8, name: "zombie", responses: 2, evades: 1, seconds: 25, gained: 3.1 };
