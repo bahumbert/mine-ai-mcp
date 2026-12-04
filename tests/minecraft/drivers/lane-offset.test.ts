@@ -43,6 +43,7 @@ const SIDEWAYS = arenaFrame({ x: 64, z: 1536 });
 // cave-collection.test.ts owns the input, witness and checkpoint coordinate frame.
 // idle-shallow-water.test.ts owns the action-free observation and translated next navigate.
 const OWN_TEST = new Set([
+  "dragon-cloud-default-radius.ts", // dragon-cloud-default-radius.test.ts checks observed feet and owned cleanup.
   "dragon-perch-reentry.ts", // dragon-perch-reentry.test.ts owns framed commands and cleanup.
   "cancel-mid-ride.ts", "cancel-after-get-off.ts", "life-saving-cleanup.ts", "lava-pool-region.ts", "hostile-boat.ts",
   "combat-margin.ts", "zombie-hit-formula.ts", "pacing-target.ts", "mining-body-edge.ts", "poured-column-witness.ts",
