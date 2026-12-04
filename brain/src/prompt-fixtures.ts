@@ -1,4 +1,6 @@
 // Test inputs of the brain's prompts at measured sizes: the median fixtures (golden texts) and the worst case per tier.
+import minecraftData from "minecraft-data";
+import { smeltingData } from "#src/world/smelting.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { caringHints, caringNeeds } from "./caring.ts";
 import { situationView } from "./agent/situation-options.ts";
@@ -193,10 +195,20 @@ function manyPlaces(): KnownPlace[] {
 /** 36 distinct items, 20 players with positions (Player4 is the requester, the 4th nearest), 30 areas, 13 places. */
 function crowdedSnapshotAndAreas() {
   const item = (index: number) => `long_item_${index}`.padEnd(20, "x");
+  const foods = minecraftData("1.21.4").foodsByName;
+  const cookable = (smeltingData("1.21.4")?.recipes ?? []).flatMap((recipe) => recipe.inputs.flatMap((name) => {
+    const raw = foods[name], cooked = foods[recipe.output];
+    return raw && cooked && cooked.foodPoints > raw.foodPoints
+      ? [{ name, count: 2, points: raw.foodPoints, saturation: raw.saturation, cooksInto: { name: recipe.output, points: cooked.foodPoints } }]
+      : [];
+  })).sort((a, b) => (b.name.length + b.cooksInto.name.length) - (a.name.length + a.cooksInto.name.length)).slice(0, 6);
   const snapshot: BotSnapshot = {
     ...snapshotWith(distinctItems(36), players(20)),
     health: 2.7, food: 12, saturation: 0.5,
-    foods: [{ name: "food", count: 3, points: 6, saturation: 1 }],
+    foods: [
+      { name: "food", count: 3, points: 6, saturation: 1 },
+      ...cookable,
+    ],
     armourPoints: 20, armourToughness: 8, burn: { ticks: 70, hp: 3 },
     armour: {
       worn: ["head", "torso", "legs", "feet"].map((slot, index) => ({ slot, item: item(index) })),

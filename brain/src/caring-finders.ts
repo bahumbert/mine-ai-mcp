@@ -2,6 +2,7 @@
 import { carriesFamily } from "./inventory-room.ts";
 import type { OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
+import { cookableFoods } from "./status-snapshot.ts";
 
 export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "bed";
 export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean; readonly item?: string }
@@ -85,6 +86,19 @@ const tools: CaringFinder = ({ snapshot, ownHome }) => {
   return missing.length ? [{ kind: "tools", urgency: URGENCY.tools, basic: true, text: `${missing.map((name) => `no ${name}`).join(", ")}: stone and logs break slowly by hand; get_items makes them` }] : [];
 };
 
+/** What carried raw food cooks into, and when the hunger reflex eats it raw (the survival policy's rule); no words when none is carried. */
+function rawFoodWords(snapshot: BotSnapshot): string[] {
+  const { shown, more } = cookableFoods(snapshot.foods);
+  if (shown.length === 0) return [];
+  const list = shown.map((entry) => `${entry.count} ${entry.name} (${entry.cooksInto.name} ${entry.cooksInto.points} each)`).join(", ");
+  const cooking = `raw food: ${list}${more > 0 ? `, and ${more} more` : ""}; get_items cooks what you carry`;
+  const rule = snapshot.rawFood;
+  if (rule === undefined) return [cooking];
+  if (rule.allow === "never") return [cooking, "the hunger reflex never eats raw food"];
+  if (rule.allow === "always") return [cooking, "the hunger reflex eats raw food like any other"];
+  return [cooking, `the hunger reflex eats raw food at hunger ${rule.hungerAtMost} or less, or below ${rule.healthBelow} health while hunger is under ${rule.regenerationHunger}`];
+}
+
 /** Food carried and animals visible, with the existing opportunity wording. */
 const food: CaringFinder = ({ snapshot }) => {
   const points = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
@@ -93,7 +107,8 @@ const food: CaringFinder = ({ snapshot }) => {
   const starving = snapshot.food <= STARVING ? ": you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker" : "";
   const animals = snapshot.mobs.filter((mob) => !mob.hostile).map((mob) => `${mob.count} ${mob.name} ${Math.round(mob.distance)} blocks away`);
   const near = animals.length ? `; animals in sight: ${animals.join(", ")}` : "";
-  return [{ kind: "food", urgency: snapshot.food <= STARVING ? URGENCY.starving : snapshot.food <= HUNGRY ? URGENCY.hungryLowFood : URGENCY.lowFood, basic: true, text: `${carried}; your hunger is ${snapshot.food}/20${starving}${near}` }];
+  const words = [carried, ...rawFoodWords(snapshot)].join("; ");
+  return [{ kind: "food", urgency: snapshot.food <= STARVING ? URGENCY.starving : snapshot.food <= HUNGRY ? URGENCY.hungryLowFood : URGENCY.lowFood, basic: true, text: `${words}; your hunger is ${snapshot.food}/20${starving}${near}` }];
 };
 
 /** Carried armour for known empty worn slots, or better gear the bot wears less well (the off-hand included; the hand is the weapon's). */

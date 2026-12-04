@@ -31,7 +31,8 @@ export const viewStatusSchema = z.object({
       respawn: z.object({ kind: z.enum(["bed", "world_spawn", "last_wake"]), position: positionSchema, distance: z.number().nullable() }).nullable().optional(),
       inventory: z.object({
         stacks: z.array(z.object({ name: z.string(), count: z.number(), durability: z.object({ remaining: z.number(), maximum: z.number() }).nullable().default(null), families: z.array(z.string()).default([]) })),
-        foods: z.array(z.object({ name: z.string(), count: z.number(), points: z.number(), saturation: z.number() })).default([]),
+        foods: z.array(z.object({ name: z.string(), count: z.number(), points: z.number(), saturation: z.number(), cooksInto: z.object({ name: z.string(), points: z.number() }).nullable().optional() })).default([]),
+        rawFood: z.object({ allow: z.enum(["emergency_only", "always", "never"]), hungerAtMost: z.number(), healthBelow: z.number(), regenerationHunger: z.number() }).optional(),
       }),
       nearby: z.object({
         players: z.array(z.object({ username: z.string(), position: positionSchema.nullable() })),

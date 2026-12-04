@@ -91,6 +91,25 @@ test("food urgency respects hunger and carried points boundaries", () => {
   assert.equal(need({ ...base, snapshot: { ...hungry, foods: [{ name: "meal", count: 4, points: 5, saturation: 1 }] } }, "food").length, 0);
 });
 
+test("the food need says what raw food cooks into and when the hunger reflex eats it", () => {
+  const beef = { name: "beef", count: 3, points: 3, saturation: 1.8, cooksInto: { name: "cooked_beef", points: 8 } };
+  const emergency = { allow: "emergency_only", hungerAtMost: 6, healthBelow: 10, regenerationHunger: 18 } as const;
+  const foodText = (extra: Partial<BotSnapshot>) => need(facts({ ...snapshotWith([]), food: 12, foods: [beef], ...extra }), "food")[0]?.text ?? "";
+  assert.ok(foodText({ rawFood: emergency }).includes("raw food: 3 beef (cooked_beef 8 each); get_items cooks what you carry"));
+  // The runtime reports registry food points and saturation (view-status-food.ts; 1.21.4).
+  const chicken = { name: "chicken", count: 2, points: 2, saturation: 1.2, cooksInto: { name: "cooked_chicken", points: 6 } };
+  assert.ok(foodText({ foods: [beef, chicken] }).includes("raw food: 3 beef (cooked_beef 8 each), 2 chicken (cooked_chicken 6 each); get_items cooks what you carry"));
+  const kinds = Array.from({ length: 6 }, (_, index) => ({ name: `raw_${index}`, count: 1, points: 3, saturation: 1, cooksInto: { name: `cooked_${index}`, points: 8 } }));
+  assert.ok(foodText({ foods: kinds }).includes("raw_1 (cooked_1 8 each), and 4 more; get_items cooks what you carry"));
+  assert.ok(foodText({ rawFood: emergency }).includes("the hunger reflex eats raw food at hunger 6 or less, or below 10 health while hunger is under 18"));
+  assert.ok(foodText({ rawFood: { ...emergency, allow: "never" } }).includes("the hunger reflex never eats raw food"));
+  assert.ok(foodText({ rawFood: { ...emergency, allow: "always" } }).includes("eats raw food like any other"));
+  assert.ok(foodText({}).includes("cooked_beef 8 each"));
+  assert.ok(!foodText({}).includes("hunger reflex"));
+  const bread = { ...snapshotWith([]), food: 12, foods: [{ name: "bread", count: 2, points: 5, saturation: 6, cooksInto: null }] };
+  assert.equal(need(facts(bread), "food")[0]?.text, "you carry food for 10 hunger points (2 bread); your hunger is 12/20");
+});
+
 test("armour only counts carried pieces for empty known slots", () => {
   const base = facts();
   const armour = { worn: [{ slot: "head", item: null }, { slot: "feet", item: "boots" }], carried: [{ item: "hat", count: 1, slot: "head" }, { item: "shoes", count: 1, slot: "feet" }, { item: "unknown", count: 1 }] };

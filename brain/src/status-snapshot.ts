@@ -4,6 +4,37 @@ import { parseLastDeath } from "./last-death.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import type { viewStatusSchema } from "./status-schema.ts";
 
+/** A carried food kind and what one restores (game data). */
+export interface CarriedFood {
+  readonly name: string;
+  readonly count: number;
+  readonly points: number;
+  readonly saturation: number;
+  /** The cooked form smelting gives and its hunger points; null for food not worth cooking; unset from an older runtime. */
+  readonly cooksInto?: { readonly name: string; readonly points: number } | null;
+}
+
+/** How many carried kinds that cook into something the prompt names; the rest count as "and N more". */
+export const RAW_FOOD_KINDS_SHOWN = 2;
+
+/** The most valuable cookable kinds and how many more are carried. */
+export function cookableFoods(foods: readonly CarriedFood[], limit = RAW_FOOD_KINDS_SHOWN): {
+  readonly shown: readonly (CarriedFood & { readonly cooksInto: { readonly name: string; readonly points: number } })[];
+  readonly more: number;
+} {
+  const cookable = foods.filter((entry): entry is CarriedFood & { readonly cooksInto: { readonly name: string; readonly points: number } } => entry.cooksInto != null);
+  cookable.sort((a, b) => b.count * b.cooksInto.points - a.count * a.cooksInto.points || a.name.localeCompare(b.name));
+  return { shown: cookable.slice(0, limit), more: Math.max(0, cookable.length - limit) };
+}
+
+/** The survival policy's raw-food rule: when automatic eating may spend uncooked food (`view_status`). */
+export interface RawFoodRule {
+  readonly allow: "emergency_only" | "always" | "never";
+  readonly hungerAtMost: number;
+  readonly healthBelow: number;
+  readonly regenerationHunger: number;
+}
+
 /** The optional upgrade readout supplied by recent runtimes. */
 export interface ToolUpgradeSnapshot {
   readonly toolUpgrade?: { readonly class: string; readonly item: string; readonly next: string; readonly ingredients: readonly string[]; readonly tier: "lags" | "same" | "unknown"; readonly harvestGain: number } | null;
@@ -72,6 +103,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     difficulty: situation.difficulty,
     inventory: situation.inventory.stacks.map(({ name, count, durability, families }) => ({ name, count, durability, families })),
     foods: situation.inventory.foods,
+    ...(situation.inventory.rawFood === undefined ? {} : { rawFood: situation.inventory.rawFood }),
     mobs: mobSpecies(situation.nearby.mobs),
     players: situation.nearby.players,
     ...(situation.clock === undefined ? {} : { clock: situation.clock }),

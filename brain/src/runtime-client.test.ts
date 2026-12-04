@@ -435,6 +435,17 @@ function statusClient(situation: Record<string, unknown>, survivalPolicy?: Recor
   return { callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} };
 }
 
+test("status keeps cooksInto and rawFood, and an older runtime leaves both unset", async () => {
+  const beef = { name: "beef", count: 3, points: 3, saturation: 1.8, cooksInto: { name: "cooked_beef", points: 8 } };
+  const rawFood = { allow: "emergency_only", hungerAtMost: 6, healthBelow: 10, regenerationHunger: 18 };
+  const current = await McpBotRuntime.over(statusClient({ inventory: { stacks: [], foods: [beef], rawFood } })).status();
+  assert.deepEqual(current.foods, [beef]);
+  assert.deepEqual(current.rawFood, rawFood);
+  const old = await McpBotRuntime.over(statusClient({ inventory: { stacks: [], foods: [{ name: "beef", count: 3, points: 3, saturation: 1.8 }] } })).status();
+  assert.equal(old.foods[0]?.cooksInto, undefined);
+  assert.equal(old.rawFood, undefined);
+});
+
 test("status rejects malformed optional cover reports from a newer runtime", async () => {
   const at = { x: 4, y: 64, z: 0 };
   await assert.rejects(McpBotRuntime.over(statusClient({ navigation: { coverExit: { at, plannedAt: "now", reached: "yes" } } })).status());

@@ -1,6 +1,7 @@
 // The bounded condition line shared by every prompt with a Situation block.
 import type { KnownPlace } from "./mind.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
+import { cookableFoods } from "./status-snapshot.ts";
 import { sameDimension } from "./bot-data-sql.ts";
 import { describeStance, type CombatStanceView, type StanceValue } from "./combat-stances.ts";
 import { cut } from "./prompt-budget.ts";
@@ -108,11 +109,21 @@ function deathSegment(death: NonNullable<BotSnapshot["lastDeath"]>, dimension: s
   return `last death ${age} ago at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}${elsewhere}${cause}`;
 }
 
+/** The carried food that cooks into something, with what each piece cooks into; null when none is carried. */
+function rawFoodSegment(foods: BotSnapshot["foods"]): string | null {
+  const { shown, more } = cookableFoods(foods, 1);
+  if (shown.length === 0) return null;
+  const list = shown.map((entry) => `${entry.count} ${entry.name} (${entry.cooksInto.name} ${entry.cooksInto.points} each)`).join(", ");
+  return `raw: ${list}${more > 0 ? `, and ${more} more` : ""}`;
+}
+
 /** The facts of the bot's body, equipment and surroundings as one prompt line. */
 export function conditionLine(snapshot: BotSnapshot, places: readonly KnownPlace[], combatStance?: CombatStanceView): string {
   const food = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
   const saturation = snapshot.saturation === undefined ? "" : ` (saturation ${decimal(snapshot.saturation)})`;
   const segments = [`health ${decimal(snapshot.health)}/20, food ${snapshot.food}/20${saturation}, ${food > 0 ? `carried food ${food} points` : "no food carried"}`];
+  const raw = rawFoodSegment(snapshot.foods);
+  if (raw !== null) segments.push(raw);
   if (snapshot.burn != null) segments.push(`burning: about ${Math.round(snapshot.burn.ticks / 20)} s left (~${snapshot.burn.hp} hp)`);
   segments.push(...armourSegments(snapshot));
   if (snapshot.combat !== undefined) segments.push(combatSegment(snapshot.combat, snapshot.gearBetter, combatStance?.configured ?? null));

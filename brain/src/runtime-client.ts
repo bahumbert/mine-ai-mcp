@@ -12,8 +12,8 @@ import { isLostSession } from "./runtime-errors.ts";
 import type { LastDeath } from "./last-death.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
 export { readStartupFights } from "./event-page.ts";
-import { snapshotOf, type BotPolicy, type NearbyMob, type ToolUpgradeSnapshot } from "./status-snapshot.ts";
-export type { NearbyMob } from "./status-snapshot.ts";
+import { snapshotOf, type BotPolicy, type CarriedFood, type NearbyMob, type RawFoodRule, type ToolUpgradeSnapshot } from "./status-snapshot.ts";
+export type { CarriedFood, NearbyMob, RawFoodRule } from "./status-snapshot.ts";
 import { positionSchema, viewStatusSchema } from "./status-schema.ts";
 import { mobSourceSchema, type MobSource } from "./gathering/mob-source.ts";
 export type { MobSource } from "./gathering/mob-source.ts";
@@ -54,13 +54,6 @@ export interface NearbyPlayer {
 
 export type { CarriedStack };
 
-/** A carried food kind and what one restores (game data). */
-export interface CarriedFood {
-  readonly name: string;
-  readonly count: number;
-  readonly points: number;
-  readonly saturation: number;
-}
 
 
 /** The slice of `view_status` the brain reasons about. */
@@ -88,6 +81,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly inventory: readonly CarriedStack[];
   /** Carried foods, most filling first; empty when it carries none. */
   readonly foods: readonly CarriedFood[];
+  /** The raw-food rule in force; unset from an older runtime. */
+  readonly rawFood?: RawFoodRule;
   /** Loaded mob species, nearest first. */
   readonly mobs: readonly NearbyMob[];
   readonly players: readonly NearbyPlayer[];
