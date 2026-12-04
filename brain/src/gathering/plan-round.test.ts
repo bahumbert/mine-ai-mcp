@@ -7,6 +7,93 @@ import { GLASS_RECIPES, HOUSE_RECIPES } from "../skills/skill-fixtures.test.ts";
 import { newKnowledge } from "./how-to-get.ts";
 import { planRound, toolMissing } from "./plan-round.ts";
 
+test("recipe-leaf provenance unions shared block leaves and omits hunted ingredients without changing work", async (t) => {
+  for (const { items, recipes, sources, mobs, stock, collect, provenance, hunt } of [
+    {
+      items: [{ item: "arrow", count: 4 }, { item: "coarse_dirt", count: 4 }],
+      recipes: {
+        arrow: { makes: 4, needs: [{ item: "flint", count: 1 }, { item: "stick", count: 1 }, { item: "feather", count: 1 }] },
+        coarse_dirt: { makes: 4, needs: [{ item: "gravel", count: 2 }, { item: "dirt", count: 2 }] },
+      },
+      sources: { flint: [{ block: "gravel", chance: 0.1, planted: false }] },
+      mobs: {}, stock: [{ name: "stick", count: 2 }, { name: "feather", count: 1 }, { name: "dirt", count: 2 }],
+      collect: [["gravel", 3]], provenance: [["gravel", new Set(["flint", "gravel"])]], hunt: [],
+    },
+    {
+      items: [{ item: "white_bed", count: 1 }],
+      recipes: { white_bed: { makes: 1, needs: [{ item: "white_wool", count: 3 }, { item: "oak_planks", count: 3 }] } },
+      sources: {}, mobs: { white_wool: [{ mob: "sheep", chance: 1, hostile: false, loaded: 1 }] },
+      stock: [{ name: "oak_planks", count: 3 }],
+      collect: [], provenance: [], hunt: [["white_wool", { mob: "sheep", count: 3 }]],
+    },
+  ]) {
+    await t.test(items.map(({ item }) => item).join(", "), async () => {
+      const runtime = new FakeRuntime();
+      runtime.recipes = recipes;
+      runtime.dropSources = sources;
+      runtime.mobDrops = mobs;
+      runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "crafting_table", count: 1 }, ...stock] };
+      const round = await planRound(runtime, items, runtime.snapshot.inventory, newKnowledge());
+      if (typeof round === "string") throw new Error(round);
+      assert.deepEqual([...round.recipeLeaves], provenance);
+      assert.deepEqual([...round.collect], collect);
+      assert.deepEqual([...round.forItems], []);
+      assert.deepEqual([...round.hunt], hunt);
+    });
+  }
+});
+
+test("recipe-leaf provenance excludes blocks also needed directly or as exact furnace inputs", async (t) => {
+  for (const furnaceInput of [false, true]) {
+    await t.test(furnaceInput ? "exact furnace input" : "direct demand", async () => {
+      const runtime = furnaceRuntime();
+      runtime.recipes = { sandstone: { makes: 1, needs: [{ item: "sand", count: 4 }] } };
+      runtime.snapshot = { ...runtime.snapshot, inventory: [
+        { name: "crafting_table", count: 1 }, { name: "furnace", count: 1 }, { name: "wooden_pickaxe", count: 1 }, { name: "coal", count: 1 },
+      ] };
+      const round = await planRound(runtime, [{ item: "sandstone", count: 1 }, { item: furnaceInput ? "glass" : "sand", count: 1 }], runtime.snapshot.inventory, newKnowledge());
+      if (typeof round === "string") throw new Error(round);
+      assert.deepEqual([...round.recipeLeaves], [], furnaceInput ? "exact furnace input" : "direct demand");
+      assert.deepEqual([...round.collect], [["sand", 5]]);
+      assert.deepEqual([...round.forItems], []);
+    });
+  }
+});
+
+test("recipe-leaf provenance rebuilds from the final pass rather than cached sources and omits smelted leaves", async () => {
+  const runtime = furnaceRuntime();
+  runtime.recipes = {
+    glass_pane: GLASS_RECIPES.glass_pane,
+    wooden_pickaxe: HOUSE_RECIPES.wooden_pickaxe,
+    stone_pickaxe: { makes: 1, needs: [{ item: "cobblestone", count: 3 }, { item: "stick", count: 2 }] },
+  };
+  const registry = minecraftData("1.21.4");
+  runtime.harvestTools = Object.fromEntries(["furnace", "stone", "deepslate"].map((block) => [block,
+    Object.keys(registry.blocksByName[block]!.harvestTools!).map(Number).sort((a, b) => a - b).map((id) => registry.items[id]!.name),
+  ]));
+  runtime.toolClasses = { furnace: "pickaxe", stone: "pickaxe", deepslate: "pickaxe" };
+  runtime.dropSources = { cobblestone: [{ block: "stone", chance: 1, planted: false }], cobbled_deepslate: [{ block: "deepslate", chance: 1, planted: false }] };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [
+    { name: "crafting_table", count: 1 }, { name: "furnace", count: 1 }, { name: "oak_planks", count: 3 }, { name: "stick", count: 4 }, { name: "coal", count: 1 },
+  ] };
+  const needs = runtime.craftingNeeds.bind(runtime);
+  let batches = 0;
+  runtime.craftingNeeds = async (items, prefer) => {
+    if (items.some(({ item }) => item === "stone_pickaxe") && items.some(({ item }) => item === "glass_pane") && ++batches > 1) {
+      runtime.recipes = { ...runtime.recipes, stone_pickaxe: { makes: 1, needs: [{ item: "cobbled_deepslate", count: 3 }, { item: "stick", count: 2 }] } };
+    }
+    return needs(items, prefer);
+  };
+  const knowledge = newKnowledge();
+  const round = await planRound(runtime, [{ item: "stone_pickaxe", count: 1 }, { item: "glass_pane", count: 16 }], runtime.snapshot.inventory, knowledge);
+  if (typeof round === "string") throw new Error(round);
+  assert.equal(knowledge.source.get("cobblestone"), "stone", "an older pass's source remains cached");
+  assert.deepEqual([...round.recipeLeaves], [["deepslate", new Set(["cobbled_deepslate"])]]);
+  assert.deepEqual([...round.collect], [["sand", 6], ["deepslate", 3]]);
+  assert.deepEqual([...round.forItems], [["deepslate", "stone_pickaxe"]]);
+  assert.deepEqual(round.smelt.map(({ output, count }) => ({ output, count })), [{ output: "glass", count: 6 }]);
+});
+
 test("recipe leaves keep only a single immediate consumer, retaining counts and rejecting exact or unknown collisions", async () => {
   for (const { items, legacy = false, omitLeaf = false, expected, count } of [
     { items: [{ item: "stone_pickaxe", count: 2 }], expected: "stone_pickaxe", count: 6 },

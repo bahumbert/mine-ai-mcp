@@ -30,6 +30,8 @@ export interface Round {
   readonly collect: ReadonlyMap<string, number>;
   /** A block's single immediate crafting consumer; absent when any demand needs an exact drop. */
   readonly forItems: ReadonlyMap<string, string>;
+  /** Current missing recipe ingredients by source block; absent when the block also serves an exact demand. */
+  readonly recipeLeaves: ReadonlyMap<string, ReadonlySet<string>>;
   /** What to hunt: item → the mob that drops it and how many. */
   readonly hunt: ReadonlyMap<string, { readonly mob: string; readonly count: number }>;
   readonly tableFirst: boolean;
@@ -120,7 +122,10 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
     const leafProblem = await addCraftLeaves(tally, inventory, missingToolList.filter(({ kind }) => kind === null || !knowledge.lost.has(kind)).map(({ item }) => item));
     if (leafProblem !== null) return leafProblem;
   }
-  for (const block of tally.collect.keys()) tally.forItems.delete(block);
+  for (const block of tally.collect.keys()) {
+    tally.forItems.delete(block);
+    tally.recipeLeaves.delete(block);
+  }
   for (const [block, count] of tally.leaves) tally.collect.set(block, (tally.collect.get(block) ?? 0) + count);
   for (const [item, { mob, count }] of tally.huntedLeaves) tally.hunt.set(item, { mob, count: (tally.hunt.get(item)?.count ?? 0) + count });
   const toolFirst = await chooseTool(runtime, tools);
@@ -133,6 +138,7 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
   return {
     collect: tally.collect,
     forItems: tally.forItems,
+    recipeLeaves: tally.recipeLeaves,
     hunt: tally.hunt,
     tableFirst,
     toolFirst,
@@ -185,6 +191,7 @@ class RoundTally {
   readonly hunt = new Map<string, { mob: string; count: number }>();
   /** The gathered leaves of the crafts, worked out again on each pass as the crafts grow. */
   leaves = new Map<string, number>();
+  recipeLeaves = new Map<string, Set<string>>();
   huntedLeaves = new Map<string, { mob: string; count: number }>();
   readonly crafted = new Map<string, number>();
   readonly smelts = new Map<string, number>();
@@ -244,10 +251,11 @@ async function addSmeltJobs(tally: RoundTally, inventory: Stacks, missing: reado
 async function addCraftLeaves(tally: RoundTally, inventory: Stacks, tools: readonly string[]): Promise<string | null> {
   const { runtime, knowledge } = tally;
   const batch = [...tally.crafted].map(([item, count]) => ({ item, count }));
-  if (batch.length === 0 && tools.length === 0) return null;
   tally.leaves = new Map();
+  tally.recipeLeaves = new Map();
   tally.huntedLeaves = new Map();
   tally.forItems = new Map();
+  if (batch.length === 0 && tools.length === 0) return null;
   const needs = await runtime.craftingNeeds(withTools(batch, tools, inventory), await nearbyWoods(runtime, knowledge));
   if (needs.status === "uncraftable" || needs.status === "planner_failed" || needs.status === "unknown") {
     return `cannot work out how to craft ${describeMaterials([...batch, ...tools.map((item) => ({ item, count: 1 }))])}`;
@@ -263,6 +271,7 @@ async function addCraftLeaves(tally: RoundTally, inventory: Stacks, tools: reado
       if ("mob" in from) tally.huntedLeaves.set(leaf.item, { mob: from.mob, count: (tally.huntedLeaves.get(leaf.item)?.count ?? 0) + leaf.count });
       else {
         tally.leaves.set(from.block, (tally.leaves.get(from.block) ?? 0) + leaf.count);
+        tally.recipeLeaves.set(from.block, new Set([...(tally.recipeLeaves.get(from.block) ?? []), leaf.item]));
         blockConsumers.set(from.block, new Set([...(blockConsumers.get(from.block) ?? []), ...(consumers.get(leaf.item) ?? [null])]));
       }
     }
