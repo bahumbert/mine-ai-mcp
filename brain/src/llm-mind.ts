@@ -549,7 +549,7 @@ ${persona.preferences === undefined ? "" : `- When there are several ways to rea
   something else or stop gathering. Skills that need a block or a mob find it themselves: do not walk around
   to look for things first.
 - When the objective is reached, answer done only when the steps so far did every part of it: making something for
-  someone is not giving it to them (a give step must have succeeded); never claim what no step did. When it is impossible, unclear, or you do not know how, give up and
+  someone is not giving it to them (a give step must have succeeded); never claim what no step did. "Since this objective began" says what changed in what you carry and which steps succeeded: when the steps that succeeded did what the objective asks, answer done with what they did, even if the last step failed. When it is impossible, unclear, or you do not know how, give up and
   say why in a few words; when no skill can do it (teleporting, server commands, flying), give up at once.
 Reply with only one JSON object: {"thought": "<one short sentence>", "step": {...}} or {"done": "<what you achieved>"}
 or {"give_up": "<why>"}.`;

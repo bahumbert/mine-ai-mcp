@@ -1,6 +1,7 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
 import type { MindTier } from "./brain-log.ts";
 import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
+import type { MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
 import { describeActivity } from "./activities.ts";
 import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
@@ -37,7 +38,7 @@ const HISTORY_SHOWN = [Infinity, 6, 3];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["steps", "failures", "players", "areas", "paused", "situation-event"],
+  work: ["steps", "made", "failures", "players", "areas", "paused", "situation-event"],
   goal: ["lately", "players", "areas", "hints"],
   chat: ["players", "areas", "history"],
   narrate: ["history"],
@@ -190,6 +191,20 @@ function stepsPart(steps: readonly StepRecord[]): PromptPart {
   return { key: "steps", render, maxLevel: STEPS_SHOWN.length - 1, label };
 }
 
+/** Carried changes and successful steps since this objective began, independent of the recent-step list. */
+function madePart(made: MadeSoFar | null | undefined): PromptPart {
+  const render = (level: number): string => {
+    if (made == null || made.stepsTaken === 0) return "";
+    const head = `Since this objective began (${made.stepsTaken} steps, ${made.minutes} min): `;
+    const success = `${made.doneSteps} steps succeeded`;
+    if (level >= 2) return head + success;
+    const changes = [...made.gained.map(({ item, count }) => `+${count} ${item}`), ...made.used.map(({ item, count }) => `-${count} ${item}`)];
+    const labels = level === 0 && made.doneLabels.length > 0 ? `: ${made.doneLabels.map((label) => JSON.stringify(cut(label, 80))).join("; ")}` : "";
+    return `${head}carried now ${changes.join(", ") || "no change"} compared with then; ${success}${labels}`;
+  };
+  return { key: "made", maxLevel: 2, render, label: (level) => `made: level ${level}` };
+}
+
 function describeEarlierFailure(failure: EarlierFailure, detailChars: number): string {
   const times = failure.count > 1 ? `failed ${failure.count} times, the last ` : "";
   const refused = failure.count >= MAX_STEP_FAILURES ? " (refused now)" : "";
@@ -296,6 +311,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(objective.text)}`, "\n\n"),
     pausedPart(input.paused),
     stepsPart(input.steps),
+    madePart(input.made),
     failuresPart((input.earlierFailures ?? []).filter((failure) => failure.objective === objective.text && !failure.changed)),
     fixedPart("carried", nowCarried(input), "\n\n"),
   ];

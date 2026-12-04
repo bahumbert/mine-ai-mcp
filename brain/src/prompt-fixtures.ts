@@ -118,6 +118,7 @@ export function workP50(): WorkInput {
     places,
     areas: [area(1, 20)],
     steps: stepRecords(4, 140),
+    made: { gained: [{ item: "oak_log", count: 12 }, { item: "cooked_beef", count: 3 }], used: [{ item: "coal", count: 2 }], doneSteps: 2, doneLabels: ["get 3 cooked_beef", "eat cooked_beef"], stepsTaken: 4, minutes: 5 },
     paused: [{ text: "feed the chickens", requester: null, purpose: null }],
     earlierFailures: failures(2, 1, 220, "build a small house next to the river"),
   };
@@ -241,6 +242,11 @@ export function workWorst(): WorkInput {
     objective: { text: objective, requester: "Player4", purpose: null },
     ...crowdedSnapshotAndAreas(),
     steps: stepRecords(10, 700),
+    made: {
+      gained: Array.from({ length: 36 }, (_, index) => ({ item: filler(20, `gained${index}`).replaceAll(" ", "_"), count: 64 })),
+      used: Array.from({ length: 36 }, (_, index) => ({ item: filler(20, `used${index}`).replaceAll(" ", "_"), count: 64 })),
+      doneSteps: 40, doneLabels: Array.from({ length: 20 }, (_, index) => filler(100, `step${index}`)), stepsTaken: 40, minutes: 120,
+    },
     paused: ["a", "b", "c", "d"].map((name) => ({ text: `set aside objective ${name}: ${filler(80, name)}`, requester: null, purpose: null })),
     earlierFailures: failures(8, 2, 700, objective),
     ownsTemporaryHouse: true,

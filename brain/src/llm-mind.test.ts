@@ -9,6 +9,11 @@ import { FakeRuntime, scriptedMind, testPersona } from "./testing.ts";
 
 const signal = new AbortController().signal;
 
+test("work instructions credit successful steps even when the last failed", () => {
+  const sentence = '"Since this objective began" says what changed in what you carry and which steps succeeded: when the steps that succeeded did what the objective asks, answer done with what they did, even if the last step failed.';
+  assert.equal(workSystemPrompt(testPersona(), false).split(sentence).length - 1, 1);
+});
+
 test("work and goal offer the persona's own combat stances with short health and weapon facts", () => {
   const persona = testPersona({ combatStances: { careful: { engage_min_health: 17, critical_health: 13, recover_to_health: 19, prefer_ranged: true }, inherited: {} } });
   for (const prompt of [workSystemPrompt(persona, false), goalSystemPrompt(persona, [])]) {
@@ -702,10 +707,12 @@ function goalInput(overrides: Partial<GoalInput> = {}): GoalInput {
 
 const chancesOf = (...activities: GoalInput["drawn"]) => activities.map((activity) => ({ activity, chance: 1 / activities.length }));
 
-for (const purpose of ["sheltering", "travelling", "following", "pvp"] as const) test(`an empty goal draw does not accept ${purpose} as a purpose`, async () => {
-  const { planner, mind } = scriptedMind();
-  planner.reply({ objective: "An idea", for: purpose });
-  assert.equal((await mind.chooseObjective(goalInput(), signal)).purpose, null);
+test("an empty goal draw does not accept unavailable purposes", async () => {
+  for (const purpose of ["sheltering", "travelling", "following", "pvp"] as const) {
+    const { planner, mind } = scriptedMind();
+    planner.reply({ objective: "An idea", for: purpose });
+    assert.equal((await mind.chooseObjective(goalInput(), signal)).purpose, null);
+  }
 });
 
 test("goal purpose uses the available list while retaining caring", async () => {

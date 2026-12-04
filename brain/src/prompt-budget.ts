@@ -10,9 +10,9 @@ import type { MindTier } from "./brain-log.ts";
 /** First-turn prompt tokens a tier may use (spec D1, open choice 1). */
 export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   chat: 6000,
-  // 6400 -> 7050 for the stance skill and condition (measured worst 6891, room 6900 after the 150 of P4-13);
+  // 7050 -> 7150: made and its done rule raise the combined floor to 6975 against room 6900 (2026-12-04).
   // the story of each raise is in `.agent/knowledge/facts/prompts.md`.
-  work: 7050,
+  work: 7150,
   // Plan 2026-11-08-p4-06d-combat-stance-a1 Task 3, master decision 2026-11-27:
   // raise 6000 to 6050 for the measured deficit 40 against the room (stance worst 5740 fits the room 5750).
   goal: 6050,
