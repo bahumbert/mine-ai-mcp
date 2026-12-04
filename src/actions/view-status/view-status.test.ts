@@ -9,6 +9,7 @@ import { watchServerTags } from "../../world/server-tags.js";
 import { recordFireContact } from "../../survival/perception/burn.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
 import { setNavigationPolicyProvider } from "../../survival/state/navigation-policy.js";
+import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 import { createFakeBot, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
 import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
@@ -202,6 +203,7 @@ test("reports vitals, the clock, position, inventory, and loaded neighbours from
       { slot: 45, location: "off-hand", name: "shield", count: 1, held: false, durability: { remaining: 336, maximum: 336 }, families: ["shield"] },
     ],
     foods: [],
+    rawFood: { allow: "emergency_only", hungerAtMost: 6, healthBelow: 10, regenerationHunger: 18 },
   });
   // Players, the bot's own entity, and dropped items are in no mob category, and
   // the loaded-mob summary reaches entities the bounded threat list cannot: the
@@ -466,4 +468,36 @@ test("a carried diamond_sword reports families [sword]; item_families names ship
   // A real server never sends an empty packet: one group with one measured tag (`fake-bot-tags.ts`).
   emitFakeTags(bot, [{ tagType: "minecraft:item", tags: [{ tagName: "minecraft:swords", entries: [bot.registry.itemsByName.diamond_sword!.id] }] }]);
   assert.equal(observeLiveSituation(bot, data, idleActivity).item_families.source, "server");
+});
+
+test("a carried raw food names its cooked form", (t) => {
+  const bot = liveBot({ carried: { 9: { name: "beef", count: 3 }, 10: { name: "bread", count: 2 } } });
+  const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
+  const foods = observeLiveSituation(bot, data, idleActivity).inventory.foods;
+  // Most filling first: bread (5 points) before beef (3).
+  assert.deepEqual(foods, [
+    { name: "bread", count: 2, points: 5, saturation: 6, cooksInto: null },
+    { name: "beef", count: 3, points: 3, saturation: 1.8, cooksInto: { name: "cooked_beef", points: 8 } },
+  ]);
+  const text = formatViewStatusResult(viewStatusResultSchema.parse({ status: "succeeded", situation: observeLiveSituation(bot, data, idleActivity) }));
+  assert.match(text, /beef x3 \(3 hunger points, 1\.8 saturation each; cooks into cooked_beef, 8\)/);
+  // Guard: the literals above follow the registry; a data change fails here, not silently.
+  assert.equal(bot.registry.foodsByName.beef?.foodPoints, 3);
+  assert.equal(bot.registry.foodsByName.cooked_beef?.foodPoints, 8);
+});
+
+test("the raw-food rule follows policy edits and reset", async (t) => {
+  const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
+  const never = liveBot({ carried: { 9: { name: "beef", count: 3 } } });
+  const policy = new SurvivalPolicyState(never);
+  await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
+    changes: { food: { raw: { allow: "never" } } }, lifetime: { kind: "session" }, reason: "test" });
+  assert.deepEqual(observeLiveSituation(never, data, idleActivity).inventory.rawFood, {
+    allow: "never",
+    hungerAtMost: 6,
+    healthBelow: 10,
+    regenerationHunger: 18,
+  });
+  await policy.reset("test reset");
+  assert.equal(observeLiveSituation(never, data, idleActivity).inventory.rawFood.allow, "emergency_only");
 });

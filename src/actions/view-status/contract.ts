@@ -313,8 +313,26 @@ export const liveSituationSchema = z.strictObject({
         count: z.number().int().positive(),
         points: z.number().nonnegative().describe("Hunger points one restores."),
         saturation: z.number().nonnegative().describe("Saturation one restores."),
+        cooksInto: z
+          .strictObject({
+            name: z.string(),
+            points: z.number().nonnegative().describe("Hunger points one cooked item restores."),
+          })
+          .nullable()
+          .describe("The cooked form smelting gives, with its hunger points; null for food that is not worth cooking."),
       }),
     ),
+    rawFood: z.strictObject({
+      allow: z
+        .enum(["emergency_only", "always", "never"])
+        .describe("When automatic eating may spend uncooked food: emergency_only keeps it for cooking until a floor below is crossed."),
+      hungerAtMost: z.number().nonnegative().describe("Under emergency_only, uncooked food may be eaten at or below this hunger."),
+      healthBelow: z
+        .number()
+        .nonnegative()
+        .describe("Under emergency_only, uncooked food may also be eaten below this health while hunger is under the regeneration bar."),
+      regenerationHunger: z.number().nonnegative().describe("The hunger at which natural regeneration starts (game rule)."),
+    }).describe("The raw-food rule of the survival policy in force."),
   }),
   tools: toolSnapshotSchema,
   item_families: itemFamiliesSourceSchema.describe("Where the stacks' families come from; a stack's families are those of this source."),

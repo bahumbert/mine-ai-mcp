@@ -1,4 +1,5 @@
 import { setNavigationPolicyProvider } from "./navigation-policy.js";
+import { setFoodPolicyProvider } from "./food-policy.js";
 import type { Bot } from "mineflayer";
 import { randomUUID } from "node:crypto";
 import type { CombatPolicy } from "../policy/combat/contract.js";
@@ -45,6 +46,7 @@ export class SurvivalPolicyState {
     private readonly now: () => number = Date.now,
   ) {
     setNavigationPolicyProvider(bot, () => this.effective.navigation);
+    setFoodPolicyProvider(bot, () => this.food);
   }
 
   get effective(): Readonly<SurvivalPolicy> {

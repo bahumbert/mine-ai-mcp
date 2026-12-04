@@ -184,8 +184,8 @@ test("lists each carried food once with its hunger points and saturation from ga
   });
   const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
   assert.deepEqual(situation.inventory.foods, [
-    { name: "cooked_beef", count: 2, points: 8, saturation: 12.8 },
-    { name: "bread", count: 4, points: 5, saturation: 6 },
+    { name: "cooked_beef", count: 2, points: 8, saturation: 12.8, cooksInto: null },
+    { name: "bread", count: 4, points: 5, saturation: 6, cooksInto: null },
   ]);
   const markdown = formatViewStatusResult({ status: "succeeded", situation });
   assert.match(markdown, /- Food carried: cooked_beef x2 \(8 hunger points, 12.8 saturation each\); bread x4 \(5 hunger points, 6 saturation each\)/);

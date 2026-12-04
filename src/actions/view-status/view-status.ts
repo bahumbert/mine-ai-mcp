@@ -9,7 +9,6 @@ import {
   readLastDeath,
   snapshotBotStatus,
   updateBotStatus,
-  type InventoryStack,
   type SqlBotData,
 } from "../../bot-data/index.js";
 import {
@@ -23,6 +22,7 @@ import { statusThreatLines, statusThreats } from "./status-threat.js";
 import { DEFAULT_COMBAT_POLICY } from "../../survival/policy/combat/contract.js";
 import type { HostileContext } from "../../survival/control/combat/context.js";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
+import { carriedFoods, rawFoodRule } from "./view-status-food.js";
 import { isBurning } from "../../survival/perception/body.js";
 import { burnLeft } from "../../survival/perception/burn.js";
 import type { Position3 } from "../../utils/index.js";
@@ -132,6 +132,7 @@ export function observeLiveSituation(
       freeSlots: CARRIED_SLOT_COUNT - carried.length,
       stacks: snapshot.inventory.map((stack) => ({ ...stack, families: [...stack.families] })),
       foods: carriedFoods(bot, carried),
+      rawFood: rawFoodRule(bot),
     },
     tools: snapshot.tools!,
     item_families: { ...snapshot.itemFamilies!, overrides: [...snapshot.itemFamilies!.overrides] },
@@ -242,19 +243,6 @@ function ownMetadataNumber(bot: Bot, key: "shared_flags"): number | null {
 /** Mineflayer yaw 0 faces south and grows towards the east; a compass heading has north at 0° and east at 90°. */
 function headingDegrees(yaw: number): number {
   return round((((-yaw * 180) / Math.PI) % 360) + 360, 1) % 360;
-}
-
-/** Each carried food kind once, with what one restores from game data, most filling first. */
-function carriedFoods(bot: Bot, carried: readonly InventoryStack[]): LiveSituation["inventory"]["foods"] {
-  const counts = new Map<string, number>();
-  for (const stack of carried) if (stack.families.includes("food")) counts.set(stack.name, (counts.get(stack.name) ?? 0) + stack.count);
-  return [...counts]
-    .flatMap(([name, count]) => {
-      // The food family is the registry's food list (item-families.ts); a server tag cannot add an item with no hunger value.
-      const food = bot.registry.foodsByName[name];
-      return food ? [{ name, count, points: food.foodPoints, saturation: food.saturation }] : [];
-    })
-    .sort((left, right) => right.points - left.points || right.saturation - left.saturation || left.name.localeCompare(right.name));
 }
 
 function observeNearby(bot: Bot, fightMargin: number, context: HostileContext): LiveNearby {
@@ -551,7 +539,7 @@ function inventoryLines(inventory: LiveSituation["inventory"], families: LiveSit
           ],
     ),
     "- Durability is unavailable or not applicable for stacks without a durability entry.",
-    `- Food carried: ${inventory.foods.length > 0 ? inventory.foods.map((food) => `${food.name} x${food.count} (${food.points} hunger points, ${food.saturation} saturation each)`).join("; ") : "none"}`,
+    `- Food carried: ${inventory.foods.length > 0 ? inventory.foods.map((food) => `${food.name} x${food.count} (${food.points} hunger points, ${food.saturation} saturation each${food.cooksInto ? `; cooks into ${food.cooksInto.name}, ${food.cooksInto.points}` : ""})`).join("; ") : "none"}`,
     `- Item families: ${itemFamiliesLine(families)}; each stack's \`families\` is in the structured result and in \`main.bot_inventory.families\``,
   ];
 }
