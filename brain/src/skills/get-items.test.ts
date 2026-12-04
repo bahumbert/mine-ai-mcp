@@ -4,6 +4,7 @@ import test from "node:test";
 import minecraftData from "minecraft-data";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { fuelsOf } from "#src/world/smelting.ts";
+import { createFakeClock } from "#src/test-support/fake-bot/fake-clock.ts";
 import { runStep } from "../skills.ts";
 import type { CavePolicy } from "../cave-caution.ts";
 import { newKnowledge, RARE_DROP_BREAKS } from "../gathering/how-to-get.ts";
@@ -11,6 +12,8 @@ import { huntAll } from "../gathering/hunt-drops.ts";
 import type { MobSource } from "../runtime-client.ts";
 import { act } from "../gathering/gather-action.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
+import { gatherMaterials, type GatherContext } from "../gathering/gather-materials.ts";
+import { smeltAtHome, craftAtHome } from "../gathering/stations.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { caveFetchRuntime, contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES } from "./skill-fixtures.test.ts";
 
@@ -360,6 +363,120 @@ function smeltRuntime(inventory: { name: string; count: number }[] = []): FakeRu
 function smeltCalls(runtime: FakeRuntime) {
   return runtime.submitted.filter((call) => call.tool === "smelt_item").map((call) => call.input);
 }
+
+/** A planned food load before a walk; the live hunger outcomes in food Task 6 consumed its raw input. */
+const BEEF_JOB = { input: "beef", output: "cooked_beef", count: 5, fuel: "coal", fuelCount: 1, fuelWorth: 8 };
+
+/** Uses the shared runtime's inventory and action effects, including a real gathering context. */
+function foodSmeltContext(): GatherContext & { runtime: FakeRuntime } {
+  const runtime = smeltRuntime([{ name: "beef", count: 5 }, { name: "coal", count: 1 }, { name: "furnace", count: 1 }]);
+  runtime.walkOnNavigate = true;
+  return { ...contextFor(runtime), runtime, hostileInterruptions: new HostileInterruptions(() => 0) };
+}
+
+for (const station of ["nearby", "home", "dry-ground"] as const) {
+  test(`raw meat eaten on the way ${station}: the furnace cooks what is left`, async () => {
+    const context = foodSmeltContext();
+    const { runtime } = context;
+    if (station === "nearby") runtime.world.set("6,64,0", "furnace");
+    if (station === "home") runtime.world.set("-6,64,0", "furnace");
+    if (station === "home") runtime.snapshot = { ...runtime.snapshot, position: { x: 30, y: 64, z: 0 } };
+    if (station === "dry-ground") {
+      runtime.water = { "0,0": 1, "2,0": 0 };
+      runtime.failNext.smelt_item = { error: "[WORKSTATION_PLACEMENT_FAILED] furnace: no_cell (move to open dry ground first)." };
+    }
+    let eaten = false;
+    runtime.succeedEffects.navigate = () => {
+      if (!eaten) runtime.addItem("beef", -1);
+      eaten = true;
+    };
+    const result = await smeltAtHome(context, BEEF_JOB, "food", { home: { x: 0, y: 64, z: 0 } });
+    assert.equal(smeltCalls(runtime).at(-1)?.count, 4);
+    assert.deepEqual(result, { status: "done", detail: "smelted 4 cooked_beef from beef with coal" });
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "cooked_beef")?.count, 4);
+  });
+}
+
+for (const depleted of ["beef", "coal"] as const) {
+  test(`${depleted === "beef" ? "all eaten" : "fuel gone"}: no stale smelt and the round goes on`, async () => {
+    const context = foodSmeltContext();
+    const { runtime } = context;
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 30, y: 64, z: 0 } };
+    runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }] };
+    let lost = false;
+    runtime.succeedEffects.navigate = () => {
+      if (!lost) runtime.addItem(depleted, depleted === "beef" ? -5 : -1);
+      lost = true;
+    };
+    const result = await gatherMaterials(context, [{ item: "cooked_beef", count: 5 }], "food", { x: 0, y: 64, z: 0 });
+    assert.equal(result.status, "done", JSON.stringify(result));
+    const actions = runtime.submitted.map(({ tool }) => tool);
+    const replenished = actions.indexOf(depleted === "beef" ? "collect_mob_drop" : "collect_block");
+    assert.ok(replenished >= 0 && replenished < actions.indexOf("smelt_item"), actions.join(", "));
+    assert.equal(smeltCalls(runtime).length, 1);
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "cooked_beef")?.count, 5);
+  });
+}
+
+test("an abort during the inventory re-read stops before smelting", async () => {
+  const context = foodSmeltContext();
+  const controller = new AbortController();
+  const { runtime } = context;
+  runtime.world.set("6,64,0", "furnace");
+  const status = runtime.status.bind(runtime);
+  let arrived = false;
+  runtime.succeedEffects.navigate = () => { arrived = true; };
+  runtime.status = async () => {
+    const snapshot = await status();
+    if (arrived) controller.abort();
+    return snapshot;
+  };
+  const result = await smeltAtHome({ ...context, signal: controller.signal }, BEEF_JOB, "food", { home: { x: 0, y: 64, z: 0 } });
+  assert.deepEqual(result, { status: "stopped" });
+  assert.deepEqual(smeltCalls(runtime), []);
+});
+
+test("death on the walk home keeps the navigation death result and never smelts", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const context = foodSmeltContext();
+  const { runtime } = context;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 30, y: 64, z: 0 } };
+  runtime.durations.navigate = 1;
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (tool, input) => {
+    const state = await submit(tool, input);
+    if (tool === "navigate") runtime.die("fell");
+    return state;
+  };
+  const result = await clock.settle(smeltAtHome(context, BEEF_JOB, "food", { home: { x: 0, y: 64, z: 0 } }), 1, 1);
+  assert.deepEqual(result, { status: "failed", detail: "cancelled by caller" });
+  assert.deepEqual(smeltCalls(context.runtime), []);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("a smaller first furnace load leaves the missing cooked food for the next round", async () => {
+  const context = foodSmeltContext();
+  const { runtime } = context;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 30, y: 64, z: 0 } };
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }] };
+  runtime.succeedEffects.navigate = () => { runtime.addItem("beef", -1); };
+  const result = await gatherMaterials(context, [{ item: "cooked_beef", count: 5 }], "food", { x: 0, y: 64, z: 0 });
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(smeltCalls(runtime).map(({ count }) => count), [4, 1]);
+  assert.match(result.status === "done" ? result.detail : "", /smelted 4 cooked_beef/u);
+});
+
+test("an apple eaten on the way: replan before crafting with food that is gone", async () => {
+  const context = foodSmeltContext();
+  const { runtime } = context;
+  runtime.recipes = { golden_apple: { makes: 1, needs: [{ item: "apple", count: 1 }, { item: "gold_ingot", count: 8 }] } };
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 30, y: 64, z: 0 }, inventory: [{ name: "apple", count: 1 }, { name: "gold_ingot", count: 8 }, { name: "crafting_table", count: 1 }] };
+  runtime.succeedEffects.navigate = () => { runtime.addItem("apple", -1); };
+  const result = await craftAtHome(context, [{ item: "golden_apple", count: 1 }], "food", { home: { x: 0, y: 64, z: 0 } }, () => undefined);
+  assert.equal(result, null, "changed materials return to planning without claiming a craft");
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["navigate"]);
+});
 
 test("a cooked food with no pickaxe: the pickaxe is crafted before the temporary smelt and the bill completes", async () => {
   const runtime = smeltRuntime([

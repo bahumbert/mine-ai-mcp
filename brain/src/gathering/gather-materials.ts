@@ -129,7 +129,7 @@ interface RoundInput {
 
 /** The result and whether this step actually attempted a replacement craft or its table prerequisite. */
 interface RoundStep {
-  readonly result: GatherResult | string;
+  readonly result: GatherResult | string | null;
   readonly replacement?: "table" | "tool";
 }
 
@@ -169,7 +169,7 @@ function brokenToolDetail(kind: string, inventory: Stacks, knowledge: Knowledge)
 }
 
 /** Collects, hunts, crafts or smelts once replacement and its prerequisites have been settled. */
-async function workRound(input: RoundInput): Promise<GatherResult | string> {
+async function workRound(input: RoundInput): Promise<GatherResult | string | null> {
   const { context, plan, inventory, missing, purpose, site, knowledge, spent } = input;
   const replacement = plan.replacement;
   const ungated = [...plan.collect].filter(([block]) => !requiresTool(block, inventory, knowledge));
@@ -233,6 +233,7 @@ async function gatherRounds(
     const lossesBefore = toolLossCount(knowledge);
     const work = await roundStep({ context, plan, inventory, missing, purpose, site, knowledge, spent });
     const stepped = work.result;
+    if (stepped === null) continue;
     if (typeof stepped === "string") return failedWithProgress(context, state, bill, { status: "failed", detail: stepped }, knowledge);
     if (stepped.status === "stopped") return stepped;
     const next = await afterFailedRound({ context, step: stepped, plan, state, bill, keep, missing, knowledge, lossesBefore, replacementStep: work.replacement });

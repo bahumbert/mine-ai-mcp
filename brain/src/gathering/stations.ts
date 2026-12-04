@@ -6,7 +6,7 @@ import { MOSTLY_WATER } from "../bot-data-sql.ts";
 import type { FoundBlock, ItemCount, Position, BotRuntime } from "../runtime-client.ts";
 import { act } from "./gather-action.ts";
 import type { GatherContext, GatherResult, Spent } from "./gather-materials.ts";
-import { MAX_SMELT, TABLE, type SmeltJob } from "./plan-round.ts";
+import { MAX_SMELT, readyCrafts, smeltReady, TABLE, type SmeltJob } from "./plan-round.ts";
 import { carried, type Stacks } from "./stacks.ts";
 
 /** Farther than this from home, the bot walks back before setting its crafting table or furnace down. */
@@ -44,7 +44,7 @@ export interface Site {
 }
 
 /** Crafts with the carried table set down near the site's home, walking back there first when needed. */
-export async function craftAtHome(context: GatherContext, items: readonly ItemCount[], purpose: string, site: Site, spent: Spent): Promise<GatherResult> {
+export async function craftAtHome(context: GatherContext, items: readonly ItemCount[], purpose: string, site: Site, spent: Spent): Promise<GatherResult | null> {
   // A table close by is used where it stands, as a player would (owner, 2026-10-02: "check first if one is close").
   if ((await walkToStation(context, "crafting_table")) !== null) return craft(context, items, purpose, false, spent);
   const back = await goHome(context, site, purpose, "craft");
@@ -62,7 +62,7 @@ const craftProgressSchema = z.object({
 });
 
 /** Replaces a worn tool at the work, returning home only when local placement failed before anything changed. */
-export async function craftReplacement(context: GatherContext, tool: string, purpose: string, site: Site, spent: Spent): Promise<GatherResult> {
+export async function craftReplacement(context: GatherContext, tool: string, purpose: string, site: Site, spent: Spent): Promise<GatherResult | null> {
   const items = [{ item: tool, count: 1 }];
   const { inventory } = await context.runtime.status();
   const before = carried(inventory, tool);
@@ -77,7 +77,7 @@ export async function craftReplacement(context: GatherContext, tool: string, pur
     const progress = craftProgressSchema.safeParse(outcome.result).data;
     changed = progress !== undefined && (progress.craft.completedSteps > 0 || progress.craft.craftingTablePlaced !== undefined || progress.workstation !== undefined);
   });
-  if (result.status !== "failed" || !result.detail.includes("[WORKSTATION_PLACEMENT_FAILED]")) return result;
+  if (result === null || result.status !== "failed" || !result.detail.includes("[WORKSTATION_PLACEMENT_FAILED]")) return result;
   if (changed || carried((await context.runtime.status()).inventory, tool) > before) return result;
   return craftAtHome(context, items, purpose, site, spent);
 }
@@ -88,9 +88,9 @@ export async function craftReplacement(context: GatherContext, tool: string, pur
  * she needed was never crafted). A player steps onto dry ground first: she walks to the nearest land she has seen and
  * sets it down there, once; that ground is home for the rest of the gathering.
  */
-async function withRoomForStation(context: GatherContext, site: Site, run: () => Promise<GatherResult>): Promise<GatherResult> {
+async function withRoomForStation(context: GatherContext, site: Site, run: () => Promise<GatherResult | null>): Promise<GatherResult | null> {
   const first = await run();
-  if (first.status !== "failed" || !/\[WORKSTATION_PLACEMENT_FAILED\] \S+: no_cell/u.test(first.detail)) return first;
+  if (first === null || first.status !== "failed" || !/\[WORKSTATION_PLACEMENT_FAILED\] \S+: no_cell/u.test(first.detail)) return first;
   const here = (await context.runtime.status()).position;
   const land = await context.runtime.nearestLand(here).catch(() => null);
   if (land === null) return first;
@@ -105,22 +105,49 @@ async function withRoomForStation(context: GatherContext, site: Site, run: () =>
  * Smelts (at most one furnace load) in a furnace close by, else in the carried furnace set down near `home`, walking
  * back there first when needed.
  */
-export async function smeltAtHome(context: GatherContext, job: SmeltJob, purpose: string, site: Site): Promise<GatherResult> {
-  const count = Math.min(job.count, MAX_SMELT);
-  const load = { item_name: job.input, count, fuel_item_name: job.fuel };
-  const rationale = `Smelt ${count} ${job.input} into ${job.output} for ${purpose}.`;
-  const done: GatherResult = { status: "done", detail: `smelted ${count} ${job.output} from ${job.input} with ${job.fuel}` };
-  context.progress?.(`smelting ${count} ${job.input} into ${job.output} for ${purpose}`);
+export async function smeltAtHome(context: GatherContext, job: SmeltJob, purpose: string, site: Site): Promise<GatherResult | null> {
   const furnace = await walkToStation(context, "furnace");
   // A furnace still holding someone's items refuses the load: then her own, as if there were none.
-  if (furnace !== null && (await act(context, "smelt_item", { ...load, ...furnace }, rationale)) === null) return done;
+  if (furnace !== null) {
+    const first = await smeltNow(context, job, purpose, furnace);
+    if (first === null || first.status !== "failed") return first;
+  }
   if (context.signal.aborted) return { status: "stopped" };
   const back = await goHome(context, site, purpose, "smelt");
   if (back !== null) return back;
   const atHome = furnace === null ? await walkToStation(context, "furnace") : null;
-  if (atHome !== null && (await act(context, "smelt_item", { ...load, ...atHome }, rationale)) === null) return done;
+  if (atHome !== null) {
+    const next = await smeltNow(context, job, purpose, atHome);
+    if (next === null || next.status !== "failed") return next;
+  }
   if (context.signal.aborted) return { status: "stopped" };
-  return withRoomForStation(context, site, async () => (await act(context, "smelt_item", { ...load, temporary_workstation: true }, rationale)) ?? done);
+  return withRoomForStation(context, site, () => smeltNow(context, job, purpose, { temporary_workstation: true }));
+}
+
+/** Reads the materials again at the workstation; null means the next gathering round must plan from new stock. */
+async function loadNow(context: GatherContext, job: SmeltJob): Promise<{ readonly inventory: Stacks; readonly load: number } | null>;
+async function loadNow(context: GatherContext, job: readonly ItemCount[]): Promise<{ readonly inventory: Stacks; readonly load: readonly ItemCount[] } | null>;
+async function loadNow(context: GatherContext, job: SmeltJob | readonly ItemCount[]): Promise<{ readonly inventory: Stacks; readonly load: number | readonly ItemCount[] } | null> {
+  if (context.signal.aborted) return null;
+  const { inventory } = await context.runtime.status();
+  if (context.signal.aborted) return null;
+  if ("input" in job) {
+    const load = Math.min(job.count, MAX_SMELT, carried(inventory, job.input));
+    return load > 0 && smeltReady({ ...job, count: load }, inventory) ? { inventory, load } : null;
+  }
+  const load = await readyCrafts(context.runtime, job);
+  return !context.signal.aborted && load.length > 0 ? { inventory, load } : null;
+}
+
+/** Sends only the load still carried after this walk or placement retry, and describes that load on success. */
+async function smeltNow(context: GatherContext, job: SmeltJob, purpose: string, station: Position | { readonly temporary_workstation: true }): Promise<GatherResult | null> {
+  const now = await loadNow(context, job);
+  if (context.signal.aborted) return { status: "stopped" };
+  if (now === null) return null;
+  const count = now.load;
+  context.progress?.(`smelting ${count} ${job.input} into ${job.output} for ${purpose}`);
+  const result = await act(context, "smelt_item", { item_name: job.input, count, fuel_item_name: job.fuel, ...station }, `Smelt ${count} ${job.input} into ${job.output} for ${purpose}.`);
+  return result ?? { status: "done", detail: `smelted ${count} ${job.output} from ${job.input} with ${job.fuel}` };
 }
 
 /** Within this many blocks, a placed crafting table or furnace is walked to and used instead of setting one down. */
@@ -160,11 +187,15 @@ export async function placedStation(runtime: BotRuntime, block: string, range: n
 }
 
 /** `withTable`: set the carried crafting table down for this batch and pick it up again. */
-export async function craft(context: GatherContext, items: readonly ItemCount[], purpose: string, withTable: boolean, spent: Spent, observe?: (outcome: ActOutcome) => void): Promise<GatherResult> {
-  const input = { items: items.map(({ item, count }) => ({ item_name: item, count })), ...(withTable && { temporary_workstation: true }) };
-  const before = (await context.runtime.status()).inventory;
-  context.progress?.(`crafting ${describeMaterials(items)} for ${purpose}`);
-  const step = await act(context, "craft_item", input, `Craft ${describeMaterials(items)} for ${purpose}.`, undefined, observe);
+export async function craft(context: GatherContext, items: readonly ItemCount[], purpose: string, withTable: boolean, spent: Spent, observe?: (outcome: ActOutcome) => void): Promise<GatherResult | null> {
+  const now = await loadNow(context, items);
+  if (context.signal.aborted) return { status: "stopped" };
+  if (now === null) return null;
+  const input = { items: now.load.map(({ item, count }) => ({ item_name: item, count })), ...(withTable && { temporary_workstation: true }) };
+  const before = now.inventory;
+  const materials = describeMaterials(now.load);
+  context.progress?.(`crafting ${materials} for ${purpose}`);
+  const step = await act(context, "craft_item", input, `Craft ${materials} for ${purpose}.`, undefined, observe);
   if (step?.status !== "stopped") spent(before, (await context.runtime.status()).inventory);
-  return step ?? { status: "done", detail: `crafted ${describeMaterials(items)}` };
+  return step ?? { status: "done", detail: `crafted ${materials}` };
 }
