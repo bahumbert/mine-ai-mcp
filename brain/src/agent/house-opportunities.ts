@@ -23,7 +23,7 @@ export interface OpportunitySource {
 }
 
 /** The caring needs, weighted by the persona's feeling, and the house facts read once for the hints. */
-export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
+export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, foodReserve?: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
   const { memory } = source;
   const ownHome = memory.places.some((place) => place.own === true);
   const unfinished = memory.building.unfinished;
@@ -44,7 +44,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   const houseFacts = { houseShortfall: houseShortfallFacts, smallHouse, carriedBlocks: carriedBlockFacts, temporaryHouse };
   const rangedPreference = prefersRanged(snapshot);
   const ranged = rangedNeedFires(snapshot, rangedPreference) ? await rangedSources(source.runtime, snapshot) : null;
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, ranged, prefersRanged: rangedPreference }, weight), houseFacts };
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, ranged, prefersRanged: rangedPreference, foodReserve }, weight), houseFacts };
 }
 
 type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carriedBlocks" | "temporaryHouse">;

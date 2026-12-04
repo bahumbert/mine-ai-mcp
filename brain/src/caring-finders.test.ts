@@ -82,12 +82,18 @@ test("ranged needs distinguish missing bow, low arrows and sufficient arrows", (
 
 test("food urgency respects hunger and carried points boundaries", () => {
   const base = facts();
+  const snapshot = { ...snapshotWith([]), foods: [{ name: "meal", count: 3, points: 8, saturation: 1 }] };
+  const reserve = need({ ...facts(snapshot), foodReserve: 32 }, "food");
+  assert.equal(reserve.length, 1);
+  assert.match(reserve[0]!.text, /you carry food for 24 of the 32 points you like to keep/u);
+  assert.equal(need(facts(snapshot), "food").length, 0);
+  assert.equal(need({ ...facts({ ...snapshot, foods: [{ name: "meal", count: 4, points: 8, saturation: 1 }] }), foodReserve: 32 }, "food").length, 0);
   for (const [food, urgency] of [[6, 1], [7, 0.7], [14, 0.7], [15, 0.35]] as const) {
     assert.equal(need({ ...base, snapshot: { ...base.snapshot, food } }, "food")[0]?.urgency, urgency);
   }
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, foods: [{ name: "meal", count: 4, points: 5, saturation: 1 }] } }, "food").length, 0);
   const hungry = { ...base.snapshot, food: 5, foods: [{ name: "meal", count: 1, points: 19, saturation: 1 }], mobs: [{ name: "animal", count: 2, distance: 4, hostile: false }] };
-  assert.equal(need({ ...base, snapshot: hungry }, "food")[0]?.text, "you carry food for 19 hunger points (1 meal); your hunger is 5/20: you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker; animals in sight: 2 animal 4 blocks away");
+  assert.equal(need({ ...base, snapshot: hungry }, "food")[0]?.text, "you carry food for 19 of the 20 points you like to keep (1 meal); your hunger is 5/20: you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker; animals in sight: 2 animal 4 blocks away");
   assert.equal(need({ ...base, snapshot: { ...hungry, foods: [{ name: "meal", count: 4, points: 5, saturation: 1 }] } }, "food").length, 0);
 });
 
@@ -107,7 +113,7 @@ test("the food need says what raw food cooks into and when the hunger reflex eat
   assert.ok(foodText({}).includes("cooked_beef 8 each"));
   assert.ok(!foodText({}).includes("hunger reflex"));
   const bread = { ...snapshotWith([]), food: 12, foods: [{ name: "bread", count: 2, points: 5, saturation: 6, cooksInto: null }] };
-  assert.equal(need(facts(bread), "food")[0]?.text, "you carry food for 10 hunger points (2 bread); your hunger is 12/20");
+  assert.equal(need(facts(bread), "food")[0]?.text, "you carry food for 10 of the 20 points you like to keep (2 bread); your hunger is 12/20");
 });
 
 test("armour only counts carried pieces for empty known slots", () => {

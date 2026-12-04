@@ -195,8 +195,11 @@ test("gains answer raw basic needs even when the hint would be hidden", () => {
     const before = snapshotWith([]);
     assert.equal(caringAnswer(before, { inventory: [{ name: "modded_item", count: 1, families: [family] }] }, false, true, new Set(["modded_item"])), true, family);
   }
-  const ready = equipped();
-  assert.equal(caringAnswer(ready, { inventory: [...ready.inventory, { name: "meal", count: 1, families: ["food"] }] }, false, false, new Set(["meal"])), false);
+  const ready = { ...equipped(), inventory: [...equipped().inventory, { name: "meal", count: 4, families: ["food"] }] };
+  const after = { inventory: [...equipped().inventory, { name: "meal", count: 5, families: ["food"] }] };
+  for (const [reserve, expected] of [[undefined, false], [20, false], [32, true]] as const) {
+    assert.equal(caringAnswer(ready, after, false, false, new Set(["meal"]), reserve), expected);
+  }
 });
 
 test("gains sum each item across stacks so splits, moves and losses earn no caring time", () => {

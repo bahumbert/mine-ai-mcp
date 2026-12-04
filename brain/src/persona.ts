@@ -65,6 +65,7 @@ const feelingMultiplier = (fallback: number) => z.number().min(0).max(10).defaul
  * that is the account the character speaks and acts through.
  */
 export const personaSchema = z.strictObject({
+  foodReserve: z.number().int().min(0).max(64).optional(),
   id: z.string().regex(/^[a-z0-9-]+$/u, "kebab-case id"),
   username: z.string().regex(/^[A-Za-z0-9_]{3,16}$/u, "a valid Minecraft username"),
   displayName: z.string().trim().min(1).max(32),

@@ -20,6 +20,12 @@ test("sign line length defaults to 15", () => {
   assert.equal(personaSchema.safeParse({ ...base, settings: { signLineChars: 46 } }).success, false);
 });
 
+test("food reserve accepts whole points from 0 to 64", () => {
+  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  for (const foodReserve of [0, 64]) assert.equal(personaSchema.safeParse({ ...base, foodReserve }).success, true);
+  for (const foodReserve of [-1, 65, 2.5]) assert.equal(personaSchema.safeParse({ ...base, foodReserve }).success, false);
+});
+
 test("the personas are valid and build in a shipped style", noPersonas, async () => {
   for (const name of ["ayla", "vex", "real-world/ayla", "real-world/vex"]) {
     const persona = await loadPersona(fileURLToPath(new URL(`${name}.json`, PERSONAS)));

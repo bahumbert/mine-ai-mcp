@@ -35,6 +35,7 @@ export interface CaringFacts {
   readonly carriedBlocks: OpportunityFacts["carriedBlocks"];
   readonly ranged: RangedSources | null;
   readonly prefersRanged?: boolean;
+  readonly foodReserve?: number;
 }
 export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
@@ -100,10 +101,10 @@ function rawFoodWords(snapshot: BotSnapshot): string[] {
 }
 
 /** Food carried and animals visible, with the existing opportunity wording. */
-const food: CaringFinder = ({ snapshot }) => {
+const food: CaringFinder = ({ snapshot, foodReserve = ENOUGH_FOOD_POINTS }) => {
   const points = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
-  if (points >= ENOUGH_FOOD_POINTS) return [];
-  const carried = snapshot.foods.length === 0 ? "you carry no food" : `you carry food for ${points} hunger points (${snapshot.foods.map((entry) => `${entry.count} ${entry.name}`).join(", ")})`;
+  if (points >= foodReserve) return [];
+  const carried = snapshot.foods.length === 0 ? "you carry no food" : `you carry food for ${points} of the ${foodReserve} points you like to keep (${snapshot.foods.map((entry) => `${entry.count} ${entry.name}`).join(", ")})`;
   const starving = snapshot.food <= STARVING ? ": you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker" : "";
   const animals = snapshot.mobs.filter((mob) => !mob.hostile).map((mob) => `${mob.count} ${mob.name} ${Math.round(mob.distance)} blocks away`);
   const near = animals.length ? `; animals in sight: ${animals.join(", ")}` : "";

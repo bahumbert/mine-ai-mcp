@@ -9,7 +9,7 @@ import { caringFor, opportunitiesFor, type OpportunitySource } from "./house-opp
 
 /** Prepare the goal's activity choices and hints from one set of house facts. */
 export async function prepareGoalInput(source: OpportunitySource, snapshot: BotSnapshot, persona: Persona, random: () => number): Promise<Pick<GoalInput, "opportunities" | "time" | "drawn" | "chances" | "basics"> & { readonly caring: readonly WeightedNeed[] }> {
-  const caring = await caringFor(source, snapshot, caringWeight(persona));
+  const caring = await caringFor(source, snapshot, caringWeight(persona), persona.foodReserve);
   const hour = lastOfPlay(source.memory.times);
   const time = minutesByActivity(hour);
   const spent = new Map(minutesByPurpose(hour).map(({ activity, minutes }) => [activity, minutes]));
