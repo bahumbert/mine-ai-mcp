@@ -146,6 +146,7 @@ async function releaseFight(scene: FightScene, weapons: FightWeapons, locomotion
         }
       }, scene.ownerSignal),
     );
+    if (scene.request.pursuit?.signal.aborted && scene.parentSignal.aborted) outcome = scene.result("cancelled");
     scene.reportProgress("ended", outcome.kind, "observation" in outcome ? outcome.observation : null);
     return outcome;
   } catch (cause) {

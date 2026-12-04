@@ -92,6 +92,14 @@ export interface CombatResult<Kind extends string> {
 
 export type CombatEngagement = { readonly kind: "mob" | "end"; readonly targetId: number };
 
+/** A caller's pursuit lifetime can stop quarry work without cancelling its physical owner. */
+export interface CombatPursuitControl {
+  readonly signal: AbortSignal;
+  reason(): string;
+  observeActivity(read: () => boolean): () => void;
+  confirmedDamage(): void;
+}
+
 export interface CombatController {
   /** Release the default controller's policy observer when its runtime closes or fails to open. */
   releasePolicyObservation?(): void;
@@ -114,7 +122,7 @@ export interface CombatController {
     targetId: number,
     signal: AbortSignal,
     movement: "pursue" | "hold",
-    options?: { readonly satisfied?: () => boolean },
+    options?: { readonly satisfied?: () => boolean; readonly pursuit?: CombatPursuitControl },
   ): Promise<CombatOutcome>;
   stop(reason: string): Promise<void>;
   /** The caller retains ownership until protection/separation succeeds or its physical limits are observed. */

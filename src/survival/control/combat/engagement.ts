@@ -18,6 +18,7 @@ export interface EngagementOperations {
   deflect(targetId: number): Promise<void>;
   /** The caller's own goal, read at each decision turn: the combat layer knows no item, mob or count. */
   readonly satisfied?: () => boolean;
+  readonly pursuitStopReason?: () => string | null;
 }
 
 /** One requested quarry survives every selected response; completed effects accumulate once. */
@@ -36,6 +37,8 @@ export async function runEngagement(signal: AbortSignal, operations: EngagementO
       signal.throwIfAborted();
       const facts = operations.observe();
       if (facts.health <= 0) return { ...evidence, kind: "bot_died" };
+      const pursuitStop = operations.pursuitStopReason?.();
+      if (pursuitStop != null) return { ...evidence, kind: "unreachable", observation: pursuitStop };
       // The caller's own goal is met: the target is no longer this engagement's.
       if (operations.satisfied?.()) return { ...evidence, kind: "target_lost" };
       const response = decideCombatResponse(facts, operations.purpose);
@@ -86,7 +89,7 @@ export async function runEngagement(signal: AbortSignal, operations: EngagementO
         case "none":
           return { ...evidence, kind: "target_lost" };
       }
-      if (operations.ticks() === tickBefore) await operations.nextTick();
+      if (operations.ticks() === tickBefore && operations.pursuitStopReason?.() == null) await operations.nextTick();
     }
   } catch (cause) {
     if (signal.aborted && cause === signal.reason) return { ...evidence, kind: "cancelled" };

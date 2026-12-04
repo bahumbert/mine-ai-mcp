@@ -14,7 +14,7 @@ import { EndCombat, type EndCombatResult } from "../../responses/end/execute.js"
 import { FootingRecovery } from "../../responses/footing.js";
 import { SurvivalPolicyState } from "../../state/survival-policy.js";
 import { type SurvivalResources } from "../../state/resources.js";
-import type { CombatController, CombatDecision, CombatEngagement, CombatOutcome } from "./contract.js";
+import type { CombatController, CombatDecision, CombatEngagement, CombatOutcome, CombatPursuitControl } from "./contract.js";
 import { CombatExecution, type CombatExecutionSnapshot } from "./execution.js";
 import { secureCombatHandoff, type CombatHandoff } from "./handoff.js";
 import { emptyCombatEvidence, runMobEngagement } from "./mob.js";
@@ -164,7 +164,7 @@ export function createCombatController(
     targetId: number,
     signal: AbortSignal,
     movement: "pursue" | "hold",
-    options?: { readonly satisfied?: () => boolean },
+    options?: { readonly satisfied?: () => boolean; readonly pursuit?: CombatPursuitControl },
   ): Promise<CombatOutcome> {
     if (active)
       return { ...emptyCombatEvidence(targetId, "failed"), observation: "Combat controller is already engaged." };
@@ -201,7 +201,7 @@ export function createCombatController(
           policyUse = value;
         },
       },
-      options?.satisfied,
+      options?.satisfied, options?.pursuit,
     );
     const engagement = { kind: "mob" as const, targetId, controller, outcome };
     active = engagement;

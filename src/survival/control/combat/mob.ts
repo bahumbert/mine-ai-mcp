@@ -8,7 +8,7 @@ import type { FightEnvironment } from "../../responses/fight/scene.js";
 import { ProtectedAttackProgress } from "./attack-progress.js";
 import { EndermanProgress } from "./enderman-progress.js";
 import { QuarryProgress } from "./quarry-progress.js";
-import type { CombatDecision, CombatOutcome, CombatResult } from "./contract.js";
+import type { CombatDecision, CombatOutcome, CombatPursuitControl, CombatResult } from "./contract.js";
 import { runEngagement } from "./engagement.js";
 import { CombatExecution, type CombatExecutionSnapshot } from "./execution.js";
 import { observeCombatDecision } from "./observation.js";
@@ -111,6 +111,18 @@ function recordingGoal(
   };
 }
 
+/** Only the idle turn wait yields to a caller stop; physical responses keep the original owner. */
+async function waitForEngagementTick(
+  bot: FightEnvironment["bot"], signal: AbortSignal, pursuit?: CombatPursuitControl,
+): Promise<void> {
+  try {
+    await waitForPhysicsTicks(bot, 1, pursuit ? AbortSignal.any([signal, pursuit.signal]) : signal);
+  } catch (cause) {
+    signal.throwIfAborted();
+    if (!pursuit?.signal.aborted || cause !== pursuit.signal.reason) throw cause;
+  }
+}
+
 /** Bind the shared request coordinator to physical responses under one owner's signal. */
 export async function runMobEngagement(
   environment: FightEnvironment,
@@ -119,6 +131,7 @@ export async function runMobEngagement(
   signal: AbortSignal,
   observe: MobObservation,
   callerSatisfied?: () => boolean,
+  pursuit?: CombatPursuitControl,
 ): Promise<CombatOutcome> {
   const { bot, navigation, policy, survival, reportDecision } = environment;
   const satisfied = callerSatisfied && recordingGoal(callerSatisfied, targetId, reportDecision);
@@ -143,7 +156,8 @@ export async function runMobEngagement(
       purpose,
       ticks: events.ticks,
       ...(satisfied && { satisfied }),
-      nextTick: () => waitForPhysicsTicks(bot, 1, signal),
+      ...(pursuit && { pursuitStopReason: () => pursuit.signal.aborted ? pursuit.reason() : null }),
+      nextTick: () => waitForEngagementTick(bot, signal, pursuit),
       observe: () => observeCombatDecision(bot, context),
       record: (facts, response) =>
         reportDecision({ kind: "response", evidence: combatDecisionEvidence(facts, purpose, response) }),
@@ -152,7 +166,8 @@ export async function runMobEngagement(
         if (!target?.isValid) return emptyCombatEvidence(targetId, "target_lost");
         return runMobFight(
           environment,
-          { target, movement, minimumHealth, signal, ownerSignal: signal, ...(satisfied && { satisfied }) },
+          { target, movement, minimumHealth, signal, ownerSignal: signal, ...(satisfied && { satisfied }),
+            ...(pursuit && { pursuit }) },
           protectedProgress,
           endermanProgress,
           observe,

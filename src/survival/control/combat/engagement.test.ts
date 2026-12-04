@@ -30,6 +30,41 @@ const result = (kind: "cancelled" | "died", attacks: number): CombatOutcome => (
   explosions: 0,
 });
 
+for (const aborted of [false, true]) {
+  test(`a pending caller stop ${aborted ? "yields to owner cancellation" : "precedes goals and recovery"}`, async () => {
+    const bot = createFakeBot({ health: 7 }).bot;
+    const owner = new AbortController();
+    if (aborted) owner.abort("real cancellation");
+    const outcome = await runEngagement(owner.signal, {
+      ...operations(bot),
+      pursuitStopReason: () => "Pursuit ended; choose another target.",
+      satisfied: () => true,
+      fight: async () => { throw new Error("A pending stop starts no fight."); },
+      recover: async () => { throw new Error("A pending stop starts no recovery."); },
+    });
+    assert.equal(outcome.kind, aborted ? "cancelled" : "unreachable");
+    if (outcome.kind === "unreachable") assert.equal(outcome.observation, "Pursuit ended; choose another target.");
+  });
+}
+
+test("a caller stop between fights preserves accumulated attack evidence", async () => {
+  const bot = createFakeBot().bot;
+  let stopped = false;
+  const outcome = await runEngagement(new AbortController().signal, {
+    ...operations(bot),
+    pursuitStopReason: () => stopped ? "Pursuit ended; choose another target." : null,
+    nextTick: async () => { throw new Error("A pending pursuit stop must not wait for stopped physics."); },
+    fight: async () => {
+      if (stopped) return result("died", 5);
+      stopped = true;
+      return { ...result("cancelled", 2), kind: "response_required", observation: "A different response is needed." };
+    },
+    recover: async () => { throw new Error("No recovery needed."); },
+  });
+  assert.equal(outcome.kind, "unreachable");
+  assert.equal(outcome.attacks, 2);
+});
+
 test("a health stop recovers and continues the same target with accumulated evidence", async () => {
   const { bot, combat: scene } = createFakeBot({ health: 20 });
   const request = new AbortController();
