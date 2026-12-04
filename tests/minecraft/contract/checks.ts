@@ -68,6 +68,7 @@ import { itemVariantComponents } from "./checks/item-variant-components.ts";
 import { placeBlockWithOptions } from "./checks/place-block-with-options.ts";
 import { signEdit } from "./checks/sign-edit.ts";
 import { placementBlockUpdate } from "./checks/placement-block-update.ts";
+import { refusedShaftCapA3 } from "./checks/refused-shaft-cap-a3.ts";
 import { rainAndThunderState } from "./checks/rain-and-thunder-state.ts";
 import { respawnAfterDeath } from "./checks/respawn-after-death.ts";
 import { respawnAtSetPoint } from "./checks/respawn-at-set-point.ts";
@@ -168,6 +169,7 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   tossCountAndEntity,
   tossCorrectedInventoryAnswer,
   placementBlockUpdate,
+  refusedShaftCapA3,
   digTimeAndUpdate,
   nativeDigClock,
   occupiedFireDig,
