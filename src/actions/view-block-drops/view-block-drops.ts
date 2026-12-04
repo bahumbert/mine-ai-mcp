@@ -5,6 +5,7 @@ import { hasSpawnData, spawnBiomesIn, spawnDimensionsOf } from "../../world/mob-
 import { assessSpecies } from "../../survival/control/combat/observation.js";
 import { isHostileSpecies } from "../../survival/perception/combat/threats.js";
 import { rankedMobSources, unknownItemAnswer, type RankedMobSource } from "../../world/mob-drops.js";
+import { mobSightingsOf } from "../../world/mob-sightings.js";
 import { speciesFight } from "../hunt-mob/margin-gate.js";
 import { type ActionContext } from "../action.js";
 import { defineSqlAction, sqlActionSource, type SqlAction } from "../sql-action.js";
@@ -31,6 +32,7 @@ function assessMobSource(bot: Bot, data: SqlBotData, fightMargin: number, source
   const elsewhere = spawnDimensionsOf(source.mob, bot.version).filter((name) => name !== dimension?.replace(/^minecraft:/u, ""));
   const fight = speciesFight(assessSpecies(bot, source.mob), fightMargin);
   return { ...source, hostile: isHostileSpecies(bot, source.mob), spawnData: hasSpawnData(bot.version),
+    ...(source.loaded === 0 && mobSightingsOf(bot) ? { lastSeen: mobSightingsOf(bot)!.lastSeen(source.mob, bot.time.age) } : {}),
     biomes: [...biomes], elsewhere, explored: nearestExploredBiome(data, dimension, biomes, bot.entity.position),
     ...(fight === undefined ? {} : { fight }) };
 }

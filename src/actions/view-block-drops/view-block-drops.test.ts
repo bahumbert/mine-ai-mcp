@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
-import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
 import { formatViewBlockDropsResult, parseViewBlockDropsRequest, viewBlockDrops as readDrops } from "./index.js";
 import { nearestExploredBiome } from "./explored-biome.js";
+import { createMinecraftRuntime } from "../../runtime/minecraft-runtime.js";
+import { mobSightingsOf } from "../../world/mob-sightings.js";
 
 async function viewBlockDrops(bot: Parameters<typeof readDrops>[0], request: Parameters<typeof readDrops>[1], context: Parameters<typeof readDrops>[2]) {
   const data = temporaryBotData();
@@ -20,6 +22,41 @@ function bot(version: string, dimension = "overworld", loaded: readonly string[]
   bot.version = version;
   return bot;
 }
+
+test("an unloaded source says where it was last seen alive", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const cowType = minecraftData("1.21.4").entitiesByName.cow!.id;
+  const h = createFakeBot({ clock, server: { startAge: 1000 }, position: new Vec3(80, 64, -40), entities: {
+    2: { name: "cow", entityType: cowType, position: new Vec3(210, 64, -40) },
+    3: { name: "cow", entityType: cowType, position: new Vec3(210, 64, -40) },
+    4: { name: "cow", entityType: cowType, position: new Vec3(210, 64, -40) },
+  } });
+  const added = listenersAddedSince(h.bot);
+  const options = { botData: { storage: { kind: "temporary" as const }, identity: { worldId: "sightings", scope: { kind: "bot" as const, botId: "bot" } } } };
+  const runtime = await createMinecraftRuntime(h.bot, options);
+  assert.ok(added("entityGone") >= 1);
+  assert.ok(added("entityDead") >= 1);
+  try {
+    for (const id of [2, 3, 4]) h.entities.remove(id);
+    await h.clock.advance(240_000);
+    const result = await viewBlockDrops(h.bot, parseViewBlockDropsRequest({ items: ["beef"] }), {});
+    const cow = result.drops.items[0]!.mobs.find((source) => source.mob === "cow")!;
+    assert.equal(cow.loaded, 0);
+    assert.deepEqual(cow.lastSeen, { x: 210, y: 64, z: -40, distance: 130, minutesAgo: 4, count: 3 });
+    h.entities.spawn({ name: "cow", entityType: cowType, position: new Vec3(81, 64, -40) });
+    const loaded = await viewBlockDrops(h.bot, parseViewBlockDropsRequest({ items: ["beef"] }), {});
+    const again = loaded.drops.items[0]!.mobs.find((source) => source.mob === "cow")!;
+    assert.equal(again.loaded, 1);
+    assert.equal(again.lastSeen, undefined);
+  } finally { await runtime.close(); }
+  assert.equal(added("entityGone"), 0);
+  assert.equal(added("entityDead"), 0);
+  assert.equal(mobSightingsOf(h.bot), undefined);
+  await runtime.close();
+  const reopened = await createMinecraftRuntime(h.bot, options);
+  try { assert.equal(mobSightingsOf(h.bot)?.lastSeen("cow", h.bot.time.age), null); } finally { await reopened.close(); }
+});
 
 test("items list the blocks an ordinary break gathers them from; blocks list everything they drop", async () => {
   const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ items: ["raw_iron", "wheat_seeds"], blocks: ["wheat"] }), {});

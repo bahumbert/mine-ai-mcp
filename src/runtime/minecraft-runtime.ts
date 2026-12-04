@@ -54,6 +54,7 @@ import { CombatPerception } from "../survival/perception/combat/observations.js"
 import { attachBreathReflex } from "../survival/reflexes/breath.js";
 import { isInWater } from "../survival/perception/body.js";
 import { createRuntimeResources } from "./runtime-resources.js";
+import { createMobSightings } from "../world/mob-sightings.js";
 import { attachDragonReflex } from "../survival/reflexes/dragon.js";
 import { attachFireReflex } from "../survival/reflexes/fire.js";
 import { attachFootingReflex } from "../survival/reflexes/footing.js";
@@ -407,6 +408,7 @@ function observeBotEvents(
   commandLines: { readonly prefix: string; readonly ring: ChatCommandRing } | null,
   resources: AsyncDisposableStack,
 ): void {
+  resources.adopt(createMobSightings(bot), (sightings) => sightings.dispose());
   resources.adopt(watchCaves(bot, botData), (watcher) => watcher.stop());
   const stops = [
     observePlayerEvents(bot, botData, (reason) => runner.cancelActive(reason, { kind: "death" }), commandLines ?? undefined),
