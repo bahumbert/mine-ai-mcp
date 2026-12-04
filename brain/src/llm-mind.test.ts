@@ -841,7 +841,7 @@ test("a step refused three times without a run in between ends the objective, ac
   const stuck = scriptedMind();
   stuck.action.reply({ thought: "Again.", step: craft }, { thought: "Again.", step: craft }, { thought: "Again.", step: craft });
   const decision = await stuck.mind.next(workInput("Cook beef", { earlierFailures: [twice] }), signal);
-  assert.deepEqual(decision, { kind: "give_up", reason: '"craft 6 cooked_beef" was refused 3 times: it failed 2 times lately ([ITEMS_NOT_CRAFTABLE] no recipe) and nothing changed since' });
+  assert.deepEqual(decision, { kind: "give_up", guard: true, reason: '"craft 6 cooked_beef" was refused 3 times: it failed 2 times lately ([ITEMS_NOT_CRAFTABLE] no recipe) and nothing changed since' });
   assert.equal(stuck.action.requests.length, 3);
   // The count belongs to the agent's work, shared by separate calls; another step in between does not reset it.
   const refused = new Map<string, number>();

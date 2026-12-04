@@ -8,7 +8,7 @@ import { describeStep } from "./actions.ts";
 import { stancesOf, type CombatStanceView } from "./combat-stances.ts";
 import { MAX_ERROR_WAIT_MS, modelRetryDelay } from "./model-wait.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
-import { sameWords, type ChatLine, type Mind, type Objective, type WorkDecision } from "./mind.ts";
+import { sameWords, type ChatLine, type Mind, type Objective, type ObjectiveEnd, type WorkDecision } from "./mind.ts";
 import type { Persona } from "./persona.ts";
 import { readStartupFights, type BotRuntime, type BotSnapshot, type PlayerMessage } from "./runtime-client.ts";
 import { summariseFights } from "./fight-record.ts";
@@ -19,7 +19,7 @@ import { AgentMemory } from "./agent/agent-memory.ts";
 import { decideChat, listensTo, type ChatRoutingHost } from "./agent/chat-routing.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
 import { GameFacts } from "./agent/game-facts.ts";
-import { madeSoFar, observe } from "./agent/made-so-far.ts";
+import { madeSoFar, madeText, observe } from "./agent/made-so-far.ts";
 import { AgentNarration } from "./agent/narration.ts";
 import { pickOwnObjective, type OwnObjectiveHost } from "./agent/own-objective.ts";
 import { StepGuards } from "./agent/step-guards.ts";
@@ -29,7 +29,6 @@ import { StanceKeeper } from "./agent/stance-keeper.ts";
 import { keepAgentSettings } from "./agent/settings-keeper.ts";
 import { neededWork, stopAll, stopWorkOf, topWork } from "./agent/stack.ts";
 import { newWork, stageWorkValidation, type Work } from "./agent/work.ts";
-
 /** How often the agent checks for new chat. */
 const DEFAULT_POLL_MS = 500;
 const STARTUP_RETRY_MS = 10_000;
@@ -39,7 +38,6 @@ const HISTORY_LINES = 12;
 const MAX_BAD_REPLIES = 2;
 /** Decisions in a row that a content check kept sending back (not a format failure: those are bad replies). */
 const MAX_SENT_BACKS = 4;
-
 export interface AgentOptions {
   readonly persona: Persona;
   readonly runtime: BotRuntime;
@@ -426,15 +424,15 @@ export class Agent {
     // Set aside or stopped while it was thinking: it thinks again once the objective is back on top.
     if (decision === null || this.stack.at(-1) !== work) return;
     work.planned = null;
-    if (decision.kind === "done") return this.finish(work, "done", decision.summary);
-    if (decision.kind === "give_up") return this.finish(work, "failed", decision.reason);
-    if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`);
+    if (decision.kind === "done") return this.finish(work, "done", decision.summary, "model");
+    if (decision.kind === "give_up") return this.finish(work, "failed", decision.reason, decision.guard === true ? "refused" : "model");
+    if (work.taken >= persona.settings.maxStepsPerObjective) return this.finish(work, "failed", `still not done after ${work.taken} steps`, "step-cap");
     work.taken += 1;
     const run = await this.runner.runChosenStep(work, decision, snapshot);
     const record = await this.runner.recordStep(work, decision, run, snapshot);
     if (record === null) return;
     const verdict = loopVerdict(work, record, decision.step.skill, persona.settings);
-    if (verdict !== null) this.finish(work, "failed", verdict);
+    if (verdict !== null) this.finish(work, "failed", verdict, "loop");
   }
   /**
    * The model's decision for the next step of `work`. Null when the call gave none: an unusable reply is counted
@@ -471,33 +469,35 @@ export class Agent {
         const last = work.steps.at(-1);
         this.finish(work, "failed", last === undefined || last.outcome === "done"
           ? "could not work out what to do next"
-          : `could not work out what to do next after this: ${last.step} ${last.outcome}: ${last.detail}`);
+          : `could not work out what to do next after this: ${last.step} ${last.outcome}: ${last.detail}`, "bad-replies");
       }
       return null;
     }
   }
-
   /** Ends an objective: an order is reported in character; its own objectives are remembered for the goal tier. */
-  private finish(work: Work, outcome: "done" | "failed", detail: string): void {
+  private finish(work: Work, outcome: "done" | "failed", detail: string, ended: ObjectiveEnd): void {
     // An objective no longer on the stack was stopped: a late result of its step or its model call says nothing (BRN-08).
     const index = this.stack.indexOf(work);
     if (index < 0) return;
     this.stack.splice(index, 1);
     const { objective } = work;
-    this.options.log(`objective ${JSON.stringify(objective.text)} (${objective.requester ?? "own goal"}): ${outcome} (${detail})`);
-    this.options.journal?.({ kind: "objective", event: "finished", text: objective.text, requester: objective.requester, outcome, detail });
+    const made = madeSoFar(work, monotonicNow());
+    const recorded = outcome === "failed" && work.doneSteps >= 1 ? "partly" : outcome;
+    const progress = madeText(made, work.doneSteps), fullDetail = recorded === "partly" ? `${detail}; ${progress}` : detail;
+    const label = recorded === "partly" ? "partly done" : recorded;
+    this.options.log(`objective ${JSON.stringify(objective.text)} (${objective.requester ?? "own goal"}): ${label} (${fullDetail})`);
+    this.options.journal?.({ kind: "objective", event: "finished", text: objective.text, requester: objective.requester, outcome: recorded, ended, detail, made: made === null ? null : { gained: made.gained, used: made.used, doneSteps: made.doneSteps, stepsTaken: made.stepsTaken } });
     this.journalState(null);
     if (work.situation !== null) { this.situations.closed(work, detail); return; }
     if (objective.requester === null) {
-      const outcomeLine = `${objective.text}: ${outcome} (${detail})`;
-      this.lastFailed = outcome === "failed" ? { objective: objective.text, reason: detail } : null;
+      const outcomeLine = `${objective.text}: ${label} (${fullDetail})`;
+      this.lastFailed = recorded !== "done" ? { objective: objective.text, reason: fullDetail } : null;
       this.memory.rememberOwnOutcome(outcomeLine);
       this.memory.memorize({ kind: "own_objective", outcome: outcomeLine });
       return;
     }
-    void this.narration.narrate(objective.text, outcome, detail, work.whisperTo);
+    void this.narration.narrate(objective.text, outcome, recorded === "partly" ? `${progress}; then: ${detail}` : detail, work.whisperTo);
   }
-
   /** Sleeps until `ms` pass, something is taken on, or the agent stops. */
   private idle(ms: number): Promise<void> {
     return new Promise((resolve) => {

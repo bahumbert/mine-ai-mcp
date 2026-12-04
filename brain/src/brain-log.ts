@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import type { Activity } from "./activities.ts";
 import type { ActivityChance } from "./activity-draw.ts";
 import type { ChatTurn } from "./chat-model.ts";
-import type { Place, Route } from "./mind.ts";
+import type { FinishedMade, ObjectiveEnd, Place, Route } from "./mind.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { ActivityTotal } from "./time-spent.ts";
 import type { SituationKind } from "./agent/situations.ts";
@@ -67,11 +67,13 @@ export type BrainEvent =
   | { readonly kind: "situation"; readonly event: "raised" | "requested" | "decided" | "ended" | "skipped" | "dropped"; readonly situation: SituationKind; readonly text: string; readonly eventId?: string; readonly caution?: SituationCaution; readonly offeredForms?: readonly string[]; readonly home?: SituationView["home"]; readonly noGround?: string; readonly choiceForm?: string | null; readonly options?: readonly string[]; readonly hidden?: readonly string[]; readonly reason?: string; readonly weigh?: readonly string[]; readonly running?: string | null; readonly setAside?: StackEntry | null; readonly answer?: string; readonly detail?: string; readonly latencyMs?: number }
   | {
     readonly kind: "objective";
-    /** taken: on top now; queued: after the current one; own: from its own goal; finished: done or failed. */
+    /** taken: on top now; queued: after the current one; own: from its own goal; finished: the objective ended. */
     readonly event: "taken" | "queued" | "own" | "finished";
     readonly text: string;
     readonly requester: string | null;
-    readonly outcome?: "done" | "failed";
+    readonly outcome?: "done" | "failed" | "partly";
+    readonly ended?: ObjectiveEnd;
+    readonly made?: FinishedMade | null;
     readonly detail?: string;
     /** For its own objectives: the opportunities and the last hour's time the goal tier saw when it chose this one. */
     readonly opportunities?: readonly Opportunity[];

@@ -25,6 +25,73 @@ function bodyCalls(runtime: FakeRuntime): string[] {
   return runtime.submitted.filter((call) => call.tool !== "send_message").map((call) => call.tool);
 }
 
+test("objective finish records model, refusal, step cap, loop, bad replies and done", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  for (const kind of ["model", "empty", "refused", "step-cap", "loop", "bad-replies", "done"] as const) {
+    const runtime = new FakeRuntime();
+    const events: BrainEvent[] = [], logs: string[] = [];
+    const mind = scriptedMind().mind;
+    let calls = 0;
+    mind.next = async () => {
+      calls++;
+      if (kind === "bad-replies") throw new Error("bad reply");
+      if (kind === "empty" || (kind === "model" && calls > 1)) return { kind: "give_up", reason: "stuck" };
+      if (kind === "refused" && calls > 1) return { kind: "give_up", reason: "refused", guard: true };
+      if (kind === "done") return { kind: "done", summary: "finished" };
+      return { kind: "step", step: { skill: "collect_block", block: "dirt", count: 1 }, thought: "" };
+    };
+    const persona = testPersona({ goal: "live well", settings: { ...testPersona().settings, goalCallsPerMinute: Number.MAX_SAFE_INTEGER, maxStepsPerObjective: kind === "step-cap" ? 2 : 20 } });
+    const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: (line) => logs.push(line), journal: (event) => events.push(event) });
+    const work = newWork({ text: "gather", requester: null, purpose: null });
+    agent["stack"].push(work);
+    agent["runner"].runChosenStep = async () => {
+      runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "dirt", count: kind === "loop" ? calls * 5 : 5 }] };
+      return { label: "collect dirt", result: { status: "done", detail: "done" }, started: monotonicNow(), actions: [], phases: [], after: runtime.snapshot, stalled: null, died: null };
+    };
+    for (let i = 0; i < 5 && agent["stack"].includes(work); i++) await clock.settle(agent["advance"](work), 10_000);
+    const finish = events.find((event) => event.kind === "objective" && event.event === "finished");
+    assert.ok(finish && finish.kind === "objective");
+    assert.equal(finish.ended, kind === "empty" || kind === "done" ? "model" : kind);
+    assert.equal(finish.outcome, kind === "done" ? "done" : kind === "empty" || kind === "bad-replies" ? "failed" : "partly");
+    assert.ok(finish.made);
+    if (kind === "loop") {
+      assert.deepEqual(finish.made.gained, [{ item: "dirt", count: 15 }]);
+      assert.match(finish.detail ?? "", /the same step .* was done 3 times/u);
+    }
+    if (kind === "model") {
+      assert.ok(logs.some((line) => line.includes("partly done")));
+      assert.match(agent["lastFailed"]?.reason ?? "", /carried/u);
+    }
+    let next: GoalInput | undefined;
+    mind.chooseObjective = async (input) => { next = input; return { text: "next", purpose: null }; };
+    await clock.settle(pickOwnObjective(agent["ownObjective"]), 10_000);
+    assert.equal(agent["stack"].at(-1)?.objective.text, "next");
+    if (kind === "model") assert.ok(next?.lately.some((line) => line.includes("partly done")));
+  }
+});
+
+test("a partly finished order narrates the progress and resumes the paused objective", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const mind = scriptedMind().mind;
+  mind.next = async () => ({ kind: "step", step: { skill: "collect_block", block: "dirt", count: 1 }, thought: "" });
+  const agent = new Agent({ persona: testPersona(), runtime, mind, otherAgents: others(), log: () => {} });
+  const own = newWork({ text: "own", requester: null, purpose: null });
+  const order = newWork({ text: "order", requester: "Steve", purpose: null });
+  agent["stack"].push(own, order);
+  agent["runner"].runChosenStep = async () => ({ label: "collect dirt", result: { status: "done", detail: "done" }, started: monotonicNow(), actions: [], phases: [], after: { ...runtime.snapshot, inventory: [{ name: "dirt", count: 5 }] }, stalled: null, died: null });
+  let narrated: { outcome: string; detail: string } | undefined;
+  agent["narration"].narrate = async (_text, outcome, detail) => { narrated = { outcome, detail }; };
+  for (let i = 0; i < 3; i++) await clock.settle(agent["advance"](order), 10_000);
+  assert.equal(narrated?.outcome, "failed");
+  assert.match(narrated?.detail ?? "", /^carried \+5 dirt compared with the start; 3 steps succeeded; then:/u);
+  assert.equal(agent["stack"].at(-1), own);
+  await clock.settle(agent["advance"](own), 10_000);
+  assert.equal(own.doneSteps, 1);
+});
+
 test("work decisions retain carried changes and all successful steps across interruptions", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "coal", count: 3 }] };

@@ -10,7 +10,7 @@ import type { SituationInfo } from "./agent/situations.ts";
 import type { MadeSoFar } from "./agent/made-so-far.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { Persona } from "./persona.ts";
-import type { BotSnapshot, PlayerMessage, Position, ProtectedArea } from "./runtime-client.ts";
+import type { BotSnapshot, ItemCount, PlayerMessage, Position, ProtectedArea } from "./runtime-client.ts";
 import type { ActivityTotal } from "./time-spent.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 
@@ -191,7 +191,10 @@ export type WorkDecision =
   | { readonly kind: "step"; readonly step: Step; readonly thought: string }
   | { readonly kind: "done"; readonly summary: string }
   /** Impossible, unclear, or it does not know how: the character says why. */
-  | { readonly kind: "give_up"; readonly reason: string };
+  | { readonly kind: "give_up"; readonly reason: string; readonly guard?: true };
+
+export type ObjectiveEnd = "model" | "refused" | "step-cap" | "loop" | "bad-replies";
+export interface FinishedMade { readonly gained: readonly ItemCount[]; readonly used: readonly ItemCount[]; readonly doneSteps: number; readonly stepsTaken: number }
 
 /** The same sentence once case, punctuation and spacing are set aside. */
 export function sameWords(a: string, b: string): boolean {

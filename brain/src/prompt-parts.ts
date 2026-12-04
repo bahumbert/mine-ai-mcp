@@ -1,7 +1,7 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
 import type { MindTier } from "./brain-log.ts";
 import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
-import type { MadeSoFar } from "./agent/made-so-far.ts";
+import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
 import { describeActivity } from "./activities.ts";
 import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
@@ -198,9 +198,8 @@ function madePart(made: MadeSoFar | null | undefined): PromptPart {
     const head = `Since this objective began (${made.stepsTaken} steps, ${made.minutes} min): `;
     const success = `${made.doneSteps} steps succeeded`;
     if (level >= 2) return head + success;
-    const changes = [...made.gained.map(({ item, count }) => `+${count} ${item}`), ...made.used.map(({ item, count }) => `-${count} ${item}`)];
     const labels = level === 0 && made.doneLabels.length > 0 ? `: ${made.doneLabels.map((label) => JSON.stringify(cut(label, 80))).join("; ")}` : "";
-    return `${head}carried now ${changes.join(", ") || "no change"} compared with then; ${success}${labels}`;
+    return `${head}carried now ${carriedChange(made)} compared with then; ${success}${labels}`;
   };
   return { key: "made", maxLevel: 2, render, label: (level) => `made: level ${level}` };
 }

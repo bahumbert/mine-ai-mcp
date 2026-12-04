@@ -11,6 +11,18 @@ export interface MadeSoFar {
   readonly minutes: number;
 }
 
+/** Format the signed carried changes in their observed order. */
+export function carriedChange(made: Pick<MadeSoFar, "gained" | "used">): string {
+  const changes = [...made.gained.map(({ item, count }) => `+${count} ${item}`), ...made.used.map(({ item, count }) => `-${count} ${item}`)];
+  return changes.join(", ") || "no change";
+}
+
+/** Describe the observed inventory change for a partially completed objective. */
+export function madeText(made: MadeSoFar | null, doneSteps: number): string {
+  if (made === null) return `carried change unknown; ${doneSteps} steps succeeded`;
+  return `carried ${carriedChange(made)} compared with the start; ${doneSteps} steps succeeded`;
+}
+
 /** Sum all carried stacks by item name. */
 export function inventoryTotals(snapshot: BotSnapshot): Map<string, number> {
   const totals = new Map<string, number>();

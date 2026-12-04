@@ -290,7 +290,7 @@ export class LlmMind implements Mind {
           const refusals = (refused.get(key) ?? 0) + 1;
           refused.set(key, refusals);
           if (refusals >= MAX_REFUSALS) {
-            return { kind: "give_up", reason: `"${describeStep(step.data)}" was refused ${MAX_REFUSALS} times: it failed ${earlier.count} times lately (${earlier.detail}) and nothing changed since` };
+            return { kind: "give_up", guard: true, reason: `"${describeStep(step.data)}" was refused ${MAX_REFUSALS} times: it failed ${earlier.count} times lately (${earlier.detail}) and nothing changed since` };
           }
           throw new SendBack(`"${describeStep(step.data)}" failed ${earlier.count} times in the last ${FAILED_STEP_MINUTES} minutes, the last ${earlier.minutesAgo} minute${earlier.minutesAgo === 1 ? "" : "s"} ago, as "${earlier.step}" for "${earlier.objective}": ${earlier.detail}. It is refused: choose a different step, or give this objective up`);
         }
