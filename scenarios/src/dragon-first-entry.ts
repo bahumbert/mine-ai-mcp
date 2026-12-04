@@ -6,7 +6,7 @@ import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { MAX_COLLECT_BLOCKS } from "../../src/actions/collect-block/contract.ts";
-import { isDry, isPassable, isSafeSupport, liveBlockReader, standsOnDryGround } from "../../src/navigation/index.ts";
+import { isDry, isDryAir, isPassable, isSafeSupport, liveBlockReader, standsOnDryGround, type WorldView } from "../../src/navigation/index.ts";
 import { dragonPhase, entityHealth } from "../../src/world/end-fight.ts";
 import { carriedCount } from "../../src/world/inventory-count.ts";
 import { serverPacedElapsed, serverPacedSignal, waitForServerPaced } from "../../src/world/server-paced.ts";
@@ -147,6 +147,9 @@ async function refillStaircase(bot: Bot, call: EndActionCall, { name, needed }: 
   }
 }
 
+/** The original column's observed bounds: its lowest cell and the cell above its highest. */
+interface StagingColumn { readonly minY: number; readonly top: number }
+
 /** Follow the original column downward through observed clearance; never build back to a mined-away floor. */
 export async function returnToStaging(
   call: (name: string, input: { x: number; y: number; z: number; range: number; build: boolean }) => Promise<unknown>,
@@ -158,19 +161,47 @@ export async function returnToStaging(
     { minY: number; worldHeight: number } | null | undefined;
   if (!column || !Number.isSafeInteger(column.minY) || !Number.isSafeInteger(column.worldHeight) || column.worldHeight <= 0)
     throw new Error("No loaded supported staging column");
-  const read = liveBlockReader(bot), { x, z } = staging;
-  for (let floorY = Math.min(staging.y - 1, column.minY + column.worldHeight - 3); floorY >= column.minY; floorY--) {
+  const read = liveBlockReader(bot), bounds: StagingColumn = { minY: column.minY, top: column.minY + column.worldHeight };
+  const feetY = loweredFootingY(read, staging, bounds) ?? raisedFootingY(read, staging, bounds);
+  if (feetY === null) throw new Error("No loaded supported staging footing");
+  await call("navigate", { x: staging.x, y: feetY, z: staging.z, range: 1, build: true });
+}
+
+/** A footing below the original feet, found by descending through observed clearance; null when no lower footing is safe. */
+function loweredFootingY(read: WorldView["blockAt"], staging: { x: number; y: number; z: number }, column: StagingColumn): number | null {
+  const { x, z } = staging;
+  for (let floorY = Math.min(staging.y - 1, column.top - 3); floorY >= column.minY; floorY--) {
     const floor = read(x, floorY, z);
     if (isDry(floor) && isPassable(floor) && !isSafeSupport(floor)) continue;
     if (floor.kind === "loaded" && isDry(floor) && isSafeSupport(floor) &&
       floor.collisionShapes.some(box => box.maxY === 1 && box.minX === 0 && box.minZ === 0 && box.maxX === 1 && box.maxZ === 1) &&
-      standsOnDryGround(read, { x, y: floorY + 1, z })) {
-      await call("navigate", { x, y: floorY + 1, z, range: 1, build: true });
-      return;
-    }
-    break; // An unknown, hazardous or partial floor cannot establish a lower safe destination.
+      standsOnDryGround(read, { x, y: floorY + 1, z })) return floorY + 1;
+    return null; // An unknown, hazardous or partial floor cannot establish a lower safe destination.
   }
-  throw new Error("No loaded supported staging footing");
+  return null;
+}
+
+/**
+ * A footing above the original feet, when the feet cell holds a full dry cube: the cubes stacked contiguously above it
+ * are the raised column, and the first clear cell above them is the candidate, which must pass the ground test whole.
+ * A partial, unknown, hazardous or liquid cell in the stack refuses, as does a feet or head cell beyond the column.
+ */
+function raisedFootingY(read: WorldView["blockAt"], staging: { x: number; y: number; z: number }, column: StagingColumn): number | null {
+  const { x, z } = staging;
+  if (!isRaisableCube(read(x, staging.y, z))) return null;
+  const topFeetY = column.top - 2; // the head cell must lie inside the column too
+  for (let feetY = staging.y + 1; feetY <= topFeetY; feetY++) {
+    const cell = read(x, feetY, z);
+    if (isRaisableCube(cell)) continue;
+    if (!isDryAir(cell)) return null;
+    return standsOnDryGround(read, { x, y: feetY, z }) ? feetY : null;
+  }
+  return null;
+}
+
+/** A full dry cube of safe support (the observation's own `fullCube`): the only block a raised column stands on or stacks. */
+function isRaisableCube(block: ReturnType<WorldView["blockAt"]>): boolean {
+  return block.kind === "loaded" && isDry(block) && isSafeSupport(block) && block.geometry.fullCube;
 }
 
 /** A small scripted caller: mine carried scaffolding, clear towers, then prepare/attack perches. */

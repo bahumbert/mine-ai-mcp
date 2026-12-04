@@ -48,10 +48,129 @@ for (const [label, cells] of Object.entries<Record<string, string>>({
   unloaded: {}, unknown: { "12,63,0": "void" }, absent: {}, magma: { "12,63,0": "magma_block" },
   slab: { "12,63,0": "stone_slab" }, stairs: { "12,63,0": "stone_stairs" },
   water: { "12,63,0": "water" }, head: { "12,63,0": "end_stone", "12,65,0": "stone" },
-  feet: { "12,63,0": "end_stone", "12,64,0": "stone" },
+  feet: { "12,63,0": "end_stone", "12,64,0": "magma_block" },
 })) test(`staging refuses ${label} with zero navigation`, async () => {
   const h = createFakeBot({ dimension: "the_end", groundY: null, position: { x: 12.5, y: 64, z: 0.5 }, cells,
     ...(label === "unloaded" ? { loadedColumns: [] } : {}) });
+  let calls = 0;
+  try {
+    await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, 64, 0), h.bot), /supported staging/u);
+    assert.equal(calls, 0);
+  } finally { h.server.stop(); }
+});
+
+/** A staging fixture whose original feet cell (y 64) and the cells around it are `cells`. */
+function stagingBot(cells: Record<string, string | { name: string; properties: Record<string, string | boolean> }>) {
+  return createFakeBot({ dimension: "the_end", groundY: null, position: { x: 12.5, y: 64, z: 0.5 }, cells });
+}
+
+/** The navigate calls `returnToStaging` makes from `staging`; a refusal rejects. */
+async function stagingCalls(bot: Parameters<typeof driver.returnToStaging>[2], staging: Vec3) {
+  const calls: { name: string; input: unknown }[] = [];
+  await driver.returnToStaging(async (name, input) => { calls.push({ name, input }); }, staging, bot);
+  return calls;
+}
+
+// A raised column: the original feet cell holds full dry cubes, and staging stands on the top one.
+const RAISED_ORIGINS = [{ x: 12, z: 0 }, { x: -37, z: 21 }] as const;
+for (const { x, z } of RAISED_ORIGINS) for (const material of ["stone", "granite", "end_stone"]) for (const count of [1, 2]) {
+  test(`staging stands on ${count} raised ${material} cube(s) at ${x},${z} with one navigation`, async () => {
+    const cells = Object.fromEntries(Array.from({ length: count }, (_, i) => [`${x},${64 + i},${z}`, material]));
+    const h = stagingBot(cells);
+    try {
+      assert.deepEqual(await stagingCalls(h.bot, new Vec3(x, 64, z)),
+        [{ name: "navigate", input: { x, y: 64 + count, z, range: 1, build: true } }]);
+    } finally { h.server.stop(); }
+  });
+}
+
+test("staging stands at the highest raised footing whose feet and head fit in the column", async () => {
+  const cells = Object.fromEntries(Array.from({ length: 190 }, (_, i) => [`12,${64 + i},0`, "stone"]));
+  const h = stagingBot(cells);
+  try {
+    assert.deepEqual(await stagingCalls(h.bot, new Vec3(12, 64, 0)),
+      [{ name: "navigate", input: { x: 12, y: 254, z: 0, range: 1, build: true } }]);
+  } finally { h.server.stop(); }
+});
+
+test("staging refuses a raised column one footing higher than the column allows, with zero navigation", async () => {
+  const cells = Object.fromEntries(Array.from({ length: 191 }, (_, i) => [`12,${64 + i},0`, "stone"]));
+  const h = stagingBot(cells);
+  let calls = 0;
+  try {
+    await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, 64, 0), h.bot), /supported staging/u);
+    assert.equal(calls, 0);
+  } finally { h.server.stop(); }
+});
+
+// A raised column where the first clear cell above the stack is the candidate: a clear cell above it is not a footing.
+test("staging stands on the first clear cell above the stack, not a platform further up", async () => {
+  const h = stagingBot({ "12,64,0": "stone", "12,67,0": "stone" });
+  try {
+    assert.deepEqual(await stagingCalls(h.bot, new Vec3(12, 64, 0)),
+      [{ name: "navigate", input: { x: 12, y: 65, z: 0, range: 1, build: true } }]);
+  } finally { h.server.stop(); }
+});
+
+// A roof slab (bottom half) over the head blocks the raised footing: a partial overhead cell is not clearance.
+test("raised staging refuses a bottom-slab roof over the head, with zero navigation", async () => {
+  const h = stagingBot({ "12,64,0": "stone", "12,66,0": { name: "stone_slab", properties: { type: "bottom", waterlogged: false } } });
+  let calls = 0;
+  try {
+    await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, 64, 0), h.bot), /supported staging/u);
+    assert.equal(calls, 0);
+  } finally { h.server.stop(); }
+});
+
+// A bottom slab as the floor is partial support, not a full cube: refused with zero navigation.
+test("staging refuses a bottom slab below the original feet, with zero navigation", async () => {
+  const h = createFakeBot({ dimension: "the_end", groundY: null, position: { x: 12.5, y: 64, z: 0.5 },
+    cells: { "12,63,0": { name: "stone_slab", properties: { type: "bottom", waterlogged: false } } } });
+  let calls = 0;
+  try {
+    await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, 64, 0), h.bot), /supported staging/u);
+    assert.equal(calls, 0);
+  } finally { h.server.stop(); }
+});
+
+test("staging accepts a dry top slab below the original feet", async () => {
+  const h = createFakeBot({ dimension: "the_end", groundY: null, position: { x: 12.5, y: 64, z: 0.5 },
+    cells: { "12,63,0": { name: "stone_slab", properties: { type: "top", waterlogged: false } } } });
+  try {
+    assert.deepEqual(await stagingCalls(h.bot, new Vec3(12, 64, 0)),
+      [{ name: "navigate", input: { x: 12, y: 64, z: 0, range: 1, build: true } }]);
+  } finally { h.server.stop(); }
+});
+
+// The floor of a dimension below y 0: the scan stops at the dimension's own minimum (-64 in the overworld), so a column with no footing refuses.
+test("staging refuses a negative-height column with no footing down to its minimum, with zero navigation", async () => {
+  const h = createFakeBot({ dimension: "overworld", groundY: null, position: { x: 12.5, y: -60, z: 0.5 }, cells: {} });
+  let calls = 0;
+  try {
+    await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, -60, 0), h.bot), /supported staging/u);
+    assert.equal(calls, 0);
+  } finally { h.server.stop(); }
+});
+
+test("staging stands on a raised cube in a negative-height column", async () => {
+  const h = createFakeBot({ dimension: "overworld", groundY: null, position: { x: 12.5, y: -60, z: 0.5 },
+    cells: { "12,-60,0": "stone", "12,-59,0": "stone" } });
+  try {
+    assert.deepEqual(await stagingCalls(h.bot, new Vec3(12, -60, 0)),
+      [{ name: "navigate", input: { x: 12, y: -58, z: 0, range: 1, build: true } }]);
+  } finally { h.server.stop(); }
+});
+
+for (const [label, cells] of Object.entries<Record<string, string | { name: string; properties: Record<string, string | boolean> }>>({
+  "partial base": { "12,64,0": { name: "stone_slab", properties: { type: "top", waterlogged: false } } },
+  "partial added cube": { "12,64,0": "stone", "12,65,0": { name: "stone_slab", properties: { type: "top", waterlogged: false } } },
+  "blocked head": { "12,64,0": "stone", "12,66,0": "stone" },
+  "thin head": { "12,64,0": "stone", "12,66,0": "white_carpet" },
+  "unknown cell above": { "12,64,0": "stone", "12,65,0": "void" },
+  "hazard above": { "12,64,0": "stone", "12,65,0": "magma_block" },
+  "water above": { "12,64,0": "stone", "12,65,0": "water" },
+})) test(`raised staging refuses ${label} with zero navigation`, async () => {
+  const h = stagingBot(cells);
   let calls = 0;
   try {
     await assert.rejects(driver.returnToStaging(async () => { calls++; }, new Vec3(12, 64, 0), h.bot), /supported staging/u);
