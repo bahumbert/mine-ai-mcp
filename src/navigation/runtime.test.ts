@@ -379,6 +379,43 @@ function waitingRoute(releaseWaitMs?: number, clock?: FakeClock) {
   return { bot, clock: clock ?? createFakeClock({ mode: "manual" }), navigation, committed, movements, goal };
 }
 
+test("a sparse cloud keeps an active route stable through radius arrival until removal", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot, entities } = createFakeBot({ groundY: 63, clock });
+  const keys = bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!;
+  const metadata: unknown[] = [];
+  metadata[keys.indexOf("particle")] = { type: "dragon_breath" };
+  const cloud = entities.spawn({ id: 564, name: "area_effect_cloud", position: new Vec3(30, 64, 30), metadata });
+  const navigation = createNavigationRuntime(bot);
+  let firstReady!: () => void, secondReady!: () => void;
+  const first = new Promise<void>(resolve => { firstReady = resolve; });
+  const second = new Promise<void>(resolve => { secondReady = resolve; });
+  const stop = new AbortController();
+  let plans = 0;
+  navigation.onEvent(event => {
+    if (event.kind !== "route_committed") return;
+    if (++plans === 1) firstReady();
+    else { secondReady(); stop.abort("replanned after removal"); }
+  });
+  const route = navigation.navigate({ movements: createMovementPolicy({ allowDigging: false, allowParkour: false }),
+    goal: exactBlockGoal({ x: 6, y: 64, z: 0 }), stopSignal: stop.signal });
+  try {
+    await clock.settle(first, 10_000);
+    for (const radius of [3, 3.1]) {
+      Reflect.set(cloud.metadata, keys.indexOf("radius"), radius);
+      bot.emit("physicsTick");
+      await clock.advance(50);
+      assert.equal(plans, 1);
+    }
+    entities.remove(564);
+    bot.emit("physicsTick");
+    await clock.settle(second, 10_000);
+    await clock.settle(route, 10_000);
+    assert.equal(plans, 2);
+  } finally { stop.abort(); await navigation.close(); }
+});
+
 // Run 14b: a stalled navigate waited for a tick for good and kept the one navigation slot: every later route was
 // refused "Navigation is busy with another request" (172 times) until the run ended.
 test("a navigate cancelled while it waits for a tick that never comes frees the navigation for the next one within a bound", async () => {

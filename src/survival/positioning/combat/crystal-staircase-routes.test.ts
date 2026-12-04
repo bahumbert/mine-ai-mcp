@@ -214,12 +214,12 @@ function spawnCloud(scene: Scene): void {
   assert.ok(cloudExposure(cloud, FIRST_ASCENT.offset(0.5, 0, 0.5)) > 0);
 }
 
-for (const liftsDuringCall of [false, true]) {
-  test(liftsDuringCall ? "the cloud lifting during the call reconsiders the low tread" :
-    "a cloud over the next tread hands back a named block, and a fresh call completes once it lifts", async () => {
-    const scene = towerScene();
+for (const ticksPerSecond of [20, 10]) for (const sparse of [false, true]) for (const liftsDuringCall of [false, true]) {
+  test(`cloud route ${sparse ? "sparse" : "measured"}, ${liftsDuringCall ? "lift during" : "lift after"} at ${ticksPerSecond} tps`, async () => {
+    const scene = towerScene(fixture, ticksPerSecond);
     const { bot, clock, entities } = scene;
     spawnCloud(scene);
+    if (sparse) delete bot.entities[51]!.metadata[bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!.indexOf("radius")];
     using _timers = clock.install();
     await using navigation = createNavigationRuntime(bot);
     const stop = new AbortController();

@@ -48,6 +48,27 @@ function scene(rate: number) {
 }
 
 for (const rate of [20, 10]) {
+  test(`sparse named cloud remains deferred through radius arrival and growth at ${rate} tps`, async () => {
+    const h = scene(rate); using _timers = h.clock.install();
+    const cloud = h.bot.entities[433]!;
+    const radiusKey = h.bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!.indexOf("radius");
+    delete cloud.metadata[radiusKey];
+    const pending = clearCrystals(h.bot, h.call(async id => {
+      if (id === 100 && h.seen.length === 1) return receipt(refusal);
+      return h.destroy(id);
+    }), "melee", undefined, undefined, "staircase", 1240);
+    await h.clock.advance(2_000);
+    assert.equal(h.seen.length, 10);
+    for (const radius of [3, 3.1]) {
+      Reflect.set(cloud.metadata, radiusKey, radius);
+      await h.clock.advance(2_000);
+      assert.equal(h.seen.length, 10, "radius arrival and growth cannot reopen unchanged deferred work");
+    }
+    h.entities.remove(433);
+    await h.clock.settle(pending, 2_000);
+    assert.deepEqual(h.seen, [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 100]);
+    h.clean();
+  });
   test(`cloud window is finite and never renewed by retries at ${rate} tps`, async () => {
     for (const longAction of [false, true]) {
       const h = scene(rate); using _timers = h.clock.install(); let admittedSignal: AbortSignal | undefined;

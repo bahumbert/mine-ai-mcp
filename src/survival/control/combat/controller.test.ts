@@ -4618,20 +4618,20 @@ test("an explosive projectile suspends the guard, is deflected, and resumes the 
   assert.equal(bot._client.listenerCount("explosion"), explosionListeners, "the engagement releases its observation");
 });
 
-test("dragon breath releases an ordinary mob guard before the dragon reflex claims the body", async () => {
-  const { bot, target, script, entities } = combatFixture(["bow", "arrow", "shield"]);
+for (const ticksPerSecond of [20, 10]) for (const sparse of [false, true]) test(`dragon breath ${sparse ? "sparse" : "measured"} releases the guard at ${ticksPerSecond} tps`, async () => {
+  const { bot, target, script, entities } = combatFixture(["bow", "arrow", "shield"], { ticksPerSecond });
   target.name = "blaze";
   target.position = bot.entity.position.offset(0, 0, 8);
   target.metadata = [];
   Reflect.set(target.metadata, bot.registry.entitiesByName.blaze!.metadataKeys!.indexOf("flags"), 1);
   script.onWait = () => {
     if (bot.entities[99] !== undefined) return;
-    entities.spawn({
-      id: 99,
-      name: "area_effect_cloud",
-      position: bot.entity.position.clone(),
-      metadata: { 8: 5, 10: { type: "dragon_breath" } },
-    });
+    const keys = bot.registry.entitiesByName.area_effect_cloud!.metadataKeys!;
+    const metadata: unknown[] = [];
+    metadata[keys.indexOf("particle")] = { type: "dragon_breath" };
+    metadata[keys.indexOf("waiting")] = true;
+    if (!sparse) metadata[keys.indexOf("radius")] = 5;
+    entities.spawn({ id: 99, name: "area_effect_cloud", position: bot.entity.position.clone(), metadata });
   };
   const controller = createCombatController(bot, navigationFixture());
   const result = await controller.engage(target.id, new AbortController().signal, "hold");
@@ -4640,6 +4640,10 @@ test("dragon breath releases an ordinary mob guard before the dragon reflex clai
   assert.match(result.observation, /Dragon hazard/);
   assert.equal(controller.activeEngagement(), null);
   assert.equal(result.attacks, 0);
+  entities.remove(target.id);
+  assert.equal((await controller.finish(new AbortController().signal)).kind, "unsafe");
+  entities.remove(99);
+  assert.equal((await controller.finish(new AbortController().signal)).kind, "safe");
 });
 
 test("changing the withdrawal budget settles an active End escape before publishing the edit", async () => {
