@@ -45,7 +45,7 @@ export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accept
 
 export type GatherResult =
   | { readonly status: "done"; readonly detail: string }
-  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string }
+  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string }
   | { readonly status: "stopped" };
 
 /** Told the inventory just before and just after one craft or smelt. */

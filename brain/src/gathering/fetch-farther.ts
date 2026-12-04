@@ -3,7 +3,7 @@ import type { ActOutcome } from "../body.ts";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { MOSTLY_WATER, sameDimension } from "../bot-data-sql.ts";
 import { carriesFamily } from "../inventory-room.ts";
-import { errorCode, type BotRuntime, type Position, type SeenBlock } from "../runtime-client.ts";
+import { errorCode, type BotRuntime, type BotSnapshot, type KnowledgeRead, type Position, type SeenBlock } from "../runtime-client.ts";
 import { boatToMake } from "./boat-wood.ts";
 import { act, blocksBroken } from "./gather-action.ts";
 import type { GatherContext, GatherResult } from "./gather-materials.ts";
@@ -71,6 +71,12 @@ function noneUsableNear(detail: string): boolean {
     ((code === "NO_REACHABLE_MATCHING_TARGETS" || code === "TARGETS_UNDER_WATER") && !/no carried tool/u.test(detail));
 }
 
+/** Only a collect's source miss, without a missing-tool refusal, can prove exhaustion. */
+function isSourceMiss(detail: string): boolean {
+  const code = errorCode(detail);
+  return (code === "NO_TARGET_IN_RANGE" || code === "NO_LOADED_MATCHING_TARGETS" || code === "NO_REACHABLE_MATCHING_TARGETS") && !/no carried tool/u.test(detail);
+}
+
 /**
  * The places beyond the near search where she saw `block` (the bot data's record of what each explored chunk holds),
  * nearest first, at any distance, never one she found empty already nor one holding a protected area: gathering is
@@ -79,12 +85,20 @@ function noneUsableNear(detail: string): boolean {
  * around them.
  */
 export async function knownPlaces(runtime: BotRuntime, block: string, from: Position): Promise<readonly SeenBlock[]> {
+  return (await readKnownPlaces(runtime, block, from)).values;
+}
+
+/** Filtering keeps public candidates unchanged, but never turns a hidden raw candidate into absence proof. */
+async function readKnownPlaces(runtime: BotRuntime, block: string, from: Position, dimension?: string): Promise<KnowledgeRead<SeenBlock>> {
   const tried = triedSet(runtime);
-  const areas = await runtime.protectedRegions().catch(() => []);
-  const guarded = (x: number, z: number) => areas.some((area) => area.min.x <= x + 8 && area.max.x >= x - 8 && area.min.z <= z + 8 && area.max.z >= z - 8);
+  const areas = await runtime.readProtectedRegions().catch(() => ({ values: [], complete: false }));
+  const guarded = (x: number, z: number) => areas.values.some((area) => area.min.x <= x + 8 && area.max.x >= x - 8 && area.min.z <= z + 8 && area.max.z >= z - 8);
   // Read once (live 2026-10-04: one query per place, through thousands of chunks, held Ayla still for minutes).
-  return (await runtime.seenPlaces(block, from, FETCH_RANGE, FAR_CANDIDATES).catch(() => []))
-    .filter((place) => !tried.has(`${place.x},${place.z}`) && !guarded(place.x, place.z));
+  const read = await runtime.readSeenPlaces(block, from, FETCH_RANGE, FAR_CANDIDATES, dimension).catch(() => ({ values: [], complete: false }));
+  return {
+    values: read.values.filter((place) => !tried.has(`${place.x},${place.z}`) && !guarded(place.x, place.z)),
+    complete: read.complete === true && areas.complete === true && read.values.length < FAR_CANDIDATES && !read.values.some((place) => tried.has(`${place.x},${place.z}`)),
+  };
 }
 
 function triedSet(runtime: BotRuntime): Set<string> {
@@ -106,28 +120,54 @@ async function forgetEmptyNear(runtime: BotRuntime, block: string, here: Positio
   }
 }
 
-/**
- * None of `block` near that she may take: the nearest places she knows of ({@link knownPlaces}), at any distance, walked
- * to and collected there (owner, 2026-10-07: "return the closest known resource and that's it"; a way over deep water
- * needs a boat, and `navigate` says so). Null when collected, else what went wrong; with no place known, she is told to
- * explore.
- */
-async function fetchFarther(context: GatherContext, block: string, count: number, purpose: string, failed: GatherResult, collection: {
+/** Observers and recipe inputs shared by a gathering's near and far collections. */
+interface FarCollection {
   readonly observe: (outcome: ActOutcome) => void;
   readonly breaksLeft: () => number | null;
   readonly recipeInput: Readonly<Record<string, unknown>>;
-}): Promise<GatherResult | null> {
+}
+
+/** Walk and collect once, preserving the existing post-action snapshot reads. */
+async function collectAtPlace(context: GatherContext, block: string, count: number, purpose: string, seen: SeenBlock, snapshot: BotSnapshot, collection: FarCollection) {
+  const here = snapshot.position;
+  const why = `Go to the ${block} I saw ${describeWay(here, seen)}, for ${purpose}.`;
+  context.progress?.(`going ${describeWay(here, seen)} to the ${block} seen there, for ${purpose}`);
+  context.heading?.({ x: seen.x, z: seen.z });
+  const there = await act(context, "navigate", { x: seen.x, z: seen.z, near_y: Math.floor(here.y), range: 12 }, why);
+  context.heading?.(null);
+  if (there !== null) return { snapshot: await context.runtime.status(), result: there, navigationFailed: true };
   const { observe, breaksLeft, recipeInput } = collection;
+  const result = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, undefined, observe);
+  return { snapshot: await context.runtime.status(), result, navigationFailed: false };
+}
+
+/** Durable death evidence can arrive after respawn has already restored health (T6b1 review, 2026-12-04). */
+function sameLife(snapshot: BotSnapshot, start: BotSnapshot): boolean {
+  return snapshot.health > 0 && (snapshot.lastDeath == null || snapshot.lastDeath.observedAt === start.lastDeath?.observedAt);
+}
+
+/** A marker is permission to replan, so check the final live state as well as the query evidence. */
+function exhaustedSource(context: GatherContext, block: string, failed: GatherResult, complete: boolean, snapshot: BotSnapshot, start: BotSnapshot): { readonly sourceExhausted?: string } {
+  return complete && failed.status === "failed" && isSourceMiss(failed.detail) && !context.signal.aborted && sameLife(snapshot, start) && sameDimension(snapshot.dimension, start.dimension)
+    ? { sourceExhausted: block } : {};
+}
+
+/** Try known far sources after a near miss; only complete, safe searches may prove exhaustion. */
+async function fetchFarther(context: GatherContext, block: string, count: number, purpose: string, failed: GatherResult, collection: FarCollection): Promise<GatherResult | null> {
   const tried = triedSet(context.runtime);
   let snapshot = await context.runtime.status();
+  const initial = snapshot;
   const { position: start, dimension } = snapshot;
   const code = failed.status === "failed" ? errorCode(failed.detail) : null;
   // Trees near that none could be reached are as good as none (live 2026-10-10: the same unreachable trees, round after round).
   if (code === "NO_TARGET_IN_RANGE" || code === "NO_LOADED_MATCHING_TARGETS" || code === "NO_REACHABLE_MATCHING_TARGETS" || code === "TARGETS_UNDER_WATER") await forgetEmptyNear(context.runtime, block, start);
-  const places = await knownPlaces(context.runtime, block, start);
+  const read = await readKnownPlaces(context.runtime, block, start, dimension);
+  let complete = read.complete && snapshot.health > 0;
+  const places = read.values;
   if (places.length === 0) {
     const why = failed.status === "failed" ? ` (${failed.detail})` : "";
-    return { status: "failed", unavailable: block, detail: `no ${block} within ${FETCH_RANGE} blocks that you may take, and you know of none farther away outside protected areas: explore for it (toward land you have not seen), use another material, or say so${why}` };
+    snapshot = await context.runtime.status();
+    return { status: "failed", unavailable: block, ...exhaustedSource(context, block, failed, complete, snapshot, initial), detail: `no ${block} within ${FETCH_RANGE} blocks that you may take, and you know of none farther away outside protected areas: explore for it (toward land you have not seen), use another material, or say so${why}` };
   }
   let last = failed;
   // The nearest place skipped across the water (places come nearest first): the hint names it.
@@ -135,6 +175,7 @@ async function fetchFarther(context: GatherContext, block: string, count: number
   let wet = 0;
   let nearestWet: SeenBlock | undefined;
   let tries = 0;
+  let unresolved = places.length;
   for (const seen of places) {
     if (context.signal.aborted || tries >= FAR_TRIES) break;
     if (seen.waterShare !== undefined && seen.waterShare > MOSTLY_WATER) {
@@ -152,36 +193,33 @@ async function fetchFarther(context: GatherContext, block: string, count: number
       }
     }
     tries += 1;
-    context.progress?.(`going ${describeWay(here, seen)} to the ${block} seen there, for ${purpose}`);
-    const why = `Go to the ${block} I saw ${describeWay(here, seen)}, for ${purpose}.`;
-    // Caves under the ground, trees over it: the walk is to the ground nearest her own height (as `explore` does).
-    context.heading?.({ x: seen.x, z: seen.z });
-    const there = await act(context, "navigate", { x: seen.x, z: seen.z, near_y: Math.floor(here.y), range: 12 }, why);
-    context.heading?.(null);
-    if (there !== null) {
-      snapshot = await context.runtime.status();
+    const attempt = await collectAtPlace(context, block, count, purpose, seen, snapshot, collection);
+    snapshot = attempt.snapshot;
+    complete &&= sameLife(snapshot, initial);
+    const step = attempt.result;
+    if (attempt.navigationFailed && step !== null) {
       // A slow walk is about her tools or depth, not the place (spec P4-02c D4, 2026-11-07).
-      if (there.status === "failed" && errorCode(there.detail) === "NAVIGATION_SLOW") return { ...there, unavailable: block };
-      last = there;
+      if (step.status === "failed" && errorCode(step.detail) === "NAVIGATION_SLOW") return { ...step, unavailable: block };
+      last = step;
       // The same water lies between her and the next far place: not walked to (live 2026-10-10 run 10: ~1500 blocks swum).
       // The place is not marked tried, as the skip above: a boat may come (live T6 re-run 2026-11-16: the fetch with the boat went elsewhere).
-      if (there.status === "failed" && errorCode(there.detail) === "NAVIGATION_DEEP_WATER") return { status: "failed", unavailable: block, detail: await acrossWaterHint(context.runtime, block, nearestAcross ?? seen, failed) };
+      if (step.status === "failed" && errorCode(step.detail) === "NAVIGATION_DEEP_WATER") return { status: "failed", unavailable: block, detail: await acrossWaterHint(context.runtime, block, nearestAcross ?? seen, failed) };
       // A place that could not be reached is not offered again by the next round.
       tried.add(`${seen.x},${seen.z}`);
       if (!sameDimension(snapshot.dimension, dimension)) break;
       continue;
     }
-    const step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, undefined, observe);
-    snapshot = await context.runtime.status();
     if (step === null) return null;
     last = step;
     if (step.status !== "failed" || !noneUsableNear(step.detail)) return step.status === "failed" ? { ...step, unavailable: block } : step;
+    if (isSourceMiss(step.detail)) unresolved -= 1;
     tried.add(`${seen.x},${seen.z}`);
     if (!sameDimension(snapshot.dimension, dimension)) break;
   }
+  if (tries === 0) snapshot = await context.runtime.status();
   if (tries === 0 && wet > 0 && nearestWet !== undefined) return { status: "failed", unavailable: block, detail: wetPlacesHint(block, wet, nearestWet, failed) };
   if (tries === 0 && nearestAcross !== undefined) return { status: "failed", unavailable: block, detail: await acrossWaterHint(context.runtime, block, nearestAcross, failed) };
-  return last.status === "failed" ? { ...last, unavailable: block } : last;
+  return last.status === "failed" ? { ...last, unavailable: block, ...exhaustedSource(context, block, failed, complete && unresolved === 0, snapshot, initial) } : last;
 }
 
 /** Wet places remain visible to the model, which can choose to travel there itself. */

@@ -8,6 +8,60 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } fr
 import { sameDimensionSql } from "./bot-data-sql.ts";
 import { McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
 import { viewCraftingRequirementsResultSchema } from "../../src/actions/view-crafting-requirements/contract.js";
+import { botDataQueryResultSchema } from "../../src/actions/query-bot-data/contract.js";
+
+test("knowledge reads retain query completeness before mapping for both kinds", async () => {
+  for (const kind of ["seen", "protected"] as const) {
+    const columns = kind === "seen" ? ["x", "z", "water"] : ["id", "label", "owner", "min_x", "min_y", "min_z", "max_x", "max_y", "max_z"];
+    const row = kind === "seen" ? [300, 8, 0.1] : [1, "home", "Alex", 292, 0, 0, 308, 80, 16];
+    let answer: unknown;
+    const requests: Parameters<ToolClient["callTool"]>[0][] = [];
+    const runtime = McpBotRuntime.over({ close: async () => {}, callTool: async (input) => {
+      requests.push(input);
+      return { structuredContent: { response: { format: "json", data: { result: answer } } } };
+    } });
+    for (const count of [0, 1, 100]) for (const truncated of [true, false]) {
+      const query = botDataQueryResultSchema.parse({ columns, rows: Array.from({ length: count }, () => row), returnedRows: count, truncated });
+      answer = { status: "succeeded", query };
+      requests.length = 0;
+      const read = kind === "seen"
+        ? await runtime.readSeenPlaces("oak_log", { x: 0, y: 64, z: 0 }, 64, 256, "minecraft:overworld")
+        : await runtime.readProtectedRegions();
+      assert.equal(read.complete, !truncated, `${count} rows, truncated=${truncated}`);
+      assert.equal(read.values.length, count);
+      assert.deepEqual(requests.map(({ name }) => name), ["query_bot_data"]);
+      if (count > 0) assert.deepEqual(read.values[0], kind === "seen"
+        ? { dimension: "overworld", x: 300, z: 8, waterShare: 0.1 }
+        : { regionId: 1, label: "home", owner: "Alex", min: { x: 292, y: 0, z: 0 }, max: { x: 308, y: 80, z: 16 } });
+    }
+    for (const query of [{ rows: [row] }, { columns, rows: [row], returnedRows: 0, truncated: false }, { columns: [], rows: [row], returnedRows: 1, truncated: false }, { columns, rows: [row], returnedRows: 1, truncated: "false" }, { columns, rows: [row], returnedRows: 1, truncated: false, extra: true }]) {
+      answer = { status: "succeeded", query };
+      const read = kind === "seen" ? await runtime.readSeenPlaces("oak_log", { x: 0, y: 64, z: 0 }, 64, 256, "overworld") : await runtime.readProtectedRegions();
+      assert.equal(read.complete, false, "legacy or invalid metadata never proves completeness");
+      assert.equal(read.values.length, 1, "rows-only callers keep their legacy mapping");
+      assert.deepEqual(await runtime.queryBotData("SELECT 1"), [row]);
+    }
+    answer = { status: "failed", query: { columns, rows: [], returnedRows: 0, truncated: false } };
+    assert.equal((kind === "seen" ? await runtime.readSeenPlaces("oak_log", { x: 0, y: 64, z: 0 }, 64, 256, "overworld") : await runtime.readProtectedRegions()).complete, false);
+    answer = { status: "failed", error: "query unavailable" };
+    await assert.rejects(kind === "seen" ? runtime.readSeenPlaces("oak_log", { x: 0, y: 64, z: 0 }, 64, 256, "overworld") : runtime.readProtectedRegions(), /QUERY_FAILED/u);
+  }
+});
+
+test("seen knowledge is incomplete at its SQL limit and for invalid SQL", async () => {
+  let queries = 0;
+  const runtime = McpBotRuntime.over({ close: async () => {}, callTool: async () => {
+    queries += 1;
+    return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", query: botDataQueryResultSchema.parse({ columns: ["x", "z"], rows: [[300, 8]], returnedRows: 1, truncated: false }) } } } } };
+  } });
+  for (const limit of [0, 1, 1.5]) assert.equal((await runtime.readSeenPlaces("oak_log", { x: 0, y: 64, z: 0 }, 64, limit, "overworld")).complete, false, `SQL cap at ${limit}`);
+  assert.equal((await runtime.readSeenPlaces("oak_log", { x: 0, y: 64, z: 0 }, 64, 2, "overworld")).complete, true);
+  assert.equal((await runtime.readSeenPlaces("oak_log", { x: 0, y: 64, z: 0 }, 64, 2.5, "overworld")).complete, true);
+  for (const limit of [NaN, Infinity, -Infinity]) assert.equal((await runtime.readSeenPlaces("oak_log", { x: 0, y: 64, z: 0 }, 64, limit, "overworld")).complete, false);
+  const before = queries;
+  assert.deepEqual(await runtime.readSeenPlaces("bad'block", { x: 0, y: 64, z: 0 }, 64, 256, "overworld"), { values: [], complete: false });
+  assert.equal(queries, before);
+});
 
 test("crafting needs forwards optional avoided materials", async () => {
   let request: Parameters<ToolClient["callTool"]>[0] | undefined;

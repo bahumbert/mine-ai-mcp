@@ -1,4 +1,5 @@
 import { sleepMs } from "./wall-timers.ts";
+import type { KnowledgeRead } from "./runtime-client.ts";
 import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, Position, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading } from "./runtime-client.ts";
 import { chunksAlong, firstUnseen } from "./runtime-client.ts";
 import { MOSTLY_WATER, sameDimension } from "./bot-data-sql.ts";
@@ -357,6 +358,11 @@ export class FakeRuntime implements BotRuntime {
     return land[0] ?? null;
   }
 
+  async readSeenPlaces(block: string, from: Position, beyond: number, limit: number, _dimension?: string): Promise<KnowledgeRead<SeenBlock>> {
+    const values = await this.seenPlaces(block, from, beyond, limit);
+    return { values, complete: values.length < limit };
+  }
+
   async seenPlaces(block: string, from: Position, beyond: number, limit: number): Promise<readonly SeenBlock[]> {
     const seen = this.seen[block];
     const places = [...(seen === undefined ? [] : [seen]), ...(this.alsoSeen[block] ?? [])];
@@ -427,6 +433,10 @@ export class FakeRuntime implements BotRuntime {
 
   async protectedRegions(): Promise<readonly ProtectedArea[]> {
     return [...this.areas];
+  }
+
+  async readProtectedRegions(): Promise<KnowledgeRead<ProtectedArea>> {
+    return { values: await this.protectedRegions(), complete: true };
   }
 
   async readMessages(): Promise<readonly PlayerMessage[]> {

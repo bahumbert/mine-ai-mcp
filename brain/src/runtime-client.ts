@@ -3,7 +3,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { z } from "zod";
-import { exploredChunksSql, nearestLandSql, ownContainersSql, seenAtSql, seenPlacesSql, waterShareSql } from "./bot-data-sql.ts";
+import { exploredChunksSql, nearestLandSql, ownContainersSql, seenAtSql, waterShareSql } from "./bot-data-sql.ts";
+import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead } from "./runtime-query.ts";
+export type { KnowledgeRead } from "./runtime-query.ts";
 import type { CarriedStack } from "./carried-stack.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
@@ -332,6 +334,8 @@ export interface BotRuntime {
   seenAt(block: string, from: Position, beyond: number): Promise<SeenBlock | null>;
   /** The places (chunk middles) in the dimension she is in where it saw `block`, farther than `beyond`, nearest first, at most `limit`. */
   seenPlaces(block: string, from: Position, beyond: number, limit: number): Promise<readonly SeenBlock[]>;
+  /** Source places with transport and SQL-limit evidence; an explicit dimension reuses the caller's snapshot. */
+  readSeenPlaces(block: string, from: Position, beyond: number, limit: number, dimension?: string): Promise<KnowledgeRead<SeenBlock>>;
   /**
    * The explored chunks (in the dimension she is in) a straight line from `from` to `to` crosses, and their mean surface water share
    * (0..1, the bot data's frontier map); null when it crosses none it has explored.
@@ -391,6 +395,8 @@ export interface BotRuntime {
   unprotectRegion(regionId: number): Promise<{ readonly status: "succeeded" } | { readonly status: "failed"; readonly error: string }>;
   /** Every protected box in this bot's data, oldest first. */
   protectedRegions(): Promise<readonly ProtectedArea[]>;
+  /** Protected boxes with evidence that none were hidden by a truncated response. */
+  readProtectedRegions(): Promise<KnowledgeRead<ProtectedArea>>;
   close(): Promise<void>;
 }
 
@@ -488,14 +494,6 @@ export function parsePlaceSign(result: unknown): PlaceSignOutcome {
   const error = parsed.error ?? null;
   return { ...parsed, error, code: errorCode(error) };
 }
-
-const queryResultSchema = z.object({
-  result: z.object({
-    status: z.string(),
-    error: z.string().optional(),
-    query: z.object({ rows: z.array(z.array(z.union([z.string(), z.number(), z.null()]))) }).optional(),
-  }),
-});
 
 const actionOutputSchema = z.object({
   result: z.looseObject({ status: z.enum(["succeeded", "partial", "failed", "cancelled"]), error: z.string().optional() }),
@@ -709,10 +707,11 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async seenPlaces(block: string, from: Position, beyond: number, limit: number): Promise<readonly SeenBlock[]> {
-    const dimension = await this.dimensionNow();
-    const sql = seenPlacesSql(block, from, beyond, limit, dimension);
-    const rows = sql === null ? [] : await this.queryBotData(sql);
-    return rows.map((row) => ({ dimension: dimension.replace(/^minecraft:/u, ""), x: Number(row[0]), z: Number(row[1]), ...(row[2] !== undefined && row[2] !== null && { waterShare: Number(row[2]) }) }));
+    return (await this.readSeenPlaces(block, from, beyond, limit)).values;
+  }
+
+  async readSeenPlaces(block: string, from: Position, beyond: number, limit: number, dimension?: string): Promise<KnowledgeRead<SeenBlock>> {
+    return readSeenPlaces((sql) => this.readQueryBotData(sql), block, from, beyond, limit, dimension ?? await this.dimensionNow());
   }
 
   async waterAlong(from: Position, to: Position, dimension?: string): Promise<WaterShare | null> {
@@ -778,9 +777,12 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]> {
-    const { result } = queryResultSchema.parse(await this.call("query_bot_data", { sql }, "Remember what I knew."));
-    if (result.query === undefined) throw new Error(`[QUERY_FAILED] ${result.error ?? result.status}`);
-    return result.query.rows;
+    return (await this.readQueryBotData(sql)).values;
+  }
+
+  /** Retain legacy rows while granting completeness only to a validated successful action page. */
+  private async readQueryBotData(sql: string): Promise<KnowledgeRead<readonly (string | number | null)[]>> {
+    return readQueryBotData((query) => this.call("query_bot_data", { sql: query }, "Remember what I knew."), sql);
   }
 
   async protectRegion(request: AreaRequest): Promise<AreaOutcome> {
@@ -803,16 +805,11 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async protectedRegions(): Promise<readonly ProtectedArea[]> {
-    const rows = await this.queryBotData(
-      "SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z FROM protected_regions ORDER BY region_id",
-    );
-    return rows.map((row) => ({
-      regionId: Number(row[0]),
-      label: String(row[1]),
-      owner: String(row[2]),
-      min: { x: Number(row[3]), y: Number(row[4]), z: Number(row[5]) },
-      max: { x: Number(row[6]), y: Number(row[7]), z: Number(row[8]) },
-    }));
+    return (await this.readProtectedRegions()).values;
+  }
+
+  async readProtectedRegions(): Promise<KnowledgeRead<ProtectedArea>> {
+    return readProtectedRegions((sql) => this.readQueryBotData(sql));
   }
 
   async readMessages(): Promise<readonly PlayerMessage[]> {
