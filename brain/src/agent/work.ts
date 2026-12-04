@@ -22,6 +22,10 @@ export interface SituationState {
 /** One objective on the stack and what was done for it. */
 export interface Work {
   readonly objective: Objective;
+  start: { readonly carried: ReadonlyMap<string, number>; readonly at: number } | null;
+  lastSnapshot: BotSnapshot | null;
+  doneSteps: number;
+  readonly doneLabels: string[];
   readonly steps: StepRecord[];
   /** What was carried after each of `steps` (name:count, sorted; null when unknown); not shown to the model, so prompts do not change. */
   readonly carried: (string | null)[];
@@ -89,9 +93,10 @@ export function carriedOf(snapshot: BotSnapshot): string {
 
 /** Skills that are an end in themselves: an objective that runs one is for that work (its fetches included). */
 export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "building"], ["improve_house", "building"], ["farm", "farming"]]);
+export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose };
+  return { objective, start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose };
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

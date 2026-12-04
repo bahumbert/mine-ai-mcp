@@ -17,12 +17,60 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import type { GoalInput, WorkInput } from "../mind.ts";
 import { pickOwnObjective } from "./own-objective.ts";
 import { newWork } from "./work.ts";
+import { madeSoFar } from "./made-so-far.ts";
 import { say, agentFor, clockedAgentFor, clockedJournaledAgent, others, steveAt, journaledAgent, stepRunnerFor } from "./agent-fixtures.test.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 
 function bodyCalls(runtime: FakeRuntime): string[] {
   return runtime.submitted.filter((call) => call.tool !== "send_message").map((call) => call.tool);
 }
+
+test("work decisions retain carried changes and all successful steps across interruptions", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "coal", count: 3 }] };
+  const mind = scriptedMind().mind;
+  const inputs: WorkInput[] = [];
+  mind.next = async (input) => {
+    inputs.push(input);
+    return { kind: "step", step: { skill: "collect_block", block: `block_${inputs.length}`, count: 1 }, thought: "" };
+  };
+  const agent = new Agent({ persona: testPersona({ settings: { ...testPersona().settings, maxStepsPerObjective: 40 } }), runtime, mind, otherAgents: others(), log: () => {} });
+  const work = newWork({ text: "collect", requester: "Steve", purpose: null });
+  agent["stack"].push(work);
+  let after: BotSnapshot | null = runtime.snapshot;
+  let died: string | null = null;
+  agent["runner"].runChosenStep = async (_work, decision) => ({ label: decision.step.skill + inputs.length, result: { status: "done", detail: "done" }, started: monotonicNow(), actions: [], phases: [], after, stalled: null, died });
+  after = { ...runtime.snapshot, inventory: [{ name: "coal", count: 3 }, { name: "dirt", count: 4 }] };
+  await agent["advance"](work);
+  assert.deepEqual(madeSoFar(work, monotonicNow())?.gained, [{ item: "dirt", count: 4 }]);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "coal", count: 3 }, { name: "dirt", count: 4 }] };
+  after = runtime.snapshot;
+  await agent["advance"](work);
+  await agent["advance"](work);
+  assert.equal(inputs[2]?.made?.doneSteps, 2);
+  assert.deepEqual(inputs[2]?.made?.gained, [{ item: "dirt", count: 4 }]);
+  const order = newWork({ text: "order", requester: "Alex", purpose: null });
+  agent["stack"].push(order);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "coal", count: 3 }, { name: "dirt", count: 8 }] };
+  after = runtime.snapshot;
+  await agent["advance"](order);
+  agent["stack"].pop();
+  await agent["advance"](work);
+  assert.deepEqual(inputs[4]?.made?.gained, [{ item: "dirt", count: 8 }]);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  after = runtime.snapshot;
+  died = "died";
+  await agent["advance"](work);
+  died = null;
+  after = null;
+  await agent["advance"](work);
+  assert.deepEqual(madeSoFar(work, monotonicNow())?.used, [{ item: "coal", count: 3 }]);
+  await agent["advance"](work);
+  assert.deepEqual(inputs[7]?.made?.used, [{ item: "coal", count: 3 }]);
+  assert.equal(inputs[7]?.made?.doneSteps, 5);
+  for (let i = 0; i < 21; i++) await agent["advance"](work);
+  assert.equal(inputs.at(-1)?.made?.doneSteps, 26);
+});
 
 /** MCP policy projection; runtime-client.test.ts independently tests standing combat defaults and overrides. */
 function stanceRuntime(): FakeRuntime {

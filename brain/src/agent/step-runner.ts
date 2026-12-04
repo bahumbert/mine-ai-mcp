@@ -22,6 +22,7 @@ import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
+import { noteDone, observe } from "./made-so-far.ts";
 import { ENDS, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 /** The error the runtime client throws when the body restarted under a call (see McpBotRuntime). */
@@ -228,6 +229,8 @@ export class StepRunner {
     // A full inventory names what to drop, with whole counts, and spares what the work needs (live 2026-10-10/11).
     if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) record = { ...record, detail: `${record.detail}; ${junkHint(room, this.neededFor(room, work))}` };
     work.steps.push(record);
+    observe(work, run.after, monotonicNow());
+    if (record.outcome === "done") noteDone(work, label);
     work.carried.push(carried);
     const restarted = record.outcome === "failed" && record.detail.includes(BODY_RESTARTED);
     if (record.outcome === "failed" && !restarted) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position);

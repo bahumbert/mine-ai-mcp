@@ -3,7 +3,7 @@ import type { MindTier } from "./brain-log.ts";
 import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import { conditionLine } from "./condition.ts";
 import { describeActivity } from "./activities.ts";
-import { MAX_STEP_FAILURES, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
+import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
@@ -19,8 +19,6 @@ import { describeTime } from "./time-spent.ts";
 
 /** The player inventory's main slots (hotbar included): a full inventory stops crafting and gathering. */
 const INVENTORY_SLOTS = 36;
-/** Steps of the current objective shown to the work tier: the latest ones are what it needs. */
-const PROMPT_STEPS = 10;
 /** The latest steps whose detail is never cut: the reason the model must follow is in the last ones. */
 const WHOLE_DETAIL_STEPS = 2;
 

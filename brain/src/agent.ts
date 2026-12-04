@@ -19,6 +19,7 @@ import { AgentMemory } from "./agent/agent-memory.ts";
 import { decideChat, listensTo, type ChatRoutingHost } from "./agent/chat-routing.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
 import { GameFacts } from "./agent/game-facts.ts";
+import { madeSoFar, observe } from "./agent/made-so-far.ts";
 import { AgentNarration } from "./agent/narration.ts";
 import { pickOwnObjective, type OwnObjectiveHost } from "./agent/own-objective.ts";
 import { StepGuards } from "./agent/step-guards.ts";
@@ -405,7 +406,6 @@ export class Agent {
     if (Number.isInteger(Math.log10(this.modelFailures))) this.options.log(`model unavailable (${this.modelFailures} times): ${error.message}`);
     return modelRetryDelay(this.modelFailures, this.options.pollMs ?? DEFAULT_POLL_MS, this.options.random ?? Math.random);
   }
-
   /** Takes one step towards `work`: one model call, then the chosen skill. */
   private async advance(work: Work): Promise<void> {
     await this.situations.settled();
@@ -419,6 +419,7 @@ export class Agent {
     this.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow());
     snapshot = await this.keepSettings(snapshot);
     if (this.runSignal.aborted || this.stack.at(-1) !== work) return;
+    observe(work, snapshot, monotonicNow());
     // A planned step (a situation's, decided when it was raised) runs without a model call, once.
     const decision = work.planned ?? (await this.decideStep(work, snapshot));
     await this.situations.settled();
@@ -435,7 +436,6 @@ export class Agent {
     const verdict = loopVerdict(work, record, decision.step.skill, persona.settings);
     if (verdict !== null) this.finish(work, "failed", verdict);
   }
-
   /**
    * The model's decision for the next step of `work`. Null when the call gave none: an unusable reply is counted
    * against the objective (two in a row, or too many send-backs, end it), or the agent is stopping.
@@ -445,7 +445,7 @@ export class Agent {
     const validation = stageWorkValidation(work);
     try {
       const paused = this.stack.slice(0, -1).map((below) => below.objective);
-      const decision = await mind.next({ persona, objective: work.objective, snapshot, combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.temporaryHouse() !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, this.runSignal);
+      const decision = await mind.next({ persona, objective: work.objective, snapshot, made: madeSoFar(work, monotonicNow()), combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.temporaryHouse() !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, this.runSignal);
       await this.situations.settled();
       if (this.runSignal.aborted || this.stack.at(-1) !== work) return null;
       validation.commit();

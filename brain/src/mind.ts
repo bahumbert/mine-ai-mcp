@@ -7,6 +7,7 @@ import type { Materials } from "./building/plan.ts";
 import type { ActivityChance } from "./activity-draw.ts";
 import type { SituationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
+import type { MadeSoFar } from "./agent/made-so-far.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { Persona } from "./persona.ts";
 import type { BotSnapshot, PlayerMessage, Position, ProtectedArea } from "./runtime-client.ts";
@@ -133,6 +134,7 @@ export const MAX_STEP_FAILURES = 2;
 export const MAX_REFUSALS = 3;
 /** How far it must have moved since a step last failed for the step to be allowed again. */
 export const MOVED_BLOCKS = 8;
+export const PROMPT_STEPS = 10;
 
 /** A step that failed lately, for any objective (its key from `stepKey`); its second failure refuses it. */
 export interface EarlierFailure {
@@ -148,6 +150,7 @@ export interface EarlierFailure {
 }
 
 export interface WorkInput {
+  readonly made?: MadeSoFar | null;
   readonly combatStance?: CombatStanceView;
   readonly persona: Persona;
   readonly objective: Objective;
