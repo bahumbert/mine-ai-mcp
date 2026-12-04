@@ -5,6 +5,7 @@ import test from "node:test";
 import { acrossWaterWords } from "../gathering/fetch-farther.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
+import type { Position } from "../runtime-client.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 const NONE_NEAR = "[NO_TARGET_IN_RANGE] No oak_log block left within 64 blocks of where the run started; none is loaded farther either.";
@@ -25,6 +26,82 @@ async function fetchOak(runtime: FakeRuntime): Promise<{ readonly status: string
 
 const navigateX = (runtime: FakeRuntime): unknown[] => runtime.submitted.filter((call) => call.tool === "navigate").map((call) => call.input.x);
 const withBoat = (runtime: FakeRuntime): void => { runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_boat", count: 1 }] }; };
+
+/** Count observations separately from route queries, whose origins must follow the latest action. */
+class FetchRuntime extends FakeRuntime {
+  statusReads = 0;
+  readonly waterReads: { from: Position; to: Position; dimension: string | undefined }[] = [];
+
+  override async status() {
+    this.statusReads += 1;
+    return super.status();
+  }
+
+  override async waterAlong(from: Position, to: Position, dimension?: string) {
+    this.waterReads.push({ from, to, dimension });
+    return super.waterAlong(from, to);
+  }
+}
+
+/** Dry destination chunks beyond the same wet route: only the route should skip these places. */
+async function skippedPlaceReads(count: number): Promise<number> {
+  const runtime = new FetchRuntime();
+  runtime.seen = { oak_log: { dimension: "overworld", x: 1608, z: 8 } };
+  runtime.alsoSeen = { oak_log: Array.from({ length: count - 1 }, (_unused, index) => ({ dimension: "overworld", x: 1624 + index * 16, z: 8 })) };
+  runtime.water = { ...sea(1, 99), ...Object.fromEntries(Array.from({ length: count }, (_unused, index) => [`${100 + index},0`, 0])) };
+  const result = await fetchOak(runtime);
+  assert.equal(result.status, "failed");
+  assert.match(result.detail, /across the water/u);
+  assert.deepEqual(navigateX(runtime), []);
+  assert.equal(runtime.waterReads.length, count);
+  return runtime.statusReads;
+}
+
+test("skipping dry places behind water does not read status per candidate", async () => {
+  // Ten and forty reproduce the poll slope without exhausting the 256-place candidate bound.
+  const ten = await skippedPlaceReads(10);
+  const forty = await skippedPlaceReads(40);
+  console.log(`Skipped-place status reads: 10=${ten}, 40=${forty}`);
+  assert.equal(forty, ten, "skipped candidates must not add status reads");
+});
+
+const SOURCE_MISS = "[NO_REACHABLE_MATCHING_TARGETS] None of the matching targets can be reached from here.";
+
+/** Two dry places; collecting at the first can move the bot even when no usable source remains. */
+function movingFetch(dimension: string, stage: "collect" | "navigate"): FetchRuntime {
+  const runtime = new FetchRuntime();
+  runtime.simulateInventory = true;
+  runtime.seen = { oak_log: { dimension: "overworld", x: 300, z: 8 } };
+  runtime.alsoSeen = { oak_log: [{ dimension: "overworld", x: 500, z: 8 }] };
+  const miss = { error: SOURCE_MISS, effect: () => {
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 320, y: 80, z: 24 }, dimension };
+  } };
+  if (stage === "navigate") runtime.failNext.navigate = miss;
+  else runtime.succeedEffects.navigate = () => {
+    delete runtime.succeedEffects.navigate;
+    runtime.failNext.collect_block = miss;
+  };
+  return runtime;
+}
+
+for (const stage of ["collect", "navigate"] as const) test(`a failed far ${stage} refreshes the origin and height of the next route and navigate`, async () => {
+  const runtime = movingFetch("minecraft:overworld", stage);
+  assert.equal((await fetchOak(runtime)).status, "done");
+  assert.deepEqual(runtime.waterReads.map(({ from }) => from), [{ x: 0, y: 64, z: 0 }, { x: 320, y: 80, z: 24 }]);
+  assert.deepEqual(runtime.waterReads.map(({ dimension }) => dimension), ["minecraft:overworld", "minecraft:overworld"]);
+  assert.deepEqual(runtime.submitted.filter(({ tool, input }) => tool === "navigate" && "near_y" in input).map(({ input }) => input), [
+    { x: 300, z: 8, near_y: 64, range: 12 }, { x: 500, z: 8, near_y: 80, range: 12 },
+  ]);
+});
+
+for (const stage of ["collect", "navigate"] as const) test(`a dimension change during a failed far ${stage} stops trying the old dimension's places`, async () => {
+  const runtime = movingFetch("minecraft:the_nether", stage);
+  const result = await fetchOak(runtime);
+  assert.equal(result.status, "failed");
+  assert.equal(result.detail, `${SOURCE_MISS}; oak_log is for 1 oak_log`);
+  assert.equal(runtime.waterReads.length, 1);
+  assert.deepEqual(navigateX(runtime), [300]);
+});
 
 test("a known place across the sea is named with its way, and a fetch with a boat walks there", async () => {
   const runtime = new FakeRuntime();

@@ -341,7 +341,7 @@ export interface BotRuntime {
    * The explored chunks (in the dimension she is in) a straight line from `from` to `to` crosses, and their mean surface water share
    * (0..1, the bot data's frontier map); null when it crosses none it has explored.
    */
-  waterAlong(from: Position, to: Position): Promise<WaterShare | null>;
+  waterAlong(from: Position, to: Position, dimension?: string): Promise<WaterShare | null>;
   /** Surface water share of this position's explored chunk, null when unknown. */
   chunkWater(position: Position): Promise<number | null>;
   /** The middle of the nearest explored chunk (in the dimension she is in) whose surface is mostly land; null when it knows none. */
@@ -720,9 +720,9 @@ export class McpBotRuntime implements BotRuntime {
     return rows.map((row) => ({ dimension: dimension.replace(/^minecraft:/u, ""), x: Number(row[0]), z: Number(row[1]), ...(row[2] !== undefined && row[2] !== null && { waterShare: Number(row[2]) }) }));
   }
 
-  async waterAlong(from: Position, to: Position): Promise<WaterShare | null> {
+  async waterAlong(from: Position, to: Position, dimension?: string): Promise<WaterShare | null> {
     const chunks = chunksAlong(from, to);
-    const sql = chunks.length === 0 ? null : waterShareSql(chunks, await this.dimensionNow());
+    const sql = chunks.length === 0 ? null : waterShareSql(chunks, dimension ?? await this.dimensionNow());
     const [count, share] = (sql === null ? undefined : (await this.queryBotData(sql))[0]) ?? [0, null];
     return Number(count) === 0 || share === null ? null : { chunks: Number(count), share: Number(share) };
   }

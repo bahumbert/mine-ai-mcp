@@ -338,7 +338,7 @@ export class FakeRuntime implements BotRuntime {
     return this.water[`${Math.floor(position.x / 16)},${Math.floor(position.z / 16)}`] ?? null;
   }
 
-  async waterAlong(from: Position, to: Position): Promise<WaterShare | null> {
+  async waterAlong(from: Position, to: Position, _dimension?: string): Promise<WaterShare | null> {
     const known = chunksAlong(from, to).map(([x, z]) => this.water[`${x},${z}`]).filter((share) => share !== undefined);
     return known.length === 0 ? null : { chunks: known.length, share: known.reduce((sum, share) => sum + share, 0) / known.length };
   }

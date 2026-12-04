@@ -119,7 +119,8 @@ async function fetchFarther(context: GatherContext, block: string, count: number
 }): Promise<GatherResult | null> {
   const { observe, breaksLeft, recipeInput } = collection;
   const tried = triedSet(context.runtime);
-  const start = (await context.runtime.status()).position;
+  let snapshot = await context.runtime.status();
+  const { position: start, dimension } = snapshot;
   const code = failed.status === "failed" ? errorCode(failed.detail) : null;
   // Trees near that none could be reached are as good as none (live 2026-10-10: the same unreachable trees, round after round).
   if (code === "NO_TARGET_IN_RANGE" || code === "NO_LOADED_MATCHING_TARGETS" || code === "NO_REACHABLE_MATCHING_TARGETS" || code === "TARGETS_UNDER_WATER") await forgetEmptyNear(context.runtime, block, start);
@@ -133,7 +134,6 @@ async function fetchFarther(context: GatherContext, block: string, count: number
   let nearestAcross: SeenBlock | undefined;
   let wet = 0;
   let nearestWet: SeenBlock | undefined;
-  const boat = carriesFamily((await context.runtime.status()).inventory, "boat");
   let tries = 0;
   for (const seen of places) {
     if (context.signal.aborted || tries >= FAR_TRIES) break;
@@ -142,10 +142,10 @@ async function fetchFarther(context: GatherContext, block: string, count: number
       nearestWet ??= seen;
       continue;
     }
-    const here = (await context.runtime.status()).position;
+    const { position: here, inventory } = snapshot;
     // Across deep water with no boat the walk fails: not tried, and not marked either (a boat may come).
-    if (!boat) {
-      const water = await context.runtime.waterAlong(here, { x: seen.x, y: here.y, z: seen.z }).catch(() => null);
+    if (!carriesFamily(inventory, "boat")) {
+      const water = await context.runtime.waterAlong(here, { x: seen.x, y: here.y, z: seen.z }, dimension).catch(() => null);
       if (water !== null && water.share > MOSTLY_WATER) {
         nearestAcross ??= seen;
         continue;
@@ -159,6 +159,7 @@ async function fetchFarther(context: GatherContext, block: string, count: number
     const there = await act(context, "navigate", { x: seen.x, z: seen.z, near_y: Math.floor(here.y), range: 12 }, why);
     context.heading?.(null);
     if (there !== null) {
+      snapshot = await context.runtime.status();
       // A slow walk is about her tools or depth, not the place (spec P4-02c D4, 2026-11-07).
       if (there.status === "failed" && errorCode(there.detail) === "NAVIGATION_SLOW") return { ...there, unavailable: block };
       last = there;
@@ -167,13 +168,16 @@ async function fetchFarther(context: GatherContext, block: string, count: number
       if (there.status === "failed" && errorCode(there.detail) === "NAVIGATION_DEEP_WATER") return { status: "failed", unavailable: block, detail: await acrossWaterHint(context.runtime, block, nearestAcross ?? seen, failed) };
       // A place that could not be reached is not offered again by the next round.
       tried.add(`${seen.x},${seen.z}`);
+      if (!sameDimension(snapshot.dimension, dimension)) break;
       continue;
     }
     const step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, undefined, observe);
+    snapshot = await context.runtime.status();
     if (step === null) return null;
     last = step;
     if (step.status !== "failed" || !noneUsableNear(step.detail)) return step.status === "failed" ? { ...step, unavailable: block } : step;
     tried.add(`${seen.x},${seen.z}`);
+    if (!sameDimension(snapshot.dimension, dimension)) break;
   }
   if (tries === 0 && wet > 0 && nearestWet !== undefined) return { status: "failed", unavailable: block, detail: wetPlacesHint(block, wet, nearestWet, failed) };
   if (tries === 0 && nearestAcross !== undefined) return { status: "failed", unavailable: block, detail: await acrossWaterHint(context.runtime, block, nearestAcross, failed) };
@@ -219,7 +223,7 @@ export async function notNear(context: Pick<GatherContext, "runtime">, block: st
   if (seen === null) return `${near}, and you know of none farther away: explore for it (toward land you have not seen), use another material, or say so (${detail})`;
   if (!sameDimension(seen.dimension, dimension)) return `${near}; you saw some in ${seen.dimension.replaceAll("_", " ")} around ${seen.x} ${seen.z} (${detail})`;
   // Across water she knows (the explored chunks on the straight way are mostly water): a trip by boat (spec 2026-10-04).
-  const water = await context.runtime.waterAlong(here, { x: seen.x, y: here.y, z: seen.z }).catch(() => null);
+  const water = await context.runtime.waterAlong(here, { x: seen.x, y: here.y, z: seen.z }, dimension).catch(() => null);
   if (water !== null && water.share > MOSTLY_WATER) {
     const boat = carriesFamily((await context.runtime.status()).inventory, "boat");
     const trip = boat ? "go_to there crosses by boat (you carry one)" : `take a boat (get_items ${await boatToMake(context.runtime)}) and go_to there`;

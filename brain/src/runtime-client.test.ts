@@ -652,6 +652,21 @@ function worldClient(dimension: string, answer: (sql: string) => readonly (reado
 const ORIGIN = { x: 0, y: 64, z: 0 };
 const FAR = { x: 200, y: 64, z: 0 };
 
+test("waterAlong reuses a supplied dimension and reads status once when omitted", async () => {
+  for (const [dimension, reads, bare] of [["minecraft:overworld", 0, "overworld"], [undefined, 1, "the_nether"]] as const) {
+    const calls: string[] = [];
+    const world = worldClient("the_nether", () => [[3, 0.75]]);
+    const runtime = McpBotRuntime.over({
+      callTool: async (call) => { calls.push(call.name); return world.callTool(call); },
+      close: async () => {},
+    });
+    assert.deepEqual(await runtime.waterAlong(ORIGIN, FAR, dimension), { chunks: 3, share: 0.75 });
+    assert.equal(calls.filter((name) => name === "view_status").length, reads, `status reads with dimension ${dimension}`);
+    assert.equal(world.queries.length, 1);
+    assert.ok(world.queries[0]?.includes(`= '${bare}'`), world.queries[0]);
+  }
+});
+
 test("the six frontier-map queries ask the dimension the bot is in, never a literal overworld (T6 of the review #8 pattern)", async () => {
   for (const [dimension, bare] of [["the_nether", "the_nether"], ["minecraft:overworld", "overworld"], ["overworld", "overworld"]] as const) {
     const client = worldClient(dimension, () => []);
