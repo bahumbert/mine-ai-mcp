@@ -12,6 +12,7 @@ export const mobSourceSchema = z.strictObject({
   biomes: z.array(z.string()).optional(),
   elsewhere: z.array(z.string()).optional(),
   explored: z.strictObject({ biome: z.string(), x: z.number(), z: z.number(), distance: z.number() }).nullable().optional(),
+  lastSeen: z.strictObject({ x: z.number(), y: z.number(), z: z.number(), distance: z.number(), minutesAgo: z.number(), count: z.number() }).nullable().optional(),
   fight: z.strictObject({ margin: z.number().nullable(), fightMargin: z.number(), estimate: z.literal("species") }).optional(),
 });
 

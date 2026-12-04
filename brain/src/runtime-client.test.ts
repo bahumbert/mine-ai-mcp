@@ -211,8 +211,8 @@ function dropsClient(sources: readonly Record<string, unknown>[]): ToolClient {
 
 test("mobSources preserves every source assessment and accepts older runtime replies", async () => {
   const sources = [
-    { mob: "mooshroom", chance: 1, hostile: false, loaded: 0, spawnsInDimension: true, spawnData: true, biomes: ["mushroom_fields"], elsewhere: [], explored: { biome: "mushroom_fields", x: 24, z: 8, distance: 9 }, fight: { margin: 1.33, fightMargin: 1.5, estimate: "species" } },
-    { mob: "hoglin", chance: 1, hostile: true, spawnData: true, biomes: [], elsewhere: ["the_nether"], explored: null, fight: { margin: null, fightMargin: 1.5, estimate: "species" } },
+    { mob: "mooshroom", chance: 1, hostile: false, loaded: 0, spawnsInDimension: true, spawnData: true, biomes: ["mushroom_fields"], elsewhere: [], explored: { biome: "mushroom_fields", x: 24, z: 8, distance: 9 }, lastSeen: { x: 210, y: 64, z: -40, distance: 130, minutesAgo: 4, count: 3 }, fight: { margin: 1.33, fightMargin: 1.5, estimate: "species" } },
+    { mob: "hoglin", chance: 1, hostile: true, spawnData: true, biomes: [], elsewhere: ["the_nether"], explored: null, lastSeen: null, fight: { margin: null, fightMargin: 1.5, estimate: "species" } },
     { mob: "cow", chance: 1, hostile: false },
   ];
   const data = { result: { drops: { items: [{ item: "beef", sources: [], mobs: sources }], blocks: [] } } };

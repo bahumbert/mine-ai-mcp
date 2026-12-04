@@ -50,8 +50,10 @@ export async function assessHuntFailure(context: Pick<GatherContext, "runtime" |
   if (context.signal.aborted) return { status: "stopped" };
   if (assessment === null) return failure;
   const sources = assessment[item] ?? [];
+  const hunted = sources.find((source) => source.mob === mob);
+  const sighting = hunted === undefined ? "" : describeLastSeen(hunted);
   const others = describeSources(sources, mob);
-  return { ...failure, detail: `${failure.detail} (hunted ${mob} for ${item}; ${others === "" ? "no other mob drops it" : `other sources: ${others}`})` };
+  return { ...failure, detail: `${failure.detail} (hunted ${mob} for ${item}; ${sighting === "" ? "" : `${mob}: ${sighting}; `}${others === "" ? "no other mob drops it" : `other sources: ${others}`})` };
 }
 
 /** Each alternative in the runtime's order, with its current whereabouts and species margin. */
@@ -62,13 +64,22 @@ export function describeSources(sources: readonly MobSource[], except: string): 
 /** Where the bot can meet this source, distinguishing absent spawn data from absent spawners. */
 function describeWhere(source: MobSource): string {
   if ((source.loaded ?? 0) > 0) return `${source.loaded} loaded`;
+  const sighting = describeLastSeen(source);
+  const prefix = sighting === "" ? "" : `${sighting}, `;
   if (source.biomes !== undefined && source.biomes.length > 0) {
     const explored = source.explored;
     const nearest = explored == null ? "none explored" : `nearest explored ${explored.biome} ${explored.distance} blocks away at ${explored.x} ${explored.z}`;
-    return `none loaded, spawns in ${source.biomes.join(", ")}, ${nearest}`;
+    return `${prefix}none loaded, spawns in ${source.biomes.join(", ")}, ${nearest}`;
   }
-  if (source.elsewhere !== undefined && source.elsewhere.length > 0) return `none loaded, spawns only in ${source.elsewhere.join(", ")}`;
-  return source.spawnData === true ? "none loaded, no biome spawner lists it: it may spawn only in structures" : "none loaded, no spawn data for this version";
+  if (source.elsewhere !== undefined && source.elsewhere.length > 0) return `${prefix}none loaded, spawns only in ${source.elsewhere.join(", ")}`;
+  return `${prefix}${source.spawnData === true ? "none loaded, no biome spawner lists it: it may spawn only in structures" : "none loaded, no spawn data for this version"}`;
+}
+
+/** A past sighting is useful only while this species is absent from the loaded world. */
+function describeLastSeen(source: MobSource): string {
+  if ((source.loaded ?? 0) > 0 || source.lastSeen == null) return "";
+  const { minutesAgo, count, distance, x, z } = source.lastSeen;
+  return `last seen alive ${minutesAgo} minutes ago, ${count} of them, ${distance} blocks away at ${x} ${z}`;
 }
 
 /** Species estimates are advisory; a live target is still judged by the runtime gate. */
