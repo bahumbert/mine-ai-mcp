@@ -256,9 +256,13 @@ async function addCraftLeaves(tally: RoundTally, inventory: Stacks, tools: reado
   tally.huntedLeaves = new Map();
   tally.forItems = new Map();
   if (batch.length === 0 && tools.length === 0) return null;
-  const needs = await runtime.craftingNeeds(withTools(batch, tools, inventory), await nearbyWoods(runtime, knowledge));
+  const needs = await runtime.craftingNeeds(withTools(batch, tools, inventory), await nearbyWoods(runtime, knowledge), [...knowledge.avoid]);
   if (needs.status === "uncraftable" || needs.status === "planner_failed" || needs.status === "unknown") {
     return `cannot work out how to craft ${describeMaterials([...batch, ...tools.map((item) => ({ item, count: 1 }))])}`;
+  }
+  const exhausted = needs.missing.filter(({ item }) => knowledge.avoid.has(item));
+  if (exhausted.length > 0) {
+    return `current crafting plan still needs ${describeMaterials(exhausted)}; no usable alternative recipe was found: explore for its source, use another material, or choose another task`;
   }
   const consumers = immediateConsumers(needs.recipes ?? [], tally.exactItems);
   const blockConsumers = new Map<string, Set<string | null>>();

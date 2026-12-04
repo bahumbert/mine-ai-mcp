@@ -14,6 +14,8 @@ export const RARE_DROP_BREAKS = 64;
 
 /** How an item is obtained, learnt once per gathering from the runtime's game data. */
 export interface Knowledge {
+  /** Exhausted missing recipe ingredients, forgotten when this gathering ends; carried units remain usable. */
+  readonly avoid: Set<string>;
   readonly craftable: Map<string, boolean>;
   readonly smelted: Map<string, readonly SmeltingRecipe[]>;
   /** Items one of each fuel smelts (filled by the first furnace lookup). */
@@ -73,7 +75,7 @@ export async function dropSourcesNote(runtime: BotRuntime, item: string): Promis
 
 /** `lost`: the tool classes broken earlier in the objective, shared with the next gathering of it. */
 export function newKnowledge(lost: Set<string> = new Set()): Knowledge {
-  return { craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), cropOnly: new Set(), woods: null, rare: new Map() };
+  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), cropOnly: new Set(), woods: null, rare: new Map() };
 }
 
 /** How a player gets an item, as `get_items` would: crafted, smelted, grown on a farm, broken from `block`, or hunted. */

@@ -7,6 +7,26 @@ import { GLASS_RECIPES, HOUSE_RECIPES } from "../skills/skill-fixtures.test.ts";
 import { newKnowledge } from "./how-to-get.ts";
 import { planRound, toolMissing } from "./plan-round.ts";
 
+test("an avoided common leaf stops collection, but carried avoided stock stays craftable", async () => {
+  for (const stock of [0, 4]) {
+    const runtime = new FakeRuntime();
+    runtime.recipes = { sandstone: { makes: 1, needs: [{ item: "sand", count: 4 }] } };
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "crafting_table", count: 1 }, { name: "sand", count: stock }] };
+    const knowledge = Object.assign(newKnowledge(), { avoid: new Set(["sand"]) });
+    const round = await planRound(runtime, [{ item: "sandstone", count: 1 }], runtime.snapshot.inventory, knowledge);
+    if (stock === 0) {
+      assert.equal(typeof round, "string");
+      assert.match(String(round), /still needs 4 sand.*no usable alternative recipe/u);
+    } else {
+      assert.notEqual(typeof round, "string");
+      if (typeof round !== "string") {
+        assert.deepEqual([...round.collect], []);
+        assert.deepEqual(round.craft, [{ item: "sandstone", count: 1 }]);
+      }
+    }
+  }
+});
+
 test("recipe-leaf provenance unions shared block leaves and omits hunted ingredients without changing work", async (t) => {
   for (const { items, recipes, sources, mobs, stock, collect, provenance, hunt } of [
     {

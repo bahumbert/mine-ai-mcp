@@ -223,7 +223,7 @@ async function gatherRounds(
       continue;
     }
     const plan = await planRound(context.runtime, missing.map((entry) => entry === filling ? { item: "bucket", count: entry.count } : entry), inventory, knowledge);
-    if (typeof plan === "string") return failedWithProgress(context, state, bill, { status: "failed", detail: plan }, knowledge);
+    if (typeof plan === "string") return failedWithProgress(context, state, bill, planningFailure(plan, state), knowledge);
 
     // Only the craft itself counts as using kept items up: dirt spent as scaffold on the walk back home
     // is not fetched again (observed live 2026-10-01: a detour to collect 11 dirt).
@@ -262,6 +262,14 @@ interface RoundState {
   /** Her own items a craft used and that were not replaced, none being near. */
   readonly usedOwn: ItemCount[];
   readonly actions: string[];
+  /** Last exhausted source, retained when the next planner cannot find a usable recipe. */
+  sourceFailure?: Extract<GatherResult, { readonly status: "failed" }>;
+}
+
+/** Planning failure keeps the last source's explanation and requested-item context. */
+function planningFailure(detail: string, state: RoundState): Extract<GatherResult, { readonly status: "failed" }> {
+  const source = state.sourceFailure;
+  return { status: "failed", detail: source === undefined ? detail : `${detail}; ${source.detail}`, ...(source?.unavailable !== undefined && { unavailable: source.unavailable }) };
 }
 
 /** The gathering's result when it got everything, saying which of her own items it used up. */
@@ -336,6 +344,7 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
       return "continue";
     }
   }
+  if (replanUnavailableSource(outcome)) return "continue";
   if (step.status !== "failed") return null;
   // A setback that still got something (a pickaxe that broke after 15 of 16 stones) or a fight that interrupted
   // the work is survival as usual: the next round sees what is missing now, a new pickaxe included. Failing
@@ -348,6 +357,17 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
   }
   state.actions.push(`setback (${step.detail})`);
   return "continue";
+}
+
+/** Only complete current-search evidence and this round's recipe provenance may grow avoidance. */
+function replanUnavailableSource({ step, plan, state, knowledge }: RoundOutcome): boolean {
+  if (step.status !== "failed" || step.unavailable === undefined || step.sourceExhausted !== step.unavailable) return false;
+  const leaves = plan.recipeLeaves.get(step.unavailable);
+  if (leaves === undefined || ![...leaves].some((item) => !knowledge.avoid.has(item))) return false;
+  for (const item of leaves) knowledge.avoid.add(item);
+  state.sourceFailure = step;
+  state.actions.push(`setback (${step.detail})`);
+  return true;
 }
 
 /** Keeps the items already carried visible when a later round ends the gathering (live 2026-10-10). */
