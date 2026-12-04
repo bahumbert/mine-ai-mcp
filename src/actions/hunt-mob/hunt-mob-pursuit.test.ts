@@ -84,6 +84,7 @@ test("gathers an observed requested item beyond the old eight-block cutoff", asy
   const gathered = await gatherLoadedDrops(
     bot,
     { navigate } as NavigationRuntime,
+    fakeCombat,
     { name: "white_wool", id: bot.registry.itemsByName.white_wool!.id },
     {},
     createDiscardedItems(),

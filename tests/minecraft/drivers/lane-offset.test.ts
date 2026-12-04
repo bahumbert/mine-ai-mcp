@@ -30,6 +30,7 @@ import { scenarioTestContext } from "../scenario-test-context.ts";
 import { placeScenario, runsOurClientHost } from "../shared/placement.ts";
 import { sidewallCoordinates } from "./sidewall-fall-rescue.ts";
 import { plannedDropGazeCoordinates } from "./planned-drop-gaze.ts";
+import { huntLootCoordinates } from "./hunt-loot-terrain-policy.ts";
 import { stanceShooter } from "./stance-refused-in-reach.ts";
 
 // check-reads: tests/minecraft/scenarios/**/*.yaml, tests/minecraft/templates/**/*.yaml
@@ -51,6 +52,7 @@ const OWN_TEST = new Set([
   "raised-step-fall-rescue.ts", // raised-step-fall-rescue.test.ts owns this exclusive fixture's framed parser and lifecycle.
   "planned-drop-gaze.ts", // both physical YAMLs use the coordinate reader checked below.
   "supported-staging.ts", // supported-staging.test.ts checks the framed column, crystal and staircase.
+  "hunt-loot-terrain-policy.ts", // the lane test below checks all wall/pool coordinates and the next action.
   "stance-refused-in-reach.ts", // the lane test below checks its summon coordinate.
   "craft-late-table.ts", // takes no coordinate: it finds its table and chest in reach (the stand-in has no crafting table).
   "craft-lifetime.ts", // a physical-only driver: it finds its table and chest in reach and parks the real native craft; its one coordinate (the start cell, craft-lifetime-reflex.ts) goes through arenaActionInput.
@@ -60,6 +62,17 @@ const OWN_TEST = new Set([
 const RESUME_FIXTURE = new Set(["scenarios/combat/evade-stationary-shooter-detour.yaml", "scenarios/combat/evade-stationary-shooter-no-cover.yaml"]);
 /** Wall-clock waits of a driver's params, cut to nothing: the census reads what the driver asks, not how long it waits. */
 const NO_WAIT_PARAMS = { walkMs: 1, silentMs: 0 };
+
+test("hunt loot policy frames both wall corners, the pool and the next dry walk once", async () => {
+  const scene = await loadScenario(path.join(MINECRAFT_DIR, "scenarios/hunt/hunt-loot-terrain-policy.yaml"));
+  const params = huntLootCoordinates({ scenario: scene, arena: SIDEWAYS });
+  assert.deepEqual(params.wallMin, [67, 65, 1533]);
+  assert.deepEqual(params.wallMax, [73, 66, 1539]);
+  assert.deepEqual(params.poolMin, [68, 60, 1534]);
+  assert.deepEqual(params.poolMax, [72, 63, 1538]);
+  assert.deepEqual(arenaActionInput(params.destination, SIDEWAYS),
+    { x: 64, y: 65, z: 1546, range: 0, dig: false, scaffold: false });
+});
 
 /** These drivers need physical observations or richer action results than the coordinate stand-in supplies. */
 const CENSUS_BOUNDARIES: Readonly<Record<string, string>> = {

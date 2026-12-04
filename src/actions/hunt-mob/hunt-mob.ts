@@ -1,6 +1,6 @@
 import { huntCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
-import { createMovements, type NavigationResult, type NavigationRuntime } from "../../navigation/index.js";
+import { type NavigationResult, type NavigationRuntime } from "../../navigation/index.js";
 import {
   hunt,
   type EngagementOutcome,
@@ -32,6 +32,7 @@ import {
 import { defineAction, type ActionContext } from "../action.js";
 import { huntAdmissionChecks, type HuntAdmissionDependencies, type HuntRefusal } from "./margin-gate.js";
 import { fightStop, pursuitStop } from "./hunt-stops.js";
+import { withHuntTerrain } from "./hunt-terrain.js";
 import type { HostileContext } from "../../survival/control/combat/context.js";
 import {
   huntMobAnnotations,
@@ -123,27 +124,9 @@ export function huntMobDependencies(
 ): HuntMobDependencies {
   return {
     createCamp: (waitMs) =>
-      new SpawnerCamp(bot, closestLoadedSpawner(bot), waitMs, async (position, signal) => {
-        const admitted = combat.policy.combat.terrain;
-        const changed = new AbortController();
-        let pending: Promise<NavigationResult> | null = null;
-        const remove = combat.policy.onChange(async ({ effective: { combat: effective } }) => {
-          if (effective.terrain.dig === admitted.dig && effective.terrain.place === admitted.place) return;
-          changed.abort("Spawner return terrain permissions changed.");
-          await pending?.catch(() => {});
-        });
-        try {
-          pending = navigation.navigate({
-            goal: spawnerCampGoal(position),
-            movements: createMovements(bot, { allowDigging: admitted.dig, scaffolding: admitted.place }),
-            signal,
-            stopSignal: changed.signal,
-          });
-          return await pending;
-        } finally {
-          remove();
-        }
-      }),
+      new SpawnerCamp(bot, closestLoadedSpawner(bot), waitMs, (position, signal) =>
+        withHuntTerrain(bot, navigation, combat, ({ movements, navigate }) =>
+          navigate({ goal: spawnerCampGoal(position), movements, signal }))),
     finish: (signal) => combat.finish(signal),
     shieldPermitted: () => combat.policy.combat.shield,
     fightMargin: () => combat.policy.combat.fight_margin,
@@ -170,17 +153,13 @@ export function huntMobDependencies(
         await pending?.catch(() => {});
       });
       try {
-        pending = hunt(bot, {
+        pending = withHuntTerrain(bot, navigation, combat, ({ movements, navigate }) => hunt(bot, {
           ...pursuit,
           signal: AbortSignal.any([stop.signal, ...(pursuit.signal ? [pursuit.signal] : [])]),
-          movements: createMovements(bot, {
-            allowSprinting: true,
-            allowDigging: admitted.terrain.dig,
-            scaffolding: admitted.terrain.place,
-          }),
-          route: navigation.navigate,
+          movements,
+          route: navigate,
           preflight: (target) => pursuit.preflight?.(target) ?? combat.resourceRefusal(target, admitted),
-        });
+        }));
         return await pending;
       } finally {
         remove();
@@ -188,10 +167,10 @@ export function huntMobDependencies(
     },
     engageTarget: (target, context, satisfied) => engageTarget(bot, combat, target, context, satisfied),
     collectDropAfterDeath: (observation, context) =>
-      collectDropAfterDeath(bot, navigation, observation, context, discarded),
+      collectDropAfterDeath(bot, navigation, combat, observation, context, discarded),
     sweepDropsAfterDeath: (observation, context) =>
-      sweepDropsAfterDeath(bot, navigation, observation, context, discarded),
-    gatherLoadedDrops: (drop, context) => gatherLoadedDrops(bot, navigation, drop, context, discarded),
+      sweepDropsAfterDeath(bot, navigation, combat, observation, context, discarded),
+    gatherLoadedDrops: (drop, context) => gatherLoadedDrops(bot, navigation, combat, drop, context, discarded),
   };
 }
 
@@ -253,6 +232,7 @@ export interface HuntDropObservation extends HuntSweepObservation {
 export async function collectDropAfterDeath(
   bot: Bot,
   navigation: NavigationRuntime,
+  combat: CombatController,
   observation: HuntDropObservation,
   context: ActionContext,
   discarded: DiscardedItems,
@@ -281,13 +261,13 @@ export async function collectDropAfterDeath(
   if (!sighting) return { kind: "not_observed" };
   if (sighting.kind === "collected") return sighting;
 
-  return pickupObservedItem(bot, {
+  return withHuntTerrain(bot, navigation, combat, ({ movements, navigate }) => pickupObservedItem(bot, {
     entityId: sighting.entity.id,
-    movements: createMovements(bot),
-    navigate: navigation.navigate,
+    movements,
+    navigate,
     hasArrived,
     signal: context.signal,
-  });
+  }));
 }
 
 function carriedItemCount(bot: Bot): number {
@@ -305,6 +285,7 @@ function carriedItemCount(bot: Bot): number {
 export async function sweepDropsAfterDeath(
   bot: Bot,
   navigation: NavigationRuntime,
+  combat: CombatController,
   observation: HuntSweepObservation,
   context: ActionContext,
   discarded: DiscardedItems,
@@ -326,14 +307,15 @@ export async function sweepDropsAfterDeath(
   while (item && collected < HUNT_SWEEP_LIMIT) {
     context.signal?.throwIfAborted();
     attempted.add(item.id);
+    const entityId = item.id;
     const before = carriedItemCount(bot);
-    const pickup = await pickupObservedItem(bot, {
-      entityId: item.id,
-      movements: createMovements(bot),
-      navigate: navigation.navigate,
+    const pickup = await withHuntTerrain(bot, navigation, combat, ({ movements, navigate }) => pickupObservedItem(bot, {
+      entityId,
+      movements,
+      navigate,
       hasArrived: () => carriedItemCount(bot) > before,
       signal: context.signal,
-    });
+    }));
     if (pickup.kind === "collected") collected += 1;
     if (pickup.kind === "not_collected" || pickup.kind === "inventory_full") break;
     item = nextItem();
@@ -352,6 +334,7 @@ export async function sweepDropsAfterDeath(
 export async function gatherLoadedDrops(
   bot: Bot,
   navigation: NavigationRuntime,
+  combat: CombatController,
   drop: HuntDrop,
   context: ActionContext,
   discarded: DiscardedItems,
@@ -372,13 +355,13 @@ export async function gatherLoadedDrops(
     if (!item) return collected;
     attempted.add(item.id);
     const before = bot.inventory.count(drop.id, null);
-    const pickup = await pickupObservedItem(bot, {
+    const pickup = await withHuntTerrain(bot, navigation, combat, ({ movements, navigate }) => pickupObservedItem(bot, {
       entityId: item.id,
-      movements: createMovements(bot),
-      navigate: navigation.navigate,
+      movements,
+      navigate,
       hasArrived: () => bot.inventory.count(drop.id, null) > before,
       signal: context.signal,
-    });
+    }));
     if (pickup.kind === "collected") collected += 1;
     if (pickup.kind === "not_collected" || pickup.kind === "inventory_full") return collected;
   }
