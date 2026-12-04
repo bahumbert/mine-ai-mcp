@@ -1070,7 +1070,7 @@ export class EndCombat {
     report: (reason: string, details: Facts) => void,
   ): Promise<EndMoveResult> {
     const clouds = readDragonBreathHazards(this.bot);
-    const entrance = selectPerchEntrance(this.bot, this.navigation.world, observation.preparationTarget!, clouds);
+    const entrance = selectPerchEntrance(this.bot, this.navigation.world, observation.preparationTarget!, clouds, dragon.position);
     if (!entrance) return { kind: "failed", reason: "[PERCH_ENTRANCE_UNAVAILABLE] No loaded, supported, breath-clear entrance is observed beside the prepared passage. Request the perch attack again once a surface cell there is loaded and clear of breath, or move to an exposed position so the strafing dragon can see you." };
     observation.stage = "waiting";
     observation.blockedBy = "Giving the strafing dragon a surface sightline before returning to the prepared passage.";
