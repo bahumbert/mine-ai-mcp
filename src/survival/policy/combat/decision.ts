@@ -48,6 +48,12 @@ export interface CombatDecisionFacts {
   readonly quarryAnsweredFights?: ReadonlySet<number>;
   /** Targets whose retained fight failure is a refused stance, kept although their contact is in reach. */
   readonly reachHeldFights?: ReadonlySet<number>;
+  /**
+   * Decision order of combat a2: 1 a healing hide before the margin withdrawal;
+   * 2 the no-recovery helper on the no-candidate return and an answered recovery; 3 cover with a contact in reach.
+   * Absent in older captures, which keep their order.
+   */
+  readonly a2DecisionVersion?: 1 | 2 | 3;
   readonly answered: ReadonlySet<string>;
 }
 
@@ -277,21 +283,27 @@ function decideAutomaticCombat(facts: CombatDecisionFacts, purpose: Extract<Comb
       (explosives.length > 1 && (!policy.bow || !facts.rangedWeapon)))
   )
     return evade("explosive");
+  const needsRangedRecovery =
+    (facts.burning || !policy.shield || !facts.shield) && contacts.every((threat) => threat.ranged && !threat.inReach);
+  const endermanInContact = contacts.some((threat) => threat.name === "enderman" && threat.inContact);
+  if (
+    (facts.a2DecisionVersion ?? 0) >= 1 && facts.recoveryAvailable && health < policy.engage_min_health && hideAvailable &&
+    !answered.has("recovery") && (needsRangedRecovery || endermanInContact)
+  )
+    return { kind: "hide", threats, reason: "hurt" };
   if (
     !hunted(target) && (assessment.contacts.some((contact) => contact.inContact && contact.unknownMelee) ||
       (assessment.margin !== null && assessment.margin < policy.fight_margin &&
         !(policy.bow && facts.rangedWeapon && !contacts.some((contact) => contact.inReach))))
   )
     return evade("outmatched");
-  const needsRangedRecovery =
-    (facts.burning || !policy.shield || !facts.shield) && contacts.every((threat) => threat.ranged && !threat.inReach);
   if (health < policy.engage_min_health && hideAvailable && !answered.has("recovery") && needsRangedRecovery)
     return { kind: "hide", threats, reason: "hurt" };
   if (health < policy.engage_min_health) {
     if (
       hideAvailable &&
       !answered.has("recovery") &&
-      contacts.some((threat) => threat.name === "enderman" && threat.inContact)
+      endermanInContact
     )
       return { kind: "hide", threats, reason: "hurt" };
     return evade("hurt");

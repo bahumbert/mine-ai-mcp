@@ -52,6 +52,7 @@ const inputs = z.object({
   answeredFights: z.array(z.tuple([z.number(), z.number()])).default([]),
   quarryAnsweredFights: z.array(z.number()).default([]),
   reachHeldFights: z.array(z.number()).default([]),
+  a2DecisionVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
   answered: z.array(z.string()),
   contacts: z.array(
     threat.extend({

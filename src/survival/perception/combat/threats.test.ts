@@ -512,7 +512,7 @@ test("the same formerly unreachable blaze in reach, bare hands: evade outmatched
   assert.equal(directive.kind === "evade" ? directive.reason : directive.kind, "outmatched");
 });
 
-test("wounded bare hands evade zombie and attacking enderman as outmatched before or after failed hide", () => {
+test("wounded bare hands hide from an attacking enderman unless hide is answered; zombie stays outmatched", () => {
   const metadata = Array.from(ENDERMAN_METADATA_KEYS, (_, index) => index === CREEPY);
   for (const name of ["zombie", "enderman"]) for (const hideAnswered of [false, true]) {
     // A failed slow-shaft attempt is represented by the same blocked hide answer.
@@ -521,6 +521,12 @@ test("wounded bare hands evade zombie and attacking enderman as outmatched befor
     const directive = observeHostileResponse(bot, context({
       attackers: name === "enderman" || hideAnswered ? [7] : [], blocked: hideAnswered ? ["hide"] : [],
     }));
+    if (name === "enderman" && !hideAnswered) {
+      assert.ok(directive.kind === "hide");
+      assert.equal(directive.reason, "hurt");
+      assert.deepEqual(directive.threats.map((threat) => threat.id), [7]);
+      continue;
+    }
     assert.deepEqual(directive.kind === "evade"
       ? { reason: directive.reason, ids: directive.threats.map((threat) => threat.id) } : directive,
       { reason: "outmatched", ids: [7] }, `${name}, hide answered: ${hideAnswered}`);
