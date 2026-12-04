@@ -30,6 +30,7 @@ import { scenarioTestContext } from "../scenario-test-context.ts";
 import { placeScenario, runsOurClientHost } from "../shared/placement.ts";
 import { sidewallCoordinates } from "./sidewall-fall-rescue.ts";
 import { plannedDropGazeCoordinates } from "./planned-drop-gaze.ts";
+import { stanceShooter } from "./stance-refused-in-reach.ts";
 
 // check-reads: tests/minecraft/scenarios/**/*.yaml, tests/minecraft/templates/**/*.yaml
 const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -50,6 +51,7 @@ const OWN_TEST = new Set([
   "raised-step-fall-rescue.ts", // raised-step-fall-rescue.test.ts owns this exclusive fixture's framed parser and lifecycle.
   "planned-drop-gaze.ts", // both physical YAMLs use the coordinate reader checked below.
   "supported-staging.ts", // supported-staging.test.ts checks the framed column, crystal and staircase.
+  "stance-refused-in-reach.ts", // the lane test below checks its summon coordinate.
   "craft-late-table.ts", // takes no coordinate: it finds its table and chest in reach (the stand-in has no crafting table).
   "craft-lifetime.ts", // a physical-only driver: it finds its table and chest in reach and parks the real native craft; its one coordinate (the start cell, craft-lifetime-reflex.ts) goes through arenaActionInput.
   "craft-lifetime-edges.ts", // a physical-only driver like craft-lifetime.ts, with no coordinate at all: its table is in reach and its zombie and kills are relative to the actor (@s).
@@ -381,6 +383,11 @@ test("the sidewall rescue shifts the native blast, wall, respawn and action into
   assert.ok(setup.some(command => command.endsWith("setblock 8 -60 1024 obsidian")));
   assert.ok(setup.some(command => command.endsWith("setblock 8 -59 1024 obsidian")));
   assert.ok(snapshot);
+});
+
+test("the refused-stance shooter is translated into its lane", async () => {
+  const scene = await loadScenario(path.join(MINECRAFT_DIR, "scenarios/combat/stance-refused-in-reach.yaml"));
+  assert.deepEqual(stanceShooter({ scenario: scene, arena: SIDEWAYS }), [65.5, -61, 1536.5]);
 });
 
 test("only the short roofed dive is handed to its framed witness test", () => {
