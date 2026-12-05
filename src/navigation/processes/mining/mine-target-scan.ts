@@ -9,13 +9,27 @@ import type { BlockPosition } from "../../index.js";
 import { workingCells } from "./mine-target-goal.js";
 import { standsOnBlock } from "./target-safety.js";
 import { scanTargets, WEIGHED_SCAN_LIMIT } from "./target-weighing.js";
-import type { MineBlockTarget, MineRequest, MineScan } from "./mine-process.js";
+import type { MineBlockTarget, MineRequest, MineTarget } from "./mine-process.js";
+import { liveBlockReader } from "../../mineflayer/world.js";
+import type { WorldView } from "../../world/world.js";
+import { sealedGroup, type Seal } from "./sealed-group.js";
 
 /**
  * How many locations the composite goal may hold, matching Baritone's
  * `maxOreLocationsToConsider`.
  */
 export const MAX_MINE_TARGETS = 64;
+
+/** Loaded matches, admitted targets and rejection evidence from one optionally weighed scan. */
+export interface MineScan {
+  readonly targets: readonly MineTarget[];
+  readonly candidates: readonly MineBlockTarget[];
+  readonly passedOver: readonly MineBlockTarget[];
+  /** Count each rejected matching block by the reason it was rejected for. */
+  readonly rejections: ReadonlyMap<string, number>;
+  readonly underWaterRejections: number;
+  readonly sealed: readonly Seal[];
+}
 
 interface MineBlacklist {
   readonly blockCells: ReadonlySet<string>;
@@ -29,6 +43,22 @@ interface AdmittedBlocks {
   readonly blocks: MineBlockTarget[];
   readonly rejections: Map<string, number>;
   underWaterRejections: number;
+  readonly world: WorldView;
+  readonly sealCache: Map<string, Seal | null>;
+  readonly sealed: Set<Seal>;
+}
+
+/** Keep one seal per group while counting each rejected target in the scan's refusal evidence. */
+function rejectSealedGroup(bot: Bot, request: MineRequest, position: BlockPosition, scan: AdmittedBlocks): boolean {
+  if (request.exactTarget) return false;
+  const seal = sealedGroup(bot, request.movements, scan.world, position, request.matches, scan.sealCache);
+  if (seal === null) return false;
+  const names = [...new Set(seal.blocks.map((block) => block.name))].join(", ");
+  const tool = seal.toolClass === null ? "" : `, which no carried tool can harvest (needs a ${seal.toolClass})`;
+  const reason = `walled in by ${names}${tool}`;
+  scan.rejections.set(reason, (scan.rejections.get(reason) ?? 0) + 1);
+  scan.sealed.add(seal);
+  return true;
 }
 
 /** Apply the same live permission and stance safety to asked and additional cells. */
@@ -43,6 +73,7 @@ function admitMineTarget(bot: Bot, request: MineRequest, blacklist: MineBlacklis
     if (decision.underWater) scan.underWaterRejections += 1;
     return;
   }
+  if (rejectSealedGroup(bot, request, position, scan)) return;
   // Dependency is temporary: a safe-bank refresh makes these stances available again (2026-11-15).
   const excludedStances = new Set(blacklist.blockStances.get(key));
   for (const stance of decision.drained?.wetStances ?? []) excludedStances.add(cellKey(stance));
@@ -77,7 +108,8 @@ export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineB
         stateIds: request.matchingStateIds,
         limit: targetCost ? WEIGHED_SCAN_LIMIT : 256,
       });
-  const admitted: AdmittedBlocks = { blocks: [], rejections: new Map(), underWaterRejections: 0 };
+  const admitted: AdmittedBlocks = { blocks: [], rejections: new Map(), underWaterRejections: 0,
+    world: { blockAt: liveBlockReader(bot), revision: 0, subscribe: () => () => {} }, sealCache: new Map(), sealed: new Set() };
   for (const position of positions) {
     admitMineTarget(bot, request, blacklist, position, admitted);
     if (!targetCost && admitted.blocks.length === MAX_MINE_TARGETS) break;
@@ -103,5 +135,5 @@ export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineB
     .map((entity) => ({ position: entity.position.floored(), kind: "drop" as const, entityId: entity.id }));
 
   return { ...scanTargets(admitted.blocks, drops, feet, targetCost, MAX_MINE_TARGETS),
-    rejections: admitted.rejections, underWaterRejections: admitted.underWaterRejections };
+    rejections: admitted.rejections, underWaterRejections: admitted.underWaterRejections, sealed: [...admitted.sealed] };
 }

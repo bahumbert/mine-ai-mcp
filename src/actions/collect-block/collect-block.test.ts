@@ -601,7 +601,7 @@ function scanCollection(harness: FakeHarness, request: Parameters<MineRun>[1], p
   request.targetCost?.beginScan();
   const blocks = positions.map((position) => ({ kind: "block" as const, position, routeMayBreak: true, excludedStances: new Set<string>() }));
   const cost = request.targetCost?.enabled?.() === false ? undefined : request.targetCost;
-  const scan = { ...scanTargets(blocks, [], harness.bot.entity.position, cost, 64), rejections: new Map<string, number>(), underWaterRejections: 0 };
+  const scan = { ...scanTargets(blocks, [], harness.bot.entity.position, cost, 64), rejections: new Map<string, number>(), underWaterRejections: 0, sealed: [] };
   request.onScan?.(scan);
   return scan;
 }

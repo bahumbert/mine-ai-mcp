@@ -30,7 +30,8 @@ import { MineTargeting } from "./mine-targeting.js";
 import { castStance, isDropTarget, targetIdentity, targetInSight, waterStance, workingCells } from "./mine-target-goal.js";
 import { mineStopAfterScan, settledMineResult } from "./mine-result.js";
 
-export { MAX_MINE_TARGETS } from "./mine-target-scan.js";
+import type { MineScan } from "./mine-target-scan.js";
+export { MAX_MINE_TARGETS, type MineScan } from "./mine-target-scan.js";
 
 /** A loaded Mineflayer block, which is what `matches` is asked about. */
 export type MinecraftBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
@@ -182,23 +183,6 @@ export type MineResult = {
   readonly passedOver?: number;
   readonly passedOverNearest?: PassedOverNearest | null;
 };
-
-/**
- * Matching blocks and collectable items within range, optionally weighed by the caller.
- *
- * Baritone's `prune` drops duplicates, blacklisted cells, cells that no longer
- * match, and anything implausible to break, then sorts by distance and caps the
- * list. The raw scan is already nearest-first, so only candidates retained for
- * the composite goal need to become Mineflayer's richer block objects.
- */
-export interface MineScan {
-  readonly targets: readonly MineTarget[];
-  readonly candidates: readonly MineBlockTarget[];
-  readonly passedOver: readonly MineBlockTarget[];
-  /** How many loaded matching blocks were rejected, by the reason each was rejected for. */
-  readonly rejections: ReadonlyMap<string, number>;
-  readonly underWaterRejections: number;
-}
 
 /**
  * Close every lava cell touching the target with a carried block, from where

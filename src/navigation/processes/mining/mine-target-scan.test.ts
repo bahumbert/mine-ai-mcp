@@ -8,6 +8,7 @@ import { createMovementPolicy } from "../../movements/policy.js";
 import type { MineRequest } from "./mine-process.js";
 import { scanMineTargets } from "./mine-target-scan.js";
 import { WORKING_OFFSETS } from "./drowned-target.js";
+import { createMovements } from "../../runtime.js";
 
 const asked = new Vec3(2, 64, 0);
 const extra = new Vec3(4, 64, 0);
@@ -127,4 +128,56 @@ test("an admitted readable extra survives weighing when the asked cost is unread
     assert.deepEqual(scan.candidates.map((target) => target.position), [asked, extra]);
     assert.deepEqual(scan.passedOver.map((target) => target.position), askedCost === null ? [] : [asked]);
   }
+});
+
+/** One gravel target enclosed on all six faces, with no tool to open stone. */
+function sealedScanScene(wall = "stone") {
+  const center = new Vec3(2, 64, 0);
+  const cells: Record<string, string> = { "2,64,0": "gravel" };
+  for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+    cells[cellKey(center.offset(x!, y!, z!))] = wall;
+  }
+  const scene = scanScene(cells);
+  const request: MineRequest = {
+    ...scene.request, matches: (block) => block.name === "gravel",
+    matchingStateIds: new Set([scene.bot.registry.blocksByName.gravel!.defaultState!]),
+    movements: createMovements(scene.bot, { requireHarvestTool: true }),
+  };
+  return { ...scene, request, center };
+}
+
+test("a sealed group is rejected with tool words only when its seal needs a tool", () => {
+  for (const { wall, reason, toolClass } of [
+    { wall: "stone", reason: "walled in by stone, which no carried tool can harvest (needs a pickaxe)", toolClass: "pickaxe" },
+    { wall: "bedrock", reason: "walled in by bedrock", toolClass: null },
+  ]) {
+    const scene = sealedScanScene(wall);
+    const scan = scanMineTargets(scene.bot, scene.request, scene.blacklist);
+    assert.equal(scan.targets.length, 0);
+    assert.deepEqual([...scan.rejections], [[reason, 1]]);
+    assert.equal(scan.sealed.length, 1);
+    assert.equal(scan.sealed[0]?.toolClass, toolClass);
+  }
+});
+
+test("an exact target is never sealed", () => {
+  const scene = sealedScanScene();
+  const scan = scanMineTargets(scene.bot, { ...scene.request, exactTarget: scene.center }, scene.blacklist);
+  assert.deepEqual(scan.targets.map((target) => target.position), [scene.center]);
+  assert.deepEqual(scan.sealed, []);
+});
+
+test("a scan lists a connected seal once and refreshes it after a world change", () => {
+  const scene = sealedScanScene();
+  scene.world.setCell(scene.center.offset(1, 0, 0), "gravel");
+  for (const [x, y, z] of [[1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+    scene.world.setCell(scene.center.offset(1 + x!, y!, z!), "stone");
+  }
+  const scan = scanMineTargets(scene.bot, scene.request, scene.blacklist);
+  assert.equal(scan.sealed.length, 1);
+  assert.equal([...scan.rejections.values()].reduce((sum, count) => sum + count, 0), 2);
+  scene.world.setCell(scene.center.offset(-1, 0, 0), "air");
+  const opened = scanMineTargets(scene.bot, scene.request, scene.blacklist);
+  assert.equal(opened.targets.length, 2);
+  assert.deepEqual(opened.sealed, []);
 });

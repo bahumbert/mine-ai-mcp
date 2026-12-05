@@ -17,6 +17,8 @@ import { tagsOf } from "../../world/block-tags.js";
 import { findLoadedBlockPositions, isLiquid } from "../../world/index.js";
 import { situationReader } from "../../world/target-situation.js";
 import { holdsWater } from "../../navigation/world/deep-water.js";
+import { harvestToolsOf, toolClassOf } from "../../world/block-kind.js";
+export { harvestToolsOf, toolClassOf } from "../../world/block-kind.js";
 import { defineAction } from "../action.js";
 import { blockMatchesSelector } from "../collect-block/collection-facts.js";
 import {
@@ -101,20 +103,11 @@ function find(
   return { found };
 }
 
-/** The tool class a block is mined with, from its game-data material (`mineable/shovel`...); null when none helps. */
-export function toolClassOf(bot: Pick<Bot, "registry">, name: string): "pickaxe" | "shovel" | "axe" | "hoe" | null {
-  const material = bot.registry.blocksByName[name]?.material ?? "";
-  const tool = /mineable\/(pickaxe|shovel|axe|hoe)/u.exec(material)?.[1];
-  return (tool as "pickaxe" | "shovel" | "axe" | "hoe" | undefined) ?? null;
-}
-
 /** A block name's game data; null when Minecraft has no such block. */
 export function kindOf(bot: Pick<Bot, "registry">, name: string): BlockKind | null {
   const block = bot.registry.blocksByName[name];
   if (block === undefined) return null;
-  // Item ids follow the game's tier order (wooden, stone, golden, iron, diamond, netherite): the lowest is the cheapest.
-  const ids = Object.keys(block.harvestTools ?? {}).map(Number).sort((a, b) => a - b);
-  const harvest = ids.map((id) => bot.registry.items[id]?.name).filter((item): item is string => item !== undefined);
+  const harvest = harvestToolsOf(bot, name);
   const defaultState = prismarineBlock(bot.registry).fromStateId(block.defaultState, 0);
   const fullCube = observeMineflayerBlock(defaultState).geometry.fullCube;
   // Per name, on the default state: a waterlogged stair or slab placed in the world is a per-cell fact (`cellsAt`), not this one.
