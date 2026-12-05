@@ -202,11 +202,16 @@ function hostProbe(host: string, withRuntime: boolean): string {
     const navigationCalls = [];
     const navigationListeners = [];
     const completions = [];
+    const cancellation = new AbortController();
     const session = {
       env: {}, scenario: { name: "progress-host", params: {} }, username: "Actor",
-      signal: new AbortController().signal, start: Promise.resolve(), arranged: Promise.resolve(),
+      signal: cancellation.signal, start: Promise.resolve(), arranged: Promise.resolve(),
       log() {}, chat() {}, prepared() {}, progress(reason) { reasons.push(reason); },
-      finish(result) { completions.push(result); }
+      finish(result) {
+        completions.push(result);
+        // Mine Labs stops clients after measurement; node.ts stop aborts the session (run.ts:279,684; 2026-12-05).
+        queueMicrotask(() => cancellation.abort("scenario finished"));
+      }
     };
     const client = await import("mine-labs/client");
     mock.module("mine-labs/client", () => ({ ...client, runNodeClient: async run => run(session) }));
