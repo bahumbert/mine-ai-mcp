@@ -15,7 +15,7 @@ geometry:
   - fill: { block: cobweb, from: [6, -58, -6], to: [14, -54, 6] }
 client:
   command: bun
-  cwd: /home/bhumbert/mcp/mine-ai-mcp/.claude/worktrees/ga-t3/tests/minecraft
+  cwd: ../..
   args: [client-host.ts, drivers/single-action.ts]
 players:
   - name: Actor

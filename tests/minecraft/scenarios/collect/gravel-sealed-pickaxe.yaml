@@ -15,7 +15,7 @@ geometry:
   - fill: { block: gravel, from: [4, -62, -6], to: [14, -58, 6] }
 client:
   command: bun
-  cwd: /home/bhumbert/mcp/mine-ai-mcp/.claude/worktrees/ga-t3/tests/minecraft
+  cwd: ../..
   args: [client-host.ts, drivers/single-action.ts]
 players:
   - name: Actor
