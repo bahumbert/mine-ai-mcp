@@ -1,17 +1,12 @@
 // Actual directed YAML placement and scheduler arguments reach the native terminal producer.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createHash } from "node:crypto";
-import { EventEmitter, getEventListeners } from "node:events";
-import { watch } from "node:fs";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { getEventListeners } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { PassThrough } from "node:stream";
-import { loadScenario, MinecraftServer, type ClientAhead } from "mine-labs";
-import { runScenarioTrial } from "../../../node_modules/mine-labs/src/trial/run.ts";
+import { loadScenario } from "mine-labs";
 import { createTerminalEvidence } from "../../../node_modules/mine-labs/src/trial/terminal-evidence.ts";
-import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
-import { createFakeServer } from "../../../src/test-support/fake-bot/fake-server.ts";
+import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { laneOf } from "../arena/lanes.ts";
 import { settingsOf } from "../arena/settings.ts";
 import { shiftScenario } from "../arena/shift-scenario.ts";
@@ -21,19 +16,7 @@ import { placeScenario } from "./placement.ts";
 import { ServerPool } from "./pool.ts";
 import { Scheduler, type SubmissionEvent, type SubmissionHandle } from "./scheduler.ts";
 import type { TrialRunInput } from "./trial.ts";
-
-const digest = (text: string) => createHash("sha256").update(text).digest("hex");
-
-/** Construct the injected RCON boundary shared by isolated and overlapping trials. */
-function dispatchServer(clock: FakeClock, rate: number, worldDir: string, failureSince: () => string | undefined = () => undefined) {
-  const server = new MinecraftServer({ version: "1.21.4", host: "127.0.0.1", worldDir, gamePort: 0, rconPort: 0,
-    rconPassword: "x", worldType: "flat", structures: false, operators: [] }, "unused.jar", () => {}, { gamePort: 0, rconPort: 0, release() {} });
-  const serverClock = createFakeServer(clock, { ticksPerSecond: rate, startAge: 0 });
-  server.rcon = { command: async (command: string) => command === "time query gametime" ? `The time is ${serverClock.gameTime}` : "",
-    executeChecked: async () => "", playerOnline: async () => true, preparePlayerMetrics: async () => {},
-    playerDeaths: async () => 0, countPlayerItems: async () => 1, transportFailures: 0, failureSince } as unknown as NonNullable<typeof server.rcon>;
-  return { server, stop: () => serverClock.stop(), [Symbol.dispose]: () => serverClock.stop() };
-}
+import { acknowledge, createDispatchTrial, digest, dispatchServer, submissionCleanup, type DispatchSubmission, type DispatchTrial } from "./raised-step-dispatch-phases.ts";
 
 for (const rate of [20, 10]) test(`dispatch RCON reads the shared clock without creating ticks at ${rate} tps`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
@@ -48,33 +31,6 @@ for (const rate of [20, 10]) test(`dispatch RCON reads the shared clock without 
   await clock.advance(1_000);
   assert.equal(await read(), `The time is ${rate}`);
 });
-
-/** Cancel and join submissions before stopping their pool, preserving any earlier error. */
-function submissionCleanup(clock: FakeClock, pool: ServerPool, handles: SubmissionHandle[]): AsyncDisposable {
-  return { async [Symbol.asyncDispose]() {
-    await using _pool = { [Symbol.asyncDispose]: () => pool.stopAll() };
-    await using _drain = { async [Symbol.asyncDispose]() {
-      await clock.settle(Promise.all(handles.map(handle => handle.finished)), 70_000);
-    } };
-    for (const handle of handles) handle.cancel("test cleanup");
-  } };
-}
-
-function client(events: string[], onStart: () => void): ClientAhead {
-  const closed = Promise.withResolvers<void>();
-  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, signalCode: null });
-  let sink: Parameters<ClientAhead["takeOver"]>[0];
-  const send = (type: string, extra = {}) => sink({ stream: "stdout", line: JSON.stringify({ type, ...extra }) });
-  child.stdin.on("data", data => {
-    const command = JSON.parse(String(data));
-    if (command.type === "init") send("ready");
-    if (command.type === "arranged") send("prepared");
-    if (command.type === "start") { events.push("start"); onStart(); send("finish", { completion: { status: "succeeded" } }); }
-    if (command.type === "stop") { events.push("stop"); child.exitCode = 0; child.emit("exit", 0, null); child.stdin.end(); child.stdout.end(); child.stderr.end(); child.emit("close", 0, null); closed.resolve(); }
-  });
-  return { child: child as unknown as ClientAhead["child"], closed: closed.promise, spawnError: () => undefined,
-    recentOutput: () => [], takeOver(next) { sink = next; return 0; } };
-}
 
 for (const rate of [20, 10]) for (const mode of ["normal", "abort", "transport", "deadline", "observer"] as const) test(`directed ${rate} tps ${mode} reaches native terminal with own-server ownership`, async () => {
   const scenario = await loadScenario(`tests/minecraft/scenarios/bucket/raised-step-fall-rescue-${rate}.yaml`);
@@ -95,83 +51,58 @@ for (const rate of [20, 10]) for (const mode of ["normal", "abort", "transport",
     const factory = new FakeFactory(), config = loadScenarioServerConfig({ MINE_AI_SCENARIO_MAX_PLAYERS: "12" });
     const pool = new ServerPool(factory, config, () => {}), events: SubmissionEvent[] = [], phases: string[] = [];
     let entered = Promise.withResolvers<TrialRunInput>();
-    const requestSeen = Promise.withResolvers<void>();
-    void requestSeen.promise.catch(() => {});
     let startedAt = 0;
-    let requestText = "", finalText = "", ackText = "", observedSignal: AbortSignal | undefined, cancelSubmission = () => {};
-    let closed: Promise<void> | undefined, observerError: unknown;
-    const submissions: SubmissionHandle[] = [];
-    await using _submissions = submissionCleanup(clock, pool, submissions);
+    let observedSignal: AbortSignal | undefined, cancelSubmission = () => {};
+    const submissions: DispatchSubmission[] = [], trials: DispatchTrial[] = [];
+    let admission = Promise.withResolvers<DispatchTrial>();
+    await using _submissions = submissionCleanup(pool, submissions);
     let settlements = 0;
+    const retryQueued = Promise.withResolvers<void>();
     const scheduler = new Scheduler({
-      pool, config, now: clock.now, log: () => {},
+      pool, config, now: clock.now, log: line => { if (line.includes("back in the queue")) retryQueued.resolve(); },
       runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async () => {} },
       runTrial: async input => {
-        try {
           startedAt = clock.now();
           entered.resolve(input);
           observedSignal = input.signal; assert.equal(input.signal.aborted, false);
-          const artifacts = join(input.runDir, "artifacts"); await mkdir(artifacts, { recursive: true });
-          const worldDir = join(root, "world"); await mkdir(worldDir, { recursive: true });
           let transportFailure: string | undefined;
-          using rig = dispatchServer(clock, rate, worldDir, () => transportFailure);
-          const { server } = rig;
-          const ahead = client(phases, () => { if (mode === "abort") cancelSubmission(); if (mode === "transport") transportFailure = "disconnected"; });
-          closed = ahead.closed;
-          let reading: Promise<void> | undefined;
-          const watcher = watch(artifacts, (_event, name) => {
-            if (name !== "trial-terminal-request.json" || reading) return;
-            reading = (async () => {
-              requestText = await readFile(join(artifacts, mode === "observer" ? "missing-request" : name), "utf8"); const request = JSON.parse(requestText);
-              phases.push("cutoff");
-              requestSeen.resolve();
-              if (mode === "deadline") return;
-              if (input.signal.aborted) return;
-              ackText = JSON.stringify({ version: 1, token: request.token, runDir: resolve(input.runDir), scenario: request.scenario,
-                requestDigest: digest(requestText), lastAdmissibleFrame: 1, lastAdmissiblePacket: 1, lastAdmissibleEpoch: 0, cutoffDigest: digest("sealed") });
-              await writeFile(join(artifacts, "trial-terminal-ack.json.tmp"), ackText);
-              await rename(join(artifacts, "trial-terminal-ack.json.tmp"), join(artifacts, "trial-terminal-ack.json"));
-            })().catch(error => { observerError = error; cancelSubmission(); });
-          });
-          watcher.on("error", error => { observerError = error; cancelSubmission(); });
-          await using _watcher = { async [Symbol.asyncDispose]() {
-            try { watcher.close(); } finally { await reading; }
-          } };
-          let failed = false;
+          const trial = createDispatchTrial(clock, input, { rate, worldDir: join(root, "world"), events: phases, cancel: () => cancelSubmission(),
+            failureSince: () => transportFailure, cancelOnError: mode !== "transport",
+            onStart: () => { if (mode === "abort") cancelSubmission(); if (mode === "transport") transportFailure = "disconnected"; },
+            readRequest: file => readFile(mode === "observer" ? join(input.runDir, "artifacts", "missing-request") : file, "utf8"),
+            onRequest: async text => { if (mode !== "deadline" && !input.signal.aborted) trial.ackText = await acknowledge(input, text); } });
+          trials.push(trial); admission.resolve(trial);
+          // A transport retry is admitted by the next scheduler sample, with its own phases.
+          if (mode === "transport") void trial.phases.driveToCutoff().catch(() => cancelSubmission());
           try {
-            const result = await runScenarioTrial({ ...input, server, clientProvider: () => ahead, arrangeSettleMs: 0, settle: async () => {} });
+            const result = await trial.run();
             if (mode === "transport") assert.fail("known transport loss must reject acquisition");
             return result;
           } catch (error) {
-            failed = true;
             if (mode === "transport" && !input.signal.aborted) assert.match(String(error), /terminal acquisition unavailable/u);
             throw error;
           }
-          finally {
-            try { finalText = await readFile(join(artifacts, "trial-terminal.json"), "utf8"); }
-            catch (error) {
-              if (!failed) throw error;
-              if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("terminal final read failed", error);
-            }
-          }
-        } catch (error) { requestSeen.reject(error); throw error; }
       },
     });
-    using _transportSamples = { [Symbol.dispose]: mode === "transport" ? clock.onSlice("server", () => {
-      if (scheduler.queuedCount > 0 && scheduler.runningCount === 0) scheduler.onSample({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }, clock.now());
-    }) : () => {} };
     const handle = scheduler.submit({ entries: [{ name: scenario.name!, scenario, placement }], repeat: 1, maxLanes: null,
       lock: false, hold: false, outDir: root, emit: event => events.push(event) });
-    submissions.push(handle);
+    submissions.push({ handle, trials });
     void handle.finished.then(() => { settlements++; });
     cancelSubmission = () => handle.cancel(`control ${mode}`);
     scheduler.onSample({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }, 100_000);
-    const input = await clock.settle(entered.promise, 10_000);
+    const input = await entered.promise, trial = await admission.promise;
     assert.equal(input.arena, undefined); assert.equal(input.reuseServer, false);
     assert.equal(input.scenario.client.env.MINE_AI_RAISED_STEP_TERMINAL, "1");
     assert.equal(settingsOf(input.scenario, {}).settings.tickRate, rate);
+    await trial.phases.driveToCutoff();
+    if (mode === "transport") {
+      await retryQueued.promise;
+      scheduler.onSample({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }, clock.now());
+    }
+    if (mode === "normal" || mode === "deadline" || mode === "observer") {
+      try { await trial.request; } catch (error) { if (mode !== "observer") throw error; }
+    }
     if (mode === "deadline") {
-      await clock.settle(requestSeen.promise, 10_000);
       const bound = 10_000 * (20 / rate) * 2 + config.trialSlackMs;
       await clock.advance(startedAt + bound - clock.now() - 1, startedAt + bound - clock.now() - 1);
       assert.equal(input.signal.aborted, false);
@@ -179,10 +110,12 @@ for (const rate of [20, 10]) for (const mode of ["normal", "abort", "transport",
       assert.equal(input.signal.aborted, true);
       assert.equal(input.signal.reason, "wall-clock bound");
     }
-    const summary = await clock.settle(handle.finished, mode === "transport" ? 20_000 : 10_000);
+    const summary = await handle.finished;
+    const { requestText, finalText, ackText, observerError } = trials.at(-1)!;
     if (mode === "observer") assert.match(String(observerError), /ENOENT/u);
     else if (observerError !== undefined) throw observerError;
-    assert.ok(closed); await clock.settle(closed, 10_000);
+    assert.ok(trial.ahead); await trial.ahead.closed;
+    assert.equal(clock.now(), mode === "deadline" ? startedAt + 10_000 * (20 / rate) * 2 + config.trialSlackMs : trials.at(-1)!.phases.boundary());
     assert.equal(summary.passed, mode === "normal" ? 1 : 0); assert.equal(factory.requests.length, mode === "transport" ? 2 : 1);
     assert.equal(phases.filter(phase => phase === "stop").length, mode === "transport" ? 2 : 1);
     const final = JSON.parse(finalText);
@@ -208,17 +141,22 @@ for (const rate of [20, 10]) for (const mode of ["normal", "abort", "transport",
     pool.reap(clock.now(), new Set());
     assert.equal(factory.created[0]?.stopped, true);
     entered = Promise.withResolvers<TrialRunInput>();
+    admission = Promise.withResolvers<DispatchTrial>();
+    const nextTrials = trials.length;
     const next = scheduler.submit({ entries: [{ name: scenario.name!, scenario, placement }], repeat: 1, maxLanes: null,
       lock: false, hold: false, outDir: root, emit: event => events.push(event) });
-    submissions.push(next);
+    submissions.push({ handle: next, trials: [] });
     void next.finished.then(() => { settlements++; });
     cancelSubmission = () => next.cancel("next admission cleanup");
     scheduler.onSample({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }, clock.now());
-    const nextInput = await clock.settle(entered.promise, 10_000);
+    const nextInput = await entered.promise, nextTrial = await admission.promise;
+    submissions.at(-1)!.trials.push(nextTrial);
+    submissions[0]!.trials.splice(nextTrials);
     assert.notEqual(nextInput.server.id, input.server.id);
     next.cancel("next admission cleanup");
-    await clock.settle(next.finished, 10_000); await pool.stopAll();
-    if (mode !== "observer" && observerError !== undefined) throw observerError;
+    await nextTrial.phases.driveToCutoff();
+    await next.finished; await _submissions[Symbol.asyncDispose]();
+    if (mode !== "observer" && nextTrial.observerError !== undefined) throw nextTrial.observerError;
     const count = events.length; await clock.advance(180_001, 180_001);
     assert.equal(events.length, count); assert.equal(settlements, 2);
     assert.equal(clock.pendingTimers(), 0); assert.equal(clock.pendingGlobalTimers(), 0);
@@ -240,37 +178,21 @@ for (const rate of [20, 10]) for (const cross of [false, true]) test(`directed $
     const factory = new FakeFactory(), config = loadScenarioServerConfig({ MINE_AI_SCENARIO_MAX_PLAYERS: "12" });
     const pool = new ServerPool(factory, config, () => {});
     const handles: SubmissionHandle[] = [], events: SubmissionEvent[][] = [[], []];
-    await using _submissions = submissionCleanup(clock, pool, handles);
-    const requests = [Promise.withResolvers<string>(), Promise.withResolvers<string>()];
-    for (const request of requests) void request.promise.catch(() => {});
-    const inputs: TrialRunInput[] = [], clients: ClientAhead[] = [], phases: string[][] = [[], []], failures: unknown[] = [];
+    const submissions: DispatchSubmission[] = [], admissions = [Promise.withResolvers<DispatchTrial>(), Promise.withResolvers<DispatchTrial>()];
+    await using _submissions = submissionCleanup(pool, submissions);
+    const inputs: TrialRunInput[] = [], trials: DispatchTrial[] = [], phases: string[][] = [[], []], failures: unknown[] = [];
     let settlements = 0;
     const scheduler = new Scheduler({
       pool, config, now: clock.now, log: () => {},
       runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async () => {} },
       runTrial: async input => {
         const index = inputs.push(input) - 1;
+        const trial = createDispatchTrial(clock, input, { rate, worldDir: join(root, `world-${index}`), events: phases[index]!,
+          cancel: () => handles[index]?.cancel("terminal refusal") });
+        trials[index] = trial; submissions[index]!.trials.push(trial); admissions[index]!.resolve(trial);
         try {
-          const artifacts = join(input.runDir, "artifacts");
-          await mkdir(artifacts, { recursive: true });
-          using rig = dispatchServer(clock, rate, join(root, `world-${index}`));
-          const { server } = rig;
-          const ahead = client(phases[index]!, () => {});
-          clients[index] = ahead;
-          let reading: Promise<void> | undefined;
-          const watcher = watch(artifacts, (_event, name) => {
-            if (name !== "trial-terminal-request.json" || reading) return;
-            reading = readFile(join(artifacts, name), "utf8").then(requests[index]!.resolve, error => {
-              requests[index]!.reject(error); handles[index]?.cancel("observer failure");
-            });
-          });
-          watcher.on("error", error => { requests[index]!.reject(error); handles[index]?.cancel("observer failure"); });
-          await using _watcher = { async [Symbol.asyncDispose]() {
-            try { watcher.close(); } finally { await reading; }
-          } };
-          return await runScenarioTrial({ ...input, server, clientProvider: () => ahead, arrangeSettleMs: 0, settle: async () => {} });
+          return await trial.run();
         } catch (error) {
-          requests[index]!.reject(error);
           failures[index] = error;
           handles[index]?.cancel("terminal refusal");
           throw error;
@@ -281,12 +203,16 @@ for (const rate of [20, 10]) for (const cross of [false, true]) test(`directed $
       const handle = scheduler.submit({ entries: [{ name: scenario.name!, scenario, placement }], repeat: 1, maxLanes: null,
         lock: false, hold: false, outDir: root, emit: event => events[index]!.push(event) });
       handles.push(handle);
+      submissions.push({ handle, trials: [] });
       void handle.finished.then(() => { settlements++; });
     }
     scheduler.onSample({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }, clock.now());
-    await clock.settle(requests[0]!.promise, 10_000);
+    const first = await admissions[0]!.promise;
+    await first.phases.driveToCutoff(); await first.request;
     scheduler.onSample({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }, clock.now());
-    const texts = await clock.settle(Promise.all(requests.map(request => request.promise)), 10_000);
+    const second = await admissions[1]!.promise;
+    await second.phases.driveToCutoff();
+    const texts = await Promise.all(trials.map(trial => trial.request));
     assert.equal(inputs.length, 2);
     assert.notEqual(inputs[0]!.server.id, inputs[1]!.server.id);
     assert.notEqual(inputs[0]!.runDir, inputs[1]!.runDir);
@@ -294,14 +220,11 @@ for (const rate of [20, 10]) for (const cross of [false, true]) test(`directed $
     assert.notEqual(parsed[0].token, parsed[1].token);
     for (let index = 0; index < 2; index++) {
       const source = cross ? 1 - index : index;
-      const request = parsed[source];
-      const ack = { version: 1, token: request.token, runDir: request.runDir, scenario: request.scenario,
-        requestDigest: digest(texts[source]!), lastAdmissibleFrame: 1, lastAdmissiblePacket: 1, lastAdmissibleEpoch: 0, cutoffDigest: digest("sealed") };
-      const file = join(inputs[index]!.runDir, "artifacts", "trial-terminal-ack.json");
-      await writeFile(`${file}.tmp`, JSON.stringify(ack));
-      await rename(`${file}.tmp`, file);
+      await acknowledge(inputs[index]!, texts[source]!);
     }
-    const summaries = await clock.settle(Promise.all(handles.map(handle => handle.finished)), 10_000);
+    const boundary = clock.now();
+    const summaries = await Promise.all(handles.map(handle => handle.finished));
+    assert.equal(clock.now(), boundary);
     for (let index = 0; index < 2; index++) {
       const input = inputs[index]!, request = parsed[index];
       const final = JSON.parse(await readFile(join(input.runDir, "artifacts", "trial-terminal.json"), "utf8"));
@@ -310,7 +233,7 @@ for (const rate of [20, 10]) for (const cross of [false, true]) test(`directed $
       assert.equal(summaries[index]!.passed, cross ? 0 : 1);
       assert.equal(events[index]!.filter(event => event.type === "result").length, 1);
       assert.equal(phases[index]!.filter(phase => phase === "stop").length, 1);
-      await clock.settle(clients[index]!.closed, 10_000);
+      await trials[index]!.ahead!.closed;
       assert.equal(getEventListeners(input.signal, "abort").length, 0);
       if (cross) assert.match(String(failures[index]), /terminal ack mismatches/u);
       else {
@@ -321,7 +244,7 @@ for (const rate of [20, 10]) for (const cross of [false, true]) test(`directed $
         assert.equal(ack.requestDigest, digest(texts[index]!)); assert.equal(final.requestDigest, ack.requestDigest); assert.deepEqual(final.ack, ack);
       }
     }
-    pool.reap(clock.now(), new Set()); await pool.stopAll();
+    pool.reap(clock.now(), new Set()); await _submissions[Symbol.asyncDispose]();
     assert.equal(factory.created.length, 2);
     assert.ok(factory.created.every(server => server.stopped));
     const count = events.flat().length; await clock.advance(180_001, 180_001);
