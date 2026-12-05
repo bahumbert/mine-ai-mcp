@@ -44,6 +44,8 @@ export interface EvadeThreatEnd {
 }
 export type EvadeResponseResult = EncounterEvidence & {
   readonly response: "evade";
+  /** Footing recoveries inside this attempt; absent in legacy receipts and seated responses. */
+  readonly knocks?: number;
   readonly elapsedMs: number;
   /** Server ticks the on-foot evade spent (its budget is 300); null before any world age was heard and for the seated evade. */
   readonly elapsedTicks: number | null;

@@ -59,6 +59,7 @@ import { attachDragonReflex } from "../survival/reflexes/dragon.js";
 import { attachFireReflex } from "../survival/reflexes/fire.js";
 import { attachFootingReflex } from "../survival/reflexes/footing.js";
 import { guardFooting } from "../survival/weapons/footing-guard.js";
+import { createFootingClaim } from "../survival/control/combat/context.js";
 import { attachHostileReflex } from "../survival/reflexes/hostile.js";
 import { routeAroundHostiles } from "../survival/reflexes/hostile-routing.js";
 import { attachHungerReflex } from "../survival/reflexes/hunger.js";
@@ -452,12 +453,9 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   const frontier = resources.use(attachSessionFrontier(bot, botData));
   const perception = resources.use(new CombatPerception(bot));
   const footingRecovery = resources.use(new FootingRecovery(bot, navigation.world));
+  const footingClaim = createFootingClaim();
   const combat = resources.adopt((options.createCombatController ?? createCombatController)(
-    bot,
-    navigation,
-    perception,
-    footingRecovery,
-    reflexes,
+    bot, navigation, perception, footingRecovery, reflexes,
   ), (owned) => owned.releasePolicyObservation?.());
   const survival = resources.use(new SurvivalObserver(bot, runner, reflexes, combat));
   const incidents = resources.adopt(
@@ -576,10 +574,10 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   resources.use(attachIdleWaterControl(bot, navigation, runner));
   resources.use(attachFireReflex(bot, reflexes, navigation.world, footingRecovery));
   resources.use(attachFootingReflex(reflexes, combat, footingRecovery, navigation.releaseForTakeover,
-    { maintain: () => guardFooting(bot, combat.policy.combat), release: () => bot.deactivateItem() }));
+    { maintain: () => guardFooting(bot, combat.policy.combat), release: () => bot.deactivateItem() }, () => footingClaim.owned()));
   resources.use(attachDragonReflex(bot, reflexes, combat));
   resources.use(attachEndermanGazeControl(bot, () => combat.activeEngagement()));
-  const hostiles = resources.use(attachHostileReflex(bot, reflexes, navigation, combat, perception));
+  const hostiles = resources.use(attachHostileReflex(bot, reflexes, navigation, combat, perception, { footingRecovery, footingClaim }));
   // The one place that holds both the navigation runtime and combat's live view of who is a threat, so the one place that
   // can join them: prices and vetoes (`hostile-routing.ts`).
   routeAroundHostiles(bot, navigation, hostiles, combat, options.stepFieldProvider);

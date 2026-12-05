@@ -95,9 +95,10 @@ function hostileFailureTemporal(outcome: HostileSettlement | ShieldPrepared) {
 
 /** Keep response permissions live while sharing perception and the driver's retained answers. */
 function hostileResponseContext(bot: Bot, driver: ReflexDriver, controller: CombatController,
-  perception: CombatPerception): ResponseContext {
+  perception: CombatPerception, footing?: Pick<ResponseContext, "footingRecovery" | "footingClaim">): ResponseContext {
   const policy = controller.policy;
   return {
+    ...footing,
     perception,
     resolvedIds: perception.resolvedIds,
     attackerIds: perception.attackerIds,
@@ -125,12 +126,13 @@ export function attachHostileReflex(
   navigation: NavigationRuntime,
   controller: CombatController,
   perception: CombatPerception,
+  footing?: Required<Pick<ResponseContext, "footingRecovery" | "footingClaim">>,
 ): HostileReflex {
   const policy = controller.policy;
   const encounterThreats = new Set<number>();
   let closing: Promise<void> | null = null;
 
-  const context = hostileResponseContext(bot, driver, controller, perception);
+  const context = hostileResponseContext(bot, driver, controller, perception, footing);
 
   const transition = (pending: Promise<void>) => {
     void pending.catch((cause) => policy.constrain(messageOf(cause)));

@@ -13,6 +13,7 @@ import { equipCombatLoadout, permittedMeleeLoadout, readCombatItems } from "../w
 import { combatItemsForTarget } from "../weapons/melee.js";
 import { guardRetreatProjectiles, RETREAT_PROJECTILE_ALLOWANCE, retreatGuardLimit } from "../weapons/projectile-guard.js";
 import { defendWhileRetreating } from "../weapons/retreat-melee.js";
+import { guardFooting } from "../weapons/footing-guard.js";
 import { evadeExhaustion } from "./evade-detail.js";
 import { EvadeClock, evadeBudgetTicks } from "./evade-clock.js";
 import { EvadeObservation } from "./evade-observation.js";
@@ -30,9 +31,55 @@ interface Flight {
   /** The caller's signal or the clock's: every awaited phase (loadout, cover wait, guard) stops on it. */
   readonly phase: AbortSignal;
   projectileGuards: number;
+  knocks: number;
 }
 
 const NAVIGATION_TIMEOUT = "Emergency evade stopped without settled safe separation: navigation timeout";
+
+/** Legacy isolated callers own nothing unless both runtime services are present. */
+function needsFooting({ context }: Flight): boolean {
+  return !!context.footingClaim && !!context.footingRecovery?.needed && !context.footingRecovery.active;
+}
+
+/** Keep the claim continuously across an effect's stop, settlement, recovery and shield release. */
+async function ownedPhase<T>(flight: Flight, effect: () => Promise<T>): Promise<{
+  value: T; recovered: boolean; failure: string | null;
+}> {
+  const { context } = flight;
+  const claim = context.footingRecovery ? context.footingClaim : undefined;
+  claim?.enter();
+  try {
+    const value = await effect();
+    if (!needsFooting(flight)) return { value, recovered: false, failure: null };
+    const failure = await recoverOwnedFooting(flight);
+    return { value, recovered: failure === null, failure };
+  } finally {
+    claim?.leave();
+  }
+}
+
+/** Abort and the original budget take precedence over a recovery or shield-release failure. */
+async function recoverOwnedFooting(flight: Flight): Promise<string | null> {
+  const { bot, context, signal, phase } = flight;
+  signal.throwIfAborted();
+  if (bot.health <= 0) throw new Error("The bot died during the evade.");
+  phase.throwIfAborted();
+  flight.knocks++;
+  try {
+    let outcome;
+    try { outcome = await context.footingRecovery!.recover(phase, () => guardFooting(bot, context.policy)); }
+    finally { bot.clearControlStates(); bot.deactivateItem(); }
+    signal.throwIfAborted();
+    if (bot.health <= 0) throw new Error("The bot died during the evade.");
+    phase.throwIfAborted();
+    return outcome === "failed" ? "footing recovery failed: no supported landing was observed" : null;
+  } catch (cause) {
+    signal.throwIfAborted();
+    if (bot.health <= 0) throw cause;
+    phase.throwIfAborted();
+    return `footing recovery failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+  }
+}
 
 /** A route stop must finish on supported, passable feet before handing the body back. */
 function bodySettled({ bot, navigation }: Flight, completed = false): boolean {
@@ -67,8 +114,10 @@ async function navigateEvade(flight: Flight): Promise<{ route: Route; reached: b
   const { bot, navigation, context, observed, clock, signal } = flight;
   const incoming = new AbortController();
   const reached = new AbortController();
+  const footing = new AbortController();
   const observeStop = () => {
     if (signal.aborted) return;
+    if (needsFooting(flight)) footing.abort("external impulse requires footing recovery");
     if (separated(flight)) reached.abort("Threats can no longer reach the bot.");
     if (context.policy.shield && !escapeRequired(flight) && !retreatGuardLimit(bot, context.policy)
       && incomingShieldProjectiles(bot, RETREAT_PROJECTILE_ALLOWANCE).length > 0)
@@ -77,14 +126,14 @@ async function navigateEvade(flight: Flight): Promise<{ route: Route; reached: b
   bot.on("physicsTick", observeStop);
   try {
     observeStop();
-    const route: Route = incoming.signal.aborted && bot.entity.onGround
-      ? { status: "stopped", reason: String(incoming.signal.reason), elapsedMs: 0 }
+    const route: Route = footing.signal.aborted || incoming.signal.aborted && bot.entity.onGround
+      ? { status: "stopped", reason: String(footing.signal.reason ?? incoming.signal.reason), elapsedMs: 0 }
       : await navigation.navigate({
         // Supported routes cannot depend on momentum that an incoming hit can reset (fortress replay, P4-29).
         movements: createMovements(bot, { allowParkour: false, allowDigging: context.policy.terrain.dig,
           scaffolding: context.policy.terrain.place }),
         goal: { resolve: (observation) => observed.goal.resolve(observation) },
-        signal, stopSignal: AbortSignal.any([incoming.signal, reached.signal, clock.signal]), timeoutMs: clock.remainingMs(),
+        signal, stopSignal: AbortSignal.any([footing.signal, incoming.signal, reached.signal, clock.signal]), timeoutMs: clock.remainingMs(),
         searchLimits: { primaryTimeoutMs: 500, failureTimeoutMs: 500, maximumRadius: 48 },
       });
     return { route, reached: reached.signal.aborted, incoming: incoming.signal.aborted };
@@ -98,6 +147,7 @@ async function waitInCover(flight: Flight): Promise<void> {
   const { bot, observed, clock, signal, phase } = flight;
   bot.clearControlStates();
   while (!phase.aborted && !separated(flight) && observed.canWaitInCover(observed.ends(), inFlight(flight))) {
+    if (needsFooting(flight)) return;
     try { await waitForPhysicsTicks(bot, 1, phase, { wallMs: clock.remainingMs() }); }
     catch (cause) {
       // The clock ending is the budget ending, not a failure; a caller's abort still throws.
@@ -106,7 +156,7 @@ async function waitInCover(flight: Flight): Promise<void> {
     }
     observed.observe();
   }
-  if (!clock.exhausted && !separated(flight)) observed.refreshGoal();
+  if (!needsFooting(flight) && !clock.exhausted && !separated(flight)) observed.refreshGoal();
 }
 
 /** Fuse clearance wins; otherwise every settled stop either guards or refuses incoming flight. */
@@ -126,7 +176,7 @@ async function settleIncoming(flight: Flight, completed = false): Promise<{ kind
 }
 
 /** Continue only within the original attempt, re-judging every settled stop and changed arrival. */
-async function followEvadeRoutes(flight: Flight): Promise<{ route: Route; guardStop: string | null }> {
+async function followEvadeRoutes(flight: Flight): Promise<{ route: Route; guardStop: string | null; footingFailed?: true }> {
   const { bot, observed, clock, signal } = flight;
   let retriedAt: string | null = null;
   let retryRefresh = -1;
@@ -134,8 +184,11 @@ async function followEvadeRoutes(flight: Flight): Promise<{ route: Route; guardS
   while (!clock.exhausted) {
     signal.throwIfAborted();
     const routeStart = bot.entity.position.floored();
-    const stopped = await navigateEvade(flight);
+    const phase = await ownedPhase(flight, () => navigateEvade(flight));
+    const stopped = phase.value;
     route = stopped.route;
+    if (phase.failure) return { route, guardStop: phase.failure, footingFailed: true };
+    if (phase.recovered) continue;
     observed.observe();
     if (separated(flight, route.status === "completed") || clock.exhausted || signal.aborted) break;
     const incoming = await settleIncoming(flight, route.status === "completed");
@@ -144,7 +197,9 @@ async function followEvadeRoutes(flight: Flight): Promise<{ route: Route; guardS
     if (stopped.reached) continue;
     if (route.status !== "completed") break;
     if (observed.canWaitInCover(observed.ends(), inFlight(flight)) && bodySettled(flight)) {
-      await waitInCover(flight);
+      const cover = await ownedPhase(flight, () => waitInCover(flight));
+      if (cover.failure) return { route, guardStop: cover.failure, footingFailed: true };
+      if (cover.recovered) continue;
       // Arrival certified the body before the hold, not after a displacement during it (P4-29 T6 review).
       route = { status: "stopped", reason: "Cover wait ended without settled safe separation", elapsedMs: route.elapsedMs };
       if (separated(flight) || clock.exhausted) break;
@@ -173,7 +228,7 @@ export async function evade(bot: Bot, navigation: NavigationRuntime,
     wall: { limitMs: clock.wallMs, measure: monotonicNow, startedAt: clock.startedAtMs },
     exhaustion: "Return observed separation or an exhausted escape; route changes and projectile guards cannot renew it." });
   const flight: Flight = { bot, navigation, context, observed, clock, signal, phase: AbortSignal.any([signal, clock.signal]),
-    projectileGuards: 0 };
+    projectileGuards: 0, knocks: 0 };
   let explosions = 0;
   const explosion = () => { explosions++; };
   const observe = () => { if (!signal.aborted) observed.observe(); };
@@ -183,7 +238,7 @@ export async function evade(bot: Bot, navigation: NavigationRuntime,
     const melee = defence?.evidence() ?? { attacks: 0, weaponsUsed: [], killedTargetIds: [] };
     return { ...encounterBaseline(bot, { ...request, threats: observed.threats() }, healthBefore),
       response: "evade" as const, ...melee, combatStyles: melee.attacks ? ["melee" as const] : [],
-      shieldRaisedSwings: 0, projectileGuards: flight.projectileGuards, explosions,
+      shieldRaisedSwings: 0, projectileGuards: flight.projectileGuards, explosions, knocks: flight.knocks,
       elapsedMs: monotonicNow() - observed.startedAtMs, elapsedTicks: clock.elapsedTicks(), startPosition: observed.startPosition,
       goalRefreshes: observed.goalRefreshes, ends: observed.ends() };
   };
@@ -196,10 +251,10 @@ export async function evade(bot: Bot, navigation: NavigationRuntime,
     signal.throwIfAborted();
     defence = defendWhileRetreating(bot, context, signal);
     observed.observe();
-    const { route, guardStop } = await followEvadeRoutes(flight);
+    const { route, guardStop, footingFailed } = await followEvadeRoutes(flight);
     observed.observe();
     const common = evidence();
-    if (separated(flight, route.status === "completed")) return { ...common, result: { kind: "separated" } };
+    if (!footingFailed && separated(flight, route.status === "completed")) return { ...common, result: { kind: "separated" } };
     const reason = guardStop ?? (clock.exhausted ? NAVIGATION_TIMEOUT : route.status === "stopped"
       ? `Emergency evade stopped without settled safe separation: ${route.reason}`
       : "Emergency evade completed without observing the requested separation");
