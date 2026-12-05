@@ -6,6 +6,7 @@ import { sameDimension } from "./bot-data-sql.ts";
 import { describeStance, type CombatStanceView, type StanceValue } from "./combat-stances.ts";
 import { cut } from "./prompt-budget.ts";
 import { distanceBetween } from "./skills/positions.ts";
+import { deathPlaces } from "./death-places.ts";
 
 /** The stance's configured fields, or null when the view has none (an older runtime). */
 type StanceConfigured = Readonly<Record<string, StanceValue>> | null | undefined;
@@ -109,6 +110,17 @@ function deathSegment(death: NonNullable<BotSnapshot["lastDeath"]>, dimension: s
   return `last death ${age} ago at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}${elsewhere}${cause}`;
 }
 
+/** The two nearest recent death places as one bounded prompt fact. */
+function deathPlacesSegment(snapshot: BotSnapshot): string | null {
+  const places = deathPlaces(snapshot).sort((a, b) => a.distance - b.distance).slice(0, 2);
+  if (places.length === 0) return null;
+  const descriptions = places.map(({ at, count, causes, newestTicksAgo, distance }) => {
+    const age = newestTicksAgo === null ? "age unknown" : `newest ${decimal(newestTicksAgo / 1200)} game min ago`;
+    return `${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)} (${count} deaths, ${age}${causes.length ? `: ${causes.map((cause) => JSON.stringify(cause)).join(" / ")}` : ""}, ${Math.round(distance)} blocks away)`;
+  });
+  return promptFact(`places you died lately: ${descriptions.join(", ")}`, 240);
+}
+
 /** The carried food that cooks into something, with what each piece cooks into; null when none is carried. */
 function rawFoodSegment(foods: BotSnapshot["foods"]): string | null {
   const { shown, more } = cookableFoods(foods, 1);
@@ -135,5 +147,7 @@ export function conditionLine(snapshot: BotSnapshot, places: readonly KnownPlace
     segments.push(`respawn: ${kind} ${snapshot.respawn.distance === null ? "in another dimension" : `${Math.round(snapshot.respawn.distance)} blocks away`}`);
   }
   if (snapshot.lastDeath != null) segments.push(deathSegment(snapshot.lastDeath, snapshot.dimension));
+  const deaths = deathPlacesSegment(snapshot);
+  if (deaths !== null) segments.push(deaths);
   return `- Condition: ${segments.join("; ")}.`;
 }

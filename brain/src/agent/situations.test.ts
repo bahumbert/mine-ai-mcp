@@ -44,7 +44,7 @@ function held<T>() {
   return { promise, release, started, read: () => { start(); return promise; } };
 }
 
-const death: LastDeath = { dimension: "overworld", position: { x: 10.7, y: 64, z: -3.2 }, observedAt: "death-1", minutesAgo: 1, cause: "Zombie" };
+const death: LastDeath = { dimension: "overworld", position: { x: 10.7, y: 64, z: -3.2 }, observedAt: "death-1", minutesAgo: 1, cause: "Zombie", worldTicksAgo: null, carried: null };
 
 for (const [random, point] of [[0, 12_000], [0.9999, 13_188]] as const) {
   test(`the dusk point is drawn between 12000 and 13188: ${point}`, async () => {

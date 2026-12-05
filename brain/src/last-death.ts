@@ -11,6 +11,8 @@ export interface LastDeath {
   readonly minutesAgo: number;
   /** Null: no combat death message. */
   readonly cause: string | null;
+  readonly worldTicksAgo: number | null;
+  readonly carried: readonly { item: string; count: number }[] | null;
 }
 
 /** `view_status`'s `lastDeath` (`src/actions/view-status/view-status.ts:75-80`). */
@@ -19,6 +21,8 @@ const rawDeathSchema = z.object({
   position: z.object({ x: z.number(), y: z.number(), z: z.number() }),
   observedAt: z.string(),
   cause: z.string().nullable(),
+  worldTicksAgo: z.number().nullable().optional(),
+  carried: z.array(z.object({ item: z.string(), count: z.number() })).optional(),
 });
 
 /**
@@ -31,6 +35,11 @@ export function parseLastDeath(raw: unknown, situationObservedAt: string | undef
   const diedAt = Date.parse(parsed.data.observedAt);
   const seenAt = situationObservedAt === undefined ? diedAt : Date.parse(situationObservedAt);
   if (Number.isNaN(diedAt) || Number.isNaN(seenAt)) return null;
-  const { dimension, position, observedAt, cause } = parsed.data;
-  return { dimension, position, observedAt, minutesAgo: Math.max(0, Math.floor((seenAt - diedAt) / 60_000)), cause };
+  const { dimension, position, observedAt, cause, worldTicksAgo, carried } = parsed.data;
+  return { dimension, position, observedAt, minutesAgo: Math.max(0, Math.floor((seenAt - diedAt) / 60_000)), cause, worldTicksAgo: worldTicksAgo ?? null, carried: carried ?? null };
+}
+
+/** Parse each history row independently so one malformed death does not hide the rest. */
+export function parseRecentDeaths(raw: unknown, observedAt: string | undefined): LastDeath[] {
+  return Array.isArray(raw) ? raw.flatMap((entry) => { const death = parseLastDeath(entry, observedAt); return death === null ? [] : [death]; }) : [];
 }

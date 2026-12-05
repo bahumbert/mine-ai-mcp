@@ -1,6 +1,6 @@
 // The BotSnapshot of one `view_status` reply: the facts of this moment every skill reads (`McpBotRuntime.status()`).
 import type { z } from "zod";
-import { parseLastDeath } from "./last-death.ts";
+import { parseLastDeath, parseRecentDeaths } from "./last-death.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import type { viewStatusSchema } from "./status-schema.ts";
 
@@ -110,6 +110,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     ...(situation.navigation?.coverExit === undefined ? {} : { coverExit: situation.navigation.coverExit }),
     ...(situation.tools === undefined ? {} : { gear: situation.tools }),
     ...(situation.lastDeath === undefined ? {} : { lastDeath: parseLastDeath(situation.lastDeath, situation.observedAt) }),
+    ...(situation.recentDeaths === undefined ? {} : { recentDeaths: parseRecentDeaths(situation.recentDeaths, situation.observedAt) }),
     policy: data.survivalPolicy === undefined
       ? null
       : {

@@ -31,7 +31,7 @@ const respawnInfo: SituationInfo = { kind: "respawn", cause: "You died 1 min ago
 const lowHealthInfo: SituationInfo = { kind: "low_health", cause: "Your health fell to 6/20", raisedAt: 0, health: 6 };
 const order = (text: string, requester: string | null = null): Objective => ({ text, requester, purpose: null });
 const house = (name: string, x: number): KnownPlace => ({ name, detail: "", own: true, house: { size: "small", style: "medieval", door: { x, y: 64, z: 0 }, facing: "north", materials: {} } });
-const death = (facts: Partial<LastDeath> = {}): LastDeath => ({ dimension: "overworld", position: { x: 10, y: 64, z: -4 }, observedAt: "2026-11-16T10:00:00Z", minutesAgo: 1, cause: "Anselm was slain by Zombie", ...facts });
+const death = (facts: Partial<LastDeath> = {}): LastDeath => ({ dimension: "overworld", position: { x: 10, y: 64, z: -4 }, observedAt: "2026-11-16T10:00:00Z", minutesAgo: 1, cause: "Anselm was slain by Zombie", worldTicksAgo: null, carried: null, ...facts });
 const bed = [{ name: "white_bed", count: 1, families: ["bed"] }];
 const bedRespawn = { kind: "bed" as const, position: { x: 3, y: 64, z: 0 }, distance: 3 };
 

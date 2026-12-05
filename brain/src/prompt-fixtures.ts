@@ -221,7 +221,8 @@ function crowdedSnapshotAndAreas() {
     light: { sky: 0, block: 0, openSkyAbove: 85 },
     gear: { tools: Array.from({ length: 12 }, (_, index) => ({ class: `class_${index}`, item: item(index) })), armour: [] },
     respawn: { kind: "world_spawn", position: { x: 912, y: 64, z: 0 }, distance: 912 },
-    lastDeath: { dimension: "the_nether", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 12, cause: filler(120, "death") },
+    lastDeath: { dimension: "the_nether", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 12, cause: filler(120, "death"), worldTicksAgo: null, carried: null },
+    recentDeaths: [0, 0, 40, 40].map((x, index) => ({ dimension: "overworld", position: { x, y: 64, z: 0 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, worldTicksAgo: 1000 + index, carried: null, cause: filler(60, `death${index}`) })),
   };
   return { snapshot, areas: Array.from({ length: 30 }, (_, index) => area(index + 1, 30 + index * 50)), places: manyPlaces() };
 }
@@ -237,7 +238,7 @@ export function situationWorst(combatStance?: CombatStanceView): NonNullable<Wor
   const home: KnownPlace = { name: filler(40, "home"), detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 400, y: 64, z: 0 }, facing: "north", materials: {} } };
   // The longest gear of spec D5: melee, bow and shield ids of 30 characters; exposure 1 gives the longest risk suffix (100%).
   const item30 = (index: number) => `long_gear_item_${index}`.padEnd(30, "x");
-  const snapshot: BotSnapshot = { ...crowdedSnapshotAndAreas().snapshot, lastDeath: { dimension: "overworld", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, cause: filler(120, "death") }, combat: { melee: item30(0), bow: item30(1), arrows: 128, shield: item30(2), exposure: 1 } };
+  const snapshot: BotSnapshot = { ...crowdedSnapshotAndAreas().snapshot, lastDeath: { dimension: "overworld", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, cause: filler(120, "death"), worldTicksAgo: null, carried: null }, combat: { melee: item30(0), bow: item30(1), arrows: 128, shield: item30(2), exposure: 1 } };
   const info: SituationInfo = { kind: "respawn", cause: "It is night (day comes in 7.9 min). You died 1 min ago at -645 53 -27 (Zombie) and respawned at 912 64 0", raisedAt: 0 };
   const view = situationView({
     info, snapshot, places: [home], objective: order, pushed: false, skills: SKILL_NAMES, boldness: "bold", ordinary: order,

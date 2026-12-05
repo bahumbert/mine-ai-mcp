@@ -6,6 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { sameDimensionSql } from "./bot-data-sql.ts";
+import { conditionLine } from "./condition.ts";
 import { McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
 import { viewCraftingRequirementsResultSchema } from "../../src/actions/view-crafting-requirements/contract.js";
 import { botDataQueryResultSchema } from "../../src/actions/query-bot-data/contract.js";
@@ -682,10 +683,18 @@ test("status carries the dimension view_status names; a runtime that names none 
 test("status carries view_status's lastDeath with its age; null stays null; a runtime that sends none leaves it unset (plan 2026-11-07-p4-02c T2)", async () => {
   const lastDeath = { dimension: "overworld", position: { x: 1, y: 70, z: -2 }, observedAt: "2026-11-07T10:00:00.000Z", cause: "Zombie" };
   const died = await McpBotRuntime.over(statusClient({ observedAt: "2026-11-07T10:07:30.000Z", lastDeath })).status();
-  assert.deepEqual(died.lastDeath, { ...lastDeath, minutesAgo: 7 });
+  assert.deepEqual(died.lastDeath, { ...lastDeath, minutesAgo: 7, worldTicksAgo: null, carried: null });
   assert.equal((await McpBotRuntime.over(statusClient({ lastDeath: null })).status()).lastDeath, null);
   const older = await McpBotRuntime.over(statusClient({})).status();
   assert.equal("lastDeath" in older, false, "no key: the death watch stays off");
+});
+
+test("view_status death history reaches the condition line with tick ages and carried items", async () => {
+  const death = { dimension: "minecraft:overworld", position: { x: 977, y: 87, z: -8 }, observedAt: "2026-11-07T10:00:00.000Z", cause: "fell", worldTicksAgo: 200, carried: [{ item: "stone", count: 3 }] };
+  const snapshot = await McpBotRuntime.over(statusClient({ position: death.position, observedAt: "2026-11-07T10:03:00.000Z", lastDeath: death, recentDeaths: [death, { bad: true }] })).status();
+  assert.deepEqual(snapshot.recentDeaths?.[0]?.carried, death.carried);
+  assert.equal(snapshot.recentDeaths?.length, 1);
+  assert.ok(conditionLine(snapshot, []).includes("places you died lately:"));
 });
 
 test("knownContainers' SQL runs on the real bot-data schema: placed, never opened, another bot's, opened only, in an own region, other dimension", async () => {

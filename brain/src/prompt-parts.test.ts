@@ -132,6 +132,10 @@ test("the worst case of every tier fits its budget with the room still reserved"
   const work = workWorst();
   const goal = goalWorst();
   const chat = chatWorst();
+  for (const snapshot of [work.snapshot, goal.snapshot, chat.snapshot]) {
+    assert.equal(snapshot.recentDeaths?.length, 4);
+    assert.ok(snapshot.recentDeaths?.every((death) => death.cause?.length === 60));
+  }
   const narrate = narrateWorst();
   for (const persona of [work.persona, goal.persona, chat.persona, narrate.persona]) assert.ok(personaPrompt(persona).length >= 1800);
   const cases: [MindTier, string, readonly PromptPart[]][] = [

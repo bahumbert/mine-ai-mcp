@@ -16,6 +16,7 @@ export const viewStatusSchema = z.object({
       difficulty: z.string().optional(),
       observedAt: z.string().optional(),
       lastDeath: z.unknown().optional(),
+      recentDeaths: z.array(z.unknown()).optional(),
       vitals: z.object({
         health: z.number(), food: z.number(), saturation: z.number().optional(),
         armour: z.number().nullable().optional(), armourToughness: z.number().nullable().optional(),

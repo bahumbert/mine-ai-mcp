@@ -380,7 +380,7 @@ test("night respawn with recoverable things is raised despite high gear", async 
     await h.start();
     await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "collect_block"));
     await h.night();
-    h.runtime.snapshot = { ...h.runtime.snapshot, lastDeath: { dimension: "overworld", position: { x: 10, y: 64, z: 0 }, observedAt: "2026-11-16T10:00:00Z", minutesAgo: 1, cause: "death" } };
+    h.runtime.snapshot = { ...h.runtime.snapshot, lastDeath: { dimension: "overworld", position: { x: 10, y: 64, z: 0 }, observedAt: "2026-11-16T10:00:00Z", minutesAgo: 1, cause: "death", worldTicksAgo: null, carried: null } };
     h.agent["situations"].raise({ kind: "respawn", cause: "respawn", raisedAt: 0 }, h.runtime.snapshot);
     const raised = h.situations().find((event) => event.event === "raised" && event.situation === "respawn");
     assert.ok(raised?.options?.includes("go back for your things"));

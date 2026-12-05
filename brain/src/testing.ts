@@ -183,7 +183,7 @@ export class FakeRuntime implements BotRuntime {
    */
   die(cause: string | null, { cancelRunning = true }: { readonly cancelRunning?: boolean } = {}): void {
     this.deaths += 1;
-    this.snapshot = { ...this.snapshot, lastDeath: { dimension: "overworld", position: this.snapshot.position, observedAt: `death-${this.deaths}`, minutesAgo: 0, cause } };
+    this.snapshot = { ...this.snapshot, lastDeath: { dimension: "overworld", position: this.snapshot.position, observedAt: `death-${this.deaths}`, minutesAgo: 0, cause, worldTicksAgo: null, carried: null } };
     if (cancelRunning) for (const action of this.actions.values()) action.cancelled = true;
   }
 

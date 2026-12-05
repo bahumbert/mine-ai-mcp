@@ -56,8 +56,6 @@ export interface NearbyPlayer {
 
 export type { CarriedStack };
 
-
-
 /** The slice of `view_status` the brain reasons about. */
 export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly position: Position;
@@ -112,6 +110,7 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   };
   /** Null: never died; unset: an older runtime sends none. */
   readonly lastDeath?: LastDeath | null;
+  readonly recentDeaths?: readonly LastDeath[];
 }
 
 export interface PlayerMessage {

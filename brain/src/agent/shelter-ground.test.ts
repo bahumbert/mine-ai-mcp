@@ -21,7 +21,7 @@ const HOME_FORM = '{"skill":"go_to","x":400,"y":64,"z":0}';
 const NO_GROUND = "no ground near here";
 const NIGHT = { phase: "night", timeOfDay: 13_000, minutesUntilChange: 1 } as const;
 const BED = { name: "white_bed", count: 1, families: ["bed"] };
-const DIED = { dimension: "overworld", position: { x: 10, y: 64, z: 0 }, observedAt: "2026-11-29T10:00:00Z", minutesAgo: 1, cause: "death" };
+const DIED = { dimension: "overworld", position: { x: 10, y: 64, z: 0 }, observedAt: "2026-11-29T10:00:00Z", minutesAgo: 1, cause: "death", worldTicksAgo: null, carried: null };
 const homeAt = (x: number): KnownPlace => ({ name: "Home", detail: "", own: true, house: { size: "small", style: "medieval", door: { x, y: 64, z: 0 }, facing: "north", materials: {} } });
 
 /** A water world: the fake's dirt read as water, with the measured water kind (`view-blocks/contract.ts` `fluid`; the fake's `kindOf` lacks it). */

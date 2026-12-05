@@ -7,8 +7,8 @@ import type { LastDeath } from "./last-death.ts";
 import { FakeRuntime } from "./testing.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 
-const T0: LastDeath = { dimension: "overworld", position: { x: 0, y: 64, z: 0 }, observedAt: "t0", minutesAgo: 3, cause: null };
-const T1: LastDeath = { dimension: "overworld", position: { x: -10.4, y: 64, z: 5.9 }, observedAt: "t1", minutesAgo: 0, cause: "Zombie" };
+const T0: LastDeath = { dimension: "overworld", position: { x: 0, y: 64, z: 0 }, observedAt: "t0", minutesAgo: 3, cause: null, worldTicksAgo: null, carried: null };
+const T1: LastDeath = { dimension: "overworld", position: { x: -10.4, y: 64, z: 5.9 }, observedAt: "t1", minutesAgo: 0, cause: "Zombie", worldTicksAgo: null, carried: null };
 
 function snapshotWith(lastDeath: LastDeath | null | undefined): BotSnapshot {
   const { snapshot } = new FakeRuntime();

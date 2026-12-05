@@ -57,7 +57,7 @@ test("real snapshot producers reset on a new death or health zero", async () => 
   await clock.advance(600_000, 600_000);
   await advance();
   assert.ok(asked.at(-1)?.stay);
-  runtime.snapshot = { ...runtime.snapshot, lastDeath: { observedAt: "2026-12-05T00:00:00Z", minutesAgo: 0, dimension: runtime.snapshot.dimension, position: runtime.snapshot.position, cause: null } };
+  runtime.snapshot = { ...runtime.snapshot, lastDeath: { observedAt: "2026-12-05T00:00:00Z", minutesAgo: 0, dimension: runtime.snapshot.dimension, position: runtime.snapshot.position, cause: null, worldTicksAgo: null, carried: null } };
   await advance();
   assert.equal(asked.at(-1)?.stay, null);
   await clock.advance(600_000, 600_000);
@@ -79,7 +79,7 @@ test("the step recorder drops a result of a dead life after the goal producer ob
   const work = newWork({ text: "walk", requester: null, purpose: null });
   const decision = { kind: "step" as const, step: { skill: "go_to" as const, x: 4, y: 64, z: 0 }, thought: "" };
   const run = await clock.settle(agent["runner"].runChosenStep(work, decision, snapshot), 10_000);
-  runtime.snapshot = { ...runtime.snapshot, lastDeath: { observedAt: "2026-12-05T00:00:00Z", minutesAgo: 0, dimension: runtime.snapshot.dimension, position: runtime.snapshot.position, cause: null } };
+  runtime.snapshot = { ...runtime.snapshot, lastDeath: { observedAt: "2026-12-05T00:00:00Z", minutesAgo: 0, dimension: runtime.snapshot.dimension, position: runtime.snapshot.position, cause: null, worldTicksAgo: null, carried: null } };
   await clock.settle(pickOwnObjective(agent["ownObjective"]), 10_000);
   await clock.settle(agent["runner"].recordStep(work, decision, run, snapshot), 10_000);
   await clock.advance(600_000, 600_000);
