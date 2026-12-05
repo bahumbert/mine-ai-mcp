@@ -17,9 +17,28 @@ import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/p
 import { rememberSealedPit } from "../../world/sealed-pits.js";
 import { setNavigationPolicyProvider } from "../../survival/state/navigation-policy.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
+import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 
 /** Air around the origin: no liquid beside any cell these tests break. */
 const world = flatWorld();
+
+test("the hurting admission reads current health, combat danger line and body attributes together", async () => {
+  const { bot } = createFakeBot({ health: 20 });
+  const policy = new SurvivalPolicyState(bot);
+  const movements = createMovements(bot);
+  assert.deepEqual(movements.hurtingDropNow?.(), { health: 20, criticalHealth: 8, budget: 12, rule: { safe: 3, multiplier: 1 } });
+  for (const health of [8, 7, 9]) {
+    bot.health = health;
+    assert.equal(movements.hurtingDropNow?.().budget, health > 8 ? 1 : null);
+  }
+  bot.health = 18;
+  await policy.edit({ operation: "set", expected_revision: policy.snapshot().revision,
+    changes: { combat: { critical_health: 6 } }, lifetime: { kind: "session" }, reason: "use my current danger line" });
+  const attributes = bot.entity as typeof bot.entity & { attributes: Record<string, { value: number; modifiers: [] }> };
+  attributes.attributes = { "generic.safe_fall_distance": { value: 5, modifiers: [] }, "generic.fall_damage_multiplier": { value: 2, modifiers: [] } };
+  assert.deepEqual(movements.hurtingDropNow?.(), { health: 18, criticalHealth: 6, budget: 12, rule: { safe: 5, multiplier: 2 } });
+  assert.equal(movements.hurtingDrop, undefined, "production never arms a first search");
+});
 
 function loadedBlock(stateId: number): LoadedBlock {
   return loadedObservation(stateId, [], {

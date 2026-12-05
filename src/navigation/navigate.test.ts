@@ -246,6 +246,39 @@ test("an escape request reaches the run as an escape, and a plain one does not",
   assert.deepEqual(requests.map((started) => started.escape), [true, undefined]);
 });
 
+test("the public route forwards hurting opt-out and preserves only observed landing and refusal evidence", async () => {
+  const drop = { blocks: 6, damage: 3 };
+  const refusedDrop = { blocks: 37, damage: 34, landing: { x: 1, y: 26, z: 0 }, into: "ground" as const };
+  for (const exit of ["completed", "stopped", "failed", "cancelled"] as const) {
+    const caller = new AbortController();
+    const { navigator, requests } = fakeNavigator(() => {
+      if (exit === "cancelled") caller.abort(new Error("cancel before takeoff"));
+      const observed = { ...evidence(), ...(exit !== "cancelled" && { hurtingDrops: [drop], escapeRelaxed: ["fall_damage"] }) };
+      return exit === "failed" ? { kind: "failed", failure: { kind: "no_path", refusedDrop, health: 18, criticalHealth: 6,
+        search: { visited: 1, generated: 1, computeMs: 0, queued: 0, slices: 1, farthestVisited: 0 },
+        closest: { position: { x: 0, y: 63, z: 0 }, heuristic: 1, routeCost: 0, basis: "best_heuristic_search_node" } }, evidence: observed }
+        : exit === "stopped" ? { kind: "stopped", reason: "stopped after landing", evidence: observed }
+          : { kind: "completed", evidence: observed };
+    });
+    const pending = runNavigation(navigator, { ...request, signal: caller.signal, hurtingDropRetry: false });
+    if (exit === "cancelled") await assert.rejects(pending, /cancel before takeoff/);
+    else {
+      const result = await pending;
+      assert.deepEqual(result.hurtingDrops, [drop], `${exit}: the wrapper lost the confirmed landing`);
+      if (result.status === "stopped") {
+        assert.deepEqual(result.refusedDrop, exit === "failed" ? refusedDrop : undefined);
+        assert.equal(result.health, exit === "failed" ? 18 : undefined);
+        assert.equal(result.criticalHealth, exit === "failed" ? 6 : undefined);
+      }
+    }
+    assert.equal(requests[0]!.hurtingDropRetry, false);
+  }
+  const defaults = fakeNavigator(() => ({ kind: "completed", evidence: evidence() }));
+  const plain = await runNavigation(defaults.navigator, request);
+  assert.equal(defaults.requests[0]!.hurtingDropRetry, undefined);
+  assert.equal(plain.hurtingDrops, undefined, "no receipt before takeoff");
+});
+
 /** Exercise the public wrapper and actual navigator on a supported floor. */
 function supportedNavigation(observe?: (event: NavigationEvent, bot: ReturnType<typeof createFakeBot>["bot"]) => void) {
   const clock = createFakeClock({ mode: "mocked" });

@@ -41,13 +41,20 @@ export const DEFAULT_CONTINUATION_SEARCH_LIMITS = Object.freeze({
 } satisfies SearchLimits);
 
 export type NavigationResult =
-  | { readonly status: "completed"; readonly elapsedMs: number; readonly escapeRelaxed?: readonly string[] }
+  | { readonly status: "completed"; readonly elapsedMs: number; readonly escapeRelaxed?: readonly string[];
+      readonly hurtingDrops?: NavigationOutcome["evidence"]["hurtingDrops"] }
   | {
       readonly status: "stopped";
       readonly reason: string;
       readonly elapsedMs: number;
       /** The relaxed rules (`dig_straight_down`, `dig_next_to_flowing_water`) this route's digs used in an escape; absent when none. */
       readonly escapeRelaxed?: readonly string[];
+      /** Confirmed hurting landings, including those before a later failure. */
+      readonly hurtingDrops?: NavigationOutcome["evidence"]["hurtingDrops"];
+      /** The armed search's least-damage refused dry landing and terminal body snapshot. */
+      readonly refusedDrop?: Extract<NavigationFailure, { kind: "no_path" }>["refusedDrop"];
+      readonly health?: number;
+      readonly criticalHealth?: number;
       /** Set when the route ended because no path (or no usable partial route) was found, whatever was carried. */
       readonly calculationFailed?: true;
       /** Set when the route or the movement itself failed (no path, no progress, a movement that failed), not a stop, a lost tool or a bad goal. */
@@ -89,6 +96,8 @@ export interface NavigateOptions {
   readonly searchLimits?: SearchLimits;
   /** Starts the route as an escape (see `NavigationRequest.escape`): the caller knows the bot is pinned. */
   readonly escape?: boolean;
+  /** Defer the escape's hurting retry when a caller still has a zero-damage alternative to try. */
+  readonly hurtingDropRetry?: boolean;
   /**
    * Opts this route out of the runtime's registered step field.
    *
@@ -153,6 +162,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     ...(options.onPlacement && { onPlacement: options.onPlacement }),
     stepField: options.stepField,
     ...(options.escape && { escape: true }),
+    ...(options.hurtingDropRetry !== undefined && { hurtingDropRetry: options.hurtingDropRetry }),
     signal,
     // Commit a useful partial route instead of retaining an ever-growing A*
     // frontier. Without this qualified boundary cavern-ore-return expanded
@@ -179,14 +189,22 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
   }
   options.signal?.throwIfAborted();
   const elapsedMs = elapsedSince(startedAt);
-  const escapeRelaxed = outcome.evidence.escapeRelaxed?.length ? { escapeRelaxed: outcome.evidence.escapeRelaxed } : {};
-  if (outcome.kind === "completed") return { status: "completed", elapsedMs, ...escapeRelaxed };
+  const escapeEvidence = {
+    ...(outcome.evidence.escapeRelaxed?.length && { escapeRelaxed: outcome.evidence.escapeRelaxed }),
+    ...(outcome.evidence.hurtingDrops?.length && { hurtingDrops: outcome.evidence.hurtingDrops }),
+  };
+  if (outcome.kind === "completed") return { status: "completed", elapsedMs, ...escapeEvidence };
   const failedBreak = failedBreakOf(outcome);
   return {
     status: "stopped",
     reason: [outcomeReason(outcome), pending].filter(Boolean).join(" "),
     elapsedMs,
-    ...escapeRelaxed,
+    ...escapeEvidence,
+    ...(outcome.kind === "failed" && outcome.failure.kind === "no_path" && {
+      ...(outcome.failure.refusedDrop && { refusedDrop: outcome.failure.refusedDrop }),
+      ...(outcome.failure.health !== undefined && { health: outcome.failure.health }),
+      ...(outcome.failure.criticalHealth !== undefined && { criticalHealth: outcome.failure.criticalHealth }),
+    }),
     ...(failedBreak && { failedBreak }),
     ...(outcome.kind === "failed" && isRouteFailure(outcome.failure) && { routeFailed: true as const }),
     ...(outcome.kind === "failed" && outcome.failure.kind === "no_progress" && outcome.failure.reason === "route_refused" && { routeRefused: true as const }),

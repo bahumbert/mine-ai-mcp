@@ -27,7 +27,7 @@ import { hasItemFamily } from "../../world/item-families.js";
 import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-crossing.js";
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
-import { describeEscape } from "./describe-escape.js";
+import { describeEscape, describeRefusedDrop } from "./describe-escape.js";
 import { startFromSeat } from "./seated-leg.js";
 import { digCounterOf, walkLegDistance, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
 import { standsAtSea, watchSwim } from "./swim-watch.js";
@@ -447,16 +447,13 @@ async function planRoute(leg: NavigateLeg, context: ActionContext, startedAt: nu
   try {
     const stopSignal = AbortSignal.any([...(swim ? [swim.signal] : []), walkWindowOf(leg).signal]);
     let route = await attemptRoute(leg, goal, context, stopSignal, false);
-    // No path and none of the policy's scaffold blocks carried (a bot stranded on a perch with only stone): plan
-    // once more with the common block it holds the most of, and report the stock it spends beside the others.
-    if (route.status === "stopped" && route.calculationFailed && request.scaffold && preferredScaffoldItem(bot) === null) {
-      const fallback = fallbackScaffoldItem(bot);
-      if (fallback !== null) {
-        leg.scaffoldInventoryBefore.set(fallback.name, bot.inventory.count(fallback.type, null));
-        const firstElapsedMs = route.elapsedMs;
-        route = await attemptRoute(leg, goal, context, stopSignal, true);
-        route = { ...route, elapsedMs: route.elapsedMs + firstElapsedMs };
-      }
+    // Try common building stock before the escape is allowed to spend health, and report the stock it spends.
+    const fallback = request.scaffold && preferredScaffoldItem(bot) === null ? fallbackScaffoldItem(bot) : null;
+    if (route.status === "stopped" && route.calculationFailed && fallback !== null) {
+      leg.scaffoldInventoryBefore.set(fallback.name, bot.inventory.count(fallback.type, null));
+      const firstElapsedMs = route.elapsedMs;
+      route = await attemptRoute(leg, goal, context, stopSignal, true);
+      route = { ...route, elapsedMs: route.elapsedMs + firstElapsedMs };
     }
     return { kind: "routed", route, swim };
   } catch (cause) {
@@ -488,6 +485,8 @@ function attemptRoute(
     goal,
     signal: context.signal,
     ...(stopSignal && { stopSignal }),
+    ...(!scaffoldFallback && request.scaffold && preferredScaffoldItem(bot) === null && fallbackScaffoldItem(bot) !== null
+      && { hurtingDropRetry: false }),
     ...(toolLoss && { onToolSelected: toolLoss.select }),
   });
 }
@@ -506,6 +505,7 @@ async function judgeRoute(
     return { status: "failed", error: navigateOutcomes.dimensionChanged(evidence.startDimension, evidence.endDimension), navigation: evidence };
   }
   if (route.escapeRelaxed?.length) evidence.escapeRelaxed = [...route.escapeRelaxed];
+  if (route.hurtingDrops?.length) evidence.hurtingDrops = [...route.hurtingDrops];
   const swum = swim?.exceeded();
   if (swum && route.status === "stopped") {
     return { status: "failed", error: navigateOutcomes.deepWater(request, swum.start, swum.blocks), navigation: evidence };
@@ -513,7 +513,7 @@ async function judgeRoute(
   if (route.status === "stopped") {
     const slow = walkWindowOf(leg).reason();
     if (slow !== null) return { status: "failed", error: slow, navigation: evidence };
-    const stopped: NavigateResult = { status: "failed", error: navigateOutcomes.stopped(route.reason), navigation: evidence };
+    const stopped: NavigateResult = { status: "failed", error: navigateOutcomes.stopped(route.reason) + describeRefusedDrop(route), navigation: evidence };
     // The caller refused this route and said why: a climb, swim or boat leg would answer a question nobody asked.
     if (route.routeRefused) return stopped;
     return (await climbOutFirst(leg, stopped, context)) ?? crossDeepWater(leg, stopped, route, context);
@@ -656,7 +656,7 @@ export function formatNavigateResult(result: NavigateResult): string {
     `- End: \`${navigation.end.x.toFixed(2)}, ${navigation.end.y.toFixed(2)}, ${navigation.end.z.toFixed(2)}\``,
     ...(navigation.afloat ? ["- Arrived, afloat in its boat at " + Math.round(navigation.end.x) + " " + Math.round(navigation.end.z)] : []),
     ...(navigation.boatLeft ? [describeBoatLeft(navigation.boatLeft)] : []),
-    ...(navigation.escapeRelaxed?.length ? [describeEscape(navigation.escapeRelaxed)] : []),
+    ...(navigation.escapeRelaxed?.length || navigation.hurtingDrops?.length ? [describeEscape(navigation.escapeRelaxed ?? [], navigation.hurtingDrops)] : []),
     ...describeToolsLost(navigation.toolsLost),
     ...(navigation.landLeg ? [`- Swam to land first: \`${navigation.landLeg.x}, ${navigation.landLeg.y}, ${navigation.landLeg.z}\``] : []),
     `- Pathfinder elapsed: ${navigation.elapsedMs} ms`,

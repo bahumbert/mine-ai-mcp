@@ -310,12 +310,9 @@ async function faultAcrossWallStep(legMs: number, wallStepMs: number) {
   return "navigation" in output.result ? output.result.navigation.elapsedMs : null;
 }
 
-test("an engine fault after a 0.8 s wall step back in a 200 ms leg fails with the fault, not a schema error", async () => {
-  assert.equal(await faultAcrossWallStep(200, -800), 200);
-});
-
-test("an engine fault in a 3 s leg reports 3000 across a 1.2 s wall step forward", async () => {
-  assert.equal(await faultAcrossWallStep(3_000, 1_200), 3_000);
+test("an engine fault retains the fault and elapsed leg time across wall steps in either direction", async () => {
+  for (const [legMs, wallStepMs] of [[200, -800], [3_000, 1_200]] as const)
+    assert.equal(await faultAcrossWallStep(legMs, wallStepMs), legMs);
 });
 
 test("a tool lost in a 3 s leg reports elapsedMs 3000 across a 0.8 s wall step back, and the output parses", async () => {
@@ -887,8 +884,10 @@ test("a refused route at the shore of deep water keeps the caller's refusal, not
 test("a route with no path is planned once more with the common block the bot carries when the policy list holds none", async () => {
   const { bot, useUntil } = flatGroundBot(64, { carried: { stone: 80 } });
   const movementOptions: unknown[] = [];
+  const hurtingRetries: (boolean | undefined)[] = [];
   let attempts = 0;
-  const action = createNavigateAction(bot, fakeNavigation, dependencies(async () => {
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async (options) => {
+    hurtingRetries.push(options.hurtingDropRetry);
     attempts++;
     if (attempts === 1) return { status: "stopped", reason: "no path found", elapsedMs: 1, calculationFailed: true };
     bot.entity.position.set(5.5, 64, 0.5);
@@ -898,6 +897,7 @@ test("a route with no path is planned once more with the common block the bot ca
   const output = await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 1 });
   assert.equal(output.result.status, "succeeded");
   assert.deepEqual(movementOptions.map((options) => (options as { scaffoldFallback?: boolean }).scaffoldFallback), [undefined, true]);
+  assert.deepEqual(hurtingRetries, [false, undefined], "try the carried bridge stock before spending health");
   assert.match(formatNavigateResult(output.result as never), /stone: 80 → 74 \(used 6\)/);
 });
 
@@ -1198,22 +1198,52 @@ function escapedResult(escapeRelaxed: readonly string[] | undefined): Parameters
   } as unknown as Parameters<typeof formatNavigateResult>[0];
 }
 
-test("a route that dug down and beside flowing water to leave a pocket says both in its result text", () => {
-  const text = formatNavigateResult(escapedResult(["dig_straight_down", "dig_next_to_flowing_water"]));
-  assert.match(text, /Dug down out of a pocket: your rule against digging straight down was set aside once and a dig next to flowing water was allowed/);
-  assert.doesNotMatch(formatNavigateResult(escapedResult(undefined)), /out of a pocket/);
+test("escape text names only confirmed digs and never invents a landing without its receipt", () => {
+  for (const [rules, expected, absent] of [
+    [["dig_straight_down", "dig_next_to_flowing_water"], /Dug down out of a pocket: your rule against digging straight down was set aside once and a dig next to flowing water was allowed/, /Dropped/],
+    [["dig_straight_down"], /Dug down out of a pocket: your rule against digging straight down was set aside once\./, /flowing water/],
+    [["dig_next_to_flowing_water"], /Dug out of a pocket beside flowing water: a dig that lets in flowing water was allowed once \(a water source and lava still refuse\)\./, /Dug down|digging straight down/],
+    [undefined, null, /out of a pocket/],
+    [["fall_damage"], null, /Dropped|Dug/],
+  ] as const) {
+    const text = formatNavigateResult(escapedResult(rules));
+    if (expected) assert.match(text, expected);
+    assert.doesNotMatch(text, absent);
+  }
 });
 
-test("a route that only dug down says nothing of flowing water", () => {
-  const text = formatNavigateResult(escapedResult(["dig_straight_down"]));
-  assert.match(text, /Dug down out of a pocket: your rule against digging straight down was set aside once\./);
-  assert.doesNotMatch(text, /flowing water/);
+test("navigate reports confirmed hurting landings alongside digs and retains them after a later stop", async () => {
+  for (const stopped of [false, true]) {
+    const { bot } = flatGroundBot();
+    const action = createNavigateAction(bot, fakeNavigation, dependencies(async () => {
+      bot.entity.position.set(5.5, 64, 0.5);
+      const receipts = { escapeRelaxed: ["fall_damage", "dig_straight_down"], hurtingDrops: [{ blocks: 6, damage: 3 }], elapsedMs: 1 };
+      return stopped ? { status: "stopped", reason: "later movement failed", ...receipts } : { status: "completed", ...receipts };
+    }));
+    const output = await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 0 });
+    assert.equal(output.result.status, stopped ? "failed" : "succeeded");
+    const text = formatNavigateResult(output.result as never);
+    assert.ok(text.includes("- Dropped 6 blocks out of a perch: about 3 health by the fall rule."), text);
+    assert.match(text, /Dug down out of a pocket/);
+    assert.doesNotMatch(text, /flowing water/);
+  }
 });
 
-test("a route that only dug beside flowing water does not claim to have dug down", () => {
-  const text = formatNavigateResult(escapedResult(["dig_next_to_flowing_water"]));
-  assert.match(text, /Dug out of a pocket beside flowing water: a dig that lets in flowing water was allowed once \(a water source and lava still refuse\)\./);
-  assert.doesNotMatch(text, /Dug down|digging straight down/);
+test("a refused drop uses its terminal health and danger line without inferring either from the budget", async () => {
+  for (const [health, criticalHealth, blocks, damage, reason] of [
+    [20, 8, 37, 34, "fatal: you have 20"], [10, 8, 6, 3, "your danger line is 8 and you have 10"],
+    [18, 6, 37, 34, "fatal: you have 18"], [8, 8, 6, 3, "your danger line is 8 and you have 8"],
+    [3, 8, 6, 3, "fatal: you have 3"],
+  ] as const) {
+    const { bot } = flatGroundBot();
+    const action = createNavigateAction(bot, fakeNavigation, dependencies(async () => ({ status: "stopped", elapsedMs: 1,
+      calculationFailed: true, reason: "no path found", health, criticalHealth,
+      refusedDrop: { blocks, damage, landing: { x: 1, y: 64 - blocks, z: 0 }, into: "ground" } })));
+    const output = await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 0 });
+    assert.equal(output.result.status, "failed");
+    const text = formatNavigateResult(output.result as never);
+    assert.ok(text.includes(`The nearest way down is a drop of ${blocks} blocks to 1 ${64 - blocks} 0, about ${damage} health (${reason}).`), text);
+  }
 });
 
 test("a refusal reaches the navigate error", async () => {

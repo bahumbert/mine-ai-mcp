@@ -1,5 +1,7 @@
 import { bucketAvailable } from "../../navigation/mineflayer/water-landing.js";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
+import { readCriticalHealth } from "../../survival/state/combat-policy.js";
+import { bodyFallRule, fallBudget } from "../../world/fall-damage.js";
 import { protectedRegionAt, readProtectedRegions, regionRefusalText, sameOwner } from "../../world/protected-regions.js";
 import { sealedPitRefusal } from "./sealed-pit-refusal.js";
 /**
@@ -390,11 +392,8 @@ function scaffoldSelection(bot: Bot, protectedNames: ReadonlySet<string>, enable
 export const TERRAIN_BREAK_PENALTY = 25;
 
 /**
- * The fall a route takes unassisted, in blocks: three costs no health.
- *
- * Anything longer is a bucket drop, and `MAXIMUM_BUCKET_DROP` is how far one
- * of those may go. Both are quoted to the model by `view_status`, so a bot
- * with no water bucket is told why its routes stop descending at three.
+ * The ordinary unassisted fall limit, quoted by view_status. Escapes may retry
+ * a longer dry fall only after free routes fail and the live health budget admits it.
  */
 export const DEFAULT_MAXIMUM_DROP = 3;
 
@@ -588,18 +587,13 @@ export function createMineflayerMovementPolicy(
       return ALLOWED_STEP;
     },
   });
-  // Chosen when read, not when the policy is made. A run reads it once per
-  // search, so one route places one block; a route that spends a whole stack
-  // then replans onto the next carried stack. Chosen once, a bridge across a
-  // lava sea ended on the last netherrack with sixteen cobblestone unused.
-  //
-  // The straight-down dig is the model's choice, like the bucket drop: a bot
-  // that digs its own shaft can fall into a cave it cannot climb out of, so
-  // the policy may leave it only the staircase. Read live for the same reason
-  // as the others: every route of this bot, whoever built its policy, obeys
-  // the setting as it stands when the planner asks.
+  // Read scaffold stock per search, so spending one stack replans onto the next.
+  // Freezing it once stranded a lava bridge on the last netherrack with sixteen
+  // cobblestone unused. The model's digging and bucket choices likewise stay live:
+  // routes obey the policy as it stands when asked.
   return Object.freeze({
     ...policy,
+    hurtingDropNow: () => hurtingDropSnapshot(bot),
     ...(ownRegionEscape !== undefined && { ownRegionEscape }),
     opensOnlyIntoFlowingWater: (x: number, y: number, z: number, world: WorldView) => opensOnlyIntoFlowingWater(world, x, y, z),
     get allowDownward() {
@@ -612,4 +606,10 @@ export function createMineflayerMovementPolicy(
       return scaffoldSelection(bot, protectedScaffolds, scaffolding, options.scaffoldFallback ?? false);
     },
   });
+}
+/** Read health, danger line and fall attributes together at search or takeoff. */
+function hurtingDropSnapshot(bot: Bot) {
+  const health = bot.health;
+  const criticalHealth = readCriticalHealth(bot);
+  return { health, criticalHealth, budget: fallBudget(health, criticalHealth), rule: bodyFallRule(bot) };
 }

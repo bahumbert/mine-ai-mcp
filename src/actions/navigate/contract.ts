@@ -149,7 +149,11 @@ export const navigationEvidenceSchema = z.strictObject({
   escapeRelaxed: z
     .array(z.string())
     .optional()
-    .describe("The rules this route set aside once to leave a pocket and actually used: dig_straight_down for a dig down, dig_next_to_flowing_water for a dig that let in flowing water; absent when none."),
+    .describe("The rules this route set aside once to escape and actually used: dig_straight_down for a dig down, dig_next_to_flowing_water for a dig that let in flowing water, fall_damage for a confirmed hurting landing; absent when none."),
+  hurtingDrops: z
+    .array(z.strictObject({ blocks: z.number().nonnegative(), damage: z.number().nonnegative() }))
+    .optional()
+    .describe("Confirmed escape landings beyond the ordinary dry drop limit, in order, with estimated health cost at takeoff; absent when none landed."),
   toolsLost: z
     .array(z.strictObject({ item: z.string(), class: z.string(), remaining: z.string().nullable() }))
     .optional()
