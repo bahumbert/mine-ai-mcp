@@ -78,7 +78,6 @@ import type { Facts } from "../../state/answered.js";
 import { supportedPerchDescent } from "./perch-descent.js";
 import { perchEntranceIsClear, selectPerchEntrance } from "./perch-entrance.js";
 import { perchPassageStairs, perchRouteMovements } from "./perch-passage.js";
-import { clearPerchSightline, clearPreparationSightline } from "./perch-sightline.js";
 
 export interface EndCombatResult {
   readonly outcome: "crystal_destroyed" | "shot_missed" | "dragon_damaged" | "weapon_unavailable" | "perch_ready" | "perch_approaching" | "perch_ended" | "dragon_died" | "evaded" | "stopped";
@@ -1004,7 +1003,7 @@ export class EndCombat {
           if (!block) return { kind: "failed", reason: "[PERCH_WINDOW_NOT_LOADED] Staging rim is not fully observed; reload the surrounding terrain before preparation." };
           if (block.shapes.length === 0) continue;
           observation.blockedBy = `Opening the small staging rim at ${block.position} before the first landing.`;
-          const cleared = await this.prepareSightline(observation, block.position.offset(0.5, 0.5, 0.5), signal, changed);
+          const cleared = await this.clearPerchSightline(block.position.offset(0.5, 0.5, 0.5), signal, changed);
           return cleared.kind === "arrived" ? { kind: "changed" } : cleared;
         }
     const eye = this.eyePosition();
@@ -1015,7 +1014,7 @@ export class EndCombat {
       const ray = parentEye.minus(eye);
       if (this.bot.world.raycast(eye, ray.scaled(1 / ray.norm()), ray.norm()) === null) continue;
       observation.blockedBy = "Opening the staging sightline across the dragon's landing tolerance before its first scanning phase.";
-      const cleared = await this.prepareSightline(observation, parentEye, signal, changed);
+      const cleared = await this.clearPerchSightline(parentEye, signal, changed);
       // One dig is not readiness. Observe the whole window again afterward.
       return cleared.kind === "arrived" ? { kind: "changed" } : cleared;
     }
@@ -1085,18 +1084,46 @@ export class EndCombat {
       ? { kind: "failed", reason: `Cannot reach the passage entrance to end the dragon's strafe: ${moved.reason}` } : moved;
   }
 
-  /** Preparation alone may approach a loaded dig face under the retained passage's movement policy. */
-  private prepareSightline(observation: PerchObservation, point: Vec3, signal: AbortSignal, changed: () => boolean): Promise<EndMoveResult> {
-    return clearPreparationSightline({ bot: this.bot, navigation: this.navigation, observation,
-      movements: this.perchMovements(observation, readDragonBreathHazards(this.bot)),
-      footingNeeded: () => this.footing.needed, move: (...args) => this.move(...args),
-      recordDecision: this.recordDecision }, point, signal, changed);
-  }
-
-  /** Active pursuit keeps its existing reach and stop behavior. */
+  /** Excavating a sightline must yield just like walking when breath, falling
+   * or the observed perch pose makes the current block unsafe to work on. */
   private async clearPerchSightline(point: Vec3, signal: AbortSignal, changed: () => boolean): Promise<EndMoveResult> {
-    return clearPerchSightline({ bot: this.bot, navigation: this.navigation, movements: this.movements(),
-      footingNeeded: () => this.footing.needed }, point, signal, changed);
+    await this.bot.lookAt(point, true);
+    const eye = this.eyePosition();
+    const ray = point.minus(eye);
+    const length = ray.norm();
+    if (length === 0) return { kind: "changed" };
+    const obstruction = this.bot.world.raycast(eye, ray.scaled(1 / length), length);
+    if (!obstruction) return { kind: "changed" };
+    // prismarine-world's declaration describes a bare coordinate result, but
+    // WorldSync.raycast returns the loaded Block augmented with `intersect`.
+    // Keep that runtime boundary explicit instead of reading its nonexistent
+    // declared x/y/z fields.
+    const hit = obstruction as typeof obstruction & { position?: Vec3; intersect?: Vec3 };
+    if (!hit.position || !hit.intersect)
+      return { kind: "failed", reason: "[PERCH_RAYCAST_INVALID] The sightline ray did not identify a loaded block position and intersection; reload the staging terrain before digging." };
+    const obstructionPosition = hit.position;
+    const distance = eye.distanceTo(hit.intersect);
+    if (distance > 4.5)
+      return { kind: "failed", reason: `[PERCH_SIGHTLINE_OUT_OF_REACH] Obstruction at ${obstructionPosition} intersects the sightline ${distance.toFixed(2)} blocks from the eye, beyond the 4.50 block digging reach. Move closer before clearing it.` };
+    const stop = new AbortController();
+    const watch = () => { if (changed() || this.footing.needed) stop.abort("Perch excavation observations changed"); };
+    this.bot.on("physicsTick", watch);
+    try {
+      watch();
+      if (stop.signal.aborted) return { kind: "changed" };
+      const dug = await this.navigation.breakBlockInPlace({
+        position: obstructionPosition,
+        movements: this.movements(),
+        signal: AbortSignal.any([signal, stop.signal]),
+      });
+      return dug.status === "broken" ? { kind: "arrived" } : { kind: "failed", reason: dug.reason };
+    } catch (error) {
+      signal.throwIfAborted();
+      if (stop.signal.aborted) return { kind: "changed" };
+      throw error;
+    } finally {
+      this.bot.off("physicsTick", watch);
+    }
   }
 
   private eyePosition(): Vec3 {

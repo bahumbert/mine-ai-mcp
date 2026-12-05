@@ -9,8 +9,7 @@ import { PerchPreparation } from "./perch-preparation.js";
 import { serverTickPace } from "../../../world/server-tick-pace.js";
 import { swingReadiness } from "../../weapons/swing-readiness.js";
 
-import { createNavigationRuntime, type NavigationRuntime, type WorldView } from "../../../navigation/index.js";
-import { perchSightlineStances } from "../../responses/end/perch-sightline.js";
+import type { NavigationRuntime } from "../../../navigation/index.js";
 import type { FootingRecovery } from "../../responses/footing.js";
 import { observeMineflayerBlock } from "../../../navigation/mineflayer/world.js";
 
@@ -194,11 +193,13 @@ test("preparation opens and re-observes one staging sightline before reporting r
   bot.blockAtCursor = () => null;
   // Reproduce the native mismatch: blockAtCursor starts at entity.height and
   // misses, while the preparation ray from eyeHeight intersects the roof.
+  let moves = 0;
   let cleared = 0;
   let clearedPosition: Vec3 | null = null;
   const navigation = {
     world: preparationWorld(bot),
     navigate: async () => {
+      moves++;
       bot.entity.position = new Vec3(6.5, 61, 0.5);
       return { status: "completed" };
     },
@@ -221,6 +222,7 @@ test("preparation opens and re-observes one staging sightline before reporting r
   assert.equal(observation.stage, "ready");
   assert.equal(cleared, 1);
   assert.deepEqual(clearedPosition, new Vec3(4, 64, -1), "the fountain-facing neighboring row is part of the small rim");
+  assert.equal(moves, 14, "cut from the surface downward, re-observe the ray, then verify the ascent and return");
 });
 
 test("preparation retains the selected notch across calls but not across dragon identities or dimensions", () => {
@@ -256,32 +258,24 @@ test("preparation reports the first sightline block when it is beyond digging re
     "3,64,0": "bedrock", "-3,64,0": "bedrock", "0,64,3": "bedrock", "0,64,-3": "bedrock",
     "6,60,0": "end_stone", "2,68,0": "end_stone",
   };
-  const { bot, clock } = createFakeBot({ clock: createFakeClock({ mode: "mocked" }),
-    dimension: "the_end", position: new Vec3(6.5, 61, 0.5), groundY: null, cells: blocks });
-  using _timers = clock.install();
-  await using runtime = createNavigationRuntime(bot);
+  const { bot } = createFakeBot({ dimension: "the_end", position: new Vec3(6.5, 61, 0.5), groundY: null, cells: blocks });
   dragonAt(bot, new Vec3(20, 100, 0), 0, 190);
   bot.findBlocks = () => [new Vec3(0, 64, 0)];
-  const world: WorldView = { get revision() { return runtime.world.revision; }, subscribe: listener => runtime.world.subscribe(listener),
-    blockAt: (x, y, z) => runtime.world.blockAt(y <= 67 && !(x === 6 && y === 60 && z === 0) ? 100_000 : x, y, z) };
-  assert.deepEqual(perchSightlineStances(bot, world, new Vec3(2,68,0), []), [], "no positively loaded working support/body");
-  let breaks = 0, preliminaryDescents = 0;
+  const distantHit = Object.assign(bot.blockAt(new Vec3(2, 68, 0))!, { x: 2, y: 68, z: 0, face: 0, intersect: new Vec3(2.5, 67, 0.5) });
+  bot.world.raycast = () => distantHit;
+  let breaks = 0;
   const navigation = {
-    ...runtime, world,
-    navigate: (options: Parameters<NavigationRuntime["navigate"]>[0]) => {
-      preliminaryDescents++;
-      return runtime.navigate({ ...options, searchLimits: { maximumRadius: 3 } });
-    },
+    world: preparationWorld(bot),
+    navigate: async () => ({ status: "completed" }),
     breakBlockInPlace: async () => { breaks++; return { status: "broken" }; },
   } as unknown as NavigationRuntime;
   using observation = new PerchObservation(bot, 42);
   observation.preparationTarget = new Vec3(6, 61, 0);
-  const result = await clock.settle(new EndCombat(bot, navigation, { needed: false } as FootingRecovery)
-    .preparePerch(42, new AbortController().signal, observation), 5_000);
+  const result = await new EndCombat(bot, navigation, { needed: false } as FootingRecovery)
+    .preparePerch(42, new AbortController().signal, observation);
 
   assert.equal(result.outcome, "stopped");
-  assert.match(result.reason!, /PERCH_SIGHTLINE_OUT_OF_REACH.*2, 68, 0.*6\.61.*4\.50/);
-  assert.equal(preliminaryDescents, 1, "only the real preliminary descent, no stance move");
+  assert.match(result.reason!, /PERCH_SIGHTLINE_OUT_OF_REACH.*2, 68, 0.*5\.93.*4\.50/);
   assert.equal(breaks, 0, "an out-of-reach ray hit is never sent to the digging primitive");
 });
 
