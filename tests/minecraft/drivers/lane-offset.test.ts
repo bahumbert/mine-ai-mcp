@@ -32,9 +32,58 @@ import { sidewallCoordinates } from "./sidewall-fall-rescue.ts";
 import { plannedDropGazeCoordinates } from "./planned-drop-gaze.ts";
 import { huntLootCoordinates } from "./hunt-loot-terrain-policy.ts";
 import { stanceShooter } from "./stance-refused-in-reach.ts";
+import { run as measureItemAge } from "./item-age-unloaded.ts";
 
 // check-reads: tests/minecraft/scenarios/**/*.yaml, tests/minecraft/templates/**/*.yaml
 const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+test("item-age validation releases its logging listener when view distance is missing", async () => {
+  const { client: _client, ...scene } = await loadScenario(path.join(MINECRAFT_DIR, "scenarios/drop/item-age-unloaded.yaml"));
+  const { bot } = createFakeBot();
+  const added = listenersAddedSince(bot);
+  const context = scenarioTestContext({ bot, scenario: scenarioDefinitionSchema.parse(scene), call: async () => { throw new Error("unexpected action"); } });
+  await assert.rejects(measureItemAge(context), /server did not send its view distance/u);
+  assert.equal(added("messagestr"), 0);
+});
+
+for (const ticksPerSecond of [20, 10]) {
+  for (const stopped of [false, true]) test(`item-age cancellation releases a pending observation at ${ticksPerSecond} tps (${stopped ? "stopped" : "running"})`, async () => {
+    const { client: _client, ...scene } = await loadScenario(path.join(MINECRAFT_DIR, "scenarios/drop/item-age-unloaded.yaml"));
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const harness = createFakeBot({ clock, server: { ticksPerSecond } });
+    const { bot } = harness;
+    Object.assign(bot.game, { serverViewDistance: 8 });
+    const added = listenersAddedSince(bot), commands: string[] = [];
+    const controller = new AbortController();
+    if (stopped) harness.server.stop();
+    bot.chat = command => {
+      commands.push(command);
+      if (command === "/tick rate 20") bot.emit("messagestr", "Set the target tick rate to 20.0 per second", "system", {} as never);
+    };
+    const context = { ...scenarioTestContext({ bot, scenario: scenarioDefinitionSchema.parse(scene), call: async () => { throw new Error("unexpected action"); } }), signal: controller.signal };
+    const pending = measureItemAge(context);
+    controller.abort(new Error("cancelled observation"));
+    await assert.rejects(clock.settle(pending, 1000), /cancelled observation/u);
+    if (stopped) await clock.advance(121_000);
+    assert.deepEqual(commands, ["/tick query", "/tick rate 20"]);
+    assert.equal(added("messagestr"), 0);
+  });
+}
+
+test("item-age restoration failure still removes both message listeners", async () => {
+  const { client: _client, ...scene } = await loadScenario(path.join(MINECRAFT_DIR, "scenarios/drop/item-age-unloaded.yaml"));
+  const { bot } = createFakeBot();
+  Object.assign(bot.game, { serverViewDistance: 8 });
+  const added = listenersAddedSince(bot), controller = new AbortController();
+  bot.chat = command => {
+    if (command === "/tick query") controller.abort(new Error("cancelled observation"));
+    if (command === "/tick rate 20") throw new Error("restore failed");
+  };
+  const context = { ...scenarioTestContext({ bot, scenario: scenarioDefinitionSchema.parse(scene), call: async () => { throw new Error("unexpected action"); } }), signal: controller.signal };
+  await assert.rejects(measureItemAge(context), /restore failed/u);
+  assert.equal(added("messagestr"), 0);
+});
 /** A lane's z offset (`LANE_SPACING` 512) and an x offset no lane has, so a driver that forgets or doubles either axis is seen. */
 const SIDEWAYS = arenaFrame({ x: 64, z: 1536 });
 /** Physical waits have their own tests (boat cancellation) or real-server scenario (cleanup preemption); coordinates use arenaPoint. */
@@ -360,15 +409,23 @@ const framed = loaded.flatMap(({ file, scenario }) => {
   assert.equal(runsOurClientHost(scenario), true, `${name}: unrecognized or malformed client entry`);
   const driver = scenario.client.args.find(arg => arg.startsWith("drivers/"));
   assert.ok(driver, `${name}: framed client is missing its driver entry`);
-  return [{ file, driver, name }];
+  return [{ file, driver, name, exclusive: scenario.tags.includes("exclusive") }];
 });
 assert.deepEqual(discovered, [dedicated], "the dedicated client must be present exactly once");
 const scenarios = await Promise.all(
-  framed.map(async ({ file, driver, name }) => {
-    const { run } = (await import(path.join(MINECRAFT_DIR, driver))) as { run: ScenarioRun };
-    return { file, driver, run, name };
+  framed.map(async ({ file, driver, name, exclusive }) => {
+    const { run, requiresServerViewDistance } = (await import(path.join(MINECRAFT_DIR, driver))) as {
+      run: ScenarioRun; requiresServerViewDistance?: boolean;
+    };
+    return { file, driver, run, name, exclusive, requiresServerViewDistance: requiresServerViewDistance === true };
   }),
 );
+
+for (const { name, exclusive } of scenarios.filter(({ requiresServerViewDistance }) => requiresServerViewDistance)) {
+  test(`${name}: the driver requiring a real view distance has its own server`, () => {
+    assert.equal(exclusive, true);
+  });
+}
 
 // The drivers' module graphs load here, outside any test's 5 s clock: the first test used to pay the cold import itself
 // and timed out in 3 of 6 runs of this file on a loaded machine (5.2-7.6 s against the 5 s default, 2026-11-07).
@@ -432,7 +489,7 @@ test("both planned drops frame their source, queried floor and both navigation d
   assert.deepEqual(settingsOf(gaze!, FRESH_SERVER_GAMERULES).settings, settingsOf(control!, FRESH_SERVER_GAMERULES).settings);
 });
 
-for (const { file, driver, run, name } of scenarios.filter(({ driver, name }) => !OWN_TEST.has(path.basename(driver)) && !RESUME_FIXTURE.has(name))) {
+for (const { file, driver, run, name } of scenarios.filter(({ driver, name, requiresServerViewDistance }) => !OWN_TEST.has(path.basename(driver)) && !RESUME_FIXTURE.has(name) && !requiresServerViewDistance)) {
   test(`${name}: ${path.basename(driver)} asks for the zero run's cells moved into the lane`, async () => {
     const atZero = await recordDriverRun(run, file, arenaFrame(ZERO_ARENA));
     const inLane = await recordDriverRun(run, file, SIDEWAYS);
@@ -469,7 +526,7 @@ const NO_COORDINATE_DRIVERS: Readonly<Record<string, string>> = {
 };
 
 test("every driver but the listed ones was compared on a run that used coordinates", () => {
-  const drivers = new Set(scenarios.filter(({ driver }) => !OWN_TEST.has(path.basename(driver))).map(({ driver }) => path.basename(driver)));
+  const drivers = new Set(scenarios.filter(({ driver, requiresServerViewDistance }) => !OWN_TEST.has(path.basename(driver)) && !requiresServerViewDistance).map(({ driver }) => path.basename(driver)));
   assert.deepEqual([...drivers].filter((driver) => !driversThatMoved.has(driver) && !(driver in NO_COORDINATE_DRIVERS)), []);
   assert.deepEqual(Object.keys(NO_COORDINATE_DRIVERS).filter((driver) => driversThatMoved.has(driver)), [], "a listed driver moved: take it off the list");
 });
