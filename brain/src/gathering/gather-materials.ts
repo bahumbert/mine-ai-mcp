@@ -137,7 +137,7 @@ interface RoundStep {
 async function roundStep(input: RoundInput): Promise<RoundStep> {
   const worn = wornOutTool(input.knowledge, input.context.toolRemakes);
   if (worn !== null) return { result: { status: "failed", detail: `${worn}: stopping here` } };
-  return await replaceLostTool(input) ?? { result: await workRound(input) };
+  return await replaceLostTool(input) ?? { result: input.missing.length === 0 ? null : await workRound(input) };
 }
 
 /** A replacement uses only carried stock, including its table; table spending is followed by fresh planning. */
@@ -154,6 +154,7 @@ async function replaceLostTool(input: RoundInput): Promise<RoundStep | null> {
   if (plan.tableFirst) {
     const needs = await context.runtime.craftingNeeds([TABLE]);
     if (needs.status !== "ready") {
+      if (!replacement.required) return null;
       return { result: { status: "failed", detail: `${brokenToolDetail(replacement.kind, inventory, knowledge)}; ${TABLE.item} needs ${describeMaterials(needs.missing)}` } };
     }
     return { result: await craft(context, [TABLE], purpose, false, spent), replacement: "table" };
@@ -210,10 +211,17 @@ async function gatherRounds(
 ): Promise<GatherResult> {
   const site: Site = { home };
   const state: RoundState = { wanted: [...bill], usedOwn: [], actions: [] };
-  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+  for (let round = 0, finishing = 0; finishing < MAX_ROUNDS;) {
+    if (context.signal.aborted) return { status: "stopped" };
     const inventory = (await context.runtime.status()).inventory;
     const missing = shortfall(state.wanted, inventory);
-    if (missing.length === 0) return finished(state, state.actions.length === 0 ? "had everything" : state.actions.join(", "));
+    // Completing carried-stock replacements has its own bound; it never grants another material round (D5, 2026-12-05).
+    if (missing.length === 0) finishing += 1;
+    else {
+      if (round >= MAX_ROUNDS) break;
+      round += 1;
+    }
+    if (missing.length === 0 && knowledge.lost.size === 0) return finished(state, state.actions.length === 0 ? "had everything" : state.actions.join(", "));
     // A full bucket is no drop and no craft: a bucket (made like any item) filled at the liquid.
     const liquids = await context.runtime.toolEnum("use_bucket", "liquid");
     const filling = missing.find((entry) => bucketLiquid(entry.item, liquids) !== null);
@@ -224,6 +232,7 @@ async function gatherRounds(
     }
     const plan = await planRound(context.runtime, missing.map((entry) => entry === filling ? { item: "bucket", count: entry.count } : entry), inventory, knowledge);
     if (typeof plan === "string") return failedWithProgress(context, state, bill, planningFailure(plan, state), knowledge);
+    if (missing.length === 0 && plan.replacement?.tool == null) return finished(state, state.actions.length === 0 ? "had everything" : state.actions.join(", "));
 
     // Only the craft itself counts as using kept items up: dirt spent as scaffold on the walk back home
     // is not fetched again (observed live 2026-10-01: a detour to collect 11 dirt).
@@ -250,9 +259,9 @@ async function gatherRounds(
     state.actions.push(stepped.detail);
   }
   const left = shortfall(state.wanted, (await context.runtime.status()).inventory);
-  return left.length === 0
-    ? finished(state, state.actions.join(", "))
-    : { status: "failed", detail: `still missing ${describeMaterials(left)} after ${MAX_ROUNDS} rounds of gathering` };
+  if (left.length > 0) return { status: "failed", detail: `still missing ${describeMaterials(left)} after ${MAX_ROUNDS} rounds of gathering` };
+  return knowledge.lost.size === 0 ? finished(state, state.actions.join(", "))
+    : { status: "failed", detail: `could not finish replacing lost tools after ${MAX_ROUNDS} replacement rounds: check carried materials and try again` };
 }
 
 /** What the rounds of one gathering have settled so far. */

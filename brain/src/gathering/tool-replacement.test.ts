@@ -4,6 +4,8 @@ import test from "node:test";
 import minecraftData from "minecraft-data";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { craftItemResultSchema } from "#src/actions/craft-item/contract.ts";
+import { createFakeBot } from "#src/test-support/fake-bot/index.ts";
+import { familyMembers, ITEM_FAMILIES } from "#src/world/item-families.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor, describeCall, HOUSE_RECIPES } from "../skills/skill-fixtures.test.ts";
@@ -25,10 +27,15 @@ function replacementRuntime(): FakeRuntime {
   runtime.recipes = {
     crafting_table: HOUSE_RECIPES.crafting_table, wooden_pickaxe: HOUSE_RECIPES.wooden_pickaxe,
     stone_pickaxe: { makes: 1, needs: [{ item: "cobblestone", count: 3 }, { item: "stick", count: 2 }] },
+    iron_pickaxe: { makes: 1, needs: [{ item: "iron_ingot", count: 3 }, { item: "stick", count: 2 }] },
+    wooden_axe: { makes: 1, needs: [{ item: "oak_planks", count: 3 }, { item: "stick", count: 2 }] },
+    stone_axe: { makes: 1, needs: [{ item: "cobblestone", count: 3 }, { item: "stick", count: 2 }] },
     wooden_shovel: { makes: 1, needs: [{ item: "oak_planks", count: 1 }, { item: "stick", count: 2 }] },
     stone_shovel: { makes: 1, needs: [{ item: "cobblestone", count: 1 }, { item: "stick", count: 2 }] },
   };
   const registry = minecraftData("1.21.4");
+  const { bot } = createFakeBot({ version: "1.21.4" });
+  runtime.itemFamilies = Object.fromEntries(ITEM_FAMILIES.map((kind) => [kind, familyMembers(bot, kind)]));
   for (const block of ["stone", "iron_ore", "furnace"]) {
     runtime.harvestTools = { ...runtime.harvestTools, [block]: Object.keys(registry.blocksByName[block]!.harvestTools!).map(Number).sort((a, b) => a - b).map((id) => registry.items[id]!.name) };
     runtime.toolClasses = { ...runtime.toolClasses, [block]: "pickaxe" };
@@ -43,9 +50,9 @@ function replacementRuntime(): FakeRuntime {
   return runtime;
 }
 
-/** collect-block.ts settle: requested 2/gained 1 and one broken coordinate settle partial, never succeeded. */
+/** A loss can stop a collect partial; bind its receipt to that invocation before the shared fake returns it. */
 function loseTool(runtime: FakeRuntime, item = "wooden_pickaxe", kind = "pickaxe", drop = "cobblestone", remaining: string | null = null): void {
-  const error = `[TOOL_TIER_LOST] ${item} was lost; family: ${kind}; gained 1/2.`;
+  const error = `[TOOL_TIER_LOST] ${item} was lost; family: ${kind}.`;
   const result = { status: "partial", error, collected: {
     requested: 2, gained: 1, gainedByItem: { [drop]: 1 }, blocksBroken: 1, lostDrops: 0,
     brokenAt: [{ ...TUNNEL, distanceFromStart: 47.3 }], toolLost: { item, class: kind, remaining },
@@ -54,6 +61,12 @@ function loseTool(runtime: FakeRuntime, item = "wooden_pickaxe", kind = "pickaxe
   runtime.failNext.collect_block = {
     status: "partial", error, result,
     effect: () => {
+      const call = runtime.submitted.at(-1)!;
+      assert.equal(call.tool, "collect_block");
+      result.collected.requested = Number(call.input.count);
+      const start = runtime.snapshot.position;
+      result.collected.brokenAt[0]!.distanceFromStart = Math.round(Math.hypot(TUNNEL.x + 0.5 - start.x, TUNNEL.y + 0.5 - start.y, TUNNEL.z + 0.5 - start.z) * 10) / 10;
+      collectBlockResultSchema.parse(result);
       const before = runtime.snapshot.inventory.find(({ name }) => name === drop)?.count ?? 0;
       runtime.addItem(item, -1); runtime.addItem(drop, 1);
       runtime.snapshot = { ...runtime.snapshot, position: TUNNEL };
@@ -133,9 +146,11 @@ for (const inherited of [false, true]) test(`missing replacement stock: no trip,
   await nextEquip(context);
 });
 
-test("lost shovel with no stock: next dirt collect completes by hand", async () => {
+for (const planks of [0, 1]) test(`lost shovel without table stock: next dirt collect completes by hand (${planks} planks)`, async () => {
   const runtime = replacementRuntime();
-  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }] };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [
+    { name: "wooden_shovel", count: 1 }, { name: "oak_planks", count: planks }, { name: "stick", count: planks * 2 },
+  ].filter(({ count }) => count > 0) };
   loseTool(runtime, "wooden_shovel", "shovel", "dirt");
   assert.equal((await gatherMaterials(gathering(runtime), [{ item: "dirt", count: 2 }], "soil", HOME)).status, "done");
   assert.deepEqual(runtime.submitted.map(describeCall), ["collect dirt", "collect dirt"]);
@@ -265,4 +280,132 @@ test("one loss reader retains the latest observed item; only a suitable spare cl
   await planRound(runtime, STONE, (await runtime.status()).inventory, wear);
   assert.equal(wear.lost.has("pickaxe"), false);
   assert.equal(wear.lostItems.has("pickaxe"), false);
+});
+
+for (const fixture of [
+  { name: "placed table near", stone: 3, iron: 0, planks: 0, table: false, placed: true, last: false, tool: "stone_pickaxe" },
+  { name: "planks for table and tool", stone: 0, iron: 0, planks: 7, table: false, placed: false, last: false, tool: "wooden_pickaxe" },
+  { name: "nothing to make it from", stone: 0, iron: 0, planks: 0, table: true, placed: false, last: false, tool: null },
+  { name: "one plank short of table and tool", stone: 0, iron: 0, planks: 6, table: false, placed: false, last: false, tool: null },
+  { name: "stone before iron", stone: 3, iron: 3, planks: 0, table: true, placed: false, last: false, tool: "stone_pickaxe" },
+  { name: "stone after a ready wooden member", stone: 3, iron: 0, planks: 3, table: true, placed: false, last: false, tool: "stone_pickaxe" },
+  { name: "wood when stone is not ready", stone: 0, iron: 3, planks: 3, table: true, placed: false, last: false, tool: "wooden_pickaxe" },
+  { name: "iron when no earlier member is ready", stone: 0, iron: 3, planks: 0, table: true, placed: false, last: false, tool: "iron_pickaxe" },
+  { name: "loss on the last collect", stone: 3, iron: 0, planks: 0, table: true, placed: false, last: true, tool: "stone_pickaxe" },
+] as const) test(`a pickaxe lost on the way to gravel: ${fixture.name}`, async () => {
+  const runtime = replacementRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [
+    { name: "stone_pickaxe", count: 1 }, { name: "stick", count: 2 },
+    { name: "cobblestone", count: fixture.stone }, { name: "iron_ingot", count: fixture.iron },
+    { name: "oak_planks", count: fixture.planks }, { name: "crafting_table", count: Number(fixture.table) },
+  ].filter(({ count }) => count > 0) };
+  if (fixture.placed) runtime.world.set("44,30,-20", "crafting_table");
+  if (fixture.last) {
+    const result = collectBlockResultSchema.parse({ status: "succeeded", collected: {
+      requested: 1, gained: 1, gainedByItem: { gravel: 1 }, blocksBroken: 1, lostDrops: 0,
+      brokenAt: [{ ...TUNNEL, distanceFromStart: 47.3 }], toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: null },
+    } });
+    runtime.succeedNext.collect_block = { result, effect: () => { runtime.addItem("stone_pickaxe", -1); runtime.addItem("gravel", 1); } };
+  } else loseTool(runtime, "stone_pickaxe", "pickaxe", "gravel");
+  const context = gathering(runtime);
+  const result = await gatherMaterials(context, [{ item: "gravel", count: fixture.last ? 1 : 2 }], "gravel", HOME);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  const crafts = fixture.tool === null ? [] : [
+    ...(fixture.planks === 7 ? ["craft crafting_table"] : []),
+    ...(fixture.placed ? ["navigate"] : []),
+    `craft ${fixture.tool}${fixture.placed ? "" : " at table"}`,
+  ];
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect gravel", ...crafts, ...(fixture.last ? [] : ["collect gravel"])]);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "gravel")?.count, fixture.last ? 1 : 2);
+  assert.equal(context.toolsLost?.has("pickaxe"), fixture.tool === null);
+  if (fixture.tool !== null) assert.equal(runtime.snapshot.inventory.find(({ name }) => name === fixture.tool)?.count, 1);
+  if (fixture.planks === 6) assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "oak_planks")?.count, 6);
+});
+
+test("abort during an optional replacement craft stops before the next gravel collect", async () => {
+  const runtime = replacementRuntime();
+  runtime.addItem("cobblestone", 3);
+  loseTool(runtime, "wooden_pickaxe", "pickaxe", "gravel");
+  const controller = new AbortController();
+  runtime.failNext.craft_item = { error: FAILED_CRAFT, effect: () => controller.abort() };
+  const context = { ...gathering(runtime), signal: controller.signal };
+  assert.equal((await gatherMaterials(context, [{ item: "gravel", count: 2 }], "gravel", HOME)).status, "stopped");
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect gravel", "craft wooden_pickaxe at table"]);
+  assert.equal(context.toolsLost?.has("pickaxe"), true);
+  await nextEquip(context);
+});
+
+for (const skipped of [false, true]) test(`an inherited class uses its first ready member${skipped ? " after an unready class" : ""}`, async () => {
+  const runtime = replacementRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [
+    { name: "crafting_table", count: 1 }, { name: "stick", count: 2 },
+    { name: skipped ? "cobblestone" : "oak_planks", count: skipped ? 1 : 3 },
+  ] };
+  const context = gathering(runtime, new Set(skipped ? ["axe", "shovel"] : ["pickaxe"]));
+  assert.equal((await gatherMaterials(context, [{ item: "gravel", count: 1 }], "gravel", HOME)).status, "done");
+  const tool = skipped ? "stone_shovel" : "wooden_pickaxe";
+  assert.deepEqual(runtime.submitted.map(describeCall), [`craft ${tool} at table`, "collect gravel"]);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === tool)?.count, 1);
+  assert.deepEqual([...context.toolsLost ?? []], skipped ? ["axe"] : []);
+});
+
+test("the third loss on the final gravel collect makes no third replacement", async () => {
+  const runtime = replacementRuntime();
+  runtime.addItem("wooden_pickaxe", -1); runtime.addItem("stone_pickaxe", 1);
+  runtime.addItem("cobblestone", 9); runtime.addItem("stick", 4);
+  let remade = 0;
+  runtime.succeedEffects.craft_item = () => { remade += 1; loseTool(runtime, "stone_pickaxe", "pickaxe", "gravel"); };
+  loseTool(runtime, "stone_pickaxe", "pickaxe", "gravel");
+  const context = gathering(runtime);
+  const detail = failedDetail(await gatherMaterials(context, [{ item: "gravel", count: 3 }], "gravel", HOME));
+  assert.match(detail, /pickaxe was lost 3 times.*remade 2 times/u);
+  assert.equal(remade, 2);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "gravel")?.count, 3);
+  await nextEquip(context);
+});
+
+/** A stalled collect may gain one matching block; the final satisfied collect also reports a lost tool. */
+function stageGravelCollect(runtime: FakeRuntime, asked: number, progress: { collects: number }): void {
+  const requested = asked - progress.collects;
+  const last = requested === 1;
+  const error = "[COLLECTION_STALLED] stopped after one gain";
+  const result = collectBlockResultSchema.parse({ status: last ? "succeeded" : "partial", ...(!last && { error }), collected: {
+    requested, gained: 1, gainedByItem: { gravel: 1 }, blocksBroken: 1, lostDrops: 0,
+    brokenAt: [{ ...HOME, distanceFromStart: 0.9 }],
+    ...(last && { toolLost: { item: "stone_pickaxe", class: "pickaxe", remaining: null } }),
+  } });
+  const effect = () => {
+    assert.equal(runtime.submitted.at(-1)?.input.count, requested);
+    progress.collects += 1; runtime.addItem("gravel", 1);
+    if (last) runtime.addItem("stone_pickaxe", -1); else stageGravelCollect(runtime, asked, progress);
+  };
+  if (last) runtime.succeedNext.collect_block = { result, effect };
+  else runtime.failNext.collect_block = { status: "partial", error, result, effect };
+}
+
+for (const fixture of [
+  { asked: 24, table: true }, { asked: 24, table: false }, { asked: 23, table: false }, { asked: 25, table: true },
+]) test(`final replacement preserves the gather bound: ${fixture.asked} gravel, table ${fixture.table}`, async () => {
+  const runtime = replacementRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [
+    { name: "stone_pickaxe", count: 1 }, { name: "cobblestone", count: 3 }, { name: "stick", count: 2 },
+    { name: "crafting_table", count: Number(fixture.table) }, { name: "oak_planks", count: fixture.table ? 0 : 4 },
+  ].filter(({ count }) => count > 0) };
+  const progress = { collects: 0 };
+  stageGravelCollect(runtime, fixture.asked, progress);
+  const context = gathering(runtime);
+  const result = await gatherMaterials(context, [{ item: "gravel", count: fixture.asked }], "gravel", HOME);
+  assert.equal(progress.collects, Math.min(24, fixture.asked));
+  if (fixture.asked === 25) {
+    assert.match(failedDetail(result), /after 24 rounds/u);
+    assert.equal(runtime.submitted.filter(({ tool }) => tool === "craft_item").length, 0);
+  } else {
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "stone_pickaxe")?.count, 1);
+    assert.equal(context.toolsLost?.has("pickaxe"), false);
+    assert.deepEqual(runtime.submitted.filter(({ tool }) => tool === "craft_item").map(describeCall), [
+      ...(!fixture.table ? ["craft crafting_table"] : []), "craft stone_pickaxe at table",
+    ]);
+  }
+  await nextEquip(context);
 });

@@ -39,7 +39,7 @@ export interface Round {
   readonly toolFirst: string | null;
   /** The tool class (`pickaxe`...) of {@link toolFirst} as the game data names it for the block it opens (a lost class is `knowledge.lost`'s); null when none. */
   readonly toolFirstKind: string | null;
-  /** A lost class still needed, replaced only from carried materials; null when none needs replacing. */
+  /** A lost class to replace from carried materials; required when remaining blocks need its harvest capability. */
   readonly replacement: { readonly kind: string; readonly tool: string | null; readonly need: readonly ItemCount[]; readonly required: boolean; readonly candidate: string | null } | null;
   readonly craft: readonly ItemCount[];
   readonly smelt: readonly SmeltJob[];
@@ -133,8 +133,7 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
   const replacement = await chooseReplacement(runtime, [...tally.collect.keys(), ...(furnaceNeedsTool ? [FURNACE] : [])], inventory, knowledge);
   // A placed table she would walk to is used instead of making one (live 2026-10-07: a table was crafted, and lost,
   // beside one already standing).
-  const tableFirst = (toolFirst !== null || tally.crafted.size > 0) && carried(inventory, TABLE.item) === 0
-    && (await placedStation(runtime, TABLE.item, STATION_RANGE_NONE_CARRIED)) === undefined;
+  const tableFirst = (toolFirst !== null || replacement?.tool != null || tally.crafted.size > 0) && await needsTable(runtime, inventory);
   return {
     collect: tally.collect,
     forItems: tally.forItems,
@@ -149,11 +148,39 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
   };
 }
 
+/** Whether crafting needs a new table instead of one carried or placed nearby. */
+async function needsTable(runtime: BotRuntime, inventory: Stacks): Promise<boolean> {
+  return carried(inventory, TABLE.item) === 0
+    && (await placedStation(runtime, TABLE.item, STATION_RANGE_NONE_CARRIED)) === undefined;
+}
+
+/** A ready family member nearest to, but preferably no better than, the observed lost item (gathering D5, 2026-12-04). */
+async function readyFamilyReplacement(runtime: BotRuntime, kind: string, inventory: Stacks, knowledge: Knowledge): Promise<Round["replacement"]> {
+  const members = await runtime.itemFamily(kind);
+  if (inventory.some((stack) => stack.count > 0 && members.includes(stack.name))) {
+    knowledge.lost.delete(kind);
+    knowledge.lostItems.delete(kind);
+    return null;
+  }
+  const table = await needsTable(runtime, inventory) ? [TABLE] : [];
+  const ready: string[] = [];
+  for (const item of members) {
+    if ((await runtime.craftingNeeds([...table, { item, count: 1 }])).status === "ready") ready.push(item);
+  }
+  const lostIndex = members.indexOf(knowledge.lostItems.get(kind) ?? "");
+  const tool = ready.filter((item) => members.indexOf(item) <= lostIndex).at(-1) ?? ready[0];
+  return tool === undefined ? null : { kind, tool, need: [], required: false, candidate: tool };
+}
+
 /** A carried tool meeting every remaining harvest requirement, else a replacement made from carried stock only. */
 async function chooseReplacement(runtime: BotRuntime, blocks: readonly string[], inventory: Stacks, knowledge: Knowledge): Promise<Round["replacement"]> {
   for (const kind of knowledge.lost) {
     const needed = blocks.filter((block) => knowledge.toolClass.get(block) === kind);
-    if (needed.length === 0) continue;
+    if (needed.length === 0) {
+      const replacement = await readyFamilyReplacement(runtime, kind, inventory, knowledge);
+      if (replacement !== null) return replacement;
+      continue;
+    }
     const candidates = replacementCandidates(needed, kind, knowledge);
     const needsHarvestTool = needed.some((block) => knowledge.harvest.get(block) != null);
     const suitable = (tool: string) => !needsHarvestTool || candidates.includes(tool);
