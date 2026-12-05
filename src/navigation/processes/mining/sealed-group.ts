@@ -18,7 +18,8 @@ export interface SealingBlock {
 }
 
 export interface Seal {
-  readonly blocks: readonly SealingBlock[];
+  /** Face counts are internal evidence for combining multiple groups, not receipt fields. */
+  readonly blocks: readonly (SealingBlock & { readonly faceCount: number })[];
   readonly toolClass: ReturnType<typeof toolClassOf>;
   readonly tools: readonly string[];
 }
@@ -44,7 +45,7 @@ function sealOf(faces: ReadonlyMap<string, RefusedFace>): Seal {
   for (const face of sorted) {
     if (face.block.cause === "unharvestable" && (most === undefined || face.count > most.count)) most = face;
   }
-  return { blocks: sorted.map((face) => face.block), toolClass: most?.block.toolClass ?? null, tools: most?.block.tools ?? [] };
+  return { blocks: sorted.map((face) => ({ ...face.block, faceCount: face.count })), toolClass: most?.block.toolClass ?? null, tools: most?.block.tools ?? [] };
 }
 
 /** Cache the same answer for each discovered matching cell, including unknown or open groups. */

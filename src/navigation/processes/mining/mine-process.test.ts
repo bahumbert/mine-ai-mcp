@@ -7,7 +7,7 @@ import { Vec3 } from "vec3";
 import { occupyGoal } from "../../index.js";
 import { setCarriedCount } from "../../../test-support/carried-counts.js";
 import { type FakeHarness, createFakeBot, createFakeClock } from "../../../test-support/fake-bot/index.js";
-import { createNavigationRuntime } from "../../runtime.js";
+import { createMovements, createNavigationRuntime } from "../../runtime.js";
 import { createMovementPolicy } from "../../movements/policy.js";
 import { createMineflayerMovementPolicy } from "../../mineflayer/movement-policy.js";
 import { footprintColumns } from "../../../world/player-physics.js";
@@ -1045,6 +1045,27 @@ test("a target the movement policy cannot mine is reported as observed but unmin
   // The numbers, not "the movement policy": this is what the model reads.
   assert.equal(result.reason, "1 loaded matching block(s) cannot be mined: 3 lava faces, 1 block carried");
   assert.equal(routes, 0);
+});
+
+test("work then a sealed last scan keeps the attempted reason and the seal", async () => {
+  using scene = mineScene();
+  const open = new Vec3(3, 64, 0);
+  const sealed = new Vec3(8, 64, 0);
+  scene.world.setCell(open, "gravel");
+  scene.world.setCell(sealed, "gravel");
+  for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+    scene.world.setCell(sealed.offset(x!, y!, z!), "stone");
+  }
+  const result = await runMine(scene, {
+    matches: (block) => block.name === "gravel",
+    matchingStateIds: new Set([stateIdOf(scene, "gravel")]),
+    movements: createMovements(scene.bot, { requireHarvestTool: true }),
+    route: async () => ({ status: "stopped", reason: "route refused", elapsedMs: 0, failedBreak: open }),
+  });
+  assert.equal(result.status, "unreachable");
+  assert.match(result.reason ?? "", /^route refused/u);
+  assert.equal(result.sealed?.[0]?.toolClass, "pickaxe");
+  assert.equal(result.attempted, true);
 });
 
 test("rejection reasons are counted separately so one bad tool does not hide a lava face", async () => {

@@ -124,6 +124,11 @@ export const outcomes = {
     `[NO_REACHABLE_MATCHING_TARGETS] Every loaded ${selector} block was found but none could be reached. Last routing stop: ${reason}`,
   targetsUnderWater: (selector: string, summary: string) =>
     `[TARGETS_UNDER_WATER] Every ${selector} block found lies in water and none can be drained first from dry ground with the blocks you carry, so none was walked to: ${summary}.`,
+  targetsSealed: (selector: string, seal: { readonly blocks: readonly { readonly name: string; readonly cause: string }[]; readonly toolClass: string | null }, attempted: boolean, reason: string | null) => {
+    const walls = seal.blocks.map((block) => block.cause === "unharvestable" ? block.name : `${block.name} (${block.cause})`).join(", ");
+    const tool = seal.toolClass === null ? "" : `, which no carried tool can harvest (needs a ${seal.toolClass})`;
+    return `[NO_REACHABLE_MATCHING_TARGETS] ${attempted && reason ? `${reason}; ` : ""}Every loaded ${selector} block found is walled in by ${walls}${tool}${attempted ? "." : ": none was walked to."}`;
+  },
   noLoadedTargets: (selector: string) => `[NO_LOADED_MATCHING_TARGETS] Observed 0 loaded ${selector} blocks.`,
   noTargetInRange: (selector: string, range: number, nearest: NearestBeyondRange | null) =>
     `[NO_TARGET_IN_RANGE] No ${selector} block left within ${range} blocks of where the run started; ` +
@@ -319,6 +324,10 @@ export type BrokenCell = z.output<typeof brokenCellSchema>;
 /** Complete physical result produced by the collection executor. */
 export const collectBlockResultSchema = actionResultSchema({
   collected: collectionEvidenceSchema,
+  sealed: z.strictObject({
+    blocks: z.array(z.strictObject({ name: z.string(), cause: z.string(), toolClass: z.string().nullable(), tools: z.array(z.string()) })),
+    toolClass: z.string().nullable(), tools: z.array(z.string()),
+  }).nullable().optional(),
 });
 
 /**

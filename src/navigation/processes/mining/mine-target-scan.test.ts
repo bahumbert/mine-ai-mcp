@@ -160,6 +160,26 @@ test("a sealed group is rejected with tool words only when its seal needs a tool
   }
 });
 
+test("identical rejection words retain their seal or other provenance", () => {
+  const scene = sealedScanScene();
+  const other = new Vec3(8, 64, 0);
+  scene.world.setCell(other, "gravel");
+  const reason = "walled in by stone, which no carried tool can harvest (needs a pickaxe)";
+  const scan = scanMineTargets(scene.bot, { ...scene.request, canMine: (block) =>
+    block.position.equals(other) ? { kind: "prohibited", reason } : { kind: "mineable", routeMayBreak: true },
+  }, scene.blacklist);
+  assert.equal(scan.rejections.get(reason), 2);
+  assert.equal(scan.rejectionEvidence.filter((entry) => entry.kind === "seal").length, 1);
+  assert.equal(scan.rejectionEvidence.filter((entry) => entry.kind === "other").length, 1);
+  assert.equal(scan.rejectionEvidence.find((entry) => entry.kind === "seal")?.seal, scan.sealed[0]);
+});
+
+test("the scan preserves each boundary's face count for aggregate advice", () => {
+  const scene = sealedScanScene();
+  const scan = scanMineTargets(scene.bot, scene.request, scene.blacklist);
+  assert.equal(scan.sealed[0]?.blocks[0]?.faceCount, 6);
+});
+
 test("an exact target is never sealed", () => {
   const scene = sealedScanScene();
   const scan = scanMineTargets(scene.bot, { ...scene.request, exactTarget: scene.center }, scene.blacklist);

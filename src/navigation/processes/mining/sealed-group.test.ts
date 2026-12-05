@@ -49,7 +49,7 @@ test("gravel in a stone cube with only a sword records the missing harvest tool"
   const tools = harvestToolsOf(scene.bot, "stone");
   assert.ok(tools.length > 0);
   assert.deepEqual(scene.scan(), {
-    blocks: [{ name: "stone", cause: "unharvestable", toolClass: toolClassOf(scene.bot, "stone"), tools }],
+    blocks: [{ name: "stone", cause: "unharvestable", toolClass: toolClassOf(scene.bot, "stone"), tools, faceCount: 6 }],
     toolClass: "pickaxe", tools,
   });
 });
@@ -112,7 +112,7 @@ test("bedrock refusals name the policy cause without claiming a missing tool", (
     if (decision.kind !== "prohibited") throw new Error("Bedrock must be prohibited");
     const seal = scene.scan();
     assert.ok(seal);
-    assert.deepEqual(seal.blocks[0], { name: "bedrock", cause: decision.reason, toolClass: null, tools: [] });
+    assert.deepEqual(seal.blocks[0], { name: "bedrock", cause: decision.reason, toolClass: null, tools: [], faceCount: mixed ? 5 : 6 });
     assert.equal(seal.blocks.length, mixed ? 2 : 1);
     assert.equal(seal.toolClass, mixed ? "pickaxe" : null);
     assert.deepEqual(seal.tools, mixed ? harvestToolsOf(scene.bot, "stone") : []);
@@ -126,6 +126,7 @@ test("the top-level harvest list belongs to the block met on most outer faces", 
   const seal = scene.scan();
   assert.ok(seal);
   assert.deepEqual(seal.blocks.map((block) => block.name), ["iron_ore", "stone"]);
+  assert.deepEqual(seal.blocks.map((block) => block.faceCount), [4, 2]);
   assert.deepEqual(seal.tools, harvestToolsOf(scene.bot, "iron_ore"));
   assert.notDeepEqual(seal.tools, harvestToolsOf(scene.bot, "stone"));
 });

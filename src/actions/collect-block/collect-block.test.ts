@@ -16,6 +16,7 @@ import { scanTargets } from "../../navigation/processes/mining/target-weighing.j
 import { caveReader } from "../../world/cave.js";
 import { armourPoints } from "../../world/armour-points.js";
 import { scanMineTargets } from "../../navigation/processes/mining/mine-target-scan.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 
 /** Rewrite how many of `name` the harness's window carries, as the server's slot updates would. */
 function carry(harness: FakeHarness, name: string, total: number): void {
@@ -24,6 +25,43 @@ function carry(harness: FakeHarness, name: string, total: number): void {
 
 /** Full stacks of stone filling `stacks` inventory slots, the filler that leaves the window's other slots empty. */
 const stoneStacks = (stacks: number) => stacks * 64;
+
+test("the receipt includes every sealed group's boundary", () => {
+  const { bot } = createFakeBot();
+  const request = parseCollectBlockRequest({ block_name: "gravel" });
+  const result = settle(bot, request, {}, new Set(["gravel"]), new Vec3(0, 64, 0), {
+    status: "unreachable", broken: [], reason: null, allSealed: true, attempted: false,
+    sealed: [
+      { blocks: [{ name: "stone", cause: "unharvestable", toolClass: "pickaxe", tools: ["wooden_pickaxe"], faceCount: 6 }], toolClass: "pickaxe", tools: ["wooden_pickaxe"] },
+      { blocks: [{ name: "bedrock", cause: "protected", toolClass: null, tools: [], faceCount: 6 }], toolClass: null, tools: [] },
+    ],
+  });
+  assert.deepEqual(new Set(result.sealed?.blocks.map((block) => block.name)), new Set(["stone", "bedrock"]));
+  assert.equal(result.status, "failed");
+  if (result.status !== "failed") throw new Error("expected failed collection");
+  assert.match(result.error ?? "", /stone/u);
+  assert.match(result.error ?? "", /bedrock.*protected/u);
+  assert.equal(collectBlockResultSchema.safeParse(result).success, true);
+});
+
+test("the most frequent unharvestable boundary supplies the tool advice regardless of group order", () => {
+  const { bot } = createFakeBot();
+  const request = parseCollectBlockRequest({ block_name: "gravel" });
+  const stone = { blocks: [{ name: "stone", cause: "unharvestable", toolClass: "pickaxe" as const, tools: ["wooden_pickaxe"], faceCount: 6 }], toolClass: "pickaxe" as const, tools: ["wooden_pickaxe"] };
+  const obsidian = { blocks: [{ name: "obsidian", cause: "unharvestable", toolClass: "pickaxe" as const, tools: ["diamond_pickaxe"], faceCount: 24 }], toolClass: "pickaxe" as const, tools: ["diamond_pickaxe"] };
+  for (const sealed of [[stone, obsidian], [obsidian, stone]]) {
+    const result = settle(bot, request, {}, new Set(["gravel"]), new Vec3(0, 64, 0), {
+      status: "unreachable", broken: [], reason: null, allSealed: true, attempted: false, sealed,
+    });
+    assert.deepEqual(result.sealed?.tools, ["diamond_pickaxe"]);
+    assert.deepEqual(new Set(result.sealed?.blocks.map((block) => block.name)), new Set(["stone", "obsidian"]));
+  }
+  const mixed = { ...obsidian, blocks: [{ ...obsidian.blocks[0]!, faceCount: 10 }, { ...stone.blocks[0]!, faceCount: 5 }] };
+  const result = settle(bot, request, {}, new Set(["gravel"]), new Vec3(0, 64, 0), {
+    status: "unreachable", broken: [], reason: null, allSealed: true, attempted: false, sealed: [mixed, stone],
+  });
+  assert.deepEqual(result.sealed?.tools, ["wooden_pickaxe"], "the same boundary across groups sums to 11 faces");
+});
 
 test("capacity admission allows a clearing break with free space or a compatible partial stack", () => {
   // 63 cobbled deepslate in one slot and 31 full stacks of stone: four of the 36 slots empty.
@@ -397,6 +435,61 @@ function shoreNavigation(harness: FakeHarness): NavigationRuntime {
   });
 }
 
+test("sealed collection names missing tools or protection without walking", async () => {
+  for (const protectedWall of [false, true]) {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const target = new Vec3(4, 64, 0);
+    const faces = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+      .map(([x, y, z]) => target.offset(x!, y!, z!));
+    const cells: Record<string, string> = { "4,64,0": "gravel" };
+    for (const cell of faces) cells[`${cell.x},${cell.y},${cell.z}`] = protectedWall ? "dirt" : "stone";
+    const harness = createFakeBot({ clock, groundY: null, cells, carried: { iron_sword: 1 } });
+    if (protectedWall) setProtectedRegionsProvider(harness.bot, () => faces.map((cell, index) => ({
+      regionId: index, dimension: harness.bot.game.dimension, min: cell, max: cell, owner: "Builder", label: "wall",
+    })));
+    const result = await clock.settle(collectBlock(harness.bot, shoreNavigation(harness),
+      parseCollectBlockRequest({ block_name: "gravel" }), {}, undefined, (bot, mining) => mine(bot, mining)), 5_000);
+    assert.equal(result.status, "failed");
+    if (result.status !== "failed") throw new Error("expected failed collection");
+    assert.equal(result.collected.blocksBroken, 0);
+    if (protectedWall) {
+      assert.match(result.error, /dirt \(inside protected region/u);
+      assert.equal(result.sealed?.toolClass, null);
+      assert.doesNotMatch(result.error, /no carried tool/u);
+    } else {
+      assert.match(result.error, /^\[NO_REACHABLE_MATCHING_TARGETS\].*stone.*pickaxe.*none was walked to/u);
+      assert.equal(result.sealed?.toolClass, "pickaxe");
+      assert.match(formatCollectBlockResult(result), /stone.*pickaxe/u);
+    }
+  }
+});
+
+test("a sealed target beside an open one collects the open one", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const sealed = new Vec3(8, 64, 0);
+  const open = new Vec3(3, 64, 0);
+  const cells: Record<string, string> = { "8,64,0": "gravel", "3,64,0": "gravel" };
+  for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+    const cell = sealed.offset(x!, y!, z!);
+    cells[`${cell.x},${cell.y},${cell.z}`] = "stone";
+  }
+  const harness = createFakeBot({ clock, groundY: 63, cells, carried: { iron_sword: 1 } });
+  const result = await clock.settle(collectBlock(harness.bot, shoreNavigation(harness),
+    parseCollectBlockRequest({ block_name: "gravel" }), {}, undefined, (bot, mining) => mine(bot, {
+      ...mining,
+      route: async () => {
+        harness.world.setCell(open, "air");
+        carry(harness, "gravel", 1);
+        return { status: "completed", elapsedMs: 0 };
+      },
+    })), 5_000);
+  assert.equal(result.status, "succeeded", "error" in result ? result.error : "");
+  assert.equal(result.collected.gained, 1);
+  assert.equal(harness.bot.blockAt(sealed)?.name, "gravel");
+});
+
 test("a sea-only area says TARGETS_UNDER_WATER and walks nowhere", async () => {
   const cells: Record<string, string> = {};
   for (let x = 0; x <= 2; x++) for (let y = 64; y <= 66; y++) for (let z = -1; z <= 1; z++) cells[`${x},${y},${z}`] = "water";
@@ -601,7 +694,7 @@ function scanCollection(harness: FakeHarness, request: Parameters<MineRun>[1], p
   request.targetCost?.beginScan();
   const blocks = positions.map((position) => ({ kind: "block" as const, position, routeMayBreak: true, excludedStances: new Set<string>() }));
   const cost = request.targetCost?.enabled?.() === false ? undefined : request.targetCost;
-  const scan = { ...scanTargets(blocks, [], harness.bot.entity.position, cost, 64), rejections: new Map<string, number>(), underWaterRejections: 0, sealed: [] };
+  const scan = { ...scanTargets(blocks, [], harness.bot.entity.position, cost, 64), rejections: new Map<string, number>(), rejectionEvidence: [], underWaterRejections: 0, sealed: [] };
   request.onScan?.(scan);
   return scan;
 }

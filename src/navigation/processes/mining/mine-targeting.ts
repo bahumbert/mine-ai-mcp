@@ -11,6 +11,8 @@ import { CastTargets } from "./cast-targets.js";
 import { DROP_PICKUP_TIMEOUT_MS, MineDropTracker } from "./mine-drops.js";
 import { isDropTarget, mineTargetGoal, targetIdentity } from "./mine-target-goal.js";
 import { MAX_MINE_TARGETS, scanMineTargets } from "./mine-target-scan.js";
+import type { Seal } from "./sealed-group.js";
+import type { MineRejection } from "./mine-target-scan.js";
 import { MineWeighing } from "./target-weighing.js";
 import type { MinecraftBlock, MineBlockTarget, MinePoolTarget, MineRequest, MineTarget, MineWaterTarget } from "./mine-process.js";
 
@@ -62,6 +64,8 @@ export class MineTargeting {
   #announced = "";
   /** Why each loaded matching block the last scan saw could not be a target, and how many were rejected for it. */
   rejections: ReadonlyMap<string, number> = new Map();
+  sealed: readonly Seal[] = [];
+  rejectionEvidence: readonly MineRejection[] = [];
   underWaterRejections = 0;
   readonly weighing: MineWeighing;
   /** A previous approach or in-place break makes "none was walked to" false, even when it succeeded. */
@@ -263,6 +267,8 @@ export class MineTargeting {
     });
     const found = [...scanResult.targets];
     this.rejections = scanResult.rejections;
+    this.sealed = scanResult.sealed;
+    this.rejectionEvidence = scanResult.rejectionEvidence;
     this.underWaterRejections = scanResult.underWaterRejections;
     this.weighing.observe(scanResult, this.bot.entity.position);
     const tracked = this.#drops.update(found, now);

@@ -668,6 +668,8 @@ is reached, collection releases navigation and reports partial gains with
 drop the bot has stood in for three seconds without an inventory gain is given
 up rather than held until the server despawns it.
 
+A loaded group of matching targets walled in by blocks the collection policy cannot open is refused at admission. `[NO_REACHABLE_MATCHING_TARGETS]` names the surrounding blocks, their protection or other cause, and, for an unharvestable wall, the required tool class. The optional `sealed` receipt lists the boundary blocks, causes, tool classes and applicable tools; it combines boundaries when several groups are sealed. Carry an appropriate tool or choose another area. An exact-coordinate request is not refused by this group check.
+
 A target touching water needs a drainable face, dry working ground and enough carried building blocks before any walk; water directly above remains refused. `[TARGETS_UNDER_WATER]` means every match was refused in water and none was walked to; carry the named blocks or choose another area. A target with lava against it
 is mined once each lava face has been closed with a carried block, so
 collecting obsidian means carrying a stack of cobblestone. A target that cannot

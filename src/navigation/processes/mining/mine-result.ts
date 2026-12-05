@@ -1,6 +1,21 @@
 // Settle a mining run from its observed quantity, rejections, and weighing evidence.
-import type { MineResult, MineTarget } from "./mine-process.js";
+import type { MineTarget } from "./mine-process.js";
 import type { MineTargeting } from "./mine-targeting.js";
+import type { BlockPosition } from "../../world/world.js";
+import type { PassedOverNearest } from "./target-weighing.js";
+import type { Seal } from "./sealed-group.js";
+
+export type MineResult = {
+  readonly status: "satisfied" | "no_targets" | "unreachable" | "exhausted" | "stopped";
+  readonly broken: readonly BlockPosition[];
+  readonly reason: string | null;
+  readonly underWater?: true;
+  readonly sealed?: readonly Seal[];
+  readonly allSealed?: boolean;
+  readonly attempted?: boolean;
+  readonly passedOver?: number;
+  readonly passedOverNearest?: PassedOverNearest | null;
+};
 
 function rejectionSummary(rejections: ReadonlyMap<string, number>): string {
   const total = [...rejections.values()].reduce((sum, count) => sum + count, 0);
@@ -14,24 +29,29 @@ function rejectionSummary(rejections: ReadonlyMap<string, number>): string {
 /** Preserve an attempted drain's failure; only a wholly unattempted drowned scan gets the special refusal. */
 function rejectedTargetsResult(targeting: MineTargeting): MineResult {
   const summary = rejectionSummary(targeting.rejections);
-  targeting.lastReason = targeting.blacklisted > 0 && targeting.lastReason
+  targeting.lastReason = (targeting.blacklisted > 0 || targeting.attemptedWork) && targeting.lastReason
     ? `${targeting.lastReason}; ${summary}` : summary;
   const total = [...targeting.rejections.values()].reduce((sum, count) => sum + count, 0);
   const satisfied = targeting.isSatisfied();
   return {
     status: satisfied ? "satisfied" : "unreachable", broken: targeting.broken, reason: targeting.lastReason,
     ...targeting.weighing.result(),
+    ...(!satisfied && targeting.sealed.length > 0 && { sealed: targeting.sealed,
+      allSealed: targeting.rejectionEvidence.length > 0 && targeting.rejectionEvidence.every((entry) => entry.kind === "seal"),
+      attempted: targeting.attemptedWork || targeting.blacklisted > 0 }),
     ...(!satisfied && !targeting.attemptedWork && targeting.blacklisted === 0 && targeting.underWaterRejections === total && { underWater: true as const }),
   };
 }
 
 /** Settle with the quantity and weighing evidence observed by this run. */
 export function settledMineResult(targeting: MineTargeting, status: MineResult["status"]): MineResult {
+  const satisfied = targeting.isSatisfied();
   return {
-    status: targeting.isSatisfied() ? "satisfied" : status,
+    status: satisfied ? "satisfied" : status,
     broken: targeting.broken,
     reason: targeting.lastReason,
     ...targeting.weighing.result(),
+    ...(!satisfied && targeting.sealed.length > 0 && { sealed: targeting.sealed }),
   };
 }
 

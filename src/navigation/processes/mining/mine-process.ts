@@ -25,10 +25,10 @@ import { clearMiningWater } from "./mining-water.js";
 import { hasWetFace, IN_WATER_PREFIX } from "./drowned-target.js";
 import { waterMiningStance } from "../../world/water.js";
 import { lavaClosuresOf, lavaFacesOf, standsOnBlock, type MineTargetDecision } from "./target-safety.js";
-import type { PassedOverNearest } from "./target-weighing.js";
 import { MineTargeting } from "./mine-targeting.js";
 import { castStance, isDropTarget, targetIdentity, targetInSight, waterStance, workingCells } from "./mine-target-goal.js";
-import { mineStopAfterScan, settledMineResult } from "./mine-result.js";
+import { mineStopAfterScan, settledMineResult, type MineResult } from "./mine-result.js";
+export type { MineResult } from "./mine-result.js";
 
 import type { MineScan } from "./mine-target-scan.js";
 export { MAX_MINE_TARGETS, type MineScan } from "./mine-target-scan.js";
@@ -173,16 +173,6 @@ export interface MineRequest extends DropLossObserver {
   readonly route: Navigate;
 }
 
-export type MineResult = {
-  readonly status: "satisfied" | "no_targets" | "unreachable" | "exhausted" | "stopped";
-  /** Cells of matching blocks that stopped matching while this process was running, in the order observed. */
-  readonly broken: readonly BlockPosition[];
-  readonly reason: string | null;
-  readonly underWater?: true;
-  /** Present with targetCost: the largest number passed over in any one scan, and its nearest target. */
-  readonly passedOver?: number;
-  readonly passedOverNearest?: PassedOverNearest | null;
-};
 
 /**
  * Close every lava cell touching the target with a carried block, from where

@@ -463,13 +463,28 @@ function stopReason(bot: Bot, request: CollectBlockRequest, start: Vec3, result:
       if (request.maxDistance !== null) return outcomes.noTargetInRange(request.selector, request.maxDistance, nearestBeyondRange(bot, request, start));
       return outcomes.noLoadedTargets(request.selector);
     case "unreachable":
-      return result.underWater ? outcomes.targetsUnderWater(request.selector, result.reason ?? "")
+      return result.allSealed && result.sealed?.[0] ? outcomes.targetsSealed(request.selector, combineSeals(result.sealed), result.attempted ?? false, result.reason)
+        : result.underWater ? outcomes.targetsUnderWater(request.selector, result.reason ?? "")
         : outcomes.targetsUnreachable(request.selector, result.reason ?? "no route was found");
     case "exhausted":
       return outcomes.dropAttemptsExhausted(result.broken.length, gained, request.requested);
     case "stopped":
       return result.reason ?? outcomes.incomplete;
   }
+}
+
+/** Preserve every boundary and choose tool advice from the most frequent unharvestable face. */
+function combineSeals(seals: NonNullable<MineResult["sealed"]>) {
+  const blocks = new Map<string, { name: string; cause: string; toolClass: string | null; tools: string[]; count: number }>();
+  for (const seal of seals) for (const block of seal.blocks) {
+    const key = `${block.name}\0${block.cause}`;
+    const existing = blocks.get(key);
+    if (existing) existing.count += block.faceCount;
+    else blocks.set(key, { name: block.name, cause: block.cause, toolClass: block.toolClass, tools: [...block.tools], count: block.faceCount });
+  }
+  const boundaries = [...blocks.values()].sort((a, b) => a.name.localeCompare(b.name) || a.cause.localeCompare(b.cause));
+  const tool = boundaries.filter((block) => block.cause === "unharvestable").sort((a, b) => b.count - a.count)[0];
+  return { blocks: boundaries.map(({ count: _count, ...block }) => block), toolClass: tool?.toolClass ?? null, tools: tool?.tools ?? [] };
 }
 
 export function settle(
@@ -514,6 +529,7 @@ export function settle(
       brokenAt.length,
     ),
     collected,
+    ...(result.sealed?.length && { sealed: combineSeals(result.sealed) }),
   };
 }
 

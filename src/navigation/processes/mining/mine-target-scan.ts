@@ -20,6 +20,11 @@ import { sealedGroup, type Seal } from "./sealed-group.js";
  */
 export const MAX_MINE_TARGETS = 64;
 
+export type MineRejection = { readonly reason: string } & (
+  | { readonly kind: "seal"; readonly seal: Seal }
+  | { readonly kind: "other" }
+);
+
 /** Loaded matches, admitted targets and rejection evidence from one optionally weighed scan. */
 export interface MineScan {
   readonly targets: readonly MineTarget[];
@@ -27,6 +32,7 @@ export interface MineScan {
   readonly passedOver: readonly MineBlockTarget[];
   /** Count each rejected matching block by the reason it was rejected for. */
   readonly rejections: ReadonlyMap<string, number>;
+  readonly rejectionEvidence: readonly MineRejection[];
   readonly underWaterRejections: number;
   readonly sealed: readonly Seal[];
 }
@@ -42,10 +48,17 @@ interface MineBlacklist {
 interface AdmittedBlocks {
   readonly blocks: MineBlockTarget[];
   readonly rejections: Map<string, number>;
+  readonly rejectionEvidence: MineRejection[];
   underWaterRejections: number;
   readonly world: WorldView;
   readonly sealCache: Map<string, Seal | null>;
   readonly sealed: Set<Seal>;
+}
+
+/** Count each refused cell and preserve its cause independently of the words shown to the model. */
+function recordRejection(scan: AdmittedBlocks, rejection: MineRejection): void {
+  scan.rejections.set(rejection.reason, (scan.rejections.get(rejection.reason) ?? 0) + 1);
+  scan.rejectionEvidence.push(rejection);
 }
 
 /** Keep one seal per group while counting each rejected target in the scan's refusal evidence. */
@@ -56,7 +69,7 @@ function rejectSealedGroup(bot: Bot, request: MineRequest, position: BlockPositi
   const names = [...new Set(seal.blocks.map((block) => block.name))].join(", ");
   const tool = seal.toolClass === null ? "" : `, which no carried tool can harvest (needs a ${seal.toolClass})`;
   const reason = `walled in by ${names}${tool}`;
-  scan.rejections.set(reason, (scan.rejections.get(reason) ?? 0) + 1);
+  recordRejection(scan, { reason, kind: "seal", seal });
   scan.sealed.add(seal);
   return true;
 }
@@ -69,7 +82,7 @@ function admitMineTarget(bot: Bot, request: MineRequest, blacklist: MineBlacklis
   if (block === null || !request.matches(block)) return;
   const decision = request.canMine(block);
   if (decision.kind !== "mineable") {
-    scan.rejections.set(decision.reason, (scan.rejections.get(decision.reason) ?? 0) + 1);
+    recordRejection(scan, { reason: decision.reason, kind: "other" });
     if (decision.underWater) scan.underWaterRejections += 1;
     return;
   }
@@ -87,7 +100,7 @@ function admitMineTarget(bot: Bot, request: MineRequest, blacklist: MineBlacklis
   if (!target.routeMayBreak && workingCells(bot, target, request.movements).length === 0) {
     const refused = blacklist.stanceRefusals.get(key);
     const reason = refused === undefined ? "no working stance beside it is open" : `every working stance was refused: ${refused}`;
-    scan.rejections.set(reason, (scan.rejections.get(reason) ?? 0) + 1);
+    recordRejection(scan, { reason, kind: "other" });
     return;
   }
   scan.blocks.push(target);
@@ -108,7 +121,7 @@ export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineB
         stateIds: request.matchingStateIds,
         limit: targetCost ? WEIGHED_SCAN_LIMIT : 256,
       });
-  const admitted: AdmittedBlocks = { blocks: [], rejections: new Map(), underWaterRejections: 0,
+  const admitted: AdmittedBlocks = { blocks: [], rejections: new Map(), rejectionEvidence: [], underWaterRejections: 0,
     world: { blockAt: liveBlockReader(bot), revision: 0, subscribe: () => () => {} }, sealCache: new Map(), sealed: new Set() };
   for (const position of positions) {
     admitMineTarget(bot, request, blacklist, position, admitted);
@@ -135,5 +148,6 @@ export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineB
     .map((entity) => ({ position: entity.position.floored(), kind: "drop" as const, entityId: entity.id }));
 
   return { ...scanTargets(admitted.blocks, drops, feet, targetCost, MAX_MINE_TARGETS),
-    rejections: admitted.rejections, underWaterRejections: admitted.underWaterRejections, sealed: [...admitted.sealed] };
+    rejections: admitted.rejections, rejectionEvidence: admitted.rejectionEvidence,
+    underWaterRejections: admitted.underWaterRejections, sealed: [...admitted.sealed] };
 }
