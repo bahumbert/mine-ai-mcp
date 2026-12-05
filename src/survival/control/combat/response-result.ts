@@ -56,6 +56,8 @@ export type EvadeResponseResult = EncounterEvidence & {
 };
 export type HideResponseResult = EncounterEvidence & {
   readonly response: "hide";
+  /** Footing recoveries inside the hide; absent in legacy receipts. */
+  readonly knocks?: number;
   readonly result: HideResult;
   readonly followUp: FightResponseResult | EvadeResponseResult | null;
 };

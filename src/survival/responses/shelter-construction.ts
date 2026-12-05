@@ -13,13 +13,15 @@ import { recoveryAvailable } from "../perception/combat/recovery.js";
 import { permitsHide } from "../policy/combat/permissions.js";
 import { buildProtection } from "../positioning/combat/build-protection.js";
 import {
-  blockedCellsText,
   centerShelterCell,
   constructionChanged,
+  type KnockEnd,
+  ownShelterFooting,
   repelShelterIntruder,
   sealShelterCell,
   type ShelterBuild,
   shelterBlocks,
+  shelterDeadlineFailure,
   shelterHazard,
   shelterLiquidFailure,
   type StepEnd,
@@ -115,8 +117,39 @@ function foreignRegionShaftFailure(build: ShelterBuild, block: DigBlock): StepFa
   };
 }
 
-/** Dig one cell of the shaft and drop into it: "dug", "blocked" when the ground will not take it. */
-async function digShelterShaftCell(build: ShelterBuild): Promise<"dug" | "blocked" | StepEnd> {
+/** After a knock in the shaft: take the same cell again while the body kept it, else restart the pass or end the hide. */
+function resumeShaft(build: ShelterBuild, standing: Vec3, knock: KnockEnd): "retry" | StepEnd {
+  if (knock !== "recovered") return knock;
+  return constructionStopped(build) ?? (shelterFeet(build.bot).equals(standing) ? "retry" : "again");
+}
+
+/**
+ * Break the shaft cell below as an owned phase: a knock stops the dig and is recovered. "broke" leaves the body to drop
+ * into the cell; a cell that broke before the stop is counted even when the body left the column or the hide ends. A stop
+ * after the finish was sent rejects the dig of a cell the server may already have broken, so the world read after the
+ * recovery says which (P4-26 T3 review, 2026-12-05).
+ */
+async function breakShaftCell(build: ShelterBuild, block: DigBlock, standing: Vec3): Promise<"broke" | "blocked" | "retry" | StepEnd> {
+  const { bot, options: { signal } } = build;
+  const dig = await ownShelterFooting(build, async (knocked) => {
+    try {
+      await digUntilAborted(bot, block, AbortSignal.any([signal, knocked]));
+      return true;
+    } catch {
+      signal.throwIfAborted();
+      return false;
+    }
+  });
+  if (dig.knock === null) return dig.value ? "broke" : "blocked";
+  if (!dig.value && diggable(bot.blockAt(block.position))) return resumeShaft(build, standing, dig.knock);
+  const feet = shelterFeet(bot);
+  if (dig.knock === "recovered" && feet.x === standing.x && feet.z === standing.z) return "broke";
+  build.dug += 1;
+  return dig.knock === "recovered" ? "again" : dig.knock;
+}
+
+/** Dig one cell of the shaft and drop into it: "dug", "blocked" when the ground will not take it, "retry" after a knock. */
+async function digShelterShaftCell(build: ShelterBuild): Promise<"dug" | "blocked" | "retry" | StepEnd> {
   const { bot, options, itemUse } = build;
   const { signal, threatContext } = options;
   const standing = shelterFeet(bot);
@@ -126,6 +159,7 @@ async function digShelterShaftCell(build: ShelterBuild): Promise<"dug" | "blocke
   const foreign = foreignRegionShaftFailure(build, below);
   if (foreign) return foreign;
   const centered = await centerShelterCell(build, standing);
+  if (typeof centered !== "boolean") return resumeShaft(build, standing, centered);
   if (shelterIntruder(bot, threatContext)) return "again";
   if (!centered) return { kind: "failed", error: "The bot could not centre over the shelter shaft" };
   const tool = selectHarvestTool(bot, below);
@@ -135,12 +169,8 @@ async function digShelterShaftCell(build: ShelterBuild): Promise<"dug" | "blocke
   if (constructionChanged(build, standing)) return "again";
   const slow = slowShaftCellFailure(build, below);
   if (slow) return slow;
-  try {
-    await digUntilAborted(bot, below, signal);
-  } catch {
-    signal.throwIfAborted();
-    return "blocked";
-  }
+  const broke = await breakShaftCell(build, below, standing);
+  if (broke !== "broke") return broke;
   const landedBelow = () => bot.entity.onGround && bot.entity.position.y <= standing.y - 0.5;
   for (let waited = 0; waited < DESCENT_TICKS && !landedBelow(); waited += 1) {
     await waitForShelterTicks(build, 1, "construction");
@@ -163,9 +193,10 @@ async function digShelterShaft(build: ShelterBuild): Promise<number | StepEnd> {
   const { options } = build;
   const wallFirst = shelterBlocks(build) >= WALL_IN_BLOCKS || build.walled > 0 || build.capped;
   let descended = 0;
-  for (let step = 0; step < HIDE_DEPTH && !wallFirst && options.threatContext.policy.terrain.dig; step += 1) {
+  while (descended < HIDE_DEPTH && !wallFirst && options.threatContext.policy.terrain.dig) {
     options.signal.throwIfAborted();
     const dug = await digShelterShaftCell(build);
+    if (dug === "retry") continue;
     if (dug === "blocked") break;
     if (dug !== "dug") return dug;
     descended += 1;
@@ -183,6 +214,7 @@ async function centerForShelterRing(build: ShelterBuild, feet: Vec3): Promise<St
   }
   if (!constructionChanged(build, feet)) return null;
   const centered = shelterBlocks(build) === 0 || (await centerShelterCell(build, feet));
+  if (typeof centered !== "boolean") return centered === "recovered" ? "again" : centered;
   if (!bot.entity.onGround || !shelterFeet(bot).equals(feet) || (!centered && shelterIntruder(bot, options.threatContext)))
     return "again";
   if (!centered) return { kind: "failed", error: "The bot could not centre inside the shelter walls", refusal: describeShelterRefusal(build, "not_centred") };
@@ -374,15 +406,7 @@ function constructionStopped(build: ShelterBuild): StepEnd | null {
     return { kind: "failed", error: "[COMBAT_CONSTRAINED] Hiding is no longer permitted.", refusal: describeShelterRefusal(build, "constrained") };
   const liquid = shelterLiquidFailure(bot);
   if (liquid) return { ...liquid, refusal: describeShelterRefusal(build, "liquid") };
-  if (monotonicNow() >= build.constructionDeadline) {
-    const open = blockedCellsText(build);
-    return {
-      kind: "failed",
-      refusal: describeShelterRefusal(build, "deadline"),
-      error: `The shelter was not finished within ${Math.ceil(options.maximumMs / 1000)} s${open ? `; still open: ${open}` : ""}`,
-    };
-  }
-  return null;
+  return monotonicNow() >= build.constructionDeadline ? shelterDeadlineFailure(build) : null;
 }
 
 /** Finish the other walls, but hand an open shelter back after three consecutive intruder-blocked passes. */

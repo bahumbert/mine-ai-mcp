@@ -39,6 +39,8 @@ interface HideEvidence {
   readonly ate: string | null;
   /** Swings at authorized threats occupying the body or shelter shell. */
   readonly swings: number;
+  /** Footing recoveries inside this hide; absent in legacy receipts. */
+  readonly knocks?: number;
   readonly healthAfter: number;
   readonly hungerAfter: number;
 }
@@ -68,6 +70,7 @@ function startShelterBuild(bot: Bot, options: HideOptions): ShelterBuild {
     refusal: null,
     pass: 0,
     blockedCells: new Map(),
+    knocks: 0,
   };
   return build;
 }
@@ -90,6 +93,7 @@ function concludeHide(build: ShelterBuild, conclusion: HideConclusion, margin: M
     margin,
     ate: build.ate,
     swings: build.swings,
+    knocks: build.knocks ?? 0,
     healthAfter: bot.health,
     hungerAfter: bot.food,
     ...conclusion,

@@ -244,6 +244,7 @@ async function hide(
     response: "hide",
     result,
     followUp,
+    knocks: result.knocks ?? 0,
     attacks: 0,
     combatStyles: [],
     weaponsUsed: [],

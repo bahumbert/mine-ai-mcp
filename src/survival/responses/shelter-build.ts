@@ -17,12 +17,13 @@ import { occupiedCell } from "../../world/placement.js";
 import { equipCombatLoadout, permittedMeleeLoadout } from "../weapons/equipment.js";
 import type { CombatItemUse } from "../weapons/item-use.js";
 import { canMeleeTarget, combatItemsForTarget, hasSweepBystander, sweepsOnSwing } from "../weapons/melee.js";
+import { guardFooting } from "../weapons/footing-guard.js";
 import { shieldFacing } from "../weapons/shield-facing.js";
 import { attackAndRestart, swingReadiness, type SwingReadiness } from "../weapons/swing-readiness.js";
 import type { CoveredRecovery } from "./recover.js";
 import { type Entity, shelterFeet, shelterIntruder, shelterIntruders } from "./shelter-cells.js";
 import { clearShelterCell } from "./shelter-clearance.js";
-import type { ShelterRefusal } from "./shelter-refusal.js";
+import { describeShelterRefusal, type ShelterRefusal } from "./shelter-refusal.js";
 
 export interface HideOptions {
   readonly navigation?: NavigationRuntime;
@@ -63,6 +64,8 @@ export interface ShelterBuild {
   pass: number;
   /** Occupied cells in each pass; count is consecutive intruder passes, zero for other bodies. */
   readonly blockedCells: Map<string, { pass: number; count: number; reason: string }>;
+  /** Footing recoveries inside this build; absent reads as none. */
+  knocks?: number;
 }
 
 /** How a construction step leaves the pass: go round again from the top, or stop with this failure. */
@@ -123,16 +126,108 @@ export type ShelterWaitBound = "construction" | { readonly wallDeadline: number 
  */
 export async function waitForShelterTicks(build: ShelterBuild, ticks: number, bound: ShelterWaitBound): Promise<void> {
   const { bot, options } = build;
-  const deadline = bound === "construction" ? build.constructionDeadline : bound.wallDeadline;
-  const ended = new AbortController();
-  const timer = setTimeout(() => ended.abort(), Math.max(0, deadline - monotonicNow()));
+  using ended = abortAt(bound === "construction" ? build.constructionDeadline : bound.wallDeadline);
   try {
     await waitForPhysicsTicks(bot, ticks, AbortSignal.any([options.signal, ended.signal]));
   } catch (cause) {
     options.signal.throwIfAborted();
     if (!ended.signal.aborted) throw cause;
+  }
+}
+
+/** A signal that aborts at the monotonic time `deadline`; disposing it clears its timer. */
+function abortAt(deadline: number): Disposable & { readonly signal: AbortSignal } {
+  const ended = new AbortController();
+  const timer = setTimeout(() => ended.abort(), Math.max(0, deadline - monotonicNow()));
+  return { signal: ended.signal, [Symbol.dispose]: () => clearTimeout(timer) };
+}
+
+/** The failure of a hide still building at its deadline, naming the occupied cells that kept the shell open. */
+export function shelterDeadlineFailure(build: ShelterBuild): StepFailure {
+  const open = blockedCellsText(build);
+  return {
+    kind: "failed",
+    refusal: describeShelterRefusal(build, "deadline"),
+    error: `The shelter was not finished within ${Math.ceil(build.options.maximumMs / 1000)} s${open ? `; still open: ${open}` : ""}`,
+  };
+}
+
+/** How an owned phase that met a knock ends: the body is back and the build goes on, or the hide ends with this failure. */
+export type KnockEnd = "recovered" | StepFailure;
+
+/** A pending impulse an owned phase must stop for; a caller without both runtime services owns nothing. */
+function shelterNeedsFooting(build: ShelterBuild): boolean {
+  const { footingClaim, footingRecovery } = build.options.threatContext;
+  return !!footingClaim && !!footingRecovery?.needed && !footingRecovery.active;
+}
+
+/**
+ * Run one interruptible construction effect under the footing claim: a pending impulse aborts `knocked`, the effect
+ * settles, and the hide recovers its own footing before the claim is left (P4-26 D1). The effect must settle without a
+ * throw on `knocked`; it is not started when the impulse is already pending. `knock` is null when no impulse came.
+ */
+export async function ownShelterFooting<Value>(
+  build: ShelterBuild,
+  effect: (knocked: AbortSignal) => Promise<Value>,
+): Promise<{ readonly value: Value | undefined; readonly knock: KnockEnd | null }> {
+  const { footingClaim, footingRecovery } = build.options.threatContext;
+  const claim = footingRecovery ? footingClaim : undefined;
+  const knocked = new AbortController();
+  const observe = () => {
+    if (shelterNeedsFooting(build)) knocked.abort("external impulse requires footing recovery");
+  };
+  claim?.enter();
+  build.bot.on("physicsTick", observe);
+  try {
+    observe();
+    const value = knocked.signal.aborted ? undefined : await effect(knocked.signal);
+    const met = knocked.signal.aborted || shelterNeedsFooting(build);
+    return { value, knock: met ? await recoverShelterFooting(build) : null };
   } finally {
-    clearTimeout(timer);
+    build.bot.off("physicsTick", observe);
+    claim?.leave();
+  }
+}
+
+/** What outranks a recovery's own outcome: the caller's abort (thrown on), a death, then the construction deadline. */
+function recoveryOvertaken(build: ShelterBuild, deadline?: AbortSignal): StepFailure | null {
+  build.options.signal.throwIfAborted();
+  if (build.bot.health <= 0) return { kind: "failed", error: "[SHELTER] The bot died while building the shelter" };
+  return deadline?.aborted || monotonicNow() >= build.constructionDeadline ? shelterDeadlineFailure(build) : null;
+}
+
+/** A recovery that ran and did not land: the shell is unfinished and the model reads what to do. */
+function footingFailure(build: ShelterBuild, why: string): StepFailure {
+  const reason = `footing recovery failed: ${why}`;
+  return {
+    kind: "failed",
+    refusal: describeShelterRefusal(build, "hazard", { hazard: reason }),
+    error: `[SHELTER] The shelter is unfinished after a knock, ${reason}. Move to solid ground, then hide again or evade`,
+  };
+}
+
+/** Recover the pending impulse within the construction deadline, then lower whatever the footing guard raised. */
+async function recoverShelterFooting(build: ShelterBuild): Promise<KnockEnd> {
+  const { bot, options } = build;
+  const overtaken = recoveryOvertaken(build);
+  if (overtaken) return overtaken;
+  // A vehicle change or a respawn drops the impulse between the tick that saw it and the effect's settlement.
+  if (!shelterNeedsFooting(build)) return "recovered";
+  build.knocks = (build.knocks ?? 0) + 1;
+  using deadline = abortAt(build.constructionDeadline);
+  try {
+    let outcome: "landed" | "failed";
+    try {
+      outcome = await options.threatContext.footingRecovery!.recover(AbortSignal.any([options.signal, deadline.signal]),
+        () => guardFooting(bot, options.threatContext.policy));
+    } finally {
+      bot.clearControlStates();
+      build.itemUse.lowerShield();
+    }
+    return recoveryOvertaken(build, deadline.signal) ??
+      (outcome === "failed" ? footingFailure(build, "no supported landing was observed") : "recovered");
+  } catch (cause) {
+    return recoveryOvertaken(build, deadline.signal) ?? footingFailure(build, message(cause));
   }
 }
 
@@ -162,10 +257,20 @@ export async function holdShelterGuard(build: ShelterBuild, ticks: number, readi
   }
 }
 
-/** Steer the body to the middle of `cell`; false when an intruder in the shell interrupts it. */
-export async function centerShelterCell(build: ShelterBuild, cell: Vec3): Promise<boolean> {
+/**
+ * Steer the body to the middle of `cell` as an owned phase: false when an intruder in the shell interrupts it, the knock's
+ * end when an impulse did.
+ */
+export async function centerShelterCell(build: ShelterBuild, cell: Vec3): Promise<boolean | KnockEnd> {
+  const steered = await ownShelterFooting(build, (knocked) => steerToShelterCell(build, cell, knocked));
+  return steered.knock ?? steered.value === true;
+}
+
+/** The centring steer; false when an intruder or `knocked` stops it, with its controls released. */
+async function steerToShelterCell(build: ShelterBuild, cell: Vec3, knocked: AbortSignal): Promise<boolean> {
   const { bot, options } = build;
   const interrupted = new AbortController();
+  const stopped = AbortSignal.any([interrupted.signal, knocked]);
   const knownIntruders = new Set([...shelterIntruders(bot, options.threatContext)].map((entity) => entity.id));
   const observe = () => {
     for (const intruder of shelterIntruders(bot, options.threatContext)) {
@@ -183,11 +288,11 @@ export async function centerShelterCell(build: ShelterBuild, cell: Vec3): Promis
         waitForTick: () => waitForShelterTicks(build, 1, "construction"),
       },
       cell,
-      AbortSignal.any([options.signal, interrupted.signal]),
+      AbortSignal.any([options.signal, stopped]),
     );
   } catch (cause) {
     options.signal.throwIfAborted();
-    if (!interrupted.signal.aborted) throw cause;
+    if (!stopped.aborted) throw cause;
     return false;
   } finally {
     bot.off("physicsTick", observe);

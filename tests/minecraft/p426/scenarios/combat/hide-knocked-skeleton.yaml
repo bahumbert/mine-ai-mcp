@@ -49,4 +49,4 @@ goal:
   kind: completion
   who: Actor
   timeout: 360
-  stillTicks: 200 # two times measured max 96, rounded up to 20
+  stillTicks: 1160 # two times measured max 580 (protective hold since 27711e00), rounded up to 20
