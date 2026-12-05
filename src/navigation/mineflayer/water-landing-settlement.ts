@@ -15,6 +15,75 @@ import { waitForServerAnswer, SERVER_CLOCK_STOPPED_MS } from "../../world/world-
 import { acquireWaterLandingAim } from "../../world/water-landing-aim.js";
 import { armTimeout } from "../../utils/wall-timers.js";
 import { raceSignal } from "../../utils/race-signal.js";
+import { EMPTY_BUCKET } from "../../world/buckets.js";
+
+/** Scope only the confirmed source's look and use, never its receipt wait or the surrounding flight. */
+export async function scoopWater(bot: Bot, point: Vec3, signal: AbortSignal, check: () => void): Promise<void> {
+  using _aim = acquireWaterLandingAim(bot, signal);
+  await raceSignal(bot.lookAt(point, true), signal);
+  signal.throwIfAborted();
+  check();
+  bot.activateItem();
+}
+/** Preserve the existing short acknowledgment window for an unsent in-flight scoop. */
+function awaitLaunchSource(bot: Bot, signal: AbortSignal, check: () => void, inReach: () => boolean, acknowledged: () => boolean): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false, ticks = 0;
+    const finish = (error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      bot.off("blockUpdate", observe);
+      bot.off("heldItemChanged", observe);
+      bot.off("move", observe);
+      bot.off("physicsTick", physics);
+      signal.removeEventListener("abort", observe);
+      if (error !== undefined) reject(error); else resolve();
+    };
+    const observe = () => {
+      try {
+        check();
+        if (!inReach()) throw new Error("The launched body lost reach before its water source was acknowledged.");
+        if (acknowledged()) finish();
+      } catch (error) { finish(error); }
+    };
+    const unconfirmed = () => finish(new Error("The issued water source and empty bucket were not acknowledged within the relaunch budget."));
+    const physics = () => { observe(); if (++ticks >= 4) unconfirmed(); };
+    const timeout = setTimeout(unconfirmed, 250);
+    bot.on("blockUpdate", observe);
+    bot.on("heldItemChanged", observe);
+    bot.on("move", observe);
+    bot.on("physicsTick", physics);
+    signal.addEventListener("abort", observe, { once: true });
+    observe();
+  });
+}
+/** Send a fresh in-flight scoop only when no grounded send already owns the receipt. */
+export async function reclaimLaunchedSource(options: {
+  bot: Bot; cell: BlockPosition; signal: AbortSignal; check: () => void;
+  waterCount: () => number; fullBefore: number; issuedWater: IssuedWater | null; source: () => boolean;
+}): Promise<void> {
+  const { bot, cell, signal, check, waterCount, fullBefore, issuedWater, source } = options;
+  const point = new Vec3(cell.x + 0.5, cell.y + 0.1, cell.z + 0.5);
+  const acknowledged = () => source() && bot.heldItem?.name === EMPTY_BUCKET && waterCount() === fullBefore - 1;
+  const inReach = () => bot.entity.position.offset(0, observedEyeHeight(bot.entity), 0).distanceTo(point) <= 4.5;
+  if (!inReach()) throw new Error("A new launch stranded the placed water outside recoverable reach.");
+  // The slot can precede its block packet; retain the measured seven-ms late-source path.
+  if (!acknowledged()) await awaitLaunchSource(bot, signal, check, inReach, acknowledged);
+  await scoopWater(bot, point, signal, () => {
+    check();
+    if (!inReach()) throw new Error("The launched body lost reach of its water source.");
+    if (!acknowledged()) throw new Error("The owned source or empty bucket changed before reclamation.");
+    issuedWater?.markRecoverySent();
+  });
+  for (let waited = 0; waited < 4; waited++) {
+    await waitForPhysicsTicks(bot, 1, signal);
+    check();
+    const observed = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
+    if (waterCount() === fullBefore && observed && !source()) return;
+  }
+  throw new Error("The relaunched body did not confirm source removal and bucket recovery.");
+}
 
 type Recovery = "recovered" | "unavailable" | "replaced";
 export interface ScoopAttempt extends Disposable {
@@ -49,9 +118,9 @@ async function pairedScoopReceipt(options: RecoveryOptions, age: number | undefi
 function prepareScoopAttempt(options: RecoveryOptions) {
   const cancel = new AbortController(), deadline = armTimeout(15000);
   const signal = AbortSignal.any([options.signal, cancel.signal, deadline.signal]);
-  let sent = false, age: number | undefined, start!: (sent: boolean) => void;
+  let sent = false, disposed = false, age: number | undefined, start!: (sent: boolean) => void;
   const ready = new Promise<boolean>(resolve => { start = resolve; });
-  const dispose = () => { cancel.abort(); start(false); deadline[Symbol.dispose](); };
+  const dispose = () => { if (disposed) return; disposed = true; cancel.abort(); start(false); deadline[Symbol.dispose](); };
   const receipt = raceSignal(ready, signal).then(issued => issued ? pairedScoopReceipt(options, age, signal) : "unavailable" as const)
     .catch(() => "unavailable" as const).finally(() => deadline[Symbol.dispose]());
   const attempt: ScoopAttempt = { epoch: options.epoch, get sent() { return sent; }, get sentAtAge() { return age; }, receipt, [Symbol.dispose]: dispose };
@@ -77,7 +146,6 @@ export async function recoverFailedWaterLanding(options: RecoveryOptions): Promi
   const world: WorldView = { blockAt: liveBlockReader(bot), revision: 0, subscribe: () => () => {} };
   const pending = prepareScoopAttempt(options);
   const aimSignal = AbortSignal.any([pending.signal, options.aimSignal ?? pending.signal]);
-  let transferred = false;
   try {
     if (!canRecoverIssuedWater(options, world)) return current(epoch) ? "unavailable" : "replaced";
     options.onAttempt?.(pending.attempt);
@@ -95,9 +163,9 @@ export async function recoverFailedWaterLanding(options: RecoveryOptions): Promi
     const result = await raceSignal(pending.attempt.receipt, aimSignal);
     return current(epoch) ? result : "replaced";
   } catch {
-    transferred = pending.attempt.sent && !current(epoch) && !!options.onAttempt && !options.signal.aborted;
     return current(epoch) ? "unavailable" : "replaced";
   } finally {
+    const transferred = pending.attempt.sent && !current(epoch) && !!options.onAttempt;
     try { if (!transferred) pending.attempt[Symbol.dispose](); }
     catch { return current(epoch) ? "unavailable" : "replaced"; }
   }
