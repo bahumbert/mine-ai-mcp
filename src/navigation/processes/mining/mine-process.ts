@@ -17,16 +17,15 @@ import {
 } from "../../index.js";
 import { liveBlockReader } from "../../mineflayer/world.js";
 import { botEyesInWater } from "../../../world/eyes-in-water.js";
-import { isWater } from "../../world/block-geometry.js";
 import { settleInWaterForDig } from "../../steering/hold-water-position.js";
 import { carriesWaterBucket, castOntoPool } from "./cast-obsidian.js";
 import type { DropLossObserver } from "./mine-drops.js";
 import { clearMiningWater } from "./mining-water.js";
 import { hasWetFace, IN_WATER_PREFIX } from "./drowned-target.js";
-import { waterMiningStance } from "../../world/water.js";
 import { lavaClosuresOf, lavaFacesOf, standsOnBlock, type MineTargetDecision } from "./target-safety.js";
 import { MineTargeting } from "./mine-targeting.js";
-import { castStance, isDropTarget, targetIdentity, targetInSight, waterStance, workingCells } from "./mine-target-goal.js";
+import { breaksFromHere, castStance, isDropTarget, targetIdentity, targetInSight, waterStance,
+  waterStanceNeedsPreparation, workingCells } from "./mine-target-goal.js";
 import { mineStopAfterScan, settledMineResult, type MineResult } from "./mine-result.js";
 export type { MineResult } from "./mine-result.js";
 
@@ -352,30 +351,24 @@ async function sealAndBreakInReach(
   signal?: AbortSignal,
 ): Promise<boolean> {
   signal?.throwIfAborted();
-  // Working cells may be reached by swimming. The physical dig owns water
-  // positioning and its slower dig time; requiring ground here leaves that
-  // already-satisfied goal repeatedly arriving without ever starting the dig.
-  if ((!bot.entity.onGround && Reflect.get(bot.entity, "isInWater") !== true) || targeting.isSatisfied()) return false;
+  // The physical dig owns water positioning and its slower dig time.
+  if (targeting.isSatisfied()) return false;
   if (targeting.broken.length >= request.maximumBreaks) return false;
   // Collect what the last one of these left on the ground first.
   if (targeting.targets().some(isDropTarget)) return false;
-  const feet = bot.entity.position.floored();
-  const eye = bot.entity.position.offset(0, STANDING_EYE_HEIGHT, 0);
-  const read = liveBlockReader(bot);
-  const currentNeedsPreparation = isWater(read(feet.x, feet.y, feet.z)) && !waterMiningStance(read, feet, bot.entity.onGround);
+  const currentNeedsPreparation = waterStanceNeedsPreparation(bot);
   const target = targeting
     .targets()
     .find(
       (candidate): candidate is MineBlockTarget =>
         candidate.kind === "block" &&
         (!candidate.routeMayBreak || currentNeedsPreparation) &&
-        workingCells(bot, candidate, request.movements).some((cell) => cellKey(cell) === cellKey(feet)) &&
-        targetInSight(bot, eye, candidate.position),
+        breaksFromHere(bot, candidate, request.movements),
     );
   if (!target) return false;
   // A goal can become satisfied during a speculative search as the swimmer
   // enters this cell. Mining needs the actual floor, not the floored Y alone.
-  if (!(await settleInWaterForDig(bot, read, feet, botEyesInWater(bot), signal))) return false;
+  if (!(await settleInWaterForDig(bot, liveBlockReader(bot), bot.entity.position.floored(), botEyesInWater(bot), signal))) return false;
   await breakTargetInPlace(bot, request, targeting, target, signal);
   return true;
 }

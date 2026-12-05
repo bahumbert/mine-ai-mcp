@@ -69,7 +69,7 @@ interface CollectionTarget {
   readonly chance: number;
 }
 
-function collectionTarget(bot: Bot, request: CollectBlockRequest): CollectionTarget {
+export function collectionTarget(bot: Bot, request: Pick<CollectBlockRequest, "selector" | "drop">): CollectionTarget {
   const matching = Object.keys(bot.registry?.blocksByName ?? {}).filter((name) => blockMatchesSelector(name, request.selector, bot));
   const eligible = request.drop === undefined ? matching : matching.filter((name) =>
     ordinaryDrops(name, bot.version).some((drop) => drop.item === request.drop));

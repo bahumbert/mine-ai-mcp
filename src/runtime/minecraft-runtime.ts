@@ -349,14 +349,15 @@ function createBodyRunner(bot: Bot, routesAsEscape: () => Disposable, options: M
     dimension: bot.game.dimension, x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z,
   } : null;
   // One watch per runtime: a bot pinned for ten minutes escapes on its next movement action (run 15: 14 % of bot time).
-  const pinned = new PinnedWatch({ position, windowMs: options.pinned?.windowMs });
+  const pinnedEscape = createPinnedEscape(bot, routesAsEscape);
+  const pinned = new PinnedWatch({ position, windowMs: options.pinned?.windowMs, facts: pinnedEscape.facts });
   // The one record of how this bot's routes end: navigation notes them, the runner counts a movement failure only if one failed.
   const routes = new RouteOutcomes();
   const runner = new ActionRunner({
     worldAge: () => bot.time?.age ?? null,
     highlighter: options.highlighter,
     pinned,
-    pinnedEscape: createPinnedEscape(bot, routesAsEscape),
+    pinnedEscape,
     routes,
     physicsStallMs: PHYSICS_STALL_MS,
     physicsExpected: () => currentVehicle(bot) === null,

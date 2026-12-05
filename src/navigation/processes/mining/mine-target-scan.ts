@@ -2,11 +2,14 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { asVec3, cellKey } from "../../../utils/index.js";
+import { STANDING_EYE_HEIGHT } from "../../../world/block-visibility.js";
 import { droppedItemName } from "../../../world/item-pickup.js";
+import { botEyesInWater } from "../../../world/eyes-in-water.js";
 import { findLoadedBlockPositions } from "../../../world/loaded-block-scan.js";
+import { excavationFromStance } from "../../goals/excavate.js";
 import { navigationFeet } from "../../world/block-geometry.js";
 import type { BlockPosition } from "../../index.js";
-import { workingCells } from "./mine-target-goal.js";
+import { breaksFromHere, targetInSight, waterStanceNeedsPreparation, workingCells } from "./mine-target-goal.js";
 import { standsOnBlock } from "./target-safety.js";
 import { scanTargets, WEIGHED_SCAN_LIMIT } from "./target-weighing.js";
 import type { MineBlockTarget, MineRequest, MineTarget } from "./mine-process.js";
@@ -62,7 +65,7 @@ function recordRejection(scan: AdmittedBlocks, rejection: MineRejection): void {
 }
 
 /** Keep one seal per group while counting each rejected target in the scan's refusal evidence. */
-function rejectSealedGroup(bot: Bot, request: MineRequest, position: BlockPosition, scan: AdmittedBlocks): boolean {
+function rejectSealedGroup(bot: Bot, request: MineAdmissionRequest, position: BlockPosition, scan: AdmittedBlocks): boolean {
   if (request.exactTarget) return false;
   const seal = sealedGroup(bot, request.movements, scan.world, position, request.matches, scan.sealCache);
   if (seal === null) return false;
@@ -74,8 +77,17 @@ function rejectSealedGroup(bot: Bot, request: MineRequest, position: BlockPositi
   return true;
 }
 
+/** What admitting one cell asks of a mining request. */
+export type MineAdmissionRequest = Pick<MineRequest, "matches" | "canMine" | "movements" | "exactTarget">;
+
+/** An empty admission record reading the live world. */
+function emptyAdmission(bot: Bot): AdmittedBlocks {
+  return { blocks: [], rejections: new Map(), rejectionEvidence: [], underWaterRejections: 0,
+    world: { blockAt: liveBlockReader(bot), revision: 0, subscribe: () => () => {} }, sealCache: new Map(), sealed: new Set() };
+}
+
 /** Apply the same live permission and stance safety to asked and additional cells. */
-function admitMineTarget(bot: Bot, request: MineRequest, blacklist: MineBlacklist, position: BlockPosition, scan: AdmittedBlocks): void {
+function admitMineTarget(bot: Bot, request: MineAdmissionRequest, blacklist: MineBlacklist, position: BlockPosition, scan: AdmittedBlocks): void {
   const key = cellKey(position);
   if (blacklist.blockCells.has(key)) return;
   const block = bot.blockAt(asVec3(position));
@@ -106,6 +118,33 @@ function admitMineTarget(bot: Bot, request: MineRequest, blacklist: MineBlacklis
   scan.blocks.push(target);
 }
 
+/** Whether an admitted target's dig can start from where the body stands, by the rule of the work that would take it. */
+function isWorkableFromStance(bot: Bot, request: MineAdmissionRequest, target: MineBlockTarget, world: WorldView): boolean {
+  const feet = navigationFeet(bot.entity.position, bot.entity.onGround);
+  if (target.excludedStances.has(cellKey(feet))) return false;
+  // A break the route refuses, or any from water the body cannot mine from, is made in place (`sealAndBreakInReach`).
+  if (!target.routeMayBreak || waterStanceNeedsPreparation(bot)) return breaksFromHere(bot, target, request.movements);
+  // Otherwise the route's goal is the excavation itself, from this stance (`excavateGoal`).
+  const swimming = !bot.entity.onGround && Reflect.get(bot.entity, "isInWater") === true;
+  return excavationFromStance({
+    feet, stand: bot.entity.position, floating: swimming, world, supportWorld: world,
+    digContext: { submergedAtEyes: botEyesInWater(bot), onGround: bot.entity.onGround, aquaAffinity: false, effects: {} },
+  }, target.position, request.movements) !== null;
+}
+
+/** The cells among `positions` the scan admits and whose dig can start from where the body stands: nothing is walked. */
+export function targetsWorkableFromStance(bot: Bot, request: MineAdmissionRequest, positions: readonly BlockPosition[]): readonly MineBlockTarget[] {
+  const admitted = emptyAdmission(bot);
+  const blacklist: MineBlacklist = { blockCells: new Set(), blockStances: new Map(), stanceRefusals: new Map(), dropEntities: new Set() };
+  const eye = bot.entity.position.offset(0, STANDING_EYE_HEIGHT, 0);
+  // Reach and sight first: a dig from here needs them, and the admission rules cost far more on buried cells
+  // (shared fake, flat stone, 2026-12-05: about 0.5 s to admit every loaded match, against a ray each).
+  for (const position of positions) {
+    if (targetInSight(bot, eye, position)) admitMineTarget(bot, request, blacklist, position, admitted);
+  }
+  return admitted.blocks.filter((target) => isWorkableFromStance(bot, request, target, admitted.world));
+}
+
 /** Keep the caller's scan order, policy refusals, and optional cost weighting together. */
 export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineBlacklist): MineScan {
   request.targetCost?.beginScan();
@@ -121,8 +160,7 @@ export function scanMineTargets(bot: Bot, request: MineRequest, blacklist: MineB
         stateIds: request.matchingStateIds,
         limit: targetCost ? WEIGHED_SCAN_LIMIT : 256,
       });
-  const admitted: AdmittedBlocks = { blocks: [], rejections: new Map(), rejectionEvidence: [], underWaterRejections: 0,
-    world: { blockAt: liveBlockReader(bot), revision: 0, subscribe: () => () => {} }, sealCache: new Map(), sealed: new Set() };
+  const admitted = emptyAdmission(bot);
   for (const position of positions) {
     admitMineTarget(bot, request, blacklist, position, admitted);
     if (!targetCost && admitted.blocks.length === MAX_MINE_TARGETS) break;

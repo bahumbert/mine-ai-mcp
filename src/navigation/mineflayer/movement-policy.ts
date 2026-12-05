@@ -18,7 +18,8 @@ import { sealedPitRefusal } from "./sealed-pit-refusal.js";
 import type { Bot } from "mineflayer";
 import { lavaSpreadsIntoBody } from "../../world/lava-flow.js";
 import { occupiedCell } from "../../world/placement.js";
-import { enchantmentsOf } from "../../world/enchantments.js";
+import { selectHarvestTool, toolSelection } from "./harvest-tool.js";
+export { selectHarvestTool };
 import { DEFAULT_SCAFFOLD_BLOCKS } from "../../survival/policy/contract.js";
 import type { BreakEvaluation, MovementPolicy, OwnRegionEscape, PolicyDecision, ToolSelection } from "../movements/policy.js";
 import { BREAK_OPENS_INTO_LIQUID, BREAK_UNDER_WATER, LAVA_SPREAD_REASON, createMovementPolicy, type ScaffoldSelection } from "../movements/policy.js";
@@ -42,18 +43,21 @@ export function scaffoldBlockNames(bot: Bot): readonly string[] {
   return readNavigationPolicy(bot).scaffold_blocks;
 }
 
+/** Whether the item places a block a route can stand on: a full solid cube, not falling, interactive or a liquid. */
+function placesStandingCube(bot: Bot, name: string): boolean {
+  const block = bot.registry.blocksByName[name];
+  if (!block) return false;
+  const { geometry, traits } = observeMineflayerBlock(blockClass(bot).fromStateId(block.defaultState, 0));
+  return geometry.fullCube && geometry.safeSupport && !traits.interactive && !traits.falling && traits.liquid === null;
+}
+
 /** First carried block admitted by the policy's explicit preference order. */
 export function preferredScaffoldItem(bot: Bot, protectedNames: ReadonlySet<string> = new Set()) {
   const carried = bot.inventory.items();
   for (const name of scaffoldBlockNames(bot)) {
     if (protectedNames.has(name)) continue;
     const item = carried.find((candidate) => candidate.name === name);
-    if (!item) continue;
-    const block = bot.registry.blocksByName[name];
-    if (!block) continue;
-    const { geometry, traits } = observeMineflayerBlock(blockClass(bot).fromStateId(block.defaultState, 0));
-    if (geometry.fullCube && geometry.safeSupport && !traits.interactive && !traits.falling && traits.liquid === null)
-      return item;
+    if (item && placesStandingCube(bot, name)) return item;
   }
   return null;
 }
@@ -63,6 +67,17 @@ export function preferredScaffoldItem(bot: Bot, protectedNames: ReadonlySet<stri
  * valuable (a metal or gem block), a log, a wool or a workstation is in none of them.
  */
 const FALLBACK_SCAFFOLD_TAGS = ["base_stone_overworld", "base_stone_nether", "dirt", "planks", "stone_bricks", "terracotta"] as const;
+
+/** Whether the item is common building stock a route may bridge with when no preferred scaffold is carried. */
+export function isFallbackScaffoldBlock(bot: Bot, name: string): boolean {
+  return tagsOf(name, bot.version).some((tag) => (FALLBACK_SCAFFOLD_TAGS as readonly string[]).includes(tag)) &&
+    placesStandingCube(bot, name);
+}
+
+/** Whether a route could bridge with the item, as a preferred scaffold or as fallback stock. */
+export function isRouteBuildingItem(bot: Bot, name: string): boolean {
+  return isFallbackScaffoldBlock(bot, name) || (scaffoldBlockNames(bot).includes(name) && placesStandingCube(bot, name));
+}
 
 /**
  * The carried block a route may bridge with when the bot has none of the survival
@@ -75,12 +90,7 @@ export function fallbackScaffoldItem(bot: Bot, protectedNames: ReadonlySet<strin
   let best: InventoryItem | null = null;
   for (const item of bot.inventory.items()) {
     if (protectedNames.has(item.name) || (best !== null && best.count >= item.count)) continue;
-    const block = bot.registry.blocksByName[item.name];
-    if (!block) continue;
-    if (!tagsOf(item.name, bot.version).some((tag) => (FALLBACK_SCAFFOLD_TAGS as readonly string[]).includes(tag))) continue;
-    const { geometry, traits } = observeMineflayerBlock(blockClass(bot).fromStateId(block.defaultState, 0));
-    if (geometry.fullCube && geometry.safeSupport && !traits.interactive && !traits.falling && traits.liquid === null)
-      best = item;
+    if (isFallbackScaffoldBlock(bot, item.name)) best = item;
   }
   return best;
 }
@@ -101,7 +111,6 @@ const ROUTE_PROTECTED_CROPS = [
 ] as const;
 const AVOID_BLOCKS = ["fire", "soul_fire", "lava", "bubble_column"] as const;
 
-type WorldBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
 type InventoryItem = ReturnType<Bot["inventory"]["items"]>[number];
 
 /** Packed cell keys read through `has` only; a `ReadonlySet<number>` is one. */
@@ -206,37 +215,6 @@ function liquidsOpenedInto(world: WorldView, x: number, y: number, z: number): O
 function opensOnlyIntoFlowingWater(world: WorldView, x: number, y: number, z: number): boolean {
   const opened = liquidsOpenedInto(world, x, y, z);
   return opened.length > 0 && opened.every((liquid) => liquid === "flowing");
-}
-
-function dryGroundedDigTime(bot: Bot, block: WorldBlock, item: InventoryItem | null): number {
-  return block.digTime(
-    item?.type ?? null,
-    bot.game.gameMode === "creative",
-    false,
-    false,
-    enchantmentsOf(bot, item),
-    Object.values(bot.entity.effects ?? {}),
-  );
-}
-
-/** Select the carried item that Mineflayer says breaks this block fastest. */
-export function selectHarvestTool(bot: Bot, block: WorldBlock): InventoryItem | null {
-  let best: InventoryItem | null = null;
-  let fastest = dryGroundedDigTime(bot, block, null);
-  for (const item of bot.inventory.items()) {
-    const milliseconds = dryGroundedDigTime(bot, block, item);
-    if (milliseconds >= fastest) continue;
-    fastest = milliseconds;
-    best = item;
-  }
-  return best;
-}
-
-function toolSelection(bot: Bot, block: WorldBlock, tool: InventoryItem | null): ToolSelection {
-  return {
-    itemType: tool?.type ?? null,
-    expectedTicks: Math.max(1, dryGroundedDigTime(bot, block, tool) / 50),
-  };
 }
 
 /** What breaking one block state costs with the current inventory, independent of where it sits. */
