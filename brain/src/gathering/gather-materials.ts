@@ -45,7 +45,7 @@ export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accept
 
 export type GatherResult =
   | { readonly status: "done"; readonly detail: string }
-  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string }
+  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string; readonly sealedBlock?: string }
   | { readonly status: "stopped" };
 
 /** Told the inventory just before and just after one craft or smelt. */
@@ -327,6 +327,15 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
   const worn = wornOutTool(knowledge, context.toolRemakes);
   if (worn !== null && shortfall(state.wanted, (await context.runtime.status()).inventory).length > 0) {
     return { status: "failed", detail: `${worn}: stopping here; ${step.detail}` };
+  }
+  if (step.status === "failed" && step.sealedBlock !== undefined) {
+    const seal = knowledge.sealedBy.get(step.sealedBlock);
+    const inventory = (await context.runtime.status()).inventory;
+    if (seal !== undefined && !seal.retried && !seal.tools.some((tool) => carried(inventory, tool) > 0)) {
+      state.actions.push(`setback (${step.detail})`);
+      return "continue";
+    }
+    return failedWithProgress(context, state, bill, step, knowledge);
   }
   if (step.status === "failed" && toolLossCount(knowledge) > outcome.lossesBefore) {
     state.actions.push(`setback (${step.detail})`);

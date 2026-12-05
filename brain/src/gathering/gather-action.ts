@@ -1,10 +1,13 @@
 // Runs one body action for a gathering and reads what its result reports (a tool that broke, blocks broken).
 import { z } from "zod";
+import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import type { ActOutcome } from "../body.ts";
 import { MAX_TOOL_LOSSES } from "../building/tool-loss.ts";
 import { consumedBy, FULL_INVENTORY } from "../inventory-room.ts";
 import type { GatherContext, GatherResult } from "./gather-materials.ts";
+import { errorCode } from "../runtime-client.ts";
 import type { Knowledge } from "./how-to-get.ts";
+import { carried } from "./stacks.ts";
 
 /** Tool loss evidence from collect and navigation; older runtimes omitted what remains (2026-11-27). */
 const toolLostSchema = z.object({ item: z.string(), class: z.string(), remaining: z.string().nullable().default(null) });
@@ -29,6 +32,19 @@ export function wornOutTool(knowledge: Knowledge | undefined, remakes?: Readonly
   return worn === undefined ? null : `the ${worn[0]} was lost ${worn[1]} times in this step${remakes === undefined ? "" : ` (remade ${remakes.get(worn[0]) ?? 0} times)`}`;
 }
 
+/** Learn only schema-valid seals, keeping a reflex interruption from spending the tool-backed retry. */
+function recordSeal(knowledge: Knowledge | undefined, block: string, outcome: ActOutcome, retrying: boolean): string | undefined {
+  if (knowledge === undefined || errorCode(outcome.error ?? "") === "HOSTILE_CONTACT") return undefined;
+  const prior = knowledge.sealedBy.get(block);
+  if (prior !== undefined && retrying) prior.retried = true;
+  const seal = collectBlockResultSchema.safeParse(outcome.result).data?.sealed;
+  if (seal == null) return undefined;
+  if (seal.toolClass !== null && seal.tools.length > 0) {
+    knowledge.sealedBy.set(block, { toolClass: seal.toolClass, tools: seal.tools, retried: prior?.retried ?? false });
+  } else knowledge.sealedBy.delete(block);
+  return block;
+}
+
 /**
  * Runs one action; null when it succeeded. A tool the runtime says broke during it (`toolLost`, succeeded or not) is
  * added to `wear.lost` and counted in `wear.losses`; `observe` sees each outcome.
@@ -38,6 +54,9 @@ export async function act(context: Pick<GatherContext, "runtime" | "body" | "sig
   const knowledge = wear ?? context.wear;
   const worn = wornOutTool(knowledge, context.toolRemakes);
   if (worn !== null) return { status: "failed", detail: `${worn}: stopping here` };
+  const seal = tool === "collect_block" ? knowledge?.sealedBy.get(String(input.block_name)) : undefined;
+  const inventory = seal === undefined ? [] : (await context.runtime.status()).inventory;
+  const retrying = seal !== undefined && seal.tools.some((item) => carried(inventory, item) > 0);
   let outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
   if (tool === "collect_block") context.onCollectEvidence?.(outcome.result);
   for (const loss of lostTools(outcome.result)) {
@@ -46,6 +65,7 @@ export async function act(context: Pick<GatherContext, "runtime" | "body" | "sig
     knowledge?.losses.set(loss.class, (knowledge.losses.get(loss.class) ?? 0) + 1);
   }
   if (context.signal.aborted) return { status: "stopped" };
+  const sealedBlock = tool === "collect_block" ? recordSeal(knowledge, String(input.block_name), outcome, retrying) : undefined;
   // A craft or a smelt with no room for its result or its workstation: room is made once, then it runs again (run 12).
   if (outcome.status !== "succeeded" && (tool === "craft_item" || tool === "smelt_item") && FULL_INVENTORY.test(outcome.error ?? "") && context.makeRoom !== undefined && (await context.makeRoom(await consumedBy(context.runtime, tool, input)))) {
     outcome = await context.body.act(tool, input, rationale, { signal: context.signal });
@@ -53,7 +73,7 @@ export async function act(context: Pick<GatherContext, "runtime" | "body" | "sig
   }
   observe?.(outcome);
   if (outcome.status === "succeeded") return null;
-  return { status: "failed", detail: outcome.error ?? `${tool} ${outcome.status}` };
+  return { status: "failed", detail: outcome.error ?? `${tool} ${outcome.status}`, ...(sealedBlock !== undefined && { sealedBlock }) };
 }
 
 /** What a `collect_block` result reports (src/actions/collect-block/contract.ts `collected`), on success and on failure. */

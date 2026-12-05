@@ -189,14 +189,14 @@ async function readyFamilyReplacement(runtime: BotRuntime, kind: string, invento
 /** A carried tool meeting every remaining harvest requirement, else a replacement made from carried stock only. */
 async function chooseReplacement(runtime: BotRuntime, blocks: readonly string[], inventory: Stacks, knowledge: Knowledge): Promise<Round["replacement"]> {
   for (const kind of knowledge.lost) {
-    const needed = blocks.filter((block) => knowledge.toolClass.get(block) === kind);
+    const needed = blocks.filter((block) => harvestKind(block, knowledge) === kind);
     if (needed.length === 0) {
       const replacement = await readyFamilyReplacement(runtime, kind, inventory, knowledge);
       if (replacement !== null) return replacement;
       continue;
     }
     const candidates = replacementCandidates(needed, kind, knowledge);
-    const needsHarvestTool = needed.some((block) => knowledge.harvest.get(block) != null);
+    const needsHarvestTool = needed.some((block) => harvestTools(block, knowledge) !== null);
     const suitable = (tool: string) => !needsHarvestTool || candidates.includes(tool);
     if (inventory.some((stack) => stack.count > 0 && stack.families?.includes(kind) && suitable(stack.name))) {
       knowledge.lost.delete(kind);
@@ -216,8 +216,8 @@ async function chooseReplacement(runtime: BotRuntime, blocks: readonly string[],
 
 /** Cheapest-first tools meeting every harvest list of the lost class, or toolToMake's tiers for hand-diggable blocks. */
 function replacementCandidates(blocks: readonly string[], kind: string, knowledge: Knowledge): readonly string[] {
-  const harvest = blocks.filter((block) => knowledge.toolClass.get(block) === kind).flatMap((block) => {
-    const tools = knowledge.harvest.get(block);
+  const harvest = blocks.filter((block) => harvestKind(block, knowledge) === kind).flatMap((block) => {
+    const tools = harvestTools(block, knowledge);
     return tools == null ? [] : [tools];
   });
   return harvest.length > 0 ? harvest[0]!.filter((tool) => harvest.every((tools) => tools.includes(tool)))
@@ -356,19 +356,29 @@ function signature(counts: ReadonlyMap<string, number>): string {
 
 /** The cheapest tool `block` drops anything with, when it carries none of them; null when it can be collected now. */
 export function toolMissing(block: string, inventory: Stacks, knowledge: Knowledge): string | null {
-  const harvest = knowledge.harvest.get(block) ?? null;
+  const harvest = harvestTools(block, knowledge);
   if (harvest !== null && !harvest.some((tool) => carried(inventory, tool) > 0)) return harvest[0] ?? null;
   // A tool that broke on the way is made again for the blocks of its class, even those a hand digs (live run 13: the
   // wooden shovel, then dirt by hand): the best the materials allow, as a level's tool is chosen.
-  const kind = knowledge.toolClass.get(block) ?? null;
+  const kind = harvestKind(block, knowledge);
   if (kind === null || !knowledge.lost.has(kind) || carriesFamily(inventory, kind)) return null;
   return toolToMake(kind, (item) => carried(inventory, item));
 }
 
 /** Whether `block` drops nothing without a harvest tool that is not carried (game data: stone without a pickaxe). */
 export function requiresTool(block: string, inventory: Stacks, knowledge: Knowledge): boolean {
-  const harvest = knowledge.harvest.get(block) ?? null;
+  const harvest = harvestTools(block, knowledge);
   return harvest !== null && !harvest.some((tool) => carried(inventory, tool) > 0);
+}
+
+/** A seal's access tool is needed even when the target itself drops by hand. */
+function harvestTools(block: string, knowledge: Knowledge): readonly string[] | null {
+  return knowledge.sealedBy.get(block)?.tools ?? knowledge.harvest.get(block) ?? null;
+}
+
+/** Classify access and harvest tools alike so a lost tool and a seal share one replacement. */
+function harvestKind(block: string, knowledge: Knowledge): string | null {
+  return knowledge.sealedBy.get(block)?.toolClass ?? knowledge.toolClass.get(block) ?? null;
 }
 
 /** A harvest tool still to make, and the tool class (game data) of the block that needs it. */
@@ -390,7 +400,7 @@ async function missingTools(runtime: BotRuntime, blocks: readonly string[], inve
   }
   const tools = blocks.flatMap((block) => {
     const item = toolMissing(block, inventory, knowledge);
-    return item === null ? [] : [{ item, kind: knowledge.toolClass.get(block) ?? null }];
+    return item === null ? [] : [{ item, kind: harvestKind(block, knowledge) }];
   });
   return tools.filter((tool, index) => tools.findIndex(({ item }) => item === tool.item) === index);
 }

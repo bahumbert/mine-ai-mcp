@@ -33,6 +33,166 @@ function brokenCells(count: number, start = { x: 0, y: 64, z: 0 }) {
   });
 }
 
+/** Complete D1/D2 executor receipts; stone's harvest list follows the game's registry, like block-kind.ts. */
+function sealedGravel(d2 = false, tool = true) {
+  const registry = minecraftData("1.21.4");
+  const tools = tool ? Object.keys(registry.blocksByName.stone!.harvestTools!).map(Number).sort((a, b) => a - b).map((id) => registry.items[id]!.name) : [];
+  const toolClass = tool ? "pickaxe" : null;
+  const error = `[NO_REACHABLE_MATCHING_TARGETS] ${d2 ? "Routing searches made no progress (walked 12 blocks); " : ""}Every loaded gravel block found is walled in by ${tool ? "stone, which no carried tool can harvest (needs a pickaxe)" : "bedrock (unbreakable)"}${d2 ? "." : ": none was walked to."}`;
+  const receipt = collectReceipt({ status: "failed", error, collected: {
+    requested: 1, gained: 0, gainedByItem: {}, blocksBroken: 0, brokenAt: [],
+    ...(d2 && { routingRefusal: { unproductiveSearches: 4, limit: 4 } }),
+  }, sealed: { blocks: [{ name: tool ? "stone" : "bedrock", cause: tool ? "unharvestable" : "unbreakable", toolClass, tools }], toolClass, tools } });
+  assert.ok(receipt.status === "failed");
+  return receipt;
+}
+
+/** Stock-only leaves, as tool-replacement.test.ts: FakeRuntime otherwise expands carried planks back into logs. */
+function sealRuntime() {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { crafting_table: HOUSE_RECIPES.crafting_table, wooden_pickaxe: HOUSE_RECIPES.wooden_pickaxe };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_planks", count: 7 }, { name: "stick", count: 2 }] };
+  return runtime;
+}
+
+for (const { d2, lost } of [{ d2: false, lost: false }, { d2: true, lost: false }, { d2: false, lost: true }]) {
+  test(lost ? "a lost pickaxe and a seal make one pickaxe" : `a sealed refusal makes the pickaxe and collects (${d2 ? "D2" : "D1"})`, async () => {
+    const runtime = sealRuntime();
+    const sealed = sealedGravel(d2);
+    const receipt = lost ? collectReceipt({ ...sealed, collected: { ...sealed.collected!, toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null } } }) : sealed;
+    assert.ok(receipt.status === "failed");
+    if (lost) runtime.addItem("wooden_pickaxe", 1);
+    runtime.failNext.collect_block = { error: receipt.error, result: receipt, effect: () => {
+      if (lost) runtime.addItem("wooden_pickaxe", -1);
+    } };
+    const context = { ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) };
+    const result = await gatherMaterials(context, [{ item: "gravel", count: 1 }], "supplies", runtime.snapshot.position);
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(runtime.submitted.map(describeCall), ["collect gravel", "craft crafting_table", "craft wooden_pickaxe at table", "collect gravel"]);
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "gravel")?.count, 1);
+    if (lost) assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "wooden_pickaxe")?.count, 1);
+    assert.match(result.status === "done" ? result.detail : "", /setback.*walled in by stone/u);
+  });
+}
+
+for (const d2 of [false, true]) {
+  test(`a second seal of the same block ends the order (${d2 ? "D2" : "D1"})`, async () => {
+    const runtime = sealRuntime();
+    const receipt = sealedGravel(d2);
+    runtime.failures.collect_block = receipt.error!;
+    runtime.failureResults.collect_block = receipt;
+    const result = await gatherMaterials({ ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) }, [{ item: "gravel", count: 1 }], "supplies", runtime.snapshot.position);
+    assert.equal(result.status, "failed");
+    assert.deepEqual(runtime.submitted.map(describeCall), ["collect gravel", "craft crafting_table", "craft wooden_pickaxe at table", "collect gravel"]);
+    assert.match(result.status === "failed" ? result.detail : "", /walled in by stone/u);
+    delete runtime.failures.collect_block;
+    delete runtime.failureResults.collect_block;
+    runtime.submitted.length = 0;
+    assert.equal((await runStep({ skill: "get_items", items: [{ item: "gravel", count: 1 }] }, contextFor(runtime))).status, "done");
+    assert.deepEqual(runtime.submitted.map(describeCall), ["collect gravel"]);
+  });
+}
+
+test("the seal retry is spent even if its pickaxe breaks before another seal", async () => {
+  const runtime = sealRuntime();
+  const receipt = sealedGravel();
+  const lost = collectReceipt({ ...receipt, collected: { ...receipt.collected!, toolLost: { item: "wooden_pickaxe", class: "pickaxe", remaining: null } } });
+  assert.ok(lost.status === "failed");
+  runtime.failNext.collect_block = { error: receipt.error!, result: receipt, effect: () => {
+    runtime.failNext.collect_block = { error: lost.error!, result: lost, effect: () => runtime.addItem("wooden_pickaxe", -1) };
+  } };
+  const result = await gatherMaterials({ ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) }, [{ item: "gravel", count: 1 }], "supplies", runtime.snapshot.position);
+  assert.equal(result.status, "failed");
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect gravel", "craft crafting_table", "craft wooden_pickaxe at table", "collect gravel"]);
+  assert.match(result.status === "failed" ? result.detail : "", /walled in by stone/u);
+});
+
+test("a seal whose tool is already carried ends without another craft", async () => {
+  const runtime = sealRuntime();
+  const receipt = sealedGravel();
+  runtime.failNext.collect_block = { error: receipt.error!, result: receipt, effect: () => runtime.addItem("wooden_pickaxe", 1) };
+  const result = await runStep({ skill: "get_items", items: [{ item: "gravel", count: 1 }] }, contextFor(runtime));
+  assert.equal(result.status, "failed");
+  assert.match(result.status === "failed" ? result.detail : "", /walled in by stone/u);
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect gravel"]);
+});
+
+test("only complete tool seals are learned; non-tool seals clear earlier actionable knowledge", async () => {
+  for (const { kind, prior } of [
+    { kind: "no class", prior: false }, { kind: "no tools", prior: false }, { kind: "malformed", prior: false },
+    { kind: "no class", prior: true }, { kind: "no tools", prior: true },
+  ]) {
+    const runtime = sealRuntime();
+    const receipt = sealedGravel();
+    const knowledge = newKnowledge();
+    const context = { ...contextFor(runtime), wear: knowledge };
+    if (prior) {
+      runtime.failNext.collect_block = { error: receipt.error, result: receipt };
+      await act(context, "collect_block", { block_name: "gravel", count: 1 }, "Gather.");
+    }
+    const result = kind === "malformed" ? { sealed: receipt.sealed } : kind === "no class" ? sealedGravel(false, false)
+      : collectReceipt({ ...receipt, sealed: { ...receipt.sealed!, tools: [] } });
+    runtime.failNext.collect_block = { error: receipt.error, result };
+    assert.equal((await act(context, "collect_block", { block_name: "gravel", count: 1 }, "Gather."))?.status, "failed");
+    assert.deepEqual([...knowledge.sealedBy], [], `${kind}, prior=${prior}`);
+  }
+});
+
+test("a seal with no tool class ends the order and the far fetch may try elsewhere", async () => {
+  const runtime = sealRuntime();
+  const receipt = sealedGravel(false, false);
+  runtime.failures.collect_block = receipt.error!;
+  runtime.failureResults.collect_block = receipt;
+  runtime.seen = { gravel: { dimension: "overworld", x: 300, z: 8 } };
+  const result = await runStep({ skill: "get_items", items: [{ item: "gravel", count: 1 }] }, contextFor(runtime));
+  assert.equal(result.status, "failed");
+  assert.match(result.status === "failed" ? result.detail : "", /bedrock/u);
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect gravel", "navigate", "collect gravel"]);
+});
+
+test("abort between the seal's table and tool stops; a new get_items has fresh seal knowledge", async () => {
+  const runtime = sealRuntime();
+  const receipt = sealedGravel();
+  const controller = new AbortController();
+  runtime.failNext.collect_block = { error: receipt.error!, result: receipt };
+  runtime.succeedEffects.craft_item = () => controller.abort();
+  const result = await gatherMaterials({ ...contextFor(runtime, { signal: controller.signal }), hostileInterruptions: new HostileInterruptions(() => 0) }, [{ item: "gravel", count: 1 }], "supplies", runtime.snapshot.position);
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect gravel", "craft crafting_table"]);
+  delete runtime.succeedEffects.craft_item;
+  runtime.submitted.length = 0;
+  const next = await runStep({ skill: "get_items", items: [{ item: "gravel", count: 1 }] }, contextFor(runtime));
+  assert.equal(next.status, "done");
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect gravel"], "the new gathering does not gate gravel on an earlier seal");
+});
+
+test("a reflex interrupting the seal's second collect retries without spending retried", async () => {
+  const runtime = sealRuntime();
+  const receipt = sealedGravel();
+  const knowledge = newKnowledge();
+  const context = { ...contextFor(runtime), wear: knowledge };
+  runtime.failNext.collect_block = { error: receipt.error!, result: receipt };
+  await act(context, "collect_block", { block_name: "gravel", count: 1 }, "Gather.");
+  const seal = knowledge.sealedBy?.get("gravel");
+  assert.ok(seal);
+  runtime.addItem("wooden_pickaxe", 1);
+  runtime.failNext.collect_block = { error: "[HOSTILE_CONTACT] evade response for zombie#1 at 2,64,0 (2 blocks)." };
+  await act(context, "collect_block", { block_name: "gravel", count: 1 }, "Gather.");
+  assert.equal(seal.retried, false);
+  await act(context, "collect_block", { block_name: "gravel", count: 1 }, "Gather.");
+  assert.equal(seal.retried, true);
+
+  const interrupted = sealRuntime();
+  interrupted.recipes = HOUSE_RECIPES;
+  interrupted.snapshot = { ...interrupted.snapshot, inventory: [{ name: "oak_log", count: 3 }] };
+  interrupted.failNext.collect_block = { error: receipt.error!, result: receipt, effect: () => {
+    interrupted.failNext.collect_block = { error: "[HOSTILE_CONTACT] evade response for zombie#1 at 2,64,0 (2 blocks)." };
+  } };
+  assert.equal((await runStep({ skill: "get_items", items: [{ item: "gravel", count: 1 }] }, contextFor(interrupted))).status, "done");
+  assert.deepEqual(interrupted.submitted.filter(({ tool }) => tool === "collect_block").map(describeCall), ["collect gravel", "collect gravel", "collect gravel"]);
+});
+
 test("a deepslate ingredient fetch asks for its exact drop near and far, then crafts with the carried drop", async () => {
   for (const farther of [false, true]) {
     const runtime = caveFetchRuntime(false);

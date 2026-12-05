@@ -24,6 +24,8 @@ export interface Knowledge {
   readonly harvest: Map<string, readonly string[] | null>;
   /** Per block, the tool class it is mined with (game data: `shovel` for dirt); null when no tool helps. */
   readonly toolClass: Map<string, string | null>;
+  /** Route/admission seals override the target's own tool need for this gathering only. */
+  readonly sealedBy: Map<string, { readonly toolClass: string; readonly tools: readonly string[]; retried: boolean }>;
   /**
    * Tool classes whose tool broke during this gathering (the runtime's structured `toolLost`), and no other of the class
    * is carried yet: a block of that class gets another before it is dug, though it drops by hand (run 13: a shovel).
@@ -76,7 +78,7 @@ export async function dropSourcesNote(runtime: BotRuntime, item: string): Promis
 
 /** `lost`: the tool classes broken earlier in the objective, shared with the next gathering of it. */
 export function newKnowledge(lost: Set<string> = new Set()): Knowledge {
-  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), cropOnly: new Set(), woods: null, rare: new Map() };
+  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), sealedBy: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), cropOnly: new Set(), woods: null, rare: new Map() };
 }
 
 /** How a player gets an item, as `get_items` would: crafted, smelted, grown on a farm, broken from `block`, or hunted. */

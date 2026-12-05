@@ -5,7 +5,30 @@ import minecraftData from "minecraft-data";
 import { FakeRuntime } from "../testing.ts";
 import { GLASS_RECIPES, HOUSE_RECIPES } from "../skills/skill-fixtures.test.ts";
 import { newKnowledge } from "./how-to-get.ts";
-import { planRound, toolMissing } from "./plan-round.ts";
+import { planRound, requiresTool, toolMissing } from "./plan-round.ts";
+
+test("a sealed gravel is gated behind its pickaxe", async () => {
+  const runtime = new FakeRuntime();
+  runtime.recipes = HOUSE_RECIPES;
+  const registry = minecraftData("1.21.4");
+  const tools = Object.keys(registry.blocksByName.stone!.harvestTools!).map(Number).sort((a, b) => a - b).map((id) => registry.items[id]!.name);
+  const knowledge = Object.assign(newKnowledge(), { sealedBy: new Map([["gravel", { toolClass: "pickaxe", tools, retried: false }]]) });
+  const stock = [{ name: "oak_planks", count: 7 }, { name: "stick", count: 2 }];
+  runtime.snapshot = { ...runtime.snapshot, inventory: stock };
+  const round = await planRound(runtime, [{ item: "gravel", count: 1 }], stock, knowledge);
+  if (typeof round === "string") throw new Error(round);
+  assert.equal(requiresTool("gravel", stock, knowledge), true);
+  assert.equal(toolMissing("gravel", stock, knowledge), "wooden_pickaxe");
+  assert.equal(round.toolFirst, "wooden_pickaxe");
+  assert.equal(round.toolFirstKind, "pickaxe", "the wall's class overrides gravel's shovel class");
+  assert.equal(round.tableFirst, true);
+  for (const tool of tools) {
+    const inventory = [...stock, { name: tool, count: 1 }];
+    assert.equal(requiresTool("gravel", inventory, knowledge), false);
+    assert.equal(toolMissing("gravel", inventory, knowledge), null);
+  }
+  assert.equal(requiresTool("gravel", [...stock, { name: tools[0]!, count: 0 }], knowledge), true);
+});
 
 for (const { name, items, sources, expected } of [
   { name: "flint is asked as flint from gravel", items: [{ item: "flint", count: 4 }],
