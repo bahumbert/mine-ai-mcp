@@ -42,6 +42,8 @@ export interface EvadeThreatEnd {
   readonly basis: ReachBasis | null;
   readonly advancing: boolean | null;
 }
+/** What ended a flight that did not separate: its clock of server ticks, a route that arrived, or something that stopped it short. */
+export type FlightEnd = "clock" | "route_completed" | "stopped";
 export type EvadeResponseResult = EncounterEvidence & {
   readonly response: "evade";
   /** Footing recoveries inside this attempt; absent in legacy receipts and seated responses. */
@@ -52,7 +54,9 @@ export type EvadeResponseResult = EncounterEvidence & {
   readonly startPosition: Position3;
   readonly goalRefreshes: number;
   readonly ends: readonly EvadeThreatEnd[];
-  readonly result: { readonly kind: "separated" } | { readonly kind: "exhausted" | "failed"; readonly reason: string };
+  readonly result: { readonly kind: "separated" } | { readonly kind: "failed"; readonly reason: string }
+    /** `endedBy` is absent only in legacy receipts and the seated evade. */
+    | { readonly kind: "exhausted"; readonly reason: string; readonly endedBy?: FlightEnd };
 };
 export type HideResponseResult = EncounterEvidence & {
   readonly response: "hide";

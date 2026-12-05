@@ -1,6 +1,6 @@
 import type { ResponseContinuation } from "../contract.js";
 import type { AnsweredEntry, Facts } from "../../state/answered.js";
-import type { HostileResponseResult, HostileSettlement } from "./response-result.js";
+import type { EvadeResponseResult, HostileResponseResult, HostileSettlement } from "./response-result.js";
 import { evadeDetail } from "../../responses/evade-detail.js";
 import { chainSuffix } from "../../state/threat-chains.js";
 import { stallReason } from "../../state/request-stall.js";
@@ -132,6 +132,14 @@ export function responseContinuation(settlement: HostileSettlement): ResponseCon
   return { kind: "return", reason: settlementReason(settlement) };
 }
 
+/** An unseparated second flight is spent however it ended; a first one that ran out of clock or route is told apart (D5). */
+function flightFailure({ reason, result }: EvadeResponseResult): AnsweredEntry["failure"] | null {
+  if (result.kind === "separated") return null;
+  if (reason === "second_flight") return { kind: "second_flight_spent", why: result.reason };
+  const ranOut = result.kind === "exhausted" && (result.endedBy === "clock" || result.endedBy === "route_completed");
+  return { kind: ranOut ? "flight_ran_out" : result.kind, why: result.reason };
+}
+
 export function responseFailure(settlement: HostileSettlement): AnsweredEntry["failure"] | null {
   // The request ended this fight, so the target is no lost target: the next decision is the one after any fight.
   if (settlement.released) return null;
@@ -152,7 +160,7 @@ export function responseFailure(settlement: HostileSettlement): AnsweredEntry["f
         ? { kind: "enclosure_failed", why: physical.result.error ?? "The enclosure could not be completed." }
         : null;
     case "evade":
-      return physical.result.kind === "separated" ? null : { kind: physical.result.kind, why: physical.result.reason };
+      return flightFailure(physical);
     case "deflect":
       return physical.result.kind === "reflected"
         ? null
