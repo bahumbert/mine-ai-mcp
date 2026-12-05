@@ -10,13 +10,11 @@ import type { MindTier } from "./brain-log.ts";
 /** First-turn prompt tokens a tier may use (spec D1, open choice 1). */
 export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   chat: 6000,
-  // 7150 -> 7250: stay raises the combined floor from 6991 to 7092 against room 7000 (master decision 2026-12-05).
+  // Death places + recover_items: maximum floor 7196 against room 7170; raise 7320 -> 7350 (master 2026-12-05).
   // the story of each raise is in `.agent/knowledge/facts/prompts.md`.
-  // Death places: floor 7092 -> 7163 against room 7100 (master decision 2026-12-05).
-  work: 7320,
-  // 6050 -> 6150: stay raises the stance floor from 5749 to 5849 against room 5750 (same master decision).
-  // Death places: floor 5849 -> 5920 against room 5850 (master decision 2026-12-05).
-  goal: 6220,
+  work: 7350,
+  // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
+  goal: 6250,
   narrate: 6000,
   sign: 6000,
 };

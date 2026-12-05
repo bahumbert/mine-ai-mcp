@@ -4,6 +4,26 @@ import test from "node:test";
 import { describeStep, SKILL_NAMES, SKILL_TRAITS, skillUsage, stepSchema } from "./actions.ts";
 import { DEFAULT_STYLE, STYLES } from "./building/styles.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
+import { workSystemPrompt } from "./llm-mind.ts";
+import { testPersona } from "./testing.ts";
+
+test("recover_items accepts no arguments beyond the skill", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "recover_items" }), { skill: "recover_items" });
+  for (const extra of [{ x: 1, y: 64, z: 2 }, { item: "dirt" }, { recover_death_items: true }]) {
+    assert.equal(stepSchema.safeParse({ skill: "recover_items", ...extra }).success, false);
+  }
+});
+
+test("recover_items is a movement step offered only to personas who have it", () => {
+  const step = stepSchema.parse({ skill: "recover_items" });
+  assert.equal(describeStep(step), "recover your things");
+  assert.deepEqual(SKILL_TRAITS[step.skill], {});
+  const usage = '{"skill":"recover_items"}  go to where you last died and pick up what you dropped there';
+  assert.equal(skillUsage(step.skill, STYLES.get(DEFAULT_STYLE)!), usage);
+  assert.ok(workSystemPrompt(testPersona(), false).includes(usage));
+  assert.ok(workSystemPrompt(testPersona({ skills: ["recover_items"] }), false).includes(usage));
+  assert.ok(!workSystemPrompt(testPersona({ skills: ["eat"] }), false).includes("recover_items"));
+});
 
 test("combat stance names trim before the 1 to 40 character bounds and reject other fields", () => {
   for (const stance of ["x", "x".repeat(40), " balanced "]) {

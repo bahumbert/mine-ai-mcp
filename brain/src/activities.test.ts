@@ -47,6 +47,7 @@ test("each skill has its activity, hunting by the mob's category, errands none",
     { skill: "protect_area", radius: 8, label: "farm" },
     { skill: "release_area", area: 1 },
     { skill: "combat_stance", stance: "balanced" },
+    { skill: "recover_items" },
   ] satisfies Step[]) assert.equal(activityOf(step, [], facts), null, step.skill);
   assert.deepEqual(SKILL_ACTIVITIES.combat_stance, []);
   assert.deepEqual(activityTimes({ skill: "combat_stance", stance: "balanced" }, [], facts, 0, 3_000), []);

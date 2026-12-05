@@ -40,6 +40,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("follow_player"), player: playerName, distance: z.number().int().min(1).max(8).default(3), minutes: z.number().int().min(1).max(15).optional() }),
   z.strictObject({ skill: z.literal("go_to_player"), player: playerName }),
   z.strictObject({ skill: z.literal("go_to"), x: coordinate, y: z.number().int().min(-64).max(320), z: coordinate }),
+  z.strictObject({ skill: z.literal("recover_items") }),
   z.strictObject({
     skill: z.literal("explore"),
     toward: z.enum(COMPASS_WORDS),
@@ -136,12 +137,12 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "explore", "collect_block", "give_item", "drop_item", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "farm",
+  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "farm",
 ] as const satisfies readonly SkillName[];
 
 /** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep). */
 export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }> = {
-  follow_player: {}, go_to_player: {}, go_to: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, craft_item: {}, get_items: {},
+  follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, craft_item: {}, get_items: {},
   eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
   combat_stance: { finishesInPlace: true },
   hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, farm: {},
@@ -156,6 +157,7 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     case "follow_player": return `{"skill":"follow_player","player":"<username>","distance":3}  follow that player: asked by them, it lasts until they stop talking to you for 10 minutes (or say stop); on your own, add "minutes":<1-15> for how long`;
     case "go_to_player": return `{"skill":"go_to_player","player":"<username>"}  walk up to that player once`;
     case "go_to": return `{"skill":"go_to","x":0,"y":64,"z":0}  walk to block coordinates`;
+    case "recover_items": return `{"skill":"recover_items"}  go to where you last died and pick up what you dropped there`;
     case "explore": return `{"skill":"explore","toward":"<${COMPASS_WORDS.join("|")}>","chunks":<1-${MAX_EXPLORE_CHUNKS}>,"for":"<block or creature id, optional: leave it out to just explore>"}  walk that way past the edge of the land you know (a chunk is 16 blocks; 4 chunks take about a minute), to find what you know of nowhere ("for": it stops once one is within reach and says where; for a block you already know of, get_items goes there by itself; for an animal or monster such as sheep, it stops as soon as one is in sight and says where, and get_items hunts it for its drops); it does not set off toward water you have seen there; you stay where it ends, so fetch or build there, or go back`;
     case "collect_block": return `{"skill":"collect_block","block":"<block id>","count":<1-${MAX_COLLECT}>}  find, walk to and mine the nearest such blocks within 64 blocks by itself (no need to look for them first; farther, it says where you last saw some); name the block, not the drop (stone drops cobblestone; oak_log, dirt, coal_ore...)`;
     case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>}  walk to the player and hand over items you carry`;
@@ -224,6 +226,7 @@ export function describeStep(step: Step): string {
     case "follow_player": return `follow ${step.player} at ${step.distance} blocks`;
     case "go_to_player": return `go to ${step.player}`;
     case "go_to": return `go to ${step.x} ${step.y} ${step.z}`;
+    case "recover_items": return "recover your things";
     case "explore": return `explore ${step.chunks} chunks ${step.toward}${step.for === undefined ? "" : ` for ${step.for}`}`;
     case "collect_block": return `collect ${step.count} ${step.block}`;
     case "give_item": return `give ${step.count} ${step.item} to ${step.player}`;

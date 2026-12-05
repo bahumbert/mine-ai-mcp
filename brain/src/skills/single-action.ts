@@ -1,7 +1,9 @@
-// The skills that are one body action: go_to, collect_block, eat, equip, sleep, hunt, and `once`, which runs them.
+// The skills that are one body action: go_to, recover_items, collect_block, eat, equip, sleep, hunt, and `once`.
 import { collectBlockResultSchema, sameNeedClause } from "#src/actions/collect-block/contract.js";
 import { equipResultSchema } from "#src/actions/equip/contract.js";
 import { sleepResultSchema } from "#src/actions/sleep/contract.js";
+import { pickUpItemsResultSchema } from "#src/actions/pick-up-items/contract.js";
+import { formatPickUpItemsResult } from "#src/actions/pick-up-items/pick-up-items.js";
 import type { Step } from "../actions.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { FETCH_RANGE, notNear } from "../gathering/fetch-farther.ts";
@@ -49,6 +51,16 @@ export async function once(context: SkillContext, tool: ForegroundTool, input: R
 
 export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string): Promise<SkillResult> {
   return await once(context, "navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE }, why, `reached ${step.x} ${step.y} ${step.z}`, (result) => lostTools(result).map(lostToolDetail));
+}
+
+/** Recover at the runtime's retained death site, preserving confirmed gains and the observed stop together. */
+export async function recoverItems(context: SkillContext, why: string): Promise<SkillResult> {
+  const outcome = await context.body.act("pick_up_items", { recover_death_items: true }, why, { signal: context.signal });
+  if (context.signal.aborted) return { status: "stopped" };
+  const result = pickUpItemsResultSchema.safeParse(outcome.result);
+  if (outcome.status === "succeeded") return { status: "done", detail: result.success ? formatPickUpItemsResult(result.data) : "recovery completed; pickup counts were not reported" };
+  const error = outcome.error ?? `pick_up_items ${outcome.status}`;
+  return { status: "failed", detail: result.success ? formatPickUpItemsResult({ ...result.data, status: "failed", error }) : error };
 }
 
 export async function collectBlock(context: SkillContext, step: Extract<Step, { skill: "collect_block" }>, why: string): Promise<SkillResult> {

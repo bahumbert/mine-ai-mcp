@@ -25,7 +25,7 @@ import { improveHouse } from "./skills/improve-house.ts";
 import { levelArea } from "./skills/level-area.ts";
 import type { Near } from "./farming/growth.ts";
 import { protectArea, releaseArea } from "./skills/protect-area.ts";
-import { collectBlock, eat, equip, goTo, hunt, sleep } from "./skills/single-action.ts";
+import { collectBlock, eat, equip, goTo, hunt, recoverItems, sleep } from "./skills/single-action.ts";
 
 export interface SkillContext {
   /** A chosen bedtime step can cooperatively end only its captured shelter run. */
@@ -132,6 +132,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "follow_player": return await follow(context, step.player, step.distance, step.minutes);
       case "go_to_player": return await come(context, step.player);
       case "go_to": return await goTo(context, step, why);
+      case "recover_items": return await recoverItems(context, why);
       case "explore": return await explore(context, step, why);
       case "collect_block": return await collectBlock(context, step, why);
       case "give_item": return await giveItem(context, step.player, step.item, step.count);
