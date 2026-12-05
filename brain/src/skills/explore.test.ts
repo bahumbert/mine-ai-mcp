@@ -58,19 +58,19 @@ test("a refused explore names drowned logs without offering them as a get_items 
   assert.doesNotMatch("detail" in result ? result.detail : "", /get_items oak_log.*fetches it/u);
 });
 
-test("explore leaves a wet frontier trip to go_to because the next fetch refuses to walk there", async () => {
+test("explore names a wet frontier place without offering a go_to or a fetch", async () => {
   const runtime = new FakeRuntime();
-  runtime.simulateInventory = true;
   runtime.seen = { oak_log: { dimension: "overworld", x: 700, z: 8 } };
   runtime.water = { "43,0": 0.9 };
   runtime.unseenAlong = async () => null;
   const explored = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime));
-  runtime.failNext.collect_block = { error: "[NO_TARGET_IN_RANGE] none near" };
-  assert.equal((await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime))).status, "failed");
   assert.deepEqual(runtime.submitted.filter((call) => call.tool === "navigate"), []);
   const detail = "detail" in explored ? explored.detail : "";
   assert.doesNotMatch(detail, /get_items oak_log.*(?:fetches it|goes there)/u);
-  assert.match(detail, /mostly water.*around 700 8.*go_to/u);
+  assert.match(detail, /mostly water \(1 place, nearest around 700 8\)/u);
+  assert.match(detail, /it may lie under water, and get_items does not go there/u);
+  assert.match(detail, /explore toward land you have not seen, use another material, or say so/u);
+  assert.doesNotMatch(detail, /go_to there yourself/u);
 });
 
 /** A fake whose snapshot lists these mobs once the bot stands at or past `fromX` (what loads as she walks on). */

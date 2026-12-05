@@ -222,9 +222,14 @@ async function fetchFarther(context: GatherContext, block: string, count: number
   return last.status === "failed" ? { ...last, unavailable: block, ...exhaustedSource(context, block, failed, complete && unresolved === 0, snapshot, initial) } : last;
 }
 
-/** Wet places remain visible to the model, which can choose to travel there itself. */
+/** Name wet sightings without offering a trip to a possibly submerged source. */
+export function wetPlaceWords(block: string, count: number, nearest: Pick<SeenBlock, "x" | "z">): string {
+  return `the ${block} you know of farther away was seen only in chunks that are mostly water (${count} place${count === 1 ? "" : "s"}, nearest around ${nearest.x} ${nearest.z}): it may lie under water, and get_items does not go there; explore toward land you have not seen, use another material, or say so`;
+}
+
+/** Keep the collect's refusal alongside the known wet places. */
 function wetPlacesHint(block: string, wet: number, nearest: SeenBlock, failed: GatherResult): string {
-  return `the ${block} you know of farther away lies in chunks that are mostly water (${wet} place${wet === 1 ? "" : "s"}), nearest around ${nearest.x} ${nearest.z}: go_to there yourself if it is worth the trip, use another material, or say so (${failed.status === "failed" ? failed.detail : "none near"})`;
+  return `${wetPlaceWords(block, wet, nearest)} (${failed.status === "failed" ? failed.detail : "none near"})`;
 }
 
 /**
@@ -260,6 +265,7 @@ export async function notNear(context: Pick<GatherContext, "runtime">, block: st
   const near = `no ${block} within ${FETCH_RANGE} blocks`;
   if (seen === null) return `${near}, and you know of none farther away: explore for it (toward land you have not seen), use another material, or say so (${detail})`;
   if (!sameDimension(seen.dimension, dimension)) return `${near}; you saw some in ${seen.dimension.replaceAll("_", " ")} around ${seen.x} ${seen.z} (${detail})`;
+  if (seen.waterShare !== undefined && seen.waterShare > MOSTLY_WATER) return `${near}; ${wetPlaceWords(block, 1, seen)} (${detail})`;
   // Across water she knows (the explored chunks on the straight way are mostly water): a trip by boat (spec 2026-10-04).
   const water = await context.runtime.waterAlong(here, { x: seen.x, y: here.y, z: seen.z }, dimension).catch(() => null);
   if (water !== null && water.share > MOSTLY_WATER) {
@@ -267,8 +273,7 @@ export async function notNear(context: Pick<GatherContext, "runtime">, block: st
     const trip = boat ? "go_to there crosses by boat (you carry one)" : `take a boat (get_items ${await boatToMake(context.runtime)}) and go_to there`;
     return `${near}; you saw some ${describeWay(here, seen)}, across the water, around ${seen.x} ${seen.z}: ${trip} if it is worth the trip, use another material, or say so (${detail})`;
   }
-  const wet = seen.waterShare !== undefined && seen.waterShare > MOSTLY_WATER ? ", in a chunk that is mostly water" : "";
-  return `${near}; you saw some ${describeWay(here, seen)}, around ${seen.x} ${seen.z}${wet}: go_to there yourself if it is worth the trip, use another material, or say so (${detail})`;
+  return `${near}; you saw some ${describeWay(here, seen)}, around ${seen.x} ${seen.z}: go_to there yourself if it is worth the trip, use another material, or say so (${detail})`;
 }
 
 /** "18 blocks south-west": how far `to` is from `from` across the ground, and which way. */

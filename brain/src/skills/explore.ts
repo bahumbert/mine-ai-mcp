@@ -2,7 +2,7 @@
 import minecraftData from "minecraft-data";
 import { COMPASS_HEADINGS, type Step } from "../actions.ts";
 import { MOSTLY_WATER } from "../bot-data-sql.ts";
-import { describeWay, FETCH_RANGE, knownPlaces } from "../gathering/fetch-farther.ts";
+import { describeWay, FETCH_RANGE, knownPlaces, wetPlaceWords } from "../gathering/fetch-farther.ts";
 import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { dropSourcesNote, obtainedBy } from "../gathering/how-to-get.ts";
 import { carriesFamily } from "../inventory-room.ts";
@@ -317,7 +317,7 @@ function blockHint(block: string, from: Position, known: FreeBlocks, before = fa
   const { nearest, open } = known;
   if (nearest === undefined) return `no ${block} seen on the way`;
   if ("waterShare" in nearest && nearest.waterShare !== undefined && nearest.waterShare > MOSTLY_WATER) {
-    return `the nearest ${block} you know of was seen in a chunk that is mostly water, around ${nearest.x} ${nearest.z}: go_to there yourself if it is worth the trip, use another material, or say so`;
+    return wetPlaceWords(block, 1, nearest);
   }
   const trip = open === undefined ? "" : `${describeWay(from, open)}, around ${open.x} ${open.z}: get_items ${block} ${before ? "fetches it" : "goes there and gathers it"}`;
   if ("situation" in nearest && nearest.situation !== undefined) {

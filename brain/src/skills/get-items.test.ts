@@ -992,7 +992,9 @@ test("a far place in a chunk mostly water is not walked to by the fetch, but is 
   runtime.failNext.collect_block = { error: "[NO_TARGET_IN_RANGE] none near" };
   const wet = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime));
   assert.equal(wet.status, "failed");
-  assert.match("detail" in wet ? wet.detail : "", /mostly water \(1 place\), nearest around 700 8/u);
+  assert.match("detail" in wet ? wet.detail : "", /mostly water \(1 place, nearest around 700 8\)/u);
+  assert.match("detail" in wet ? wet.detail : "", /it may lie under water, and get_items does not go there/u);
+  assert.doesNotMatch("detail" in wet ? wet.detail : "", /go_to/u);
   assert.deepEqual(runtime.submitted.filter((call) => call.tool === "navigate"), []);
   runtime.water = { "43,0": 0.2 };
   runtime.failNext.collect_block = { error: "[NO_TARGET_IN_RANGE] none near" };
@@ -1018,7 +1020,8 @@ test("a swamp far place is named with its water when collect_block leaves the tr
   runtime.water = { "1,0": 0, "43,0": 0.9 };
   runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] none near";
   const result = await runStep({ skill: "collect_block", block: "oak_log", count: 1 }, contextFor(runtime));
-  assert.match("detail" in result ? result.detail : "", /around 700 8, in a chunk that is mostly water/u);
+  assert.match("detail" in result ? result.detail : "", /mostly water \(1 place, nearest around 700 8\)/u);
+  assert.doesNotMatch("detail" in result ? result.detail : "", /go_to/u);
 });
 
 test("a fetch tells where it is travelling to before the walk and that it arrived after it", async () => {

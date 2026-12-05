@@ -2,7 +2,7 @@
 // water does not forget the place (plan 2026-11-16-p4-21-signs-a4 T1; live T6 re-run, seq167 and seq183).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acrossWaterWords } from "../gathering/fetch-farther.ts";
+import { acrossWaterWords, notNear } from "../gathering/fetch-farther.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import type { Position } from "../runtime-client.ts";
@@ -26,6 +26,21 @@ async function fetchOak(runtime: FakeRuntime): Promise<{ readonly status: string
 
 const navigateX = (runtime: FakeRuntime): unknown[] => runtime.submitted.filter((call) => call.tool === "navigate").map((call) => call.input.x);
 const withBoat = (runtime: FakeRuntime): void => { runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_boat", count: 1 }] }; };
+
+test("notNear names a wet place without a go_to", async () => {
+  for (const boat of [false, true]) {
+    const runtime = new FakeRuntime();
+    runtime.seen = { oak_log: { dimension: "overworld", x: 700, z: 8 } };
+    runtime.water = { ...sea(1, 42), "43,0": 0.9 };
+    if (boat) withBoat(runtime);
+    const detail = await notNear(contextFor(runtime), "oak_log", NONE_NEAR);
+    assert.match(detail, /mostly water \(1 place, nearest around 700 8\)/u);
+    assert.match(detail, /it may lie under water, and get_items does not go there/u);
+    assert.match(detail, /explore toward land you have not seen, use another material, or say so/u);
+    assert.ok(detail.includes(NONE_NEAR), detail);
+    assert.doesNotMatch(detail, /go_to/u);
+  }
+});
 
 /** Count observations separately from route queries, whose origins must follow the latest action. */
 class FetchRuntime extends FakeRuntime {
