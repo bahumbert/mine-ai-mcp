@@ -95,6 +95,10 @@ combat collection case checks `[HOSTILE_CONTACT]` so merely finishing before the
 zombie arrives cannot pass. This proves interruption of the collection action;
 it does not assert which mining animation frame was interrupted.
 
+| Scenario | Coverage |
+| --- | --- |
+| [requested-fight-ranged-a3](scenarios/combat/requested-fight-ranged-a3.yaml) | A passive collection fight encounters a separate ranged threat; records its selection and admission before checking the handoff. |
+
 For a short sequence that shares one fixture, select `drivers/action-sequence.ts`:
 
 ```yaml

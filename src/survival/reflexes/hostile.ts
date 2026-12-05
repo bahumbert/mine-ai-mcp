@@ -49,9 +49,12 @@ function watchHostilePolicy(scene: HostileScene): () => void {
   let previousPolicy = policy.combat;
   let previousFood = policy.food;
   const unsubscribePolicy = policy.onChange(async (snapshot) => {
-    const changed = scene.activeResponse && (
-      responsePolicyChanged(previousPolicy, policy.combat, scene.activeResponse) ||
-      (scene.activeResponse === "hide" && !isDeepStrictEqual(previousFood, policy.food))
+    const pending = driver.snapshot().find(reflex => reflex.name === HOSTILE_REFLEX)?.response?.name;
+    const response = scene.activeResponse ??
+      (pending === "fight" || pending === "hide" || pending === "evade" || pending === "deflect" ? pending : null);
+    const changed = response && (
+      responsePolicyChanged(previousPolicy, policy.combat, response) ||
+      (response === "hide" && !isDeepStrictEqual(previousFood, policy.food))
     );
     previousPolicy = policy.combat;
     previousFood = policy.food;

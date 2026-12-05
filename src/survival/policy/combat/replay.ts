@@ -53,6 +53,7 @@ const inputs = z.object({
   quarryAnsweredFights: z.array(z.number()).default([]),
   reachHeldFights: z.array(z.number()).default([]),
   a2DecisionVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+  a3DecisionVersion: z.union([z.literal(1), z.literal(2)]).optional(),
   answered: z.array(z.string()),
   contacts: z.array(
     threat.extend({
@@ -98,6 +99,7 @@ const recordSchema = z.union([
     selection,
     settling: z.boolean(),
     combatOwnsBody: z.boolean(),
+    activeCombatTargetId: z.number().nullable().optional(),
     entries: z.array(z.object({ response: z.string(), entry: z.number() })),
   }),
   selection,
@@ -142,6 +144,7 @@ export function replayCombatDecision(recorded: unknown) {
         directive,
         settling: record.settling,
         combatOwnsBody: record.combatOwnsBody,
+        activeCombatTargetId: record.activeCombatTargetId,
         entries: record.entries,
       })
     : directive;

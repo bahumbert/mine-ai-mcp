@@ -54,6 +54,8 @@ export interface CombatDecisionFacts {
    * Absent in older captures, which keep their order.
    */
   readonly a2DecisionVersion?: 1 | 2 | 3;
+  /** 1 admits unrelated ranged safety during requested combat; 2 also versions spent-flight selection. */
+  readonly a3DecisionVersion?: 1 | 2;
   readonly answered: ReadonlySet<string>;
 }
 

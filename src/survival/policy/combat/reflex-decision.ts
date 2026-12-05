@@ -8,14 +8,30 @@ export interface HostileDecisionFacts {
   readonly directive: HostileDirective;
   readonly settling: boolean;
   readonly combatOwnsBody: boolean;
+  readonly activeCombatTargetId?: number | null;
   readonly entries: readonly { readonly response: string; readonly entry: number }[];
+}
+
+/** An engagement handles its own threat; unrelated authorized ranged safety may claim the body (combat a3 T2). */
+export function combatHandlesHostile(observed: HostileDecisionFacts): boolean {
+  if (!observed.combatOwnsBody) return false;
+  const { facts, directive, activeCombatTargetId } = observed;
+  if ((facts.a3DecisionVersion ?? 0) < 1 || typeof activeCombatTargetId !== "number") return true;
+  const unrelated = facts.contacts.filter(contact =>
+    contact.id !== activeCombatTargetId && contact.ranged && contact.relationship.defend);
+  if (!unrelated.length) return true;
+  if (directive.kind === "hide" || directive.kind === "evade")
+    return !unrelated.some(contact => directive.threats.some(threat => threat.id === contact.id));
+  if (directive.kind === "deflect")
+    return directive.targetId === activeCombatTargetId || facts.fireball?.id !== directive.targetId;
+  return true;
 }
 
 /** Admission gates use the same captured observation as response selection and its receipt. */
 export function decideHostileReflex(observed: HostileDecisionFacts): ResponseDecision<HostileResponse> {
   const { facts, directive } = observed;
   if (observed.settling) return { kind: "handled", by: "policy_settlement" };
-  if (observed.combatOwnsBody) return { kind: "handled", by: "combat" };
+  if (combatHandlesHostile(observed)) return { kind: "handled", by: "combat" };
   if (directive.kind === "none") return { kind: "handled", by: "no_contact" };
   if (directive.kind === "constrained")
     return {

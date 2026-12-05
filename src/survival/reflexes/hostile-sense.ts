@@ -10,7 +10,7 @@ import { combatDecisionEvidence, decideCombatResponse } from "../policy/combat/d
 import { recoveryHealth } from "../policy/combat/health.js";
 import type { HostileResponse } from "../policy/combat/response.js";
 import type { HeldThreatEnd, ResponseDecision } from "../control/contract.js";
-import { decideHostileReflex } from "../policy/combat/reflex-decision.js";
+import { combatHandlesHostile, decideHostileReflex } from "../policy/combat/reflex-decision.js";
 import { OFF_HAND_SLOT, shieldInOffHand } from "../weapons/equipment.js";
 import { carriedShields, type HostileScene } from "./hostile-scene.js";
 import { isBoatEntity } from "../../actions/navigate/boat-entities.js";
@@ -121,11 +121,14 @@ export function senseHostile(scene: HostileScene) {
   if (!prepareShield && !facts.contacts.length && directive.kind === "none" && !incomingFireball(bot, 16)) return null;
   const entries = answeredEntries(scene, facts);
   const settling = policy.settling;
-  const combatOwnsBody = controller.activeEngagement()?.kind === "mob";
-  if (!settling && !combatOwnsBody) policy.constrain(directive.kind === "constrained" ? directive.reason : null);
+  const engagement = controller.activeEngagement();
+  const combatOwnsBody = engagement?.kind === "mob";
+  const activeCombatTargetId = engagement?.targetId ?? null;
+  const danger = { directive, purpose, prepareShield, facts, settling, combatOwnsBody, activeCombatTargetId, entries };
+  if (!settling && !combatHandlesHostile(danger)) policy.constrain(directive.kind === "constrained" ? directive.reason : null);
   return {
     kind: "observed" as const,
-    danger: { directive, purpose, prepareShield, facts, settling, combatOwnsBody, entries },
+    danger,
     evidence: {
       threats: facts.contacts.map((contact) => ({
         id: contact.id,
@@ -166,6 +169,7 @@ export function hostileDecisionFacts({
   prepareShield,
   settling,
   combatOwnsBody,
+  activeCombatTargetId,
   entries,
 }: HostileDanger): Facts {
   return {
@@ -173,6 +177,7 @@ export function hostileDecisionFacts({
     prepareShield,
     settling,
     combatOwnsBody,
+    activeCombatTargetId,
     entries: entries.map((entry) => ({ ...entry })),
   };
 }
