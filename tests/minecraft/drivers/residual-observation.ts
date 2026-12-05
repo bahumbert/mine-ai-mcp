@@ -212,7 +212,15 @@ function reportingFirstError(capture: ResidualCapture, terminal: Terminal): Term
 /** The driver's context with each action request and its answer recorded in order. */
 function recordCalls(capture: ResidualCapture, context: ScenarioContext): ScenarioContext {
   let calls = 0;
-  return { ...context, call: async (action, input) => {
+  return { ...context, log: message => {
+    try {
+      capture.check();
+      assert.equal(capture.runtimeClosed, false, "local log after runtime boundary");
+      assert.equal(capture.sealed, false, "local log after cutoff");
+      capture.emit("message", { message, kind: "local", source: "driver" });
+      context.log?.(message);
+    } catch (error) { capture.fail(error); capture.rethrow(); throw error; }
+  }, call: async (action, input) => {
     capture.check();
     assert.equal(capture.runtimeClosed, false);
     const id = ++calls;

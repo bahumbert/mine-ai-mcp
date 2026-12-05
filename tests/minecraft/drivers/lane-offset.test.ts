@@ -109,6 +109,7 @@ const OWN_TEST = new Set([
   "craft-late-table.ts", // takes no coordinate: it finds its table and chest in reach (the stand-in has no crafting table).
   "craft-lifetime.ts", // a physical-only driver: it finds its table and chest in reach and parks the real native craft; its one coordinate (the start cell, craft-lifetime-reflex.ts) goes through arenaActionInput.
   "craft-lifetime-edges.ts", // a physical-only driver like craft-lifetime.ts, with no coordinate at all: its table is in reach and its zombie and kills are relative to the actor (@s).
+  "crystal-return-contact.ts", // crystal-return-contact.test.ts owns both framed targets and observer lifetime.
 ]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */
 const RESUME_FIXTURE = new Set(["scenarios/combat/evade-stationary-shooter-detour.yaml", "scenarios/combat/evade-stationary-shooter-no-cover.yaml"]);

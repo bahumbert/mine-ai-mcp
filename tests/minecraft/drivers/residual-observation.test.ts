@@ -87,6 +87,72 @@ test("late raw sink failure releases the producer with its disposal cause at bot
   }
 });
 
+test("local proof logs are synchronous ordered rows at both rates with or without a host logger", async () => {
+  for (const rate of [20, 10]) for (const hasLogger of [true, false]) {
+    await using f = await fixture(rate);
+    const forwarded: string[] = [];
+    const context = { ...f.context, log: hasLogger ? (line: string) => {
+      assert.equal(f.rows().at(-1).data.message, line, "append precedes original logger"); forwarded.push(line);
+    } : undefined };
+    const observer = observeResidual(context, f.options);
+    try {
+      f.harness.bot._client.emit("packet", { entityId: 45 }, { name: "entity_look" });
+      await f.clock.advance(20_000 / rate);
+      const before = f.rows().at(-1);
+      observer.context.log!("proof");
+      const local = f.rows().at(-1);
+      assert.equal(local.kind, "message");
+      assert.deepEqual(local.data, { message: "proof", kind: "local", source: "driver" });
+      assert.deepEqual([local.packet, local.frame, local.age], [before.packet, before.frame, f.harness.bot.time.age]);
+      assert.deepEqual(forwarded, hasLogger ? ["proof"] : []);
+      f.harness.bot.emit("messagestr", "native-chat", "system", {} as never);
+      assert.deepEqual(f.rows().at(-1).data, { message: "native-chat", kind: "system" });
+      observer.runtimeEnded(); await f.finish(observer);
+      assert.ok(f.rows().find(row => row.data.message === "proof"));
+    } finally { observer.close(); }
+  }
+});
+
+test("local proof after abort, runtime end or cutoff is refused without a late row or host send", async () => {
+  for (const boundary of ["abort", "runtime", "cutoff"] as const) {
+    await using f = await fixture(); const sent: string[] = [];
+    const observer = observeResidual({ ...f.context, log: line => { sent.push(line); } }, f.options);
+    try {
+      if (boundary === "abort") f.stop.abort(new Error("local log aborted"));
+      if (boundary === "runtime") observer.runtimeEnded();
+      if (boundary === "cutoff") { observer.runtimeEnded(); await f.finish(observer); }
+      const before = f.rows().length;
+      assert.throws(() => observer.context.log!("late"));
+      assert.equal(f.rows().length, before); assert.deepEqual(sent, []);
+      observer.close(); observer.close();
+      for (const event of ["messagestr", "physicsTick", "death", "end", "blockUpdate"]) assert.equal(f.added(event), 0);
+      assert.equal(f.clientAdded("packet"), 0);
+    } finally { observer.close(); }
+  }
+});
+
+test("local logger and sink faults keep the first failure and dispose subscriptions once", async () => {
+  for (const fault of ["logger", "sink"] as const) {
+    await using f = await fixture(); let unsubscribed = 0;
+    const error = new Error(`local ${fault} failed`);
+    const context = { ...f.context, log: () => { if (fault === "logger") throw error; },
+      onNavigationEvent: () => () => { unsubscribed++; } };
+    const io = { ...fs, appendFileSync: (...args: Parameters<typeof fs.appendFileSync>) => {
+      if (fault === "sink" && String(args[1]).includes('"source":"driver"')) throw error;
+      return fs.appendFileSync(...args);
+    } };
+    const observer = observeResidual(context, f.options, io);
+    try {
+      assert.throws(() => observer.context.log!("fault"), caught => caught === error);
+      assert.equal(f.errors[0], error); assert.equal(f.errors.length, 1);
+      observer.close(); observer.close(); assert.equal(unsubscribed, 1);
+      assert.throws(() => observer.context.log!("late"));
+      for (const event of ["messagestr", "physicsTick", "death", "end", "blockUpdate"]) assert.equal(f.added(event), 0);
+      assert.equal(f.clientAdded("packet"), 0);
+    } finally { observer.close(); }
+  }
+});
+
 /** Re-sign an edited stream, so that only the guard under test can refuse it. */
 function reseal(f: Fixture, edit: (rows: any[]) => void) {
   const rows = f.rows(); edit(rows); rows.forEach((row, index) => { row.seq = index + 1; });

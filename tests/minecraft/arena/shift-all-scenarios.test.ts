@@ -32,6 +32,8 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["scenarios/bucket/raised-step-fall-rescue-10.yaml", /exclusive/u],
   ["scenarios/dragon/supported-staging-20.yaml", /world\.type/u],
   ["scenarios/dragon/supported-staging-10.yaml", /world\.type/u],
+  ["scenarios/dragon/crystal-return-contact-20.yaml", /world\.type/u],
+  ["scenarios/dragon/crystal-return-contact-10.yaml", /world\.type/u],
   // Passenger-gated hurts use execute on; the lane grammar cannot translate entity relations.
   ["scenarios/boat/hostile-at-sea-seated.yaml", /execute on/u],
   ["scenarios/boat/hostile-near-shore-take-back.yaml", /execute on/u],
