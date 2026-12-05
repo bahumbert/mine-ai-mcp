@@ -6,7 +6,9 @@
  * (Mine Labs 2026-10-23): accepted at night or under a dark sky, refused with an action-bar message by day or with a monster
  * near, the sleeper's pose and bed in her metadata, the bed shown occupied, and the night skipped once every player has slept
  * 100 ticks, which wakes her at the dawn (never, with the `playersSleepingPercentage` gamerule above 100: `fake-server.ts`). Not measured (the contract driver runs one bot): the other players' sleep, which
- * the server reads from their metadata here; the spawn point a day use sets, with its `block.minecraft.set_spawn` message (the fake sends only the refusal); a bed too far or obstructed (Mineflayer refuses first); a bed another player sleeps in.
+ * the server reads from their metadata here; a bed another player sleeps in. Day uses are measured by `bed-day-respawn`
+ * (2026-12-05, 20/10 tps): a changed spawn sends `block.minecraft.set_spawn` before the daytime refusal, a repeated use
+ * only the refusal, an out-of-reach use nothing, and solid blocks above both halves the obstruction refusal. Other obstruction shapes are unmeasured.
  */
 import { createRequire } from "node:module";
 import type { Bot, Player } from "mineflayer";
@@ -62,6 +64,8 @@ const ACTION_BAR = "game_info";
 const MESSAGE_NO_SLEEP = "block.minecraft.bed.no_sleep";
 const MESSAGE_NOT_SAFE = "block.minecraft.bed.not_safe";
 const MESSAGE_OCCUPIED = "block.minecraft.bed.occupied";
+const MESSAGE_SET_SPAWN = "block.minecraft.set_spawn";
+const MESSAGE_OBSTRUCTED = "block.minecraft.bed.obstructed";
 const HOSTILE_KIND = "Hostile mobs";
 
 /** A player the test names: Mineflayer's `Player` fields, and whether it sleeps (its entity then carries the pose, unmeasured). */
@@ -115,14 +119,28 @@ export function playersOf(
   );
 }
 
-/** `chat.js:134-143` for an action-bar line: the message, `messagestr` and `actionBar`. */
-function hearActionBar(bot: FakeBot, key: string): void {
+/** `chat.js:134-143`: every line emits message/messagestr, only an action-bar line emits actionBar. */
+function hearBedMessage(bot: FakeBot, key: string, position: "game_info" | "system" = ACTION_BAR): void {
   const message = chatMessagesOf(bot.registry).fromNotch(JSON.stringify({ translate: key }));
   // The library files the message as its chat class; the typings name it by another path.
   const line = message as never;
-  bot.emit("message", line, ACTION_BAR);
-  bot.emit("messagestr", message.toString(), ACTION_BAR, line);
-  bot.emit("actionBar", line);
+  bot.emit("message", line, position);
+  bot.emit("messagestr", message.toString(), position, line);
+  if (position === ACTION_BAR) bot.emit("actionBar", line);
+}
+
+/** Day-use answers measured by `bed-day-respawn`; the reach edges and partial obstruction shapes remain unmeasured. */
+function answerDayBedUse(bot: FakeBot, world: FakeWorld, server: FakeServer, head: Vec3, foot: Vec3): void {
+  if (!canDigBlock(bot, world.blockAt(foot))) return;
+  if ([head, foot].some((cell) => world.blockAt(cell.offset(0, 1, 0))?.boundingBox === "block")) {
+    return hearBedMessage(bot, MESSAGE_OBSTRUCTED);
+  }
+  const point = standUpPoint(head, foot);
+  if (!server.respawnPoint?.equals(point)) {
+    server.setRespawnPoint(point);
+    hearBedMessage(bot, MESSAGE_SET_SPAWN, "system");
+  }
+  hearBedMessage(bot, MESSAGE_NO_SLEEP);
 }
 
 /** `bot.canDigBlock` (`digging.js:224-230`), which `bed.js` asks before a sleep; the digging plugin of the fake leaves it out. */
@@ -237,10 +255,10 @@ export function attachFakeSleep(bot: FakeBot, parts: FakeSleepParts): void {
     const metadata = bot.parseBedMetadata(clicked as unknown as Block);
     const head = metadata.part ? clicked.position : clicked.position.plus(metadata.headOffset);
     const foot = head.minus(metadata.headOffset);
-    if (metadata.occupied) return hearActionBar(bot, MESSAGE_OCCUPIED);
+    if (metadata.occupied) return hearBedMessage(bot, MESSAGE_OCCUPIED);
     if (sleeper !== null) return;
-    if (!server.skyAllowsSleep) return hearActionBar(bot, MESSAGE_NO_SLEEP);
-    if (bot.game.gameMode !== "creative" && monsterNear(bot, head)) return hearActionBar(bot, MESSAGE_NOT_SAFE);
+    if (!server.skyAllowsSleep) return answerDayBedUse(bot, world, server, head, foot);
+    if (bot.game.gameMode !== "creative" && monsterNear(bot, head)) return hearBedMessage(bot, MESSAGE_NOT_SAFE);
     startSleeping(head, foot);
   };
 

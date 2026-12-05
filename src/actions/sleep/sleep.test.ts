@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { Vec3 } from "vec3";
+import { respawnPoint } from "../../runtime/respawn-point.js";
+import { listenersAddedSince } from "../../test-support/fake-bot/listener-counts.js";
+import { SERVER_CLOCK_STOPPED_MS, waitForWorldAge } from "../../world/world-age.js";
+import { executeRawAction } from "../raw-action/raw-action.js";
 import { type FakeBotOptions, type FakeHarness, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { recordPlacementSent, startOwnPlacement } from "../../world/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
@@ -11,6 +15,125 @@ import { DAY, type Facing, HEAD_OFFSETS, bedCells, fakeNavigation, setBed, sleep
 
 /** Bed blocks written to the server by a `block_place`: how many times the bot used a block. */
 const blockUses = (harness: FakeHarness): number => harness.server.packets.filter((packet) => packet.name === "block_place").length;
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`cancelled day bed replies cannot confirm another bed or resumed request at ${ticksPerSecond} tps`, async (t) => {
+    // Without draining, 300 ms answers during the next look; 800 ms answers after its send (review R1, 2026-12-05).
+    for (const lagMs of [300, 800]) for (const resume of [false, true]) {
+      await t.test(`lag ${lagMs}, resumed ${resume}`, async () => {
+      const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, lagMs, cells: bedCells("white_bed", new Vec3(1, 64, 0)) });
+      using _timers = h.clock.install();
+      const added = listenersAddedSince(h.bot);
+      const timers = h.clock.pendingGlobalTimers();
+      const controller = new AbortController();
+      const attempt = beginSleep(h.bot, fakeNavigation, {}, () => undefined);
+      const first = attempt({ signal: controller.signal });
+      await h.clock.settle(waitForWorldAge(h.bot, 40, {
+        wallMs: Infinity, stallMs: SERVER_CLOCK_STOPPED_MS, until: () => blockUses(h) === 1,
+      }), 1_000);
+      controller.abort(new Error("cancel first bed use"));
+      await h.clock.settle(assert.rejects(first, /cancel first bed use/), 1_000);
+      assert.equal(added("message"), 0);
+      setBed(h, "red_bed", new Vec3(0, 64, 1), { facing: "south" });
+      h.bot.entity.position = new Vec3(-0.5, 64, 0.5);
+      h.world.setCell(new Vec3(0, 65, 1), "stone");
+      h.world.setCell(new Vec3(0, 65, 2), "stone");
+      const second = await h.clock.settle(resume ? attempt({}) : executeSleep(h.bot, fakeNavigation, {}), 10_000);
+      assert.equal(second.sleep?.respawnSet, false, "an old acknowledgement must not confirm the refused next bed");
+      assert.equal(respawnPoint(h.bot)?.kind === "bed", false);
+      assert.deepEqual(h.server.respawnPoint, new Vec3(2.5, 64, 1.5), "only the first bed was accepted on the server");
+      assert.equal(blockUses(h), 2);
+      const next = await h.clock.settle(executeRawAction(h.bot, { operation: "look", target: null, yaw: 0, pitch: 0 }, {}), 1_000);
+      assert.equal(next.status, "succeeded");
+      await h.clock.advance(SERVER_CLOCK_STOPPED_MS + 1_000);
+      assert.equal(respawnPoint(h.bot)?.kind === "bed", false);
+      assert.equal(added("message"), 0);
+      assert.equal(h.clock.pendingGlobalTimers(), timers);
+      });
+    }
+    for (const exit of ["cancel", "stopped", "activation-pending"]) await t.test(`old-use drain ${exit}`, async () => {
+      let activationStarted = false;
+      const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, lagMs: 300, cells: bedCells("white_bed", new Vec3(1, 64, 0)),
+        // A planted native non-settlement, not a server answer: an abandoned activation may never finish.
+        ...(exit === "activation-pending" ? { overrides: { activateBlock: async () => { activationStarted = true; await new Promise<void>(() => undefined); } } } : {}),
+      });
+      using _timers = h.clock.install();
+      const added = listenersAddedSince(h.bot);
+      const firstController = new AbortController();
+      const first = executeSleep(h.bot, fakeNavigation, {}, firstController.signal);
+      await h.clock.settle(waitForWorldAge(h.bot, 40, {
+        wallMs: Infinity, stallMs: SERVER_CLOCK_STOPPED_MS, until: () => blockUses(h) > 0 || activationStarted,
+      }), 1_000);
+      firstController.abort(new Error("first cancelled"));
+      await h.clock.settle(assert.rejects(first, /first cancelled/), 1_000);
+      if (exit === "stopped") h.server.stop();
+      const controller = new AbortController();
+      const second = executeSleep(h.bot, fakeNavigation, {}, controller.signal);
+      if (exit === "cancel") {
+        h.clock.after(0, () => controller.abort(new Error("cancel draining old use")));
+        await h.clock.settle(assert.rejects(second, /cancel draining old use/), 1_000);
+      } else assert.equal((await h.clock.settle(second, SERVER_CLOCK_STOPPED_MS + 1_000)).sleep?.respawnSet, false);
+      assert.equal(blockUses(h), exit === "activation-pending" ? 0 : 1, "draining never sends another use");
+      assert.equal(added("message"), 0);
+      assert.equal(h.clock.pendingGlobalTimers(), 0);
+      if (exit === "stopped") h.server.resume();
+      assert.equal((await h.clock.settle(executeRawAction(h.bot, { operation: "look", target: null, yaw: 0, pitch: 0 }, {}), 1_000)).status, "succeeded");
+      await h.clock.advance(SERVER_CLOCK_STOPPED_MS + 1_000);
+      assert.equal(added("message"), 0);
+      assert.equal(h.clock.pendingGlobalTimers(), 0);
+    });
+  });
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  for (const exit of ["confirmed", "silent", "refused", "cancelled", "stopped", "late", "repeated"] as const) {
+    test(`day bed ${exit} waits for the server and cleans up at ${ticksPerSecond} tps`, async () => {
+      const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, lagMs: exit === "late" ? 45 * 1_000 / ticksPerSecond : 300,
+        cells: { ...bedCells("white_bed", new Vec3(1, 64, 0)), ...(exit === "refused" ? { "1,65,0": "stone", "2,65,0": "stone" } : {}) },
+        ...(exit === "silent" ? { overrides: { activateBlock: async () => undefined } } : {}),
+      });
+      using _timers = h.clock.install();
+      h.bot.spawnPoint = new Vec3(40, 64, 40);
+      assert.equal(respawnPoint(h.bot)?.kind, "world_spawn");
+      if (exit === "repeated") await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 10_000);
+      const added = listenersAddedSince(h.bot);
+      const controller = new AbortController();
+      const globalTimers = h.clock.pendingGlobalTimers();
+      const age = h.bot.time.age;
+      let answered = false;
+      const execution = executeSleep(h.bot, fakeNavigation, {}, controller.signal).then(result => { answered = true; return result; });
+      await h.clock.settle(waitForWorldAge(h.bot, 40, {
+        wallMs: Number.POSITIVE_INFINITY, stallMs: SERVER_CLOCK_STOPPED_MS, until: () => blockUses(h) > 0 || exit === "silent",
+      }), 1_000);
+      assert.equal(answered, false, "activateBlock returning does not confirm a respawn");
+      if (exit === "cancelled") controller.abort(new Error("cancel day bed wait"));
+      if (exit === "stopped") h.server.stop();
+      if (exit === "cancelled") await h.clock.settle(assert.rejects(execution, /cancel day bed wait/), 1_000);
+      else {
+        const result = await h.clock.settle(execution, SERVER_CLOCK_STOPPED_MS + 1_000);
+        assert.equal(result.sleep?.respawnSet, exit === "confirmed");
+        if (exit !== "confirmed") assert.match(result.sleep?.observation ?? "", /not confirmed.*sleep again/i);
+      }
+      const knowsBed = exit === "confirmed" || exit === "repeated";
+      assert.equal(respawnPoint(h.bot)?.kind === "bed", knowsBed);
+      if (exit === "confirmed") {
+        assert.deepEqual(respawnPoint(h.bot), { kind: "bed", dimension: "overworld", x: 1, y: 64, z: 0, distance: 1 });
+        assert.deepEqual(h.server.respawnPoint, new Vec3(2.5, 64, 1.5), "the server also keeps the bed spawn");
+      }
+      if (exit === "silent" || exit === "refused") assert.equal(h.bot.time.age - age, 40, "no answer expires at the world-age bound");
+      if (exit === "stopped") assert.equal(h.bot.time.age, age, "wall backstop works while server age stands still");
+      assert.equal(added("message"), 0);
+      assert.equal(h.clock.pendingGlobalTimers(), globalTimers);
+      if (exit === "stopped") h.server.resume();
+      const next = await h.clock.settle(executeRawAction(h.bot, { operation: "look", target: null, yaw: 0, pitch: 0 }, {}), 1_000);
+      assert.equal(next.status, "succeeded", "the next body action runs");
+      await h.clock.advance(SERVER_CLOCK_STOPPED_MS + 1_000);
+      assert.equal(respawnPoint(h.bot)?.kind === "bed", knowsBed, "late answers cannot record a retired use");
+      assert.equal(added("message"), 0);
+      assert.equal(h.clock.pendingGlobalTimers(), globalTimers);
+    });
+  }
+}
 
 test("finds the bed in the diagonal section missed during the run 12 underground return", async () => {
   const bedPos = new Vec3(80, 66, 135);
