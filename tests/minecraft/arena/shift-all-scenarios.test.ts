@@ -53,6 +53,7 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["scenarios/sleep/night-not-skipped.yaml", /exclusive/u],
   ["scenarios/drop/item-age-unloaded.yaml", /exclusive/u],
   ["scenarios/drop/item-age-unloaded-10.yaml", /exclusive/u],
+  ["scenarios/drop/recover-old-pile.yaml", /exclusive/u],
   // A contract check that measures server ticks from the wall clock: another lane's clone would stall the server thread under it.
   ["contract/scenarios/bow-draw-and-release.yaml", /exclusive/u],
   // A contract check that sets the server's tick rate while it runs.

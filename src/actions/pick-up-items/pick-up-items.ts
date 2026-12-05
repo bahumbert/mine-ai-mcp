@@ -2,19 +2,20 @@ import type {Bot, BotEvents} from 'mineflayer';
 import type {Entity} from 'prismarine-entity';
 import {Vec3} from 'vec3';
 
-import {type LastDeath, readLastDeath, type SqlBotData} from '../../bot-data/index.js';
+import {type LastDeath, readDeathStatus, readLastDeath, type SqlBotData} from '../../bot-data/index.js';
 import {createMovements, type NavigationRuntime, nearGoal} from '../../navigation/index.js';
 import {prepareBotForMovement} from '../../session/prepare-body.js';
 import type {ObserveRequest} from '../../session/request.js';
 import type {DiscardedItems} from '../../world/discarded-items.js';
 import {droppedItemName, pickupObservedItem} from '../../world/item-pickup.js';
+import {CHUNK_WIDTH, chunkCoordinate} from '../../world/chunks.js';
+import {SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForWorldAge} from '../../world/world-age.js';
 import {type ActionContext, defineAction} from '../action.js';
 import {pickupCheckpointSchema} from '../checkpoint-schemas.js';
 import {inventoryCounts} from '../collect-block/collection-facts.js';
 
 import {parsePickUpItemsRequest, PICK_UP_ITEMS, PICK_UP_ITEMS_DESCRIPTION, pickUpItemsInputSchema, type PickUpItemsRequest, type PickUpItemsResult, pickUpItemsResultSchema} from './contract.js';
 
-const STALE_RECOVERY_MS = 5 * 60_000;
 type Point = {
   x: number; y: number; z: number
 };
@@ -32,6 +33,7 @@ interface State {
   center: Point|null;
   radius: number;
   recovery: LastDeath|null;
+  recoveryWorldAge: number|null;
   targets: Target[];
   next: number;
   currentTargetId: number|null;
@@ -55,7 +57,7 @@ function itemCount(entity: Entity): number {
   }
 }
 function scan(
-    bot: Bot, discarded: DiscardedItems, request: PickUpItemsRequest, center: Point, radius: number): Target[] {
+    bot: Bot, ignored: ReadonlySet<number>, request: PickUpItemsRequest, center: Point, radius: number): Target[] {
   const origin = new Vec3(center.x, center.y, center.z);
   return Object.values(bot.entities)
       .map(entity => ({entity, item: droppedItemName(entity)}))
@@ -64,7 +66,7 @@ function scan(
               candidate is {
                 entity: Entity;
                 item: string
-              } => candidate.item !== null && !discarded.ignored().has(candidate.entity.id) &&
+              } => candidate.item !== null && !ignored.has(candidate.entity.id) &&
               (!request.item || candidate.item === request.item) &&
               candidate.entity.position.distanceTo(origin) <= radius)
       .sort(
@@ -84,15 +86,52 @@ function initialise(bot: Bot, data: SqlBotData, request: PickUpItemsRequest, sta
   if (state.center) return null;
   const death = request.recoverDeathItems ? readLastDeath(data, bot.username) : null;
   state.recovery = death;
+  const age = death ? readDeathStatus(data, bot.username, bot.time?.age).lastDeath?.worldTicksAgo : null;
+  state.recoveryWorldAge = age == null ? null : bot.time.age - age;
   state.center = death?.position ?? request.center ??
       {x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z};
   state.radius = death ? 16 : request.radius;
   if (request.recoverDeathItems && !death) return '[NO_RECORDED_DEATH] No retained death is available.';
   if (death && death.dimension !== bot.game.dimension)
     return `[DEATH_DIMENSION_MISMATCH] Last death was in ${death.dimension}; bot is in ${bot.game.dimension}.`;
-  if (death && Date.now() - Date.parse(death.observedAt) > STALE_RECOVERY_MS)
-    return '[DEATH_RECORD_STALE] More than five minutes of wall time passed. This refuses conservatively; unloaded chunks pause item despawn age.';
   return null;
+}
+
+/** Every column intersecting the recovery circle must have arrived before an empty scan is evidence. */
+function recoveryColumnsLoaded(bot: Bot, center: Point, radius: number): boolean {
+  for (let x = chunkCoordinate(center.x - radius); x <= chunkCoordinate(center.x + radius); x++) {
+    for (let z = chunkCoordinate(center.z - radius); z <= chunkCoordinate(center.z + radius); z++) {
+      const dx = Math.max(x * CHUNK_WIDTH - center.x, 0, center.x - (x + 1) * CHUNK_WIDTH);
+      const dz = Math.max(z * CHUNK_WIDTH - center.z, 0, center.z - (z + 1) * CHUNK_WIDTH);
+      if (dx * dx + dz * dz <= radius * radius && !bot.world.getColumn(x, z)) return false;
+    }
+  }
+  return true;
+}
+
+/** Observe both columns and post-arrival server time, with an abortable, disposed wall backstop. */
+async function waitForRecoverySite(bot: Bot, state: State, signal?: AbortSignal): Promise<boolean> {
+  const waiter = new AbortController();
+  let arrivedAtAge = bot.time?.age ?? undefined;
+  try {
+    const result = await waitForWorldAge(bot, Infinity, {
+      wallMs: SERVER_CLOCK_STOPPED_MS,
+      signal: signal ? AbortSignal.any([signal, waiter.signal]) : waiter.signal,
+      until: () => {
+        arrivedAtAge ??= bot.time?.age ?? undefined;
+        return arrivedAtAge !== undefined && bot.time.age - arrivedAtAge >= SERVER_ANSWER_TICKS &&
+            recoveryColumnsLoaded(bot, state.center!, state.radius);
+      }
+    });
+    return result === 'until';
+  } finally { waiter.abort(); }
+}
+
+/** Absence from the loaded site does not prove that the death's items have despawned. */
+function deathItemsNotSeen(state: State, worldTicksAgo: number|null): string {
+  const {x, y, z} = state.center!;
+  const elapsed = worldTicksAgo === null ? '' : `, and ${Math.round(worldTicksAgo / 120) / 10} game minutes have passed`;
+  return `[DEATH_ITEMS_NOT_SEEN] No dropped item is seen within 16 blocks of your death at ${x} ${y} ${z} after arriving; dropped items vanish 5 game minutes after a death while their place is loaded${elapsed}.`;
 }
 
 function addObservedTargets(state: State, observed: readonly Target[]): void {
@@ -170,10 +209,28 @@ function evidence(bot: Bot, request: PickUpItemsRequest, before: Record<string, 
       position: state.recovery.position,
       observedAt: state.recovery.observedAt,
       cause: state.recovery.cause,
+      worldTicksAgo: state.recoveryWorldAge !== null && Number.isSafeInteger(bot.time?.age) && bot.time.age >= state.recoveryWorldAge ?
+          bot.time.age - state.recoveryWorldAge : null,
       wallAgeMs: Math.max(0, Date.now() - Date.parse(state.recovery.observedAt))
     } :
                                null
   };
+}
+/** Summarize only inventory-confirmed gains, distinguishing an observed empty site from an unfinished wait. */
+function finishPickup(
+    bot: Bot, request: PickUpItemsRequest, before: Record<string, number>, state: State,
+    recoveryReady: boolean): PickUpItemsResult {
+  const pickup = evidence(bot, request, before, state);
+  const net = Object.values(pickup.gainedByItem).reduce((sum, count) => sum + count, 0);
+  const complete = pickup.observed > 0 && pickup.sightings.every(s => s.outcome === 'collected');
+  if (complete && net > 0) return {status: 'succeeded', pickup};
+  const error = pickup.observed === 0 ?
+      recoveryReady && !request.item && scan(bot, new Set(), request, state.center!, state.radius).length === 0 ?
+          deathItemsNotSeen(state, pickup.recovery!.worldTicksAgo) :
+                                      '[NO_MATCHING_ITEMS] No matching loaded dropped items were observed in the area.' :
+      net === 0 ? '[NO_CONFIRMED_PICKUP] No inventory gain confirmed a pickup.' :
+                  '[PICKUP_INCOMPLETE] Some observed items were not confirmed in inventory.';
+  return net > 0 ? {status: 'partial', error, pickup} : {status: 'failed', error, pickup};
 }
 function begin(
     bot: Bot, navigation: NavigationRuntime, data: SqlBotData, discarded: DiscardedItems, request: PickUpItemsRequest,
@@ -183,6 +240,7 @@ function begin(
     center: null,
     radius: request.radius,
     recovery: null,
+    recoveryWorldAge: null,
     targets: [],
     next: 0,
     currentTargetId: null,
@@ -190,7 +248,7 @@ function begin(
     frozen: false
   };
   const refusal = initialise(bot, data, request, state);
-  const observeLoaded = () => addObservedTargets(state, scan(bot, discarded, request, state.center!, state.radius));
+  const observeLoaded = () => addObservedTargets(state, scan(bot, discarded.ignored(), request, state.center!, state.radius));
   const collected: BotEvents['playerCollect'] = (collector, item) => {
     if (collector.id !== bot.entity.id) return;
     const target = state.targets.find(candidate => candidate.id === item.id);
@@ -227,6 +285,7 @@ function begin(
     if (refusal) return {status: 'failed', error: refusal, pickup: evidence(bot, request, before, state)};
     const routeFailure = await approach(bot, navigation, state, context.signal);
     if (routeFailure) return {status: 'failed', error: routeFailure, pickup: evidence(bot, request, before, state)};
+    const recoveryReady = state.recovery ? await waitForRecoverySite(bot, state, context.signal) : false;
     observeLoaded();
     state.frozen = true;
     reconcileCollected(bot, before, state);
@@ -248,15 +307,7 @@ function begin(
     state.currentTargetId = null;
     state.currentTargetDistance = null;
     reconcileCollected(bot, before, state);
-    const pickup = evidence(bot, request, before, state);
-    const net = Object.values(pickup.gainedByItem).reduce((sum, count) => sum + count, 0);
-    const complete = pickup.observed > 0 && pickup.sightings.every(s => s.outcome === 'collected');
-    if (complete && net > 0) return {status: 'succeeded', pickup};
-    const error = pickup.observed === 0 ?
-        '[NO_MATCHING_ITEMS] No matching loaded dropped items were observed in the area.' :
-        net === 0 ? '[NO_CONFIRMED_PICKUP] No inventory gain confirmed a pickup.' :
-                    '[PICKUP_INCOMPLETE] Some observed items were not confirmed in inventory.';
-    return net > 0 ? {status: 'partial', error, pickup} : {status: 'failed', error, pickup};
+    return finishPickup(bot, request, before, state, recoveryReady);
   };
 }
 export function formatPickUpItemsResult(result: PickUpItemsResult): string {
