@@ -69,11 +69,14 @@ for (const rate of [20, 10] as const) test(`the real scene tears down after its 
   const { bot, server } = createFakeBot({ clock, username: "Bedtime", server: { timeOfDay: 11_900, ticksPerSecond: rate } });
   bot.setMaxListeners(40);
   const context = scenarioTestContext({ bot, scenario: scenarioDefinitionSchema.parse({ goal: { kind: "completion" }, params: { mode: "carried" } }), call: async () => assert.fail("the scene uses its own real runtime") });
-  const started = run(context);
+  const watching = Promise.withResolvers<void>();
+  const started = run(context, { beforeWait: label => { if (label === "initial watch observation") watching.resolve(); } });
+  await watching.promise;
   await clock.advance(2_000);
   const age = server.age;
   server.stop();
-  const result = await clock.settle(started, DRIVER_CLOCK_STOPPED_MS + 10_000);
+  await clock.advance(DRIVER_CLOCK_STOPPED_MS + 10_000);
+  const result = await started;
   assert.equal(result.status, "failed");
   assert.match(result.detail ?? "", /initial watch observation: stalled/u);
   assert.equal(server.age, age);
@@ -93,8 +96,11 @@ for (const rate of [20, 10] as const) for (const target of ["bedtime watch obser
     const botListeners = listenerCounts(bot), clientListeners = listenerCounts(bot._client), timers = clock.pendingGlobalTimers();
     const context = scenarioTestContext({ bot, scenario: scenarioDefinitionSchema.parse({ goal: { kind: "completion" }, params: { mode: shelter ? "shelter" : "carried" } }), call: async () => assert.fail("no host action") });
     let stoppedAge = -1, callsAtStop = 0, callsAfter = () => -1;
+    const watching = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
     const pending = run(context, { beforeWait(label, scene, observed) {
+      if (label === "initial watch observation") watching.resolve();
       if (label === target) {
+        reached.resolve();
         const actions = () => scene.calls.filter(call => {
           const request = call.request;
           return typeof request === "object" && request !== null && typeof Reflect.get(request, "arguments") === "object" && Reflect.get(Reflect.get(request, "arguments"), "submission_id") !== undefined;
@@ -116,7 +122,10 @@ for (const rate of [20, 10] as const) for (const target of ["bedtime watch obser
         bot.emit("sleep");
       }
     } });
-    const result = await clock.settle(pending, 90_000);
+    await watching.promise;
+    await clock.settle(reached.promise, 90_000);
+    await clock.advance(DRIVER_CLOCK_STOPPED_MS + 1_000);
+    const result = await pending;
     assert.equal(result.status, "failed");
     assert.match(result.detail ?? "", new RegExp(`${target}: stalled`));
     assert.ok(stoppedAge >= 0);
