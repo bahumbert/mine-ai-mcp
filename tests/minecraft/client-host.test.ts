@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,8 @@ import { createFakeBot, createFakeClock, listenerCounts } from "../../src/test-s
 import { arenaFrame, ZERO_ARENA } from "./arena/frame.ts";
 import type { NodeClientSession } from "mine-labs/client";
 import { columnRevision } from "../../src/world/column-changes.ts";
+import { observeResidualTerminal } from "./drivers/residual-terminal.ts";
+import { createTerminalEvidence } from "../../node_modules/mine-labs/src/trial/terminal-evidence.ts";
 
 /**
  * The real client host, booted ahead of its trial and handed over (Mine Labs' `clientProvider`), or started the old way.
@@ -41,14 +43,14 @@ function clientSpec(driver: string, env: Record<string, string> = {}) {
 }
 
 /** Launch the host on `driver`: `spawnEnv` at spawn, `launchEnv` as the scenario's client.env at the launch (init.env when ahead). */
-function launch(driver: string, options: { ahead: boolean; spawnEnv?: Record<string, string>; launchEnv?: Record<string, string> }) {
+function launch(driver: string, options: { ahead: boolean; artifacts?: string; spawnEnv?: Record<string, string>; launchEnv?: Record<string, string> }) {
   const logs: string[] = [];
   const completions: ClientCompletion[] = [];
   const { client } = clientSpec(driver, options.spawnEnv);
   const ahead = options.ahead ? mineLabs.spawnClientAhead(client) : undefined;
   const { client: launchClient, ...definition } = clientSpec(driver, options.launchEnv);
   const process_ = mineLabs.launchScenarioClient({
-    client: launchClient, scenario: definition, host: "127.0.0.1", port: 1, username: "Walker", version: "1.21.4", artifactsDirectory: join(directory, "artifacts"),
+    client: launchClient, scenario: definition, host: "127.0.0.1", port: 1, username: "Walker", version: "1.21.4", artifactsDirectory: options.artifacts ?? join(directory, "artifacts"),
     clientProvider: ahead && (() => ahead), log: (message) => logs.push(message), onChat: () => {}, onCompletion: (completion) => completions.push(completion),
   });
   process_.ready.catch(() => undefined);
@@ -85,10 +87,13 @@ test("a host booted ahead has loaded its driver before init arrives", { timeout:
 test("a driver import that fails reaches the trial as a failed completion once init arrives, booted ahead or not", { timeout: 60_000 }, async () => {
   const driver = await writeDriver("broken-driver.ts", `import "./does-not-exist.ts";\nexport async function run() { return { status: "succeeded" }; }\n`);
   for (const ahead of [false, true]) {
-    const { client, completions } = launch(driver, { ahead });
+    const root = join(directory, `broken-import-${ahead}`), artifacts = join(root, "artifacts"); mkdirSync(artifacts, { recursive: true });
+    const { client, completions } = launch(driver, { ahead, artifacts, spawnEnv: { MINE_AI_RAISED_STEP_TERMINAL: "1" }, launchEnv: { MINE_AI_RAISED_STEP_TERMINAL: "1" } });
     await until(() => completions.length > 0, `the completion (ahead ${ahead})`);
     assert.equal(completions[0]!.status, "failed");
     assert.match(completions[0]!.detail ?? "", /does-not-exist/u, `ahead ${ahead}`);
+    const rejection = JSON.parse(readFileSync(join(artifacts, "trial-terminal-rejected.json"), "utf8"));
+    assert.match(rejection.error, /does-not-exist/u); assert.equal(rejection.runDir, root); assert.equal(rejection.scenario, "client-host-fixture");
     await client.stop("test complete");
   }
 });
@@ -133,7 +138,8 @@ test("driver loader preserves the optional runtime hook and old drivers", async 
   assert.equal(typeof driver.scenarioRuntimeOptions, "function");
 });
 
-for (const exit of ["failure", "abort"] as const) test(`runtime is disposed when the driver ends in ${exit}`, async () => {
+test("runtime is disposed on driver failure and abort", async () => {
+  for (const exit of ["failure", "abort"] as const) {
   const { runWithRuntime } = await import("./client-host.ts");
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
@@ -163,4 +169,48 @@ for (const exit of ["failure", "abort"] as const) test(`runtime is disposed when
   assert.equal(clock.pendingGlobalTimers(), timersBefore);
   await clock.advance(60_000);
   assert.equal(clock.pendingGlobalTimers(), timersBefore);
+  }
+});
+
+test("timed driver failure rejects only without a usable participant at both rates", async () => {
+  const { runWithRuntime } = await import("./client-host.ts");
+  for (const rate of [20, 10]) for (const state of ["absent", "live", "returned", "publication", "accepted", "malformed", "foreign", "probe-publication"] as const) {
+    const root = await mkdtemp("/dev/shm/timed-host-"), artifacts = join(root, "artifacts"); mkdirSync(artifacts);
+    const clock = createFakeClock({ mode: "mocked" }), h = createFakeBot({ clock, server: { ticksPerSecond: rate } });
+    h.bot.setMaxListeners(40);
+    const abort = new AbortController(), { client: _client, ...scenario } = clientSpec("unused");
+    const session: NodeClientSession = { host: "localhost", port: 1, version: "1.21.4", username: "Walker", scenario,
+      env: { MINE_AI_RAISED_STEP_TERMINAL: "1", MINE_LABS_ARTIFACTS_DIR: artifacts }, signal: abort.signal,
+      start: Promise.resolve(), arranged: Promise.resolve(), ready() {}, prepared() {}, log() {}, progress() {}, chat() {}, finish() {} };
+    const producer = createTerminalEvidence({ scenario: mineLabs.scenarioSchema.parse({ ...scenario, client: { command: "unused", env: session.env } }),
+      runDir: root, signal: abort.signal })!; producer.measurementStarted = true;
+    const consumer = ["live", "accepted"].includes(state) ? observeResidualTerminal({ artifacts, scenario: scenario.name!, signal: abort.signal,
+      seal: () => ({ digest: "a".repeat(64), lastAdmissibleFrame: 0, lastAdmissiblePacket: 0, lastAdmissibleEpoch: 0 }), flush() {}, fail() {} }) : undefined;
+    const native = { scenario: scenario.name!, outcome: "fail" as const, elapsedMs: 0, goal: { state: "failed" as const, detail: "product failed" }, goalText: "completion" };
+    try {
+      if (state === "publication" || state === "probe-publication") mkdirSync(join(artifacts, "trial-terminal-rejected.json"));
+      if (["malformed", "foreign", "probe-publication"].includes(state)) writeFileSync(join(artifacts, "trial-terminal-participant.json"), state === "foreign" ? JSON.stringify({ version: 1, runDir: "/foreign", scenario: scenario.name }) : "{");
+      if (state === "accepted") { await producer.cutoff(native); await consumer!.acknowledged; consumer!.close(); }
+      let answer: ClientCompletion;
+      { using _timers = clock.install(); answer = await runWithRuntime({ run: async () => {
+        if (state === "returned") return { status: "failed", detail: "returned failure" };
+        throw new Error("original timed failure");
+      } }, h.bot, session, arenaFrame(ZERO_ARENA)); }
+      assert.equal(answer.status, "failed");
+      if (state === "returned") assert.equal(existsSync(join(artifacts, "trial-terminal-rejected.json")), false);
+      else if (state === "publication" || state === "probe-publication") {
+        assert.match(answer.detail!, /original timed failure.*publication failed/u);
+        if (state === "probe-publication") assert.match(answer.detail!, /ownership probe failed.*JSON.*publication failed/iu);
+      }
+      else {
+        if (state !== "accepted") await clock.settle(producer.cutoff(native), 1_000);
+        if (["absent", "malformed", "foreign"].includes(state)) {
+          await assert.rejects(producer.finalize(native), /original timed failure/u);
+          assert.match(JSON.parse(readFileSync(join(artifacts, "trial-terminal-rejected.json"), "utf8")).error, /original timed failure/u);
+          if (state !== "absent") assert.match(answer.detail!, /ownership probe failed/u);
+        } else { await consumer!.acknowledged; await producer.finalize(native); assert.equal(existsSync(join(artifacts, "trial-terminal-rejected.json")), false); }
+      }
+      assert.equal(abort.signal.aborted, false);
+    } finally { consumer?.close(); abort.abort(); h.server.stop(); await rm(root, { recursive: true, force: true }); }
+  }
 });

@@ -36,9 +36,8 @@ async function fixture() {
     [Symbol.asyncDispose]: async () => { stop.abort(); await root[Symbol.asyncDispose](); } };
 }
 
-for (const rate of [20, 10]) {
-  test(`native producer accepts the residual cutoff before cleanup at ${rate} tps`, async () => {
-    for (const outcome of ["pass", "fail"] as const) {
+test("native producer accepts the residual cutoff before cleanup at both rates", async () => {
+    for (const rate of [20, 10]) for (const outcome of ["pass", "fail"] as const) {
       await using f = await fixture();
       const clock = createFakeClock({ mode: "mocked" });
       const server = createFakeServer(clock, { ticksPerSecond: rate, startAge: 1_000 });
@@ -83,8 +82,7 @@ for (const rate of [20, 10]) {
       assert.equal(clock.pendingTimers(), 0);
       assert.equal(clock.pendingGlobalTimers(), 0);
     }
-  });
-}
+});
 
 test("defensive request identity mutations never reach seal or ack", async () => {
   for (const change of [{ version: 2 }, { token: "" }, { runDir: "/other" }, { scenario: "other" }, null]) {
@@ -110,6 +108,8 @@ test("invalid cutoff counters/digest and publication faults cannot acknowledge",
     if (fault === "open") mkdirSync(path.join(f.artifacts, `${ackName}.tmp`));
     const io = { ...fs };
     let closes = 0, descriptorCloses = 0, watcher: fs.FSWatcher | undefined, firstError: unknown = new Error("seal failed"), observed: unknown;
+    const ackDescriptors = new Set<number>();
+    io.openSync = (...args) => { const fd = fs.openSync(...args); if (String(args[0]) === path.join(f.artifacts, `${ackName}.tmp`)) ackDescriptors.add(fd); return fd; };
     const cleanup = new Error("watch cleanup failed"), sink = new Error("failure sink failed");
     io.watch = ((...args: Parameters<typeof fs.watch>) => {
       watcher = fs.watch(...args); const nativeClose = watcher.close.bind(watcher);
@@ -117,11 +117,11 @@ test("invalid cutoff counters/digest and publication faults cannot acknowledge",
       return watcher;
     }) as typeof fs.watch;
     if (fault === "watch-create") io.watch = () => fs.watch(path.join(f.artifacts, "absent"));
-    io.closeSync = fd => { descriptorCloses++; fs.closeSync(fd); if (fault === "close") throw firstError; };
+    io.closeSync = fd => { if (!ackDescriptors.delete(fd)) return fs.closeSync(fd); descriptorCloses++; fs.closeSync(fd); if (fault === "close") throw firstError; };
     // Real bad-descriptor errors, rather than a fabricated OS failure answer.
-    if (fault === "write") io.openSync = (...args) => { const fd = fs.openSync(...args); fs.closeSync(fd); return fd; };
+    if (fault === "write") { const open = io.openSync; io.openSync = (...args) => { const fd = open(...args); if (ackDescriptors.has(fd)) fs.closeSync(fd); return fd; }; }
     if (fault === "write") io.writeFileSync = (...args) => { try { fs.writeFileSync(...args); } catch (error) { firstError = error; throw error; } };
-    if (fault === "fsync") io.fsyncSync = fd => { fs.closeSync(fd); try { fs.fsyncSync(fd); } catch (error) { firstError = error; throw error; } };
+    if (fault === "fsync") io.fsyncSync = fd => { if (ackDescriptors.has(fd)) fs.closeSync(fd); try { fs.fsyncSync(fd); } catch (error) { firstError = error; throw error; } };
     if (fault === "watch-create") {
       assert.throws(() => observeResidualTerminal(f.options, io)); f.stop.abort();
       assert.equal(closes, 0); assert.equal(f.errors.length, 1); assert.equal(getEventListeners(f.stop.signal, "abort").length, 0);
@@ -134,7 +134,8 @@ test("invalid cutoff counters/digest and publication faults cannot acknowledge",
     const rejected = assert.rejects(consumer.acknowledged, error => {
       observed = error;
       if (fault === "watch-close" || fault === "fail-sink") assert.deepEqual((error as AggregateError).errors, [firstError, fault === "watch-close" ? cleanup : sink]);
-      else if (["seal", "write", "fsync", "close", "watch-error"].includes(fault)) assert.equal(error, firstError);
+      else if (["write", "fsync"].includes(fault)) assert.equal((error as AggregateError).errors[0], firstError);
+      else if (["seal", "close", "watch-error"].includes(fault)) assert.equal(error, firstError);
       return true;
     });
     if (fault === "watch-error") watcher!.emit("error", firstError);
@@ -209,4 +210,49 @@ test("changed duplicate and native cleanup/transport corruption fail final valid
     { transportFailure: "lost" }, { errors: ["stop failed"] }, { cleanupScope: "shared" }, { token: "other" },
     { requestDigest: digest("other") }, { ack: { ...ack, lastAdmissiblePacket: 8 } }])
     assert.throws(() => assertResidualTerminal(raw, ack, { ...final, ...bad }, cutoff));
+});
+
+test("consumer setup and rejection publication failures retain local causes at both rates", async () => {
+  for (const rate of [20, 10]) for (const fault of ["watch", "preexisting-ack", "negative-write", "cleanup", "local-abort"] as const) {
+    await using f = await fixture();
+    const clock = createFakeClock({ mode: "mocked" }), server = createFakeServer(clock, { ticksPerSecond: rate });
+    const primary = new Error("original capture failure"), secondary = new Error("watcher cleanup failure");
+    const local = new AbortController();
+    let closes = 0;
+    const io = { ...fs };
+    if (fault === "watch") io.watch = () => fs.watch(path.join(f.artifacts, "absent"));
+    if (fault === "preexisting-ack") writeFileSync(path.join(f.artifacts, ackName), "{}");
+    if (fault === "negative-write") mkdirSync(path.join(f.artifacts, "trial-terminal-rejected.json"));
+    if (fault === "cleanup" || fault === "local-abort") io.watch = ((...args: Parameters<typeof fs.watch>) => {
+      const watcher = fs.watch(...args), close = watcher.close.bind(watcher); watcher.close = () => { closes++; close(); throw secondary; }; return watcher;
+    }) as typeof fs.watch;
+    try {
+      if (["watch", "preexisting-ack"].includes(fault)) assert.throws(() => observeResidualTerminal(f.options, io));
+      else {
+        const consumer = observeResidualTerminal({ ...f.options, signal: fault === "local-abort" ? local.signal : f.stop.signal }, io);
+        if (fault === "local-abort") local.abort(primary); else consumer.reject(primary);
+        consumer.reject(new Error("later failure"));
+        await assert.rejects(consumer.acknowledged, error => {
+          assert.equal((error as AggregateError).errors[0], primary);
+          if (fault === "cleanup" || fault === "local-abort") assert.equal((error as AggregateError).errors[1], secondary);
+          else assert.match(String((error as AggregateError).errors[1]), /EISDIR/u);
+          return true;
+        });
+        consumer.close();
+        if (fault === "local-abort") {
+          const scenario = scenarioSchema.parse({ name: "residual", client: { command: "unused", env: { MINE_AI_RAISED_STEP_TERMINAL: "1" } }, goal: { kind: "completion" } });
+          const producer = createTerminalEvidence({ scenario, runDir: f.root.path, signal: f.stop.signal })!; producer.measurementStarted = true;
+          await clock.settle(producer.cutoff(result), 1_000);
+          await assert.rejects(producer.finalize(result), /original capture failure.*watcher cleanup failure/u);
+          assert.equal(f.stop.signal.aborted, false); assert.equal(closes, 1);
+          f.publish(); assert.equal(existsSync(path.join(f.artifacts, ackName)), false);
+          assert.equal(getEventListeners(local.signal, "abort").length, 0);
+        }
+      }
+      if (fault !== "negative-write") assert.match(JSON.parse(readFileSync(path.join(f.artifacts, "trial-terminal-rejected.json"), "utf8")).error,
+        fault === "watch" ? /ENOENT/u : fault === "preexisting-ack" ? /ack already exists/u : /original capture failure.*watcher cleanup failure/u);
+      assert.equal(f.errors.length, 1); assert.equal(getEventListeners(f.stop.signal, "abort").length, 0);
+      server.stop(); await clock.advance(180_000); assert.equal(clock.pendingTimers(), 0); assert.equal(clock.pendingGlobalTimers(), 0);
+    } finally { server.stop(); }
+  }
 });

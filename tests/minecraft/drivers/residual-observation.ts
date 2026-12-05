@@ -52,7 +52,7 @@ function syncFile(file: string, io: typeof fs): void {
   const descriptor = io.openSync(file, "r");
   let failed: { error: unknown } | undefined;
   try { io.fsyncSync(descriptor); } catch (error) { failed = { error }; }
-  try { io.closeSync(descriptor); } catch (error) { failed ??= { error }; }
+  try { io.closeSync(descriptor); } catch (error) { failed = failed ? { error: new AggregateError([failed.error, error], `${String(failed.error)}; residual flush cleanup failed`, { cause: failed.error }) } : { error }; }
   if (failed) throw failed.error;
 }
 
@@ -65,6 +65,7 @@ class ResidualCapture {
   readonly options: ObservationOptions;
   terminal: Terminal | undefined;
   private failure: { error: unknown } | undefined;
+  private reported = false;
   runtimeClosed = false;
   sealed = false;
   acknowledged = false;
@@ -95,11 +96,25 @@ class ResidualCapture {
     return (...args: T) => { if (!this.closed) try { operation(...args); } catch (error) { this.fail(error); } };
   }
 
-  fail(error: unknown): void {
-    if (this.failure || this.acknowledged) return;
+  /** Gather disposal errors before publishing the first negative record or notifying its owner. */
+  prepareFailure(error: unknown): { error: unknown } {
+    if (this.failure) return this.failure;
     const failure = this.failure = { error };
     try { this.dispose(); } catch (cleanup) { failure.error = new AggregateError([error, cleanup]); }
-    try { this.terminal?.close(); } finally { this.options.fail(failure.error); }
+    return failure;
+  }
+
+  /** The terminal's final error also retains publication failures from a reentrant raw-capture rejection. */
+  terminalFailed(error: unknown): void {
+    const failure = this.failure ??= { error }; failure.error = error;
+    this.fail(error);
+  }
+
+  fail(error: unknown): void {
+    if (this.reported || this.acknowledged) return;
+    this.reported = true;
+    const failure = this.prepareFailure(error);
+    try { this.terminal?.reject(failure.error); } finally { this.options.fail(failure.error); }
   }
 
   /** The driver's last act: runtime subscriptions end here, while raw capture goes on to the cutoff. */
@@ -113,7 +128,7 @@ class ResidualCapture {
   dispose(): void {
     if (this.closed) return;
     this.closed = true;
-    try { releaseAll(this.runtime); } finally { releaseAll(this.raw); }
+    releaseAll([() => releaseAll(this.raw), () => releaseAll(this.runtime)]);
   }
 }
 
@@ -188,7 +203,7 @@ function closeOnAcknowledgement(capture: ResidualCapture, terminal: Terminal): v
 function reportingFirstError(capture: ResidualCapture, terminal: Terminal): Terminal {
   const acknowledged = terminal.acknowledged.catch(error => { capture.rethrow(); throw error; });
   void acknowledged.catch(() => {});
-  return { acknowledged, close: terminal.close, check() {
+  return { acknowledged, close: terminal.close, reject: terminal.reject, check() {
     capture.rethrow();
     try { terminal.check(); } catch (error) { capture.rethrow(); throw error; }
   } };
@@ -244,7 +259,7 @@ export function observeResidual(context: ScenarioContext, options: ObservationOp
       snapshot: initialClientSnapshot(bot) });
     listenRaw(capture, bot);
     listenRuntime(capture, context);
-    terminal = capture.terminal = observeResidualTerminal({ ...options, fail: error => capture.fail(error),
+    terminal = capture.terminal = observeResidualTerminal({ ...options, beforeReject: error => capture.prepareFailure(error).error, fail: error => capture.terminalFailed(error),
       seal: requestDigest => sealCapture(capture, bot, nativeClient, requestDigest), flush: () => syncFile(file, io) });
     closeOnAcknowledgement(capture, terminal);
   } catch (error) { capture.fail(error); capture.rethrow(); throw error; }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
+import { registerTerminalParticipant, rejectTerminalEvidence } from "../terminal-rejection.ts";
 
 export interface ResidualCutoff {
   readonly lastAdmissibleFrame: number; readonly lastAdmissiblePacket: number; readonly lastAdmissibleEpoch: number; readonly digest: string;
@@ -10,6 +11,7 @@ export interface ResidualCutoff {
 interface TerminalOptions {
   artifacts: string; scenario: string; signal: AbortSignal;
   seal(requestDigest: string): ResidualCutoff; flush(): void; fail(error: unknown): void;
+  beforeReject?(error: unknown): unknown;
 }
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 const counters = ["lastAdmissibleFrame", "lastAdmissiblePacket", "lastAdmissibleEpoch"] as const;
@@ -19,7 +21,6 @@ export function observeResidualTerminal(options: TerminalOptions, io = fs) {
   options.signal.throwIfAborted();
   const runDir = path.resolve(options.artifacts, ".."), requestFile = path.join(options.artifacts, "trial-terminal-request.json");
   const ackFile = path.join(options.artifacts, "trial-terminal-ack.json");
-  assert.equal(io.existsSync(ackFile), false, "terminal ack already exists");
   const answer = Promise.withResolvers<void>();
   void answer.promise.catch(() => {});
   let watcher: fs.FSWatcher | undefined, accepted: string | undefined, failure: unknown, closed = false, failed = false;
@@ -28,6 +29,10 @@ export function observeResidualTerminal(options: TerminalOptions, io = fs) {
     if (failed) return;
     failed = true; failure = error;
     try { release(); } catch (cleanup) { failure = new AggregateError([error, cleanup], "terminal cleanup failed"); }
+    try { if (options.beforeReject) failure = options.beforeReject(failure); }
+    catch (cleanup) { failure = new AggregateError([failure, cleanup], "terminal owner cleanup failed"); }
+    if (accepted === undefined) try { rejectTerminalEvidence({ ...options, error: failure }, io); }
+    catch (publication) { failure = new AggregateError([failure, publication], "terminal rejection publication failed"); }
     try { options.fail(failure); } catch (sink) { failure = new AggregateError([failure, sink], "terminal error sink failed"); }
     answer.reject(failure);
   };
@@ -55,17 +60,19 @@ export function observeResidualTerminal(options: TerminalOptions, io = fs) {
       const fd = io.openSync(`${ackFile}.tmp`, "wx");
       let publicationError: unknown;
       try { io.writeFileSync(fd, JSON.stringify(ack)); io.fsyncSync(fd); } catch (error) { publicationError = error; }
-      try { io.closeSync(fd); } catch (error) { publicationError ??= error; }
+      try { io.closeSync(fd); } catch (error) { publicationError = publicationError === undefined ? error : new AggregateError([publicationError, error], "terminal ack cleanup failed"); }
       if (publicationError !== undefined) throw publicationError;
       requireOpen();
       io.renameSync(`${ackFile}.tmp`, ackFile); accepted = raw; answer.resolve();
     } catch (error) { fail(error); throw failure; }
   };
   try {
+    assert.equal(io.existsSync(ackFile), false, "terminal ack already exists");
     watcher = io.watch(options.artifacts, (_event, name) => { if (name === path.basename(requestFile)) try { check(); } catch { /* failure is retained and reported through the owner */ } });
-    watcher.on("error", fail); options.signal.addEventListener("abort", aborted, { once: true }); check();
+    watcher.on("error", fail); options.signal.addEventListener("abort", aborted, { once: true });
+    registerTerminalParticipant(options, io); check();
   } catch (error) { fail(error); throw failure; }
-  return { acknowledged: answer.promise, check,
+  return { acknowledged: answer.promise, check, reject: fail,
     close() { if (closed) return; if (accepted === undefined) fail(new Error("terminal participant closed before cutoff"));
       else try { release(); } catch (error) { fail(error); throw failure; } } };
 }

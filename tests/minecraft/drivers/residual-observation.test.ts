@@ -67,6 +67,26 @@ async function fixture(rate = 20) {
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
+test("late raw sink failure releases the producer with its disposal cause at both rates", async () => {
+  for (const rate of [20, 10]) for (const fault of ["runtime-ended", "raw-cleanup", "terminal-cleanup"]) {
+  await using f = await fixture(rate);
+  const cleanup = new Error("raw cleanup after sink failed");
+  const observer = observeResidual(fault === "runtime-ended" ? f.context : { ...f.context, onNavigationEvent: () => () => { throw cleanup; } }, f.options);
+  // Runtime return leaves raw capture mounted; a later packet discovers the broken sink.
+  if (fault === "runtime-ended") observer.runtimeEnded();
+  if (fault === "terminal-cleanup") observer.terminal.reject(new Error("WATCH"));
+  else { fs.renameSync(f.file("residual.jsonl"), f.file("saved")); fs.mkdirSync(f.file("residual.jsonl")); f.harness.bot._client.emit("block_change", broke(1)); }
+  try {
+    await f.clock.settle(f.producer.cutoff(result), 1_000);
+    await assert.rejects(f.producer.finalize(result), fault === "runtime-ended" ? /EISDIR/u : /(?:EISDIR|WATCH).*raw cleanup after sink failed/u);
+    await assert.rejects(observer.terminal.acknowledged);
+    assert.equal(f.stop.signal.aborted, false); assert.equal(f.errors.length, 1);
+    assert.equal(f.added("physicsTick"), 0); assert.equal(f.clientAdded("packet"), 0);
+    await f.clock.advance(180_000); assert.equal(f.clock.pendingGlobalTimers(), 0);
+  } finally { f.stop.abort(); observer.close(); }
+  }
+});
+
 /** Re-sign an edited stream, so that only the guard under test can refuse it. */
 function reseal(f: Fixture, edit: (rows: any[]) => void) {
   const rows = f.rows(); edit(rows); rows.forEach((row, index) => { row.seq = index + 1; });
@@ -78,7 +98,8 @@ function reseal(f: Fixture, edit: (rows: any[]) => void) {
   }
 }
 
-for (const rate of [20, 10]) test(`native packets remain distinct from prediction through terminal cutoff at ${rate}`, async () => {
+test("native packets remain distinct from prediction through terminal cutoff at both rates", async () => {
+  for (const rate of [20, 10]) {
   await using f = await fixture(rate); const observer = observeResidual(f.context, f.options);
   f.harness.bot.emit("blockUpdate", null, f.harness.world.blockAt(f.harness.bot.entity.position)!);
   assert.equal(f.rows().filter(row => row.kind === "packet").length, 0);
@@ -109,6 +130,7 @@ for (const rate of [20, 10]) test(`native packets remain distinct from predictio
   for (const name of ["packet", "block_change", "multi_block_change", "damage_event", "update_health"]) assert.equal(f.clientAdded(name), 0, name);
   f.stop.abort(new Error("client stop after ack")); assert.deepEqual(f.errors, [], "an abort after the ack is no capture failure");
   await f.clock.advance(60_000); assert.equal(f.clock.pendingGlobalTimers(), 0);
+  }
 });
 
 test("a cutoff while the driver still runs is sealed at both rates, and can never count as success", async () => {

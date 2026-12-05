@@ -23,6 +23,7 @@ import { WITHOUT_RUNTIME_FLAG, parseClientHostArgs } from "./client-host-args.ts
 import { arenaFrame, decodeArena, type ArenaFrame } from "./arena/frame.ts";
 import { clientBootedLine } from "./client-boot-marker.ts";
 import type { SurvivalReceipt } from "../../src/survival/evidence/contract.ts";
+import { hasTerminalAcknowledgement, hasTerminalParticipant, rejectTerminalEvidence } from "./terminal-rejection.ts";
 
 interface ScenarioDriver {
   readonly run: ScenarioRun;
@@ -51,7 +52,26 @@ if (isProcessEntry()) {
     (cause: unknown) => ({ cause }),
   );
   void driverLoading.then(() => process.stdout.write(clientBootedLine()));
-  await runNodeClient((session) => runScenario(withRuntime, session, driverLoading));
+  await runNodeClient((session) => runScenario(withRuntime, session, driverLoading).catch(cause => { throw rejectUnusableTerminal(session, cause); }));
+}
+
+/** A mounted capture owns cutoff even for product failures; only a host with no usable participant rejects. */
+function rejectUnusableTerminal(session: NodeClientSession, cause: unknown): unknown {
+  const env = { ...process.env, ...session.env };
+  if (env.MINE_AI_RAISED_STEP_TERMINAL !== "1" || session.signal.aborted) return cause;
+  let failure = cause;
+  try {
+    if (!env.MINE_LABS_ARTIFACTS_DIR) throw new Error("terminal rejection requires MINE_LABS_ARTIFACTS_DIR");
+    const identity = { artifacts: env.MINE_LABS_ARTIFACTS_DIR, scenario: session.scenario.name ?? "unnamed" };
+    for (const probe of [hasTerminalAcknowledgement, hasTerminalParticipant]) {
+      try { if (probe(identity)) return cause; }
+      catch (error) { failure = new AggregateError([failure, error], `${String(failure)}; terminal ownership probe failed: ${String(error)}`, { cause: failure }); }
+    }
+    rejectTerminalEvidence({ ...identity, error: failure });
+    return failure;
+  } catch (secondary) {
+    return new AggregateError([failure, secondary], `${failure instanceof Error ? failure.message : String(failure)}; terminal rejection publication failed: ${String(secondary)}`, { cause: failure });
+  }
 }
 
 async function runScenario(withRuntime: boolean, session: NodeClientSession, driverLoading: Promise<{ driver: ScenarioDriver } | { cause: unknown }>): Promise<void> {
@@ -165,7 +185,8 @@ async function runTimedDriver(driver: ScenarioRun, context: ScenarioContext, ses
     return { ...completion, detail };
   } catch (cause) {
     session.signal.throwIfAborted();
-    const error = cause instanceof Error ? cause.message : String(cause);
+    const failure = rejectUnusableTerminal(session, cause);
+    const error = failure instanceof Error ? failure.message : String(failure);
     const detail = [error, `duration ${monotonicNow() - startedAt} ms`].filter(Boolean).join("; ");
     return { status: "failed", detail };
   }

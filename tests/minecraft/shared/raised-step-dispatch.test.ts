@@ -140,9 +140,13 @@ for (const rate of [20, 10]) for (const mode of ["normal", "abort", "transport",
           let failed = false;
           try {
             const result = await runScenarioTrial({ ...input, server, clientProvider: () => ahead, arrangeSettleMs: 0, settle: async () => {} });
-            if (mode === "transport") assert.equal(result.transportFailure, "disconnected");
+            if (mode === "transport") assert.fail("known transport loss must reject acquisition");
             return result;
-          } catch (error) { failed = true; throw error; }
+          } catch (error) {
+            failed = true;
+            if (mode === "transport" && !input.signal.aborted) assert.match(String(error), /terminal acquisition unavailable/u);
+            throw error;
+          }
           finally {
             try { finalText = await readFile(join(artifacts, "trial-terminal.json"), "utf8"); }
             catch (error) {
@@ -153,6 +157,9 @@ for (const rate of [20, 10]) for (const mode of ["normal", "abort", "transport",
         } catch (error) { requestSeen.reject(error); throw error; }
       },
     });
+    using _transportSamples = { [Symbol.dispose]: mode === "transport" ? clock.onSlice("server", () => {
+      if (scheduler.queuedCount > 0 && scheduler.runningCount === 0) scheduler.onSample({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }, clock.now());
+    }) : () => {} };
     const handle = scheduler.submit({ entries: [{ name: scenario.name!, scenario, placement }], repeat: 1, maxLanes: null,
       lock: false, hold: false, outDir: root, emit: event => events.push(event) });
     submissions.push(handle);
@@ -172,16 +179,23 @@ for (const rate of [20, 10]) for (const mode of ["normal", "abort", "transport",
       assert.equal(input.signal.aborted, true);
       assert.equal(input.signal.reason, "wall-clock bound");
     }
-    const summary = await clock.settle(handle.finished, 10_000);
+    const summary = await clock.settle(handle.finished, mode === "transport" ? 20_000 : 10_000);
     if (mode === "observer") assert.match(String(observerError), /ENOENT/u);
     else if (observerError !== undefined) throw observerError;
     assert.ok(closed); await clock.settle(closed, 10_000);
-    assert.equal(summary.passed, mode === "normal" || mode === "transport" ? 1 : 0); assert.equal(factory.requests.length, 1);
-    assert.equal(phases.filter(phase => phase === "stop").length, 1);
+    assert.equal(summary.passed, mode === "normal" ? 1 : 0); assert.equal(factory.requests.length, mode === "transport" ? 2 : 1);
+    assert.equal(phases.filter(phase => phase === "stop").length, mode === "transport" ? 2 : 1);
     const final = JSON.parse(finalText);
     assert.equal(final.qualified, mode === "normal");
-    if (mode === "transport") assert.equal(final.transportFailure, "disconnected");
-    if (mode === "normal" || mode === "transport") {
+    if (mode === "transport") {
+      assert.equal(final.transportFailure, "disconnected"); assert.equal(final.ack, null); assert.equal(final.requestDigest, undefined);
+      assert.deepEqual(phases, ["start", "stop", "start", "stop"]); assert.equal(requestText, ""); assert.equal(ackText, "");
+      assert.equal(summary.infra, 1); assert.equal(summary.failed, 1); assert.equal(observedSignal!.aborted, false);
+      const event = events.find(event => event.type === "result")!;
+      assert.equal(event.class, "infra"); assert.equal(event.outcome, "error"); assert.match(event.error!, /terminal acquisition unavailable/u);
+      assert.equal(final.runDir, resolve(event.runDir)); assert.equal(final.scenario, scenario.name);
+    }
+    if (mode === "normal") {
       assert.deepEqual(phases, ["start", "cutoff", "stop"]);
       const request = JSON.parse(requestText), ack = JSON.parse(ackText);
       for (const artifact of [request, ack, final]) {

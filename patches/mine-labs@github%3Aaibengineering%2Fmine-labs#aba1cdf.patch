@@ -2602,10 +2602,10 @@ index 2465cf9c9b2f22c55e754543ec34d44f60b11202..87bf17beafc91a622e3fdca0a9a2a082
      await delay(username ? 100 : 1000, signal);
 diff --git a/node_modules/mine-labs/src/trial/terminal-evidence.ts b/src/trial/terminal-evidence.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c92fd6b8f031c11c330eef16c92c0b94582beaca
+index 0000000000000000000000000000000000000000..c5ae782e260d44319b619cfdc24a67da81821731
 --- /dev/null
 +++ b/src/trial/terminal-evidence.ts
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,137 @@
 +// Opt-in per-run cutoff rendezvous and attestation of non-reused client cleanup.
 +import { watch, existsSync } from "node:fs";
 +import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
@@ -2615,6 +2615,7 @@ index 0000000000000000000000000000000000000000..c92fd6b8f031c11c330eef16c92c0b94
 +
 +const REQUEST = "trial-terminal-request.json";
 +const ACK = "trial-terminal-ack.json";
++const REJECTED = "trial-terminal-rejected.json";
 +const FINAL = "trial-terminal.json";
 +const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 +type Ack = Record<string, unknown>;
@@ -2643,7 +2644,24 @@ index 0000000000000000000000000000000000000000..c92fd6b8f031c11c330eef16c92c0b94
 +  return ack;
 +}
 +
-+/** Observe before publishing; the caller's existing bounded signal is the only rendezvous deadline. */
++/** A negative record is acquisition failure, including malformed or foreign records; never verifier credit. */
++async function checkRejection(dir: string, request: Ack, requestDigest: string, published: boolean): Promise<void> {
++  let raw: string;
++  try { raw = await readFile(join(dir, REJECTED), "utf8"); }
++  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
++  const record = JSON.parse(raw);
++  for (const key of ["version", "runDir", "scenario"]) {
++    if (record?.[key] !== request[key]) throw new Error(`terminal rejection mismatches ${key}`);
++  }
++  if (typeof record.error !== "string") throw new Error("terminal rejection has invalid error");
++  if (record.token !== undefined || record.requestDigest !== undefined) {
++    if (!published || !existsSync(join(dir, REQUEST)) || record.token !== request.token || record.requestDigest !== requestDigest) throw new Error("terminal rejection has invalid token/digest pair");
++    if (digest(await readFile(join(dir, REQUEST), "utf8")) !== requestDigest) throw new Error("terminal rejection mismatches published request bytes");
++  }
++  throw new Error(`terminal evidence rejected: ${record.error}`);
++}
++
++/** Observe both answers before publishing; the trial's existing signal remains the silent-loss backstop. */
 +async function requestCutoff(dir: string, request: Ack, signal: AbortSignal): Promise<{ ack: Ack; requestDigest: string }> {
 +  const text = JSON.stringify(request);
 +  const requestDigest = digest(text);
@@ -2651,23 +2669,31 @@ index 0000000000000000000000000000000000000000..c92fd6b8f031c11c330eef16c92c0b94
 +  void answer.promise.catch(() => {});
 +  let reading = Promise.resolve();
 +  let settled = false;
++  let published = false;
 +  const reject = (error: unknown) => { if (!settled) { settled = true; answer.reject(error); } };
 +  const read = async () => {
 +    if (settled) return;
 +    try {
++      await checkRejection(dir, request, requestDigest, published);
 +      const ack = validateAck(JSON.parse(await readFile(join(dir, ACK), "utf8")), request, requestDigest);
++      await checkRejection(dir, request, requestDigest, published);
 +      if (!settled) { settled = true; answer.resolve(ack); }
 +    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") reject(error); }
 +  };
-+  const observer = watch(dir, (_event, name) => { if (name === ACK) reading = reading.then(read); });
++  const observer = watch(dir, (_event, name) => { if (name === ACK || name === REJECTED) reading = reading.then(read); });
 +  observer.on("error", reject);
 +  const abort = () => reject(new Error("terminal ack cancelled by trial signal", { cause: signal.reason }));
 +  signal.addEventListener("abort", abort, { once: true });
 +  try {
 +    if (signal.aborted) abort();
 +    await read();
++    if (settled) return { ack: await answer.promise, requestDigest };
++    published = true;
 +    await publish(join(dir, REQUEST), text);
-+    return { ack: await answer.promise, requestDigest };
++    await read();
++    const ack = await answer.promise;
++    await checkRejection(dir, request, requestDigest, true);
++    return { ack, requestDigest };
 +  } finally {
 +    settled = true;
 +    observer.close();
@@ -2693,14 +2719,20 @@ index 0000000000000000000000000000000000000000..c92fd6b8f031c11c330eef16c92c0b94
 +    async attempt(action: () => void | Promise<void>) { try { await action(); } catch (error) { errors.push(error); } },
 +    async cutoff(result: RunResult, transportFailure?: string | null) {
 +      request = { ...identity, measurementStarted: state.measurementStarted, outcome: result.outcome, goal: result.goal, transportFailure: transportFailure ?? null, cancelled: signal.aborted };
-+      await state.attempt(async () => { await mkdir(dir, { recursive: true }); receipt = await requestCutoff(dir, request!, signal); });
++      await state.attempt(async () => {
++        await mkdir(dir, { recursive: true });
++        if (!state.measurementStarted || signal.aborted || transportFailure || !["pass", "fail", "timeout"].includes(result.outcome))
++          throw new Error(result.error ?? `terminal acquisition unavailable: ${result.goal.detail}`, { cause: signal.reason ?? transportFailure });
++        receipt = await requestCutoff(dir, request!, signal);
++      });
 +    },
 +    async finalize(result: RunResult, transportFailure?: string | null) {
++      if (receipt) await state.attempt(() => checkRejection(dir, request!, receipt!.requestDigest, true));
 +      const finalized = receipt !== undefined && errors.length === 0;
 +      const qualified = finalized && state.measurementStarted && !signal.aborted && !transportFailure && !request?.transportFailure && ["pass", "fail", "timeout"].includes(result.outcome);
 +      await state.attempt(() => publish(join(dir, FINAL), JSON.stringify({ ...identity, measurementStarted: state.measurementStarted,
-+        outcome: result.outcome, goal: result.goal, transportFailure: transportFailure ?? null, cancelled: signal.aborted,
-+        finalized, qualified, cleanupScope: "non-reused-clients", requestDigest: request && digest(JSON.stringify(request)),
++        outcome: result.outcome, goal: result.goal, error: result.error, transportFailure: transportFailure ?? null, cancelled: signal.aborted,
++        finalized, qualified, cleanupScope: "non-reused-clients", requestDigest: existsSync(join(dir, REQUEST)) && request ? digest(JSON.stringify(request)) : undefined,
 +        ack: receipt?.ack ?? null, errors: errors.map(error => error instanceof Error ? error.message : String(error)) })));
 +      if (errors.length) {
 +        const primary = errors[0] instanceof Error ? errors[0] : new Error(String(errors[0]));

@@ -8,12 +8,14 @@ import { watch } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { MinecraftServer, scenarioSchema, type ClientAhead, type ScenarioTrialOptions } from "mine-labs";
+import { MinecraftServer, scenarioSchema, spawnClientAhead, loadScenario, type ClientAhead, type ScenarioTrialOptions } from "mine-labs";
 import { runScenario, runScenarioTrial, runVerificationTrial } from "../../../node_modules/mine-labs/src/trial/run.ts";
 import { createFakeClock, createFakeServer } from "../../../src/test-support/fake-bot/index.js";
 import { startDaemon } from "./daemon.ts";
 import { FakeFactory } from "./fake-servers.ts";
 import { loadScenarioServerConfig } from "./config.ts";
+import { observeResidualTerminal } from "../drivers/residual-terminal.ts";
+import { rejectTerminalEvidence } from "../terminal-rejection.ts";
 
 const requestName = "trial-terminal-request.json";
 const ackName = "trial-terminal-ack.json";
@@ -40,28 +42,55 @@ function protocolClient(events: string[], stop: () => void, complete: boolean) {
     recentOutput: () => [], takeOver(next) { sink = next; return 0; } } satisfies ClientAhead;
 }
 
+interface FixtureOptions {
+  fault?: string; ack?: string; cancel?: string; opted?: boolean; runDir?: string; noCompletion?: boolean;
+  rejection?: string; retain?: boolean; rate?: number; negative?: Record<string, unknown> | string;
+}
+
+/** Extend the protocol fixture with the actual host, using its existing injected connection/preparation seam. */
+async function trialClient(options: FixtureOptions, events: string[], stop: () => void, completed: () => void) {
+  const hostScene = options.rejection === "host" ? await loadScenario(`tests/minecraft/scenarios/bucket/raised-step-fall-rescue-${options.rate ?? 20}.yaml`) : undefined;
+  const scenario = scenarioSchema.parse({ name: "terminal", players: [{ name: "Actor" }], params: hostScene?.params,
+    client: hostScene ? { command: process.execPath, args: ["--preload", resolve("tests/minecraft/drivers/regression-launch.test.ts"), resolve("tests/minecraft/client-host.ts"), resolve("tests/minecraft/drivers/raised-step-fall-rescue.ts")],
+      env: { REGRESSION_LAUNCH_CONTROL: "1", REGRESSION_LAUNCH_RATE: String(options.rate), MINE_AI_RAISED_STEP_TERMINAL: "1", MINE_AI_RAISED_STEP_INSTRUMENT: "" } }
+      : { command: "unused", env: options.opted === false ? {} : { MINE_AI_RAISED_STEP_TERMINAL: "1" } }, goal: { kind: "completion" } });
+  const ahead = hostScene ? spawnClientAhead(scenario.client) : protocolClient(events, stop, !options.noCompletion);
+  if (hostScene) {
+    ahead.child.once("close", () => events.push("stop"));
+    const takeOver = ahead.takeOver.bind(ahead);
+    ahead.takeOver = sink => takeOver(event => {
+      if (event.stream === "stdout" && JSON.parse(event.line).type === "finish") completed();
+      sink(event);
+    });
+  }
+  return { scenario, ahead };
+}
+
 /** RCON seams from native run.test.ts: completion goal needs only presence and gametime, no physics answer. */
-async function fixture(options: { fault?: string; ack?: string; cancel?: string; opted?: boolean; runDir?: string; noCompletion?: boolean } = {}) {
+async function fixture(options: FixtureOptions = {}) {
   const root = options.runDir ?? await mkdtemp("/dev/shm/trial-terminal-");
   const artifacts = join(root, "artifacts");
   await mkdir(artifacts, { recursive: true });
   const abort = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const hostCompleted = Promise.withResolvers<void>();
   const events: string[] = [];
   const error = new Error("client stop failed");
   let transportFailure: string | undefined;
-  const ahead = protocolClient(events, () => {
+  const stop = () => {
+    participant?.close();
     if (options.cancel === "cleanup") abort.abort("during cleanup");
     if (options.cancel === "transport") transportFailure = "disconnected";
     if (options.fault === "stop" || options.fault?.includes("+stop")) throw error;
-  }, !options.noCompletion);
+  };
   const rcon = { command: async (command: string) => command === "time query gametime" ? "The time is 100" : "",
     executeChecked: async () => "", playerOnline: async () => true, preparePlayerMetrics: async () => {}, playerDeaths: async () => 0,
     transportFailures: 0, failureSince: () => transportFailure };
-  const server = new MinecraftServer({ version: "1.21.4", host: "127.0.0.1", worldDir: join(root, "world"), gamePort: 0,
+  // The actual client's init schema requires a positive port; the injected bot never connects or binds it.
+  const server = new MinecraftServer({ version: "1.21.4", host: "127.0.0.1", worldDir: join(root, "world"), gamePort: options.rejection === "host" ? 1 : 0,
     rconPort: 0, rconPassword: "x", worldType: "flat", structures: false, operators: [] }, "unused.jar", () => {}, { gamePort: 0, rconPort: 0, release() {} });
   server.rcon = rcon as unknown as NonNullable<typeof server.rcon>;
-  const scenario = scenarioSchema.parse({ name: "terminal", players: [{ name: "Actor" }],
-    client: { command: "unused", env: options.opted === false ? {} : { MINE_AI_RAISED_STEP_TERMINAL: "1" } }, goal: { kind: "completion" } });
+  const { scenario, ahead } = await trialClient(options, events, stop, hostCompleted.resolve);
   let request: Record<string, unknown> | undefined;
   let ack: Record<string, unknown> | undefined;
   let reading: Promise<void> | undefined;
@@ -72,6 +101,16 @@ async function fixture(options: { fault?: string; ack?: string; cancel?: string;
       const raw = await readFile(join(artifacts, requestName), "utf8");
       request = JSON.parse(raw);
       events.push("cutoff");
+      if (options.rejection) {
+        if (options.rejection === "close") participant!.close();
+        else if (options.rejection !== "host") rejectTerminalEvidence({ artifacts, scenario: "terminal", error: new Error(options.rejection) });
+        if (options.rejection !== "both") return;
+      }
+      if (options.negative !== undefined) {
+        const negative = typeof options.negative === "string" ? options.negative : JSON.stringify({ version: 1, runDir: root, scenario: "terminal", error: "capture failed", token: request!.token, requestDigest: digest(raw), ...options.negative });
+        await writeFile(join(artifacts, "trial-terminal-rejected.json"), negative); return;
+      }
+      if (options.ack === "participant") return;
       if (options.cancel === "request") abort.abort("before ack");
       if (options.ack === "missing") { abort.abort("missing ack bound"); return; }
       ack = { version: 1, token: request!.token, runDir: resolve(root), scenario: request!.scenario, requestDigest: digest(raw),
@@ -86,18 +125,96 @@ async function fixture(options: { fault?: string; ack?: string; cancel?: string;
       await rename(join(artifacts, `${ackName}.tmp`), join(artifacts, ackName));
     })().catch(error => { observerError = error; abort.abort(error); });
   });
+  let participant: ReturnType<typeof observeResidualTerminal> | undefined;
+  if (options.rejection === "close" || options.ack === "participant") participant = observeResidualTerminal({ artifacts, scenario: "terminal", signal: abort.signal,
+    seal: () => { if (options.rejection === "close") participant!.close(); return { lastAdmissibleFrame: 0, lastAdmissiblePacket: 0, lastAdmissibleEpoch: 0, digest: digest("real prefix") }; }, flush() {}, fail() {} });
   const opts: ScenarioTrialOptions = { scenario, server, runDir: root, onPrepared: () => { if (options.cancel === "prepared") abort.abort("before start"); }, log: line => {
     if (line.startsWith("goal satisfied") && options.cancel === "goal") abort.abort("after goal");
   }, signal: abort.signal, clientProvider: () => ahead, arrangeSettleMs: 0, settle: async () => {}, onStarted: async () => {
+    if (options.rejection === "host") events.push("start");
     if (options.fault?.startsWith("request-write")) await mkdir(join(artifacts, `${requestName}.tmp`));
     if (options.fault?.startsWith("request-rename")) await mkdir(join(artifacts, requestName));
     if (options.fault === "final-write") await mkdir(join(artifacts, `${finalName}.tmp`));
     if (options.fault === "final-rename") await mkdir(join(artifacts, finalName));
+    started.resolve();
   } };
-  return { root, artifacts, events, opts, abort, error, request: () => request, ack: () => ack,
+  return { root, artifacts, events, opts, abort, error, started, hostCompleted, closed: ahead.closed, request: () => request, ack: () => ack,
     failTransport: () => { transportFailure = "disconnected"; },
-    async dispose() { observer.close(); await reading; assert.equal(observerError, undefined); await rm(root, { recursive: true, force: true }); } };
+    async dispose() { observer.close(); participant?.close(); await reading; assert.equal(observerError, undefined); if (!options.retain) await rm(root, { recursive: true, force: true }); } };
 }
+
+test("native cleanup settles close and host rejection without trial cancellation at both rates", async () => {
+  for (const rate of [20, 10]) for (const rejection of ["close", "host"]) {
+    const rig = await fixture({ rejection, rate, ...(rejection === "close" ? { fault: "stop" } : {}) });
+    const clock = createFakeClock({ mode: "mocked" }), server = createFakeServer(clock, { ticksPerSecond: rate });
+    using _timers = clock.install();
+    const running = runScenarioTrial(rig.opts); void running.catch(() => {});
+    try {
+      await rig.started.promise;
+      // Real child startup completes before the clock-bounded native cutoff starts.
+      if (rejection === "host") { await rig.hostCompleted.promise; await clock.advance(250); }
+      await assert.rejects(rejection === "host" ? running : clock.settle(running, 1_000), /terminal.*(closed|requires.*instrument)/iu);
+      if (rejection === "host") assert.equal(clock.now(), 250, "only the native goal poll advances; no trial backstop");
+      assert.equal(rig.abort.signal.aborted, false);
+      const final = JSON.parse(await readFile(join(rig.artifacts, finalName), "utf8"));
+      assert.equal(final.qualified, false); assert.equal(final.ack, null);
+      if (rejection === "close") assert.deepEqual(final.errors.slice(1), [rig.error.message]);
+      if (rejection === "host") { assert.equal(final.outcome, "fail"); assert.match(final.goal.detail, /requires.*instrument/iu); await rig.closed; }
+      assert.equal(rig.events.filter(event => event === "stop").length, 1); assert.equal(getEventListeners(rig.abort.signal, "abort").length, 0);
+      await clock.advance(180_000); assert.equal(clock.pendingGlobalTimers(), 0);
+    } finally { rig.abort.abort(); await running.catch(() => {}); server.stop(); await rig.dispose(); }
+  }
+});
+
+test("premeasurement setup failures retain their native diagnostic without inventing a cutoff", async () => {
+  for (const rate of [20, 10]) {
+    const rig = await fixture(), clock = createFakeClock({ mode: "mocked" }), server = createFakeServer(clock, { ticksPerSecond: rate });
+    rig.opts.server.rcon!.command = async () => { throw new Error("original setup failure"); };
+    try {
+      await assert.rejects(runScenarioTrial(rig.opts), /original setup failure/u);
+      const final = JSON.parse(await readFile(join(rig.artifacts, finalName), "utf8"));
+      assert.equal(final.error, "original setup failure"); assert.equal(final.outcome, "error");
+      assert.equal(final.qualified, false); assert.equal(final.ack, null); assert.equal(final.requestDigest, undefined);
+      await assert.rejects(readFile(join(rig.artifacts, requestName)), /ENOENT/u);
+      assert.equal(rig.abort.signal.aborted, false); assert.deepEqual(rig.events, []);
+    } finally { server.stop(); await rig.dispose(); }
+  }
+});
+
+test("negative records fail closed and retain the product diagnostic at both rates", async () => {
+  const mutations = [{}, { version: 2 }, { runDir: "/foreign" }, { scenario: "foreign" }, { token: "foreign" },
+    { requestDigest: "wrong" }, { token: null }, { requestDigest: null }, { token: undefined }, { requestDigest: undefined }, { error: null }, "{"];
+  for (const rate of [20, 10]) for (const negative of mutations) {
+    const rig = await fixture({ negative }), clock = createFakeClock({ mode: "mocked" }), server = createFakeServer(clock, { ticksPerSecond: rate });
+    rig.opts.server.rcon!.command = async command => command === "time query gametime" ? `The time is ${server.gameTime}` : "";
+    try {
+      await assert.rejects(runScenarioTrial(rig.opts), /reject|JSON/u, JSON.stringify(negative));
+      assert.equal(clock.now(), 0, "filesystem answers consume no trial-clock budget");
+      const final = JSON.parse(await readFile(join(rig.artifacts, finalName), "utf8"));
+      assert.equal(final.qualified, false); assert.equal(final.ack, null); assert.equal(final.outcome, "pass");
+      assert.equal(rig.abort.signal.aborted, false); assert.deepEqual(rig.events, ["start", "cutoff", "stop"]);
+      assert.equal(getEventListeners(rig.abort.signal, "abort").length, 0);
+    } finally { rig.abort.abort(); server.stop(); await rig.dispose(); }
+  }
+});
+
+test("pre-request duplicates and simultaneous rejection never block or certify an interleaved healthy run", async () => {
+  const rigs = await Promise.all([fixture(), fixture({ rejection: "both" }), fixture({ ack: "participant" })]);
+  try {
+    for (const error of [new Error("FIRST"), new Error("SECOND")]) rejectTerminalEvidence({ artifacts: rigs[0]!.artifacts, scenario: "terminal", error });
+    await Promise.all(rigs.map((rig, index) => index < 2 ? assert.rejects(runScenarioTrial(rig.opts), /terminal evidence rejected/u) : runScenarioTrial(rig.opts)));
+    assert.match(JSON.parse(await readFile(join(rigs[0]!.artifacts, "trial-terminal-rejected.json"), "utf8")).error, /FIRST/u);
+    for (const [index, rig] of rigs.entries()) {
+      const final = JSON.parse(await readFile(join(rig.artifacts, finalName), "utf8"));
+      assert.equal(final.qualified, index === 2); assert.equal(rig.abort.signal.aborted, false);
+      assert.equal(rig.events.filter(event => event === "stop").length, 1); assert.equal(getEventListeners(rig.abort.signal, "abort").length, 0);
+      if (index < 2) assert.equal(final.ack, null);
+      else { assert.equal(final.ack.token, rig.request()!.token); assert.equal(final.ack.requestDigest, digest(await readFile(join(rig.artifacts, requestName), "utf8"))); }
+    }
+    assert.notEqual(rigs[1]!.request()!.token, rigs[2]!.request()!.token);
+    await assert.rejects(readFile(join(rigs[0]!.artifacts, requestName)), /ENOENT/u);
+  } finally { await Promise.all(rigs.map(rig => rig.dispose())); }
+});
 
 test("native producer obtains acknowledged cutoff before stopping and finalizes its owned cleanup", async () => {
   const rig = await fixture();
@@ -191,7 +308,8 @@ test("guard, death, goal timeout and stopped age retain native outcomes at 20 an
   }
 });
 
-test("real submit exits INFRA 3 after two native finalization failures that would have passed", async () => {
+test("real submit exits INFRA 3 after exactly two native rejections or finalization failures", async () => {
+  for (const rejected of [false, true]) {
   const root = await mkdtemp("/dev/shm/terminal-submit-");
   const socketPath = join(root, "daemon.sock");
   const yaml = join(root, "trial.yaml");
@@ -200,11 +318,13 @@ test("real submit exits INFRA 3 after two native finalization failures that woul
   const config = loadScenarioServerConfig({ MINE_AI_SCENARIO_SAMPLE_EVERY_MS: "20" });
   const attempts: string[][] = [];
   const results: string[] = [];
+  const directories: string[] = [];
   const daemon = await startDaemon({ socketPath, generationRoot: join(root, "generations"), config, stateDir: join(root, "state"), portBlock: { first: 25200, last: 25239 },
     log: () => {}, factory: new FakeFactory(), machine: { read: async () => ({ cpuBusy: 0.1, memAvailableMb: 28_000, threads: 24 }) },
     residentMbOf: async () => 0, runIo: { open: async () => ({ log: () => {}, close: async () => {} }), writeResult: async (_dir, result) => { results.push(result.outcome); } },
     runTrial: async input => {
-      const rig = await fixture({ fault: "final-rename", runDir: input.runDir });
+      const rig = await fixture({ ...(rejected ? { rejection: "expected missing input", retain: true } : { fault: "final-rename" }), runDir: input.runDir });
+      directories.push(input.runDir);
       attempts.push(rig.events);
       try { return await runScenarioTrial({ ...rig.opts, ...input, server: rig.opts.server, clientProvider: rig.opts.clientProvider, onStarted: rig.opts.onStarted, arrangeSettleMs: 0, settle: async () => {} }); }
       finally { await rig.dispose(); }
@@ -218,7 +338,14 @@ test("real submit exits INFRA 3 after two native finalization failures that woul
     assert.match(stdout, /INFRA/u);
     assert.deepEqual(results, ["error", "error"]);
     assert.deepEqual(attempts, [["start", "cutoff", "stop"], ["start", "cutoff", "stop"]]);
+    assert.equal(new Set(directories).size, 2);
+    if (rejected) for (const dir of directories) {
+      const record = JSON.parse(await readFile(join(dir, "artifacts/trial-terminal-rejected.json"), "utf8"));
+      assert.equal(record.runDir, resolve(dir)); assert.match(record.error, /expected missing input/u);
+      assert.equal(JSON.parse(await readFile(join(dir, "artifacts", finalName), "utf8")).qualified, false);
+    }
   } finally { await daemon.stop(); await rm(root, { recursive: true, force: true }); }
+  }
 });
 
 test("cancellation at the goal, request or cleanup cannot qualify an earlier pass", async () => {
@@ -258,14 +385,17 @@ test("unsupported terminal scopes are refused before arrangement or deferred res
 test("two interleaved native runs bind separate tokens and transport health after cleanup", async () => {
   const rigs = await Promise.all([fixture({ ack: "zero" }), fixture({ cancel: "transport" })]);
   try {
-    const results = await Promise.all(rigs.map((rig, index) => runScenarioTrial({ ...rig.opts, onGoalProgress: () => { if (index === 0) rig.failTransport(); } })));
-    assert.notEqual(rigs[0]!.request()!.token, rigs[1]!.request()!.token);
+    const results = await Promise.all(rigs.map((rig, index) => runScenarioTrial({ ...rig.opts, onGoalProgress: () => { if (index === 0) rig.failTransport(); } }).catch(error => {
+      assert.equal(index, 0); assert.match(error.message, /terminal acquisition unavailable/u); return undefined;
+    })));
+    assert.equal(rigs[0]!.request(), undefined, "known transport loss never opens a cutoff wait");
+    assert.ok(rigs[1]!.request()!.token, "transport loss during cleanup retains the prior request");
     for (const [index, rig] of rigs.entries()) {
       const final = JSON.parse(await readFile(join(rig.artifacts, finalName), "utf8"));
       assert.equal(final.runDir, rig.root);
       assert.equal(final.qualified, false);
       assert.equal(final.transportFailure, "disconnected");
-      assert.equal(results[index]!.transportFailure, "disconnected");
+      if (index === 1) assert.equal(results[index]!.transportFailure, "disconnected");
     }
   } finally { await Promise.all(rigs.map(rig => rig.dispose())); }
 });
@@ -312,8 +442,9 @@ test("isolated native callers retain acquisition errors across server release", 
   const stop = mock.method(rig.opts.server, "stop", async () => { throw releaseError; });
   try {
     await assert.rejects(runScenario(rig.opts), error => {
-      assert.match((error as Error).message, /EISDIR|EEXIST/u);
-      assert.deepEqual((error as Error & { cleanupErrors: unknown[] }).cleanupErrors, [releaseError]);
+      assert.match((error as Error).message, /arrangement failed before its settle wait/u);
+      const cleanup = (error as Error & { cleanupErrors: unknown[] }).cleanupErrors;
+      assert.match(String(cleanup[0]), /EISDIR|EEXIST/u); assert.equal(cleanup[1], releaseError);
       return true;
     });
   } finally { create.mock.restore(); start.mock.restore(); stop.mock.restore(); await rig.dispose(); }
