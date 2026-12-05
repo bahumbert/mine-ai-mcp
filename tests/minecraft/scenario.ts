@@ -53,6 +53,8 @@ export interface ScenarioContext {
    * Run a registered action; the host owns cancellation, recording and cleanup. `options.signal` cancels this request
    * alone, as an MCP client's cancel does: a reflex holding the body is left to finish (`cancel_foreground_action`
    * cancels whatever holds the body, the reflex too).
+   * An unexpected connection end rejects before invoking the runtime or delivering its recorded response, so a driver
+   * never parses a disconnect as action-owned evidence. Ordinary refusals and request cancellations still return.
    */
   call(action: string, input: Record<string, unknown>, options?: { readonly signal?: AbortSignal }): Promise<ScenarioCall>;
 }
