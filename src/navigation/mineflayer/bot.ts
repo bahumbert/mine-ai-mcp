@@ -33,7 +33,6 @@ import {
 } from "../execution/movement-controller.js";
 import type { AttemptToken } from "../execution/mutations.js";
 import { OPEN_WATER_RISE } from "../execution/water-movement-controller.js";
-import { fallingColumnBodyHazard } from "../movements/excavation.js";
 import type { PlannedOperation, PlannedStep } from "../movements/movement.js";
 import {
   centerOnCell,
@@ -44,7 +43,6 @@ import {
   type HorizontalSteeringRequest,
 } from "../steering/local-steering.js";
 import { navigationFeet } from "../world/block-geometry.js";
-import { breakRemovesEdgeSupport } from "../world/body-support.js";
 import {
   blockLabel,
   blockPosition,
@@ -56,7 +54,7 @@ import {
 } from "../world/world.js";
 import { longestBreakDurationMs } from "./break-duration.js";
 import { reportNavigationDig, type NavigationDig } from "./dig-observer.js";
-import { equipDigTool, putAwayHeldTool, visibleDigAim, type BreakAim } from "./dig-preparation.js";
+import { breakFallHazard, breakSupportFailure, equipDigTool, putAwayHeldTool, visibleDigAim, type BreakAim } from "./dig-preparation.js";
 import { requestCellResync } from "./cell-resync.js";
 import { type ServerChangeWatch, watchServerChange } from "./server-block-changes.js";
 import { clearFallingColumn } from "./falling-column.js";
@@ -669,29 +667,12 @@ export class MineflayerBot implements NavigationBot {
   #liveBlocks() {
     return liveBlockReader({ blockAt: (cell) => this.bot.blockAt(cell) as MineflayerBlock | null });
   }
-  /**
-   * Refuse a swing whose falling column would land in a cell the live body occupies. The planner judged this dig from
-   * its stance cell's centre; the body can stand 0.1 into the next column (coal-under-sand, 2026-11-16: sand landed
-   * on a body at z 514.10 after a stance judged at z 514.5).
-   */
-  #breakFallHazard(operation: Extract<PlannedOperation, { kind: "break" }>): EffectFailure | null {
-    const hazard = fallingColumnBodyHazard(this.#liveBlocks(), this.bot.entity.position, operation.position);
-    return hazard === null ? null : { kind: "failed", cause: "support", observation: `${hazard} Stand clear of that column before digging.` };
-  }
-  /** Refuse a swing that would remove the live body's only retained footing. */
-  #breakSupportFailure(operation: Extract<PlannedOperation, { kind: "break" }>): EffectFailure | null {
-    const { position, isInWater, onGround } = this.bot.entity;
-    const target = operation.position;
-    const read = this.#liveBlocks();
-    if (!breakRemovesEdgeSupport(position, isInWater && !onGround, target, read, operation.retainSupport)) return null;
-    return {
-      kind: "failed", cause: "support",
-      observation: `The block at ${blockLabel(target)} is the body's only support. Move to supported footing before digging it.`,
-    };
-  }
   /** Aim from the prepared stance, centring only when no target face is visible. */
-  async #aimBreak(position: BlockPosition, aim: BreakAim, signal: AbortSignal): Promise<EffectFailure | null> {
-    if ((aim.belowFeet || aim.aboveHead) && await this.#aimVertical(aim.belowFeet ? -Math.PI / 2 : Math.PI / 2, aim.yaw)) return null;
+  async #aimBreak(position: BlockPosition, aim: BreakAim, signal: AbortSignal, capture?: (point: Position3 | null) => void): Promise<EffectFailure | null> {
+    if ((aim.belowFeet || aim.aboveHead) && await this.#aimVertical(aim.belowFeet ? -Math.PI / 2 : Math.PI / 2, aim.yaw)) {
+      capture?.(null);
+      return null;
+    }
     let visible = this.bot.visibleDigAim(position);
     // Reach and sight were planned from the stance centre; a corner can hide the face (2026-11-15).
     if (visible === null && !aim.aboveHead && await this.centerOnCell(aim.feet, signal)) visible = this.bot.visibleDigAim(position);
@@ -704,7 +685,9 @@ export class MineflayerBot implements NavigationBot {
         observation: `No face of the block at ${blockLabel(position)} is in view from ${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}.`,
       };
     }
-    await this.bot.lookAt(new Vec3(visible.x, visible.y, visible.z), true);
+    const point = new Vec3(visible.x, visible.y, visible.z);
+    capture?.(point);
+    await this.bot.lookAt(point, true);
     return null;
   }
   /** Admit each physical swing only after aiming, using the body and world as they are now. */
@@ -716,17 +699,20 @@ export class MineflayerBot implements NavigationBot {
     this.selectedTool()?.(operation.toolType);
     // Centre before aiming: the aim reads the face from where the body ends up. A body that cannot leave the falling
     // column's column is refused here, and the route replans from where it really stands.
-    if (this.#breakFallHazard(operation)) {
+    if (breakFallHazard(this.bot, operation, this.#liveBlocks())) {
       await this.centerOnCell(operation.stance ?? aim.feet, signal);
       signal.throwIfAborted();
-      const remaining = this.#breakFallHazard(operation);
+      const remaining = breakFallHazard(this.bot, operation, this.#liveBlocks());
       if (remaining) return remaining;
     }
-    const failed = await this.#aimBreak(operation.position, aim, signal);
+    let selectedAim: Position3 | null = null;
+    const failed = await this.#aimBreak(operation.position, aim, signal, point => { selectedAim = point; });
     signal.throwIfAborted();
     if (failed) return failed;
-    const refused = this.#breakSupportFailure(operation) ?? this.#breakFallHazard(operation);
+    const refused = breakSupportFailure(this.bot, operation, this.#liveBlocks()) ?? breakFallHazard(this.bot, operation, this.#liveBlocks());
     if (refused) return refused;
+    const admission = operation.admitDig?.(selectedAim);
+    if (admission != null) return { kind: "failed", cause: "stance", observation: admission };
     markIssued();
     await this.bot.dig(target, "ignore");
     return null;

@@ -3,10 +3,33 @@ import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { STANDING_EYE_HEIGHT, visibleBlockAim } from "../../world/block-visibility.js";
 import { emptyHandWithoutToss } from "../../world/inventory-capacity.js";
-import { DIG_REACH } from "../movements/excavation.js";
-import type { BlockPosition, Position3 } from "../world/world.js";
+import { DIG_REACH, fallingColumnBodyHazard } from "../movements/excavation.js";
+import type { PlannedOperation } from "../movements/movement.js";
+import { breakRemovesEdgeSupport } from "../world/body-support.js";
+import { blockLabel, type BlockPosition, type Position3, type WorldView } from "../world/world.js";
+import type { EffectFailureCause } from "../bot.js";
 import type { MineflayerBotSurface } from "./bot.js";
 import { observeMineflayerBlock } from "./world.js";
+
+type BreakOperation = Extract<PlannedOperation, { kind: "break" }>;
+type EffectFailure = { readonly kind: "failed"; readonly observation: string; readonly cause?: EffectFailureCause };
+
+/** Refuse a swing whose falling column would land in a cell the live body occupies. */
+export function breakFallHazard(bot: Pick<MineflayerBotSurface, "entity">, operation: BreakOperation, read: WorldView["blockAt"]): EffectFailure | null {
+  const hazard = fallingColumnBodyHazard(read, bot.entity.position, operation.position);
+  return hazard === null ? null : { kind: "failed", cause: "support", observation: `${hazard} Stand clear of that column before digging.` };
+}
+
+/** Refuse a swing that would remove the live body's only retained footing. */
+export function breakSupportFailure(bot: Pick<MineflayerBotSurface, "entity">, operation: BreakOperation, read: WorldView["blockAt"]): EffectFailure | null {
+  const { position, isInWater, onGround } = bot.entity;
+  const target = operation.position;
+  if (!breakRemovesEdgeSupport(position, isInWater && !onGround, target, read, operation.retainSupport)) return null;
+  return {
+    kind: "failed", cause: "support",
+    observation: `The block at ${blockLabel(target)} is the body's only support. Move to supported footing before digging it.`,
+  };
+}
 
 /** The stance and vertical aim chosen before a break's preparation begins. */
 export interface BreakAim {
