@@ -7,6 +7,7 @@ import {
   type HuntRequest,
   type HuntResult,
 } from "../../navigation/processes/hunting/hunt-process.js";
+import { WaterPursuitAllowance } from "../../navigation/processes/hunting/water-pursuit.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import type { ObserveRequest } from "../../session/request.js";
 import {
@@ -14,8 +15,10 @@ import {
   type CombatController,
   type CombatOutcome,
   type CombatStyle,
+  type CombatPursuitControl,
 } from "../../survival/index.js";
 import { Budgets } from "../../survival/state/budgets.js";
+import { DEFAULT_COMBAT_POLICY } from "../../survival/policy/combat/contract.js";
 import { monotonicNow, waitForSignal, type Position3 } from "../../utils/index.js";
 import { createDiscardedItems, type DiscardedItems } from "../../world/discarded-items.js";
 import { hasInventorySpaceFor } from "../../world/inventory-capacity.js";
@@ -90,20 +93,18 @@ export interface HuntDrop {
 export type HuntPursuit = Omit<HuntRequest, "route" | "movements">;
 
 export interface HuntMobDependencies extends HuntAdmissionDependencies {
+  readonly combatPolicy: () => ReturnType<HuntAdmissionDependencies["combatPolicy"]> & { readonly quarry_wait_ticks?: number };
   readonly declareQuarry: (signal: AbortSignal, species: string) => void;
   readonly createCamp: (waitMs: number) => SpawnerCamp;
   readonly finish: (signal: AbortSignal) => ReturnType<CombatController["finish"]>;
-  /**
-   * Target selection and the walk to the chosen mob, bound to the runtime's
-   * navigation. The hunt owns which mobs count and what happens in contact
-   * range; getting there is the navigation process's job.
-   */
+  /** Navigation owns the approach; the collection owns quarry eligibility and contact work. */
   readonly pursue: (pursuit: HuntPursuit) => Promise<HuntResult>;
   /** `satisfied`: the hunt's own quantity, read by the engagement at each of its decisions. */
   readonly engageTarget: (
     target: Entity,
     context: ActionContext,
     satisfied?: () => boolean,
+    pursuit?: CombatPursuitControl,
   ) => Promise<TargetEngagement>;
   readonly collectDropAfterDeath: (
     observation: HuntDropObservation,
@@ -165,7 +166,7 @@ export function huntMobDependencies(
         remove();
       }
     },
-    engageTarget: (target, context, satisfied) => engageTarget(bot, combat, target, context, satisfied),
+    engageTarget: (target, context, satisfied, pursuit) => engageTarget(bot, combat, target, context, satisfied, pursuit),
     collectDropAfterDeath: (observation, context) =>
       collectDropAfterDeath(bot, navigation, combat, observation, context, discarded),
     sweepDropsAfterDeath: (observation, context) =>
@@ -178,22 +179,14 @@ function positionOf(entity: Entity): Position3 {
   return { x: entity.position.x, y: entity.position.y, z: entity.position.z };
 }
 
-/**
- * Fight one selected entity through the combat controller, noting where it died.
- *
- * The controller owns the mechanics - its thirty-two block detour approach, the
- * shield toward a volley, the species tactics - so a hunted blaze is fought the
- * way the reflex would fight it. It is handed a target already in contact
- * range, because the walk there belongs to the pursuit. The hunt adds only what
- * the controller does not report: where the target was when it died, which is
- * where its drops are.
- */
+/** Combat owns the fight and safe release; collection also records the death position for pickup. */
 export async function engageTarget(
   bot: Bot,
   combat: CombatController,
   target: Entity,
   context: ActionContext,
   satisfied?: () => boolean,
+  pursuit?: CombatPursuitControl,
 ): Promise<TargetEngagement> {
   let deathPosition: Position3 | null = null;
   const onDeath = (entity: Entity) => {
@@ -203,7 +196,7 @@ export async function engageTarget(
   try {
     const signal = context.signal ?? new AbortController().signal;
     const targetId = target.id;
-    const outcome = await combat.engage(targetId, signal, "pursue", satisfied && { satisfied });
+    const outcome = await combat.engage(targetId, signal, "pursue", satisfied || pursuit ? { satisfied, pursuit } : undefined);
     return { outcome, deathPosition: outcome.kind === "died" ? (deathPosition ?? positionOf(target)) : null };
   } finally {
     bot.removeListener("entityDead", onDeath);
@@ -500,16 +493,17 @@ interface HuntEngagement {
   readonly observation: HuntObservation;
   readonly dependencies: HuntMobDependencies;
   readonly context: ActionContext;
+  readonly waterPursuit: WaterPursuitAllowance;
 }
 
-/**
- * The hunt's physical step, from inside contact range: fight one target,
- * attribute its drop, and sweep up the rest.
- *
- * Every way this can end without a kill is a stop the model must be able to
- * read, so each returns the outcome text itself rather than a code the caller
- * has to translate back.
- */
+/** Charge only the joined physical fight; all following drop work remains paused. */
+async function fightQuarry(fight: HuntEngagement, target: Entity): Promise<TargetEngagement> {
+  using pursuit = fight.waterPursuit.start(target.id, "fight");
+  return await fight.dependencies.engageTarget(target, fight.context,
+    () => quantityCarried(fight.bot, fight.drop, fight.observation), pursuit);
+}
+
+/** Fight in contact range, attribute the drop and sweep; preserve combat's own stop wording. */
 async function fightAndCollect(fight: HuntEngagement, targetId: number): Promise<EngagementOutcome> {
   const { bot, request, drop, observation, dependencies, context } = fight;
   const target = bot.entities[targetId];
@@ -518,9 +512,7 @@ async function fightAndCollect(fight: HuntEngagement, targetId: number): Promise
   const dropEntityBaseline = snapshotEntityIds(bot);
   const dropInventoryBefore = observation.inventoryAfter;
   // The engagement reads the hunt's own quantity at its decisions: a count met by another kill ends it at the next one.
-  const { outcome, deathPosition } = await dependencies.engageTarget(target, context, () =>
-    quantityCarried(bot, drop, observation),
-  );
+  const { outcome, deathPosition } = await fightQuarry(fight, target);
   observation.attacks += outcome.attacks;
   observation.projectileGuards += outcome.projectileGuards;
   for (const style of outcome.stylesUsed) observation.combatStyles.add(style);
@@ -578,13 +570,7 @@ async function fightAndCollect(fight: HuntEngagement, targetId: number): Promise
   return { kind: "defeated" };
 }
 
-/**
- * Hunt one species until the requested drop is in the inventory.
- *
- * The pursuit owns which mob is next and the walk to it; this owns everything
- * about items and the fight, and reads top to bottom as parse, gather, pursue,
- * settle.
- */
+/** Collect the requested species' drops under one logical request lifetime. */
 export async function huntMob(
   bot: Bot,
   request: HuntMobRequest,
@@ -628,66 +614,98 @@ function startHuntObservation(
   };
 }
 
-function beginHuntMob(
-  bot: Bot,
-  request: HuntMobRequest,
-  dependencies: HuntMobDependencies,
-  lifetime: AbortSignal,
-  observe: ObserveRequest = () => {},
-  budgets = new Budgets(),
-) {
-  const mob = bot.registry.entitiesByName[request.mobName];
-  const drop = bot.registry.itemsByName[request.dropName];
-  const inventoryBefore = drop ? bot.inventory.count(drop.id, null) : 0;
-  const camp = request.campSpawner ? dependencies.createCamp(request.observeForMs) : null;
-  const observation = startHuntObservation(bot, request, lifetime, inventoryBefore, mob?.id);
-  // Retain a terminal collection reason while a reflex interrupts its handoff.
-  // Resumption finishes making the body safe; it does not restart the failed hunt.
-  let phase: { kind: "collecting" | "observing" } | { kind: "finishing"; result: HuntAttemptResult } = {
-    kind: "collecting",
-  };
-  // The window (game time, kept across a reflex): its `start.at` shows in the checkpoint, its deadline ends the wait.
-  let quarryWindow: ObservationWindow | null = null;
-  let handedOff = false;
-  const quarryController = new AbortController();
-  const quarryLifetime = AbortSignal.any([lifetime, quarryController.signal]);
-  let quarryDeclared = false;
-  observeHuntProgress(bot, request, observation, observe,
-    () => ({ phase: phase.kind, window: quarryWindow, camp, handedOff }));
+type HuntPhase = { kind: "collecting" | "observing" } | { kind: "finishing"; result: HuntAttemptResult };
 
-  const run = async (context: ActionContext): Promise<HuntAttemptResult> => {
+/** Retain collection evidence, water work and finishing across physical run interruptions. */
+class HuntCollection {
+  private readonly mob;
+  private readonly drop;
+  private readonly inventoryBefore;
+  private readonly waterPursuit;
+  private readonly camp;
+  private readonly observation;
+  private phase: HuntPhase = { kind: "collecting" };
+  private quarryWindow: ObservationWindow | null = null;
+  private handedOff = false;
+  private readonly quarryController = new AbortController();
+  private readonly quarryLifetime;
+  private quarryDeclared = false;
+
+  constructor(
+    private readonly bot: Bot,
+    private readonly request: HuntMobRequest,
+    private readonly dependencies: HuntMobDependencies,
+    private readonly lifetime: AbortSignal,
+    observe: ObserveRequest,
+    private readonly budgets: Budgets,
+  ) {
+    this.mob = bot.registry.entitiesByName[request.mobName];
+    this.drop = bot.registry.itemsByName[request.dropName];
+    this.inventoryBefore = this.drop ? bot.inventory.count(this.drop.id, null) : 0;
+    this.waterPursuit = new WaterPursuitAllowance(bot, {
+      limit: () => dependencies.combatPolicy().quarry_wait_ticks ?? DEFAULT_COMBAT_POLICY.quarry_wait_ticks,
+      requestedGain: () => this.drop ? bot.inventory.count(this.drop.id, null) - this.inventoryBefore : 0,
+      signal: lifetime,
+    });
+    this.camp = request.campSpawner ? dependencies.createCamp(request.observeForMs) : null;
+    this.observation = startHuntObservation(bot, request, lifetime, this.inventoryBefore, this.mob?.id);
+    this.quarryLifetime = AbortSignal.any([lifetime, this.quarryController.signal]);
+    observeHuntProgress(bot, request, this.observation, observe, () => ({
+      phase: this.phase.kind, window: this.quarryWindow, camp: this.camp, handedOff: this.handedOff,
+    }));
+  }
+
+  /** Resume collecting or the retained terminal handoff, never a finished pursuit. */
+  async run(context: ActionContext): Promise<HuntMobResult> {
+    try {
+      while (this.phase.kind !== "finishing") {
+        this.phase = { kind: "collecting" };
+        if (this.available()) this.camp?.hunting();
+        const result = await this.collect(context);
+        context.signal?.throwIfAborted();
+        const settled = await this.observeQuarry(result, context);
+        if (settled) this.phase = { kind: "finishing", result: settled };
+      }
+      return await this.finish(this.phase.result, context);
+    } catch (cause) {
+      if (!context.signal?.aborted) throw cause;
+      return this.interrupted(context.signal);
+    } finally {
+      this.waterPursuit.pause();
+    }
+  }
+
+  private available = () =>
+    Object.values(this.bot.entities).some(entity => entity.isValid && entity.entityType === this.mob?.id) ||
+    (this.drop !== undefined && settleInventory(this.bot, { name: this.request.dropName, id: this.drop.id }, this.observation));
+
+  /** One physical collection run shares the request's original inventory and water allowance. */
+  private async collect(context: ActionContext): Promise<HuntAttemptResult> {
+    const { bot, request, dependencies, mob, drop, observation, waterPursuit } = this;
     context.signal?.throwIfAborted();
-
     if (!mob) return stoppedResult(huntMobOutcomes.unknownMob(request.mobName), observation, "invalid_request");
-    // "wool" is a family: the ids carry a colour (white_wool ...), named back so the caller can pick one.
     if (!drop) return stoppedResult(huntMobOutcomes.unknownDrop(request.dropName, similarItemNames(bot, request.dropName), mobNotItemAnswer(request.dropName, bot.registry.entitiesByName, bot.version)), observation, "invalid_request");
     const quarry: HuntDrop = { name: request.dropName, id: drop.id };
     const settled = () => settleInventory(bot, quarry, observation);
-    // A quantity the caller already carries (a resumed run, a camp wait) ends the hunt before any admission refusal.
     if (settled()) return { status: "succeeded", hunt: huntEvidence(observation), termination: "quantity_collected" };
     const refusalRecord: { current: HuntRefusal | null } = { current: null };
-    const checks = huntAdmissionChecks(bot, request, dependencies, () => huntEvidence(observation).gained, (refusal) => {
+    const checks = huntAdmissionChecks(bot, request, dependencies, () => huntEvidence(observation).gained, refusal => {
       refusalRecord.current = refusal;
-      if (refusal) quarryController.abort();
+      if (refusal) this.quarryController.abort();
     });
     const admission = checks.admit();
     if (admission) return stoppedResult(admission.reason, observation, admission.termination);
-    if (!quarryDeclared) { dependencies.declareQuarry(quarryLifetime, request.mobName); quarryDeclared = true; }
-    const missingSpawner = camp?.unavailable();
+    if (!this.quarryDeclared) { dependencies.declareQuarry(this.quarryLifetime, request.mobName); this.quarryDeclared = true; }
+    const missingSpawner = this.camp?.unavailable();
     if (missingSpawner) return stoppedResult(missingSpawner.reason, observation, missingSpawner.termination);
-
-    const dropChance = mobSourcesOf(request.dropName, bot.version).find((source) => source.mob === request.mobName)?.chance ?? null;
-    const fruitlessKills = fruitlessKillLimit(dropChance);
-    const fight: HuntEngagement = { bot, request, drop: quarry, observation, dependencies, context };
-    const inventoryStop = () => huntInventoryRefusal(bot, quarry);
-
+    const fight: HuntEngagement = { bot, request, drop: quarry, observation, dependencies, context, waterPursuit };
     if (!settled()) await dependencies.gatherLoadedDrops(quarry, context);
-    const initialInventoryStop = inventoryStop();
-    if (!settled() && initialInventoryStop) return stoppedResult(initialInventoryStop, observation, "inventory_full");
-
+    const full = huntInventoryRefusal(bot, quarry);
+    if (!settled() && full) return stoppedResult(full, observation, "inventory_full");
     const pursuit = await dependencies.pursue({
-      preflight: (target) => checks.leg(target)?.reason ?? null,
-      matches: (entity) => entity.entityType === mob.id && entity.isValid,
+      waterPursuit,
+      preflight: target => checks.leg(target)?.reason ?? null,
+      matches: entity => entity.entityType === mob.id && entity.isValid,
       compareTargets: (left, right) => compareCollectionTargets(bot, left, right),
       isSatisfied: settled,
       contactRange: HOSTILE_CONTACT_RANGE,
@@ -696,35 +714,10 @@ function beginHuntMob(
         targetTier: (target: Bot["entities"][number]) => collectionTargetSafetyTier(bot, target),
       }),
       ...(context.signal && { signal: context.signal }),
-      onTargetChanged: ({ previous, selected, reason }) => {
-        const from = observation.selectedTargetId;
-        if (from !== null && from !== selected.id)
-          observation.targetChanges.push({
-            fromTargetId: from,
-            toTargetId: selected.id,
-            position: selected.position,
-            distance: Number(selected.distance.toFixed(1)),
-            reason: previous ? reason : "The hunt resumed after interruption and selected from current observations.",
-          });
-        observation.selectedTargetId = selected.id;
-      },
-      engage: async (targetId) => {
-        if (!settled()) await dependencies.gatherLoadedDrops(quarry, context);
-        if (settled()) return { kind: "defeated" };
-        const refusal = bot.entities[targetId] ? checks.leg(bot.entities[targetId]!) : null;
-        if (refusal) return { kind: "stopped", reason: refusal.reason };
-        if (observation.targetDeathsObserved >= fruitlessKills && observation.inventoryAfter <= inventoryBefore) {
-          observation.stopReason = "drop_not_given";
-          return { kind: "stopped", reason: huntMobOutcomes.dropNotGiven(request.mobName, request.dropName, observation.targetDeathsObserved, dropChance) };
-        }
-        const full = inventoryStop();
-        if (full) observation.stopReason = "inventory_full";
-        return full ? { kind: "stopped", reason: full } : fightAndCollect(fight, targetId);
-      },
+      onTargetChanged: change => this.recordTargetChange(change),
+      engage: targetId => this.engage(fight, checks, targetId),
     });
-
     if (pursuit.status === "no_targets" && !settled()) await dependencies.gatherLoadedDrops(quarry, context);
-
     const met = settled();
     const evidence = huntEvidence(observation);
     if (met) return { status: "succeeded", hunt: evidence, termination: "quantity_collected" };
@@ -733,94 +726,101 @@ function beginHuntMob(
     if (pursuit.status === "unreachable") observation.stopReason = "targets_unreachable";
     if (pursuit.status === "capability_blocked") observation.stopReason = "capability_blocked";
     return stoppedResult(pursuitStop(request, pursuit, evidence.gained), observation);
-  };
+  }
 
-  return async (context: ActionContext): Promise<HuntMobResult> => {
-    try {
-      const available = () =>
-        Object.values(bot.entities).some((entity) => entity.isValid && entity.entityType === mob?.id) ||
-        (drop !== undefined && settleInventory(bot, { name: request.dropName, id: drop.id }, observation));
-      while (phase.kind !== "finishing") {
-        phase = { kind: "collecting" };
-        if (available()) camp?.hunting();
-        const result = await run(context);
-        context.signal?.throwIfAborted();
-        if (result.termination === "no_loaded_targets" && camp) {
-          phase = { kind: "observing" };
-          const failure = await camp.waitForQuarry(available, context.signal ?? lifetime);
-          if (!failure) continue;
-          phase = { kind: "finishing", result: stoppedResult(failure.reason, observation, failure.termination) };
-          break;
-        }
-        if (result.termination === "no_loaded_targets" && request.observeForMs > 0) {
-          const window = (quarryWindow ??= observationWindow(bot, request.observeForMs));
-          phase = { kind: "observing" };
-          // Evidence only: the window's game-time deadline decides (D32), as the evade's clock does.
-          using _budget = budgets.attempt({
-            name: "quarry_observation",
-            scope: `request:${request.mobName}:${window.start.at}`,
-            unit: "ticks",
-            limit: window.ticks,
-            measure: () => window.elapsedTicks(monotonicNow()) ?? 0,
-            startedAt: 0,
-            wall: { limitMs: window.wallMs, measure: monotonicNow, startedAt: window.start.began },
-            exhaustion:
-              "Return partial inventory and observation_exhausted after a final observation and safe handoff.",
-          });
-          // The original window includes time spent suspended or fighting: a resume reads its end before any wait.
-          await waitInObservationWindow(bot, window, available, context.signal);
-          if (available()) continue;
-          phase = {
-            kind: "finishing",
-            result: stoppedResult(
-              "[HUNT_OBSERVATION_EXHAUSTED] No loaded quarry or requested inventory gain was observed before the requested observation window ended.",
-              observation,
-              "observation_exhausted",
-            ),
-          };
-          break;
-        }
-        phase = { kind: "finishing", result };
-      }
-      const result = phase.result;
-      handedOff = false;
-      const handoff = await dependencies.finish(context.signal ?? lifetime);
-      const quantityStillCarried = drop && settleInventory(bot, { name: request.dropName, id: drop.id }, observation);
-      handedOff = handoff.kind === "safe" && Boolean(quantityStillCarried);
-      const settledResult: HuntAttemptResult =
-        result.status === "succeeded" && !quantityStillCarried
-          ? stoppedResult(
-              "[HUNT_INVENTORY_CHANGED] The requested net inventory gain is no longer carried after protection.",
-              observation,
-              "inventory_changed",
-            )
-          : { ...result, hunt: huntEvidence(observation) };
-      if (handoff.kind === "unsafe")
-        return {
-          ...settledResult,
-          handoff,
-          status: settledResult.hunt.gained > 0 ? "partial" : "failed",
-          error: `${settledResult.status === "succeeded" ? "Requested items collected." : settledResult.error} [HUNT_UNSAFE_HANDOFF] ${handoff.reason}`,
-        };
-      return { ...settledResult, handoff };
-    } catch (cause) {
-      if (!context.signal?.aborted) throw cause;
-      // The session still decides whether this interrupted attempt resumes.
-      // If it ends here, keep the hunt's evidence instead of losing sightings
-      // behind an evidence-free runtime cancellation.
-      if (drop) settleInventory(bot, { name: request.dropName, id: drop.id }, observation);
-      const reason: unknown = context.signal.reason;
-      const interruption = reason instanceof Error ? reason.message : String(reason);
-      const message =
-        phase.kind === "finishing" && phase.result.status !== "succeeded"
-          ? `${phase.result.error} [HUNT_HANDOFF_INTERRUPTED] ${interruption}`
-          : interruption;
-      return {
-        ...stoppedResult(message, observation, phase.kind === "finishing" ? phase.result.termination : "interrupted"),
-        handoff: { kind: "interrupted", reason: message },
-      };
+  private recordTargetChange({ previous, selected, reason }: Parameters<NonNullable<HuntRequest["onTargetChanged"]>>[0]): void {
+    const observation = this.observation;
+    const from = observation.selectedTargetId;
+    if (from !== null && from !== selected.id) observation.targetChanges.push({
+      fromTargetId: from, toTargetId: selected.id, position: selected.position,
+      distance: Number(selected.distance.toFixed(1)),
+      reason: previous ? reason : "The hunt resumed after interruption and selected from current observations.",
+    });
+    observation.selectedTargetId = selected.id;
+  }
+
+  /** Admission and quantity checks precede any physical fight or pickup. */
+  private async engage(fight: HuntEngagement, checks: ReturnType<typeof huntAdmissionChecks>, targetId: number): Promise<EngagementOutcome> {
+    const { bot, request, dependencies, observation, drop, context } = fight;
+    const settled = () => settleInventory(bot, drop, observation);
+    if (!settled()) await dependencies.gatherLoadedDrops(drop, context);
+    if (settled()) return { kind: "defeated" };
+    const refusal = bot.entities[targetId] ? checks.leg(bot.entities[targetId]!) : null;
+    if (refusal) return { kind: "stopped", reason: refusal.reason };
+    const chance = mobSourcesOf(request.dropName, bot.version).find(source => source.mob === request.mobName)?.chance ?? null;
+    if (observation.targetDeathsObserved >= fruitlessKillLimit(chance) && observation.inventoryAfter <= this.inventoryBefore) {
+      observation.stopReason = "drop_not_given";
+      return { kind: "stopped", reason: huntMobOutcomes.dropNotGiven(request.mobName, request.dropName, observation.targetDeathsObserved, chance) };
     }
-  };
+    const full = huntInventoryRefusal(bot, drop);
+    if (full) observation.stopReason = "inventory_full";
+    return full ? { kind: "stopped", reason: full } : fightAndCollect(fight, targetId);
+  }
+
+  /** Observation keeps its original deadline across interruptions, with water charging paused. */
+  private async observeQuarry(result: HuntAttemptResult, context: ActionContext): Promise<HuntAttemptResult | null> {
+    const { bot, request, observation, camp, budgets } = this;
+    if (result.termination !== "no_loaded_targets") return result;
+    this.phase = { kind: "observing" };
+    if (camp) {
+      const failure = await camp.waitForQuarry(this.available, context.signal ?? this.lifetime);
+      return failure ? stoppedResult(failure.reason, observation, failure.termination) : null;
+    }
+    if (request.observeForMs <= 0) return result;
+    const window = (this.quarryWindow ??= observationWindow(bot, request.observeForMs));
+    using _budget = budgets.attempt({
+      name: "quarry_observation",
+      scope: `request:${request.mobName}:${window.start.at}`,
+      unit: "ticks",
+      limit: window.ticks,
+      measure: () => window.elapsedTicks(monotonicNow()) ?? 0,
+      startedAt: 0,
+      wall: { limitMs: window.wallMs, measure: monotonicNow, startedAt: window.start.began },
+      exhaustion: "Return partial inventory and observation_exhausted after a final observation and safe handoff.",
+    });
+    await waitInObservationWindow(bot, window, this.available, context.signal);
+    return this.available() ? null : stoppedResult(
+      "[HUNT_OBSERVATION_EXHAUSTED] No loaded quarry or requested inventory gain was observed before the requested observation window ended.",
+      observation, "observation_exhausted",
+    );
+  }
+
+  private async finish(result: HuntAttemptResult, context: ActionContext): Promise<HuntMobResult> {
+    const { bot, drop, observation, request } = this;
+    this.handedOff = false;
+    this.waterPursuit.pause();
+    const handoff = await this.dependencies.finish(context.signal ?? this.lifetime);
+    const quantityStillCarried = drop && settleInventory(bot, { name: request.dropName, id: drop.id }, observation);
+    this.handedOff = handoff.kind === "safe" && Boolean(quantityStillCarried);
+    const settled: HuntAttemptResult = result.status === "succeeded" && !quantityStillCarried
+      ? stoppedResult("[HUNT_INVENTORY_CHANGED] The requested net inventory gain is no longer carried after protection.", observation, "inventory_changed")
+      : { ...result, hunt: huntEvidence(observation) };
+    if (handoff.kind === "unsafe") return {
+      ...settled, handoff,
+      status: settled.hunt.gained > 0 ? "partial" : "failed",
+      error: `${settled.status === "succeeded" ? "Requested items collected." : settled.error} [HUNT_UNSAFE_HANDOFF] ${handoff.reason}`,
+    };
+    return { ...settled, handoff };
+  }
+
+  private interrupted(signal: AbortSignal): HuntMobResult {
+    if (this.drop) settleInventory(this.bot, { name: this.request.dropName, id: this.drop.id }, this.observation);
+    const reason: unknown = signal.reason;
+    const interruption = reason instanceof Error ? reason.message : String(reason);
+    const phase = this.phase;
+    const message = phase.kind === "finishing" && phase.result.status !== "succeeded"
+      ? `${phase.result.error} [HUNT_HANDOFF_INTERRUPTED] ${interruption}` : interruption;
+    return {
+      ...stoppedResult(message, this.observation, phase.kind === "finishing" ? phase.result.termination : "interrupted"),
+      handoff: { kind: "interrupted", reason: message },
+    };
+  }
+}
+
+function beginHuntMob(bot: Bot, request: HuntMobRequest, dependencies: HuntMobDependencies, lifetime: AbortSignal,
+  observe: ObserveRequest = () => {}, budgets = new Budgets()) {
+  const collection = new HuntCollection(bot, request, dependencies, lifetime, observe, budgets);
+  return (context: ActionContext) => collection.run(context);
 }
 
 /** Loaded quarry beyond this many are counted, not listed; the nearest are the ones worth walking to. */
