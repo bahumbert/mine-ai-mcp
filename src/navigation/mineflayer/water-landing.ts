@@ -12,6 +12,7 @@ import { bucketItem, EMPTY_BUCKET } from "../../world/buckets.js";
 import { recordLifeSavingPlacement } from "../../world/life-saving-placements.js";
 import { acquireWaterLandingAim } from "../../world/water-landing-aim.js";
 import { raceSignal } from "../../utils/race-signal.js";
+import { settleWaterLanding } from "./water-landing-settlement.js";
 /** Stop waiting for an unavailable server; every continuation rechecks ownership before issuing another effect. */
 function whileOwned<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
@@ -337,7 +338,7 @@ export async function saveWaterLanding(bot: Bot, options: {
     bot._client?.on("entity_velocity", launched);
     tick();
     publish();
-    flight: for (let waited = 0; waited < 200; waited++) {
+    for (let waited = 0; waited < 200; waited++) {
       check();
       if (issueError)
         throw issueError;
@@ -348,29 +349,18 @@ export async function saveWaterLanding(bot: Bot, options: {
         if (source?.name === "water" && Number(source.getProperties().level) === 0 && bot.heldItem?.name === "bucket" && waterCount() === fullBefore - 1)
           evidence.phase = "poured";
         if (evidence.phase === "poured" && bot.entity.onGround && bot.entity.position.y <= cell.y + 0.05 && Reflect.get(bot.entity, "isInWater")) {
-          const landingEpoch = recoveryEpoch;
-          evidence.phase = "landed";
-          publish();
-          ordinaryScoop = new AbortController();
-          let scoop: "issued" | "replaced" | "missing";
-          try {
-            scoop = await scoopAfterLanding(bot, cell, { signal, aim: ordinaryScoop, check, current: () => landingEpoch === recoveryEpoch });
-          } finally { ordinaryScoop = null; }
-          if (scoop === "replaced") continue;
-          if (scoop === "missing") return fail("No empty bucket remained for recovery.");
-          for (let recovery = 0; recovery < 40; recovery++) {
-            await waitForPhysicsTicks(bot, 1, signal);
-            check();
-            if (landingEpoch !== recoveryEpoch) continue flight;
-            const after = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
-            if (waterCount() === fullBefore && after && !(after.name === "water" && Number(after.getProperties().level) === 0)) {
-              evidence.waterRecovered = true;
-              evidence.phase = "recovered";
-              publish();
-              return { ...evidence };
-            }
-          }
-          return fail("The source removal and filled bucket were not both observed.");
+          const result = await settleWaterLanding({
+            bot, cell, signal, epoch: recoveryEpoch, current: epoch => epoch === recoveryEpoch,
+            check, evidence, publish, waterCount, fullBefore, fail,
+            scoop: async current => {
+              ordinaryScoop = new AbortController();
+              try {
+                return await scoopAfterLanding(bot, cell, { signal, aim: ordinaryScoop, check, current });
+              } finally { ordinaryScoop = null; }
+            },
+          });
+          if (result === "replaced") continue;
+          return result;
         }
       }
       if (bot.entity.onGround && evidence.impactTick !== null && tickNumber - evidence.impactTick >= 4)
