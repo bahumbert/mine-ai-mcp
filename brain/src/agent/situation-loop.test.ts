@@ -614,7 +614,7 @@ test("a respawn detaches a held night decision before raising its decision", asy
   } finally { await h.stop(); }
 });
 
-test("later respawn call after recovery expiry removes go back and refreshes age", async () => {
+test("later respawn call past five wall minutes keeps go back (no wall cut, spec D5) and refreshes age", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const h = setup(clock);
@@ -630,8 +630,8 @@ test("later respawn call after recovery expiry removes go back and refreshes age
     h.runtime.snapshot = { ...h.runtime.snapshot, lastDeath: { ...h.runtime.snapshot.lastDeath!, minutesAgo: 6 } };
     await reaches(clock, () => h.action.requests.length >= 2);
     const later = h.action.requests[1]?.at(-1)?.content ?? "";
-    assert.doesNotMatch(later, /go back for your things/u);
-    assert.match(later, /pick_up no longer takes them \(over 5 min\)/u);
+    assert.match(later, /go back for your things: \{"skill":"recover_items"\}/u);
+    assert.doesNotMatch(later, /no longer takes them/u);
     assert.match(later, /last death 6 min ago/u);
   } finally { await h.stop(); }
 });
