@@ -125,7 +125,12 @@ test("requires a harvestable route block and disables scaffolding when requested
   assert.deepEqual(
     policy.evaluateBreak(observation(bot.registry.blocksByName.stone.defaultState), { x: 2, y: 64, z: 0 }, world)
       .decision,
-    { kind: "prohibited", reason: "no carried tool can harvest this block" },
+    {
+      kind: "prohibited",
+      reason: "no carried tool can harvest this block",
+      cause: "unharvestable",
+      blockType: bot.registry.blocksByName.stone.id,
+    },
   );
 });
 

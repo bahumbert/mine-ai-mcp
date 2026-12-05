@@ -22,6 +22,7 @@ import {
   type NavigationArrivalResult,
   type NavigationCalculationFailureEvent,
   type NavigationCalculationFailureResult,
+  type NavigationSearchSettled,
 } from "./orchestration/process-events.js";
 import type { SearchLimits } from "./search/search-result.js";
 import type { RouteAdmissionProvider } from "./route-admission.js";
@@ -109,6 +110,10 @@ export interface NavigateOptions {
   readonly stepField?: null;
   /** Told of each block the route placed as scaffold, once the world confirmed it. */
   readonly onPlacement?: (placement: { readonly position: BlockPosition; readonly stateId: number }) => void;
+  /** Told once per terminal calculation of the run's searches (complete, partial or failed). Observation only; omitted, nothing changes. */
+  readonly onSearchSettled?: (search: NavigationSearchSettled) => void;
+  /** Told the cell of each break the server confirmed, once. Observation only; omitted, nothing changes. */
+  readonly onBreakConfirmed?: (cell: BlockPosition) => void;
 }
 
 /** The operation navigation exists to offer: one goal in, one settled route out. */
@@ -160,6 +165,8 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     ...(options.onArrival && { onArrival: options.onArrival }),
     ...(options.onCalculationFailure && { onCalculationFailure: options.onCalculationFailure }),
     ...(options.onPlacement && { onPlacement: options.onPlacement }),
+    ...(options.onSearchSettled && { onSearchSettled: options.onSearchSettled }),
+    ...(options.onBreakConfirmed && { onBreakConfirmed: options.onBreakConfirmed }),
     stepField: options.stepField,
     ...(options.escape && { escape: true }),
     ...(options.hurtingDropRetry !== undefined && { hurtingDropRetry: options.hurtingDropRetry }),

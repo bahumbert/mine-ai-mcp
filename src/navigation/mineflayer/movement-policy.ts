@@ -22,7 +22,7 @@ import { selectHarvestTool, toolSelection } from "./harvest-tool.js";
 export { selectHarvestTool };
 import { DEFAULT_SCAFFOLD_BLOCKS } from "../../survival/policy/contract.js";
 import type { BreakEvaluation, MovementPolicy, OwnRegionEscape, PolicyDecision, ToolSelection } from "../movements/policy.js";
-import { BREAK_OPENS_INTO_LIQUID, BREAK_UNDER_WATER, LAVA_SPREAD_REASON, createMovementPolicy, type ScaffoldSelection } from "../movements/policy.js";
+import { BREAK_OPENS_INTO_LIQUID, BREAK_UNDER_WATER, LAVA_SPREAD_REASON, createMovementPolicy, unharvestableRefusal, type ScaffoldSelection } from "../movements/policy.js";
 import { MAXIMUM_BUCKET_DROP, TRAIT_DAMAGING, TRAIT_LAVA } from "../world/block-geometry.js";
 export { MAXIMUM_BUCKET_DROP } from "../world/block-geometry.js";
 import { feetAtSea, isDeepOpenWater, waterAtOf, type WaterAt } from "../world/deep-water.js";
@@ -426,7 +426,6 @@ export function createMineflayerMovementPolicy(
   });
   const unloaded = unavailable("movement policy cannot break an unloaded block");
   const prohibited = unavailable("movement policy prohibits breaking this block");
-  const unharvestable = unavailable("no carried tool can harvest this block");
   const terrainBreak: PolicyDecision = {
     kind: "penalized",
     reason: "prefer a route that preserves terrain",
@@ -456,7 +455,7 @@ export function createMineflayerMovementPolicy(
     ) {
       return breakByState.remember(observation, prohibited);
     }
-    if (options.requireHarvestTool && !plan.harvestable) return breakByState.remember(observation, unharvestable);
+    if (options.requireHarvestTool && !plan.harvestable) return breakByState.remember(observation, unharvestableRefusal(plan.blockType));
     // A web is no terrain to preserve: breaking it is the only way through, priced by the best carried tool's time.
     if (observation.traits.entangling) return breakByState.remember(observation, { decision: ALLOWED_STEP, tool: plan.tool });
     return breakByState.remember(observation, { decision: terrainBreak, tool: plan.tool });
@@ -537,7 +536,7 @@ export function createMineflayerMovementPolicy(
       if (refusedAtCell(observation, position)) return prohibited;
       const refused = regionRefusal(position.x, position.y, position.z) ?? sealedPitRefusal(bot, position.x, position.y, position.z);
       if (refused !== null) return { decision: refused, tool: verdict.tool };
-      if (verdict === unharvestable) return verdict;
+      if (verdict.decision.kind === "prohibited" && verdict.decision.cause === "unharvestable") return verdict;
       if (liquidAt(world, position.x, position.y + 1, position.z) !== null) return { decision: UNDER_WATER, tool: verdict.tool };
       // Last, and with the tool it would have used: a caller that owns the
       // target break needs to know this refusal is the flood rule rather than

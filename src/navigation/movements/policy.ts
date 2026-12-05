@@ -33,10 +33,24 @@ export interface DigTimeEstimator {
 /** The refusal of a step into a cell lava is about to flow into; an escape leg prices it (`relaxedForEscape`). */
 export const LAVA_SPREAD_REASON = "lava beside or above this cell can flow into it";
 
+/**
+ * The typed cause of a prohibition. `unharvestable` names the registry block a carried tool cannot harvest
+ * (`blockType`), so a census reads the identity, never the prose.
+ */
+export type PolicyCause = "opens_into_liquid" | "unharvestable";
+
 export type PolicyDecision =
   | { readonly kind: "allowed" }
-  | { readonly kind: "prohibited"; readonly reason: string; readonly cause?: "opens_into_liquid" }
+  | { readonly kind: "prohibited"; readonly reason: string; readonly cause?: PolicyCause; readonly blockType?: number }
   | { readonly kind: "penalized"; readonly reason: string; readonly cost: number };
+
+/** The refusal of a break no carried tool can harvest, named by its registry block so a census counts the identity. */
+export function unharvestableRefusal(blockType: number): BreakEvaluation {
+  return {
+    decision: { kind: "prohibited", reason: "no carried tool can harvest this block", cause: "unharvestable", blockType },
+    tool: { itemType: null, expectedTicks: 20 },
+  };
+}
 
 /**
  * The one prohibition that answers a route break and not a target break.
@@ -56,8 +70,11 @@ export const BREAK_UNDER_WATER = "the block is under water: the bot never mines 
 /** Why a break was refused, in the words the pinned-bot failure text counts them by. */
 export type BreakRefusalCause = "opens_into_liquid" | "under_water" | "protected";
 
-/** The counted cause of a refused break: the flood rule and the under-water rule by their own mark, anything else is a protection. */
-export function breakRefusalCause(decision: { readonly reason: string; readonly cause?: "opens_into_liquid" }): BreakRefusalCause {
+/**
+ * The counted cause of a refused break: the flood rule and the under-water rule by their own mark, anything else is a protection.
+ * An `unharvestable` refusal is counted as a protection too: the start-refusal and pinned-body texts keep their wording.
+ */
+export function breakRefusalCause(decision: { readonly reason: string; readonly cause?: PolicyCause }): BreakRefusalCause {
   if (decision.cause === "opens_into_liquid") return "opens_into_liquid";
   return decision.reason === BREAK_UNDER_WATER ? "under_water" : "protected";
 }

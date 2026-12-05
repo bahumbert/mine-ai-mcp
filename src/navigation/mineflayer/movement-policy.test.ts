@@ -429,6 +429,22 @@ test("only a bot asked for the fallback may scaffold with a block outside the su
   assert.equal(createMovements(withCobble, { scaffoldFallback: true }).scaffold?.itemType, withCobble.registry.itemsByName.cobblestone!.id);
 });
 
+test("a break no carried tool can harvest is refused with a typed cause on both pricing halves, naming its block", () => {
+  const bot = botCarrying();
+  const policy = createMovements(bot, { requireHarvestTool: true });
+  const stone = loadedBlock(bot.registry.blocksByName.stone.defaultState);
+  const stoneId = bot.registry.blocksByName.stone.id;
+  const unharvestable = { kind: "prohibited", cause: "unharvestable", blockType: stoneId, reason: "no carried tool can harvest this block" };
+  assert.deepEqual(policy.priceBreak(stone, 2, 40, 3, world).decision, unharvestable);
+  assert.deepEqual(policy.evaluateBreak(stone, { x: 2, y: 40, z: 3 }, world).decision, unharvestable);
+
+  // With a pickaxe the same block is harvestable: a terrain-priced break, with no refusal cause.
+  const equipped = createMovements(botCarrying({ wooden_pickaxe: 1 }), { requireHarvestTool: true });
+  const priced = equipped.priceBreak(stone, 2, 40, 3, world).decision;
+  assert.equal(priced.kind, "penalized");
+  assert.equal("cause" in priced, false);
+});
+
 test("a cobweb is a block to break at the best carried tool's time, no longer a wall", () => {
   const web = observed(botCarrying(), "cobweb");
   assert.equal(web.traits.entangling, true);

@@ -99,6 +99,21 @@ for (const rate of [20, 10, "stopped"] as const) {
   });
 }
 
+test("the search and confirmed-break observations reach the navigator when the caller gives them, and are absent otherwise", async () => {
+  const searchSettled = () => {};
+  const breakConfirmed = () => {};
+  const given = fakeNavigator(() => ({ kind: "completed", evidence: evidence() }));
+  await runNavigation(given.navigator, { ...request, onSearchSettled: searchSettled, onBreakConfirmed: breakConfirmed });
+  assert.equal(given.requests[0]?.onSearchSettled, searchSettled);
+  assert.equal(given.requests[0]?.onBreakConfirmed, breakConfirmed);
+
+  // Existing callers say nothing of them: the request carries no key at all, so their results are unchanged.
+  const omitted = fakeNavigator(() => ({ kind: "completed", evidence: evidence() }));
+  await runNavigation(omitted.navigator, request);
+  assert.equal("onSearchSettled" in omitted.requests[0]!, false);
+  assert.equal("onBreakConfirmed" in omitted.requests[0]!, false);
+});
+
 test("every way a route may stop is composed into the one signal the engine takes, and only the action's is rethrown", async () => {
   // A stop signal's words survive as the reason.
   const stop = new AbortController();

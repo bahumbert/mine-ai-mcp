@@ -52,7 +52,12 @@ export { bodyDependsOnBlock } from "./world/body-support.js";
 // The navigation transaction.
 export { DEFAULT_CONTINUATION_SEARCH_LIMITS, DEFAULT_SEARCH_LIMITS } from "./navigate.js";
 export type { Navigate, NavigateOptions, NavigationResult } from "./navigate.js";
-export { describeCalculationFailure, type NavigationCalculationFailure } from "./orchestration/process-events.js";
+export {
+  describeCalculationFailure,
+  type NavigationCalculationFailure,
+  type NavigationSearchSettled,
+} from "./orchestration/process-events.js";
+export type { PolicyCause } from "./movements/policy.js";
 export { RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER, RELAXED_FALL_DAMAGE } from "./orchestration/escape-policy.js";
 export { MAXIMUM_WATER_LANDING_FALL } from "./movements/catalogue.js";
 export type { FallRule } from "../world/fall-damage.js";

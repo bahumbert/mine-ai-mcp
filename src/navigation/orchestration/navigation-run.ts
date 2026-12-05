@@ -11,7 +11,7 @@ import { executeWorldEffect } from "../execution/world-effect.js";
 import { pinReleaseTicks } from "../execution/confirmation-deadline.js";
 import { OpenedPassages } from "../execution/opened-passages.js";
 import { RouteExecutor, type StepDecision } from "../execution/route-executor.js";
-import type { PlanningNode, ResolvedGoal } from "../goals/goal.js";
+import type { PlanningNode } from "../goals/goal.js";
 import { priceExcavation } from "../movements/excavation.js";
 
 import {
@@ -59,7 +59,15 @@ import type {
   NavigationStatus,
   SearchReason,
 } from "./outcome.js";
-import type { NavigationCalculationFailure } from "./process-events.js";
+import type { NavigationCalculationFailure, NavigationSearchSettled } from "./process-events.js";
+import {
+  type ActiveGoal,
+  type SearchAnswer,
+  type SearchCalculation,
+  type SearchInterruption,
+  type SearchObservation,
+} from "./search-answers.js";
+import { censusingPolicy, UnharvestableCensus } from "./unharvestable-census.js";
 import { markPhase } from "../../diagnostics/freeze-watch.js";
 import type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
 export type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
@@ -89,7 +97,6 @@ const CHANGE_COUNTER = {
   irrelevant: "irrelevantChanges",
 } as const satisfies Record<MutationClassification, keyof Counters>;
 
-type ActiveGoal = Extract<ResolvedGoal, { kind: "active" }>;
 type PlanningResult =
   | {
       readonly kind: "plan";
@@ -133,32 +140,6 @@ interface PendingContinuation {
 }
 /** What walking a plan reports: the same as planning, minus a plan. */
 type ExecutionResult = Exclude<PlanningResult, { readonly kind: "plan" }>;
-/** A search that calculated a plan or exhausted its options. */
-type SearchCalculation =
-  | { readonly kind: "plan"; readonly plan: RoutePlan; readonly plannedGoal: ActiveGoal; readonly latestGoal: ActiveGoal }
-  | {
-      readonly kind: "calculation_failed";
-      readonly failure: NavigationCalculationFailure;
-      readonly observation: NavigationObservation;
-    };
-type SearchInterruption =
-  | { readonly kind: "stale" }
-  | { readonly kind: "start_changed" }
-  | { readonly kind: "arrived"; readonly node: PlanningNode; readonly observation: NavigationObservation }
-  | { readonly kind: "goal_invalid"; readonly failure: NavigationFailure }
-  | { readonly kind: "planning_stalled"; readonly failure: NavigationFailure }
-  | { readonly kind: "stopped" };
-/** What one search said when it stopped, before the run decides what that means. */
-type SearchAnswer =
-  | (SearchCalculation & { readonly identity: string })
-  | SearchInterruption
-  | { readonly kind: "repeated"; readonly identity: string }
-  | { readonly kind: "refused"; readonly observation: string; readonly goalRevision: string };
-
-type SearchObservation =
-  | Extract<SearchAnswer, { readonly kind: "start_changed" | "goal_invalid" | "arrived" }>
-  | { readonly kind: "continue"; readonly observation: NavigationObservation; readonly latestGoal: ActiveGoal };
-
 /** Ticks to wait for the world to show the ceiling gone once the break has completed. */
 const PIN_RELEASE_TICKS = 40;
 /** Releases one run will attempt before a ceiling that keeps coming back is reported instead. */
@@ -661,8 +642,8 @@ export class NavigationRun {
     const identity = this.#searchIdentity(goal, node, root, field, ahead);
     if (this.#searchIdentities.has(identity)) return { kind: "repeated", identity };
     this.#searchIdentities.add(identity);
-    const { search, searchId } = this.#beginSearch(goal, node, reason, field, ahead, root);
-    const answer = await this.#advanceSearch(search, searchId, goal, node, searchStart, signal, ahead);
+    const started = this.#beginSearch(goal, node, reason, field, ahead, root);
+    const answer = await this.#advanceSearch(started, goal, node, searchStart, signal, ahead);
     if (answer.kind === "plan" || answer.kind === "calculation_failed") return { ...answer, identity };
     if (answer.kind === "stopped" || answer.kind === "start_changed" || answer.kind === "stale")
       this.#searchIdentities.delete(identity);
@@ -676,14 +657,14 @@ export class NavigationRun {
   }
   /** Advance in slices so physics runs and the live goal and position can be checked between slices. */
   async #advanceSearch(
-    search: IncrementalSearch,
-    searchId: string,
+    started: { readonly search: IncrementalSearch; readonly searchId: string; readonly census: UnharvestableCensus },
     goal: ActiveGoal,
     node: PlanningNode,
     searchStart: NavigationObservation,
     signal: AbortSignal,
     ahead: PlanAhead | null,
   ): Promise<SearchCalculation | SearchInterruption> {
+    const { search, searchId, census } = started;
     for (let yieldBeforeSlice = ahead !== null; ; yieldBeforeSlice = true) {
       // The inline prelude already gave physics and cancellation a turn before
       // the first slice. Plan-ahead and later slices still yield here.
@@ -718,6 +699,8 @@ export class NavigationRun {
       const { observation } = judged;
       if (update.kind === "progress") continue;
       if (update.kind === "stale") return { kind: "stale" };
+      // The calculation is terminal now and its classification final: charged once, here, never when a speculative result is consumed.
+      this.#noteSearchSettled(searchId, update.kind === "complete" ? "complete" : update.kind === "segment_ready" ? "partial" : "failed", census);
       if (update.kind === "no_path" || update.kind === "limit") {
         const after = this.#lastMovementFailure ? { after: this.#lastMovementFailure } : {};
         return {
@@ -755,10 +738,11 @@ export class NavigationRun {
     const refusal = this.context.routeAdmission?.()?.refuteEndpoints?.({ start: node.feet, endpoints }, world) ?? null;
     return refusal === null ? judged : { kind: "refused", observation: refusal, goalRevision: judged.latestGoal.revision };
   }
-  /** Allocate and announce the actual search once the run has cleared its prelude. */
+  /** Allocate and announce a search past its prelude. Its id (telemetry and `onSearchSettled`) counts over the whole run, restarts included. */
   #beginSearch(goal: ActiveGoal, node: PlanningNode, reason: SearchReason, field: StepField | null,
     ahead: PlanAhead | null, root: NavigationObservation) {
     const searchId = `${this.context.runId}:search:${++this.#counters.searches}`;
+    const census = new UnharvestableCensus();
     if (reason === "segment_continuation" || reason === "arrival_continuation" || reason === "alternate_arrival")
       this.#counters.continuations += 1;
     else if (reason !== "initial") this.#counters.replans += 1;
@@ -773,7 +757,7 @@ export class NavigationRun {
       context: {
         world: this.context.world,
         catalogue: this.context.catalogue,
-        policy: this.#policy,
+        policy: censusingPolicy(this.#policy, census),
         player: root.player,
         protectedFeet: this.#visitedFeet,
         stepField: field,
@@ -782,7 +766,15 @@ export class NavigationRun {
       limits: ahead ? (this.request.continuationSearchLimits ?? this.request.searchLimits) : this.request.searchLimits,
     });
     this.status({ kind: "planning", runId: this.context.runId, goalRevision: goal.revision, searchId });
-    return { search, searchId };
+    return { search, searchId, census };
+  }
+  /** Tell the caller a search's terminal calculation, once. Synchronous: no wait, and nothing it returns is read. */
+  #noteSearchSettled(searchId: string, kind: NavigationSearchSettled["kind"], census: UnharvestableCensus): void {
+    this.request.onSearchSettled?.({ searchId, kind, unharvestable: census.counts() });
+  }
+  /** Tell the caller a break the server confirmed, once. Every confirmed break goes through here: route steps and the pinned body's ceiling. */
+  #noteBreakConfirmed(cell: BlockPosition): void {
+    this.request.onBreakConfirmed?.({ x: cell.x, y: cell.y, z: cell.z });
   }
   /**
    * Look at the body and the goal once after a search slice: the start the search assumed may have been knocked away,
@@ -898,8 +890,10 @@ export class NavigationRun {
       stepStarted: (step) => this.#onStepStarted(plan, step),
       phase: (step, phase) => this.#onStepPhase(goal, plan, step, phase),
       effectConfirmed: (operation) => {
-        if (operation.kind === "break") this.#counters.breaks += 1;
-        else if (operation.kind === "place") {
+        if (operation.kind === "break") {
+          this.#counters.breaks += 1;
+          this.#noteBreakConfirmed(operation.position);
+        } else if (operation.kind === "place") {
           this.#counters.placements += 1;
           this.request.onPlacement?.({ position: operation.placement.position, stateId: operation.placement.stateId });
         }
@@ -1020,6 +1014,7 @@ export class NavigationRun {
     if (result.kind !== "confirmed")
       return held(result.kind === "effect_failed" ? result.observation : `whose break was ${result.kind}`);
     this.#counters.breaks += 1;
+    this.#noteBreakConfirmed(cell);
     const released = await this.#awaitRelease();
     if (signal.aborted) return { kind: "outcome", outcome: this.#stopped() };
     if (!released) return held("which did not release the body");
