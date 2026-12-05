@@ -23,19 +23,22 @@ const finalName = "trial-terminal.json";
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** Only the documented client JSONL handshake is constructed (client/process.ts); no game packets. */
-function protocolClient(events: string[], stop: () => void, complete: boolean) {
+function protocolClient(events: string[], stop: () => void, complete: boolean,
+  control?: (command: string, send: (type: string, extra?: object) => void) => boolean | void) {
   const closed = Promise.withResolvers<void>();
   const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, signalCode: null });
   let sink: Parameters<ClientAhead["takeOver"]>[0];
   const send = (type: string, extra = {}) => sink({ stream: "stdout", line: JSON.stringify({ type, ...extra }) });
   child.stdin.on("data", data => {
     const command = JSON.parse(String(data));
+    if (control?.(command.type, send)) return;
     if (command.type === "init") send("ready");
     if (command.type === "arranged") send("prepared");
     if (command.type === "start") { events.push("start"); if (complete) send("finish", { completion: { status: "succeeded" } }); }
     if (command.type === "stop") {
-      events.push("stop"); stop(); child.exitCode = 0; child.emit("exit", 0, null);
+      events.push("stop"); child.exitCode = 0; child.emit("exit", 0, null);
       child.stdin.end(); child.stdout.end(); child.stderr.end(); child.emit("close", 0, null); closed.resolve();
+      stop();
     }
   });
   return { child: child as unknown as ClientAhead["child"], closed: closed.promise, spawnError: () => undefined,
@@ -45,6 +48,8 @@ function protocolClient(events: string[], stop: () => void, complete: boolean) {
 interface FixtureOptions {
   fault?: string; ack?: string; cancel?: string; opted?: boolean; runDir?: string; noCompletion?: boolean;
   rejection?: string; retain?: boolean; rate?: number; negative?: Record<string, unknown> | string;
+  cutoff?: () => void;
+  clientLoss?: boolean;
 }
 
 /** Extend the protocol fixture with the actual host, using its existing injected connection/preparation seam. */
@@ -54,7 +59,9 @@ async function trialClient(options: FixtureOptions, events: string[], stop: () =
     client: hostScene ? { command: process.execPath, args: ["--preload", resolve("tests/minecraft/drivers/regression-launch.test.ts"), resolve("tests/minecraft/client-host.ts"), resolve("tests/minecraft/drivers/raised-step-fall-rescue.ts")],
       env: { REGRESSION_LAUNCH_CONTROL: "1", REGRESSION_LAUNCH_RATE: String(options.rate), MINE_AI_RAISED_STEP_TERMINAL: "1", MINE_AI_RAISED_STEP_INSTRUMENT: "" } }
       : { command: "unused", env: options.opted === false ? {} : { MINE_AI_RAISED_STEP_TERMINAL: "1" } }, goal: { kind: "completion" } });
-  const ahead = hostScene ? spawnClientAhead(scenario.client) : protocolClient(events, stop, !options.noCompletion);
+  const ahead = hostScene ? spawnClientAhead(scenario.client) : protocolClient(events, stop, !options.noCompletion, (command, send) => {
+    if (options.clientLoss && command === "start") send("transportFailure", { reason: "Minecraft connection ended: I/O loss" });
+  });
   if (hostScene) {
     ahead.child.once("close", () => events.push("stop"));
     const takeOver = ahead.takeOver.bind(ahead);
@@ -101,6 +108,7 @@ async function fixture(options: FixtureOptions = {}) {
       const raw = await readFile(join(artifacts, requestName), "utf8");
       request = JSON.parse(raw);
       events.push("cutoff");
+      options.cutoff?.();
       if (options.rejection) {
         if (options.rejection === "close") participant!.close();
         else if (options.rejection !== "host") rejectTerminalEvidence({ artifacts, scenario: "terminal", error: new Error(options.rejection) });
@@ -134,8 +142,9 @@ async function fixture(options: FixtureOptions = {}) {
     if (options.rejection === "host") events.push("start");
     if (options.fault?.startsWith("request-write")) await mkdir(join(artifacts, `${requestName}.tmp`));
     if (options.fault?.startsWith("request-rename")) await mkdir(join(artifacts, requestName));
-    if (options.fault === "final-write") await mkdir(join(artifacts, `${finalName}.tmp`));
-    if (options.fault === "final-rename") await mkdir(join(artifacts, finalName));
+    if (options.fault?.startsWith("final-write")) await mkdir(join(artifacts, `${finalName}.tmp`));
+    if (options.fault?.startsWith("final-rename")) await mkdir(join(artifacts, finalName));
+    if (options.fault === "acquisition") { await rm(artifacts, { recursive: true }); await writeFile(artifacts, "not a directory"); }
     started.resolve();
   } };
   return { root, artifacts, events, opts, abort, error, started, hostCompleted, closed: ahead.closed, request: () => request, ack: () => ack,
@@ -239,13 +248,20 @@ test("native producer obtains acknowledged cutoff before stopping and finalizes 
 });
 
 test("terminal I/O failures reject after client cleanup and preserve the primary failure", async () => {
-  for (const fault of ["request-write", "request-rename", "final-write", "final-rename", "request-rename+stop"]) {
-    const rig = await fixture({ fault });
+  for (const clientLoss of [false, true]) for (const fault of clientLoss
+    ? ["acquisition", "final-write", "final-rename", "final-write+stop", "final-rename+stop"]
+    : ["request-write", "request-rename", "final-write", "final-rename", "request-rename+stop"]) {
+    const rig = await fixture({ fault, clientLoss });
     try {
       await assert.rejects(runScenarioTrial(rig.opts), error => {
         assert.ok(error instanceof Error);
-        assert.match(error.message, /EISDIR|EEXIST/u);
-        if (fault.includes("+stop")) assert.deepEqual((error as Error & { cleanupErrors: unknown[] }).cleanupErrors, [rig.error]);
+        const failure = error as Error & { cleanupErrors: unknown[]; result?: import("mine-labs").RunResult };
+        assert.ok([error, ...failure.cleanupErrors].some(cause => /EISDIR|EEXIST/u.test(String(cause))));
+        if (fault.includes("+stop")) assert.ok(failure.cleanupErrors.includes(rig.error));
+        if (clientLoss) {
+          assert.equal(failure.result?.clientTransportFailure, "client 'Actor': Minecraft connection ended: I/O loss");
+          if (fault.includes("+stop")) assert.match(failure.result!.cleanupFailure!, /client stop failed/u);
+        }
         return true;
       }, fault);
       assert.equal(rig.events.filter(event => event === "stop").length, 1, fault);
@@ -408,26 +424,199 @@ test("each failed owned client stop is retained independently", async () => {
   const provider = rig.opts.clientProvider!;
   rig.opts.clientProvider = (spec, name) => name === "Other" ? other : provider(spec, name);
   try {
-    await assert.rejects(runScenarioTrial(rig.opts), error => {
-      assert.equal(error, rig.error);
-      assert.deepEqual((error as Error & { cleanupErrors: unknown[] }).cleanupErrors, [secondary]);
-      return true;
-    });
+    const result = await runScenarioTrial(rig.opts);
+    assert.equal(result.outcome, "error");
+    assert.match(result.cleanupFailure!, /client stop failed.*second client stop failed/u);
     assert.equal(rig.events.filter(event => event === "stop").length, 2);
     assert.equal(getEventListeners(rig.abort.signal, "abort").length, 0);
     assert.equal(JSON.parse(await readFile(join(rig.artifacts, finalName), "utf8")).qualified, false);
   } finally { await rig.dispose(); }
 });
 
-test("unopted original and verification cleanup retain their prior behavior", async () => {
-  for (const run of [runScenarioTrial, runVerificationTrial]) {
-    const rig = await fixture({ opted: false });
+// First-event collection must outlive completion and stop accepting before intentional shutdown.
+for (const run of [runScenarioTrial, runVerificationTrial]) {
+  for (const phase of ["ready", "prepared", "work", "goal", "old", "stop"] as const) {
+    test(`${run.name} retains first transport while ${phase} is pending`, async () => {
+      const rig = await fixture({ opted: false });
+      const held = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const sends = new Map<string, (type: string, extra?: object) => void>();
+      const clock = createFakeClock({ mode: "mocked" });
+      using _timers = clock.install();
+      let settled = 0;
+      rig.opts.scenario.players.push({ ...rig.opts.scenario.players[0]!, name: "Other" });
+      rig.opts.clientProvider = (_spec, player) => protocolClient(rig.events, () => {}, true, (command, send) => {
+        sends.set(player, send);
+        if (phase === "stop" && command === "stop") send("transportFailure", { reason: "intentional close" });
+        if ((phase === "ready" && command === "init") || (phase === "prepared" && command === "arranged")) {
+          held.resolve(); return true;
+        }
+        if (phase === "old" && command === "start") {
+          send("finish", { completion: { status: "succeeded" } });
+          send("finish", { completion: { status: "failed", detail: "duplicate" } });
+          return true;
+        }
+      });
+      if (phase === "work") rig.opts.onStarted = async () => { held.resolve(); await release.promise; };
+      if (phase === "goal") rig.opts.server.rcon!.command = async command => {
+        if (command !== "time query gametime") return "";
+        held.resolve(); await release.promise; return "The time is 100";
+      };
+      const running = run(rig.opts).then(value => { settled++; return value; });
+      try {
+        if (!["old", "stop"].includes(phase)) {
+          await held.promise;
+          const first = phase === "ready" || phase === "prepared" ? "Actor" : "Other";
+          sends.get(first)!("transportFailure", { reason: "Minecraft connection ended: first loss" });
+          sends.get(first)!("transportFailure", { reason: "duplicate loss" });
+          sends.get("Actor")!("transportFailure", { reason: "later player loss" });
+          assert.equal(settled, 0, "work remains owned while the event arrives");
+          if (phase !== "goal") {
+            rig.abort.abort("operator request");
+            sends.get("Actor")!(phase === "ready" ? "ready" : "prepared");
+          }
+          release.resolve();
+        }
+        const result = await running;
+        const detail = result.clientTransportFailure;
+        if (["old", "stop"].includes(phase)) assert.equal(detail, undefined);
+        else assert.equal(detail, `client '${phase === "ready" || phase === "prepared" ? "Actor" : "Other"}': Minecraft connection ended: first loss`);
+        assert.equal(result.outcome, ["old", "stop", "goal"].includes(phase) ? "pass" : "cancelled");
+        assert.equal(settled, 1);
+        assert.equal(rig.events.filter(event => event === "stop").length, phase === "ready" ? 1 : 2);
+        assert.equal(getEventListeners(rig.abort.signal, "abort").length, 0);
+        await assert.rejects(readFile(join(rig.artifacts, finalName)), /ENOENT/u);
+        await clock.advance(180_000);
+        assert.equal(clock.pendingGlobalTimers(), 0);
+        assert.equal(settled, 1);
+      } finally { rig.abort.abort(); release.resolve(); await running.catch(() => {}); await rig.dispose(); }
+    });
+  }
+}
+
+test("native cutoff refuses client transport without losing the result, with cleanup faults retained", async () => {
+  for (const cleanupFault of [false, true]) {
+    const rig = await fixture({ ...(cleanupFault ? { fault: "stop" } : {}) });
+    rig.opts.clientProvider = () => protocolClient(rig.events, () => { if (cleanupFault) throw rig.error; }, true, (command, send) => {
+      if (command === "start") send("transportFailure", { reason: "Minecraft connection ended: native loss" });
+      if (command === "stop") send("transportFailure", { reason: "intentional close" });
+    });
     try {
-      if (run === runVerificationTrial) rig.opts.server.rcon!.command = async () => "The time is 100";
-      const result = await run(rig.opts);
-      assert.equal(result.outcome, "pass");
+      const result = await runScenarioTrial(rig.opts);
+      assert.equal(result.clientTransportFailure, "client 'Actor': Minecraft connection ended: native loss");
+      if (cleanupFault) assert.match(result.cleanupFailure!, /client stop failed/u);
+      const final = JSON.parse(await readFile(join(rig.artifacts, finalName), "utf8"));
+      assert.equal(final.qualified, false);
+      assert.equal(final.transportFailure, "client 'Actor': Minecraft connection ended: native loss");
       assert.deepEqual(rig.events, ["start", "stop"]);
-      await assert.rejects(readFile(join(rig.artifacts, finalName)), /ENOENT/u);
+      assert.equal(getEventListeners(rig.abort.signal, "abort").length, 0);
+    } finally { await rig.dispose(); }
+  }
+});
+
+test("native cutoff freezes client evidence before the terminal acknowledgement and owned stop", async () => {
+  let sendEvent: ((type: string, extra?: object) => void) | undefined;
+  const rig = await fixture({ cutoff: () => { sendEvent!("transportFailure", { reason: "after cutoff" }); } });
+  rig.opts.clientProvider = () => protocolClient(rig.events, () => {}, true, (_command, send) => { sendEvent = send; });
+  try {
+    const result = await runScenarioTrial(rig.opts);
+    assert.equal(result.outcome, "pass");
+    assert.equal(result.clientTransportFailure, undefined);
+    assert.equal(JSON.parse(await readFile(join(rig.artifacts, finalName), "utf8")).qualified, true);
+    assert.deepEqual(rig.events, ["start", "cutoff", "stop"]);
+  } finally { await rig.dispose(); }
+});
+
+test("both producers retain client loss and every cleanup fault without replacing cancellation", async () => {
+  for (const run of [runScenarioTrial, runVerificationTrial]) for (const lost of [false, true]) for (const cancel of [false, true]) {
+    const rig = await fixture({ opted: false });
+    rig.opts.clientProvider = () => protocolClient(rig.events, () => { throw rig.error; }, true, (command, send) => {
+      if (lost && command === "start") send("transportFailure", { reason: "Minecraft connection ended: cleanup loss" });
+    });
+    rig.opts.onGoalProgress = () => { if (cancel) rig.abort.abort("operator cancelled"); };
+    try {
+      const result = await run(rig.opts);
+      assert.equal(result.outcome, cancel ? "cancelled" : "error");
+      assert.match(result.cleanupFailure!, /client stop failed/u);
+      assert.equal(result.clientTransportFailure,
+        lost ? "client 'Actor': Minecraft connection ended: cleanup loss" : undefined);
+      assert.deepEqual(rig.events, ["start", "stop"]);
+      assert.equal(getEventListeners(rig.abort.signal, "abort").length, 0);
+    } finally { await rig.dispose(); }
+  }
+});
+
+test("both producers retain original RCON failures even when client cleanup throws and clears server.rcon", async () => {
+  for (const run of [runScenarioTrial, runVerificationTrial]) {
+    const rig = await fixture({ opted: false, cancel: "transport", fault: "stop" });
+    rig.opts.onGoalProgress = () => { rig.opts.server.rcon = undefined; };
+    try {
+      const result = await run(rig.opts);
+      assert.equal(result.transportFailure, "disconnected");
+      assert.match(result.cleanupFailure!, /client stop failed/u);
+      assert.equal(result.clientTransportFailure, undefined);
+    } finally { await rig.dispose(); }
+  }
+});
+
+test("post-completion loss survives final world-goal settlement at both server rates", async () => {
+  for (const run of [runScenarioTrial, runVerificationTrial]) for (const rate of [20, 10]) {
+    const rig = await fixture({ opted: false });
+    const clock = createFakeClock({ mode: "mocked" }), server = createFakeServer(clock, { ticksPerSecond: rate, startAge: 0 });
+    const settling = Promise.withResolvers<void>(), goalSettled = Promise.withResolvers<void>();
+    let queries = 0, sendEvent: ((type: string, extra?: object) => void) | undefined;
+    rig.opts.scenario.goal = { kind: "all", goals: [{ kind: "completion" }, { kind: "survive", seconds: 1 }] };
+    rig.opts.clientProvider = () => protocolClient(rig.events, () => {}, true, (_command, send) => { sendEvent = send; });
+    rig.opts.server.rcon!.command = async command => {
+      if (command !== "time query gametime") return "";
+      if (++queries === 3) { sendEvent!("transportFailure", { reason: "Minecraft connection ended: after finish" }); settling.resolve(); }
+      return `The time is ${server.gameTime}`;
+    };
+    rig.opts.onGoalProgress = goal => { if (goal.state === "passed") goalSettled.resolve(); };
+    const running = run(rig.opts);
+    try {
+      await settling.promise;
+      { using _timers = clock.install(); await clock.settle(goalSettled.promise, 6_000, 250); }
+      const result = await running;
+      assert.equal(result.outcome, "pass");
+      assert.equal(result.clientTransportFailure, "client 'Actor': Minecraft connection ended: after finish");
+      assert.ok(server.gameTime >= 40);
+      assert.equal(clock.now(), rate === 20 ? 2_000 : 4_000);
+      assert.equal(clock.pendingGlobalTimers(), 0);
+    } finally { rig.abort.abort(); await running.catch(() => {}); server.stop(); await rig.dispose(); }
+  }
+});
+
+test("an immediate arena restore is attempted after client cleanup fails, retaining both faults and transport", async () => {
+  for (const lost of [false, true]) {
+    const rig = await fixture({ opted: false });
+    let restoring = false, finished = false, reloads = 0, clears = 0;
+    rig.opts.reuseServer = true;
+    rig.opts.scenario.reset = ["fill 0 -60 0 1 -59 1 air"];
+    rig.opts.clientProvider = () => protocolClient(rig.events, () => { restoring = true; throw rig.error; }, true, (command, send) => {
+      if (lost && command === "start") send("transportFailure", { reason: "Minecraft connection ended: restore loss" });
+    });
+    // Measured Fire -20 and consumed-effect replies: scenario-lane-frame.md, 2026-11-16 restore probe.
+    rig.opts.onGoalProgress = () => { finished = true; };
+    rig.opts.server.rcon!.command = async command => {
+      if (command.startsWith("kill ")) { clears++; if (finished) throw new Error("entity clear failed"); }
+      if (command.endsWith(" active_effects")) return "Found no elements matching active_effects";
+      return command.endsWith(" Fire") ? "Actor has the following entity data: -20s"
+        : command === "time query gametime" ? "The time is 100" : "";
+    };
+    rig.opts.server.rcon!.executeChecked = async command => {
+      if (restoring && command === "reload") { reloads++; throw new Error("arena restore failed"); }
+      return "";
+    };
+    try {
+      const result = await runScenarioTrial(rig.opts);
+      assert.equal(result.outcome, "error");
+      for (const diagnostic of ["entity clear failed", "client stop failed", "arena restore failed"]) {
+        assert.ok(result.cleanupFailure!.includes(diagnostic));
+      }
+      assert.equal(result.clientTransportFailure, lost ? "client 'Actor': Minecraft connection ended: restore loss" : undefined);
+      assert.equal(reloads, 1);
+      assert.equal(clears, 2, "arrangement and owned final entity clear both ran");
+      assert.deepEqual(rig.events, ["start", "stop"]);
     } finally { await rig.dispose(); }
   }
 });
