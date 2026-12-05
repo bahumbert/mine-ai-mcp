@@ -9,6 +9,7 @@ import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
 import { RESUME_RANGE } from "../skills/build-house.ts";
 import { lastOfPlay, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
+import { StayWatch } from "./stay.ts";
 
 /** Known places shown to the models; the oldest is forgotten first. */
 const KNOWN_PLACES = 8;
@@ -52,6 +53,7 @@ function farmPlace(farm: KnownFarm, near: Near | null, at: number, explainDry: b
 }
 
 export class AgentMemory {
+  readonly stay = new StayWatch();
   readonly places: KnownPlace[] = [];
   /** Its farms, oldest first, each as it was at its last tend. */
   readonly farms: KnownFarm[] = [];
@@ -121,7 +123,8 @@ export class AgentMemory {
   }
 
   /** Credits only intervals whose endpoints were sampled, short enough, in the same dimension and within reach. */
-  notePosition(position: Position, dimension: string, atMs: number): void {
+  notePosition(position: Position, dimension: string, atMs: number, deathId?: string, health?: number): void {
+    this.stay.observe(position, dimension, atMs, deathId, health);
     const reading = { position: { ...position }, dimension, at: atMs };
     this.lastPosition = reading;
     for (const [farm, tally] of this.farmNearTime) {

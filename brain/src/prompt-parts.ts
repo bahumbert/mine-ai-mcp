@@ -1,5 +1,9 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
 import type { MindTier } from "./brain-log.ts";
+import minecraftData from "minecraft-data";
+import { NEWEST_REGISTRY_VERSION } from "./newest-registry.ts";
+import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
+import { carriesFamily } from "./inventory-room.ts";
 import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
@@ -38,8 +42,8 @@ const HISTORY_SHOWN = [Infinity, 6, 3];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["steps", "made", "failures", "players", "areas", "paused", "situation-event"],
-  goal: ["lately", "players", "areas", "hints"],
+  work: ["steps", "made", "failures", "players", "areas", "paused", "situation-event", "stay"],
+  goal: ["lately", "players", "areas", "hints", "stay"],
   chat: ["players", "areas", "history"],
   narrate: ["history"],
   sign: [],
@@ -48,6 +52,60 @@ export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
 /** The level's cap on a list (the last level's value for a level past the table). */
 function shownAt(table: readonly number[], level: number): number {
   return table[Math.min(level, table.length - 1)] ?? Infinity;
+}
+
+/** Recipe quantities, unlike wood-source matching, are synchronous prompt facts (same registry as boats.ts). */
+function boatMaterials(): { boats: Set<string>; planks: Set<string>; counts: Set<number> } {
+  const data = minecraftData(NEWEST_REGISTRY_VERSION);
+  const boats = new Set<string>();
+  const planks = new Set<string>();
+  const counts = new Set<number>();
+  for (const item of data.itemsArray) {
+    if (!/_(boat|raft)$/u.test(item.name)) continue;
+    boats.add(item.name);
+    for (const recipe of data.recipes[item.id] ?? []) {
+      const ingredients = ("ingredients" in recipe ? recipe.ingredients : recipe.inShape.flat()).filter((id): id is number => typeof id === "number" && id >= 0);
+      if (ingredients.length === 0 || new Set(ingredients).size !== 1) continue;
+      const plank = data.items[ingredients[0]!]!.name;
+      planks.add(plank);
+      counts.add(ingredients.length);
+    }
+  }
+  return { boats, planks, counts };
+}
+
+const BOAT_MATERIALS = boatMaterials();
+const STAY_TRIES_SHOWN = [6, 3, 1];
+
+/** Only a recorded deep-water refusal and an absent carried boat warrant the recipe fact. */
+function stayBoatClause(view: StayView, carried: BotSnapshot["inventory"]): string {
+  if (!view.tried.some((entry) => (entry.codes.NAVIGATION_DEEP_WATER ?? 0) > 0)
+    || carriesFamily(carried, "boat") || carried.some((stack) => stack.count > 0 && BOAT_MATERIALS.boats.has(stack.name))) return "";
+  const counts = [...BOAT_MATERIALS.counts].sort((a, b) => a - b).join(" or ");
+  if (counts === "") return "";
+  const planks = carried.filter((stack) => BOAT_MATERIALS.planks.has(stack.name)).reduce((total, stack) => total + stack.count, 0);
+  return ` No boat carried; a boat needs ${counts} planks of one wood (carried planks: ${planks}).`;
+}
+
+/** Each step's result remains data, quoted so a result cannot create another prompt paragraph. */
+function describeStayTry(entry: StayTry): string {
+  const outcomes: string[] = [];
+  if (entry.done > 0) outcomes.push(`done ${entry.done}`);
+  if (entry.unchanged > 0) outcomes.push(`inventory unchanged${entry.unchanged === entry.done ? "" : ` ${entry.unchanged}`}: ${JSON.stringify(cut(entry.lastUnchangedDetail ?? "", 80))}`);
+  const codes = Object.entries(entry.codes).map(([code, count]) => `${code} ${count}`).join(", ");
+  if (entry.failed > 0) outcomes.push(`failed ${entry.failed}${codes === "" ? "" : `: ${codes}`}`);
+  const interrupted = entry.count - entry.done - entry.failed;
+  if (interrupted > 0) outcomes.push(`interrupted ${interrupted}`);
+  return `${JSON.stringify(entry.step)} ${entry.count}x (${outcomes.join(", ")})`;
+}
+
+/** Facts about this stay across objectives, shortened by tried-entry count only. */
+export function stayPart(view: StayView, carried: BotSnapshot["inventory"]): PromptPart {
+  const render = (level: number): string => {
+    const tried = view.tried.slice(0, shownAt(STAY_TRIES_SHOWN, level)).map(describeStayTry).join("; ");
+    return `- You have stayed within ${STAY_RADIUS} blocks of ${Math.floor(view.x)} ${Math.floor(view.y)} ${Math.floor(view.z)} for ${view.minutes} min across ${view.objectives} objectives. Tried here: ${tried || "none"}.${stayBoatClause(view, carried)}`;
+  };
+  return { key: "stay", maxLevel: 2, render, label: (level) => `stay: ${Math.min(view.tried.length, shownAt(STAY_TRIES_SHOWN, level))} of ${view.tried.length} tried entries`, before: "\n" };
 }
 
 /** "and N more" after the shown entries, when some were left out. */
@@ -306,6 +364,7 @@ export function workParts(input: WorkInput): PromptPart[] {
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
   return [
     ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester], input.combatStance),
+    ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(objective.text)}`, "\n\n"),
     pausedPart(input.paused),
@@ -353,6 +412,7 @@ function latelyPart(lately: readonly string[]): PromptPart {
 export function goalParts(input: GoalInput): PromptPart[] {
   return [
     ...situationParts(input.snapshot, "nothing", input.places, input.areas, [], input.combatStance),
+    ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     fixedPart("drawn", input.drawn.length === 0 ? "" : `Right now you feel most like ${input.drawn.map(describeActivity).join(", or else ")}.`, "\n\n"),
     fixedPart("basics", !input.basics?.length ? "" : `Basics you still lack: ${input.basics.join(", ")}.`, "\n\n"),
     hintsPart(input),

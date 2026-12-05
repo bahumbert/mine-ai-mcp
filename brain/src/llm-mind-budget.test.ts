@@ -154,6 +154,7 @@ test("the worst goal prompt with a stance fits the goal room at floor", () => {
   const input = { ...goalWorst(), combatStance: stanceWorst() };
   const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
   assert.match(fitted.text, /combat stance /u);
+  assert.match(fitted.text, /You have stayed within 16 blocks/u);
   assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
 });
 
@@ -177,6 +178,7 @@ test("the combined work case (six maximal stances, the worst stance view and its
   const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }), combatStance: view, situation: situationWorst(view) };
   const fitted = fitPrompt(workSystemPrompt(input.persona, true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
   assert.match(fitted.text, /combat stance /u);
+  assert.match(fitted.text, /You have stayed within 16 blocks/u);
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
 });
 

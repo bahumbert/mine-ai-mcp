@@ -150,6 +150,7 @@ export interface EarlierFailure {
 }
 
 export interface WorkInput {
+  readonly stay?: import("./agent/stay.ts").StayView | null;
   readonly made?: MadeSoFar | null;
   readonly combatStance?: CombatStanceView;
   readonly persona: Persona;
@@ -203,6 +204,7 @@ export function sameWords(a: string, b: string): boolean {
 }
 
 export interface GoalInput {
+  readonly stay?: import("./agent/stay.ts").StayView | null;
   readonly combatStance?: CombatStanceView;
   readonly persona: Persona;
   readonly snapshot: BotSnapshot;

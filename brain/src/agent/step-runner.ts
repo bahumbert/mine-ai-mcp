@@ -23,7 +23,7 @@ import type { FailedSteps } from "./failed-steps.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { noteDone, observe } from "./made-so-far.ts";
-import { ENDS, type StepDecision, type StepRun, type Work } from "./work.ts";
+import { carriedOf, ENDS, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 /** The error the runtime client throws when the body restarted under a call (see McpBotRuntime). */
 const BODY_RESTARTED = "[BODY_RESTARTED]";
@@ -52,6 +52,7 @@ interface StepRunnerHost {
 }
 
 export class StepRunner {
+  private readonly lives = new WeakMap<StepRun, number>();
   private readonly hostileInterruptions = new HostileInterruptions(monotonicNow);
   private readonly visits = new ClaimVisits();
 
@@ -59,6 +60,7 @@ export class StepRunner {
 
   /** A status the step reads is recorded under the stance in force (record only: no policy set, no read of its own). */
   private recordReading(snapshot: BotSnapshot): BotSnapshot {
+    this.host.memory.notePosition(snapshot.position, snapshot.dimension, monotonicNow(), snapshot.lastDeath?.observedAt, snapshot.health);
     this.host.combatStance?.view(snapshot);
     return snapshot;
   }
@@ -85,8 +87,9 @@ export class StepRunner {
     // A death during the model call is not "during this step": the baseline is read now, not taken from the decision.
     const fresh = await options.runtime.status().then((current) => this.recordReading(current), () => null);
     const baseline = fresh === null ? snapshot.lastDeath : fresh.lastDeath;
+    const life = this.host.memory.stay.life;
     const death = watchDeath({ baseline, controller, status: () => options.runtime.status().then((current) => this.recordReading(current)), log: options.log });
-    const gain = watchGain(decision.step, snapshot, controller, { runtime: options.runtime, log: options.log, ...(options.noGain ?? { minutes: NO_GAIN_MINUTES, sampleMs: GAIN_SAMPLE_MS }), onSnapshot: [death.sample, (s) => this.host.memory.notePosition(s.position, s.dimension, monotonicNow()), (s) => this.host.observe?.(s), (s) => this.recordReading(s)] });
+    const gain = watchGain(decision.step, snapshot, controller, { runtime: options.runtime, log: options.log, ...(options.noGain ?? { minutes: NO_GAIN_MINUTES, sampleMs: GAIN_SAMPLE_MS }), onSnapshot: [death.sample, (s) => this.host.observe?.(s), (s) => this.recordReading(s)] });
     body.onAction = (tool, input, ms, outcome) => {
       gain.alive();
       death.actionEnded(outcome);
@@ -130,8 +133,10 @@ export class StepRunner {
     await death.settled();
     sealed = true;
     const caves = evidence.snapshot();
-    return { label, result, started, actions, phases, after, stalled: gain.stalled(), died: death.died(),
+    const run = { label, result, started, actions, phases, after, stalled: gain.stalled(), died: death.died(),
       ...(caves !== undefined && { caves: Object.freeze(caves) }) };
+    this.lives.set(run, life);
+    return run;
   }
 
   /** Claim trouble belongs in the log, never in the result of the chosen step. */
@@ -229,6 +234,9 @@ export class StepRunner {
     // A full inventory names what to drop, with whole counts, and spares what the work needs (live 2026-10-10/11).
     if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) record = { ...record, detail: `${record.detail}; ${junkHint(room, this.neededFor(room, work))}` };
     work.steps.push(record);
+    memory.stay.record({ ...record, objective: { text: work.objective.text, startedAt: work.start?.at ?? started },
+      skill: decision.step.skill, inventoryUnchanged: carried !== null && carried === carriedOf(snapshot),
+      life: this.lives.get(run) ?? memory.stay.life });
     observe(work, run.after, monotonicNow());
     if (record.outcome === "done") noteDone(work, label);
     work.carried.push(carried);

@@ -246,6 +246,14 @@ export function situationWorst(combatStance?: CombatStanceView): NonNullable<Wor
   return { info, view, objective: order, running: "get_items", deciding: true };
 }
 
+/** A long stay's shared envelope, with six tried steps and result details past the prompt's character cap. */
+function stayWorst(): NonNullable<WorkInput["stay"]> {
+  return { x: -144.6, y: 76, z: 96.5, minutes: 23, objectives: 7, tried: Array.from({ length: 6 }, (_, index) => ({
+    step: `explore direction ${index}`, count: 10, done: 5, failed: 5, unchanged: 5,
+    lastUnchangedDetail: "north is water as far as you have seen".repeat(3), codes: { NAVIGATION_DEEP_WATER: 5 },
+  })) };
+}
+
 /** The work tier's worst case (spec D5): 10 steps and 8 failures (2 refused) of 700 characters, 4 paused, a night event. */
 export function workWorst(): WorkInput {
   const objective = "build a small house next to the river";
@@ -263,6 +271,7 @@ export function workWorst(): WorkInput {
     earlierFailures: failures(8, 2, 700, objective),
     ownsTemporaryHouse: true,
     situation: situationWorst(),
+    stay: stayWorst(),
   };
 }
 
@@ -308,6 +317,7 @@ export function goalWorst(): GoalInput {
       ...Array.from({ length: 4 }, (_, index) => ({ activities: ["farming" as const], text: filler(230, `farm${index}`) })),
     ],
     basics: ["a weapon", "tools", "food"],
+    stay: stayWorst(),
   };
 }
 
