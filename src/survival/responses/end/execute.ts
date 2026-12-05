@@ -76,7 +76,7 @@ import { aimDragonBow } from "./dragon-bow-aim.js";
 import { enclosedInPlace, hideInPlace, WALL_IN_BLOCKS } from "../hide.js";
 import type { Facts } from "../../state/answered.js";
 import { supportedPerchDescent } from "./perch-descent.js";
-import { moveToPerchEntrance, withPerchEntranceAttempt } from "./perch-entrance.js";
+import { perchEntranceIsClear, selectPerchEntrance } from "./perch-entrance.js";
 import { perchPassageStairs, perchRouteMovements } from "./perch-passage.js";
 import { clearPerchSightline, clearPreparationSightline } from "./perch-sightline.js";
 
@@ -897,8 +897,7 @@ export class EndCombat {
   }
 
   async perch(targetId: number, signal: AbortSignal, observation: PerchObservation): Promise<EndCombatResult> {
-    return withPerchEntranceAttempt(observation, targetId, this.recordDecision,
-      () => this.phase("wait_perch", () => this.perchWindow(targetId, signal, observation)));
+    return this.phase("wait_perch", () => this.perchWindow(targetId, signal, observation));
   }
 
   /** Preparation is useful on its own: give the caller its turn back when the
@@ -1066,6 +1065,26 @@ export class EndCombat {
     };
   }
 
+  /** Walk to a surface sightline only while its cell stays supported and breath-clear, from admission to arrival. */
+  private async moveToPerchEntrance(
+    observation: PerchObservation, dragon: Bot["entity"], signal: AbortSignal,
+    report: (reason: string, details: Facts) => void,
+  ): Promise<EndMoveResult> {
+    const clouds = readDragonBreathHazards(this.bot);
+    const entrance = selectPerchEntrance(this.bot, this.navigation.world, observation.preparationTarget!, clouds);
+    if (!entrance) return { kind: "failed", reason: "[PERCH_ENTRANCE_UNAVAILABLE] No loaded, supported, breath-clear entrance is observed beside the prepared passage. Request the perch attack again once a surface cell there is loaded and clear of breath, or move to an exposed position so the strafing dragon can see you." };
+    observation.stage = "waiting";
+    observation.blockedBy = "Giving the strafing dragon a surface sightline before returning to the prepared passage.";
+    report(this.bot.entity.position.floored().equals(entrance) ? "waiting_for_perched_head" : "moving_to_surface_entrance",
+      { destination: { x: entrance.x, y: entrance.y, z: entrance.z } });
+    const moved = await this.move(exactBlockGoal(entrance), signal,
+      () => this.danger || dragonPhase(this.bot, dragon) !== 1 ||
+        !perchEntranceIsClear(this.navigation.world, entrance, readDragonBreathHazards(this.bot)),
+      this.perchMovements(observation, clouds));
+    return moved.kind === "failed"
+      ? { kind: "failed", reason: `Cannot reach the passage entrance to end the dragon's strafe: ${moved.reason}` } : moved;
+  }
+
   /** Preparation alone may approach a loaded dig face under the retained passage's movement policy. */
   private prepareSightline(observation: PerchObservation, point: Vec3, signal: AbortSignal, changed: () => boolean): Promise<EndMoveResult> {
     return clearPreparationSightline({ bot: this.bot, navigation: this.navigation, observation,
@@ -1207,12 +1226,12 @@ export class EndCombat {
               observation.blockedBy = `[PERCH_ACCESS_BLOCKED] Cannot return along the prepared passage: ${moved.reason}`;
             }
           }
-          // A roofed pocket stalls strafing: use its surface entrance so the dragon can see and fire,
-          // retaining ordinary fireball evasion and the low passage.
+          // Native strafing does not finish until the dragon can see its
+          // target and fire. Remaining in a roofed waiting pocket stalled the
+          // physical fight indefinitely. Reuse its surface entrance for this
+          // phase, retaining ordinary fireball evasion and the low passage.
           if (dragonPhase(bot, dragon) === 1 && observation.preparationTarget) {
-            const moved = await moveToPerchEntrance({ bot, world: this.navigation.world, observation, dragon, signal, report,
-              danger: () => this.danger, movements: clouds => this.perchMovements(observation, clouds),
-              move: (goal, stop, obsolete, movements) => this.move(goal, stop, obsolete, movements) });
+            const moved = await this.moveToPerchEntrance(observation, dragon, signal, report);
             if (moved.kind === "failed") return finish("stopped", moved.reason);
           }
           report("waiting_for_perched_head");

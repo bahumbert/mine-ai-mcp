@@ -8,7 +8,7 @@ import { destroyEndCrystalResultSchema } from "../../src/actions/destroy-end-cry
 import { dragonPhase, entityHealth } from "../../src/world/end-fight.ts";
 import { readDragonClouds, readDragonCloudHazards } from "../../src/world/dragon-hazards.ts";
 import { openRuntime, wearArmor } from "./runtime.ts";
-import type { MineAiScenario, MineAiScenarioContext, MineAiScenarioPreparation } from "./scenario-client.ts";
+import type { MineAiScenario, MineAiScenarioPreparation } from "./scenario-client.ts";
 import { recordSourceIdentity } from "./source-identity.ts";
 import { createCombatController } from "../../src/survival/control/combat/controller.ts";
 import { carriedCount } from "../../src/world/inventory-count.ts";
@@ -318,28 +318,11 @@ export async function fightPerches(bot: Bot, call: EndActionCall, signal: AbortS
 /** Retain only perch decision evidence, alongside the call that produced it. */
 function recordPerchDecisions(combat: ReturnType<typeof createCombatController>, artifacts: string,
   call: () => { ms: number; callSequence: number; action: string | null }): () => void {
-  const calls = new Map<number, { callSequence: number; action: string | null }>();
   return combat.onDecision(event => {
     if (event.kind !== "response" || !event.evidence || typeof event.evidence !== "object" ||
         Array.isArray(event.evidence) || !("boundary" in event.evidence) || event.evidence.boundary !== "dragon_perch") return;
-    const current = call(), details = "details" in event.evidence ? event.evidence.details : null;
-    const requestId = details && typeof details === "object" && !Array.isArray(details) && "requestId" in details ? details.requestId : null;
-    if (typeof requestId === "number" && event.evidence.reason === "entrance_attempt_started" && !calls.has(requestId))
-      calls.set(requestId, { callSequence: current.callSequence, action: current.action });
-    const identity = typeof requestId === "number" ? calls.get(requestId) : undefined;
-    appendFileSync(path.join(artifacts, "perch-decisions.jsonl"), JSON.stringify({ ...current, ...identity, ...event.evidence }) + "\n");
+    appendFileSync(path.join(artifacts, "perch-decisions.jsonl"), JSON.stringify({ ...call(), ...event.evidence }) + "\n");
   });
-}
-
-/** Declared before the runtime, so disposal and failed opening retain the observer. */
-export function createPerchDiagnosticOwner() {
-  let stop = () => {}, disposed = false;
-  return { setStop(value: () => void) { stop = value; }, [Symbol.dispose]() { if (!disposed) { disposed = true; stop(); } } };
-}
-
-function recordThrownCall(artifacts: string, startedAt: number, at: number, callSequence: number, name: string, error: unknown) {
-  try { appendFileSync(path.join(artifacts, "calls.jsonl"), JSON.stringify({ ms: monotonicNow() - startedAt, callSequence, name,
-    durationMs: monotonicNow() - at, cause: String(error) }) + "\n"); } catch { /* retain the action's original cause */ }
 }
 
 /** Read the same fight evidence for periodic observations and terminal failures. */
@@ -353,8 +336,7 @@ function endFightSnapshot(bot: Bot, startedAt: number, stage: string, deaths: nu
 }
 
 /** Report completion after observing the objective with a surviving End fighter. */
-export async function runWithRuntime(context: MineAiScenarioContext, open: typeof openRuntime = openRuntime,
-  create: typeof createCombatController = createCombatController): ReturnType<MineAiScenario> {
+export const run: MineAiScenario = async context => {
   const { bot, log } = context;
   const stop = new AbortController();
   const signal = AbortSignal.any([context.signal, stop.signal]);
@@ -365,12 +347,12 @@ export async function runWithRuntime(context: MineAiScenarioContext, open: typeo
   const startedAt = monotonicNow();
   let callSequence = 0;
   let currentAction: string | null = null;
-  using diagnostics = createPerchDiagnosticOwner();
-  await using runtime = await open(context, "ender-dragon", {
+  let stopDiagnostics = () => {};
+  await using runtime = await openRuntime(context, "ender-dragon", {
     createCombatController: (...args) => {
-      const combat = create(...args);
-      diagnostics.setStop(recordPerchDecisions(combat, artifacts,
-        () => ({ ms: monotonicNow() - startedAt, callSequence, action: currentAction })));
+      const combat = createCombatController(...args);
+      stopDiagnostics = recordPerchDecisions(combat, artifacts,
+        () => ({ ms: monotonicNow() - startedAt, callSequence, action: currentAction }));
       return combat;
     },
   });
@@ -402,9 +384,7 @@ export async function runWithRuntime(context: MineAiScenarioContext, open: typeo
     currentAction = name;
     appendFileSync(path.join(artifacts, "calls.jsonl"), JSON.stringify({ ms: at - startedAt, callSequence, name, input }) + "\n");
     log("CALL " + name + " " + JSON.stringify(input));
-    let output: Awaited<ReturnType<typeof runtime.run>>;
-    try { output = await runtime.run(action, input, signal); }
-    catch (error) { recordThrownCall(artifacts, startedAt, at, callSequence, name, error); currentAction = null; throw error; }
+    const output = await runtime.run(action, input, signal);
     appendFileSync(path.join(artifacts, "calls.jsonl"), JSON.stringify({ ms: monotonicNow() - startedAt, callSequence, name, durationMs: monotonicNow() - at, output }) + "\n");
     currentAction = null;
     log("RESULT " + name + ": " + output.result.status);
@@ -429,8 +409,8 @@ export async function runWithRuntime(context: MineAiScenarioContext, open: typeo
     }
     throw error;
   } finally {
+    stopDiagnostics();
     bot.off("physicsTick", observe);
     bot.off("death", death);
   }
-}
-export const run: MineAiScenario = context => runWithRuntime(context);
+};
