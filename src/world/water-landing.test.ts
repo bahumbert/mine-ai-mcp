@@ -34,13 +34,17 @@ for (const rate of [20, 10]) {
         await look(point, force);
       };
       const abort = new AbortController();
-      const result = placeWaterInto(h.bot, { x: 1, y: -60, z: 0 }, abort.signal, () => permitted,
-        refusal === "ordinary" ? {} : { lifeSaving: true });
+      let beforeUses = 0;
+      const result = placeWaterInto(h.bot, { x: 1, y: -60, z: 0 }, abort.signal, () => permitted, {
+        ...(refusal === "ordinary" ? {} : { lifeSaving: true as const }),
+        beforeUse: () => { beforeUses++; assert.equal(h.server.packets.filter(p => p.name === "use_item").length, 0); },
+      });
       if (refusal === "throw") await assert.rejects(result, /aim failed/);
       else assert.equal(await result, refusal === "ordinary" || refusal === "required");
       assert.equal(waterLandingAimActive(h.bot), false, refusal);
       assert.equal(getEventListeners(abort.signal, "abort").length, 0);
       const uses = h.server.packets.filter(p => p.name === "use_item");
+      assert.equal(beforeUses, uses.length, "the send callback runs only immediately before an admitted use");
       assert.equal(uses.length, refusal === "ordinary" || refusal === "required" ? 1 : 0);
       if (refusal === "required") {
         assert.ok((uses[0]!.data as { rotation: { y: number } }).rotation.y > 89, "required water use must point down");
@@ -60,6 +64,7 @@ for (const rate of [20, 10]) {
       }, { groundY: -61, server: { ticksPerSecond: rate } });
       using _timers = h.clock.install();
       const added = listenersAddedSince(h.bot), clientAdded = listenersAddedSince(h.bot._client);
+      const inventoryAdded = listenersAddedSince(h.bot.inventory);
       const abort = new AbortController();
       let permitted = true;
       falling(h.bot, -.65);
@@ -86,6 +91,8 @@ for (const rate of [20, 10]) {
       for (const event of ["death", "respawn", "forcedMove", "end", "game", "physicsTick", "move", "blockUpdate", "heldItemChanged"])
         assert.equal(added(event), 0, event);
       assert.equal(clientAdded("entity_velocity"), 0);
+      assert.equal(added("blockUpdate:(1, -60, 0)"), 0);
+      assert.equal(inventoryAdded("updateSlot"), 0);
       assert.equal(getEventListeners(abort.signal, "abort").length, 0);
     }
   });
