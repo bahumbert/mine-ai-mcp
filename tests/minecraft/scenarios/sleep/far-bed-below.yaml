@@ -1,16 +1,20 @@
-# Two isolated cave corridors keep both 65-block straight approaches reproducible.
+# B1's dig corridor now exercises the production sleep deadline and its next action.
 template: ../../templates/flat-single-action.yaml
 name: far-bed-below
-tags: [acceptance, reliability]
+tags: [acceptance, regression, reliability]
 description: >-
-  Measure complete bed walks from the surface to a free bed 25 blocks below and
-  60 blocks across via a stair and a tunnel detour, then through a stone obstruction.
+  Sleep walks to a free bed 25 blocks below and 60 blocks across via a stair,
+  tunnel detour and stone obstruction. The old 30 s wall deadline cut this
+  progressing walk; after sleeping, the next navigation must finish.
 world:
   type: flat
   time: midnight
   difficulty: peaceful
   gamerules:
-    doDaylightCycle: false
+    # B1 froze time only to measure navigation; production sleep must be able to wake at dawn.
+    doDaylightCycle: true
+    # The walk is under test: a different lane's awake player must not hold its sleeper in bed.
+    playersSleepingPercentage: 1
     doMobSpawning: false
     keepInventory: true
     randomTickSpeed: 0
@@ -81,29 +85,26 @@ geometry:
   - fill: { block: air, from: [44, -35, 63], to: [63, -33, 65] }
   - fill: { block: stone, from: [50, -35, 63], to: [50, -33, 65] }
 setup:
-  - setblock 59 -35 0 red_bed[facing=east,occupied=false,part=foot]
-  - setblock 60 -35 0 red_bed[facing=east,occupied=false,part=head]
   - setblock 59 -35 64 red_bed[facing=east,occupied=false,part=foot]
   - setblock 60 -35 64 red_bed[facing=east,occupied=false,part=head]
 players:
   - name: Actor
-    pos: [0.5, -10, 0.5]
+    pos: [0.5, -10, 64.5]
     op: true
     inventory:
       - { item: stone_pickaxe, count: 1 }
 client:
   command: bun
   cwd: ../..
-  args: [client-host.ts, drivers/far-bed-below.ts]
+  args: [client-host.ts, drivers/action-sequence.ts]
 params:
-  variants:
-    - { label: descent, start: [0, -10, 0], bed: [60, -35, 0] }
-    - { label: dig, start: [0, -10, 64], bed: [60, -35, 64], obstruction: [50, -35, 64] }
-  next: [56, -35, 64]
+  actions:
+    - { action: sleep, input: {} }
+    - { action: navigate, input: { x: 56, y: -35, z: 64, range: 0 } }
 goal:
   kind: all
-  # wall: whole-trial hang guard for B1's two 600 s action backstops plus the transfer and next action.
-  timeout: 2400
+  # wall: the measured ~65-block budget's 5 tps backstop (~188 s), sleep and next action.
+  timeout: 240
   # Pilot longest still spans: 255 ticks at 20 tps, 21 at 10 tps; 2 x 255 rounded up to 20 ticks.
   stillTicks: 520
   goals:

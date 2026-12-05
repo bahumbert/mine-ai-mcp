@@ -47,6 +47,9 @@ const BED_USE_DISTANCE = 3.2;
  */
 const BED_USABLE_RANGE = 2;
 const BED_ROUTE_TIMEOUT_MS = 30_000;
+/** Complete cave walks' worst ticks/block x 1.5, rounded up (bed-walks report, B1, 2026-12-05). */
+const BED_ROUTE_TICKS_PER_BLOCK = 14.41;
+const BED_ROUTE_BACKSTOP_TPS = 5;
 const HOSTILE_SLEEP_HORIZONTAL_RANGE = 8;
 const HOSTILE_SLEEP_VERTICAL_RANGE = 5;
 const DAY_BED_WAIT = { wallMs: Number.POSITIVE_INFINITY, stallMs: SERVER_CLOCK_STOPPED_MS } as const;
@@ -171,17 +174,28 @@ async function approachBed(
 ): Promise<string | null> {
   if (usableFromHere(bot, bed) || bot.entity.position.distanceTo(bed.position) <= BED_USE_DISTANCE) return null;
 
+  const ticks = Math.ceil(bot.entity.position.distanceTo(bed.position) * BED_ROUTE_TICKS_PER_BLOCK);
+  const timeoutMs = Math.max(BED_ROUTE_TIMEOUT_MS, ticks * 1_000 / BED_ROUTE_BACKSTOP_TPS);
+  const stopped = new AbortController();
+  const deadline = waitForWorldAge(bot, ticks, { wallMs: timeoutMs, signal: stopped.signal }).then(
+    (result) => stopped.abort(result === "moved" ? `Bed walk exceeded ${ticks} server ticks.` : "Bed walk real-time backstop expired."),
+    () => undefined, // The route's finally aborts and joins this waiter on every exit.
+  );
   try {
     const route = await navigation.navigate({
       movements: createMovements(bot),
       goal: nearGoal({ x: bed.position.x, y: bed.position.y, z: bed.position.z }, 2),
-      timeoutMs: BED_ROUTE_TIMEOUT_MS,
+      timeoutMs,
+      stopSignal: stopped.signal,
       signal,
     });
     return bot.entity.position.distanceTo(bed.position) <= BED_USE_DISTANCE ? null : describeNavigation(route);
   } catch (cause) {
     signal?.throwIfAborted();
     return message(cause);
+  } finally {
+    stopped.abort();
+    await deadline;
   }
 }
 
@@ -483,7 +497,7 @@ export async function executeSleep(
   if (routeFailure !== null) {
     return {
       status: "failed",
-      error: sleepOutcomes.unreachable(bed.block.position, routeFailure),
+      error: sleepOutcomes.unreachable(bed.block.position, routeFailure, bot.entity.position.distanceTo(bed.block.position)),
     };
   }
 

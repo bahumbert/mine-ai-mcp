@@ -66,8 +66,8 @@ export const sleepOutcomes = {
   placedBedNotLoaded: (position: Position3) =>
     `[BED_NOT_LOADED] The bed this request placed at ${position.x},${position.y},${position.z} is in a chunk that is not loaded, so it cannot be checked: go back near it (navigate to ${position.x},${position.y},${position.z}), then call sleep again.`,
   placementFailed: (reason: string) => `[BED_PLACEMENT_FAILED] ${reason}`,
-  unreachable: (position: Position3, cause: string) =>
-    `[BED_UNREACHABLE] Could not navigate to bed at ${position.x},${position.y},${position.z}: ${cause}`,
+  unreachable: (position: Position3, cause: string, distance: number) =>
+    `[BED_UNREACHABLE] Could not navigate to bed at ${position.x},${position.y},${position.z}: ${cause}; the bed is ${distance.toFixed(1)} blocks away at y ${position.y}; check the route and call sleep again when the bed is reachable.`,
   daytimeRespawnSet: (timeOfDay: number) =>
     `Respawn point set at the bed, but daytime prevents sleeping (time is ${timeOfDay}).`,
   respawnRejected: (reason: string) => `[BED_RESPAWN_REJECTED] ${reason}`,
