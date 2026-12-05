@@ -313,6 +313,11 @@ const collectionEvidenceSchema = z.strictObject({
   gainedByItem: z.record(z.string(), z.number().int().nonnegative()),
   blocksBroken: z.number().int().nonnegative(),
   brokenAt: z.array(brokenCellSchema),
+  /** Present only when the D2 route-progress guard ends this attempt; old receipts omit it. */
+  routingRefusal: z.strictObject({
+    unproductiveSearches: z.number().int().nonnegative(),
+    limit: z.number().int().positive(),
+  }).nullable().optional(),
   caves: collectCavesSchema.optional(),
   /**
    * Broken blocks that should have dropped an item and showed no item entity within the mine process's wait, over the

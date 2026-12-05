@@ -128,6 +128,7 @@ test("hunt loot policy frames both wall corners, the pool and the next dry walk 
 
 /** These drivers need physical observations or richer action results than the coordinate stand-in supplies. */
 const CENSUS_BOUNDARIES: Readonly<Record<string, string>> = {
+  "collect-route-refusal.ts": "collect_block",
   "arrow-reservation.ts": "view_status", "ground-first-barter.ts": "view_status",
   "netherrack-bank.ts": "view_blocks", "preserve-storage.ts": "use_container",
   "workshop.ts": "craft_item", "lava-pool-escape.ts": "view_status", "explore-frontier.ts": "explore_frontier",
@@ -510,6 +511,7 @@ for (const { file, driver, run, name } of scenarios.filter(({ driver, name, requ
  * stops early (it answers from the params' expectations, not from craft receipts) fails this test instead of passing blind.
  */
 const NO_COORDINATE_DRIVERS: Readonly<Record<string, string>> = {
+  "collect-route-refusal.ts": "collects by selector without coordinates; the census stops before reading the physical D2 receipt",
   "flint-from-gravel.ts": "collects by selector and reads this actor's server inventory; its input has no coordinates",
   "arrow-reservation.ts": "runs single-action.ts; the scenario's action input holds no x or z",
   "burning-far-from-water.ts": "teleports by chat using arenaPoint; the action reads events without coordinates",
@@ -544,4 +546,12 @@ test("at offset zero the params reach the runtime as written (a plain mine-labs 
   const { run: runSingle } = (await import("./single-action.ts")) as { run: ScenarioRun };
   const [only] = await recordDriverRun(runSingle, single, arenaFrame(ZERO_ARENA));
   assert.deepEqual(only, { action: singleParams.action, input: singleParams.input });
+
+  const room = path.join(MINECRAFT_DIR, "scenarios/collect/cobweb-in-sealed-room.yaml");
+  const { params: roomParams } = await loadScenario(room);
+  const { run: runRoom } = await import("./collect-route-refusal.ts");
+  for (const frame of [arenaFrame(ZERO_ARENA), SIDEWAYS]) {
+    assert.deepEqual(await recordDriverRun(runRoom, room, frame),
+      [{ action: roomParams.action, input: roomParams.input }]);
+  }
 });

@@ -115,6 +115,24 @@ test("collect_block publishes the optional item drop contract", (t) => {
   assert.equal(action.inputSchema.safeParse({ block_name: "gravel" }).success, true);
 });
 
+test("collect_block preserves optional routing refusal evidence and rejects invalid search counts", (t) => {
+  const action = catalog(t).find((entry) => entry.name === "collect_block")!;
+  const collected = { requested: 4, gained: 0, gainedByItem: {}, blocksBroken: 0, brokenAt: [] };
+  const receipt = { status: "failed", error: "[NO_REACHABLE_MATCHING_TARGETS]", collected };
+  for (const routingRefusal of [null, { unproductiveSearches: 0, limit: 1 }, { unproductiveSearches: 4, limit: 4 }]) {
+    const result = action.resultSchema.parse({ ...receipt, collected: { ...collected, routingRefusal } });
+    assert.ok("collected" in result);
+    assert.deepEqual((result.collected as Record<string, unknown>).routingRefusal, routingRefusal);
+  }
+  const legacy = action.resultSchema.parse(receipt);
+  assert.ok("collected" in legacy);
+  assert.equal("routingRefusal" in (legacy.collected as object), false);
+  for (const routingRefusal of [
+    { unproductiveSearches: -1, limit: 4 }, { unproductiveSearches: 0.5, limit: 4 },
+    { unproductiveSearches: 4, limit: 0 }, { unproductiveSearches: 4, limit: 1.5 },
+  ]) assert.equal(action.resultSchema.safeParse({ ...receipt, collected: { ...collected, routingRefusal } }).success, false);
+});
+
 test("catalog collection randomness reaches each invocation without becoming an MCP input", async (t) => {
   let draws = 0;
   const action = catalog(t, { collectionRandom: () => [0, 0.99][draws++]! }).find((action) => action.name === "collect_block")!;

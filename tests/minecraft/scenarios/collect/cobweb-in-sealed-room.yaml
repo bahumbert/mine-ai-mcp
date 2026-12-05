@@ -3,8 +3,12 @@ name: cobweb-in-sealed-room
 tags: [regression]
 description: >-
   Cobwebs with air faces inside a stone mound are admitted for mining, but a
-  sword-only collector cannot enter the room. Refuse the route instead of
-  walking partial routes until COLLECTION_STALLED.
+  sword-only collector cannot enter the room. Require a counted D2 refusal
+  instead of accepting the old eventual NO_REACHABLE from blacklist exhaustion.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/collect-route-refusal.ts]
 reset:
   - "kill @e[type=minecraft:item]"
   - "fill -22 -60 -22 22 -45 22 air"
@@ -27,7 +31,7 @@ params:
   expect: { status: failed, errorContains: NO_REACHABLE }
 goal:
   kind: all
-  # Task 2 deliberately retains the old 3600-server-tick stall as its red.
+  # Keep Task 2's bounds; the missing counted receipt, not elapsed time, is the red (2026-12-05).
   timeout: 480
   stillTicks: 8000
   goals:
