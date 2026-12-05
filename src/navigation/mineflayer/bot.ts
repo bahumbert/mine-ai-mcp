@@ -201,7 +201,7 @@ export function mineflayerBotSurface(bot: Bot): MineflayerBotSurface {
     bucketDrop: async (target, signal) => {
       const result = await saveWaterLanding(bot, { target, signal, permitted: () => readNavigationPolicy(bot).bucket_drops });
       const at = bot.entity.position;
-      return result.waterRecovered && Math.floor(at.x) === target.x && at.y === target.y && Math.floor(at.z) === target.z;
+      return result.phase === "recovered" && result.waterRecovered && Math.floor(at.x) === target.x && at.y === target.y && Math.floor(at.z) === target.z;
     },
     getControlState: (control) => bot.getControlState(control),
     itemName: (type) => bot.registry.items[type]?.name ?? null,

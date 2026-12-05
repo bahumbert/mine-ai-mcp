@@ -16,6 +16,13 @@ import {
 } from "../../../test-support/fake-bot/index.js";
 import { addItemsToServerTag } from "../../../test-support/datapack-tags.js";
 import type { FootingRecovery } from "../footing.js";
+import { FootingRecovery as ActualFootingRecovery } from "../footing.js";
+import { EndCombat as ActualEndCombat } from "./execute.js";
+import { CombatExecution } from "../../control/combat/execution.js";
+import { ExecutionScope } from "../../../execution/execution-scope.js";
+import { combatTestContext } from "../../../test-support/combat.js";
+import { DEFAULT_SURVIVAL_POLICY } from "../../policy/contract.js";
+import { raceSignal } from "../../../utils/race-signal.js";
 import { enclosedInPlace } from "../hide.js";
 import { closeShelter, fixtureCell, SHELTERED } from "../../../test-support/crystal-shelter-scene.js";
 import { confirmFakeDigs } from "../../../test-support/life-saving-placements.js";
@@ -30,6 +37,79 @@ import { attachDragonReflex } from "../../reflexes/dragon.js";
 import { attachBreathReflex } from "../../reflexes/breath.js";
 import { serverTickPace } from "../../../world/server-tick-pace.js";
 import { physicsTicksUntil } from "../../../utils/physics-ticks.js";
+
+for (const rate of [20, 10]) for (const outcome of ["landed", "failed", "cancelled"] as const) {
+  test(`an active End shot survives a ${outcome} footing handoff at ${rate} tps`, async t => {
+    const { bot, clock, combat } = endScene({ server: { ticksPerSecond: rate }, groundY: 63,
+      position: new Vec3(0.5, 64, 0.5), carried: { bow: 1, arrow: 3, water_bucket: 1 },
+      entities: { 42: dragonAt(new Vec3(30, 84, 0), 0) } });
+    using _timers = clock.install();
+    using _pace = serverTickPace(bot);
+    await using navigation = createNavigationRuntime(bot);
+    using footing = new ActualFootingRecovery(bot, navigation.world);
+    using scope = new ExecutionScope({ bot: bot.username, operation: "end_handoff", targetId: 42 });
+    const execution = new CombatExecution(scope);
+    const context = combatTestContext(bot);
+    const end = new ActualEndCombat(bot, navigation, footing, () => DEFAULT_SURVIVAL_POLICY,
+      context.survival, execution, context, () => {});
+    const added = listenersAddedSince(bot);
+    using observation = new DragonShotObservation(bot, 42);
+    const caller = new AbortController();
+    let enter!: () => void, release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    // Control the recovery boundary; the End policy intentionally ignores its returned outcome (a16).
+    const recover = t.mock.method(footing, "recover", async signal => {
+      assert.equal(execution.snapshot(0).phase, "observe_shot", "recovery interrupts the active shot's tick");
+      enter();
+      await raceSignal(released, signal);
+      bot.entity.position.y = 64;
+      bot.entity.velocity.y = 0;
+      bot.entity.onGround = true;
+      return outcome === "landed" ? "landed" : "failed";
+    });
+    const onArrow = (entity: Entity) => {
+      if (entity.name !== "arrow") return;
+      bot.entity.position.y = 72;
+      bot.entity.velocity.y = -1;
+      bot.entity.onGround = false;
+    };
+    bot.on("entitySpawn", onArrow);
+    try {
+      await clock.advance(40_000 / rate);
+      assert.equal(bot.time.age, 24_040);
+      const pending = end.shootDragon(caller.signal, observation);
+      const rejected = outcome === "cancelled" ? assert.rejects(pending, /cancel during footing handoff/) : undefined;
+      await clock.settle(entered, 15_000);
+      assert.equal(observation.attacks, 1, "the real operation released its shot before the handoff");
+      assert.equal(observation.phase, "observing");
+      assert.equal(execution.snapshot(0).phase, "observe_shot");
+      if (outcome === "cancelled") {
+        caller.abort(new Error("cancel during footing handoff"));
+        await clock.settle(rejected!, 1_000);
+        release();
+        bot.entity.position.y = 64;
+        bot.entity.velocity.y = 0;
+        bot.entity.onGround = true;
+      } else {
+        release();
+        const remaining = observation.remainingFlightTicks;
+        await clock.advance(100);
+        assert.ok(observation.remainingFlightTicks < remaining, "the active observation continues through tick after recovery");
+        assert.equal(observation.phase, "observing", "failure does not invent an End stop policy");
+        combat.kill(42);
+        assert.equal((await clock.settle(pending, 1_000)).outcome, "dragon_died");
+      }
+      assert.equal((await clock.settle(end.evade(new AbortController().signal), 1_000)).outcome, "evaded");
+      assert.equal(recover.mock.callCount(), 1, "the next call cannot resume the departed handoff");
+      await clock.advance(31_000);
+      assert.equal(bot.usingHeldItem, false);
+    } finally { recover.mock.restore(); bot.off("entitySpawn", onArrow); }
+    observation[Symbol.dispose]();
+    for (const event of ["physicsTick", "entityUpdate", "entityDead", "entitySpawn"]) assert.equal(added(event), 0, event);
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
 
 for (const rate of [20, 10]) for (const kind of ["dragon", "crystal"] as const) {
   test(`the End's ${kind} bow draw counts twenty server ticks at ${rate} tps`, async () => {
