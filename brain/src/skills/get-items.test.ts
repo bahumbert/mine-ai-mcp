@@ -17,7 +17,23 @@ import { smeltAtHome, craftAtHome } from "../gathering/stations.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { caveFetchRuntime, contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES } from "./skill-fixtures.test.ts";
 
-test("a deepslate ingredient fetch preserves recipe context near and far, then crafts with the actual substitute", async () => {
+/** Enforce settle's cell/count invariant, which the receipt schema cannot express (gathering-b review, 2026-12-05). */
+function collectReceipt(value: unknown) {
+  const receipt = collectBlockResultSchema.parse(value);
+  assert.ok(receipt.collected);
+  assert.equal(receipt.collected.blocksBroken, receipt.collected.brokenAt.length, "collect receipts list every broken block");
+  return receipt;
+}
+
+/** Loaded source cells within the fetch range, with settle's center-to-start distances. */
+function brokenCells(count: number, start = { x: 0, y: 64, z: 0 }) {
+  return Array.from({ length: count }, (_, index) => {
+    const cell = { x: Math.floor(start.x) + index, y: Math.floor(start.y), z: Math.floor(start.z) + 1 };
+    return { ...cell, distanceFromStart: Math.round(Math.hypot(cell.x + 0.5 - start.x, cell.y + 0.5 - start.y, cell.z + 0.5 - start.z) * 10) / 10 };
+  });
+}
+
+test("a deepslate ingredient fetch asks for its exact drop near and far, then crafts with the carried drop", async () => {
   for (const farther of [false, true]) {
     const runtime = caveFetchRuntime(false);
     runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "crafting_table", count: 1 }, { name: "stick", count: 2 }] };
@@ -26,20 +42,15 @@ test("a deepslate ingredient fetch preserves recipe context near and far, then c
     const needs = runtime.craftingNeeds.bind(runtime);
     const plannedStock: number[] = [];
     runtime.craftingNeeds = async (items, prefer) => {
-      const stone = runtime.snapshot.inventory.find(({ name }) => name === "cobblestone")?.count ?? 0;
+      const stone = runtime.snapshot.inventory.find(({ name }) => name === "cobbled_deepslate")?.count ?? 0;
       plannedStock.push(stone);
-      runtime.recipes = { stone_pickaxe: { makes: 1, needs: [{ item: stone >= 3 ? "cobblestone" : "cobbled_deepslate", count: 3 }, { item: "stick", count: 2 }] } };
       return needs(items, prefer);
     };
-    const receipt = collectBlockResultSchema.parse({ status: "succeeded", collected: {
-      requested: 3, gained: 3, gainedByItem: { cobblestone: 3 }, blocksBroken: 3, brokenAt: [],
-      caves: { mode: "numeric", caution: 1, exposure: 1, effectiveCaution: 1, weighed: true, notWeighed: null,
-        brokeCave: 0, brokeOpen: 3, brokeUnknown: 0, openInReach: true, caveInReach: true, passedOverCave: 3,
-        passedOverNearest: { x: 1, y: 64, z: 0, distance: 1 }, runs: [],
-        sameNeed: { asked: "cobbled_deepslate", took: ["cobblestone"], forItem: "stone_pickaxe" } },
+    const receipt = collectReceipt({ status: "succeeded", collected: {
+      requested: 3, gained: 3, gainedByItem: { cobbled_deepslate: 3 }, blocksBroken: 3, brokenAt: brokenCells(3, farther ? { x: 300, y: 64, z: 8 } : runtime.snapshot.position),
     } });
     runtime.succeedNext.collect_block = { result: receipt, effect: () => {
-      runtime.addItem("cobblestone", 3);
+      runtime.addItem("cobbled_deepslate", 3);
     } };
     if (farther) {
       runtime.seen = { deepslate: { dimension: "overworld", x: 300, z: 8 } };
@@ -48,12 +59,11 @@ test("a deepslate ingredient fetch preserves recipe context near and far, then c
     const result = await runStep({ skill: "get_items", items: [{ item: "stone_pickaxe", count: 1 }] }, contextFor(runtime));
     assert.equal(result.status, "done", JSON.stringify(result));
     assert.deepEqual(runtime.submitted.filter(({ tool }) => tool === "collect_block").map(({ input }) => input),
-      Array.from({ length: farther ? 2 : 1 }, () => ({ block_name: "deepslate", count: 3, max_distance: 64, for_item: "stone_pickaxe", allow_same_need: true })));
-    assert.ok(plannedStock.includes(3), "the next round plans with the substitute in inventory");
+      Array.from({ length: farther ? 2 : 1 }, () => ({ block_name: "deepslate", drop: "cobbled_deepslate", count: 3, max_distance: 64, allow_same_need: false })));
+    assert.ok(plannedStock.includes(3), "the next round plans with the drop in inventory");
     assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "stone_pickaxe")?.count, 1);
-    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "cobblestone")?.count ?? 0, 0);
-    assert.match(result.status === "done" ? result.detail : "", /collected 3 cobblestone/u);
-    assert.doesNotMatch(result.status === "done" ? result.detail : "", /collected 3 cobbled_deepslate/u);
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "cobbled_deepslate")?.count ?? 0, 0);
+    assert.match(result.status === "done" ? result.detail : "", /collected 3 cobbled_deepslate/u);
   }
 });
 
@@ -76,6 +86,7 @@ test("exact and ambiguous get_items collects disable substitutions while direct 
     assert.equal((await runStep({ skill: "get_items", items }, contextFor(runtime))).status, "done");
     const collect = runtime.submitted.find(({ tool }) => tool === "collect_block")!;
     assert.equal(collect.input.block_name, "deepslate");
+    assert.equal(collect.input.drop, "cobbled_deepslate");
     assert.equal(collect.input.allow_same_need, false);
     assert.equal(collect.input.for_item, undefined);
   }
@@ -762,12 +773,74 @@ test("an item asked for by a wrong name is answered by the runtime, and an ore b
   assert.deepEqual(ore, { status: "failed", detail: "iron_ore is never got as itself: broken, it drops raw_iron; get_items raw_iron" });
 });
 
-test("get_items gathers an item from the block that drops it, from game data: wheat seeds from grass", async () => {
+test("seed and flint fetches send their exact drop near and far and end with it carried", async () => {
+  for (const { item, block, count, chance, farther, gravel } of [
+    { item: "wheat_seeds", block: "short_grass", count: 8, chance: 0.125, farther: false, gravel: 0 },
+    { item: "flint", block: "gravel", count: 4, chance: 0.1, farther: false, gravel: 12 },
+    { item: "flint", block: "gravel", count: 4, chance: 0.1, farther: true, gravel: 12 },
+  ]) {
+    const runtime = new FakeRuntime();
+    runtime.dropSources = { [item]: [{ block, chance, planted: false }] };
+    runtime.succeedNext.collect_block = { result: collectReceipt({ status: "succeeded", collected: {
+      requested: count, gained: count, gainedByItem: { [item]: count, ...(gravel > 0 && { gravel }) },
+      blocksBroken: count + gravel, brokenAt: brokenCells(count + gravel, farther ? { x: 300, y: 64, z: 8 } : runtime.snapshot.position),
+    } }), effect: () => { runtime.addItem(item, count); if (gravel > 0) runtime.addItem("gravel", gravel); } };
+    if (farther) {
+      runtime.seen = { [block]: { dimension: "overworld", x: 300, z: 8 } };
+      runtime.failNext.collect_block = { error: `[NO_TARGET_IN_RANGE] No ${block} nearby.` };
+    }
+    const progress: string[] = [];
+    const result = await runStep({ skill: "get_items", items: [{ item, count }] }, contextFor(runtime, { progress: (text) => progress.push(text) }));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(runtime.submitted.filter(({ tool }) => tool === "collect_block").map(({ input }) => input),
+      Array.from({ length: farther ? 2 : 1 }, () => ({ block_name: block, drop: item, count, max_distance: 64, allow_same_need: false })));
+    assert.ok(progress.some((text) => text.includes(`gathering ${count} ${item} from ${block}`)));
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === item)?.count, count);
+    assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "gravel")?.count ?? 0, gravel);
+  }
+});
+
+test("abort after a partial flint gain stops; the next get_items fetches only the missing flint", async () => {
   const runtime = new FakeRuntime();
-  runtime.simulateInventory = true;
-  const result = await runStep({ skill: "get_items", items: [{ item: "wheat_seeds", count: 8 }] }, contextFor(runtime));
-  assert.equal(result.status, "done", JSON.stringify(result));
-  assert.deepEqual(runtime.submitted.map((call) => [call.tool, call.input.block_name, call.input.count]), [["collect_block", "short_grass", 8]]);
+  runtime.dropSources = { flint: [{ block: "gravel", chance: 0.1, planted: false }] };
+  const controller = new AbortController();
+  const error = "[COLLECTION_INCOMPLETE] Stopped after two flint.";
+  runtime.failNext.collect_block = { status: "partial", error, result: collectReceipt({ status: "partial", error, collected: {
+    requested: 4, gained: 2, gainedByItem: { flint: 2, gravel: 6 }, blocksBroken: 8, brokenAt: brokenCells(8),
+  } }), effect: () => { runtime.addItem("flint", 2); runtime.addItem("gravel", 6); controller.abort(); } };
+  assert.deepEqual(await runStep({ skill: "get_items", items: [{ item: "flint", count: 4 }] }, contextFor(runtime, { signal: controller.signal })), { status: "stopped" });
+  runtime.succeedNext.collect_block = { result: collectReceipt({ status: "succeeded", collected: {
+    requested: 2, gained: 2, gainedByItem: { flint: 2 }, blocksBroken: 2, brokenAt: brokenCells(2),
+  } }), effect: () => { runtime.addItem("flint", 2); } };
+  assert.equal((await runStep({ skill: "get_items", items: [{ item: "flint", count: 2 }] }, contextFor(runtime))).status, "done");
+  assert.deepEqual(runtime.submitted.filter(({ tool }) => tool === "collect_block").map(({ input }) => [input.drop, input.count]), [["flint", 4], ["flint", 2]]);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "flint")?.count, 4);
+});
+
+for (const broken of [63, 64]) test(`apple and stick from one leaves block keep separate rare counts (${broken} breaks)`, async () => {
+  const runtime = new FakeRuntime();
+  runtime.dropSources = {
+    apple: [{ block: "oak_leaves", chance: 0.005, planted: false }],
+    stick: [{ block: "oak_leaves", chance: 0.02, planted: false }],
+  };
+  const error = "[COLLECTION_INCOMPLETE] No apple gained.";
+  runtime.failNext.collect_block = { status: "partial", error, result: collectReceipt({ status: "partial", error, collected: {
+    requested: 1, gained: 0, gainedByItem: { stick: 1 }, blocksBroken: broken, brokenAt: brokenCells(broken),
+  } }), effect: () => { runtime.addItem("stick", 1); } };
+  runtime.succeedNext.collect_block = { result: collectReceipt({ status: "succeeded", collected: {
+    requested: 1, gained: 1, gainedByItem: { apple: 1 }, blocksBroken: 1, brokenAt: brokenCells(1),
+  } }), effect: () => { runtime.addItem("apple", 1); } };
+  const result = await runStep({ skill: "get_items", items: [{ item: "apple", count: 1 }, { item: "stick", count: 1 }] }, contextFor(runtime));
+  const calls = runtime.submitted.filter(({ tool }) => tool === "collect_block");
+  if (broken === 64) {
+    assert.equal(result.status, "failed");
+    assert.match(result.status === "failed" ? result.detail : "", /broke 64 oak_leaves without gaining apple/u);
+    assert.equal(calls.length, 1);
+  } else {
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(calls.map(({ input }) => [input.drop, input.count, input.max_breaks]), [["apple", 1, 64], ["apple", 1, 1]]);
+  }
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "stick")?.count, 1);
 });
 
 test("among equally likely sources, the nearest open hit is broken before a drowned one", async () => {

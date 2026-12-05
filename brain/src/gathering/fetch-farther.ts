@@ -9,6 +9,7 @@ import { act, blocksBroken } from "./gather-action.ts";
 import type { GatherContext, GatherResult } from "./gather-materials.ts";
 import { RARE_DROP_BREAKS, type Knowledge } from "./how-to-get.ts";
 import { FAR_TRIES } from "./limits.ts";
+import type { CollectEntry } from "./plan-round.ts";
 
 /** The runtime's `collect_block` limit per call (src/actions/collect-block/contract.ts `MAX_COLLECT_BLOCKS`). */
 const MAX_COLLECT = 32;
@@ -26,14 +27,16 @@ function caveInput(policy: GatherContext["cavePolicy"]): Record<string, unknown>
  */
 export const FETCH_RANGE = 64;
 
-export async function collectAll(context: GatherContext, targets: readonly (readonly [string, number])[], purpose: string, knowledge: Knowledge, forItems: ReadonlyMap<string, string> = new Map()): Promise<GatherResult> {
+export async function collectAll(context: GatherContext, targets: readonly (readonly [string, CollectEntry | number])[], purpose: string, knowledge: Knowledge, forItems: ReadonlyMap<string, string> = new Map()): Promise<GatherResult> {
   const done: string[] = [];
-  for (const [block, total] of targets) {
-    const forItem = forItems.get(block);
-    const recipeInput = forItem === undefined ? { allow_same_need: false } : { for_item: forItem, allow_same_need: true };
+  for (const [key, target] of targets) {
+    const { block, drop, count: total } = typeof target === "number" ? { block: key, drop: null, count: target } : target;
+    const forItem = drop === null ? forItems.get(block) : undefined;
+    const recipeInput = drop !== null ? { drop, allow_same_need: false } : forItem === undefined ? { allow_same_need: false } : { for_item: forItem, allow_same_need: true };
     const gained = new Map<string, number>();
-    context.progress?.(`gathering ${total} ${block} for ${purpose}`);
-    const rare = knowledge.rare.get(block);
+    const source = drop === null ? block : `${drop} from ${block}`;
+    context.progress?.(`gathering ${total} ${source} for ${purpose}`);
+    const rare = knowledge.rare.get(key);
     for (let left = total; left > 0; left -= MAX_COLLECT) {
       // A rare drop is asked for only as many blocks as its bound still allows.
       const count = Math.max(1, Math.min(left, MAX_COLLECT, rare === undefined ? MAX_COLLECT : RARE_DROP_BREAKS - rare.broken));
@@ -45,13 +48,13 @@ export async function collectAll(context: GatherContext, targets: readonly (read
       };
       // A rare drop is also told the breaks it has left, so one call cannot spend the budget of its chance (hundreds of leaves).
       const breaksLeft = (): number | null => rare === undefined ? null : Math.max(1, RARE_DROP_BREAKS - rare.broken - broken);
-      let step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, knowledge, countBroken);
+      let step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${source} for ${purpose}.`, knowledge, countBroken);
       if (step?.status === "failed" && noneUsableNear(step.detail)) step = await fetchFarther(context, block, count, purpose, step, { observe: countBroken, breaksLeft, recipeInput });
       // The blocks broken, as the runtime counts them, not the drops that came (a rare drop comes from few of them).
       if (rare !== undefined) rare.broken += broken;
       if (step !== null) return step.status === "failed" ? { ...step, detail: await notNear(context, block, step.detail) } : step;
     }
-    done.push(...(gained.size === 0 ? [`collected ${total} ${block}`] : [...gained].filter(([, count]) => count > 0).map(([item, count]) => `collected ${count} ${item}`)));
+    done.push(...(gained.size === 0 ? [`collected ${total} ${drop ?? block}`] : [...gained].filter(([, count]) => count > 0).map(([item, count]) => `collected ${count} ${item}`)));
   }
   return { status: "done", detail: done.join(", ") };
 }
@@ -137,7 +140,8 @@ async function collectAtPlace(context: GatherContext, block: string, count: numb
   context.heading?.(null);
   if (there !== null) return { snapshot: await context.runtime.status(), result: there, navigationFailed: true };
   const { observe, breaksLeft, recipeInput } = collection;
-  const result = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${block} for ${purpose}.`, undefined, observe);
+  const source = recipeInput.drop === undefined ? block : `${String(recipeInput.drop)} from ${block}`;
+  const result = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${source} for ${purpose}.`, undefined, observe);
   return { snapshot: await context.runtime.status(), result, navigationFailed: false };
 }
 

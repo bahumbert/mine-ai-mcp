@@ -173,8 +173,8 @@ function brokenToolDetail(kind: string, inventory: Stacks, knowledge: Knowledge)
 async function workRound(input: RoundInput): Promise<GatherResult | string | null> {
   const { context, plan, inventory, missing, purpose, site, knowledge, spent } = input;
   const replacement = plan.replacement;
-  const ungated = [...plan.collect].filter(([block]) => !requiresTool(block, inventory, knowledge));
-  const gated = [...plan.collect].filter(([block]) => requiresTool(block, inventory, knowledge));
+  const ungated = [...plan.collect].filter(([, entry]) => !requiresTool(entry.block, inventory, knowledge));
+  const gated = [...plan.collect].filter(([, entry]) => requiresTool(entry.block, inventory, knowledge));
   if (ungated.length > 0) return collectAll(context, ungated, purpose, knowledge, plan.forItems);
   if (plan.hunt.size > 0) return huntAll(context, plan.hunt, purpose, knowledge);
   if (plan.tableFirst) return craft(context, [TABLE], purpose, false, spent);
@@ -431,12 +431,12 @@ function bucketLiquid(item: string, liquids: readonly string[]): string | null {
  * trying. A gain starts the count again.
  */
 function rareFruitless(knowledge: Knowledge, inventory: Stacks): string | null {
-  for (const [block, fetch] of knowledge.rare) {
+  for (const fetch of knowledge.rare.values()) {
     const now = carried(inventory, fetch.item);
     if (now > fetch.had && fetch.had >= 0) fetch.broken = 0;
     fetch.had = now;
     if (fetch.broken >= RARE_DROP_BREAKS) {
-      return `broke ${fetch.broken} ${block} without gaining ${fetch.item}: it drops from ${fetch.blocks.join(", ")} but the drop is ${rareNote(fetch.chance)}, so this fetch stops here; decide whether more of it is worth the time, or do something else`;
+      return `broke ${fetch.broken} ${fetch.block} without gaining ${fetch.item}: it drops from ${fetch.blocks.join(", ")} but the drop is ${rareNote(fetch.chance)}, so this fetch stops here; decide whether more of it is worth the time, or do something else`;
     }
   }
   return null;

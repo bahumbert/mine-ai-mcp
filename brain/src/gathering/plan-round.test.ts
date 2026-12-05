@@ -7,6 +7,26 @@ import { GLASS_RECIPES, HOUSE_RECIPES } from "../skills/skill-fixtures.test.ts";
 import { newKnowledge } from "./how-to-get.ts";
 import { planRound, toolMissing } from "./plan-round.ts";
 
+for (const { name, items, sources, expected } of [
+  { name: "flint is asked as flint from gravel", items: [{ item: "flint", count: 4 }],
+    sources: { flint: [{ block: "gravel", chance: 0.1, planted: false }] },
+    expected: [["gravel>flint", { block: "gravel", drop: "flint", count: 4 }]] },
+  { name: "gravel and flint together are two entries", items: [{ item: "gravel", count: 2 }, { item: "flint", count: 4 }],
+    sources: { flint: [{ block: "gravel", chance: 0.1, planted: false }] },
+    expected: [["gravel", { block: "gravel", drop: null, count: 2 }], ["gravel>flint", { block: "gravel", drop: "flint", count: 4 }]] },
+  { name: "a log asked as itself has no drop", items: [{ item: "oak_log", count: 3 }], sources: {},
+    expected: [["oak_log", { block: "oak_log", drop: null, count: 3 }]] },
+  { name: "seeds from grass carry drop wheat_seeds", items: [{ item: "wheat_seeds", count: 8 }],
+    sources: { wheat_seeds: [{ block: "short_grass", chance: 0.125, planted: false }] },
+    expected: [["short_grass>wheat_seeds", { block: "short_grass", drop: "wheat_seeds", count: 8 }]] },
+]) test(name, async () => {
+  const runtime = new FakeRuntime();
+  runtime.dropSources = sources;
+  const round = await planRound(runtime, items, [], newKnowledge());
+  if (typeof round === "string") throw new Error(round);
+  assert.deepEqual([...round.collect], expected);
+});
+
 test("an avoided common leaf stops collection, but carried avoided stock stays craftable", async () => {
   for (const stock of [0, 4]) {
     const runtime = new FakeRuntime();
@@ -37,7 +57,7 @@ test("recipe-leaf provenance unions shared block leaves and omits hunted ingredi
       },
       sources: { flint: [{ block: "gravel", chance: 0.1, planted: false }] },
       mobs: {}, stock: [{ name: "stick", count: 2 }, { name: "feather", count: 1 }, { name: "dirt", count: 2 }],
-      collect: [["gravel", 3]], provenance: [["gravel", new Set(["flint", "gravel"])]], hunt: [],
+      collect: [["gravel>flint", { block: "gravel", drop: "flint", count: 1 }], ["gravel", { block: "gravel", drop: null, count: 2 }]], provenance: [["gravel", new Set(["flint", "gravel"])]], hunt: [],
     },
     {
       items: [{ item: "white_bed", count: 1 }],
@@ -74,7 +94,7 @@ test("recipe-leaf provenance excludes blocks also needed directly or as exact fu
       const round = await planRound(runtime, [{ item: "sandstone", count: 1 }, { item: furnaceInput ? "glass" : "sand", count: 1 }], runtime.snapshot.inventory, newKnowledge());
       if (typeof round === "string") throw new Error(round);
       assert.deepEqual([...round.recipeLeaves], [], furnaceInput ? "exact furnace input" : "direct demand");
-      assert.deepEqual([...round.collect], [["sand", 5]]);
+      assert.deepEqual([...round.collect], [["sand", { block: "sand", drop: null, count: 5 }]]);
       assert.deepEqual([...round.forItems], []);
     });
   }
@@ -109,7 +129,7 @@ test("recipe-leaf provenance rebuilds from the final pass rather than cached sou
   if (typeof round === "string") throw new Error(round);
   assert.equal(knowledge.source.get("cobblestone"), "stone", "an older pass's source remains cached");
   assert.deepEqual([...round.recipeLeaves], [["deepslate", new Set(["cobbled_deepslate"])]]);
-  assert.deepEqual([...round.collect], [["sand", 6], ["deepslate", 3]]);
+  assert.deepEqual([...round.collect], [["sand", { block: "sand", drop: null, count: 6 }], ["deepslate>cobbled_deepslate", { block: "deepslate", drop: "cobbled_deepslate", count: 3 }]]);
   assert.deepEqual([...round.forItems], [["deepslate", "stone_pickaxe"]]);
   assert.deepEqual(round.smelt.map(({ output, count }) => ({ output, count })), [{ output: "glass", count: 6 }]);
 });
@@ -136,7 +156,7 @@ test("recipe leaves keep only a single immediate consumer, retaining counts and 
     };
     const round = await planRound(runtime, items, runtime.snapshot.inventory, newKnowledge());
     if (typeof round === "string") throw new Error(round);
-    assert.equal(round.collect.get("cobbled_deepslate"), count);
+    assert.deepEqual(round.collect.get("cobbled_deepslate"), { block: "cobbled_deepslate", drop: null, count });
     assert.equal(round.forItems?.get("cobbled_deepslate"), expected);
     assert.equal(round.forItems?.get("oak_log"), legacy ? undefined : "oak_planks", "nested leaves belong to their immediate recipe");
   }
@@ -150,7 +170,7 @@ test("table and harvest-tool recipes retain their own leaf context through fixed
   if (typeof round === "string") throw new Error(round);
   assert.equal(round.tableFirst, true);
   assert.equal(round.toolFirst, "wooden_pickaxe");
-  assert.ok((round.collect.get("oak_log") ?? 0) > 0);
+  assert.ok((round.collect.get("oak_log")?.count ?? 0) > 0);
   assert.deepEqual([...round.forItems ?? []], [["oak_log", "oak_planks"]]);
 });
 
@@ -170,7 +190,7 @@ test("smelt input and fuel never acquire crafting context, including fuel crafte
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "furnace", count: 1 }, { name: "crafting_table", count: 1 }, { name: "wooden_pickaxe", count: 1 }, { name: "coal", count: 1 }] };
   const round = await planRound(runtime, [{ item: "glass_pane", count: 16 }, { item: "sandstone", count: 1 }], runtime.snapshot.inventory, newKnowledge());
   if (typeof round === "string") throw new Error(round);
-  assert.equal(round.collect.get("sand"), 10);
+  assert.deepEqual(round.collect.get("sand"), { block: "sand", drop: null, count: 10 });
   assert.equal(round.forItems?.has("sand"), false, "a furnace input discovered on a later pass invalidates earlier craft provenance");
 });
 

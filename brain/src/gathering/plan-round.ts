@@ -25,9 +25,23 @@ export interface SmeltJob {
   readonly fuelWorth: number;
 }
 
-/** One round's work: what to collect (block → drops wanted), which tools are still to craft, what to craft or smelt. */
+/** A source block and the exact drop wanted from it; null asks for the block itself. */
+export interface CollectEntry {
+  readonly block: string;
+  readonly drop: string | null;
+  readonly count: number;
+}
+
+/** Add demand without merging different drops of the same block. */
+function addCollect(entries: Map<string, CollectEntry>, block: string, item: string, count: number): void {
+  const drop = item === block ? null : item;
+  const key = drop === null ? block : `${block}>${drop}`;
+  entries.set(key, { block, drop, count: (entries.get(key)?.count ?? 0) + count });
+}
+
+/** One round's work: block or block>drop → collection demand, tools to make, crafts and smelts. */
 export interface Round {
-  readonly collect: ReadonlyMap<string, number>;
+  readonly collect: ReadonlyMap<string, CollectEntry>;
   /** A block's single immediate crafting consumer; absent when any demand needs an exact drop. */
   readonly forItems: ReadonlyMap<string, string>;
   /** Current missing recipe ingredients by source block; absent when the block also serves an exact demand. */
@@ -114,7 +128,7 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
     if (tally.jobs.size > 0 && furnaceNeedsTool === undefined) {
       furnaceNeedsTool = (await placedStation(runtime, FURNACE, stationRange(inventory, FURNACE))) === undefined;
     }
-    missingToolList = await missingTools(runtime, [...tally.collect.keys(), ...tally.leaves.keys(), ...(furnaceNeedsTool ? [FURNACE] : [])], inventory, knowledge);
+    missingToolList = await missingTools(runtime, [...tally.collect.values(), ...tally.leaves.values()].map(({ block }) => block).concat(furnaceNeedsTool ? [FURNACE] : []), inventory, knowledge);
     tools = missingToolList.map(({ item }) => item);
     if (pass > 0 && tally.jobs.size >= tally.smelts.size && craftedSeen === signature(tally.crafted) && toolsSeen === tools.join(",")) break;
     craftedSeen = signature(tally.crafted);
@@ -122,15 +136,15 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
     const leafProblem = await addCraftLeaves(tally, inventory, missingToolList.filter(({ kind }) => kind === null || !knowledge.lost.has(kind)).map(({ item }) => item));
     if (leafProblem !== null) return leafProblem;
   }
-  for (const block of tally.collect.keys()) {
+  for (const { block } of tally.collect.values()) {
     tally.forItems.delete(block);
     tally.recipeLeaves.delete(block);
   }
-  for (const [block, count] of tally.leaves) tally.collect.set(block, (tally.collect.get(block) ?? 0) + count);
+  for (const { block, drop, count } of tally.leaves.values()) addCollect(tally.collect, block, drop ?? block, count);
   for (const [item, { mob, count }] of tally.huntedLeaves) tally.hunt.set(item, { mob, count: (tally.hunt.get(item)?.count ?? 0) + count });
   const toolFirst = await chooseTool(runtime, tools);
   const toolFirstKind = missingToolList.find(({ item }) => item === toolFirst)?.kind ?? null;
-  const replacement = await chooseReplacement(runtime, [...tally.collect.keys(), ...(furnaceNeedsTool ? [FURNACE] : [])], inventory, knowledge);
+  const replacement = await chooseReplacement(runtime, [...tally.collect.values()].map(({ block }) => block).concat(furnaceNeedsTool ? [FURNACE] : []), inventory, knowledge);
   // A placed table she would walk to is used instead of making one (live 2026-10-07: a table was crafted, and lost,
   // beside one already standing).
   const tableFirst = (toolFirst !== null || replacement?.tool != null || tally.crafted.size > 0) && await needsTable(runtime, inventory);
@@ -212,12 +226,12 @@ function replacementCandidates(blocks: readonly string[], kind: string, knowledg
 
 /** What one planning of a round has counted so far: blocks to collect, mobs to hunt, crafts, furnace jobs. */
 class RoundTally {
-  readonly collect = new Map<string, number>();
+  readonly collect = new Map<string, CollectEntry>();
   forItems = new Map<string, string>();
   readonly exactItems = new Set<string>();
   readonly hunt = new Map<string, { mob: string; count: number }>();
   /** The gathered leaves of the crafts, worked out again on each pass as the crafts grow. */
-  leaves = new Map<string, number>();
+  leaves = new Map<string, CollectEntry>();
   recipeLeaves = new Map<string, Set<string>>();
   huntedLeaves = new Map<string, { mob: string; count: number }>();
   readonly crafted = new Map<string, number>();
@@ -246,7 +260,7 @@ class RoundTally {
     const from = await gatherFrom(this.runtime, item, this.knowledge);
     if (from === null) return notDropped(this.runtime, item, this.knowledge);
     if ("mob" in from) this.hunt.set(item, { mob: from.mob, count: (this.hunt.get(item)?.count ?? 0) + count });
-    else this.collect.set(from.block, (this.collect.get(from.block) ?? 0) + count);
+    else addCollect(this.collect, from.block, item, count);
     return null;
   }
 }
@@ -301,7 +315,7 @@ async function addCraftLeaves(tally: RoundTally, inventory: Stacks, tools: reado
       if (from === null) return notDropped(runtime, leaf.item, knowledge);
       if ("mob" in from) tally.huntedLeaves.set(leaf.item, { mob: from.mob, count: (tally.huntedLeaves.get(leaf.item)?.count ?? 0) + leaf.count });
       else {
-        tally.leaves.set(from.block, (tally.leaves.get(from.block) ?? 0) + leaf.count);
+        addCollect(tally.leaves, from.block, leaf.item, leaf.count);
         tally.recipeLeaves.set(from.block, new Set([...(tally.recipeLeaves.get(from.block) ?? []), leaf.item]));
         blockConsumers.set(from.block, new Set([...(blockConsumers.get(from.block) ?? []), ...(consumers.get(leaf.item) ?? [null])]));
       }

@@ -43,11 +43,12 @@ export interface Knowledge {
   readonly cropOnly: Set<string>;
   /** Nearby woods, open logs first then other hits, nearest within each group; looked up once for any-wood recipes. */
   woods: readonly string[] | null;
-  /** Per block fetched for a rare drop, what it is fetched for and the breaks so far without gaining it. */
+  /** Per block>item fetched for a rare drop, the breaks so far without gaining that item. */
   readonly rare: Map<string, RareFetch>;
 }
 
 interface RareFetch {
+  readonly block: string;
   readonly item: string;
   readonly chance: number;
   readonly blocks: readonly string[];
@@ -248,7 +249,7 @@ async function sourceBlock(runtime: BotRuntime, item: string, knowledge: Knowled
   if (block !== null && block !== item && chosen !== undefined && chosen.chance < RARE_DROP_CHANCE) {
     // `had` starts at what she carries now, so the first check already sees a gain.
     const had = carried((await runtime.status()).inventory, item);
-    knowledge.rare.set(block, { item, chance: chosen.chance, blocks: pool.filter((source) => source.chance === chosen.chance).map((source) => source.block), broken: 0, had });
+    knowledge.rare.set(`${block}>${item}`, { block, item, chance: chosen.chance, blocks: pool.filter((source) => source.chance === chosen.chance).map((source) => source.block), broken: 0, had });
   }
   return block;
 }
