@@ -160,9 +160,9 @@ test("native cleanup settles close and host rejection without trial cancellation
     const running = runScenarioTrial(rig.opts); void running.catch(() => {});
     try {
       await rig.started.promise;
-      // Real child startup completes before the clock-bounded native cutoff starts.
+      // Host: real child startup precedes its 250 ms goal poll. Both cases: the cutoff's file work is awaited, not clock-bounded.
       if (rejection === "host") { await rig.hostCompleted.promise; await clock.advance(250); }
-      await assert.rejects(rejection === "host" ? running : clock.settle(running, 1_000), /terminal.*(closed|requires.*instrument)/iu);
+      await assert.rejects(running, /terminal.*(closed|requires.*instrument)/iu);
       if (rejection === "host") assert.equal(clock.now(), 250, "only the native goal poll advances; no trial backstop");
       assert.equal(rig.abort.signal.aborted, false);
       const final = JSON.parse(await readFile(join(rig.artifacts, finalName), "utf8"));

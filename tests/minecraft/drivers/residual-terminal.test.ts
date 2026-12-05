@@ -242,7 +242,7 @@ test("consumer setup and rejection publication failures retain local causes at b
         if (fault === "local-abort") {
           const scenario = scenarioSchema.parse({ name: "residual", client: { command: "unused", env: { MINE_AI_RAISED_STEP_TERMINAL: "1" } }, goal: { kind: "completion" } });
           const producer = createTerminalEvidence({ scenario, runDir: f.root.path, signal: f.stop.signal })!; producer.measurementStarted = true;
-          await clock.settle(producer.cutoff(result), 1_000);
+          await producer.cutoff(result);
           await assert.rejects(producer.finalize(result), /original capture failure.*watcher cleanup failure/u);
           assert.equal(f.stop.signal.aborted, false); assert.equal(closes, 1);
           f.publish(); assert.equal(existsSync(path.join(f.artifacts, ackName)), false);

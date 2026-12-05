@@ -77,7 +77,7 @@ test("late raw sink failure releases the producer with its disposal cause at bot
   if (fault === "terminal-cleanup") observer.terminal.reject(new Error("WATCH"));
   else { fs.renameSync(f.file("residual.jsonl"), f.file("saved")); fs.mkdirSync(f.file("residual.jsonl")); f.harness.bot._client.emit("block_change", broke(1)); }
   try {
-    await f.clock.settle(f.producer.cutoff(result), 1_000);
+    await f.producer.cutoff(result);
     await assert.rejects(f.producer.finalize(result), fault === "runtime-ended" ? /EISDIR/u : /(?:EISDIR|WATCH).*raw cleanup after sink failed/u);
     await assert.rejects(observer.terminal.acknowledged);
     assert.equal(f.stop.signal.aborted, false); assert.equal(f.errors.length, 1);

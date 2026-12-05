@@ -204,7 +204,7 @@ test("timed driver failure rejects only without a usable participant at both rat
         if (state === "probe-publication") assert.match(answer.detail!, /ownership probe failed.*JSON.*publication failed/iu);
       }
       else {
-        if (state !== "accepted") await clock.settle(producer.cutoff(native), 1_000);
+        if (state !== "accepted") await producer.cutoff(native);
         if (["absent", "malformed", "foreign"].includes(state)) {
           await assert.rejects(producer.finalize(native), /original timed failure/u);
           assert.match(JSON.parse(readFileSync(join(artifacts, "trial-terminal-rejected.json"), "utf8")).error, /original timed failure/u);
