@@ -23,6 +23,31 @@ const { spyOn } = require("bun:test") as {
   };
 };
 
+test("a deferred drop look cannot release a successor's sneak after abort or release a marked drop before admission", async () => {
+  for (const marked of [false, true]) for (const aborted of [false, true]) {
+    const f = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), position: new Vec3(0.5, 63, 0.5) });
+    using _timers = f.clock.install();
+    const port = mineflayerBotSurface(f.bot);
+    let release!: () => void;
+    port.lookAt = async () => { await new Promise<void>(resolve => { release = resolve; }); };
+    const actuator = new MineflayerBot(port, { revision: 1 });
+    const control = new AbortController();
+    const step = { ...movementStep("drop", { x: 0, y: 63, z: 0 }, { x: 1, y: 57, z: 0 }),
+      ...(marked && { hurtingDrop: { blocks: 6, damage: 3 } }) };
+    f.bot.setControlState("sneak", true);
+    const preparing = actuator.prepareMovement(step, { runId: "r", planId: "p", stepId: step.id, attempt: 1 },
+      control.signal, { end: "settled" }, () => actuator.movementSnapshot());
+    assert.equal(f.bot.controlState.sneak, true);
+    if (aborted) control.abort("new owner");
+    release();
+    if (aborted) await assert.rejects(preparing, /new owner/);
+    else assert.equal((await preparing).kind, "ready");
+    assert.equal(f.bot.controlState.sneak, aborted || marked);
+    await f.clock.advance(21_000);
+    assert.equal(f.clock.pendingGlobalTimers(), 0);
+  }
+});
+
 for (const rate of [20, 10]) test(`bucket drops require protection, supply and the requested cell at ${rate} tps`, async () => {
   const { bot, clock } = createFakeBot({ server: { ticksPerSecond: rate } });
   const target = { x: 0, y: 64, z: 0 };

@@ -15,7 +15,8 @@ import type { NavigationCalculationFailure } from "./process-events.js";
 /** The rule names an escape reports (events, evidence, the action's result text). */
 export const RELAXED_DIG_STRAIGHT_DOWN = "dig_straight_down";
 export const RELAXED_FLOWING_WATER = "dig_next_to_flowing_water";
-export const ESCAPE_RELAXED_RULES: readonly string[] = [RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER];
+export const RELAXED_FALL_DAMAGE = "fall_damage";
+export const ESCAPE_RELAXED_RULES: readonly string[] = [RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER, RELAXED_FALL_DAMAGE];
 
 const ALLOWED: PolicyDecision = { kind: "allowed" };
 /** Ticks an escape pays to stand where lava is about to flow: dearer than a detour of twenty seconds, so it is the last resort. */
@@ -93,6 +94,11 @@ function digsDownAgainstOwnRule(step: PlannedStep, policy: MovementPolicy, world
  */
 export class RelaxedRulesUsed {
   readonly #used = new Set<string>();
+
+  /** Called after the hurting step completed, never when its route merely committed. */
+  noteExecutedHurtingDrop(): void {
+    this.#used.add(RELAXED_FALL_DAMAGE);
+  }
 
   /** A committed route's steps, judged against `policy` (the bot's own, unrelaxed) in `world` as the route was planned. */
   note(steps: readonly PlannedStep[], policy: MovementPolicy, world: WorldView): void {

@@ -1,14 +1,158 @@
 import type { Goal } from "../goals/goal.js";
 import { exactBlockGoal, nearGoal } from "../goals/index.js";
-import { createMovementPolicy } from "../movements/policy.js";
+import { createMovementPolicy, LAVA_SPREAD_REASON } from "../movements/policy.js";
 import { createNavigator } from "./navigator.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { FakeNavigationBot, flatWorld, observation, onEvent, settle } from "../../test-support/navigation.js";
-import { createFakeClock, flush } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, flush, listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { Vec3 } from "vec3";
+import { MineflayerBot, mineflayerBotSurface } from "../mineflayer/bot.js";
+import { MineflayerWorldView } from "../mineflayer/world.js";
+import { fallBudget } from "../../world/fall-damage.js";
+import type { NavigationRequest } from "./navigator.js";
+import type { NavigationEvent } from "../telemetry/index.js";
 import { walking } from "./navigation-run-fixtures.test.js";
+
+/** A narrow stepped perch; shared physics supplies travel, while literal policy snapshots supply the admission input. */
+function hurtingRun(blocks = 6, rate = 20, stacked = false) {
+  const cells: Record<string, string> = { "0,62,0": "stone" };
+  for (let y = 62 - blocks; y <= 65; y++) {
+    for (let x = -1; x <= 3; x++) for (const z of [-1, 1]) cells[`${x},${y},${z}`] = "bedrock";
+    cells[`-1,${y},0`] = "bedrock";
+  }
+  if (stacked) cells["1,56,0"] = "stone";
+  const clock = createFakeClock({ mode: "mocked" });
+  const harness = createFakeBot({ clock, simulatePhysics: true, position: new Vec3(0.5, 63, 0.5),
+    groundY: stacked ? 50 : 62 - blocks, cells, server: { ticksPerSecond: rate, startAge: 0 } });
+  const world = new MineflayerWorldView(harness.bot);
+  const actuator = new MineflayerBot(mineflayerBotSurface(harness.bot), world);
+  const added = listenersAddedSince(harness.bot);
+  let live = { health: 20, criticalHealth: 8, budget: 12 as number | null, rule: { safe: 3, multiplier: 1 } };
+  const events: NavigationEvent[] = [];
+  let observeEvent = (_event: NavigationEvent) => {};
+  const navigator = createNavigator({ world, bot: actuator, telemetry: onEvent(event => {
+    events.push(event); observeEvent(event);
+  }) });
+  const policy = createMovementPolicy({ allowDigging: false, allowPlacing: false, allowParkour: false, allowSprinting: false,
+    hurtingDropNow: () => live });
+  const run = (options: Partial<NavigationRequest> = {}) => {
+    const admission = navigator.startRun({ policy, goal: exactBlockGoal({ x: 2, y: stacked ? 51 : 63 - blocks, z: 0 }), escape: true, ...options });
+    assert.equal(admission.kind, "started");
+    if (admission.kind !== "started") throw new Error("busy");
+    return admission.handle.outcome;
+  };
+  return { ...harness, fakeWorld: harness.world, world, actuator, added, events, navigator, policy, run,
+    setLive: (health: number, criticalHealth = 8) => { live = { ...live, health, criticalHealth, budget: fallBudget(health, criticalHealth) }; },
+    onEvent: (observe: typeof observeEvent) => { observeEvent = observe; } };
+}
+
+test("hurting retries wait for free routes, require escape and a reader, and respect opt-out", async () => {
+  for (const mode of ["default", "ordinary", "optout", "no_reader", "stale", "staircase"] as const) {
+    const f = hurtingRun();
+    using _timers = f.clock.install();
+    let options: Partial<NavigationRequest> = mode === "ordinary" ? { escape: false } : mode === "optout" ? { hurtingDropRetry: false }
+      : mode === "no_reader" ? { policy: createMovementPolicy({ ...f.policy, hurtingDropNow: undefined }) } : {};
+    if (mode === "stale") f.onEvent(e => { if (e.kind === "step_started" && e.movement === "drop") f.setLive(9); });
+    if (mode === "staircase") {
+      f.fakeWorld.setCell(new Vec3(1, 60, 0), "stone");
+      f.fakeWorld.setCell(new Vec3(2, 58, 0), "stone");
+      options = { ...options, goal: exactBlockGoal({ x: 3, y: 57, z: 0 }) };
+    }
+    const result = await f.clock.settle(f.run(options), 20_000);
+    assert.equal(result.kind, mode === "default" || mode === "staircase" ? "completed" : "failed");
+    if (mode === "staircase") {
+      assert.ok(!f.events.some(e => e.kind === "search_started" && e.reason === "calculation_failure"));
+      const first = f.events.find(e => e.kind === "route_committed");
+      assert.equal(first?.kind === "route_committed" && first.plan.steps.length, 3);
+    } else assert.equal(f.events.filter(e => e.kind === "search_started").length, mode === "default" ? 2 : mode === "stale" ? 3 : 1);
+    assert.deepEqual(result.evidence.hurtingDrops, mode === "default" ? [{ blocks: 6, damage: 3 }] : undefined);
+    assert.deepEqual(result.evidence.escapeRelaxed, mode === "default" ? ["fall_damage"] : []);
+    assert.equal(f.navigator.active, null);
+    await f.clock.advance(21_000);
+    assert.equal(f.added("physicsTick"), 0);
+    assert.equal(f.clock.pendingGlobalTimers(), 0);
+    f.world.close();
+  }
+});
+
+test("own regions, style relaxation and process continuation precede hurting admission", async () => {
+  for (const mode of ["own_region", "style", "revised_goal", "completed", "pending_abort"] as const) {
+    const f = hurtingRun();
+    using _timers = f.clock.install();
+    let open = false;
+    let revision = 0;
+    const control = new AbortController();
+    const policy = createMovementPolicy({ ...f.policy,
+      ...(mode === "own_region" && { ownRegionEscape: { inside: () => true, open: () => { open = true; }, close: () => { open = false; } },
+        decideStep: () => open ? { kind: "allowed" } : { kind: "prohibited", reason: "own region" } }),
+      ...(mode === "style" && { decideStep: () => ({ kind: "prohibited", reason: LAVA_SPREAD_REASON }) }) });
+    if (mode === "own_region" || mode === "style") {
+      f.fakeWorld.setCell(new Vec3(1, 62, 0), "stone"); f.fakeWorld.setCell(new Vec3(2, 62, 0), "stone");
+    }
+    let callbackEntered!: () => void;
+    const entered = new Promise<void>(resolve => { callbackEntered = resolve; });
+    let release!: () => void;
+    const target = exactBlockGoal({ x: 2, y: 63, z: 0 });
+    const goal: Goal = { resolve: at => revision > 0 ? target.resolve(at)
+      : (mode === "own_region" || mode === "style" ? target : exactBlockGoal({ x: 2, y: 57, z: 0 })).resolve(at) };
+    const pending = f.run({ policy, goal, signal: control.signal,
+      ...(mode !== "own_region" && mode !== "style" && { onCalculationFailure: async () => {
+        callbackEntered();
+        if (mode === "pending_abort") await new Promise<void>(resolve => { release = resolve; });
+        if (mode === "revised_goal") { revision++; f.fakeWorld.setCell(new Vec3(1, 62, 0), "stone"); f.fakeWorld.setCell(new Vec3(2, 62, 0), "stone"); return { kind: "continue" as const }; }
+        return { kind: "completed" as const };
+      } }) });
+    if (mode === "pending_abort") { await f.clock.settle(entered, 10_000); control.abort("process cancelled"); release(); }
+    const result = await f.clock.settle(pending, 20_000);
+    assert.equal(result.kind, mode === "pending_abort" ? "stopped" : "completed", mode);
+    assert.equal(f.events.filter(e => e.kind === "search_started").length, ["style", "completed", "pending_abort"].includes(mode) ? 1 : 2, mode);
+    assert.ok(f.events.filter(e => e.kind === "route_committed").every(e => e.kind === "route_committed" && !e.plan.steps.some(s => s.hurtingDrop)));
+    assert.equal(result.evidence.hurtingDrops, undefined);
+    assert.deepEqual(result.evidence.escapeRelaxed, []);
+    assert.equal(open, false);
+    await f.clock.advance(21_000);
+    assert.equal(f.navigator.active, null);
+    assert.equal(f.added("physicsTick"), 0);
+    f.world.close();
+  }
+});
+
+test("each hurting landing replans from fresh health and retains earlier receipts after a failure", async () => {
+  for (const failSecond of [false, true]) {
+    const f = hurtingRun(6, 20, true);
+    using _timers = f.clock.install();
+    let landings = 0;
+    f.onEvent(event => { if (event.kind === "step_completed" && event.movement === "drop") f.setLive(++landings === 1 && failSecond ? 9 : 17); });
+    const result = await f.clock.settle(f.run(), 20_000);
+    assert.equal(result.kind, failSecond ? "failed" : "completed");
+    assert.deepEqual(result.evidence.hurtingDrops, Array.from({ length: failSecond ? 1 : 2 }, () => ({ blocks: 6, damage: 3 })));
+    assert.ok(f.events.filter(e => e.kind === "route_committed").every(e => e.kind === "route_committed" &&
+      e.plan.steps.filter(s => s.hurtingDrop).length <= 1));
+    f.world.close();
+  }
+});
+
+test("armed refusal uses the search's chosen landing and fresh health and critical line", async () => {
+  for (const [blocks, initial, terminal, critical, damage] of [[37, 20, 20, 8, 34], [6, 10, 10, 8, 3], [37, 20, 18, 6, 34], [37, 20, 8, 8, 34]]) {
+    const f = hurtingRun(blocks);
+    using _timers = f.clock.install();
+    f.setLive(initial, 8);
+    let searches = 0;
+    f.onEvent(event => { if (event.kind === "search_started" && ++searches === 2) f.setLive(terminal, critical); });
+    const result = await f.clock.settle(f.run(), 20_000);
+    assert.equal(result.kind, "failed");
+    if (result.kind !== "failed" || result.failure.kind !== "no_path") assert.fail(JSON.stringify(result));
+    assert.equal(result.failure.refusedDrop?.blocks, blocks);
+    assert.equal(result.failure.refusedDrop?.damage, damage);
+    assert.equal(result.failure.health, terminal);
+    assert.equal(result.failure.criticalHealth, critical);
+    assert.equal(result.evidence.hurtingDrops, undefined);
+    f.world.close();
+  }
+});
 
 /** Each row breaks one thing a run depends on; the run must still release the navigator and say what failed. */
 const BROKEN = [

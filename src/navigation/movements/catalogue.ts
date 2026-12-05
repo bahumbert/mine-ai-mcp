@@ -1,4 +1,5 @@
 import { waterableLanding } from "../world/water-landing.js";
+import { admissible, fallDamage } from "../../world/fall-damage.js";
 import {
   isClimbable,
   isDry,
@@ -44,8 +45,6 @@ import { type GeneratedMovements, MovementCandidates } from "./movement-candidat
  * is built the first time something reads `step`, which only happens for the
  * steps of a route about to be walked.
  */
-import type { PlanningNode } from "../goals/goal.js";
-import type { PlanningOverlay } from "../search/planning-overlay.js";
 import {
   type BlockObservation,
   type BlockPosition,
@@ -57,49 +56,20 @@ import {
   activationGroupAt,
   packKey,
 } from "../world/world.js";
-import type { PlannedStep } from "./movement.js";
+import type { PlanningState } from "./movement.js";
 import type { DigContext, MovementPolicy, ScaffoldSelection } from "./policy.js";
 
 import type { StepField } from "../step-field.js";
 import { type Dig, type StanceSight, priceExcavation, releasesLava, stanceSight } from "./excavation.js";
 
 export type { GeneratedMovements } from "./movement-candidates.js";
-
-export interface PlanningState {
-  readonly node: PlanningNode;
-  readonly overlay: PlanningOverlay;
-}
+export type { GeneratedMovement, PlanningState } from "./movement.js";
 
 export interface RouteFeet { has(key: number): boolean }
 
-/**
- * One transition out of a planning state.
- *
- * A movement made by the catalogue reads its cells from the catalogue's
- * grid, which the next expansion overwrites, so it is only good until the
- * catalogue's next `generate`: search reads `state` as it keeps a movement
- * and `step` straight after regenerating it. A goal's finish movement is
- * self-contained.
- */
-export interface GeneratedMovement {
-  /** The feet cell the movement ends in, and the scaffolds left on arrival: what names the arrival state. */
-  readonly to: BlockPosition;
-  readonly remainingScaffolds: number;
-  /** The movement's total cost in ticks, the one number search prices with. */
-  readonly cost: number;
-  /**
-   * Where the movement leads: the destination node and the overlay after its
-   * predicted effects. Built on first read, because search decides from `to`,
-   * `remainingScaffolds`, and `cost` whether an arrival is worth keeping, and
-   * half of them are not.
-   */
-  readonly state: PlanningState;
-  /** The full step, built on first read; only the steps of a walked route are ever read. */
-  readonly step: PlannedStep;
-}
-
 /** What is true for every expansion of one search: the world, the policy, the player, and the cells to keep. */
 export interface GenerationContext {
+  readonly refusedDrop?: (drop: RefusedDrop) => void;
   readonly startWater?: ReadonlySet<number>;
   readonly world: WorldView;
   readonly policy: MovementPolicy;
@@ -113,6 +83,13 @@ export interface GenerationContext {
    * refuses a cell; only the policy can do that.
    */
   readonly stepField?: StepField | null;
+}
+
+export interface RefusedDrop {
+  readonly blocks: number;
+  readonly damage: number;
+  readonly landing: BlockPosition;
+  readonly into: "ground";
 }
 
 /** The generation context plus what changes per expansion: the state, the dig context, and what this node has prepared. */
@@ -507,7 +484,9 @@ function fall(context: MovementGenerationContext, a: Approach, out: MovementCand
   const from = context.state.node.feet;
   if (context.policy.dive && isWater(look(context, from.x, from.y, from.z))) return;
   const { x, y, z } = a;
-  const dryReach = Math.max(context.policy.maximumDrop, context.policy.maximumBucketDrop ?? 0);
+  const normalReach = Math.max(context.policy.maximumDrop, context.policy.maximumBucketDrop ?? 0);
+  const armed = (context.state.node.hurtDrops ?? 0) === 0 ? context.policy.hurtingDrop : null;
+  const dryReach = armed ? MAXIMUM_WATER_LANDING_FALL : normalReach;
   for (let distance = 1; distance <= dryReach; distance += 1) {
     const landingY = y - distance;
     // A refused landing is where a fall stops looking deeper, so the lava
@@ -559,21 +538,34 @@ function fall(context: MovementGenerationContext, a: Approach, out: MovementCand
     }
     if (bucketDrop && (isSolid(landingBlock) || isLiquid(landingBlock))) return;
     if (!buried && landingFeet !== NO_CELL && landingHead !== NO_CELL && safeLanding) {
-      if (bucketDrop && !waterableLanding(context.view, { x, y: landingY, z })) return;
-      out
-        .open(bucketDrop ? "bucket_drop" : "drop", x, landingY, z)
-        .cell(a.feet)
-        .cell(a.head)
-        .cell(landingFeet)
-        .cell(landingHead)
-        .hazard(distance + (bucketDrop ? 40 : 0))
-        .overshoot(a.dx, a.dz)
-        .offer();
+      offerDryLanding(context, a, out, distance, landingFeet, landingHead);
       return;
     }
     if (landingFeet === NO_CELL) return;
   }
   fallIntoDeepWater(context, a, y - dryReach - 1, out);
+}
+
+/** Price the first supported landing, or record its damage refusal. */
+function offerDryLanding(context: MovementGenerationContext, a: Approach, out: MovementCandidates,
+  distance: number, feet: number, head: number): void {
+  const { x, y, z } = a;
+  const landing = { x, y: y - distance, z };
+  const long = distance > context.policy.maximumDrop;
+  const bucket = long && distance <= (context.policy.maximumBucketDrop ?? 0) && waterableLanding(context.view, landing);
+  const armed = (context.state.node.hurtDrops ?? 0) === 0 ? context.policy.hurtingDrop : null;
+  const hurting = long && !bucket && armed && !isLiquid(look(context, x, landing.y, z));
+  const row = () => out.open(bucket ? "bucket_drop" : "drop", x, landing.y, z).cell(a.feet).cell(a.head).cell(feet).cell(head);
+  if (hurting && !admissible(distance, armed.rule, armed.budget)) {
+    if (row().validRefusal())
+      context.refusedDrop?.({ blocks: distance, damage: fallDamage(distance, armed.rule), landing, into: "ground" });
+    return;
+  }
+  if (long && !bucket && !hurting) return;
+  const damage = hurting ? fallDamage(distance, armed.rule) : 0;
+  row()
+    .hazard(distance + (bucket ? 40 : 0) + 100 * damage)
+    .hurtingDropIf(hurting ? { blocks: distance, damage } : undefined).overshoot(a.dx, a.dz).offer();
 }
 
 /**
@@ -606,7 +598,7 @@ function fallIntoDeepWater(context: MovementGenerationContext, a: Approach, star
 }
 
 /** The longest fall into deep water that is planned: a little over the height of the world's open column. */
-const MAXIMUM_WATER_LANDING_FALL = 320;
+export const MAXIMUM_WATER_LANDING_FALL = 320;
 
 /** Water blocks a column needs from the landing cell down for a fall of any height to end in it unharmed. */
 const WATER_LANDING_DEPTH = 2;
@@ -960,6 +952,7 @@ export function createMovementCatalogue(): MovementCatalogue {
         player: generation.player,
         protectedFeet: generation.protectedFeet,
         startWater: generation.startWater,
+        refusedDrop: generation.refusedDrop,
         routeFeet,
         stepField: generation.stepField,
         scaffold: generation.policy.scaffold,

@@ -56,6 +56,8 @@ export interface NavigationRequest {
    * once on its own after a search finds the start shut in by that rule alone.
    */
   readonly escape?: boolean;
+  /** After an escape's ordinary searches fail, admit one surviving dry fall per segment unless disabled. */
+  readonly hurtingDropRetry?: boolean;
   /** Stops the run; the abort reason becomes the stopped outcome's reason. */
   readonly signal?: AbortSignal;
   /** Search budget used while the bot is waiting for its first route or a replan. */

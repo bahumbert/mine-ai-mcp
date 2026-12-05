@@ -5,7 +5,52 @@
  * These are planning facts. Nothing here touches the bot.
  */
 import type { PlanningNode } from "../goals/goal.js";
+import type { PlanningOverlay } from "../search/planning-overlay.js";
+import type { MovementCandidates } from "./movement-candidates.js";
 import type { BlockObservation, BlockPosition, Position3 } from "../world/world.js";
+
+export interface PlanningState {
+  readonly node: PlanningNode;
+  readonly overlay: PlanningOverlay;
+}
+
+/** A generated edge remains valid only until the catalogue's next expansion. */
+export interface GeneratedMovement {
+  readonly to: BlockPosition;
+  readonly remainingScaffolds: number;
+  readonly cost: number;
+  readonly state: PlanningState;
+  readonly step: PlannedStep;
+}
+
+/** Lazily materialise a kept candidate while its expansion remains live. */
+export class Movement implements GeneratedMovement {
+  readonly to: BlockPosition;
+  readonly remainingScaffolds: number;
+  readonly cost: number;
+  readonly #rows: MovementCandidates;
+  readonly #row: number;
+  readonly #expansion: number;
+  #state: PlanningState | undefined;
+  #step: PlannedStep | undefined;
+
+  constructor(rows: MovementCandidates, row: number) {
+    this.#rows = rows;
+    this.#row = row;
+    this.#expansion = rows.expansion;
+    this.to = { x: rows.toX[row]!, y: rows.toY[row]!, z: rows.toZ[row]! };
+    this.remainingScaffolds = rows.remainingScaffolds[row]!;
+    this.cost = rows.cost[row]!;
+  }
+
+  get state(): PlanningState {
+    return (this.#state ??= this.#rows.arrive(this.#row, this.#expansion, this.to, this.remainingScaffolds));
+  }
+
+  get step(): PlannedStep {
+    return (this.#step ??= this.#rows.materialise(this.#row, this.#expansion, this.to, this.state, this.cost));
+  }
+}
 
 export interface BlockMatcher {
   matches(block: BlockObservation): boolean;
@@ -85,6 +130,7 @@ export interface CostBreakdown {
 }
 
 export interface PlannedStep {
+  readonly hurtingDrop?: { readonly blocks: number; readonly damage: number };
   readonly id: string;
   readonly kind: MovementKind;
   readonly from: BlockPosition;

@@ -2,6 +2,7 @@ import type { ClientCompletion } from "mine-labs/client";
 import type { ScenarioContext } from "../scenario.ts";
 import { pinnedWindowParamsIn } from "./pinned-window-params.ts";
 import { forbidDigStraightDown } from "./styled-navigate.ts";
+import { waitServerTicks } from "./server-ticks.ts";
 
 /**
  * A bot with the style override "never dig straight down" fails three navigates to a cave under its corridor, stays past the
@@ -17,7 +18,8 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     const failed = await walk();
     if (failed.result.status !== "failed") return { status: "failed", detail: `attempt ${attempt} should fail in the corridor: ${failed.summary}` };
   }
-  await context.waitForTicks(waitTicks);
+  const waited = await waitServerTicks(context.bot, waitTicks, { signal: context.signal });
+  if (waited !== "moved") return { status: "failed", detail: "the server clock stopped during the pinned window; retry when it advances" };
   const escape = await walk();
   return escape.result.status === "succeeded"
     ? { status: "succeeded", detail: escape.summary }

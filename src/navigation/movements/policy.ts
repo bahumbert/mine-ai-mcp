@@ -7,6 +7,7 @@
 import type { BlockObservation, BlockPosition, WorldView } from "../world/world.js";
 import type { MovementKind } from "./movement.js";
 import type { DiveAdmission } from "../world/swimming.js";
+import type { FallRule } from "../../world/fall-damage.js";
 
 export interface ToolSelection {
   readonly itemType: number | null;
@@ -88,6 +89,14 @@ export interface OwnRegionEscape {
   readonly close: () => void;
 }
 
+/** One synchronous reading of health, danger line and the body's fall attributes. */
+export interface HurtingDropSnapshot {
+  readonly health: number;
+  readonly criticalHealth: number;
+  readonly budget: number | null;
+  readonly rule: FallRule;
+}
+
 export interface MovementPolicy {
   /** Scoped open-water admission, supplied by the navigation runtime. */
   readonly dive?: DiveAdmission;
@@ -109,6 +118,10 @@ export interface MovementPolicy {
   readonly allowDownward: boolean;
   readonly maximumDrop: number;
   readonly maximumBucketDrop?: number;
+  /** One last-resort dry fall, armed only after an escape's ordinary searches fail. */
+  readonly hurtingDrop?: { readonly budget: number; readonly rule: FallRule } | null;
+  /** The body's current health margin and fall attributes, re-read before takeoff. */
+  readonly hurtingDropNow?: () => HurtingDropSnapshot;
   /** The block a route places, or null. A run reads it once per search, so a live selection still plans one block per route. */
   readonly scaffold: ScaffoldSelection | null;
   readonly placementPenalty: number;
