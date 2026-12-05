@@ -13,6 +13,55 @@ import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 import { createFakeBot, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
 import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
+import { recordEvent } from "../../bot-data/event-log.js";
+
+test("status exposes recent death ages and preserves unknown old records", (t) => {
+  const { bot } = createFakeBot();
+  const data = temporaryBotData({ botId: bot.username, closeAfter: t });
+  for (const payload of [
+    { dimension: "overworld", position: { x: 1.234, y: 64, z: 0 }, cause: null },
+    { dimension: "overworld", position: { x: 2, y: 64, z: 0 }, cause: "fell", worldAge: 23_980 },
+    { dimension: "overworld", position: { x: 3, y: 64, z: 0 }, cause: null, worldAge: 24_001 },
+  ]) recordEvent(data, bot.username, { type: "player_death", observedAt: "now", summary: "died", payload });
+  const situation = observeLiveSituation(bot, data, idleActivity);
+  const recent = Reflect.get(situation, "recentDeaths");
+  assert.ok(Array.isArray(recent));
+  assert.deepEqual(recent.map((death) => death.worldTicksAgo), [null, 20, null]);
+  assert.equal("carried" in recent[2], false);
+  assert.equal(Reflect.get(situation.lastDeath!, "worldTicksAgo"), null);
+  assert.match(formatViewStatusResult({ status: "succeeded", situation }), /Recent deaths: 3/);
+  const old = { ...situation, lastDeath: { dimension: "overworld", position: { x: 0, y: 64, z: 0 }, observedAt: "old", cause: null } };
+  assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: old }).success, true);
+  const context = { lastAlive: null, food: 20, held: null, armour: { head: null, chest: null, legs: null, feet: null },
+    carriesWeapon: false, bestMelee: null, enclosed: false, respawn: null, carried: [{ item: "bread", count: 1 }] };
+  recordEvent(data, bot.username, { type: "player_death", observedAt: "new", summary: "died", payload: {
+    dimension: "overworld", position: { x: 1.234, y: 64, z: 0 }, cause: null, worldAge: 24_000, context,
+  } });
+  const current = observeLiveSituation(bot, data, idleActivity);
+  const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation: current });
+  assert.equal(parsed.situation.lastDeath?.worldTicksAgo, 0);
+  assert.equal(parsed.situation.recentDeaths?.[0]?.worldTicksAgo, 0);
+  assert.deepEqual(parsed.situation.lastDeath?.carried, [{ item: "bread", count: 1 }]);
+  assert.deepEqual(parsed.situation.recentDeaths?.[0]?.carried, [{ item: "bread", count: 1 }]);
+  assert.equal(parsed.situation.recentDeaths?.[0]?.position.x, 1.23);
+  assert.match(formatViewStatusResult(parsed), /Recent deaths: 4, newest 0 ticks ago/);
+  for (const field of ["lastDeath", "recentDeaths"] as const) {
+    for (const carried of [undefined, []] as const) {
+      const { carried: _carried, ...withoutCarried } = parsed.situation.lastDeath!;
+      const death = carried === undefined ? withoutCarried : { ...withoutCarried, carried };
+      const changed = { ...parsed.situation, [field]: field === "lastDeath" ? death : [death] };
+      assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: changed }).success, true);
+    }
+    for (const [count, valid] of [[0, false], [-1, false], [0.5, false], [1, true]] as const) {
+      const death = { ...parsed.situation.lastDeath!, carried: [{ item: "bread", count }] };
+      const changed = { ...parsed.situation, [field]: field === "lastDeath" ? death : [death] };
+      assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: changed }).success, valid, `${field} ${count}`);
+    }
+  }
+  const noTime = createFakeBot({ server: { timePacketYet: false } }).bot;
+  Object.assign(noTime, { username: bot.username });
+  assert.equal(observeLiveSituation(noTime, data, idleActivity).recentDeaths?.[0]?.worldTicksAgo, null);
+});
 
 test("status action forwards changing source evidence without inventory changes", async (t) => {
   const { bot } = createFakeBot({ carried: { wooden_pickaxe: 1, stick: 2 } });

@@ -73,6 +73,7 @@ const playerDeathContextSchema = z.strictObject({
   }),
   carriesWeapon: z.boolean(),
   bestMelee: z.string().nullable(),
+  carried: z.array(z.strictObject({ item: z.string(), count: z.number().int().positive() })).optional(),
   enclosed: z.boolean(),
   /** A known bed, else the last wake, else world spawn; `distance` is null across dimensions. */
   respawn: z
@@ -88,7 +89,7 @@ const playerDeathContextSchema = z.strictObject({
 });
 export type PlayerDeathContext = z.infer<typeof playerDeathContextSchema>;
 
-const playerDeathPayloadSchema = z.strictObject({
+export const playerDeathPayloadSchema = z.strictObject({
   dimension: z.string().min(1),
   position: z.strictObject({
     x: z.number(),
@@ -97,6 +98,7 @@ const playerDeathPayloadSchema = z.strictObject({
   }),
   /** The server's own account of what killed the bot, as the chat line reads; null when none arrived. */
   cause: z.string().nullable(),
+  worldAge: z.number().int().nonnegative().optional(),
   context: playerDeathContextSchema.optional(),
 });
 

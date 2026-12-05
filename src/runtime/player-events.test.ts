@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import type { WindowsExports } from "prismarine-windows";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { readRecentEvents } from "../actions/read-recent-events/read-recent-events.js";
@@ -7,7 +9,7 @@ import { closeSqlDatabase } from "../bot-data/sql-bot-data.js";
 import { persistentBotData } from "../test-support/bot-data.js";
 import { personalRespawnObservation, recordPersonalRespawn } from "../actions/portal-entry/respawn-knowledge.js";
 import { Vec3 } from "vec3";
-import { type FakeBot, type FakeBotOptions, createFakeBot, createFakeClock, listenersAddedSince } from "../test-support/fake-bot/index.js";
+import { type FakeBot, type FakeBotOptions, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../test-support/fake-bot/index.js";
 import { captureStderr } from "../test-support/stderr.js";
 import { ChatCommandRing } from "./chat-commands.js";
 import { observePlayerEvents } from "./player-events.js";
@@ -170,6 +172,7 @@ test("death requests cancellation once, records one event, and detaches without 
     dimension: "overworld",
     position: { x: 12.5, y: 64, z: -3.25 },
     cause: null,
+    worldAge: 24_000,
     context: {
       lastAlive: null,
       food: 20,
@@ -177,6 +180,7 @@ test("death requests cancellation once, records one event, and detaches without 
       armour: { head: null, chest: null, legs: null, feet: null },
       carriesWeapon: false,
       bestMelee: null,
+      carried: [],
       enclosed: false,
       respawn: null,
     },
@@ -252,6 +256,7 @@ test("records the last alive vitals and the gear at death", async (t) => {
     armour: { head: "iron_helmet", chest: null, legs: null, feet: null },
     carriesWeapon: true,
     bestMelee: "iron_sword",
+    carried: [{ item: "iron_helmet", count: 1 }, { item: "iron_sword", count: 1 }],
     enclosed: false,
     respawn: null,
   });
@@ -310,16 +315,66 @@ test("the second death's context carries the first wake", async (t) => {
   }
 });
 
-test("a cause packet no death followed does not describe the next death", (t) => {
-  const f = armedBot("Stale");
+test("death records the cause packet's world age and carried inventory", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const f = armedBot("Age", { clock, slots: { 9: { name: "bread", count: 5 }, 36: { name: "iron_sword" }, 5: { name: "iron_helmet" } } });
   t.after(() => f.close());
+  f.bot._client.emit("death_combat_event", { playerId: f.bot.entity.id });
+  await clock.advance(1_000);
+  f.bot.emit("death");
+  const event = readRecentEvents(f.data, "Age", 50).events[0];
+  assert.equal(event?.type, "player_death");
+  if (event?.type !== "player_death") return;
+  assert.equal(Reflect.get(event.payload, "worldAge"), 24_000);
+  assert.deepEqual(Reflect.get(event.payload.context!, "carried"), [
+    { item: "bread", count: 5 }, { item: "iron_helmet", count: 1 }, { item: "iron_sword", count: 1 },
+  ]);
+});
 
-  f.bot._client.emit("death_combat_event", { playerId: f.bot.entity.id, message: undefined });
+test("death without a cause reads the current age and stale cause age is cleared", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const f = armedBot("AgeReset", { clock });
+  t.after(() => f.close());
+  f.bot._client.emit("death_combat_event", { playerId: f.bot.entity.id });
   f.combat.setHealth(20, 20);
   f.inventory.clearAll();
+  await clock.advance(1_000);
   f.bot.emit("death");
+  const event = readRecentEvents(f.data, "AgeReset", 50).events[0];
+  assert.equal(event?.type === "player_death" && Reflect.get(event.payload, "worldAge"), 24_020);
+  assert.equal(event?.type === "player_death" && event.payload.context?.held, null);
+});
 
-  assert.equal(f.deathContext()?.held, null, "read at the death, not kept from the packet");
+test("death before the first time packet is still recorded without an age", (t) => {
+  const f = armedBot("NoTime", { server: { timePacketYet: false } });
+  t.after(() => f.close());
+  f.bot._client.emit("death_combat_event", { playerId: f.bot.entity.id });
+  f.bot.emit("death");
+  const event = readRecentEvents(f.data, "NoTime", 50).events[0];
+  assert.equal(event?.type, "player_death");
+  if (event?.type === "player_death") assert.equal("worldAge" in event.payload, false);
+});
+
+test("death census reads chest player slots, equipment and summed stacks", (t) => {
+  for (const [name, slots, expected] of [
+    ["Chest", { 5: { name: "iron_helmet" }, 45: { name: "shield" } }, [{ item: "bread", count: 7 }, { item: "iron_helmet", count: 1 }, { item: "shield", count: 1 }]],
+    ["EquipmentOnly", { 5: { name: "iron_helmet" }, 45: { name: "shield" } }, [{ item: "iron_helmet", count: 1 }, { item: "shield", count: 1 }]],
+    ["Stacks", { 9: { name: "bread", count: 5 }, 36: { name: "bread", count: 3 } }, [{ item: "bread", count: 8 }]],
+  ] as const) {
+    const f = armedBot(name, { slots });
+    t.after(() => f.close());
+    if (name === "Chest") {
+      const windows = (createRequire(import.meta.url)("prismarine-windows") as (version: string) => WindowsExports)(f.bot.version);
+      const chest = windows.createWindow(1, "minecraft:generic_9x3", "Chest");
+      chest.updateSlot(chest.inventoryStart, itemOf(f.bot.registry, "bread", 7));
+      f.bot.currentWindow = chest;
+      f.bot._client.emit("death_combat_event", { playerId: f.bot.entity.id });
+    }
+    f.bot.emit("death");
+    assert.deepEqual(f.deathContext()?.carried, expected, name);
+  }
 });
 
 const BED = { x: 20.5, y: 64, z: -3.25 };
@@ -356,18 +411,6 @@ for (const [name, options, setUp, expected] of [
     assert.deepEqual(f.deathContext()?.respawn, expected);
   });
 }
-
-test("old death payloads without context still parse", () => {
-  const event = {
-    type: "player_death",
-    observedAt: "2026-08-30T00:00:00.000Z",
-    summary: "RuntimeBot died.",
-    payload: { dimension: "overworld", position: { x: 1, y: 64, z: 2 }, cause: "Ayla was slain by Zombie" },
-  };
-
-  assert.deepEqual(botEventInputSchema.parse(event), event);
-  assert.throws(() => botEventInputSchema.parse({ ...event, payload: { ...event.payload, context: { held: 3 } } }));
-});
 
 test("two bots keep their own last alive readings", async (t) => {
   const clock = createFakeClock({ mode: "mocked" });

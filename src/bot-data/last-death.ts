@@ -1,4 +1,47 @@
 import type {SqlBotData} from './sql-bot-data.js';
+import { playerDeathPayloadSchema } from './event-log.js';
+import type { z } from 'zod';
+
+export type RecentDeath = z.infer<typeof playerDeathPayloadSchema> & { readonly observedAt: string };
+
+/** Read the newest valid death events, including old payloads. */
+export function readRecentDeaths(data: SqlBotData, botId: string, limit = 8): RecentDeath[] {
+  if (limit <= 0) return [];
+  const rows = data.read('SELECT observed_at, payload_json FROM events WHERE bot_id = ? AND event_type = ? ORDER BY event_id DESC', botId, 'player_death');
+  const deaths: RecentDeath[] = [];
+  for (const row of rows) {
+    try {
+      const parsed = playerDeathPayloadSchema.safeParse(JSON.parse(String(row.payload_json)));
+      if (parsed.success) deaths.push({ ...parsed.data, observedAt: String(row.observed_at) });
+    } catch { /* A corrupt historical row must not hide valid deaths. */ }
+    if (deaths.length >= limit) break;
+  }
+  return deaths;
+}
+
+/** Project durable death events into status facts using the current server age. */
+export function deathStatus(death: RecentDeath, now: number | null | undefined) {
+  const age = typeof now === 'number' && Number.isSafeInteger(now) && now >= 0 && death.worldAge !== undefined
+    ? now - death.worldAge : -1;
+  const round = (n: number) => Math.round(n * 100) / 100;
+  return { dimension: death.dimension, position: { x: round(death.position.x), y: round(death.position.y), z: round(death.position.z) },
+    cause: death.cause, observedAt: death.observedAt, worldTicksAgo: age >= 0 ? age : null,
+    ...(death.context?.carried !== undefined && { carried: death.context.carried }) };
+}
+
+/** Read the legacy last-death row and attach details only from its matching event. */
+export function readDeathStatus(data: SqlBotData, botId: string, now: number | null | undefined) {
+  const last = readLastDeath(data, botId);
+  const events = readRecentDeaths(data, botId);
+  const recentDeaths = events.map((death) => deathStatus(death, now));
+  const newest = events[0];
+  const matches = last && newest && last.observedAt === newest.observedAt && last.dimension === newest.dimension
+    && last.cause === newest.cause && last.position.x === newest.position.x && last.position.y === newest.position.y
+    && last.position.z === newest.position.z;
+  const projected = matches ? recentDeaths[0] : undefined;
+  const lastDeath = projected ?? (last ? deathStatus(last, now) : null);
+  return { lastDeath, recentDeaths };
+}
 
 export interface LastDeath {
   readonly botId: string;

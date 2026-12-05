@@ -815,6 +815,7 @@ test("death cancels the foreground action, records one event, and permits work a
     dimension: "overworld",
     position: { x: 12.5, y: 64, z: -3.25 },
     cause: null,
+    worldAge: 24_000,
   });
   assert.equal(typeof context, "object", "the death carries the state it happened in");
 

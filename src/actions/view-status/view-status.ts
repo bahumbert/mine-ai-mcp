@@ -6,7 +6,7 @@ import { Vec3 } from "vec3";
 import {
   CARRIED_SLOT_COUNT,
   carriedStacks,
-  readLastDeath,
+  readDeathStatus,
   snapshotBotStatus,
   updateBotStatus,
   type SqlBotData,
@@ -79,7 +79,7 @@ export function observeLiveSituation(
   const ticksUntilChange =
     phase === null ? null : phase === "night" ? ticksUntilDay(snapshot.timeOfDay) : ticksUntilNight(snapshot.timeOfDay);
   const carried = carriedStacks(snapshot.inventory);
-  const lastDeath = readLastDeath(data, bot.username);
+  const { lastDeath, recentDeaths } = readDeathStatus(data, bot.username, bot.time?.age);
   const { vitals: armourVitals, ...conditionFacts } = observeConditionFacts(bot, seen);
   return {
     botId: snapshot.botId,
@@ -88,12 +88,8 @@ export function observeLiveSituation(
     gameMode: snapshot.gameMode,
     inCave: caveReader(bot).inCave(bot.entity.position.floored()),
     difficulty: snapshot.difficulty,
-    lastDeath: lastDeath ? {
-      dimension: lastDeath.dimension,
-      position: roundedPosition(lastDeath.position),
-      observedAt: lastDeath.observedAt,
-      cause: lastDeath.cause,
-    } : null,
+    lastDeath,
+    recentDeaths,
     activity: observeActivity(),
     navigation: { reportOpenSky: readNavigationPolicy(bot).report_open_sky, coverExit: observeCoverExit() },
     vitals: {
@@ -352,6 +348,21 @@ function roundedPosition(position: Position3): Position3 {
   return { x: round(position.x, 2), y: round(position.y, 2), z: round(position.z, 2) };
 }
 
+/** Render the bot's position and recorded death history. */
+function positionLines(situation: LiveSituation): string[] {
+  const { position, lastDeath, recentDeaths } = situation;
+  const cave = situation.inCave === null ? "unknown" : situation.inCave ? "yes" : "no";
+  const newest = recentDeaths?.[0]?.worldTicksAgo;
+  return [
+    "### Position",
+    `- ${at(position)}, chunk \`${position.chunkX}, ${position.chunkZ}\`, heading ${position.headingDegrees}°`,
+    `- ${position.onGround ? "On the ground" : "Not on the ground"}; ${position.inWater ? "in water" : "not in water"}; in cave: ${cave}`,
+    ...(situation.vehicle ? [`- Riding ${situation.vehicle.name} #${situation.vehicle.id}`] : []),
+    `- Last death: ${lastDeath ? `${at(lastDeath.position)} in \`${lastDeath.dimension}\` at ${lastDeath.observedAt}${lastDeath.cause ? ` (${lastDeath.cause})` : ""}` : "none recorded"}`,
+    `- Recent deaths: ${recentDeaths?.length ?? 0}, newest ${newest == null ? "unknown" : `${newest} ticks ago`}`,
+  ];
+}
+
 function round(value: number, digits: number): number {
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
@@ -398,11 +409,7 @@ export function formatViewStatusResult(result: ViewStatusResult): string {
       : `- Time of day ${clock.timeOfDay} (${clock.phase}); ${phaseChange}`,
     `- Sleeping: ${yesNo(clock.sleeping)}; raining: ${yesNo(clock.raining)}`,
     "",
-    "### Position",
-    `- ${at(position)}, chunk \`${position.chunkX}, ${position.chunkZ}\`, heading ${position.headingDegrees}°`,
-    `- ${position.onGround ? "On the ground" : "Not on the ground"}; ${position.inWater ? "in water" : "not in water"}; in cave: ${yesNo(situation.inCave)}`,
-    ...(situation.vehicle ? [`- Riding ${situation.vehicle.name} #${situation.vehicle.id}`] : []),
-    `- Last death: ${situation.lastDeath ? `${at(situation.lastDeath.position)} in \`${situation.lastDeath.dimension}\` at ${situation.lastDeath.observedAt}${situation.lastDeath.cause ? ` (${situation.lastDeath.cause})` : ""}` : "none recorded"}`,
+    ...positionLines(situation),
     "",
     ...inventoryLines(inventory, situation.item_families),
     ...bestToolsLines(situation),

@@ -24,3 +24,22 @@ test("cave transitions accept the same position and dimension when written and r
     assert.equal(botEventInputSchema.safeParse({ ...event, payload: { position: event.payload.position } }).success, false);
   }
 });
+
+test("death ages and carried counts reject invalid values while old deaths parse", () => {
+  const event = { type: "player_death", observedAt: "now", summary: "died",
+    payload: { dimension: "overworld", position: { x: 0, y: 64, z: 0 }, cause: null } };
+  assert.equal(botEventInputSchema.safeParse(event).success, true);
+  assert.throws(() => botEventInputSchema.parse({ ...event, payload: { ...event.payload, context: { held: 3 } } }));
+  for (const age of [-1, 0.5, Infinity]) {
+    assert.equal(botEventInputSchema.safeParse({ ...event, payload: { ...event.payload, worldAge: age } }).success, false);
+  }
+  assert.equal(botEventInputSchema.safeParse({ ...event, payload: { ...event.payload, worldAge: 0 } }).success, true);
+  const context = { lastAlive: null, food: 20, held: null, armour: { head: null, chest: null, legs: null, feet: null },
+    carriesWeapon: false, bestMelee: null, enclosed: false, respawn: null };
+  for (const [carried, valid] of [[undefined, true], [[], true], [[{ item: "bread", count: 1 }], true],
+    ...[0, -1, 0.5].map((count) => [[{ item: "bread", count }], false])] as const) {
+    const payload = { ...event.payload, context: { ...context, ...(carried === undefined ? {} : { carried }) } };
+    assert.equal(botEventInputSchema.safeParse({ ...event, payload }).success, valid);
+    assert.equal(botEventSchema.safeParse({ ...event, payload, eventId: 1, botId: "a" }).success, valid);
+  }
+});
