@@ -8,7 +8,8 @@ import { riskScore, type Boldness, type CautionDraw } from "../../../src/world/r
 export { boldnessLevel } from "../../../src/world/risk-score.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
-import { BEDTIME_START_TICK, RECOVERY_MINUTES, TICKS_PER_MINUTE, bedtimeActive, coordinates, type SituationInfo } from "./situations.ts";
+import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type SituationInfo } from "./situations.ts";
+import { distanceBetween } from "../skills/positions.ts";
 import { hasBed } from "./bed-availability.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
@@ -154,13 +155,32 @@ export function foodFact(snapshot: BotSnapshot): string {
 }
 
 /** Where the last death's things are, from the fresh snapshot (spec D5 respawn facts). */
-function deathFacts(snapshot: BotSnapshot): string[] {
+function respawnFacts(snapshot: BotSnapshot): string[] {
   const died = snapshot.lastDeath;
   if (died == null) return [];
-  const facts: string[] = [];
+  const facts: string[] = [lostItemsFact(died.carried, snapshot.inventory)];
+  if (died.worldTicksAgo !== null) facts.push(`dropped things vanish 5 game minutes after a death while their place is loaded; at most ${(died.worldTicksAgo / TICKS_PER_MINUTE).toFixed(1)} have passed`);
   if (!sameDimension(died.dimension, snapshot.dimension)) facts.push(`your things are in ${died.dimension}`);
-  if (died.minutesAgo >= RECOVERY_MINUTES) facts.push(`your things at ${coordinates(died.position)}: pick_up no longer takes them (over ${RECOVERY_MINUTES} min)`);
+  else {
+    const distance = distanceBetween(snapshot.position, died.position);
+    facts.push(`your things are ${Math.round(distance)} blocks away, about ${(distance / HOME_WALK_BLOCKS_PER_SECOND / 60).toFixed(1)} min of walking`);
+  }
   return facts;
+}
+
+/** Count what did not return in the respawned inventory, largest kinds first. */
+function lostItemsFact(carried: NonNullable<BotSnapshot["lastDeath"]>["carried"], inventory: BotSnapshot["inventory"]): string {
+  if (carried === null) return "what you carried was not recorded";
+  if (carried.length === 0) return "you carried nothing";
+  const totals = new Map<string, number>();
+  for (const stack of carried) totals.set(stack.item, (totals.get(stack.item) ?? 0) + stack.count);
+  for (const stack of inventory) if (totals.has(stack.name)) totals.set(stack.name, Math.max(0, totals.get(stack.name)! - stack.count));
+  const lost = [...totals].filter(([, count]) => count > 0).sort((a, b) => b[1] - a[1]);
+  if (lost.length === 0) return "you lost nothing (your things came back with you)";
+  const total = lost.reduce((sum, [, count]) => sum + count, 0);
+  const names = lost.slice(0, 6).map(([name, count]) => count === 1 ? name : `${count} ${name}`);
+  if (lost.length > 6) names.push(`and ${lost.length - 6} more kinds`);
+  return `you lost ${total} items: ${names.join(", ")}`;
 }
 
 /** Beds work from the bedtime tick; before it, the fact says how long to wait. */
@@ -209,8 +229,8 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
     else result.push({ label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
   }
   const died = snapshot.lastDeath;
-  if (info.kind === "respawn" && died != null && has("go_to") && sameDimension(died.dimension, snapshot.dimension) && died.minutesAgo < RECOVERY_MINUTES) {
-    result.push({ label: "go back for your things", form: goTo(died.position) });
+  if (info.kind === "respawn" && died != null && has("recover_items") && sameDimension(died.dimension, snapshot.dimension)) {
+    result.push({ label: "go back for your things", form: step({ skill: "recover_items" }) });
   }
   const food = info.kind === "low_health" && snapshot.food < 20 && has("eat") ? mostFilling(snapshot) : null;
   if (food !== null) result.push({ label: "eat", form: step({ skill: "eat", food: food.name }) });
@@ -224,7 +244,7 @@ export function situationView(input: SituationViewInput): SituationView {
     ...(info.kind === "bedtime" && input.sheltering ? ["dig_shelter is running; any step you choose, dig_shelter included, first ends this shelter and climbs out; carry on keeps this shelter as it is. A carried bed needs two supported flat cells; if there is no space, move and call sleep again."] : []),
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
-    ...(info.kind === "respawn" ? deathFacts(snapshot) : []),
+    ...(info.kind === "respawn" ? respawnFacts(snapshot) : []),
     ...(night && info.kind !== "low_health" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
   ];
   const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];

@@ -4,10 +4,14 @@ import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
 import type { LastDeath } from "../last-death.ts";
+import type { KnownPlace } from "../mind.ts";
+import { SKILL_NAMES } from "../actions.ts";
+import { situationEventPart } from "../prompt-parts.ts";
 import { personaSchema } from "../persona.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { SituationWatch, inOverworld, lowHealthAt, minutesToDay, nightFor, restsOnLand, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
+import { situationView } from "./situation-options.ts";
 
 const base = new FakeRuntime().snapshot;
 
@@ -22,9 +26,9 @@ function fixture(random = 0) {
   const raised: { info: SituationInfo; snapshot: BotSnapshot }[] = [];
   const ended: { kind: SituationKind; detail: string }[] = [];
   const reads: Position[] = [];
-  const state = { covered: false, busy: [] as SituationKind[], answer: null as ReturnType<SituationHost["answeringNight"]>, draws: 0, statuses: 0, snapshot: snapshot() };
+  const state = { covered: false, busy: [] as SituationKind[], answer: null as ReturnType<SituationHost["answeringNight"]>, draws: 0, statuses: 0, snapshot: snapshot(), places: [] as KnownPlace[] };
   const host: SituationHost = {
-    persona: testPersona(), random: () => { state.draws++; return random; },
+    persona: testPersona(), random: () => { state.draws++; return random; }, places: () => state.places,
     status: async () => { state.statuses++; return state.snapshot; },
     underCover: async (at) => { reads.push(at); return state.covered; },
     busy: () => state.busy, answeringNight: () => state.answer,
@@ -45,6 +49,84 @@ function held<T>() {
 }
 
 const death: LastDeath = { dimension: "overworld", position: { x: 10.7, y: 64, z: -3.2 }, observedAt: "death-1", minutesAgo: 1, cause: "Zombie", worldTicksAgo: null, carried: null };
+
+test("r52ab: the respawn event warns that the straight way home passes a death place", async () => {
+  const f = fixture();
+  f.state.covered = true;
+  f.state.places = [{ name: "Home", detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 946, y: 65, z: -43 }, facing: "north", materials: {} } }];
+  const respawn = { x: 977, y: 87, z: -8 };
+  const latest = { ...death, position: respawn, worldTicksAgo: 200 };
+  const recentDeaths = [latest, { ...latest, position: { x: 970, y: 80, z: -15 }, worldTicksAgo: 900 }, { ...latest, position: { x: 960, y: 70, z: -30 }, worldTicksAgo: 2400 }];
+  await f.watch.observe(snapshot(14_000));
+  const current = snapshot(14_000, { position: respawn, lastDeath: latest, recentDeaths });
+  await f.watch.observe(current);
+  const info = f.raised.find(({ info }) => info.kind === "respawn")!.info;
+  assert.match(info.cause, /The straight way to your home passes 0 blocks from it/u);
+  const view = situationView({ info, snapshot: current, places: f.state.places, objective: null, ordinary: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", deaths: { total: 1, atNight: 1 }, night: true, timeOfDay: 14_000 });
+  assert.match(situationEventPart({ info, view, objective: null, running: null, deciding: true }).render(1), /The straight way to your home passes 0 blocks from it/u);
+});
+
+test("straight ways use clamped 3-D segments and omit a home route without a home", async () => {
+  for (const [offset, expected] of [[16, true], [17, false]] as const) {
+    const f = fixture();
+    f.state.covered = true;
+    f.state.places = [{ name: "Home", detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 100, y: 64, z: 0 }, facing: "north", materials: {} } }];
+    const latest = { ...death, position: { x: 100, y: 64, z: 50 }, worldTicksAgo: 200 };
+    const along = { ...latest, position: { x: 50, y: 64 + offset, z: 0 }, observedAt: "older" };
+    await f.watch.observe(snapshot(6_000));
+    await f.watch.observe(snapshot(6_000, { lastDeath: latest, recentDeaths: [latest, along] }));
+    assert.equal(f.raised[0]!.info.cause.includes(`The straight way to your home passes ${offset} blocks from a place you died lately`), expected);
+  }
+  const f = fixture();
+  await f.watch.observe(snapshot(6_000));
+  await f.watch.observe(snapshot(6_000, { lastDeath: death, recentDeaths: [death] }));
+  assert.doesNotMatch(f.raised[0]!.info.cause, /straight way to your home/u);
+});
+
+test("death places beyond either end of the segment do not make a route warning", async () => {
+  for (const x of [-17, 117]) {
+    const f = fixture();
+    f.state.places = [{ name: "Home", detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 100, y: 64, z: 0 }, facing: "north", materials: {} } }];
+    const latest = { ...death, position: { x, y: 64, z: 0 }, worldTicksAgo: 200 };
+    await f.watch.observe(snapshot(6000));
+    await f.watch.observe(snapshot(6000, { lastDeath: latest, recentDeaths: [latest] }));
+    assert.doesNotMatch(f.raised[0]!.info.cause, /straight way to your home/u);
+  }
+});
+
+test("the straight way to the pile identifies a different death place on the way", async () => {
+  const f = fixture();
+  const latest = { ...death, position: { x: 100, y: 64, z: 0 }, worldTicksAgo: 200 };
+  const along = { ...latest, position: { x: 50, y: 69, z: 0 }, observedAt: "older" };
+  await f.watch.observe(snapshot(6_000));
+  await f.watch.observe(snapshot(6_000, { lastDeath: latest, recentDeaths: [latest, along] }));
+  assert.match(f.raised[0]!.info.cause, /The straight way to your things passes 5 blocks from a place you died lately/u);
+});
+
+test("server cause is bounded at 120 and respawn kind is exact", async () => {
+  for (const [length, kind, expected] of [[119, "bed", "your bed"], [120, "last_wake", "where you last woke"], [121, "world_spawn", "the world spawn"]] as const) {
+    const f = fixture();
+    await f.watch.observe(snapshot(6_000));
+    await f.watch.observe(snapshot(6_000, { lastDeath: { ...death, cause: "x".repeat(length) }, respawn: { kind, position: { x: 0, y: 64, z: 0 }, distance: 0 } }));
+    const text = length > 120 ? `${"x".repeat(119)}…` : "x".repeat(length);
+    assert.equal(f.raised[0]!.info.cause, `You died 1 min ago at 10 64 -4 (${text}) and respawned at ${expected} 0 64 0`);
+  }
+});
+
+test("the complete event cause is preserved through 480 characters and cut above it", async () => {
+  for (const [causeLength, expectedLength, truncated] of [[102, 479, false], [103, 480, false], [104, 480, true]] as const) {
+  const f = fixture();
+  f.state.covered = true;
+  const position = { x: 99999999999999980000, y: 99999999999999980000, z: 99999999999999980000 };
+  f.state.places = [{ name: "Home", detail: "", own: true, house: { size: "small", style: "medieval", door: position, facing: "north", materials: {} } }];
+  const latest = { ...death, position, worldTicksAgo: 200, cause: "x".repeat(causeLength) };
+  await f.watch.observe(snapshot(14000));
+  await f.watch.observe(snapshot(14000, { position, lastDeath: latest, recentDeaths: [latest, { ...latest, observedAt: "older", worldTicksAgo: 2400 }], respawn: { kind: "last_wake", position, distance: 0 } }));
+  const cause = f.raised.find(({ info }) => info.kind === "respawn")!.info.cause;
+  assert.equal(cause.length, expectedLength);
+  assert.equal(cause.endsWith("…"), truncated);
+  }
+});
 
 for (const [random, point] of [[0, 12_000], [0.9999, 13_188]] as const) {
   test(`the dusk point is drawn between 12000 and 13188: ${point}`, async () => {
@@ -314,6 +396,24 @@ test("a first death after a null start raises respawn", async () => {
   await f.watch.observe(snapshot(6_000, { lastDeath: death }));
   assert.equal(f.raised[0]?.info.cause, "You died 1 min ago at 10 64 -4 (Zombie) and respawned at 0 64 0");
   assert.equal(f.raised[0]?.info.death, death);
+});
+
+test("respawn reports game age, bed and repeated deaths at the pile", async () => {
+  const f = fixture();
+  const recent = { ...death, worldTicksAgo: 840 };
+  await f.watch.observe(snapshot(6_000));
+  await f.watch.observe(snapshot(6_000, { lastDeath: recent, recentDeaths: [recent, { ...recent, observedAt: "older" }], respawn: { kind: "bed", position: { x: 0, y: 64, z: 0 }, distance: 0 } }));
+  assert.equal(f.raised[0]?.info.cause, "You died 0.7 game min ago at 10 64 -4 (Zombie) and respawned at your bed 0 64 0. You died at that place 2 times in the last 0.7 game minutes. Your things lie at that place");
+});
+
+test("unknown latest game age does not assign a game-time span to mixed-age deaths", async () => {
+  const f = fixture();
+  const latest = { ...death, position: { x: 10, y: 64, z: 0 }, worldTicksAgo: null };
+  const older = { ...latest, observedAt: "older", worldTicksAgo: 2400 };
+  await f.watch.observe(snapshot(6000));
+  await f.watch.observe(snapshot(6000, { lastDeath: latest, recentDeaths: [latest, older] }));
+  assert.match(f.raised[0]!.info.cause, /You died 1 min ago/u);
+  assert.doesNotMatch(f.raised[0]!.info.cause, /in the last .* game minutes/u);
 });
 
 test("a night respawn starts with it is night; a night death counts at night", async () => {

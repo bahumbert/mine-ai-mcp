@@ -86,6 +86,7 @@ export class SituationDecisions implements SituationHost {
   constructor(private readonly host: DecisionsHost) { this.watch = new SituationWatch(this); }
   get persona() { return this.host.options.persona; }
   get random() { return this.host.options.random ?? Math.random; }
+  places(): readonly KnownPlace[] { return this.host.places(); }
   async status(): Promise<BotSnapshot> {
     const observations = this.observations;
     const snapshot = await this.host.options.runtime.status();

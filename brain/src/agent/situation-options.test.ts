@@ -301,37 +301,51 @@ test("a Nether respawn offers go back but no overworld-night options, and no hom
   assert.ok(fact(v, "your home is in the overworld"));
 });
 
-test("respawn 3 min ago in this dimension: go back offered at the death position", () => {
-  const v = view({ info: respawnInfo, snapshot: snapshot({ lastDeath: death({ minutesAgo: 3 }) }) });
-  assert.deepEqual(option(v, "go back for your things"), { label: "go back for your things", form: '{"skill":"go_to","x":10,"y":64,"z":-4}' });
-});
-
 test("the dimension spelled minecraft:overworld matches overworld", () => {
   const v = view({ info: respawnInfo, places: [house("Hillcrest", 3)], snapshot: snapshot({ dimension: "minecraft:overworld", lastDeath: death({ dimension: "overworld", minutesAgo: 3 }) }) });
   assert.ok(hasOption(v, "go back for your things"));
   assert.ok(hasOption(v, "go home"));
 });
 
-test("the recovery window: 4 min still offers go back; 5 and 6 min drop it and say pick_up no longer takes them", () => {
-  for (const minutesAgo of [4, 5, 6]) {
+test("a death older than five minutes still offers recovery", () => {
+  for (const minutesAgo of [3, 4, 5, 6]) {
     const v = view({ info: respawnInfo, snapshot: snapshot({ lastDeath: death({ minutesAgo }) }) });
-    assert.equal(hasOption(v, "go back for your things"), minutesAgo < 5, `go back at ${minutesAgo} min`);
-    assert.equal(fact(v, "your things at 10 64 -4: pick_up no longer takes them (over 5 min)"), minutesAgo >= 5, `pick_up fact at ${minutesAgo} min`);
+    assert.deepEqual(option(v, "go back for your things"), { label: "go back for your things", form: '{"skill":"recover_items"}' }, `go back at ${minutesAgo} min`);
+    assert.equal(v.facts.some((text) => text.includes("pick_up")), false);
   }
 });
 
-test("different-dimension death does not claim items vanished", () => {
-  const v = view({ info: respawnInfo, snapshot: snapshot({ lastDeath: death({ dimension: "the_nether", minutesAgo: 1 }) }) });
-  assert.ok(fact(v, "your things are in the_nether"));
-  assert.equal(hasOption(v, "go back for your things"), false);
-  assert.equal(v.facts.some((text) => text.includes("pick_up")), false);
+test("another-dimension death gives its dimension and no go back at any age", () => {
+  for (const minutesAgo of [1, 6]) {
+    const v = view({ info: respawnInfo, snapshot: snapshot({ lastDeath: death({ dimension: "the_nether", minutesAgo }) }) });
+    assert.ok(fact(v, "your things are in the_nether"));
+    assert.equal(v.facts.some((text) => text.includes("pick_up")), false);
+    assert.equal(hasOption(v, "go back for your things"), false);
+  }
 });
 
-test("a stale death in another dimension gives both facts, and no go back", () => {
-  const v = view({ info: respawnInfo, snapshot: snapshot({ lastDeath: death({ dimension: "the_nether", minutesAgo: 6 }) }) });
-  assert.ok(fact(v, "your things are in the_nether"));
-  assert.ok(fact(v, "your things at 10 64 -4: pick_up no longer takes them (over 5 min)"));
-  assert.equal(hasOption(v, "go back for your things"), false);
+test("respawn facts distinguish unknown, empty, returned and lost inventory", () => {
+  for (const [carried, inventory, expected] of [
+    [null, [], "what you carried was not recorded"],
+    [[], [], "you carried nothing"],
+    [[{ item: "stone", count: 2 }], [{ name: "stone", count: 2 }], "you lost nothing (your things came back with you)"],
+    [[{ item: "stone", count: 4 }, { item: "stick", count: 1 }], [{ name: "stone", count: 1 }], "you lost 4 items: 3 stone, stick"],
+  ] as const) {
+    const v = view({ info: respawnInfo, snapshot: snapshot({ inventory, lastDeath: death({ carried, worldTicksAgo: 840 }) }) });
+    assert.ok(fact(v, expected), expected);
+    assert.ok(fact(v, "dropped things vanish 5 game minutes after a death while their place is loaded; at most 0.7 have passed"));
+    assert.ok(fact(v, "your things are 11 blocks away, about 0.1 min of walking"));
+  }
+});
+
+test("respawn facts show the six largest lost kinds and omit unknown game age", () => {
+  const carried = ["a", "b", "c", "d", "e", "f", "g"].map((item, index) => ({ item, count: index + 1 }));
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: death({ carried }) }) });
+  assert.ok(fact(v, "you lost 28 items: 7 g, 6 f, 5 e, 4 d, 3 c, 2 b, and 1 more kinds"));
+  const six = view({ info: respawnInfo, snapshot: snapshot({ inventory: [{ name: "a", count: 99 }], lastDeath: death({ carried }) }) });
+  assert.ok(fact(six, "you lost 27 items: 7 g, 6 f, 5 e, 4 d, 3 c, 2 b"));
+  assert.equal(v.facts.some((text) => text.startsWith("dropped things vanish")), false);
+  assert.equal(hasOption(view({ info: respawnInfo, snapshot: snapshot({ lastDeath: death() }), skills: ["go_to"] }), "go back for your things"), false);
 });
 
 test("a multiline home name stays one bounded line", () => {
