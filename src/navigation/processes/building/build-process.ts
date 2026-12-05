@@ -57,7 +57,10 @@ import type { Position3 } from "../../world/world.js";
 import type { CellKeys } from "../../mineflayer/movement-policy.js";
 import { facingVector, type HorizontalFacing } from "../../../world/facing.js";
 import type { BlockAxis, BlockHalf } from "../../../world/block-states.js";
+import { endShortUnlessCellFreed } from "./build-body-cells.js";
+import { enclosesBot } from "./build-enclosure.js";
 
+export { enclosesBot } from "./build-enclosure.js";
 export type { CellKeys } from "../../mineflayer/movement-policy.js";
 
 /** A live view keeps cells the builder protects after the movement policy is made. */
@@ -75,13 +78,6 @@ export function keptWith(live: CellKeys, kept: CellKeys): CellKeys {
 export const BUILD_REACH = 4;
 
 /**
- * How far a flood fill looks for open ground before calling the bot sealed in.
- * Three blocks beyond the structure is past any wall it could be asked to
- * close, so a doorway or an open top lets the fill out.
- */
-const ENCLOSURE_MARGIN = 3;
-
-/**
  * Passes that change nothing before the process stops. One covers a route that
  * completed without bringing anything into reach; a second in a row means the
  * world and the loop disagree about what is workable, and continuing would
@@ -95,15 +91,6 @@ const IDLE_PASSES = 2;
  * several block reads; the mine process throttles its rescan the same way.
  */
 const REFRESH_MS = 250;
-
-const NEIGHBOURS = [
-  new Vec3(1, 0, 0),
-  new Vec3(-1, 0, 0),
-  new Vec3(0, 1, 0),
-  new Vec3(0, -1, 0),
-  new Vec3(0, 0, 1),
-  new Vec3(0, 0, -1),
-] as const;
 
 export interface BuildCell {
   readonly position: BlockPosition;
@@ -232,10 +219,11 @@ export class BuildProgress {
   passes = 0;
   readonly refused = new Map<number, { readonly reason: string; readonly cause: RefusalCause; readonly stamp?: string }>();
   readonly scaffold = new Map<number, PlacedScaffold>();
+  /** For each cell a body refused, the blocks placed and dug when it was last looked at again (`build-body-cells.ts`). */
+  readonly bodyLooks = new Map<number, number>();
 }
 
 const keyOf = (position: BlockPosition) => packKey(position.x, position.y, position.z);
-const isSolid = (block: WorldBlock | null): boolean => block?.boundingBox === "block";
 
 /**
  * The cell the bot's feet are in, as navigation counts it: standing on a floor lower than a full block (farmland,
@@ -248,40 +236,6 @@ function feetOf(bot: Bot): Vec3 {
 
 function withinReach(bot: Bot, position: BlockPosition): boolean {
   return feetOf(bot).distanceTo(asVec3(position)) <= BUILD_REACH;
-}
-
-/**
- * Whether the bot's feet would be sealed in once `filled` holds blocks: a
- * flood fill through passable cells from the feet that never reaches beyond
- * the structure's surroundings. The world's own blocks bound the fill too, so
- * a floor under a roofed box counts, and a doorway lets the fill out.
- */
-export function enclosesBot(
-  bot: Bot,
-  feet: Vec3,
-  filled: ReadonlySet<number>,
-  bounds: { readonly min: Vec3; readonly max: Vec3 },
-): boolean {
-  const min = bounds.min.offset(-ENCLOSURE_MARGIN, -ENCLOSURE_MARGIN, -ENCLOSURE_MARGIN);
-  const max = bounds.max.offset(ENCLOSURE_MARGIN, ENCLOSURE_MARGIN, ENCLOSURE_MARGIN);
-  const blocked = (position: Vec3) => filled.has(keyOf(position)) || isSolid(bot.blockAt(position));
-  if (blocked(feet)) return true;
-  const seen = new Set<number>([keyOf(feet)]);
-  const queue = [feet];
-  while (queue.length > 0) {
-    const current = queue.pop()!;
-    for (const step of NEIGHBOURS) {
-      const next = current.plus(step);
-      if (next.x < min.x || next.y < min.y || next.z < min.z || next.x > max.x || next.y > max.y || next.z > max.z) {
-        return false;
-      }
-      const key = keyOf(next);
-      if (seen.has(key) || blocked(next)) continue;
-      seen.add(key);
-      queue.push(next);
-    }
-  }
-  return true;
 }
 
 function boundsOf(cells: readonly BuildCell[]): { min: Vec3; max: Vec3 } {
@@ -641,7 +595,6 @@ export async function build(
     targeting.progress.passes += 1;
     targeting.refresh();
     if (targeting.wrong().length === 0) return takingScaffoldDown ? targeting.result("complete", null) : takeScaffoldDown(bot, request, targeting.result("complete", null), scaffold);
-    const workBefore = targeting.workDone;
 
     // Standing in a cell the structure needs means every placement around it
     // would either be refused or wall the bot into a pit, so step out first;
@@ -660,32 +613,52 @@ export async function build(
       continue;
     }
 
-    if (await workInReach(bot, request, targeting, movements, request.signal)) {
-      idlePasses = 0;
+    const pass = await workOrWalk(bot, request, targeting, movements, idlePasses, onPlacement);
+    if ("idlePasses" in pass) {
+      idlePasses = pass.idlePasses;
       continue;
     }
-    if (targeting.targets().length === 0) return targeting.result("stopped", null);
+    // A body may have left a cell it refused: with no other work in hand, this is the last place to look.
+    const ended = await endShortUnlessCellFreed(bot, request, targeting, pass.shortReason);
+    if (ended !== null) return ended;
+    idlePasses = 0;
+  }
+}
 
-    const routed = targeting.identity();
-    const route = await runRoute(bot, request, targeting, movements, onPlacement);
-    if (route.status === "stopped") {
-      targeting.refresh();
-      if (request.stopSignal?.aborted) return targeting.result("stopped", String(request.stopSignal.reason));
-      // A goal the search could not reach is not a reason to abandon the build,
-      // only that cell — unless the targets already changed underneath it.
-      if (targeting.identity() === routed && !targeting.refuseClosest(feetOf(bot), route.reason, "route")) {
-        return targeting.result("stopped", route.reason);
-      }
-    }
+/** What a pass leaves: the idle count the next pass starts from, or the reason the build would end short here. */
+type WorkPass = { readonly idlePasses: number } | { readonly shortReason: string | null };
 
-    idlePasses = targeting.workDone === workBefore ? idlePasses + 1 : 0;
-    if (idlePasses >= IDLE_PASSES) {
-      const lastRoute = targeting.lastRouteRefusal === undefined
-        ? `last route ${route.status}`
-        : `last work route refusal: ${targeting.lastRouteRefusal}`;
-      return targeting.result("stopped", `${IDLE_PASSES} passes changed nothing; ${lastRoute}`);
+/** Work what is in reach, else walk one leg toward the workable cells, counting passes that change nothing. */
+async function workOrWalk(
+  bot: Bot,
+  request: BuildRequest,
+  targeting: BuildTargeting,
+  movements: MovementPolicy,
+  idlePasses: number,
+  onPlacement?: (placed: PlacedScaffold) => void,
+): Promise<WorkPass> {
+  const workBefore = targeting.workDone;
+  if (await workInReach(bot, request, targeting, movements, request.signal)) return { idlePasses: 0 };
+  if (targeting.targets().length === 0) return { shortReason: null };
+
+  const routed = targeting.identity();
+  const route = await runRoute(bot, request, targeting, movements, onPlacement);
+  if (route.status === "stopped") {
+    targeting.refresh();
+    if (request.stopSignal?.aborted) return { shortReason: String(request.stopSignal.reason) };
+    // A goal the search could not reach is not a reason to abandon the build,
+    // only that cell — unless the targets already changed underneath it.
+    if (targeting.identity() === routed && !targeting.refuseClosest(feetOf(bot), route.reason, "route")) {
+      return { shortReason: route.reason };
     }
   }
+
+  const idle = targeting.workDone === workBefore ? idlePasses + 1 : 0;
+  if (idle < IDLE_PASSES) return { idlePasses: idle };
+  const lastRoute = targeting.lastRouteRefusal === undefined
+    ? `last route ${route.status}`
+    : `last work route refusal: ${targeting.lastRouteRefusal}`;
+  return { shortReason: `${IDLE_PASSES} passes changed nothing; ${lastRoute}` };
 }
 
 /** One leg: walk under a goal that keeps re-evaluating, working every arrival, until nothing workable remains. */

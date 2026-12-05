@@ -8,7 +8,7 @@ import { GEOMETRY_FULL_CUBE, navigationFeet } from "../../../navigation/world/bl
 import { isAir } from "../../../world/block-classification.js";
 import { STANDING_EYE_HEIGHT, visibleBlockAim } from "../../../world/block-visibility.js";
 import { readDragonCloudHazards, type DragonCloud } from "../../../world/dragon-hazards.js";
-import { placeBlock } from "../../../world/index.js";
+import { placeBlock, type RefusalCause } from "../../../world/index.js";
 import type { SurvivalPolicy } from "../../policy/contract.js";
 
 type WorkBox = { readonly min: Vec3; readonly max: Vec3 };
@@ -373,25 +373,31 @@ function workRouteObservation(bot: Bot, plan: CrystalStaircase): string {
   return JSON.stringify([[feet.x, feet.y, feet.z], clouds, states]);
 }
 
-/** Tell the caller which observed refusal is holding up the repair. */
+/** Tell the caller which observed refusal is holding up the repair: a body in a cell before a refused route. */
 function incompleteStaircase(bot: Bot, plan: CrystalStaircase, result: BuildResult): CrystalStaircaseRefusal {
   const left = result.cells.filter(cell => cell.state.kind !== "correct");
-  const refused = left.find(cell => cell.state.kind === "refused" && cell.state.cause === "route");
+  const refusedFor = (cause: RefusalCause) => left.find(cell => cell.state.kind === "refused" && cell.state.cause === cause);
+  const held = refusedFor("entity");
+  const unreached = held ? undefined : refusedFor("route");
+  const refused = held ?? unreached;
   const first = refused ?? left[0];
   // Name the first wrong cell's own reason: "refused" alone sent a live run's
   // caller back to retry blind.
   const why = first
     ? `${first.state.kind} at ${JSON.stringify(first.cell.position)}${"reason" in first.state && first.state.reason ? `: ${first.state.reason}` : ""}`
     : "build stopped";
-  const next = refused ? "Inspect or clear the blocked way to the named cell, or choose a different approach."
+  const next = held ? "A body held the named cell. Retry this crystal once it has left, or choose a different approach."
+    : unreached ? "Inspect or clear the blocked way to the named cell, or choose a different approach."
     : "Retry this crystal to repair and reuse the same staircase.";
   // Name the clouds meeting the box, so a caller can tell a cloud from terrain in a refused route.
-  const blockers = refused ? cloudsMeetingBox(bot, plan) : [];
+  const blockers = unreached ? cloudsMeetingBox(bot, plan) : [];
   const clouds = blockers.map(({ id, x, y, z, radius }) =>
     `Dragon breath #${id} at ${[x, y, z].map(value => value.toFixed(1)).join(", ")} (radius ${radius.toFixed(1)}) meets the staircase's work box. `).join("");
   const shortfall = staircaseShortfall(bot, plan);
+  const detail = refused ? why : result.reason ?? why;
+  const period = detail.endsWith(".") ? "" : ".";
   return shortfall ? { reason: shortfall } : {
-    reason: `[CRYSTAL_STAIRCASE_INCOMPLETE] ${left.length} cells remain; ${refused ? why : result.reason ?? why}. ${clouds}${next}`,
+    reason: `[CRYSTAL_STAIRCASE_INCOMPLETE] ${left.length} cells remain; ${detail}${period} ${clouds}${next}`,
     ...(blockers.length ? { blockingCloudIds: blockers.map(cloud => cloud.id) } : {}),
   };
 }
