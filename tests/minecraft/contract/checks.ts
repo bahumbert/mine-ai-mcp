@@ -138,6 +138,8 @@ export interface ContractCheck {
   readonly withoutRuntime?: boolean;
   /** Override the fixture's normal fake rate when the same answer must hold at several rates. */
   readonly fakeTickRates?: readonly number[];
+  /** Opt into Mineflayer physics for a check whose fixture requires body movement. */
+  readonly fakePhysics?: boolean;
   /**
    * Set when the subject changes something the whole server has (a game rule, the weather) while the check runs: the YAML is tagged
    * `exclusive` so the scenario gets a server of its own and never a lane of a shared one, where every other lane would see the change. The value is the reason.
