@@ -42,7 +42,7 @@ for (const mode of ["held", "timeout", "complete"] as const) test(`closes after 
     if (mode === "complete") await reaches(clock, () => scene.events.some(e => e.kind === "objective" && e.event === "finished"));
     if (mode === "timeout") { setTimeout(() => controller.abort(), 100); await clock.advance(100); assert.ok(controller.signal.aborted); }
   } finally {
-    await clock.settle(scene.close(), 20_000);
+    await scene.close();
   }
   await running;
   checkListeners(); assert.equal(getEventListeners(controller.signal, "abort").length, 0);
@@ -67,30 +67,21 @@ test("the shared column cache does not grow on a second runtime for the same bot
   await second.runtime.status(); await second.close();
   assert.deepEqual(listenerCounts(bot), afterBot); assert.deepEqual(listenerCounts(bot._client), afterClient);
 });
-test("partial protocol setup failure still disposes the runtime", async (t) => {
-  const clock = createFakeClock({ mode: "mocked" }); using _timers = clock.install();
-  const { bot } = createFakeBot({ clock, username: "Bedtime" }); bot.setMaxListeners(40);
-  const checkListeners = audit(bot);
-  const timers = clock.pendingGlobalTimers(), controller = new AbortController();
-  const client = t.mock.method(Client.prototype, "close", Client.prototype.close), server = t.mock.method(McpServer.prototype, "close", McpServer.prototype.close), quit = t.mock.method(bot, "quit", bot.quit.bind(bot));
-  const broken = t.mock.method(InMemoryTransport, "createLinkedPair", () => { throw new Error("protocol setup failed"); });
-  try {
-    await assert.rejects(clock.settle(createBedtimeAgent(bot, artifacts(t), controller.signal), 20_000), /protocol setup failed/);
-    await clock.advance(30_000); checkListeners(); assert.ok(clock.pendingGlobalTimers() <= timers); assert.equal(getEventListeners(controller.signal, "abort").length, 0);
-    assert.equal(client.mock.callCount(), 1); assert.equal(server.mock.callCount(), 1); assert.equal(quit.mock.callCount(), 1);
-  } finally { broken.mock.restore(); }
-});
-test("partial setup preserves its primary error together with cleanup failure", async (t) => {
+const setupFailures = [
+  { name: "partial protocol setup failure still disposes the runtime", quitFails: false, rejection: /protocol setup failed/ },
+  { name: "partial setup preserves its primary error together with cleanup failure", quitFails: true, rejection: (error: unknown) =>
+    error instanceof AggregateError && String(error.errors[0]).includes("protocol setup failed") &&
+    error.errors[1] instanceof AggregateError && String(error.errors[1].errors[0]).includes("quit failed") },
+];
+for (const { name, quitFails, rejection } of setupFailures) test(name, async (t) => {
   const clock = createFakeClock({ mode: "mocked" }); using _timers = clock.install();
   const { bot } = createFakeBot({ clock, username: "Bedtime" }); bot.setMaxListeners(40);
   const checkListeners = audit(bot);
   const timers = clock.pendingGlobalTimers(), controller = new AbortController();
   const client = t.mock.method(Client.prototype, "close", Client.prototype.close), server = t.mock.method(McpServer.prototype, "close", McpServer.prototype.close);
   t.mock.method(InMemoryTransport, "createLinkedPair", () => { throw new Error("protocol setup failed"); });
-  const quit = t.mock.method(bot, "quit", () => { throw new Error("quit failed"); });
-  await assert.rejects(clock.settle(createBedtimeAgent(bot, artifacts(t), controller.signal), 20_000), (error: unknown) =>
-    error instanceof AggregateError && String(error.errors[0]).includes("protocol setup failed") &&
-    error.errors[1] instanceof AggregateError && String(error.errors[1].errors[0]).includes("quit failed"));
+  const quit = t.mock.method(bot, "quit", quitFails ? () => { throw new Error("quit failed"); } : bot.quit.bind(bot));
+  await assert.rejects(createBedtimeAgent(bot, artifacts(t), controller.signal), rejection);
   await clock.advance(30_000); checkListeners(); assert.ok(clock.pendingGlobalTimers() <= timers); assert.equal(getEventListeners(controller.signal, "abort").length, 0);
   assert.equal(client.mock.callCount(), 1); assert.equal(server.mock.callCount(), 1); assert.equal(quit.mock.callCount(), 1);
 });
@@ -105,7 +96,7 @@ test("a cleanup failure is retained after other resources are disposed", async (
   const broken = t.mock.method(McpServer.prototype, "close", async function (this: McpServer) { await original.call(this); throw new Error("server close failed"); });
   const quit = t.mock.method(bot, "quit", bot.quit.bind(bot));
   try {
-    await assert.rejects(clock.settle(scene.close(), 20_000), (error: unknown) => error instanceof AggregateError && error.errors.some((item) => String(item).includes("server close failed")));
+    await assert.rejects(scene.close(), (error: unknown) => error instanceof AggregateError && error.errors.some((item) => String(item).includes("server close failed")));
     checkListeners();
     await assert.rejects(scene.close(), AggregateError);
     assert.equal(broken.mock.callCount(), 1);
@@ -137,7 +128,7 @@ for (const rate of [20, 10] as const) for (const stopped of [false, true]) test(
     if (stopped) server.stop();
     await clock.advance(2_000);
     assert.equal(server.age, stopped ? age : age + 2 * rate);
-  } finally { await clock.settle(scene.close(), 20_000); }
+  } finally { await scene.close(); }
   await running;
   assert.equal(completed, 2);
   const calls = scene.calls.length;

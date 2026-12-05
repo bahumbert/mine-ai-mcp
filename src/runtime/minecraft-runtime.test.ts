@@ -1031,7 +1031,7 @@ for (const rate of [20, 10, "stopped"] as const)
     }
     const closing = runtime.close();
     assert.equal(runtime.close(), closing);
-    await assert.doesNotReject(clock.settle(closing, 5000));
+    await assert.doesNotReject(closing);
     closed = true;
     assert.deepEqual(stops, [true], "the hostile reflex stopped the engagement once, with the evade live");
     // Past the dragon reflex's ceiling (`dragon.ts`, 2 400 ticks): by the world age when it moves, by its wall backstop when the server is stopped.

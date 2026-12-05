@@ -53,12 +53,12 @@ for (const rate of [20, 10]) {
         } finally { joined = true; }
       }, () => { closed++; f.bot.emit("end", "intentional close"); });
       try {
-        await f.clock.settle(entered.promise, 1_000);
+        await entered.promise;
         f.bot.emit("end", "pending connection lost");
         assert.deepEqual(f.events, ["Minecraft connection ended: pending connection lost"]);
         assert.equal(joined, false, "evidence does not wait for or abandon the pending work");
         assert.equal(f.completions.length, 0);
-      } finally { f.stop(); await f.clock.settle(pending, 60_000); }
+      } finally { f.stop(); await pending; }
       assert.equal(joined, true); assert.equal(closed, 1);
       assert.deepEqual(f.bot.rawListeners("end").filter(listener => !endBefore.includes(listener)), []);
       for (const event of ["spawn", "health", "physicsTick"] as const) assert.equal(added(event), 0, event);
@@ -82,9 +82,9 @@ test("successful finish stays observed until stop, which suppresses deliberate c
       assert.equal((await context.call("view_status", {})).result.status, "succeeded");
       return { status: "succeeded" };
     } }, f.bot, f.session, arenaFrame(ZERO_ARENA), transport), () => { closes++; f.bot.emit("end", "deliberate close"); });
-    await f.clock.settle(finished.promise, 60_000);
+    await finished.promise;
     if (loseBeforeStop) f.bot.emit("end", "after success");
-    f.stop(); await f.clock.settle(run, 60_000);
+    f.stop(); await run;
     f.bot.emit("end", "late duplicate");
     assert.equal(f.completions.length, 1); assert.equal(f.completions[0]!.status, "succeeded");
     assert.deepEqual(f.events, loseBeforeStop ? ["Minecraft connection ended: after success"] : []);
