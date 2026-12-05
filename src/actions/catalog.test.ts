@@ -106,6 +106,15 @@ test("every action publishes its name, execution, and read-only and destructive 
   assert.deepEqual(published(t, { debugExecuteJavaScript: true }), [...PUBLISHED, ...DEBUG_ONLY]);
 });
 
+test("collect_block publishes the optional item drop contract", (t) => {
+  const action = catalog(t).find((entry) => entry.name === "collect_block")!;
+  assert.equal(action.inputSchema.safeParse({ block_name: "gravel", drop: "flint", count: 2 }).success, true);
+  for (const drop of ["", "Flint", "minecraft:flint"]) {
+    assert.equal(action.inputSchema.safeParse({ block_name: "gravel", drop }).success, false);
+  }
+  assert.equal(action.inputSchema.safeParse({ block_name: "gravel" }).success, true);
+});
+
 test("catalog collection randomness reaches each invocation without becoming an MCP input", async (t) => {
   let draws = 0;
   const action = catalog(t, { collectionRandom: () => [0, 0.99][draws++]! }).find((action) => action.name === "collect_block")!;

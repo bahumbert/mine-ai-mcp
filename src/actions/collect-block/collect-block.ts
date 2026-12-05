@@ -30,7 +30,7 @@ import { bucketItems } from "../../world/buckets.js";
 import { carriedSolidBlocks, placeSolidBlockInto } from "../../world/placement.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { watchForStall } from "../stall-watch.js";
-import { blockMatchesSelector, expectedDropName, inventoryCounts, inventoryGains, selectorKnown, unknownSelectorStop } from "./collection-facts.js";
+import { blockMatchesSelector, expectedDropName, inventoryCounts, inventoryGains, selectorKnown, silkTouchDropStop, unknownSelectorStop } from "./collection-facts.js";
 import { createCollectionMovements } from "./collection-movements.js";
 import {
   caveCollectionLines, createCollectionCaves, createCollectionSubstitutes, finishCollectionCaveRun, recordCollectionBreak, type CollectionCaves,
@@ -61,24 +61,32 @@ interface CollectionTarget {
   /** The registry's blocks the selector names (a block, its ore twin, or a tag's members); none when it names nothing. */
   readonly blockNames: ReadonlySet<string>;
   readonly itemNames: Set<string>;
+  /** Only these gains advance the request; reported byproducts never complete an explicit drop request. */
+  readonly wanted: ReadonlySet<string>;
+  readonly refusal: string | null;
   readonly blockStateIds: ReadonlySet<number>;
   /** How often one break yields a collectable item (`collectionChance`). */
   readonly chance: number;
 }
 
 function collectionTarget(bot: Bot, request: CollectBlockRequest): CollectionTarget {
-  const matching = Object.keys(bot.registry?.blocksByName ?? {}).filter((name) =>
-    blockMatchesSelector(name, request.selector, bot),
-  );
-  // The block's own name is kept alongside its drop because a silk-touch break
-  // yields the block itself, and the gain filter must accept either.
-  const itemNames = new Set(matching.flatMap((name) => [name, expectedDropName(bot, name)]));
+  const matching = Object.keys(bot.registry?.blocksByName ?? {}).filter((name) => blockMatchesSelector(name, request.selector, bot));
+  const eligible = request.drop === undefined ? matching : matching.filter((name) =>
+    ordinaryDrops(name, bot.version).some((drop) => drop.item === request.drop));
+  const itemNames = new Set(eligible.flatMap((name) => [name,
+    ...(request.drop === undefined ? [expectedDropName(bot, name)] : ordinaryDrops(name, bot.version).map((drop) => drop.item)),
+  ]));
+  const wanted = request.drop === undefined ? itemNames : new Set([request.drop]);
+  const drops = [...new Set(matching.flatMap((name) => ordinaryDrops(name, bot.version).map((drop) => drop.item)))].sort();
+  const refusal = request.drop !== undefined && eligible.length === 0
+    ? outcomes.unknownDrop(request.selector, request.drop, drops)
+    : request.drop === undefined ? null : silkTouchDropStop(bot, request.selector, eligible, request.drop);
   const blockStateIds = new Set<number>();
-  for (const name of matching) {
+  for (const name of eligible) {
     const block = bot.registry.blocksByName[name]!;
     for (let stateId = block.minStateId; stateId <= block.maxStateId; stateId += 1) blockStateIds.add(stateId);
   }
-  return { blockNames: new Set(matching), itemNames, blockStateIds, chance: collectionChance(bot, matching, itemNames) };
+  return { blockNames: new Set(eligible), itemNames, wanted, refusal, blockStateIds, chance: collectionChance(bot, eligible, wanted) };
 }
 
 /** Best collection chance from shipped loot tables; an unknown table keeps the legacy sure-drop budget. */
@@ -223,7 +231,7 @@ export function beginCollectBlock(
     mineRun: dependencies.mineRun ?? mine,
     random: dependencies.random,
     toolLoss: observeToolTierLoss(bot),
-    gained: () => sumValues(inventoryGains(bot, inventoryBefore, target.itemNames)),
+    gained: () => sumValues(inventoryGains(bot, inventoryBefore, target.wanted)),
   };
   lifetime?.addEventListener("abort", () => attempt.toolLoss.close(), { once: true });
   observe(() => ({
@@ -246,7 +254,7 @@ function watchCapacity(attempt: CollectionAttempt, pursued: () => readonly MineT
   let reason: string | null = null;
   const check = () => {
     if (attempt.gained() >= request.requested || controller.signal.aborted) return;
-    reason = pursuedInventoryStop(bot, request, target.itemNames, pursued());
+    reason = pursuedInventoryStop(bot, request, target.wanted, pursued());
     if (reason !== null) controller.abort(new Error(reason));
   };
   bot.on("physicsTick", check);
@@ -301,6 +309,7 @@ async function continueCollection(attempt: CollectionAttempt, context: ActionCon
   if (!selectorKnown(bot, request.selector)) {
     return finish({ status: "stopped", broken, reason: unknownSelectorStop(bot, request.selector) });
   }
+  if (target.refusal !== null) return finish({ status: "stopped", broken, reason: target.refusal });
   if (gained() >= request.requested) return finish({ status: "satisfied", broken, reason: null });
   const reserved = attempt.substitutes.protectedItems;
   const movements = collectionMovements(bot, request, target, attempt.substitutes);
@@ -312,7 +321,7 @@ async function continueCollection(attempt: CollectionAttempt, context: ActionCon
     if (decision.kind === "mineable" && attempt.substitutes.matches(block)) attempt.substitutes.admit(block);
     return decision;
   };
-  const stop = inventoryStop(bot, request, collectable) ?? exactTargetStop(bot, request, target.blockNames, canMine);
+  const stop = inventoryStop(bot, request, target.wanted) ?? exactTargetStop(bot, request, target.blockNames, canMine);
   if (stop) return finish({ status: "stopped", broken, reason: stop });
 
   let pursued: readonly MineTarget[] = [];
@@ -386,7 +395,7 @@ function mineRequest(
     canMine: live.canMine,
     matchingStateIds: target.blockStateIds,
     ...(exactCell !== null && { exactTarget: exactCell }),
-    collects: (itemName) => target.itemNames.has(itemName),
+    collects: (itemName) => target.wanted.has(itemName),
     isSatisfied: () => gained() >= request.requested,
     observedInventoryGain: gained,
     movements: live.movements,
@@ -497,7 +506,7 @@ export function settle(
   lostDrops = 0,
 ): CollectBlockResult {
   const gainedByItem = inventoryGains(bot, inventoryBefore, collectable);
-  const gained = sumValues(gainedByItem);
+  const gained = request.drop === undefined ? sumValues(gainedByItem) : gainedByItem[request.drop] ?? 0;
   // Quantity is observed here; the process also owns completing any cast's
   // pending water recovery. Inventory alone must not hide that failed work.
   const bucketNames = bucketItems();

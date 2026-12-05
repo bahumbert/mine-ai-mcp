@@ -29,7 +29,7 @@ export function createCollectionSubstitutes(bot: Bot, request: CollectBlockReque
   readonly withinRange: (position: BlockPosition) => boolean;
 }) {
   const asked = [...new Set([...options.blockNames].map((name) => expectedDropName(bot, name)))].sort();
-  const enabled = request.allowSameNeed !== false && !request.exactTarget &&
+  const enabled = request.drop === undefined && request.allowSameNeed !== false && !request.exactTarget &&
     (request.caveBoldness !== undefined || (request.caveCaution !== undefined && request.caveCaution > 0));
   const items = new Set(enabled ? asked.flatMap((name) => sameNeedItems(bot.registry, name, request.forItem).items) : []);
   const names = new Set(blocksDropping(bot, items).filter((name) => !options.blockNames.has(name) && items.has(expectedDropName(bot, name))));

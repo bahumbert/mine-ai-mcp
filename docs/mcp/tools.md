@@ -593,6 +593,17 @@ Use `collect_block` to mine blocks and pick up their dropped items.
 Important arguments are `block_name` (an exact block name, or a block tag such as `logs`, which means the
 natural logs of the trees; any other tag selects all its members, from the server jar's tags per version), the requested `count` of drops to gather,
 optional specific coordinates `x`, `y`, and `z`, and `scaffold` permission.
+Set `drop` to an item id when that particular drop is the goal, for example
+`{block_name: "gravel", drop: "flint", count: 2}`. Only blocks whose ordinary
+loot contains that item match, and only gains of that item count toward `count`,
+progress, and completion. `collected.gainedByItem` also reports byproducts such
+as gravel. The named drop's chance sets the break budget, still capped by
+`max_breaks`; inventory capacity asks for room for that item. Same-need
+substitution is disabled with `drop`. Without it, counting is unchanged.
+An impossible drop is refused before work with `[COLLECT_UNKNOWN_DROP]`, naming
+the available drops so another drop or tool can be chosen.
+When every eligible source would yield itself with the policy's selected carried
+silk-touch tool, that refusal names the silk-touch tool and its actual drops.
 With exact coordinates, omit `count` or set it to `1`. Larger counts are rejected
 before the action starts; omit all three coordinates to collect multiple blocks.
 `on_tool_loss` defaults to `stop`, preserving the observed partial vein when the

@@ -300,6 +300,18 @@ test("same-need cell permission rejects palette entries and replacements, retain
   assert.equal(substitutes.matchesTracked(before, before), true);
 });
 
+test("a drop request takes no same-need substitute", () => {
+  const { bot } = createFakeBot({ groundY: null, cells: { "9,78,0": "stone" } });
+  const collectable = new Set(["cobbled_deepslate"]);
+  const substitutes = createCollectionSubstitutes(bot,
+    parseCollectBlockRequest({ block_name: "deepslate", drop: "cobbled_deepslate", cave_caution: 1 }), {
+      blockNames: new Set(["deepslate"]), collectable, withinRange: () => true,
+    });
+  assert.deepEqual(substitutes.additionalTargets([{ position: { x: 1, y: 66, z: 0 } }], () => true), []);
+  substitutes.admit(bot.blockAt(new Vec3(9, 78, 0))!);
+  assert.deepEqual(collectable, new Set(["cobbled_deepslate"]));
+});
+
 test("same-need items are protected only after admission", () => {
   const { bot } = createFakeBot({ groundY: null, cells: { "9,78,0": "stone" } });
   const substitutes = createCollectionSubstitutes(bot, parseCollectBlockRequest({ block_name: "deepslate", cave_boldness: "steady" }), {

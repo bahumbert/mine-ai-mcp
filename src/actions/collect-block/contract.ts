@@ -116,6 +116,8 @@ export const outcomes = {
         : alternatives.closest.length > 0
           ? `Closest names: ${alternatives.closest.join(", ")}. Name one of them as block_name.`
           : "Name an exact block name or a block tag as block_name."),
+  unknownDrop: (selector: string, drop: string, drops: readonly string[], silkTouch = false) =>
+    `[COLLECT_UNKNOWN_DROP] ${selector} never drops ${drop}${silkTouch ? " with the silk touch tool you carry" : ""}: it drops ${drops.join(", ") || "nothing"}. Choose another drop or tool.`,
   notMineable: (blockName: string) => `${blockName} is not a mineable block.`,
   invalidTarget: "block_name must identify a block after the optional minecraft: prefix.",
   targetMismatch: (position: Position3, observedName: string, selector: string) =>
@@ -170,6 +172,8 @@ const collectBlockSelectorSchema = z
 export const collectBlockInputSchema = z
   .strictObject({
     block_name: collectBlockSelectorSchema,
+    drop: z.string().regex(/^[a-z0-9_]+$/u, "a Minecraft item id such as flint").optional()
+      .describe("The item to count when it is not the block's usual drop (flint from gravel): count is then a count of it, and the break budget comes from its drop chance."),
     count: z.number().int().min(1).max(MAX_COLLECT_BLOCKS).default(1)
       .describe("Number of item drops to collect. With exact x/y/z coordinates, omit count or set it to 1."),
     x: z.number().int().optional().describe("Exact target block x; provide x, y, and z together."),
@@ -215,6 +219,7 @@ export const collectBlockInputSchema = z
 
 export interface CollectBlockRequest {
   selector: string;
+  drop?: string;
   requested: number;
   exactTarget: Vec3 | null;
   scaffolding: boolean;
@@ -244,6 +249,7 @@ export function parseCollectBlockRequest(input: unknown): CollectBlockRequest {
       : asVec3({ x: value.x, y: value.y, z: value.z });
   return {
     selector: value.block_name,
+    ...(value.drop === undefined ? {} : { drop: value.drop }),
     requested: value.count,
     exactTarget,
     scaffolding: value.scaffold,

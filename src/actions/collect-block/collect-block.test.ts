@@ -5,7 +5,8 @@ import { collectBlockInputSchema, collectBlockResultSchema, formatCollectBlockRe
 import { beginCollectBlock, breakBudget, collectBlock, collectionChance, inventoryStop, pursuedInventoryStop, reportToolLoss, settle } from "./collect-block.js";
 import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
 import type { MineResult } from "../../navigation/processes/mining/mine-process.js";
-import { sourcesOf } from "../../world/block-drops.js";
+import { blockDropsData, ordinaryDrops, sourcesOf } from "../../world/block-drops.js";
+import { blockMatchesSelector } from "./collection-facts.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { CarriedCounts } from "../../test-support/carried-counts.js";
 import { type FakeHarness, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
@@ -22,6 +23,101 @@ import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 function carry(harness: FakeHarness, name: string, total: number): void {
   new CarriedCounts(harness.inventory, harness.bot.registry).set(harness.bot.registry.itemsByName[name]!.id, total);
 }
+
+test("a drop is counted as itself and its chance sets the budget", async () => {
+  const harness = createFakeBot({ carried: { iron_shovel: 1 } });
+  const chance = blockDropsData(harness.bot.version)!.blocks.gravel!.find((drop) => drop.item === "flint" && drop.tool === undefined)!.chance;
+  const perform: MineRun = async (_bot, request) => {
+    assert.equal(request.maximumBreaks, breakBudget(2, chance));
+    assert.equal(request.collects("flint"), true);
+    assert.equal(request.collects("gravel"), false);
+    carry(harness, "gravel", 5);
+    assert.equal(request.observedInventoryGain?.(), 0, "gravel is reported, not counted as flint");
+    assert.equal(request.isSatisfied(), false);
+    carry(harness, "flint", 1);
+    assert.equal(request.isSatisfied(), false);
+    carry(harness, "gravel", 9);
+    assert.equal(request.observedInventoryGain?.(), 1);
+    carry(harness, "flint", 2);
+    assert.equal(request.isSatisfied(), true);
+    return { status: "satisfied", broken: [], reason: null };
+  };
+  const result = await collectBlock(harness.bot, untouchedNavigation,
+    parseCollectBlockRequest({ block_name: "gravel", drop: "flint", count: 2 }), {}, undefined, perform);
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.collected.gained, 2);
+  assert.deepEqual(result.collected.gainedByItem, { flint: 2, gravel: 9 });
+});
+
+test("a drop the block never gives is refused before any work", async () => {
+  const harness = createFakeBot();
+  const result = await collectBlock(harness.bot, untouchedNavigation,
+    parseCollectBlockRequest({ block_name: "gravel", drop: "diamond" }), {}, undefined,
+    async () => { assert.fail("a refused drop must never start mining"); });
+  assert.equal(result.status, "failed");
+  assert.match(result.error ?? "", /^\[COLLECT_UNKNOWN_DROP\] gravel never drops diamond: it drops flint, gravel\./u);
+  assert.equal(result.collected.blocksBroken, 0);
+});
+
+test("a mixed selector keeps only blocks that drop the requested item", async () => {
+  const harness = createFakeBot();
+  const eligible = Object.keys(harness.bot.registry.blocksByName).filter((name) =>
+    blockMatchesSelector(name, "leaves", harness.bot) && ordinaryDrops(name, harness.bot.version).some((drop) => drop.item === "apple"));
+  assert.ok(eligible.length > 0);
+  const expected = new Set(eligible.flatMap((name) => {
+    const block = harness.bot.registry.blocksByName[name]!;
+    return Array.from({ length: block.maxStateId - block.minStateId + 1 }, (_, index) => block.minStateId + index);
+  }));
+  await collectBlock(harness.bot, untouchedNavigation,
+    parseCollectBlockRequest({ block_name: "leaves", drop: "apple" }), {}, undefined,
+    async (_bot, request) => {
+      assert.deepEqual(request.matchingStateIds, expected);
+      for (const name of Object.keys(harness.bot.registry.blocksByName).filter((name) => blockMatchesSelector(name, "leaves", harness.bot))) {
+        harness.world.setCell(new Vec3(0, 64, 0), name);
+        assert.equal(request.matches(harness.bot.blockAt(new Vec3(0, 64, 0))!), eligible.includes(name));
+      }
+      return { status: "no_targets", broken: [], reason: null };
+    });
+});
+
+test("a drop request refuses the carried silk touch tool even when it is not held", async () => {
+  const harness = createFakeBot({ slots: { 36: { name: "dirt" }, 37: { name: "diamond_shovel" } } });
+  const tool = harness.bot.inventory.slots[37]!;
+  (tool as typeof tool & { componentMap: Map<string, unknown> }).componentMap.set("enchantments", {
+    type: "enchantments", data: { enchantments: [{ id: harness.bot.registry.enchantmentsByName.silk_touch!.id, level: 1 }] },
+  });
+  assert.equal(harness.bot.heldItem?.name, "dirt");
+  const result = await collectBlock(harness.bot, untouchedNavigation,
+    parseCollectBlockRequest({ block_name: "gravel", drop: "flint" }), {}, undefined,
+    async () => { assert.fail("silk touch must be refused before mining"); });
+  assert.equal(result.status, "failed");
+  assert.match(result.error ?? "", /^\[COLLECT_UNKNOWN_DROP\].*with the silk touch tool you carry/u);
+  assert.equal(result.collected.blocksBroken, 0);
+  const sameBlock = await collectBlock(harness.bot, untouchedNavigation,
+    parseCollectBlockRequest({ block_name: "gravel", drop: "gravel" }), {}, undefined,
+    async () => {
+      carry(harness, "gravel", 1);
+      return { status: "satisfied", broken: [], reason: null };
+    });
+  assert.equal(sameBlock.status, "succeeded", "silk touch still yields the requested block itself");
+  assert.equal(sameBlock.collected.gained, 1);
+});
+
+test("cancel after one flint keeps only flint in the counted gain", async () => {
+  const harness = createFakeBot();
+  const controller = new AbortController();
+  const result = await collectBlock(harness.bot, untouchedNavigation,
+    parseCollectBlockRequest({ block_name: "gravel", drop: "flint", count: 2 }), { signal: controller.signal }, undefined,
+    async () => {
+      carry(harness, "gravel", 5);
+      carry(harness, "flint", 1);
+      controller.abort("cancel after one flint");
+      return { status: "stopped", broken: [], reason: null };
+    });
+  assert.equal(result.status, "cancelled");
+  assert.equal(result.collected.gained, 1);
+  assert.deepEqual(result.collected.gainedByItem, { flint: 1, gravel: 5 });
+});
 
 /** Full stacks of stone filling `stacks` inventory slots, the filler that leaves the window's other slots empty. */
 const stoneStacks = (stacks: number) => stacks * 64;
