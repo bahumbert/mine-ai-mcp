@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createFakeBot, createFakeClock } from "../../../src/test-support/fake-bot/index.ts";
 import { arenaFrame } from "../arena/frame.ts";
 import { trialParams, responseEnded, qualifyKnock, qualifyArm, qualifyHold, qualifySecondFlight, trialStatus, type TrialParams, type TrialEvent, type TraceEvent } from "./hurt-no-food-judge.ts";
-import { trialWait, trialCommand, run } from "./hurt-no-food.ts";
+import { run } from "./hurt-no-food.ts";
 import { SurvivalPolicyState } from "../../../src/survival/state/survival-policy.ts";
 import { policyEditSchema } from "../../../src/survival/policy/contract.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
@@ -173,38 +173,3 @@ test("response budget accepts 300 and refuses missing, invalid or late tick evid
   assert.equal(responseEnded({ response: "fight", outcome: "hidden" }), false);
 });
 
-test("server waits and acknowledged commands retire on answer, abort and stopped clocks", async () => {
-  for (const rate of [20, 10]) for (const subject of ["wait", "command"]) for (const end of ["answer", "abort", "stalled"]) {
-    const clock = createFakeClock({ mode: "mocked" });
-    const h = createFakeBot({ clock, server: { ticksPerSecond: rate } });
-    using _timers = clock.install();
-    const abort = new AbortController();
-    const context = { bot: h.bot, signal: abort.signal };
-    const age = h.bot.time.age;
-    const baseline = h.bot.listenerCount("messagestr");
-    let sends = 0;
-    h.bot.chat = command => {
-      sends++;
-      if (end === "answer" && command.startsWith("/tellraw")) {
-        const message = JSON.parse(command.slice("/tellraw @s ".length));
-        const ChatMessage = (require("prismarine-chat") as typeof import("prismarine-chat").default)(h.bot.version);
-        h.server.answer(() => h.bot.emit("messagestr", `${message[0].text}1`, "system", new ChatMessage("reply")));
-      }
-    };
-    const pending = (subject === "wait" ? trialWait(context, 20) : trialCommand(context, ["kill @e[tag=p426_Actor]"]))
-      .then(value => ({ value }), error => ({ error }));
-    if (end === "abort") abort.abort(new Error("trial cancelled"));
-    if (end === "stalled") h.server.stop();
-    const result = await clock.settle(pending, 31_000, 1000);
-    if (end === "answer") assert.equal("value" in result && result.value, subject === "wait" ? "moved" : true);
-    else assert.match(String("error" in result && result.error), end === "abort" ? /trial cancelled/ : /stalled/);
-    if (subject === "wait" && end === "answer") assert.equal(h.bot.time.age, age + 20);
-    if (end === "stalled") assert.equal(h.bot.time.age, age);
-    assert.equal(h.bot.listenerCount("messagestr"), baseline);
-    const before = sends;
-    const timers = clock.pendingGlobalTimers();
-    await clock.advance(61_000, 1000);
-    assert.equal(sends, before);
-    assert.equal(clock.pendingGlobalTimers(), timers);
-  }
-});

@@ -1,41 +1,15 @@
 // P4-26 observation lifetime, independent of the shared flight driver.
 // Run .agent/scripts/scenario/p426-preflight.sh and apply .agent/scripts/scenario/p426-temporary-trace.patch before submitting.
-import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
 import { Vec3 } from "vec3";
 import type { ClientCompletion } from "mine-labs/client";
-import { SERVER_ANSWER_TICKS, waitForWorldAge } from "../../../src/world/world-age.ts";
-import { DRIVER_CLOCK_STOPPED_MS } from "./server-ticks.ts";
+import { acknowledgedCommand, waitServerTicksOrStall, type ClockContext } from "./server-commands.ts";
 import { enclosedInPlace } from "../../../src/survival/responses/shelter-cells.ts";
 import { protectionShell } from "../../../src/survival/positioning/combat/planner.ts";
 import { readResumeObservation } from "./evade-flight-observation.ts";
 import type { ScenarioCall, ScenarioContext } from "../scenario.ts";
 import { trialParams, trialOutcome, qualifyKnock, qualifyArm, qualifySecondFlight, qualifyHold, trialStatus, type TrialParams, type TrialEvent, type TraceEvent } from "./hurt-no-food-judge.ts";
-type ClockContext = { readonly bot: Bot; readonly signal?: AbortSignal };
-/** Await the actual server clock. */
-export async function trialWait(context: ClockContext, ticks: number, until?: () => boolean): Promise<string> {
-  const result = await waitForWorldAge(context.bot, ticks, { wallMs: Infinity, stallMs: DRIVER_CLOCK_STOPPED_MS, signal: context.signal, until });
-  assert.notEqual(result, "stalled", "P4-26 server clock stalled");
-  return result;
-}
 let commandOrdinal = 0;
-/** A command requires an acknowledged server reply. */
-export async function trialCommand(context: ClockContext, commands: readonly string[], query = "if entity @s"): Promise<boolean> {
-  context.signal?.throwIfAborted();
-  const prefix = `p426:${++commandOrdinal}:`;
-  const key = `v_${context.bot.username}`;
-  let answer: string | undefined;
-  const onMessage = (text: string) => { if (text.startsWith(prefix)) answer = text.slice(prefix.length); };
-  context.bot.on("messagestr", onMessage);
-  try {
-    for (const command of commands) context.bot.chat(`/${command}`);
-    context.bot.chat(`/execute store success storage mine_ai:p426 ${key} int 1 ${query}`);
-    context.bot.chat(`/tellraw @s ${JSON.stringify([{ text: prefix }, { nbt: key, storage: "mine_ai:p426" }])}`);
-    assert.equal(await trialWait(context, SERVER_ANSWER_TICKS, () => answer !== undefined), "until", "command reply missing");
-    assert.match(answer!, /^[01]$/u, "malformed command reply");
-    return answer === "1";
-  } finally { context.bot.off("messagestr", onMessage); }
-}
 // Full body to food 4 under hunger 255, measured 2026-12-06: 87-149 server ticks at 20 tps (n=118), 111-119 at 10 tps
 // (n=34); 2.7 times the worst.
 const DRAIN_TICKS = 400;
@@ -52,7 +26,7 @@ export async function drainFood(context: ClockContext & Partial<Pick<ScenarioCon
   try {
     bot.chat("/effect give @s minecraft:hunger infinite 255 true");
     for (let waited = 0; !released && waited < DRAIN_TICKS; waited += DRAIN_REPORT_TICKS) {
-      await trialWait(context, DRAIN_REPORT_TICKS, () => released);
+      await waitServerTicksOrStall(context, DRAIN_REPORT_TICKS, () => released);
       context.progress?.(`P4-26 draining hunger: food ${bot.food}`);
     }
     assert.ok(released, `P4-26 hunger did not drain to ${target}`);
@@ -60,7 +34,7 @@ export async function drainFood(context: ClockContext & Partial<Pick<ScenarioCon
     bot.off("health", changed);
     if (!released) release();
   }
-  assert.ok(await trialCommand(context, [], 'unless entity @s[nbt={active_effects:[{id:"minecraft:hunger"}]}]'), "hunger release unconfirmed");
+  assert.ok(await acknowledgedCommand(context, [], 'unless entity @s[nbt={active_effects:[{id:"minecraft:hunger"}]}]'), "hunger release unconfirmed");
 }
 /** Keep action settlement owned until cancellation has actually released it. */
 function navigate(context: ScenarioContext, [x, y, z]: readonly number[]) {
@@ -93,13 +67,13 @@ async function witnessHold(context: ScenarioContext, p: TrialParams, tag: string
           const properties = Object.entries(block.getProperties()).map(([key, value]) => `${key}=${value}`).join(",");
           return `if block ${cell.x} ${cell.y} ${cell.z} minecraft:${block.name}${properties ? `[${properties}]` : ""}`;
         }).join(" ");
-        const closed = await trialCommand(context, [], query);
-        readings.push({ tick: bot.time.age, closed, near: await trialCommand(context, [], `if entity @e[tag=${tag},distance=..${status!.policy.effective.combat.evade_safe_range}]`) });
+        const closed = await acknowledgedCommand(context, [], query);
+        readings.push({ tick: bot.time.age, closed, near: await acknowledgedCommand(context, [], `if entity @e[tag=${tag},distance=..${status!.policy.effective.combat.evade_safe_range}]`) });
         if (p.remove_threat_ticks && removedAt === undefined && bot.time.age - began! >= p.remove_threat_ticks) {
-          assert.ok(await trialCommand(context, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`), "threat removal unconfirmed"); removedAt = bot.time.age;
+          assert.ok(await acknowledgedCommand(context, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`), "threat removal unconfirmed"); removedAt = bot.time.age;
         }
       }
-      await trialWait(context, Math.min(20, deadline - bot.time.age), done);
+      await waitServerTicksOrStall(context, Math.min(20, deadline - bot.time.age), done);
     }
   } finally { bot.off("blockUpdate", changed); }
   return { began, removedAt, broken, readings };
@@ -125,7 +99,7 @@ async function prepareTrial(context: ScenarioContext) {
 }
 /** Authoritative arrival, including its answer, must fit the same successor budget. */
 async function observeSuccessor(context: ScenarioContext, p: TrialParams, active: ReturnType<typeof navigate>, began: number) {
-  await trialWait(context, p.successor_ticks, () => active.ended);
+  await waitServerTicksOrStall(context, p.successor_ticks, () => active.ended);
   let observationError: string | null = null;
   const observed = active.ended ? await readResumeObservation(context, "entity @s", `p426_${++commandOrdinal}`)
     .catch(error => { context.signal?.throwIfAborted(); observationError = String(error); return null; }) : null;
@@ -171,30 +145,30 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   life.defer(async () => {
     if (!active.ended) {
       await context.call("cancel_foreground_action", { reason: "P4-26 observation ended" });
-      await trialWait({ bot }, p.foreground_ticks, () => active.ended);
+      await waitServerTicksOrStall({ bot }, p.foreground_ticks, () => active.ended);
       assert.ok(active.ended, "foreground did not settle after cancellation");
     }
   });
   let cleared = false;
-  life.defer(async () => { if (!cleared) assert.ok(await trialCommand({ bot }, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`), "threat cleanup unconfirmed"); });
-  await trialWait(context, p.observe_ticks, () => bot.entity.position.distanceTo(origin) > 0 || active.ended);
+  life.defer(async () => { if (!cleared) assert.ok(await acknowledgedCommand({ bot }, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`), "threat cleanup unconfirmed"); });
+  await waitServerTicksOrStall(context, p.observe_ticks, () => bot.entity.position.distanceTo(origin) > 0 || active.ended);
   assert.ok(bot.entity.position.distanceTo(origin) > 0, "foreground never moved");
   for (const mob of p.mode === "knock" ? p.mobs.slice(0, 1) : p.mobs) bot.chat(`/summon minecraft:${mob.type} ${mob.at.join(" ")} {PersistenceRequired:1b,Tags:["${tag}"]${mob.type === "skeleton" ? ',HandItems:[{id:"minecraft:bow",count:1},{}]' : ""}}`);
-  await trialWait(context, p.observe_ticks, () => admission !== undefined || deathTick !== undefined);
+  await waitServerTicksOrStall(context, p.observe_ticks, () => admission !== undefined || deathTick !== undefined);
   const ended = () => deathTick !== undefined || events.some(e => e.receipt.source === "hostile_reflex" && e.receipt.kind === "outcome");
   const hold = admission !== undefined && p.mode === "hold" ? await witnessHold(context, p, tag, ended) : undefined;
-  if (admission !== undefined && p.mode !== "hold") await trialWait(context, Math.max(0, admission + p.observe_ticks - bot.time.age),
+  if (admission !== undefined && p.mode !== "hold") await waitServerTicksOrStall(context, Math.max(0, admission + p.observe_ticks - bot.time.age),
     () => deathTick !== undefined || (p.mode === "knock" && ended()));
   windowOpen = false;
   const horizon = { tick: bot.time.age, ordinal, health: bot.health, died: deathTick !== undefined, deathTick };
-  assert.ok(await trialCommand(context, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`), "threat cleanup unconfirmed");
+  assert.ok(await acknowledgedCommand(context, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`), "threat cleanup unconfirmed");
   cleared = true;
-  await trialWait(context, p.foreground_ticks, () => active.ended);
+  await waitServerTicksOrStall(context, p.foreground_ticks, () => active.ended);
   if (!active.ended) await context.call("cancel_foreground_action", { reason: "P4-26 foreground observation budget spent" });
-  await trialWait(context, p.foreground_ticks, () => active.ended);
+  await waitServerTicksOrStall(context, p.foreground_ticks, () => active.ended);
   assert.ok(active.ended, "foreground is still active");
   const cleanupOrdinal = ordinal;
-  const released = await trialWait(context, p.foreground_ticks, () => horizon.died || lateDeath || (trace.at(-1)?.ordinal ?? 0) > cleanupOrdinal && trace.at(-1)?.sample.session.busy === false);
+  const released = await waitServerTicksOrStall(context, p.foreground_ticks, () => horizon.died || lateDeath || (trace.at(-1)?.ordinal ?? 0) > cleanupOrdinal && trace.at(-1)?.sample.session.busy === false);
   assert.equal(released, "until", trace.length === 0 ? "P4-26 trace seam absent: run .agent/scripts/scenario/p426-preflight.sh"
     : "body ownership did not settle after threat cleanup");
   const foreground = active.result?.result;

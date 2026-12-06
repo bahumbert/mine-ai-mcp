@@ -10,7 +10,7 @@ import type { SurvivalReceipt } from "../../../src/survival/evidence/contract.ts
 import type { ScenarioCall } from "../scenario.ts";
 import { inventoryGains, run } from "./requested-fight-ranged-a3.ts";
 import { DEFAULT_COMBAT_POLICY } from "../../../src/survival/policy/combat/contract.ts";
-import { trialWait } from "./hurt-no-food.ts";
+import { waitServerTicksOrStall } from "./server-commands.ts";
 
 test("next-action inventory retains every item and records only gains", () => {
   const before = [{ name: "dirt", count: 2 }, { name: "dirt", count: 1 }, { name: "porkchop", count: 2 }];
@@ -61,7 +61,7 @@ test("the requested fight stages and releases both entities in the current lane"
         return await new Promise<ScenarioCall>(resolve => { complete = resolve; options?.signal?.addEventListener("abort", () => {
           cancelledAge = h.bot.time.age;
           // Request-only abort leaves the already admitted 1800-tick healing hold to settle.
-          if (mode === "cleanup_hold") void trialWait({ bot: h.bot }, 1800).then(() => resolve(result(action)));
+          if (mode === "cleanup_hold") void waitServerTicksOrStall({ bot: h.bot }, 1800).then(() => resolve(result(action)));
           else if (mode !== "cleanup_hung") resolve(result(action));
         }, { once: true }); });
       } }), onSurvivalReceipt: (callback: (receipt: SurvivalReceipt) => void) => { observer = callback; return () => { observer = undefined; }; } };

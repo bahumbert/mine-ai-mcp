@@ -56,7 +56,7 @@ for (const rate of [20, 10]) {
   });
 
   test(`each failed exit of a drain at ${rate} tps releases hunger once and leaves nothing`, async () => {
-    for (const [end, expected] of [["abort", /trial cancelled/], ["stalled", /P4-26 server clock stalled/],
+    for (const [end, expected] of [["abort", /trial cancelled/], ["stalled", /server clock stalled/],
       ["ignores", /P4-26 hunger did not drain to 4/], ["keeps", /hunger release unconfirmed/], ["throws", /chat closed/]] as const) {
       const h = hungerServer(rate, 20, end === "ignores" || end === "keeps" ? end : "answers");
       using _timers = h.clock.install();

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { arenaPoint } from "../arena/params.ts";
 import { isRangedAttacker } from "../../../src/survival/perception/combat/observations.ts";
 import type { ScenarioContext } from "../scenario.ts";
-import { trialCommand, trialWait } from "./hurt-no-food.ts";
+import { acknowledgedCommand, waitServerTicksOrStall } from "./server-commands.ts";
 import { readResumeObservation } from "./evade-flight-observation.ts";
 import type { SurvivalReceipt } from "../../../src/survival/evidence/contract.ts";
 import type { ScenarioCall } from "../scenario.ts";
@@ -18,7 +18,7 @@ const decision = z.object({ decision: z.object({ kind: z.string(), by: z.string(
 
 /** Prove the reflex takes the released body before clearing the fixture. */
 async function observePhysicalEntry(context: ScenarioContext, events: SurvivalReceipt[], ticks: number, done: () => boolean) {
-  await trialWait(context, ticks, () => events.some(event => event.source === "hostile_reflex" &&
+  await waitServerTicksOrStall(context, ticks, () => events.some(event => event.source === "hostile_reflex" &&
     event.status.owner.current === "hostile_reflex") || done());
   const claim = events.findIndex(event => event.source === "hostile_reflex" && event.kind === "claim");
   const entry = events.findIndex(event => event.source === "hostile_reflex" && event.status.owner.current === "hostile_reflex");
@@ -32,11 +32,11 @@ async function cleanupTrial(context: ScenarioContext, controller: AbortControlle
   const errors: unknown[] = [];
   controller.abort();
   if (action && !ended()) {
-    try { await trialWait({ bot: context.bot }, ticks, ended); assert.ok(ended(), "collection cancellation did not settle"); }
+    try { await waitServerTicksOrStall({ bot: context.bot }, ticks, ended); assert.ok(ended(), "collection cancellation did not settle"); }
     catch (error) { errors.push(error); }
   }
   if (action && ended()) await action.catch(() => {});
-  if (!cleared) try { await trialCommand({ bot: context.bot }, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`); }
+  if (!cleared) try { await acknowledgedCommand({ bot: context.bot }, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`); }
   catch (error) { errors.push(error); }
   return errors;
 }
@@ -48,7 +48,7 @@ async function collectionRequestInCombat(context: ScenarioContext, ticks: number
     const status = (await context.call("view_status", {})).survival;
     if (status?.request?.action === "collect_mob_drop" && status.response?.capability === "combat")
       return { requestId: status.request.requestId, recoveryTicks: ticksOnTime(status.policy.effective.combat.recovery_timeout_ms) };
-    await trialWait(context, 1, ended);
+    await waitServerTicksOrStall(context, 1, ended);
   }
   return null;
 }
@@ -72,7 +72,7 @@ async function settleAndNavigate(context: ScenarioContext, action: Promise<Scena
   ticks: number, end: () => { ended: boolean; died: boolean }) {
   const { bot } = context;
   const clearedAge = bot.time.age;
-  await trialWait(context, ticks, () => end().ended || end().died);
+  await waitServerTicksOrStall(context, ticks, () => end().ended || end().died);
   assert.ok(end().ended && !end().died, "collection did not settle alive after clearance");
   const settledTicks = bot.time.age - clearedAge;
   context.log?.(`requested collection settled after ${settledTicks} server ticks (observation bound ${ticks})`);
@@ -112,11 +112,11 @@ export async function run(context: ScenarioContext) {
   const onDeath = () => { died = true; };
   bot.on("death", onDeath);
   try {
-    assert.ok(await trialCommand(context, [`summon minecraft:pig ${p.quarry.join(" ")} {NoAI:1b,Invulnerable:1b,Tags:["${tag}"]}`],
+    assert.ok(await acknowledgedCommand(context, [`summon minecraft:pig ${p.quarry.join(" ")} {NoAI:1b,Invulnerable:1b,Tags:["${tag}"]}`],
       `if entity @e[type=minecraft:pig,tag=${tag}]`), "quarry not confirmed");
-    assert.ok(await trialCommand(context, [`summon minecraft:skeleton ${p.staging.join(" ")} {NoAI:1b,PersistenceRequired:1b,HandItems:[{id:"minecraft:bow",count:1},{}],Tags:["${tag}"]}`],
+    assert.ok(await acknowledgedCommand(context, [`summon minecraft:skeleton ${p.staging.join(" ")} {NoAI:1b,PersistenceRequired:1b,HandItems:[{id:"minecraft:bow",count:1},{}],Tags:["${tag}"]}`],
       `if entity @e[type=minecraft:skeleton,tag=${tag}]`), "staged shooter not confirmed");
-    await trialWait(context, p.observeTicks, () => Object.values(bot.entities).some(entity => entity.name === "skeleton" && isRangedAttacker(bot, entity)));
+    await waitServerTicksOrStall(context, p.observeTicks, () => Object.values(bot.entities).some(entity => entity.name === "skeleton" && isRangedAttacker(bot, entity)));
     assert.ok(Object.values(bot.entities).some(entity => entity.name === "skeleton" && isRangedAttacker(bot, entity)), "shooter bow not observed");
     action = context.call("collect_mob_drop", { mob_name: "pig", drop_name: "porkchop", count: 3 }, { signal: controller.signal })
       .finally(() => { ended = true; });
@@ -128,10 +128,10 @@ export async function run(context: ScenarioContext) {
     settlementTicks += recoveryTicks;
     assert.ok(!ended, "collection ended before shooter release");
     const released = bot.time.age;
-    assert.ok(await trialCommand(context, [`tp @e[type=minecraft:skeleton,tag=${tag},limit=1] ${p.shooter.join(" ")}`,
+    assert.ok(await acknowledgedCommand(context, [`tp @e[type=minecraft:skeleton,tag=${tag},limit=1] ${p.shooter.join(" ")}`,
       `data merge entity @e[type=minecraft:skeleton,tag=${tag},limit=1] {NoAI:0b}`],
       `if entity @e[type=minecraft:skeleton,tag=${tag}]`), "shooter not confirmed");
-    await trialWait(context, p.observeTicks, () => receipts.some(value => {
+    await waitServerTicksOrStall(context, p.observeTicks, () => receipts.some(value => {
       const parsed = decision.safeParse(value);
       return parsed.success && parsed.data.inputs.selection.inputs.contacts.some(contact => contact.ranged && contact.relationship.defend);
     }) || ended || bot.health <= 0);
@@ -143,7 +143,7 @@ export async function run(context: ScenarioContext) {
       `unrelated shooter suppressed by combat; request=${requestId}, age=${bot.time.age - released}, evidence=${JSON.stringify(captured)}`);
     const physical = await observePhysicalEntry(context, events, p.observeTicks, () => ended || died);
     assert.ok(!died, "actor died before physical entry");
-    assert.ok(await trialCommand(context, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`), "threat clearance not confirmed");
+    assert.ok(await acknowledgedCommand(context, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`), "threat clearance not confirmed");
     cleared = true;
     const following = await settleAndNavigate(context, action, p.next, settlementTicks, () => ({ ended, died }));
     return { status: "succeeded" as const, detail: JSON.stringify({ requestId, evidence: captured, ...physical,

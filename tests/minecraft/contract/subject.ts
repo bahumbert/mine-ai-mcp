@@ -7,7 +7,7 @@ import type { FakeCell, FakeHarness, ShotProjectile, Weather } from "../../../sr
 import type { ArenaFrame } from "../arena/frame.ts";
 import { createMeasureReader } from "./checks/combat-data-measure.ts";
 import { CONTRACT_STORAGE, SERVER_EDIT_WALL_MS, fakeBlockActions, fakeBodyPosition, serverBlockActions, serverBodyPosition } from "./subject-position.ts";
-import { trialCommand } from "../drivers/hurt-no-food.ts";
+import { acknowledgedCommand } from "../drivers/server-commands.ts";
 
 export { blockArgument } from "./subject-position.ts";
 
@@ -300,10 +300,10 @@ function fakeGameActions(bot: Bot, afterAnswer: <T>(run: () => T, what: string) 
 function serverGameActions(bot: Bot): Pick<ContractSubject, "setGameMode" | "carriedCountIs"> {
   return {
     async setGameMode(mode) {
-      if (!await trialCommand({ bot }, [`gamemode ${mode} @s`], `if entity @s[gamemode=${mode}]`)) throw new Error(`${mode} mode not acknowledged`);
+      if (!await acknowledgedCommand({ bot }, [`gamemode ${mode} @s`], `if entity @s[gamemode=${mode}]`)) throw new Error(`${mode} mode not acknowledged`);
       if (bot.game.gameMode !== mode) throw new Error(`${mode} mode client state disagrees`);
     },
-    carriedCountIs: (name, count) => trialCommand({ bot }, [], `if items entity @s hotbar.* minecraft:${name}[count=${count}]`),
+    carriedCountIs: (name, count) => acknowledgedCommand({ bot }, [], `if items entity @s hotbar.* minecraft:${name}[count=${count}]`),
   };
 }
 
