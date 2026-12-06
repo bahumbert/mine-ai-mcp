@@ -45,7 +45,11 @@ export type ShieldPreparation = { readonly kind: "prepare_shield" };
 
 /** The entry the driver holds for this response (and target), when it was answered and not reopened. */
 function answeredEntry(scene: HostileScene, kind: HostileResponse["kind"], targetId?: number) {
-  const scope = responseScope(scene.bot, () => scene.policy.effective, kind, targetId);
+  return retainedEntry(scene, responseScope(scene.bot, () => scene.policy.effective, kind, targetId));
+}
+
+/** The entry the driver holds under one scope (the second flight has its own capability), when it was answered. */
+function retainedEntry(scene: HostileScene, scope: AnsweredScope) {
   return scene.driver.answered.find(scope.capability, scope.scope);
 }
 
@@ -78,6 +82,9 @@ function answeredEntries(scene: HostileScene, facts: ReturnType<typeof observeCo
     const entry = answeredEntry(scene, kind);
     if (entry) entries.set(kind, entry.id);
   }
+  // The spent second flight (P4-26 D5, its own capability): the entry that vetoes withdrawal at its endpoint.
+  const second = retainedEntry(scene, secondFlightScope(bot, () => policy.effective));
+  if (second) entries.set("evade_second", second.id);
   for (const contact of facts.contacts) {
     const entry = answeredEntry(scene, "fight", contact.id);
     if (entry) entries.set("fight", entry.id);

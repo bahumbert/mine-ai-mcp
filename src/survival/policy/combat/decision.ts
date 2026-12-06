@@ -141,9 +141,11 @@ export function combatResponseExclusions(
           : answered("hide", answered("recovery", unavailable));
   const fight: ResponseExclusion =
     !policy.melee && !policy.bow ? { kind: "prohibited", field: "melee,bow" } : answered("fight", unavailable);
+  // A spent second flight vetoes withdrawal first (`withdraw`), so its entry names the physical `evade` exclusion.
+  const second = facts.answered.has("evade_second") ? entries.get("evade_second") : undefined;
   const evade: ResponseExclusion = !policy.retreat
     ? { kind: "prohibited", field: "retreat" }
-    : answered("evade", unavailable);
+    : second !== undefined ? { kind: "answered", entry: second } : answered("evade", unavailable);
   return [
     { response: "fight", excluded: fight },
     { response: "hide", excluded: hide },
@@ -215,6 +217,23 @@ function secondFlightDue(facts: CombatDecisionFacts): boolean {
     !facts.contacts.some((contact) => contact.ranged) && (margin === null || margin < facts.policy.fight_margin);
 }
 
+/**
+ * Combat a3 v2: a first flight that ran out of clock or route while a shooter we may defend against is among the
+ * contacts. Cover first (a hurt bot, no quarry, the helper's own eligibility), then immediate defence when it can fight,
+ * then the one second flight. Null leaves the preserved spent-withdrawal order to decide, so a contact defence, a
+ * permitted shield or an explosive escape keep theirs.
+ */
+function spentRangedFlight(facts: CombatDecisionFacts, quarry: ReadonlySet<string>, threats: readonly HostileThreat[]): HostileDirective | null {
+  const { policy, contacts } = facts;
+  if ((facts.a3DecisionVersion ?? 0) < 2 || !facts.answered.has("evade") || facts.answeredEvade !== "flight_ran_out") return null;
+  if (!contacts.some((contact) => contact.ranged && contact.relationship.defend) || explosiveEscape(facts)) return null;
+  const cover = facts.health < policy.engage_min_health && !contacts.some((contact) => quarry.has(contact.name))
+    ? noRecoveryHide(facts, threats) : null;
+  if (cover) return cover;
+  if (defendContact(facts, threats).kind === "fight") return null;
+  return policy.retreat ? { kind: "evade", threats, safeRange: policy.evade_safe_range, reason: "second_flight" } : null;
+}
+
 /** A spent automatic withdrawal falls back to contact defence rather than repeating the evade. */
 function withdraw(facts: CombatDecisionFacts, purpose: CombatPurpose, threats: readonly HostileThreat[], reason: EvadeReason): HostileDirective {
   if (purpose.kind === "automatic" && facts.p426DecisionVersion === 1) {
@@ -222,6 +241,8 @@ function withdraw(facts: CombatDecisionFacts, purpose: CombatPurpose, threats: r
     if (facts.answered.has("evade_second")) return defendContact(facts, threats);
     if (facts.policy.retreat && secondFlightDue(facts))
       return { kind: "evade", threats, safeRange: facts.policy.evade_safe_range, reason: "second_flight" };
+    const spent = spentRangedFlight(facts, new Set(purpose.quarry ?? []), threats);
+    if (spent) return spent;
   }
   return facts.policy.retreat && !facts.answered.has("evade")
     ? { kind: "evade", threats, safeRange: facts.policy.evade_safe_range, reason }

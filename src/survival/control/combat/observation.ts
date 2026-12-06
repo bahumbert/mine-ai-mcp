@@ -151,7 +151,7 @@ export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CON
     contacts,
     ...observeAnsweredFights(bot, context, contacts),
     a2DecisionVersion: 2,
-    a3DecisionVersion: 1,
+    a3DecisionVersion: 2,
     p426DecisionVersion: 1,
     answeredEvade: context.survival ? answeredEvadeKind(bot, contextPolicy(context), context.survival) : null,
     answered,
