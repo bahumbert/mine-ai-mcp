@@ -16,10 +16,22 @@ import { shiftScenario } from "../arena/shift-scenario.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
 import type { ScenarioCall } from "../scenario.ts";
 import { run } from "../drivers/hurt-no-food.ts";
+import { HIDE_DEPTH, WALL_IN_BLOCKS } from "../../../src/survival/responses/shelter-construction.ts";
 
 const directory = new URL("./scenarios/combat/", import.meta.url);
 const files = readdirSync(directory).filter(file => file.endsWith(".yaml")).sort();
 assert.equal(files.length, 6);
+// A hide that can wall in centres only a body standing off its cell's middle, which the takeover's timing decides:
+// the knock proof then met no owned phase (15 of 15 trials at 20 tps and at 10, 2026-12-06). With too few blocks the
+// hide digs a shaft, an owned phase wherever the body stops.
+test("hide-knocked-skeleton carries only dirt to cap with, too little to wall in, a whole shaft's drops included", async () => {
+  const loaded = await loadScenario(new URL("hide-knocked-skeleton.yaml", directory).pathname);
+  const [actor] = settingsOf(loaded, FRESH_SERVER_GAMERULES).scenario.players;
+  assert.deepEqual(actor!.inventory!.map(stack => stack.item), ["dirt"]);
+  const carried = actor!.inventory![0]!.count ?? 1;
+  assert.ok(carried + HIDE_DEPTH < WALL_IN_BLOCKS, `carries ${carried} blocks, walls in at ${WALL_IN_BLOCKS}`);
+});
+
 /** Disposal may report both the original refusal and its failed cleanup. */
 const failures = (error: unknown): string => error instanceof SuppressedError ? `${failures(error.error)} ${failures(error.suppressed)}` : String(error);
 for (const file of files) for (const rate of [20, 10]) for (const exit of file === "evade-knocked-zombie.yaml" ? ["normal", "recovered", "refused", "pending", "late", "boundary", "after_boundary", "query_error", "mismatch", "not_exercised", "ambiguous", "death", "abort", "stalled", "uncleared"] : file === "hurt-no-food-zombie.yaml" || file === "hurt-no-food-zombies.yaml" ? ["normal", "death"] : ["normal"]) test(`${file}/${exit}: actual driver at ${rate} tps in both frames`, async () => {
