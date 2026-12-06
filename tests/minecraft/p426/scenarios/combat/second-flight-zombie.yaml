@@ -38,8 +38,11 @@ params:
   #   cell edge between two flights, and the answered record is keyed by the cell (`responseScope`).
   # - repursuits 2: a fight that witnessed nothing is followed by a new pursuer, up to twice.
   # A tree without the P4-26 trace patch (`nopatch10`, 2026-12-06, reports/2026-12-06-second-flight-zombie-trace-analysis.md):
-  # 10 tps 0 of 15 passed, every run a stall (the driver waits for a trace sample).
-  # The earlier batches (20 tps 19, 20, 19; 10 tps 20, 19, 18, observe_ticks 700 in the last pair) ran before Task A-C: not counted here.
+  # 10 tps 0 of 15 passed, every run a stall (the driver waits for a trace sample); the driver now fails such a tree at its seam.
+  # With the patch, on the final code: 20 tps 7/8, 10 tps 7/8 (red-sfz, 567a3e61), then 15/15 and 15/15 (seam gate,
+  # 5d7e6b73; plan 2026-11-28-p4-26-hurt-no-food-2-a2 T2, reports/2026-12-06-p426-seam-gate.md): 20 tps 22/23, 10 tps 22/23.
+  # The earlier batches (20 tps 19, 20, 19; 10 tps 20, 19, 18, observe_ticks 700 in the last pair) ran before Tasks A-C of plan
+  # 2026-12-06-p4-level4-addendum-fixes: not counted here.
   # The reds are a bot that crossed a cell edge between flights (judged red on purpose).
   no_knockback: true
   slowness: 3
