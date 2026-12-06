@@ -497,10 +497,10 @@ interface HuntEngagement {
 }
 
 /** Charge only the joined physical fight; all following drop work remains paused. */
-async function fightQuarry(fight: HuntEngagement, target: Entity): Promise<TargetEngagement> {
+async function fightQuarry(fight: HuntEngagement, target: Entity): Promise<TargetEngagement & { readonly waterExpired: boolean }> {
   using pursuit = fight.waterPursuit.start(target.id, "fight");
-  return await fight.dependencies.engageTarget(target, fight.context,
-    () => quantityCarried(fight.bot, fight.drop, fight.observation), pursuit);
+  return { ...(await fight.dependencies.engageTarget(target, fight.context,
+    () => quantityCarried(fight.bot, fight.drop, fight.observation), pursuit)), waterExpired: pursuit.expired };
 }
 
 /** Fight in contact range, attribute the drop and sweep; preserve combat's own stop wording. */
@@ -512,7 +512,7 @@ async function fightAndCollect(fight: HuntEngagement, targetId: number): Promise
   const dropEntityBaseline = snapshotEntityIds(bot);
   const dropInventoryBefore = observation.inventoryAfter;
   // The engagement reads the hunt's own quantity at its decisions: a count met by another kill ends it at the next one.
-  const { outcome, deathPosition } = await fightQuarry(fight, target);
+  const { outcome, deathPosition, waterExpired } = await fightQuarry(fight, target);
   observation.attacks += outcome.attacks;
   observation.projectileGuards += outcome.projectileGuards;
   for (const style of outcome.stylesUsed) observation.combatStyles.add(style);
@@ -532,7 +532,7 @@ async function fightAndCollect(fight: HuntEngagement, targetId: number): Promise
   if (outcome.kind === "target_lost") return { kind: "target_lost" };
   // The pursuit's own stop rule applies: the raw observation is kept so the
   // process can phrase the final verdict once, as it does for a refused route.
-  if (outcome.kind === "unreachable") return { kind: "unreachable", reason: outcome.observation };
+  if (outcome.kind === "unreachable") return { kind: "unreachable", reason: outcome.observation, ...(waterExpired && { waterStop: true as const }) };
   if (outcome.kind !== "died") {
     observation.stopReason = outcome.kind === "capability_blocked" ? "capability_blocked" : "execution_failed";
     return { kind: "stopped", reason: fightStop(request.mobName, outcome, context.signal) };

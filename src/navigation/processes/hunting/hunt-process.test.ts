@@ -149,7 +149,7 @@ for (const rate of [20, 10]) {
           const remove = leg.observeActivity(() => true);
           try {
             await f.clock.advance(4 * f.packetMs);
-            return { kind: "unreachable", reason: leg.reason() };
+            return { kind: "unreachable", reason: leg.reason(), waterStop: true };
           } finally { remove(); }
         }
         assert.equal(allowance.reason().match(/Water pursuit made/g)?.length, 1);
@@ -159,6 +159,52 @@ for (const rate of [20, 10]) {
     assert.equal(result.status, "unreachable");
     assert.equal(result.reason?.match(/Water pursuit made/g)?.length, 1);
     assert.match(result.reason ?? "", /dry approach refused independently/);
+  });
+
+  test(`${rate} tps: a water-expired fight whose target moves before its leg ends tells the stop once`, async () => {
+    const f = waterFixture(rate);
+    using _timers = f.clock.install();
+    using allowance = f.create();
+    f.entities.remove(8); f.entities.remove(9);
+    f.world.setCell(new Vec3(21, 64, 0), "water");
+    const result = await hunt(f.bot, request({ waterPursuit: allowance, contactRange: 50, signal: f.lifetime.signal,
+      engage: async (id) => {
+        using leg = allowance.start(id, "fight");
+        const remove = leg.observeActivity(() => true);
+        try {
+          await f.clock.advance(4 * f.packetMs);
+          const reason = leg.reason();
+          // The cod moves inside the water after the soft stop read its reason and before the leg is disposed.
+          const cod = f.bot.entities[id]!;
+          cod.position.set(21, 64, 0);
+          f.bot.emit("entityMoved", cod);
+          return { kind: "unreachable", reason, waterStop: true };
+        } finally { remove(); }
+      },
+    }));
+    assert.equal(result.status, "unreachable");
+    assert.equal(result.reason?.match(/Water pursuit made/g)?.length, 1, "the expiry sentence is told once");
+    assert.equal(result.reason?.match(/the target was last observed/g)?.length, 1, "the last-seen pair is told once");
+    assert.match(result.reason ?? "", /21,64,0, 21.0 blocks away/);
+  });
+
+  test(`${rate} tps: an ordinary fight stop inside an expired allowance is kept as its own context`, async () => {
+    const f = waterFixture(rate);
+    using _timers = f.clock.install();
+    using allowance = f.create();
+    f.entities.remove(8); f.entities.remove(9);
+    const result = await hunt(f.bot, request({ waterPursuit: allowance, contactRange: 50, signal: f.lifetime.signal,
+      engage: async (id) => {
+        using leg = allowance.start(id, "fight");
+        const remove = leg.observeActivity(() => true);
+        try { await f.clock.advance(4 * f.packetMs); } finally { remove(); }
+        return { kind: "unreachable", reason: "dry fight refused independently" };
+      },
+    }));
+    assert.equal(result.status, "unreachable");
+    assert.equal(result.reason?.match(/Water pursuit made/g)?.length, 1);
+    assert.equal(result.reason?.match(/the target was last observed/g)?.length, 1);
+    assert.match(result.reason ?? "", /dry fight refused independently/);
   });
 
   for (const initial of ["air", "void", "formerly wet"] as const) test(`${rate} tps: expired ${initial} fallback uses a fresh route stop and current feet`, async () => {

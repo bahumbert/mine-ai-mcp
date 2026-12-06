@@ -13,6 +13,8 @@ export interface WaterPursuitOptions {
 
 export interface WaterPursuitLeg extends Disposable {
   readonly signal: AbortSignal;
+  /** True once `observe` aborted this leg because the allowance expired; read before the leg is disposed. */
+  readonly expired: boolean;
   reason(): string;
   observeActivity(read: () => boolean): () => void;
   confirmedDamage(): void;
@@ -23,6 +25,7 @@ interface ActiveLeg {
   readonly kind: "route" | "fight";
   readonly controller: AbortController;
   activity: (() => boolean) | null;
+  expired: boolean;
 }
 
 /** Observed complete packet intervals and active wall time, retained across real pauses. */
@@ -88,11 +91,12 @@ export class WaterPursuitAllowance implements Disposable {
   /** Select a fresh route/soft-combat stop; replacing a leg never resets the request's accumulated work. */
   start(targetId: number, kind: "route" | "fight"): WaterPursuitLeg {
     this.observe();
-    const leg: ActiveLeg = { targetId, kind, controller: new AbortController(), activity: null };
+    const leg: ActiveLeg = { targetId, kind, controller: new AbortController(), activity: null, expired: false };
     if (!this.disposed) this.leg = leg;
     this.observe();
     return {
       signal: leg.controller.signal,
+      get expired() { return leg.expired; },
       reason: () => this.reason(),
       observeActivity: (read) => this.registerActivity(leg, read),
       confirmedDamage: () => this.confirmDamage(leg),
@@ -169,7 +173,10 @@ export class WaterPursuitAllowance implements Disposable {
     if (this.expiry === null && (this.time.ticks >= limit || this.time.ms >= serverPacedWallMs(limit))) {
       this.expiry = `Water pursuit made no confirmed quarry damage or requested net inventory gain within ${limit} active server ticks or ${serverPacedWallMs(limit) / 1_000} s of active wall time; targets in water are excluded for this request`;
     }
-    if (this.expiry !== null && wet) leg.controller.abort(this.reasonWithoutObservation());
+    if (this.expiry !== null && wet) {
+      leg.expired = true;
+      leg.controller.abort(this.reasonWithoutObservation());
+    }
   };
 
   private rememberWater(targetId: number): void {

@@ -94,7 +94,7 @@ export type EngagementOutcome =
    * reach, as an enderman does when it teleports onto a canopy. That is a stop
    * on this target, like a refused route, and the next loaded one is pursued.
    */
-  | { readonly kind: "unreachable"; readonly reason: string }
+  | { readonly kind: "unreachable"; readonly reason: string; readonly waterStop?: true }
   /**
    * The fight ended without a verdict on the target, and the hunt ends with it.
    * The reason is the caller's own account of what happened, which the settle
@@ -284,9 +284,12 @@ export class HuntTargeting {
     this.#selectionReason = reason;
   }
 
-  /** Do not feed an allowance's generated local stop back into its ordinary failure context. */
-  stop(target: HuntTarget, reason: string, generatedReason = this.request.waterPursuit?.reason()): void {
-    if (reason !== generatedReason) this.request.waterPursuit?.recordStop(reason);
+  /**
+   * Record a stop on this target. A stop the allowance generated (its own expiry, already told in
+   * `reason()`) is not fed back as ordinary failure context, so the final reason states it once.
+   */
+  stop(target: HuntTarget, reason: string, generated: boolean = false): void {
+    if (!generated) this.request.waterPursuit?.recordStop(reason);
     const previous = this.#stops.get(target.id);
     this.#stops.set(target.id, {
       count: (previous?.count ?? 0) + 1,
@@ -393,13 +396,13 @@ async function approachQuarry(bot: Bot, request: HuntRequest, targeting: HuntTar
     ...(stopSignal && { stopSignal }),
   });
   request.signal?.throwIfAborted();
-  return reconsider.signal?.aborted ? null : { route, waterStopReason: waterLeg?.signal.reason as string | undefined };
+  return reconsider.signal?.aborted ? null : { route, waterExpired: waterLeg?.expired === true };
 }
 
 /** Preserve target-local stops and closing checks after the physical approach joins. */
 function recordApproach(bot: Bot, request: HuntRequest, targeting: HuntTargeting, target: HuntTarget,
   approach: NonNullable<Awaited<ReturnType<typeof approachQuarry>>>): void {
-  const { route, waterStopReason } = approach;
+  const { route, waterExpired } = approach;
   const remaining = bot.entities[target.id];
   const arrived = targeting.sight(target.id);
   if (!remaining || !request.matches(remaining) || arrived === null) {
@@ -407,7 +410,7 @@ function recordApproach(bot: Bot, request: HuntRequest, targeting: HuntTargeting
     return;
   }
   if (route.status === "stopped") {
-    targeting.stop(target, route.reason, waterStopReason);
+    targeting.stop(target, route.reason, waterExpired);
     return;
   }
   if (arrived.distance > request.contactRange && !targeting.recordClosing(arrived)) {
@@ -439,7 +442,7 @@ export async function hunt(bot: Bot, request: HuntRequest): Promise<HuntResult> 
     request.signal?.throwIfAborted();
     if (engagement.kind === "stopped") return targeting.settle("stopped", { target, reason: engagement.reason });
     if (engagement.kind === "unreachable") {
-      targeting.stop(target, engagement.reason);
+      targeting.stop(target, engagement.reason, engagement.waterStop === true);
       continue;
     }
     targeting.retire(target.id,

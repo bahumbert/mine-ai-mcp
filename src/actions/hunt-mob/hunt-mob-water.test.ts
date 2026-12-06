@@ -280,7 +280,7 @@ for (const rate of [20, 10]) {
         await assertClean(f, added);
       });
 
-  for (const mode of ["plain", "guard", "recovery", "footing", "blast", "footing cancel", "blast cancel", "cancel", "damage", "wet fallback", "unknown fallback"] as const)
+  for (const mode of ["plain", "guard", "recovery", "footing", "blast", "footing cancel", "blast cancel", "cancel", "damage", "wet fallback", "unknown fallback", "moved"] as const)
     test(`${rate} tps: real combat ${mode} keeps its owner through water expiry and releases before fallback`, async t => {
       using f = fixture(rate, 2.5, mode === "unknown fallback");
       const { bot, clock } = f;
@@ -332,6 +332,13 @@ for (const rate of [20, 10]) {
             return concrete.engageTarget(target, context, satisfied, pursuit);
           }
           if (target.id === 9) { f.inventory.count = 3; return died(1, 6); }
+          // The quarry moves to another wet cell inside the abort that ends its leg, before the fight returns.
+          if (mode === "moved" && target.id === 7) pursuit!.signal.addEventListener("abort", () => {
+            f.world.setCell(new Vec3(3, 64, 0), "water");
+            const cow = bot.entities[7]!;
+            cow.position = new Vec3(3, 64, 0.5);
+            bot.emit("entityMoved", cow);
+          }, { once: true });
           return concrete.engageTarget(target, context, satisfied, pursuit);
         },
         gatherLoadedDrops: async () => 0,
@@ -380,6 +387,12 @@ for (const rate of [20, 10]) {
           assert.deepEqual(engaged, [7, 8, 9]);
         } else if (mode.endsWith("cancel")) assert.match("error" in output.result ? output.result.error : "", /request cancellation wins/);
         else assert.match("error" in output.result ? output.result.error : "", /water are excluded/);
+        if (mode === "moved") {
+          // The generated expiry is told once even though the quarry moved after it was generated.
+          const error = "error" in output.result ? output.result.error : "";
+          assert.equal(error.match(/Water pursuit made/g)?.length, 1, error);
+          assert.equal(error.match(/the target was last observed/g)?.length, 1, error);
+        }
         assert.equal(combat.activeEngagement(), null);
         if (mode === "plain") assert.equal(Reflect.get(bot.entity, "isInWater"), true, "the next action starts from the wet expiry state");
         // A real navigation action uses the same runner/body after the safe join.
