@@ -463,6 +463,15 @@ function stopReason(bot: Bot, request: CollectBlockRequest, start: Vec3, result:
   }
 }
 
+/** Whether the failure text names a boundary no carried tool can harvest: the same branches as `stopReason` choose its words. */
+function refusedForWantOfTool(result: MineResult): boolean {
+  if (result.status !== "unreachable") return false;
+  if (result.routingRefusal) return true;
+  if (result.allSealed && result.sealed?.[0]) return combineSeals(result.sealed).toolClass !== null;
+  if (result.underWater || result.attempted === undefined || result.sealed === undefined) return false;
+  return result.sealed.some((seal) => seal.toolClass !== null);
+}
+
 /** Preserve every boundary and choose tool advice from the most frequent unharvestable face. */
 function combineSeals(seals: NonNullable<MineResult["sealed"]>) {
   const blocks = new Map<string, { name: string; cause: string; toolClass: string | null; tools: string[]; count: number }>();
@@ -525,7 +534,7 @@ export function settle(
       brokenAt.length,
     ),
     collected,
-    ...(result.sealed?.length && { sealed: combineSeals(result.sealed) }),
+    ...(result.sealed?.length && { sealed: { ...combineSeals(result.sealed), toolRefused: !missingBucket && refusedForWantOfTool(result) } }),
   };
 }
 

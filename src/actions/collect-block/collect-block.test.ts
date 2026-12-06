@@ -160,6 +160,44 @@ test("the most frequent unharvestable boundary supplies the tool advice regardle
   assert.deepEqual(result.sealed?.tools, ["wooden_pickaxe"], "the same boundary across groups sums to 11 faces");
 });
 
+test("the receipt sets toolRefused exactly when the failure text says no carried tool can harvest", () => {
+  const { bot } = createFakeBot();
+  const request = parseCollectBlockRequest({ block_name: "gravel" });
+  const pick = { blocks: [{ name: "stone", cause: "unharvestable", toolClass: "pickaxe" as const, tools: ["wooden_pickaxe"], faceCount: 6 }], toolClass: "pickaxe" as const, tools: ["wooden_pickaxe"] };
+  const bedrock = { blocks: [{ name: "bedrock", cause: "protected", toolClass: null, tools: [], faceCount: 6 }], toolClass: null, tools: [] };
+  const shapes: Record<string, MineResult> = {
+    "routing refusal": { status: "unreachable", broken: [], reason: null, sealed: [pick], routingRefusal: { unproductiveSearches: 4, limit: 4, walked: 0 } },
+    "all sealed, with a tool": { status: "unreachable", broken: [], reason: null, allSealed: true, attempted: false, sealed: [pick] },
+    "all sealed, no tool": { status: "unreachable", broken: [], reason: null, allSealed: true, attempted: false, sealed: [bedrock] },
+    "mixed rejection, with a tool": { status: "unreachable", broken: [], attempted: true, sealed: [pick],
+      reason: "1 loaded matching block(s) cannot be mined: walled in by stone, which no carried tool can harvest (needs a pickaxe)" },
+    "mixed rejection, no tool": { status: "unreachable", broken: [], attempted: true, sealed: [bedrock],
+      reason: "1 loaded matching block(s) cannot be mined: walled in by bedrock (protected)" },
+    "mixed rejection, two seals, the tool one the lesser face": { status: "unreachable", broken: [], attempted: true,
+      sealed: [{ blocks: [{ name: "obsidian", cause: "unharvestable", toolClass: null, tools: [], faceCount: 20 }], toolClass: null, tools: [] }, pick],
+      reason: "2 loaded matching block(s) cannot be mined: walled in by obsidian; walled in by stone, which no carried tool can harvest (needs a pickaxe)" },
+    "settled blacklist": { status: "unreachable", broken: [], reason: "every target is blacklisted", sealed: [bedrock] },
+    "water failure": { status: "unreachable", broken: [], reason: "the drain failed", underWater: true, sealed: [pick] },
+    "no seal": { status: "unreachable", broken: [], reason: "no route was found" },
+  };
+  for (const [shape, mined] of Object.entries(shapes)) {
+    const result = settle(bot, request, {}, new Set(["gravel"]), new Vec3(0, 64, 0), mined);
+    const text = "error" in result ? result.error : "";
+    assert.equal(result.sealed?.toolRefused === true, /no carried tool/u.test(text), shape);
+  }
+});
+
+test("a lost casting bucket reports the bucket, never toolRefused, even on a routing refusal", () => {
+  const { bot } = createFakeBot({ carried: { obsidian: 4 } });
+  const request = parseCollectBlockRequest({ block_name: "obsidian", count: 16 });
+  const pick = { blocks: [{ name: "obsidian", cause: "unharvestable", toolClass: "pickaxe" as const, tools: ["diamond_pickaxe"], faceCount: 6 }], toolClass: "pickaxe" as const, tools: ["diamond_pickaxe"] };
+  const result = settle(bot, request, { water_bucket: 1 }, new Set(["obsidian"]), new Vec3(0, 0, 0), {
+    status: "unreachable", broken: [], reason: null, sealed: [pick], routingRefusal: { unproductiveSearches: 4, limit: 4, walked: 0 },
+  });
+  assert.match("error" in result ? result.error : "", /CASTING_BUCKET_MISSING/);
+  assert.notEqual(result.sealed?.toolRefused, true);
+});
+
 test("capacity admission allows a clearing break with free space or a compatible partial stack", () => {
   // 63 cobbled deepslate in one slot and 31 full stacks of stone: four of the 36 slots empty.
   const harness = createFakeBot({ carried: { cobbled_deepslate: 63, stone: stoneStacks(31) } });
@@ -788,7 +826,7 @@ test("a collection whose routes get nowhere fails with the counted refusal and t
   assert.equal(result.status, "failed");
   assert.deepEqual(result.collected.routingRefusal, { unproductiveSearches: 4, limit: 4 });
   const tools = harvestToolsOf(harness.bot, "stone");
-  assert.deepEqual(result.sealed, { blocks: [{ name: "stone", cause: "unharvestable", toolClass: "pickaxe", tools }], toolClass: "pickaxe", tools });
+  assert.deepEqual(result.sealed, { blocks: [{ name: "stone", cause: "unharvestable", toolClass: "pickaxe", tools }], toolClass: "pickaxe", tools, toolRefused: true });
   assert.ok(result.status === "failed");
   assert.match(result.error, /^\[NO_REACHABLE_MATCHING_TARGETS\] 4 route searches /u);
   assert.match(result.error, /stone, which no carried tool can harvest \(needs a pickaxe\)/u);

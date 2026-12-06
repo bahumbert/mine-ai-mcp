@@ -351,6 +351,8 @@ export const collectBlockResultSchema = actionResultSchema({
   sealed: z.strictObject({
     blocks: z.array(z.strictObject({ name: z.string(), cause: z.string(), toolClass: z.string().nullable(), tools: z.array(z.string()) })),
     toolClass: z.string().nullable(), tools: z.array(z.string()),
+    /** The failure text says no carried tool can harvest the boundary; the brain reads this, never the words. */
+    toolRefused: z.boolean().optional(),
   }).nullable().optional(),
 });
 
