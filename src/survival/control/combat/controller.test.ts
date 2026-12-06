@@ -1933,7 +1933,7 @@ test("a bow carrier's approach to a hovering blaze with a screened shot is not s
   assert.ok(routes.asked <= APPROACHES, `the approach calls stay bounded (${routes.asked})`);
 });
 
-/** The hold's quarry clock, shorter than the default 600 ticks: the two clock-bound exits no longer wait the full clock. Sized 2026-12-06: the clock-expiry fault fails the same 11 cases at 100 and at 600 ticks. */
+/** The hold's quarry clock, shorter than the default 600 ticks: the two clock-bound exits no longer wait the full clock. Sized 2026-12-06: the clock-expiry fault fails the same cases at 100 and at 600 ticks (this loop runs 10: 2 rates x 5 exits). */
 const HOLD_QUARRY_TICKS = 100;
 
 for (const rate of [20, 10]) for (const exit of ["never_returns", "lost", "dead", "abort", "stopped"] as const)

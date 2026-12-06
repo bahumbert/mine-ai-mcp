@@ -25,8 +25,9 @@ import { PHYSICS_TICK_WALL_MS } from "../../../utils/physics-ticks.js";
  * How far the clock runs after the runtime closed (plan 2026-12-06-survival-test-speed T3, measured with planted faults
  * at this size and at the old 120 s): a runtime left open, or its resources left undisposed, turns the same 58 cases red
  * on the listener counts below, at any size; no decision or receipt came later within 120 s, and a timer the product left
- * uncleared (the 30 s removal bound at `life-saving-placements.ts:291`) turned no case red. So no deadline is observed
- * here, and the size is one margin over the longest wall poll a leaked loop repeats, in wall ms at 20 and 10 tps alike:
+ * uncleared (the 30 s removal bound at `life-saving-placements.ts:291`) turned no case red under this late advance alone.
+ * So the late advance observes no deadline; the `pendingGlobalTimers() === 0` assert after close catches such a timer
+ * (planted: 58 of 70 red). The size is one margin over the longest wall poll a leaked loop repeats, in wall ms at 20 and 10 tps alike:
  * the physics-tick wait bound (`PHYSICS_TICK_WALL_MS`, 1 s) and the status heartbeat (1 s, `bot-status.ts:46`).
  */
 const LATE_ADVANCE_MS = PHYSICS_TICK_WALL_MS + 50;
@@ -278,6 +279,7 @@ for (const rate of [20, 10]) for (const { stage, exit } of cases) {
       if (hunt.actionId) hunt.runtime.asyncActions.cancel(hunt.actionId, "test cleanup");
       await h.clock.settle(hunt.runtime.close(), 120_000);
     }
+    assert.equal(h.clock.pendingGlobalTimers(), 0, "no deadline outlives the close");
     const events = hunt.decisions.length + hunt.receipts.length;
     await h.clock.advance(LATE_ADVANCE_MS);
     assert.equal(hunt.decisions.length + hunt.receipts.length, events, "no late effect beyond old deadlines");

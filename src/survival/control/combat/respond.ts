@@ -189,8 +189,10 @@ async function followOccupiedShelter(
   if (bot.health <= 0) return null;
   const facts = observeCombatDecision(bot, context);
   const next = decideCombatResponse({ ...facts,
-    // No driver admits this follow-up, so the second flight (admitted and remembered only through `hostileScope`) stays
-    // closed: with no retained flight kind the decision is the one before P4-26 D5 (a first flight, or contact defence).
+    // No driver admits this follow-up, so `answeredEvade` is null and no new second flight is due (`secondFlightDue` and
+    // `spentRangedFlight` stay closed). The decision is then a first flight when no evade was answered in this cell, else
+    // contact defence. A second flight already spent in this cell is in `answered` as `evade_second`, which gives contact
+    // defence first (`withdraw`), before any first flight.
     answeredEvade: null,
     answered: new Set([...facts.answered, ...answeredResponses(bot, policy, context.survival), "hide"]),
   }, { kind: "automatic" });

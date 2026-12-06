@@ -401,11 +401,14 @@ for (const rate of [20, 10]) for (const phase of ["centering", "shaft dig"] as c
     assert.equal(f.footingClaim.owned(), false);
     // Past the hide's wall bound (the policy's `recovery_timeout_ms`, armed by `abortAt` at `shelter-build.ts:144`, the same
     // at 20 and 10 tps) plus one 50 ms slice; the reflex driver stays live through it. Measured with planted faults
-    // (plan 2026-12-06-survival-test-speed T3): leaving that timer uncleared turned no case red at this size or at the old
-    // 100 s, so the bound is a margin, not a size a fault needs; a footing claim left owned turned the same 44 cases red at both.
+    // (plan 2026-12-06-survival-test-speed T3): leaving that timer uncleared turned no case red under this advance alone, so
+    // the bound is a margin, not a size a fault needs; an uncleared timer is caught by the pending-timer assert after the
+    // reflex close below (planted in the driver's dispose: 12 of 50 red). A footing claim left owned turned the same 44 cases red at both.
     await f.clock.advance(DEFAULT_COMBAT_POLICY.recovery_timeout_ms + 50);
     assert.equal(reflexes.outcomes().length, 1, "one settlement");
     assert.equal(guarded, 1);
     assert.equal(f.bot.usingHeldItem, false);
+    await reflexes[Symbol.asyncDispose]();
+    assert.equal(f.clock.pendingGlobalTimers(), 0, "no deadline outlives the close");
   });
 }
