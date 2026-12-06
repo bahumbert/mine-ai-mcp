@@ -16,6 +16,7 @@ import { shiftScenario } from "../arena/shift-scenario.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
 import type { ScenarioCall } from "../scenario.ts";
 import { run } from "../drivers/hurt-no-food.ts";
+import { traceFromPhysics } from "../drivers/p426-trace-fake.ts";
 import { HIDE_DEPTH, WALL_IN_BLOCKS } from "../../../src/survival/responses/shelter-construction.ts";
 
 const directory = new URL("./scenarios/combat/", import.meta.url);
@@ -89,6 +90,7 @@ for (const file of files) for (const rate of [20, 10]) for (const exit of file =
     using _trace = { [Symbol.dispose]: h.server.onTick(() => { if (admitted && clock.now() >= 350)
       globalThis.__p426Trace?.({ ordinal: ++traceOrdinal, worldAge: bot.time.age, monotonicMs: clock.now(), requestId: 4,
         session: { busy: false, owner: "idle", activeAction: null }, footing: null, phase: null }); }) };
+    using _physics = traceFromPhysics(bot, () => admitted);
     const context = { ...scenarioTestContext({ bot, arena: frame, scenario, call: async (action, input) => {
       if (action === "view_status") return { ...result(action), survivalPolicy: policy.snapshot(), survival: status };
       if (action === "set_survival_policy") { await policy.edit(policyEditSchema.parse(input)); return result(action); }

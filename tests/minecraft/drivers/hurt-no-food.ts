@@ -12,6 +12,9 @@ import { trialParams, qualifyKnock, qualifyArm, qualifySecondFlight, qualifyHold
 import { trialOutcome } from "./receipt-trials.ts";
 import { drainFood } from "./fixture-food.ts";
 let commandOrdinal = 0;
+/** Server ticks the trace seam may take to show its first sample (1 s at 20 tps, 2 s at 10 tps). */
+const SEAM_TICKS = 20;
+const TRACE_ABSENT = "P4-26 trace seam absent: run .agent/scripts/scenario/p426-preflight.sh";
 /** The command that puts one mob in the world, with the pursuer's own attributes: a zombie the scene needs in contact through both flights moves faster and hits softer than the game's. */
 export function summonCommand(mob: TrialParams["mobs"][number], tag: string): string {
   const attributes = [["movement_speed", mob.speed], ["attack_damage", mob.attack_damage]].filter(([, base]) => base !== undefined)
@@ -175,6 +178,11 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   life.defer(() => { globalThis.__p426Trace = previousTrace; });
   const steady = await steadyBody(context, p);
   life.defer(() => steady.release());
+  // The trace seam is known before anything is in flight: a physics tick samples every 50 ms at any server rate, so a healthy
+  // run has its first sample within a few server ticks; without the patch the wait ends SEAM_TICKS after the hook, inside
+  // every scene's no-progress bound.
+  await waitServerTicksOrStall(context, SEAM_TICKS, () => trace.length > 0);
+  assert.ok(trace.length > 0, TRACE_ABSENT);
   let active = navigate(context, p.target);
   life.defer(async () => {
     if (!active.ended) {
@@ -203,8 +211,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   assert.ok(active.ended, "foreground is still active");
   const cleanupOrdinal = ordinal;
   const released = await waitServerTicksOrStall(context, p.foreground_ticks, () => horizon.died || lateDeath || (trace.at(-1)?.ordinal ?? 0) > cleanupOrdinal && trace.at(-1)?.sample.session.busy === false);
-  assert.equal(released, "until", trace.length === 0 ? "P4-26 trace seam absent: run .agent/scripts/scenario/p426-preflight.sh"
-    : "body ownership did not settle after threat cleanup");
+  assert.equal(released, "until", "body ownership did not settle after threat cleanup");
   const foreground = active.result?.result;
   let successor: Awaited<ReturnType<typeof observeSuccessor>> | null = null;
   if (!horizon.died && !lateDeath) {

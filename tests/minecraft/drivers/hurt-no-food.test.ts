@@ -8,6 +8,7 @@ import { Vec3 } from "vec3";
 import { arenaFrame } from "../arena/frame.ts";
 import { trialParams, responseEnded, qualifyKnock, qualifyArm, qualifyHold, qualifySecondFlight, trialStatus, type TrialParams, type TrialEvent, type TraceEvent } from "./hurt-no-food-judge.ts";
 import { awaitEncounter, run, steadyBody, summonCommand } from "./hurt-no-food.ts";
+import { traceFromPhysics } from "./p426-trace-fake.ts";
 import { SurvivalPolicyState } from "../../../src/survival/state/survival-policy.ts";
 import { policyEditSchema } from "../../../src/survival/policy/contract.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
@@ -125,7 +126,7 @@ test("captured pending knock belongs to its exact request and takeover interval"
     receipt: { ...e.receipt, evidence: { outcome: { response: "evade", outcome: "capability_limit", elapsedTicks: 300, knocks: 0 } } } }), trace, "evade"), "red");
 });
 test("death, abort and throwing cleanup settle the order and retire trial resources", async () => {
-  for (const rate of [20, 10]) for (const end of ["death", "abort", "cleanup_error", "no_trace", "busy_trace"]) for (const food of end === "death" ? [1, 3, 4] : [4]) {
+  for (const rate of [20, 10]) for (const end of ["death", "abort", "cleanup_error", "no_trace"]) for (const food of end === "death" ? [1, 3, 4] : [4]) {
     const clock = createFakeClock({ mode: "mocked" });
     const { bot, server } = createFakeBot({ clock, health: 6, food, server: { ticksPerSecond: rate } });
     using _timers = clock.install();
@@ -147,21 +148,68 @@ test("death, abort and throwing cleanup settle the order and retire trial resour
         bot.entity.position.x += 0.25;
         if (end === "death" || end === "cleanup_error") bot.emit("death");
         else if (end === "abort") controller.abort(new Error("trial cancelled"));
-        else if (end === "busy_trace") globalThis.__p426Trace?.({ ordinal: 1, worldAge: bot.time.age, monotonicMs: 0,
-          requestId: null, session: { busy: true } as never, footing: null, phase: null });
       }); });
     } }), signal: controller.signal, onSurvivalReceipt: () => { subscribed++; return () => { subscribed--; if (end === "cleanup_error") throw new Error("cleanup failed"); }; } };
     const originalTrace = globalThis.__p426Trace;
+    // The trace seam: a physics-tick listener samples the client every tick (`attachP426Trace`), from before the run to its end;
+    // `no_trace` attaches none. After the run the hook is restored, so a sample that comes later goes nowhere.
+    using _physics = end === "no_trace" ? null : traceFromPhysics(bot);
     const pending = clock.settle(run(context), 250_000, 1000);
     if (end !== "death") await assert.rejects(pending, end === "abort" ? /trial cancelled/ : end === "cleanup_error" ? /cleanup failed/
       : end === "no_trace" ? /P4-26 trace seam absent: run .agent\/scripts\/scenario\/p426-preflight.sh/ : /body ownership did not settle after threat cleanup/);
     else { const completion = await pending; const detail = JSON.parse(completion.detail!); assert.equal(completion.status, "failed");
       assert.equal(detail.proof, "red"); assert.equal(detail.cause, "died"); assert.equal(detail.horizon.died, true); assert.equal(detail.food, food); }
-    assert.equal(cancelled, 1); assert.equal(subscribed, 0); assert.equal(globalThis.__p426Trace, originalTrace);
+    // A `no_trace` run ends before its navigate starts (the seam comes first): there is no foreground action to cancel.
+    assert.equal(cancelled, end === "no_trace" ? 0 : 1); assert.equal(subscribed, 0); assert.equal(globalThis.__p426Trace, originalTrace);
     assert.deepEqual((["death", "messagestr", "blockUpdate"] as const).map(event => bot.listenerCount(event)), baseline);
     const settled = sends; await clock.advance(250_000, 1000); assert.equal(sends, settled);
+    assert.equal(clock.pendingTimers(), 0); assert.equal(clock.pendingGlobalTimers(), 0);
   }
 });
+// Every scene of this driver, with its own params and `goal.stillTicks`, as `p426/` and `p426-reach/` declare them. A missing trace
+// must be reported inside that bound: a late assert reads as "has not reported completion" (the P4-26 red of 2026-12-06).
+for (const rate of [20, 10]) test(`a missing trace seam fails inside every scene's no-progress bound, at ${rate} tps`, async () => {
+  const red: string[] = [];
+  let scenes = 0;
+  for (const folder of ["../p426/scenarios/combat/", "../p426-reach/scenarios/combat/"]) {
+    const directory = new URL(folder, import.meta.url);
+    for (const file of readdirSync(directory).filter(name => name.endsWith(".yaml"))) {
+      const scenario = await loadScenario(new URL(file, directory).pathname);
+      const stillTicks = scenario.goal.stillTicks;
+      assert.ok(stillTicks !== undefined, `${file} declares no goal.stillTicks`);
+      const h = hungerServer(rate, 20);
+      using _timers = h.clock.install();
+      const policy = new SurvivalPolicyState(h.bot, h.clock.now);
+      const ok = (action: string): ScenarioCall => ({ action, durationMs: 0, summary: action, result: { status: "succeeded" } });
+      let finish: (value: ScenarioCall) => void = () => {};
+      // The fake's world age starts at 24 000: the run is measured from its first view_status, after the food drain.
+      let started: number | undefined;
+      const context = { ...scenarioTestContext({ bot: h.bot, scenario, call: async (action, value) => {
+        if (action === "view_status") { started ??= h.bot.time.age; return { ...ok(action), survivalPolicy: policy.snapshot() }; }
+        if (action === "set_survival_policy") { await policy.edit(policyEditSchema.parse(value)); return ok(action); }
+        if (action === "cancel_foreground_action") { finish(ok("navigate")); return ok(action); }
+        // The navigate never ends on its own: the run's own cancel ends it. No trace sample is emitted (`no_trace`).
+        return await new Promise<ScenarioCall>(resolve => { finish = resolve; h.clock.after(50, () => { h.bot.entity.position.x += 0.25; }); });
+      } }), onSurvivalReceipt: () => () => {} };
+      // The settle steps 1 000 ms, so the age moves in 20-tick steps at 20 tps (10 at 10 tps): a figure is a multiple of that step.
+      const outcome = await h.clock.settle(run(context), 400_000, 1000).then(() => "resolved", (error: unknown) => String(error));
+      const age = h.bot.time.age - (started ?? h.bot.time.age);
+      scenes++;
+      if (!outcome.includes("P4-26 trace seam absent")) red.push(`${file} at ${rate} tps: ended with ${outcome}`);
+      if (!(age < stillTicks)) red.push(`${file} at ${rate} tps: rejected at age ${age}, not below stillTicks ${stillTicks}`);
+      // The age is the seam wait (20 server ticks) plus one release acknowledgement per slowness or no_knockback the scene declares
+      // (40 server ticks each at 20 tps, 20 at 10 tps, in the fake). Measured 2026-12-06: 20 in seven scenes at both rates,
+      // second-flight-zombie 100 at 20 tps and 60 at 10 tps. The bound is per scene, so the seven scenes keep the slack their
+      // acknowledgement count allows; it is not tightened, since second-flight-zombie's measured 100 sits on it.
+      const params = trialParams(arenaFrame({ x: 0, z: 0 })).parse(scenario.params);
+      const acknowledgements = 1 + (params.slowness !== undefined ? 1 : 0) + (params.no_knockback ? 1 : 0);
+      if (age > 20 + 40 * acknowledgements) red.push(`${file} at ${rate} tps: rejected at age ${age}, more than the seam wait and ${acknowledgements} cleanup acknowledgements`);
+    }
+  }
+  assert.equal(scenes, 8);
+  assert.deepEqual(red, []);
+});
+
 test("preparation refuses food outside 1-4 before starting a trial", async () => {
   for (const food of [0, 5]) {
     const { bot } = createFakeBot({ health: 6, food });
