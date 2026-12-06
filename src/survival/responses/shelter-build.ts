@@ -17,9 +17,9 @@ import { occupiedCell } from "../../world/placement.js";
 import { equipCombatLoadout, permittedMeleeLoadout } from "../weapons/equipment.js";
 import type { CombatItemUse } from "../weapons/item-use.js";
 import { canMeleeTarget, combatItemsForTarget, hasSweepBystander, sweepsOnSwing } from "../weapons/melee.js";
-import { guardFooting } from "../weapons/footing-guard.js";
 import { shieldFacing } from "../weapons/shield-facing.js";
 import { attackAndRestart, swingReadiness, type SwingReadiness } from "../weapons/swing-readiness.js";
+import { footingPending, recoverPendingFooting, withFootingClaim } from "./owned-footing.js";
 import type { CoveredRecovery } from "./recover.js";
 import { type Entity, shelterFeet, shelterIntruder, shelterIntruders } from "./shelter-cells.js";
 import { clearShelterCell } from "./shelter-clearance.js";
@@ -155,12 +155,6 @@ export function shelterDeadlineFailure(build: ShelterBuild): StepFailure {
 /** How an owned phase that met a knock ends: the body is back and the build goes on, or the hide ends with this failure. */
 export type KnockEnd = "recovered" | StepFailure;
 
-/** A pending impulse an owned phase must stop for; a caller without both runtime services owns nothing. */
-function shelterNeedsFooting(build: ShelterBuild): boolean {
-  const { footingClaim, footingRecovery } = build.options.threatContext;
-  return !!footingClaim && !!footingRecovery?.needed && !footingRecovery.active;
-}
-
 /**
  * Run one interruptible construction effect under the footing claim: a pending impulse aborts `knocked`, the effect
  * settles, and the hide recovers its own footing before the claim is left (P4-26 D1). The effect must settle without a
@@ -170,23 +164,22 @@ export async function ownShelterFooting<Value>(
   build: ShelterBuild,
   effect: (knocked: AbortSignal) => Promise<Value>,
 ): Promise<{ readonly value: Value | undefined; readonly knock: KnockEnd | null }> {
-  const { footingClaim, footingRecovery } = build.options.threatContext;
-  const claim = footingRecovery ? footingClaim : undefined;
+  const { threatContext } = build.options;
   const knocked = new AbortController();
   const observe = () => {
-    if (shelterNeedsFooting(build)) knocked.abort("external impulse requires footing recovery");
+    if (footingPending(threatContext)) knocked.abort("external impulse requires footing recovery");
   };
-  claim?.enter();
-  build.bot.on("physicsTick", observe);
-  try {
-    observe();
-    const value = knocked.signal.aborted ? undefined : await effect(knocked.signal);
-    const met = knocked.signal.aborted || shelterNeedsFooting(build);
-    return { value, knock: met ? await recoverShelterFooting(build) : null };
-  } finally {
-    build.bot.off("physicsTick", observe);
-    claim?.leave();
-  }
+  return await withFootingClaim(threatContext, async () => {
+    build.bot.on("physicsTick", observe);
+    try {
+      observe();
+      const value = knocked.signal.aborted ? undefined : await effect(knocked.signal);
+      const met = knocked.signal.aborted || footingPending(threatContext);
+      return { value, knock: met ? await recoverShelterFooting(build) : null };
+    } finally {
+      build.bot.off("physicsTick", observe);
+    }
+  });
 }
 
 /** What outranks a recovery's own outcome: the caller's abort (thrown on), a death, then the construction deadline. */
@@ -212,18 +205,12 @@ async function recoverShelterFooting(build: ShelterBuild): Promise<KnockEnd> {
   const overtaken = recoveryOvertaken(build);
   if (overtaken) return overtaken;
   // A vehicle change or a respawn drops the impulse between the tick that saw it and the effect's settlement.
-  if (!shelterNeedsFooting(build)) return "recovered";
+  if (!footingPending(options.threatContext)) return "recovered";
   build.knocks = (build.knocks ?? 0) + 1;
   using deadline = abortAt(build.constructionDeadline);
   try {
-    let outcome: "landed" | "failed";
-    try {
-      outcome = await options.threatContext.footingRecovery!.recover(AbortSignal.any([options.signal, deadline.signal]),
-        () => guardFooting(bot, options.threatContext.policy));
-    } finally {
-      bot.clearControlStates();
-      build.itemUse.lowerShield();
-    }
+    const outcome = await recoverPendingFooting(options.threatContext, bot, AbortSignal.any([options.signal, deadline.signal]),
+      () => build.itemUse.lowerShield());
     return recoveryOvertaken(build, deadline.signal) ??
       (outcome === "failed" ? footingFailure(build, "no supported landing was observed") : "recovered");
   } catch (cause) {

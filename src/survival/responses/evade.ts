@@ -13,10 +13,10 @@ import { equipCombatLoadout, permittedMeleeLoadout, readCombatItems } from "../w
 import { combatItemsForTarget } from "../weapons/melee.js";
 import { guardRetreatProjectiles, RETREAT_PROJECTILE_ALLOWANCE, retreatGuardLimit } from "../weapons/projectile-guard.js";
 import { defendWhileRetreating } from "../weapons/retreat-melee.js";
-import { guardFooting } from "../weapons/footing-guard.js";
 import { evadeExhaustion } from "./evade-detail.js";
 import { EvadeClock, evadeBudgetTicks } from "./evade-clock.js";
 import { EvadeObservation } from "./evade-observation.js";
+import { footingPending, recoverPendingFooting, withFootingClaim } from "./owned-footing.js";
 
 export { evadeDetail } from "./evade-detail.js";
 type Route = Awaited<ReturnType<NavigationRuntime["navigate"]>>;
@@ -36,26 +36,16 @@ interface Flight {
 
 const NAVIGATION_TIMEOUT = "Emergency evade stopped without settled safe separation: navigation timeout";
 
-/** Legacy isolated callers own nothing unless both runtime services are present. */
-function needsFooting({ context }: Flight): boolean {
-  return !!context.footingClaim && !!context.footingRecovery?.needed && !context.footingRecovery.active;
-}
-
 /** Keep the claim continuously across an effect's stop, settlement, recovery and shield release. */
-async function ownedPhase<T>(flight: Flight, effect: () => Promise<T>): Promise<{
+function ownedPhase<T>(flight: Flight, effect: () => Promise<T>): Promise<{
   value: T; recovered: boolean; failure: string | null;
 }> {
-  const { context } = flight;
-  const claim = context.footingRecovery ? context.footingClaim : undefined;
-  claim?.enter();
-  try {
+  return withFootingClaim(flight.context, async () => {
     const value = await effect();
-    if (!needsFooting(flight)) return { value, recovered: false, failure: null };
+    if (!footingPending(flight.context)) return { value, recovered: false, failure: null };
     const failure = await recoverOwnedFooting(flight);
     return { value, recovered: failure === null, failure };
-  } finally {
-    claim?.leave();
-  }
+  });
 }
 
 /** Abort and the original budget take precedence over a recovery or shield-release failure. */
@@ -66,9 +56,7 @@ async function recoverOwnedFooting(flight: Flight): Promise<string | null> {
   phase.throwIfAborted();
   flight.knocks++;
   try {
-    let outcome;
-    try { outcome = await context.footingRecovery!.recover(phase, () => guardFooting(bot, context.policy)); }
-    finally { bot.clearControlStates(); bot.deactivateItem(); }
+    const outcome = await recoverPendingFooting(context, bot, phase, () => bot.deactivateItem());
     signal.throwIfAborted();
     if (bot.health <= 0) throw new Error("The bot died during the evade.");
     phase.throwIfAborted();
@@ -117,7 +105,7 @@ async function navigateEvade(flight: Flight): Promise<{ route: Route; reached: b
   const footing = new AbortController();
   const observeStop = () => {
     if (signal.aborted) return;
-    if (needsFooting(flight)) footing.abort("external impulse requires footing recovery");
+    if (footingPending(context)) footing.abort("external impulse requires footing recovery");
     if (separated(flight)) reached.abort("Threats can no longer reach the bot.");
     if (context.policy.shield && !escapeRequired(flight) && !retreatGuardLimit(bot, context.policy)
       && incomingShieldProjectiles(bot, RETREAT_PROJECTILE_ALLOWANCE).length > 0)
@@ -147,7 +135,7 @@ async function waitInCover(flight: Flight): Promise<void> {
   const { bot, observed, clock, signal, phase } = flight;
   bot.clearControlStates();
   while (!phase.aborted && !separated(flight) && observed.canWaitInCover(observed.ends(), inFlight(flight))) {
-    if (needsFooting(flight)) return;
+    if (footingPending(flight.context)) return;
     try { await waitForPhysicsTicks(bot, 1, phase, { wallMs: clock.remainingMs() }); }
     catch (cause) {
       // The clock ending is the budget ending, not a failure; a caller's abort still throws.
@@ -156,7 +144,7 @@ async function waitInCover(flight: Flight): Promise<void> {
     }
     observed.observe();
   }
-  if (!needsFooting(flight) && !clock.exhausted && !separated(flight)) observed.refreshGoal();
+  if (!footingPending(flight.context) && !clock.exhausted && !separated(flight)) observed.refreshGoal();
 }
 
 /** Fuse clearance wins; otherwise every settled stop either guards or refuses incoming flight. */
