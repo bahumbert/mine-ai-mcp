@@ -86,6 +86,7 @@ export function sealedGroup(bot: Bot, movements: MovementPolicy, world: WorldVie
       const neighbor = new Vec3(position.x + x, position.y + y, position.z + z);
       const neighborKey = cellKey(neighbor);
       if (group.has(neighborKey)) continue;
+      if (cache.has(neighborKey)) return cacheGroup(cache, group, cache.get(neighborKey)!);
       const observation = world.blockAt(neighbor.x, neighbor.y, neighbor.z);
       const block = observation.kind === "loaded" ? bot.blockAt(neighbor) : null;
       if (block === null) { open = true; continue; }

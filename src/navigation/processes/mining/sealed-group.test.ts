@@ -29,7 +29,7 @@ function enclosedCells(positions: readonly Vec3[], wall = "stone"): Record<strin
 }
 
 /** Count world observations without replacing the fake's game answers. */
-function sealedScene(cells = enclosedCells([start]), carried: Readonly<Record<string, number>> = { iron_sword: 1 }) {
+function sealedScene(cells = enclosedCells([start]), carried: Readonly<Record<string, number>> = { iron_sword: 1 }, matchName = "gravel") {
   const scene = createFakeBot({ version: "1.21.4", groundY: null, cells, carried });
   const read = liveBlockReader(scene.bot);
   let reads = 0;
@@ -39,7 +39,7 @@ function sealedScene(cells = enclosedCells([start]), carried: Readonly<Record<st
   const cache = new Map<string, Seal | null>();
   const scan = (position = start) => sealedGroup(scene.bot, movements, world, position, (block) => {
     matchesRead += 1;
-    return block.name === "gravel";
+    return block.name === matchName;
   }, cache);
   return { ...scene, movements, world, cache, scan, reads: () => reads + matchesRead };
 }
@@ -129,4 +129,36 @@ test("the top-level harvest list belongs to the block met on most outer faces", 
   assert.deepEqual(seal.blocks.map((block) => block.faceCount), [4, 2]);
   assert.deepEqual(seal.tools, harvestToolsOf(scene.bot, "iron_ore"));
   assert.notDeepEqual(seal.tools, harvestToolsOf(scene.bot, "stone"));
+});
+
+test("a candidate of a group past the limit reuses the one flood's cache, not a new flood", () => {
+  // A straight line of 1030 gravel cells: the flood from its end caches the first 1025 cells (offsets 0-1024).
+  const line = Array.from({ length: 1030 }, (_, i) => start.offset(i, 0, 0));
+  const scene = sealedScene(enclosedCells(line));
+  assert.equal(scene.scan(line[0]!), null);
+  const floodReads = scene.reads();
+  assert.equal(scene.cache.get(cellKey(line[1024]!)), null);
+  assert.equal(scene.cache.has(cellKey(line[1025]!)), false);
+  const beforeAdjacent = scene.reads();
+  assert.equal(scene.scan(line[1025]!), null);
+  // Its start match, the +x neighbour's read and match, then the cached -x neighbour answers: no flood.
+  assert.ok(scene.reads() - beforeAdjacent <= 3, `adjacent candidate read ${scene.reads() - beforeAdjacent}`);
+  const beforeOuter = scene.reads();
+  assert.equal(scene.scan(line[1027]!), null);
+  assert.ok(scene.reads() - beforeOuter < floodReads / 10, `outer candidate read ${scene.reads() - beforeOuter} of ${floodReads}`);
+});
+
+test("1024 nearest candidates of a solid 24-cube cost under two floods", () => {
+  const cells: Record<string, string> = {};
+  const solid: Vec3[] = [];
+  for (let x = 0; x < 24; x += 1) for (let y = 0; y < 24; y += 1) for (let z = 0; z < 24; z += 1) {
+    const position = start.offset(x, y, z);
+    cells[cellKey(position)] = "stone";
+    solid.push(position);
+  }
+  const center = start.offset(12, 12, 12);
+  const candidates = solid.sort((a, b) => a.distanceSquared(center) - b.distanceSquared(center)).slice(0, 1024);
+  const scene = sealedScene(cells, { iron_sword: 1 }, "stone");
+  for (const candidate of candidates) assert.equal(scene.scan(candidate), null);
+  assert.ok(scene.reads() < 2 * 3327, `1024 candidates read ${scene.reads()} blocks`);
 });
