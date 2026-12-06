@@ -49,7 +49,7 @@ export async function collectAll(context: GatherContext, targets: readonly (read
       // A rare drop is also told the breaks it has left, so one call cannot spend the budget of its chance (hundreds of leaves).
       const breaksLeft = (): number | null => rare === undefined ? null : Math.max(1, RARE_DROP_BREAKS - rare.broken - broken);
       let step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${source} for ${purpose}.`, knowledge, countBroken);
-      if (step?.status === "failed" && noneUsableNear(step.detail)) step = await fetchFarther(context, block, count, purpose, step, { observe: countBroken, breaksLeft, recipeInput });
+      if (step?.status === "failed" && noneUsableNear(step)) step = await fetchFarther(context, block, count, purpose, step, { observe: countBroken, breaksLeft, recipeInput });
       // The blocks broken, as the runtime counts them, not the drops that came (a rare drop comes from few of them).
       if (rare !== undefined) rare.broken += broken;
       if (step !== null) return step.status === "failed" ? { ...step, detail: await notNear(context, block, step.detail) } : step;
@@ -67,17 +67,28 @@ const FAR_CANDIDATES = 256;
  */
 const triedPlaces = new WeakMap<BotRuntime, Set<string>>();
 
-/** Nothing within range, or nothing there she can take (inside protected areas, under water, blocked). */
-function noneUsableNear(detail: string): boolean {
-  const code = errorCode(detail);
-  return code === "NO_TARGET_IN_RANGE" || code === "NO_LOADED_MATCHING_TARGETS" ||
-    ((code === "NO_REACHABLE_MATCHING_TARGETS" || code === "TARGETS_UNDER_WATER") && !/no carried tool/u.test(detail));
+/** The codes of a collect that found no matching block within range or loaded. */
+const NO_NEAR_CODES: readonly string[] = ["NO_TARGET_IN_RANGE", "NO_LOADED_MATCHING_TARGETS"];
+/** The codes of a collect whose source is missing: the near ones, or every loaded one unreachable. */
+const SOURCE_MISS_CODES: readonly string[] = [...NO_NEAR_CODES, "NO_REACHABLE_MATCHING_TARGETS"];
+/** The codes whose near places are empty of anything she may take: a source miss, or only blocks under water. */
+const EMPTY_NEAR_CODES: readonly string[] = [...SOURCE_MISS_CODES, "TARGETS_UNDER_WATER"];
+
+/** Failed gathering step: the code its refusal text opens with. */
+const failedCode = (step: Extract<GatherResult, { status: "failed" }>): string => errorCode(step.detail) ?? "";
+
+/**
+ * Nothing within range, or nothing there she can take (inside protected areas, under water, blocked). A refusal for
+ * want of a carried tool is the receipt's `toolRefused` (R5b, 2026-12-06), never the words of its text.
+ */
+export function noneUsableNear(step: Extract<GatherResult, { status: "failed" }>): boolean {
+  const code = failedCode(step);
+  return NO_NEAR_CODES.includes(code) || (EMPTY_NEAR_CODES.includes(code) && step.toolRefused !== true);
 }
 
 /** Only a collect's source miss, without a missing-tool refusal, can prove exhaustion. */
-function isSourceMiss(detail: string): boolean {
-  const code = errorCode(detail);
-  return (code === "NO_TARGET_IN_RANGE" || code === "NO_LOADED_MATCHING_TARGETS" || code === "NO_REACHABLE_MATCHING_TARGETS") && !/no carried tool/u.test(detail);
+export function isSourceMiss(step: Extract<GatherResult, { status: "failed" }>): boolean {
+  return SOURCE_MISS_CODES.includes(failedCode(step)) && step.toolRefused !== true;
 }
 
 /**
@@ -152,7 +163,7 @@ function sameLife(snapshot: BotSnapshot, start: BotSnapshot): boolean {
 
 /** A marker is permission to replan, so check the final live state as well as the query evidence. */
 function exhaustedSource(context: GatherContext, block: string, failed: GatherResult, complete: boolean, snapshot: BotSnapshot, start: BotSnapshot): { readonly sourceExhausted?: string } {
-  return complete && failed.status === "failed" && isSourceMiss(failed.detail) && !context.signal.aborted && sameLife(snapshot, start) && sameDimension(snapshot.dimension, start.dimension)
+  return complete && failed.status === "failed" && isSourceMiss(failed) && !context.signal.aborted && sameLife(snapshot, start) && sameDimension(snapshot.dimension, start.dimension)
     ? { sourceExhausted: block } : {};
 }
 
@@ -164,7 +175,7 @@ async function fetchFarther(context: GatherContext, block: string, count: number
   const { position: start, dimension } = snapshot;
   const code = failed.status === "failed" ? errorCode(failed.detail) : null;
   // Trees near that none could be reached are as good as none (live 2026-10-10: the same unreachable trees, round after round).
-  if (code === "NO_TARGET_IN_RANGE" || code === "NO_LOADED_MATCHING_TARGETS" || code === "NO_REACHABLE_MATCHING_TARGETS" || code === "TARGETS_UNDER_WATER") await forgetEmptyNear(context.runtime, block, start);
+  if (code !== null && EMPTY_NEAR_CODES.includes(code)) await forgetEmptyNear(context.runtime, block, start);
   const read = await readKnownPlaces(context.runtime, block, start, dimension);
   let complete = read.complete && snapshot.health > 0;
   const places = read.values;
@@ -215,8 +226,8 @@ async function fetchFarther(context: GatherContext, block: string, count: number
     }
     if (step === null) return null;
     last = step;
-    if (step.status !== "failed" || !noneUsableNear(step.detail)) return step.status === "failed" ? { ...step, unavailable: block } : step;
-    if (isSourceMiss(step.detail)) unresolved -= 1;
+    if (step.status !== "failed" || !noneUsableNear(step)) return step.status === "failed" ? { ...step, unavailable: block } : step;
+    if (isSourceMiss(step)) unresolved -= 1;
     tried.add(`${seen.x},${seen.z}`);
     if (!sameDimension(snapshot.dimension, dimension)) break;
   }
@@ -260,7 +271,7 @@ const COMPASS = ["east", "south-east", "south", "south-west", "west", "north-wes
  */
 export async function notNear(context: Pick<GatherContext, "runtime">, block: string, detail: string): Promise<string> {
   const code = errorCode(detail);
-  if (code !== "NO_TARGET_IN_RANGE" && code !== "NO_LOADED_MATCHING_TARGETS") return detail;
+  if (code === null || !NO_NEAR_CODES.includes(code)) return detail;
   const { position: here, dimension } = await context.runtime.status();
   await forgetEmptyNear(context.runtime, block, here);
   // A place she may still take from in this world, else one seen in another dimension.

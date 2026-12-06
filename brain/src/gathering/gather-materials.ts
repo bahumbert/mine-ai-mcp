@@ -45,7 +45,7 @@ export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accept
 
 export type GatherResult =
   | { readonly status: "done"; readonly detail: string }
-  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string; readonly sealedBlock?: string }
+  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string; readonly sealedBlock?: string; /** The collect's receipt says it was refused for want of a carried tool (`sealed.toolRefused`): make the tool, never walk farther. */ readonly toolRefused?: true }
   | { readonly status: "stopped" };
 
 /** Told the inventory just before and just after one craft or smelt. */

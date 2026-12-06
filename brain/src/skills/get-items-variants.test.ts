@@ -10,7 +10,7 @@ import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { McpBotRuntime, type CraftingNeeds, type ItemCount } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, type FakeRecipe } from "../testing.ts";
-import { contextFor, HOUSE_RECIPES } from "./skill-fixtures.test.ts";
+import { collectRefusal, contextFor, HOUSE_RECIPES } from "./skill-fixtures.test.ts";
 
 const MISS = "[NO_TARGET_IN_RANGE] none near";
 const FAMILIES = [
@@ -237,9 +237,11 @@ function safetyStop(runtime: VariantRuntime, kind: string, controller: AbortCont
   if (kind === "incomplete") runtime.readSeenPlaces = async () => ({ values: [], complete: false });
   if (["underwater", "tool", "error", "death"].includes(kind)) {
     runtime.seen = {};
-    runtime.failures.collect_block = kind === "underwater" ? "[TARGETS_UNDER_WATER] never mines under water"
-      : kind === "tool" ? "[NO_REACHABLE_MATCHING_TARGETS] no carried tool"
-        : kind === "death" ? "[BOT_DIED] died" : "[OTHER] failed";
+    // The tool refusal is the receipt's flag, built by the runtime's settle; only the first collect's answer carries the receipt, later ones the text.
+    if (kind === "tool") runtime.failures.collect_block = collectRefusal("all sealed, tool").error;
+    else runtime.failures.collect_block = kind === "underwater" ? "[TARGETS_UNDER_WATER] never mines under water"
+      : kind === "death" ? "[BOT_DIED] died" : "[OTHER] failed";
+    if (kind === "tool") runtime.failNext.collect_block = collectRefusal("all sealed, tool");
   }
   if (kind === "dimension") runtime.readProtectedRegions = async () => {
     runtime.snapshot = { ...runtime.snapshot, dimension: "the_nether" };

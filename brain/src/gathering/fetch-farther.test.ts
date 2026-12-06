@@ -4,9 +4,9 @@ import test from "node:test";
 import { botDataQueryResultSchema } from "#src/actions/query-bot-data/contract.ts";
 import { McpBotRuntime, type SeenBlock } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
-import { contextFor } from "../skills/skill-fixtures.test.ts";
-import { collectAll, knownPlaces } from "./fetch-farther.ts";
-import type { GatherContext } from "./gather-materials.ts";
+import { COLLECT_REFUSAL_SHAPES, collectRefusal, contextFor, type CollectRefusalShape } from "../skills/skill-fixtures.test.ts";
+import { collectAll, isSourceMiss, knownPlaces, noneUsableNear, notNear } from "./fetch-farther.ts";
+import type { GatherContext, GatherResult } from "./gather-materials.ts";
 import { newKnowledge } from "./how-to-get.ts";
 import { HostileInterruptions } from "./hostile-interruptions.ts";
 
@@ -46,12 +46,70 @@ test("complete source misses require every candidate", async () => {
 });
 
 test("unsafe near misses cannot grant exhaustion even with empty complete reads", async () => {
-  for (const detail of ["[TARGETS_UNDER_WATER] never mines under water", "[NO_TARGET_IN_RANGE] no carried tool", "[NO_LOADED_MATCHING_TARGETS] no carried tool", "[NO_REACHABLE_MATCHING_TARGETS] no carried tool", "[TOOL_TIER_LOST] tool broke", "[HOSTILE_CONTACT] evade", "[BOT_DIED] died", "[OTHER] failed"]) {
+  for (const detail of ["[TARGETS_UNDER_WATER] never mines under water", "[TOOL_TIER_LOST] tool broke", "[HOSTILE_CONTACT] evade", "[BOT_DIED] died", "[OTHER] failed"]) {
     const runtime = missingRuntime();
     runtime.failures.collect_block = detail;
     const result = await fetch(runtime);
     assert.equal(result.status, "failed");
     assert.equal(result.status === "failed" ? result.sourceExhausted : undefined, undefined, detail);
+  }
+});
+
+const toolShapes = (Object.keys(COLLECT_REFUSAL_SHAPES) as CollectRefusalShape[]).filter((shape) => COLLECT_REFUSAL_SHAPES[shape].tool);
+const noToolShapes = (Object.keys(COLLECT_REFUSAL_SHAPES) as CollectRefusalShape[]).filter((shape) => !COLLECT_REFUSAL_SHAPES[shape].tool);
+
+/** A failed step as `act` returns it: the refusal text, and the flag only when the receipt says so. */
+const stepOf = (detail: string, toolRefused = false): Extract<GatherResult, { status: "failed" }> => ({ status: "failed", detail, ...(toolRefused && { toolRefused: true as const }) });
+
+test("a refusal for want of a tool is read from the receipt flag, never from the words (R5b)", () => {
+  const WORDS = "walled in by stone, which no carried tool can harvest (needs a pickaxe)";
+  // [code, flag, text, noneUsableNear, isSourceMiss]
+  const table: readonly (readonly [string, boolean, string, boolean, boolean])[] = [
+    ["NO_REACHABLE_MATCHING_TARGETS", true, "every block is walled in", false, false],
+    ["NO_REACHABLE_MATCHING_TARGETS", false, WORDS, true, true],
+    ["NO_TARGET_IN_RANGE", false, "none near", true, true],
+    ["NO_TARGET_IN_RANGE", true, "none near", true, false],
+    ["NO_LOADED_MATCHING_TARGETS", false, "none loaded", true, true],
+    ["NO_LOADED_MATCHING_TARGETS", true, "none loaded", true, false],
+    ["TARGETS_UNDER_WATER", false, "never mines under water", true, false],
+    ["TARGETS_UNDER_WATER", true, "never mines under water", false, false],
+    ["TOOL_TIER_LOST", false, "tool broke", false, false],
+  ];
+  for (const [code, flag, text, near, miss] of table) {
+    const step = stepOf(`[${code}] ${text}`, flag);
+    assert.equal(noneUsableNear(step), near, `noneUsableNear ${code} flag=${flag} ${text}`);
+    assert.equal(isSourceMiss(step), miss, `isSourceMiss ${code} flag=${flag} ${text}`);
+  }
+});
+
+test("a failed step with no code in its text is no near miss and no source miss", () => {
+  const step = stepOf("collect_block failed");
+  assert.equal(noneUsableNear(step), false);
+  assert.equal(isSourceMiss(step), false);
+});
+
+test("notNear passes every collect failure that is not a near miss on unchanged, a tool refusal included", async () => {
+  const refusal = collectRefusal("all sealed, tool").error;
+  for (const detail of [refusal, "[NO_REACHABLE_MATCHING_TARGETS] walled in", "[TARGETS_UNDER_WATER] never mines under water", "[OTHER] failed", "collect_block failed"]) {
+    assert.equal(await notNear(gathering(new FakeRuntime()), "oak_log", detail), detail);
+  }
+});
+
+test("a collect refused for want of a tool walks to no far place and proves no exhaustion; a refusal with no tool is an ordinary miss", async () => {
+  for (const shape of toolShapes) {
+    const runtime = missingRuntime(2);
+    runtime.failNext.collect_block = collectRefusal(shape);
+    const result = await fetch(runtime);
+    assert.equal(result.status, "failed", shape);
+    assert.equal(result.status === "failed" ? result.toolRefused : undefined, true, shape);
+    assert.equal(result.status === "failed" ? result.sourceExhausted : undefined, undefined, shape);
+    assert.equal(runtime.submitted.filter(({ tool }) => tool === "navigate").length, 0, shape);
+  }
+  for (const shape of noToolShapes) {
+    const runtime = missingRuntime(2);
+    runtime.failNext.collect_block = collectRefusal(shape);
+    await fetch(runtime);
+    assert.ok(runtime.submitted.filter(({ tool }) => tool === "navigate").length > 0, `${shape}: a miss with no tool refusal goes to the known places`);
   }
 });
 
@@ -62,8 +120,8 @@ test("wet, across-water and failed far actions remain unresolved even before lat
     if (kind === "wet") runtime.alsoSeen = { oak_log: [{ ...place(300), waterShare: 0.9 }, place(460)] };
     if (kind === "water") runtime.waterAlong = async (_from, to) => to.x === 300 ? { chunks: 1, share: 1 } : null;
     if (["underwater", "tool", "other"].includes(kind)) {
-      const error = kind === "underwater" ? "[TARGETS_UNDER_WATER] never mines under water" : kind === "tool" ? "[NO_REACHABLE_MATCHING_TARGETS] no carried tool" : "[OTHER] failed";
-      runtime.failNext.collect_block = { error: MISS, effect: () => { runtime.failNext.collect_block = { error }; } };
+      const next = kind === "underwater" ? { error: "[TARGETS_UNDER_WATER] never mines under water" } : kind === "tool" ? collectRefusal("all sealed, tool") : { error: "[OTHER] failed" };
+      runtime.failNext.collect_block = { error: MISS, effect: () => { runtime.failNext.collect_block = next; } };
     }
     if (["navigate", "slow", "deep"].includes(kind)) runtime.failNext.navigate = { error: kind === "slow" ? "[NAVIGATION_SLOW] slow" : kind === "deep" ? "[NAVIGATION_DEEP_WATER] deep" : "[NO_PATH] blocked" };
     if (["death", "dimension", "abort"].includes(kind)) runtime.failNext.collect_block = { error: MISS, effect: () => {

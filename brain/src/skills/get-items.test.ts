@@ -42,7 +42,7 @@ function sealedGravel(d2 = false, tool = true) {
   const receipt = collectReceipt({ status: "failed", error, collected: {
     requested: 1, gained: 0, gainedByItem: {}, blocksBroken: 0, brokenAt: [],
     ...(d2 && { routingRefusal: { unproductiveSearches: 4, limit: 4 } }),
-  }, sealed: { blocks: [{ name: tool ? "stone" : "bedrock", cause: tool ? "unharvestable" : "unbreakable", toolClass, tools }], toolClass, tools } });
+  }, sealed: { blocks: [{ name: tool ? "stone" : "bedrock", cause: tool ? "unharvestable" : "unbreakable", toolClass, tools }], toolClass, tools, toolRefused: tool } });
   assert.ok(receipt.status === "failed");
   return receipt;
 }

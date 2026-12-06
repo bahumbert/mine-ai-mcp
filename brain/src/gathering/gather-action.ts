@@ -45,6 +45,11 @@ function recordSeal(knowledge: Knowledge | undefined, block: string, outcome: Ac
   return block;
 }
 
+/** The receipt says this failed collect was refused for want of a carried tool; a reflex interruption never is (as `recordSeal`). */
+export function toolRefusal(outcome: ActOutcome): boolean {
+  return errorCode(outcome.error ?? "") !== "HOSTILE_CONTACT" && collectBlockResultSchema.safeParse(outcome.result).data?.sealed?.toolRefused === true;
+}
+
 /**
  * Runs one action; null when it succeeded. A tool the runtime says broke during it (`toolLost`, succeeded or not) is
  * added to `wear.lost` and counted in `wear.losses`; `observe` sees each outcome.
@@ -73,7 +78,7 @@ export async function act(context: Pick<GatherContext, "runtime" | "body" | "sig
   }
   observe?.(outcome);
   if (outcome.status === "succeeded") return null;
-  return { status: "failed", detail: outcome.error ?? `${tool} ${outcome.status}`, ...(sealedBlock !== undefined && { sealedBlock }) };
+  return { status: "failed", detail: outcome.error ?? `${tool} ${outcome.status}`, ...(sealedBlock !== undefined && { sealedBlock }), ...(tool === "collect_block" && toolRefusal(outcome) && { toolRefused: true as const }) };
 }
 
 /** What a `collect_block` result reports (src/actions/collect-block/contract.ts `collected`), on success and on failure. */
