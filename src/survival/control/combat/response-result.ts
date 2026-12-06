@@ -1,6 +1,8 @@
 import type { Bot } from "mineflayer";
 import type { Position3 } from "../../../utils/index.js";
+import type { ReconsideredHide } from "../../policy/combat/evade-reconsider-a3.js";
 import type { HostileResponse, HostileThreat } from "../../policy/combat/response.js";
+import type { Facts } from "../../state/answered.js";
 import type { deflectFireball } from "../../responses/deflect.js";
 import type { HideResult } from "../../responses/hide.js";
 import type { CombatOutcome, CombatStyle } from "./contract.js";
@@ -61,8 +63,16 @@ export type EvadeResponseResult = EncounterEvidence & {
      * `endedBy` is absent only in legacy receipts and the seated evade. `clockEnd` is `EvadeClock.reason`, set only when
      * the clock ended the flight: server `ticks` spent, or the real-time `wall` backstop (a stopped or very slow server).
      */
-    | { readonly kind: "exhausted"; readonly reason: string; readonly endedBy?: FlightEnd; readonly clockEnd?: ClockEnd };
+    | { readonly kind: "exhausted"; readonly reason: string; readonly endedBy?: FlightEnd; readonly clockEnd?: ClockEnd }
+    /**
+     * Settled for a new response, never separated or exhausted: a ranged contact joined the flight and the caller's fresh
+     * reading selected this hide. `selection` holds the two captured `evade_reconsider` records (the read that stopped the
+     * route and the read after it settled); the evade itself captures none.
+     */
+    | { readonly kind: "reconsidered"; readonly hide: ReconsideredHide; readonly selection?: ReconsiderationRecords };
 };
+/** The `evade_reconsider` boundary records (`policy/combat/replay.ts`) of one handoff: before the stop and after it settled. */
+export type ReconsiderationRecords = { readonly candidate: Facts; readonly settled: Facts };
 export type HideResponseResult = EncounterEvidence & {
   readonly response: "hide";
   /** Footing recoveries inside the hide; absent in legacy receipts. */

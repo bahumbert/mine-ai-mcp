@@ -2,9 +2,13 @@
 import type { Bot, BotEvents } from "mineflayer";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { executeHostileResponse } from "../control/combat/respond.js";
-import { encounterBaseline, type EncounterEvidence, type HostileSettlement } from "../control/combat/response-result.js";
+import { observeCombatDecision } from "../control/combat/observation.js";
+import { encounterBaseline, type EncounterEvidence, type HostileResponseResult, type HostileSettlement } from "../control/combat/response-result.js";
 import { completeResponse } from "../control/combat/settlement.js";
+import { combatDecisionEvidence } from "../policy/combat/decision.js";
+import { decideEvadeReconsideration, type EvadeReconsideration } from "../policy/combat/evade-reconsider-a3.js";
 import type { HostileResponse } from "../policy/combat/response.js";
+import type { Facts } from "../state/answered.js";
 import { shieldInOffHand } from "../weapons/equipment.js";
 import { carriedShields, messageOf, type HostileScene } from "./hostile-scene.js";
 import { seatedAtSea } from "../../actions/navigate/boat-seated-response.js";
@@ -166,9 +170,46 @@ async function executeResponse(scene: HostileScene, directive: HostileResponse, 
     return respondToHostileFromBoat(scene, directive, healthBefore, signal);
   await prepareBotForMovement(bot, navigation, signal, { takeBackHits: HOSTILE_TAKE_BACK_HITS });
   signal.throwIfAborted();
-  return executeHostileResponse(bot, navigation, controller,
-    directive.kind === "fight" ? { ...directive, caller: { satisfied: () => requestEndsFight(scene, start) } } : directive,
+  const reads: ReconsiderationReads = {};
+  const physical = await executeHostileResponse(bot, navigation, controller,
+    directive.kind === "fight" ? { ...directive, caller: { satisfied: () => requestEndsFight(scene, start) } }
+      : directive.kind === "evade" ? { ...directive, reconsider: evadeReconsideration(scene, directive, reads) } : directive,
     context, healthBefore, signal);
+  return withSelection(physical, reads);
+}
+
+/** The first and the latest `evade_reconsider` capture of one on-foot evade: the read that stopped its route and the settled one. */
+interface ReconsiderationReads { candidate?: Facts; settled?: Facts }
+
+/**
+ * An on-foot evade's fresh reading of the combat decision (plan 2026-12-04-combat-a3 T1): the same observation and
+ * automatic purpose the next hostile tick would use, with the policy's quarry as it stands at each read, never a
+ * quarry-less purpose. Each hide it selects is captured at the `evade_reconsider` replay boundary with its own facts.
+ */
+function evadeReconsideration(scene: HostileScene, directive: Extract<HostileResponse, { kind: "evade" }>,
+  reads: ReconsiderationReads): EvadeReconsideration {
+  const selectedIds = directive.threats.map((threat) => threat.id);
+  return () => {
+    const facts = observeCombatDecision(scene.bot, scene.context);
+    const purpose = { kind: "automatic", quarry: [...scene.policy.quarry] } as const;
+    const hide = decideEvadeReconsideration(facts, purpose, selectedIds);
+    if (hide) {
+      const capture: Facts = { boundary: "evade_reconsider", selectedIds, selection: combatDecisionEvidence(facts, purpose, hide) };
+      reads.candidate ??= capture;
+      reads.settled = capture;
+    } else {
+      // A candidate that vanished ends that attempt: a later handoff's candidate is the read that stopped its own route.
+      reads.candidate = undefined;
+      reads.settled = undefined;
+    }
+    return hide;
+  };
+}
+
+/** A handed-over evade carries the captures of the reads that selected its hide. */
+function withSelection(physical: HostileResponseResult, { candidate, settled }: ReconsiderationReads): HostileResponseResult {
+  if (physical.response !== "evade" || physical.result.kind !== "reconsidered" || !candidate) return physical;
+  return { ...physical, result: { ...physical.result, selection: { candidate, settled: settled ?? candidate } } };
 }
 
 /** Record each response once, refusing late work from a life or dimension that has ended. */

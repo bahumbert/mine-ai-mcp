@@ -5,6 +5,7 @@ import { defendsOnContact, inDefensiveContact } from "../../perception/combat/co
 import { recoveryAvailable } from "../../perception/combat/recovery.js";
 import { decideCombatResponse, decideFightMovement } from "../../policy/combat/decision.js";
 import { recoveryHealth } from "../../policy/combat/health.js";
+import type { ReconsiderableEvade } from "../../policy/combat/evade-reconsider-a3.js";
 import { responsePolicyChanged } from "../../policy/combat/permissions.js";
 import type { HostileDirective, HostileResponse } from "../../policy/combat/response.js";
 import { deflectFireball } from "../../responses/deflect.js";
@@ -45,7 +46,8 @@ export type FightOptions = NonNullable<Parameters<CombatController["engage"]>[3]
  * A caller-owned recovery hold can refine a hide without bypassing its occupied-shell follow-up, and a caller-owned goal
  * (`caller`) can end a fight at the engagement's next decision.
  */
-export type HostileResponseRequest = Exclude<HostileResponse, { kind: "hide" | "fight" }> |
+export type HostileResponseRequest = Exclude<HostileResponse, { kind: "hide" | "fight" | "evade" }> |
+  ReconsiderableEvade |
   (Extract<HostileResponse, { kind: "fight" }> & { readonly caller?: FightOptions }) |
   (Extract<HostileResponse, { kind: "hide" }> & {
     readonly recovery?: Pick<HideOptions, "recoverTo" | "maximumMs" | "holdWhile" | "protective">;

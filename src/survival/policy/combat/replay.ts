@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { combatPolicySchema, DEFAULT_COMBAT_POLICY } from "./contract.js";
 import { decideCombatResponse, type CombatDecisionFacts } from "./decision.js";
+import { decideEvadeReconsideration } from "./evade-reconsider-a3.js";
 import { decideFightBoundary } from "./fight-boundary.js";
 import { decideHostileReflex } from "./reflex-decision.js";
 import { bareHand, combatDataSource, damageScaling, mobCombatData } from "../../../world/combat-data.js";
@@ -89,6 +90,7 @@ const purpose = z.discriminatedUnion("kind", [
 ]);
 const selection = z.object({ inputs, purpose });
 const recordSchema = z.union([
+  z.object({ boundary: z.literal("evade_reconsider"), selection, selectedIds: z.array(z.number()) }),
   z.object({
     boundary: z.literal("fight"),
     selection,
@@ -136,6 +138,11 @@ export function replayCombatDecision(recorded: unknown) {
     reachHeldFights: new Set(selected.inputs.reachHeldFights),
     answered: new Set(selected.inputs.answered),
   };
+  if ("boundary" in record && record.boundary === "evade_reconsider") {
+    if (selected.purpose.kind !== "automatic") throw new Error("An evade reconsideration requires an automatic purpose.");
+    // No hide is the decision `none` (as in the capture's own `decision`), so the replay keeps its directive type.
+    return decideEvadeReconsideration(facts, selected.purpose, record.selectedIds) ?? { kind: "none" as const };
+  }
   if ("boundary" in record) {
     if (selected.purpose.kind !== "pursuit" && selected.purpose.kind !== "contact_defence")
       throw new Error("A fight boundary requires a pursuit or contact-defence purpose.");
