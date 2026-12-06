@@ -3078,6 +3078,11 @@ test("a creeper that exploded and is no longer observed ends the fight by the st
 // side goes around its end.
 const COVER_SHOOTER = 7;
 const COVER_SAFE_RANGE = 20;
+// The mocked compute clock never ends a search (`computeMs: 0`), so the cover walks cap their searches here. 16 is the smallest
+// of the radii tried (8, 10, 12, 16, 20) at which every cover walk commits as many complete routes as unbounded (at 12 the
+// 10 tps Enderman walk commits an incomplete one). Planted faults F1-F4 of plan 2026-12-06-survival-test-speed were run only
+// at 16 and unbounded: the same tests red in both.
+const COVER_SEARCH_RADIUS = 16;
 
 /**
  * The stimulus is scripted: the shared fake has no skeleton AI, so the test aims the skeleton at the bot and sets its bow-draw
@@ -3106,7 +3111,9 @@ function coverWalk(ticksPerSecond: number, shooter: "skeleton" | "enderman" = "s
         navigateCalls.push({ activeResponse: fixture.observer.activeResponse(),
           admitted: fixture.observer.coverAdmission(() => false) === null,
           engagedAdmitted: fixture.observer.coverAdmission(() => true) === null });
-        return navigation.navigate(options);
+        // A search that sets its own radius keeps it (the evade's 48); the cover tests cap the rest at COVER_SEARCH_RADIUS.
+        const radius = options.searchLimits?.maximumRadius ?? COVER_SEARCH_RADIUS;
+        return navigation.navigate({ ...options, searchLimits: { ...options.searchLimits, maximumRadius: radius } });
       } };
     },
   });
