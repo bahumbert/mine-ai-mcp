@@ -132,10 +132,16 @@ export function responseContinuation(settlement: HostileSettlement): ResponseCon
   return { kind: "return", reason: settlementReason(settlement) };
 }
 
-/** An unseparated second flight is spent however it ended; a first one that ran out of clock or route is told apart (D5). */
+/**
+ * An unseparated second flight is spent however it ended; a first one that ran out of clock or route is told apart (D5).
+ * A clock that ended on its wall backstop (a stopped or very slow server) spent no game ticks: `flight_wall_expired`.
+ * A result with no `clockEnd` (a P4-26 receipt) keeps `flight_ran_out`.
+ */
 function flightFailure({ reason, result }: EvadeResponseResult): AnsweredEntry["failure"] | null {
   if (result.kind === "separated") return null;
   if (reason === "second_flight") return { kind: "second_flight_spent", why: result.reason };
+  if (result.kind === "exhausted" && result.endedBy === "clock" && result.clockEnd === "wall")
+    return { kind: "flight_wall_expired", why: result.reason };
   const ranOut = result.kind === "exhausted" && (result.endedBy === "clock" || result.endedBy === "route_completed");
   return { kind: ranOut ? "flight_ran_out" : result.kind, why: result.reason };
 }

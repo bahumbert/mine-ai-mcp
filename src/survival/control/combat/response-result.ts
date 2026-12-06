@@ -44,6 +44,8 @@ export interface EvadeThreatEnd {
 }
 /** What ended a flight that did not separate: its clock of server ticks, a route that arrived, or something that stopped it short. */
 export type FlightEnd = "clock" | "route_completed" | "stopped";
+/** Which half of the evade clock ended a flight: its server ticks, or its wall backstop (`EvadeClock.reason`). */
+export type ClockEnd = "ticks" | "wall";
 export type EvadeResponseResult = EncounterEvidence & {
   readonly response: "evade";
   /** Footing recoveries inside this attempt; absent in legacy receipts and seated responses. */
@@ -55,8 +57,11 @@ export type EvadeResponseResult = EncounterEvidence & {
   readonly goalRefreshes: number;
   readonly ends: readonly EvadeThreatEnd[];
   readonly result: { readonly kind: "separated" } | { readonly kind: "failed"; readonly reason: string }
-    /** `endedBy` is absent only in legacy receipts and the seated evade. */
-    | { readonly kind: "exhausted"; readonly reason: string; readonly endedBy?: FlightEnd };
+    /**
+     * `endedBy` is absent only in legacy receipts and the seated evade. `clockEnd` is `EvadeClock.reason`, set only when
+     * the clock ended the flight: server `ticks` spent, or the real-time `wall` backstop (a stopped or very slow server).
+     */
+    | { readonly kind: "exhausted"; readonly reason: string; readonly endedBy?: FlightEnd; readonly clockEnd?: ClockEnd };
 };
 export type HideResponseResult = EncounterEvidence & {
   readonly response: "hide";

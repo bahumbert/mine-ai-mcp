@@ -5,7 +5,7 @@ import { isHeadPassable, isPassable, isSafeSupport, navigationFeet } from "../..
 import { monotonicNow } from "../../utils/index.js";
 import { PhysicsStoppedError, waitForPhysicsTicks } from "../../utils/physics-ticks.js";
 import type { ResponseContext } from "../control/combat/context.js";
-import { encounterBaseline, type EvadeResponseResult, type FlightEnd } from "../control/combat/response-result.js";
+import { encounterBaseline, type ClockEnd, type EvadeResponseResult, type FlightEnd } from "../control/combat/response-result.js";
 import { incomingShieldProjectiles } from "../perception/combat/shield-projectiles.js";
 import { creeperEscape } from "../policy/combat/tactics.js";
 import type { HostileDirective } from "../policy/combat/response.js";
@@ -211,6 +211,12 @@ function flightEnd(clock: EvadeClock, route: Route, cutShort: boolean): FlightEn
   return route.status === "completed" ? "route_completed" : "stopped";
 }
 
+/** The clock's own reason (ticks or wall); only a flight the clock ended asks for it: a route that arrived or a stop has none. */
+function clockEndOf(clock: EvadeClock): { readonly clockEnd?: ClockEnd } {
+  const reason = clock.reason;
+  return reason === null ? {} : { clockEnd: reason };
+}
+
 /** Execute one measured escape; loadout, route changes and waiting all spend the same clock of server ticks. */
 export async function evade(bot: Bot, navigation: NavigationRuntime,
   request: Extract<HostileDirective, { kind: "evade" }>, context: ResponseContext,
@@ -253,7 +259,8 @@ export async function evade(bot: Bot, navigation: NavigationRuntime,
     const reason = guardStop ?? (clock.exhausted ? NAVIGATION_TIMEOUT : route.status === "stopped"
       ? `Emergency evade stopped without settled safe separation: ${route.reason}`
       : "Emergency evade completed without observing the requested separation");
-    return { ...common, result: { kind: "exhausted", endedBy: flightEnd(clock, route, guardStop !== null),
+    const endedBy = flightEnd(clock, route, guardStop !== null);
+    return { ...common, result: { kind: "exhausted", endedBy, ...(endedBy === "clock" ? clockEndOf(clock) : {}),
       reason: evadeExhaustion(reason, common.elapsedMs, common.ends, inFlight(flight)) } };
   } catch (cause) {
     const common = evidence();
@@ -261,7 +268,7 @@ export async function evade(bot: Bot, navigation: NavigationRuntime,
     // other error (a cleanup that throws) stays the evade's failure even when the clock ended it too.
     if (cause === clock.signal.reason && !signal.aborted)
       return { ...common, result: { kind: "exhausted", endedBy: "clock",
-        reason: evadeExhaustion(NAVIGATION_TIMEOUT, common.elapsedMs, common.ends, inFlight(flight)) } };
+        ...clockEndOf(clock), reason: evadeExhaustion(NAVIGATION_TIMEOUT, common.elapsedMs, common.ends, inFlight(flight)) } };
     return { ...common, result: { kind: "failed", reason: cause instanceof Error ? cause.message : String(cause) } };
   } finally {
     defence?.[Symbol.dispose]();
