@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { collectBlockInputSchema, collectBlockResultSchema, formatCollectBlockResult, outcomes, parseCollectBlockRequest } from "./index.js";
+import { COLLECT_STALL_TICKS, collectBlockInputSchema, collectBlockResultSchema, formatCollectBlockResult, outcomes, parseCollectBlockRequest } from "./index.js";
 import { beginCollectBlock, breakBudget, collectBlock, collectionChance, inventoryStop, pursuedInventoryStop, reportToolLoss, settle } from "./collect-block.js";
-import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
+import { createMovements, type NavigateOptions, type NavigationRuntime } from "../../navigation/index.js";
+import { harvestToolsOf } from "../../world/block-kind.js";
 import type { MineResult } from "../../navigation/processes/mining/mine-process.js";
 import { blockDropsData, ordinaryDrops, sourcesOf } from "../../world/block-drops.js";
 import { blockMatchesSelector } from "./collection-facts.js";
@@ -751,6 +752,192 @@ test("an old result with no lostDrops field still parses and prints no line", ()
   assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected: old }).success, true);
   assert.doesNotMatch(formatCollectBlockResult({ status: "failed", error: "x", collected: old }), /drops never seen/iu);
 });
+
+/** A cobweb eight blocks east of a sword carrier, and routes the test scripts over the real mine process. */
+function cobwebAcrossStone(clock: ReturnType<typeof createFakeClock>, server: { ticksPerSecond: number } = { ticksPerSecond: 20 }) {
+  const harness = createFakeBot({ clock, server, groundY: 63, carried: { iron_sword: 1 }, cells: { "8,64,0": "cobweb" } });
+  harness.bot.entity.onGround = true;
+  const stone = harness.bot.registry.blocksByName.stone!.id;
+  let searches = 0;
+  /** Report `count` failed searches that each met stone no carried tool harvests, then ask the next route boundary. */
+  const search = (options: NavigateOptions, count: number): string | null => {
+    for (let index = 0; index < count; index += 1)
+      options.onSearchSettled?.({ searchId: `collect:${++searches}`, kind: "failed", unharvestable: new Map([[stone, 2]]) });
+    const world = { blockAt: liveBlockReader(harness.bot), revision: 0, subscribe: () => () => {} };
+    return options.routeAdmission?.()?.check({ start: harness.bot.entity.position.floored(), steps: [] }, world) ?? null;
+  };
+  const navigation = (route: NavigationRuntime["navigate"]): NavigationRuntime =>
+    new Proxy(shoreNavigation(harness), { get: (shore, property) => property === "navigate" ? route : Reflect.get(shore, property) });
+  return { harness, search, navigation };
+}
+
+/** What navigation answers a route its admission refused. */
+const REFUSED_ROUTE = { status: "stopped", reason: "route_refused", elapsedMs: 0, routeRefused: true, routeFailed: true } as const;
+
+test("a collection whose routes get nowhere fails with the counted refusal and the tool it needs, and the next one with that tool succeeds", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { harness, search, navigation } = cobwebAcrossStone(clock);
+  const timers = clock.pendingGlobalTimers();
+  const request = parseCollectBlockRequest({ block_name: "cobweb" });
+  const stuck = navigation(async (options) => {
+    assert.notEqual(search(options, 4), null, "the fourth unproductive search refuses the route");
+    return REFUSED_ROUTE;
+  });
+  const result = collectBlockResultSchema.parse(await clock.settle(collectBlock(harness.bot, stuck, request, {}), 60_000));
+  assert.equal(result.status, "failed");
+  assert.deepEqual(result.collected.routingRefusal, { unproductiveSearches: 4, limit: 4 });
+  const tools = harvestToolsOf(harness.bot, "stone");
+  assert.deepEqual(result.sealed, { blocks: [{ name: "stone", cause: "unharvestable", toolClass: "pickaxe", tools }], toolClass: "pickaxe", tools });
+  assert.ok(result.status === "failed");
+  assert.match(result.error, /^\[NO_REACHABLE_MATCHING_TARGETS\] 4 route searches /u);
+  assert.match(result.error, /stone, which no carried tool can harvest \(needs a pickaxe\)/u);
+  assert.match(result.error, /\bwalked 0 blocks\b/u);
+  assert.equal(clock.pendingGlobalTimers(), timers);
+
+  carry(harness, "iron_pickaxe", 1);
+  const through = navigation(async () => {
+    harness.world.setCell(new Vec3(8, 64, 0), "air");
+    carry(harness, "string", 1);
+    return { status: "completed", elapsedMs: 0 };
+  });
+  const next = collectBlockResultSchema.parse(await clock.settle(collectBlock(harness.bot, through, request, {}), 60_000));
+  assert.equal(next.status, "succeeded");
+  assert.equal(next.collected.routingRefusal, undefined);
+});
+
+test("a collection resumed after a reflex took its body keeps its search count and holds no deadline meanwhile", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { harness, search, navigation } = cobwebAcrossStone(clock);
+  const timers = clock.pendingGlobalTimers();
+  const reflex = new AbortController();
+  let routes = 0;
+  const lifetime = new AbortController();
+  const run = beginCollectBlock(harness.bot, navigation(async (options) => {
+    if (++routes === 1) {
+      assert.equal(search(options, 3), null);
+      reflex.abort(new Error("a reflex took the body"));
+      throw reflex.signal.reason;
+    }
+    assert.equal(search(options, 0), null, "the resumed count is not yet spent");
+    assert.notEqual(search(options, 1), null);
+    return REFUSED_ROUTE;
+  }), parseCollectBlockRequest({ block_name: "cobweb" }), createDiscardedItems(), () => {}, lifetime.signal);
+  const interrupted = await clock.settle(run({ signal: reflex.signal }), 60_000);
+  assert.equal(interrupted.status, "cancelled");
+  assert.equal(interrupted.collected.routingRefusal, undefined);
+  assert.equal(clock.pendingGlobalTimers(), timers);
+  await clock.advance(200_000, 1_000);
+  const resumed = await clock.settle(run({}), 60_000);
+  assert.deepEqual(resumed.collected.routingRefusal, { unproductiveSearches: 4, limit: 4 });
+  assert.equal(routes, 2);
+  lifetime.abort("collection settled");
+  assert.equal(clock.pendingGlobalTimers(), timers);
+});
+
+test("the routing refusal's words say how many searches and what the blocks need, on each side of one search and of a missing tool class", () => {
+  const stone = { name: "stone", toolClass: "pickaxe", tools: ["iron_pickaxe"], faceCount: 12 };
+  const words = (blocks: Parameters<typeof outcomes.routingRefused>[1], unproductiveSearches: number) =>
+    outcomes.routingRefused("cobweb", blocks, { unproductiveSearches, walked: 7 });
+  assert.match(words([stone], 1), /^\[NO_REACHABLE_MATCHING_TARGETS\] 1 route search in a row got no nearer/u);
+  assert.match(words([stone], 4), /^\[NO_REACHABLE_MATCHING_TARGETS\] 4 route searches in a row got no nearer/u);
+  assert.match(words([stone], 4), /stone, which no carried tool can harvest \(needs a pickaxe\)\. The bot walked 7 blocks\./u);
+  assert.match(words([{ ...stone, toolClass: null }], 4), /stone, which no carried tool can harvest \(harvested by iron_pickaxe\)\./u);
+  assert.match(words([{ ...stone, toolClass: null, tools: [] }], 4), /stone, which no carried tool can harvest\. The bot walked/u);
+  assert.match(words([{ ...stone, faceCount: 2 }, { ...stone, name: "andesite", faceCount: 9 }], 4), /refused most are andesite,/u);
+});
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`a collection whose backstop ends its waiting route reports the searches it counted, at ${ticksPerSecond} tps`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { harness, search, navigation } = cobwebAcrossStone(clock, { ticksPerSecond });
+    const timers = clock.pendingGlobalTimers();
+    const request = parseCollectBlockRequest({ block_name: "cobweb" });
+    const slow = navigation(async (options) => {
+      assert.equal(search(options, 1), null);
+      // The server keeps moving: the backstop only marks the refusal, the route's next boundary ends it.
+      const start = harness.bot.time.age;
+      await clock.advance(81_000, 1_000);
+      // The world went on for the whole backstop (its age moves in packets, so a few ticks either side are not counted).
+      assert.ok(harness.bot.time.age - start >= 80 * ticksPerSecond, `age moved ${harness.bot.time.age - start}`);
+      assert.equal(options.stopSignal?.aborted, false);
+      assert.notEqual(search(options, 0), null);
+      return REFUSED_ROUTE;
+    });
+    const result = collectBlockResultSchema.parse(await clock.settle(collectBlock(harness.bot, slow, request, {}), 120_000));
+    assert.equal(result.status, "failed");
+    assert.deepEqual(result.collected.routingRefusal, { unproductiveSearches: 1, limit: 4 });
+    assert.match("error" in result ? result.error : "", /^\[NO_REACHABLE_MATCHING_TARGETS\] 1 route search in a row /u);
+    assert.equal(clock.pendingGlobalTimers(), timers);
+  });
+}
+
+/** The ways a collection with a running search deadline ends other than by the guard's refusal. */
+const ARMED_EXITS = ["succeeded", "cancelled while a reflex holds the body", "failed in its cleanup"] as const;
+
+for (const exit of ARMED_EXITS) {
+  test(`a collection that ${exit} after an unproductive search leaves no deadline or listener, and the next one counts its own`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { harness, search, navigation } = cobwebAcrossStone(clock);
+    createMovements(harness.bot);
+    const timers = clock.pendingGlobalTimers();
+    const added = listenersAddedSince(harness.bot);
+    const reflex = new AbortController();
+    const lifetime = new AbortController();
+    const run = beginCollectBlock(harness.bot, navigation(async (options) => {
+      assert.equal(search(options, 1), null);
+      if (exit === "failed in its cleanup") throw new Error("the route's cleanup failed");
+      if (exit === "succeeded") {
+        harness.world.setCell(new Vec3(8, 64, 0), "air");
+        carry(harness, "string", 1);
+        return { status: "completed", elapsedMs: 0 };
+      }
+      reflex.abort(new Error("a reflex took the body"));
+      throw reflex.signal.reason;
+    }), parseCollectBlockRequest({ block_name: "cobweb" }), createDiscardedItems(), () => {}, lifetime.signal);
+    const ended = clock.settle(run({ signal: reflex.signal }), 60_000);
+    if (exit === "failed in its cleanup") await assert.rejects(ended, /cleanup failed/u);
+    else assert.equal((await ended).status, exit === "succeeded" ? "succeeded" : "cancelled");
+    assert.equal(clock.pendingGlobalTimers(), timers);
+    // The request is given up while the reflex still holds the body.
+    lifetime.abort("collection over");
+    await clock.advance(200_000, 1_000);
+    assert.equal(clock.pendingGlobalTimers(), timers);
+    for (const event of ["physicsTick", "heldItemChanged", "death", "blockUpdate", "respawn", "time"]) assert.equal(added(event), 0, event);
+
+    harness.world.setCell(new Vec3(8, 64, 0), "cobweb");
+    const next = navigation(async (options) => {
+      assert.equal(search(options, 3), null, "the new request starts from no searches");
+      assert.notEqual(search(options, 1), null);
+      return REFUSED_ROUTE;
+    });
+    const result = await clock.settle(collectBlock(harness.bot, next, parseCollectBlockRequest({ block_name: "cobweb", count: 2 }), {}), 60_000);
+    assert.deepEqual(result.collected.routingRefusal, { unproductiveSearches: 4, limit: 4 });
+    assert.equal(clock.pendingGlobalTimers(), timers);
+  });
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`a collection whose searches met nothing unharvestable is still ended by the stall, at ${ticksPerSecond} tps`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { harness, navigation } = cobwebAcrossStone(clock, { ticksPerSecond });
+    const waiting = navigation((options) => new Promise((_resolve, reject) => {
+      for (let index = 0; index < 6; index += 1)
+        options.onSearchSettled?.({ searchId: `unarmed:${index}`, kind: "failed", unharvestable: new Map() });
+      options.signal!.addEventListener("abort", () => reject(options.signal!.reason), { once: true });
+    }));
+    const start = harness.bot.time.age;
+    const result = await clock.settle(collectBlock(harness.bot, waiting, parseCollectBlockRequest({ block_name: "cobweb" }), {}),
+      (COLLECT_STALL_TICKS / ticksPerSecond + 10) * 1_000, 1_000);
+    assert.match("error" in result ? result.error : "", /^\[COLLECTION_STALLED\]/u);
+    assert.equal(result.collected.routingRefusal, undefined);
+    assert.ok(harness.bot.time.age - start >= COLLECT_STALL_TICKS);
+  });
+}
 
 /** The capacity watch stops the run (the drop it walks to cannot enter): a stopped result, built from the catch path. */
 function capacityStoppedHarness() {

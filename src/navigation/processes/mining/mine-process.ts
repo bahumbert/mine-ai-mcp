@@ -6,28 +6,24 @@
  * this process owns quantities, target observation, and lava preparation.
  */
 import type { Bot } from "mineflayer";
-import { asVec3, cellKey, waitForTicksOrCancel } from "../../../utils/index.js";
+import { cellKey, waitForTicksOrCancel } from "../../../utils/index.js";
 import { STANDING_EYE_HEIGHT } from "../../../world/block-visibility.js";
 import type { useItemAt } from "../../../world/item-use.js";
-import { isLiquidSource, sourceInSight } from "../../../world/liquid.js";
 import type { PlaceIntoCell } from "../../../world/placement.js";
 import {
-  describeCalculationFailure, type BlockPosition, type BreakBlockInPlace, type BreakBlockInPlaceResult,
+  describeCalculationFailure, type BlockPosition, type BreakBlockInPlace,
   type MovementPolicy, type Navigate, type NavigationResult,
 } from "../../index.js";
-import { liveBlockReader } from "../../mineflayer/world.js";
+import type { NavigationArrivalResult, NavigationCalculationFailureEvent,
+  NavigationCalculationFailureResult } from "../../orchestration/process-events.js";
 import { botEyesInWater } from "../../../world/eyes-in-water.js";
-import { settleInWaterForDig } from "../../steering/hold-water-position.js";
-import { castOntoPool } from "./cast-obsidian.js";
 import type { DropLossObserver } from "./mine-drops.js";
-import { clearMiningWater } from "./mining-water.js";
-import { hasWetFace, IN_WATER_PREFIX } from "./drowned-target.js";
-import { castTouchingSources, sealLavaFaces, stepEndsBeforeSwing } from "./mining-seal.js";
-import { standsOnBlock, type MineTargetDecision } from "./target-safety.js";
+import type { MineTargetDecision } from "./target-safety.js";
 import { MineTargeting } from "./mine-targeting.js";
-import { breaksFromHere, castStance, isDropTarget, targetIdentity, targetInSight, waterStance,
-  waterStanceNeedsPreparation, workingCells } from "./mine-target-goal.js";
-import { mineStopAfterScan, settledMineResult, type MineResult } from "./mine-result.js";
+import { castInReach, recoverWaterInReach, sealAndBreakInReach } from "./mine-in-reach.js";
+import type { GuardedRoute, MineRouteGuard, MineRunGuard } from "./mine-route-guard.js";
+import { isDropTarget, targetIdentity, targetInSight, workingCells } from "./mine-target-goal.js";
+import { mineStopAfterScan, routingRefusedResult, settledMineResult, type MineResult } from "./mine-result.js";
 export type { MineResult } from "./mine-result.js";
 
 import type { MineScan } from "./mine-target-scan.js";
@@ -154,6 +150,8 @@ export interface MineRequest extends DropLossObserver {
   readonly onScan?: (scan: MineScan) => void;
   /** Preserve observed matching-block removals even when this attempt is cancelled. */
   readonly onBroken?: (position: BlockPosition) => void;
+  /** Ends the run once its routes keep getting nowhere; the caller keeps it across the runs of one attempt. */
+  readonly routeGuard?: MineRouteGuard;
   /** Injectable physical effect for process regressions. */
   readonly breakInPlace: BreakBlockInPlace;
   /** Injectable physical placement: how a lava face is closed before a target break. */
@@ -173,199 +171,6 @@ export interface MineRequest extends DropLossObserver {
   readonly route: Navigate;
 }
 
-
-/** A swing that failed: the support re-reads, the stance is refused, anything else refuses the block. */
-function refuseFailedSwing(
-  bot: Bot,
-  targeting: MineTargeting,
-  target: MineBlockTarget,
-  swing: Extract<BreakBlockInPlaceResult, { status: "failed" }>,
-): void {
-  if (swing.cause === "support") {
-    targeting.lastReason = swing.reason;
-    targeting.refresh();
-  } else if (swing.cause === "stance") targeting.excludeBlockStance(target, bot.entity.position.floored(), swing.reason);
-  else targeting.blacklist(target, swing.reason);
-}
-
-async function breakTargetInPlace(
-  bot: Bot,
-  request: MineRequest,
-  targeting: MineTargeting,
-  target: MineBlockTarget,
-  signal?: AbortSignal,
-): Promise<void> {
-  signal?.throwIfAborted();
-  if (refreshDependentStance(bot, targeting, target.position)) return;
-  const workingFeet = bot.entity.position.floored();
-  targeting.attemptedWork = true;
-  if (await castTouchingSources(bot, request, targeting, target.position, signal)) return;
-  signal?.throwIfAborted();
-  const water = await clearMiningWater(bot, target.position, request.placeInto, request.cast, signal);
-  signal?.throwIfAborted();
-  if (refreshDependentStance(bot, targeting, target.position)) return;
-  if (water !== null) {
-    const world = { blockAt: liveBlockReader(bot), revision: 0, subscribe: () => () => {} };
-    if (target.drained && hasWetFace(world, target.position)) {
-      targeting.blacklist(target, `${IN_WATER_PREFIX}the drain failed: ${water}`);
-      return;
-    }
-    // Preparation can move the bot in a current. Reject the stance we tried,
-    // not the lower cell it sank into while the water was being isolated.
-    targeting.excludeBlockStance(target, workingFeet, water);
-    return;
-  }
-  if (stepEndsBeforeSwing(bot, request, targeting, target)) return;
-  const seal = await sealLavaFaces(bot, request, target.position, signal);
-  signal?.throwIfAborted();
-  if (refreshDependentStance(bot, targeting, target.position)) return;
-  if (seal !== null) {
-    if (seal.body === "own") targeting.excludeBlockStance(target, bot.entity.position.floored(), seal.reason);
-    else targeting.blacklist(target, seal.reason, seal.body ?? undefined);
-    return;
-  }
-  if (stepEndsBeforeSwing(bot, request, targeting, target)) return;
-  const swing = await request.breakInPlace({ movements: request.movements, position: target.position, retainSupport: true, signal });
-  // A swing that answers a refusal as the bot dies must not record one: the abort ends the step first.
-  signal?.throwIfAborted();
-  if (swing.status === "failed") {
-    refuseFailedSwing(bot, targeting, target, swing);
-    return;
-  }
-  targeting.refresh();
-}
-
-/** Re-select a working stance when preparation moved the body onto the target's support. */
-function refreshDependentStance(bot: Bot, targeting: MineTargeting, position: BlockPosition): boolean {
-  if (!standsOnBlock(bot, position)) return false;
-  targeting.lastReason = `the target at ${cellKey(position)} supports the body; approach from a supported bank`;
-  targeting.refresh();
-  return true;
-}
-
-/**
- * Targets whose break the route refuses, or work attempted from a current:
- * prepare one and break it where the bot stands. A block with liquid against it comes out here —
- * a route that could clear the way to it would have to open that liquid into
- * its own path first.
- *
- * Exactly one per pass, unlike the shaft, because these are broken from beside
- * rather than from inside and their drops stay where the block was: the lake
- * fixture spent its whole break allowance on a burst of six and walked home
- * with four obsidian while ten lay on the ground.
- */
-async function sealAndBreakInReach(
-  bot: Bot,
-  request: MineRequest,
-  targeting: MineTargeting,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  signal?.throwIfAborted();
-  // The physical dig owns water positioning and its slower dig time.
-  if (targeting.isSatisfied()) return false;
-  if (targeting.broken.length >= request.maximumBreaks) return false;
-  // Collect what the last one of these left on the ground first.
-  if (targeting.targets().some(isDropTarget)) return false;
-  const currentNeedsPreparation = waterStanceNeedsPreparation(bot);
-  const target = targeting
-    .targets()
-    .find(
-      (candidate): candidate is MineBlockTarget =>
-        candidate.kind === "block" &&
-        (!candidate.routeMayBreak || currentNeedsPreparation) &&
-        breaksFromHere(bot, candidate, request.movements),
-    );
-  if (!target) return false;
-  // A goal can become satisfied during a speculative search as the swimmer
-  // enters this cell. Mining needs the actual floor, not the floored Y alone.
-  if (!(await settleInWaterForDig(bot, liveBlockReader(bot), bot.entity.position.floored(), botEyesInWater(bot), signal))) return false;
-  await breakTargetInPlace(bot, request, targeting, target, signal);
-  return true;
-}
-
-/**
- * Pools the bot is standing beside: pour, and let the rescan mine what formed.
- *
- * This is the cast, and it sits here rather than in a branch of its own
- * because it is the same shape as the seal — a target the route walked to that
- * has to be worked where the bot stands. A pour that made no obsidian gives up
- * on the pool and says so; one that made some is left alone, so a lake can be
- * poured again when the first ring is not enough.
- */
-async function castInReach(
-  bot: Bot,
-  request: MineRequest,
-  targeting: MineTargeting,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  signal?.throwIfAborted();
-  const useItem = request.cast;
-  if (useItem === null || bot.entity.onGround !== true || targeting.isSatisfied()) return false;
-  const feet = bot.entity.position.floored();
-  const target = targeting.targets().find((candidate) => candidate.kind === "pool" && castStance(candidate, feet));
-  if (target?.kind !== "pool") return false;
-
-  const physics = {
-    useItem,
-    breakInPlace: request.breakInPlace,
-    movements: request.movements,
-    ...(signal && { signal }),
-  };
-  targeting.beginCast();
-  let outcome;
-  try {
-    outcome = await castOntoPool(bot, physics, target.sources);
-  } finally {
-    targeting.endCast();
-  }
-  if (outcome.kind === "reposition") {
-    targeting.excludeCastStance(target, feet, outcome.reason);
-    return true;
-  }
-  if (outcome.kind === "failed") {
-    targeting.blacklist(target, `the lava at ${cellKey(target.position)} could not be cast: ${outcome.reason}`);
-    return true;
-  }
-  if (outcome.obsidianFormed === 0 && outcome.formationsAnswered) {
-    targeting.blacklist(target, `the pour into ${cellKey(outcome.landing)} formed no obsidian`);
-  }
-  if (!outcome.waterRecovered) targeting.recoverWater(outcome.landing);
-  targeting.refresh();
-  return true;
-}
-
-/** Re-approach the known source when the original pour ray can no longer scoop it. */
-async function recoverWaterInReach(
-  bot: Bot,
-  request: MineRequest,
-  targeting: MineTargeting,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  const target = targeting.targets().find((candidate) => candidate.kind === "water");
-  if (target?.kind !== "water" || request.cast === null) return false;
-  const feet = bot.entity.position.floored();
-  if (
-    !waterStance(bot, target, feet) ||
-    !sourceInSight(bot, bot.entity.position.offset(0, STANDING_EYE_HEIGHT, 0), asVec3(target.position))
-  )
-    return false;
-  const bucket = bot.inventory.items().find((item) => item.name === "bucket");
-  if (!bucket) {
-    targeting.blacklist(target, "the cast water remains in the world, but no empty bucket is carried");
-    return true;
-  }
-  const outcome = await request.cast(bot, {
-    item: bucket,
-    lookAt: asVec3(target.position).offset(0.5, 0.9, 0.5),
-    expectedHeldItem: "water_bucket",
-    // The hand can change before the block update; a standing source would be plugged next.
-    expectedCells: [{ position: target.position, matches: (block) => !isLiquidSource(bot, block, "water") }],
-    ...(signal && { signal }),
-  });
-  if (outcome.kind === "failed") targeting.excludeWaterStance(target, feet, outcome.error);
-  targeting.refresh();
-  return true;
-}
 
 async function waitForProcessTick(bot: Bot, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
@@ -448,8 +253,22 @@ async function goesOnPastShortEnd(request: MineRequest, targeting: MineTargeting
   return reopened || request.stopSignal?.aborted === true || targeting.isSatisfied();
 }
 
-export async function mine(bot: Bot, request: MineRequest): Promise<MineResult> {
+/** The run's settlement once the route guard's refusal holds; asked only with no route and no work in flight. */
+function settledByRouting(targeting: MineTargeting, guard: MineRunGuard | undefined): MineResult | null {
+  const refusal = guard?.settle();
+  return refusal ? routingRefusedResult(targeting, refusal) : null;
+}
+
+/** The request as one run reads it: under a route guard, each confirmed dig in place is progress too. */
+function withReportedBreaks(request: MineRequest): MineRequest {
+  const { routeGuard, breakInPlace } = request;
+  return routeGuard ? { ...request, breakInPlace: routeGuard.reportingBreaks(breakInPlace) } : request;
+}
+
+export async function mine(bot: Bot, asked: MineRequest): Promise<MineResult> {
+  const request = withReportedBreaks(asked);
   const targeting = new MineTargeting(bot, request);
+  using guard = request.routeGuard?.watchRun(targeting, request.observedInventoryGain);
   const drive = request.route;
   const settle = (status: MineResult["status"]) => settledMineResult(targeting, status);
   const stops = { fruitless: 0 };
@@ -483,9 +302,19 @@ export async function mine(bot: Bot, request: MineRequest): Promise<MineResult> 
       continue;
     }
 
+    // An attempt resumed with its searches already spent walks no further.
+    const spent = settledByRouting(targeting, guard);
+    if (spent) return spent;
+
     const leg = { targets: targetsIdentity(targets), work: confirmedWork(request, targeting), stops };
-    const route = await runRoute(bot, request, targeting, drive);
+    using guarded = guard?.route();
+    const route = await runRoute(bot, request, targeting, drive, guarded);
     if (targeting.isSatisfied()) break;
+    // The route is joined: the refusal settles before any target is blamed. A policy stop settles at the loop head.
+    const refused = request.stopSignal?.aborted ? null : settledByRouting(targeting, guard);
+    if (refused) return refused;
+    // A route the guard ended blames no target, also when progress has withdrawn the refusal since.
+    if (guarded?.ended) continue;
     const ended = route.status === "stopped"
       ? afterStoppedRoute(bot, request, targeting, leg, route)
       : afterArrivedRoute(bot, request, targeting, leg);
@@ -493,6 +322,93 @@ export async function mine(bot: Bot, request: MineRequest): Promise<MineResult> 
   }
 
   return settle("satisfied");
+}
+
+/** The route arrived: do the work in reach, or refuse the occluded stances and wait a tick before looking again. */
+async function workAtArrival(
+  bot: Bot,
+  request: MineRequest,
+  targeting: MineTargeting,
+  signal: AbortSignal,
+): Promise<NavigationArrivalResult> {
+  if (targeting.isSatisfied() || targeting.broken.length >= request.maximumBreaks) return { kind: "completed" };
+
+  const targets = targeting.refresh();
+  if (targeting.isSatisfied() || targets.length === 0 || targeting.broken.length >= request.maximumBreaks)
+    return { kind: "completed" };
+
+  const acted =
+    (await recoverWaterInReach(bot, request, targeting, signal)) ||
+    (await sealAndBreakInReach(bot, request, targeting, signal)) ||
+    (await castInReach(bot, request, targeting, signal));
+  if (!acted) {
+    excludeOccludedStances(bot, request, targeting, targets);
+    // Baritone reaches this state once per client tick. Our continuation
+    // callback can resolve again immediately, so wait for the next real
+    // Mineflayer physics tick before evaluating the occupied drop cell.
+    await waitForProcessTick(bot, signal);
+  }
+
+  return targeting.isSatisfied() || targeting.broken.length >= request.maximumBreaks
+    ? { kind: "completed" }
+    : { kind: "continue" };
+}
+
+/** A stone lip can occlude a target even from an adjoining cell: re-approach it instead of repeating the same arrival. */
+function excludeOccludedStances(bot: Bot, request: MineRequest, targeting: MineTargeting, targets: readonly MineTarget[]): void {
+  if (!bot.entity.onGround && Reflect.get(bot.entity, "isInWater") !== true) return;
+  const feet = bot.entity.position.floored();
+  const eye = bot.entity.position.offset(0, STANDING_EYE_HEIGHT, 0);
+  for (const target of targets) {
+    if (target.kind !== "block" || target.routeMayBreak) continue;
+    const standsAtIt = workingCells(bot, target, request.movements).some((cell) => cellKey(cell) === cellKey(feet));
+    if (standsAtIt && !targetInSight(bot, eye, target.position)) targeting.excludeBlockStance(target, feet);
+  }
+}
+
+/** An inline search found no path: wait out a drop still arriving, else give up on the target nearest the failure. */
+async function reviseAfterFailedCalculation(
+  bot: Bot,
+  targeting: MineTargeting,
+  { failure, observation, signal }: NavigationCalculationFailureEvent,
+  guarded: GuardedRoute | undefined,
+): Promise<NavigationCalculationFailureResult> {
+  const failedTarget = targeting.closestTarget(observation.position);
+  if (failedTarget === null) {
+    targeting.failExploration(describeCalculationFailure(failure));
+    return { kind: "completed" };
+  }
+  if (failedTarget.kind === "drop" && targeting.dropInFlight(failedTarget.entityId)) {
+    // A top log's item is initially too high for any pickup stance.
+    // Let its native flight settle before judging reachability. Contact
+    // with a block/fluid, disappearance, or cancellation ends this wait;
+    // a stationary unreachable item still takes the blacklist path below.
+    do {
+      await waitForProcessTick(bot, signal);
+    } while (targeting.dropInFlight(failedTarget.entityId) && !targeting.isSatisfied());
+    targeting.refresh();
+    return targeting.isSatisfied() ? { kind: "completed" } : { kind: "continue" };
+  }
+  // Only an in-flight packet transition has something left to wait for.
+  // A live unreachable item can remain forever; waiting there drowned
+  // the miner after a failed route into a water-filled pickup hole.
+  if (failedTarget.kind === "anticipated_drop" || failedTarget.kind === "settling_drop") {
+    const failedDrop = targetIdentity(failedTarget);
+    for (;;) {
+      await waitForProcessTick(bot, signal);
+      const waitingTargets = targeting.refresh();
+      if (targeting.isSatisfied() || waitingTargets.length === 0) return { kind: "completed" };
+      const failedDropStillExists = waitingTargets.some((target) => targetIdentity(target) === failedDrop);
+      if (!failedDropStillExists) return { kind: "continue" };
+    }
+  }
+  // The guard's refusal covers every target the searches fell short of: none is given up for the search that spent it.
+  if (guarded?.refuses()) return { kind: "completed" };
+  const blacklisted = targeting.blacklistClosest(observation.position, describeCalculationFailure(failure));
+  if (!blacklisted) return { kind: "completed" };
+
+  const targets = targeting.refresh();
+  return targets.length === 0 ? { kind: "completed" } : { kind: "continue" };
 }
 
 /**
@@ -504,92 +420,26 @@ async function runRoute(
   request: MineRequest,
   targeting: MineTargeting,
   drive: Navigate,
+  guarded: GuardedRoute | undefined,
 ): Promise<NavigationResult> {
   const enough = new AbortController();
   const poll = setInterval(() => {
+    guarded?.sample();
     if (targeting.isSatisfied()) enough.abort("the requested quantity is in the inventory");
   }, 100);
+  const stops = [enough.signal, request.stopSignal, guarded?.options.stopSignal].filter((signal) => signal !== undefined);
   try {
     return await drive({
       movements: request.movements,
       goal: targeting.routeGoal(),
-      onArrival: async ({ signal }) => {
-        if (targeting.isSatisfied() || targeting.broken.length >= request.maximumBreaks) return { kind: "completed" };
-
-        const targets = targeting.refresh();
-        if (targeting.isSatisfied() || targets.length === 0 || targeting.broken.length >= request.maximumBreaks)
-          return { kind: "completed" };
-
-        const acted =
-          (await recoverWaterInReach(bot, request, targeting, signal)) ||
-          (await sealAndBreakInReach(bot, request, targeting, signal)) ||
-          (await castInReach(bot, request, targeting, signal));
-        if (!acted) {
-          // A stone lip can occlude a target even from an adjoining cell.
-          // Re-approach that target instead of repeating the same arrival.
-          if (bot.entity.onGround || Reflect.get(bot.entity, "isInWater") === true) {
-            const feet = bot.entity.position.floored();
-            for (const target of targets) {
-              if (
-                target.kind === "block" &&
-                !target.routeMayBreak &&
-                workingCells(bot, target, request.movements).some((cell) => cellKey(cell) === cellKey(feet)) &&
-                !targetInSight(bot, bot.entity.position.offset(0, STANDING_EYE_HEIGHT, 0), target.position)
-              ) {
-                targeting.excludeBlockStance(target, feet);
-              }
-            }
-          }
-          // Baritone reaches this state once per client tick. Our continuation
-          // callback can resolve again immediately, so wait for the next real
-          // Mineflayer physics tick before evaluating the occupied drop cell.
-          await waitForProcessTick(bot, signal);
-        }
-
-        return targeting.isSatisfied() || targeting.broken.length >= request.maximumBreaks
-          ? { kind: "completed" }
-          : { kind: "continue" };
+      ...guarded?.options,
+      onArrival: ({ signal }) => {
+        guarded?.arrived();
+        return workAtArrival(bot, request, targeting, signal);
       },
-      onCalculationFailure: async ({ failure, observation, signal }) => {
-        const failedTarget = targeting.closestTarget(observation.position);
-        if (failedTarget === null) {
-          targeting.failExploration(describeCalculationFailure(failure));
-          return { kind: "completed" };
-        }
-        if (failedTarget.kind === "drop" && targeting.dropInFlight(failedTarget.entityId)) {
-          // A top log's item is initially too high for any pickup stance.
-          // Let its native flight settle before judging reachability. Contact
-          // with a block/fluid, disappearance, or cancellation ends this wait;
-          // a stationary unreachable item still takes the blacklist path below.
-          do {
-            await waitForProcessTick(bot, signal);
-          } while (targeting.dropInFlight(failedTarget.entityId) && !targeting.isSatisfied());
-          targeting.refresh();
-          return targeting.isSatisfied() ? { kind: "completed" } : { kind: "continue" };
-        }
-        // Only an in-flight packet transition has something left to wait for.
-        // A live unreachable item can remain forever; waiting there drowned
-        // the miner after a failed route into a water-filled pickup hole.
-        if (failedTarget.kind === "anticipated_drop" || failedTarget.kind === "settling_drop") {
-          const failedDrop = targetIdentity(failedTarget);
-          for (;;) {
-            await waitForProcessTick(bot, signal);
-            const waitingTargets = targeting.refresh();
-            if (targeting.isSatisfied() || waitingTargets.length === 0) return { kind: "completed" };
-            const failedDropStillExists = waitingTargets.some((target) => targetIdentity(target) === failedDrop);
-            if (!failedDropStillExists) return { kind: "continue" };
-          }
-        }
-        const blacklisted = targeting.blacklistClosest(observation.position, describeCalculationFailure(failure));
-        if (!blacklisted) return { kind: "completed" };
-
-        const targets = targeting.refresh();
-        return targets.length === 0 ? { kind: "completed" } : { kind: "continue" };
-      },
+      onCalculationFailure: (event) => reviseAfterFailedCalculation(bot, targeting, event, guarded),
       signal: request.signal,
-      stopSignal: request.stopSignal
-        ? AbortSignal.any([enough.signal, request.stopSignal])
-        : enough.signal,
+      stopSignal: AbortSignal.any(stops),
     });
   } finally {
     clearInterval(poll);

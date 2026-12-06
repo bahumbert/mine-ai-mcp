@@ -131,6 +131,19 @@ export const outcomes = {
     const tool = seal.toolClass === null ? "" : `, which no carried tool can harvest (needs a ${seal.toolClass})`;
     return `[NO_REACHABLE_MATCHING_TARGETS] ${attempted && reason ? `${reason}; ` : ""}Every loaded ${selector} block found is walled in by ${walls}${tool}${attempted ? "." : ": none was walked to."}`;
   },
+  /** The route guard's refusal: what its counted searches most often could not harvest, and how far the bot walked. */
+  routingRefused: (
+    selector: string,
+    blocks: readonly { readonly name: string; readonly toolClass: string | null; readonly tools: readonly string[]; readonly faceCount: number }[],
+    { unproductiveSearches, walked }: { readonly unproductiveSearches: number; readonly walked: number },
+  ) => {
+    const most = [...blocks].sort((a, b) => b.faceCount - a.faceCount)[0]!;
+    const needs = most.toolClass !== null ? ` (needs a ${most.toolClass})` : most.tools.length > 0 ? ` (harvested by ${most.tools.join(", ")})` : "";
+    const searches = `${unproductiveSearches} route search${unproductiveSearches === 1 ? "" : "es"} in a row`;
+    return `[NO_REACHABLE_MATCHING_TARGETS] ${searches} got no nearer a loaded ${selector} block, with nothing broken, gained or reached; ` +
+      `the digs they refused most are ${most.name}, which no carried tool can harvest${needs}. The bot walked ${walked} blocks. ` +
+      `Carry a tool that harvests ${most.name} and collect again, or collect ${selector} somewhere else.`;
+  },
   noLoadedTargets: (selector: string) => `[NO_LOADED_MATCHING_TARGETS] Observed 0 loaded ${selector} blocks.`,
   noTargetInRange: (selector: string, range: number, nearest: NearestBeyondRange | null) =>
     `[NO_TARGET_IN_RANGE] No ${selector} block left within ${range} blocks of where the run started; ` +

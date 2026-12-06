@@ -7,6 +7,9 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { FakeNavigationBot, flatWorld, observation, onEvent, settle } from "../../test-support/navigation.js";
+import { HeldBot, heldWorld } from "../../test-support/held-body.js";
+import { AnchorTravel } from "../../session/anchor-travel.js";
+import { MineRouteGuard } from "../processes/mining/mine-route-guard.js";
 import { createFakeBot, createFakeClock, flush, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { Vec3 } from "vec3";
 import { MineflayerBot, mineflayerBotSurface } from "../mineflayer/bot.js";
@@ -472,6 +475,122 @@ test("an arrival cancelled by observed pickup is stopped rather than an internal
   assert.equal(outcome.kind, "stopped");
   assert.deepEqual(errors, []);
 });
+
+// The pinned body's ceiling is dug outside the route's steps: its confirmation must reach the mining guard too (2026-12-06).
+for (const rate of [20, 10]) for (const answer of ["confirm", "unconfirmed"] as const) {
+  const credit = answer === "confirm" ? "starts the mining guard's count again" : "the server never shows gives the mining guard no credit";
+  test(`after three unproductive searches a held body's ceiling break ${credit}, at ${rate} tps`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const fake = createFakeBot({ clock, server: { ticksPerSecond: rate } });
+    const world = heldWorld();
+    // A confirming answer shows with the server's next time packet.
+    const bot = Object.assign(new HeldBot(world, answer, (show) => fake.bot.once("time", show)), { worldAge: () => fake.bot.time.age });
+    const guard = new MineRouteGuard(fake.bot, new AnchorTravel());
+    using run = guard.watchRun({ routesToTargets: true, nearestTargetDistance: () => 10 }, () => 0);
+    using route = run.route();
+    let searches = 0;
+    const charge = (count: number) => {
+      for (let index = 0; index < count; index += 1)
+        route.options.onSearchSettled?.({ searchId: `held:${++searches}`, kind: "failed", unharvestable: new Map([[1, 1]]) });
+    };
+    charge(3);
+    const allow = () => ({ decision: { kind: "allowed" as const }, tool: { itemType: 42, expectedTicks: 10 } });
+    const admission = createNavigator({ world, bot }).startRun({ goal: exactBlockGoal({ x: 2, y: 63, z: 0 }),
+      policy: createMovementPolicy({ evaluateBreak: allow }),
+      routeAdmission: route.options.routeAdmission, onBreakConfirmed: route.options.onBreakConfirmed });
+    if (admission.kind !== "started") assert.fail("busy");
+    const outcome = await clock.settle(admission.handle.outcome, 60_000);
+    assert.equal(outcome.kind, answer === "confirm" ? "completed" : "failed", JSON.stringify(outcome));
+    assert.ok(bot.breaks.length >= 1, "the ceiling was dug");
+    if (answer === "confirm") {
+      charge(3);
+      assert.equal(route.refuses(), false, "three fresh searches are not four");
+    }
+    charge(1);
+    assert.equal(route.refuses(), true);
+    guard.dispose();
+  });
+}
+
+// A count that is reached while the dig is issued and unanswered, on a server that keeps moving (review 2026-12-06).
+for (const rate of [20, 10]) for (const answer of ["confirm", "unconfirmed"] as const) {
+  const after = answer === "confirm" ? "its confirmation withdraws the refusal" : "its failure gives no credit and leaves one refusal";
+  test(`a count reached under an issued ceiling break stops nothing, and ${after}, at ${rate} tps`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const fake = createFakeBot({ clock, server: { ticksPerSecond: rate } });
+    const world = heldWorld();
+    const bot = Object.assign(new HeldBot(world, answer, (show) => fake.bot.once("time", show)), { worldAge: () => fake.bot.time.age });
+    const guard = new MineRouteGuard(fake.bot, new AnchorTravel());
+    using run = guard.watchRun({ routesToTargets: true, nearestTargetDistance: () => 10 }, () => 0);
+    using route = run.route();
+    let searches = 0;
+    const charge = (count: number) => {
+      for (let index = 0; index < count; index += 1)
+        route.options.onSearchSettled?.({ searchId: `issued:${++searches}`, kind: "failed", unharvestable: new Map([[1, 1]]) });
+    };
+    charge(3);
+    const allow = () => ({ decision: { kind: "allowed" as const }, tool: { itemType: 42, expectedTicks: 10 } });
+    const admission = createNavigator({ world, bot }).startRun({ goal: exactBlockGoal({ x: 2, y: 63, z: 0 }),
+      policy: createMovementPolicy({ evaluateBreak: allow }),
+      routeAdmission: route.options.routeAdmission, onBreakConfirmed: route.options.onBreakConfirmed });
+    if (admission.kind !== "started") assert.fail("busy");
+    await clock.advance(500);
+    assert.equal(bot.breaks.length, 1, "the ceiling dig is issued and not yet answered");
+    const issuedAt = fake.bot.time.age;
+    charge(1);
+    assert.equal(route.options.stopSignal.aborted, false, "issued work is never stopped for the count");
+    const outcome = await clock.settle(admission.handle.outcome, 60_000);
+    assert.ok(fake.bot.time.age > issuedAt, "the world went on under the dig");
+    assert.equal(outcome.kind, answer === "confirm" ? "completed" : "failed", JSON.stringify(outcome));
+    assert.equal(route.options.stopSignal.aborted, false);
+    if (answer === "confirm") {
+      assert.equal(route.refuses(), false, "the confirmed break withdrew the pending refusal");
+      charge(3);
+      assert.equal(route.refuses(), false);
+      charge(1);
+    }
+    assert.equal(route.refuses(), true);
+    assert.equal(run.settle()?.unproductiveSearches, 4);
+    assert.equal(run.settle(), null, "one settlement");
+    guard.dispose();
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
+
+for (const rate of [20, 10]) {
+  test(`a count reached while a ceiling break waits on a server that stops is refused once the break's own bound answers, at ${rate} tps`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const fake = createFakeBot({ clock, server: { ticksPerSecond: rate } });
+    const world = heldWorld();
+    const bot = Object.assign(new HeldBot(world, "unconfirmed"), { worldAge: () => fake.bot.time.age });
+    const guard = new MineRouteGuard(fake.bot, new AnchorTravel());
+    using run = guard.watchRun({ routesToTargets: true, nearestTargetDistance: () => 10 }, () => 0);
+    using route = run.route();
+    const allow = () => ({ decision: { kind: "allowed" as const }, tool: { itemType: 42, expectedTicks: 10 } });
+    const admission = createNavigator({ world, bot }).startRun({ goal: exactBlockGoal({ x: 2, y: 63, z: 0 }),
+      policy: createMovementPolicy({ evaluateBreak: allow }),
+      routeAdmission: route.options.routeAdmission, onBreakConfirmed: route.options.onBreakConfirmed });
+    if (admission.kind !== "started") assert.fail("busy");
+    await clock.advance(500);
+    assert.equal(bot.breaks.length, 1, "the ceiling dig is issued and unanswered");
+    for (let index = 0; index < 4; index += 1)
+      route.options.onSearchSettled?.({ searchId: `held:${index}`, kind: "failed", unharvestable: new Map([[1, 1]]) });
+    fake.server.stop();
+    const age = fake.bot.time.age;
+    // A stopped server clock ends the dig's confirmation after 20 s, well before the guard's 80 s backstop.
+    const outcome = await clock.settle(admission.handle.outcome, 21_000);
+    assert.equal(outcome.kind, "failed", JSON.stringify(outcome));
+    assert.equal(fake.bot.time.age, age);
+    assert.equal(route.options.stopSignal.aborted, false, "the guard did not cut the issued dig");
+    assert.equal(run.settle()?.unproductiveSearches, 4);
+    assert.equal(run.settle(), null, "one settlement");
+    guard.dispose();
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
 
 test("a plan-ahead search that arrives after the caller stopped the run rejects nothing unhandled", () => {
   // Live 2026-10-09: the runtime exited on the bare abort reason of a mining

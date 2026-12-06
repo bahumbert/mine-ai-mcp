@@ -681,6 +681,8 @@ up rather than held until the server despawns it.
 
 A loaded group of matching targets walled in by blocks the collection policy cannot open is refused at admission. `[NO_REACHABLE_MATCHING_TARGETS]` names the surrounding blocks, their protection or other cause, and, for an unharvestable wall, the required tool class. The optional `sealed` receipt lists the boundary blocks, causes, tool classes and applicable tools; it combines boundaries when several groups are sealed. Carry an appropriate tool or choose another area. An exact-coordinate request is not refused by this group check.
 
+When the collection's own route searches keep ending with the same blocked answer (four in a row, or fewer once 80 s have passed since the first of them; nothing broken, gained or reached and no nearer approach), the call fails with `[NO_REACHABLE_MATCHING_TARGETS]`, the most-met block, the tool class it needs and how far the bot walked; `sealed` carries the same boundary and `collected.routingRefusal` holds `{ unproductiveSearches, limit }`. A confirmed break, a gain, an arrival or a nearer approach starts the count again. Carry the named tool and collect again, or choose another area.
+
 A target touching water needs a drainable face, dry working ground and enough carried building blocks before any walk; water directly above remains refused. `[TARGETS_UNDER_WATER]` means every match was refused in water and none was walked to; carry the named blocks or choose another area. A target with lava against it
 is mined once each lava face has been closed with a carried block, so
 collecting obsidian means carrying a stack of cobblestone. A target that cannot

@@ -163,6 +163,16 @@ export class MineTargeting {
     return this.#branchFailure;
   }
 
+  /** Whether routes walk at an admitted target now: not while exploring, nor while cast water waits to be recovered. */
+  get routesToTargets(): boolean {
+    return this.#targets.length > 0 && this.#water.kind === "none";
+  }
+
+  /** From `from` to the nearest target of the current set, without rescanning; infinite with none. */
+  nearestTargetDistance(from: Vec3): number {
+    return Math.min(Number.POSITIVE_INFINITY, ...this.#targets.map((target) => asVec3(target.position).distanceTo(from)));
+  }
+
   failExploration(reason: string): void {
     this.#branchFailure = reason;
     this.lastReason = reason;

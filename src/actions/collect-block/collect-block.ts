@@ -1,7 +1,6 @@
 /** `collect_block` owns admission and observed gains; the mine process owns physical work. */
 import { collectCheckpointSchema } from "../checkpoint-schemas.js";
 import { hasInventorySpaceFor } from "../../world/inventory-capacity.js";
-import { getAmbientHighlighterContext, type HighlightFrame } from "@aibengineering/minecraft-block-highlighter";
 import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import type { NavigationRuntime } from "../../navigation/index.js";
@@ -14,6 +13,8 @@ import {
   type MineTarget,
 } from "../../navigation/processes/mining/mine-process.js";
 import { CAST_BLOCK } from "../../navigation/processes/mining/cast-obsidian.js";
+import { MineRouteGuard } from "../../navigation/processes/mining/mine-route-guard.js";
+import { AnchorTravel } from "../../session/anchor-travel.js";
 import { evaluateMineTarget, type MineTargetDecision } from "../../navigation/processes/mining/target-safety.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { isInWater } from "../../survival/perception/body.js";
@@ -31,6 +32,7 @@ import { carriedSolidBlocks, placeSolidBlockInto } from "../../world/placement.j
 import { defineAction, type ActionContext } from "../action.js";
 import { watchForStall } from "../stall-watch.js";
 import { blockMatchesSelector, expectedDropName, inventoryCounts, inventoryGains, selectorKnown, silkTouchDropStop, unknownSelectorStop } from "./collection-facts.js";
+import { showTargets } from "./collection-highlights.js";
 import { createCollectionMovements } from "./collection-movements.js";
 import {
   caveCollectionLines, createCollectionCaves, createCollectionSubstitutes, finishCollectionCaveRun, recordCollectionBreak, type CollectionCaves,
@@ -39,7 +41,6 @@ import {
   cellLabel,
   COLLECT_STALL_TICKS,
   decimal,
-  HIGHLIGHT_COLOURS,
   MAX_EXTRA_BREAKS,
   outcomes,
   parseCollectBlockRequest,
@@ -203,6 +204,8 @@ interface CollectionAttempt {
   readonly mineRun: typeof mine;
   readonly random?: () => number;
   readonly toolLoss: ReturnType<typeof observeToolTierLoss>;
+  /** Ends the request once its routes keep getting nowhere; its count outlives a reflex's interruption. */
+  readonly routeGuard: MineRouteGuard;
   /** Net inventory gain of the collectable items since the request began. */
   readonly gained: () => number;
 }
@@ -231,9 +234,13 @@ export function beginCollectBlock(
     mineRun: dependencies.mineRun ?? mine,
     random: dependencies.random,
     toolLoss: observeToolTierLoss(bot),
+    routeGuard: new MineRouteGuard(bot, new AnchorTravel()),
     gained: () => sumValues(inventoryGains(bot, inventoryBefore, target.wanted)),
   };
-  lifetime?.addEventListener("abort", () => attempt.toolLoss.close(), { once: true });
+  lifetime?.addEventListener("abort", () => {
+    attempt.toolLoss.close();
+    attempt.routeGuard.dispose();
+  }, { once: true });
   observe(() => ({
     baseline: { ...inventoryBefore },
     checkpoint: { broken: attempt.broken.length, gained: attempt.gained(), requested: request.requested },
@@ -259,19 +266,6 @@ function watchCapacity(attempt: CollectionAttempt, pursued: () => readonly MineT
   };
   bot.on("physicsTick", check);
   return { signal: controller.signal, reason: () => reason, close: () => bot.off("physicsTick", check) };
-}
-
-/** Target highlights are live state, retained until replaced or `signal` aborts. The viewer reads them lazily: no polling viewer means no display work. */
-function showTargets(pursued: () => readonly MineTarget[], signal: AbortSignal): void {
-  let shown: readonly MineTarget[] | undefined;
-  let frame: HighlightFrame = { label: "", blocks: [], entities: [] };
-  getAmbientHighlighterContext()?.highlighter?.followHighlights(() => {
-    if (shown !== pursued()) {
-      shown = pursued();
-      frame = targetHighlights(shown);
-    }
-    return frame;
-  }, signal);
 }
 
 /** Every invocation rebuilds its reader and exposure while the attempt retains breaks and finalized receipts. */
@@ -398,6 +392,7 @@ function mineRequest(
     collects: (itemName) => target.wanted.has(itemName),
     isSatisfied: () => gained() >= request.requested,
     observedInventoryGain: gained,
+    routeGuard: attempt.routeGuard,
     movements: live.movements,
     castSearchRadius: LOADED_SEARCH_RADIUS,
     // Exploring for a block is what walks a run across the map: never under max_distance.
@@ -416,21 +411,6 @@ function mineRequest(
 export function reportToolLoss(result: CollectBlockResult, loss: ToolTierLoss | null): CollectBlockResult {
   if (loss === null || loss.before.item === null) return result;
   return { ...result, collected: { ...result.collected, toolLost: { item: loss.before.item, class: loss.class, remaining: loss.remaining } } };
-}
-
-/** Blocks are work sites; live drops are entities whose bounds the viewer follows. */
-function targetHighlights(targets: readonly MineTarget[]): HighlightFrame {
-  const frame: HighlightFrame = { label: "", blocks: [], entities: [] };
-  for (const target of targets) {
-    if (target.kind === "drop") {
-      frame.entities.push({ entityId: target.entityId, colour: HIGHLIGHT_COLOURS.accepted });
-    } else if (target.kind !== "anticipated_drop" && target.kind !== "settling_drop") {
-      frame.blocks.push({ ...target.position, colour: HIGHLIGHT_COLOURS.candidate });
-    }
-  }
-  if (frame.entities.length > 0) frame.label = `Collecting: ${frame.entities.length} dropped item targets`;
-  else if (frame.blocks.length > 0) frame.label = `Mining: ${frame.blocks.length} work targets`;
-  return frame;
 }
 
 /** Whether a cell is within the request's `max_distance` of where the run started, horizontally; always when unbounded. */
@@ -472,6 +452,7 @@ function stopReason(bot: Bot, request: CollectBlockRequest, start: Vec3, result:
       if (request.maxDistance !== null) return outcomes.noTargetInRange(request.selector, request.maxDistance, nearestBeyondRange(bot, request, start));
       return outcomes.noLoadedTargets(request.selector);
     case "unreachable":
+      if (result.routingRefusal) return outcomes.routingRefused(request.selector, result.sealed![0]!.blocks, result.routingRefusal);
       return result.allSealed && result.sealed?.[0] ? outcomes.targetsSealed(request.selector, combineSeals(result.sealed), result.attempted ?? false, result.reason)
         : result.underWater ? outcomes.targetsUnderWater(request.selector, result.reason ?? "")
         : outcomes.targetsUnreachable(request.selector, result.reason ?? "no route was found");
@@ -494,6 +475,11 @@ function combineSeals(seals: NonNullable<MineResult["sealed"]>) {
   const boundaries = [...blocks.values()].sort((a, b) => a.name.localeCompare(b.name) || a.cause.localeCompare(b.cause));
   const tool = boundaries.filter((block) => block.cause === "unharvestable").sort((a, b) => b.count - a.count)[0];
   return { blocks: boundaries.map(({ count: _count, ...block }) => block), toolClass: tool?.toolClass ?? null, tools: tool?.tools ?? [] };
+}
+
+/** The receipt keeps the counts of a routing refusal; the walk is told in its words. */
+function routingReceipt({ unproductiveSearches, limit }: NonNullable<MineResult["routingRefusal"]>) {
+  return { unproductiveSearches, limit };
 }
 
 export function settle(
@@ -525,7 +511,8 @@ export function settle(
     z: cell.z,
     distanceFromStart: decimal(asVec3(cell).offset(0.5, 0.5, 0.5).distanceTo(start)),
   }));
-  const collected = { requested: request.requested, gained, gainedByItem, blocksBroken: brokenAt.length, brokenAt, lostDrops };
+  const collected = { requested: request.requested, gained, gainedByItem, blocksBroken: brokenAt.length, brokenAt, lostDrops,
+    ...(result.routingRefusal && { routingRefusal: routingReceipt(result.routingRefusal) }) };
   if (status === "succeeded") return { status, collected };
   return {
     status,

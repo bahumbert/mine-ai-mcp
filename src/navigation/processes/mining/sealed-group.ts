@@ -27,15 +27,19 @@ export interface Seal {
 const FACES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] as const;
 type RefusedFace = { readonly block: SealingBlock; count: number };
 
+/** A boundary no carried tool can harvest, with the tools the game data says would. */
+function unharvestableBlock(bot: Bot, name: string): SealingBlock {
+  return { name, cause: "unharvestable", toolClass: toolClassOf(bot, name), tools: harvestToolsOf(bot, name) };
+}
+
 /** Preserve policy causes; only the policy's missing-harvest-tool refusal carries tool advice. */
 function recordRefusal(bot: Bot, name: string, decision: Extract<PolicyDecision, { kind: "prohibited" }>, faces: Map<string, RefusedFace>): void {
-  const missingTool = decision.reason === "no carried tool can harvest this block";
+  const missingTool = decision.cause === "unharvestable";
   const cause = missingTool ? "unharvestable" : decision.reason;
   const key = `${name}\0${cause}`;
   const known = faces.get(key);
   if (known) { known.count += 1; return; }
-  faces.set(key, { count: 1, block: { name, cause,
-    toolClass: missingTool ? toolClassOf(bot, name) : null, tools: missingTool ? harvestToolsOf(bot, name) : [] } });
+  faces.set(key, { count: 1, block: missingTool ? unharvestableBlock(bot, name) : { name, cause, toolClass: null, tools: [] } });
 }
 
 /** Sort the distinct boundary refusals and select the most frequent missing-tool block. */
@@ -46,6 +50,16 @@ function sealOf(faces: ReadonlyMap<string, RefusedFace>): Seal {
     if (face.block.cause === "unharvestable" && (most === undefined || face.count > most.count)) most = face;
   }
   return { blocks: sorted.map((face) => ({ ...face.block, faceCount: face.count })), toolClass: most?.block.toolClass ?? null, tools: most?.block.tools ?? [] };
+}
+
+/** The seal of digs refused for want of a harvest tool, from cell counts by registry block identity. */
+export function unharvestableSeal(bot: Bot, cells: ReadonlyMap<number, number>): Seal {
+  const faces = new Map<string, RefusedFace>();
+  for (const [blockType, count] of cells) {
+    const name = bot.registry.blocks[blockType]!.name;
+    faces.set(name, { count, block: unharvestableBlock(bot, name) });
+  }
+  return sealOf(faces);
 }
 
 /** Cache the same answer for each discovered matching cell, including unknown or open groups. */

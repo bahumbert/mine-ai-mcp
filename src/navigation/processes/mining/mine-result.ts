@@ -4,6 +4,7 @@ import type { MineTargeting } from "./mine-targeting.js";
 import type { BlockPosition } from "../../world/world.js";
 import type { PassedOverNearest } from "./target-weighing.js";
 import type { Seal } from "./sealed-group.js";
+import type { RoutingRefusal } from "./mine-route-guard.js";
 
 export type MineResult = {
   readonly status: "satisfied" | "no_targets" | "unreachable" | "exhausted" | "stopped";
@@ -15,6 +16,8 @@ export type MineResult = {
   readonly attempted?: boolean;
   readonly passedOver?: number;
   readonly passedOverNearest?: PassedOverNearest | null;
+  /** Present only when the route guard gave the run up; `sealed` then holds what the counted searches could not harvest. */
+  readonly routingRefusal?: Omit<RoutingRefusal, "seal">;
 };
 
 function rejectionSummary(rejections: ReadonlyMap<string, number>): string {
@@ -53,6 +56,11 @@ export function settledMineResult(targeting: MineTargeting, status: MineResult["
     ...targeting.weighing.result(),
     ...(!satisfied && targeting.sealed.length > 0 && { sealed: targeting.sealed }),
   };
+}
+
+/** Settle a run the route guard gave up: its count and walk, and one seal of what the counted searches could not harvest. */
+export function routingRefusedResult(targeting: MineTargeting, { seal, ...routingRefusal }: RoutingRefusal): MineResult {
+  return { ...settledMineResult(targeting, "unreachable"), sealed: [seal], routingRefusal };
 }
 
 /** End an empty or failed scan without confusing rejected targets with an unexplored world. */
