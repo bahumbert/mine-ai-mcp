@@ -31,8 +31,7 @@ params:
 goal:
   kind: all
   timeout: 400
-  # Inherited from requested-fight-ranged-a3 (1878 still ticks at 20/10 tps); this scene's own span is measured
-  # before its bounds are set (P5) and recorded in the proof report T4 section.
-  stillTicks: 3760
+  # 2 x 1898 (10 tps max of 21 counted runs at 20 and 10 tps, after/recheck batches of combat-a3 T4s), rounded up to 20.
+  stillTicks: 3800
   goals:
     - { kind: completion, who: Actor }

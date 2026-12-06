@@ -98,7 +98,8 @@ export async function run(context: ScenarioContext) {
     await armHidePolicy(context, "Refused shaft cap (combat a3 T4s)");
     await summonShooter(context, p.shooter, tag);
     await waitServerTicksOrStall(context, p.observeTicks, () => skeletonRanged() || died);
-    assert.ok(!died && skeletonRanged(), "shooter bow not observed");
+    assert.ok(!died, "actor died before the shooter was observed");
+    assert.ok(skeletonRanged(), "shooter bow not observed");
     // The hide claims the body from the hurt, exposed contact; its shaft is the three cells below the body.
     await waitServerTicksOrStall(context, p.observeTicks, () => claimed() || died);
     assert.ok(!died, "actor died before the hide claimed the body");
