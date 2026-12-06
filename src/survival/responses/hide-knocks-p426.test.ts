@@ -5,6 +5,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createMovements, exactBlockGoal } from "../../navigation/index.js";
 import { engagingCombat, unexpectedEngage } from "../../test-support/combat.js";
+import { DEFAULT_COMBAT_POLICY } from "../policy/combat/contract.js";
 import { executeHostileResponse } from "../control/combat/respond.js";
 import { completeResponse, encounterReceipt } from "../control/combat/settlement.js";
 import { CombatPerception } from "../perception/combat/observations.js";
@@ -398,7 +399,11 @@ for (const rate of [20, 10]) for (const phase of ["centering", "shaft dig"] as c
     assert.equal(reflexes.driver.answered.snapshot().filter((entry) => entry.response === "hide").length, 0,
       "a cancel, a death or a finished shelter remembers no hide failure");
     assert.equal(f.footingClaim.owned(), false);
-    await f.clock.advance(100_000);
+    // Past the hide's wall bound (the policy's `recovery_timeout_ms`, armed by `abortAt` at `shelter-build.ts:144`, the same
+    // at 20 and 10 tps) plus one 50 ms slice; the reflex driver stays live through it. Measured with planted faults
+    // (plan 2026-12-06-survival-test-speed T3): leaving that timer uncleared turned no case red at this size or at the old
+    // 100 s, so the bound is a margin, not a size a fault needs; a footing claim left owned turned the same 44 cases red at both.
+    await f.clock.advance(DEFAULT_COMBAT_POLICY.recovery_timeout_ms + 50);
     assert.equal(reflexes.outcomes().length, 1, "one settlement");
     assert.equal(guarded, 1);
     assert.equal(f.bot.usingHeldItem, false);

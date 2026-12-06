@@ -20,6 +20,16 @@ import { projectedFooting } from "../../positioning/footing.js";
 import { knockbackFrom } from "../../../test-support/fake-bot/fake-bot-combat-rules.js";
 import { personalRespawnObservation } from "../../../actions/portal-entry/respawn-knowledge.js";
 import { caveReader } from "../../../world/cave.js";
+import { PHYSICS_TICK_WALL_MS } from "../../../utils/physics-ticks.js";
+/**
+ * How far the clock runs after the runtime closed (plan 2026-12-06-survival-test-speed T3, measured with planted faults
+ * at this size and at the old 120 s): a runtime left open, or its resources left undisposed, turns the same 58 cases red
+ * on the listener counts below, at any size; no decision or receipt came later within 120 s, and a timer the product left
+ * uncleared (the 30 s removal bound at `life-saving-placements.ts:291`) turned no case red. So no deadline is observed
+ * here, and the size is one margin over the longest wall poll a leaked loop repeats, in wall ms at 20 and 10 tps alike:
+ * the physics-tick wait bound (`PHYSICS_TICK_WALL_MS`, 1 s) and the status heartbeat (1 s, `bot-status.ts:46`).
+ */
+const LATE_ADVANCE_MS = PHYSICS_TICK_WALL_MS + 50;
 const HOME = new Vec3(0.5, -60, 0.5);
 const NORTH_POSE = new Vec3(0.3288763841, -60, -1.3000111648);
 // A2 gate red t00302-s295: at these recorded poses each lure showed the eye for 5-8 looks; the quarry stayed neutral.
@@ -269,7 +279,7 @@ for (const rate of [20, 10]) for (const { stage, exit } of cases) {
       await h.clock.settle(hunt.runtime.close(), 120_000);
     }
     const events = hunt.decisions.length + hunt.receipts.length;
-    await h.clock.advance(120_000);
+    await h.clock.advance(LATE_ADVANCE_MS);
     assert.equal(hunt.decisions.length + hunt.receipts.length, events, "no late effect beyond old deadlines");
     for (const { emitter, delta } of added) for (const event of emitter.eventNames()) assert.equal(delta(String(event)), 0, String(event));
   });
