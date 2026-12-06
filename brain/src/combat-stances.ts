@@ -120,7 +120,7 @@ function phraseOf(field: string, value: StanceValue): string | null {
       return typeof value === "number" ? `heals to ${String(value)} before fighting again` : null;
     case "hide":
       if (value === "never") return "never hides";
-      if (value === "when_recovery_possible") return "hides to heal when it can";
+      if (value === "when_recovery_possible") return "hides to heal when it can, and from a shooter when it cannot heal";
       if (value === "when_exposed") return "hides as soon as it is exposed";
       return `hide ${String(value)}`;
     case "prefer_ranged":

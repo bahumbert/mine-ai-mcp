@@ -6,7 +6,7 @@ export const combatPolicySchema = z.strictObject({
   hide: z
     .enum(["never", "when_recovery_possible", "when_exposed"])
     .describe(
-      "Permission for automatic enclosure. when_exposed also permits emergency cover without healing prerequisites; ordinary shelter triggers still apply.",
+      "Permission for automatic enclosure. when_recovery_possible also permits cover from a shooter when the bot cannot heal; when_exposed also permits emergency cover without healing prerequisites; ordinary shelter triggers still apply.",
     ),
   recover: z
     .enum(["never", "when_possible"])

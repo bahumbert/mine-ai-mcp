@@ -113,7 +113,7 @@ test("findStance matches exactly, then by normalised name", () => {
 test("describeStance phrases each field as the spec says", () => {
   assert.equal(
     describeStance(stance("balanced")),
-    "goes after hostile mobs near it, pursues only at health 12 or more, takes cover or runs below health 8, heals to 18 before fighting again, hides to heal when it can, fights up close",
+    "goes after hostile mobs near it, pursues only at health 12 or more, takes cover or runs below health 8, heals to 18 before fighting again, hides to heal when it can, and from a shooter when it cannot heal, fights up close",
   );
   const runner = describeStance(stance("defend_and_run"));
   assert.ok(
