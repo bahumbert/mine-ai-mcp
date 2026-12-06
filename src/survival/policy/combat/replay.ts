@@ -54,6 +54,9 @@ const inputs = z.object({
   reachHeldFights: z.array(z.number()).default([]),
   a2DecisionVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
   a3DecisionVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+  // P4-26: no default, so an old capture keeps the pre-P4-26 order; absent eligibility is false.
+  p426DecisionVersion: z.literal(1).optional(),
+  protectiveHideAllowed: z.boolean().optional(),
   answered: z.array(z.string()),
   contacts: z.array(
     threat.extend({

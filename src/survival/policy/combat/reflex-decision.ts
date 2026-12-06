@@ -85,6 +85,8 @@ export function describeDirectiveReason(reason: EvadeReason | HideReason | "inco
       return "withdraw: no permitted attack, or defend_only engagement out of reach";
     case "cornered":
       return "cornered: withdrawal already answered";
+    case "cover":
+      return "cover: no recovery source, closing in against a shooter";
     case "incoming_fireball":
       return "incoming fireball";
   }

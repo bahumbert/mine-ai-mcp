@@ -8,6 +8,14 @@ export function permitsHide(policy: Readonly<CombatPolicy>, recoveryAvailable: b
   );
 }
 
+/**
+ * A hide that protects instead of healing (reason `cover`, a bot with no recovery source): `never` forbids it,
+ * the two others permit it, whatever food is carried and whatever `recover` says (owner O1(a), P4-26).
+ */
+export function permitsProtectiveHide(policy: Readonly<CombatPolicy>): boolean {
+  return policy.hide === "when_exposed" || policy.hide === "when_recovery_possible";
+}
+
 /** Keep weapon eligibility identical in ordinary, prepared, and retreat combat. */
 export function permittedCombatItems<Item extends { name: string }>(
   index: FamilyIndex,

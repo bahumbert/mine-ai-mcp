@@ -19,7 +19,7 @@ import {
 import { DEFAULT_COMBAT_POLICY, type CombatPolicy } from "../../policy/combat/contract.js";
 import { DEFAULT_FOOD_POLICY } from "../../policy/contract.js";
 import { decideCombatResponse, type CombatContact, type CombatDecisionFacts } from "../../policy/combat/decision.js";
-import { permitsHide } from "../../policy/combat/permissions.js";
+import { permitsHide, permitsProtectiveHide } from "../../policy/combat/permissions.js";
 import type { HostileDirective, HostileThreat } from "../../policy/combat/response.js";
 import { carriesCombatWeapon, carriesRangedWeapon, isShield, MELEE_RANGE, readCombatItems } from "../../weapons/equipment.js";
 import { contextPolicy, type HostileContext } from "./context.js";
@@ -134,6 +134,7 @@ export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CON
     burning: isBurning(bot),
     // A shelter needs ground: in a liquid the decision picks fight or evade (CMB-01).
     hideAllowed: permitsHide(policy, canRecover) && !isInWater(bot) && !isInLava(bot),
+    protectiveHideAllowed: permitsProtectiveHide(policy) && !isInWater(bot) && !isInLava(bot),
     recoveryAvailable: canRecover,
     weapon: carriesCombatWeapon(bot),
     rangedWeapon: carriesRangedWeapon(bot),
@@ -151,6 +152,7 @@ export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CON
     ...observeAnsweredFights(bot, context, contacts),
     a2DecisionVersion: 1,
     a3DecisionVersion: 1,
+    p426DecisionVersion: 1,
     answered,
   };
 }

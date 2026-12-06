@@ -56,6 +56,13 @@ export interface CombatDecisionFacts {
   readonly a2DecisionVersion?: 1 | 2 | 3;
   /** 1 admits unrelated ranged safety during requested combat; 2 also versions spent-flight selection. */
   readonly a3DecisionVersion?: 1 | 2;
+  /**
+   * P4-26 part 2: 1 selects the no-recovery ordering of `noRecoveryHide` (cover from a shooter). Absent in older
+   * captures, which keep the preserved order; no default upgrades them.
+   */
+  readonly p426DecisionVersion?: 1;
+  /** `permitsProtectiveHide(policy)` and not in water or lava; absent means false inside version 1. */
+  readonly protectiveHideAllowed?: boolean;
   readonly answered: ReadonlySet<string>;
 }
 
@@ -253,6 +260,29 @@ function chooseAutomaticTarget(facts: CombatDecisionFacts, candidates: readonly 
     compareTargets(a.utility, b.utility) || a.id - b.id)[0];
 }
 
+/** Explosive contact the bot cannot answer: a bare hand, or several explosives with no permitted ranged weapon. */
+function explosiveEscape(facts: CombatDecisionFacts): boolean {
+  const { assessment, policy } = facts;
+  const explosives = assessment.contacts.filter((threat) => threat.explosion !== null);
+  return explosives.some((threat) => threat.inContact) &&
+    (assessment.weapon.damage <= bareHand(assessment.source.version).attackDamage ||
+      (explosives.length > 1 && (!policy.bow || !facts.rangedWeapon)));
+}
+
+/**
+ * P4-26 D3, a bot with no recovery source (spike 2026-12-06: D3 passed, D4 did not): with a shooter and no contact in
+ * reach it closes in on cover, whatever healing guards say (an answered recovery is no protective guard). Null for
+ * everything else, so the preserved order decides exactly as before P4-26: cover not permitted or already answered
+ * withdraws as that order does, and a melee contact (a contact in reach, no shooter) is the rejected D4 class.
+ */
+function noRecoveryHide(facts: CombatDecisionFacts, threats: readonly HostileThreat[]): HostileDirective | null {
+  if (facts.p426DecisionVersion !== 1 || facts.recoveryAvailable) return null;
+  const shooterOnly = facts.contacts.some((contact) => contact.ranged) && !facts.contacts.some((contact) => contact.inReach);
+  return shooterOnly && facts.protectiveHideAllowed === true && !facts.answered.has("hide")
+    ? { kind: "hide", threats, reason: "cover" }
+    : null;
+}
+
 /** Automatic engagement weighs melee advantage; explicit pursuit and contact defence bypass it. */
 function decideAutomaticCombat(facts: CombatDecisionFacts, purpose: Extract<CombatPurpose, { kind: "automatic" }>, threats: readonly HostileThreat[]): HostileDirective {
   const { policy, contacts, health, answered, assessment } = facts;
@@ -260,8 +290,12 @@ function decideAutomaticCombat(facts: CombatDecisionFacts, purpose: Extract<Comb
   const hideAvailable = facts.hideAllowed && !answered.has("hide");
   const hurtBadly = health < policy.critical_health;
   if (!(hurtBadly ? threats.length > 0 : contacts.some((threat) => threat.inContact))) return { kind: "none" };
-  if (hurtBadly)
+  if (hurtBadly) {
+    // Before the healing hide and outside its guards; an explosive escape never takes cover (the old order decides).
+    const cover = explosiveEscape(facts) ? null : noRecoveryHide(facts, threats);
+    if (cover) return cover;
     return hideAvailable && !answered.has("recovery") ? { kind: "hide", threats, reason: "hurt" } : evade("hurt");
+  }
   if (!policy.melee && !policy.bow) return evade("withdraw");
   // A hunted species is the request's objective. Health rules above still
   // withdraw from it; nothing below does, because the hunt owns giving up on
@@ -275,16 +309,16 @@ function decideAutomaticCombat(facts: CombatDecisionFacts, purpose: Extract<Comb
   );
   const target = chooseAutomaticTarget(facts, candidates, quarry);
   if (!target) return candidates.some((threat) => !hunted(threat)) ? evade("unreachable") : { kind: "none" };
+  // Cover for a bot with no recovery source: hurt, or the old cornered-hide candidate. Quarry, attack authorization
+  // and the explosive escape keep their decisions; with no cover the preserved order below decides.
+  const cover = !hunted(target) && target.relationship.defend && !explosiveEscape(facts) &&
+    (health < policy.engage_min_health || (answered.has("evade") && hideAvailable))
+    ? noRecoveryHide(facts, threats) : null;
+  if (cover) return cover;
   if (answered.has("evade") && hideAvailable && !answered.has("recovery") && !hunted(target))
     return { kind: "hide", threats, reason: "cornered" };
   if (!target.relationship.defend && !hunted(target)) return evade("observed_aggression");
-  const explosives = assessment.contacts.filter((threat) => threat.explosion !== null);
-  if (
-    explosives.some((threat) => threat.inContact) &&
-    (assessment.weapon.damage <= bareHand(assessment.source.version).attackDamage ||
-      (explosives.length > 1 && (!policy.bow || !facts.rangedWeapon)))
-  )
-    return evade("explosive");
+  if (explosiveEscape(facts)) return evade("explosive");
   const needsRangedRecovery =
     (facts.burning || !policy.shield || !facts.shield) && contacts.every((threat) => threat.ranged && !threat.inReach);
   const endermanInContact = contacts.some((threat) => threat.name === "enderman" && threat.inContact);

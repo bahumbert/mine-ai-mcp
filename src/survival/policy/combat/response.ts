@@ -8,7 +8,7 @@ export interface HostileThreat {
 
 export type EvadeReason = "hurt" | "explosive" | "outmatched" | "unreachable" | "observed_aggression" | "withdraw";
 
-export type HideReason = "hurt" | "cornered";
+export type HideReason = "hurt" | "cornered" | "cover";
 
 export type HostileDirective =
   | { readonly kind: "none" }
