@@ -26,7 +26,8 @@ params:
 goal:
   kind: all
   timeout: 180
-  # Goal stillness at20/10tps:1878/1871 ticks; 2 x1878 rounded up to20 ticks (cb3-t2 no-scaffold-gate runs).
+  # Goal stillness at 20/10 tps: 1878/1871 ticks; 2 x 1878 rounded up to 20 ticks (cb3-t2 no-scaffold-gate runs).
+  # 3760 still ticks exceed the 180 game-second timeout (3600 ticks), so the still guard cannot fire before the goal timeout.
   stillTicks: 3760
   goals:
     - { kind: completion, who: Actor }

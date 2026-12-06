@@ -134,6 +134,7 @@ export const MAX_STEP_FAILURES = 2;
 export const MAX_REFUSALS = 3;
 /** How far it must have moved since a step last failed for the step to be allowed again. */
 export const MOVED_BLOCKS = 8;
+/** Steps of the current objective shown to the work tier: the latest ones are what it needs. */
 export const PROMPT_STEPS = 10;
 
 /** A step that failed lately, for any objective (its key from `stepKey`); its second failure refuses it. */
