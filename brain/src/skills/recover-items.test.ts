@@ -4,6 +4,7 @@ import { getEventListeners } from "node:events";
 import test from "node:test";
 import { pickUpItemsResultSchema } from "#src/actions/pick-up-items/contract.js";
 import { createFakeClock } from "#src/test-support/fake-bot/fake-clock.js";
+import { cut } from "../prompt-budget.ts";
 import { runStep } from "../skills.ts";
 import { stepSchema } from "../actions.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -30,11 +31,10 @@ test("recover_items makes one death-recovery call and preserves success counts o
     if (receipt.status === "partial") runtime.failNext.pick_up_items = { status: "partial", error: receipt.error, result: receipt };
     else runtime.succeedNext.pick_up_items = { result: receipt };
     const result = await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime));
-    assert.deepEqual(result, { status: partial ? "failed" : "done", detail: [
-      "- Matching entities observed: 2", `- Confirmed pickups: ${partial ? 1 : 2}`,
-      `- Inventory gains: ${partial ? "dirt +3" : "dirt +3, iron_ingot +2"}`, "- Empty inventory slots: 34",
-      ...(partial ? ["\n**Observed stop:** [PICKUP_INCOMPLETE] Some observed items were not confirmed in inventory."] : []),
-    ].join("\n") });
+    const detail = partial
+      ? "[PICKUP_INCOMPLETE] Some observed items were not confirmed in inventory.; gained dirt +3; observed 2, collected 1"
+      : "recovered dirt +3, iron_ingot +2; observed 2, collected 2";
+    assert.deepEqual(result, { status: partial ? "failed" : "done", detail });
     assert.deepEqual(runtime.submitted, [{ tool: "pick_up_items", input: { recover_death_items: true } }]);
   }
 });
@@ -50,6 +50,43 @@ test("recover_items keeps runtime failures and does not invent gains when pickup
     runtime.failNext.pick_up_items = { error };
     assert.deepEqual(await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime)), { status: "failed", detail: error });
   }
+});
+
+/** A failed receipt the runtime attaches to every failure (pick-up-items.ts:231-234,283-286): counts and gains, no items. */
+function failedReceipt(error: string) {
+  return pickUpItemsResultSchema.parse({
+    status: "failed", error,
+    pickup: { item: null, center: { x: 10, y: 64, z: 20 }, radius: 16, observed: 0, collected: 0, gainedByItem: {}, emptySlots: 36,
+      sightings: [], recovery: { dimension: "overworld", position: { x: 10, y: 64, z: 20 }, observedAt: "2026-12-05T00:00:00.000Z", cause: null, wallAgeMs: 1_000 } },
+  });
+}
+
+test("recover_items failure detail is one line that starts with the error, so a 160-character cut keeps its reason", async () => {
+  const cases = [
+    "[DEATH_ITEMS_NOT_SEEN] No dropped item is seen after arriving at the death site; dropped items vanish 5 game minutes after a death.",
+    "[RECOVERY_SITE_UNREACHABLE] No route to the death site: water lies between, and the route stops at the shore.",
+  ];
+  for (const error of cases) {
+    const runtime = new FakeRuntime();
+    runtime.failNext.pick_up_items = { error, result: failedReceipt(error) };
+    const result = await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime));
+    assert.equal(result.status, "failed");
+    assert.ok(result.detail !== undefined && !result.detail.includes("\n"), `one line: ${JSON.stringify(result.detail)}`);
+    assert.ok(result.detail?.startsWith(error.slice(0, error.indexOf("]") + 1)), "starts with the error code");
+    assert.ok(result.detail?.endsWith("; gained none; observed 0, collected 0"), `empty gains: ${JSON.stringify(result.detail)}`);
+    const kept = cut(result.detail ?? "", 160);
+    assert.ok(kept.includes(error.includes("game minutes") ? "game minutes" : "water lies between"), `reason kept in cut: ${JSON.stringify(kept)}`);
+  }
+});
+
+test("recover_items success with no gains says nothing was recovered, and an unparsed success keeps the old text", async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.pick_up_items = { result: pickUpItemsResultSchema.parse({ status: "succeeded",
+    pickup: { item: null, center: { x: 10, y: 64, z: 20 }, radius: 16, observed: 0, collected: 0, gainedByItem: {}, emptySlots: 36, sightings: [], recovery: null } }) };
+  assert.deepEqual(await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime)), { status: "done", detail: "recovered nothing; observed 0, collected 0" });
+  const unparsed = new FakeRuntime();
+  unparsed.succeedNext.pick_up_items = { result: {} };
+  assert.deepEqual(await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(unparsed)), { status: "done", detail: "recovery completed; pickup counts were not reported" });
 });
 
 test("recover_items aborted during its pending call cancels it and releases the body for the next step", async () => {

@@ -2,8 +2,7 @@
 import { collectBlockResultSchema, sameNeedClause } from "#src/actions/collect-block/contract.js";
 import { equipResultSchema } from "#src/actions/equip/contract.js";
 import { sleepResultSchema } from "#src/actions/sleep/contract.js";
-import { pickUpItemsResultSchema } from "#src/actions/pick-up-items/contract.js";
-import { formatPickUpItemsResult } from "#src/actions/pick-up-items/pick-up-items.js";
+import { pickUpItemsResultSchema, type PickUpItemsResult } from "#src/actions/pick-up-items/contract.js";
 import type { Step } from "../actions.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { FETCH_RANGE, notNear } from "../gathering/fetch-farther.ts";
@@ -53,14 +52,24 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
   return await once(context, "navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE }, why, `reached ${step.x} ${step.y} ${step.z}`, (result) => lostTools(result).map(lostToolDetail));
 }
 
-/** Recover at the runtime's retained death site, preserving confirmed gains and the observed stop together. */
+/**
+ * Recover at the runtime's retained death site. The detail is one line the model's prompt can cut: a failure starts with its
+ * error code and reason, then the gains and the counts (a cut keeps the start, prompt-parts.ts).
+ */
 export async function recoverItems(context: SkillContext, why: string): Promise<SkillResult> {
   const outcome = await context.body.act("pick_up_items", { recover_death_items: true }, why, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
   const result = pickUpItemsResultSchema.safeParse(outcome.result);
-  if (outcome.status === "succeeded") return { status: "done", detail: result.success ? formatPickUpItemsResult(result.data) : "recovery completed; pickup counts were not reported" };
+  if (outcome.status === "succeeded") return { status: "done", detail: result.success ? recoveryLine(result.data.pickup, "recovered") : "recovery completed; pickup counts were not reported" };
   const error = outcome.error ?? `pick_up_items ${outcome.status}`;
-  return { status: "failed", detail: result.success ? formatPickUpItemsResult({ ...result.data, status: "failed", error }) : error };
+  return { status: "failed", detail: result.success ? `${error}; ${recoveryLine(result.data.pickup, "gained")}` : error };
+}
+
+/** `gained` or `recovered` the confirmed items (`nothing` or `none` when none), then the observed and collected counts. */
+function recoveryLine(pickup: PickUpItemsResult["pickup"], verb: "recovered" | "gained"): string {
+  const gains = Object.entries(pickup.gainedByItem).map(([item, count]) => `${item} +${count}`).join(", ");
+  const empty = verb === "recovered" ? "nothing" : "none";
+  return `${verb} ${gains || empty}; observed ${pickup.observed}, collected ${pickup.collected}`;
 }
 
 export async function collectBlock(context: SkillContext, step: Extract<Step, { skill: "collect_block" }>, why: string): Promise<SkillResult> {
