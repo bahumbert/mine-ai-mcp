@@ -6,7 +6,7 @@
  * Arrival callbacks may call this while their navigation run is paused.
  */
 import { type MovementPolicy } from "../movements/policy.js";
-import { type BlockPosition, type Position3, type WorldView, blockLabel, loadedObservation } from "../world/world.js";
+import { type BlockPosition, type WorldView, blockLabel, loadedObservation } from "../world/world.js";
 import { waterMiningStance } from "../world/water.js";
 import type { EffectFailureCause, NavigationBot } from "../bot.js";
 import { prepareExcavation } from "../movements/excavation.js";
@@ -15,8 +15,6 @@ export interface BreakBlockInPlaceOptions {
   readonly movements: MovementPolicy;
   readonly position: BlockPosition;
   readonly retainSupport?: boolean;
-  /** Synchronously refuse the selected aim immediately before a physical swing. */
-  readonly admitDig?: (aim: Position3 | null) => string | null;
   readonly signal?: AbortSignal;
   /** Observe the tool of a committed dig immediately before its physical effect starts. */
   readonly onToolSelected?: (itemType: number | null) => void;
@@ -112,7 +110,6 @@ export async function breakBlockInPlace(
           toolType: dig.toolType,
           brings: dig.brings,
           ...(options.retainSupport !== undefined && { retainSupport: options.retainSupport }),
-          ...(options.admitDig !== undefined && { admitDig: options.admitDig }),
         },
         { runId: "in-place", planId: "in-place", stepId: `break:${blockLabel(dig.position)}`, attempt: 0 },
         controller.signal,

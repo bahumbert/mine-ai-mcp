@@ -9,26 +9,6 @@ import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/inde
 import { MineflayerBot, mineflayerBotSurface } from "../mineflayer/bot.js";
 import { MineflayerWorldView } from "../mineflayer/world.js";
 
-test("in-place caller admission is forwarded only when supplied", async () => {
-  const world = flatWorld();
-  const position = { x: 1, y: 64, z: 0 };
-  const bot = new FakeNavigationBot();
-  bot.current = { ...bot.current, position: { x: 0.5, y: 64, z: 0.5 } };
-  const admitDig = () => "Choose another stance.";
-  for (const supplied of [false, true]) {
-    world.load(position, { stateId: 1 });
-    bot.startEffect = operation => {
-      assert.equal(operation.kind, "break");
-      assert.equal("admitDig" in operation, supplied);
-      if ("admitDig" in operation) assert.equal(operation.admitDig, admitDig);
-      world.load(position, { stateId: 0 });
-      return { issued: true, cancel() {}, completion: Promise.resolve({ kind: "accepted" }) };
-    };
-    const options = { position, movements: createMovementPolicy(), ...(supplied && { admitDig }) };
-    assert.deepEqual(await breakBlockInPlace({ world, bot }, options), { status: "broken" });
-  }
-});
-
 test("in-place support refusal keeps its cause and support flag on every column dig; the next bank break succeeds", async () => {
   const world = flatWorld();
   const position = { x: 1, y: 63, z: 0 };

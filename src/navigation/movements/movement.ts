@@ -92,8 +92,6 @@ export type PlannedOperation =
       readonly toolType: number | null;
       /** Refuse removal of the body's sole support, including a centred downward dig. */
       readonly retainSupport?: boolean;
-      /** Synchronous caller admission of the actual aim; null represents a vertical rotation. */
-      readonly admitDig?: (aim: Position3 | null) => string | null;
       /**
        * Falling blocks this break brings down into its cell, lowest first. The
        * effect waits for each to land and breaks it again where it stands, so

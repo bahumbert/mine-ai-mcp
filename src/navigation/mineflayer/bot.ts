@@ -589,9 +589,8 @@ export class MineflayerBot implements NavigationBot {
     return liveBlockReader({ blockAt: (cell) => this.bot.blockAt(cell) as MineflayerBlock | null });
   }
   /** Aim from the prepared stance, centring only when no target face is visible. */
-  async #aimBreak(position: BlockPosition, aim: BreakAim, signal: AbortSignal, capture?: (point: Position3 | null) => void): Promise<EffectFailure | null> {
+  async #aimBreak(position: BlockPosition, aim: BreakAim, signal: AbortSignal): Promise<EffectFailure | null> {
     if ((aim.belowFeet || aim.aboveHead) && await this.#aimVertical(aim.belowFeet ? -Math.PI / 2 : Math.PI / 2, aim.yaw)) {
-      capture?.(null);
       return null;
     }
     let visible = this.bot.visibleDigAim(position);
@@ -606,9 +605,7 @@ export class MineflayerBot implements NavigationBot {
         observation: `No face of the block at ${blockLabel(position)} is in view from ${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}.`,
       };
     }
-    const point = new Vec3(visible.x, visible.y, visible.z);
-    capture?.(point);
-    await this.bot.lookAt(point, true);
+    await this.bot.lookAt(new Vec3(visible.x, visible.y, visible.z), true);
     return null;
   }
   /** Admit each physical swing only after aiming, using the body and world as they are now. */
@@ -626,14 +623,11 @@ export class MineflayerBot implements NavigationBot {
       const remaining = breakFallHazard(this.bot, operation, this.#liveBlocks());
       if (remaining) return remaining;
     }
-    let selectedAim: Position3 | null = null;
-    const failed = await this.#aimBreak(operation.position, aim, signal, point => { selectedAim = point; });
+    const failed = await this.#aimBreak(operation.position, aim, signal);
     signal.throwIfAborted();
     if (failed) return failed;
     const refused = breakSupportFailure(this.bot, operation, this.#liveBlocks()) ?? breakFallHazard(this.bot, operation, this.#liveBlocks());
     if (refused) return refused;
-    const admission = operation.admitDig?.(selectedAim);
-    if (admission != null) return { kind: "failed", cause: "stance", observation: admission };
     markIssued();
     await this.bot.dig(target, "ignore");
     return null;
