@@ -1,5 +1,5 @@
 // Qualify recorded combat trials for the in-reach comparison arms.
-import { objectOf } from "./hurt-no-food-judge.ts";
+import { objectOf } from "./receipt-trials.ts";
 
 /** Count only the first claim paired by the driver's responseProof with its outcome snapshot. */
 export function qualifyReachArm(detail: unknown, reach: "ranged" | "mixed", hidePolicy: "when_exposed" | "never"): string {

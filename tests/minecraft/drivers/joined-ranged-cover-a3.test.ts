@@ -10,6 +10,8 @@ import { scenarioTestContext } from "../scenario-test-context.ts";
 import type { SurvivalReceipt } from "../../../src/survival/evidence/contract.ts";
 import type { ScenarioCall } from "../scenario.ts";
 import { run } from "./joined-ranged-cover-a3.ts";
+import { shelterFeet } from "../../../src/survival/responses/shelter-cells.ts";
+import { protectionShell } from "../../../src/survival/positioning/combat/planner.ts";
 
 const SCENE = "tests/minecraft/scenarios/combat/joined-ranged-cover-a3.yaml";
 const ZOMBIE_CLAIM = { source: "hostile_reflex", kind: "claim" } as unknown as SurvivalReceipt;
@@ -21,7 +23,7 @@ type Shape = "pass" | "no_observer" | "no_claim" | "died_before_claim" | "stall_
   | "held_never_settles" | "held_succeeded" | "held_failed" | "held_without_error" | "held_hide_before_evade"
   | "held_end_before_hide" | "held_missing_evade" | "held_missing_response" | "held_missing_end"
   | "died_after_clearance" | "stall_at_clearance"
-  | "clearance_unconfirmed" | "next_failed" | "next_not_arrived";
+  | "clearance_unconfirmed" | "next_failed" | "next_not_arrived" | "shell_not_on_server" | "stall_at_shell" | "died_before_shell";
 const FAILURES: Record<Exclude<Shape, "pass">, RegExp> = {
   no_observer: /survival receipt observer missing/u,
   no_claim: /no hostile claim within 600 ticks/u,
@@ -52,6 +54,9 @@ const FAILURES: Record<Exclude<Shape, "pass">, RegExp> = {
   clearance_unconfirmed: /threat clearance not confirmed/u,
   next_failed: /next navigation failed/u,
   next_not_arrived: /next navigation did not arrive alive/u,
+  shell_not_on_server: /hide shell not closed on server/u,
+  stall_at_shell: /server clock stalled/u,
+  died_before_shell: /actor died before the hide's shell closed/u,
 };
 const FAILURE_SHAPES = Object.keys(FAILURES) as (keyof typeof FAILURES)[];
 /** The server's answer to each driver query that a shape makes false; every other query is answered true. */
@@ -59,6 +64,8 @@ const FALSE_QUERY: Partial<Record<Shape, string>> = {
   zombie_unconfirmed: "if entity @e[type=minecraft:zombie,",
   shooter_unconfirmed: "if entity @e[type=minecraft:skeleton,",
   clearance_unconfirmed: "unless entity @e[tag=a3j_",
+  // The server holds no block where the client sees the hide's shell: the shell query reads 0.
+  shell_not_on_server: "if entity @s unless block",
 };
 /** The held navigate's receipts as the measured run (`<work dir>/run-data-red-jrc/proto3-20/runs/*\/client.log`, the 2026-12-06 prototype 3 run) wrote them, in that order. */
 const HELD_RECEIPTS = {
@@ -107,14 +114,29 @@ function hideClaimOf(shape: Shape): SurvivalReceipt {
 
 /** The clock the bot dies after the outcome in `died_waiting_hide`: later than the driver's first look at the outcome, before its hide wait ends. */
 const DEATH_AFTER_OUTCOME_MS = 1_000;
+/** The clock the bot dies after the hide's claim in `died_before_shell`: after the driver has its claim, before the shell wait ends. */
+const DEATH_AFTER_CLAIM_MS = 1_000;
 
-/** The evade's outcome, then the hide's claim a server tick later; the shape decides what the server does instead. */
+/** The hide's shell round the body, as the client sees it: the fake world holds every cell of it at the claim. A stand-in, not a measurement:
+ * the real hide builds its shell over ticks, and no case here checks that timing. */
+function closeShell(h: Harness): void {
+  const feet = shelterFeet(h.bot);
+  for (const cell of protectionShell(feet, [feet])) h.world.setCell(cell, "stone");
+}
+
+/** The evade's outcome, then the hide's claim a server tick later with its shell closed; the shape decides what the server does instead. */
 function evadeOutcome(h: Harness, shape: Shape, hooks: Hooks): void {
   hooks.emit(outcomeOf(shape));
   if (shape === "stall_at_hide") h.server.stop();
   // A server tick would reach the driver's first look at the outcome; a timer a second on lands in the hide wait.
   else if (shape === "died_waiting_hide") setTimeout(() => h.bot.emit("death"), DEATH_AFTER_OUTCOME_MS);
-  else if (shape !== "no_hide_claim") h.server.answer(() => hooks.emit(hideClaimOf(shape)));
+  else if (shape !== "no_hide_claim") h.server.answer(() => {
+    hooks.emit(hideClaimOf(shape));
+    // The shell's wait: the server stops before the shell closes, or the bot dies while it is still open.
+    if (shape === "stall_at_shell") h.server.stop();
+    else if (shape === "died_before_shell") setTimeout(() => h.bot.emit("death"), DEATH_AFTER_CLAIM_MS);
+    else closeShell(h);
+  });
 }
 
 /** The server's answer to one of the driver's summons and kills: each shape breaks the step its message names. */

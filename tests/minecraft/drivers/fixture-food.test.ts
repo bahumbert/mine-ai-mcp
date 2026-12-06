@@ -7,7 +7,8 @@ import { loadScenario, scenarioDefinitionSchema } from "mine-labs";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
 import { arenaFrame } from "../arena/frame.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
-import { drainFood, run } from "./hurt-no-food.ts";
+import { run } from "./hurt-no-food.ts";
+import { drainFood } from "./fixture-food.ts";
 import { trialParams } from "./hurt-no-food-judge.ts";
 
 // Stopgap until the fake runs status effects: the chat stand-in plays `effect give ... hunger infinite 255` as the real
@@ -57,7 +58,7 @@ for (const rate of [20, 10]) {
 
   test(`each failed exit of a drain at ${rate} tps releases hunger once and leaves nothing`, async () => {
     for (const [end, expected] of [["abort", /trial cancelled/], ["stalled", /server clock stalled/],
-      ["ignores", /P4-26 hunger did not drain to 4/], ["keeps", /hunger release unconfirmed/], ["throws", /chat closed/]] as const) {
+      ["ignores", /hunger did not drain to 4/], ["keeps", /hunger release unconfirmed/], ["throws", /chat closed/]] as const) {
       const h = hungerServer(rate, 20, end === "ignores" || end === "keeps" ? end : "answers");
       using _timers = h.clock.install();
       const abort = new AbortController();

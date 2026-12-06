@@ -6,6 +6,7 @@ import { arenaPoint } from "../arena/params.ts";
 import type { SurvivalReceipt } from "../../../src/survival/evidence/contract.ts";
 import type { ActionRunnerStatus } from "../../../src/session/action-runner.ts";
 import type { FootingRecoverySnapshot } from "../../../src/survival/responses/footing.ts";
+import { objectOf, trialOutcome } from "./receipt-trials.ts";
 export interface TraceSample { readonly ordinal: number; readonly worldAge: number; readonly monotonicMs: number;
   readonly requestId: number | null; readonly session: ActionRunnerStatus; readonly footing: FootingRecoverySnapshot | null;
   readonly phase: "center" | "shaft_dig" | null }
@@ -44,13 +45,6 @@ export function trialStatus(mode: TrialParams["mode"], proof: string, horizon: {
   return { status: "failed", proof: "red", cause: `next action did not arrive: ${JSON.stringify(successor)}` };
 }
 export interface TrialEvent { readonly ordinal: number; readonly worldAge: number; readonly receipt: SurvivalReceipt; readonly position?: { readonly x: number; readonly y: number; readonly z: number } }
-/** Admission failures and physical completions have different evidence envelopes. */
-export function trialOutcome(receipt: SurvivalReceipt): Record<string, unknown> {
-  const evidence = objectOf(receipt.evidence);
-  return evidence.outcome ? objectOf(evidence.outcome) : { response: evidence.response, outcome: evidence.kind, error: evidence.why };
-}
-/** Unknown data is missing evidence, never a fabricated successful response. */
-export function objectOf(value: unknown): Record<string, unknown> { return z.record(z.string(), z.unknown()).catch({}).parse(value); }
 /** Evade's existing 300-tick bound includes its final tick. */
 export function responseEnded(o: Record<string, unknown>): boolean {
   return o.response === "hide" ? ["hidden", "capability_limit"].includes(String(o.outcome))

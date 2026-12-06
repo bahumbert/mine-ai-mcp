@@ -8,10 +8,10 @@ import { arenaPoint } from "../arena/params.ts";
 import type { SurvivalReceipt } from "../../../src/survival/evidence/contract.ts";
 import type { ScenarioCall, ScenarioContext } from "../scenario.ts";
 import { acknowledgedCommand, waitServerTicksOrStall } from "./server-commands.ts";
-import { objectOf, trialOutcome } from "./hurt-no-food-judge.ts";
-import { drainFood } from "./hurt-no-food.ts";
-import { enclosedInPlace, shelterFeet } from "../../../src/survival/responses/shelter-cells.ts";
-import { protectionShell } from "../../../src/survival/positioning/combat/planner.ts";
+import { objectOf, trialOutcome } from "./receipt-trials.ts";
+import { drainFood } from "./fixture-food.ts";
+import { enclosedInPlace } from "../../../src/survival/responses/shelter-cells.ts";
+import { shellHoldsOnServer } from "./shell-witness.ts";
 
 /** Longer than the longest observed run of either arm (both flights, the wait and the cover), cleared when the chain ends. */
 const EFFECT_SECONDS = 600;
@@ -124,13 +124,6 @@ function decisionAfter(events: readonly Event[], event: Event | undefined): { re
     receipt.kind === "decision" && objectOf(objectOf(receipt.evidence).decision).kind !== undefined);
   const decision = next ? objectOf(objectOf(next.receipt.evidence).decision) : undefined;
   return decision && { kind: decision.kind, response: decision.response };
-}
-
-/** The shell round the body, confirmed by the server: every cell of it holds a block (the client's own view is no witness). */
-async function shellHoldsOnServer(context: ScenarioContext): Promise<boolean> {
-  const feet = shelterFeet(context.bot);
-  const cells = protectionShell(feet, [feet]).map(cell => `unless block ${cell.x} ${cell.y} ${cell.z} #minecraft:air`);
-  return acknowledgedCommand(context, [], ["if entity @s", ...cells].join(" "));
 }
 
 /** The scene's params; the shooter and the foreground target are framed by the lane's arena. */

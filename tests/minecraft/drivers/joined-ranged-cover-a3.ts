@@ -5,8 +5,10 @@ import { arenaPoint } from "../arena/params.ts";
 import type { SurvivalReceipt } from "../../../src/survival/evidence/contract.ts";
 import type { ScenarioCall, ScenarioContext } from "../scenario.ts";
 import { acknowledgedCommand, waitServerTicksOrStall } from "./server-commands.ts";
-import { drainFood } from "./hurt-no-food.ts";
+import { drainFood } from "./fixture-food.ts";
+import { shellHoldsOnServer } from "./shell-witness.ts";
 import { readResumeObservation } from "./evade-flight-observation.ts";
+import { enclosedInPlace } from "../../../src/survival/responses/shelter-cells.ts";
 
 /** The hostile reflex's receipts, in arrival order: a claim, then its outcome. */
 const reflexReceipts = (events: readonly SurvivalReceipt[]) => events.filter(event => event.source === "hostile_reflex");
@@ -106,6 +108,10 @@ export async function run(context: ScenarioContext) {
     assert.ok(!died, "actor died waiting for the hide");
     assert.ok(reflexClaims(events).length >= 2, `no hide claim within ${p.observeTicks} ticks after reconsidered; receipts=${JSON.stringify(events.map(e => [e.source, e.kind]))}`);
     assertHideClaim(reflexClaims(events)[1]);
+    // The wait gives the hide's shell time to close round the body, as the client sees it; the server then confirms every cell of it.
+    await waitServerTicksOrStall(context, p.observeTicks, () => enclosedInPlace(bot) || died);
+    assert.ok(!died, "actor died before the hide's shell closed");
+    assert.ok(await shellHoldsOnServer(context), "hide shell not closed on server");
     // Threat clearance, after the hide's claim: it ends the covered hide, and the held request returns with its receipts in order.
     assert.ok(await acknowledgedCommand(context, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`), "threat clearance not confirmed");
     await waitServerTicksOrStall(context, p.observeTicks, () => navigation?.ended === true || died);
