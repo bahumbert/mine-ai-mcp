@@ -37,7 +37,8 @@ params:
   # - no_knockback: without it 6/8, 6/8. slowness 3: without it 6/10, 8/10. A hit or a step's momentum carries the bot over a
   #   cell edge between two flights, and the answered record is keyed by the cell (`responseScope`).
   # - repursuits 2: a fight that witnessed nothing is followed by a new pursuer, up to twice.
-  # Final fixture and code, batches of 20 (passes): 20 tps 19, 20, 19; 10 tps 20, 19, 18 (observe_ticks 700 in the last pair).
+  # Batches on the merged tip (Task D, 2026-12-06): 10 tps 0 of 15 passed, all red (see the plan's T5 result). The earlier
+  # batches (20 tps 19, 20, 19; 10 tps 20, 19, 18, observe_ticks 700 in the last pair) ran before the Task A-C merges: not counted here.
   # The reds are a bot that crossed a cell edge between flights (judged red on purpose).
   no_knockback: true
   slowness: 3
