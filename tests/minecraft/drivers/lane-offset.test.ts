@@ -106,6 +106,7 @@ const OWN_TEST = new Set([
   "hunt-loot-terrain-policy.ts", // the lane test below checks all wall/pool coordinates and the next action.
   "stance-refused-in-reach.ts", // the lane test below checks its summon coordinate.
   "requested-fight-ranged-a3.ts", // requested-fight-ranged-a3.test.ts runs the framed old-code fixture commands.
+  "refused-shaft-cap-a3.ts", // refused-shaft-cap-a3.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
   "craft-late-table.ts", // takes no coordinate: it finds its table and chest in reach (the stand-in has no crafting table).
   "craft-lifetime.ts", // a physical-only driver: it finds its table and chest in reach and parks the real native craft; its one coordinate (the start cell, craft-lifetime-reflex.ts) goes through arenaActionInput.
   "craft-lifetime-edges.ts", // a physical-only driver like craft-lifetime.ts, with no coordinate at all: its table is in reach and its zombie and kills are relative to the actor (@s).

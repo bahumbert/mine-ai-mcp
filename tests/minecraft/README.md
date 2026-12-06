@@ -98,6 +98,7 @@ it does not assert which mining animation frame was interrupted.
 | Scenario | Coverage |
 | --- | --- |
 | [requested-fight-ranged-a3](scenarios/combat/requested-fight-ranged-a3.yaml) | A passive collection fight encounters a separate ranged threat; records its selection and admission before checking the handoff. |
+| [refused-shaft-cap-a3](scenarios/combat/refused-shaft-cap-a3.yaml) | A hurt actor's shaft cap is refused by the server in Adventure mode, then placed again from the same shaft once Survival is restored; the next navigation completes. |
 
 For a short sequence that shares one fixture, select `drivers/action-sequence.ts`:
 
