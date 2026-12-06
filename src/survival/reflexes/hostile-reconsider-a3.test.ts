@@ -249,6 +249,64 @@ test(`a ${ending === "policy" ? "revoked evade permission" : ending === "close" 
   for (const event of ["damage_event", "explosion", "entity_status"]) assert.equal(packets(event), 0, event);
 });
 
+// The order the scene cannot control: the threats are gone before the reconsidered evade's next decision, so the held request resumes.
+for (const rate of [20, 10]) test(`a reconsidered evade whose threat is gone before the next decision resumes the held request (${rate} tps)`, async () => {
+  await using f = await fixture(rate);
+  const added = listenersAddedSince(f.bot), packets = listenersAddedSince(f.bot._client);
+  const { pending, requestId } = await holdNavigateUnderEvade(f);
+  const evadesBefore = f.routes.evade;
+  let removed = false;
+  const stopRemoval = f.driver.onTransition((event) => {
+    if (removed || event.kind !== "outcome") return;
+    if ((event.evidence as { outcome?: { outcome?: string } }).outcome?.outcome !== "reconsidered") return;
+    removed = true;
+    f.entities.remove(ZOMBIE);
+    f.entities.remove(SKELETON);
+  });
+  joinShooter(f);
+  await f.until("the held request resumed", () => f.routes.foreground === 2);
+  stopRemoval();
+  assert.equal(f.phases.some((phase) => phase.startsWith("hide")), false, f.phases.join(" > "));
+  assert.equal(f.runner.request()?.id, requestId, "the resumed request is the held one");
+  assert.equal(f.routes.evade, evadesBefore, "no second evade route began");
+  reconsideredOutcome(f);
+  f.runner.cancelActive("test ends the held navigate");
+  await f.clock.settle(pending.catch(() => undefined), 10_000);
+  f.restoreNavigation();
+  const next = createNavigateAction(f.bot, f.navigation);
+  const output = await f.clock.settle(f.runner.run(next, { x: 0, y: 64, z: 0, range: 1 }), 5_000);
+  assert.equal(output.result.status, "succeeded", JSON.stringify(output.result));
+  await flush();
+  for (const event of ["physicsTick", "health", "entityDead", "entityGone", "death"]) assert.equal(added(event), 0, event);
+  for (const event of ["damage_event", "explosion", "entity_status"]) assert.equal(packets(event), 0, event);
+});
+
+// The hide ends with no recovery: the held request returns (cancelled), its error naming the evade, the hide and the hide's end in order.
+for (const rate of [20, 10]) test(`a reconsidered evade whose hide ends with no recovery returns the held request (${rate} tps)`, async () => {
+  await using f = await fixture(rate);
+  const added = listenersAddedSince(f.bot), packets = listenersAddedSince(f.bot._client);
+  const { pending } = await holdNavigateUnderEvade(f);
+  let held: { status: string; error?: string } | undefined;
+  pending.then((output) => { held = output.result; }, (cause: unknown) => { held = { status: String(cause) }; });
+  joinShooter(f);
+  await f.until("the evade settles and the hide is admitted", () => f.phases.some((phase) => phase.startsWith("hide")));
+  f.entities.remove(SKELETON);
+  f.entities.remove(ZOMBIE);
+  await f.until("the held request ended", () => held !== undefined, 120_000);
+  assert.equal(held!.status, "cancelled", JSON.stringify(held));
+  const error = held!.error ?? "";
+  const at = ["evade ended with reconsidered", "hide response", "hide ended with capability_limit"].map((text) => error.indexOf(text));
+  assert.ok(at.every((index) => index >= 0) && at[0]! < at[1]! && at[1]! < at[2]!, error);
+  assert.equal(f.routes.foreground, 1, "the held request never resumed");
+  f.restoreNavigation();
+  const next = createNavigateAction(f.bot, f.navigation);
+  const output = await f.clock.settle(f.runner.run(next, { x: 0, y: 64, z: 0, range: 1 }), 5_000);
+  assert.equal(output.result.status, "succeeded", JSON.stringify(output.result));
+  await flush();
+  for (const event of ["physicsTick", "health", "entityDead", "entityGone", "death"]) assert.equal(added(event), 0, event);
+  for (const event of ["damage_event", "explosion", "entity_status"]) assert.equal(packets(event), 0, event);
+});
+
 // Cancellation lifetimes through the real runner, with the stopped route still settling (as a native step would) when it comes.
 for (const rate of [20, 10]) for (const ending of ["request", "body", "death"] as const)
 test(`a ${ending} cancel while the handoff stop settles ${ending === "request" ? "forbids the request's resume and leaves the admitted response its hide" : "ends the response with no stale hide and no false answer"} (${rate} tps)`, async () => {
