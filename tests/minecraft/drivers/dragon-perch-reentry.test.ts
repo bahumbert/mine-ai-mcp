@@ -3,7 +3,7 @@ import test from "node:test";
 import { scenarioDefinitionSchema } from "mine-labs";
 import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
-import { arenaFrame } from "../arena/frame.ts";
+import { type ArenaFrame, arenaFrame } from "../arena/frame.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
 import type { ScenarioContext } from "../scenario.ts";
 import { run } from "./dragon-perch-reentry.ts";
@@ -53,6 +53,16 @@ test("a moving but very slow server still reaches the setup wall backstop", asyn
   assert.ok(server.gameTime - age >= 120);
 });
 
+/** The chunks (`[floor(x / 16), floor(z / 16)]`) holding the given arena-local cells: the fixture's loaded columns. */
+function fixtureColumns(arena: ArenaFrame, cells: readonly (readonly [number, number, number])[]): [number, number][] {
+  const columns = new Map<string, [number, number]>();
+  for (const cell of cells) {
+    const [x, , z] = arena.world(cell);
+    columns.set(`${Math.floor(x / 16)},${Math.floor(z / 16)}`, [Math.floor(x / 16), Math.floor(z / 16)]);
+  }
+  return [...columns.values()];
+}
+
 for (const offset of [{ x: 0, z: 0 }, { x: 64, z: 1536 }]) for (const rate of [20, 10]) {
   for (const outcome of ["success", "refusal", "abort", "stopped", "no-support", "no-lower", "early"] as const) {
     test(`framed ${outcome} releases the pin and observer at ${offset.x},${offset.z} at ${rate} tps`, async () => {
@@ -60,17 +70,24 @@ for (const offset of [{ x: 0, z: 0 }, { x: 64, z: 1536 }]) for (const rate of [2
       using _timers = clock.install();
       const arena = arenaFrame(offset);
       const p = (cell: readonly [number, number, number]) => new Vec3(...arena.world(cell));
-      const h = createFakeBot({ clock, position: p([7.303, 63, 2.496]), groundY: null, dimension: "the_end", server: { ticksPerSecond: rate } });
+      const start = [7.303, 63, 2.496] as const;
+      const dragonCell = [0, 75, 0] as const;
+      const crystalCells = Array.from({ length: 10 }, (_, i) => [i, 80, 0] as const);
+      const bedrockCells = [[0, 63, 0], [0, 64, 0], [0, 65, 0], [0, 66, 0], [3, 63, 0], [-3, 63, 0], [0, 63, 3], [0, 63, -3]] as const;
+      const airCells = [[9, 62, 0], [9, 63, 0], [9, 64, 0]] as const;
+      const columns = fixtureColumns(arena, [start, dragonCell, ...crystalCells, ...bedrockCells, ...airCells, [8, 62, 0], [6, 60, 0]]);
+      const h = createFakeBot({ clock, position: p(start), groundY: null, dimension: "the_end", server: { ticksPerSecond: rate }, loadedColumns: columns });
       const { bot, world, entities } = h;
       const added = listenersAddedSince(bot);
       const controller = new AbortController();
-      const dragon = entities.spawn({ name: "ender_dragon", position: p([0, 75, 0]), uuid: "00000000-0000-0000-0000-000000000002" });
+      const dragon = entities.spawn({ name: "ender_dragon", position: p(dragonCell), uuid: "00000000-0000-0000-0000-000000000002" });
       const phase = bot.registry.entitiesByName.ender_dragon!.metadataKeys!.indexOf("phase");
       Reflect.set(dragon.metadata, phase, 0);
-      const crystals = Array.from({ length: 10 }, (_, i) => entities.spawn({ name: "end_crystal", position: p([i, 80, 0]) }));
-      for (const [x, y, z] of [[0, 63, 0], [0, 64, 0], [0, 65, 0], [0, 66, 0], [3, 63, 0], [-3, 63, 0], [0, 63, 3], [0, 63, -3]] as const)
-        world.setCell(p([x, y, z]), "bedrock");
-      for (const cell of [[9, 62, 0], [9, 63, 0], [9, 64, 0]] as const) world.setCell(p(cell), "air");
+      const crystals = crystalCells.map(cell => entities.spawn({ name: "end_crystal", position: p(cell) }));
+      for (const cell of bedrockCells) world.setCell(p(cell), "bedrock");
+      for (const cell of airCells) world.setCell(p(cell), "air");
+      assert.deepEqual(new Set(world.getColumns().map(c => `${c.chunkX},${c.chunkZ}`)), new Set(columns.map(([x, z]) => `${x},${z}`)),
+        "the fixture world lists exactly the columns holding its cells");
       const commands: string[] = [];
       const log: string[] = [];
       let tagged = false;
