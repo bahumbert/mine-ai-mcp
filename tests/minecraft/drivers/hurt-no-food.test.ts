@@ -126,7 +126,7 @@ test("captured pending knock belongs to its exact request and takeover interval"
     receipt: { ...e.receipt, evidence: { outcome: { response: "evade", outcome: "capability_limit", elapsedTicks: 300, knocks: 0 } } } }), trace, "evade"), "red");
 });
 test("death, abort and throwing cleanup settle the order and retire trial resources", async () => {
-  for (const rate of [20, 10]) for (const end of ["death", "abort", "cleanup_error", "no_trace"]) for (const food of end === "death" ? [1, 3, 4] : [4]) {
+  for (const rate of [20, 10]) for (const end of ["death", "abort", "cleanup_error", "no_trace", "busy_trace"]) for (const food of end === "death" ? [1, 3, 4] : [4]) {
     const clock = createFakeClock({ mode: "mocked" });
     const { bot, server } = createFakeBot({ clock, health: 6, food, server: { ticksPerSecond: rate } });
     using _timers = clock.install();
@@ -152,7 +152,7 @@ test("death, abort and throwing cleanup settle the order and retire trial resour
     } }), signal: controller.signal, onSurvivalReceipt: () => { subscribed++; return () => { subscribed--; if (end === "cleanup_error") throw new Error("cleanup failed"); }; } };
     const originalTrace = globalThis.__p426Trace;
     // The trace seam: a physics-tick listener samples the client every tick (`attachP426Trace`), from before the run to its end;
-    // `no_trace` attaches none. After the run the hook is restored, so a sample that comes later goes nowhere.
+    // `no_trace` attaches none. Its samples are `busy: true`, so in `busy_trace` the release wait fails by its own message. After the run the hook is restored, so a sample that comes later goes nowhere.
     using _physics = end === "no_trace" ? null : traceFromPhysics(bot);
     const pending = clock.settle(run(context), 250_000, 1000);
     if (end !== "death") await assert.rejects(pending, end === "abort" ? /trial cancelled/ : end === "cleanup_error" ? /cleanup failed/
@@ -198,11 +198,10 @@ for (const rate of [20, 10]) test(`a missing trace seam fails inside every scene
       if (!outcome.includes("P4-26 trace seam absent")) red.push(`${file} at ${rate} tps: ended with ${outcome}`);
       if (!(age < stillTicks)) red.push(`${file} at ${rate} tps: rejected at age ${age}, not below stillTicks ${stillTicks}`);
       // The age is the seam wait (20 server ticks) plus one release acknowledgement per slowness or no_knockback the scene declares
-      // (40 server ticks each at 20 tps, 20 at 10 tps, in the fake). Measured 2026-12-06: 20 in seven scenes at both rates,
-      // second-flight-zombie 100 at 20 tps and 60 at 10 tps. The bound is per scene, so the seven scenes keep the slack their
-      // acknowledgement count allows; it is not tightened, since second-flight-zombie's measured 100 sits on it.
+      // (40 server ticks each at 20 tps, 20 at 10 tps, in the fake); the seam failure sends no kill (its defer comes after the seam).
+      // Measured 2026-12-06: 20 in seven scenes at both rates, second-flight-zombie 100 at 20 tps and 60 at 10 tps.
       const params = trialParams(arenaFrame({ x: 0, z: 0 })).parse(scenario.params);
-      const acknowledgements = 1 + (params.slowness !== undefined ? 1 : 0) + (params.no_knockback ? 1 : 0);
+      const acknowledgements = (params.slowness !== undefined ? 1 : 0) + (params.no_knockback ? 1 : 0);
       if (age > 20 + 40 * acknowledgements) red.push(`${file} at ${rate} tps: rejected at age ${age}, more than the seam wait and ${acknowledgements} cleanup acknowledgements`);
     }
   }
