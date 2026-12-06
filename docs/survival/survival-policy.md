@@ -263,6 +263,18 @@ of the bot; each range is capped by the safe range. Recovery defaults to a fixed
 90-second hold. Repeated moves or healing cannot renew those attempts. Relevant edits settle the current owner
 and reobserve; they never silently extend an active budget.
 
+A flight that runs out of its game-tick clock or its route (not a wall-clock backstop, not a stopped flight) gets one more
+evade (reason `second_flight`, once per cell) before contact defence, when the `retreat` permission is on, no contact is a
+shooter and the margin is unknown or under `fight_margin`. Requested purposes never take it.
+
+A hide with no recovery source, or with reason `cover`, holds its shelter (protective hold) while a threat stays within
+`evade_safe_range`. The hold never eats. It ends `held/exhausted` when `recovery_timeout_ms` is spent (the cell is then
+remembered), or `held/unavailable` when no threat is near or client physics stops.
+
+A footing knock during a hide's centring or shaft dig, or during an evade's route, stop or cover wait, is recovered in
+place; a failed recovery ends the response. The hide or evade result counts the recoveries in `knocks` (absent in legacy
+results); the `hostile_encounter` event does not carry it.
+
 ## Transfer and request continuation
 
 The shared [reflex driver](../../src/survival/control/driver.ts) requests admission
