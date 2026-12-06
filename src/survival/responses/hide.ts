@@ -9,6 +9,7 @@ import {
   blockedCellsText,
   holdShelterGuard,
   type HideOptions,
+  type PlacementRefusal,
   repelShelterIntruder,
   type ShelterBuild,
   shelterBlocks,
@@ -41,6 +42,8 @@ interface HideEvidence {
   readonly swings: number;
   /** Footing recoveries inside this hide; absent in legacy receipts. */
   readonly knocks?: number;
+  /** The first placement the server refused, even when a retry closed the shell; absent when no placement failed. Not the terminal `refusal`. */
+  readonly firstPlacementRefusal?: PlacementRefusal;
   readonly healthAfter: number;
   readonly hungerAfter: number;
 }
@@ -94,6 +97,7 @@ function concludeHide(build: ShelterBuild, conclusion: HideConclusion, margin: M
     ate: build.ate,
     swings: build.swings,
     knocks: build.knocks ?? 0,
+    ...(build.firstPlacementRefusal && { firstPlacementRefusal: build.firstPlacementRefusal }),
     healthAfter: bot.health,
     hungerAfter: bot.food,
     ...conclusion,

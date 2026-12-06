@@ -15,11 +15,13 @@ import { buildProtection } from "../positioning/combat/build-protection.js";
 import {
   centerShelterCell,
   constructionChanged,
+  holdShelterGuard,
   type KnockEnd,
   ownShelterFooting,
   repelShelterIntruder,
   sealShelterCell,
   type ShelterBuild,
+  type ShelterShaft,
   shelterBlocks,
   shelterDeadlineFailure,
   shelterHazard,
@@ -179,7 +181,38 @@ async function digShelterShaftCell(build: ShelterBuild): Promise<"dug" | "blocke
   if (!landedBelow()) {
     return { kind: "failed", error: `Dug at ${below.position}, but the bot did not land below the shaft opening` };
   }
+  build.shaft = { origin: build.shaft?.origin ?? standing, bottom: shelterFeet(bot), descended: (build.shaft?.descended ?? 0) + 1, complete: false };
   return "dug";
+}
+
+/** The shaft failure of a body that is not in the column the build dug, with the cells it knows (a fresh shaft would dig beneath nothing it dug). */
+function shaftGeometryFailure(build: ShelterBuild, shaft: ShelterShaft): StepFailure {
+  const { origin, bottom } = shaft;
+  const feet = shelterFeet(build.bot);
+  const cells = `${build.dug} shaft ${build.dug === 1 ? "cell" : "cells"} dug from ${origin.x},${origin.y},${origin.z} down to ${bottom.x},${bottom.y},${bottom.z}`;
+  const reason = `shaft geometry changed: the bot stands at ${feet.x},${feet.y},${feet.z}, outside its shaft (${cells})`;
+  return {
+    kind: "failed",
+    refusal: describeShelterRefusal(build, "hazard", { hazard: reason }),
+    error: `[SHELTER] The shelter is unfinished, ${reason}. Move to solid ground, then hide again or evade`,
+  };
+}
+
+/**
+ * The shaft the build dug, read again with the body grounded: the same shaft when the bot is at its bottom or in its column
+ * no deeper than the original depth (the bottom follows it), the geometry failure when it stands anywhere else. A build with no
+ * shaft yet has nothing to keep. A body that left the column never starts a second shaft in this attempt.
+ */
+function keptShaft(build: ShelterBuild): ShelterShaft | null | StepFailure {
+  const { shaft } = build;
+  if (!shaft) return null;
+  const feet = shelterFeet(build.bot);
+  if (feet.equals(shaft.bottom)) return shaft;
+  const depth = shaft.origin.y - feet.y;
+  const inColumn = feet.x === shaft.origin.x && feet.z === shaft.origin.z;
+  if (!inColumn || depth < shaft.descended || depth > HIDE_DEPTH) return shaftGeometryFailure(build, shaft);
+  build.shaft = { ...shaft, bottom: feet, descended: depth };
+  return build.shaft;
 }
 
 /**
@@ -192,16 +225,21 @@ async function digShelterShaftCell(build: ShelterBuild): Promise<"dug" | "blocke
 async function digShelterShaft(build: ShelterBuild): Promise<number | StepEnd> {
   const { options } = build;
   const wallFirst = shelterBlocks(build) >= WALL_IN_BLOCKS || build.walled > 0 || build.capped;
-  let descended = 0;
-  while (descended < HIDE_DEPTH && !wallFirst && options.threatContext.policy.terrain.dig) {
+  // A build that walls first or may not dig keeps its old reading (no cell dug by this pass), unless its shaft stands:
+  // the blocks the dig itself yielded or a later ban must not turn a finished shaft into a ring (the cap is tried again).
+  if (!build.shaft?.complete && (wallFirst || !options.threatContext.policy.terrain.dig)) return 0;
+  const kept = keptShaft(build);
+  if (kept && "kind" in kept) return kept;
+  // The descent counts from the original floor: a pass that starts again digs only what the shaft still lacks.
+  while ((build.shaft?.descended ?? 0) < HIDE_DEPTH && !kept?.complete) {
     options.signal.throwIfAborted();
     const dug = await digShelterShaftCell(build);
     if (dug === "retry") continue;
     if (dug === "blocked") break;
     if (dug !== "dug") return dug;
-    descended += 1;
   }
-  return descended;
+  if (build.shaft) build.shaft = { ...build.shaft, complete: true };
+  return build.shaft?.descended ?? 0;
 }
 
 /** Centre the body on the cell the ring is built around, once the shaft could not be dug. */
@@ -430,6 +468,36 @@ async function blockedShelterEnd(build: ShelterBuild): Promise<StepEnd | null> {
   return "again";
 }
 
+/** Whether a pass caps the shelter: the shaft is two cells deep or more, or a wall already stands to hold the cap. */
+function capAttempted(build: ShelterBuild, descended: number): boolean {
+  return descended >= 2 || build.walled > 0;
+}
+
+/**
+ * The step end of a completed shaft whose cap is still open after the pass: "again" to try the cap once more from the
+ * bot's cell, a failure when the hide must stop (the deadline, a hazard, a ban, a liquid, a body outside its shaft), or
+ * null when it cannot go on (no live bot, no placement allowed, no carried cap block, no face to place against, the cell
+ * closed) and the pass ends as it did before. The retry has no count of its own: the construction deadline bounds it,
+ * and its wait counts server ticks.
+ */
+async function retryShaftCap(build: ShelterBuild): Promise<StepEnd | null> {
+  const { bot, options } = build;
+  if (!build.shaft?.complete || build.capped || bot.health <= 0) return null;
+  // Where the pass would not have tried a cap (a shaft of one cell, no eave), there is nothing to try again.
+  if (!capAttempted(build, build.shaft.descended)) return null;
+  const stopped = constructionStopped(build);
+  if (stopped) return stopped;
+  if (!options.threatContext.policy.terrain.place || shelterBlocks(build) === 0 || enclosedInPlace(bot, options.blockNames)) return null;
+  if (bot.entity.onGround) {
+    const kept = keptShaft(build);
+    if (kept && "kind" in kept) return kept;
+    const cap = shelterFeet(bot).offset(0, 2, 0);
+    if (solid(bot.blockAt(cap)) || !findPlacementSupport(bot, cap)) return null;
+  }
+  await holdShelterGuard(build, 1, undefined, build.constructionDeadline);
+  return "again";
+}
+
 /**
  * One pass of construction: repel, land, dig the shaft or raise the ring, cap.
  * "built" when the pass ends with nothing more to place; "again" when the body
@@ -460,7 +528,7 @@ export async function constructShelterPass(build: ShelterBuild): Promise<StepEnd
   const feet = shelterFeet(bot);
   const ringed = descended === 0 ? await raiseShelterRing(build, feet, sides) : null;
   if (ringed) return ringed;
-  const capped = descended >= 2 || build.walled > 0 ? await capShelter(build, feet, sides, descended) : null;
+  const capped = capAttempted(build, descended) ? await capShelter(build, feet, sides, descended) : null;
   if (capped) return capped;
   const blocked = await blockedShelterEnd(build);
   if (blocked) return blocked;
@@ -485,5 +553,5 @@ export async function constructShelterPass(build: ShelterBuild): Promise<StepEnd
     await waitForShelterTicks(build, 1, "construction");
     return "again";
   }
-  return "built";
+  return (await retryShaftCap(build)) ?? "built";
 }

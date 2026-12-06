@@ -69,6 +69,29 @@ export interface ShelterBuild {
   readonly blockedCells: Map<string, { pass: number; count: number; reason: string }>;
   /** Footing recoveries inside this build; absent reads as none. */
   knocks?: number;
+  /** The shaft this build excavated, kept across passes; absent or null before the first observed landing. */
+  shaft?: ShelterShaft | null;
+  /** The first placement the server refused or left unplaced: its cell and reason, kept for the receipt; absent until one fails. */
+  firstPlacementRefusal?: PlacementRefusal;
+}
+
+/** One cell and why a placement there did not happen; a plain point, as the hide result goes into the survival receipt. */
+export type PlacementRefusal = {
+  readonly cell: { readonly x: number; readonly y: number; readonly z: number };
+  readonly reason: string;
+};
+
+/**
+ * The shaft of one build, kept so a pass that starts again continues it instead of digging another beneath it. `origin` is
+ * the feet cell before the first dig, `bottom` the feet cell after the last observed landing and `descended` the cells
+ * landed in, counted from `origin`; a dig that was predicted or only sent earns none of them. `complete` is set when the
+ * shaft needs no further cell (its depth reached or the ground would not take another).
+ */
+export interface ShelterShaft {
+  readonly origin: Vec3;
+  readonly bottom: Vec3;
+  readonly descended: number;
+  readonly complete: boolean;
 }
 
 /** How a construction step leaves the pass: go round again from the top, or stop with this failure. */
@@ -324,13 +347,22 @@ export async function sealShelterCell(build: ShelterBuild, cell: Vec3): Promise<
       blockNames: options.blockNames,
       clearCell: options.navigation && policy.terrain.dig ? (cell, signal) => clearShelterCell(build, cell, signal) : undefined,
     });
-    if (built.kind === "blocked") build.refusal ??= `${cell.x},${cell.y},${cell.z}: ${built.reason}`;
+    if (built.kind === "blocked") {
+      build.refusal ??= `${cell.x},${cell.y},${cell.z}: ${built.reason}`;
+      recordFirstPlacementRefusal(build, cell, built.reason);
+    }
     return built.placed.length > 0;
   } catch (cause) {
     options.signal.throwIfAborted();
     build.refusal ??= `${cell.x},${cell.y},${cell.z}: ${message(cause)}`;
+    recordFirstPlacementRefusal(build, cell, message(cause));
     return false;
   }
+}
+
+/** Keep the first placement that actually failed, with no reading of its reason: the receipt shows what the server answered. */
+function recordFirstPlacementRefusal(build: ShelterBuild, cell: Vec3, reason: string): void {
+  build.firstPlacementRefusal ??= { cell: { x: cell.x, y: cell.y, z: cell.z }, reason };
 }
 
 /**
