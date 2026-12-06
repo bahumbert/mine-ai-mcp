@@ -89,6 +89,8 @@ import { waterHeldCells } from "./checks/water-held-cells.ts";
 import { worldAgeAtSlowTick } from "./checks/world-age-at-slow-tick.ts";
 import { worldAgePerSecond } from "./checks/world-age-per-second.ts";
 import { dragonZeroHealth } from "./checks/dragon-zero-health.ts";
+import { blockOffset } from "./checks/block-offset.ts";
+import { BLOCK_OFFSET_ASSAY_CHECKS } from "./checks/block-offset-entity.ts";
 
 type Cell = readonly [number, number, number];
 
@@ -154,6 +156,8 @@ export interface ContractCheck {
 }
 
 export const CONTRACT_CHECKS: readonly ContractCheck[] = [
+  blockOffset,
+  ...BLOCK_OFFSET_ASSAY_CHECKS,
   dragonZeroHealth,
   heightmapInChunkPacket,
   serverTags,
