@@ -29,14 +29,23 @@ function retainedScene(rate: number) {
     for (let y = y1!; y <= y2!; y++) for (let z = z1!; z <= z2!; z++) cells[`${x},${y},${z}`] = "air";
   for (let y = 63; y <= 66; y++) cells[`0,${y},0`] = "bedrock";
   for (const [x,z] of [[3,0],[-3,0],[0,3],[0,-3],[3,-1],[3,1]]) cells[`${x},63,${z}`] = "bedrock";
+  // The loaded set is the scene's chunks, not the default 329 columns: the landing-centre scan (`end-fight.ts:49`)
+  // reads every loaded column within 128 blocks (4.2 s on the default 329, 2026-12-06 measurement; plan
+  // 2026-12-06-survival-test-speed T2). The scene's cells and walks (radius 3) lie in these four chunks.
   const scene = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: rate },
     dimension: "the_end", groundY: 59, cells, simulatePhysics: true,
+    loadedColumns: [[-1, -1], [-1, 0], [0, -1], [0, 0]],
     position: new Vec3(7.3032377915913544, 63, 2.496814886891063),
     carried: { diamond_sword: 1, diamond_pickaxe: 1, cooked_beef: 64, end_stone: 256 },
     entities: { 42: { name: "ender_dragon", position: new Vec3(0, 100, 0) } } });
   const keys = scene.bot.registry.entitiesByName.ender_dragon!.metadataKeys!;
   Object.assign(scene.bot.entities[42]!.metadata, { [keys.indexOf("phase")]: 0, [keys.indexOf("health")]: 200 });
   installNativeDigClock(scene.bot);
+  // With `loadedColumns` set, a named cell's chunk is not listed by itself: every named cell must read loaded.
+  for (const key of Object.keys(cells)) {
+    const [x, y, z] = key.split(",").map(Number);
+    assert.notEqual(scene.bot.blockAt(new Vec3(x!, y!, z!)), null, `named cell ${key} is outside the loaded chunks`);
+  }
   return scene;
 }
 
