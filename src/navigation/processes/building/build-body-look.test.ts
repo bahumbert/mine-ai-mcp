@@ -6,14 +6,20 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { setCarriedCount } from "../../../test-support/carried-counts.js";
 import {
-  createFakeBot,
-  createFakeClock,
-  listenersAddedSince,
-  type FakeBotOptions,
-} from "../../../test-support/fake-bot/index.js";
-import { placeBlock, type BlockPlacementResult } from "../../../world/index.js";
+  AGE_HEARD_MS,
+  createBodyCells,
+  FEWEST_LOOK_TICKS,
+  idleNow,
+  keyOf,
+  LEAVES_AFTER_TICKS,
+  MOST_LOOK_TICKS,
+  NO_WAIT_TICKS,
+  passingPig,
+} from "../../../test-support/body-cell-pigs.js";
+import { setCarriedCount } from "../../../test-support/carried-counts.js";
+import { createFakeBot, createFakeClock, type FakeBotOptions } from "../../../test-support/fake-bot/index.js";
+import { placeBlock } from "../../../world/index.js";
 import { SERVER_CLOCK_STOPPED_MS } from "../../../world/world-age.js";
 import { createMovements, createNavigationRuntime } from "../../runtime.js";
 import { build, BuildProgress, type BuildCell, type BuildRequest, type BuildResult } from "./build-process.js";
@@ -26,66 +32,22 @@ const B = new Vec3(2, 65, 0);
 const C = new Vec3(0, 64, 2);
 /** In the chunk west of the bot's, which `loadedColumns` leaves out, and within reach. */
 const UNLOADED = new Vec3(-2, 64, 0);
-/** Server ticks after which the body leaves its cell, counted from the event that schedules it. */
-const LEAVES_AFTER_TICKS = 10;
-/** One cached world age is up to 19 ticks old: a 40-tick wait lasts 21 to 40 server ticks, plus one poll. */
-const FEWEST_LOOK_TICKS = 21;
-const MOST_LOOK_TICKS = 42;
-/** Two time packets at 10 tps, so the bot has heard the world age before the build starts. */
-const AGE_HEARD_MS = 4_000;
 /** Clock one build may take in a test: two stall bounds and room. */
 const BUILD_BOUND_MS = 60_000;
-/** A place call that waits for nothing: no server tick passes beside the one a slice may carry. */
-const NO_WAIT_TICKS = 1;
 const PLAYER_ID = 305;
 
-const keyOf = (cell: { x: number; y: number; z: number }) => `${cell.x},${cell.y},${cell.z}`;
 const cellsAt = (...positions: Vec3[]): BuildCell[] => positions.map((position) => ({ position, blockName: "cobblestone" }));
-
-interface Attempt {
-  readonly cell: string;
-  readonly kind: BlockPlacementResult["kind"];
-  readonly cause: string | undefined;
-  /** The server's game time when the placement was asked for, and when it returned. */
-  readonly askedAt: number;
-  readonly tick: number;
-}
-
-interface Hooks {
-  /** Before the placement, with how many times this cell was tried before. */
-  before?(cell: Vec3, triedBefore: number): void;
-  after?(cell: Vec3, result: BlockPlacementResult, triedBefore: number): void;
-}
 
 /** The shared fake, a real navigation runtime and real placements, with the bodies the server holds. */
 async function scene(ticksPerSecond: number, options: FakeBotOptions = {}) {
   const clock = createFakeClock({ mode: "mocked" });
   const harness = createFakeBot({ position: FEET, carried: { cobblestone: 8 }, clock, server: { ticksPerSecond }, ...options });
-  const { bot, server, entities } = harness;
+  const { bot } = harness;
   const timers = clock.install();
   const navigation = createNavigationRuntime(bot);
   await clock.advance(AGE_HEARD_MS);
 
-  const attempts: Attempt[] = [];
-  const hooks: Hooks = {};
-  const bodies = new Map<string, number>();
-  const pigIn = (cell: Vec3) => {
-    bodies.set(keyOf(cell), entities.spawn({ name: "pig", position: cell.offset(0.5, 0, 0.5) }).id);
-  };
-  const pigOut = (cell: Vec3) => {
-    const id = bodies.get(keyOf(cell));
-    if (id !== undefined) entities.remove(id);
-    bodies.delete(keyOf(cell));
-  };
-  /** Call `act` once the server has run `ticks` more ticks. */
-  const afterTicks = (ticks: number, act: () => void) => {
-    let left = ticks;
-    const off = server.onTick(() => {
-      if (--left > 0) return;
-      off();
-      act();
-    });
-  };
+  const bodies = createBodyCells(harness);
   const request = (cells: BuildCell[], extra: Partial<BuildRequest> = {}): BuildRequest => ({
     cells,
     removeWrongBlocks: false,
@@ -95,51 +57,17 @@ async function scene(ticksPerSecond: number, options: FakeBotOptions = {}) {
     canSeeDig: () => true,
     place: async (placement) => {
       const cell = new Vec3(placement.expectedCells[0].x, placement.expectedCells[0].y, placement.expectedCells[0].z);
-      const triedBefore = attempts.filter((attempt) => attempt.cell === keyOf(cell)).length;
-      hooks.before?.(cell, triedBefore);
-      const askedAt = server.gameTime;
-      const result = await placeBlock(bot, placement);
-      attempts.push({ cell: keyOf(cell), kind: result.kind, cause: result.kind === "failed" ? result.cause : undefined, askedAt, tick: server.gameTime });
-      hooks.after?.(cell, result, triedBefore);
-      return result;
+      return bodies.record(cell, () => placeBlock(bot, placement));
     },
     ...extra,
   });
   const run = (cells: BuildRequest, progress?: BuildProgress) => clock.settle(build(bot, cells, false, progress), BUILD_BOUND_MS);
-  const tried = () => attempts.map((attempt) => `${attempt.cell} ${attempt.cause ?? attempt.kind}`);
   return {
-    ...harness, clock, navigation, attempts, tried, hooks, pigIn, pigOut, afterTicks, request, run,
+    ...harness, ...bodies, clock, navigation, request, run,
     async [Symbol.asyncDispose]() {
       await navigation[Symbol.asyncDispose]();
       timers[Symbol.dispose]();
     },
-  };
-}
-
-type Scene = Awaited<ReturnType<typeof scene>>;
-
-/** A pig in `cell` that leaves `LEAVES_AFTER_TICKS` server ticks after the first refusal of that cell. */
-function passingPig(world: Scene, cell: Vec3): void {
-  world.pigIn(cell);
-  world.hooks.after = (tried, result, triedBefore) => {
-    if (tried.equals(cell) && result.kind === "failed" && triedBefore === 0) world.afterTicks(LEAVES_AFTER_TICKS, () => world.pigOut(cell));
-  };
-}
-
-/**
- * Takes what is idle now; the returned check runs the clock past the stopped-clock bound and finds the same timers, no
- * listener more and no further placement.
- */
-function idleNow(world: Scene): () => Promise<void> {
-  // The movement policy's break plans listen once per bot, from the first policy on.
-  createMovements(world.bot);
-  const added = listenersAddedSince(world.bot);
-  const timers = world.clock.pendingGlobalTimers();
-  return async () => {
-    const tried = world.attempts.length;
-    await world.clock.advance(SERVER_CLOCK_STOPPED_MS + 5_000);
-    const listening = world.bot.eventNames().filter((event) => added(String(event)) > 0);
-    assert.deepEqual([world.clock.pendingGlobalTimers(), world.attempts.length, listening], [timers, tried, []]);
   };
 }
 

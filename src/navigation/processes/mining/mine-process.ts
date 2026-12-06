@@ -6,7 +6,7 @@
  * this process owns quantities, target observation, and lava preparation.
  */
 import type { Bot } from "mineflayer";
-import { asVec3, cellIntersectsBody, cellKey, waitForTicksOrCancel } from "../../../utils/index.js";
+import { asVec3, cellKey, waitForTicksOrCancel } from "../../../utils/index.js";
 import { STANDING_EYE_HEIGHT } from "../../../world/block-visibility.js";
 import type { useItemAt } from "../../../world/item-use.js";
 import { isLiquidSource, sourceInSight } from "../../../world/liquid.js";
@@ -18,11 +18,12 @@ import {
 import { liveBlockReader } from "../../mineflayer/world.js";
 import { botEyesInWater } from "../../../world/eyes-in-water.js";
 import { settleInWaterForDig } from "../../steering/hold-water-position.js";
-import { carriesWaterBucket, castOntoPool } from "./cast-obsidian.js";
+import { castOntoPool } from "./cast-obsidian.js";
 import type { DropLossObserver } from "./mine-drops.js";
 import { clearMiningWater } from "./mining-water.js";
 import { hasWetFace, IN_WATER_PREFIX } from "./drowned-target.js";
-import { lavaClosuresOf, lavaFacesOf, standsOnBlock, type MineTargetDecision } from "./target-safety.js";
+import { castTouchingSources, sealLavaFaces, stepEndsBeforeSwing } from "./mining-seal.js";
+import { standsOnBlock, type MineTargetDecision } from "./target-safety.js";
 import { MineTargeting } from "./mine-targeting.js";
 import { breaksFromHere, castStance, isDropTarget, targetIdentity, targetInSight, waterStance,
   waterStanceNeedsPreparation, workingCells } from "./mine-target-goal.js";
@@ -173,97 +174,6 @@ export interface MineRequest extends DropLossObserver {
 }
 
 
-/**
- * Close every lava cell touching the target with a carried block, from where
- * the bot stands, and say why if one of them would not close. A drop that
- * would fall down an open column into lava gets a floor under the target too.
- *
- * The count is taken here, over the six neighbours, from the live world after
- * the route has ended — not from the scan that chose the target, which may be
- * seconds and several blocks stale. A face missed by the count floods the
- * mined cell, which is the one way this whole design goes wrong.
- */
-async function sealLavaFaces(
-  bot: Bot,
-  request: MineRequest,
-  position: BlockPosition,
-  signal?: AbortSignal,
-): Promise<SealRefusal | null> {
-  for (const cell of lavaClosuresOf(bot, position)) {
-    signal?.throwIfAborted();
-    const placed = await request.placeInto(bot, cell, { ...(signal && { signal }) });
-    signal?.throwIfAborted();
-    if (placed.kind === "failed") {
-      const what = bot.blockAt(asVec3(cell))?.name === "lava" ? "the lava" : "the floor over lava";
-      // The bot's own body in the cell is this stance's fault, not the block's; another body leaves the block refused.
-      const ownBody = placed.cause === "entity" && cellIntersectsBody(cell, bot.entity);
-      return { reason: `${what} at ${cellKey(cell)} could not be closed: ${placed.error}`, ownBody };
-    }
-  }
-  return null;
-}
-
-/** Why a lava face would not close, and whether the bot's own body held the cell. */
-interface SealRefusal {
-  readonly reason: string;
-  readonly ownBody: boolean;
-}
-
-/**
- * A lava source touching an obsidian target is more obsidian, and a seal
- * would turn it into rock: pour on it from here first. One attempt per
- * source; a pour that cannot land or forms nothing leaves it to the seal.
- * No sight line is opened, since the nearest block in the way may be the
- * target itself with lava behind it.
- */
-async function castTouchingSources(
-  bot: Bot,
-  request: MineRequest,
-  targeting: MineTargeting,
-  position: BlockPosition,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  const useItem = request.cast;
-  if (useItem === null || !carriesWaterBucket(bot)) return false;
-  const sources = lavaFacesOf(bot, position).filter(
-    (face) => isLiquidSource(bot, bot.blockAt(asVec3(face)), "lava") && targeting.mayCastTouching(face),
-  );
-  if (sources.length === 0) return false;
-  targeting.castTouching(sources);
-  const physics = { useItem, breakInPlace: request.breakInPlace, movements: request.movements, ...(signal && { signal }) };
-  targeting.beginCast();
-  let outcome;
-  try {
-    outcome = await castOntoPool(bot, physics, sources, { openSightLine: false });
-  } finally {
-    targeting.endCast();
-  }
-  if (outcome.kind !== "cast") return false;
-  if (!outcome.formationsAnswered) targeting.forgetCastTouching(sources);
-  if (!outcome.waterRecovered) targeting.recoverWater(outcome.landing);
-  targeting.refresh();
-  return !outcome.formationsAnswered || outcome.obsidianFormed > 0 || !outcome.waterRecovered;
-}
-
-/**
- * After the drain or the seal changed the world, whether this step ends before the swing. The target must still be the
- * block the step set out to break, the body must still stand on one of its working cells (else the next pass
- * re-arrives), and the live eye must still see it: a dig this stance cannot make refuses the stance, not the block,
- * and spends no seal block (t00780: three seals after a plug that hid the only ray).
- */
-function stepEndsBeforeSwing(bot: Bot, request: MineRequest, targeting: MineTargeting, target: MineBlockTarget): boolean {
-  const block = bot.blockAt(asVec3(target.position));
-  const feet = bot.entity.position.floored();
-  if (block === null || !request.matches(block) ||
-    !workingCells(bot, target, request.movements).some((cell) => cellKey(cell) === cellKey(feet))) {
-    targeting.refresh();
-    return true;
-  }
-  if (targetInSight(bot, bot.entity.position.offset(0, STANDING_EYE_HEIGHT, 0), target.position)) return false;
-  targeting.excludeBlockStance(target, feet);
-  return true;
-}
-
 /** A swing that failed: the support re-reads, the stance is refused, anything else refuses the block. */
 function refuseFailedSwing(
   bot: Bot,
@@ -310,8 +220,8 @@ async function breakTargetInPlace(
   signal?.throwIfAborted();
   if (refreshDependentStance(bot, targeting, target.position)) return;
   if (seal !== null) {
-    if (seal.ownBody) targeting.excludeBlockStance(target, bot.entity.position.floored(), seal.reason);
-    else targeting.blacklist(target, seal.reason);
+    if (seal.body === "own") targeting.excludeBlockStance(target, bot.entity.position.floored(), seal.reason);
+    else targeting.blacklist(target, seal.reason, seal.body ?? undefined);
     return;
   }
   if (stepEndsBeforeSwing(bot, request, targeting, target)) return;
@@ -463,11 +373,86 @@ async function waitForProcessTick(bot: Bot, signal?: AbortSignal): Promise<void>
   signal?.throwIfAborted();
 }
 
+/** What a routed leg set out with, and how many routes in a row have stopped with nothing to show. */
+interface RouteLeg {
+  readonly targets: string;
+  readonly work: string;
+  readonly stops: { fruitless: number };
+}
+
+const targetsIdentity = (targets: readonly MineTarget[]) => targets.map(targetIdentity).join("|");
+
+/** What the run has to show for itself: blocks broken and items gained. */
+const confirmedWork = (request: MineRequest, targeting: MineTargeting) =>
+  `${targeting.broken.length}:${request.observedInventoryGain()}`;
+
+/** A route that stopped gives up one target or ends the run; null lets the loop go on. */
+function afterStoppedRoute(
+  bot: Bot,
+  request: MineRequest,
+  targeting: MineTargeting,
+  leg: RouteLeg,
+  route: Extract<NavigationResult, { status: "stopped" }>,
+): MineResult | null {
+  const currentTargets = targeting.refresh();
+  if (targetsIdentity(currentTargets) !== leg.targets) return null;
+  // A live item can vanish after pickup while the route still refers to it.
+  // Productive work is not evidence that the remaining block is unreachable.
+  if (confirmedWork(request, targeting) !== leg.work) {
+    leg.stops.fruitless = 0;
+    return null;
+  }
+  leg.stops.fruitless += 1;
+  if (leg.stops.fruitless >= MAX_FRUITLESS_STOPS) {
+    targeting.lastReason = `${MAX_FRUITLESS_STOPS} routes in a row stopped without breaking or gaining anything; the last: ${route.reason}`;
+    return settledMineResult(targeting, "stopped");
+  }
+  // A goal the route could not reach is not a reason to abandon mining,
+  // only that target. When a planned break is what failed, that block is
+  // the one to give up; Baritone's `blacklistClosestOnFailure` guess of
+  // the target nearest the bot dropped an untouched column instead.
+  const blamed = route.failedBreak !== undefined && targeting.blacklistAt(route.failedBreak, route.reason);
+  if (!blamed && !targeting.blacklistClosest(bot.entity.position, route.reason)) return settledMineResult(targeting, "stopped");
+  return null;
+}
+
+/** A route that arrived: give up on a target when nothing changed, or end the run when none can be blamed. */
+function afterArrivedRoute(bot: Bot, request: MineRequest, targeting: MineTargeting, leg: RouteLeg): MineResult | null {
+  // A route can settle on the same tick that a new item entity arrives.
+  // Re-open the scan at this physical boundary instead of treating the
+  // callback's previously empty cache as proof that mining is finished.
+  const current = targeting.refresh();
+  // A route that arrives and changes nothing will arrive and change
+  // nothing again. A target broken from beside it has a goal that is
+  // satisfied where the bot already stands, so this is now reachable
+  // rather than theoretical: give up on that target and say why, instead
+  // of asking the navigator the same question until the caller's deadline.
+  const idle = confirmedWork(request, targeting) === leg.work && targetsIdentity(current) === leg.targets && current.length > 0;
+  if (!idle) return null;
+  // Blame the target this stance serves, not merely the nearest one.
+  const reason = "arrived, and nothing there could be broken";
+  const feet = cellKey(bot.entity.position.floored());
+  const served = current.find((target) =>
+    target.kind === "block" && workingCells(bot, target, request.movements).some((cell) => cellKey(cell) === feet));
+  const blamed = served !== undefined && targeting.blacklistAt(served.position, reason);
+  if (!blamed && !targeting.blacklistClosest(bot.entity.position, reason)) return settledMineResult(targeting, "stopped");
+  return null;
+}
+
+/** Whether a run about to end short goes on: a body left a refused cell, or the loop head has a stop or quantity to settle. */
+async function goesOnPastShortEnd(request: MineRequest, targeting: MineTargeting, reasonSoFar: string | null): Promise<boolean> {
+  if (targeting.isSatisfied()) return false;
+  // What the end said of its rejections stays with the result already built, not with a run that goes on.
+  targeting.lastReason = reasonSoFar;
+  const reopened = await targeting.reopenBodyHeld({ signal: request.signal, stopSignal: request.stopSignal });
+  return reopened || request.stopSignal?.aborted === true || targeting.isSatisfied();
+}
+
 export async function mine(bot: Bot, request: MineRequest): Promise<MineResult> {
   const targeting = new MineTargeting(bot, request);
   const drive = request.route;
   const settle = (status: MineResult["status"]) => settledMineResult(targeting, status);
-  let fruitlessStops = 0;
+  const stops = { fruitless: 0 };
 
   while (!targeting.isSatisfied()) {
     request.signal?.throwIfAborted();
@@ -478,8 +463,12 @@ export async function mine(bot: Bot, request: MineRequest): Promise<MineResult> 
     if (targeting.broken.length >= request.maximumBreaks) return settle("exhausted");
 
     const targets = targeting.targets();
+    const reasonSoFar = targeting.lastReason;
     const stopped = mineStopAfterScan(targeting, targets);
-    if (stopped) return stopped;
+    if (stopped) {
+      if (await goesOnPastShortEnd(request, targeting, reasonSoFar)) continue;
+      return stopped;
+    }
 
     if (await recoverWaterInReach(bot, request, targeting, request.signal)) continue;
     // Submerged work must occur inside navigation's scoped dive, including work already in reach.
@@ -494,54 +483,13 @@ export async function mine(bot: Bot, request: MineRequest): Promise<MineResult> 
       continue;
     }
 
-    const routedTargets = targets.map(targetIdentity).join("|");
-    const workBefore = `${targeting.broken.length}:${request.observedInventoryGain()}`;
+    const leg = { targets: targetsIdentity(targets), work: confirmedWork(request, targeting), stops };
     const route = await runRoute(bot, request, targeting, drive);
     if (targeting.isSatisfied()) break;
-    if (route.status === "stopped") {
-      const currentTargets = targeting.refresh();
-      if (currentTargets.map(targetIdentity).join("|") !== routedTargets) continue;
-      // A live item can vanish after pickup while the route still refers to it.
-      // Productive work is not evidence that the remaining block is unreachable.
-      if (`${targeting.broken.length}:${request.observedInventoryGain()}` !== workBefore) {
-        fruitlessStops = 0;
-        continue;
-      }
-      fruitlessStops += 1;
-      if (fruitlessStops >= MAX_FRUITLESS_STOPS) {
-        targeting.lastReason = `${MAX_FRUITLESS_STOPS} routes in a row stopped without breaking or gaining anything; the last: ${route.reason}`;
-        return settle("stopped");
-      }
-      // A goal the route could not reach is not a reason to abandon mining,
-      // only that target. When a planned break is what failed, that block is
-      // the one to give up; Baritone's `blacklistClosestOnFailure` guess of
-      // the target nearest the bot dropped an untouched column instead.
-      const blamed = route.failedBreak !== undefined && targeting.blacklistAt(route.failedBreak, route.reason);
-      if (!blamed && !targeting.blacklistClosest(bot.entity.position, route.reason)) return settle("stopped");
-    } else {
-      // A route can settle on the same tick that a new item entity arrives.
-      // Re-open the scan at this physical boundary instead of treating the
-      // callback's previously empty cache as proof that mining is finished.
-      const current = targeting.refresh();
-      // A route that arrives and changes nothing will arrive and change
-      // nothing again. A target broken from beside it has a goal that is
-      // satisfied where the bot already stands, so this is now reachable
-      // rather than theoretical: give up on that target and say why, instead
-      // of asking the navigator the same question until the caller's deadline.
-      const idle =
-        `${targeting.broken.length}:${request.observedInventoryGain()}` === workBefore &&
-        current.map(targetIdentity).join("|") === routedTargets &&
-        current.length > 0;
-      if (idle) {
-        // Blame the target this stance serves, not merely the nearest one.
-        const reason = "arrived, and nothing there could be broken";
-        const feet = cellKey(bot.entity.position.floored());
-        const served = current.find((target) =>
-          target.kind === "block" && workingCells(bot, target, request.movements).some((cell) => cellKey(cell) === feet));
-        const blamed = served !== undefined && targeting.blacklistAt(served.position, reason);
-        if (!blamed && !targeting.blacklistClosest(bot.entity.position, reason)) return settle("stopped");
-      }
-    }
+    const ended = route.status === "stopped"
+      ? afterStoppedRoute(bot, request, targeting, leg, route)
+      : afterArrivedRoute(bot, request, targeting, leg);
+    if (ended) return ended;
   }
 
   return settle("satisfied");

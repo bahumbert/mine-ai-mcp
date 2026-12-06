@@ -2,6 +2,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { asVec3, cellKey } from "../../../utils/index.js";
+import { lookAgainAtBodyCells, type BodyLookSignals } from "../../../world/index.js";
 import { droppedItemName } from "../../../world/item-pickup.js";
 import { isLiquidSource } from "../../../world/liquid.js";
 import { anyGoal, type BlockPosition, type Goal } from "../../index.js";
@@ -33,6 +34,13 @@ type WaterRecovery =
   | { readonly kind: "pending"; readonly target: MineWaterTarget }
   | { readonly kind: "failed"; readonly reason: string };
 
+/** A blacklisted block a body refused: the cell it stood in, the reason that refusal gave, and the one it replaced. */
+interface BodyHeldBlock {
+  readonly cell: BlockPosition;
+  readonly reason: string | null;
+  replaced: string | null;
+}
+
 /**
  * Everything one mining run remembers between looks at the world.
  *
@@ -44,6 +52,10 @@ type WaterRecovery =
 export class MineTargeting {
   #water: WaterRecovery = { kind: "none" };
   readonly #blockBlacklist = new Set<string>();
+  /** Blacklisted blocks a body refused from a lava closure cell, which it may leave. */
+  readonly #bodyHeld = new Map<string, BodyHeldBlock>();
+  /** The broken count at the last look at each such cell. */
+  readonly #bodyLooks = new Map<string, number>();
   readonly #blockStances = new Map<string, ReadonlySet<string>>();
   /** Why the last stance of each block target was refused, for the scan's refusal once none is left. */
   readonly #stanceRefusals = new Map<string, string>();
@@ -172,7 +184,11 @@ export class MineTargeting {
     this.#refreshedAtMs = Number.NEGATIVE_INFINITY;
   }
 
-  blacklist(target: MineTarget, reason?: string): void {
+  /**
+   * Give up on a target. `body` is the lava closure cell another body held when it refused a block target, which
+   * `reopenBodyHeld` can give back; any other refusal of the block is for the whole run.
+   */
+  blacklist(target: MineTarget, reason?: string, body?: BlockPosition): void {
     switch (target.kind) {
       case "water":
         this.#water = {
@@ -184,6 +200,8 @@ export class MineTargeting {
         return;
       case "block":
         this.#blockBlacklist.add(cellKey(target.position));
+        if (body === undefined) this.#bodyHeld.delete(cellKey(target.position));
+        else this.#bodyHeld.set(cellKey(target.position), { cell: body, reason: reason ?? this.lastReason, replaced: this.lastReason });
         break;
       case "drop":
         this.#dropBlacklist.add(target.entityId);
@@ -202,6 +220,30 @@ export class MineTargeting {
     }
     if (reason !== undefined) this.lastReason = reason;
     this.#refreshedAtMs = Number.NEGATIVE_INFINITY;
+  }
+
+  /**
+   * Give back each block whose lava closure cell a body has left, looking at a cell once per broken block, and say
+   * whether any came back. A look sends nothing. A lost cast water ends the run whatever would come back.
+   */
+  async reopenBodyHeld(signals: BodyLookSignals): Promise<boolean> {
+    if (this.#water.kind === "failed") return false;
+    // Keyed by block and cell: a body on another face of the same block gets its own look.
+    const held = [...this.#bodyHeld].map(([block, { cell }]) => ({ key: `${block} behind ${cellKey(cell)}`, block, cell }));
+    const freed = await lookAgainAtBodyCells(this.bot, held, this.#bodyLooks, this.broken.length, signals);
+    const reopened = held.filter(({ key }) => freed.includes(key));
+    for (const { block } of reopened) this.#giveBack(block);
+    if (reopened.length > 0) this.refresh();
+    return reopened.length > 0;
+  }
+
+  /** Take a body-held block off the blacklist, and its refusal out of the run's reason: it no longer holds. */
+  #giveBack(block: string): void {
+    const given = this.#bodyHeld.get(block)!;
+    this.#bodyHeld.delete(block);
+    this.#blockBlacklist.delete(block);
+    if (this.lastReason === given.reason) this.lastReason = given.replaced;
+    for (const other of this.#bodyHeld.values()) if (other.replaced === given.reason) other.replaced = given.replaced;
   }
 
   /** Give up on the block target at `position`, when there is one, and say whether there was. */
