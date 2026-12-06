@@ -1,4 +1,6 @@
 /** Java's positional collision offset and the per-version maxima measured on a real server. */
+import type { Bot } from "mineflayer";
+import type { Block } from "prismarine-block";
 import offsets from "./block-offsets.json" with { type: "json" };
 
 /** The horizontal displacement of the game's block collision box. */
@@ -27,4 +29,18 @@ export function shiftedShapes(shapes: readonly (readonly number[])[], x: number,
   const at = horizontalOffset(x, z, max);
   const origin = horizontalOffset(0, 0, max);
   return shapes.map((box) => box.map((value, axis) => value + (axis === 0 || axis === 3 ? at.x - origin.x : axis === 2 || axis === 5 ? at.z - origin.z : 0)));
+}
+
+/**
+ * The block as the client's physics must collide with it (Mineflayer's `bot.collisionShapesAt`): the same object, or,
+ * for a block with a measured offset, a copy with its boxes moved to where the server holds a body (r52 bamboo, 152
+ * bot-minutes airborne, 2026-12-03).
+ */
+export function collisionShapesAt(bot: Pick<Bot, "registry">): (block: Block) => Block {
+  return (block) => {
+    const max = offsetMaxOf(bot.registry, block.name);
+    if (max === null) return block;
+    const shapes = shiftedShapes(block.shapes, block.position.x, block.position.z, max);
+    return Object.assign(Object.create(Object.getPrototypeOf(block)) as Block, block, { shapes });
+  };
 }

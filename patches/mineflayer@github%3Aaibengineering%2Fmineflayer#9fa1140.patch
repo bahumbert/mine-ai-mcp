@@ -1,8 +1,18 @@
 diff --git a/index.d.ts b/index.d.ts
-index f650743133708682ba69c0400c4dbc271be4db26..afe15c1f7374f14368aeaa16d3ab8da97187980d 100644
+index f650743133708682ba69c0400c4dbc271be4db26..538a78bd3b3a90555f94c6bf131cfb87069ff6e3 100644
 --- a/index.d.ts
 +++ b/index.d.ts
-@@ -359,7 +359,13 @@ export interface Bot extends TypedEmitter<BotEvents> {
+@@ -226,6 +226,9 @@ export interface Bot extends TypedEmitter<BotEvents> {
+ 
+   blockAt: (point: Vec3, extraInfos?: boolean) => Block | null
+ 
++  /** Set by the host: the block with the collision shapes physics must use at its cell. */
++  collisionShapesAt?: (block: Block) => Block
++
+   blockInSight: (maxSteps: number, vectorLength: number) => Block | null
+ 
+   blockAtCursor: (maxDistance?: number, matcher?: Function) => Block | null
+@@ -359,7 +362,13 @@ export interface Bot extends TypedEmitter<BotEvents> {
    craft: (
      recipe: Recipe,
      count?: number,
@@ -17,7 +27,7 @@ index f650743133708682ba69c0400c4dbc271be4db26..afe15c1f7374f14368aeaa16d3ab8da9
    ) => Promise<void>
  
    writeBook: (
-@@ -410,6 +416,9 @@ export interface Bot extends TypedEmitter<BotEvents> {
+@@ -410,6 +419,9 @@ export interface Bot extends TypedEmitter<BotEvents> {
  
    closeWindow: (window: Window) => Promise<void>
  
@@ -27,9 +37,9 @@ index f650743133708682ba69c0400c4dbc271be4db26..afe15c1f7374f14368aeaa16d3ab8da9
    transfer: (options: TransferOptions) => Promise<void>
  
    openBlock: (block: Block, direction?: Vec3, cursorPos?: Vec3) => Promise<Window>
-diff --git a/lib/plugins/craft-late-table.js b/lib/plugins/craft-late-table.js
+diff --git a/node_modules/mineflayer/lib/plugins/craft-late-table.js b/lib/plugins/craft-late-table.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..153ef8a890dbdb12bb0573f852766d23ff25f8b1
+index 0000000000000000000000000000000000000000..a37853f16ff2467fe47e838de41f542dac8735f1
 --- /dev/null
 +++ b/lib/plugins/craft-late-table.js
 @@ -0,0 +1,73 @@
@@ -106,9 +116,9 @@ index 0000000000000000000000000000000000000000..153ef8a890dbdb12bb0573f852766d23
 +    if (uses() === sentAt && window === bot.currentWindow) closeLateTable(bot, window)
 +  }
 +}
-diff --git a/lib/plugins/craft-lifetime.js b/lib/plugins/craft-lifetime.js
+diff --git a/node_modules/mineflayer/lib/plugins/craft-lifetime.js b/lib/plugins/craft-lifetime.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..585adb966c28409e222572e197fb589e694c32a1
+index 0000000000000000000000000000000000000000..5dbe3c2167f88d893ed11915b42e6c626c0bc9e1
 --- /dev/null
 +++ b/lib/plugins/craft-lifetime.js
 @@ -0,0 +1,164 @@
@@ -870,3 +880,17 @@ index 3a8d072ad2e665cd4d26a43ea3ebb9fd6e2125dc..3a0d0a60bd0b03e9618c084ddbb2e5f8
    bot.putSelectedItemRange = putSelectedItemRange
    bot.putAway = putAway
    bot.closeWindow = closeWindow
+diff --git a/lib/plugins/physics.js b/lib/plugins/physics.js
+index bd36f9641f10fd53141fc71fd48cbe89a65ed291..5171232f09092bfcadd90ada24d597767d44ae3b 100644
+--- a/lib/plugins/physics.js
++++ b/lib/plugins/physics.js
+@@ -16,7 +16,8 @@ const PHYSICS_TIMESTEP = PHYSICS_INTERVAL_MS / 1000 // 0.05
+ 
+ function inject (bot, { physicsEnabled, maxCatchupTicks }) {
+   const PHYSICS_CATCHUP_TICKS = maxCatchupTicks ?? 4
+-  const world = { getBlock: (pos) => { return bot.blockAt(pos, false) } }
++  // `collisionShapesAt`, when the host sets it, is the block as the server holds the body against it.
++  const world = { getBlock: (pos) => { const b = bot.blockAt(pos, false); return b && bot.collisionShapesAt ? bot.collisionShapesAt(b) : b } }
+   const physics = Physics(bot.registry, world)
+ 
+   const positionUpdateSentEveryTick = bot.supportFeature('positionUpdateSentEveryTick')

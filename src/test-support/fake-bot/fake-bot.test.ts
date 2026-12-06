@@ -3,6 +3,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { writeShiftKey } from "../../navigation/mineflayer/sneak.js";
 import { DEFAULT_MINECRAFT_VERSION } from "../../server/config.js";
+import { collisionShapesAt } from "../../world/block-offset.js";
 import { createFakeBot } from "./fake-bot.js";
 import { createFakeClock } from "./fake-clock.js";
 
@@ -91,6 +92,19 @@ test("simulatePhysics moves the body by the game's engine before physicsTick; wi
       assert.equal(bot.entity.position.y, 64, "landed on the stone at 63");
       assert.equal(bot.entity.onGround, true);
     }
+  }
+});
+
+// `physics.js:19-20` as patched: the engine's world asks `bot.collisionShapesAt`, when set, for every block it reads.
+test("simulatePhysics collides through bot.collisionShapesAt as physics.js does, a hook set after the bot is made", async () => {
+  for (const hooked of [true, false]) {
+    // On a bamboo's top where only the box moved to its cell reaches the body (r52f's cell, 1451 290).
+    const { bot, clock } = createFakeBot({ position: { x: 1451.317, y: 77, z: 290.733 }, groundY: 60, simulatePhysics: true,
+      cells: { "1451,75,290": "dirt", "1451,76,290": "bamboo" } });
+    if (hooked) bot.collisionShapesAt = collisionShapesAt(bot);
+    await clock.advance(1_000);
+    assert.equal(bot.entity.position.y, hooked ? 77 : 76, hooked ? "held on the shifted box" : "past the data box, onto the dirt");
+    assert.equal(bot.entity.onGround, true);
   }
 });
 
