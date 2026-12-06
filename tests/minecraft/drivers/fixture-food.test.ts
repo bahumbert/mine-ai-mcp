@@ -1,40 +1,9 @@
-// check-reads: tests/minecraft/p426*/scenarios/combat/*.yaml
-// The driver-owned hunger drain of the P4-26 no-food scenes, and the scenes that declare it.
+// Hunger drained to a declared food level.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
-import { loadScenario, scenarioDefinitionSchema } from "mine-labs";
-import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
-import { arenaFrame } from "../arena/frame.ts";
-import { scenarioTestContext } from "../scenario-test-context.ts";
-import { run } from "./hurt-no-food.ts";
+import { listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
+import { hungerServer } from "./hunger-server-fixture.test.ts";
 import { drainFood } from "./fixture-food.ts";
-import { trialParams } from "./hurt-no-food-judge.ts";
-
-// Stopgap until the fake runs status effects: the chat stand-in plays `effect give ... hunger infinite 255` as the real
-// server did in the traced trials (about one food point per 3 server ticks until the effect is cleared).
-const TICKS_PER_FOOD = 3;
-/** `ignores` never starts the effect, `keeps` never clears it. */
-function hungerServer(rate: number, food: number, mode: "answers" | "ignores" | "keeps" = "answers") {
-  const clock = createFakeClock({ mode: "mocked" });
-  const h = createFakeBot({ clock, health: 6, food, server: { ticksPerSecond: rate } });
-  const commands: string[] = [];
-  let draining = false, ticks = 0;
-  h.bot.chat = command => {
-    commands.push(command);
-    if (command.startsWith("/effect give @s minecraft:hunger") && mode !== "ignores") h.server.answer(() => { draining = true; });
-    if (command.startsWith("/effect clear @s minecraft:hunger") && mode !== "keeps") h.server.answer(() => { draining = false; });
-    if (command.startsWith("/tellraw @s ")) {
-      const message = JSON.parse(command.slice("/tellraw @s ".length));
-      const ChatMessage = (require("prismarine-chat") as typeof import("prismarine-chat").default)(h.bot.version);
-      // The only query asked here is "the effect is gone".
-      h.server.answer(() => h.bot.emit("messagestr", `${message[0].text}${draining ? 0 : 1}`, "system", new ChatMessage("reply")));
-    }
-  };
-  h.server.onTick(() => { if (draining && h.bot.food > 0 && ++ticks % TICKS_PER_FOOD === 0) h.combat.setHealth(6, h.bot.food - 1); });
-  const clears = () => commands.filter(command => command.startsWith("/effect clear")).length;
-  return { ...h, clock, commands, clears, draining: () => draining };
-}
 
 for (const rate of [20, 10]) {
   // A scene's still-goal bound can be 100 game ticks (evade-knocked-zombie): the drain says it is alive within it.
@@ -79,36 +48,4 @@ test("a body already at or below the declared food is left alone", async () => {
   const h = hungerServer(20, 4);
   await drainFood({ bot: h.bot }, 4);
   assert.deepEqual(h.commands, []);
-});
-
-test("a declared drain target is a food from 1 through 4", () => {
-  const schema = trialParams(arenaFrame({ x: 0, z: 0 }));
-  const params = { mode: "arm", hide_policy: "never", mobs: [{ type: "zombie", at: [2, -60, 0] }], target: [48, -60, 0],
-    next_target: [8, -60, 8], successor_ticks: 680 };
-  for (const [drain_food, accepted] of [[0, false], [1, true], [4, true], [5, false], [1.5, false]] as const)
-    assert.equal(schema.safeParse({ ...params, drain_food }).success, accepted, String(drain_food));
-});
-
-test("a trial declaring a drain drains a full body before its precondition", async () => {
-  const h = hungerServer(20, 20);
-  using _timers = h.clock.install();
-  const params = { mode: "arm", hide_policy: "never", mobs: [{ type: "zombie", at: [2, -60, 0] }], target: [48, -60, 0],
-    next_target: [8, -60, 8], successor_ticks: 680, drain_food: 4 };
-  const scenario = scenarioDefinitionSchema.parse({ params, players: [{ name: "Actor" }], goal: { kind: "completion", who: "Actor" } });
-  const context = scenarioTestContext({ bot: h.bot, scenario, call: async () => { throw new Error("trial started"); } });
-  await assert.rejects(h.clock.settle(run(context), 60_000, 50), /trial started/);
-});
-
-// Mine Labs' declared food is polled from the harness and accepts any value at or below it, zero included.
-test("every scene of this driver drains in the driver and declares no harness food", async () => {
-  let scenes = 0;
-  for (const folder of ["../p426/scenarios/combat/", "../p426-reach/scenarios/combat/"]) {
-    const directory = new URL(folder, import.meta.url);
-    for (const file of readdirSync(directory).filter(name => name.endsWith(".yaml"))) {
-      const scenario = await loadScenario(new URL(file, directory).pathname);
-      assert.deepEqual([scenario.players[0]!.food, (scenario.params as { drain_food?: number }).drain_food], [undefined, 4], file);
-      scenes++;
-    }
-  }
-  assert.equal(scenes, 8);
 });

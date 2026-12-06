@@ -1,6 +1,8 @@
 // P4-26's standalone contract; old flight fixtures remain immutable controls.
+// check-reads: tests/minecraft/p426*/scenarios/combat/*.yaml
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
 import { Vec3 } from "vec3";
 import { arenaFrame } from "../arena/frame.ts";
@@ -10,7 +12,8 @@ import { SurvivalPolicyState } from "../../../src/survival/state/survival-policy
 import { policyEditSchema } from "../../../src/survival/policy/contract.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
 import type { ScenarioCall } from "../scenario.ts";
-import { scenarioDefinitionSchema } from "mine-labs";
+import { loadScenario, scenarioDefinitionSchema } from "mine-labs";
+import { hungerServer } from "./hunger-server-fixture.test.ts";
 /** Receipt-boundary contracts, not claims that old runtime implements the new outcomes. */
 function event(ordinal: number, kind: "claim" | "outcome", response: string, outcome: Record<string, unknown> = {}, selection: Record<string, unknown> = {}) {
   return { ordinal, worldAge: ordinal, position: { x: ordinal <= 2 ? 1 : 2, y: -60, z: 0 }, receipt: { kind, source: "hostile_reflex",
@@ -357,5 +360,37 @@ test("response budget accepts 300 and refuses missing, invalid or late tick evid
     assert.equal(responseEnded({ response: "hide", outcome }), true);
   assert.equal(responseEnded({ response: "hide", outcome: "cancelled" }), false);
   assert.equal(responseEnded({ response: "fight", outcome: "hidden" }), false);
+});
+
+test("a declared drain target is a food from 1 through 4", () => {
+  const schema = trialParams(arenaFrame({ x: 0, z: 0 }));
+  const params = { mode: "arm", hide_policy: "never", mobs: [{ type: "zombie", at: [2, -60, 0] }], target: [48, -60, 0],
+    next_target: [8, -60, 8], successor_ticks: 680 };
+  for (const [drain_food, accepted] of [[0, false], [1, true], [4, true], [5, false], [1.5, false]] as const)
+    assert.equal(schema.safeParse({ ...params, drain_food }).success, accepted, String(drain_food));
+});
+
+test("a trial declaring a drain drains a full body before its precondition", async () => {
+  const h = hungerServer(20, 20);
+  using _timers = h.clock.install();
+  const params = { mode: "arm", hide_policy: "never", mobs: [{ type: "zombie", at: [2, -60, 0] }], target: [48, -60, 0],
+    next_target: [8, -60, 8], successor_ticks: 680, drain_food: 4 };
+  const scenario = scenarioDefinitionSchema.parse({ params, players: [{ name: "Actor" }], goal: { kind: "completion", who: "Actor" } });
+  const context = scenarioTestContext({ bot: h.bot, scenario, call: async () => { throw new Error("trial started"); } });
+  await assert.rejects(h.clock.settle(run(context), 60_000, 50), /trial started/);
+});
+
+// Mine Labs' declared food is polled from the harness and accepts any value at or below it, zero included.
+test("every scene of this driver drains in the driver and declares no harness food", async () => {
+  let scenes = 0;
+  for (const folder of ["../p426/scenarios/combat/", "../p426-reach/scenarios/combat/"]) {
+    const directory = new URL(folder, import.meta.url);
+    for (const file of readdirSync(directory).filter(name => name.endsWith(".yaml"))) {
+      const scenario = await loadScenario(new URL(file, directory).pathname);
+      assert.deepEqual([scenario.players[0]!.food, (scenario.params as { drain_food?: number }).drain_food], [undefined, 4], file);
+      scenes++;
+    }
+  }
+  assert.equal(scenes, 8);
 });
 
