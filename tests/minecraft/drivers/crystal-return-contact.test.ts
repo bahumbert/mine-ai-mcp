@@ -48,7 +48,7 @@ test("contact acquisition rejects a cancelled host before taking a body or insta
 });
 
 test("contact scenes preserve one natural dragon condition and differ only by rate/name", async () => {
-  const scenes = await Promise.all([20, 10].map(rate => loadScenario(`tests/minecraft/scenarios/dragon/crystal-return-contact-${rate}.yaml`)));
+  const scenes = await Promise.all([20, 10].map(rate => loadScenario(`tests/minecraft/held/scenarios/dragon/crystal-return-contact-${rate}.yaml`)));
   const normalize = (scene: typeof scenes[number]) => ({ ...scene, name: "same", params: { ...scene.params, rate: 0 },
     setup: scene.setup?.filter(line => !line.startsWith("tick rate")), reset: [] });
   assert.deepEqual(normalize(scenes[0]!), normalize(scenes[1]!));
