@@ -61,19 +61,22 @@ test("trial status preserves death and successor evidence in priority order", ()
     assert.deepEqual(judge("green", true), { status: "failed", proof: "red", cause: "died" });
     assert.deepEqual(judge("green", false, true), { status: "failed", proof: "red", cause: "died" });
     assert.deepEqual(judge("red"), { status: "failed", proof: "red" });
-    assert.deepEqual(judge("not_exercised"), { status: "succeeded", proof: "not_exercised" });
+    // A scene of these modes exists to prove its path: a trial that proved nothing is not a pass.
+    for (const proof of ["not_exercised", "not_counted"])
+      assert.deepEqual(judge(proof), { status: "failed", proof, cause: `the ${mode} scene's proof is ${proof}` });
     assert.deepEqual(judge("green"), { status: "succeeded", proof: "green" });
-    assert.deepEqual(judge("green", false, false, { ...arrived, arrived: false, observationError: "query failed" }), { status: "succeeded", proof: "not_counted", cause: "query failed" });
+    assert.deepEqual(judge("green", false, false, { ...arrived, arrived: false, observationError: "query failed" }), { status: "failed", proof: "not_counted", cause: "query failed" });
     assert.deepEqual(judge("green", false, false, { ...arrived, arrived: false, late: true, observationError: "query failed" }),
-      { status: "succeeded", proof: "not_counted", cause: "query failed" });
+      { status: "failed", proof: "not_counted", cause: "query failed" });
     for (const next of [null, { ...arrived, arrived: false }, { ...arrived, arrived: false, late: true }]) {
       const verdict = judge("green", false, false, next);
       assert.equal(verdict.status, "failed"); assert.equal(verdict.proof, "red");
       assert.match(verdict.cause!, /^next action did not arrive/);
     }
-    assert.deepEqual(judge("not_counted"), { status: "succeeded", proof: "not_counted" });
   }
-  assert.deepEqual(trialStatus("arm", "counted", { died: true }, true, null), { status: "succeeded", proof: "counted" });
+  // An arm only records its window: the count reads its proof, whatever it is.
+  for (const proof of ["counted", "not_counted", "not_exercised"])
+    assert.deepEqual(trialStatus("arm", proof, { died: true }, true, null), { status: "succeeded", proof });
 });
 test("captured pending knock belongs to its exact request and takeover interval", () => {
   // t00173, t1b-pilot20: ordered claim 14, pending 31, terminal 38 (2026-11-28).

@@ -34,7 +34,7 @@ test("hide-knocked-skeleton carries only dirt to cap with, too little to wall in
 
 /** Disposal may report both the original refusal and its failed cleanup. */
 const failures = (error: unknown): string => error instanceof SuppressedError ? `${failures(error.error)} ${failures(error.suppressed)}` : String(error);
-for (const file of files) for (const rate of [20, 10]) for (const exit of file === "evade-knocked-zombie.yaml" ? ["normal", "recovered", "refused", "pending", "late", "boundary", "after_boundary", "query_error", "mismatch", "not_exercised", "ambiguous", "death", "abort", "stalled", "uncleared"] : file === "hurt-no-food-zombie.yaml" || file === "hurt-no-food-zombies.yaml" ? ["normal", "death"] : ["normal"]) test(`${file}/${exit}: actual driver at ${rate} tps in both frames`, async () => {
+for (const file of files) for (const rate of [20, 10]) for (const exit of file === "evade-knocked-zombie.yaml" ? ["normal", "recovered", "refused", "pending", "late", "boundary", "after_boundary", "query_error", "mismatch", "not_exercised", "ambiguous", "death", "abort", "stalled", "uncleared"] : file === "hide-knocked-skeleton.yaml" ? ["normal", "not_exercised"] : file === "hurt-no-food-zombie.yaml" || file === "hurt-no-food-zombies.yaml" ? ["normal", "death"] : ["normal"]) test(`${file}/${exit}: actual driver at ${rate} tps in both frames`, async () => {
   const loaded = await loadScenario(new URL(file, directory).pathname);
   const lifted = settingsOf(loaded, FRESH_SERVER_GAMERULES);
   const results: unknown[] = [];
@@ -129,7 +129,7 @@ for (const file of files) for (const rate of [20, 10]) for (const exit of file =
     assert.equal(cancelled, exit === "pending" ? 1 : 0); assert.deepEqual((["death", "messagestr", "blockUpdate"] as const).map(event => bot.listenerCount(event)), baseline);
     const expectedProof = p.mode === "arm" ? "counted" : exit === "not_exercised" ? "not_exercised" : ["query_error", "late", "ambiguous"].includes(exit) ? "not_counted" : ["recovered", "boundary"].includes(exit) ? "green" : "red";
     assert.equal(detail.proof, expectedProof);
-    assert.equal(completion.status, ["counted", "not_exercised", "not_counted", "green"].includes(expectedProof) ? "succeeded" : "failed");
+    assert.equal(completion.status, ["counted", "green"].includes(expectedProof) ? "succeeded" : "failed");
     if (["query_error", "late"].includes(exit)) assert.equal(detail.cause, detail.successor.observationError);
     if (exit === "boundary") assert.equal(detail.successor.ticks, p.successor_ticks);
     if (exit === "after_boundary") assert.ok(detail.successor.ticks > p.successor_ticks);

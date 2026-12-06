@@ -23,15 +23,20 @@ export function trialParams(frame: ArenaFrame) {
     .refine(p => p.target.some((value, i) => value !== p.next_target[i]), "successor target must be distinct");
 }
 export type TrialParams = z.output<ReturnType<typeof trialParams>>;
-/** Report the trial outcome. */
+type TrialVerdict = { status: "succeeded" | "failed"; proof: string; cause?: string };
+/** A scene that exists to prove its path never passes without that proof; the proof is kept for the counts. */
+function unproven(mode: TrialParams["mode"], proof: string, cause = `the ${mode} scene's proof is ${proof}`): TrialVerdict {
+  return { status: "failed", proof, cause };
+}
+/** Report the trial outcome: an arm only records its window, every other declared mode passes on a green proof alone. */
 export function trialStatus(mode: TrialParams["mode"], proof: string, horizon: { died: boolean }, lateDeath: boolean,
-  successor: { arrived: boolean; observationError: string | null; late?: boolean } | null): { status: "succeeded" | "failed"; proof: string; cause?: string } {
+  successor: { arrived: boolean; observationError: string | null; late?: boolean } | null): TrialVerdict {
   if (mode === "arm") return { status: "succeeded", proof };
   if (horizon.died || lateDeath) return { status: "failed", proof: "red", cause: "died" };
   if (proof === "red") return { status: "failed", proof: "red" };
-  if (proof !== "green") return { status: "succeeded", proof };
+  if (proof !== "green") return unproven(mode, proof);
   if (successor?.arrived) return { status: "succeeded", proof: "green" };
-  if (successor?.observationError) return { status: "succeeded", proof: "not_counted", cause: successor.observationError };
+  if (successor?.observationError) return unproven(mode, "not_counted", successor.observationError);
   return { status: "failed", proof: "red", cause: `next action did not arrive: ${JSON.stringify(successor)}` };
 }
 export interface TrialEvent { readonly ordinal: number; readonly worldAge: number; readonly receipt: SurvivalReceipt; readonly position?: { readonly x: number; readonly y: number; readonly z: number } }
