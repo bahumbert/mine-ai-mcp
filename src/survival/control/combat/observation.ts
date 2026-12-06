@@ -150,7 +150,7 @@ export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CON
       : null,
     contacts,
     ...observeAnsweredFights(bot, context, contacts),
-    a2DecisionVersion: 1,
+    a2DecisionVersion: 2,
     a3DecisionVersion: 1,
     p426DecisionVersion: 1,
     answered,

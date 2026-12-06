@@ -230,7 +230,8 @@ async function hide(
     maximumMs: context.policy.recovery_timeout_ms,
     reason: request.reason,
     ...request.recovery,
-    ...(!recoveryAvailable(bot, context.food) && {
+    // A cover hide is protective whatever the bot carries: the decision gives it a source whose recovery is answered.
+    ...((request.reason === "cover" || !recoveryAvailable(bot, context.food)) && {
       protective: { near: () => request.threats.some(threat => {
         const entity = bot.entities[threat.id];
         return entity?.isValid === true && entity.position.distanceTo(bot.entity.position) <= context.policy.evade_safe_range;

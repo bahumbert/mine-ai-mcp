@@ -274,9 +274,12 @@ function explosiveEscape(facts: CombatDecisionFacts): boolean {
  * reach it closes in on cover, whatever healing guards say (an answered recovery is no protective guard). Null for
  * everything else, so the preserved order decides exactly as before P4-26: cover not permitted or already answered
  * withdraws as that order does, and a melee contact (a contact in reach, no shooter) is the rejected D4 class.
+ * From combat a2 v2 a recovery source whose recovery is answered is no source either: the bot cannot heal in that cell
+ * as one with no food, and an answered recovery is no protective guard.
  */
 function noRecoveryHide(facts: CombatDecisionFacts, threats: readonly HostileThreat[]): HostileDirective | null {
-  if (facts.p426DecisionVersion !== 1 || facts.recoveryAvailable) return null;
+  const cannotHeal = !facts.recoveryAvailable || ((facts.a2DecisionVersion ?? 0) >= 2 && facts.answered.has("recovery"));
+  if (facts.p426DecisionVersion !== 1 || !cannotHeal) return null;
   const shooterOnly = facts.contacts.some((contact) => contact.ranged) && !facts.contacts.some((contact) => contact.inReach);
   return shooterOnly && facts.protectiveHideAllowed === true && !facts.answered.has("hide")
     ? { kind: "hide", threats, reason: "cover" }
@@ -308,7 +311,15 @@ function decideAutomaticCombat(facts: CombatDecisionFacts, purpose: Extract<Comb
       (health < policy.engage_min_health || !threat.defendsOnContact || threat.inReach || hunted(threat)),
   );
   const target = chooseAutomaticTarget(facts, candidates, quarry);
-  if (!target) return candidates.some((threat) => !hunted(threat)) ? evade("unreachable") : { kind: "none" };
+  if (!target) {
+    if (!candidates.some((threat) => !hunted(threat))) return { kind: "none" };
+    // Every candidate's fight is answered (combat a2 v2): the helper has the eligibility of its call below (hurt, every
+    // candidate authorized and not hunted, no explosive escape); a null or an unpermitted cover keeps the evade.
+    const cover = (facts.a2DecisionVersion ?? 0) >= 2 && health < policy.engage_min_health &&
+      candidates.every((threat) => threat.relationship.defend && !hunted(threat)) && !explosiveEscape(facts)
+      ? noRecoveryHide(facts, threats) : null;
+    return cover ?? evade("unreachable");
+  }
   // Cover for a bot with no recovery source: hurt, or the old cornered-hide candidate. Quarry, attack authorization
   // and the explosive escape keep their decisions; with no cover the preserved order below decides.
   const cover = !hunted(target) && target.relationship.defend && !explosiveEscape(facts) &&
