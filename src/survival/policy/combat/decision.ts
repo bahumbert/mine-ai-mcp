@@ -310,6 +310,26 @@ function explosiveEscape(facts: CombatDecisionFacts): boolean {
 }
 
 /**
+ * The contacts cover is worth taking against: a shooter among them and no contact in reach (P4-26 D3). From combat a2 v3
+ * (spike arms R and M of run 52, both went): also every contact in reach a shooter, or a melee contact in reach beside a
+ * shooter in contact. A melee contact in reach with no shooter in contact stays the rejected D4 class.
+ */
+function shooterCoverClass(facts: CombatDecisionFacts): boolean {
+  const { contacts } = facts;
+  if (!contacts.some((contact) => contact.ranged)) return false;
+  const reached = contacts.filter((contact) => contact.inReach);
+  if (reached.length === 0) return true;
+  return (facts.a2DecisionVersion ?? 0) >= 3 &&
+    (reached.every((contact) => contact.ranged) || contacts.some((contact) => contact.ranged && contact.inContact));
+}
+
+/** A bot out of cover is hit by every contact being a shooter: `reachMatters` keeps the old reading, a contact in reach ends it. */
+function exposedToShooters(facts: CombatDecisionFacts, reachMatters: boolean): boolean {
+  return (facts.burning || !facts.policy.shield || !facts.shield) &&
+    facts.contacts.every((threat) => threat.ranged && !(reachMatters && threat.inReach));
+}
+
+/**
  * P4-26 D3, a bot with no recovery source (spike 2026-12-06: D3 passed, D4 did not): with a shooter and no contact in
  * reach it closes in on cover, whatever healing guards say (an answered recovery is no protective guard). Null for
  * everything else, so the preserved order decides exactly as before P4-26: cover not permitted or already answered
@@ -320,8 +340,7 @@ function explosiveEscape(facts: CombatDecisionFacts): boolean {
 function noRecoveryHide(facts: CombatDecisionFacts, threats: readonly HostileThreat[]): HostileDirective | null {
   const cannotHeal = !facts.recoveryAvailable || ((facts.a2DecisionVersion ?? 0) >= 2 && facts.answered.has("recovery"));
   if (facts.p426DecisionVersion !== 1 || !cannotHeal) return null;
-  const shooterOnly = facts.contacts.some((contact) => contact.ranged) && !facts.contacts.some((contact) => contact.inReach);
-  return shooterOnly && facts.protectiveHideAllowed === true && !facts.answered.has("hide")
+  return shooterCoverClass(facts) && facts.protectiveHideAllowed === true && !facts.answered.has("hide")
     ? { kind: "hide", threats, reason: "cover" }
     : null;
 }
@@ -370,12 +389,12 @@ function decideAutomaticCombat(facts: CombatDecisionFacts, purpose: Extract<Comb
     return { kind: "hide", threats, reason: "cornered" };
   if (!target.relationship.defend && !hunted(target)) return evade("observed_aggression");
   if (explosiveEscape(facts)) return evade("explosive");
-  const needsRangedRecovery =
-    (facts.burning || !policy.shield || !facts.shield) && contacts.every((threat) => threat.ranged && !threat.inReach);
+  const needsRangedRecovery = exposedToShooters(facts, true);
   const endermanInContact = contacts.some((threat) => threat.name === "enderman" && threat.inContact);
   if (
     (facts.a2DecisionVersion ?? 0) >= 1 && facts.recoveryAvailable && health < policy.engage_min_health && hideAvailable &&
-    !answered.has("recovery") && (needsRangedRecovery || endermanInContact)
+    !answered.has("recovery") &&
+    (exposedToShooters(facts, (facts.a2DecisionVersion ?? 0) < 3) || endermanInContact)
   )
     return { kind: "hide", threats, reason: "hurt" };
   if (

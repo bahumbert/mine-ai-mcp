@@ -1750,6 +1750,9 @@ test("an admitted low-health escape is not stopped for a stationary guard it can
     },
     { entities: { 7: hostile("blaze", 3) } },
   );
+  // Combat a2 v3: a hurt bot with a recovery source takes the healing hide past a shooter in reach; this test is about the evade.
+  await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+    changes: { combat: { hide: "never" } }, lifetime: { kind: "session" }, reason: "Exercise the admitted escape" });
   fixture.bot.health = 11;
   const directive = observeHostileResponse(fixture.bot, fixture.observer.threats);
   assert.equal(directive.kind, "evade");
