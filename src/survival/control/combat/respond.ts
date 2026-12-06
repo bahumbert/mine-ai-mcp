@@ -228,6 +228,7 @@ async function hide(
     threatContext: context,
     recoverTo: recoveryHealth(context.policy),
     maximumMs: context.policy.recovery_timeout_ms,
+    reason: request.reason,
     ...request.recovery,
     ...(!recoveryAvailable(bot, context.food) && {
       protective: { near: () => request.threats.some(threat => {

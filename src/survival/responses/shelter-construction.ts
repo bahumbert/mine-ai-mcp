@@ -10,7 +10,7 @@ import { foreignRegionAt, regionRefusalText } from "../../world/protected-region
 import { MS_PER_ON_TIME_TICK } from "../../world/world-age.js";
 import { isInFire, isInLava } from "../perception/body.js";
 import { recoveryAvailable } from "../perception/combat/recovery.js";
-import { permitsHide } from "../policy/combat/permissions.js";
+import { permitsHide, permitsProtectiveHide } from "../policy/combat/permissions.js";
 import { buildProtection } from "../positioning/combat/build-protection.js";
 import {
   centerShelterCell,
@@ -397,12 +397,18 @@ export async function sealMarginCells(build: ShelterBuild): Promise<MarginPass> 
   return { placed, ticks: (bot.time?.age ?? 0) - startAge, skipped };
 }
 
+/** A cover hide (no recovery source) needs the protective permission; every other hide, the healing one; read each pass. */
+function hidePermitted({ bot, options }: ShelterBuild): boolean {
+  const { policy, food } = options.threatContext;
+  return options.reason === "cover" ? permitsProtectiveHide(policy) : permitsHide(policy, recoveryAvailable(bot, food));
+}
+
 /** Why the hide must stop before another construction pass (a hazard, a ban, a liquid, the deadline), or null. */
 function constructionStopped(build: ShelterBuild): StepEnd | null {
-  const { bot, options } = build;
+  const { bot } = build;
   const hazard = shelterHazard(build);
   if (hazard) return { kind: "failed", error: hazard, refusal: describeShelterRefusal(build, "hazard", { hazard }) };
-  if (!permitsHide(options.threatContext.policy, recoveryAvailable(bot, options.threatContext.food)))
+  if (!hidePermitted(build))
     return { kind: "failed", error: "[COMBAT_CONSTRAINED] Hiding is no longer permitted.", refusal: describeShelterRefusal(build, "constrained") };
   const liquid = shelterLiquidFailure(bot);
   if (liquid) return { ...liquid, refusal: describeShelterRefusal(build, "liquid") };

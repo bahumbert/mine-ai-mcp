@@ -6,6 +6,7 @@ import { monotonicNow } from "../../utils/index.js";
 import { cellIntersectsBody } from "../../utils/geometry.js";
 import { waitForPhysicsTicks } from "../../utils/physics-ticks.js";
 import type { ResponseContext } from "../control/combat/context.js";
+import type { HideReason } from "../policy/combat/response.js";
 import { serverPacedWallMs } from "../../world/world-age.js";
 import { serverTickPace } from "../../world/server-tick-pace.js";
 import { isInLava, isInWater } from "../perception/body.js";
@@ -40,6 +41,8 @@ export interface HideOptions {
   readonly holdWhile?: () => boolean;
   /** No healing source was available when this hostile hide was admitted. */
   readonly protective?: { readonly near: () => boolean };
+  /** Why the hostile response hides; `cover` is admitted by the protective permission, any other or absent by healing. */
+  readonly reason?: HideReason;
   /** Establish this side first when the caller knows the direction of knockback. */
   readonly firstWallDirection?: Vec3;
 }
