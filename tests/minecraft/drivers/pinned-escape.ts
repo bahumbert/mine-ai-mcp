@@ -5,6 +5,7 @@ import type { ScenarioContext } from "../scenario.ts";
 import { pinnedWindowParamsIn } from "./pinned-window-params.ts";
 import { forbidDigStraightDown } from "./styled-navigate.ts";
 import { waitServerTicks } from "./server-ticks.ts";
+import { attributeBaseSetCommand } from "../contract/checks/attribute-keys.ts";
 import { createMeasureReader } from "../contract/checks/combat-data-measure.ts";
 import type { ArenaFrame } from "../arena/frame.ts";
 import { arenaPoint } from "../arena/params.ts";
@@ -64,7 +65,7 @@ export async function applyAttributeSteps(bot: Pick<Bot, "time" | "chat">, steps
   send: (command: string) => void = (command) => bot.chat(command)): Promise<ClientCompletion | null> {
   for (const { attribute, value } of steps) {
     signal?.throwIfAborted();
-    send(`/attribute @s minecraft:${attribute} base set ${value}`);
+    send(`/${attributeBaseSetCommand(attribute, value)}`);
     const waited = await waitServerTicks(bot, ATTRIBUTE_APPLY_TICKS, { signal });
     if (waited !== "moved") return { status: "failed", detail: `the server clock stopped after ${attribute} was set; retry when it advances` };
   }

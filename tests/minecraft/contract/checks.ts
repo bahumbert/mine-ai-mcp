@@ -29,6 +29,7 @@ import { fireBlockBurn } from "./checks/fire-block-burn.ts";
 import { whisperEcho } from "./checks/whisper-echo.ts";
 import { heldShooter } from "./checks/held-shooter.ts";
 import { armourPointsWorn } from "./checks/armour-points-worn.ts";
+import { attributeKeys } from "./checks/attribute-keys.ts";
 import { heightmapInChunkPacket } from "./checks/heightmap-in-chunk-packet.ts";
 import { lightInCells } from "./checks/light-in-cells.ts";
 import { bedRefusedMonsterNear } from "./checks/bed-refused-monster-near.ts";
@@ -243,6 +244,7 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   respawnWhileAsleep,
   lightInCells,
   armourPointsWorn,
+  attributeKeys,
 ];
 
 /** The check of that name; throws listing the known names. */
