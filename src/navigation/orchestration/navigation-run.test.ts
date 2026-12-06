@@ -81,6 +81,35 @@ test("hurting retries wait for free routes, require escape and a reader, and res
   }
 });
 
+test("the hurting retry reads a function opt-out when it arms, at 20 and 10 tps", async () => {
+  for (const rate of [20, 10] as const) {
+    for (const mode of ["refused", "allowed", "spent_by_search"] as const) {
+      const f = hurtingRun(6, rate);
+      using _timers = f.clock.install();
+      let searchesSettled = 0;
+      const options: Partial<NavigationRequest> = mode === "refused" ? { hurtingDropRetry: () => false }
+        : mode === "allowed" ? { hurtingDropRetry: () => true }
+          : { hurtingDropRetry: () => searchesSettled === 0, onSearchSettled: () => { searchesSettled++; } };
+      const result = await f.clock.settle(f.run(options), 20_000);
+      const searches = f.events.filter(e => e.kind === "search_started").length;
+      if (mode === "allowed") {
+        assert.equal(result.kind, "completed", `${rate} tps ${mode}`);
+        assert.equal(searches, 2, `${rate} tps ${mode}`);
+        assert.deepEqual(result.evidence.hurtingDrops, [{ blocks: 6, damage: 3 }], `${rate} tps ${mode}`);
+      } else {
+        assert.equal(result.kind, "failed", `${rate} tps ${mode}`);
+        assert.equal(searches, 1, `${rate} tps ${mode}`);
+        assert.equal(result.evidence.hurtingDrops, undefined, `${rate} tps ${mode}`);
+      }
+      assert.equal(f.navigator.active, null);
+      await f.clock.advance(21_000);
+      assert.equal(f.added("physicsTick"), 0);
+      assert.equal(f.clock.pendingGlobalTimers(), 0);
+      f.world.close();
+    }
+  }
+});
+
 test("own regions, style relaxation and process continuation precede hurting admission", async () => {
   for (const mode of ["own_region", "style", "revised_goal", "completed", "pending_abort"] as const) {
     const f = hurtingRun();

@@ -485,8 +485,8 @@ function attemptRoute(
     goal,
     signal: context.signal,
     ...(stopSignal && { stopSignal }),
-    ...(!scaffoldFallback && request.scaffold && preferredScaffoldItem(bot) === null && fallbackScaffoldItem(bot) !== null
-      && { hurtingDropRetry: false }),
+    ...(!scaffoldFallback && request.scaffold
+      && { hurtingDropRetry: () => !(preferredScaffoldItem(bot) === null && fallbackScaffoldItem(bot) !== null) }),
     ...(toolLoss && { onToolSelected: toolLoss.select }),
   });
 }

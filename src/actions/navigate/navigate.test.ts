@@ -5,6 +5,8 @@ import type { NavigationRuntime } from "../../navigation/index.js";
 import type { Bot } from "mineflayer";
 import { createMovements, createNavigationRuntime, reportNavigationDig, type NavigationResult } from "../../navigation/index.js";
 import { createMovementPolicy } from "../../navigation/movements/policy.js";
+import { preferredScaffoldItem } from "../../navigation/mineflayer/movement-policy.js";
+import { DEFAULT_SCAFFOLD_BLOCKS } from "../../survival/policy/contract.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { parseNavigateRequest } from "./contract.js";
 import { createNavigateAction, formatNavigateResult, navigate, toolLossObserverOf, type NavigateDependencies } from "./navigate.js";
@@ -884,12 +886,16 @@ test("a refused route at the shore of deep water keeps the caller's refusal, not
 test("a route with no path is planned once more with the common block the bot carries when the policy list holds none", async () => {
   const { bot, useUntil } = flatGroundBot(64, { carried: { stone: 80 } });
   const movementOptions: unknown[] = [];
-  const hurtingRetries: (boolean | undefined)[] = [];
+  const hurtingRetries: unknown[] = [];
+  let readAtFirstEnd: unknown;
   let attempts = 0;
   const action = createNavigateAction(bot, fakeNavigation, dependencies(async (options) => {
     hurtingRetries.push(options.hurtingDropRetry);
     attempts++;
-    if (attempts === 1) return { status: "stopped", reason: "no path found", elapsedMs: 1, calculationFailed: true };
+    if (attempts === 1) {
+      readAtFirstEnd = (options.hurtingDropRetry as () => boolean)();
+      return { status: "stopped", reason: "no path found", elapsedMs: 1, calculationFailed: true };
+    }
     bot.entity.position.set(5.5, 64, 0.5);
     useUntil("stone", 74);
     return { status: "completed", elapsedMs: 1 };
@@ -897,8 +903,31 @@ test("a route with no path is planned once more with the common block the bot ca
   const output = await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 1 });
   assert.equal(output.result.status, "succeeded");
   assert.deepEqual(movementOptions.map((options) => (options as { scaffoldFallback?: boolean }).scaffoldFallback), [undefined, true]);
-  assert.deepEqual(hurtingRetries, [false, undefined], "try the carried bridge stock before spending health");
+  assert.equal(typeof hurtingRetries[0], "function");
+  assert.equal(readAtFirstEnd, false, "try the carried bridge stock before spending health");
+  assert.equal(hurtingRetries[1], undefined);
   assert.match(formatNavigateResult(output.result as never), /stone: 80 → 74 \(used 6\)/);
+});
+
+/** The retry opt-out the first attempt's route reads once it has spent the preferred stock it carried (the first search's end). */
+async function retryOptOutAfterPreferredSpent(carried: Record<string, number>) {
+  const preferred = DEFAULT_SCAFFOLD_BLOCKS[0]!;
+  const { bot, useUntil } = flatGroundBot(64, { carried: { ...carried, [preferred]: 3 } });
+  assert.notEqual(preferredScaffoldItem(bot), null);
+  const reads: unknown[] = [];
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async (options) => {
+    useUntil(preferred, 0);
+    const option = options.hurtingDropRetry;
+    reads.push(typeof option === "function" ? option() : option);
+    return { status: "stopped", reason: "no path found", elapsedMs: 1, calculationFailed: true };
+  }));
+  await new ActionRunner().run(action, { x: 5, y: 64, z: 0, range: 1 });
+  return reads[0];
+}
+
+test("a hurting retry opt-out spent preferred stock refuses the retry only while common stock is carried", async () => {
+  assert.equal(await retryOptOutAfterPreferredSpent({ stone: 40 }), false);
+  assert.equal(await retryOptOutAfterPreferredSpent({}), true);
 });
 
 test("a route with no path is not replanned with a fallback when the policy list already holds a scaffold block", async () => {

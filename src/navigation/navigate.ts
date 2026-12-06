@@ -97,8 +97,11 @@ export interface NavigateOptions {
   readonly searchLimits?: SearchLimits;
   /** Starts the route as an escape (see `NavigationRequest.escape`): the caller knows the bot is pinned. */
   readonly escape?: boolean;
-  /** Defer the escape's hurting retry when a caller still has a zero-damage alternative to try. */
-  readonly hurtingDropRetry?: boolean;
+  /**
+   * Defer the escape's hurting retry when a caller still has a zero-damage alternative to try. A function is read when the
+   * retry would arm (its answer then, not at the start of the run); `false` or a function returning `false` refuses it.
+   */
+  readonly hurtingDropRetry?: boolean | (() => boolean);
   /**
    * Opts this route out of the runtime's registered step field.
    *

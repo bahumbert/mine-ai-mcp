@@ -1102,7 +1102,7 @@ export class NavigationRun {
       ...(failure.search.refusedDrop && { refusedDrop: failure.search.refusedDrop }),
       health: snapshot.health, criticalHealth: snapshot.criticalHealth }) };
     const key = `${blockKey(navigationFeet(observation.position, true))}|${observation.worldRevision}|${observation.resourceRevision}`;
-    if (this.request.escape && this.request.hurtingDropRetry !== false && snapshot?.budget != null && !this.#hurtingSegments.has(key)) {
+    if (this.request.escape && snapshot?.budget != null && !this.#hurtingSegments.has(key) && (typeof this.request.hurtingDropRetry === "function" ? this.request.hurtingDropRetry() : this.request.hurtingDropRetry !== false)) {
       this.#hurtingSegments.add(key);
       this.#hurtingDropArmed = true;
       return { kind: "retry", reason: "calculation_failure" };
