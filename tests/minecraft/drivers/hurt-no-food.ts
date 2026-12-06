@@ -36,6 +36,41 @@ export async function drainFood(context: ClockContext & Partial<Pick<ScenarioCon
   }
   assert.ok(await acknowledgedCommand(context, [], 'unless entity @s[nbt={active_effects:[{id:"minecraft:hunger"}]}]'), "hunger release unconfirmed");
 }
+/** The command that puts one mob in the world, with the pursuer's own attributes: a zombie the scene needs in contact through both flights moves faster and hits softer than the game's. */
+export function summonCommand(mob: TrialParams["mobs"][number], tag: string): string {
+  const attributes = [["movement_speed", mob.speed], ["attack_damage", mob.attack_damage]].filter(([, base]) => base !== undefined)
+    .map(([id, base]) => `{id:"minecraft:${id}",base:${base}}`);
+  return `/summon minecraft:${mob.type} ${mob.at.join(" ")} {PersistenceRequired:1b,Tags:["${tag}"]${mob.type === "skeleton" ? ',HandItems:[{id:"minecraft:bow",count:1},{}]' : ""}${attributes.length ? `,attributes:[${attributes.join(",")}]` : ""}}`;
+}
+const SLOWNESS_EFFECT = "minecraft:slowness";
+const knockbackResisted = (base: 0 | 1) => `if entity @s[nbt={attributes:[{id:"minecraft:knockback_resistance",base:${base}.0d}]}]`;
+/**
+ * A scene that reads the cells of two flights needs one flight's end and the next one's start in the same cell. A body that
+ * coasts (a step's momentum) or is knocked (a zombie's hit) crosses a cell edge between them: slowed, it coasts a few hundredths
+ * of a block; rooted, a hit does not move it. The release is idempotent, runs on every exit, cancellation included (it carries
+ * no abort signal, as the other cleanups of `run`), and tries each clear even when the other fails.
+ */
+export async function steadyBody(context: ScenarioContext, p: Pick<TrialParams, "slowness" | "no_knockback">): Promise<{ release(): Promise<void> }> {
+  let held = true;
+  const release = async () => {
+    if (!held) return;
+    held = false;
+    const bare = { bot: context.bot };
+    const failures: unknown[] = [];
+    const steps: (() => Promise<void>)[] = [];
+    if (p.no_knockback) steps.push(async () => assert.ok(await acknowledgedCommand(bare, ["attribute @s minecraft:knockback_resistance base set 0"], knockbackResisted(0)), "knockback release unconfirmed"));
+    if (p.slowness !== undefined) steps.push(async () => assert.ok(await acknowledgedCommand(bare, [`effect clear @s ${SLOWNESS_EFFECT}`],
+      `unless entity @s[nbt={active_effects:[{id:"${SLOWNESS_EFFECT}"}]}]`), "slowness release unconfirmed"));
+    for (const step of steps) await step().catch(error => { failures.push(error); });
+    if (failures.length) throw failures[0];
+  };
+  try {
+    if (p.no_knockback) assert.ok(await acknowledgedCommand(context, ["attribute @s minecraft:knockback_resistance base set 1"], knockbackResisted(1)), "knockback resistance unconfirmed");
+    if (p.slowness !== undefined) assert.ok(await acknowledgedCommand(context, [`effect give @s ${SLOWNESS_EFFECT} infinite ${p.slowness} true`],
+      `if entity @s[nbt={active_effects:[{id:"${SLOWNESS_EFFECT}",amplifier:${p.slowness}b}]}]`), "slowness unconfirmed");
+  } catch (error) { await release().catch(() => {}); throw error; }
+  return { release };
+}
 /** Keep action settlement owned until cancellation has actually released it. */
 function navigate(context: ScenarioContext, [x, y, z]: readonly number[]) {
   const action: { ended: boolean; result?: ScenarioCall; promise: Promise<void> } = { ended: false, promise: Promise.resolve() };
@@ -89,7 +124,7 @@ async function prepareTrial(context: ScenarioContext) {
   const before = await context.call("view_status", {});
   assert.ok(before.survivalPolicy?.revision, "policy revision unavailable");
   const combat = { hide: p.hide_policy, ...(p.evade_timeout_ms ? { evade_timeout_ms: p.evade_timeout_ms } : {}),
-    ...(p.recovery_timeout_ms ? { recovery_timeout_ms: p.recovery_timeout_ms } : {}) };
+    ...(p.recovery_timeout_ms ? { recovery_timeout_ms: p.recovery_timeout_ms } : {}), ...(p.evade_clear_range ? { evade_clear_range: p.evade_clear_range } : {}) };
   const policy = await context.call("set_survival_policy", { operation: "set", expected_revision: before.survivalPolicy?.revision,
     changes: { combat }, lifetime: { kind: "session" }, reason: "P4-26 independent acceptance collection" });
   assert.equal(policy.result.status, "succeeded");
@@ -105,6 +140,36 @@ async function observeSuccessor(context: ScenarioContext, p: TrialParams, active
     .catch(error => { context.signal?.throwIfAborted(); observationError = String(error); return null; }) : null;
   return { ticks: context.bot.time.age - began, late: context.bot.time.age - began > p.successor_ticks, result: active.result?.result, observed, observationError,
     arrived: context.bot.time.age - began <= p.successor_ticks && active.result?.result.status === "succeeded" && !!observed?.matched && observed.position.floored().distanceTo(new Vec3(...p.next_target)) <= 1 };
+}
+const fightsIn = (events: readonly TrialEvent[]) => events.filter(e => e.receipt.source === "hostile_reflex" && e.receipt.kind === "outcome" && trialOutcome(e.receipt).response === "fight").length;
+/**
+ * Keep the encounter going until its window ends, the bot dies, the knock lands or a second-flight fight witnessed the premise.
+ * A second-flight fight that did not (the bot left its cell between two flights) is followed by a new pursuer, `repursuits` times.
+ */
+export async function awaitEncounter(context: ScenarioContext, p: TrialParams,
+  encounter: { until: number; events: readonly TrialEvent[]; died: () => boolean; ended: () => boolean; origin: Vec3; tag: string }): Promise<void> {
+  const { bot } = context, { until, events, died, ended, origin, tag } = encounter;
+  let fightsSeen = 0;
+  const settled = () => died() || (p.mode === "knock" && ended()) || (p.mode === "second_flight" && fightsIn(events) > fightsSeen);
+  for (let waves = 0; ; waves++) {
+    await waitServerTicksOrStall(context, Math.max(0, until - bot.time.age), settled);
+    if (p.mode !== "second_flight" || died() || fightsIn(events) === fightsSeen || qualifySecondFlight(events) === "green" || waves >= (p.repursuits ?? 0)) return;
+    fightsSeen = fightsIn(events);
+    for (const mob of p.mobs) bot.chat(summonCommand({ ...mob, at: bot.entity.position.plus(new Vec3(...mob.at).minus(origin)).toArray().map(v => Number(v.toFixed(2))) as [number, number, number] }, tag));
+  }
+}
+/** The knock scene's contact, once: a mob at the last declared offset and its hit, as soon as the reflex owns the body (a shelter build: at its phase). */
+function knockStrike(bot: ScenarioContext["bot"], p: TrialParams, origin: Vec3, tag: string): (sample: P426TraceSample) => void {
+  let struck = false;
+  return sample => {
+    if (p.mode !== "knock" || struck || sample.session.owner !== "takeover" || sample.session.activeAction?.action !== "hostile_reflex" ||
+      (p.hide_policy !== "never" && sample.phase !== "center" && sample.phase !== "shaft_dig")) return;
+    struck = true;
+    const contact = p.mobs.at(-1)!;
+    const at = bot.entity.position.plus(new Vec3(...contact.at).minus(origin));
+    bot.chat(`/summon minecraft:${contact.type} ${at.x} ${at.y} ${at.z} {PersistenceRequired:1b,Tags:["${tag}"]}`);
+    bot.chat(`/damage @s 1 minecraft:mob_attack by @e[tag=${tag},type=minecraft:${contact.type},sort=nearest,limit=1]`);
+  };
 }
 /** Collect first, clean lane threats, then prove a separate foreground request. */
 export async function run(context: ScenarioContext): Promise<ClientCompletion> {
@@ -128,19 +193,12 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   }));
   const origin = bot.entity.position.clone();
   const tag = `p426_${bot.username}`;
-  let struck = false;
   const previousTrace = globalThis.__p426Trace;
-  globalThis.__p426Trace = sample => {
-    trace.push({ ordinal: ++ordinal, sample });
-    if (p.mode !== "knock" || struck || sample.session.owner !== "takeover" || sample.session.activeAction?.action !== "hostile_reflex" ||
-      (p.hide_policy !== "never" && sample.phase !== "center" && sample.phase !== "shaft_dig")) return;
-    struck = true;
-    const contact = p.mobs.at(-1)!;
-    const at = bot.entity.position.plus(new Vec3(...contact.at).minus(origin));
-    bot.chat(`/summon minecraft:${contact.type} ${at.x} ${at.y} ${at.z} {PersistenceRequired:1b,Tags:["${tag}"]}`);
-    bot.chat(`/damage @s 1 minecraft:mob_attack by @e[tag=${tag},type=minecraft:${contact.type},sort=nearest,limit=1]`);
-  };
+  const strike = knockStrike(bot, p, origin, tag);
+  globalThis.__p426Trace = sample => { trace.push({ ordinal: ++ordinal, sample }); strike(sample); };
   life.defer(() => { globalThis.__p426Trace = previousTrace; });
+  const steady = await steadyBody(context, p);
+  life.defer(() => steady.release());
   let active = navigate(context, p.target);
   life.defer(async () => {
     if (!active.ended) {
@@ -152,13 +210,13 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   let cleared = false;
   life.defer(async () => { if (!cleared) assert.ok(await acknowledgedCommand({ bot }, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`), "threat cleanup unconfirmed"); });
   await waitServerTicksOrStall(context, p.observe_ticks, () => bot.entity.position.distanceTo(origin) > 0 || active.ended);
-  assert.ok(bot.entity.position.distanceTo(origin) > 0, "foreground never moved");
-  for (const mob of p.mode === "knock" ? p.mobs.slice(0, 1) : p.mobs) bot.chat(`/summon minecraft:${mob.type} ${mob.at.join(" ")} {PersistenceRequired:1b,Tags:["${tag}"]${mob.type === "skeleton" ? ',HandItems:[{id:"minecraft:bow",count:1},{}]' : ""}}`);
+  assert.ok(bot.entity.position.distanceTo(origin) > 0, `foreground never moved: ${JSON.stringify(active.result)}`);
+  for (const mob of p.mode === "knock" ? p.mobs.slice(0, 1) : p.mobs) bot.chat(summonCommand(mob, tag));
   await waitServerTicksOrStall(context, p.observe_ticks, () => admission !== undefined || deathTick !== undefined);
   const ended = () => deathTick !== undefined || events.some(e => e.receipt.source === "hostile_reflex" && e.receipt.kind === "outcome");
   const hold = admission !== undefined && p.mode === "hold" ? await witnessHold(context, p, tag, ended) : undefined;
-  if (admission !== undefined && p.mode !== "hold") await waitServerTicksOrStall(context, Math.max(0, admission + p.observe_ticks - bot.time.age),
-    () => deathTick !== undefined || (p.mode === "knock" && ended()));
+  if (admission !== undefined && p.mode !== "hold") await awaitEncounter(context, p,
+    { until: admission + p.observe_ticks, events, died: () => deathTick !== undefined, ended, origin, tag });
   windowOpen = false;
   const horizon = { tick: bot.time.age, ordinal, health: bot.health, died: deathTick !== undefined, deathTick };
   assert.ok(await acknowledgedCommand(context, [`kill @e[tag=${tag}]`], `unless entity @e[tag=${tag}]`), "threat cleanup unconfirmed");
@@ -174,6 +232,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const foreground = active.result?.result;
   let successor: Awaited<ReturnType<typeof observeSuccessor>> | null = null;
   if (!horizon.died && !lateDeath) {
+    await steady.release();
     active = navigate(context, p.next_target);
     successor = await observeSuccessor(context, p, active, bot.time.age);
   }

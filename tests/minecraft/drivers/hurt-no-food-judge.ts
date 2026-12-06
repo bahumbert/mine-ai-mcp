@@ -15,11 +15,15 @@ declare global { interface P426TraceSample extends TraceSample {} var __p426Trac
 export function trialParams(frame: ArenaFrame) {
   return z.strictObject({ mode: z.enum(["knock", "hold", "arm", "second_flight"]),
     hide_policy: z.enum(["when_exposed", "never", "when_recovery_possible"]),
-    mobs: z.array(z.strictObject({ type: z.enum(["zombie", "skeleton"]), at: arenaPoint(frame) })).min(1),
+    mobs: z.array(z.strictObject({ type: z.enum(["zombie", "skeleton"]), at: arenaPoint(frame),
+      speed: z.number().positive().optional(), attack_damage: z.number().positive().optional() })).min(1),
     observe_ticks: z.number().int().positive().default(600), target: arenaPoint(frame), next_target: arenaPoint(frame),
     successor_ticks: z.number().int().positive(), foreground_ticks: z.number().int().positive().default(1100),
-    evade_timeout_ms: z.number().positive().optional(), recovery_timeout_ms: z.number().positive().optional(),
-    remove_threat_ticks: z.number().int().positive().optional(), drain_food: z.number().int().min(1).max(4).optional() })
+    evade_timeout_ms: z.number().positive().optional(), evade_clear_range: z.number().positive().optional(), recovery_timeout_ms: z.number().positive().optional(),
+    remove_threat_ticks: z.number().int().positive().optional(), drain_food: z.number().int().min(1).max(4).optional(), no_knockback: z.boolean().optional(),
+    slowness: z.number().int().min(0).max(5).optional(),
+    // Extra pursuers sent after a fight that did not witness the second flight, while the observation window lasts.
+    repursuits: z.number().int().positive().optional() })
     .refine(p => p.target.some((value, i) => value !== p.next_target[i]), "successor target must be distinct");
 }
 export type TrialParams = z.output<ReturnType<typeof trialParams>>;
@@ -84,19 +88,41 @@ export function qualifyArm(events: readonly TrialEvent[], combat: unknown): stri
   const inputs = objectOf(objectOf(objectOf(objectOf(end!.receipt.evidence).decision).selection).inputs);
   return inputs.recoveryAvailable === false && isDeepStrictEqual(inputs.policy, combat) ? "counted" : "not_counted";
 }
-/** A later fight is contact defence only after two distinct, consecutive evade endpoints. */
+/** The block cell a position is in: the answered record keys a flight by it (`responseScope`), and a bot coasts a tenth of a block between receipts. */
+function cellOf(position: unknown): string | null {
+  const { x, y, z } = objectOf(position);
+  return [x, y, z].every(v => typeof v === "number" && Number.isFinite(v)) ? [x, y, z].map(v => Math.floor(v as number)).join(",") : null;
+}
+/**
+ * The second flight and the contact defence that follow it directly (claim and outcome of each, one request), and an earlier
+ * flight that ended in the cell the second one started in. The cells chain: the first flight ends at A, the second moves A to
+ * B, the fight claim is in B and B's answered record holds the spent second flight. The earlier flight need not be the pair
+ * directly before: a pursuer can fight in A first, and the next one meets the second flight there (11 of 78 measured greens).
+ */
+function isSecondFlightWitness(rows: readonly TrialEvent[], fightOutcome: number): boolean {
+  const [secondClaim, second, fightClaim, fight] = rows.slice(fightOutcome - 3, fightOutcome + 1);
+  if (!fight || !paired(secondClaim, second) || !paired(fightClaim, fight)) return false;
+  const request = secondClaim!.receipt.status.request!.requestId;
+  if (fightClaim!.receipt.status.request!.requestId !== request) return false;
+  const b = trialOutcome(second.receipt), f = trialOutcome(fight.receipt);
+  const decision = objectOf(objectOf(objectOf(second.receipt.evidence).decision).selection);
+  const defence = objectOf(objectOf(objectOf(fight.receipt.evidence).decision).selection);
+  const answered = objectOf(defence.inputs).answered;
+  const firstFlight = rows.slice(0, fightOutcome - 3).some((end, k) => k > 0 && paired(rows[k - 1], end) && end.receipt.status.request!.requestId === request &&
+    trialOutcome(end.receipt).response === "evade" && cellOf(trialOutcome(end.receipt).finalPosition) !== null &&
+    cellOf(trialOutcome(end.receipt).finalPosition) === cellOf(b.startPosition));
+  return firstFlight && b.response === "evade" && f.response === "fight" && objectOf(decision.decision).kind === "evade" && objectOf(decision.decision).reason === "second_flight" &&
+    cellOf({ ...fightClaim!.position }) !== null && cellOf({ ...fightClaim!.position }) === cellOf(b.finalPosition) && cellOf(b.startPosition) !== cellOf(b.finalPosition) &&
+    objectOf(defence.decision).kind === "fight" && Array.isArray(answered) && answered.includes("evade_second");
+}
+/**
+ * A later fight is contact defence only after two distinct, consecutive evade endpoints (cells: a flight ends where the next
+ * begins). A bot that left its cell between flights opened ordinary first flights in the new cells (`responseScope` keys a
+ * flight by its cell): those rows, other fights and a pursuer's later waves are other scopes and do not fail the witness.
+ */
 export function qualifySecondFlight(events: readonly TrialEvent[]): string {
   const rows = events.filter(e => e.receipt.source === "hostile_reflex" && ["claim", "outcome"].includes(e.receipt.kind));
-  if (rows.length !== 6 || ![0, 2, 4].every(i => paired(rows[i], rows[i + 1]) && rows[i]!.receipt.status.request!.requestId === rows[0]!.receipt.status.request!.requestId && (!i || rows[i - 1]!.ordinal < rows[i]!.ordinal))) return "red";
-  const [a, b, fight] = [1, 3, 5].map(i => trialOutcome(rows[i]!.receipt));
-  const second = objectOf(objectOf(objectOf(rows[3]!.receipt.evidence).decision).selection);
-  const defence = objectOf(objectOf(objectOf(rows[5]!.receipt.evidence).decision).selection);
-  const answered = objectOf(defence.inputs).answered;
-  return a!.response === "evade" && b!.response === "evade" && fight!.response === "fight" &&
-    objectOf(second.decision).kind === "evade" && objectOf(second.decision).reason === "second_flight" &&
-    rows[4]!.position && isDeepStrictEqual({ ...rows[4]!.position }, b!.finalPosition) && a!.finalPosition && b!.startPosition && b!.finalPosition &&
-    isDeepStrictEqual(a!.finalPosition, b!.startPosition) && !isDeepStrictEqual(a!.finalPosition, b!.finalPosition) &&
-    objectOf(defence.decision).kind === "fight" && Array.isArray(answered) && answered.includes("evade_second") ? "green" : "red";
+  return rows.some((e, i) => e.receipt.kind === "outcome" && trialOutcome(e.receipt).response === "fight" && isSecondFlightWitness(rows, i)) ? "green" : "red";
 }
 /** A closed, continuously observed hold ends on its own terminal tick, never on successor time. */
 export function qualifyHold(events: readonly TrialEvent[], p: TrialParams, hold: { began: number | undefined;

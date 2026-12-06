@@ -1,10 +1,11 @@
 // P4-26's standalone contract; old flight fixtures remain immutable controls.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createFakeBot, createFakeClock } from "../../../src/test-support/fake-bot/index.ts";
+import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
+import { Vec3 } from "vec3";
 import { arenaFrame } from "../arena/frame.ts";
 import { trialParams, responseEnded, qualifyKnock, qualifyArm, qualifyHold, qualifySecondFlight, trialStatus, type TrialParams, type TrialEvent, type TraceEvent } from "./hurt-no-food-judge.ts";
-import { run } from "./hurt-no-food.ts";
+import { awaitEncounter, run, steadyBody, summonCommand } from "./hurt-no-food.ts";
 import { SurvivalPolicyState } from "../../../src/survival/state/survival-policy.ts";
 import { policyEditSchema } from "../../../src/survival/policy/contract.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
@@ -30,17 +31,33 @@ test("hold expiry and acknowledged departure require the matching held interval"
     assert.equal(qualifyHold(events, { remove_threat_ticks: removal ? 100 : undefined, recovery_timeout_ms: 10000 } as TrialParams, hold), expected ? "green" : "red", `${removal}/${variant}`);
   }
 });
-test("second flight requires three ordered matching decisions and spends withdrawal at B", () => {
-  for (const variant of ["ok", "reversed", "wrong_request", "ordinary", "unspent", "third", "endpoint", "overlap"]) {
+test("a second-flight witness is the second flight and the fight after it, chained by cells to an earlier flight", () => {
+  const green = new Set(["ok", "drift", "earlier", "after_fight", "earlier_fight", "fought_first"]);
+  for (const variant of ["ok", "drift", "reversed", "wrong_request", "wrong_fight_request", "ordinary", "unspent", "third", "endpoint", "overlap", "left_cell", "same_cell", "earlier", "after_fight", "earlier_fight", "fought_first"]) {
     const a = { x: 1, y: -60, z: 0 }, b = { x: 2, y: -60, z: 0 };
     const rows = [event(1, "claim", "evade"), event(2, "outcome", "evade", { finalPosition: a }), event(3, "claim", "evade"),
       event(4, "outcome", "evade", { startPosition: variant === "endpoint" ? b : a, finalPosition: b }, { decision: { kind: "evade", reason: variant === "ordinary" ? "hurt" : "second_flight" } }),
       event(5, "claim", "fight"), event(6, "outcome", "fight", {}, { decision: { kind: "fight" }, inputs: { answered: variant === "unspent" ? ["evade"] : ["evade_second"] } })];
     if (variant === "reversed") [rows[4]!.ordinal, rows[5]!.ordinal] = [6, 5];
     if (variant === "wrong_request") rows[5]!.receipt.status.request!.requestId = 5;
-    if (variant === "third") rows.push(event(7, "claim", "evade"));
+    if (variant === "wrong_fight_request") rows[4]!.receipt.status.request!.requestId = rows[5]!.receipt.status.request!.requestId = 5;
+    // A third flight between the second flight and the fight leaves the second flight outside the witness.
+    if (variant === "third") rows.splice(4, 0, event(4.2, "claim", "evade"), event(4.4, "outcome", "evade", { finalPosition: { x: 2, y: -60, z: 0 } }, { decision: { kind: "evade", reason: "hurt" } }));
     if (variant === "overlap") rows.splice(3, 0, event(3.5, "claim", "hide"));
-    assert.equal(qualifySecondFlight(rows), variant === "ok" ? "green" : "red", variant);
+    // The bot coasts a tenth of a block between receipts: the same cell is the same endpoint (`responseScope` keys a flight by its cell).
+    // A flight in an earlier cell (the bot left it before the next one began) is another scope's row, not part of the witness.
+    if (variant === "earlier") rows.unshift(event(-2, "claim", "evade"), event(-1, "outcome", "evade", { finalPosition: { x: 0, y: -60, z: 0 } }, { decision: { kind: "evade", reason: "hurt" } }));
+    // Rows after the witness (another encounter's flight in the same tick, a later fight of the same pursuer) do not matter.
+    if (variant === "after_fight") rows.push(event(7, "claim", "evade"), event(8, "outcome", "evade", { finalPosition: { x: 5, y: -60, z: 0 } }, { decision: { kind: "evade", reason: "hurt" } }),
+      event(9, "claim", "fight"), event(10, "outcome", "fight", {}, { decision: { kind: "fight" } }));
+    // A fight that witnessed nothing, then a new pursuer's witnessed one.
+    if (variant === "earlier_fight") rows.unshift(event(-4, "claim", "fight"), event(-3, "outcome", "fight", {}, { decision: { kind: "fight" } }));
+    // The first flight's cell was fought in; a new pursuer there is met by the second flight at once.
+    if (variant === "fought_first") rows.splice(2, 0, event(1.5, "claim", "fight"), event(1.6, "outcome", "fight", {}, { decision: { kind: "fight" } }));
+    if (variant === "drift") { rows[2]!.position.x = 1.9; rows[4]!.position.x = 2.9; }
+    if (variant === "left_cell") rows[4]!.position.x = 3.1;
+    if (variant === "same_cell") { rows[3]!.receipt.evidence = event(4, "outcome", "evade", { startPosition: a, finalPosition: { x: 1.5, y: -60, z: 0 } }, { decision: { kind: "evade", reason: "second_flight" } }).receipt.evidence; rows[4]!.position.x = 1.5; }
+    assert.equal(qualifySecondFlight(rows), green.has(variant) ? "green" : "red", variant);
   }
 });
 test("arm selection belongs to its admission and exact recorded policy", () => {
@@ -161,7 +178,176 @@ test("strict trial params translate each coordinate once and reject invalid cont
   for (const hide_policy of ["never", "when_exposed", "when_recovery_possible"])
     assert.equal(schema.parse({ ...input, hide_policy }).hide_policy, hide_policy);
 });
+test("a pursuer's speed and damage, the flight clear range and nothing else join the scene's strict params", () => {
+  const schema = trialParams(arenaFrame({ x: 0, z: 0 }));
+  const mob = { type: "zombie", at: [2, -60, 0], speed: 0.8, attack_damage: 0.5 };
+  assert.deepEqual(schema.parse({ ...input, mobs: [mob], evade_clear_range: 36 }).mobs[0], mob);
+  assert.deepEqual([1, 2].map(repursuits => schema.parse({ ...input, repursuits }).repursuits), [1, 2]);
+  assert.deepEqual([0, 5].map(slowness => schema.parse({ ...input, slowness }).slowness), [0, 5]);
+  assert.deepEqual([schema.parse({ ...input, slowness: 3, no_knockback: true }).slowness, schema.parse({ ...input, slowness: 3, no_knockback: true }).no_knockback], [3, true]);
+  for (const changes of [{ repursuits: 0 }, { slowness: -1 }, { slowness: 6 }, { slowness: 1.5 }, { no_knockback: "yes" }])
+    assert.equal(schema.safeParse({ ...input, ...changes }).success, false, JSON.stringify(changes));
+  for (const changes of [{ mobs: [{ ...mob, speed: 0 }] }, { mobs: [{ ...mob, attack_damage: -1 }] }, { mobs: [{ ...mob, extra: 1 }] }, { evade_clear_range: 0 }])
+    assert.equal(schema.safeParse({ ...input, ...changes }).success, false, JSON.stringify(changes));
+});
 
+/**
+ * A server that answers each acknowledged query with `answer(query)`; every chat line is kept in order. Stopgap until the fake runs
+ * status effects and attributes: the reply digit is the test's choice. The query forms are measured by the scene itself, which
+ * throws "slowness unconfirmed" or "knockback ... unconfirmed" in a run where the real server answers 0 (80 runs of 2026-12-06).
+ */
+function acknowledgingServer(answer: (query: string) => 0 | 1, ticksPerSecond = 20) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const h = createFakeBot({ clock, health: 6, food: 4, server: { ticksPerSecond } });
+  const commands: string[] = [];
+  let query = "";
+  h.bot.chat = command => {
+    commands.push(command);
+    if (command.startsWith("/execute store")) query = command;
+    if (command.startsWith("/tellraw @s ")) {
+      const message = JSON.parse(command.slice("/tellraw @s ".length));
+      const ChatMessage = (require("prismarine-chat") as typeof import("prismarine-chat").default)(h.bot.version);
+      const reply = answer(query);
+      h.server.answer(() => h.bot.emit("messagestr", `${message[0].text}${reply}`, "system", new ChatMessage("reply")));
+    }
+  };
+  return { ...h, clock, commands };
+}
+const given = (commands: readonly string[]) => commands.filter(c => /^\/(effect|attribute)/u.test(c));
+const trialContext = (bot: Parameters<typeof scenarioTestContext>[0]["bot"], signal?: AbortSignal) => ({ ...scenarioTestContext({ bot,
+  scenario: scenarioDefinitionSchema.parse({ params: {}, players: [{ name: "Actor" }], goal: { kind: "completion", who: "Actor" } }), call: async () => { throw new Error("unused"); } }), signal });
+const SET = ["/attribute @s minecraft:knockback_resistance base set 1", "/effect give @s minecraft:slowness infinite 3 true"];
+const CLEAR = ["/attribute @s minecraft:knockback_resistance base set 0", "/effect clear @s minecraft:slowness"];
+for (const rate of [20, 10]) {
+  test(`a steady body is slowed and rooted, then released once, at ${rate} tps`, async () => {
+    const h = acknowledgingServer(() => 1, rate);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    const steady = await h.clock.settle(steadyBody(trialContext(h.bot), { slowness: 3, no_knockback: true }), 60_000, 50);
+    assert.deepEqual(given(h.commands), SET);
+    await h.clock.settle(steady.release(), 60_000, 50);
+    await h.clock.settle(steady.release(), 60_000, 50);
+    assert.deepEqual(given(h.commands).slice(2), CLEAR);
+    assert.equal(added("messagestr"), 0);
+  });
+  test(`a cancelled trial still releases the steady body, at ${rate} tps`, async () => {
+    const h = acknowledgingServer(() => 1, rate);
+    using _timers = h.clock.install();
+    const abort = new AbortController();
+    const steady = await h.clock.settle(steadyBody(trialContext(h.bot, abort.signal), { slowness: 3, no_knockback: true }), 60_000, 50);
+    abort.abort(new Error("trial cancelled"));
+    await h.clock.settle(steady.release(), 60_000, 50);
+    assert.deepEqual(given(h.commands).slice(2), CLEAR);
+  });
+  test(`a release the server never answers ends in a bounded stall and tries both clears, at ${rate} tps`, async () => {
+    const h = acknowledgingServer(() => 1, rate);
+    using _timers = h.clock.install();
+    const added = listenersAddedSince(h.bot);
+    const steady = await h.clock.settle(steadyBody(trialContext(h.bot), { slowness: 3, no_knockback: true }), 60_000, 50);
+    h.server.stop();
+    await assert.rejects(h.clock.settle(steady.release(), 120_000, 50), /server clock stalled/);
+    assert.deepEqual(given(h.commands).slice(2), CLEAR);
+    assert.equal(added("messagestr"), 0);
+  });
+}
+test("a knockback release the server does not confirm still clears the slowness, and says so", async () => {
+  const h = acknowledgingServer(query => query.includes("base:0.0d") ? 0 : 1);
+  using _timers = h.clock.install();
+  const steady = await h.clock.settle(steadyBody(trialContext(h.bot), { slowness: 3, no_knockback: true }), 60_000, 50);
+  await assert.rejects(h.clock.settle(steady.release(), 60_000, 50), /knockback release unconfirmed/);
+  assert.deepEqual(given(h.commands).slice(2), CLEAR);
+});
+test("a steady body with nothing declared sends nothing", async () => {
+  const h = acknowledgingServer(() => 1);
+  using _timers = h.clock.install();
+  await h.clock.settle((await steadyBody(trialContext(h.bot), {})).release(), 60_000, 50);
+  assert.deepEqual(h.commands, []);
+});
+test("a steady body the server does not confirm fails loudly and releases what it set", async () => {
+  for (const [unconfirmed, message] of [["amplifier", /slowness unconfirmed/], ["base:1.0d", /knockback resistance unconfirmed/]] as const) {
+    const h = acknowledgingServer(query => query.includes(unconfirmed) ? 0 : 1);
+    using _timers = h.clock.install();
+    await assert.rejects(h.clock.settle(steadyBody(trialContext(h.bot), { slowness: 3, no_knockback: true }), 60_000, 50), message);
+    assert.deepEqual(given(h.commands), unconfirmed === "amplifier" ? [...SET, ...CLEAR] : [SET[0], ...CLEAR], unconfirmed);
+  }
+});
+test("a pursuer's summon carries only the attributes its scene declares", () => {
+  const at: [number, number, number] = [2, -60, 0];
+  assert.equal(summonCommand({ type: "zombie", at }, "t"), '/summon minecraft:zombie 2 -60 0 {PersistenceRequired:1b,Tags:["t"]}');
+  assert.equal(summonCommand({ type: "zombie", at, speed: 0.8, attack_damage: 0.5 }, "t"),
+    '/summon minecraft:zombie 2 -60 0 {PersistenceRequired:1b,Tags:["t"],attributes:[{id:"minecraft:movement_speed",base:0.8},{id:"minecraft:attack_damage",base:0.5}]}');
+  assert.match(summonCommand({ type: "skeleton", at }, "t"), /HandItems:\[\{id:"minecraft:bow",count:1\},\{\}\]\}$/u);
+});
+/** An encounter at `rate` tps whose receipts arrive at the given server ticks; `at(tick, fn)` runs on the fake clock. */
+function encounterAt(rate: number) {
+  const h = acknowledgingServer(() => 1, rate);
+  const events: TrialEvent[] = [];
+  const state = { died: false, ended: false };
+  const at = (tick: number, run: () => void) => h.clock.after(tick * 1000 / rate, run);
+  const fight = (ordinal: number) => events.push(event(ordinal, "claim", "fight"), event(ordinal + 0.5, "outcome", "fight", {}, { decision: { kind: "fight" } }));
+  const witness = () => events.push(event(1, "claim", "evade"), event(2, "outcome", "evade", { finalPosition: { x: 1, y: -60, z: 0 } }), event(3, "claim", "evade"),
+    event(4, "outcome", "evade", { startPosition: { x: 1, y: -60, z: 0 }, finalPosition: { x: 2, y: -60, z: 0 } }, { decision: { kind: "evade", reason: "second_flight" } }),
+    event(5, "claim", "fight"), event(6, "outcome", "fight", {}, { decision: { kind: "fight" }, inputs: { answered: ["evade_second"] } }));
+  const summons = () => h.commands.filter(c => c.startsWith("/summon"));
+  const settle = (p: Partial<TrialParams> & Pick<TrialParams, "mode">, window = 400) => h.clock.settle(awaitEncounter(
+    scenarioTestContext({ bot: h.bot, call: async () => { throw new Error("unused"); },
+      scenario: scenarioDefinitionSchema.parse({ params: {}, players: [{ name: "Actor" }], goal: { kind: "completion", who: "Actor" } }) }),
+    { mobs: [{ type: "zombie", at: [-3.5, -60, 0.5] }], ...p } as TrialParams,
+    { until: h.server.gameTime + window, events, died: () => state.died, ended: () => state.ended, origin: h.bot.entity.position.clone(), tag: "t" }), 120_000, 50);
+  return { ...h, events, state, at, fight, witness, summons, settle };
+}
+for (const rate of [20, 10]) {
+  test(`a fight that witnessed nothing is followed by one new pursuer each, at most repursuits, at ${rate} tps`, async () => {
+    const e = encounterAt(rate);
+    using _timers = e.clock.install();
+    const added = listenersAddedSince(e.bot);
+    for (const [i, tick] of [40, 80, 120, 160].entries()) e.at(tick, () => e.fight(10 * (i + 1)));
+    await e.settle({ mode: "second_flight", repursuits: 2 });
+    assert.equal(e.summons().length, 2);
+    assert.ok(e.summons().every(c => c.startsWith("/summon minecraft:zombie ") && c.includes('Tags:["t"]')));
+    assert.equal(e.events.filter(x => x.receipt.kind === "outcome").length, 3, "the third fight ends the encounter, no fourth is waited for");
+    assert.equal(added("messagestr"), 0);
+  });
+  test(`a witnessed fight, a death, no fight and a scene without repursuits send no pursuer, at ${rate} tps`, async () => {
+    const witnessed = encounterAt(rate);
+    {
+      using _timers = witnessed.clock.install();
+      witnessed.at(40, () => witnessed.witness());
+      await witnessed.settle({ mode: "second_flight", repursuits: 2 });
+      assert.deepEqual(witnessed.summons(), []);
+    }
+    const died = encounterAt(rate);
+    {
+      using _timers = died.clock.install();
+      died.at(40, () => { died.fight(10); died.state.died = true; });
+      await died.settle({ mode: "second_flight", repursuits: 2 });
+      assert.deepEqual(died.summons(), []);
+    }
+    const quiet = encounterAt(rate);
+    {
+      using _timers = quiet.clock.install();
+      const start = quiet.server.gameTime;
+      await quiet.settle({ mode: "second_flight", repursuits: 2 }, 100);
+      assert.deepEqual([quiet.summons(), quiet.server.gameTime >= start + 100], [[], true]);
+    }
+    const single = encounterAt(rate);
+    using _timers = single.clock.install();
+    single.at(40, () => single.fight(10));
+    await single.settle({ mode: "second_flight" });
+    assert.deepEqual(single.summons(), []);
+  });
+}
+test("a new pursuer appears at the declared offset from where the bot is now", async () => {
+  const e = encounterAt(20);
+  using _timers = e.clock.install();
+  const origin = e.bot.entity.position.clone();
+  e.at(30, () => { e.bot.entity.position.x += 5; });
+  e.at(40, () => e.fight(10));
+  e.at(60, () => e.fight(20));
+  await e.settle({ mode: "second_flight", repursuits: 1 });
+  const expected = e.bot.entity.position.plus(new Vec3(-3.5, -60, 0.5).minus(origin)).toArray().map(v => Number(v.toFixed(2)));
+  assert.deepEqual(e.summons().map(c => c.split(" ").slice(2, 5).map(Number)), [expected]);
+});
 test("response budget accepts 300 and refuses missing, invalid or late tick evidence", () => {
   for (const outcome of ["safe_separation", "capability_limit"])
     for (const [elapsedTicks, expected] of [[0, true], [300, true], [301, false], [-1, false], [null, false],
