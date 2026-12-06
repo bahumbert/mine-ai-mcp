@@ -131,11 +131,12 @@ test("an admitted readable extra survives weighing when the asked cost is unread
 });
 
 /** One gravel target enclosed on all six faces, with no tool to open stone. */
-function sealedScanScene(wall = "stone") {
+/** One wall block for every face, or one per face in the order +x, -x, +y, -y, +z, -z. */
+function sealedScanScene(wall: string | readonly string[] = "stone") {
   const center = new Vec3(2, 64, 0);
   const cells: Record<string, string> = { "2,64,0": "gravel" };
-  for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
-    cells[cellKey(center.offset(x!, y!, z!))] = wall;
+  for (const [index, [x, y, z]] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].entries()) {
+    cells[cellKey(center.offset(x!, y!, z!))] = typeof wall === "string" ? wall : wall[index]!;
   }
   const scene = scanScene(cells);
   const request: MineRequest = {
@@ -149,7 +150,7 @@ function sealedScanScene(wall = "stone") {
 test("a sealed group is rejected with tool words only when its seal needs a tool", () => {
   for (const { wall, reason, toolClass } of [
     { wall: "stone", reason: "walled in by stone, which no carried tool can harvest (needs a pickaxe)", toolClass: "pickaxe" },
-    { wall: "bedrock", reason: "walled in by bedrock", toolClass: null },
+    { wall: "bedrock", reason: "walled in by bedrock (movement policy prohibits breaking this block)", toolClass: null },
   ]) {
     const scene = sealedScanScene(wall);
     const scan = scanMineTargets(scene.bot, scene.request, scene.blacklist);
@@ -158,6 +159,19 @@ test("a sealed group is rejected with tool words only when its seal needs a tool
     assert.equal(scan.sealed.length, 1);
     assert.equal(scan.sealed[0]?.toolClass, toolClass);
   }
+});
+
+test("a mixed seal names each boundary by its cause, and the tool clause follows the block that needs the tool", () => {
+  const scene = sealedScanScene(["stone", "bedrock", "stone", "bedrock", "stone", "bedrock"]);
+  const scan = scanMineTargets(scene.bot, scene.request, scene.blacklist);
+  assert.deepEqual([...scan.rejections], [["walled in by bedrock (movement policy prohibits breaking this block), stone, which no carried tool can harvest (needs a pickaxe)", 1]]);
+  assert.equal(scan.sealed[0]?.toolClass, "pickaxe");
+});
+
+test("two unharvestable boundary names are both listed before the one tool clause", () => {
+  const scene = sealedScanScene(["bedrock", "obsidian", "stone", "bedrock", "stone", "bedrock"]);
+  const scan = scanMineTargets(scene.bot, scene.request, scene.blacklist);
+  assert.deepEqual([...scan.rejections], [["walled in by bedrock (movement policy prohibits breaking this block), obsidian, stone, which no carried tool can harvest (needs a pickaxe)", 1]]);
 });
 
 test("identical rejection words retain their seal or other provenance", () => {

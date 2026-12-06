@@ -52,6 +52,14 @@ function sealOf(faces: ReadonlyMap<string, RefusedFace>): Seal {
   return { blocks: sorted.map((face) => ({ ...face.block, faceCount: face.count })), toolClass: most?.block.toolClass ?? null, tools: most?.block.tools ?? [] };
 }
 
+/** The boundary words of a seal, shared by the scan's rejection and the collect refusal: each non-tool cause in brackets, then the tool-needing names, then the tool clause once. */
+export function sealWallWords(seal: { readonly blocks: readonly { readonly name: string; readonly cause: string }[]; readonly toolClass: string | null }): string {
+  const causes = seal.blocks.filter((block) => block.cause !== "unharvestable").map((block) => `${block.name} (${block.cause})`);
+  const tools = seal.blocks.filter((block) => block.cause === "unharvestable").map((block) => block.name);
+  const clause = seal.toolClass === null ? "" : `, which no carried tool can harvest (needs a ${seal.toolClass})`;
+  return `${[...new Set([...causes, ...tools])].join(", ")}${clause}`;
+}
+
 /** The seal of digs refused for want of a harvest tool, from cell counts by registry block identity. */
 export function unharvestableSeal(bot: Bot, cells: ReadonlyMap<number, number>): Seal {
   const faces = new Map<string, RefusedFace>();

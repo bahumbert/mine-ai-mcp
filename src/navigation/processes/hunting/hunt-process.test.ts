@@ -91,7 +91,7 @@ for (const rate of [20, 10]) {
     }));
     assert.equal(result.status, "unreachable");
     assert.match(result.reason ?? "", /60 active server ticks or 12 s.*water are excluded/);
-    assert.match(result.reason ?? "", /20,64,0, 20.0 blocks away/);
+    assert.match(result.reason ?? "", /20\.0,64\.0,0\.0, 20\.0 blocks away/);
     assert.equal(result.reason?.match(/Water pursuit made/g)?.length, 1, "local stop is explained once");
     assert.equal(result.reason?.match(/the target was last observed/g)?.length, 1);
     assert.equal(f.lifetime.signal.aborted, false);
@@ -134,7 +134,7 @@ for (const rate of [20, 10]) {
       route: async () => { throw new Error("excluded water must not be routed"); },
     }));
     assert.equal(result.status, "unreachable");
-    assert.match(result.reason ?? "", /60 active server ticks.*20,64,0, 20.0 blocks away/);
+    assert.match(result.reason ?? "", /60 active server ticks.*20\.0,64\.0,0\.0, 20\.0 blocks away/);
   });
 
   test(`${rate} tps: a generated fight stop stays distinct from a later ordinary dry failure`, async () => {
@@ -185,7 +185,7 @@ for (const rate of [20, 10]) {
     assert.equal(result.status, "unreachable");
     assert.equal(result.reason?.match(/Water pursuit made/g)?.length, 1, "the expiry sentence is told once");
     assert.equal(result.reason?.match(/the target was last observed/g)?.length, 1, "the last-seen pair is told once");
-    assert.match(result.reason ?? "", /21,64,0, 21.0 blocks away/);
+    assert.match(result.reason ?? "", /21\.0,64\.0,0\.0, 21\.0 blocks away/);
   });
 
   test(`${rate} tps: an ordinary fight stop inside an expired allowance is kept as its own context`, async () => {

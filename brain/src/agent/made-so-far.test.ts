@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FakeRuntime } from "../testing.ts";
 import { newWork } from "./work.ts";
-import { madeSoFar, noteDone, observe } from "./made-so-far.ts";
+import { madeSoFar, madeText, noteDone, observe } from "./made-so-far.ts";
+
+test("the made text says one step in the singular, and the plural otherwise", () => {
+  const made = { gained: [], used: [], doneSteps: 1, doneLabels: [], stepsTaken: 1, minutes: 0 };
+  assert.equal(madeText(null, 1), "carried change unknown; 1 step succeeded");
+  assert.equal(madeText(made, 1), "carried no change compared with the start; 1 step succeeded");
+  assert.equal(madeText(made, 2), "carried no change compared with the start; 2 steps succeeded");
+});
 
 test("keeps the first inventory and computes sorted rises and falls", () => {
   const work = newWork({ text: "test", requester: null, purpose: null });

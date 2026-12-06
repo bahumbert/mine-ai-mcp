@@ -187,6 +187,16 @@ test("the receipt sets toolRefused exactly when the failure text says no carried
   }
 });
 
+test("a seal that no tool class opens names the next step: collect the block somewhere else", () => {
+  const { bot } = createFakeBot();
+  const request = parseCollectBlockRequest({ block_name: "gravel" });
+  const bedrock = { blocks: [{ name: "bedrock", cause: "protected", toolClass: null, tools: [], faceCount: 6 }], toolClass: null, tools: [] };
+  const result = settle(bot, request, {}, new Set(["gravel"]), new Vec3(0, 64, 0), {
+    status: "unreachable", broken: [], reason: null, allSealed: true, attempted: false, sealed: [bedrock],
+  });
+  assert.match("error" in result ? result.error : "", /walled in by bedrock \(protected\): none was walked to\. Collect gravel somewhere else\./u);
+});
+
 test("a lost casting bucket reports the bucket, never toolRefused, even on a routing refusal", () => {
   const { bot } = createFakeBot({ carried: { obsidian: 4 } });
   const request = parseCollectBlockRequest({ block_name: "obsidian", count: 16 });

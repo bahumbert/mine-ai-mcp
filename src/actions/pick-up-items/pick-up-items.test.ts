@@ -88,19 +88,22 @@ test("death recovery refuses another dimension before asking navigation to move"
 });
 
 /** Durable death evidence and the measured fake's item packets, without a despawn model. */
-function recoveryScene(t: test.TestContext, rate: number, age: number | undefined = 800, distant = false, missingColumn = false) {
+function recoveryScene(t: test.TestContext, rate: number, age: number | undefined = 800, distant = false, missingColumn = false,
+  death?: { readonly x: number; readonly y: number; readonly z: number }) {
   const clock = createFakeClock({ mode: "mocked", startMs: 1_000_000 });
+  // The default loaded chunks are centred on the bot's start, so a death placed far away starts the bot there too.
   const scene = createFakeBot({ clock, server: { ticksPerSecond: rate, startAge: 1000 },
+    ...(death && { position: new Vec3(death.x, death.y, death.z) }),
     ...(missingColumn && { loadedColumns: [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 0], [0, 1], [1, -1], [1, 1]] as const }) });
   const data = temporaryBotData({ closeAfter: t });
-  const site = { x: distant ? 32 : 0, y: 64, z: 0 };
+  const site = death ?? { x: distant ? 32 : 0, y: 64, z: 0 };
   recordEvent(data, scene.bot.username, { type: "player_death", observedAt: new Date(640_000).toISOString(), summary: "died",
     payload: { dimension: scene.bot.game.dimension, position: site, cause: null, ...(age !== undefined && { worldAge: age }) } });
   const discarded = createDiscardedItems();
   const added = listenersAddedSince(scene.bot);
   const arrivals: number[] = [];
   const action = createPickUpItemsAction(scene.bot, { cancel: () => {}, navigate: async () => {
-    scene.server.sendPosition(new Vec3(site.x + 3, 64, 0));
+    scene.server.sendPosition(new Vec3(site.x + 3, site.y, site.z));
     await clock.advance(100);
     arrivals.push(scene.bot.inventory.items().reduce((sum, item) => sum + item.count, 0));
     return { status: "completed", elapsedMs: 100 };
@@ -167,6 +170,14 @@ for (const rate of [20, 10]) {
     assert.equal(scene.bot.time.age, rate === 20 ? 1080 : 1040);
     assert.equal(scene.clock.now(), 1_004_050);
     assert.equal(scene.clock.pendingGlobalTimers(), 0);
+    await assertNothingLeft(scene);
+  });
+
+  test(`the not-seen line prints the death position in whole blocks (${rate} tps)`, async t => {
+    const scene = recoveryScene(t, rate, 800, false, false, { x: 977.3000000001, y: 87, z: -8.69999 });
+    using _timers = scene.clock.install();
+    const result = await scene.clock.settle(scene.start(), 5_000);
+    assert.match("error" in result ? result.error : "", /DEATH_ITEMS_NOT_SEEN\] No dropped item is seen within 16 blocks of your death at 977 87 -9 after arriving/u);
     await assertNothingLeft(scene);
   });
 

@@ -183,7 +183,7 @@ export class WaterPursuitAllowance implements Disposable {
     const target = this.bot.entities[targetId]!;
     const { x, y, z } = target.position;
     const distance = this.bot.entity.position.distanceTo(target.position).toFixed(1);
-    this.lastWater = `the target was last observed at ${x},${y},${z}, ${distance} blocks away`;
+    this.lastWater = `the target was last observed at ${x.toFixed(1)},${y.toFixed(1)},${z.toFixed(1)}, ${distance} blocks away`;
   }
 
   private reasonWithoutObservation(): string {

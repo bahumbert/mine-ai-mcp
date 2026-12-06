@@ -19,8 +19,9 @@ export function carriedChange(made: Pick<MadeSoFar, "gained" | "used">): string 
 
 /** Describe the observed inventory change for a partially completed objective. */
 export function madeText(made: MadeSoFar | null, doneSteps: number): string {
-  if (made === null) return `carried change unknown; ${doneSteps} steps succeeded`;
-  return `carried ${carriedChange(made)} compared with the start; ${doneSteps} steps succeeded`;
+  const success = `${doneSteps} step${doneSteps === 1 ? "" : "s"} succeeded`;
+  if (made === null) return `carried change unknown; ${success}`;
+  return `carried ${carriedChange(made)} compared with the start; ${success}`;
 }
 
 /** Sum all carried stacks by item name. */

@@ -15,7 +15,7 @@ import { scanTargets, WEIGHED_SCAN_LIMIT } from "./target-weighing.js";
 import type { MineBlockTarget, MineRequest, MineTarget } from "./mine-process.js";
 import { liveBlockReader } from "../../mineflayer/world.js";
 import type { WorldView } from "../../world/world.js";
-import { sealedGroup, type Seal } from "./sealed-group.js";
+import { sealedGroup, sealWallWords, type Seal } from "./sealed-group.js";
 
 /**
  * How many locations the composite goal may hold, matching Baritone's
@@ -69,9 +69,7 @@ function rejectSealedGroup(bot: Bot, request: MineAdmissionRequest, position: Bl
   if (request.exactTarget) return false;
   const seal = sealedGroup(bot, request.movements, scan.world, position, request.matches, scan.sealCache);
   if (seal === null) return false;
-  const names = [...new Set(seal.blocks.map((block) => block.name))].join(", ");
-  const tool = seal.toolClass === null ? "" : `, which no carried tool can harvest (needs a ${seal.toolClass})`;
-  const reason = `walled in by ${names}${tool}`;
+  const reason = `walled in by ${sealWallWords(seal)}`;
   recordRejection(scan, { reason, kind: "seal", seal });
   scan.sealed.add(seal);
   return true;

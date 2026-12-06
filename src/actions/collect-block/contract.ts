@@ -8,6 +8,7 @@ import { actionOutputSchema, actionResultSchema, type ActionOutput } from "../ac
 import { asVec3, type Position3 } from "../../utils/index.js";
 import { isLiquid } from "../../world/block-classification.js";
 import { BOLDNESS, CAUTION_CURVE_VERSION } from "../../world/risk-score.js";
+import { sealWallWords } from "../../navigation/processes/mining/sealed-group.js";
 
 // ── Constants ─────────────────────────────────────────────────────────────────────────────
 
@@ -127,9 +128,9 @@ export const outcomes = {
   targetsUnderWater: (selector: string, summary: string) =>
     `[TARGETS_UNDER_WATER] Every ${selector} block found lies in water and none can be drained first from dry ground with the blocks you carry, so none was walked to: ${summary}.`,
   targetsSealed: (selector: string, seal: { readonly blocks: readonly { readonly name: string; readonly cause: string }[]; readonly toolClass: string | null }, attempted: boolean, reason: string | null) => {
-    const walls = seal.blocks.map((block) => block.cause === "unharvestable" ? block.name : `${block.name} (${block.cause})`).join(", ");
-    const tool = seal.toolClass === null ? "" : `, which no carried tool can harvest (needs a ${seal.toolClass})`;
-    return `[NO_REACHABLE_MATCHING_TARGETS] ${attempted && reason ? `${reason}; ` : ""}Every loaded ${selector} block found is walled in by ${walls}${tool}${attempted ? "." : ": none was walked to."}`;
+    // With no tool class the seal needs no tool: the next step is to collect the block somewhere else.
+    const next = seal.toolClass === null ? ` Collect ${selector} somewhere else.` : "";
+    return `[NO_REACHABLE_MATCHING_TARGETS] ${attempted && reason ? `${reason}; ` : ""}Every loaded ${selector} block found is walled in by ${sealWallWords(seal)}${attempted ? "." : ": none was walked to."}${next}`;
   },
   /** The route guard's refusal: what its counted searches most often could not harvest, and how far the bot walked. */
   routingRefused: (

@@ -25,6 +25,20 @@ function fixture(rate: number, cell: FakeCell = "water", clock = createFakeClock
   return { ...harness, lifetime, create, setCount, setLimit: (value: number) => { limit = value; } };
 }
 
+test("the last-observed line prints a water target's position to one decimal", async () => {
+  const harness = createFakeBot({ clock: createFakeClock({ mode: "mocked" }), server: { ticksPerSecond: 20, startAge: 0 },
+    position: new Vec3(0, 64, 0), carried: { cod: 2 }, cells: { "-1213,58,184": "water" },
+    entities: { 7: { name: "cod", position: new Vec3(-1212.6604197289541, 58.317138671875, 184.0905557320328) } } });
+  using _timers = harness.clock.install();
+  using allowance = new WaterPursuitAllowance(harness.bot, { limit: () => 60, requestedGain: () => 0, signal: new AbortController().signal });
+  using leg = allowance.start(7, "route");
+  await harness.clock.advance(3_950);
+  assert.equal(leg.signal.aborted, false);
+  await harness.clock.advance(50);
+  assert.equal(leg.signal.aborted, true, "the expired water leg must stop");
+  assert.match(leg.reason(), /last observed at -1212\.7,58\.3,184\.1, \d+(\.\d)? blocks away/u);
+});
+
 for (const rate of [20, 10]) {
   const packetMs = 20_000 / rate;
   for (const kind of ["route", "fight"] as const) test(`${rate} tps: an in-flight water ${kind} stops at the packet-origin boundary`, async () => {
@@ -45,7 +59,7 @@ for (const rate of [20, 10]) {
     assert.equal(joins, 1);
     assert.equal(f.lifetime.signal.aborted, false);
     assert.match(leg.reason(), /60 active server ticks or 12 s of active wall time.*targets in water are excluded/);
-    assert.match(leg.reason(), /8\.5,64,0\.5.*8\.5 blocks away/);
+    assert.match(leg.reason(), /8\.5,64\.0,0\.5.*8\.5 blocks away/);
     remove();
   });
 

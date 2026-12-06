@@ -76,6 +76,13 @@ test("Nora's ten-step shore loop reports deep-water errors and boat recipe facts
   assert.doesNotMatch(part(workParts(noWater), "stay").render(0), /No boat carried/u);
 });
 
+test("made says one step in the singular", () => {
+  const made = { gained: [], used: [], doneSteps: 1, doneLabels: [], stepsTaken: 1, minutes: 0 };
+  const progress = part(workParts({ ...workP50(), made }), "made");
+  assert.equal(progress.render(2), "Since this objective began (1 step, 0 min): 1 step succeeded");
+  assert.equal(progress.render(1), "Since this objective began (1 step, 0 min): carried now no change compared with then; 1 step succeeded");
+});
+
 test("made retains objective progress independently of the visible steps", () => {
   const made = { gained: [{ item: "oak_log", count: 12 }, { item: "cooked_beef", count: 3 }], used: [{ item: "coal", count: 2 }], doneSteps: 2, doneLabels: ["get 3 cooked_beef", "eat cooked_beef"], stepsTaken: 4, minutes: 5 };
   const parts = workParts({ ...workP50(), made });

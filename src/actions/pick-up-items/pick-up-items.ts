@@ -131,7 +131,7 @@ async function waitForRecoverySite(bot: Bot, state: State, signal?: AbortSignal)
 function deathItemsNotSeen(state: State, worldTicksAgo: number|null): string {
   const {x, y, z} = state.center!;
   const elapsed = worldTicksAgo === null ? '' : `, and ${Math.round(worldTicksAgo / 120) / 10} game minutes have passed`;
-  return `[DEATH_ITEMS_NOT_SEEN] No dropped item is seen within 16 blocks of your death at ${x} ${y} ${z} after arriving; dropped items vanish 5 game minutes after a death while their place is loaded${elapsed}.`;
+  return `[DEATH_ITEMS_NOT_SEEN] No dropped item is seen within 16 blocks of your death at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)} after arriving; dropped items vanish 5 game minutes after a death while their place is loaded${elapsed}.`;
 }
 
 function addObservedTargets(state: State, observed: readonly Target[]): void {

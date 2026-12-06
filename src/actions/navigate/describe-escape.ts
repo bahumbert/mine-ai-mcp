@@ -16,7 +16,8 @@ export function describeEscape(relaxed: readonly string[], drops: NavigationResu
 export function describeRefusedDrop(route: Extract<NavigationResult, { status: "stopped" }>): string {
   const { refusedDrop: drop, health, criticalHealth } = route;
   if (!drop || health === undefined || criticalHealth === undefined) return "";
-  const reason = drop.damage >= health ? `fatal: you have ${health}` : `your danger line is ${criticalHealth} and you have ${health}`;
+  const shown = Math.round(health * 10) / 10; // one decimal, as view-status.ts rounds the health it shows
+  const reason = drop.damage >= health ? `fatal: you have ${shown}` : `your danger line is ${criticalHealth} and you have ${shown}`;
   const { x, y, z } = drop.landing;
   return ` The nearest way down is a drop of ${drop.blocks} blocks to ${x} ${y} ${z}, about ${drop.damage} health (${reason}).`;
 }

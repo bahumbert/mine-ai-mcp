@@ -82,7 +82,7 @@ for (const rate of [20, 10]) {
     assert.equal(output.result.status, "failed");
     assert.ok("termination" in output.result);
     assert.equal(output.result.termination, "targets_unreachable");
-    assert.match(output.result.error ?? "", /HUNT_APPROACH_STOPPED.*60 active server ticks or 12 s.*water are excluded.*20,64,0.5/s);
+    assert.match(output.result.error ?? "", /HUNT_APPROACH_STOPPED.*60 active server ticks or 12 s.*water are excluded.*20\.0,64\.0,0\.5/s);
     assert.equal(f.bot.time.age, stopped ? 0 : 80);
     await assertClean(f, added);
   });

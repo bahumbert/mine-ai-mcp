@@ -233,8 +233,8 @@ function stepsPart(steps: readonly StepRecord[]): PromptPart {
 function madePart(made: MadeSoFar | null | undefined): PromptPart {
   const render = (level: number): string => {
     if (made == null || made.stepsTaken === 0) return "";
-    const head = `Since this objective began (${made.stepsTaken} steps, ${made.minutes} min): `;
-    const success = `${made.doneSteps} steps succeeded`;
+    const head = `Since this objective began (${made.stepsTaken} step${made.stepsTaken === 1 ? "" : "s"}, ${made.minutes} min): `;
+    const success = `${made.doneSteps} step${made.doneSteps === 1 ? "" : "s"} succeeded`;
     if (level >= 2) return head + success;
     const labels = level === 0 && made.doneLabels.length > 0 ? `: ${made.doneLabels.map((label) => JSON.stringify(cut(label, 80))).join("; ")}` : "";
     return `${head}carried now ${carriedChange(made)} compared with then; ${success}${labels}`;
