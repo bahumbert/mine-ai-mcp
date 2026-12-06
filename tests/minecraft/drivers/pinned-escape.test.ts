@@ -6,11 +6,11 @@ import { answerMeasureBatches } from "../../../src/test-support/fake-bot/fake-bo
 import { SurvivalPolicyState } from "../../../src/survival/state/survival-policy.ts";
 import { arenaFrame } from "../arena/frame.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
-import { run } from "./pinned-escape.ts";
+import { applyAttributeSteps, run } from "./pinned-escape.ts";
 
 /** Action answers exercise the driver's sequence, not Minecraft movement or the pinned watch. */
 function fixture(rate: number, stopped: boolean, params: Record<string, unknown> = {},
-  navigate: (call: number) => { status: "succeeded" } | { status: "failed"; error: string } = (call) =>
+  navigate: (call: number) => { status: "succeeded"; summary?: string } | { status: "failed"; error: string } = (call) =>
     call >= 4 ? { status: "succeeded" } : { status: "failed", error: "corridor refused" }) {
   const clock = createFakeClock({ mode: "mocked" });
   const { bot, server } = createFakeBot({ clock, server: { ticksPerSecond: rate } });
@@ -28,7 +28,8 @@ function fixture(rate: number, stopped: boolean, params: Record<string, unknown>
       if (action === "set_survival_policy") return { action, durationMs: 0, result: { status: "succeeded" }, summary: "set" };
       ages.push(bot.time.age);
       targets.push(input);
-      return { action, durationMs: 0, result: navigate(ages.length), summary: "navigate" };
+      const answer = navigate(ages.length);
+      return { action, durationMs: 0, result: answer, summary: ("summary" in answer && answer.summary) || "navigate" };
     },
   });
   return { clock, bot, server, ages, targets, pending: () => run(context) };
@@ -113,12 +114,19 @@ test("refused mode fails on an escape that got out, on a missing text, and on a 
   }
 });
 
-test("the refused mode needs both texts and no follow-up, and the escaped mode takes neither text", async () => {
+test("invalid parameters are refused before any navigate: refused mode needs both texts and no follow-up, escaped mode takes neither, a summary text is not empty, attributes are registry names with a number value and no extra key", async () => {
   for (const params of [
     { expect: "refused" }, { expect: "refused", escapeErrorContains: DROP_TEXT }, { expect: "refused", pinnedErrorContains: NOTHING_CARRIED },
     { ...REFUSED_PARAMS, escapeErrorContains: "" }, { ...REFUSED_PARAMS, pinnedErrorContains: "" },
     { ...REFUSED_PARAMS, followUpTarget: [4, -59, 1] }, { expect: "stuck" },
     { escapeErrorContains: DROP_TEXT }, { expect: "escaped", pinnedErrorContains: NOTHING_CARRIED },
+    { ...REFUSED_PARAMS, escapeSummaryContains: "Dropped 21 blocks" }, { expect: "escaped", escapeSummaryContains: "" },
+    { ...REFUSED_PARAMS, escapeSummaryContains: "" },
+    { attributes: [{ attribute: "max_healt", value: 24 }] },
+    { attributes: [{ attribute: "minecraft:max_health", value: 24 }] },
+    { attributes: [{ attribute: "max_health" }] },
+    { attributes: [{ attribute: "max_health", value: "24" }] },
+    { attributes: [{ attribute: "max_health", value: 24, id: 18 }] },
   ]) {
     const f = fixture(20, false, params);
     await assert.rejects(f.pending(), JSON.stringify(params));
@@ -153,5 +161,98 @@ test("the pinned escape waits server ticks, translates an optional follow-up and
     const f = fixture(20, false, params);
     await assert.rejects(f.pending());
     assert.deepEqual(f.targets, []);
+  }
+});
+
+const ATTRIBUTE_COMMAND = (name: string, value: number) => `/attribute @s minecraft:${name} base set ${value}`;
+const FALL_SUMMARY = "Dropped 21 blocks out of a perch: about 0 health";
+
+/** The chat commands the driver sends, each with the server age it went out at. */
+function recordChat(f: ReturnType<typeof fixture>): { command: string; age: number }[] {
+  const sent: { command: string; age: number }[] = [];
+  f.bot.chat = (command: string) => void sent.push({ command, age: f.bot.time.age });
+  return sent;
+}
+
+test("attribute steps go out in order before the first navigate, each waited at least 40 server ticks, at 20 and 10 tps", async () => {
+  for (const rate of [20, 10]) {
+    const f = fixture(rate, false, { attributes: [{ attribute: "max_health", value: 24 }, { attribute: "max_health", value: 20 }] });
+    const sent = recordChat(f);
+    using _timers = f.clock.install();
+    const result = await f.clock.settle(f.pending(), 31_000);
+    assert.equal(result.status, "succeeded", `${rate} tps: ${result.detail ?? ""}`);
+    assert.deepEqual(sent.map(({ command }) => command), [ATTRIBUTE_COMMAND("max_health", 24), ATTRIBUTE_COMMAND("max_health", 20)]);
+    assert.ok(sent[1]!.age - sent[0]!.age >= 40, `${rate} tps: the second step came before 40 server ticks`);
+    assert.ok(f.ages[0]! - sent[1]!.age >= 40, `${rate} tps: the first navigate came before 40 server ticks after the last step`);
+  }
+});
+
+test("attribute steps on a stopped server fail the run before any navigate", async () => {
+  for (const rate of [20, 10]) {
+    const f = fixture(rate, true, { attributes: [{ attribute: "max_health", value: 24 }] });
+    using _timers = f.clock.install();
+    const result = await f.clock.settle(f.pending(), 31_000);
+    assert.equal(result.status, "failed", `${rate} tps`);
+    assert.match(result.detail ?? "", /the server clock stopped after max_health was set/u);
+    assert.deepEqual(f.targets, [], `${rate} tps: a navigate ran after the stall`);
+  }
+});
+
+test("escapeSummaryContains: an escaped run's summary must hold the text", async () => {
+  const escapedWith = (text: string, summary: string) => fixture(20, false, { escapeSummaryContains: text },
+    (call) => call >= 4 ? { status: "succeeded", summary } : { status: "failed", error: "corridor refused" });
+  {
+    const holds = escapedWith("Dropped 21 blocks", FALL_SUMMARY);
+    using _holds = holds.clock.install();
+    assert.equal((await holds.clock.settle(holds.pending(), 31_000)).status, "succeeded");
+  }
+  {
+    const lacks = escapedWith("Dropped 6 blocks", FALL_SUMMARY);
+    using _lacks = lacks.clock.install();
+    const refused = await lacks.clock.settle(lacks.pending(), 31_000);
+    assert.equal(refused.status, "failed");
+    assert.match(refused.detail ?? "", /the escape's summary lacks "Dropped 6 blocks"/u);
+  }
+});
+
+test("applyAttributeSteps ends a stopped server by the stall bound and sends nothing after it", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  const { bot, server } = createFakeBot({ clock, server: { ticksPerSecond: 20 } });
+  using _timers = clock.install();
+  server.stop();
+  const sent: string[] = [];
+  const outcome = await clock.settle(applyAttributeSteps(bot, [{ attribute: "max_health", value: 24 }, { attribute: "max_health", value: 20 }],
+    new AbortController().signal, (command) => void sent.push(command)), 31_000);
+  assert.equal(outcome?.status, "failed");
+  assert.match(outcome?.detail ?? "", /server clock stopped/u);
+  assert.equal(sent.length, 1);
+});
+
+test("applyAttributeSteps rejects on an aborted signal before its first send", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  const { bot } = createFakeBot({ clock, server: { ticksPerSecond: 20 } });
+  using _timers = clock.install();
+  const controller = new AbortController();
+  controller.abort();
+  const sent: string[] = [];
+  await assert.rejects(clock.settle(applyAttributeSteps(bot, [{ attribute: "max_health", value: 24 }], controller.signal,
+    (command) => void sent.push(command)), 31_000));
+  assert.deepEqual(sent, []);
+});
+
+test("applyAttributeSteps rejects when aborted during a wait and sends nothing after the abort, at 20 and 10 tps", async () => {
+  for (const rate of [20, 10]) {
+    const clock = createFakeClock({ mode: "mocked" });
+    const { bot } = createFakeBot({ clock, server: { ticksPerSecond: rate } });
+    using _timers = clock.install();
+    const controller = new AbortController();
+    const sent: string[] = [];
+    setTimeout(() => controller.abort(), 1_000);
+    const outcome = clock.settle(applyAttributeSteps(bot, [{ attribute: "max_health", value: 24 }, { attribute: "max_health", value: 20 }],
+      controller.signal, (command) => void sent.push(command)), 31_000);
+    await assert.rejects(outcome, `${rate} tps`);
+    assert.equal(sent.length, 1, `${rate} tps: the second step went out after the abort`);
+    await clock.advance(31_000);
+    assert.equal(sent.length, 1, `${rate} tps: a step went out after the abort`);
   }
 });
