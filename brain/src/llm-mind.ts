@@ -292,7 +292,7 @@ export class LlmMind implements Mind {
           if (refusals >= MAX_REFUSALS) {
             return { kind: "give_up", guard: true, reason: `"${describeStep(step.data)}" was refused ${MAX_REFUSALS} times: it failed ${earlier.count} times lately (${earlier.detail}) and nothing changed since` };
           }
-          throw new SendBack(`"${describeStep(step.data)}" failed ${earlier.count} times in the last ${FAILED_STEP_MINUTES} minutes, the last ${earlier.minutesAgo} minute${earlier.minutesAgo === 1 ? "" : "s"} ago, as "${earlier.step}" for "${earlier.objective}": ${earlier.detail}. It is refused: choose a different step, or give this objective up`);
+          throw new SendBack(`"${describeStep(step.data)}" failed ${earlier.count} times in the last ${FAILED_STEP_MINUTES} minutes, the last ${earlier.minutesAgo} minute${earlier.minutesAgo === 1 ? "" : "s"} ago, as "${earlier.step}" for ${JSON.stringify(earlier.objective)}: ${earlier.detail}. It is refused: choose a different step, or give this objective up`);
         }
         return { kind: "step", step: step.data, thought: reply.thought };
       }
@@ -313,7 +313,7 @@ export class LlmMind implements Mind {
       const failed = input.lastFailed;
       if (failed !== undefined && failed !== null && !sentBack && sameWords(objective, failed.objective)) {
         sentBack = true;
-        throw new SendBack(`"${objective}" is what you just tried, and it failed: ${failed.reason}. Pick an objective that does not run into the same problem, or, if you still want this one, say in it what you will do differently`);
+        throw new SendBack(`${JSON.stringify(objective)} is what you just tried, and it failed: ${failed.reason}. Pick an objective that does not run into the same problem, or, if you still want this one, say in it what you will do differently`);
       }
       // Caring can be a purpose even when no caring need was drawn.
       const named = parseActivity(purpose);

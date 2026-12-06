@@ -196,7 +196,7 @@ test("under an order, what it starts doing and why is given to the chat tier, wh
   await agent.handle(say("Steve", "get me 2 dirt"));
   await until(() => runtime.said.length === 3);
   assert.deepEqual(runtime.said, ["Sure.", "Digging a bit of dirt for you.", "Got it!"]);
-  assert.match(chat.requests[1]?.[1]?.content ?? "", /working on what you were asked \("get 2 dirt"\)\. Now you start gathering 2 dirt for getting 2 dirt\./u);
+  assert.match(chat.requests[1]?.[1]?.content ?? "", /working on what you were asked \("get 2 dirt"\)\. Now you start "gathering 2 dirt for getting 2 dirt"\./u);
 
   // Its own goal: the same work, no line.
   planner.reply({ objective: "get 2 dirt" });

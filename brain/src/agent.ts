@@ -483,15 +483,15 @@ export class Agent {
     const { objective } = work;
     const made = madeSoFar(work, monotonicNow());
     const recorded = outcome === "failed" && work.doneSteps >= 1 ? "partly" : outcome;
-    const progress = madeText(made, work.doneSteps), fullDetail = recorded === "partly" ? `${detail}; ${progress}` : detail;
+    const progress = madeText(made, work.doneSteps), reason = recorded === "partly" ? `${JSON.stringify(detail)}; ${progress}` : JSON.stringify(detail);
     const label = recorded === "partly" ? "partly done" : recorded;
-    this.options.log(`objective ${JSON.stringify(objective.text)} (${objective.requester ?? "own goal"}): ${label} (${fullDetail})`);
+    this.options.log(`objective ${JSON.stringify(objective.text)} (${objective.requester ?? "own goal"}): ${label} (${reason})`);
     this.options.journal?.({ kind: "objective", event: "finished", text: objective.text, requester: objective.requester, outcome: recorded, ended, detail, made: made === null ? null : { gained: made.gained, used: made.used, doneSteps: made.doneSteps, stepsTaken: made.stepsTaken } });
     this.journalState(null);
     if (work.situation !== null) { this.situations.closed(work, detail); return; }
     if (objective.requester === null) {
-      const outcomeLine = `${objective.text}: ${label} (${fullDetail})`;
-      this.lastFailed = recorded !== "done" ? { objective: objective.text, reason: fullDetail } : null;
+      const outcomeLine = `${JSON.stringify(objective.text)}: ${label} (reason ${reason})`;
+      this.lastFailed = recorded !== "done" ? { objective: objective.text, reason } : null;
       this.memory.rememberOwnOutcome(outcomeLine);
       this.memory.memorize({ kind: "own_objective", outcome: outcomeLine });
       return;

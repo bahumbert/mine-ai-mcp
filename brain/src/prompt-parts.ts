@@ -410,13 +410,16 @@ export function narrateParts(input: NarrateInput, news: string, tell: string): P
 
 /** An order outcome, new phase or event fact, with the matching instruction to tell its requester. */
 export function narrateText(input: NarrateInput): { readonly news: string; readonly tell: string } {
+  // The objective and the detail are quoted in every branch: the model's words (a give_up reason) never break a line.
+  const objective = JSON.stringify(input.objective);
+  const detail = JSON.stringify(input.detail);
   const news = input.outcome === "event"
-    ? `A situation related to the request ${JSON.stringify(input.objective)} has this answer or end: ${input.detail}.`
+    ? `A situation related to the request ${objective} has this answer or end: ${detail}.`
     : input.outcome === "done"
-      ? `What you were asked ("${input.objective}") is done: ${input.detail}.`
+      ? `What you were asked (${objective}) is done: ${detail}.`
       : input.outcome === "failed"
-        ? `You stopped working on "${input.objective}": ${input.detail}.`
-        : `You are working on what you were asked ("${input.objective}"). Now you start ${input.detail}.`;
+        ? `You stopped working on ${objective}: ${detail}.`
+        : `You are working on what you were asked (${objective}). Now you start ${detail}.`;
   const tell = input.outcome === "progress"
     ? "If it helps the players around you follow what you do and why, tell them in one short line, in character; if it adds nothing to what was already said, reply with an empty say."
     : input.outcome === "event"
