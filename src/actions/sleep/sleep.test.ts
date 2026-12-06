@@ -7,7 +7,7 @@ import { createNavigateAction } from "../navigate/navigate.js";
 import { Vec3 } from "vec3";
 import { respawnPoint } from "../../runtime/respawn-point.js";
 import { listenersAddedSince } from "../../test-support/fake-bot/listener-counts.js";
-import { SERVER_CLOCK_STOPPED_MS, waitForServerTicks, waitForWorldAge } from "../../world/world-age.js";
+import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForServerTicks, waitForWorldAge } from "../../world/world-age.js";
 import { executeRawAction } from "../raw-action/raw-action.js";
 import { type FakeBotOptions, type FakeHarness, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { recordPlacementSent, startOwnPlacement } from "../../world/index.js";
@@ -228,6 +228,7 @@ for (const ticksPerSecond of [20, 10]) {
       h.bot.spawnPoint = new Vec3(40, 64, 40);
       assert.equal(respawnPoint(h.bot)?.kind, "world_spawn");
       if (exit === "repeated") await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 10_000);
+      const serverRespawn = h.server.respawnPoint;
       const added = listenersAddedSince(h.bot);
       const controller = new AbortController();
       const globalTimers = h.clock.pendingGlobalTimers();
@@ -243,8 +244,14 @@ for (const ticksPerSecond of [20, 10]) {
       if (exit === "cancelled") await h.clock.settle(assert.rejects(execution, /cancel day bed wait/), 1_000);
       else {
         const result = await h.clock.settle(execution, SERVER_CLOCK_STOPPED_MS + 1_000);
-        assert.equal(result.sleep?.respawnSet, exit === "confirmed");
-        if (exit !== "confirmed") assert.match(result.sleep?.observation ?? "", /not confirmed.*sleep again/i);
+        assert.equal(result.sleep?.respawnSet, exit === "confirmed" || exit === "repeated");
+        if (exit === "repeated") {
+          // The server sends `set_spawn` only when the spawn changes; the repeated use answers `no_sleep` alone (contract `bed-day-respawn`).
+          assert.equal(result.status, "succeeded", JSON.stringify(result));
+          assert.match(result.sleep?.observation ?? "", /already/i);
+          assert.doesNotMatch(result.sleep?.observation ?? "", /not confirmed/i);
+          assert.deepEqual(h.server.respawnPoint, serverRespawn, "the repeated use changes nothing on the server");
+        } else if (exit !== "confirmed") assert.match(result.sleep?.observation ?? "", /not confirmed.*sleep again/i);
       }
       const knowsBed = exit === "confirmed" || exit === "repeated";
       assert.equal(respawnPoint(h.bot)?.kind === "bed", knowsBed);
@@ -265,6 +272,85 @@ for (const ticksPerSecond of [20, 10]) {
       assert.equal(h.clock.pendingGlobalTimers(), globalTimers);
     });
   }
+}
+
+/**
+ * A day use of the bed that the bot's record already names: the server answers only `no_sleep`, and the call succeeds without a second record.
+ * Unmeasured on the real server (the contract check `bed-day-respawn` uses the foot half of one bed only): a use at the head half, a use after a night
+ * slept in the bed, and a spawn changing between two beds; the fake answers them from `answerDayBedUse` (the same stand-up point from either half).
+ */
+for (const ticksPerSecond of [20, 10]) {
+  const settleUse = (h: FakeHarness) => h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 60_000);
+  const bed1Foot = new Vec3(1, 64, 0);
+  const bed2Foot = new Vec3(1, 64, 5);
+  const bed2Stand = new Vec3(2.5, 64, 6.5); // `standUpPoint` of bed 2 (head 2,64,5; facing east)
+
+  test(`the respawn is already the bed: success, nothing recorded again, at ${ticksPerSecond} tps`, async () => {
+    for (const row of [
+      { name: "slept at night, used by day where she stands", head: false },
+      { name: "recorded at the foot, used at the head half", head: true },
+    ]) {
+      const h = sleeper({ server: { ticksPerSecond, timeOfDay: 15_000 }, cells: bedCells("red_bed", bed1Foot) });
+      using _timers = h.clock.install();
+      const night = await settleUse(h);
+      assert.deepEqual(night.sleep?.bedPosition, { x: 1, y: 64, z: 0 }, `${row.name}: the night sleep recorded the foot half`);
+      assert.equal(night.sleep?.morning, true, `${row.name}: ${JSON.stringify(night)}`);
+      const serverRespawn = h.server.respawnPoint;
+      if (row.head) h.bot.entity.position = new Vec3(3.5, 64, 0.5); // the head half (2,64,0) is now the nearest bed block
+      const day = await settleUse(h);
+      assert.deepEqual(day.sleep?.bedPosition, row.head ? { x: 2, y: 64, z: 0 } : { x: 1, y: 64, z: 0 }, row.name);
+      assert.equal(day.status, "succeeded", `${row.name}: ${JSON.stringify(day)}`);
+      assert.equal(day.sleep?.respawnSet, true, row.name);
+      assert.match(day.sleep?.observation ?? "", /already/i, row.name);
+      assert.doesNotMatch(day.sleep?.observation ?? "", /not confirmed/i, row.name);
+      assert.deepEqual(h.server.respawnPoint, serverRespawn, `${row.name}: the use changed nothing on the server`);
+    }
+  });
+
+  test(`each day use after an already waits only for its answer, never a drain of an old use at ${ticksPerSecond} tps`, async () => {
+    const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, lagMs: 300, cells: bedCells("white_bed", bed1Foot) });
+    using _timers = h.clock.install();
+    for (const use of [1, 2, 3, 4]) {
+      const age = h.bot.time.age;
+      const result = await settleUse(h);
+      assert.equal(result.sleep?.respawnSet, true, `use ${use}: ${JSON.stringify(result)}`);
+      assert.ok(h.bot.time.age - age < SERVER_ANSWER_TICKS, `use ${use} took ${h.bot.time.age - age} server ticks: a drain adds ${SERVER_ANSWER_TICKS}`);
+    }
+  });
+
+  test(`repeated but obstructed: the refusal is not \`no_sleep\`, so the call still fails at ${ticksPerSecond} tps`, async () => {
+    const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, cells: bedCells("white_bed", bed1Foot) });
+    using _timers = h.clock.install();
+    assert.equal((await settleUse(h)).sleep?.respawnSet, true, "the first use records the bed");
+    h.world.setCell(new Vec3(1, 65, 0), "stone");
+    h.world.setCell(new Vec3(2, 65, 0), "stone");
+    const result = await settleUse(h);
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.equal(result.sleep?.respawnSet, false);
+    assert.match(result.sleep?.observation ?? "", /BED_RESPAWN_REJECTED/);
+  });
+
+  test(`a use at a bed that is not the recorded one: only a changed spawn confirms it, at ${ticksPerSecond} tps`, async () => {
+    for (const row of [
+      { name: "the spawn changes: set_spawn", serverHoldsBed2: false, bed1Gone: false, confirmed: true },
+      { name: "the server already holds bed 2: no_sleep alone", serverHoldsBed2: true, bed1Gone: false, confirmed: false },
+      // A broken record cell and an unloaded one (`blockAt` answers null) take the same branch of `recordedRespawnIsBed`.
+      { name: "the recorded bed is gone: no_sleep alone", serverHoldsBed2: true, bed1Gone: true, confirmed: false },
+    ]) {
+      const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, cells: { ...bedCells("white_bed", bed1Foot), ...bedCells("red_bed", bed2Foot) } });
+      using _timers = h.clock.install();
+      assert.equal((await settleUse(h)).sleep?.respawnSet, true, `${row.name}: record at bed 1`);
+      if (row.bed1Gone) for (const cell of [bed1Foot, new Vec3(2, 64, 0)]) h.world.setCell(cell, "air");
+      if (row.serverHoldsBed2) h.server.setRespawnPoint(bed2Stand);
+      h.bot.entity.position = new Vec3(0.5, 64, 5.5);
+      const result = await settleUse(h);
+      assert.equal(result.status, row.confirmed ? "succeeded" : "failed", `${row.name}: ${JSON.stringify(result)}`);
+      assert.equal(result.sleep?.respawnSet, row.confirmed, row.name);
+      if (row.confirmed) assert.equal(result.sleep?.observation, sleepOutcomes.daytimeRespawnSet(DAY), `${row.name}: a changed spawn is not already`);
+      else assert.match(result.sleep?.observation ?? "", /not confirmed.*sleep again/i, row.name);
+      assert.deepEqual(h.server.respawnPoint, bed2Stand, row.name);
+    }
+  });
 }
 
 test("finds the bed in the diagonal section missed during the run 12 underground return", async () => {

@@ -70,6 +70,9 @@ export const sleepOutcomes = {
     `[BED_UNREACHABLE] Could not navigate to bed at ${position.x},${position.y},${position.z}: ${cause}; the bed is ${distance.toFixed(1)} blocks away at y ${position.y}; check the route and call sleep again when the bed is reachable.`,
   daytimeRespawnSet: (timeOfDay: number) =>
     `Respawn point set at the bed, but daytime prevents sleeping (time is ${timeOfDay}).`,
+  /** A repeated day use: the server sends `set_spawn` only when the spawn changes, so the bed being the respawn already is the answer. */
+  respawnAlready: (timeOfDay: number) =>
+    `Your respawn point is already this bed (time is ${timeOfDay}); you can sleep in it at night.`,
   respawnRejected: (reason: string) => `[BED_RESPAWN_REJECTED] ${reason}`,
   sleepRejected: (reason: string) => `[BED_SLEEP_REJECTED] ${reason}`,
   sleepRejectedObservation: (reason: string) => `Could not enter bed: ${reason}`,
