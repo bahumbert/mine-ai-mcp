@@ -107,6 +107,7 @@ const OWN_TEST = new Set([
   "stance-refused-in-reach.ts", // the lane test below checks its summon coordinate.
   "requested-fight-ranged-a3.ts", // requested-fight-ranged-a3.test.ts runs the framed old-code fixture commands.
   "refused-shaft-cap-a3.ts", // refused-shaft-cap-a3.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
+  "spent-ranged-flight-a3.ts", // spent-ranged-flight-a3.test.ts runs the driver with a receipt observer and checks the framed shooter and both walks (the census gives no survival receipt).
   "joined-ranged-cover-a3.ts", // joined-ranged-cover-a3.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
   "craft-late-table.ts", // takes no coordinate: it finds its table and chest in reach (the stand-in has no crafting table).
   "craft-lifetime.ts", // a physical-only driver: it finds its table and chest in reach and parks the real native craft; its one coordinate (the start cell, craft-lifetime-reflex.ts) goes through arenaActionInput.
