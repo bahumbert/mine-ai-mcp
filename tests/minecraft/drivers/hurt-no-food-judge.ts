@@ -19,7 +19,7 @@ export function trialParams(frame: ArenaFrame) {
     observe_ticks: z.number().int().positive().default(600), target: arenaPoint(frame), next_target: arenaPoint(frame),
     successor_ticks: z.number().int().positive(), foreground_ticks: z.number().int().positive().default(1100),
     evade_timeout_ms: z.number().positive().optional(), recovery_timeout_ms: z.number().positive().optional(),
-    remove_threat_ticks: z.number().int().positive().optional() })
+    remove_threat_ticks: z.number().int().positive().optional(), drain_food: z.number().int().min(1).max(4).optional() })
     .refine(p => p.target.some((value, i) => value !== p.next_target[i]), "successor target must be distinct");
 }
 export type TrialParams = z.output<ReturnType<typeof trialParams>>;

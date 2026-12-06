@@ -36,6 +36,32 @@ export async function trialCommand(context: ClockContext, commands: readonly str
     return answer === "1";
   } finally { context.bot.off("messagestr", onMessage); }
 }
+// Full body to food 4 under hunger 255, measured 2026-12-06: 87-149 server ticks at 20 tps (n=118), 111-119 at 10 tps
+// (n=34); 2.7 times the worst.
+const DRAIN_TICKS = 400;
+// Saturation drains without a packet; the shortest still-goal bound of these scenes is 100 ticks.
+const DRAIN_REPORT_TICKS = 20;
+/** Drain hunger from the client, which sees each food change as the server makes it: a harness poll can overshoot to zero. */
+export async function drainFood(context: ClockContext & Partial<Pick<ScenarioContext, "progress">>, target: number): Promise<void> {
+  const { bot } = context;
+  if (bot.food <= target) return;
+  let released = false;
+  const release = () => { released = true; bot.chat("/effect clear @s minecraft:hunger"); };
+  const changed = () => { if (!released && bot.food <= target) release(); };
+  bot.on("health", changed);
+  try {
+    bot.chat("/effect give @s minecraft:hunger infinite 255 true");
+    for (let waited = 0; !released && waited < DRAIN_TICKS; waited += DRAIN_REPORT_TICKS) {
+      await trialWait(context, DRAIN_REPORT_TICKS, () => released);
+      context.progress?.(`P4-26 draining hunger: food ${bot.food}`);
+    }
+    assert.ok(released, `P4-26 hunger did not drain to ${target}`);
+  } finally {
+    bot.off("health", changed);
+    if (!released) release();
+  }
+  assert.ok(await trialCommand(context, [], 'unless entity @s[nbt={active_effects:[{id:"minecraft:hunger"}]}]'), "hunger release unconfirmed");
+}
 /** Keep action settlement owned until cancellation has actually released it. */
 function navigate(context: ScenarioContext, [x, y, z]: readonly number[]) {
   const action: { ended: boolean; result?: ScenarioCall; promise: Promise<void> } = { ended: false, promise: Promise.resolve() };
@@ -78,10 +104,11 @@ async function witnessHold(context: ScenarioContext, p: TrialParams, tag: string
   } finally { bot.off("blockUpdate", changed); }
   return { began, removedAt, broken, readings };
 }
-/** Validate the declared actor and read back the policy this trial requested. */
+/** Drain the actor's food when the scene asks, validate the declared actor and read back the requested policy. */
 async function prepareTrial(context: ScenarioContext) {
   const p = trialParams(context.arena).parse(context.scenario.params);
   const { bot } = context;
+  if (p.drain_food !== undefined) await drainFood(context, p.drain_food);
   const food = bot.food;
   assert.ok(bot.health === 6 && food >= 1 && food <= 4, `P4-26 requires health 6 and food 1-4 (got [${bot.health}, ${food}])`);
   assert.ok(bot.inventory.items().every(item => !bot.registry.foodsByName[item.name]), "P4-26 actor carries food");

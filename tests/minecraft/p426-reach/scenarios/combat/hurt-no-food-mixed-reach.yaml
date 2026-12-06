@@ -20,11 +20,12 @@ players:
   - name: Actor
     pos: [0.5, -60, 0.5]
     health: 6
-    food: 4
     op: true
     equipment: { mainhand: iron_sword }
     inventory: [{ item: dirt, count: 32 }]
 params:
+  # Drained by the driver: a harness `food:` is polled from outside the game and can overshoot to 0.
+  drain_food: 4
   mode: arm
   hide_policy: when_exposed
   mobs: [{ type: zombie, at: [2.5, -60, 0.5] }, { type: skeleton, at: [-7.0, -60, 0.5] }]
