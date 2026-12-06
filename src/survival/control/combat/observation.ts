@@ -23,7 +23,7 @@ import { permitsHide, permitsProtectiveHide } from "../../policy/combat/permissi
 import type { HostileDirective, HostileThreat } from "../../policy/combat/response.js";
 import { carriesCombatWeapon, carriesRangedWeapon, isShield, MELEE_RANGE, readCombatItems } from "../../weapons/equipment.js";
 import { contextPolicy, type HostileContext } from "./context.js";
-import { responseScope } from "./scopes/response.js";
+import { answeredEvadeKind, responseScope } from "./scopes/response.js";
 const NO_CONTEXT: HostileContext = { resolvedIds: new Set(), attackerIds: new Set() };
 function inContact(threat: HostileThreat, context: HostileContext): boolean {
   return threat.distance <= HOSTILE_CONTACT_RANGE || context.attackerIds.has(threat.id);
@@ -153,6 +153,7 @@ export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CON
     a2DecisionVersion: 2,
     a3DecisionVersion: 1,
     p426DecisionVersion: 1,
+    answeredEvade: context.survival ? answeredEvadeKind(bot, contextPolicy(context), context.survival) : null,
     answered,
   };
 }

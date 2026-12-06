@@ -187,6 +187,9 @@ async function followOccupiedShelter(
   if (bot.health <= 0) return null;
   const facts = observeCombatDecision(bot, context);
   const next = decideCombatResponse({ ...facts,
+    // No driver admits this follow-up, so the second flight (admitted and remembered only through `hostileScope`) stays
+    // closed: with no retained flight kind the decision is the one before P4-26 D5 (a first flight, or contact defence).
+    answeredEvade: null,
     answered: new Set([...facts.answered, ...answeredResponses(bot, policy, context.survival), "hide"]),
   }, { kind: "automatic" });
   if (next.kind !== "fight" && next.kind !== "evade") return null;

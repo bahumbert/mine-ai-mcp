@@ -1,6 +1,6 @@
 // What the hostile reflex senses each tick: the contacts, the combat decision, and the answered responses.
 import { observeCombatDecision } from "../control/combat/observation.js";
-import { responseScope } from "../control/combat/scopes/response.js";
+import { responseScope, secondFlightScope } from "../control/combat/scopes/response.js";
 import { recoveryScope } from "../control/combat/scopes/recovery.js";
 import type { AnsweredScope, Facts } from "../state/answered.js";
 import { incomingFireball } from "../perception/combat/fireball.js";
@@ -207,5 +207,7 @@ export function hostileScope(scene: HostileScene, response: HostileResponse | Sh
       }),
       permissions: () => ({ shield: policy.combat.shield }),
     };
+  // The second flight (P4-26 D5) is answered under its own capability, so admission admits it once per cell.
+  if (response.kind === "evade" && response.reason === "second_flight") return secondFlightScope(bot, () => policy.effective);
   return responseScope(bot, () => policy.effective, response.kind, "targetId" in response ? response.targetId : undefined);
 }

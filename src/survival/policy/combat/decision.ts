@@ -63,6 +63,8 @@ export interface CombatDecisionFacts {
   readonly p426DecisionVersion?: 1;
   /** `permitsProtectiveHide(policy)` and not in water or lava; absent means false inside version 1. */
   readonly protectiveHideAllowed?: boolean;
+  /** The failure kind retained for this cell's first flight, null while unanswered; absent means null inside version 1. */
+  readonly answeredEvade?: string | null;
   readonly answered: ReadonlySet<string>;
 }
 
@@ -202,8 +204,25 @@ function blocked(why: string): HostileDirective {
   return { kind: "constrained", reason: `[COMBAT_CONSTRAINED] ${why}` };
 }
 
+/**
+ * P4-26 D5: a first flight that ran out of clock or route (not one stopped, failed or ended on the wall) earns one more
+ * flight before contact defence, once per cell: with no shooter in sight and a melee margin that is unknown or under
+ * `fight_margin`. Only the automatic purpose of version 1 reads it.
+ */
+function secondFlightDue(facts: CombatDecisionFacts): boolean {
+  const margin = facts.assessment.margin;
+  return facts.answered.has("evade") && facts.answeredEvade === "flight_ran_out" &&
+    !facts.contacts.some((contact) => contact.ranged) && (margin === null || margin < facts.policy.fight_margin);
+}
+
 /** A spent automatic withdrawal falls back to contact defence rather than repeating the evade. */
 function withdraw(facts: CombatDecisionFacts, purpose: CombatPurpose, threats: readonly HostileThreat[], reason: EvadeReason): HostileDirective {
+  if (purpose.kind === "automatic" && facts.p426DecisionVersion === 1) {
+    // The spent second flight is checked first: its cell may have no first-flight answer at all.
+    if (facts.answered.has("evade_second")) return defendContact(facts, threats);
+    if (facts.policy.retreat && secondFlightDue(facts))
+      return { kind: "evade", threats, safeRange: facts.policy.evade_safe_range, reason: "second_flight" };
+  }
   return facts.policy.retreat && !facts.answered.has("evade")
     ? { kind: "evade", threats, safeRange: facts.policy.evade_safe_range, reason }
     : purpose.kind === "automatic"

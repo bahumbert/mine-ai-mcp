@@ -57,6 +57,7 @@ const inputs = z.object({
   // P4-26: no default, so an old capture keeps the pre-P4-26 order; absent eligibility is false.
   p426DecisionVersion: z.literal(1).optional(),
   protectiveHideAllowed: z.boolean().optional(),
+  answeredEvade: z.string().nullable().optional(),
   answered: z.array(z.string()),
   contacts: z.array(
     threat.extend({

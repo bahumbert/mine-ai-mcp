@@ -83,6 +83,8 @@ export function describeDirectiveReason(reason: EvadeReason | HideReason | "inco
       return "observed_aggression: aggression without attack authorization";
     case "withdraw":
       return "withdraw: no permitted attack, or defend_only engagement out of reach";
+    case "second_flight":
+      return "second_flight: the first flight ran out of time; one more before contact defence";
     case "cornered":
       return "cornered: withdrawal already answered";
     case "cover":

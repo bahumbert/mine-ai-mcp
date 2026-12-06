@@ -125,9 +125,7 @@ test("live observation and its serialized evidence select the healing order", ()
   assert.deepEqual(replayCombatDecision(evidence), result);
 });
 
-test("a P4-26 v1 capture without a2 keeps Kenji's recorded order", {
-  skip: "P4-26 part 2 T1 has not added p426DecisionVersion to the replay schema yet (combat-a2 T1 step 1.7).",
-}, () => {
+test("a P4-26 v1 capture without a2 keeps Kenji's recorded order", () => {
   const entry = claims.find((entry) => entry.case === KENJI)!;
   const selection = { ...entry.selection, inputs: { ...entry.selection.inputs, p426DecisionVersion: 1 } };
   assert.deepEqual(replayCombatDecision(selection), entry.recorded);
