@@ -1,7 +1,6 @@
 // The work, goal and narrate tiers' user messages (and the chat situation block) as parts with shrink levels.
 import type { MindTier } from "./brain-log.ts";
-import minecraftData from "minecraft-data";
-import { NEWEST_REGISTRY_VERSION } from "./newest-registry.ts";
+import { boatMaterials } from "./boats.ts";
 import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
 import { carriesFamily } from "./inventory-room.ts";
 import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
@@ -54,26 +53,7 @@ function shownAt(table: readonly number[], level: number): number {
   return table[Math.min(level, table.length - 1)] ?? Infinity;
 }
 
-/** Recipe quantities, unlike wood-source matching, are synchronous prompt facts (same registry as boats.ts). */
-function boatMaterials(): { boats: Set<string>; planks: Set<string>; counts: Set<number> } {
-  const data = minecraftData(NEWEST_REGISTRY_VERSION);
-  const boats = new Set<string>();
-  const planks = new Set<string>();
-  const counts = new Set<number>();
-  for (const item of data.itemsArray) {
-    if (!/_(boat|raft)$/u.test(item.name)) continue;
-    boats.add(item.name);
-    for (const recipe of data.recipes[item.id] ?? []) {
-      const ingredients = ("ingredients" in recipe ? recipe.ingredients : recipe.inShape.flat()).filter((id): id is number => typeof id === "number" && id >= 0);
-      if (ingredients.length === 0 || new Set(ingredients).size !== 1) continue;
-      const plank = data.items[ingredients[0]!]!.name;
-      planks.add(plank);
-      counts.add(ingredients.length);
-    }
-  }
-  return { boats, planks, counts };
-}
-
+/** Recipe quantities, unlike wood-source matching, are synchronous prompt facts (the newest registry, read by boats.ts). */
 const BOAT_MATERIALS = boatMaterials();
 const STAY_TRIES_SHOWN = [6, 3, 1];
 
