@@ -1933,11 +1933,16 @@ test("a bow carrier's approach to a hovering blaze with a screened shot is not s
   assert.ok(routes.asked <= APPROACHES, `the approach calls stay bounded (${routes.asked})`);
 });
 
+/** The hold's quarry clock, shorter than the default 600 ticks: the two clock-bound exits no longer wait the full clock. Sized 2026-12-06: the clock-expiry fault fails the same 11 cases at 100 and at 600 ticks. */
+const HOLD_QUARRY_TICKS = 100;
+
 for (const rate of [20, 10]) for (const exit of ["never_returns", "lost", "dead", "abort", "stopped"] as const)
 test(`a hold under a hovering blaze with no bow releases on ${exit} and permits the next engagement at ${rate} tps`, async () => {
   const { fixture, navigation, routes } = hoveringBlazeFixture(["iron_sword", "shield"], { ticksPerSecond: rate });
   await fixture.warm();
   const controller = createCombatController(fixture.bot, navigation);
+  await controller.policy.edit({ operation: "set", expected_revision: controller.policy.snapshot().revision,
+    changes: { combat: { quarry_wait_ticks: HOLD_QUARRY_TICKS } }, lifetime: { kind: "session" }, reason: "Shorten the quarry clock of the hold" });
   const added = listenersAddedSince(fixture.bot);
   const packetsAdded = listenersAddedSince(fixture.bot._client);
   const parent = new AbortController();
@@ -1957,8 +1962,8 @@ test(`a hold under a hovering blaze with no bow releases on ${exit} and permits 
   assert.equal(routes.asked, 0, "the body never came within reach: no route was asked at any point of the hold");
   if (exit === "never_returns") {
     // World age counts the same at both rates: the quarry clock of the fight, no guard spell in this hold.
-    assert.ok(fixture.server.gameTime - started >= DEFAULT_COMBAT_POLICY.quarry_wait_ticks);
-    assert.ok(fixture.server.gameTime - started <= DEFAULT_COMBAT_POLICY.quarry_wait_ticks + 40);
+    assert.ok(fixture.server.gameTime - started >= HOLD_QUARRY_TICKS);
+    assert.ok(fixture.server.gameTime - started <= HOLD_QUARRY_TICKS + 40);
   }
   if (exit === "never_returns" || exit === "stopped") {
     assert.equal(outcome.kind === "unreachable" && outcome.premise, "no_confirmed_damage");
@@ -1967,7 +1972,7 @@ test(`a hold under a hovering blaze with no bow releases on ${exit} and permits 
   if (exit === "stopped") assert.equal(fixture.server.gameTime, started + 20);
   fixture.script.onWait = undefined;
   if (exit === "stopped") fixture.server.resume();
-  await proveLateFlierRelease(fixture, controller, added, packetsAdded, () => settlements);
+  await proveLateFlierRelease(fixture, controller, added, packetsAdded, () => settlements, HOLD_QUARRY_TICKS);
 });
 
 for (const rate of [20, 10]) test(`a hold under a hovering blaze pauses its quarry clock while a fireball is guarded at ${rate} tps`, async () => {
@@ -3103,6 +3108,7 @@ async function proveLateFlierRelease(
   fixture: CombatFixture, controller: ReturnType<typeof createCombatController>,
   added: ReturnType<typeof listenersAddedSince>, packetsAdded: ReturnType<typeof listenersAddedSince>,
   settlements: () => number,
+  quarryTicks = DEFAULT_COMBAT_POLICY.quarry_wait_ticks,
 ): Promise<void> {
   const resume = await fixture.pauseTicks();
   const assertReleased = () => {
@@ -3117,7 +3123,7 @@ async function proveLateFlierRelease(
   try {
     assertReleased();
     const attacks = fixture.directAttacks.count;
-    await fightClock.advance(serverPacedWallMs(DEFAULT_COMBAT_POLICY.quarry_wait_ticks) + 50);
+    await fightClock.advance(serverPacedWallMs(quarryTicks) + 50);
     fixture.bot.emit("entityDead", fixture.target);
     fixture.bot.emit("entityGone", fixture.target);
     fixture.bot._client.emit("damage_event", { entityId: 7, sourceCauseId: fixture.bot.entity.id + 1 });
