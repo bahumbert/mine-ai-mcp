@@ -3,7 +3,7 @@ import { sleepMs } from "../wall-timers.ts";
 import type { ActOutcome } from "../body.ts";
 import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
-import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotSearch } from "./spot.ts";
+import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotOptions, type SpotSearch } from "./spot.ts";
 import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, stopped, timingsOf, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
 
 export type { ShelterContext, ShelterHole, ShelterTimings } from "./resume.ts";
@@ -23,11 +23,19 @@ const STEP_IN_MAX_TICKS = 5;
 // for 2 ticks. The ticks to the middle of the cell are rounded up; the box only has to come within 0.2 of the middle.
 const WALK_BLOCKS_PER_TICK = 0.2;
 
-const WHY = "Night is dangerous: I dig in and wait for the day.";
+export const WHY = "Night is dangerous: I dig in and wait for the day.";
+
+/** What a night already spent before this shelter: its interruptions count toward the resume bound, its wait toward the total. */
+export interface ShelterSpent {
+  readonly causes: readonly string[];
+  readonly waitedMs: number;
+}
 
 export interface ShelterOptions {
   /** Minutes to hide when begun by day; a shelter begun at night waits for day. */
   readonly minutes?: number;
+  /** Given by the bed shelter when it falls back to this one. */
+  readonly spent?: ShelterSpent;
 }
 
 /** Where players and the nearest mobs stand, from the status: two bots never share a 1x1 hole. */
@@ -86,7 +94,7 @@ async function dropIntoFirstCell(context: ShelterContext, act: ShelterAct, spot:
  * first cell an unseen fall is a late client (`LANDING_MS`), not a reason to leave the hole she is most likely in, so
  * the digging goes on and the roof is skipped.
  */
-async function digIn(context: ShelterContext, act: ShelterAct, spot: ShelterSpot, startDepth: number): Promise<{ readonly depth: number; readonly landed: boolean; readonly failure?: ActOutcome } | SkillResult> {
+export async function digIn(context: ShelterContext, act: ShelterAct, spot: ShelterSpot, startDepth: number): Promise<{ readonly depth: number; readonly landed: boolean; readonly failure?: ActOutcome } | SkillResult> {
   let landed = true;
   for (let depth = startDepth + 1; depth <= DEPTH; depth += 1) {
     if (await context.dayCame()) return { depth: depth - 1, landed };
@@ -106,15 +114,23 @@ async function digIn(context: ShelterContext, act: ShelterAct, spot: ShelterSpot
   return { depth: DEPTH, landed };
 }
 
-/** Waits for the day, looking at where she is: `left` when she is no longer in the hole (a death, a reflex, a push). */
-async function waitForDay(context: ShelterContext, spot: ShelterSpot): Promise<{ readonly outcome: "day"; readonly waitedMs: number } | { readonly outcome: "stopped"; readonly waitedMs: number } | { readonly outcome: "left"; readonly now: Position; readonly waitedMs: number }> {
+export type DayWait = { readonly outcome: "day"; readonly waitedMs: number } | { readonly outcome: "stopped"; readonly waitedMs: number } | { readonly outcome: "left"; readonly now: Position; readonly waitedMs: number };
+
+/**
+ * Waits for the day, looking at where she is: `left` when she is no longer in the hole (a death, a reflex, a push);
+ * `until` when the caller's own end of the wait holds first (the bed window).
+ */
+export function waitForDay(context: ShelterContext, spot: ShelterSpot): Promise<DayWait>;
+export function waitForDay(context: ShelterContext, spot: ShelterSpot, until: (status: BotSnapshot) => boolean): Promise<DayWait | { readonly outcome: "until"; readonly waitedMs: number }>;
+export async function waitForDay(context: ShelterContext, spot: ShelterSpot, until?: (status: BotSnapshot) => boolean): Promise<DayWait | { readonly outcome: "until"; readonly waitedMs: number }> {
   const now = context.now ?? (() => performance.now());
   const started = now();
   for (;;) {
     if (context.signal.aborted) return { outcome: "stopped", waitedMs: now() - started };
-    const { position } = await context.runtime.status();
-    if (!isInHole(position, spot)) return { outcome: "left", now: position, waitedMs: now() - started };
+    const status = await context.runtime.status();
+    if (!isInHole(status.position, spot)) return { outcome: "left", now: status.position, waitedMs: now() - started };
     if (await context.dayCame()) return { outcome: "day", waitedMs: now() - started };
+    if (until?.(status) === true) return { outcome: "until", waitedMs: now() - started };
     context.alive?.();
     await sleepMs(timingsOf(context).waitSliceMs, context.signal).catch(() => undefined);
   }
@@ -145,7 +161,7 @@ async function walkToSpot(context: ShelterContext, act: ShelterAct, spot: Shelte
  * The first candidate she can stand on: one whose cells read clean, then walked to; a failed walk tries the next.
  * A result when none could be (counting the ones dropped by the cell read in the no-spot text) or an order stopped her.
  */
-async function reachASpot(context: ShelterContext, act: ShelterAct, search: SpotSearch): Promise<ShelterSpot | SkillResult> {
+export async function reachASpot(context: ShelterContext, act: ShelterAct, search: SpotSearch): Promise<ShelterSpot | SkillResult> {
   const dropped = { open_walls: 0, unknown_cells: 0 };
   let walked = 0;
   let lastError = "";
@@ -165,9 +181,9 @@ async function reachASpot(context: ShelterContext, act: ShelterAct, search: Spot
 }
 
 /** The one ground search of the flow and of the menu that offers it (`agent/shelter-ground.ts`): they cannot disagree on one world. */
-export async function searchShelter(runtime: Pick<BotRuntime, "blocksIn">, status: BotSnapshot, areas: readonly ProtectedArea[]): Promise<SpotSearch> {
-  const box = shelterBox(status.position);
-  return shelterSpots(await runtime.blocksIn(box.min, box.max), status.position, areas, occupantsOf(status));
+export async function searchShelter(runtime: Pick<BotRuntime, "blocksIn">, status: BotSnapshot, areas: readonly ProtectedArea[], options: SpotOptions = {}): Promise<SpotSearch> {
+  const box = shelterBox(status.position, options);
+  return shelterSpots(await runtime.blocksIn(box.min, box.max), status.position, areas, occupantsOf(status), options);
 }
 
 /** Find and reach a fresh shelter from the current position. */
@@ -176,30 +192,36 @@ async function findShelter(context: ShelterContext, act: ShelterAct): Promise<Sh
   return search.spots.length === 0 ? { status: "failed", detail: describeNoSpot(search) } : reachASpot(context, act, search);
 }
 
+/**
+ * What ends a shelter right after its digging, before any roof: the shelter's time over (while passing open cells, on a
+ * busy body, or with nothing dug). Null when the digging leaves a hole to go on with, or a failure to resume from.
+ */
+export async function endAfterDig(context: ShelterContext, act: ShelterAct, state: ShelterProgress, failure: ActOutcome | undefined, waitedMs: number): Promise<SkillResult | null> {
+  if (failure === undefined && state.depth < state.spot.dug && isInHole((await context.runtime.status()).position, state.spot)) {
+    state.depth = state.spot.dug;
+    return finishShelter(context, act, state, waitedMs);
+  }
+  if (failure !== undefined && isBusy(failure) && await context.dayCame()) {
+    const position = (await context.runtime.status()).position;
+    return state.depth > 0 && isInHole(position, state.spot) ? finishShelter(context, act, state, waitedMs) : { status: "done", detail: `the shelter time ended; now at ${cellOf(position)}` };
+  }
+  return failure === undefined && state.depth === 0 ? { status: "done", detail: "the shelter time ended when I reached the spot: nothing dug" } : null;
+}
+
 /** Run the shelter stages, retaining the dug depth and interruption causes across resumes. */
-async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct): Promise<SkillResult> {
+async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, spent: ShelterSpent = { causes: [], waitedMs: 0 }): Promise<SkillResult> {
   let spot = await findShelter(context, act);
-  if ("status" in spot) return withResumes(spot, []);
-  const state: ShelterProgress = { spot, depth: 0, landed: true, roof: null, causes: [] };
-  let waitedMs = 0;
+  if ("status" in spot) return withResumes(spot, spent.causes);
+  const state: ShelterProgress = { spot, depth: 0, landed: true, roof: null, causes: [...spent.causes] };
+  let { waitedMs } = spent;
   for (;;) {
     const dug = await digIn(context, act, state.spot, state.depth);
     if ("status" in dug) return withResumes(dug, state.causes);
     state.depth = dug.depth; state.landed = dug.landed;
     let cause = dug.failure?.error ?? (dug.failure === undefined ? undefined : dug.failure.status);
     let what = `could not dig the hole at ${state.spot.x} ${state.spot.y - state.depth - 1} ${state.spot.z}`;
-    if (cause === undefined && state.depth < state.spot.dug && isInHole((await context.runtime.status()).position, state.spot)) {
-      state.depth = state.spot.dug;
-      return withResumes(await finishShelter(context, rawAct, state, waitedMs), state.causes);
-    }
-    if (dug.failure !== undefined && isBusy(dug.failure) && await context.dayCame()) {
-      const position = (await context.runtime.status()).position;
-      const result = state.depth > 0 && isInHole(position, state.spot) ? await finishShelter(context, rawAct, state, waitedMs) : { status: "done" as const, detail: `the shelter time ended; now at ${cellOf(position)}` };
-      return withResumes(result, state.causes);
-    }
-    if (cause === undefined && state.depth === 0) {
-      return withResumes({ status: "done", detail: "the shelter time ended when I reached the spot: nothing dug" }, state.causes);
-    }
+    const ended = await endAfterDig(context, rawAct, state, dug.failure, waitedMs);
+    if (ended !== null) return withResumes(ended, state.causes);
     if (cause === undefined) {
       state.roof = await roofAfterReturn(context, rawAct, state);
       if (context.signal.aborted) return stopped;
@@ -242,7 +264,7 @@ export async function digShelterFlow(context: ShelterContext, options: ShelterOp
   } };
   const { body, signal } = context;
   const act: ShelterAct = (tool, input) => body.act(tool, input, WHY, { signal });
-  const result = await runShelter(context, retryBusy(context, act), act);
+  const result = await runShelter(context, retryBusy(context, act), act, options.spent);
   return result.status !== "stopped" && !finishedOnRequest && !startedByDay && options.minutes !== undefined
     ? { ...result, detail: `${result.detail}; minutes ignored because a shelter begun at night waits for day` } : result;
 }

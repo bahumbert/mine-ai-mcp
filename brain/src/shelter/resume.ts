@@ -49,9 +49,11 @@ export interface ShelterContext {
   readonly timings?: Partial<ShelterTimings>;
   /** Monotonic clock for the shelter deadline; injectable for deterministic tests. */
   readonly now?: () => number;
+  /** Told true when a shelter begins inside another step (the bed shelter) and false when it ends, however it ends. */
+  readonly shelterPhase?: (on: boolean) => void;
 }
 
-export type ShelterAct = (tool: "navigate" | "raw_action", input: Record<string, unknown>) => Promise<ActOutcome>;
+export type ShelterAct = (tool: "navigate" | "raw_action" | "sleep", input: Record<string, unknown>) => Promise<ActOutcome>;
 /** Whether the runtime refused because a reflex still holds the body. */
 export const isBusy = (outcome: ActOutcome) => outcome.status === "refused" && outcome.code === "ACTION_BUSY";
 
