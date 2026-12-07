@@ -1,4 +1,5 @@
 import type { Bot } from "mineflayer";
+import type { Position3 } from "../../utils/index.js";
 
 export interface PersonalRespawnObservation {
   readonly position: { readonly x: number; readonly y: number; readonly z: number };
@@ -45,6 +46,16 @@ export function recordPersonalRespawn(bot: Bot, position: { x: number; y: number
 export function personalRespawnObservation(bot: Bot): PersonalRespawnObservation | null {
   watchReset(bot);
   return observations.get(bot) ?? null;
+}
+
+/** Forget the recorded respawn when it is one of `cells` (a bed this bot broke or took back); true when it was cleared. */
+export function forgetPersonalRespawn(bot: Bot, cells: readonly Position3[]): boolean {
+  const recorded = observations.get(bot);
+  if (!recorded) return false;
+  const { x, y, z } = recorded.position;
+  if (!cells.some((cell) => cell.x === x && cell.y === y && cell.z === z)) return false;
+  observations.delete(bot);
+  return true;
 }
 
 /** Record the position the server gave after a death, independently of bed resets. */

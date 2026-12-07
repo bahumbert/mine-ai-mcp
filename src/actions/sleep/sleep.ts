@@ -23,6 +23,7 @@ import { recordPersonalRespawn } from "../portal-entry/respawn-knowledge.js";
 import { bedHead } from "./bed-head.js";
 import { isBedBlock, isBedItem, placeCarriedBed } from "./bed-placement.js";
 import { useDayBedWithConfirmation } from "./day-bed-use.js";
+import { rememberOwnBed } from "./own-beds.js";
 import {
   SLEEP,
   SLEEP_DESCRIPTION,
@@ -127,6 +128,7 @@ async function findOrPlaceBed(bot: Bot, ownBed: OwnPlacement, signal?: AbortSign
   // resumed sleep uses it and never places another; a bed in those cells that our packet did not put there is not ours.
   const sent = await awaitOwnPlacement(bot, ownBed, (block) => isBedBlock(bot, block.name), signal);
   if (sent.kind === "landed" && !isBedOccupied(sent.block)) {
+    rememberOwnBed(bot, sent.block);
     return { kind: "available", bed: { block: sent.block, placed: true } };
   }
   if (sent.kind === "unloaded") return { kind: "failed", error: sleepOutcomes.placedBedNotLoaded(sent.cell) };
@@ -136,7 +138,10 @@ async function findOrPlaceBed(bot: Bot, ownBed: OwnPlacement, signal?: AbortSign
   if (inReach) return { kind: "available", bed: { block: inReach, placed: false } };
 
   const placement = await placeCarriedBed(bot, signal, (cells) => recordPlacementSent(ownBed, cells, bot.time?.age));
-  if (placement.kind === "placed") return { kind: "available", bed: { block: placement.block, placed: true } };
+  if (placement.kind === "placed") {
+    rememberOwnBed(bot, placement.block);
+    return { kind: "available", bed: { block: placement.block, placed: true } };
+  }
   forgetPlacement(ownBed); // no bed went down: a bed another player puts there later is not ours
   if (placement.reason !== "missing_bed") {
     return { kind: "failed", error: sleepOutcomes.placementFailed(placement.error) };

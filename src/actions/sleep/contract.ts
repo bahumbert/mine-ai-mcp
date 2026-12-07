@@ -6,7 +6,7 @@ import type { Position3 } from "../../utils/index.js";
 export const SLEEP = "sleep" as const;
 
 export const SLEEP_DESCRIPTION =
-  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach from where you stand, else places the carried one on flat ground nearby; with no bed carried, walks to the nearest free loaded bed. At night the call returns when you are out of bed: in the morning, or earlier with the reason.";
+  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach from where you stand, else places the carried one on flat ground nearby; with no bed carried, walks to the nearest free loaded bed. At night the call returns when you are out of bed: in the morning, or earlier with the reason. After a night slept to the morning, a bed you placed outside every protected region is broken and carried again; by day, or inside a protected region, the bed stays.";
 
 export const bedPositionSchema = z.strictObject({
   x: z.number(),
@@ -27,6 +27,14 @@ export const nearbySleepHostileSchema = z.strictObject({
 
 export const sleepInputSchema = z.strictObject({});
 
+/** What the take-back of the bed the bot placed after a night slept to the morning did (`bedTakeBack`, plan 2026-12-07 D1-D3). */
+export const bedTakeBackSchema = z.strictObject({
+  outcome: z.enum(["taken", "kept_region", "kept_occupied", "kept_no_room", "gone", "failed"]),
+  position: bedPositionSchema,
+  region: z.string().optional(),
+  detail: z.string().optional(),
+});
+
 export const sleepEvidenceSchema = z.strictObject({
   asleep: z.boolean(),
   morning: z.boolean(),
@@ -38,10 +46,12 @@ export const sleepEvidenceSchema = z.strictObject({
   bedPosition: bedPositionSchema.optional(),
   otherPlayers: z.array(otherPlayerSleepSchema).optional(),
   nearbyHostiles: z.array(nearbySleepHostileSchema).optional(),
+  bedTakeBack: bedTakeBackSchema.optional(),
   observation: z.string(),
   warning: z.string().optional(),
 });
 
+export type BedTakeBack = z.output<typeof bedTakeBackSchema>;
 export type SleepEvidence = z.output<typeof sleepEvidenceSchema>;
 export type SleepResult =
   | { status: "succeeded"; sleep: SleepEvidence }
@@ -96,7 +106,22 @@ export const sleepOutcomes = {
     dayCameNoWake: "the day came but the server did not wake you",
   },
   noBedInInventory: (bedName: string, position: Position3) =>
-    `No bed remains in inventory. If travel is planned and coordinating sleep with others is more important than retaining this respawn point, collect the ${bedName} at ${position.x},${position.y},${position.z} afterward with collect_block.`,
+    `No bed remains in inventory; the ${bedName} at ${position.x},${position.y},${position.z} stays where it is.`,
+  /** The answer of the take-back after a morning: what it did with the bed (`bedTakeBack`), in facts only. */
+  takeBack: {
+    taken: (bedName: string, position: Position3) =>
+      `Bed taken back: the ${bedName} from ${position.x},${position.y},${position.z} is in your inventory again, so that place is no longer your respawn point.`,
+    keptRegion: (bedName: string, position: Position3, region: string) =>
+      `The ${bedName} at ${position.x},${position.y},${position.z} stays: it is inside ${region}.`,
+    keptOccupied: (bedName: string, position: Position3, player: string) =>
+      `The ${bedName} at ${position.x},${position.y},${position.z} stays: ${player} is sleeping in it.`,
+    keptNoRoom: (bedName: string, position: Position3) =>
+      `The ${bedName} at ${position.x},${position.y},${position.z} stays: no free inventory slot to carry it; it is still your respawn point.`,
+    gone: (bedName: string, position: Position3) =>
+      `The ${bedName} you placed at ${position.x},${position.y},${position.z} is no longer there.`,
+    failed: (bedName: string, position: Position3, cause: string) =>
+      `[BED_NOT_TAKEN_BACK] The ${bedName} at ${position.x},${position.y},${position.z} could not be taken back (${cause}); it stays.`,
+  },
 } as const;
 
 export type SleepInput = z.input<typeof sleepInputSchema>;

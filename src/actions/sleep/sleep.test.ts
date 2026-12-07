@@ -14,6 +14,7 @@ import { recordPlacementSent, startOwnPlacement } from "../../world/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { parseSleepRequest, sleepOutcomes } from "./contract.js";
 import { beginSleep, createSleepAction, executeSleep, formatSleepResult } from "./sleep.js";
+import { ownBedAt } from "./own-beds.js";
 import { DAY, type Facing, HEAD_OFFSETS, bedCells, fakeNavigation, setBed, sleeper } from "./sleep-fixtures.test.js";
 
 /** Bed blocks written to the server by a `block_place`: how many times the bot used a block. */
@@ -429,7 +430,7 @@ test("sets respawn point during daytime when night sleep is unavailable", async 
   assert.equal(result.sleep?.ticksUntilNight, 6542);
   assert.equal(result.sleep?.minutesUntilNight, 6542 / 20 / 60);
   assert.equal(result.sleep?.observation, sleepOutcomes.daytimeRespawnSet(6000));
-  assert.equal(result.sleep?.warning, sleepOutcomes.noBedInInventory("white_bed", bedPos));
+  assert.equal(result.sleep?.warning, "No bed remains in inventory; the white_bed at 2,64,0 stays where it is.");
   const markdown = formatSleepResult(result);
   assert.match(markdown, /Respawn point set at the bed/);
   assert.match(markdown, /Respawn set: true/);
@@ -437,7 +438,7 @@ test("sets respawn point during daytime when night sleep is unavailable", async 
   assert.match(markdown, /Time until night at 20 ticks\/second: 5\.45 minutes/);
   assert.match(markdown, /Bed: `2, 64, 0`/);
   assert.match(markdown, /Bed reminder/);
-  assert.match(markdown, /collect_block/);
+  assert.doesNotMatch(markdown, /collect_block/, "the reminder names no collect_block request: the take-back is the action's own");
 });
 
 test("does not warn when another bed remains in inventory", async () => {
@@ -552,9 +553,8 @@ test("places a carried bed and sleeps in it when no bed is around", async () => 
   assert.equal(result.status, "succeeded");
   assert.equal(result.sleep?.placedBed, true);
   assert.equal(result.sleep?.morning, true);
-  assert.match(result.sleep?.warning ?? "", /No bed remains in inventory/);
-  assert.match(result.sleep?.warning ?? "", /cyan_bed/);
-  assert.match(result.sleep?.warning ?? "", /collect_block/);
+  assert.notEqual(ownBedAt(h.bot, result.sleep!.bedPosition!, "cyan_bed"), null, "the placed bed is remembered by its cell");
+  assert.match(result.sleep?.warning ?? "", /^No bed remains in inventory; the cyan_bed at -?\d+,\d+,-?\d+ stays where it is\.$/);
 });
 
 /** A navigation that walks to the placed bed; given an owner, its first route is the one a reflex aborts. */
@@ -619,6 +619,7 @@ test("a bed placed just before the abort is found again by the next attempt, not
   assert.equal(placed.placeCalls, 1);
   assert.equal(result.status, "succeeded");
   assert.equal(result.sleep?.placedBed, true);
+  assert.notEqual(ownBedAt(h.bot, state.placedAt!, "cyan_bed"), null, "the bed placed before the abort is remembered");
 });
 
 test("a bed that was taken between attempts is reported missing, and no second bed is placed", async () => {
@@ -712,6 +713,7 @@ test("a bed a reflex set down in the footprint before the send is not ours", asy
 
   assert.equal(state.placements, 0, "the free bed found is used; this request placed none");
   assert.equal(result.sleep?.placedBed, false, "the reflex's bed is not reported as the one this request put down");
+  assert.equal(ownBedAt(h.bot, footprint, "cyan_bed"), null, "the reflex's bed is not remembered as ours");
 });
 
 test("the bed this request placed, in a chunk that is no longer loaded, fails naming the cell and places no second bed", async () => {

@@ -7,7 +7,7 @@ import { reportNavigationDig } from "../../navigation/index.js";
 import { parseNavigateRequest } from "../navigate/contract.js";
 import { digCounterOf } from "../navigate/slow-walk.js";
 import { parseEndPortalRequest, parseNetherPortalRequest } from "./contract.js";
-import { personalRespawnObservation, recordPersonalRespawn } from "./respawn-knowledge.js";
+import { forgetPersonalRespawn, personalRespawnObservation, recordPersonalRespawn } from "./respawn-knowledge.js";
 import { portalSupplyWarning } from "./portal-policy.js";
 import { beginPortalEntry, endRespawnProblem, enterPortalAction } from "./portal-entry.js";
 
@@ -322,6 +322,38 @@ test("personal respawn knowledge is confirmed separately from world spawn and in
   assert.deepEqual(bot.spawnPoint, new Vec3(0, 64, 0));
   bot.emit("spawnReset");
   assert.equal(personalRespawnObservation(bot), null);
+});
+
+test("forgetPersonalRespawn clears a record set on the foot (a resumed attempt) and one set on the head; it leaves a record naming another bed", () => {
+  const { bot } = createFakeBot();
+  const head = { x: 3, y: 64, z: 0 };
+  const foot = { x: 2, y: 64, z: 0 };
+  const cells = [new Vec3(3, 64, 0), new Vec3(2, 64, 0)];
+
+  recordPersonalRespawn(bot, foot);
+  assert.equal(forgetPersonalRespawn(bot, cells), true, "the record on the foot is cleared");
+  assert.equal(personalRespawnObservation(bot), null);
+
+  recordPersonalRespawn(bot, head);
+  assert.equal(forgetPersonalRespawn(bot, cells), true, "the record on the head is cleared");
+  assert.equal(personalRespawnObservation(bot), null);
+
+  // One cell off on each axis from the foot (4,64,0 / 3,65,0 / 3,64,1 in turn): each is a different bed.
+  for (const other of [{ x: 4, y: 64, z: 0 }, { x: 3, y: 65, z: 0 }, { x: 3, y: 64, z: 1 }]) {
+    recordPersonalRespawn(bot, other);
+    assert.equal(forgetPersonalRespawn(bot, cells), false, `a record naming another bed is not cleared: ${JSON.stringify(other)}`);
+    assert.deepEqual(personalRespawnObservation(bot)?.position, other);
+  }
+});
+
+test("portal_entry to the End after the respawn record was forgotten refuses with END_PORTAL_RESPAWN_UNKNOWN", () => {
+  const { bot, world } = createFakeBot({ version: "1.21.4" });
+  const request = parseEndPortalRequest({ x: 0, y: 64, z: 0 });
+  world.setCell(new Vec3(0, 64, 0), "red_bed");
+  recordPersonalRespawn(bot, { x: 0, y: 64, z: 0 });
+  assert.equal(endRespawnProblem(bot, request, "the_end"), null, "a recorded bed lets the End entry go on");
+  forgetPersonalRespawn(bot, [new Vec3(0, 64, 0), new Vec3(1, 64, 0)]);
+  assert.match(endRespawnProblem(bot, request, "the_end")!, /END_PORTAL_RESPAWN_UNKNOWN/);
 });
 
 // Plan 2026-10-27-p1-monotonic-clock T5: the entry's elapsedMs is a duration, so it counts monotonic time.
