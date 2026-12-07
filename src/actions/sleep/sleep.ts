@@ -23,7 +23,8 @@ import { describeNavigation } from "../navigation-result.js";
 import { personalRespawnObservation, recordPersonalRespawn } from "../portal-entry/respawn-knowledge.js";
 import { bedHead } from "./bed-head.js";
 import { isBedBlock, isBedItem, placeCarriedBed } from "./bed-placement.js";
-import { bedTakeBackOperations, stillStands, takeBackSleptBed, type BedTakeBackOperations } from "./bed-take-back.js";
+import { answerWokenNight, bedSleptIn, bedTakeBackOperations, stillStands, takeBackStateOf } from "./bed-take-back.js";
+import type { BedTakeBackOperations, WokenNight } from "./bed-take-back.js";
 import { useDayBedWithConfirmation } from "./day-bed-use.js";
 import { bedCells, rememberOwnBed } from "./own-beds.js";
 import {
@@ -118,9 +119,11 @@ function usableFromHere(bot: Bot, block: WorldBlock): boolean {
   );
 }
 
-
 /** One request's placement: its sent cells, and which bed item left with how many of it carried at the send. */
 export type SentBed = OwnPlacement & { item?: string; carriedAtSend?: number };
+
+/** What one request keeps across its attempts: the bed it sent, and the night it saw end with a take-back still owed. */
+export type SleepMemory = SentBed & { woke?: WokenNight };
 
 /** Whether `block` is the bed this request sent: that item, on the sent foot and head. The block shows no owner. */
 function isSentBed(block: WorldBlock, sent: SentBed): boolean {
@@ -336,6 +339,7 @@ async function sleepInBed(
   bot: Bot,
   bed: AvailableBed,
   timeBefore: number,
+  memory: SleepMemory,
   takeBack: BedTakeBackOperations,
   context: ActionContext,
 ): Promise<SleepResult> {
@@ -366,11 +370,7 @@ async function sleepInBed(
     };
   }
 
-  if (isBedSleepTime(bot.time.timeOfDay)) {
-    const woke = await awaitWake(bot, bed, signal);
-    // `succeeded` is the morning only: a wake at night or a sleep still going is `partial`.
-    return woke.status === "succeeded" ? takeBackAfterMorning(bot, bed, woke, takeBack, context) : woke;
-  }
+  if (isBedSleepTime(bot.time.timeOfDay)) return awaitMorningAndTakeBack(bot, bed.block, bed, memory, takeBack, context);
   // A bed used outside the bed window: a thunderstorm by day, or a bed entered in the window's last seconds and answered after 23459 (clear weather).
   // How the server ends that sleep is unmeasured, so it answers as it did before, with what the bot sees (the weather, whether she is in bed)
   // instead of a night slept or a morning.
@@ -379,19 +379,25 @@ async function sleepInBed(
   return { status: "succeeded", sleep: wakeEvidence(bot, bed, observation) };
 }
 
-/** A night slept to the morning: take the bot's own bed back, then answer with what became of it. */
-async function takeBackAfterMorning(
+/**
+ * Wait out the night in `slept` (`bed` is null when the attempt found her in it), and after a morning take the bot's own
+ * bed back. The take-back is kept on the request first: an attempt resumed after this finishes it and never uses the bed again.
+ */
+async function awaitMorningAndTakeBack(
   bot: Bot,
-  bed: AvailableBed,
-  morning: SleepResult,
-  operations: BedTakeBackOperations,
+  slept: WorldBlock | null,
+  bed: AvailableBed | null,
+  memory: SleepMemory,
+  takeBack: BedTakeBackOperations,
   context: ActionContext,
 ): Promise<SleepResult> {
-  const done = await takeBackSleptBed(bot, bed.block, operations, context);
-  if (done === null) return morning;
-  // Built after the take-back, so the carried bed and the cell are read as they are now.
-  const evidence = wakeEvidence(bot, bed, `${sleepOutcomes.sleptMorning} ${done.sentence}`);
-  return { status: "succeeded", sleep: { ...evidence, respawnSet: done.respawnKept, bedTakeBack: done.takeBack } };
+  const woke = await awaitWake(bot, bed, context.signal);
+  // `succeeded` is the morning only: a wake at night or a sleep still going is `partial`.
+  if (woke.status !== "succeeded" || !slept) return woke;
+  const state = takeBackStateOf(bot, slept);
+  if (!state) return woke;
+  memory.woke = { state, morning: woke.sleep, ...(bed && { bedEvidence: () => bedUseEvidence(bot, bed) }) };
+  return answerWokenNight(bot, memory.woke, takeBack, context);
 }
 
 /** The evidence of a sleep that ended: `bed` is null when the bot was already asleep, so no bed was found or placed. */
@@ -446,7 +452,7 @@ export async function executeSleep(
   navigation: NavigationRuntime,
   _request: SleepRequest,
   signal?: AbortSignal,
-  ownBed: SentBed = startOwnPlacement(),
+  memory: SleepMemory = startOwnPlacement(),
   takeBack: BedTakeBackOperations = bedTakeBackOperations(bot, navigation),
   context: ActionContext = { signal },
 ): Promise<SleepResult> {
@@ -458,9 +464,13 @@ export async function executeSleep(
     };
   }
 
+  // This request already saw the morning: only the take-back is left, never another use of that bed.
+  if (memory.woke) return answerWokenNight(bot, memory.woke, takeBack, context);
+
   if (bot.isSleeping) {
     // At night a sleeper is waited for like one this call put to bed (a resumed sleep, or a reflex that gave the body back with her in bed).
-    if (isBedSleepTime(bot.time.timeOfDay)) return awaitWake(bot, null, signal);
+    // The bed is read before the wait: once she is up, her metadata names none.
+    if (isBedSleepTime(bot.time.timeOfDay)) return awaitMorningAndTakeBack(bot, bedSleptIn(bot), null, memory, takeBack, context);
     const timeOfDay = bot.time.timeOfDay;
     return {
       status: "succeeded",
@@ -475,7 +485,7 @@ export async function executeSleep(
     };
   }
 
-  const availability = await findOrPlaceBed(bot, ownBed, signal);
+  const availability = await findOrPlaceBed(bot, memory, signal);
   if (availability.kind === "failed") {
     return {
       status: "failed",
@@ -494,7 +504,7 @@ export async function executeSleep(
 
   const timeOfDay = bot.time.timeOfDay;
   const canSleep = isBedSleepTime(timeOfDay) || (bot.isRaining && bot.thunderState > 0);
-  if (canSleep) return sleepInBed(bot, bed, timeOfDay, takeBack, context);
+  if (canSleep) return sleepInBed(bot, bed, timeOfDay, memory, takeBack, context);
   return setRespawnAtBed(bot, bed, timeOfDay, signal);
 }
 
@@ -541,7 +551,7 @@ function formatSleepEvidence(sleep: SleepEvidence, error?: string): string {
   return lines.join("\n");
 }
 
-/** One request's executor: the bed it placed is remembered, and a sleep that succeeded is not repeated. */
+/** One request's executor: its bed and its owed take-back are remembered, and a sleep that succeeded is not repeated. */
 export function beginSleep(
   bot: Bot,
   navigation: NavigationRuntime,
@@ -549,15 +559,15 @@ export function beginSleep(
   observe: ObserveRequest,
 ): RequestExecution<SleepResult> {
   const timeBefore = bot.time.timeOfDay;
-  const ownBed: SentBed = startOwnPlacement();
+  const memory: SleepMemory = startOwnPlacement();
   let succeeded: SleepResult | null = null;
   observe(() => ({ baseline: { timeOfDay: timeBefore },
-    checkpoint: { phase: bot.isSleeping ? "sleeping" : "finding_or_entering_bed", asleep: bot.isSleeping, timeOfDay: bot.time.timeOfDay },
+    checkpoint: { phase: memory.woke ? "taking_back_bed" : bot.isSleeping ? "sleeping" : "finding_or_entering_bed", asleep: bot.isSleeping, timeOfDay: bot.time.timeOfDay },
     completion: { kind: "event", observed: false, owes: "The sleep executor must confirm sleeping, respawn setting, or morning." },
   }));
   return async (context) => {
     if (succeeded) return succeeded;
-    const result = await executeSleep(bot, navigation, request, context.signal, ownBed, undefined, context);
+    const result = await executeSleep(bot, navigation, request, context.signal, memory, undefined, context);
     if (result.status === "succeeded") succeeded = result;
     return result;
   };

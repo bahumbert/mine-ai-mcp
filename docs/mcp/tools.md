@@ -1127,6 +1127,9 @@ At night the call returns when you are out of bed: in the morning, or earlier
 with the reason (`[BED_WOKE_AT_NIGHT]`: out of bed with the night still on;
 `[BED_NIGHT_NOT_OVER]`: still in bed when the wait ended). The wait counts
 server ticks, so a slow server gets the same game time.
+After a night slept to the morning, a bed that `sleep` itself placed outside
+every protected region is broken and carried again (`bedTakeBack` says the
+outcome); by day, inside a protected region, or placed another way, it stays.
 Defined in [src/actions/sleep/contract.ts](../../src/actions/sleep/contract.ts).
 
 ### `raw_action`

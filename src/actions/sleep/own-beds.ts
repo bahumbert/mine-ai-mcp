@@ -49,6 +49,23 @@ export function ownBedAt(bot: Bot, cell: Position3, name: string): OwnBed | null
   return bed && bed.name === name ? bed : null;
 }
 
+const takingBack = new WeakSet<Bot>();
+
+/** Whether a bed take-back is running now: false again once it answered or was aborted, a reflex's pause included. */
+export function takingBackBed(bot: Bot): boolean {
+  return takingBack.has(bot);
+}
+
+/** Run a take-back with `takingBackBed` true until it settles, however it ends. */
+export async function whileTakingBackBed<Value>(bot: Bot, takeBack: () => Promise<Value>): Promise<Value> {
+  takingBack.add(bot);
+  try {
+    return await takeBack();
+  } finally {
+    takingBack.delete(bot);
+  }
+}
+
 /** Forget a bed: neither of its cells is one of this bot's beds any more. */
 export function forgetOwnBed(bot: Bot, bed: OwnBed): void {
   const known = beds.get(bot);

@@ -1,7 +1,8 @@
 /** After a night slept to the morning, the bed `sleep` placed outside every protected region is broken and carried again (spec 2026-12-07-l4b-bed-take-back D1-D3, an owner exception to Rule #0). */
 import type { Bot } from "mineflayer";
-import type { Vec3 } from "vec3";
+import { Vec3 } from "vec3";
 import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
+import type { Position3 } from "../../utils/index.js";
 import { hasInventorySpaceFor } from "../../world/inventory-capacity.js";
 import { carriedCount } from "../../world/inventory-count.js";
 import { findNewItemEntity, pickupObservedItem, snapshotEntityIds } from "../../world/item-pickup.js";
@@ -13,8 +14,8 @@ import { collectBlock } from "../collect-block/collect-block.js";
 import { parseCollectBlockRequest } from "../collect-block/contract.js";
 import { forgetPersonalRespawn } from "../portal-entry/respawn-knowledge.js";
 import { isBedBlock } from "./bed-placement.js";
-import { type BedTakeBack, sleepOutcomes } from "./contract.js";
-import { type OwnBed, bedCells, forgetOwnBed, ownBedAt } from "./own-beds.js";
+import { type BedTakeBack, type SleepEvidence, type SleepResult, sleepOutcomes } from "./contract.js";
+import { type OwnBed, bedCells, forgetOwnBed, ownBedAt, whileTakingBackBed } from "./own-beds.js";
 import { BED_ROUTE_TICKS_PER_BLOCK, approachBed } from "./sleep.js";
 
 // Real 1.21.4 at 20 and 10 tps, 2026-12-07 (facts "Bed break", "Bed occupied at wake").
@@ -78,13 +79,23 @@ export function stillStands(bot: Bot, bed: OwnBed): boolean {
   return head.equals(bed.head) && foot.equals(bed.foot);
 }
 
+/** The cell a player's `sleeping_pos` names, the head of the bed it is in (contract check `bed-sleep-and-wake`). */
+function sleepingPositionOf(bot: Bot, entity: Bot["entity"] | null | undefined): Position3 | null {
+  const index = bot.registry.entitiesByName.player?.metadataKeys?.indexOf("sleeping_pos") ?? -1;
+  return (entity?.metadata as unknown as (Position3 | null | undefined)[] | undefined)?.[index] ?? null;
+}
+
+/** The bed block she lies in, by her own metadata; null when it names none. */
+export function bedSleptIn(bot: Bot): WorldBlock | null {
+  const at = sleepingPositionOf(bot, bot.entity);
+  return at && bot.blockAt(new Vec3(at.x, at.y, at.z));
+}
+
 /** Another player whose `sleeping_pos` names this head. The block's `occupied` flag is not read: ours may linger. */
 function otherSleeperAt(bot: Bot, head: Vec3): string | null {
-  const index = bot.registry.entitiesByName.player?.metadataKeys?.indexOf("sleeping_pos") ?? -1;
-  if (index < 0) return null;
   for (const [username, player] of Object.entries(bot.players)) {
     if (username === bot.username) continue;
-    const at = (player.entity?.metadata as unknown[] | undefined)?.[index] as { x: number; y: number; z: number } | null | undefined;
+    const at = sleepingPositionOf(bot, player.entity);
     if (at && at.x === head.x && at.y === head.y && at.z === head.z) return username;
   }
   return null;
@@ -115,29 +126,62 @@ function takeBackSentence(name: string, done: BedTakeBack, broken: boolean): str
   }
 }
 
-/** The take-back of the bed just slept in to the morning; null when it is not one this bot placed. */
-export async function takeBackSleptBed(
-  bot: Bot,
-  slept: WorldBlock,
-  operations: BedTakeBackOperations,
-  context: ActionContext,
-): Promise<SleptBedTakeBack | null> {
+/** A take-back not yet begun of the bed just slept in; null when it is not one this bot placed. */
+export function takeBackStateOf(bot: Bot, slept: WorldBlock): TakeBackState | null {
   const bed = ownBedSlept(bot, slept);
-  if (!bed) return null;
-  const judged = judgeTakeBack(bot, bed);
-  if (judged !== "take") {
-    const cleared = judged.outcome === "gone" && forgetBrokenBed(bot, bed);
-    return { takeBack: judged, sentence: takeBackSentence(bed.name, judged, false), respawnKept: !cleared };
-  }
-  return finishTakeBack({ bed, carriedBefore: null, digStarted: false, brokenAtAge: null, baseline: new Set() }, operations, context);
+  return bed && { bed, carriedBefore: null, digStarted: false, brokenAtAge: null, baseline: new Set() };
 }
 
-/** Run the take-back of one state, a fresh one or one run again, and say what became of the bed. */
-export async function finishTakeBack(state: TakeBackState, operations: BedTakeBackOperations, context: ActionContext): Promise<SleptBedTakeBack> {
-  const done = await operations.takeBack(state, context);
-  const broken = state.brokenAtAge !== null;
-  const cleared = done.outcome === "taken" || (done.outcome === "failed" && broken);
-  return { takeBack: done, sentence: takeBackSentence(state.bed.name, done, broken), respawnKept: !cleared };
+/** A bed this take-back dug, or whose item it holds already, is carried on with; any other is judged as at the wake. */
+function judgeState(bot: Bot, state: TakeBackState): BedTakeBack | "take" {
+  const { bed, carriedBefore } = state;
+  const dugIt = state.brokenAtAge !== null || (state.digStarted && !stillStands(bot, bed));
+  const holdsIt = carriedBefore !== null && carriedCount(bot, bed.name) > carriedBefore && isCleared(bot, bed);
+  return dugIt || holdsIt ? "take" : judgeTakeBack(bot, bed);
+}
+
+/** Judge and run the take-back of one state, a fresh one or one a reflex cut off, and say what became of the bed. */
+export function finishTakeBack(
+  bot: Bot,
+  state: TakeBackState,
+  operations: BedTakeBackOperations,
+  context: ActionContext,
+): Promise<SleptBedTakeBack> {
+  return whileTakingBackBed(bot, async () => {
+    const judged = judgeState(bot, state);
+    const done = judged === "take" ? await operations.takeBack(state, context) : judged;
+    const broken = state.brokenAtAge !== null;
+    // A bed gone is no longer ours; its respawn record is cleared only when it named this bed.
+    const cleared = done.outcome === "gone"
+      ? forgetBrokenBed(bot, state.bed)
+      : done.outcome === "taken" || (done.outcome === "failed" && broken);
+    return { takeBack: done, sentence: takeBackSentence(state.bed.name, done, broken), respawnKept: !cleared };
+  });
+}
+
+/** A night one request saw end in the morning, its take-back still owed: a resumed attempt does only that. */
+export interface WokenNight {
+  readonly state: TakeBackState;
+  readonly morning: SleepEvidence;
+  /** What the answer says of the bed, read after the take-back; absent when the attempt found her already in it. */
+  readonly bedEvidence?: () => Pick<SleepEvidence, "placedBed" | "bedPosition" | "warning">;
+}
+
+/** The morning's answer with what became of the bed. */
+export async function answerWokenNight(
+  bot: Bot,
+  woke: WokenNight,
+  operations: BedTakeBackOperations,
+  context: ActionContext,
+): Promise<SleepResult> {
+  const done = await finishTakeBack(bot, woke.state, operations, context);
+  // The morning's warning was read with the bed still standing: only a reading made now may say it stays.
+  const { warning: _beforeTakeBack, ...morning } = woke.morning;
+  const observation = `${sleepOutcomes.sleptMorning} ${done.sentence}`;
+  return {
+    status: "succeeded",
+    sleep: { ...morning, ...woke.bedEvidence?.(), observation, respawnSet: done.respawnKept, bedTakeBack: done.takeBack },
+  };
 }
 
 /** Whether the cell holds a bed; one that is not loaded cannot be read as cleared. */
@@ -146,9 +190,20 @@ function mayHoldBed(bot: Bot, cell: Vec3): boolean {
   return block === null || isBedBlock(bot, block.name);
 }
 
+/** Both halves read gone. */
+function isCleared(bot: Bot, bed: OwnBed): boolean {
+  return !mayHoldBed(bot, bed.head) && !mayHoldBed(bot, bed.foot);
+}
+
+/** Both halves are loaded and read as bed. */
+function isSeenStanding(bot: Bot, bed: OwnBed): boolean {
+  return [bed.head, bed.foot].every((cell) => bot.blockAt(cell) !== null && mayHoldBed(bot, cell));
+}
+
 /**
- * The dug half clears at once on the client's own prediction, the other only on the server's answer, so with one half
- * cleared this waits that answer out.
+ * With one half read gone and the other not, wait for the second. A dig on the server clock (the runtime's) predicts
+ * nothing, and the server clears both halves in one packet (contract check `bed-break`); only a dig without that clock
+ * clears the dug half on the client first.
  */
 async function awaitOtherHalf(bot: Bot, bed: OwnBed, signal?: AbortSignal): Promise<void> {
   const cells = [bed.head, bed.foot];
@@ -156,10 +211,14 @@ async function awaitOtherHalf(bot: Bot, bed: OwnBed, signal?: AbortSignal): Prom
   await waitForWorldAge(bot, SERVER_ANSWER_TICKS, { ...SERVER_WAIT, signal, until: () => !cells.some((cell) => mayHoldBed(bot, cell)) });
 }
 
-/** Record the break once both halves read gone: from then the bed is neither ours nor the respawn, however the call ends. */
+/**
+ * Record the break once the bed is seen gone: both halves cleared, or, after a dig began, a head that no longer holds
+ * this very bed, whatever stands there now (so it is never dug). From then it is neither ours nor the respawn, however
+ * the call ends.
+ */
 function noteBreak(bot: Bot, state: TakeBackState): void {
-  const { head, foot } = state.bed;
-  if (state.brokenAtAge !== null || mayHoldBed(bot, head) || mayHoldBed(bot, foot)) return;
+  const gone = isCleared(bot, state.bed) || (state.digStarted && !stillStands(bot, state.bed));
+  if (state.brokenAtAge !== null || !gone) return;
   state.brokenAtAge = bot.time.age;
   forgetBrokenBed(bot, state.bed);
 }
@@ -181,15 +240,34 @@ async function digBed(bot: Bot, navigation: NavigationRuntime, state: TakeBackSt
   }
 }
 
-/** Walk back when far, then dig; why it ended short, or null. */
-async function breakBed(bot: Bot, navigation: NavigationRuntime, state: TakeBackState, context: ActionContext): Promise<string | null> {
-  const block = bot.blockAt(state.bed.head);
-  if (block && bot.entity.position.distanceTo(state.bed.head) > WALK_BACK_DISTANCE) {
-    const routeFailure = await approachBed(bot, navigation, block, context.signal);
-    if (routeFailure !== null) return `could not walk back to the bed: ${routeFailure}`;
-  }
+/** Walk back to a bed left farther than reach; why it could not, or null. */
+async function walkBackToBed(bot: Bot, navigation: NavigationRuntime, bed: OwnBed, signal?: AbortSignal): Promise<string | null> {
+  const block = bot.blockAt(bed.head);
+  if (!block || bot.entity.position.distanceTo(bed.head) <= WALK_BACK_DISTANCE) return null;
+  const routeFailure = await approachBed(bot, navigation, block, signal);
+  return routeFailure === null ? null : `could not walk back to the bed: ${routeFailure}`;
+}
+
+/** Dig the bed; why it did not end broken, or null. */
+async function digToBreak(bot: Bot, navigation: NavigationRuntime, state: TakeBackState, context: ActionContext): Promise<string | null> {
   const cause = await digBed(bot, navigation, state, context);
   return cause ?? (state.brokenAtAge === null ? "the server did not show both halves broken" : null);
+}
+
+/** Walk back when far, then dig the bed found there: what keeps it from the dig, why it ended short, or null. */
+async function reachAndBreak(
+  bot: Bot,
+  navigation: NavigationRuntime,
+  state: TakeBackState,
+  context: ActionContext,
+): Promise<BedTakeBack | string | null> {
+  const noWay = await causeOf(walkBackToBed(bot, navigation, state.bed, context.signal), context.signal);
+  if (noWay !== null) return noWay;
+  // The walk takes time, and a bed swapped or claimed meanwhile is not dug: it is judged as it is on arrival.
+  if (state.digStarted) noteBreak(bot, state);
+  if (state.brokenAtAge !== null) return null;
+  const arrived = judgeTakeBack(bot, state.bed);
+  return arrived === "take" ? causeOf(digToBreak(bot, navigation, state, context), context.signal) : arrived;
 }
 
 /** Why a step ended short, returned or thrown; a cancel is thrown on. */
@@ -215,12 +293,15 @@ async function carryDrop(bot: Bot, navigation: NavigationRuntime, state: TakeBac
   const findDrop = () =>
     findNewItemEntity(bot, { baseline, itemName: bed.name, source: bed.head, maxDistance: DROP_SEARCH_DISTANCE });
   const bound = BED_DROP_SPAWN_TICKS + SERVER_ANSWER_TICKS;
-  const waited = await waitForWorldAge(bot, Math.max(0, state.brokenAtAge! + bound - bot.time.age), {
+  // Zero for a take-back resumed after the bound: it looks once and does not wait again.
+  const ticksLeft = Math.max(0, state.brokenAtAge! + bound - bot.time.age);
+  const waited = await waitForWorldAge(bot, ticksLeft, {
     ...SERVER_WAIT, signal, until: () => carries() || findDrop() !== null,
   });
   if (carries()) return null;
   const drop = findDrop();
   if (!drop) {
+    if (ticksLeft === 0) return `no dropped ${bed.name} is seen within ${DROP_SEARCH_DISTANCE} blocks of where the bed stood`;
     return waited === "stalled"
       ? `the server clock stopped before the dropped ${bed.name} appeared`
       : `the dropped ${bed.name} never appeared within ${bound} server ticks`;
@@ -236,17 +317,20 @@ async function carryDrop(bot: Bot, navigation: NavigationRuntime, state: TakeBac
   return picked.kind === "collected" ? null : `the pickup of the dropped ${bed.name} ended ${picked.kind}`;
 }
 
-/** Break the bed and carry it; `taken` only with both halves seen gone and one more of it in the inventory. */
+/** Break the bed and carry it; `taken` only with the bed seen gone and one more of it in the inventory. */
 async function breakAndCarry(bot: Bot, navigation: NavigationRuntime, state: TakeBackState, context: ActionContext): Promise<BedTakeBack> {
   const { bed } = state;
   const position = plainCell(bed.head);
-  // A state run again keeps what it saw before its first dig, and may find the break done.
-  if (state.digStarted) noteBreak(bot, state);
-  else {
+  // A state run again may find the break done. What tells the drop apart is read again while the bed is seen standing;
+  // once it is gone, the earlier reading stays.
+  noteBreak(bot, state);
+  if (state.brokenAtAge === null && (state.carriedBefore === null || isSeenStanding(bot, bed))) {
     state.baseline = snapshotEntityIds(bot);
     state.carriedBefore = carriedCount(bot, bed.name);
   }
-  let cause = state.brokenAtAge === null ? await causeOf(breakBed(bot, navigation, state, context), context.signal) : null;
+  const reached = state.brokenAtAge === null ? await reachAndBreak(bot, navigation, state, context) : null;
+  if (reached !== null && typeof reached !== "string") return reached;
+  let cause = reached;
   if (state.brokenAtAge !== null) cause = (await causeOf(carryDrop(bot, navigation, state, context), context.signal)) ?? cause;
   context.signal?.throwIfAborted();
   if (state.brokenAtAge === null) return { outcome: "failed", position, detail: cause ?? "the break was not seen" };
