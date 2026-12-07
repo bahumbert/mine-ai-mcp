@@ -124,7 +124,7 @@ export async function smeltAtHome(context: GatherContext, job: SmeltJob, purpose
   return withRoomForStation(context, site, () => smeltNow(context, job, purpose, { temporary_workstation: true }));
 }
 
-/** Reads the materials again at the workstation; null means the next gathering round must plan from new stock. */
+/** Reads the materials again at the workstation; null means nothing to load: the gathering replans only if the round changed what planning reads, else it ends. */
 async function loadNow(context: GatherContext, job: SmeltJob): Promise<{ readonly inventory: Stacks; readonly load: number } | null>;
 async function loadNow(context: GatherContext, job: readonly ItemCount[]): Promise<{ readonly inventory: Stacks; readonly load: readonly ItemCount[] } | null>;
 async function loadNow(context: GatherContext, job: SmeltJob | readonly ItemCount[]): Promise<{ readonly inventory: Stacks; readonly load: number | readonly ItemCount[] } | null> {

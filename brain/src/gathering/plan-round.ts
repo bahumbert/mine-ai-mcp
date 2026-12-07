@@ -1,5 +1,5 @@
 // Plans one round of a gathering: what to collect, hunt, craft and smelt, and which tools to make first.
-import { describeMaterials } from "../building/blueprint.ts";
+import { describeMaterials, shortfall } from "../building/blueprint.ts";
 import { toolToMake } from "../building/tool-loss.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { stackSizeOf } from "../newest-registry.ts";
@@ -87,10 +87,15 @@ function chooseFuel(count: number, input: string, inventory: Stacks, coming: rea
   return { fuel, fuelCount: Math.ceil(count / fuelWorth), fuelWorth };
 }
 
-/** Whether it carries the furnace, the input and the fuel for the job's next furnace load. */
-export function smeltReady(job: SmeltJob, inventory: Stacks): boolean {
+/** The furnace, the input and the fuel the job's next furnace load takes. */
+export function smeltNeeds(job: SmeltJob): ItemCount[] {
   const load = Math.min(job.count, MAX_SMELT);
-  return carried(inventory, FURNACE) > 0 && carried(inventory, job.input) >= load && carried(inventory, job.fuel) >= Math.ceil(load / job.fuelWorth);
+  return [{ item: FURNACE, count: 1 }, { item: job.input, count: load }, { item: job.fuel, count: Math.ceil(load / job.fuelWorth) }];
+}
+
+/** Whether it carries all of the job's next furnace load. */
+export function smeltReady(job: SmeltJob, inventory: Stacks): boolean {
+  return shortfall(smeltNeeds(job), inventory).length === 0;
 }
 
 /**

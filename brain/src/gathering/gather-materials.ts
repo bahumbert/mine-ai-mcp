@@ -11,7 +11,7 @@ import { huntAll } from "./hunt-drops.ts";
 import { SAME_HOSTILE_LIMIT, type HostileInterruptions } from "./hostile-interruptions.ts";
 import { howToGet, newKnowledge, RARE_DROP_BREAKS, rareNote, type Knowledge } from "./how-to-get.ts";
 import { itemsNeeding } from "./made-from.ts";
-import { planRound, readyCrafts, requiresTool, smeltReady, TABLE, type Round } from "./plan-round.ts";
+import { planRound, readyCrafts, requiresTool, smeltNeeds, smeltReady, TABLE, type Round, type SmeltJob } from "./plan-round.ts";
 import { carried, type Stacks } from "./stacks.ts";
 import { craft, craftAtHome, craftReplacement, smeltAtHome, type Site } from "./stations.ts";
 
@@ -215,6 +215,7 @@ async function gatherRounds(
     if (context.signal.aborted) return { status: "stopped" };
     const inventory = (await context.runtime.status()).inventory;
     const missing = shortfall(state.wanted, inventory);
+    const mark = roundMark(inventory, state.wanted, knowledge);
     // Completing carried-stock replacements has its own bound; it never grants another material round (D5, 2026-12-05).
     if (missing.length === 0) finishing += 1;
     else {
@@ -242,7 +243,11 @@ async function gatherRounds(
     const lossesBefore = toolLossCount(knowledge);
     const work = await roundStep({ context, plan, inventory, missing, purpose, site, knowledge, spent });
     const stepped = work.result;
-    if (stepped === null) continue;
+    if (stepped === null) {
+      // No action and nothing planning reads changed: the next round would plan and skip the same work (run 53).
+      if (roundMark((await context.runtime.status()).inventory, state.wanted, knowledge) !== mark) continue;
+      return stalled(context, state, bill, plan, inventory, missing, knowledge);
+    }
     if (typeof stepped === "string") return failedWithProgress(context, state, bill, { status: "failed", detail: stepped }, knowledge);
     if (stepped.status === "stopped") return stepped;
     const next = await afterFailedRound({ context, step: stepped, plan, state, bill, keep, missing, knowledge, lossesBefore, replacementStep: work.replacement });
@@ -256,10 +261,12 @@ async function gatherRounds(
       continue;
     }
     if (next !== null) return next;
+    delete state.lastRefusal;
     state.actions.push(stepped.detail);
   }
   const left = shortfall(state.wanted, (await context.runtime.status()).inventory);
-  if (left.length > 0) return { status: "failed", detail: `still missing ${describeMaterials(left)} after ${MAX_ROUNDS} rounds of gathering` };
+  const refusal = state.lastRefusal === undefined ? "" : `; last refusal: ${state.lastRefusal.detail}`;
+  if (left.length > 0) return { status: "failed", detail: `still missing ${describeMaterials(left)} after ${MAX_ROUNDS} rounds of gathering${refusal}` };
   return knowledge.lost.size === 0 ? finished(state, state.actions.join(", "))
     : { status: "failed", detail: `could not finish replacing lost tools after ${MAX_ROUNDS} replacement rounds: check carried materials and try again` };
 }
@@ -270,9 +277,75 @@ interface RoundState {
   wanted: ItemCount[];
   /** Her own items a craft used and that were not replaced, none being near. */
   readonly usedOwn: ItemCount[];
-  readonly actions: string[];
+  actions: string[];
   /** Last exhausted source, retained when the next planner cannot find a usable recipe. */
   sourceFailure?: Extract<GatherResult, { readonly status: "failed" }>;
+  /** Why the world last refused a round the gathering went on from; a round that succeeds clears it. */
+  lastRefusal?: Extract<GatherResult, { readonly status: "failed" }>;
+}
+
+/** A fight or a broken tool tier is survival as usual: at the generic setback, not why a source is refused. */
+const SURVIVAL_SETBACKS: readonly string[] = ["HOSTILE_CONTACT", "TOOL_TIER_LOST"];
+
+/** Notes a failed round the gathering goes on from; its refusal heads a later failure, a hostile contact's never does. */
+function setback(state: RoundState, step: Extract<GatherResult, { readonly status: "failed" }>, push = true, refused = errorCode(step.detail) !== "HOSTILE_CONTACT"): void {
+  if (push) state.actions.push(`setback (${step.detail})`);
+  if (refused) state.lastRefusal = step;
+}
+
+/**
+ * What planning reads that a round can change: carried stacks, what is wanted, the tools lost. Not where she stands: a
+ * walk alone gives the next round no material it lacked (spec D1, 2026-12-07).
+ */
+function roundMark(inventory: Stacks, wanted: readonly ItemCount[], knowledge: Knowledge): string {
+  return JSON.stringify([
+    inventory.map(({ name, count }) => `${name}:${count}`).sort(),
+    wanted.map(({ item, count }) => `${item}:${count}`).sort(),
+    [...knowledge.lost].sort(),
+  ]);
+}
+
+/** Ends a gathering whose round could do nothing, headed by the refusal that led there (spec D3, 2026-12-07). */
+async function stalled(context: GatherContext, state: RoundState, bill: readonly ItemCount[], plan: Round, inventory: Stacks, missing: readonly ItemCount[], knowledge: Knowledge): Promise<GatherResult> {
+  const reason = await stallReason(context.runtime, plan, inventory);
+  if (context.signal.aborted) return { status: "stopped" };
+  if (missing.length === 0) return { status: "failed", detail: `could not finish replacing lost tools: ${reason}` };
+  const refusal = state.lastRefusal;
+  if (refusal === undefined) return failedWithProgress(context, state, bill, { status: "failed", detail: `cannot go on gathering ${describeMaterials(missing)}: ${reason}` }, knowledge);
+  // It heads the text: not listed again among the setbacks before it.
+  state.actions = state.actions.filter((action) => action !== `setback (${refusal.detail})`);
+  return failedWithProgress(context, state, bill, { ...refusal, detail: `${refusal.detail}; then no round could act: ${reason}` }, knowledge);
+}
+
+/** What the round tried and could not do, in the order {@link roundStep} tries it, from the runtime's planner. */
+export async function stallReason(runtime: BotRuntime, plan: Round, inventory: Stacks): Promise<string> {
+  const first = firstCraft(plan);
+  if (first !== null) return await craftGap(runtime, first) ?? `${first.item} was not ready to craft when tried`;
+  for (const entry of plan.craft) {
+    const gap = await craftGap(runtime, entry);
+    if (gap !== null) return gap;
+  }
+  const job = plan.smelt.find((candidate) => smeltReady(candidate, inventory)) ?? plan.smelt[0];
+  return job === undefined ? `${plan.craft[0]!.item} was not ready to craft when tried` : smeltGap(job, inventory);
+}
+
+/** The one item a round crafts before its ordinary work: a table, a replacement tool, or a harvest tool; else null. */
+function firstCraft({ tableFirst, replacement, toolFirst, toolFirstKind }: Round): ItemCount | null {
+  if (tableFirst) return TABLE;
+  if (replacement?.tool != null) return { item: replacement.tool, count: 1 };
+  return toolFirst !== null && toolFirstKind !== replacement?.kind ? { item: toolFirst, count: 1 } : null;
+}
+
+/** `<item> needs <materials>` when the planner lists what a craft lacks; null when it lists nothing. */
+async function craftGap(runtime: BotRuntime, entry: ItemCount): Promise<string | null> {
+  const needs = await runtime.craftingNeeds([entry]);
+  return needs.status === "ready" || needs.missing.length === 0 ? null : `${entry.item} needs ${describeMaterials(needs.missing)}`;
+}
+
+/** What the furnace job's next load lacks, as {@link smeltReady} counts it. */
+function smeltGap(job: SmeltJob, inventory: Stacks): string {
+  const lacks = shortfall(smeltNeeds(job), inventory);
+  return lacks.length === 0 ? `smelting ${job.output} was not ready when tried` : `smelting ${job.output} needs ${describeMaterials(lacks)}`;
 }
 
 /** Planning failure keeps the last source's explanation and requested-item context. */
@@ -294,6 +367,7 @@ async function fillBucketRound(context: GatherContext, liquid: string, state: Ro
   context.progress?.(`filling a bucket with ${liquid}, for ${purpose}`);
   const filled = await act(context, "use_bucket", { action: "fill", liquid }, `Fill a bucket with ${liquid}, for ${purpose}.`);
   if (filled !== null) return filled.status === "failed" && state.actions.length > 0 ? { status: "failed", detail: `got ${state.actions.join(", ")} so far; ${filled.detail}` } : filled;
+  delete state.lastRefusal;
   state.actions.push(`filled a bucket with ${liquid}`);
   return null;
 }
@@ -332,13 +406,13 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
     const seal = knowledge.sealedBy.get(step.sealedBlock);
     const inventory = (await context.runtime.status()).inventory;
     if (seal !== undefined && !seal.retried && !seal.tools.some((tool) => carried(inventory, tool) > 0)) {
-      state.actions.push(`setback (${step.detail})`);
+      setback(state, step);
       return "continue";
     }
     return failedWithProgress(context, state, bill, step, knowledge);
   }
   if (step.status === "failed" && toolLossCount(knowledge) > outcome.lossesBefore) {
-    state.actions.push(`setback (${step.detail})`);
+    setback(state, step);
     return "continue";
   }
   if (outcome.replacementStep !== undefined) {
@@ -359,6 +433,7 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
     if (used.length > 0 && state.wanted.some((entry) => !bill.some((asked) => asked.item === entry.item && asked.count >= entry.count))) {
       state.wanted = [...bill];
       state.usedOwn.push(...used);
+      setback(state, step, false);
       return "continue";
     }
   }
@@ -370,10 +445,11 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
   const after = shortfall(state.wanted, (await context.runtime.status()).inventory);
   // A tool that broke on the way (live 2026-10-04: Tom underground, his pickaxe gone) is a setback too: the next
   // round goes on without it, or makes another.
-  if (units(after) >= units(missing) && !["HOSTILE_CONTACT", "TOOL_TIER_LOST"].includes(errorCode(step.detail) ?? "")) {
+  const survival = SURVIVAL_SETBACKS.includes(errorCode(step.detail) ?? "");
+  if (units(after) >= units(missing) && !survival) {
     return failedWithProgress(context, state, bill, step, knowledge);
   }
-  state.actions.push(`setback (${step.detail})`);
+  setback(state, step, true, !survival);
   return "continue";
 }
 
@@ -384,7 +460,7 @@ function replanUnavailableSource({ step, plan, state, knowledge }: RoundOutcome)
   if (leaves === undefined || ![...leaves].some((item) => !knowledge.avoid.has(item))) return false;
   for (const item of leaves) knowledge.avoid.add(item);
   state.sourceFailure = step;
-  state.actions.push(`setback (${step.detail})`);
+  setback(state, step);
   return true;
 }
 

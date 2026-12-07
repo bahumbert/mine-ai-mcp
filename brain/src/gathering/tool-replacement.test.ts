@@ -335,6 +335,25 @@ test("abort during an optional replacement craft stops before the next gravel co
   await nextEquip(context);
 });
 
+test("the finishing round names why a lost tool cannot be remade", async () => {
+  const runtime = replacementRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [
+    { name: "crafting_table", count: 1 }, { name: "oak_planks", count: 3 }, { name: "stick", count: 2 },
+  ] };
+  // No live source: guards a planner race. Reads of one wooden_pickaxe, in order: 1 the family's ready check, 2 the
+  // load's batch and 3 its one item (both "missing" here), 4 the reason.
+  const ordinary = runtime.craftingNeeds.bind(runtime);
+  let reads = 0;
+  runtime.craftingNeeds = async (items, prefer) => {
+    if (items.length !== 1 || items[0]!.item !== "wooden_pickaxe") return ordinary(items, prefer);
+    reads += 1;
+    return reads === 2 || reads === 3 ? { status: "missing_materials", missing: [{ item: "oak_planks", count: 3 }] } : ordinary(items, prefer);
+  };
+  const detail = failedDetail(await gatherMaterials(gathering(runtime, new Set(["pickaxe"])), [{ item: "stick", count: 1 }], "supplies", HOME));
+  assert.match(detail, /^could not finish replacing lost tools: wooden_pickaxe was not ready to craft when tried/u);
+  assert.deepEqual(runtime.submitted.map(describeCall), []);
+});
+
 for (const skipped of [false, true]) test(`an inherited class uses its first ready member${skipped ? " after an unready class" : ""}`, async () => {
   const runtime = replacementRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: [

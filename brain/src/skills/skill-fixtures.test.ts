@@ -98,7 +98,7 @@ export const COLLECT_REFUSAL_SHAPES = {
 } as const;
 export type CollectRefusalShape = keyof typeof COLLECT_REFUSAL_SHAPES;
 
-export function collectRefusal(shape: CollectRefusalShape): { readonly error: string; readonly result: Record<string, unknown> } {
+export function collectRefusal(shape: CollectRefusalShape, block = "gravel"): { readonly error: string; readonly result: Record<string, unknown> } {
   const { bot } = createFakeBot();
   const tools = harvestToolsOf(bot, "stone");
   const stone = { blocks: [{ name: "stone", cause: "unharvestable", toolClass: "pickaxe" as const, tools, faceCount: 6 }], toolClass: "pickaxe" as const, tools };
@@ -107,7 +107,7 @@ export function collectRefusal(shape: CollectRefusalShape): { readonly error: st
   const mined: MineResult = shape === "routing refusal" ? { status: "unreachable", broken: [], reason: null, sealed: [stone], routingRefusal: { unproductiveSearches: 4, limit: 4, walked: 0 } }
     : shape.startsWith("all sealed") ? { status: "unreachable", broken: [], reason: null, allSealed: true, attempted: false, sealed: [sealed] }
       : { status: "unreachable", broken: [], attempted: true, sealed: [sealed], reason: `1 loaded matching block(s) cannot be mined: walled in by ${sealed.blocks[0]!.name}` };
-  const result = collectBlockResultSchema.parse(settle(bot, parseCollectBlockRequest({ block_name: "gravel" }), {}, new Set(["gravel"]), new Vec3(0, 64, 0), mined));
+  const result = collectBlockResultSchema.parse(settle(bot, parseCollectBlockRequest({ block_name: block }), {}, new Set([block]), new Vec3(0, 64, 0), mined));
   assert.equal(result.status, "failed", shape);
   return { error: result.error ?? "", result };
 }

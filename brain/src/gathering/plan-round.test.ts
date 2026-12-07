@@ -5,7 +5,19 @@ import minecraftData from "minecraft-data";
 import { FakeRuntime } from "../testing.ts";
 import { GLASS_RECIPES, HOUSE_RECIPES } from "../skills/skill-fixtures.test.ts";
 import { newKnowledge } from "./how-to-get.ts";
-import { planRound, requiresTool, toolMissing } from "./plan-round.ts";
+import { MAX_SMELT, planRound, requiresTool, smeltNeeds, toolMissing } from "./plan-round.ts";
+
+// Planks smelt 1.5 items each: a load rarely divides evenly, and never exceeds one input slot.
+for (const { count, input, fuel } of [
+  { count: 3, input: 3, fuel: 2 },
+  { count: MAX_SMELT, input: MAX_SMELT, fuel: 43 },
+  { count: MAX_SMELT + 1, input: MAX_SMELT, fuel: 43 },
+]) {
+  test(`a furnace load of a ${count}-item job takes ${input} inputs and ${fuel} planks, rounded up`, () => {
+    const job = { output: "glass", count, input: "sand", fuel: "oak_planks", fuelCount: Math.ceil(count / 1.5), fuelWorth: 1.5 };
+    assert.deepEqual(smeltNeeds(job), [{ item: "furnace", count: 1 }, { item: "sand", count: input }, { item: "oak_planks", count: fuel }]);
+  });
+}
 
 test("a sealed gravel is gated behind its pickaxe", async () => {
   const runtime = new FakeRuntime();
