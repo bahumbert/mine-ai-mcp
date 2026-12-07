@@ -1,4 +1,4 @@
-/** Per-runtime records of where mob species were last loaded alive. */
+/** Per-runtime records of where mob species were last loaded alive, several places per species. */
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
@@ -6,36 +6,93 @@ import { Vec3 } from "vec3";
 const HERD_RADIUS = 16;
 const HERD_TICKS = 1200;
 const TICKS_PER_MINUTE = 1200;
-type Sighting = { dimension: string; x: number; y: number; z: number; worldAge: number; count: number };
+/** Owner's choice 2026-12-07 (O1 (c)): a fixed 192 blocks, horizontal, inclusive. Places farther are never kept. */
+export const MAX_SIGHTING_DISTANCE = 192;
+type Place = { dimension: string; x: number; y: number; z: number; worldAge: number; count: number };
+/** A kept place as readers see it: where, how far from the bot now, how old, how many were in the herd. */
+export type SightingPlace = { readonly x: number; readonly y: number; readonly z: number; readonly distance: number; readonly minutesAgo: number; readonly count: number };
 type MobSightings = ReturnType<typeof createMobSightings>;
 const observers = new WeakMap<Bot, MobSightings>();
 
+/** Horizontal distance in blocks between two floored positions (y is not counted). */
+function horizontalBlocks(a: { x: number; z: number }, b: { x: number; z: number }): number {
+  return Math.hypot(Math.floor(a.x) - Math.floor(b.x), Math.floor(a.z) - Math.floor(b.z));
+}
+
+/** True while an entity of `name` that is still loaded stands within the herd radius of `place`, horizontally. */
+function herdLoadedAt(bot: Bot, isLoaded: (entity: Entity) => boolean, name: string, place: Place): boolean {
+  const entityType = bot.registry.entitiesByName[name]?.id;
+  if (entityType === undefined) return false;
+  return Object.values(bot.entities).some((other) => other.entityType === entityType && isLoaded(other) && horizontalBlocks(other.position, place) <= HERD_RADIUS);
+}
+
+/** The places of `name` that stay after a move: other dimensions kept; this dimension's dropped when too far or reached with no herd loaded. */
+function keptPlaces(bot: Bot, isLoaded: (entity: Entity) => boolean, name: string, list: Place[]): Place[] {
+  const here = bot.entity.position;
+  return list.filter((place) => {
+    if (place.dimension !== bot.game.dimension) return true;
+    const distance = horizontalBlocks(here, place);
+    if (distance > MAX_SIGHTING_DISTANCE) return false;
+    if (distance <= HERD_RADIUS && !herdLoadedAt(bot, isLoaded, name, place)) return false;
+    return true;
+  });
+}
+
 /** Record departures that were not deaths for the lifetime of a bot runtime. */
 export function createMobSightings(bot: Bot) {
-  const entries = new Map<string, Sighting>();
+  const entries = new Map<string, Place[]>();
   const dead = new Set<number>();
   const onDead = (entity: Entity) => { dead.add(entity.id); };
+  const isLoaded = (entity: Entity) => entity.isValid && !dead.has(entity.id);
+
+  /** Drops this species' places of the bot's dimension that are too far, or reached and found empty. */
+  const prune = (name: string) => {
+    const list = entries.get(name);
+    if (!list || list.length === 0) return;
+    const kept = keptPlaces(bot, isLoaded, name, list);
+    if (kept.length > 0) entries.set(name, kept); else entries.delete(name);
+  };
+
   const onGone = (entity: Entity) => {
     if (dead.delete(entity.id)) return;
     const name = entity.name;
     const age = bot.time.age;
     if (!name || age == null || bot.registry.entitiesByName[name]?.id !== entity.entityType) return;
     const position = entity.position.floored();
-    const count = Object.values(bot.entities).filter((other) => other.entityType === entity.entityType && other.isValid && !dead.has(other.id) && other.position.distanceTo(entity.position) <= HERD_RADIUS).length;
-    const previous = entries.get(name);
-    const sameHerd = previous && previous.dimension === bot.game.dimension && age >= previous.worldAge && age - previous.worldAge < HERD_TICKS && position.distanceTo(new Vec3(previous.x, previous.y, previous.z)) <= HERD_RADIUS;
-    entries.set(name, { dimension: bot.game.dimension, x: position.x, y: position.y, z: position.z, worldAge: age, count: sameHerd ? Math.max(count, previous.count) : count });
+    const distanceFromBot = horizontalBlocks(position, bot.entity.position);
+    if (distanceFromBot <= HERD_RADIUS || distanceFromBot > MAX_SIGHTING_DISTANCE) return;
+    const count = Object.values(bot.entities).filter((other) => other.entityType === entity.entityType && isLoaded(other) && other.position.distanceTo(entity.position) <= HERD_RADIUS).length;
+    const list = entries.get(name) ?? [];
+    const herd = list.find((place) => place.dimension === bot.game.dimension && position.distanceTo(new Vec3(place.x, place.y, place.z)) <= HERD_RADIUS);
+    const sameHerd = herd !== undefined && age >= herd.worldAge && age - herd.worldAge < HERD_TICKS;
+    const place: Place = { dimension: bot.game.dimension, x: position.x, y: position.y, z: position.z, worldAge: age, count: sameHerd ? Math.max(count, herd.count) : count };
+    entries.set(name, [place, ...list.filter((other) => other !== herd)]);
   };
+
+  const onMove = () => { for (const name of entries.keys()) prune(name); };
   bot.on("entityDead", onDead);
   bot.on("entityGone", onGone);
+  bot.on("move", onMove);
   const observer = {
-    lastSeen(name: string, now: number | null) {
-      const entry = entries.get(name);
-      if (!entry || entry.dimension !== bot.game.dimension || now == null) return null;
-      const { x, y, z, count, worldAge } = entry;
-      return { x, y, z, distance: Math.round(bot.entity.position.distanceTo(new Vec3(x, y, z))), minutesAgo: Math.floor(Math.max(0, now - worldAge) / TICKS_PER_MINUTE), count };
+    /** The kept places of `name` in the bot's dimension, newest first; empty when `now` is unknown. */
+    places(name: string, now: number | null): readonly SightingPlace[] {
+      prune(name);
+      if (now == null) return [];
+      return (entries.get(name) ?? [])
+        .filter((place) => place.dimension === bot.game.dimension)
+        .map(({ x, y, z, count, worldAge }) => ({ x, y, z, distance: Math.round(bot.entity.position.distanceTo(new Vec3(x, y, z))), minutesAgo: Math.floor(Math.max(0, now - worldAge) / TICKS_PER_MINUTE), count }));
     },
-    dispose() { bot.off("entityDead", onDead); bot.off("entityGone", onGone); if (observers.get(bot) === observer) observers.delete(bot); },
+    /** The newest kept place of `name`, or null. */
+    lastSeen(name: string, now: number | null): SightingPlace | null {
+      return observer.places(name, now)[0] ?? null;
+    },
+    /** Every species with kept places in the bot's dimension, sorted by name. */
+    seen(now: number | null): readonly { species: string; places: readonly SightingPlace[] }[] {
+      return [...entries.keys()].sort()
+        .map((species) => ({ species, places: observer.places(species, now) }))
+        .filter((entry) => entry.places.length > 0);
+    },
+    dispose() { bot.off("entityDead", onDead); bot.off("entityGone", onGone); bot.off("move", onMove); if (observers.get(bot) === observer) observers.delete(bot); },
   };
   observers.set(bot, observer);
   return observer;
