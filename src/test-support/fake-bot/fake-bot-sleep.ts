@@ -19,6 +19,8 @@ import type { MineflayerBlock } from "../../navigation/mineflayer/world.js";
 import type { FakeBot } from "./fake-bot.js";
 import type { FakeCombat } from "./fake-bot-combat.js";
 import type { FakeEntities } from "./fake-bot-items.js";
+import { sendBlockChange } from "./fake-bot-placement.js";
+import { sendCellStates } from "./fake-server-digging.js";
 import { onServerTick } from "./fake-bot-server-ticks.js";
 import { GAME_SLEEPING_PERCENTAGE, type FakeServer } from "./fake-server.js";
 import type { FakeWorld } from "./fake-world.js";
@@ -196,13 +198,35 @@ function standUpPoint(head: Vec3, foot: Vec3): Vec3 {
   return head.offset(0.5 - toHead.z, 0, 0.5 + toHead.x);
 }
 
-/** What the client hears of her leaving the bed: both halves free, the standing pose and the leave-bed animation (`entities.js:142-146`). */
-function tellLeftBed(bot: FakeBot, world: FakeWorld, { head, foot }: Pick<Sleeper, "head" | "foot">): void {
-  setOccupied(world, head, false);
-  setOccupied(world, foot, false);
+/**
+ * What the client hears of her leaving the bed: the standing pose and the leave-bed animation (`entities.js:142-146`), then both halves free on the
+ * next server tick, as one `multi_block_change` (contract check `bed-wake-occupied`, real 1.21.4: the wake, then the clear one tick later, both halves).
+ */
+function tellLeftBed(bot: FakeBot, world: FakeWorld, server: FakeServer, { head, foot }: Pick<Sleeper, "head" | "foot">): void {
   hearPlayerMetadata(bot, bot.entity, POSE_STANDING, null);
   bot._client.emit("animation", { entityId: bot.entity.id, animation: LEAVE_BED_ANIMATION });
   bot.emit("entityWake", bot.entity);
+  const remove = server.onTick(() => {
+    remove();
+    setOccupied(world, head, false);
+    setOccupied(world, foot, false);
+    sendCellStates(bot, world, [head, foot]);
+  });
+}
+
+/**
+ * What the server sends with the seat (contract check `bed-wake-occupied`, real 1.21.4, measured at 20 and 10 tps: the foot's occupied change and an
+ * air change for the cell above the foot at the seat's tick; both halves as one multi-block change on the next tick). The cause of the air change is
+ * unmeasured.
+ */
+function sendSeat(bot: FakeBot, world: FakeWorld, server: FakeServer, head: Vec3, foot: Vec3): void {
+  sendBlockChange(bot, world, foot, false);
+  sendBlockChange(bot, world, foot.offset(0, 1, 0), false);
+  hearPlayerMetadata(bot, bot.entity, POSE_SLEEPING, { x: head.x, y: head.y, z: head.z });
+  const remove = server.onTick(() => {
+    remove();
+    sendCellStates(bot, world, [head, foot]);
+  });
 }
 
 /**
@@ -211,7 +235,7 @@ function tellLeftBed(bot: FakeBot, world: FakeWorld, { head, foot }: Pick<Sleepe
  * measured for hits that take health; a hit inside the hurt window is not (it sent no `damage_event`, and the wake had already happened).
  */
 function wakeForHurt(bot: FakeBot, world: FakeWorld, server: FakeServer, bed: Pick<Sleeper, "head" | "foot">): void {
-  tellLeftBed(bot, world, bed);
+  tellLeftBed(bot, world, server, bed);
   server.sendPosition(standUpPoint(bed.head, bed.foot));
 }
 
@@ -232,7 +256,7 @@ export function attachFakeSleep(bot: FakeBot, parts: FakeSleepParts): void {
     server.setRespawnPoint(standUpPoint(head, foot)); // a night in a bed makes it her spawn (contract check `respawn-while-asleep`: she came back beside it)
     setOccupied(world, head, true);
     setOccupied(world, foot, true);
-    hearPlayerMetadata(bot, bot.entity, POSE_SLEEPING, { x: head.x, y: head.y, z: head.z });
+    sendSeat(bot, world, server, head, foot);
   };
 
   /** She leaves the bed (`wake`, or the skip): the server's record first, what the client hears after. */
@@ -240,7 +264,7 @@ export function attachFakeSleep(bot: FakeBot, parts: FakeSleepParts): void {
     if (sleeper === null) return;
     const bed = sleeper;
     sleeper = null;
-    server.answer(() => tellLeftBed(bot, world, bed));
+    server.answer(() => tellLeftBed(bot, world, server, bed));
   };
 
   parts.combat.beforeBotHurt(() => {

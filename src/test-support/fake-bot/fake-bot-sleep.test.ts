@@ -134,10 +134,12 @@ test("wake before the night is skipped frees her at once with the night on and t
   const events = watchSleep(h.bot);
   await sleepIn(h);
   await h.bot.wake();
-  await h.clock.advance(DELIVERY_MS * 2);
+  // The wake, then both halves free one server tick later (contract check `bed-wake-occupied`): four deliveries cover that tick at 20 tps.
+  await h.clock.advance(DELIVERY_MS * 4);
   assert.deepEqual(events, ["sleep", "wake"]);
   assert.equal(h.bot.isSleeping, false);
   assert.equal(occupiedAt(h, BED_FOOT), "false");
+  assert.equal(occupiedAt(h, BED_HEAD), "false");
   assert.ok(h.bot.time.timeOfDay >= NIGHT);
   assert.equal((h.bot.entity.metadata as unknown[])[keyOf(h.bot, "pose")], 0);
 });

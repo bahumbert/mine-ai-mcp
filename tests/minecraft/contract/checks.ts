@@ -36,6 +36,8 @@ import { bedRefusedMonsterNear } from "./checks/bed-refused-monster-near.ts";
 import { bedSleepAndWake } from "./checks/bed-sleep-and-wake.ts";
 import { bedWakeAtDawn } from "./checks/bed-wake-at-dawn.ts";
 import { bedDayRespawn } from "./checks/bed-day-respawn.ts";
+import { bedBreak } from "./checks/bed-break.ts";
+import { bedWakeOccupied } from "./checks/bed-wake-occupied.ts";
 import { boatDismountIgnored } from "./checks/boat-dismount-ignored.ts";
 import { useEntitySneakInBoat } from "./checks/use-entity-sneak-in-boat.ts";
 import { boatFollowsVehicleMove } from "./checks/boat-follows-vehicle-move.ts";
@@ -111,7 +113,7 @@ export interface ContractFixture {
   /** The day time set before the check (`time set`); the template's world stands at noon. */
   readonly timeOfDay?: number;
   /** The difficulty set before the check; a fixture with a hostile mob is on easy, the template's world is not set. */
-  readonly difficulty?: "easy" | "normal" | "hard";
+  readonly difficulty?: "peaceful" | "easy" | "normal" | "hard";
   /** Whether the day cycle runs: the template stops it, and a night is skipped only by a world whose time runs. */
   readonly daylightCycle?: boolean;
   /**
@@ -199,6 +201,8 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   bedSleepAndWake,
   bedWakeAtDawn,
   bedDayRespawn,
+  bedBreak,
+  bedWakeOccupied,
   bedRefusedMonsterNear,
   rainAndThunderState,
   clickWindowHotbarSwap,

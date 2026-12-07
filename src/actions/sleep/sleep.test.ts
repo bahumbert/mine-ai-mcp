@@ -297,6 +297,7 @@ for (const ticksPerSecond of [20, 10]) {
       assert.deepEqual(night.sleep?.bedPosition, { x: 1, y: 64, z: 0 }, `${row.name}: the night sleep recorded the foot half`);
       assert.equal(night.sleep?.morning, true, `${row.name}: ${JSON.stringify(night)}`);
       const serverRespawn = h.server.respawnPoint;
+      await h.clock.advance(1_000); // the bed is freed one server tick after the wake (contract `bed-wake-occupied`): a use before that finds it occupied
       if (row.head) h.bot.entity.position = new Vec3(3.5, 64, 0.5); // the head half (2,64,0) is now the nearest bed block
       const day = await settleUse(h);
       assert.deepEqual(day.sleep?.bedPosition, row.head ? { x: 2, y: 64, z: 0 } : { x: 1, y: 64, z: 0 }, row.name);
