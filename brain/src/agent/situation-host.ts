@@ -17,7 +17,7 @@ import { sleepMs } from "../wall-timers.ts";
 import { keepOpenSkyReport } from "./open-sky-keeper.ts";
 import { checkShelterOffer } from "./shelter-ground.ts";
 import { situationView, type SituationCaution, type SituationView } from "./situation-options.ts";
-import { bedtimeCause, bedtimeEligible, restsOnLand, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
+import { bedtimeCause, bedtimeEligible, deathCause, restsOnLand, SituationWatch, type SituationHost, type SituationInfo, type SituationKind } from "./situations.ts";
 import { pushSituation, situationOf, topWork } from "./stack.ts";
 import type { Work } from "./work.ts";
 
@@ -454,7 +454,15 @@ export class SituationDecisions implements SituationHost {
     const running = below.at(-1);
     const offered = this.view(work.situation.info, snapshot, running, topWork(this.host.stack), true, this.host.combatStanceView?.(snapshot));
     const view = await checkShelterOffer(offered, { runtime: this.host.options.runtime, areas: this.host.areas(), signal: this.host.runSignal() });
-    return { info: work.situation.info, view, objective: running?.objective ?? null, running: null, deciding: false };
+    return { info: this.newestInfo(work.situation.info, snapshot), view, objective: running?.objective ?? null, running: null, deciding: false };
+  }
+
+  /** A respawn's cause is read again from the newest snapshot: its pile may have changed since the raise (spec D4); the arrival stays as it was at the raise. */
+  private newestInfo(info: SituationInfo, snapshot: BotSnapshot): SituationInfo {
+    if (info.kind !== "respawn" || info.death === undefined) return info;
+    const fresh = snapshot.lastDeath;
+    const death = fresh != null && fresh.observedAt === info.death.observedAt ? fresh : info.death;
+    return { ...info, cause: deathCause(death, snapshot, this.watch.nightActive(), this.host.places(), info.arrival) };
   }
 
   private view(info: SituationInfo, snapshot: BotSnapshot, running: Work | undefined, ordinary: Work | undefined, pushed: boolean, combatStance: CombatStanceView | undefined, chosen?: string) {

@@ -1,6 +1,7 @@
 // Snapshot-only night, respawn and low-health events, independent of the agent loop.
 import type { LastDeath } from "../last-death.ts";
 import { sameDimension } from "../bot-data-sql.ts";
+import { pileToRecover } from "../../../src/bot-data/death-loss.ts";
 import { nearestOwnHome, oneLine } from "../condition.ts";
 import type { KnownPlace } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -33,7 +34,13 @@ export interface SituationInfo {
   readonly cause: string;
   readonly raisedAt: number;
   readonly death?: LastDeath;
+  /** A respawn's arrival as it was at the raise: where and how the bot came back (kept when the cause is read again). */
+  readonly arrival?: RespawnArrival;
   readonly health?: number;
+}
+export interface RespawnArrival {
+  readonly respawn: BotSnapshot["respawn"];
+  readonly position: Position;
 }
 export interface SituationHost {
   readonly persona: Persona;
@@ -122,20 +129,24 @@ export function coordinates(at: Position): string {
   return `${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)}`;
 }
 
-/** Server text cannot create a second prompt line; the same bounds as condition.ts apply (spec D5). */
-function deathCause(death: LastDeath, snapshot: BotSnapshot, night: boolean, homes: readonly KnownPlace[]): string {
+/**
+ * Server text cannot create a second prompt line; the same bounds as condition.ts apply (spec D5). The respawn's kind and
+ * place are the arrival's (the raise-time ones, so a later read keeps them); the routes start from the snapshot's position.
+ */
+export function deathCause(death: LastDeath, snapshot: BotSnapshot, night: boolean, homes: readonly KnownPlace[], arrival: RespawnArrival = { respawn: snapshot.respawn, position: snapshot.position }): string {
   const cause = death.cause === null ? "" : cut(oneLine(death.cause), 120);
   const prefix = night ? `It is night (day comes in ${minutesToDay(snapshot.clock!.timeOfDay!).toFixed(1)} min). ` : "";
   const age = death.worldTicksAgo === null ? `${Number(death.minutesAgo.toFixed(1))} min` : `${(death.worldTicksAgo / TICKS_PER_MINUTE).toFixed(1)} game min`;
-  const kind = snapshot.respawn?.kind === "bed" ? "your bed " : snapshot.respawn?.kind === "last_wake" ? "where you last woke " : snapshot.respawn?.kind === "world_spawn" ? "the world spawn " : "";
+  const kind = arrival.respawn?.kind === "bed" ? "your bed " : arrival.respawn?.kind === "last_wake" ? "where you last woke " : arrival.respawn?.kind === "world_spawn" ? "the world spawn " : "";
   const places = deathPlaces(snapshot);
   const place = places.find((entry) => sameDimension(death.dimension, snapshot.dimension) && distanceBetween(entry.at, death.position) <= DEATH_PLACE_RADIUS);
   const ages = (snapshot.recentDeaths ?? []).filter((entry) => place !== undefined && sameDimension(entry.dimension, death.dimension) && distanceBetween(entry.position, place.at) <= DEATH_PLACE_RADIUS && entry.worldTicksAgo !== null && entry.worldTicksAgo <= RECENT_DEATH_TICKS).map((entry) => entry.worldTicksAgo!);
   const repeat = death.worldTicksAgo !== null && place !== undefined && place.count > 1 && ages.length > 0 ? `. You died at that place ${place.count} times in the last ${(Math.max(...ages) / TICKS_PER_MINUTE).toFixed(1)} game minutes` : "";
   const home = sameDimension(snapshot.dimension, "overworld") ? nearestOwnHome(homes, snapshot) : null;
   const homeRoute = home === null ? "" : routeSentence(snapshot.position, home.door, places, place, "home");
-  const pileRoute = sameDimension(death.dimension, snapshot.dimension) ? routeSentence(snapshot.position, death.position, places, place, "things") : "";
-  return cut(`${prefix}You died ${age} ago at ${coordinates(death.position)}${cause === "" ? "" : ` (${cause})`} and respawned at ${kind}${coordinates(snapshot.position)}${repeat}${homeRoute}${pileRoute}`, 480);
+  const pile = pileToRecover<LastDeath>(death, snapshot.recentDeaths ?? [], snapshot.inventory, snapshot.position, snapshot.dimension).pile;
+  const pileRoute = pileRouteSentence(snapshot, death, pile, places, place);
+  return cut(`${prefix}You died ${age} ago at ${coordinates(death.position)}${cause === "" ? "" : ` (${cause})`} and respawned at ${kind}${coordinates(arrival.position)}${repeat}${homeRoute}${pileRoute}`, 480);
 }
 
 /** Distance from a point to a clamped, three-dimensional straight segment. */
@@ -152,7 +163,21 @@ function routeSentence(start: Position, end: Position, places: readonly DeathPla
   const other = target === "things" ? candidates.filter(({ place }) => place !== deathPlace) : candidates;
   const nearest = other.sort((a, b) => a.distance - b.distance)[0];
   if (nearest !== undefined) return `. The straight way to your ${target} passes ${Math.round(nearest.distance)} blocks from ${nearest.place === deathPlace ? "it" : "a place you died lately"}`;
-  return target === "things" && deathPlace !== undefined ? ". Your things lie at that place" : "";
+  return "";
+}
+
+/**
+ * The sentence on the pile a trip reaches (spec D3): none without a pile; the last death's pile as before (its place
+ * named when the death's place is known); an earlier pile named by its position.
+ */
+function pileRouteSentence(snapshot: BotSnapshot, death: LastDeath, pile: LastDeath | null, places: readonly DeathPlace[], deathPlace: DeathPlace | undefined): string {
+  if (pile === null) return "";
+  if (pile === death) {
+    if (!sameDimension(death.dimension, snapshot.dimension)) return "";
+    return routeSentence(snapshot.position, death.position, places, deathPlace, "things") || (deathPlace !== undefined ? ". Your things lie at that place" : "");
+  }
+  const near = places.find((entry) => distanceBetween(entry.at, pile.position) <= DEATH_PLACE_RADIUS);
+  return routeSentence(snapshot.position, pile.position, places, near, "things") || `. Your things from an earlier death lie at ${coordinates(pile.position)}`;
 }
 
 /** Serial snapshot processing keeps only the newest waiting sample and never acts on stale cover or poll answers. */
@@ -297,7 +322,8 @@ export class SituationWatch {
     const busy = this.host.busy();
     if (busy.includes("respawn")) this.host.end("respawn", "died again", snapshot);
     if (busy.includes("low_health")) this.host.end("low_health", "died", snapshot);
-    this.host.raise({ kind: "respawn", cause: deathCause(death, snapshot, this.nightActive(), this.host.places?.() ?? []), raisedAt: monotonicNow(), death }, snapshot);
+    const arrival: RespawnArrival = { respawn: snapshot.respawn, position: snapshot.position };
+    this.host.raise({ kind: "respawn", cause: deathCause(death, snapshot, this.nightActive(), this.host.places?.() ?? [], arrival), raisedAt: monotonicNow(), death, arrival }, snapshot);
     return true;
   }
 

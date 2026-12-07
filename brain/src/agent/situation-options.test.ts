@@ -324,17 +324,63 @@ test("another-dimension death gives its dimension and no go back at any age", ()
   }
 });
 
-test("respawn facts distinguish unknown, empty, returned and lost inventory", () => {
+test("respawn facts distinguish unknown and lost inventory", () => {
   for (const [carried, inventory, expected] of [
     [null, [], "what you carried was not recorded"],
-    [[], [], "you carried nothing"],
-    [[{ item: "stone", count: 2 }], [{ name: "stone", count: 2 }], "you lost nothing (your things came back with you)"],
     [[{ item: "stone", count: 4 }, { item: "stick", count: 1 }], [{ name: "stone", count: 1 }], "you lost 4 items: 3 stone, stick"],
   ] as const) {
     const v = view({ info: respawnInfo, snapshot: snapshot({ inventory, lastDeath: death({ carried, worldTicksAgo: 840 }) }) });
     assert.ok(fact(v, expected), expected);
     assert.ok(fact(v, "dropped things vanish 5 game minutes after a death while their place is loaded; at most 0.7 have passed"));
     assert.ok(fact(v, "your things are 11 blocks away, about 0.1 min of walking"));
+    assert.ok(hasOption(v, "go back for your things"));
+  }
+});
+
+test("a death with no pile to go to has no pile facts and no go back; its hidden reason says why", () => {
+  const cases = [
+    { carried: [] as const, inventory: [], fact: "you carried nothing", hidden: "go back for your things: you lost nothing", pileChecked: undefined },
+    { carried: [{ item: "stone", count: 2 }] as const, inventory: [{ name: "stone", count: 2 }], fact: "you lost nothing (your things came back with you)", hidden: "go back for your things: you lost nothing", pileChecked: undefined },
+    { carried: [{ item: "stone", count: 4 }] as const, inventory: [], fact: "your things there were already looked for", hidden: "go back for your things: already looked for", pileChecked: true },
+  ];
+  for (const { carried, inventory, fact: expected, hidden, pileChecked } of cases) {
+    const v = view({ info: respawnInfo, snapshot: snapshot({ inventory, lastDeath: death({ carried, pileChecked, worldTicksAgo: 840 }) }) });
+    assert.ok(fact(v, expected), expected);
+    assert.equal(v.facts.some((text) => /you lost \d|dropped things vanish|blocks away/u.test(text)), false, expected);
+    assert.equal(hasOption(v, "go back for your things"), false, expected);
+    assert.ok(v.hidden.includes(hidden), expected);
+  }
+});
+
+test("a respawn that carried nothing offers the newest earlier pile: its age, its items and its distance", () => {
+  const earlier = death({ position: { x: 40, y: 64, z: 0 }, observedAt: "2026-11-16T09:50:00Z", carried: [{ item: "stone", count: 4 }], worldTicksAgo: 24_000 });
+  const last = death({ carried: [], worldTicksAgo: 840 });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: last, recentDeaths: [last, earlier] }) });
+  assert.ok(fact(v, "you carried nothing"));
+  assert.ok(fact(v, "at your death 20 game min ago at 40 64 0 you lost 4 items: 4 stone"));
+  assert.ok(fact(v, "dropped things vanish 5 game minutes after a death while their place is loaded; at most 20.0 have passed"));
+  assert.ok(fact(v, "your things are 40 blocks away, about 0.2 min of walking"));
+  assert.deepEqual(option(v, "go back for your things"), { label: "go back for your things", form: '{"skill":"recover_items"}' });
+});
+
+test("an earlier pile of unknown game age keeps its place and names no age, with recorded or unrecorded items", () => {
+  for (const [carried, loss] of [[[{ item: "stone", count: 4 }], "you lost 4 items: 4 stone"], [null, "what you carried was not recorded"]] as const) {
+    const earlier = death({ position: { x: 40, y: 64, z: 0 }, observedAt: "2026-11-16T09:50:00Z", carried, worldTicksAgo: null });
+    const last = death({ carried: [], worldTicksAgo: 840 });
+    const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: last, recentDeaths: [last, earlier] }) });
+    assert.ok(fact(v, `at an earlier death at 40 64 0 ${loss}`), loss);
+    assert.equal(v.facts.some((line) => line.includes("at your death")), false, loss);
+    assert.ok(hasOption(v, "go back for your things"), loss);
+  }
+});
+
+test("an earlier pile is offered at 800 blocks from the bot and not at 801", () => {
+  for (const [x, offered] of [[800, true], [801, false]] as const) {
+    const earlier = death({ position: { x, y: 64, z: 0 }, observedAt: "2026-11-16T09:50:00Z", carried: [{ item: "stone", count: 4 }] });
+    const last = death({ carried: [] });
+    const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: last, recentDeaths: [last, earlier] }) });
+    assert.equal(hasOption(v, "go back for your things"), offered, `pile at ${x}`);
+    assert.equal(v.hidden.includes("go back for your things: you lost nothing"), !offered, `hidden at ${x}`);
   }
 });
 

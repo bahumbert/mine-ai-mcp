@@ -52,6 +52,18 @@ test("recover_items keeps runtime failures and does not invent gains when pickup
   }
 });
 
+test("recover_items refused with NOTHING_LOST fails with its text, and the next step still runs", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const error = "[NOTHING_LOST] You lost nothing at your death at 10 64 20 (everything you carried is with you again); there is nothing to recover.";
+  runtime.failNext.pick_up_items = { error };
+  const context = contextFor(runtime);
+  assert.deepEqual(await runStep(stepSchema.parse({ skill: "recover_items" }), context), { status: "failed", detail: error });
+  assert.deepEqual(await runStep({ skill: "eat", food: "bread" }, context), { status: "done", detail: "ate bread" });
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["pick_up_items", "eat_food"]);
+});
+
 /** A failed receipt the runtime attaches to every failure (pick-up-items.ts:231-234,283-286): counts and gains, no items. */
 function failedReceipt(error: string) {
   return pickUpItemsResultSchema.parse({

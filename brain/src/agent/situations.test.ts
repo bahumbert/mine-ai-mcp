@@ -66,6 +66,20 @@ test("r52ab: the respawn event warns that the straight way home passes a death p
   assert.match(situationEventPart({ info, view, objective: null, running: null, deciding: true }).render(1), /The straight way to your home passes 0 blocks from it/u);
 });
 
+test("r52ab twin: when no death left a pile, the respawn names no things route and keeps the home route", async () => {
+  const f = fixture();
+  f.state.covered = true;
+  f.state.places = [{ name: "Home", detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 946, y: 65, z: -43 }, facing: "north", materials: {} } }];
+  const respawn = { x: 977, y: 87, z: -8 };
+  const latest = { ...death, position: respawn, worldTicksAgo: 200, carried: [] };
+  const recentDeaths = [latest, { ...latest, position: { x: 970, y: 80, z: -15 }, worldTicksAgo: 900 }, { ...latest, position: { x: 960, y: 70, z: -30 }, worldTicksAgo: 2400 }];
+  await f.watch.observe(snapshot(14_000));
+  await f.watch.observe(snapshot(14_000, { position: respawn, lastDeath: latest, recentDeaths }));
+  const cause = f.raised.find(({ info }) => info.kind === "respawn")!.info.cause;
+  assert.match(cause, /The straight way to your home passes 0 blocks from it/u);
+  assert.doesNotMatch(cause, /straight way to your things|Your things/u);
+});
+
 test("straight ways use clamped 3-D segments and omit a home route without a home", async () => {
   for (const [offset, expected] of [[16, true], [17, false]] as const) {
     const f = fixture();
@@ -404,6 +418,23 @@ test("respawn reports game age, bed and repeated deaths at the pile", async () =
   await f.watch.observe(snapshot(6_000));
   await f.watch.observe(snapshot(6_000, { lastDeath: recent, recentDeaths: [recent, { ...recent, observedAt: "older" }], respawn: { kind: "bed", position: { x: 0, y: 64, z: 0 }, distance: 0 } }));
   assert.equal(f.raised[0]?.info.cause, "You died 0.7 game min ago at 10 64 -4 (Zombie) and respawned at your bed 0 64 0. You died at that place 2 times in the last 0.7 game minutes. Your things lie at that place");
+});
+
+test("respawn that carried nothing reports game age, bed and repeated deaths without a pile sentence", async () => {
+  const f = fixture();
+  const recent = { ...death, worldTicksAgo: 840, carried: [] };
+  await f.watch.observe(snapshot(6_000));
+  await f.watch.observe(snapshot(6_000, { lastDeath: recent, recentDeaths: [recent, { ...recent, observedAt: "older" }], respawn: { kind: "bed", position: { x: 0, y: 64, z: 0 }, distance: 0 } }));
+  assert.equal(f.raised[0]?.info.cause, "You died 0.7 game min ago at 10 64 -4 (Zombie) and respawned at your bed 0 64 0. You died at that place 2 times in the last 0.7 game minutes");
+});
+
+test("respawn that carried nothing names an earlier pile 100 blocks away", async () => {
+  const f = fixture();
+  const last = { ...death, position: { x: -40, y: 64, z: 40 }, carried: [] };
+  const earlier = { ...death, position: { x: 100, y: 64, z: 0 }, observedAt: "2026-11-16T09:50:00Z", carried: [{ item: "stone", count: 4 }] };
+  await f.watch.observe(snapshot(6_000));
+  await f.watch.observe(snapshot(6_000, { lastDeath: last, recentDeaths: [last, earlier] }));
+  assert.equal(f.raised[0]?.info.cause, "You died 1 min ago at -40 64 40 (Zombie) and respawned at 0 64 0. Your things from an earlier death lie at 100 64 0");
 });
 
 test("unknown latest game age does not assign a game-time span to mixed-age deaths", async () => {

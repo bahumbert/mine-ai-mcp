@@ -13,6 +13,8 @@ export interface LastDeath {
   readonly cause: string | null;
   readonly worldTicksAgo: number | null;
   readonly carried: readonly { item: string; count: number }[] | null;
+  /** The death's pile was looked at by a recovery visit (`death_pile_checked`, T1); absent in test literals means not checked. */
+  readonly pileChecked?: boolean;
 }
 
 /** `view_status`'s `lastDeath` (`src/actions/view-status/view-status.ts:75-80`). */
@@ -23,6 +25,7 @@ const rawDeathSchema = z.object({
   cause: z.string().nullable(),
   worldTicksAgo: z.number().nullable().optional(),
   carried: z.array(z.object({ item: z.string(), count: z.number() })).optional(),
+  pileChecked: z.boolean().optional(),
 });
 
 /**
@@ -35,8 +38,8 @@ export function parseLastDeath(raw: unknown, situationObservedAt: string | undef
   const diedAt = Date.parse(parsed.data.observedAt);
   const seenAt = situationObservedAt === undefined ? diedAt : Date.parse(situationObservedAt);
   if (Number.isNaN(diedAt) || Number.isNaN(seenAt)) return null;
-  const { dimension, position, observedAt, cause, worldTicksAgo, carried } = parsed.data;
-  return { dimension, position, observedAt, minutesAgo: Math.max(0, Math.floor((seenAt - diedAt) / 60_000)), cause, worldTicksAgo: worldTicksAgo ?? null, carried: carried ?? null };
+  const { dimension, position, observedAt, cause, worldTicksAgo, carried, pileChecked } = parsed.data;
+  return { dimension, position, observedAt, minutesAgo: Math.max(0, Math.floor((seenAt - diedAt) / 60_000)), cause, worldTicksAgo: worldTicksAgo ?? null, carried: carried ?? null, pileChecked: pileChecked ?? false };
 }
 
 /** Parse each history row independently so one malformed death does not hide the rest. */

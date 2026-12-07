@@ -6,6 +6,7 @@ import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-
 import { DEFAULT_COMBAT_POLICY } from "../../../src/survival/policy/combat/contract.ts";
 import { describeStep, stepKey, stepSchema } from "../actions.ts";
 import { testPersona } from "../testing.ts";
+import { SKILL_NAMES } from "../actions.ts";
 import { say } from "./agent-fixtures.test.ts";
 import { CARRY, FETCH, HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 import { newWork } from "./work.ts";
@@ -633,6 +634,54 @@ test("later respawn call past five wall minutes keeps go back (no wall cut, spec
     assert.match(later, /go back for your things: \{"skill":"recover_items"\}/u);
     assert.doesNotMatch(later, /no longer takes them/u);
     assert.match(later, /last death 6 min ago/u);
+  } finally { await h.stop(); }
+});
+
+test("a later respawn prompt follows its newest snapshot: items back in the inventory drop the pile sentence, its facts and go back; the respawn place stays the one at the raise", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  h.runtime.durations.navigate = 100;
+  h.action.reply(HOME, CARRY);
+  try {
+    await h.start();
+    h.runtime.die("Zombie");
+    const died = { ...h.runtime.snapshot.lastDeath!, carried: [{ item: "stone", count: 2 }] };
+    h.runtime.snapshot = { ...h.runtime.snapshot, lastDeath: died, recentDeaths: [died] };
+    await h.sample({});
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "navigate"));
+    const work = h.stack.find((item) => item.situation?.info.kind === "respawn")!;
+    const raised = work.situation!.info;
+    assert.match(h.action.requests[0]?.at(-1)?.content ?? "", /Your things lie at that place/u);
+    h.runtime.snapshot = { ...h.runtime.snapshot, inventory: [{ name: "stone", count: 2 }], respawn: { kind: "bed", position: { x: 150, y: 70, z: 40 }, distance: null }, lastDeath: { ...died, minutesAgo: 6 }, recentDeaths: [{ ...died, minutesAgo: 6 }] };
+    await reaches(clock, () => h.action.requests.length >= 2);
+    const later = h.action.requests[1]?.at(-1)?.content ?? "";
+    assert.match(later, /last death 6 min ago/u);
+    assert.doesNotMatch(later, /go back for your things/u);
+    assert.doesNotMatch(later, /Your things lie|dropped things vanish/u);
+    assert.match(later, /and respawned at 0 64 0\./u);
+    assert.doesNotMatch(later, /150 70 40/u);
+    assert.equal(work.situation!.info, raised);
+  } finally { await h.stop(); }
+});
+
+for (const night of [true, false]) test(`a respawn that carried nothing with one option is ${night ? "skipped at night" : "raised by day"}`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  // Without the fight reflex and the dig, carry on is the only option: the night menu then has nothing to choose.
+  const h = setup(clock, { persona: { ...testPersona(), skills: SKILL_NAMES.filter((skill) => skill !== "combat_stance" && skill !== "dig_shelter") } });
+  h.action.reply(CARRY);
+  try {
+    await h.start();
+    h.runtime.snapshot = { ...h.runtime.snapshot, clock: night ? { phase: "night", timeOfDay: 13_000, minutesUntilChange: 1 } : { phase: "day", timeOfDay: 2_000, minutesUntilChange: 10 } };
+    h.runtime.die("Zombie");
+    h.runtime.snapshot = { ...h.runtime.snapshot, lastDeath: { ...h.runtime.snapshot.lastDeath!, carried: [] } };
+    await h.sample({});
+    await reaches(clock, () => h.situations().some((entry) => (entry.event === "raised" || entry.event === "skipped") && entry.situation === "respawn"));
+    const entry = h.situations().find((item) => item.situation === "respawn" && (item.event === "raised" || item.event === "skipped"))!;
+    assert.equal(entry.event, night ? "skipped" : "raised");
+    if (night) assert.equal(entry.reason, "one option");
+    assert.deepEqual(entry.offeredForms, ['{"done":"carry on"}']);
   } finally { await h.stop(); }
 });
 

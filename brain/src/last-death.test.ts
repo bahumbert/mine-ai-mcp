@@ -7,12 +7,13 @@ import { parseLastDeath, parseRecentDeaths } from "./last-death.ts";
 const RAW = { dimension: "overworld", position: { x: 10, y: 64, z: -3 }, observedAt: "2026-11-07T10:00:00.000Z", cause: "Zombie" };
 
 test("a death seen 7.5 minutes after it happened is 7 minutes ago", () => {
-  assert.deepEqual(parseLastDeath(RAW, "2026-11-07T10:07:30.000Z"), { ...RAW, minutesAgo: 7, worldTicksAgo: null, carried: null });
+  assert.deepEqual(parseLastDeath(RAW, "2026-11-07T10:07:30.000Z"), { ...RAW, minutesAgo: 7, worldTicksAgo: null, carried: null, pileChecked: false });
+  assert.equal(parseLastDeath({ ...RAW, pileChecked: true }, RAW.observedAt)?.pileChecked, true);
 });
 
 test("tick age and carried items survive parsing while malformed history rows are dropped", () => {
   const raw = { ...RAW, worldTicksAgo: 23999, carried: [{ item: "stone", count: 4 }] };
-  assert.deepEqual(parseRecentDeaths([raw, {}, RAW], RAW.observedAt), [{ ...raw, minutesAgo: 0 }, { ...RAW, minutesAgo: 0, worldTicksAgo: null, carried: null }]);
+  assert.deepEqual(parseRecentDeaths([raw, {}, RAW], RAW.observedAt), [{ ...raw, minutesAgo: 0, pileChecked: false }, { ...RAW, minutesAgo: 0, worldTicksAgo: null, carried: null, pileChecked: false }]);
 });
 
 test("a death dated after the situation (a stepped wall clock) is 0 minutes ago", () => {

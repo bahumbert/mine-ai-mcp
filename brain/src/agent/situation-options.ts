@@ -11,6 +11,8 @@ import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type SituationInfo } from "./situations.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { hasBed } from "./bed-availability.ts";
+import type { LastDeath } from "../last-death.ts";
+import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
 // 2026-11-17-p4-18-night-options-a4 Task 6, owner 2026-11-17 ~11:40: 15 s is too close, "one minute away at most",
@@ -154,28 +156,40 @@ export function foodFact(snapshot: BotSnapshot): string {
   return `food ${food}/20${heal}${sprint}, ${carried > 0 ? `carried food ${carried} points` : "no food carried"}`;
 }
 
-/** Where the last death's things are, from the fresh snapshot (spec D5 respawn facts). */
-function respawnFacts(snapshot: BotSnapshot): string[] {
-  const died = snapshot.lastDeath;
-  if (died == null) return [];
-  const facts: string[] = [lostItemsFact(died.carried, snapshot.inventory)];
-  if (died.worldTicksAgo !== null) facts.push(`dropped things vanish 5 game minutes after a death while their place is loaded; at most ${(died.worldTicksAgo / TICKS_PER_MINUTE).toFixed(1)} have passed`);
-  if (!sameDimension(died.dimension, snapshot.dimension)) facts.push(`your things are in ${died.dimension}`);
+/** The respawn's last death and the one pile a recovery trip can reach (spec D3, `pileToRecover`); null when there is no death. */
+function respawnPile(snapshot: BotSnapshot): { readonly last: LastDeath; readonly pile: LastDeath | null } | null {
+  const last = snapshot.lastDeath;
+  if (last == null) return null;
+  return { last, pile: pileToRecover<LastDeath>(last, snapshot.recentDeaths ?? [], snapshot.inventory, snapshot.position, snapshot.dimension).pile };
+}
+
+/** Where the respawn's things are, from the fresh snapshot (spec D3, D5): the last death's loss, then the reachable pile. */
+function respawnFacts(snapshot: BotSnapshot, found: { readonly last: LastDeath; readonly pile: LastDeath | null }): string[] {
+  const { last, pile } = found;
+  const facts: string[] = [nothingLostReason(last, snapshot.inventory) === "checked" ? "your things there were already looked for" : lostItemsFact(last.carried, snapshot.inventory)];
+  if (pile === null) return facts;
+  if (pile !== last) facts.push(earlierPileFact(pile, snapshot.inventory));
+  if (pile.worldTicksAgo !== null) facts.push(`dropped things vanish 5 game minutes after a death while their place is loaded; at most ${(pile.worldTicksAgo / TICKS_PER_MINUTE).toFixed(1)} have passed`);
+  if (!sameDimension(pile.dimension, snapshot.dimension)) facts.push(`your things are in ${pile.dimension}`);
   else {
-    const distance = distanceBetween(snapshot.position, died.position);
+    const distance = distanceBetween(snapshot.position, pile.position);
     facts.push(`your things are ${Math.round(distance)} blocks away, about ${(distance / HOME_WALK_BLOCKS_PER_SECOND / 60).toFixed(1)} min of walking`);
   }
   return facts;
+}
+
+/** An earlier death's pile the trip goes to: its place, its age when the game age is known, and what it lost. */
+function earlierPileFact(pile: LastDeath, inventory: BotSnapshot["inventory"]): string {
+  const where = coordinates(pile.position);
+  const when = pile.worldTicksAgo === null ? `at an earlier death at ${where} ` : `at your death ${Math.round(pile.worldTicksAgo / TICKS_PER_MINUTE)} game min ago at ${where} `;
+  return `${when}${lostItemsFact(pile.carried, inventory)}`;
 }
 
 /** Count what did not return in the respawned inventory, largest kinds first. */
 function lostItemsFact(carried: NonNullable<BotSnapshot["lastDeath"]>["carried"], inventory: BotSnapshot["inventory"]): string {
   if (carried === null) return "what you carried was not recorded";
   if (carried.length === 0) return "you carried nothing";
-  const totals = new Map<string, number>();
-  for (const stack of carried) totals.set(stack.item, (totals.get(stack.item) ?? 0) + stack.count);
-  for (const stack of inventory) if (totals.has(stack.name)) totals.set(stack.name, Math.max(0, totals.get(stack.name)! - stack.count));
-  const lost = [...totals].filter(([, count]) => count > 0).sort((a, b) => b[1] - a[1]);
+  const lost = itemsLostAtDeath(carried, inventory) ?? [];
   if (lost.length === 0) return "you lost nothing (your things came back with you)";
   const total = lost.reduce((sum, [, count]) => sum + count, 0);
   const names = lost.slice(0, 6).map(([name, count]) => count === 1 ? name : `${count} ${name}`);
@@ -228,9 +242,11 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
     else if (!playSafe) hidden.push(`${SHELTER_OPTION_LABEL}: ${drawReason}`);
     else result.push({ label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
   }
-  const died = snapshot.lastDeath;
-  if (info.kind === "respawn" && died != null && has("recover_items") && sameDimension(died.dimension, snapshot.dimension)) {
+  const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
+  if (found?.pile != null && has("recover_items") && sameDimension(found.pile.dimension, snapshot.dimension)) {
     result.push({ label: "go back for your things", form: step({ skill: "recover_items" }) });
+  } else if (found !== null && found.pile === null) {
+    hidden.push(`go back for your things: ${nothingLostReason(found.last, snapshot.inventory) === "checked" ? "already looked for" : "you lost nothing"}`);
   }
   const food = info.kind === "low_health" && snapshot.food < 20 && has("eat") ? mostFilling(snapshot) : null;
   if (food !== null) result.push({ label: "eat", form: step({ skill: "eat", food: food.name }) });
@@ -240,11 +256,12 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
 /** The facts, the Weigh line and the options of one event, as the work tier's prompt part shows them (spec D5). */
 export function situationView(input: SituationViewInput): SituationView {
   const { info, snapshot, deaths, night, timeOfDay } = input;
+  const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
   const facts = [
     ...(info.kind === "bedtime" && input.sheltering ? ["dig_shelter is running; any step you choose, dig_shelter included, first ends this shelter and climbs out; carry on keeps this shelter as it is. A carried bed needs two supported flat cells; if there is no space, move and call sleep again."] : []),
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
-    ...(info.kind === "respawn" ? respawnFacts(snapshot) : []),
+    ...(found === null ? [] : respawnFacts(snapshot, found)),
     ...(night && info.kind !== "low_health" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
   ];
   const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];
