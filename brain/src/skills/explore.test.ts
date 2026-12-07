@@ -4,8 +4,10 @@ import test from "node:test";
 import { skillUsage, stepSchema } from "../actions.ts";
 import { runStep } from "../skills.ts";
 import { DEFAULT_STYLE, STYLES } from "../building/styles.ts";
-import type { NameFacts } from "../gathering/mob-source.ts";
+import type { MobWhereabouts, NameFacts } from "../gathering/mob-source.ts";
 import type { BotSnapshot, ProtectedArea } from "../runtime-client.ts";
+import { cut } from "../prompt-budget.ts";
+import { FAILURE_DETAIL_CHARS, STEP_DETAIL_CHARS } from "../prompt-parts.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
@@ -237,7 +239,7 @@ test("explore for an animal that never comes into sight ends as today, saying no
   near.snapshot = { ...near.snapshot, mobs: [{ name: "zombie", hostile: true, count: 1, distance: 40 }] };
   const here = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "zombie" }), contextFor(near));
   assert.equal(near.submitted.length, 0);
-  assert.match(here.status === "done" ? here.detail : "", /^zombie already in sight, 40 blocks away: get_items what you want from it hunts it there$/u);
+  assert.match(here.status === "done" ? here.detail : "", /^zombie already in sight, 40 blocks away: hunt zombie with a hunt step if it drops what you want \(get_items does not hunt a hostile mob; a hunt step needs a carried shield\)$/u);
 });
 
 test("explore for a name that is neither a block nor a creature keeps the refusal; a block is unchanged", async () => {
@@ -374,7 +376,9 @@ test("explore for an item that only drops from blocks names those blocks and say
 test("the explore template marks for as optional, and the refusal of a word like none says to leave it out", async () => {
   // Run 15: 86 explore steps with "for": "none", 6 with "unknown".
   assert.match(skillUsage("explore", STYLES.get(DEFAULT_STYLE)!), /"for":"<block, creature, creature drop or biome id, optional: leave it out to just explore>"/u);
-  assert.match(skillUsage("explore", STYLES.get(DEFAULT_STYLE)!), /for a biome such as plains, it stops once you see it/u);
+  assert.match(skillUsage("explore", STYLES.get(DEFAULT_STYLE)!), /for a biome such as plains, it stops once one is in reach/u);
+  // A hostile mob is hunted with a hunt step: get_items does not hunt it (spec D5).
+  assert.match(skillUsage("explore", STYLES.get(DEFAULT_STYLE)!), /get_items hunts their drops \(zombie: a hunt step\)/u);
   const runtime = new FakeRuntime();
   runtime.notBlocks = new Set(["none"]);
   const refused = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "none" }), contextFor(runtime));
@@ -487,11 +491,27 @@ test("an item that is also an entity is taken as the item: its mobs are walked f
   assert.match(detailOf(result), /^skeleton already in sight, .*hunt skeleton for arrow$/u);
 });
 
-test("a drop of a mob of another dimension is refused", async () => {
+test("a drop of a mob that spawns in another dimension names that dimension", async () => {
+  // Measured on 1.21.4: ghast lists the nether as its spawn dimension, and no biome of the overworld.
+  const runtime = knowing([facts("ghast_tear", { item: true })]);
+  runtime.mobDrops = { ghast_tear: [{ mob: "ghast", chance: 1, hostile: true, spawnsInDimension: false, spawnData: true, biomes: [], elsewhere: ["the_nether"] }] };
+  await assertRefused(runtime, "ghast_tear", "ghast_tear: ghast drops it; ghast: none loaded, spawns only in the_nether; explore walks only the dimension you are in");
+});
+
+test("a drop of a mob with no biome spawner names no dimension: it may spawn only in structures", async () => {
+  // Measured on 1.21.4: blaze lists no biome spawner in any dimension, so its `elsewhere` is empty.
   const runtime = knowing([facts("blaze_rod", { item: true })]);
-  runtime.mobDrops = { blaze_rod: [{ mob: "blaze", chance: 0.5, hostile: true, spawnsInDimension: false }] };
+  runtime.mobDrops = { blaze_rod: [{ mob: "blaze", chance: 0.5, hostile: true, spawnsInDimension: false, spawnData: true, biomes: [], elsewhere: [] }] };
   runtime.notDropped = new Set(["blaze_rod"]);
-  await assertRefused(runtime, "blaze_rod", "blaze_rod is an item, not something found in the world: get_items blaze_rod gets it");
+  await assertRefused(runtime, "blaze_rod", "blaze_rod: blaze drops it; blaze: none loaded, no biome spawner lists it: it may spawn only in structures; explore cannot detect structures");
+});
+
+test("an item with block sources keeps the block refusal, though the mob that drops it spawns in no walked dimension", async () => {
+  // Measured: coal drops from coal_ore, and wither_skeleton lists no biome spawner.
+  const runtime = knowing([facts("coal", { item: true })]);
+  runtime.dropSources = { ...runtime.dropSources, coal: [{ block: "coal_ore", chance: 1, planted: false }] };
+  runtime.mobDrops = { coal: [{ mob: "wither_skeleton", chance: 1, hostile: true, spawnsInDimension: false, spawnData: true, biomes: [], elsewhere: [] }] };
+  await assertRefused(runtime, "coal", `coal is not a block (coal drops from coal_ore: get_items coal breaks them): ${LOOKS_FOR}; get_items gets an item`);
 });
 
 test("a block name keeps the block walk, though it is an item some mob drops too", async () => {
@@ -508,6 +528,183 @@ test("a creature the registries know is walked for, with no entity-type guess of
   const result = await exploreFor(runtime, "villager");
   assert.equal(result.status, "done");
   assert.match(detailOf(result), /; found villager .*: get_items what you want from it hunts it there;/u);
+});
+
+const PLAINS = facts("plains", { biome: true, biomeDimension: "overworld", biomeCategory: "plains" });
+
+test("a biome within reach needs no walk: 30 blocks off and 64 (exactly, from 0.5 0.5) are in reach, 65 is walked for", async () => {
+  // Boundary (FETCH_RANGE 64): the chunk at 64.5 0.5 is exactly 64 blocks from the start, the one at 65.5 0.5 is 65.
+  for (const { x, z, said } of [
+    { x: 30, z: 0, said: /^plains already around you, 30 blocks east, around 30 0$/u },
+    { x: 64.5, z: 0.5, said: /^plains already around you, 64 blocks east, around 64.5 0.5$/u },
+  ]) {
+    const runtime = knowing([PLAINS]);
+    runtime.biomes = { plains: [{ x, z }] };
+    assert.match(detailOf(await exploreFor(runtime, "plains")), said);
+    assert.equal(runtime.submitted.filter((call) => call.tool === "navigate").length, 0);
+  }
+  const beyond = knowing([PLAINS]);
+  beyond.biomes = { plains: [{ x: 65.5, z: 0.5 }] };
+  assert.doesNotMatch(detailOf(await exploreFor(beyond, "plains")), /already around you/u);
+  assert.equal(beyond.submitted.filter((call) => call.tool === "navigate").length, 1);
+});
+
+test("a biome walk that stops is done when a chunk of it is within reach where it stopped, and failed when none is", async () => {
+  // The walk stops after its first leg, at 96 blocks east; the end re-read finds the plains 34 blocks from there, then 204.
+  for (const { at, status } of [{ at: 130, status: "done" }, { at: 300, status: "failed" }] as const) {
+    const runtime = knowing([PLAINS]);
+    runtime.onBiomeRead = (from) => { if (from.x > 90) runtime.biomes = { plains: [{ x: at, z: 0 }] }; };
+    runtime.failNext.navigate = {
+      error: "[NAVIGATION_TARGET_WATER] The ground at 96, 0 is water, and no dry ground the bot can stand on lies within 8 blocks of it.",
+      effect: () => { runtime.snapshot = { ...runtime.snapshot, position: { x: 96, y: 64, z: 0 } }; },
+    };
+    const result = await exploreFor(runtime, "plains");
+    assert.equal(result.status, status, JSON.stringify(result));
+    if (status === "done") assert.match(detailOf(result), /; found plains 34 blocks east, around 130 0: go_to there to stand in it; /u);
+    else assert.match(detailOf(result), /^exploring east stopped \(\[NAVIGATION_TARGET_WATER\] .*\): now 96 blocks east from where you started, at 96 64 0; no plains within reach; you have seen plains 204 blocks east, around 300 0: go_to there; /u);
+  }
+});
+
+test("explore for a biome walks until a chunk of it is within reach", async () => {
+  const runtime = knowing([PLAINS]);
+  // Plains come into the map 40 blocks ahead once she stands at the end of the first leg.
+  runtime.onBiomeRead = (from) => { if (from.x > 90) runtime.biomes = { plains: [{ x: Math.round(from.x) + 40, z: 0 }] }; };
+  const result = await exploreFor(runtime, "plains");
+  assert.equal(result.status, "done");
+  assert.equal(runtime.submitted.filter((call) => call.tool === "navigate").length, 1);
+  assert.match(detailOf(result), /; found plains \d+ blocks east, around \d+ 0: go_to there to stand in it; unseen land from here: /u);
+});
+
+test("a biome known far away is named in a refusal before any leg", async () => {
+  const runtime = knowing([PLAINS]);
+  runtime.biomes = { plains: [{ x: 0, z: -300 }] };
+  // Water east of the start: the walk is refused before its first leg.
+  runtime.water = Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`${i + 1},0`, 1]));
+  const result = await exploreFor(runtime, "plains");
+  assert.equal(result.status, "failed");
+  // The bot stands at 0.5 0.5, so the chunk at 0 -300 is 301 blocks north of it (rounded).
+  assert.match(detailOf(result), /^east is water as far as you have seen \(100% of the next \d+ chunks?\): explore another way, carry a boat to cross it, or say so; you have seen plains 301 blocks north, around 0 -300: go_to there$/u);
+  assert.equal(runtime.submitted.length, 0);
+});
+
+test("a refusal made before any leg names a far biome also out on the water and on sailed open sea (spec D6)", async () => {
+  // Out on the water (the start of the walk in the water test above), with plains 300 blocks north.
+  const water = new FakeRuntime();
+  water.snapshot = { ...water.snapshot, position: { x: 8, y: 62, z: 8 } };
+  water.water = { "0,0": 1, "-1,0": 1, "1,0": 1, "2,0": 1, "0,-1": 1, "0,-2": 1, "-3,0": 0.1 };
+  water.world.set("8,61,8", "water");
+  water.names = { plains: PLAINS };
+  water.biomes = { plains: [{ x: 8, z: -292 }] };
+  assert.deepEqual(await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "plains" }), contextFor(water)), {
+    status: "failed",
+    detail: "you are out on the water, and east is water as far as you have seen (100% of the next 2 chunks); the nearest land you have seen is 48 blocks west, around -40 8: go_to there first; you have seen plains 300 blocks north, around 8 -292: go_to there",
+  });
+  // Sailed open sea to the north (as in the sailed-way test above), with the same plains.
+  const sea = new FakeRuntime();
+  sea.snapshot = { ...sea.snapshot, position: { x: 8, y: 64, z: 8 } };
+  const endsAtSea = { error: "[NAVIGATION_BOAT_FAILED] Crossing deep water by boat failed: rode 200 blocks by boat and stays at sea in its boat at 0 -200 (no land within 200 blocks that way).", effect: () => { sea.snapshot = { ...sea.snapshot, position: { x: 0, y: 63, z: -192 } }; } };
+  sea.failNext.navigate = endsAtSea;
+  await runStep(stepSchema.parse({ skill: "explore", toward: "north" }), contextFor(sea));
+  sea.snapshot = { ...sea.snapshot, position: { x: 8, y: 64, z: 8 } };
+  sea.names = { plains: PLAINS };
+  sea.biomes = { plains: [{ x: 8, z: -292 }] };
+  const again = await runStep(stepSchema.parse({ skill: "explore", toward: "north", for: "plains" }), contextFor(sea));
+  assert.match(detailOf(again), /^north from here is open sea: you sailed it and found no land within 200 blocks: explore another way \(.*\); you have seen plains 300 blocks north, around 8 -292: go_to there$/u);
+});
+
+test("the end re-read names a biome scanned late: within reach, farther, or never", async () => {
+  // Reads: the start is the first, the read after the one leg the second, the report's re-read the third.
+  for (const { ahead, said } of [
+    { ahead: 30, said: /; found plains 30 blocks east, around \d+ 0: go_to there to stand in it; unseen land from here: /u },
+    { ahead: 100, said: /; no plains within reach; you have seen plains 100 blocks east, around \d+ 0: go_to there; unseen land from here: /u },
+    { ahead: undefined, said: /; no plains seen on the way; unseen land from here: /u },
+  ]) {
+    const runtime = knowing([PLAINS]);
+    runtime.unseenAlong = async () => 0;
+    let reads = 0;
+    runtime.onBiomeRead = (from) => {
+      reads += 1;
+      if (reads === 3 && ahead !== undefined) runtime.biomes = { plains: [{ x: Math.round(from.x) + ahead, z: 0 }] };
+    };
+    const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 1, for: "plains" }), contextFor(runtime));
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.match(detailOf(result), said);
+  }
+});
+
+test("a biome read that throws mid-walk lets the walk go its whole way, and the report says no plains was seen", async () => {
+  const runtime = knowing([PLAINS]);
+  runtime.onBiomeRead = (from) => { if (from.x > 90) runtime.failReads = true; };
+  const result = await exploreFor(runtime, "plains");
+  assert.equal(result.status, "done");
+  assert.equal(runtime.submitted.filter((call) => call.tool === "navigate").length, 2);
+  assert.match(detailOf(result), /; no plains seen on the way; unseen land from here: /u);
+});
+
+/** The nearest explored plains is measured from where the bot stands at each read, as the runtime does. */
+class ExploredFromHere extends FakeRuntime {
+  override async mobWhereabouts(mobs: readonly string[]): Promise<Readonly<Record<string, MobWhereabouts>>> {
+    const read = await super.mobWhereabouts(mobs);
+    const here = this.snapshot.position;
+    const explored = { biome: "plains", x: 12, z: -40, distance: Math.round(Math.hypot(12 - here.x, -40 - here.z)) };
+    return Object.fromEntries(Object.entries(read).map(([mob, source]) => [mob, { ...source, explored }]));
+  }
+}
+
+const SHEEP_SPAWNS: MobWhereabouts = { mob: "sheep", hostile: false, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null };
+
+test("a missed creature walk names where the species lives, from where it ended", async () => {
+  const result = await exploreFor(sheepWalk(), "sheep");
+  // From where the walk ended, 128 blocks east, the nearest explored plains are 123 blocks off.
+  assert.equal(withoutWays(detailOf(result)), "explored east: no sheep seen on the way; sheep: nearest explored plains at 12 -40, 123 blocks away; none loaded, spawns in plains; now 128 blocks east from where you started, at 128 64 0");
+  assert.match(cut(detailOf(result), STEP_DETAIL_CHARS), /nearest explored plains at 12 -40/u);
+});
+
+/** A sheep walk from the origin that knows of plains 42 blocks off, where the walk starts: the sheep's whereabouts, as the miss and refusals say them. */
+function sheepWalk(): FakeRuntime {
+  const runtime = knowing([], new ExploredFromHere());
+  runtime.notBlocks = new Set(["sheep"]);
+  runtime.whereabouts = { sheep: SHEEP_SPAWNS };
+  return runtime;
+}
+
+test("a refusal of a sheep walk leads with the start note, and the place stays inside the cut it is read through", async () => {
+  // Water ahead is cut at 300 characters, land seen at 160 (spec D10).
+  for (const { ahead, pattern, limit } of [
+    {
+      ahead: "water",
+      pattern: /^sheep: nearest explored plains at 12 -40, 42 blocks away; none loaded, spawns in plains; east is water as far as you have seen \(100% of the next \d+ chunks?\): explore another way, carry a boat to cross it, or say so$/u,
+      limit: FAILURE_DETAIL_CHARS[1],
+    },
+    {
+      ahead: "seen",
+      pattern: /^sheep: nearest explored plains at 12 -40, 42 blocks away; none loaded, spawns in plains; (?:east is land you have seen|every way from here is land you have seen)/u,
+      limit: FAILURE_DETAIL_CHARS[2],
+    },
+  ] as const) {
+    const runtime = sheepWalk();
+    if (ahead === "water") runtime.water = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`${i + 1},0`, 1]));
+    else runtime.unseenAlong = async () => null;
+    const detail = detailOf(await exploreFor(runtime, "sheep"));
+    assert.match(detail, pattern);
+    assert.ok(cut(detail, limit).includes("nearest explored plains at 12 -40"));
+  }
+});
+
+test("explore for villager walks, and its miss says no spawn biome is known", async () => {
+  const runtime = knowing([facts("villager", { mob: true, creature: true })]);
+  runtime.whereabouts = { villager: { mob: "villager", hostile: false, loaded: 0, spawnData: true, biomes: [], elsewhere: [], explored: null } };
+  const result = await exploreFor(runtime, "villager");
+  assert.equal(runtime.submitted.filter((call) => call.tool === "navigate").length, 2);
+  assert.match(detailOf(result), /no villager seen on the way; villager: none loaded, no biome spawner lists it: it may spawn only in structures; now 128 blocks east/u);
+});
+
+test("a found creature carries no whereabouts note", async () => {
+  const sheep = { name: "sheep", hostile: false, count: 1, distance: 9 };
+  const runtime = knowing([], new MobsLoadAt(96, [sheep]));
+  runtime.notBlocks = new Set(["sheep"]);
+  runtime.whereabouts = { sheep: SHEEP_SPAWNS };
+  assert.equal(withoutWays(detailOf(await exploreFor(runtime, "sheep"))), "explored east: now 96 blocks east from where you started, at 96 64 0; found sheep 9 blocks away: get_items what you want from it hunts it there");
 });
 
 test("read failure falls back: a creature is walked for as before, any other word gets the fallback refusal", async () => {
