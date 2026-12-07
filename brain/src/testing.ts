@@ -1,6 +1,7 @@
 import { sleepMs } from "./wall-timers.ts";
 import type { KnowledgeRead } from "./runtime-client.ts";
 import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, Position, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading } from "./runtime-client.ts";
+import type { MobWhereabouts, NameFacts } from "./gathering/mob-source.ts";
 import { chunksAlong, firstUnseen } from "./runtime-client.ts";
 import { MOSTLY_WATER, sameDimension } from "./bot-data-sql.ts";
 import { vanillaItemFamilies } from "./testing-item-families.ts";
@@ -356,6 +357,34 @@ export class FakeRuntime implements BotRuntime {
       .map(([key]) => { const [x, z] = key.split(",").map(Number) as [number, number]; return { x: x * 16 + 8, z: z * 16 + 8 }; })
       .sort((a, b) => Math.hypot(a.x - from.x, a.z - from.z) - Math.hypot(b.x - from.x, b.z - from.z));
     return land[0] ?? null;
+  }
+
+  /** Name facts by word; `nameFacts` rejects when any asked word is unlisted, so every test keeps the fallback path. */
+  names: Readonly<Record<string, NameFacts>> = {};
+  /** Where each mob is, by mob; `mobWhereabouts` returns the listed ones. */
+  whereabouts: Readonly<Record<string, MobWhereabouts>> = {};
+  /** The chunk middles where each biome was seen, by biome; `nearestBiome` answers the nearest to `from`. */
+  biomes: Readonly<Record<string, readonly { readonly x: number; readonly z: number }[]>> = {};
+  /** When true, `nameFacts`, `mobWhereabouts` and `nearestBiome` reject. */
+  failReads = false;
+  /** Called with the position of each `nearestBiome` read, before it answers (a test adds a biome between reads). */
+  onBiomeRead?: (from: Position) => void;
+
+  async mobWhereabouts(mobs: readonly string[]): Promise<Readonly<Record<string, MobWhereabouts>>> {
+    if (this.failReads) throw new Error("no whereabouts");
+    return Object.fromEntries(mobs.flatMap((mob) => { const read = this.whereabouts[mob]; return read === undefined ? [] : [[mob, read] as const]; }));
+  }
+
+  async nameFacts(names: readonly string[]): Promise<Readonly<Record<string, NameFacts>>> {
+    if (this.failReads || names.some((name) => this.names[name] === undefined)) throw new Error("no name facts");
+    return Object.fromEntries(names.map((name) => [name, this.names[name]!]));
+  }
+
+  async nearestBiome(biome: string, from: Position): Promise<{ readonly x: number; readonly z: number; readonly distance: number } | null> {
+    this.onBiomeRead?.(from);
+    if (this.failReads) throw new Error("no biome read");
+    const places = (this.biomes[biome] ?? []).map((place) => ({ ...place, distance: Math.round(Math.hypot(place.x - from.x, place.z - from.z)) }));
+    return places.sort((a, b) => a.distance - b.distance)[0] ?? null;
   }
 
   async readSeenPlaces(block: string, from: Position, beyond: number, limit: number, _dimension?: string): Promise<KnowledgeRead<SeenBlock>> {

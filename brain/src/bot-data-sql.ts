@@ -87,5 +87,16 @@ export function nearestLandSql(from: Position, dimension: string): string | null
   return here === null ? null : `SELECT chunk_x * 16 + 8, chunk_z * 16 + 8 FROM frontier_chunks WHERE ${here} AND surface_water_fraction < ${MOSTLY_WATER} ORDER BY ${chunkDistanceSql("", from.x, from.z)} LIMIT 1`;
 }
 
+/**
+ * The middle (`x, z`) of the explored chunk of `dimension` nearest to `from` whose biome samples include `biome`
+ * (`frontier_chunk_biomes`, one row per chunk and biome); null for a value that could break the literals.
+ */
+export function nearestBiomeSql(biome: string, from: Position, dimension: string): string | null {
+  const here = sameDimensionSql("c.dimension", dimension);
+  if (!isBlockId(biome) || here === null) return null;
+  return "SELECT c.chunk_x * 16 + 8, c.chunk_z * 16 + 8 FROM frontier_chunks c JOIN frontier_chunk_biomes b ON b.chunk_key = c.chunk_key " +
+    `WHERE b.biome = '${biome}' AND ${here} ORDER BY ${chunkDistanceSql("c.", from.x, from.z)} LIMIT 1`;
+}
+
 /** Whether two dimension names are the same dimension, whichever spelling (`overworld`, `minecraft:overworld`). */
 export const sameDimension = (a: string, b: string) => a.replace(/^minecraft:/u, "") === b.replace(/^minecraft:/u, "");

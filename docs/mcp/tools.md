@@ -337,8 +337,8 @@ one. Reads nothing in the world. Defined in
 ### `view_block_drops`
 
 Use `view_block_drops` to learn where an item comes from before gathering it,
-or what a block drops. The arguments are `items` and `blocks`, up to 16 names
-each, at least one name in all. Success reports, per item, the blocks an
+or what a block drops. The arguments are `items`, `blocks`, `mobs` and `names`,
+up to 16 names each, at least one name in all four. Success reports, per item, the blocks an
 ordinary break by hand gathers it from, each with `chance` (how often one break
 yields it, at no fortune) and `planted` (the block is a crop the item grows
 into, such as wheat for wheat seeds, listed after the wild sources), and the
@@ -356,7 +356,20 @@ nearest newer one (`dataVersion` says which). `collect_block`
 reads the same data for the item a break yields and how many breaks a request
 may take. `[UNKNOWN_DROP_NAMES]` names what Minecraft does not have;
 `[DROP_DATA_UNAVAILABLE]` means no data ships for this version or any older
-one. Reads nothing in the world. Defined in
+one. `mobs` gives, per mob, whether it spawns in the bot's dimension (`spawnsInDimension`,
+a boolean), how many are `loaded` now, and (when none are loaded) its `lastSeen`
+sighting; also `hostile`, `spawnData` (whether this version ships spawn data),
+`biomes` (the biome spawner lists it is in, in this dimension), `elsewhere` (the other
+dimensions it spawns in), `explored` (the nearest explored chunk of one of those
+biomes, from the frontier) and `fight` (the species melee margin, when priced). The
+chance is left out. `names` tells, per word, whether it is a `block`, `item`,
+`mob`, `creature` (a mob whose game category ends in ` mobs`),
+or `biome` of this version, with the biome's `biomeDimension` and
+`biomeCategory`; a word that is none of them lists its `closest` Minecraft
+names. The blocks part reads only the game data; an item's `mobs` read what
+`mobs` reads (loaded entities, sightings, the frontier and the bot's gear); `names`
+reads the server's biome names and the game data (biome dimension, category, closest
+names). Defined in
 [src/actions/view-block-drops/contract.ts](../../src/actions/view-block-drops/contract.ts).
 
 ## Notes

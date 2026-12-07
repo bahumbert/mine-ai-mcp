@@ -17,8 +17,9 @@ export { readStartupFights } from "./event-page.ts";
 import { snapshotOf, type BotPolicy, type CarriedFood, type NearbyMob, type RawFoodRule, type ToolUpgradeSnapshot } from "./status-snapshot.ts";
 export type { CarriedFood, NearbyMob, RawFoodRule } from "./status-snapshot.ts";
 import { positionSchema, viewStatusSchema } from "./status-schema.ts";
-import { mobSourceSchema, type MobSource } from "./gathering/mob-source.ts";
+import { type MobSource } from "./gathering/mob-source.ts";
 export type { MobSource } from "./gathering/mob-source.ts";
+import { blockDropsSchema, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
 
 export interface Position {
   readonly x: number;
@@ -296,7 +297,7 @@ export function firstUnseen(from: { readonly x: number; readonly z: number }, ch
   return unseen === undefined ? null : Math.round(Math.hypot(unseen[0] * 16 + 8 - from.x, unseen[1] * 16 + 8 - from.z));
 }
 
-export interface BotRuntime {
+export interface BotRuntime extends WorldReadsRuntime {
   setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<CombatEditOutcome>;
   status(): Promise<BotSnapshot>;
   /** Registry members of an item family, in registry order. */
@@ -419,22 +420,6 @@ const smeltingRecipesSchema = z.object({
     smelting: z.object({
       items: z.array(z.object({ item: z.string(), recipes: z.array(z.object({ output: z.string(), count: z.number(), inputs: z.array(z.string()) })) })),
       fuels: z.array(z.object({ item: z.string(), itemsSmelted: z.number() })),
-    }).optional(),
-  }),
-});
-
-const blockDropsSchema = z.object({
-  result: z.object({
-    drops: z.object({
-      items: z.array(z.object({
-        item: z.string(),
-        sources: z.array(z.object({ block: z.string(), chance: z.number(), planted: z.boolean(), seed: z.string().optional() })),
-        mobs: z.array(mobSourceSchema).default([]),
-      })),
-      blocks: z.array(z.object({
-        block: z.string(),
-        drops: z.array(z.object({ item: z.string(), tool: z.string().optional() })),
-      })).default([]),
     }).optional(),
   }),
 });
@@ -739,6 +724,10 @@ export class McpBotRuntime implements BotRuntime {
     const row = sql === null ? undefined : (await this.queryBotData(sql))[0];
     return row === undefined ? null : { x: Number(row[0]), z: Number(row[1]) };
   }
+
+  readonly mobWhereabouts = (mobs: readonly string[]) => readMobWhereabouts((name, args, why) => this.call(name, args, why), mobs);
+  readonly nameFacts = (names: readonly string[]) => readNameFacts((name, args, why) => this.call(name, args, why), names);
+  readonly nearestBiome = async (biome: string, from: Position) => readNearestBiome((sql) => this.queryBotData(sql), biome, from, await this.dimensionNow());
 
   async toolEnum(tool: string, property: string): Promise<readonly string[]> {
     if (this.toolSchemas === null) {

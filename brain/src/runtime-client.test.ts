@@ -221,6 +221,31 @@ test("mobSources preserves every source assessment and accepts older runtime rep
   assert.deepEqual(await McpBotRuntime.over(client).mobSources(["beef"]), { beef: sources });
 });
 
+test("mobWhereabouts, nameFacts and nearestBiome send their own lists and read the replies (plan 2026-12-07-l4b-explore-search Task A)", async () => {
+  const sheep = { mob: "sheep", hostile: false, spawnsInDimension: true, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, lastSeen: null };
+  const plains = { name: "plains", block: false, item: false, mob: false, creature: false, biome: true, biomeDimension: "overworld", biomeCategory: "plains", closest: [] };
+  const requests: Parameters<ToolClient["callTool"]>[0][] = [];
+  const rows: (readonly (string | number | null)[])[] = [[24, 8]];
+  const status = statusClient({ dimension: "overworld" });
+  const client: ToolClient = { close: async () => {}, callTool: async (input) => {
+    requests.push(input);
+    if (input.name === "view_status") return status.callTool(input);
+    if (input.name === "query_bot_data") return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", query: { columns: ["x", "z"], rows, returnedRows: rows.length, truncated: false } } } } } };
+    return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", drops: { items: [], blocks: [], mobs: [sheep], names: [plains] } } } } } };
+  } };
+  const runtime = McpBotRuntime.over(client);
+  assert.deepEqual(await runtime.mobWhereabouts(["sheep"]), { sheep });
+  const sentMobs = requests.at(-1)!.arguments as Record<string, unknown>;
+  assert.deepEqual(sentMobs.mobs, ["sheep"]);
+  assert.equal("items" in sentMobs, false, "a mobs read sends no items");
+  assert.deepEqual(await runtime.nameFacts(["plains"]), { plains });
+  assert.deepEqual((requests.at(-1)!.arguments as Record<string, unknown>).names, ["plains"]);
+  requests.length = 0;
+  assert.deepEqual(await runtime.nearestBiome("mushroom_fields", { x: 15, y: 64, z: 8 }), { x: 24, z: 8, distance: 9 });
+  assert.deepEqual(requests.map(({ name }) => name), ["view_status", "query_bot_data"]);
+  assert.match(String((requests[1]!.arguments as Record<string, unknown>).sql), /frontier_chunk_biomes[\s\S]*mushroom_fields/u);
+});
+
 test("drop sources preserve planted seeds, wild sources and replies from an older runtime", async () => {
   for (const { sources, expected } of [
     { sources: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }, { block: "grass", chance: 0.1, planted: false }],

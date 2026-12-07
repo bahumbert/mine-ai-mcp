@@ -195,7 +195,7 @@ test("formatting names each whereabouts and margin form", async () => {
     items: [{ item: "beef", sources: [], mobs: [mob] }] } });
   const base = { ...source, loaded: 0, spawnData: true, biomes: [], elsewhere: [], explored: null, hostile: false };
   assert.match(format({ ...base, biomes: ["plains"] }), /\(none loaded; spawns in plains, none explored\)/u);
-  assert.match(format(base), /no biome spawner lists it: it may spawn only in structures/u);
+  assert.match(format(base), /\(none loaded; no biome spawner lists it\)/u);
   assert.match(format({ ...base, spawnData: false }), /no spawn data for this version/u);
   for (const margin of [1.49, 1.5, 1.51]) {
     assert.ok(format({ ...base, fight: { margin, fightMargin: 1.5, estimate: "species" } }).includes(`margin ${margin.toFixed(2)} (fight_margin 1.5)`));
@@ -206,4 +206,121 @@ test("an unknown item that is a mob is answered with its drops", async () => {
   const unknown = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ items: ["cow", "raw_beef"] }), {});
   assert.equal(unknown.status, "failed");
   assert.match(unknown.error ?? "", /cow is a mob, not an item: it drops beef, leather \(get_items beef hunts it\), raw_beef \(closest: beef, cooked_beef\)/u);
+});
+
+test("mobs lists a mob's spawn biomes, nearest explored biome and loaded count", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  const b = bot("1.21.4"); b.entity.position = new Vec3(15, 64, 8);
+  data.transaction((db) => {
+    db.prepare("INSERT INTO frontier_chunks (chunk_key, dimension, chunk_x, chunk_z, first_observed_at, scanned_at, surface_water_fraction) VALUES ('overworld|0|0', 'overworld', 0, 0, 'a', 'b', 0)").run();
+    db.prepare("INSERT INTO frontier_chunk_biomes (chunk_key, biome, sample_count) VALUES ('overworld|0|0', 'plains', 1)").run();
+  });
+  const result = await readDrops(b, parseViewBlockDropsRequest({ mobs: ["sheep"] }), {}, data, 1.5);
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.drops.mobs.length, 1);
+  const sheep = result.drops.mobs[0]!;
+  assert.equal(sheep.mob, "sheep");
+  assert.ok(sheep.biomes.includes("plains"));
+  assert.equal(sheep.loaded, 0);
+  assert.equal("chance" in sheep, false);
+  assert.deepEqual(sheep.explored, { biome: "plains", x: 8, z: 8, distance: 7 });
+});
+
+test("mobs leaves out a word that is no entity", async () => {
+  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ mobs: ["porkchop"] }), {});
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(result.drops.mobs, []);
+});
+
+test("names classifies a word by every registry", async () => {
+  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ names: ["short_grass", "plains", "sheep", "experience_orb", "villager", "armor_stand", "porkchop", "nether_wastes", "lush_caves"] }), {});
+  assert.equal(result.status, "succeeded");
+  const fact = (name: string) => result.drops.names.find((entry) => entry.name === name)!;
+  const kinds = ({ block, item, mob, creature, biome }: (typeof result.drops.names)[number]) => ({ block, item, mob, creature, biome });
+  assert.deepEqual(kinds(fact("short_grass")), { block: true, item: true, mob: false, creature: false, biome: false });
+  assert.deepEqual(kinds(fact("sheep")), { block: false, item: false, mob: true, creature: true, biome: false });
+  assert.deepEqual(kinds(fact("villager")), { block: false, item: false, mob: true, creature: true, biome: false });
+  assert.deepEqual(kinds(fact("experience_orb")), { block: false, item: false, mob: true, creature: false, biome: false });
+  assert.deepEqual(kinds(fact("armor_stand")), { block: false, item: true, mob: true, creature: false, biome: false });
+  assert.deepEqual(kinds(fact("porkchop")), { block: false, item: true, mob: false, creature: false, biome: false });
+  assert.deepEqual(kinds(fact("plains")), { block: false, item: false, mob: false, creature: false, biome: true });
+  assert.ok(fact("plains").biomeDimension?.endsWith("overworld"));
+  assert.notEqual(fact("plains").biomeCategory, null);
+  assert.ok(fact("nether_wastes").biomeDimension?.endsWith("the_nether"));
+  assert.equal(fact("lush_caves").biomeCategory, "underground");
+  assert.equal(fact("sheep").biomeDimension, null);
+  assert.equal(fact("sheep").biomeCategory, null);
+  for (const entry of result.drops.names) assert.deepEqual(entry.closest, []);
+});
+
+test("names gives the closest names measured on 1.21.4, and a name that is nothing is still a valid call", async () => {
+  const closest = async (...names: string[]) => {
+    const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ names }), {});
+    assert.equal(result.status, "succeeded");
+    return Object.fromEntries(result.drops.names.map((entry) => [entry.name, entry.closest]));
+  };
+  const measured = await closest("village", "none", "grass", "berry_bush", "mushroom_field", "water_source", "temple", "moon_rock");
+  assert.deepEqual(measured.village, ["villager", "pillager"]);
+  assert.deepEqual(measured.none, ["bone", "vine", "stone"]);
+  assert.deepEqual(measured.grass, ["tall_grass", "grass_block", "short_grass", "glass", "ghast"]);
+  assert.equal(measured.berry_bush?.[0], "sweet_berry_bush");
+  assert.deepEqual(measured.mushroom_field, ["mushroom_fields"]);
+  assert.deepEqual(measured.water_source, []);
+  assert.deepEqual(measured.temple, []);
+  assert.deepEqual(measured.moon_rock, []);
+});
+
+test("a call with only mobs or names is valid; one with nothing is refused", () => {
+  assert.deepEqual(parseViewBlockDropsRequest({ names: ["plains"] }).names, ["plains"]);
+  assert.deepEqual(parseViewBlockDropsRequest({ mobs: ["sheep"] }).mobs, ["sheep"]);
+  assert.throws(() => parseViewBlockDropsRequest({}), /items or blocks \(or mobs or names\)/u);
+});
+
+test("names reads biomes from the server's registry: a biome it sends is one, whether minecraft-data knows it or not", async () => {
+  const b = bot("1.21.4");
+  // A copy of the registry with one biome the static data lacks: the fake's registry is shared by every bot of the version.
+  b.registry = Object.assign(Object.create(b.registry), { biomesArray: [...b.registry.biomesArray, { id: 99, name: "alpine_grove" }] }) as typeof b.registry;
+  const result = await viewBlockDrops(b, parseViewBlockDropsRequest({ names: ["alpine_grove", "alpine_gruve"] }), {});
+  assert.equal(result.status, "succeeded");
+  const [grove, gruve] = result.drops.names;
+  assert.equal(grove!.biome, true);
+  assert.equal(grove!.biomeDimension, null, "minecraft-data does not know it, so it has no dimension");
+  assert.equal(grove!.biomeCategory, null);
+  assert.deepEqual(grove!.closest, []);
+  assert.ok(gruve!.closest.includes("alpine_grove"), `closest of a misspelt biome: ${gruve!.closest.join(", ")}`);
+});
+
+test("a names-only or mobs-only call succeeds on a version with no drop data", async () => {
+  const names = await viewBlockDrops(bot("1.20.1"), parseViewBlockDropsRequest({ names: ["plains"] }), {});
+  assert.equal(names.status, "succeeded");
+  assert.equal(names.drops.names[0]!.biome, true);
+  const mobs = await viewBlockDrops(bot("1.20.1"), parseViewBlockDropsRequest({ mobs: ["sheep"] }), {});
+  assert.equal(mobs.status, "succeeded");
+  assert.equal(mobs.drops.mobs[0]!.spawnData, false);
+});
+
+test("the text gives a mob line its colon, a name its kinds, biome or closest names", async () => {
+  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ mobs: ["sheep", "experience_orb"], names: ["sheep", "plains", "village", "water_source"] }), {});
+  const lines = formatViewBlockDropsResult(result).split("\n");
+  assert.ok(lines.some((line) => /^- sheep: \(none loaded; spawns in .+, none explored\)$/u.test(line)), "a mob line with its colon");
+  assert.ok(lines.includes("- experience_orb: (none loaded; no biome spawner lists it)"));
+  assert.ok(lines.includes("- sheep: mob, creature"), "a name's kinds");
+  assert.ok(lines.some((line) => /^- plains: biome \(overworld, .+\)$/u.test(line)), "a biome with its dimension and category");
+  assert.ok(lines.includes("- village: no Minecraft name (closest: villager, pillager)"));
+  assert.ok(lines.includes("- water_source: no Minecraft name"));
+});
+
+test("mobs count the loaded ones and say whether they spawn in the bot's dimension", async () => {
+  const loaded = await viewBlockDrops(bot("1.21.4", "overworld", ["sheep"]), parseViewBlockDropsRequest({ mobs: ["sheep"] }), {});
+  assert.deepEqual({ loaded: loaded.drops.mobs[0]!.loaded, spawnsInDimension: loaded.drops.mobs[0]!.spawnsInDimension, lastSeen: loaded.drops.mobs[0]!.lastSeen }, { loaded: 1, spawnsInDimension: true, lastSeen: undefined });
+  const nether = await viewBlockDrops(bot("1.21.4", "the_nether"), parseViewBlockDropsRequest({ mobs: ["sheep"] }), {});
+  assert.deepEqual({ loaded: nether.drops.mobs[0]!.loaded, spawnsInDimension: nether.drops.mobs[0]!.spawnsInDimension, elsewhere: nether.drops.mobs[0]!.elsewhere }, { loaded: 0, spawnsInDimension: false, elsewhere: ["overworld"] });
+});
+
+test("mobs and names take at most 16 names: 16 is accepted, 17 is refused, for each list", () => {
+  const words = (count: number) => Array.from({ length: count }, (_, index) => "a".repeat(index + 1));
+  for (const key of ["items", "blocks", "mobs", "names"] as const) {
+    assert.equal(parseViewBlockDropsRequest({ [key]: words(16) })[key].length, 16, `${key}: 16 names`);
+    assert.throws(() => parseViewBlockDropsRequest({ [key]: words(17) }), /16/u, `${key}: 17 names`);
+  }
 });
