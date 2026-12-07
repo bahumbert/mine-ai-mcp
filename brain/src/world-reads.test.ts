@@ -3,7 +3,7 @@ import test from "node:test";
 import { nearestBiomeSql } from "./bot-data-sql.ts";
 import { parseMobWhereabouts, parseNameFacts, readNearestBiome } from "./world-reads.ts";
 
-const sheep = { mob: "sheep", hostile: false, spawnsInDimension: true, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, lastSeen: null };
+const sheep = { mob: "sheep", hostile: false, spawnsInDimension: true, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, sightings: [] };
 const plains = { name: "plains", block: false, item: false, mob: false, creature: false, biome: true, biomeDimension: "overworld", biomeCategory: "plains", closest: [] };
 const here = { x: 15, y: 64, z: 8 };
 

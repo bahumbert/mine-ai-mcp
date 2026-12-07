@@ -1,5 +1,6 @@
 // The runtime status fields the brain accepts, including optional fields from newer runtimes.
 import { z } from "zod";
+import { sightingPlaceSchema } from "./gathering/sightings-text.ts";
 
 export const positionSchema = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const gearSlot = z.enum(["hand", "off-hand", "head", "torso", "legs", "feet"]);
@@ -31,6 +32,7 @@ export const viewStatusSchema = z.object({
       combat: z.object({ melee: z.string().nullable(), bow: z.string().nullable(), arrows: z.number(), shield: z.string().nullable(), exposure: z.number().optional(), rangedItems: z.object({ bow: z.string().nullable(), arrow: z.string().nullable() }).optional() }).nullable().optional(),
       respawn: z.object({ kind: z.enum(["bed", "world_spawn", "last_wake"]), position: positionSchema, distance: z.number().nullable() }).nullable().optional(),
       bedItem: z.string().nullable().optional(),
+      sightings: z.array(z.object({ species: z.string(), places: z.array(sightingPlaceSchema) })).optional(),
       inventory: z.object({
         stacks: z.array(z.object({ name: z.string(), count: z.number(), durability: z.object({ remaining: z.number(), maximum: z.number() }).nullable().default(null), families: z.array(z.string()).default([]) })),
         foods: z.array(z.object({ name: z.string(), count: z.number(), points: z.number(), saturation: z.number(), cooksInto: z.object({ name: z.string(), points: z.number() }).nullable().optional() })).default([]),

@@ -1,8 +1,10 @@
 // Hunts one source per item and tells the model where the alternatives can be met and fought.
 import { errorCode, type MobSource } from "../runtime-client.ts";
 import { act } from "./gather-action.ts";
+import type { MobWhereabouts } from "./mob-source.ts";
 import type { GatherContext, GatherResult } from "./gather-materials.ts";
 import { huntSources, type Knowledge } from "./how-to-get.ts";
+import { describeSightings } from "./sightings-text.ts";
 
 /** Hunts each item from its mob (`collect_mob_drop`: it finds, fights and picks up), one after the other. */
 export async function huntAll(context: GatherContext, hunts: ReadonlyMap<string, { readonly mob: string; readonly count: number }>, purpose: string, knowledge: Knowledge): Promise<GatherResult> {
@@ -75,11 +77,9 @@ function describeWhere(source: MobSource): string {
   return `${prefix}${source.spawnData === true ? "none loaded, no biome spawner lists it: it may spawn only in structures" : "none loaded, no spawn data for this version"}`;
 }
 
-/** A past sighting is useful only while this species is absent from the loaded world. */
-function describeLastSeen(source: MobSource): string {
-  if ((source.loaded ?? 0) > 0 || source.lastSeen == null) return "";
-  const { minutesAgo, count, distance, x, z } = source.lastSeen;
-  return `last seen alive ${minutesAgo} minutes ago, ${count} of them, ${distance} blocks away at ${x} ${z}`;
+/** The kept places are useful only while this species is absent from the loaded world; worded as the runtime words them. */
+export function describeLastSeen(source: MobWhereabouts | MobSource): string {
+  return (source.loaded ?? 0) > 0 ? "" : describeSightings(source.mob, source.sightings ?? []);
 }
 
 /** Species estimates are advisory; a live target is still judged by the runtime gate. */

@@ -212,9 +212,9 @@ function dropsClient(sources: readonly Record<string, unknown>[]): ToolClient {
 
 test("mobSources preserves every source assessment and accepts older runtime replies", async () => {
   const sources = [
-    { mob: "mooshroom", chance: 1, hostile: false, loaded: 0, spawnsInDimension: true, spawnData: true, biomes: ["mushroom_fields"], elsewhere: [], explored: { biome: "mushroom_fields", x: 24, z: 8, distance: 9 }, lastSeen: { x: 210, y: 64, z: -40, distance: 130, minutesAgo: 4, count: 3 }, fight: { margin: 1.33, fightMargin: 1.5, estimate: "species" } },
-    { mob: "hoglin", chance: 1, hostile: true, spawnData: true, biomes: [], elsewhere: ["the_nether"], explored: null, lastSeen: null, fight: { margin: null, fightMargin: 1.5, estimate: "species" } },
-    { mob: "cow", chance: 1, hostile: false },
+    { mob: "mooshroom", chance: 1, hostile: false, loaded: 0, spawnsInDimension: true, spawnData: true, biomes: ["mushroom_fields"], elsewhere: [], explored: { biome: "mushroom_fields", x: 24, z: 8, distance: 9 }, sightings: [{ x: 210, y: 64, z: -40, distance: 130, minutesAgo: 4, count: 3 }], fight: { margin: 1.33, fightMargin: 1.5, estimate: "species" } },
+    { mob: "hoglin", chance: 1, hostile: true, spawnData: true, biomes: [], elsewhere: ["the_nether"], explored: null, fight: { margin: null, fightMargin: 1.5, estimate: "species" } },
+    { mob: "cow", chance: 1, hostile: false, loaded: 0, lastSeen: { x: 210, y: 64, z: -40, distance: 130, minutesAgo: 4, count: 3 } },
   ];
   const data = { result: { drops: { items: [{ item: "beef", sources: [], mobs: sources }], blocks: [] } } };
   const client: ToolClient = { callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} };
@@ -222,7 +222,7 @@ test("mobSources preserves every source assessment and accepts older runtime rep
 });
 
 test("mobWhereabouts, nameFacts and nearestBiome send their own lists and read the replies (plan 2026-12-07-l4b-explore-search Task A)", async () => {
-  const sheep = { mob: "sheep", hostile: false, spawnsInDimension: true, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, lastSeen: null };
+  const sheep = { mob: "sheep", hostile: false, spawnsInDimension: true, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null };
   const plains = { name: "plains", block: false, item: false, mob: false, creature: false, biome: true, biomeDimension: "overworld", biomeCategory: "plains", closest: [] };
   const requests: Parameters<ToolClient["callTool"]>[0][] = [];
   const rows: (readonly (string | number | null)[])[] = [[24, 8]];
@@ -614,6 +614,12 @@ test("status copies bedItem", async () => {
   assert.equal((await McpBotRuntime.over(statusClient({ bedItem: "white_bed" })).status()).bedItem, "white_bed");
   assert.equal("bedItem" in await McpBotRuntime.over(statusClient({})).status(), false, "absent from an older runtime: the key is absent");
   assert.equal((await McpBotRuntime.over(statusClient({ bedItem: null })).status()).bedItem, null, "no recipe: null is kept, not dropped");
+});
+
+test("status copies sightings, and an older runtime's answer has none", async () => {
+  const places = [{ x: 210, y: 64, z: -40, distance: 130, minutesAgo: 4, count: 3 }];
+  assert.deepEqual((await McpBotRuntime.over(statusClient({ sightings: [{ species: "cow", places }] })).status()).sightings, [{ species: "cow", places }]);
+  assert.equal("sightings" in await McpBotRuntime.over(statusClient({})).status(), false, "absent from an older runtime: the key is absent");
 });
 
 test("status accepts last wake and world spawn respawn records", async () => {

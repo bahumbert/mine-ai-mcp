@@ -7,16 +7,14 @@ import { exploredChunksSql, nearestLandSql, ownContainersSql, seenAtSql, waterSh
 import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead } from "./runtime-query.ts";
 export type { KnowledgeRead } from "./runtime-query.ts";
 import type { CarriedStack } from "./carried-stack.ts";
-import type { CombatStanceView } from "./combat-stances.ts";
 import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
 import { readEventPage } from "./event-page.ts";
 import { isLostSession } from "./runtime-errors.ts";
-import type { LastDeath } from "./last-death.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
 export { readStartupFights } from "./event-page.ts";
-import { snapshotOf, type BotPolicy, type CarriedFood, type NearbyMob, type RawFoodRule, type ToolUpgradeSnapshot } from "./status-snapshot.ts";
 export type { CarriedFood, NearbyMob, RawFoodRule } from "./status-snapshot.ts";
-import { positionSchema, viewStatusSchema } from "./status-schema.ts";
+import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
+import { positionSchema } from "./status-schema.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 export type { MobSource } from "./gathering/mob-source.ts";
 import { blockDropsSchema, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
@@ -57,62 +55,7 @@ export interface NearbyPlayer {
 
 export type { CarriedStack };
 
-/** The slice of `view_status` the brain reasons about. */
-export interface BotSnapshot extends ToolUpgradeSnapshot {
-  readonly position: Position;
-  /** The dimension she is in, as `view_status` names it (`overworld` or `minecraft:overworld`, `the_nether`...). */
-  readonly dimension: string;
-  readonly health: number;
-  readonly food: number;
-  readonly saturation?: number;
-  readonly armourPoints?: number | null;
-  readonly armourToughness?: number | null;
-  readonly burn?: { readonly ticks: number; readonly hp: number } | null;
-  readonly armour?: {
-    readonly worn: readonly { readonly slot: string; readonly item: string | null }[];
-    readonly carried: readonly { readonly item: string; readonly count: number; readonly slot?: string }[];
-  };
-  readonly gearBetter?: readonly { readonly slot: "hand" | "off-hand" | "head" | "torso" | "legs" | "feet"; readonly item: string; readonly sourceSlot: number | null }[];
-  readonly gearCraftable?: readonly { readonly slot: "hand" | "off-hand" | "head" | "torso" | "legs" | "feet"; readonly item: string; readonly table: boolean }[];
-  readonly light?: { readonly sky: number | null; readonly block: number | null; readonly openSkyAbove: number | null };
-  readonly combat?: { readonly melee: string | null; readonly bow: string | null; readonly arrows: number; readonly shield: string | null; readonly exposure?: number; readonly rangedItems?: { readonly bow: string | null; readonly arrow: string | null } };
-  readonly respawn?: { readonly kind: "bed" | "world_spawn" | "last_wake"; readonly position: Position; readonly distance: number | null } | null; readonly bedItem?: string | null;
-  /** The server difficulty (`peaceful`...); `unknown` or unset when the runtime did not say. */
-  readonly difficulty?: string;
-  readonly inventory: readonly CarriedStack[];
-  /** Carried foods, most filling first; empty when it carries none. */
-  readonly foods: readonly CarriedFood[];
-  /** The raw-food rule in force; unset from an older runtime. */
-  readonly rawFood?: RawFoodRule;
-  /** Loaded mob species, nearest first. */
-  readonly mobs: readonly NearbyMob[];
-  readonly players: readonly NearbyPlayer[];
-  /** The survival policy's revision and the setting the brain manages; null when the runtime did not report it. */
-  readonly policy: BotPolicy | null;
-  /** The chosen combat stance, brain-enriched (never an MCP field): the brain sets it, MCP never invents its name. */
-  readonly combatStance?: CombatStanceView;
-  readonly coverExit?: { readonly at: Position; readonly plannedAt: string; readonly reached: boolean } | null;
-  /** The overworld's day or night (null elsewhere) and minutes until it changes; unset when the runtime did not say. */
-  readonly clock?: {
-    readonly phase: "day" | "night" | null;
-    readonly minutesUntilChange: number | null;
-    /** Game time of day in ticks (0-24000); unset when an older runtime does not send it. */
-    readonly timeOfDay?: number;
-    readonly sleeping?: boolean;
-  };
-  /** The vehicle she rides (a boat, a minecart...); null when on foot; unset when an older runtime does not send it. */
-  readonly vehicle?: { readonly name: string } | null;
-  /** Whether she stands on the ground, in water or in lava; unset when the runtime does not report both onGround and inWater. */
-  readonly footing?: { readonly onGround: boolean; readonly inWater: boolean; readonly inLava: boolean | null };
-  /** Her best carried tool and armour per class, worn or not (`view_status` tools; item null: none). */
-  readonly gear?: {
-    readonly tools: readonly { readonly class: string; readonly item: string | null }[];
-    readonly armour: readonly { readonly class: string; readonly item: string | null }[];
-  };
-  /** Null: never died; unset: an older runtime sends none. */
-  readonly lastDeath?: LastDeath | null;
-  readonly recentDeaths?: readonly LastDeath[];
-}
+export type { BotSnapshot } from "./runtime-status.ts";
 
 export interface PlayerMessage {
   readonly username: string;
@@ -563,7 +506,7 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async status(): Promise<BotSnapshot> {
-    return snapshotOf(viewStatusSchema.parse(await this.call("view_status", {}, "Look around before deciding.")));
+    return parseStatus(await this.call("view_status", {}, "Look around before deciding."));
   }
 
   async itemFamily(family: string): Promise<readonly string[]> {
