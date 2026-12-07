@@ -164,7 +164,7 @@ test("frontier lookup chooses the nearest matching biome, resolving ties and ign
   assert.equal(nearestExploredBiome(data, "the_end", ["mushroom_fields"], { x: 15, z: 8 }), null);
   const result = await readDrops(b, request, {}, data, 1.5);
   assert.deepEqual(result.drops.items[0]!.mobs.find((source) => source.mob === "mooshroom")!.explored, { biome: "mushroom_fields", x: 24, z: 8, distance: 9 });
-  assert.match(formatViewBlockDropsResult(result), /nearest explored mushroom_fields 9 blocks away at 24 8/u);
+  assert.match(formatViewBlockDropsResult(result), /nearest explored mushroom_fields at 24 8, 9 blocks away/u);
 });
 
 test("loaded counts use valid registry types, and combat text distinguishes priced, unknown and unpriced melee", async () => {
@@ -211,6 +211,10 @@ test("formatting names each whereabouts and margin form", async () => {
     items: [{ item: "beef", sources: [], mobs: [mob] }] } });
   const base = { ...source, loaded: 0, spawnData: true, biomes: [], elsewhere: [], explored: null, hostile: false };
   assert.match(format({ ...base, biomes: ["plains"] }), /\(none loaded; spawns in plains, none explored\)/u);
+  assert.match(format({ ...base, biomes: ["a_biome", "b_biome", "c_biome"] }), /spawns in a_biome, b_biome, c_biome, none explored\)/u);
+  assert.match(format({ ...base, biomes: ["a_biome", "b_biome", "c_biome", "d_biome"] }), /spawns in a_biome, b_biome, c_biome and 1 more, none explored\)/u);
+  assert.match(format({ ...base, biomes: ["a_biome", "b_biome", "c_biome", "d_biome", "e_biome"], explored: { biome: "plains", x: 12, z: -40, distance: 140 } }),
+    /\(nearest explored plains at 12 -40, 140 blocks away; none loaded; spawns in a_biome, b_biome, c_biome and 2 more\)/u);
   assert.match(format(base), /\(none loaded; no biome spawner lists it: it may spawn only in structures\)/u);
   assert.match(format({ ...base, spawnData: false }), /no spawn data for this version/u);
   for (const margin of [1.49, 1.5, 1.51]) {

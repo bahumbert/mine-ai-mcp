@@ -28,9 +28,9 @@ const WHOLE_DETAIL_STEPS = 2;
 
 /** What each level keeps of a list: its first entry is level 0 (`Infinity`: all). */
 const STEPS_SHOWN = [PROMPT_STEPS, 6, 3];
-const STEP_DETAIL_CHARS = 160;
+export const STEP_DETAIL_CHARS = 160;
 const FAILURES_NOT_REFUSED_SHOWN = [Infinity, 3, 1];
-const FAILURE_DETAIL_CHARS = [Infinity, 300, 160];
+export const FAILURE_DETAIL_CHARS = [Infinity, 300, 160];
 const PLAYERS_SHOWN = [Infinity, 8, 3];
 const AREAS_SHOWN = [10, 5, 2];
 const PAUSED_SHOWN = [Infinity, 2, 1];

@@ -55,10 +55,10 @@ export async function assessHuntFailure(context: Pick<GatherContext, "runtime" |
   const hunted = sources.find((source) => source.mob === mob);
   const places = hunted === undefined ? "" : describeHuntedPlaces(hunted);
   const others = describeSources(sources, mob);
-  return { ...failure, detail: `${failure.detail} (hunted ${mob} for ${item}; ${places === "" ? "" : `${mob}: ${places}; `}${others === "" ? "no other mob drops it" : `other sources: ${others}`})` };
+  return { ...failure, detail: `${failure.detail} (${places === "" ? "" : `${mob}: ${places}; `}hunted ${mob} for ${item}; ${others === "" ? "no other mob drops it" : `other sources: ${others}`})` };
 }
 
-/** The hunted mob's places while none is loaded: its spawn biomes or dimensions when listed (the kept sightings lead them), else its kept sightings alone. */
+/** The hunted mob's places while none is loaded: its spawn biomes or dimensions when listed (the nearest explored biome first, then the kept sightings), else its kept sightings alone. */
 function describeHuntedPlaces(source: MobSource): string {
   if ((source.loaded ?? 0) > 0) return "";
   const spawnsKnown = (source.biomes?.length ?? 0) > 0 || (source.elsewhere?.length ?? 0) > 0;
@@ -70,15 +70,24 @@ export function describeSources(sources: readonly MobSource[], except: string): 
   return sources.filter((source) => source.mob !== except).map((source) => `${source.mob}: ${describeWhereabouts(source)}${describeFight(source)}${source.hostile ? ", hostile" : ""}`).join("; ");
 }
 
-/** Where the bot can meet this source, distinguishing absent spawn data from absent spawners. */
+/** Spawn biomes named in full up to this count; more are counted, so a long list cannot push the decisive facts out of a prompt cut. Why 3: with the longest biome names, the nearest explored place and the list still end inside the 300-character failure cut (2026-12-07). Twin of view-block-drops.ts. */
+const SPAWN_BIOMES_NAMED = 3;
+
+/** The spawn biomes in order: the first three named, the rest counted. */
+function listBiomes(biomes: readonly string[]): string {
+  if (biomes.length <= SPAWN_BIOMES_NAMED) return biomes.join(", ");
+  return `${biomes.slice(0, SPAWN_BIOMES_NAMED).join(", ")} and ${biomes.length - SPAWN_BIOMES_NAMED} more`;
+}
+
+/** Where the bot can meet this source, distinguishing absent spawn data from absent spawners. The nearest explored biome leads. */
 export function describeWhereabouts(source: MobWhereabouts): string {
   if ((source.loaded ?? 0) > 0) return `${source.loaded} loaded`;
   const sighting = describeLastSeen(source);
   const prefix = sighting === "" ? "" : `${sighting}, `;
   if (source.biomes !== undefined && source.biomes.length > 0) {
     const explored = source.explored;
-    const nearest = explored == null ? "none explored" : `nearest explored ${explored.biome} ${explored.distance} blocks away at ${explored.x} ${explored.z}`;
-    return `${prefix}none loaded, spawns in ${source.biomes.join(", ")}, ${nearest}`;
+    const lead = explored == null ? "" : `nearest explored ${explored.biome} at ${explored.x} ${explored.z}, ${explored.distance} blocks away; `;
+    return `${lead}${prefix}none loaded, spawns in ${listBiomes(source.biomes)}${explored == null ? ", none explored" : ""}`;
   }
   if (source.elsewhere !== undefined && source.elsewhere.length > 0) return `${prefix}none loaded, spawns only in ${source.elsewhere.join(", ")}`;
   return `${prefix}${source.spawnData === true ? "none loaded, no biome spawner lists it: it may spawn only in structures" : "none loaded, no spawn data for this version"}`;

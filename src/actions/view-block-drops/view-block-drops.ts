@@ -137,22 +137,30 @@ function describeChance(chance: number): string {
 
 type MobEntry = ViewBlockDropsResult["drops"]["mobs"][number];
 
+/** Spawn biomes named in full up to this count; more are counted, so a long list cannot push the decisive facts out of a prompt cut. Why 3: with the longest biome names, the nearest explored place and the list still end inside the 300-character failure cut (2026-12-07). Twin of brain hunt-drops.ts. */
+const SPAWN_BIOMES_NAMED = 3;
+
+/** The spawn biomes in order: the first three named, the rest counted. */
+function listBiomes(biomes: readonly string[]): string {
+  if (biomes.length <= SPAWN_BIOMES_NAMED) return biomes.join(", ");
+  return `${biomes.slice(0, SPAWN_BIOMES_NAMED).join(", ")} and ${biomes.length - SPAWN_BIOMES_NAMED} more`;
+}
+
 /** Whether a mob source spawns naturally here: the spawn data gap, the biomes, the other dimensions, or none. */
 function describeSpawn(source: MobEntry): string {
   if (!source.spawnData) return "no spawn data for this version";
-  if (source.biomes.length > 0) {
-    const explored = source.explored;
-    return `spawns in ${source.biomes.join(", ")}, ${explored ? `nearest explored ${explored.biome} ${explored.distance} blocks away at ${explored.x} ${explored.z}` : "none explored"}`;
-  }
+  if (source.biomes.length > 0) return `spawns in ${listBiomes(source.biomes)}${source.explored ? "" : ", none explored"}`;
   return source.elsewhere.length > 0 ? `spawns only in ${source.elsewhere.join(", ")}`
     : "no biome spawner lists it: it may spawn only in structures";
 }
 
-/** Where a mob source can be found now: how many are loaded, else its kept sighting places, then its spawn. */
+/** Where a mob source can be found now: how many are loaded, else its nearest explored biome, its kept sighting places, then its spawn. */
 function describeWhere(source: MobEntry): string {
   if (source.loaded > 0) return ` (${source.loaded} loaded)`;
   const places = describePlaces(source.mob, source.sightings ?? []);
-  return ` (none loaded${places === "" ? "" : `; ${places}`}; ${describeSpawn(source)})`;
+  const explored = source.explored;
+  const nearest = source.biomes.length > 0 && explored ? `nearest explored ${explored.biome} at ${explored.x} ${explored.z}, ${explored.distance} blocks away; ` : "";
+  return ` (${nearest}none loaded${places === "" ? "" : `; ${places}`}; ${describeSpawn(source)})`;
 }
 
 /** Describe a species estimate, including hostile attacks without a melee price. */
