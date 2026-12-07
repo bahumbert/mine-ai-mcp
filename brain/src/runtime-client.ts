@@ -14,6 +14,7 @@ import { FightHistory, type FightRecord } from "./fight-record.ts";
 export { readStartupFights } from "./event-page.ts";
 export type { CarriedFood, NearbyMob, RawFoodRule } from "./status-snapshot.ts";
 import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
+import { blockKindSchema, type BlockKind } from "./runtime-blocks.ts";
 import { positionSchema } from "./status-schema.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 export type { MobSource } from "./gathering/mob-source.ts";
@@ -149,28 +150,7 @@ export interface SmeltingKnowledge {
   readonly fuels: Readonly<Record<string, number>>;
 }
 
-/** The tool class a block is mined with (game data), null when no tool helps. */
-export type ToolClass = "pickaxe" | "shovel" | "axe" | "hoe";
-
-/**
- * Game data for one block name: the tool class it is mined with, whether it is solid ground, and the tools without
- * which it drops nothing (cheapest tier first; null when a bare hand will do).
- */
-export interface BlockKind {
-  readonly tool: ToolClass | null;
-  readonly solid: boolean;
-  /** Whether the block fills its whole cell (dirt, planks), unlike stairs, slabs, panes or doors; from the runtime's geometry. */
-  readonly fullCube?: boolean;
-  readonly harvest: readonly string[] | null;
-  /** The game's block tags it belongs to (`logs`, `crops`...); a `blockKinds` lookup and a box read (`blocksIn`) report them. */
-  readonly tags?: readonly string[];
-  /** The registry's break hardness; null when the block cannot be dug. Optional: an older runtime omits it. */
-  readonly hardness?: number | null;
-  /** Whether the block holds a fluid in its default state (water, lava, a water plant, a waterlogged state). Optional: an older runtime omits it. */
-  readonly fluid?: boolean;
-  /** False for the fallback kind of a name the registry does not know (an unloaded cell). Only a box read (`blocksIn`) reports it. */
-  readonly known?: boolean;
-}
+export type { BlockKind, ToolClass } from "./runtime-blocks.ts";
 
 /** The name `view_blocks` gives a cell in a chunk that is not loaded (`src/actions/view-blocks/view-blocks.ts`). */
 const UNLOADED_CELL = "unloaded";
@@ -366,17 +346,6 @@ const smeltingRecipesSchema = z.object({
     }).optional(),
   }),
 });
-
-const blockKindSchema = z.object({
-  tool: z.enum(["pickaxe", "shovel", "axe", "hoe"]).nullable(),
-  solid: z.boolean(),
-  full_cube: z.boolean().optional(),
-  harvest: z.array(z.string()).nullable().default(null),
-  tags: z.array(z.string()).optional(),
-  hardness: z.number().nullable().optional(),
-  fluid: z.boolean().optional(),
-  known: z.boolean().optional(),
-}).transform(({ full_cube, ...kind }) => (full_cube === undefined ? kind : { ...kind, fullCube: full_cube }));
 
 const viewBoxSchema = z.object({
   result: z.object({

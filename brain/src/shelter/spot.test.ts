@@ -26,9 +26,9 @@ const KINDS: Record<string, BlockKind> = {
   sand: falling(0.5),
 };
 
-/** A full solid cube that falls when unsupported (sand). The `falls` field is T2's; typed here until BlockKind carries it. */
+/** A full solid cube that falls when unsupported (sand). */
 function falling(hardness: number): BlockKind {
-  return { ...solid(hardness), falls: true } as BlockKind & { readonly falls: boolean };
+  return { ...solid(hardness), falls: true };
 }
 
 const DIRECTIONS: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], [0, 1], [0, -1]];

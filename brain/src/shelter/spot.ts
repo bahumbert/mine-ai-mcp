@@ -215,9 +215,9 @@ function pocketCellsOf(x: number, feet: number, z: number, bed: BedDirection): P
   return [1, 2].flatMap((k) => [feet - DEPTH, feet - DEPTH + 1].map((y) => ({ x: x + k * bed.dx, y, z: z + k * bed.dz })));
 }
 
-/** Whether the block at a column-relative cell falls (`falls` is not in BlockKind yet: read through a cast). */
+/** Whether the block at a column-relative cell falls (absent from an older runtime: not falling). */
 const fallsAt = (column: Column, dx: number, y: number, dz: number) =>
-  (kindAt(column.area, column.x + dx, y, column.z + dz) as (BlockKind & { readonly falls?: boolean }) | undefined)?.falls === true;
+  kindAt(column.area, column.x + dx, y, column.z + dz)?.falls === true;
 
 /** A solid full cube that does not fall: a wall, a ceiling or a shaft wall the bed rules hold. */
 const fixedCube = (column: Column, dx: number, y: number, dz: number) =>

@@ -264,10 +264,12 @@ function boxClient(kinds: Record<string, unknown>): ToolClient {
 test("box kinds preserve new runtime facts and the exact shape of older replies", async () => {
   for (const { kinds, expected } of [
     { kinds: {
-      dirt: { tool: "shovel", solid: true, full_cube: true, harvest: null, hardness: 0.5, fluid: false, tags: ["mineable/shovel"], known: true },
+      dirt: { tool: "shovel", solid: true, full_cube: true, harvest: null, hardness: 0.5, fluid: false, falls: false, tags: ["mineable/shovel"], known: true },
+      sand: { tool: "shovel", solid: true, full_cube: true, harvest: null, hardness: 0.5, fluid: false, falls: true, known: true },
       water: { tool: null, solid: false, full_cube: false, harvest: null, hardness: null, fluid: true, tags: [], known: true },
     }, expected: {
-      dirt: { tool: "shovel", solid: true, fullCube: true, harvest: null, hardness: 0.5, fluid: false, tags: ["mineable/shovel"], known: true },
+      dirt: { tool: "shovel", solid: true, fullCube: true, harvest: null, hardness: 0.5, fluid: false, falls: false, tags: ["mineable/shovel"], known: true },
+      sand: { tool: "shovel", solid: true, fullCube: true, harvest: null, hardness: 0.5, fluid: false, falls: true, known: true },
       water: { tool: null, solid: false, fullCube: false, harvest: null, hardness: null, fluid: true, tags: [], known: true },
     } },
     { kinds: { dirt: { tool: "shovel", solid: true, full_cube: true, harvest: null } },

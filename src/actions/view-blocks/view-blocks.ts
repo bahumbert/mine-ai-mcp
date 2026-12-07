@@ -109,13 +109,15 @@ export function kindOf(bot: Pick<Bot, "registry">, name: string): BlockKind | nu
   if (block === undefined) return null;
   const harvest = harvestToolsOf(bot, name);
   const defaultState = prismarineBlock(bot.registry).fromStateId(block.defaultState, 0);
-  const fullCube = observeMineflayerBlock(defaultState).geometry.fullCube;
+  const observed = observeMineflayerBlock(defaultState);
+  const fullCube = observed.geometry.fullCube;
   // Per name, on the default state: a waterlogged stair or slab placed in the world is a per-cell fact (`cellsAt`), not this one.
   const fluid = isLiquid(defaultState) || holdsWater(name, (defaultState.getProperties?.() ?? {}) as Record<string, unknown>);
   return {
     tool: toolClassOf(bot, name),
     solid: block.boundingBox === "block",
     full_cube: fullCube,
+    falls: observed.traits.falling,
     harvest: harvest.length > 0 ? harvest : null,
     hardness: digHardness(block),
     fluid,
@@ -130,7 +132,7 @@ function digHardness(block: { readonly diggable?: boolean; readonly hardness?: n
 }
 
 /** The kind given to a cell name the registry does not know (an unloaded cell): nothing is known, so nothing is claimed. */
-const UNKNOWN_BOX_KIND: BoxBlockKind = { tool: null, solid: false, full_cube: false, harvest: null, hardness: null, fluid: false, tags: [], known: false };
+const UNKNOWN_BOX_KIND: BoxBlockKind = { tool: null, solid: false, full_cube: false, falls: false, harvest: null, hardness: null, fluid: false, tags: [], known: false };
 
 function box(bot: Bot, request: NonNullable<ViewBlocksRequest["box"]>): NonNullable<ViewBlocksReport["box"]> {
   const layers: NonNullable<ViewBlocksReport["box"]>["layers"] = [];
