@@ -6,7 +6,7 @@ import type { Position3 } from "../../utils/index.js";
 import { hasInventorySpaceFor } from "../../world/inventory-capacity.js";
 import { carriedCount } from "../../world/inventory-count.js";
 import { findNewItemEntity, pickupObservedItem, snapshotEntityIds } from "../../world/item-pickup.js";
-import { anyRegionAt, describeProtectedRegion } from "../../world/protected-regions.js";
+import { describeSafeZone, safeZoneAt } from "../../world/safe-zone.js";
 import { MS_PER_ON_TIME_TICK, SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForWorldAge } from "../../world/world-age.js";
 import type { WorldBlock } from "../../world/index.js";
 import type { ActionContext } from "../action.js";
@@ -105,8 +105,8 @@ function otherSleeperAt(bot: Bot, head: Vec3): string | null {
 export function judgeTakeBack(bot: Bot, bed: OwnBed): BedTakeBack | "take" {
   const position = plainCell(bed.head);
   if (!stillStands(bot, bed)) return { outcome: "gone", position };
-  const region = anyRegionAt(bot, bed.head) ?? anyRegionAt(bot, bed.foot);
-  if (region) return { outcome: "kept_region", position, region: describeProtectedRegion(region) };
+  const zone = safeZoneAt(bot, bed.head) ?? safeZoneAt(bot, bed.foot);
+  if (zone) return { outcome: "kept_region", position, region: describeSafeZone(zone) };
   const sleeper = otherSleeperAt(bot, bed.head);
   if (sleeper !== null) return { outcome: "kept_occupied", position, detail: sleeper };
   if (!hasInventorySpaceFor(bot.inventory, new Set([bed.name]))) return { outcome: "kept_no_room", position };
