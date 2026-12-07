@@ -236,6 +236,16 @@ function formatCaveTransition(event: Extract<BotEvent, { type: "cave_entered" | 
   ].join("\n");
 }
 
+/** Render a recovery visit at a death's site: bookkeeping, a header and three fields, never news. */
+function formatDeathPileChecked(event: Extract<BotEvent, { type: "death_pile_checked" }>): string {
+  return [
+    `### Event ${event.eventId}: death site checked`,
+    `- Observed: ${event.observedAt}`,
+    `- Death observed at: ${event.payload.deathObservedAt}`,
+    `- Outcome: ${event.payload.outcome}`,
+  ].join("\n");
+}
+
 /** Render a recorded player message without interpreting its contents. */
 function formatPlayerMessage(event: Extract<BotEvent, { type: "player_message" }>): string {
   return [
@@ -296,6 +306,7 @@ Constraint: ${event.payload.constraint ?? "none"}`;
       return formatPlayerMessage(event);
     case "player_death":
       return formatPlayerDeath(event.eventId, event.observedAt, event.payload);
+    case "death_pile_checked": return formatDeathPileChecked(event);
     case "cave_entered":
     case "cave_left":
       return formatCaveTransition(event);

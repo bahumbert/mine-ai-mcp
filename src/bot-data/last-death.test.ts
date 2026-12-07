@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { temporaryBotData } from "../test-support/bot-data.js";
 import { recordEvent } from "./event-log.js";
-import { readRecentDeaths } from "./last-death.js";
+import { readDeathStatus, readRecentDeaths } from "./last-death.js";
 
 test("recent deaths skip malformed rows and return the newest eight for this bot", (t) => {
   const data = temporaryBotData({ botId: "A", closeAfter: t });
@@ -12,4 +12,23 @@ test("recent deaths skip malformed rows and return the newest eight for this bot
   });
   data.transaction((db) => db.prepare("INSERT INTO events (bot_id, event_type, observed_at, summary, payload_json) VALUES (?, ?, ?, ?, ?)").run("A", "player_death", "bad", "bad", "{}"));
   assert.deepEqual(readRecentDeaths(data, "A").map((death) => death.position.x), [9, 8, 7, 6, 5, 4, 3, 2]);
+});
+
+test("a death's pile is marked checked by its own visit event, on the last death and its history entry", (t) => {
+  const data = temporaryBotData({ botId: "A", closeAfter: t });
+  recordEvent(data, "A", { type: "player_death", observedAt: "t-earlier", summary: "died", payload: {
+    dimension: "overworld", position: { x: 1, y: 64, z: 0 }, cause: null } });
+  recordEvent(data, "A", { type: "player_death", observedAt: "t-last", summary: "died", payload: {
+    dimension: "overworld", position: { x: 2, y: 64, z: 0 }, cause: null } });
+  recordEvent(data, "A", { type: "death_pile_checked", observedAt: "t-visit", summary: "looked", payload: {
+    deathObservedAt: "t-last", outcome: "empty" } });
+  recordEvent(data, "B", { type: "death_pile_checked", observedAt: "other", summary: "looked", payload: {
+    deathObservedAt: "t-earlier", outcome: "empty" } });
+  data.transaction((db) => db.prepare("INSERT INTO events (bot_id, event_type, observed_at, summary, payload_json) VALUES (?, ?, ?, ?, ?)")
+    .run("A", "death_pile_checked", "bad", "bad", '{"deathObservedAt":1}'));
+  const { lastDeath, recentDeaths } = readDeathStatus(data, "A", null);
+  assert.equal(lastDeath?.observedAt, "t-last");
+  assert.equal(lastDeath?.pileChecked, true);
+  assert.equal(recentDeaths[0]?.pileChecked, true);
+  assert.equal("pileChecked" in recentDeaths[1]!, false);
 });

@@ -64,6 +64,19 @@ test("status exposes recent death ages and preserves unknown old records", (t) =
   assert.equal(observeLiveSituation(noTime, data, idleActivity).recentDeaths?.[0]?.worldTicksAgo, null);
 });
 
+test("status death records carry pileChecked once a visit checked the pile", (t) => {
+  const { bot } = createFakeBot();
+  const data = temporaryBotData({ botId: bot.username, closeAfter: t });
+  recordEvent(data, bot.username, { type: "player_death", observedAt: "died", summary: "died", payload: {
+    dimension: "overworld", position: { x: 1, y: 64, z: 0 }, cause: null, worldAge: 24_000 } });
+  recordEvent(data, bot.username, { type: "death_pile_checked", observedAt: "visit", summary: "looked", payload: {
+    deathObservedAt: "died", outcome: "empty" } });
+  const situation = observeLiveSituation(bot, data, idleActivity);
+  const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation });
+  assert.equal(parsed.situation.lastDeath?.pileChecked, true);
+  assert.equal(parsed.situation.recentDeaths?.[0]?.pileChecked, true);
+});
+
 test("status action forwards changing source evidence without inventory changes", async (t) => {
   const { bot } = createFakeBot({ carried: { wooden_pickaxe: 1, stick: 2 } });
   let stone = "cobblestone";

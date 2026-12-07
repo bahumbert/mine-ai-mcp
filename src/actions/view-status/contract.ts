@@ -159,11 +159,13 @@ export const liveSituationSchema = z.strictObject({
     cause: z.string().nullable(),
     worldTicksAgo: z.number().int().nonnegative().nullable().optional(),
     carried: z.array(z.strictObject({ item: z.string(), count: z.number().int().positive() })).optional(),
+    pileChecked: z.boolean().optional(),
   }).nullable(),
   recentDeaths: z.array(z.strictObject({
     dimension: z.string(), position: positionSchema, observedAt: z.string(), cause: z.string().nullable(),
     worldTicksAgo: z.number().int().nonnegative().nullable(),
     carried: z.array(z.strictObject({ item: z.string(), count: z.number().int().positive() })).optional(),
+    pileChecked: z.boolean().optional(),
   })).optional(),
   vitals: z.strictObject({
     health: z.number(),

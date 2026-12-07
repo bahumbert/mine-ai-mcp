@@ -109,6 +109,22 @@ const playerDeathEventInputSchema = z.strictObject({
   payload: playerDeathPayloadSchema,
 });
 
+/**
+ * A recovery visit at a death's site (`death-loss.ts`, spec D2): `empty` when the loaded site held nothing, `collected`
+ * when every observed item was picked up. Bookkeeping: `readNotificationSummary` never counts it as news.
+ */
+export const deathPileCheckedPayloadSchema = z.strictObject({
+  deathObservedAt: z.string().min(1),
+  outcome: z.enum(["empty", "collected"]),
+});
+
+const deathPileCheckedEventInputSchema = z.strictObject({
+  type: z.literal("death_pile_checked"),
+  observedAt: z.string().min(1),
+  summary: z.string().min(1),
+  payload: deathPileCheckedPayloadSchema,
+});
+
 const caveTransitionEventInputSchema = z.strictObject({
   type: z.enum(["cave_entered", "cave_left"]),
   observedAt: z.string().min(1),
@@ -302,6 +318,7 @@ export const botEventInputSchema = z.discriminatedUnion("type", [
   strongholdLocatedEventInputSchema,
   playerMessageEventInputSchema,
   playerDeathEventInputSchema,
+  deathPileCheckedEventInputSchema,
   caveTransitionEventInputSchema,
   playerDimensionChangeEventInputSchema,
 ]);
@@ -366,6 +383,7 @@ export const botEventSchema = z.discriminatedUnion("type", [
   fireReflexEventInputSchema.extend({ eventId: z.number().int().positive(), botId: z.string().min(1) }),
   playerMessageEventSchema,
   playerDeathEventSchema,
+  deathPileCheckedEventInputSchema.extend({ eventId: z.number().int().positive(), botId: z.string().min(1) }),
   caveTransitionEventInputSchema.extend({ eventId: z.number().int().positive(), botId: z.string().min(1) }),
   playerDimensionChangeEventSchema,
   hostileEncounterEventSchema,
@@ -430,6 +448,7 @@ export function readNotificationSummary(data: SqlBotData, botId: string): Notifi
            event_type <> 'player_message'
            OR json_extract(payload_json, '$.direction') = 'incoming'
          )
+         AND event_type <> 'death_pile_checked'
      )
      SELECT event_id, event_type, summary, count(*) OVER () AS unread_count
      FROM unread

@@ -1,5 +1,5 @@
 import type {SqlBotData} from './sql-bot-data.js';
-import { playerDeathPayloadSchema } from './event-log.js';
+import { deathPileCheckedPayloadSchema, playerDeathPayloadSchema } from './event-log.js';
 import type { z } from 'zod';
 
 export type RecentDeath = z.infer<typeof playerDeathPayloadSchema> & { readonly observedAt: string };
@@ -33,14 +33,37 @@ export function deathStatus(death: RecentDeath, now: number | null | undefined) 
 export function readDeathStatus(data: SqlBotData, botId: string, now: number | null | undefined) {
   const last = readLastDeath(data, botId);
   const events = readRecentDeaths(data, botId);
-  const recentDeaths = events.map((death) => deathStatus(death, now));
+  const checkedDeaths = readCheckedDeathTimes(data, botId);
+  const recentDeaths = events.map((death) => withPileChecked(deathStatus(death, now), checkedDeaths));
   const newest = events[0];
   const matches = last && newest && last.observedAt === newest.observedAt && last.dimension === newest.dimension
     && last.cause === newest.cause && last.position.x === newest.position.x && last.position.y === newest.position.y
     && last.position.z === newest.position.z;
   const projected = matches ? recentDeaths[0] : undefined;
-  const lastDeath = projected ?? (last ? deathStatus(last, now) : null);
+  const lastRecord = projected ?? (last ? deathStatus(last, now) : null);
+  const lastDeath = lastRecord ? withPileChecked(lastRecord, checkedDeaths) : null;
   return { lastDeath, recentDeaths };
+}
+
+/** The `observedAt` of each death whose site a recovery visit checked (`death_pile_checked`, spec D2). */
+function readCheckedDeathTimes(data: SqlBotData, botId: string): ReadonlySet<string> {
+  const checked = new Set<string>();
+  const rows = data.read("SELECT payload_json FROM events WHERE bot_id = ? AND event_type = ?", botId, "death_pile_checked");
+  for (const row of rows) {
+    try {
+      const parsed = deathPileCheckedPayloadSchema.safeParse(JSON.parse(String(row.payload_json)));
+      if (parsed.success) checked.add(parsed.data.deathObservedAt);
+    } catch { /* A corrupt historical row must not hide the other visits. */ }
+  }
+  return checked;
+}
+
+/** Mark a death `pileChecked` only when a visit checked it; an unchecked death omits the field. */
+function withPileChecked<T extends { readonly observedAt: string }>(
+  death: T,
+  checkedDeaths: ReadonlySet<string>,
+): T & { readonly pileChecked?: true } {
+  return checkedDeaths.has(death.observedAt) ? { ...death, pileChecked: true as const } : death;
 }
 
 export interface LastDeath {

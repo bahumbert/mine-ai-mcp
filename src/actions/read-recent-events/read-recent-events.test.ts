@@ -341,3 +341,20 @@ test("a status recorded before dig_straight_down existed reads back with its def
   assert.equal(read.status.policy.effective.navigation.dig_straight_down, false, "a recorded value is kept");
   assert.deepEqual(withNavigationDefaults({ kind: "message" }), { kind: "message" });
 });
+
+test("a recovery visit is never unread news, whatever its outcome", (t) => {
+  const data = temporaryBotData({ botId: "A", closeAfter: t });
+  for (const outcome of ["empty", "collected"] as const) {
+    recordEvent(data, "A", { type: "death_pile_checked", observedAt: "v", summary: "looked",
+      payload: { deathObservedAt: "died", outcome } });
+  }
+  assert.equal(readNotificationSummary(data, "A").unreadCount, 0);
+});
+
+test("a recovery visit reads back and renders what the site held", (t) => {
+  const data = temporaryBotData({ botId: "A", closeAfter: t });
+  recordEvent(data, "A", { type: "death_pile_checked", observedAt: "v", summary: "looked",
+    payload: { deathObservedAt: "died", outcome: "collected" } });
+  const text = formatReadRecentEventsResult(readRecentBotEvents(data, "A", { limit: 10 }));
+  assert.match(text, /death site checked[\s\S]*Outcome: collected/);
+});
