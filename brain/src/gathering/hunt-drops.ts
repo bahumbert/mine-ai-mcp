@@ -53,18 +53,25 @@ export async function assessHuntFailure(context: Pick<GatherContext, "runtime" |
   if (assessment === null) return failure;
   const sources = assessment[item] ?? [];
   const hunted = sources.find((source) => source.mob === mob);
-  const sighting = hunted === undefined ? "" : describeLastSeen(hunted);
+  const places = hunted === undefined ? "" : describeHuntedPlaces(hunted);
   const others = describeSources(sources, mob);
-  return { ...failure, detail: `${failure.detail} (hunted ${mob} for ${item}; ${sighting === "" ? "" : `${mob}: ${sighting}; `}${others === "" ? "no other mob drops it" : `other sources: ${others}`})` };
+  return { ...failure, detail: `${failure.detail} (hunted ${mob} for ${item}; ${places === "" ? "" : `${mob}: ${places}; `}${others === "" ? "no other mob drops it" : `other sources: ${others}`})` };
+}
+
+/** The hunted mob's places while none is loaded: its spawn biomes or dimensions when listed (the kept sightings lead them), else its kept sightings alone. */
+function describeHuntedPlaces(source: MobSource): string {
+  if ((source.loaded ?? 0) > 0) return "";
+  const spawnsKnown = (source.biomes?.length ?? 0) > 0 || (source.elsewhere?.length ?? 0) > 0;
+  return spawnsKnown ? describeWhereabouts(source) : describeLastSeen(source);
 }
 
 /** Each alternative in the runtime's order, with its current whereabouts and species margin. */
 export function describeSources(sources: readonly MobSource[], except: string): string {
-  return sources.filter((source) => source.mob !== except).map((source) => `${source.mob}: ${describeWhere(source)}${describeFight(source)}${source.hostile ? ", hostile" : ""}`).join("; ");
+  return sources.filter((source) => source.mob !== except).map((source) => `${source.mob}: ${describeWhereabouts(source)}${describeFight(source)}${source.hostile ? ", hostile" : ""}`).join("; ");
 }
 
 /** Where the bot can meet this source, distinguishing absent spawn data from absent spawners. */
-function describeWhere(source: MobSource): string {
+export function describeWhereabouts(source: MobWhereabouts): string {
   if ((source.loaded ?? 0) > 0) return `${source.loaded} loaded`;
   const sighting = describeLastSeen(source);
   const prefix = sighting === "" ? "" : `${sighting}, `;
@@ -78,7 +85,7 @@ function describeWhere(source: MobSource): string {
 }
 
 /** The kept places are useful only while this species is absent from the loaded world; worded as the runtime words them. */
-export function describeLastSeen(source: MobWhereabouts | MobSource): string {
+export function describeLastSeen(source: MobWhereabouts): string {
   return (source.loaded ?? 0) > 0 ? "" : describeSightings(source.mob, source.sightings ?? []);
 }
 

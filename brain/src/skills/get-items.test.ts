@@ -1699,7 +1699,9 @@ test("a failed hunt names other sources and their whereabouts and margins withou
     runtime.failNext.collect_mob_drop = { error, effect: () => { if (after !== undefined) runtime.mobDrops = { [item]: after }; } };
     const result = await runStep({ skill: "get_items", items: [{ item, count: 1 }] }, contextFor(runtime));
     assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), [mob]);
-    assert.deepEqual(result, { status: "failed", detail: `${error} (hunted ${mob} for ${item}; other sources: ${expected})` });
+    // The re-read after an `after` fixture no longer lists the hunted mob, so it has no clause of its own.
+    const hunted = after === undefined ? `${mob}: none loaded, spawns in plains, none explored; ` : "";
+    assert.deepEqual(result, { status: "failed", detail: `${error} (hunted ${mob} for ${item}; ${hunted}other sources: ${expected})` });
   }
 });
 
