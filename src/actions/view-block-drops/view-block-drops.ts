@@ -6,7 +6,7 @@ import { biomeDimension, hasSpawnData, spawnBiomesIn, spawnDimensionsOf, spawnsI
 import { assessSpecies } from "../../survival/control/combat/observation.js";
 import { isHostileSpecies } from "../../survival/perception/combat/threats.js";
 import { rankedMobSources, unknownItemAnswer, type RankedMobSource } from "../../world/mob-drops.js";
-import { mobSightingsOf } from "../../world/mob-sightings.js";
+import { describePlaces, loadedMobCount, mobSightingsOf } from "../../world/mob-sightings.js";
 import { similarNames } from "../../world/similar-names.js";
 import { speciesFight } from "../hunt-mob/margin-gate.js";
 import { type ActionContext } from "../action.js";
@@ -37,7 +37,7 @@ function assessMobSource(bot: Bot, data: SqlBotData, fightMargin: number, source
   const elsewhere = spawnDimensionsOf(source.mob, bot.version).filter((name) => name !== dimension?.replace(/^minecraft:/u, ""));
   const fight = speciesFight(assessSpecies(bot, source.mob), fightMargin);
   return { ...source, hostile: isHostileSpecies(bot, source.mob), spawnData: hasSpawnData(bot.version),
-    ...(source.loaded === 0 && mobSightingsOf(bot) ? { lastSeen: mobSightingsOf(bot)!.lastSeen(source.mob, bot.time.age) } : {}),
+    ...(source.loaded === 0 && mobSightingsOf(bot) ? { sightings: [...mobSightingsOf(bot)!.places(source.mob, bot.time.age)] } : {}),
     biomes: [...biomes], elsewhere, explored: nearestExploredBiome(data, dimension, biomes, bot.entity.position),
     ...(fight === undefined ? {} : { fight }) };
 }
@@ -97,10 +97,7 @@ export async function viewBlockDrops(
     ...request.items.filter((item) => bot.registry.itemsByName[item] === undefined),
     ...request.blocks.filter((block) => bot.registry.blocksByName[block] === undefined),
   ];
-  const loaded = (mob: string) => {
-    const id = bot.registry.entitiesByName[mob]?.id;
-    return id === undefined ? 0 : Object.values(bot.entities).filter((entity) => entity.entityType === id && entity.isValid).length;
-  };
+  const loaded = (mob: string) => loadedMobCount(bot, mob);
   const dimension = bot.game.dimension;
   const whereabouts = (mob: string): MobWhereabouts => ({ mob, spawnsInDimension: spawnsIn(mob, dimension, bot.version), loaded: loaded(mob) });
   const registryNames = nameUniverse(bot);
@@ -140,16 +137,22 @@ function describeChance(chance: number): string {
 
 type MobEntry = ViewBlockDropsResult["drops"]["mobs"][number];
 
-/** Where a mob source can be found now: how many are loaded, else whether it spawns in the bot's dimension. */
-function describeWhere(source: MobEntry): string {
-  if (source.loaded > 0) return ` (${source.loaded} loaded)`;
-  if (!source.spawnData) return " (none loaded; no spawn data for this version)";
+/** Whether a mob source spawns naturally here: the spawn data gap, the biomes, the other dimensions, or none. */
+function describeSpawn(source: MobEntry): string {
+  if (!source.spawnData) return "no spawn data for this version";
   if (source.biomes.length > 0) {
     const explored = source.explored;
-    return ` (none loaded; spawns in ${source.biomes.join(", ")}, ${explored ? `nearest explored ${explored.biome} ${explored.distance} blocks away at ${explored.x} ${explored.z}` : "none explored"})`;
+    return `spawns in ${source.biomes.join(", ")}, ${explored ? `nearest explored ${explored.biome} ${explored.distance} blocks away at ${explored.x} ${explored.z}` : "none explored"}`;
   }
-  return source.elsewhere.length > 0 ? ` (none loaded; spawns only in ${source.elsewhere.join(", ")})`
-    : " (none loaded; no biome spawner lists it)";
+  return source.elsewhere.length > 0 ? `spawns only in ${source.elsewhere.join(", ")}`
+    : "no biome spawner lists it: it may spawn only in structures";
+}
+
+/** Where a mob source can be found now: how many are loaded, else its kept sighting places, then its spawn. */
+function describeWhere(source: MobEntry): string {
+  if (source.loaded > 0) return ` (${source.loaded} loaded)`;
+  const places = describePlaces(source.mob, source.sightings ?? []);
+  return ` (none loaded${places === "" ? "" : `; ${places}`}; ${describeSpawn(source)})`;
 }
 
 /** Describe a species estimate, including hostile attacks without a melee price. */

@@ -14,6 +14,7 @@ import { createFakeBot, type FakeBotOptions } from "../../test-support/fake-bot/
 import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
 import { recordEvent } from "../../bot-data/event-log.js";
+import { createMobSightings } from "../../world/mob-sightings.js";
 
 test("status exposes recent death ages and preserves unknown old records", (t) => {
   const { bot } = createFakeBot();
@@ -111,6 +112,35 @@ test("status rereads a changed roof and feet without waiting for cave history", 
   world.setCell(new Vec3(1, 70, 0), "stone");
   bot.entity.position.set(1.8, 64.9, 0.2);
   assert.equal((await action.execute({}, {})).situation.inCave, true);
+});
+
+test("sightings lists the mob species with places and none loaded, never a dropped item, arrow or player", (t) => {
+  const h = createFakeBot();
+  const sightings = createMobSightings(h.bot);
+  const registry = h.bot.registry.entitiesByName;
+  const gone = (name: string, x: number) => {
+    const item = name === "item" ? { name: "dirt", count: 1 } : undefined;
+    const entity = h.entities.spawn({ name, entityType: registry[name]!.id, position: new Vec3(x, 64, 0), item });
+    h.entities.remove(entity.id);
+  };
+  gone("cow", 100.5);
+  gone("sheep", 105.5);
+  gone("pig", 110.5);
+  h.entities.spawn({ name: "pig", entityType: registry.pig!.id, position: new Vec3(120.5, 64, 0) });
+  gone("item", 40.5);
+  gone("arrow", 60.5);
+  gone("player", 80.5);
+  try {
+    const situation = observeLiveSituation(h.bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+    assert.deepEqual(situation.sightings, [
+      { species: "cow", places: [{ x: 100, y: 64, z: 0, distance: 100, minutesAgo: 0, count: 1 }] },
+      { species: "sheep", places: [{ x: 105, y: 64, z: 0, distance: 105, minutesAgo: 0, count: 1 }] },
+    ]);
+    assert.match(formatViewStatusResult({ status: "succeeded", situation }), /^- Out of sight: a cow went out of sight 0 minutes ago at 100 0, 100 blocks from you; a sheep went out of sight 0 minutes ago at 105 0, 105 blocks from you$/mu);
+    const empty = observeLiveSituation(createFakeBot().bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+    assert.equal("sightings" in empty, false);
+    assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation: empty }), /Out of sight/u);
+  } finally { sightings.dispose(); }
 });
 
 test("status names unknown melee cost instead of pricing a hoglin harmless", (t) => {

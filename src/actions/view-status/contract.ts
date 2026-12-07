@@ -3,6 +3,7 @@ import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { actionResultSchema, type ActionOutput } from "../action.js";
 import { toolSnapshotSchema } from "../../world/tool-tiers.js";
+import { sightingPlaceSchema } from "../../world/mob-sightings.js";
 
 export const VIEW_STATUS = "view_status" as const;
 
@@ -218,6 +219,10 @@ export const liveSituationSchema = z.strictObject({
     .strictObject({ kind: z.enum(["bed", "last_wake", "world_spawn"]), position: positionSchema, distance: z.number().nonnegative().nullable() })
     .nullable()
     .describe("A bed slept in this session, else where it last woke after a death, else the world spawn; distance null in another dimension."),
+  sightings: z
+    .array(z.strictObject({ species: z.string(), places: z.array(sightingPlaceSchema) }))
+    .optional()
+    .describe("Mob species with kept places where one went out of the client's sight, and none of that species loaded now; newest place first; absent when there are none."),
   mobility: z
     .strictObject({
       maximumDrop: z

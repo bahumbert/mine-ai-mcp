@@ -40,22 +40,27 @@ test("an unloaded source says where it was last seen alive", async () => {
   try {
     for (const id of [2, 3, 4]) h.entities.remove(id);
     await h.clock.advance(240_000);
+    const nearer = h.entities.spawn({ name: "cow", entityType: cowType, position: new Vec3(150, 64, -40) });
+    h.entities.remove(nearer.id);
     const result = await viewBlockDrops(h.bot, parseViewBlockDropsRequest({ items: ["beef"] }), {});
     const cow = result.drops.items[0]!.mobs.find((source) => source.mob === "cow")!;
     assert.equal(cow.loaded, 0);
-    assert.deepEqual(cow.lastSeen, { x: 210, y: 64, z: -40, distance: 130, minutesAgo: 4, count: 3 });
+    assert.deepEqual(cow.sightings, [
+      { x: 150, y: 64, z: -40, distance: 70, minutesAgo: 0, count: 1 },
+      { x: 210, y: 64, z: -40, distance: 130, minutesAgo: 4, count: 3 },
+    ]);
     h.entities.spawn({ name: "cow", entityType: cowType, position: new Vec3(81, 64, -40) });
     const loaded = await viewBlockDrops(h.bot, parseViewBlockDropsRequest({ items: ["beef"] }), {});
     const again = loaded.drops.items[0]!.mobs.find((source) => source.mob === "cow")!;
     assert.equal(again.loaded, 1);
-    assert.equal(again.lastSeen, undefined);
+    assert.equal(again.sightings, undefined);
   } finally { await runtime.close(); }
   assert.equal(added("entityGone"), 0);
   assert.equal(added("entityDead"), 0);
   assert.equal(mobSightingsOf(h.bot), undefined);
   await runtime.close();
   const reopened = await createMinecraftRuntime(h.bot, options);
-  try { assert.equal(mobSightingsOf(h.bot)?.lastSeen("cow", h.bot.time.age), null); } finally { await reopened.close(); }
+  try { assert.deepEqual(mobSightingsOf(h.bot)?.places("cow", h.bot.time.age), []); } finally { await reopened.close(); }
 });
 
 test("items list the blocks an ordinary break gathers them from; blocks list everything they drop", async () => {
@@ -188,6 +193,17 @@ test("loaded counts use valid registry types, and combat text distinguishes pric
   assert.match(text, /creeper \(hostile\).*melee margin not priced/u);
 });
 
+test("a kept sighting place is worded before the spawn text, and only while none is loaded", async () => {
+  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ items: ["beef"] }), {});
+  const source = result.drops.items[0]!.mobs[0]!;
+  const format = (mob: typeof source) => formatViewBlockDropsResult({ ...result, drops: { ...result.drops,
+    items: [{ item: "beef", sources: [], mobs: [mob] }] } });
+  const place = { x: 1158, y: 64, z: -2335, distance: 128, minutesAgo: 3, count: 1 };
+  const base = { ...source, mob: "sheep", chance: 1, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, hostile: false, sightings: [place] };
+  assert.match(format(base), /hunted from sheep \(none loaded; a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; spawns in plains, none explored\)/u);
+  assert.match(format({ ...base, loaded: 2 }), /hunted from sheep \(2 loaded\)/u);
+});
+
 test("formatting names each whereabouts and margin form", async () => {
   const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ items: ["beef"] }), {});
   const source = result.drops.items[0]!.mobs[0]!;
@@ -195,7 +211,7 @@ test("formatting names each whereabouts and margin form", async () => {
     items: [{ item: "beef", sources: [], mobs: [mob] }] } });
   const base = { ...source, loaded: 0, spawnData: true, biomes: [], elsewhere: [], explored: null, hostile: false };
   assert.match(format({ ...base, biomes: ["plains"] }), /\(none loaded; spawns in plains, none explored\)/u);
-  assert.match(format(base), /\(none loaded; no biome spawner lists it\)/u);
+  assert.match(format(base), /\(none loaded; no biome spawner lists it: it may spawn only in structures\)/u);
   assert.match(format({ ...base, spawnData: false }), /no spawn data for this version/u);
   for (const margin of [1.49, 1.5, 1.51]) {
     assert.ok(format({ ...base, fight: { margin, fightMargin: 1.5, estimate: "species" } }).includes(`margin ${margin.toFixed(2)} (fight_margin 1.5)`));
@@ -303,7 +319,7 @@ test("the text gives a mob line its colon, a name its kinds, biome or closest na
   const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ mobs: ["sheep", "experience_orb"], names: ["sheep", "plains", "village", "water_source"] }), {});
   const lines = formatViewBlockDropsResult(result).split("\n");
   assert.ok(lines.some((line) => /^- sheep: \(none loaded; spawns in .+, none explored\)$/u.test(line)), "a mob line with its colon");
-  assert.ok(lines.includes("- experience_orb: (none loaded; no biome spawner lists it)"));
+  assert.ok(lines.includes("- experience_orb: (none loaded; no biome spawner lists it: it may spawn only in structures)"));
   assert.ok(lines.includes("- sheep: mob, creature"), "a name's kinds");
   assert.ok(lines.some((line) => /^- plains: biome \(overworld, .+\)$/u.test(line)), "a biome with its dimension and category");
   assert.ok(lines.includes("- village: no Minecraft name (closest: villager, pillager)"));
@@ -312,7 +328,7 @@ test("the text gives a mob line its colon, a name its kinds, biome or closest na
 
 test("mobs count the loaded ones and say whether they spawn in the bot's dimension", async () => {
   const loaded = await viewBlockDrops(bot("1.21.4", "overworld", ["sheep"]), parseViewBlockDropsRequest({ mobs: ["sheep"] }), {});
-  assert.deepEqual({ loaded: loaded.drops.mobs[0]!.loaded, spawnsInDimension: loaded.drops.mobs[0]!.spawnsInDimension, lastSeen: loaded.drops.mobs[0]!.lastSeen }, { loaded: 1, spawnsInDimension: true, lastSeen: undefined });
+  assert.deepEqual({ loaded: loaded.drops.mobs[0]!.loaded, spawnsInDimension: loaded.drops.mobs[0]!.spawnsInDimension, sightings: loaded.drops.mobs[0]!.sightings }, { loaded: 1, spawnsInDimension: true, sightings: undefined });
   const nether = await viewBlockDrops(bot("1.21.4", "the_nether"), parseViewBlockDropsRequest({ mobs: ["sheep"] }), {});
   assert.deepEqual({ loaded: nether.drops.mobs[0]!.loaded, spawnsInDimension: nether.drops.mobs[0]!.spawnsInDimension, elsewhere: nether.drops.mobs[0]!.elsewhere }, { loaded: 0, spawnsInDimension: false, elsewhere: ["overworld"] });
 });

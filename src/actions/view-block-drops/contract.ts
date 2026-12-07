@@ -3,6 +3,7 @@ import { z } from "zod";
 import { type ActionOutput } from "../action.js";
 import { sqlActionResultSchema } from "../sql-action.js";
 import { registryNameSchema } from "../registry-name.js";
+import { sightingPlaceSchema } from "../../world/mob-sightings.js";
 import { nameFactsSchema } from "./name-facts.js";
 
 export const VIEW_BLOCK_DROPS = "view_block_drops" as const;
@@ -79,7 +80,7 @@ const mobSourceSchema = z.strictObject({
   spawnsInDimension: z.boolean(),
   /** How many of that species are loaded now; sources with some loaded come first. */
   loaded: z.number().int().nonnegative(),
-  lastSeen: z.strictObject({ x: z.number(), y: z.number(), z: z.number(), distance: z.number(), minutesAgo: z.number(), count: z.number().int().nonnegative() }).nullable().optional().describe("Where a mob of this kind was last loaded alive, when none is loaded now; a past sighting."),
+  sightings: z.array(sightingPlaceSchema).optional().describe("Places where an animal of this kind went out of the client's sight (out of tracking range), newest first; only while none is loaded."),
   spawnData: z.boolean(),
   biomes: z.array(z.string()),
   elsewhere: z.array(z.string()),

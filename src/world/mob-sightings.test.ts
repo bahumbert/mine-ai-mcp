@@ -3,7 +3,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot, type FakeHarness } from "../test-support/fake-bot/index.js";
 import { listenersAddedSince } from "../test-support/fake-bot/listener-counts.js";
-import { createMobSightings, mobSightingsOf } from "./mob-sightings.js";
+import { createMobSightings, describePlaces, mobSightingsOf } from "./mob-sightings.js";
 
 // Frame: the bot's feet stay at (0.5, 64, 0.5). Mobs sit at x + 0.5 so every distance is a whole number of blocks
 // (x 16.5 is 16 blocks from the bot). Distances are horizontal and measured on floored block positions, as the places are stored.
@@ -35,9 +35,9 @@ test("a dying neighbour is not counted in a living herd", () => {
   const living = h.entities.spawn({ name: "cow", entityType, position: new Vec3(111, 64, 0) });
   h.bot.emit("entityDead", dying);
   h.entities.remove(living.id);
-  assert.equal(sightings.lastSeen("cow", h.bot.time.age)?.count, 1);
+  assert.equal(sightings.places("cow", h.bot.time.age)[0]?.count, 1);
   h.entities.remove(dying.id);
-  assert.equal(sightings.lastSeen("cow", h.bot.time.age)?.count, 1);
+  assert.equal(sightings.places("cow", h.bot.time.age)[0]?.count, 1);
   sightings.dispose();
 });
 
@@ -53,10 +53,10 @@ test("sightings are isolated, dimension scoped and disposed", () => {
   assert.equal(added("move"), 1);
   const cow = first.entities.spawn({ name: "cow", entityType: first.bot.registry.entitiesByName.cow!.id, position: new Vec3(110.5, 64, 0.5) });
   first.entities.remove(cow.id);
-  assert.equal(a.lastSeen("cow", first.bot.time.age)?.count, 1);
-  assert.equal(b.lastSeen("cow", second.bot.time.age), null);
+  assert.equal(a.places("cow", first.bot.time.age)[0]?.count, 1);
+  assert.deepEqual(b.places("cow", second.bot.time.age), []);
   first.bot.game.dimension = "the_nether";
-  assert.equal(a.lastSeen("cow", first.bot.time.age), null);
+  assert.deepEqual(a.places("cow", first.bot.time.age), []);
   a.dispose(); b.dispose();
   assert.equal(first.bot.listenerCount("entityGone"), before);
   assert.equal(first.bot.listenerCount("entityDead"), beforeDead);
@@ -64,7 +64,7 @@ test("sightings are isolated, dimension scoped and disposed", () => {
   assert.equal(mobSightingsOf(first.bot), undefined);
   const after = first.entities.spawn({ name: "pig", entityType: first.bot.registry.entitiesByName.pig!.id, position: new Vec3(100.5, 64, 0.5) });
   first.entities.remove(after.id);
-  assert.equal(a.lastSeen("pig", first.bot.time.age), null);
+  assert.deepEqual(a.places("pig", first.bot.time.age), []);
 });
 
 test("death writes nothing and distant departures add a second place", () => {
@@ -78,6 +78,17 @@ test("death writes nothing and distant departures add a second place", () => {
   assert.deepEqual(placeXs(places), [150, 110]);
   assert.equal(places[0]!.count, 1);
   sightings.dispose();
+});
+
+test("minutesAgo counts server ticks: the same 240 seconds is 4 minutes at 20 tps and 2 at 10 tps", async () => {
+  for (const [rate, minutes] of [[20, 4], [10, 2]] as const) {
+    const h = createFakeBot({ server: { ticksPerSecond: rate, startAge: 1000 } });
+    const sightings = createMobSightings(h.bot);
+    departAt(h, "cow", 120.5);
+    await h.clock.advance(240_000);
+    assert.equal(sightings.places("cow", h.bot.time.age)[0]?.minutesAgo, minutes, `${rate} tps`);
+    sightings.dispose();
+  }
 });
 
 test("two herds of one species keep two places, newest first", async () => {
@@ -248,7 +259,7 @@ test("herd radius and age boundaries preserve only nearby recent counts", async 
     await h.clock.advance(ticks * 1000 / rate);
     const later = spawn(100.5 + distance);
     h.entities.remove(later.id);
-    const result = sightings.lastSeen("cow", h.bot.time.age)!;
+    const result = sightings.places("cow", h.bot.time.age)[0]!;
     assert.equal(result.x, 100 + distance);
     assert.equal(result.count, distance <= 16 && ticks < 1200 ? 2 : 1, `${rate} tps, ${distance} blocks, ${ticks} ticks`);
     assert.equal(sightings.places("cow", h.bot.time.age).length, distance <= 16 ? 1 : 2, `${rate} tps, ${distance} blocks, ${ticks} ticks: merged or kept apart`);
@@ -260,13 +271,23 @@ test("herd radius and age boundaries preserve only nearby recent counts", async 
     const first = h.entities.spawn({ name: "cow", entityType, position: new Vec3(100.5, 64, 0) });
     h.entities.spawn({ name: "cow", entityType, position: new Vec3(100.5 + distance, 64, 0) });
     h.entities.remove(first.id);
-    assert.equal(sightings.lastSeen("cow", h.bot.time.age)?.count, distance <= 16 ? 2 : 1);
+    assert.equal(sightings.places("cow", h.bot.time.age)[0]?.count, distance <= 16 ? 2 : 1);
     sightings.dispose();
   }
   const h = createFakeBot(); const sightings = createMobSightings(h.bot);
   const cow = h.entities.spawn({ name: "cow", entityType: h.bot.registry.entitiesByName.cow!.id, position: new Vec3(100.5, 64, 0) });
   h.entities.remove(cow.id);
   h.server.stop(); await h.clock.advance(240_000);
-  assert.equal(sightings.lastSeen("cow", h.bot.time.age)?.minutesAgo, 0);
+  assert.equal(sightings.places("cow", h.bot.time.age)[0]?.minutesAgo, 0);
   sightings.dispose();
+});
+
+test("describePlaces words each place: one count, a count above 1 with a second place, none", () => {
+  const near = { x: 1158, y: 64, z: -2335, distance: 128, minutesAgo: 3, count: 1 };
+  const herd = { x: 1158, y: 64, z: -2335, distance: 128, minutesAgo: 3, count: 3 };
+  const far = { x: 1300, y: 64, z: -2200, distance: 150, minutesAgo: 9, count: 1 };
+  assert.equal(describePlaces("sheep", [near]), "a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you");
+  assert.equal(describePlaces("sheep", [herd, far]), "3 sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; a sheep went out of sight 9 minutes ago at 1300 -2200, 150 blocks from you");
+  assert.equal(describePlaces("sheep", []), "");
+  assert.equal(describePlaces("axolotl", [{ ...near, minutesAgo: 1 }]), "an axolotl went out of sight 1 minute ago at 1158 -2335, 128 blocks from you");
 });

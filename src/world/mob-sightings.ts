@@ -2,6 +2,7 @@
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
+import { z } from "zod";
 
 const HERD_RADIUS = 16;
 const HERD_TICKS = 1200;
@@ -11,8 +12,29 @@ export const MAX_SIGHTING_DISTANCE = 192;
 type Place = { dimension: string; x: number; y: number; z: number; worldAge: number; count: number };
 /** A kept place as readers see it: where, how far from the bot now, how old, how many were in the herd. */
 export type SightingPlace = { readonly x: number; readonly y: number; readonly z: number; readonly distance: number; readonly minutesAgo: number; readonly count: number };
+/** The wire shape of a kept place (the tool answers carry it); its fields are those of `SightingPlace`. */
+export const sightingPlaceSchema = z.strictObject({ x: z.number(), y: z.number(), z: z.number(), distance: z.number(), minutesAgo: z.number(), count: z.number().int().nonnegative() });
 type MobSightings = ReturnType<typeof createMobSightings>;
 const observers = new WeakMap<Bot, MobSightings>();
+
+/** Valid loaded entities of `name` now, by registry type; 0 for a name the registry does not know. */
+export function loadedMobCount(bot: Bot, name: string): number {
+  const entityType = bot.registry.entitiesByName[name]?.id;
+  if (entityType === undefined) return 0;
+  return Object.values(bot.entities).filter((entity) => entity.entityType === entityType && entity.isValid).length;
+}
+
+/** The one wording of a kept place (owner 2026-12-07): "a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you". */
+function describePlace(species: string, place: SightingPlace): string {
+  const article = /^[aeiou]/u.test(species) ? "an" : "a";
+  const who = place.count === 1 ? `${article} ${species}` : `${place.count} ${species}`;
+  return `${who} went out of sight ${place.minutesAgo} ${place.minutesAgo === 1 ? "minute" : "minutes"} ago at ${place.x} ${place.z}, ${place.distance} blocks from you`;
+}
+
+/** Every kept place of `species`, newest first, in the one wording; "" when there is none. */
+export function describePlaces(species: string, places: readonly SightingPlace[]): string {
+  return places.map((place) => describePlace(species, place)).join("; ");
+}
 
 /** Horizontal distance in blocks between two floored positions (y is not counted). */
 function horizontalBlocks(a: { x: number; z: number }, b: { x: number; z: number }): number {
@@ -81,10 +103,6 @@ export function createMobSightings(bot: Bot) {
       return (entries.get(name) ?? [])
         .filter((place) => place.dimension === bot.game.dimension)
         .map(({ x, y, z, count, worldAge }) => ({ x, y, z, distance: Math.round(bot.entity.position.distanceTo(new Vec3(x, y, z))), minutesAgo: Math.floor(Math.max(0, now - worldAge) / TICKS_PER_MINUTE), count }));
-    },
-    /** The newest kept place of `name`, or null. */
-    lastSeen(name: string, now: number | null): SightingPlace | null {
-      return observer.places(name, now)[0] ?? null;
     },
     /** Every species with kept places in the bot's dimension, sorted by name. */
     seen(now: number | null): readonly { species: string; places: readonly SightingPlace[] }[] {
