@@ -1,10 +1,11 @@
-// Walking one compass way to see new land and find a block or creature (explore), in legs, with its refusals and report.
+// Walking one compass way to see new land and find a block, a creature, a creature's drop or a biome (explore), in legs, with its refusals and report.
 import minecraftData from "minecraft-data";
 import { COMPASS_HEADINGS, type Step } from "../actions.ts";
-import { MOSTLY_WATER } from "../bot-data-sql.ts";
+import { MOSTLY_WATER, sameDimension } from "../bot-data-sql.ts";
 import { describeWay, FETCH_RANGE, knownPlaces, wetPlaceWords } from "../gathering/fetch-farther.ts";
 import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { dropSourcesNote, obtainedBy } from "../gathering/how-to-get.ts";
+import type { NameFacts } from "../gathering/mob-source.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { NEWEST_REGISTRY_VERSION as ENTITY_REGISTRY_VERSION } from "../newest-registry.ts";
 import type { BotSnapshot, FoundBlock, Position, SeenBlock } from "../runtime-client.ts";
@@ -25,10 +26,23 @@ const SHORE_LEG = 32;
 const SIGHT = 128;
 /** The longest walk one explore step makes. */
 const EXPLORE_MAX_WALK = 384;
-/** minecraft-data's entity types of the creatures that live in the world (the types `view_status` lists as mobs). */
+/** minecraft-data's entity types of the creatures that live in the world (the types `view_status` lists as mobs); read only without name facts, which say it themselves. */
 const CREATURE_TYPES: ReadonlySet<string> = new Set(["animal", "passive", "water_creature", "ambient", "hostile", "mob"]);
-/** What explore says after a creature it found: the way to what it drops. */
-const CREATURE_TAIL = "get_items what you want from it hunts it there";
+/** What a refusal of a word says explore can look for. */
+const LOOKS_FOR = "explore looks for a block, a creature, what a creature drops, or a biome by its Minecraft name";
+
+/**
+ * What explore says after a creature it found: the way to what it drops. For the `drop` she explored for, `get_items` is
+ * offered only when it would take it from this mob (it hunts no hostile or unlikely source, and may craft or smelt it
+ * instead); else the `hunt` step is named.
+ */
+async function creatureTail(context: SkillContext, mob: string, drop: string | undefined): Promise<string> {
+  if (drop === undefined) return "get_items what you want from it hunts it there";
+  const how = await obtainedBy(context.runtime, drop).catch(() => null);
+  return how?.way === "hunt" && how.mob === mob
+    ? `get_items ${drop} hunts it there`
+    : `a hunt step takes ${drop} from it: hunt ${mob} for ${drop}`;
+}
 
 /** Whether `name` is a creature of the game (sheep, pig, zombie), by the newest entity registry: creature names stay the same across versions (new ones are only added). */
 function isCreature(name: string): boolean {
@@ -48,20 +62,22 @@ function creatureWhere(from: Position, mob: BotSnapshot["mobs"][number]): string
  * Walks one compass way, `chunks` x 16 blocks from where she stands, in legs of {@link EXPLORE_LEG} blocks (`navigate`
  * to the ground there, which moves a target on water to the nearest shore or refuses it), then says where she ended,
  * what water she crossed and, asked `for` a block, where the nearest one is; it stops early once that block is within
- * fetching range (spec 2026-10-03 explore-skill). It does not set off over ground she knows to be mostly water.
+ * fetching range (spec 2026-10-03 explore-skill), or once a creature it is for (named, or dropping the item named) is loaded. It does not set off over ground she knows to be mostly water.
  * Live 2026-10-04: the runtime's `explore_frontier` walked to the edge of all she had ever explored that way first,
  * 400 blocks north over water for "3 chunks".
  */
 export async function explore(context: SkillContext, step: ExploreStep, why: string): Promise<SkillResult> {
   const looking = await exploreRefusal(context, step);
   if ("status" in looking) return looking;
-  const { creature, block } = looking;
+  const { block, drop } = looking;
+  if (looking.biome !== undefined) return refuse("explore for a biome is not ready");
+  const creatures = new Set(looking.creatures);
   const setOut = await context.runtime.status();
   const start = setOut.position;
   // A creature already loaded needs no walk: it is hunted where it stands.
-  const loaded = creature === undefined ? undefined : setOut.mobs.find((mob) => mob.name === creature);
-  if (creature !== undefined && loaded !== undefined) {
-    return { status: "done", detail: `${creature} already in sight, ${creatureWhere(start, loaded)}: ${CREATURE_TAIL}` };
+  const loaded = setOut.mobs.find((mob) => creatures.has(mob.name));
+  if (loaded !== undefined) {
+    return { status: "done", detail: `${loaded.name} already in sight, ${creatureWhere(start, loaded)}: ${await creatureTail(context, loaded.name, drop)}` };
   }
   // A block she already knows of is named in the result, with get_items to fetch it (live 2026-10-07: Ayla explored
   // "for spruce_log" some forty times while she knew of spruce 169 blocks away). The walk still goes: stopping it there
@@ -85,40 +101,96 @@ export async function explore(context: SkillContext, step: ExploreStep, why: str
   const known = Math.max(0, refused.unseen - SIGHT);
   const total = Math.min(EXPLORE_MAX_WALK, known + step.chunks * 16);
   context.progress?.(`exploring ${step.toward}${step.for === undefined ? "" : ` for ${step.for}`}`);
-  const walked = await walkLegs(context, step, why, { ...way, total, boat, creature, block });
+  const walked = await walkLegs(context, step, why, { ...way, total, boat, creatures, block });
   if ("status" in walked) return walked;
-  return exploreReport(context, step, { start, creature, block, knownBefore }, walked);
+  return exploreReport(context, step, { start, creatures, drop, block, knownBefore }, walked);
 }
 
 type ExploreStep = Extract<Step, { skill: "explore" }>;
 
-/** The block or creature explore looks for, or the refusal when the name is neither a block, nor a creature, nor something found on foot. */
-async function exploreRefusal(context: SkillContext, step: ExploreStep): Promise<SkillResult | { readonly creature: string | undefined; readonly block: string | undefined }> {
-  // A block or a creature is seen on the way, nothing else (live 2026-10-07: explore for "water_source", "deep_water",
-  // "raw_iron"; live 2026-10-09, 10 bots: "sheep", "zombie", "pig" in four of them, so a creature is walked toward and
-  // looked for among the loaded mobs after each leg).
-  const kinds = step.for === undefined ? null : await context.runtime.blockKinds([step.for]).catch(() => null);
-  const notBlock = step.for !== undefined && kinds !== null && kinds[step.for] === undefined;
-  const creature = notBlock && step.for !== undefined && isCreature(step.for) ? step.for : undefined;
-  if (notBlock && creature === undefined) {
-    const from = step.for === undefined ? null : await dropSourcesNote(context.runtime, step.for);
-    return { status: "failed", detail: `${step.for} is not a block${from === null ? "" : ` (${from}: get_items ${step.for} breaks them)`}: explore looks for a block by its Minecraft name; get_items gets an item. To find animals or monsters, leave \"for\" out to just explore: the new land you reach shows what lives there, and get_items gets what they drop (white_wool from sheep, porkchop from pigs)` };
-  }
+/** What an explore looks for: any of `creatures` (the mobs of `drop` when it is set), a block or a biome; all empty: nothing, it just explores. */
+interface Sought {
+  readonly creatures: readonly string[];
+  readonly block: string | undefined;
+  readonly biome: string | undefined;
+  readonly drop: string | undefined;
+}
+
+const SOUGHT_NOTHING: Sought = { creatures: [], block: undefined, biome: undefined, drop: undefined };
+
+const refuse = (detail: string): SkillResult => ({ status: "failed", detail });
+
+/**
+ * What explore looks for by the word `for`, as the server's registries know it, or the refusal when walking the surface
+ * finds nothing of it. A word of several kinds is taken as a block, then a creature, a biome, an item (arrow and the
+ * boats are entities too: they are the item), then another entity.
+ */
+async function exploreRefusal(context: SkillContext, step: ExploreStep): Promise<SkillResult | Sought> {
+  const word = step.for;
+  if (word === undefined) return SOUGHT_NOTHING;
+  const facts = (await context.runtime.nameFacts([word]).catch(() => null))?.[word];
+  if (facts === undefined) return soughtWithoutNameFacts(context, word);
+  if (facts.block) return soughtBlock(context, word);
+  if (facts.creature) return { ...SOUGHT_NOTHING, creatures: [word] };
+  if (facts.mob && !facts.item) return refuse(`${word} is a game entity explore does not look for: ${LOOKS_FOR}`);
+  if (facts.biome) return soughtBiome(context, facts);
+  if (facts.item) return soughtDrop(context, word);
+  // Live: "village", "grass", "berry_bush" (run 53); no structure can be detected, so that is said for every such word.
+  const closest = facts.closest.length === 0 ? "" : ` (closest: ${facts.closest.join(", ")})`;
+  return refuse(`${word} is not a Minecraft name${closest}: ${LOOKS_FOR}; it cannot detect structures such as villages or temples; leave "for" out to just explore, and the new land you reach shows what is there`);
+}
+
+/** A block to walk for, unless it is dug for or crafted rather than found. */
+async function soughtBlock(context: SkillContext, block: string): Promise<SkillResult | Sought> {
   // Ores lie underground nearly everywhere and the map leaves the common ones out: walking the surface finds none
   // (live 2026-10-07: Vex explored for iron_ore with 256 of it loaded around him, only short of a stone pickaxe).
-  const block = creature === undefined ? step.for : undefined;
-  if (block !== undefined && /_ore$/u.test(block)) {
+  if (/_ore$/u.test(block)) {
     const drops: Readonly<Record<string, readonly string[]>> = await context.runtime.blockDrops([block]).catch(() => ({}));
     const drop = drops[block]?.[0] ?? block;
-    return { status: "failed", detail: `${block} lies underground nearly everywhere, and walking the surface does not find it: get_items ${drop} digs for it near where you are (making the pickaxe it needs)` };
+    return refuse(`${block} lies underground nearly everywhere, and walking the surface does not find it: get_items ${drop} digs for it near where you are (making the pickaxe it needs)`);
   }
   // What is crafted is not found (live 2026-10-07: Ayla explored for a crafting_table, four ways in a row). A smelted
   // block may also lie about (stone: live, Vex explored for it and was wrongly told it is only smelted).
-  const made = block === undefined ? null : (await obtainedBy(context.runtime, block).catch(() => null))?.way;
-  if (made === "craft") {
-    return { status: "failed", detail: `${block} is crafted, not found: get_items ${block} makes it` };
+  const made = (await obtainedBy(context.runtime, block).catch(() => null))?.way;
+  if (made === "craft") return refuse(`${block} is crafted, not found: get_items ${block} makes it`);
+  return { ...SOUGHT_NOTHING, block };
+}
+
+/** A biome to walk for, when it is of the dimension she is in and above ground. */
+async function soughtBiome(context: SkillContext, { name, biomeDimension, biomeCategory }: NameFacts): Promise<SkillResult | Sought> {
+  const here = (await context.runtime.status().catch(() => null))?.dimension;
+  // No dimension means the version data does not know the biome, not that it lies in another one.
+  if (biomeDimension !== null && here !== undefined && !sameDimension(biomeDimension, here)) {
+    return refuse(`${name} is a biome of ${biomeDimension.replace(/^minecraft:/u, "")}: explore walks only the dimension you are in`);
   }
-  return { creature, block };
+  if (biomeCategory === "underground") return refuse(`${name} lies underground, and walking the surface does not find it: ${LOOKS_FOR}`);
+  return { ...SOUGHT_NOTHING, biome: name };
+}
+
+/** An item is walked for when mobs that spawn in this dimension drop it: all of them, the first one met wins. */
+async function soughtDrop(context: SkillContext, item: string): Promise<SkillResult | Sought> {
+  const sources = await context.runtime.mobSources([item]).catch(() => null);
+  // Unread sources are not "no sources": the refusal that claims nothing about where the item comes from.
+  if (sources === null) return soughtWithoutNameFacts(context, item);
+  const mobs = (sources[item] ?? []).filter((source) => source.spawnsInDimension !== false).map((source) => source.mob);
+  if (mobs.length > 0) return { ...SOUGHT_NOTHING, creatures: mobs, drop: item };
+  const from = await dropSourcesNote(context.runtime, item);
+  return refuse(from === null
+    ? `${item} is an item, not something found in the world: get_items ${item} gets it`
+    : `${item} is not a block (${from}: get_items ${item} breaks them): ${LOOKS_FOR}; get_items gets an item`);
+}
+
+/** Without name facts (an older runtime, a failed read): a block by the runtime's block read, a creature by the newest entity registry. */
+async function soughtWithoutNameFacts(context: SkillContext, word: string): Promise<SkillResult | Sought> {
+  // A block or a creature is seen on the way (live 2026-10-07: explore for "water_source", "deep_water", "raw_iron";
+  // live 2026-10-09, 10 bots: "sheep", "zombie", "pig" in four of them, so a creature is walked toward and looked for
+  // among the loaded mobs after each leg).
+  const kinds = await context.runtime.blockKinds([word]).catch(() => null);
+  if (kinds === null || kinds[word] !== undefined) return soughtBlock(context, word);
+  if (isCreature(word)) return { ...SOUGHT_NOTHING, creatures: [word] };
+  const from = await dropSourcesNote(context.runtime, word);
+  const breaks = from === null ? "" : ` (${from}: get_items ${word} breaks them)`;
+  return refuse(`${word} is not a block${breaks}: ${LOOKS_FOR}; get_items gets an item; leave "for" out to just explore`);
 }
 
 /** Where an explore walk starts, which way it goes (a unit vector) and what she already knows of the block it looks for. */
@@ -159,7 +231,7 @@ async function refusedWay(context: SkillContext, step: ExploreStep, { start, dx,
 interface ExploreWalk extends ExploreWay {
   readonly total: number;
   readonly boat: boolean;
-  readonly creature: string | undefined;
+  readonly creatures: ReadonlySet<string>;
   readonly block: string | undefined;
 }
 
@@ -207,7 +279,7 @@ async function waterAheadRefusal(context: SkillContext, start: Position, ahead: 
 
 /** Walks the legs of an explore until the walk is done, a creature or the block is in reach, or a leg stops; a result when the walk itself is refused or stopped. */
 async function walkLegs(context: SkillContext, step: ExploreStep, why: string, walk: ExploreWalk): Promise<Walked | SkillResult> {
-  const { start, total, boat, creature, block, knownNote } = walk;
+  const { start, total, boat, creatures, block, knownNote } = walk;
   let here = start;
   let stop: string | null = null;
   const toolsLost: ReturnType<typeof lostTools>[number][] = [];
@@ -232,7 +304,7 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
     const after = await context.runtime.status();
     here = after.position;
     // A creature loaded by this leg ends the walk, whatever else the leg did.
-    const mob = creature === undefined ? undefined : after.mobs.find((candidate) => candidate.name === creature);
+    const mob = after.mobs.find((candidate) => creatures.has(candidate.name));
     if (mob !== undefined) {
       sighted = { mob, from: here };
       break;
@@ -258,15 +330,15 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
 }
 
 /** What explore tells after its walk: where she ended, the water crossed, what she looked for, and the unseen land left. */
-async function exploreReport(context: SkillContext, step: ExploreStep, looked: { readonly start: Position; readonly creature: string | undefined; readonly block: string | undefined; readonly knownBefore: FreeBlocks | undefined }, { here, stop, found, sighted, toolsLost }: Walked): Promise<SkillResult> {
-  const { start, creature, block, knownBefore } = looked;
+async function exploreReport(context: SkillContext, step: ExploreStep, looked: { readonly start: Position; readonly creatures: ReadonlySet<string>; readonly drop: string | undefined; readonly block: string | undefined; readonly knownBefore: FreeBlocks | undefined }, { here, stop, found, sighted, toolsLost }: Walked): Promise<SkillResult> {
+  const { start, creatures, drop, block, knownBefore } = looked;
   const crossed = await context.runtime.waterAlong(start, here).catch(() => null);
   const parts = [
     `now ${describeWay(start, here)} from where you started, at ${Math.floor(here.x)} ${Math.floor(here.y)} ${Math.floor(here.z)}`,
     ...(crossed === null || crossed.share === 0 ? [] : [`${Math.round(crossed.share * 100)}% of the ground crossed was water`]),
   ];
-  if (creature !== undefined) {
-    parts.push(sighted === undefined ? `no ${creature} seen on the way` : `found ${creature} ${creatureWhere(sighted.from, sighted.mob)}: ${CREATURE_TAIL}`);
+  if (creatures.size > 0) {
+    parts.push(sighted === undefined ? `no ${[...creatures].join(" or ")} seen on the way` : `found ${sighted.mob.name} ${creatureWhere(sighted.from, sighted.mob)}: ${await creatureTail(context, sighted.mob.name, drop)}`);
   } else if (block !== undefined) {
     const nearest = found ?? await nearestFree(context, block);
     const known = nearest.nearest === undefined ? knownBefore : nearest;

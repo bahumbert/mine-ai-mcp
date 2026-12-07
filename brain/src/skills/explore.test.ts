@@ -4,12 +4,38 @@ import test from "node:test";
 import { skillUsage, stepSchema } from "../actions.ts";
 import { runStep } from "../skills.ts";
 import { DEFAULT_STYLE, STYLES } from "../building/styles.ts";
+import type { NameFacts } from "../gathering/mob-source.ts";
 import type { BotSnapshot, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 /** An explore result without its closing list of how far unseen land is each way. */
 const withoutWays = (detail: string) => detail.split("; unseen land from here: ")[0]!;
+
+/** What a refusal says explore can look for. */
+const LOOKS_FOR = "explore looks for a block, a creature, what a creature drops, or a biome by its Minecraft name";
+
+/**
+ * A word's facts as the runtime answers them on 1.21.4: copied from the answers measured by
+ * `src/actions/view-block-drops/view-block-drops.test.ts` ("names classifies a word by every registry" and "names gives
+ * the closest names measured on 1.21.4"). The words that test does not ask (apple, blaze_rod, white_wool, unicorn,
+ * arrow) copy the same read of the 1.21.4 registry, run once on 2026-12-07; alpine_grove is its test's added biome.
+ */
+const facts = (name: string, kinds: Partial<NameFacts> = {}): NameFacts =>
+  ({ name, block: false, item: false, mob: false, creature: false, biome: false, biomeDimension: null, biomeCategory: null, closest: [], ...kinds });
+
+/** A walking fake at the origin that knows these words. */
+function knowing(words: readonly NameFacts[], runtime = new FakeRuntime()): FakeRuntime {
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  runtime.names = Object.fromEntries(words.map((word) => [word.name, word]));
+  return runtime;
+}
+
+const exploreFor = (runtime: FakeRuntime, word: string) =>
+  runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: word }), contextFor(runtime));
+
+const detailOf = (result: Awaited<ReturnType<typeof runStep>>) => "detail" in result ? result.detail : "";
 
 for (const secondLoss of [false, true]) test(secondLoss ? "two legs, two losses" : "a leg that lost the tier goes on and the report says so", async () => {
   const runtime = new FakeRuntime();
@@ -150,7 +176,7 @@ test("explore walks one compass way from where she stands, in legs, and says whe
   // Only blocks are seen on the way (live 2026-10-07: Ayla explored for "water_source").
   runtime.notBlocks = new Set(["water_source"]);
   const notBlock = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "water_source" }), contextFor(runtime));
-  assert.deepEqual(notBlock, { status: "failed", detail: "water_source is not a block: explore looks for a block by its Minecraft name; get_items gets an item. To find animals or monsters, leave \"for\" out to just explore: the new land you reach shows what lives there, and get_items gets what they drop (white_wool from sheep, porkchop from pigs)" });
+  assert.deepEqual(notBlock, { status: "failed", detail: `water_source is not a block: ${LOOKS_FOR}; get_items gets an item; leave "for" out to just explore` });
   assert.equal(runtime.submitted.length, before);
 
   // What is made is not found (live 2026-10-07: Ayla explored for a crafting_table).
@@ -222,7 +248,7 @@ test("explore for a name that is neither a block nor a creature keeps the refusa
   for (const name of ["water_source", "unicorn"]) {
     const refused = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: name }), contextFor(runtime));
     assert.equal(refused.status, "failed");
-    assert.match("detail" in refused ? refused.detail : "", new RegExp(`^${name} is not a block: explore looks for a block by its Minecraft name`, "u"));
+    assert.match("detail" in refused ? refused.detail : "", new RegExp(`^${name} is not a block: explore looks for a block, a creature, what a creature drops, or a biome`, "u"));
   }
   assert.equal(runtime.submitted.length, 0);
   // A block is looked for as ever.
@@ -334,25 +360,176 @@ test("explore stopped on the way says why and where it got to; known water ahead
 test("explore for an item that only drops from blocks names those blocks and says the drop is rare", async () => {
   // Run 12: Sana and Mira explored "for apple" and were only told it is not a block, then spent 15-23 minutes on leaves.
   const runtime = new FakeRuntime();
-  runtime.notBlocks = new Set(["apple"]);
+  runtime.names = { apple: facts("apple", { item: true }) };
   runtime.dropSources = { ...runtime.dropSources, apple: [{ block: "oak_leaves", chance: 0.005, planted: false }, { block: "dark_oak_leaves", chance: 0.005, planted: false }] };
   const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "apple" }), contextFor(runtime));
   assert.equal(result.status, "failed");
   const detail = result.status === "failed" ? result.detail : "";
-  assert.match(detail, /^apple is not a block/u);
-  assert.match(detail, /apple drops from oak_leaves, dark_oak_leaves/u);
+  assert.match(detail, /^apple is not a block \(apple drops from oak_leaves, dark_oak_leaves/u);
   assert.match(detail, /rare \(0\.5% of breaks\)/u);
+  assert.ok(detail.endsWith(`: get_items apple breaks them): ${LOOKS_FOR}; get_items gets an item`), detail);
   assert.deepEqual(runtime.submitted, []);
 });
 
 test("the explore template marks for as optional, and the refusal of a word like none says to leave it out", async () => {
   // Run 15: 86 explore steps with "for": "none", 6 with "unknown".
-  assert.match(skillUsage("explore", STYLES.get(DEFAULT_STYLE)!), /"for":"<block or creature id, optional: leave it out to just explore>"/u);
+  assert.match(skillUsage("explore", STYLES.get(DEFAULT_STYLE)!), /"for":"<block, creature, creature drop or biome id, optional: leave it out to just explore>"/u);
+  assert.match(skillUsage("explore", STYLES.get(DEFAULT_STYLE)!), /for a biome such as plains, it stops once you see it/u);
   const runtime = new FakeRuntime();
   runtime.notBlocks = new Set(["none"]);
   const refused = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "none" }), contextFor(runtime));
   assert.equal(refused.status, "failed");
   assert.match("detail" in refused ? refused.detail : "", /leave "for" out to just explore/u);
+});
+
+/** A refusal that set off on no walk. */
+async function assertRefused(runtime: FakeRuntime, word: string, detail: string): Promise<void> {
+  assert.deepEqual(await exploreFor(runtime, word), { status: "failed", detail });
+  assert.deepEqual(runtime.submitted, []);
+}
+
+/** The refusal of a word that is no Minecraft name, with the closest real names when there are some. */
+const unknownWord = (word: string, closest: readonly string[]) =>
+  `${word} is not a Minecraft name${closest.length === 0 ? "" : ` (closest: ${closest.join(", ")})`}: ${LOOKS_FOR}; it cannot detect structures such as villages or temples; leave "for" out to just explore, and the new land you reach shows what is there`;
+
+/** The near-miss names measured on 1.21.4 for a mistyped block and for a structure word. */
+const NEAR_GRASS = ["tall_grass", "grass_block", "short_grass", "glass", "ghast"];
+const NEAR_VILLAGE = ["villager", "pillager"];
+const OTHER_DIMENSION = "nether_wastes is a biome of the_nether: explore walks only the dimension you are in";
+const netherWastes = (biomeDimension: string) => facts("nether_wastes", { biome: true, biomeDimension, biomeCategory: "nether" });
+
+test("a word explore cannot walk for is refused by what it is, with no walk", async () => {
+  // A near-miss block name, a structure word, a word near nothing, an entity, two biomes of elsewhere, a cave biome.
+  for (const [word, detail] of [
+    [facts("grass", { closest: NEAR_GRASS }), unknownWord("grass", NEAR_GRASS)],
+    [facts("village", { closest: NEAR_VILLAGE }), unknownWord("village", NEAR_VILLAGE)],
+    [facts("unicorn"), unknownWord("unicorn", [])],
+    [facts("experience_orb", { mob: true }), `experience_orb is a game entity explore does not look for: ${LOOKS_FOR}`],
+    [netherWastes("the_nether"), OTHER_DIMENSION],
+    [netherWastes("minecraft:the_nether"), OTHER_DIMENSION],
+    [facts("lush_caves", { biome: true, biomeDimension: "overworld", biomeCategory: "underground" }), `lush_caves lies underground, and walking the surface does not find it: ${LOOKS_FOR}`],
+  ] as const) await assertRefused(knowing([word]), word.name, detail);
+});
+
+test("a biome of the dimension she is in, or of no known dimension, is not refused as another one's", async () => {
+  const there = knowing([netherWastes("the_nether")]);
+  there.snapshot = { ...there.snapshot, dimension: "minecraft:the_nether" };
+  assert.doesNotMatch(detailOf(await exploreFor(there, "nether_wastes")), /is a biome of|lies underground/u);
+  // A biome above ground in the overworld is refused for neither reason.
+  const surface = knowing([facts("plains", { biome: true, biomeDimension: "overworld", biomeCategory: "plains" })]);
+  assert.doesNotMatch(detailOf(await exploreFor(surface, "plains")), /is a biome of|lies underground|is not a/u);
+  // A biome minecraft-data does not know has no dimension: that is not another one (name-facts.ts).
+  const unlisted = knowing([facts("alpine_grove", { biome: true })]);
+  assert.doesNotMatch(detailOf(await exploreFor(unlisted, "alpine_grove")), /is a biome of|lies underground|is not a/u);
+});
+
+/** Pig drops porkchop here; hoglin drops it too, in another dimension unless `hoglinHere`. */
+const porkchopSources = (hoglinHere = false) => ({ porkchop: [
+  { mob: "hoglin", chance: 1, hostile: true, spawnsInDimension: hoglinHere, biomes: ["crimson_forest"] },
+  { mob: "pig", chance: 1, hostile: false, spawnsInDimension: true, biomes: ["plains"] },
+] });
+
+const pig = { name: "pig", hostile: false, count: 1, distance: 23, position: { x: 112, y: 64, z: -16 } };
+const hoglin = { name: "hoglin", hostile: true, count: 1, distance: 23, position: { x: 112, y: 64, z: -16 } };
+
+test("explore for a drop walks for the mobs that drop it here, and ends on whichever comes into sight", async () => {
+  // `mobs` load once she is 96 blocks east, the end of the first leg.
+  for (const { hoglinHere, mobs, legs, said } of [
+    { hoglinHere: false, mobs: [pig], legs: 1, said: /; found pig 23 blocks north-east, around 112 -16: get_items porkchop hunts it there;/u },
+    // A hoglin that does not spawn in this dimension is not what she walks for.
+    { hoglinHere: false, mobs: [hoglin], legs: 2, said: /; no pig seen on the way;/u },
+    // get_items hunts no hostile mob: for this one the hunt step is named.
+    { hoglinHere: true, mobs: [hoglin], legs: 1, said: /; found hoglin .*: a hunt step takes porkchop from it: hunt hoglin for porkchop;/u },
+    { hoglinHere: true, mobs: [], legs: 2, said: /; no hoglin or pig seen on the way;/u },
+  ]) {
+    const runtime = knowing([facts("porkchop", { item: true })], new MobsLoadAt(96, mobs));
+    runtime.mobDrops = porkchopSources(hoglinHere);
+    const result = await exploreFor(runtime, "porkchop");
+    assert.equal(result.status, "done");
+    assert.match(detailOf(result), said);
+    assert.equal(runtime.submitted.length, legs);
+  }
+});
+
+test("explore for a drop with its mob in sight does not walk", async () => {
+  const runtime = knowing([facts("porkchop", { item: true })]);
+  runtime.mobDrops = porkchopSources();
+  runtime.snapshot = { ...runtime.snapshot, mobs: [{ name: "pig", hostile: false, count: 1, distance: 40 }] };
+  assert.deepEqual(await exploreFor(runtime, "porkchop"), { status: "done", detail: "pig already in sight, 40 blocks away: get_items porkchop hunts it there" });
+  assert.deepEqual(runtime.submitted, []);
+});
+
+test("a drop get_items would not take from the mob in sight names the hunt step instead", async () => {
+  for (const { item, ...source } of [
+    { item: "rotten_flesh", mob: "zombie", chance: 1, hostile: true },
+    { item: "rabbit_foot", mob: "rabbit", chance: 0.1, hostile: false },
+  ]) {
+    const runtime = knowing([facts(item, { item: true })]);
+    runtime.mobDrops = { [item]: [{ ...source, spawnsInDimension: true, biomes: ["plains"] }] };
+    runtime.snapshot = { ...runtime.snapshot, mobs: [{ name: source.mob, hostile: source.hostile, count: 1, distance: 12 }] };
+    assert.equal(detailOf(await exploreFor(runtime, item)), `${source.mob} already in sight, 12 blocks away: a hunt step takes ${item} from it: hunt ${source.mob} for ${item}`);
+  }
+  // How get_items would get it cannot be read: the hunt step is true whatever the answer.
+  const unread = knowing([facts("porkchop", { item: true })]);
+  unread.mobDrops = porkchopSources();
+  unread.craftingNeeds = async () => { throw new Error("no crafting needs"); };
+  unread.snapshot = { ...unread.snapshot, mobs: [{ name: "pig", hostile: false, count: 1, distance: 12 }] };
+  assert.equal(detailOf(await exploreFor(unread, "porkchop")), "pig already in sight, 12 blocks away: a hunt step takes porkchop from it: hunt pig for porkchop");
+});
+
+test("an item that is also an entity is taken as the item: its mobs are walked for", async () => {
+  // arrow is an item and a "Projectiles" entity on 1.21.4; skeletons drop it.
+  const runtime = knowing([facts("arrow", { item: true, mob: true })]);
+  runtime.mobDrops = { arrow: [{ mob: "skeleton", chance: 0.67, hostile: true, spawnsInDimension: true, biomes: ["plains"] }] };
+  runtime.snapshot = { ...runtime.snapshot, mobs: [{ name: "skeleton", hostile: true, count: 1, distance: 12 }] };
+  const result = await exploreFor(runtime, "arrow");
+  assert.equal(result.status, "done");
+  assert.match(detailOf(result), /^skeleton already in sight, .*hunt skeleton for arrow$/u);
+});
+
+test("a drop of a mob of another dimension is refused", async () => {
+  const runtime = knowing([facts("blaze_rod", { item: true })]);
+  runtime.mobDrops = { blaze_rod: [{ mob: "blaze", chance: 0.5, hostile: true, spawnsInDimension: false }] };
+  runtime.notDropped = new Set(["blaze_rod"]);
+  await assertRefused(runtime, "blaze_rod", "blaze_rod is an item, not something found in the world: get_items blaze_rod gets it");
+});
+
+test("a block name keeps the block walk, though it is an item some mob drops too", async () => {
+  const runtime = knowing([facts("white_wool", { block: true, item: true })]);
+  runtime.mobDrops = { white_wool: [{ mob: "sheep", chance: 1, hostile: false, spawnsInDimension: true }] };
+  const result = await exploreFor(runtime, "white_wool");
+  assert.equal(withoutWays(detailOf(result)), "explored east: now 128 blocks east from where you started, at 128 64 0; no white_wool seen on the way");
+});
+
+test("a creature the registries know is walked for, with no entity-type guess of the brain's own", async () => {
+  // villager is a creature to the runtime (category "Passive mobs"): its facts alone decide.
+  const villager = { name: "villager", hostile: false, count: 1, distance: 23, position: { x: 112, y: 64, z: -16 } };
+  const runtime = knowing([facts("villager", { mob: true, creature: true })], new MobsLoadAt(96, [villager]));
+  const result = await exploreFor(runtime, "villager");
+  assert.equal(result.status, "done");
+  assert.match(detailOf(result), /; found villager .*: get_items what you want from it hunts it there;/u);
+});
+
+test("read failure falls back: a creature is walked for as before, any other word gets the fallback refusal", async () => {
+  const sheep = knowing([]);
+  sheep.failReads = true;
+  sheep.notBlocks = new Set(["sheep"]);
+  assert.match(detailOf(await exploreFor(sheep, "sheep")), /; no sheep seen on the way;/u);
+  assert.equal(sheep.submitted.length, 2);
+
+  const words = knowing([]);
+  words.failReads = true;
+  words.notBlocks = new Set(["apple"]);
+  words.dropSources = { ...words.dropSources, apple: [{ block: "oak_leaves", chance: 0.005, planted: false }] };
+  await assertRefused(words, "apple", `apple is not a block (apple drops from oak_leaves, and the drop is rare (0.5% of breaks): get_items apple breaks them): ${LOOKS_FOR}; get_items gets an item; leave "for" out to just explore`);
+});
+
+test("an item whose mob sources cannot be read is not told it comes from nowhere: the fallback refusal", async () => {
+  const runtime = knowing([facts("porkchop", { item: true })]);
+  runtime.notBlocks = new Set(["porkchop"]);
+  runtime.notDropped = new Set(["porkchop"]);
+  runtime.mobSources = async () => { throw new Error("no mob sources"); };
+  await assertRefused(runtime, "porkchop", `porkchop is not a block: ${LOOKS_FOR}; get_items gets an item; leave "for" out to just explore`);
 });
 
 test("the get_items line says it walks to the nearest known places, how many, and that it takes minutes", () => {
