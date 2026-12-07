@@ -3,6 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts } from "./caring-finders.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
+import type { MobSource } from "./gathering/mob-source.ts";
+import type { SightingPlace } from "./gathering/sightings-text.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 
 test("the weapon and first-tool families are named once, in the order the finders read them", () => {
@@ -136,6 +138,39 @@ test("bed reports actual respawn and omits unknown distance", () => {
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, respawn: { kind: "world_spawn", position, distance: null } } }, "bed")[0]?.text, "you carry no bed; your respawn point is world spawn");
   assert.equal(need(base, "bed")[0]?.text, "you carry no bed");
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, respawn: { kind: "bed", position, distance: 5 } } }, "bed").length, 0);
+});
+
+const BED_BASE = "you carry no bed; your respawn point is world spawn 912 blocks away";
+const BED_TAKES = "a white_bed takes 3 white_wool, 3 oak_planks";
+const sheep = (loaded: number, sightings: readonly SightingPlace[] = []): MobSource => ({ mob: "sheep", chance: 1, hostile: false, loaded, sightings: [...sightings] });
+const zombie: MobSource = { mob: "zombie", chance: 1, hostile: true, loaded: 1 };
+const seenSheep: SightingPlace = { x: 1158, y: 64, z: -2335, distance: 128, minutesAgo: 3, count: 1 };
+/** The bed need's facts: a recipe whose wool comes from `from`, hunted through `hunt`, with `carriedWool` wool carried. */
+function bedWith(from: MobSource, hunt: MobSource | null, carriedWool = 0): CaringFacts {
+  const snapshot = snapshotWith(carriedWool > 0 ? [{ name: "white_wool", count: carriedWool }] : []);
+  return {
+    ...facts({ ...snapshot, respawn: { kind: "world_spawn", position: { x: 0, y: 64, z: 0 }, distance: 912 } }),
+    bed: { item: "white_bed", ingredients: [{ item: "white_wool", count: 3 }, { item: "oak_planks", count: 3 }], mobs: [{ item: "white_wool", count: 3, from, hunt }] },
+  };
+}
+const bedText = (f: CaringFacts) => need(f, "bed")[0]?.text;
+
+test("the bed hint names the recipe and strongly recommends the hunt when the wool's mob is loaded or was seen", () => {
+  assert.equal(bedText(bedWith(sheep(2), sheep(2))), `${BED_BASE}; ${BED_TAKES}; white_wool from sheep: 2 loaded; hunting sheep for the 3 white_wool is strongly recommended`);
+  const seen = sheep(0, [seenSheep]);
+  assert.equal(bedText(bedWith(seen, seen)), `${BED_BASE}; ${BED_TAKES}; white_wool from sheep: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; hunting sheep for the 3 white_wool is strongly recommended`);
+  assert.equal(bedText(bedWith(sheep(0), sheep(0))), `${BED_BASE}; ${BED_TAKES}; white_wool from sheep: none loaded`);
+  assert.equal(bedText(bedWith(sheep(2), sheep(2), 2)), `${BED_BASE}; ${BED_TAKES}; white_wool from sheep: 2 loaded; hunting sheep for the 1 more white_wool is strongly recommended`);
+  assert.equal(bedText(bedWith(sheep(2), sheep(2), 3)), `${BED_BASE}; ${BED_TAKES}; you carry the 3 white_wool`);
+  assert.equal(bedText(bedWith(zombie, null)), `${BED_BASE}; ${BED_TAKES}; white_wool from zombie: 1 loaded`);
+  // The from clause and the hunt are different species: the hunt is named, the first source's loaded count is not the hunt's.
+  assert.equal(bedText(bedWith(zombie, sheep(2))), `${BED_BASE}; ${BED_TAKES}; white_wool from zombie: 1 loaded; hunting sheep for the 3 white_wool is strongly recommended`);
+  // No mob source for the wool (the lookup failed): the recipe clause alone.
+  const noMobs = { ...bedWith(sheep(2), sheep(2)), bed: { item: "white_bed", ingredients: [{ item: "white_wool", count: 3 }, { item: "oak_planks", count: 3 }], mobs: [] } };
+  assert.equal(bedText(noMobs), `${BED_BASE}; ${BED_TAKES}`);
+  // No recipe facts: the bed need keeps its old text.
+  assert.equal(bedText({ ...bedWith(sheep(2), sheep(2)), bed: null }), BED_BASE);
+  assert.equal(bedText({ ...facts(), bed: undefined }), "you carry no bed");
 });
 
 test("worn tools include the boundary and exclude healthier tools", () => {

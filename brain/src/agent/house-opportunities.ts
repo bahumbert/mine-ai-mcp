@@ -3,8 +3,8 @@ import type { Activity } from "../activities.ts";
 import { BUILD_ROLES, shortfall } from "../building/blueprint.ts";
 import { improvement, temporaryRoles } from "../building/materials.ts";
 import { chooseSite, planHouse, styleOrDefault } from "../building/plan.ts";
-import { caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
-import { prefersRanged, rangedNeedFires } from "../caring-finders.ts";
+import { bedSources, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
+import { bedNeedFires, prefersRanged, rangedNeedFires, type BedSources } from "../caring-finders.ts";
 import { findOpportunities, type Opportunity, type OpportunityFacts, type Shortfall } from "../opportunities.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -44,7 +44,19 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   const houseFacts = { houseShortfall: houseShortfallFacts, smallHouse, carriedBlocks: carriedBlockFacts, temporaryHouse };
   const rangedPreference = prefersRanged(snapshot);
   const ranged = rangedNeedFires(snapshot, rangedPreference) ? await rangedSources(source.runtime, snapshot) : null;
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, ranged, prefersRanged: rangedPreference, foodReserve }, weight), houseFacts };
+  const bed = await bedFor(source, snapshot);
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, ranged, prefersRanged: rangedPreference, foodReserve, bed }, weight), houseFacts };
+}
+
+/** The bed recipe facts for the bed need, read only while the need fires; a failed lookup leaves the need's old text. */
+async function bedFor(source: OpportunitySource, snapshot: BotSnapshot): Promise<BedSources | null> {
+  if (!bedNeedFires(snapshot)) return null;
+  try {
+    return await bedSources(source.runtime, snapshot);
+  } catch (error) {
+    source.log(`could not work out what a bed takes: ${String(error)}`);
+    return null;
+  }
 }
 
 type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carriedBlocks" | "temporaryHouse">;

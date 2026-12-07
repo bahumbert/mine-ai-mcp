@@ -1,12 +1,13 @@
 // Weights caring needs for the goal prompt and attributes gains that answer them.
 import { SLOT_OF_FAMILY } from "#src/actions/equip/contract.js";
 import { feelingOf } from "./activity-draw.ts";
-import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, type CaringFacts, type CaringKind, type CaringNeed, type RangedSources } from "./caring-finders.ts";
+import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, type BedSources, type CaringFacts, type CaringKind, type CaringNeed, type RangedSources } from "./caring-finders.ts";
 import { carried } from "./gathering/stacks.ts";
-import { huntSources } from "./gathering/how-to-get.ts";
+import { HUNT_CHANCE, huntSources } from "./gathering/how-to-get.ts";
+import type { MobSource } from "./gathering/mob-source.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { Persona } from "./persona.ts";
-import type { BotRuntime, BotSnapshot } from "./runtime-client.ts";
+import type { BotRuntime, BotSnapshot, ItemCount } from "./runtime-client.ts";
 
 export * from "./caring-finders.ts";
 
@@ -120,4 +121,36 @@ function wornToolFamilies(facts: CaringFacts): string[] {
     const needs = findCaringNeeds({ ...facts, snapshot: { ...facts.snapshot, inventory: [stack] } });
     return needs.some((need) => need.kind === "tool_wear") ? stack.families ?? [] : [];
   });
+}
+
+/** Each runtime's found bed recipe ingredients, per bed item: a found edge is kept, a failed or edge-less lookup is asked again. */
+const bedEdges = new WeakMap<BotRuntime, Map<string, readonly ItemCount[]>>();
+
+/** The recipe edge's ingredients for `item`, or null when no lookup found the edge (cached once found). */
+async function bedIngredients(runtime: BotRuntime, item: string): Promise<readonly ItemCount[] | null> {
+  const known = bedEdges.get(runtime)?.get(item);
+  if (known !== undefined) return known;
+  const edge = (await runtime.craftingNeeds([{ item, count: 1 }]).catch(() => null))?.recipes?.find((recipe) => recipe.result === item);
+  if (edge === undefined) return null;
+  const edges = bedEdges.get(runtime) ?? new Map<string, readonly ItemCount[]>();
+  edges.set(item, edge.ingredients);
+  bedEdges.set(runtime, edges);
+  return edge.ingredients;
+}
+
+/** The bed item's recipe with each ingredient's mob sources: `from` is the first source, `hunt` the first non-hostile one the bot can hunt. Null with no `bedItem` or no recipe edge for it. */
+export async function bedSources(runtime: BotRuntime, snapshot: BotSnapshot): Promise<BedSources | null> {
+  const item = snapshot.bedItem;
+  if (!item) return null;
+  const ingredients = await bedIngredients(runtime, item);
+  if (ingredients === null) return null;
+  const sources = await runtime.mobSources(ingredients.map((ingredient) => ingredient.item)).catch(() => ({}));
+  const mobs = ingredients.flatMap(({ item: name, count }) => {
+    const list: readonly MobSource[] = sources[name] ?? [];
+    const from = list[0];
+    if (from === undefined) return [];
+    const hunt = list.find((source) => !source.hostile && source.chance >= HUNT_CHANCE) ?? null;
+    return [{ item: name, count, from, hunt }];
+  });
+  return { item, ingredients, mobs };
 }

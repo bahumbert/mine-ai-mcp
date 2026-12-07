@@ -1,7 +1,12 @@
 // Tests persona-weighted caring needs and their presentation.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ANSWERED_BY, basicsMissing, caringAnswer, caringHints, caringNeeds, caringWeight, rangedSources, type CaringFacts } from "./caring.ts";
+import { ANSWERED_BY, basicsMissing, bedSources, caringAnswer, caringHints, caringNeeds, caringWeight, rangedSources, type CaringFacts } from "./caring.ts";
+import type { MobSource } from "./gathering/mob-source.ts";
+import { Body, INSTANT_TYPING } from "./body.ts";
+import { caringFor } from "./agent/house-opportunities.ts";
+import { GameFacts } from "./agent/game-facts.ts";
+import { AgentMemory } from "./agent/agent-memory.ts";
 import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES } from "./caring-finders.ts";
 
 test("the answer vocabulary reads the named families, so each family is written once", () => {
@@ -261,4 +266,101 @@ test("a grown stack answers a need only when the step named it", () => {
   assert.equal(caringAnswer(before, gained("bread", ["food"]), false, false, new Set(["bread"])), true, "the named food answers the food need");
   const noSword = { ...before, inventory: before.inventory.filter((stack) => stack.name !== "stone_sword") };
   assert.equal(caringAnswer(noSword, { inventory: [...noSword.inventory, { name: "stone_sword", count: 1, families: ["sword"] }] }, false, false, new Set(["stone_sword"])), true, "craft_item stone_sword answers the weapon need");
+});
+
+const BED_EDGE = { result: "white_bed", ingredients: [{ item: "white_wool", count: 3 }, { item: "oak_planks", count: 3 }] };
+const bedSnapshot = { ...snapshotWith([]), bedItem: "white_bed" };
+const woolSheep: MobSource = { mob: "sheep", chance: 1, hostile: false, loaded: 2, sightings: [] };
+
+test("bedSources caches a found edge only, per runtime and bed item", async () => {
+  const runtime = new FakeRuntime();
+  let recipeCalls = 0;
+  let sourceCalls = 0;
+  const redEdge = { result: "red_bed", ingredients: [{ item: "red_wool", count: 3 }] };
+  runtime.craftingNeeds = async ([{ item }]) => { recipeCalls++; return { status: "ready", missing: [], recipes: [item === "red_bed" ? redEdge : BED_EDGE] }; };
+  runtime.mobDrops = { white_wool: [woolSheep] };
+  const mobSourcesOf = runtime.mobSources.bind(runtime);
+  runtime.mobSources = (items) => { sourceCalls++; return mobSourcesOf(items); };
+  const found = await bedSources(runtime, bedSnapshot);
+  assert.deepEqual(found?.mobs.map((entry) => [entry.item, entry.from.mob, entry.hunt?.mob]), [["white_wool", "sheep", "sheep"]]);
+  await bedSources(runtime, bedSnapshot);
+  assert.equal(recipeCalls, 1);
+  assert.equal(sourceCalls, 2);
+  // A second bed item has its own edge: the cache is keyed by the item, not the first edge found.
+  assert.deepEqual((await bedSources(runtime, { ...snapshotWith([]), bedItem: "red_bed" }))?.ingredients, [{ item: "red_wool", count: 3 }]);
+  assert.equal(recipeCalls, 2);
+  assert.equal(await bedSources(runtime, snapshotWith([])), null);
+  assert.equal(recipeCalls, 2, "no bed item, no lookup");
+});
+
+test("bedSources retries a failed or edge-less recipe lookup until it finds the edge", async () => {
+  const runtime = new FakeRuntime();
+  let recipeCalls = 0;
+  runtime.craftingNeeds = async () => {
+    recipeCalls++;
+    if (recipeCalls === 1) throw new Error("planner down");
+    if (recipeCalls === 2) return { status: "ready", missing: [], recipes: [{ result: "oak_planks", ingredients: [] }] };
+    return { status: "ready", missing: [], recipes: [BED_EDGE] };
+  };
+  runtime.mobDrops = { white_wool: [woolSheep] };
+  assert.equal(await bedSources(runtime, bedSnapshot), null);
+  assert.equal(await bedSources(runtime, bedSnapshot), null);
+  assert.equal((await bedSources(runtime, bedSnapshot))?.item, "white_bed");
+  assert.equal(recipeCalls, 3);
+});
+
+test("bedSources survives a mobSources failure with the recipe and no sources", async () => {
+  const runtime = new FakeRuntime();
+  runtime.craftingNeeds = async () => ({ status: "ready", missing: [], recipes: [BED_EDGE] });
+  runtime.mobSources = async () => { throw new Error("lookup failed"); };
+  assert.deepEqual(await bedSources(runtime, bedSnapshot), { item: "white_bed", ingredients: BED_EDGE.ingredients, mobs: [] });
+});
+
+test("bedSources takes the first source as from and the first huntable, non-hostile one as hunt", async () => {
+  const runtime = new FakeRuntime();
+  runtime.craftingNeeds = async () => ({ status: "ready", missing: [], recipes: [BED_EDGE] });
+  const zombie: MobSource = { mob: "zombie", chance: 1, hostile: true, loaded: 1, sightings: [] };
+  const goat: MobSource = { mob: "goat", chance: 0.49, hostile: false, loaded: 1, sightings: [] };
+  const sheepAtBound: MobSource = { ...woolSheep, chance: 0.5 };
+  runtime.mobDrops = { white_wool: [zombie, goat, sheepAtBound] };
+  const found = await bedSources(runtime, bedSnapshot);
+  assert.deepEqual(found?.mobs.map((entry) => [entry.from.mob, entry.hunt?.mob]), [["zombie", "sheep"]]);
+});
+
+/** The goal tier's source over a runtime: the agent's memory and the game facts read the same runtime. */
+function caringSource(runtime: FakeRuntime) {
+  const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  return { memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined };
+}
+const bedRespawn = { respawn: { kind: "world_spawn" as const, position: { x: 0, y: 64, z: 0 }, distance: 912 } };
+
+test("caringFor with a failing runtime still returns the bed need with its old text", async () => {
+  const runtime = new FakeRuntime();
+  runtime.craftingNeeds = async () => { throw new Error("planner down"); };
+  runtime.mobSources = async () => { throw new Error("lookup failed"); };
+  const snapshot = { ...snapshotWith([]), bedItem: "white_bed", ...bedRespawn };
+  const { needs } = await caringFor(caringSource(runtime), snapshot, 1);
+  assert.equal(needs.find((need) => need.kind === "bed")?.text, "you carry no bed; your respawn point is world spawn 912 blocks away");
+});
+
+test("caringFor hands the bed recipe and its wool sources to the bed need", async () => {
+  const runtime = new FakeRuntime();
+  runtime.craftingNeeds = async () => ({ status: "ready", missing: [], recipes: [BED_EDGE] });
+  runtime.mobDrops = { white_wool: [woolSheep] };
+  const snapshot = { ...snapshotWith([]), bedItem: "white_bed", ...bedRespawn };
+  const { needs } = await caringFor(caringSource(runtime), snapshot, 1);
+  assert.equal(needs.find((need) => need.kind === "bed")?.text, "you carry no bed; your respawn point is world spawn 912 blocks away; a white_bed takes 3 white_wool, 3 oak_planks; white_wool from sheep: 2 loaded; hunting sheep for the 3 white_wool is strongly recommended");
+});
+
+test("caringFor looks up no bed recipe or sources while a bed is carried", async () => {
+  const runtime = new FakeRuntime();
+  let bedLookups = 0;
+  const craftingNeeds = runtime.craftingNeeds.bind(runtime);
+  runtime.craftingNeeds = (items) => { if (items.some(({ item }) => item === "white_bed")) bedLookups++; return craftingNeeds(items); };
+  const mobSourcesOf = runtime.mobSources.bind(runtime);
+  runtime.mobSources = (items) => { if (items.includes("white_wool")) bedLookups++; return mobSourcesOf(items); };
+  const snapshot = { ...snapshotWith([{ name: "white_bed", count: 1, families: ["bed"] }]), bedItem: "white_bed", ...bedRespawn };
+  const { needs } = await caringFor(caringSource(runtime), snapshot, 1);
+  assert.equal(needs.find((need) => need.kind === "bed"), undefined);
+  assert.equal(bedLookups, 0);
 });

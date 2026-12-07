@@ -185,7 +185,7 @@ export async function notDropped(runtime: BotRuntime, item: string, knowledge: K
 }
 
 /** A drop this likely, or more, makes a mob a source to hunt (cod drop bone meal 5% of the time: no source). */
-const HUNT_CHANCE = 0.5;
+export const HUNT_CHANCE = 0.5;
 
 /** The mobs worth hunting for `item`, in the runtime's preference order (loaded, spawns here, chance, name). */
 export async function huntSources(runtime: BotRuntime, item: string): Promise<readonly MobSource[]> {

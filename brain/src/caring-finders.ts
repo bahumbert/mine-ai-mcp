@@ -1,12 +1,19 @@
 // Raw caring needs derived from the bot's observed condition.
+import { describeSightings } from "./gathering/sightings-text.ts";
+import type { MobSource } from "./gathering/mob-source.ts";
+import { carried as carriedCount } from "./gathering/stacks.ts";
 import { carriesFamily } from "./inventory-room.ts";
 import type { OpportunityFacts } from "./opportunities.ts";
-import type { BotSnapshot } from "./runtime-client.ts";
+import type { BotSnapshot, ItemCount } from "./runtime-client.ts";
 import { cookableFoods } from "./status-snapshot.ts";
 
 export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "bed";
 export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean; readonly item?: string }
 export interface RangedSources { readonly bow: { readonly item: string; readonly ingredients: readonly string[] } | null; readonly arrow: { readonly item: string; readonly ingredients: readonly string[]; readonly droppedBy: readonly string[] } | null; readonly arrows: number }
+/** One mob-sourced ingredient of a bed's recipe: its count, the first source (`from`) and the first source the bot can hunt now (`hunt`, or null). */
+export interface BedMobSource { readonly item: string; readonly count: number; readonly from: MobSource; readonly hunt: MobSource | null }
+/** A bed's recipe: the item, its ingredients (the planner's edge) and the mob sources of the ingredients that drop from mobs. */
+export interface BedSources { readonly item: string; readonly ingredients: readonly ItemCount[]; readonly mobs: readonly BedMobSource[] }
 /** A bow with fewer arrows than this needs more (estimate). */
 export const ARROWS_LOW = 16;
 /** Whether the configured stance in this snapshot prefers ranged combat. */
@@ -36,6 +43,8 @@ export interface CaringFacts {
   readonly ranged: RangedSources | null;
   readonly prefersRanged?: boolean;
   readonly foodReserve?: number;
+  /** The bed's recipe facts (null or absent: the bed need keeps its old text). */
+  readonly bed?: BedSources | null;
 }
 export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
@@ -139,13 +148,29 @@ const home: CaringFinder = (facts) => {
   return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}` }];
 };
 
-/** Report the known respawn kind without inventing a distance. */
+/** Whether the bed need is wanted: no bed carried and no bed respawn point. */
+export function bedNeedFires(snapshot: BotSnapshot): boolean {
+  return !carriesFamily(snapshot.inventory, "bed") && snapshot.respawn?.kind !== "bed";
+}
+
+/** One mob-sourced ingredient's clause: what is carried, what is loaded or was seen, and the hunt when it is worth it. */
+function bedMobClause({ item, count, from, hunt }: BedMobSource, carried: number): string {
+  if (carried >= count) return `you carry the ${count} ${item}`;
+  const status = (from.loaded ?? 0) > 0 ? `${from.loaded} loaded` : from.sightings?.length ? describeSightings(from.mob, from.sightings) : "none loaded";
+  const need = carried > 0 ? `${count - carried} more ${item}` : `${count} ${item}`;
+  const recommend = hunt && ((hunt.loaded ?? 0) > 0 || (hunt.sightings?.length ?? 0) > 0) ? `; hunting ${hunt.mob} for the ${need} is strongly recommended` : "";
+  return `${item} from ${from.mob}: ${status}${recommend}`;
+}
+
+/** Report the known respawn kind without inventing a distance; with the bed's recipe facts, what a bed takes and where its wool comes from. */
 const bed: CaringFinder = (facts) => {
   const { snapshot } = facts;
-  if (carriesFamily(snapshot.inventory, "bed") || snapshot.respawn?.kind === "bed") return [];
+  if (!bedNeedFires(snapshot)) return [];
   const respawn = snapshot.respawn;
   const location = respawn ? `; your respawn point is ${respawn.kind === "world_spawn" ? "world spawn" : "last wake"}${respawn.distance === null ? "" : ` ${respawn.distance} blocks away`}` : "";
-  return [{ kind: "bed", urgency: URGENCY.home, basic: false, text: `you carry no bed${location}` }];
+  const recipe = facts.bed ? `; a ${facts.bed.item} takes ${facts.bed.ingredients.map(({ item, count }) => `${count} ${item}`).join(", ")}` : "";
+  const mobs = facts.bed ? facts.bed.mobs.map((source) => `; ${bedMobClause(source, carriedCount(snapshot.inventory, source.item))}`).join("") : "";
+  return [{ kind: "bed", urgency: URGENCY.home, basic: false, text: `you carry no bed${location}${recipe}${mobs}` }];
 };
 
 /** Suggest the runtime's next tool tier once the bot has a home. */
