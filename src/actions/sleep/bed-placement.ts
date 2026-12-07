@@ -97,13 +97,13 @@ function noFootprintError(search: BedSearch, radius: number): string {
 
 /**
  * Select a carried bed and try the nearest valid bed footprints. `onPlacementSent` hears each footprint (foot and head)
- * right before the placement packet goes out, so a caller cut off after it knows where its bed may stand; a footprint
- * abandoned before the send is never announced.
+ * and the bed item's name right before the placement packet goes out, so a caller cut off after it knows where its bed
+ * may stand and which bed it was; a footprint abandoned before the send is never announced.
  */
 export async function placeCarriedBed(
   bot: Bot,
   signal?: AbortSignal,
-  onPlacementSent?: (cells: readonly Vec3[]) => void,
+  onPlacementSent?: (cells: readonly Vec3[], itemName: string) => void,
 ): Promise<BedPlacementResult> {
   const bedItem = bot.inventory.items().find((item) => isBedItem(bot, item.name));
   if (!bedItem) return { kind: "failed", reason: "missing_bed", error: "No bed found in inventory to place." };
@@ -130,7 +130,7 @@ export async function placeCarriedBed(
       matches: (block) => isBedBlock(bot, block.name),
       lookDirection: candidate.direction,
       signal,
-      onSent: () => onPlacementSent?.([candidate.foot, candidate.head]),
+      onSent: () => onPlacementSent?.([candidate.foot, candidate.head], bedItem.name),
     });
     if (result.kind === "placed") return { kind: "placed", block: result.block, foot: candidate.foot };
     lastError = result.error;

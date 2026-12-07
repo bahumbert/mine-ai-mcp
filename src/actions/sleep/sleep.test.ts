@@ -13,9 +13,9 @@ import { type FakeBotOptions, type FakeHarness, createFakeClock } from "../../te
 import { recordPlacementSent, startOwnPlacement } from "../../world/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { parseSleepRequest, sleepOutcomes } from "./contract.js";
-import { beginSleep, createSleepAction, executeSleep, formatSleepResult } from "./sleep.js";
+import { beginSleep, createSleepAction, executeSleep, formatSleepResult, type SentBed } from "./sleep.js";
 import { ownBedAt } from "./own-beds.js";
-import { DAY, type Facing, HEAD_OFFSETS, bedCells, fakeNavigation, setBed, sleeper } from "./sleep-fixtures.test.js";
+import { DAY, type Facing, HEAD_OFFSETS, bedCells, fakeNavigation, noTakeBack, setBed, sleeper } from "./sleep-fixtures.test.js";
 
 /** Bed blocks written to the server by a `block_place`: how many times the bot used a block. */
 const blockUses = (harness: FakeHarness): number => harness.server.packets.filter((packet) => packet.name === "block_place").length;
@@ -549,7 +549,7 @@ test("places a carried bed and sleeps in it when no bed is around", async () => 
   const { h } = bedPlacingBot(undefined, false);
   using _installed = h.clock.install();
 
-  const result = await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}), 60_000);
+  const result = await h.clock.settle(executeSleep(h.bot, fakeNavigation, {}, undefined, undefined, noTakeBack), 60_000);
 
   assert.equal(result.status, "succeeded");
   assert.equal(result.sleep?.placedBed, true);
@@ -690,7 +690,7 @@ test("a bed a reflex set down in the footprint before the send is not ours", asy
   const dry = bedPlacingBot();
   {
     using _dryInstalled = dry.h.clock.install();
-    await dry.h.clock.settle(executeSleep(dry.h.bot, walkToPlacedBed(dry.h, dry.state), {}), 60_000);
+    await dry.h.clock.settle(executeSleep(dry.h.bot, walkToPlacedBed(dry.h, dry.state), {}, undefined, undefined, noTakeBack), 60_000);
   }
   const footprint = dry.state.placedAt!;
   const footprintFacing = dry.state.facing;
@@ -771,7 +771,7 @@ async function sleepWithCarriedBed(beds: readonly { foot: Vec3; facing?: Facing 
   using _installed = h.clock.install();
   for (const bed of beds) setBed(h, "white_bed", bed.foot, { facing: bed.facing ?? "east" });
   const nav = noRouteNavigation();
-  const result = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}), 60_000);
+  const result = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}, undefined, undefined, noTakeBack), 60_000);
   return { h, state, result, routes: nav.routes.count };
 }
 
@@ -822,7 +822,7 @@ test("a carried bed refused for want of flat ground fails with its prefix and a 
   assert.equal(state.placements, 0);
   for (const [key] of Object.entries(cells)) h.world.setCell(new Vec3(...(key.split(",").map(Number) as [number, number, number])), "air");
 
-  const placed = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}), 60_000);
+  const placed = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}, undefined, undefined, noTakeBack), 60_000);
   assertPlacedAndSlept({ result: placed, state, routes: nav.routes.count }, "the next call, after the ground is clear");
 });
 
@@ -887,7 +887,7 @@ test("the bot's height is read unfloored: at y 66.5, 2.5 above a free bed's head
   setBed(h, "white_bed", new Vec3(-1, 64, 0), { facing: "east" });
   const nav = noRouteNavigation();
 
-  const result = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}), 60_000);
+  const result = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}, undefined, undefined, noTakeBack), 60_000);
 
   assertPlacedAndSlept({ result, state, routes: nav.routes.count }, "bot at y 66.5, free bed head at 0,64,0");
 });
@@ -897,7 +897,7 @@ test("a resumed sleep walks to its own bed when the head is in reach but the foo
   const foot = new Vec3(-3, 62, -2);
   const h = sleeper({ position: { x: 0.9, y: 64, z: 0.9 }, cells: bedCells("white_bed", foot) });
   using _installed = h.clock.install();
-  const own = startOwnPlacement();
+  const own: SentBed = Object.assign(startOwnPlacement(), { item: "white_bed", carriedAtSend: 1 });
   recordPlacementSent(own, [foot, foot.offset(1, 0, 0)], h.bot.time.age);
   let routes = 0;
   const navigation = {
@@ -908,7 +908,7 @@ test("a resumed sleep walks to its own bed when the head is in reach but the foo
     },
   } as unknown as NavigationRuntime;
 
-  const result = await h.clock.settle(executeSleep(h.bot, navigation, {}, undefined, own), 60_000);
+  const result = await h.clock.settle(executeSleep(h.bot, navigation, {}, undefined, own, noTakeBack), 60_000);
 
   assert.equal(result.status, "succeeded", JSON.stringify(result));
   assert.equal(result.sleep?.placedBed, true);
@@ -939,7 +939,7 @@ async function sleepFromAt(position: Vec3, foot: Vec3, facing: Facing): Promise<
   h.bot.entity.position = position;
   setBed(h, "white_bed", foot, { facing });
   const nav = noRouteNavigation();
-  const result = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}), 60_000);
+  const result = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}, undefined, undefined, noTakeBack), 60_000);
   return { h, state, result, routes: nav.routes.count };
 }
 

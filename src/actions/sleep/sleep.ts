@@ -17,13 +17,15 @@ import {
   type WorldBlock,
 } from "../../world/index.js";
 import type { ObserveRequest } from "../../session/request.js";
-import { defineAction, type RequestExecution } from "../action.js";
+import { carriedCount } from "../../world/inventory-count.js";
+import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
 import { describeNavigation } from "../navigation-result.js";
-import { recordPersonalRespawn } from "../portal-entry/respawn-knowledge.js";
+import { personalRespawnObservation, recordPersonalRespawn } from "../portal-entry/respawn-knowledge.js";
 import { bedHead } from "./bed-head.js";
 import { isBedBlock, isBedItem, placeCarriedBed } from "./bed-placement.js";
+import { bedTakeBackOperations, stillStands, takeBackSleptBed, type BedTakeBackOperations } from "./bed-take-back.js";
 import { useDayBedWithConfirmation } from "./day-bed-use.js";
-import { rememberOwnBed } from "./own-beds.js";
+import { bedCells, rememberOwnBed } from "./own-beds.js";
 import {
   SLEEP,
   SLEEP_DESCRIPTION,
@@ -50,7 +52,7 @@ const BED_USE_DISTANCE = 3.2;
 const BED_USABLE_RANGE = 2;
 const BED_ROUTE_TIMEOUT_MS = 30_000;
 /** Complete cave walks' worst ticks/block x 1.5, rounded up (bed-walks report, B1, 2026-12-05). */
-const BED_ROUTE_TICKS_PER_BLOCK = 14.41;
+export const BED_ROUTE_TICKS_PER_BLOCK = 14.41;
 const BED_ROUTE_BACKSTOP_TPS = 5;
 const HOSTILE_SLEEP_HORIZONTAL_RANGE = 8;
 const HOSTILE_SLEEP_VERTICAL_RANGE = 5;
@@ -117,18 +119,30 @@ function usableFromHere(bot: Bot, block: WorldBlock): boolean {
 }
 
 
+/** One request's placement: its sent cells, and which bed item left with how many of it carried at the send. */
+export type SentBed = OwnPlacement & { item?: string; carriedAtSend?: number };
+
+/** Whether `block` is the bed this request sent: that item, on the sent foot and head. The block shows no owner. */
+function isSentBed(block: WorldBlock, sent: SentBed): boolean {
+  const { foot, head } = bedCells(block);
+  const [sentFoot, sentHead] = sent.cells;
+  return block.name === sent.item && foot.equals(sentFoot!) && head.equals(sentHead!);
+}
+
 /**
  * The bed to sleep in: the request's own, a free one the bot can use from where it stands, one placed from the inventory,
  * or, with no bed carried, the nearest free one however far (approachBed walks to it). `placed` is true only for a bed
  * standing in the request's own cells: a free bed found instead is not ours, whatever the carried count says (review
  * 2026-10-19: carried fewer beds because a reflex or another action used one).
  */
-async function findOrPlaceBed(bot: Bot, ownBed: OwnPlacement, signal?: AbortSignal): Promise<BedAvailability> {
+async function findOrPlaceBed(bot: Bot, ownBed: SentBed, signal?: AbortSignal): Promise<BedAvailability> {
   // The bed this request's own packet put down (foot and head cells, recorded at the send), kept across attempts so a
   // resumed sleep uses it and never places another; a bed in those cells that our packet did not put there is not ours.
   const sent = await awaitOwnPlacement(bot, ownBed, (block) => isBedBlock(bot, block.name), signal);
-  if (sent.kind === "landed" && !isBedOccupied(sent.block)) {
-    rememberOwnBed(bot, sent.block);
+  if (sent.kind === "landed" && !isSentBed(sent.block, ownBed)) forgetPlacement(ownBed);
+  else if (sent.kind === "landed" && !isBedOccupied(sent.block)) {
+    // A refused packet leaves the bed carried: the one standing there is then another's, used but never taken back.
+    if (carriedCount(bot, sent.block.name) < (ownBed.carriedAtSend ?? 0)) rememberOwnBed(bot, sent.block);
     return { kind: "available", bed: { block: sent.block, placed: true } };
   }
   if (sent.kind === "unloaded") return { kind: "failed", error: sleepOutcomes.placedBedNotLoaded(sent.cell) };
@@ -137,7 +151,10 @@ async function findOrPlaceBed(bot: Bot, ownBed: OwnPlacement, signal?: AbortSign
   const inReach = findUnoccupiedBed(bot, (block) => usableFromHere(bot, block));
   if (inReach) return { kind: "available", bed: { block: inReach, placed: false } };
 
-  const placement = await placeCarriedBed(bot, signal, (cells) => recordPlacementSent(ownBed, cells, bot.time?.age));
+  const placement = await placeCarriedBed(bot, signal, (cells, item) => {
+    recordPlacementSent(ownBed, cells, bot.time?.age);
+    Object.assign(ownBed, { item, carriedAtSend: carriedCount(bot, item) });
+  });
   if (placement.kind === "placed") {
     rememberOwnBed(bot, placement.block);
     return { kind: "available", bed: { block: placement.block, placed: true } };
@@ -152,7 +169,8 @@ async function findOrPlaceBed(bot: Bot, ownBed: OwnPlacement, signal?: AbortSign
   return { kind: "failed", error: sleepOutcomes.noBedFound };
 }
 
-async function approachBed(
+/** Walk within use distance of the bed under a server-tick deadline; the reason it could not, or null. */
+export async function approachBed(
   bot: Bot,
   navigation: NavigationRuntime,
   bed: WorldBlock,
@@ -196,10 +214,12 @@ function bedPosition(bed: AvailableBed) {
 function bedUseEvidence(bot: Bot, bed: AvailableBed): Pick<SleepEvidence, "placedBed" | "bedPosition" | "warning"> {
   const position = bedPosition(bed);
   const hasCarriedBed = bot.inventory.items().some((item) => isBedItem(bot, item.name));
+  // The world as it is now, not as the lookup saw it: a bed broken, taken back or replaced does not "stay" (unloaded: unknown, as before).
+  const mayStand = stillStands(bot, { name: bed.block.name, ...bedCells(bed.block) });
   return {
     placedBed: bed.placed,
     bedPosition: position,
-    ...(!hasCarriedBed && { warning: sleepOutcomes.noBedInInventory(bed.block.name, position) }),
+    ...(!hasCarriedBed && mayStand && { warning: sleepOutcomes.noBedInInventory(bed.block.name, position) }),
   };
 }
 
@@ -279,7 +299,8 @@ async function setRespawnAtBed(
   let alreadyRespawn = false;
   try {
     alreadyRespawn = (await useDayBedWithConfirmation(bot, bed, signal)) === "already";
-    if (!alreadyRespawn) recordPersonalRespawn(bot, bedPosition(bed));
+    // "Already" with no record is the server's kept spawn of a bed taken back: this bed is the respawn again.
+    if (!alreadyRespawn || !personalRespawnObservation(bot)) recordPersonalRespawn(bot, bedPosition(bed));
   } catch (cause) {
     signal?.throwIfAborted();
     const error = sleepOutcomes.respawnRejected(message(cause));
@@ -315,8 +336,10 @@ async function sleepInBed(
   bot: Bot,
   bed: AvailableBed,
   timeBefore: number,
-  signal?: AbortSignal,
+  takeBack: BedTakeBackOperations,
+  context: ActionContext,
 ): Promise<SleepResult> {
+  const { signal } = context;
   const observedHostiles = hostileSleepFailure(bot, bed, timeBefore);
   if (observedHostiles) return observedHostiles;
 
@@ -343,13 +366,32 @@ async function sleepInBed(
     };
   }
 
-  if (isBedSleepTime(bot.time.timeOfDay)) return awaitWake(bot, bed, signal);
+  if (isBedSleepTime(bot.time.timeOfDay)) {
+    const woke = await awaitWake(bot, bed, signal);
+    // `succeeded` is the morning only: a wake at night or a sleep still going is `partial`.
+    return woke.status === "succeeded" ? takeBackAfterMorning(bot, bed, woke, takeBack, context) : woke;
+  }
   // A bed used outside the bed window: a thunderstorm by day, or a bed entered in the window's last seconds and answered after 23459 (clear weather).
   // How the server ends that sleep is unmeasured, so it answers as it did before, with what the bot sees (the weather, whether she is in bed)
   // instead of a night slept or a morning.
   signal?.throwIfAborted();
   const observation = sleepOutcomes.inBedByDay({ thunder: bot.thunderState > 0, inBed: bot.isSleeping, timeOfDay: bot.time.timeOfDay });
   return { status: "succeeded", sleep: wakeEvidence(bot, bed, observation) };
+}
+
+/** A night slept to the morning: take the bot's own bed back, then answer with what became of it. */
+async function takeBackAfterMorning(
+  bot: Bot,
+  bed: AvailableBed,
+  morning: SleepResult,
+  operations: BedTakeBackOperations,
+  context: ActionContext,
+): Promise<SleepResult> {
+  const done = await takeBackSleptBed(bot, bed.block, operations, context);
+  if (done === null) return morning;
+  // Built after the take-back, so the carried bed and the cell are read as they are now.
+  const evidence = wakeEvidence(bot, bed, `${sleepOutcomes.sleptMorning} ${done.sentence}`);
+  return { status: "succeeded", sleep: { ...evidence, respawnSet: done.respawnKept, bedTakeBack: done.takeBack } };
 }
 
 /** The evidence of a sleep that ended: `bed` is null when the bot was already asleep, so no bed was found or placed. */
@@ -404,7 +446,9 @@ export async function executeSleep(
   navigation: NavigationRuntime,
   _request: SleepRequest,
   signal?: AbortSignal,
-  ownBed: OwnPlacement = startOwnPlacement(),
+  ownBed: SentBed = startOwnPlacement(),
+  takeBack: BedTakeBackOperations = bedTakeBackOperations(bot, navigation),
+  context: ActionContext = { signal },
 ): Promise<SleepResult> {
   signal?.throwIfAborted();
   if (bot.game.dimension !== "overworld") {
@@ -450,7 +494,7 @@ export async function executeSleep(
 
   const timeOfDay = bot.time.timeOfDay;
   const canSleep = isBedSleepTime(timeOfDay) || (bot.isRaining && bot.thunderState > 0);
-  if (canSleep) return sleepInBed(bot, bed, timeOfDay, signal);
+  if (canSleep) return sleepInBed(bot, bed, timeOfDay, takeBack, context);
   return setRespawnAtBed(bot, bed, timeOfDay, signal);
 }
 
@@ -505,7 +549,7 @@ export function beginSleep(
   observe: ObserveRequest,
 ): RequestExecution<SleepResult> {
   const timeBefore = bot.time.timeOfDay;
-  const ownBed = startOwnPlacement();
+  const ownBed: SentBed = startOwnPlacement();
   let succeeded: SleepResult | null = null;
   observe(() => ({ baseline: { timeOfDay: timeBefore },
     checkpoint: { phase: bot.isSleeping ? "sleeping" : "finding_or_entering_bed", asleep: bot.isSleeping, timeOfDay: bot.time.timeOfDay },
@@ -513,7 +557,7 @@ export function beginSleep(
   }));
   return async (context) => {
     if (succeeded) return succeeded;
-    const result = await executeSleep(bot, navigation, request, context.signal, ownBed);
+    const result = await executeSleep(bot, navigation, request, context.signal, ownBed, undefined, context);
     if (result.status === "succeeded") succeeded = result;
     return result;
   };

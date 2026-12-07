@@ -4,7 +4,7 @@ import { Vec3 } from "vec3";
 import { raceSignal } from "../../utils/index.js";
 import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForWorldAge } from "../../world/world-age.js";
 import type { WorldBlock } from "../../world/index.js";
-import { personalRespawnObservation } from "../portal-entry/respawn-knowledge.js";
+import { personalRespawnObservation, serverRespawnCells } from "../portal-entry/respawn-knowledge.js";
 import { isBedBlock } from "./bed-placement.js";
 import { bedHead } from "./bed-head.js";
 
@@ -15,8 +15,12 @@ const DAY_BED_UNCONFIRMED = "Respawn point is not confirmed by the server; check
 /** An abandoned native look/use can still send and answer after the action releases the body (review R1, 2026-12-05). */
 const pendingDayBedUses = new WeakMap<Bot, { activationDone: boolean }>();
 
-/** Whether the respawn the bot recorded is this bed: the same bed, not the same half (the lookup returns the nearest half). */
+/**
+ * Whether the respawn the bot recorded is this bed: the same bed, not the same half (the lookup returns the nearest
+ * half). A bed standing where the respawn bed was taken back counts too: the server kept its spawn there.
+ */
 function recordedRespawnIsBed(bot: Bot, bed: WorldBlock): boolean {
+  if (serverRespawnCells(bot).some((cell) => bedHead(bed).equals(new Vec3(cell.x, cell.y, cell.z)))) return true;
   const recorded = personalRespawnObservation(bot)?.position;
   if (!recorded) return false;
   const block = bot.blockAt(new Vec3(recorded.x, recorded.y, recorded.z));
@@ -25,8 +29,8 @@ function recordedRespawnIsBed(bot: Bot, bed: WorldBlock): boolean {
 
 /**
  * The server's acknowledgement measured by `bed-day-respawn` decides: `set_spawn` (system) confirms a new personal spawn (`"set"`).
- * The server sends it only when the spawn changes, so a repeated use answers `bed.no_sleep` alone: with the bot's own record
- * naming this bed that is `"already"`; with no such record, or when no answer comes, it stays unconfirmed (2026-12-05, 2026-12-06).
+ * The server sends it only when the spawn changes, so a repeated use answers `bed.no_sleep` alone: with the bot knowing this bed
+ * holds its spawn (`recordedRespawnIsBed`) that is `"already"`; otherwise, or when no answer comes, it stays unconfirmed (2026-12-05, 2026-12-06).
  */
 export async function useDayBedWithConfirmation(bot: Bot, bed: { readonly block: WorldBlock }, signal?: AbortSignal): Promise<"set" | "already"> {
   await drainPreviousDayBedUse(bot, signal);

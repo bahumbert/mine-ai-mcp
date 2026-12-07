@@ -6,7 +6,7 @@ import type { Position3 } from "../../utils/index.js";
 export const SLEEP = "sleep" as const;
 
 export const SLEEP_DESCRIPTION =
-  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach from where you stand, else places the carried one on flat ground nearby; with no bed carried, walks to the nearest free loaded bed. At night the call returns when you are out of bed: in the morning, or earlier with the reason. After a night slept to the morning, a bed you placed outside every protected region is broken and carried again; by day, or inside a protected region, the bed stays.";
+  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach from where you stand, else places the carried one on flat ground nearby; with no bed carried, walks to the nearest free loaded bed. At night the call returns when you are out of bed: in the morning, or earlier with the reason. After a night slept to the morning, a bed that sleep itself placed outside every protected region is broken and carried again; by day, or inside a protected region, the bed stays.";
 
 export const bedPositionSchema = z.strictObject({
   x: z.number(),
@@ -121,6 +121,9 @@ export const sleepOutcomes = {
       `The ${bedName} you placed at ${position.x},${position.y},${position.z} is no longer there.`,
     failed: (bedName: string, position: Position3, cause: string) =>
       `[BED_NOT_TAKEN_BACK] The ${bedName} at ${position.x},${position.y},${position.z} could not be taken back (${cause}); it stays.`,
+    /** The bed was seen broken but never reached the inventory, so "it stays" would be false. */
+    failedBroken: (bedName: string, position: Position3, cause: string) =>
+      `[BED_NOT_TAKEN_BACK] The ${bedName} at ${position.x},${position.y},${position.z} was broken but is not in your inventory (${cause}); that place is no longer your respawn point.`,
   },
 } as const;
 
