@@ -30,6 +30,7 @@ export const viewStatusSchema = z.object({
       light: z.object({ sky: z.number().nullable(), block: z.number().nullable(), openSkyAbove: z.number().nullable() }).nullable().optional(),
       combat: z.object({ melee: z.string().nullable(), bow: z.string().nullable(), arrows: z.number(), shield: z.string().nullable(), exposure: z.number().optional(), rangedItems: z.object({ bow: z.string().nullable(), arrow: z.string().nullable() }).optional() }).nullable().optional(),
       respawn: z.object({ kind: z.enum(["bed", "world_spawn", "last_wake"]), position: positionSchema, distance: z.number().nullable() }).nullable().optional(),
+      bedItem: z.string().nullable().optional(),
       inventory: z.object({
         stacks: z.array(z.object({ name: z.string(), count: z.number(), durability: z.object({ remaining: z.number(), maximum: z.number() }).nullable().default(null), families: z.array(z.string()).default([]) })),
         foods: z.array(z.object({ name: z.string(), count: z.number(), points: z.number(), saturation: z.number(), cooksInto: z.object({ name: z.string(), points: z.number() }).nullable().optional() })).default([]),

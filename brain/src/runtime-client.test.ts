@@ -610,6 +610,12 @@ test("status preserves ranged item names and nullable members alongside exposure
   assert.equal(old.combat?.exposure, undefined);
 });
 
+test("status copies bedItem", async () => {
+  assert.equal((await McpBotRuntime.over(statusClient({ bedItem: "white_bed" })).status()).bedItem, "white_bed");
+  assert.equal("bedItem" in await McpBotRuntime.over(statusClient({})).status(), false, "absent from an older runtime: the key is absent");
+  assert.equal((await McpBotRuntime.over(statusClient({ bedItem: null })).status()).bedItem, null, "no recipe: null is kept, not dropped");
+});
+
 test("status accepts last wake and world spawn respawn records", async () => {
   for (const kind of ["last_wake", "world_spawn"] as const) {
     const respawn = { kind, position: { x: 1, y: 64, z: 2 }, distance: 12.4 };

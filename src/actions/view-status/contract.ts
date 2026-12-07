@@ -221,6 +221,7 @@ export const liveSituationSchema = z.strictObject({
     .strictObject({ kind: z.enum(["bed", "last_wake", "world_spawn"]), position: positionSchema, distance: z.number().nonnegative().nullable() })
     .nullable()
     .describe("A bed slept in this session, else where it last woke after a death, else the world spawn; distance null in another dimension."),
+  bedItem: z.string().nullable().describe("First registry bed craftable without consuming a bed; null when none exists."),
   sightings: z
     .array(z.strictObject({ species: z.string(), places: z.array(sightingPlaceSchema) }))
     .optional()

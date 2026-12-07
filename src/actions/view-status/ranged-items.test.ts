@@ -5,7 +5,12 @@ import { createRequire } from "node:module";
 import type { Recipe as RecipeType } from "prismarine-recipe";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { createFamilyIndex, familyIndexOf } from "../../world/item-families.js";
-import { rangedItems } from "./ranged-items.js";
+import { craftableFamilyItem, rangedItems } from "./ranged-items.js";
+
+test("the bed family's first independent recipe", () => {
+  const { bot } = createFakeBot();
+  assert.equal(craftableFamilyItem(bot, "bed"), "white_bed", "the first bed whose recipe takes no bed: 1.21.4 white_bed");
+});
 
 test("ranged items are the first family members with recipes independent of their family", () => {
   const { bot } = createFakeBot();

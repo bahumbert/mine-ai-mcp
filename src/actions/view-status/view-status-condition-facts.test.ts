@@ -72,6 +72,13 @@ test("view_status requires exposure within its inclusive bounds", (t) => {
   }
 });
 
+test("view_status names the bed item a player would craft, and parses it", (t) => {
+  const situation = situationOf(liveBot(), t);
+  assert.equal(situation.bedItem, "white_bed", "the first registry bed whose recipe takes no bed");
+  assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.bedItem, "white_bed");
+  assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation: { ...situation, bedItem: null } }).situation.bedItem, null, "no bed recipe: null parses");
+});
+
 test("view_status describes the last wake and parses its kind", (t) => {
   const bot = liveBot({ cells: GROUND });
   recordWake(bot, { x: FEET.x, y: FEET.y, z: FEET.z + 12 }, "overworld");

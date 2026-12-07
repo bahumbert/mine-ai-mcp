@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
+import type { Bot } from "mineflayer";
+import type { Recipe as RecipeType } from "prismarine-recipe";
 import { Vec3 } from "vec3";
 import { seenInWorld } from "../../runtime/frontier.js";
 import { craftingBot, craftingRecipe } from "../../test-support/crafting.js";
-import { createFakeClock, type FakeClock } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, createFakeClock, type FakeClock } from "../../test-support/fake-bot/index.js";
 import { watch } from "../../test-support/pending.js";
 import { createViewCraftingRequirementsAction, formatViewCraftingRequirementsResult, parseViewCraftingRequirementsRequest, viewCraftingRequirements, viewCraftingRequirementsResultSchema } from "./index.js";
 
@@ -60,6 +63,30 @@ const rows = [
     markdown: /UNKNOWN_CRAFT_ITEMS/,
   },
 ] as const;
+
+test("a bed's recipe edge from an empty inventory", async () => {
+  // The fake has no recipe list of its own: the game's recipes (prismarine-recipe, 1.21.4) answer recipesAll, as Mineflayer
+  // filters them: a recipe that needs a crafting table only when one is given (craft.js recipesAll).
+  let Recipe: typeof RecipeType | undefined;
+  const harness = createFakeBot({
+    overrides: {
+      recipesAll: (id: number, _metadata: unknown, craftingTable: unknown) => {
+        Recipe ??= (createRequire(import.meta.url)("prismarine-recipe") as (registry: Bot["registry"]) => { Recipe: typeof RecipeType })(harness.bot.registry).Recipe;
+        return Recipe.find(id, null).filter((recipe) => !recipe.requiresTable || Boolean(craftingTable));
+      },
+    },
+  });
+  const { bot } = harness;
+  const result = await viewCraftingRequirements(bot, { items: [{ itemName: "white_bed", count: 1 }] }, {});
+  assert.equal(result.status, "succeeded");
+  const step = result.requirements.plan?.steps.find((entry) => entry.item === "white_bed");
+  assert.ok(step, "the plan has a step whose result is the white bed");
+  assert.deepEqual(step.ingredients.find((entry) => entry.item === "white_wool"), { item: "white_wool", count: 3 });
+  const planks = step.ingredients.filter((entry) => entry.item.endsWith("_planks"));
+  assert.equal(planks.length, 1, "one planks item");
+  assert.equal(planks[0]?.count, 3);
+  assert.equal(step.ingredients.length, 2, "the wool and the planks, nothing else");
+});
 
 test("reports what a craft batch would need without crafting anything", async () => {
   for (const row of rows) {

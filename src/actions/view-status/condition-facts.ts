@@ -16,7 +16,7 @@ import { ARMOUR_CLASSES, equipmentClass } from "../../world/tool-tiers.js";
 import { inferEquipmentDestination } from "../equip/contract.js";
 import type { LiveSituation } from "./contract.js";
 import { gearCraftable } from "./gear-craftable.js";
-import { rangedItems } from "./ranged-items.js";
+import { craftableFamilyItem, rangedItems } from "./ranged-items.js";
 import { toolUpgrade } from "./tool-upgrade.js";
 
 /** Sky light under an open sky: the cell from which no block shades the sun. */
@@ -26,7 +26,7 @@ type ArmourSlot = (typeof ARMOUR_SLOTS)[number];
 
 const round = (value: number, digits: number) => Math.round(value * 10 ** digits) / 10 ** digits;
 
-export type ConditionFacts = Pick<LiveSituation, "armourWorn" | "armourCarried" | "gearBetter" | "gearCraftable" | "toolUpgrade" | "light" | "combat" | "respawn"> & {
+export type ConditionFacts = Pick<LiveSituation, "armourWorn" | "armourCarried" | "gearBetter" | "gearCraftable" | "toolUpgrade" | "light" | "combat" | "respawn" | "bedItem"> & {
   readonly vitals: Pick<LiveSituation["vitals"], "armour" | "armourToughness">;
 };
 
@@ -49,6 +49,7 @@ export function observeConditionFacts(bot: Bot, seen?: (item: string) => SeenSou
       position: { x: round(spawn.x, 2), y: round(spawn.y, 2), z: round(spawn.z, 2) },
       distance: spawn.distance === null ? null : round(spawn.distance, 1),
     },
+    bedItem: craftableFamilyItem(bot, "bed"),
   };
 }
 
