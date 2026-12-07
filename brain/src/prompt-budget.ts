@@ -14,7 +14,8 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // the story of each raise is in `.agent/knowledge/facts/prompts.md`.
   work: 7350,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
-  goal: 6250,
+  // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
+  goal: 6260,
   narrate: 6000,
   sign: 6000,
 };
