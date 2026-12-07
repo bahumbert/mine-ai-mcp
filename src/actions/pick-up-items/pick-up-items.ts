@@ -2,7 +2,18 @@ import type {Bot, BotEvents} from 'mineflayer';
 import type {Entity} from 'prismarine-entity';
 import {Vec3} from 'vec3';
 
-import {type LastDeath, readDeathStatus, readLastDeath, type SqlBotData} from '../../bot-data/index.js';
+import {
+  type DeathRecord,
+  nothingLostReason,
+  type NothingLostReason,
+  PILE_SCAN_RADIUS,
+  PILE_TRIP_LIMIT_BLOCKS,
+  pileToRecover,
+  readDeathStatus,
+  recordEvent,
+  type SqlBotData,
+  snapshotInventory,
+} from '../../bot-data/index.js';
 import {createMovements, type NavigationRuntime, nearGoal} from '../../navigation/index.js';
 import {prepareBotForMovement} from '../../session/prepare-body.js';
 import type {ObserveRequest} from '../../session/request.js';
@@ -29,10 +40,12 @@ interface Target {
   takenBy: string|null;
   collectedEvent: boolean
 }
+/** The death whose pile a recovery goes to, with its status fields (cause, age, visit mark). */
+type Pile = NonNullable<ReturnType<typeof readDeathStatus>['lastDeath']>;
 interface State {
   center: Point|null;
   radius: number;
-  recovery: LastDeath|null;
+  recovery: Pile|null;
   recoveryWorldAge: number|null;
   targets: Target[];
   next: number;
@@ -82,19 +95,58 @@ function scan(
              collectedEvent: false
            }));
 }
+/** Why a death left no pile, in the words of the refusal. */
+const NOTHING_LOST_WORDS: Record<NothingLostReason, string> = {
+  carried_nothing: 'you carried nothing',
+  came_back: 'everything you carried is with you again',
+  checked: 'its site was already looked for',
+};
+
+/** The refusal for a last death that left no pile; names the newest earlier pile when it is beyond the trip limit. */
+function nothingLostRefusal(last: DeathRecord, reason: NothingLostReason, beyond: DeathRecord|null, from: Vec3): string {
+  const at = (p: DeathRecord['position']) => `${Math.floor(p.x)} ${Math.floor(p.y)} ${Math.floor(p.z)}`;
+  const earlier = beyond ?
+      ` Your things from an earlier death lie at ${at(beyond.position)}, ${Math.round(from.distanceTo(new Vec3(beyond.position.x, beyond.position.y, beyond.position.z)))} blocks away (over the ${PILE_TRIP_LIMIT_BLOCKS}-block trip limit).` :
+      '';
+  return `[NOTHING_LOST] You lost nothing at your death at ${at(last.position)} (${NOTHING_LOST_WORDS[reason]}); there is nothing to recover.${earlier}`;
+}
+
+/** Picks the pile a recovery goes to (the last death, else the newest earlier one in reach) and refuses when none. */
 function initialise(bot: Bot, data: SqlBotData, request: PickUpItemsRequest, state: State): string|null {
   if (state.center) return null;
-  const death = request.recoverDeathItems ? readLastDeath(data, bot.username) : null;
-  state.recovery = death;
-  const age = death ? readDeathStatus(data, bot.username, bot.time?.age).lastDeath?.worldTicksAgo : null;
+  const status = request.recoverDeathItems ? readDeathStatus(data, bot.username, bot.time?.age) : null;
+  const last = status?.lastDeath ?? null;
+  const inventory = snapshotInventory(bot);
+  const trip = last && status ? pileToRecover(last, status.recentDeaths, inventory, bot.entity.position, bot.game.dimension) : null;
+  state.recovery = trip?.pile ?? null;
+  const age = state.recovery?.worldTicksAgo;
   state.recoveryWorldAge = age == null ? null : bot.time.age - age;
-  state.center = death?.position ?? request.center ??
+  const anchor = state.recovery ?? (request.recoverDeathItems ? last : null);
+  state.center = anchor?.position ?? request.center ??
       {x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z};
-  state.radius = death ? 16 : request.radius;
-  if (request.recoverDeathItems && !death) return '[NO_RECORDED_DEATH] No retained death is available.';
-  if (death && death.dimension !== bot.game.dimension)
-    return `[DEATH_DIMENSION_MISMATCH] Last death was in ${death.dimension}; bot is in ${bot.game.dimension}.`;
-  return null;
+  state.radius = last && request.recoverDeathItems ? PILE_SCAN_RADIUS : request.radius;
+  if (request.recoverDeathItems && !last) return '[NO_RECORDED_DEATH] No retained death is available.';
+  // The dimension refusal is for the last death only: an earlier pile in this dimension is a reachable target.
+  const earlierPileChosen = trip?.pile != null && trip.pile.observedAt !== last?.observedAt;
+  if (last && !earlierPileChosen && last.dimension !== bot.game.dimension)
+    return `[DEATH_DIMENSION_MISMATCH] Last death was in ${last.dimension}; bot is in ${bot.game.dimension}.`;
+  if (!last || !trip || trip.pile) return null;
+  // A pile is missing only when the last death left none, so its reason is known.
+  const reason = nothingLostReason(last, inventory);
+  return reason ? nothingLostRefusal(last, reason, trip.beyond, bot.entity.position) : null;
+}
+
+/** A recovery that reached its pile marks it once: `empty` when no item was seen there, `collected` when all came back. */
+function recordPileVisit(data: SqlBotData, botId: string, deathObservedAt: string, result: PickUpItemsResult): void {
+  const outcome = result.status === 'succeeded' ? 'collected' :
+      'error' in result && result.error.startsWith('[DEATH_ITEMS_NOT_SEEN]') ? 'empty' : null;
+  if (outcome === null) return;
+  recordEvent(data, botId, {
+    type: 'death_pile_checked',
+    observedAt: new Date().toISOString(),
+    summary: `Looked for the items of the death at ${deathObservedAt}: ${outcome}.`,
+    payload: {deathObservedAt, outcome},
+  });
 }
 
 /** Every column intersecting the recovery circle must have arrived before an empty scan is evidence. */
@@ -232,6 +284,14 @@ function finishPickup(
                   '[PICKUP_INCOMPLETE] Some observed items were not confirmed in inventory.';
   return net > 0 ? {status: 'partial', error, pickup} : {status: 'failed', error, pickup};
 }
+/** Finish a pickup and mark the pile visited when a recovery reached it (a filtered recovery marks none, spec D2). */
+function finishRecovery(
+    data: SqlBotData, bot: Bot, request: PickUpItemsRequest, before: Record<string, number>, state: State,
+    recoveryReady: boolean): PickUpItemsResult {
+  const result = finishPickup(bot, request, before, state, recoveryReady);
+  if (state.recovery && !request.item) recordPileVisit(data, bot.username, state.recovery.observedAt, result);
+  return result;
+}
 function begin(
     bot: Bot, navigation: NavigationRuntime, data: SqlBotData, discarded: DiscardedItems, request: PickUpItemsRequest,
     lifetime: AbortSignal, observe: ObserveRequest = () => {}) {
@@ -307,7 +367,7 @@ function begin(
     state.currentTargetId = null;
     state.currentTargetDistance = null;
     reconcileCollected(bot, before, state);
-    return finishPickup(bot, request, before, state, recoveryReady);
+    return finishRecovery(data, bot, request, before, state, recoveryReady);
   };
 }
 export function formatPickUpItemsResult(result: PickUpItemsResult): string {

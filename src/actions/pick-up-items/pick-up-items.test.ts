@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { recordEvent, recordLastDeath } from "../../bot-data/index.js";
+import { type PlayerDeathContext, readDeathStatus, recordEvent, recordLastDeath } from "../../bot-data/index.js";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { Vec3 } from "vec3";
 import { temporaryBotData } from "../../test-support/bot-data.js";
@@ -87,23 +87,62 @@ test("death recovery refuses another dimension before asking navigation to move"
   assert.doesNotThrow(() => action.resultSchema.parse(result));
 });
 
+/** What a recovery scene varies beyond its timing: the deaths' contexts, a held stack, a pickup race, an unreachable site. */
+interface RecoveryOptions {
+  /** The last death's context; omitted when the cause packet did not record one. */
+  readonly context?: PlayerDeathContext;
+  /** One death recorded before the last one: its site and its context. */
+  readonly earlier?: { readonly site: { readonly x: number; readonly y: number; readonly z: number }; readonly context?: PlayerDeathContext };
+  /** Item name to the number the bot holds when the request starts. */
+  readonly held?: Readonly<Record<string, number>>;
+  /** Runs when the navigation has arrived at the pile, before the item packets are answered. */
+  readonly beforeArrival?: () => void;
+  /** The navigation finds no route and does not move the bot. */
+  readonly unreachable?: boolean;
+  /** The last death's dimension, when it is not the bot's (the nether cases). */
+  readonly lastDimension?: string;
+}
+
+/** A death's context as the cause packet records it; `carried` omitted means the packet did not record the stacks. */
+function deathContext(carried?: { item: string; count: number }[]): PlayerDeathContext {
+  return {
+    lastAlive: null, food: 20, held: null, armour: { head: null, chest: null, legs: null, feet: null },
+    carriesWeapon: false, bestMelee: null, enclosed: false, respawn: null, ...(carried && { carried }),
+  };
+}
+
 /** Durable death evidence and the measured fake's item packets, without a despawn model. */
 function recoveryScene(t: test.TestContext, rate: number, age: number | undefined = 800, distant = false, missingColumn = false,
-  death?: { readonly x: number; readonly y: number; readonly z: number }) {
+  death?: { readonly x: number; readonly y: number; readonly z: number }, options: RecoveryOptions = {}) {
   const clock = createFakeClock({ mode: "mocked", startMs: 1_000_000 });
   // The default loaded chunks are centred on the bot's start, so a death placed far away starts the bot there too.
   const scene = createFakeBot({ clock, server: { ticksPerSecond: rate, startAge: 1000 },
     ...(death && { position: new Vec3(death.x, death.y, death.z) }),
+    ...(options.held && { carried: options.held }),
     ...(missingColumn && { loadedColumns: [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 0], [0, 1], [1, -1], [1, 1]] as const }) });
   const data = temporaryBotData({ closeAfter: t });
   const site = death ?? { x: distant ? 32 : 0, y: 64, z: 0 };
+  // The pile a trip goes to: the earlier death when the scene has one, else the last death's site.
+  const pile = options.earlier?.site ?? site;
+  const dimension = scene.bot.game.dimension;
+  // An earlier death is recorded first: the newest event is the last death, as the game records them.
+  if (options.earlier) recordEvent(data, scene.bot.username, { type: "player_death", observedAt: new Date(560_000).toISOString(), summary: "died",
+    payload: { dimension, position: options.earlier.site, cause: null, ...(age !== undefined && { worldAge: age }),
+      ...(options.earlier.context && { context: options.earlier.context }) } });
   recordEvent(data, scene.bot.username, { type: "player_death", observedAt: new Date(640_000).toISOString(), summary: "died",
-    payload: { dimension: scene.bot.game.dimension, position: site, cause: null, ...(age !== undefined && { worldAge: age }) } });
+    payload: { dimension: options.lastDimension ?? dimension, position: site, cause: null, ...(age !== undefined && { worldAge: age }),
+      ...(options.context && { context: options.context }) } });
+  // The fixture's context is the one the recovery reads back: a dropped context would make the walk guards vacuous.
+  if (options.context) assert.deepEqual(readDeathStatus(data, scene.bot.username, undefined).lastDeath?.carried, options.context.carried);
   const discarded = createDiscardedItems();
   const added = listenersAddedSince(scene.bot);
   const arrivals: number[] = [];
+  const calls = { navigations: 0 };
   const action = createPickUpItemsAction(scene.bot, { cancel: () => {}, navigate: async () => {
-    scene.server.sendPosition(new Vec3(site.x + 3, site.y, site.z));
+    calls.navigations++;
+    if (options.unreachable) return { status: "stopped", reason: "no route", elapsedMs: 0 };
+    options.beforeArrival?.();
+    scene.server.sendPosition(new Vec3(pile.x + 3, pile.y, pile.z));
     await clock.advance(100);
     arrivals.push(scene.bot.inventory.items().reduce((sum, item) => sum + item.count, 0));
     return { status: "completed", elapsedMs: 100 };
@@ -111,8 +150,14 @@ function recoveryScene(t: test.TestContext, rate: number, age: number | undefine
   const lifetime = new AbortController();
   t.after(() => lifetime.abort());
   const start = (signal?: AbortSignal) => action.begin({ radius: 8, recoverDeathItems: true }, lifetime.signal, () => {})({ signal });
-  const drop = () => scene.entities.spawn({ name: "item", position: new Vec3(site.x + 3, 64, 0), item: { name: "stone", count: 64 }, pickupDelayTicks: 0 });
-  return { ...scene, data, site, action, lifetime, start, drop, discarded, added, arrivals };
+  const drop = () => scene.entities.spawn({ name: "item", position: new Vec3(pile.x + 3, 64, 0), item: { name: "stone", count: 64 }, pickupDelayTicks: 0 });
+  return { ...scene, data, site, pile, action, lifetime, start, drop, discarded, added, arrivals, calls };
+}
+
+/** The `death_pile_checked` events of a bot, as their payloads. */
+function pileVisits(scene: ReturnType<typeof recoveryScene>): unknown[] {
+  return scene.data.read("SELECT payload_json FROM events WHERE bot_id = ? AND event_type = ? ORDER BY event_id", scene.bot.username, "death_pile_checked")
+    .map(row => JSON.parse(String(row.payload_json)));
 }
 
 /** Every event a pickup request, its recovery wait or its pursuit of one item may listen to. */
@@ -141,6 +186,7 @@ for (const rate of [20, 10]) {
     assert.equal(result.pickup.collected, 1);
     assert.deepEqual(result.pickup.gainedByItem, { stone: 64 });
     assert.equal(result.pickup.recovery?.worldTicksAgo, 240);
+    assert.deepEqual(pileVisits(scene), [{ deathObservedAt: new Date(640_000).toISOString(), outcome: "collected" }]);
     assert.doesNotThrow(() => scene.action.resultSchema.parse(result));
     await assertNothingLeft(scene);
   });
@@ -201,6 +247,7 @@ for (const rate of [20, 10]) {
     assert.equal("error" in result ? result.error : "", "[NO_MATCHING_ITEMS] No matching loaded dropped items were observed in the area.");
     assert.equal(scene.bot.time.age, 1000);
     assert.equal(scene.clock.now(), 1_020_000);
+    assert.deepEqual(pileVisits(scene), [], "a stopped recovery marks nothing");
     await assertNothingLeft(scene);
   });
 
@@ -246,7 +293,9 @@ for (const rate of [20, 10]) {
       await assertNothingLeft(scene);
 
       scene.drop();
-      const next = await scene.clock.settle(runner.run(scene.action, { recover_death_items: true }), 6_000);
+      // After a resumed wait the site was seen empty, so the death is checked and a recovery is refused (spec D2): the
+      // next pickup is a plain one at the bot's place, which is the pickup this exit must leave working.
+      const next = await scene.clock.settle(runner.run(scene.action, { recover_death_items: exit !== "reflex resume" }), 6_000);
       assert.equal(next.result.status, "succeeded", "error" in next.result ? next.result.error : "");
       await assertNothingLeft(scene);
     });
@@ -262,6 +311,140 @@ for (const rate of [20, 10]) {
     assert.equal("error" in result ? result.error : "", "[NO_MATCHING_ITEMS] No matching loaded dropped items were observed in the area.");
     assert.equal(result.pickup.observed, 0);
     assert.equal(scene.bot.entities[drop.id]?.getDroppedItem()?.count, 64);
+    assert.deepEqual(pileVisits(scene), [], "a recovery that saw nothing to take marks nothing");
+    await assertNothingLeft(scene);
+  });
+
+  test(`a partial pickup of the pile leaves the death unchecked (${rate} tps)`, async t => {
+    const removal: { id?: number } = {};
+    const scene = recoveryScene(t, rate, 800, false, false, undefined, {
+      beforeArrival: () => { if (removal.id !== undefined) scene.entities.remove(removal.id); },
+    });
+    using _timers = scene.clock.install();
+    scene.drop();
+    removal.id = scene.entities.spawn({ name: "item", position: new Vec3(3, 64, 0), item: { name: "gold_ingot", count: 1 }, pickupDelayTicks: 0 }).id;
+    const result = await scene.clock.settle(scene.start(), 6_000);
+    assert.match("error" in result ? result.error : "", /^\[PICKUP_INCOMPLETE\]/u);
+    assert.deepEqual(result.pickup.gainedByItem, { stone: 64 }, "the stone was taken; the silent gold was not confirmed");
+    assert.deepEqual(pileVisits(scene), []);
+    await assertNothingLeft(scene);
+  });
+
+  test(`an unreachable pile leaves the death unchecked (${rate} tps)`, async t => {
+    // Far enough that the approach must navigate: a site within 8 blocks of the bot never asks navigation to move.
+    const scene = recoveryScene(t, rate, 800, true, false, undefined, { unreachable: true });
+    using _timers = scene.clock.install();
+    const result = await scene.clock.settle(scene.start(), 100);
+    assert.match("error" in result ? result.error : "", /^\[RECOVERY_SITE_UNREACHABLE\]/u);
+    assert.equal(scene.calls.navigations, 1);
+    assert.deepEqual(pileVisits(scene), []);
+    await assertNothingLeft(scene);
+  });
+
+  test(`a visit that finds the pile empty marks the death checked once, and a second recovery is refused without a walk (${rate} tps)`, async t => {
+    const scene = recoveryScene(t, rate);
+    using _timers = scene.clock.install();
+    const first = await scene.clock.settle(scene.start(), 5_000);
+    assert.match("error" in first ? first.error : "", /DEATH_ITEMS_NOT_SEEN/u);
+    assert.deepEqual(pileVisits(scene), [{ deathObservedAt: new Date(640_000).toISOString(), outcome: "empty" }]);
+    assert.equal(readDeathStatus(scene.data, scene.bot.username, scene.bot.time.age).lastDeath?.pileChecked, true);
+    const walksBefore = scene.calls.navigations;
+    const second = await scene.clock.settle(scene.start(), 100);
+    assert.equal("error" in second ? second.error : "", "[NOTHING_LOST] You lost nothing at your death at 0 64 0 (its site was already looked for); there is nothing to recover.");
+    assert.equal(scene.calls.navigations, walksBefore, "the second request does not walk");
+    assert.doesNotThrow(() => scene.action.resultSchema.parse(second));
     await assertNothingLeft(scene);
   });
 }
+
+for (const refusal of [
+  { name: "carried nothing", context: deathContext([]), held: undefined, words: "you carried nothing" },
+  { name: "all back", context: deathContext([{ item: "stone", count: 3 }]), held: { stone: 3 }, words: "everything you carried is with you again" },
+]) test(`a last death whose stacks are not lost (${refusal.name}) is refused without a walk`, async (t) => {
+  const scene = recoveryScene(t, 20, 800, true, false, undefined, { context: refusal.context, held: refusal.held });
+  using _timers = scene.clock.install();
+  const result = await scene.clock.settle(scene.start(), 100);
+  assert.equal("error" in result ? result.error : "", `[NOTHING_LOST] You lost nothing at your death at 32 64 0 (${refusal.words}); there is nothing to recover.`);
+  assert.equal(scene.calls.navigations, 0);
+  assert.doesNotThrow(() => scene.action.resultSchema.parse(result));
+  await assertNothingLeft(scene);
+});
+
+test("a last death with nothing carried goes to the newest earlier pile", async (t) => {
+  const scene = recoveryScene(t, 20, 800, true, false, undefined, {
+    context: deathContext([]),
+    earlier: { site: { x: 64, y: 64, z: 0 }, context: deathContext([{ item: "stone", count: 64 }]) },
+  });
+  using _timers = scene.clock.install();
+  scene.drop();
+  const result = await scene.clock.settle(scene.start(), 6_000);
+  assert.equal(result.status, "succeeded", "error" in result ? result.error : "");
+  assert.equal(scene.calls.navigations, 1);
+  assert.deepEqual(result.pickup.recovery?.position, { x: 64, y: 64, z: 0 });
+  assert.deepEqual(result.pickup.gainedByItem, { stone: 64 });
+  await assertNothingLeft(scene);
+});
+
+test("an earlier pile beyond the 800-block trip limit is named in the refusal", async (t) => {
+  const scene = recoveryScene(t, 20, 800, true, false, undefined, {
+    context: deathContext([]),
+    earlier: { site: { x: 801, y: 64, z: 0 }, context: deathContext([{ item: "stone", count: 64 }]) },
+  });
+  using _timers = scene.clock.install();
+  const result = await scene.clock.settle(scene.start(), 100);
+  assert.equal("error" in result ? result.error : "", "[NOTHING_LOST] You lost nothing at your death at 32 64 0 (you carried nothing); there is nothing to recover. Your things from an earlier death lie at 801 64 0, 801 blocks away (over the 800-block trip limit).");
+  assert.equal(scene.calls.navigations, 0);
+  await assertNothingLeft(scene);
+});
+
+test("a loss of one stack still walks to the last death", async (t) => {
+  const scene = recoveryScene(t, 20, 800, true, false, undefined, {
+    context: deathContext([{ item: "stone", count: 2 }]), held: { stone: 1 },
+  });
+  using _timers = scene.clock.install();
+  scene.drop();
+  const result = await scene.clock.settle(scene.start(), 6_000);
+  assert.equal(scene.calls.navigations, 1);
+  assert.doesNotMatch("error" in result ? result.error : "", /NOTHING_LOST/u);
+  await assertNothingLeft(scene);
+});
+
+test("a nothing-lost death in another dimension is refused as a dimension mismatch before anything else", async (t) => {
+  const scene = recoveryScene(t, 20, 800, true, false, undefined, { context: deathContext([]), lastDimension: "the_nether" });
+  using _timers = scene.clock.install();
+  const result = await scene.clock.settle(scene.start(), 100);
+  assert.match("error" in result ? result.error : "", /^\[DEATH_DIMENSION_MISMATCH\] Last death was in the_nether; bot is in overworld\./u);
+  assert.equal(scene.calls.navigations, 0);
+  assert.doesNotThrow(() => scene.action.resultSchema.parse(result));
+  await assertNothingLeft(scene);
+});
+
+test("a nothing-lost nether death does not block a reachable earlier pile in the bot's dimension", async (t) => {
+  const scene = recoveryScene(t, 20, 800, true, false, undefined, {
+    context: deathContext([]), lastDimension: "the_nether",
+    earlier: { site: { x: 64, y: 64, z: 0 }, context: deathContext([{ item: "stone", count: 64 }]) },
+  });
+  using _timers = scene.clock.install();
+  scene.drop();
+  const result = await scene.clock.settle(scene.start(), 6_000);
+  assert.equal(result.status, "succeeded", "error" in result ? result.error : "");
+  assert.deepEqual(result.pickup.recovery?.position, { x: 64, y: 64, z: 0 });
+  assert.deepEqual(result.pickup.gainedByItem, { stone: 64 });
+  await assertNothingLeft(scene);
+});
+
+test("a filtered recovery marks no visit, so the other stacks of the pile are still offered", async (t) => {
+  const scene = recoveryScene(t, 20);
+  using _timers = scene.clock.install();
+  scene.drop();
+  const filtered = await scene.clock.settle(scene.action.begin({ item: "stone", radius: 8, recoverDeathItems: true },
+    scene.lifetime.signal, () => {})({}), 6_000);
+  assert.equal(filtered.status, "succeeded", "error" in filtered ? filtered.error : "");
+  assert.deepEqual(pileVisits(scene), [], "a filtered success saw one kind only: the pile is not marked");
+  // The unfiltered recovery is offered the pile again: it is not refused as checked (the old mark refused it NOTHING_LOST).
+  const rest = await scene.clock.settle(scene.start(), 6_000);
+  assert.doesNotMatch("error" in rest ? rest.error : "", /NOTHING_LOST/u);
+  assert.match("error" in rest ? rest.error : "", /^\[DEATH_ITEMS_NOT_SEEN\]/u);
+  assert.deepEqual(pileVisits(scene), [{ deathObservedAt: new Date(640_000).toISOString(), outcome: "empty" }]);
+  await assertNothingLeft(scene);
+});
