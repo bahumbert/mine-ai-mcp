@@ -134,7 +134,7 @@ export const sleepOutcomes = {
       `[BED_NOT_TAKEN_BACK] The ${bedName} at ${position.x},${position.y},${position.z} could not be taken back (${cause}); it stays.`,
     /** The bed was seen broken but never reached the inventory, so "it stays" would be false. */
     failedBroken: (bedName: string, position: Position3, cause: string) =>
-      `[BED_NOT_TAKEN_BACK] The ${bedName} at ${position.x},${position.y},${position.z} was broken but is not in your inventory (${cause}); that place is no longer your respawn point.`,
+      `[BED_NOT_TAKEN_BACK] The ${bedName} at ${position.x},${position.y},${position.z} was broken but is not in your inventory (${cause}); that place is no longer your respawn point. The dropped bed may still lie at that place.`,
   },
 } as const;
 

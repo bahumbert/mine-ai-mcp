@@ -277,6 +277,7 @@ for (const tps of RATES) {
       .then((result) => { answeredAge = h.bot.time.age; return result; });
     const result = await h.clock.settle(execution, SETTLE_MS);
     assertBrokenNotTaken(h, result, new RegExp(`never appeared within ${DROP_BOUND} server ticks`), "no drop");
+    assert.ok(result.sleep?.observation?.endsWith("The dropped bed may still lie at that place."), result.sleep?.observation ?? "no observation");
     assert.equal(answeredAge, watched.seen.state!.brokenAtAge! + DROP_BOUND);
   });
 
