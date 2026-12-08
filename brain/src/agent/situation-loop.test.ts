@@ -20,7 +20,8 @@ import { dayPhase } from "../../../src/world/daylight.ts";
 import type { KnownPlace } from "../mind.ts";
 import { shelterRuntime } from "../skills/dig-shelter.test.ts";
 
-for (const running of [false, true]) test(`low-health request journals why the night dig is hidden (${running ? "running dig" : "close home"})`, async () => {
+// A `sleep` in its bed shelter's phase counts as sheltering (spec 2026-12-07-l4b-shelter-bed D5).
+for (const running of [null, "dig", "sleep shelter"] as const) test(`low-health request journals why the night dig is hidden (${running === null ? "close home" : `running ${running}`})`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const h = setup(clock);
@@ -33,14 +34,83 @@ for (const running of [false, true]) test(`low-health request journals why the n
     h.runtime.snapshot = { ...h.runtime.snapshot, position: { x: 0, y: 64, z: 0 }, clock: { phase: "night", timeOfDay: 14_000, minutesUntilChange: 1 } };
     decisions.underCover = async () => true;
     await decisions.watch.observe(h.runtime.snapshot);
-    if (running) work.running = { step: { skill: "dig_shelter" }, controller };
+    if (running === "dig") work.running = { step: { skill: "dig_shelter" }, controller };
+    if (running === "sleep shelter") work.running = { step: { skill: "sleep" }, controller, shelterPhase: true };
     h.runtime.snapshot = { ...h.runtime.snapshot, health: 6 };
     decisions.raise({ kind: "low_health", health: 6, cause: "health", raisedAt: 0 }, h.runtime.snapshot);
     await clock.settle(decisions.settled(), 20_000);
     const requested = h.situations().find((e) => e.event === "requested" && e.situation === "low_health")!;
-    assert.deepEqual(requested.hidden, [running ? "dig an emergency shelter here: dig_shelter is running" : "dig an emergency shelter here: home 3 blocks away (close: 92.4 or less)"]);
+    assert.deepEqual(requested.hidden, [running === null ? "dig an emergency shelter here: home 3 blocks away (close: 92.4 or less)" : "dig an emergency shelter here: dig_shelter is running"]);
     assert.equal(requested.offeredForms?.includes('{"skill":"dig_shelter"}'), false);
   } finally { controller.abort(); decisions.stopFor(null); await h.stop(); }
+});
+
+test("a sleep step walking to a far bed does not mark the night handled; one in its shelter phase does", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const decisions = h.agent["situations"];
+  const work = ordinary(h);
+  decisions.underCover = async () => true;
+  h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: "night", timeOfDay: 14_000, minutesUntilChange: 1 } };
+  try {
+    work.running = { step: { skill: "sleep" }, controller: new AbortController() };
+    await decisions.watch.observe(h.runtime.snapshot);
+    assert.equal(decisions.answeringNight(), null);
+    assert.equal(decisions.watch.nightHandled(), false, "the walk to a bed may fail: the night is still to be answered");
+    work.running.shelterPhase = true;
+    assert.equal(decisions.answeringNight(), "night");
+    await decisions.watch.observe(h.runtime.snapshot);
+    assert.equal(decisions.watch.nightHandled(), true);
+  } finally { decisions.stopFor(null); await h.stop(); }
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+for (const skill of ["sleep", "collect_block"] as const) test(`${skill === "sleep" ? "no" : "a"} bedtime event while a ${skill} step runs`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const decisions = h.agent["situations"];
+  const work = ordinary(h);
+  decisions.underCover = async () => true;
+  h.action.reply(CARRY);
+  const raised = () => h.situations().filter((e) => e.event === "raised" && e.situation === "bedtime").length;
+  h.runtime.snapshot = { ...h.runtime.snapshot, inventory: [{ name: "white_bed", count: 1, families: ["bed"] }], clock: { phase: "night", timeOfDay: 13_000, minutesUntilChange: 1, sleeping: false } };
+  try {
+    work.running = skill === "sleep" ? { step: { skill }, controller: new AbortController() } : { step: { skill, block: "dirt", count: 1 }, controller: new AbortController() };
+    await decisions.watch.observe(h.runtime.snapshot);
+    assert.equal(raised(), skill === "sleep" ? 0 : 1);
+    // A sleep that ended without a night in bed leaves this night's offer unused.
+    work.running = null;
+    await decisions.watch.observe(h.runtime.snapshot);
+    assert.equal(raised(), 1);
+    await clock.settle(decisions.settled(), 20_000);
+  } finally { decisions.stopFor(null); await h.stop(); }
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("a bedtime answer that returns after a sleep step began is dropped as no longer eligible", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const decisions = h.agent["situations"];
+  const work = ordinary(h);
+  const sleeping = new AbortController();
+  decisions.underCover = async () => true;
+  h.action.reply(HOME);
+  const release = h.hold();
+  h.runtime.snapshot = { ...h.runtime.snapshot, inventory: [{ name: "white_bed", count: 1, families: ["bed"] }], clock: { phase: "night", timeOfDay: 13_000, minutesUntilChange: 1, sleeping: false } };
+  try {
+    await decisions.watch.observe(h.runtime.snapshot);
+    await reaches(clock, () => h.action.requests.length === 1);
+    work.running = { step: { skill: "sleep" }, controller: sleeping };
+    release();
+    await clock.settle(decisions.settled(), 20_000);
+    assert.equal(h.situations().find((e) => e.event === "ended" && e.situation === "bedtime")?.detail, "no longer eligible");
+    assert.deepEqual(h.stack, [work]);
+    assert.equal(sleeping.signal.aborted, false);
+  } finally { decisions.stopFor(null); await h.stop(); }
+  assert.equal(clock.pendingGlobalTimers(), 0);
 });
 
 for (const tps of [20, 10]) for (const [start, later, offered] of [[11_900, 13_000, true], [14_000, 23_500, false]] as const) test(`${tps} tps: a waiting low-health decision is asked with the night's menu at the request (${start})`, async () => {

@@ -25,13 +25,16 @@ import { improveHouse } from "./skills/improve-house.ts";
 import { levelArea } from "./skills/level-area.ts";
 import type { Near } from "./farming/growth.ts";
 import { protectArea, releaseArea } from "./skills/protect-area.ts";
-import { collectBlock, eat, equip, goTo, hunt, recoverItems, sleep } from "./skills/single-action.ts";
+import { collectBlock, eat, equip, goTo, hunt, recoverItems } from "./skills/single-action.ts";
+import { sleep } from "./skills/sleep.ts";
 
 export interface SkillContext {
-  /** A chosen bedtime step can cooperatively end only its captured shelter run. */
+  /** A step chosen by a situation can cooperatively end only its captured shelter run. */
   readonly shelterExitRequested?: () => boolean;
   /** Reports whether this shelter began by day with a finite minutes deadline. */
   readonly shelterBegunByDay?: (byDay: boolean) => void;
+  /** Told true while a `sleep` step is in the shelter it dug for its bed, false when that ends. */
+  readonly shelterPhase?: (on: boolean) => void;
   readonly combatStance?: import("./agent/stance-keeper.ts").StanceKeeper;
   readonly runtime: BotRuntime;
   readonly body: Body;

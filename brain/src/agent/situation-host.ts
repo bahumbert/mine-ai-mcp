@@ -59,6 +59,16 @@ interface PendingStop {
   reading: boolean;
 }
 
+/** A `sleep` step in the shelter it dug for its bed (spec 2026-12-07-l4b-shelter-bed D5). */
+function inBedShelterPhase(running: Work["running"] | undefined): boolean {
+  return running?.step.skill === "sleep" && running.shelterPhase === true;
+}
+
+/** In that shelter and not asleep: the step is then treated as a running `dig_shelter`. */
+function inSleepShelter(running: Work["running"], snapshot: BotSnapshot): boolean {
+  return inBedShelterPhase(running) && snapshot.clock?.sleeping !== true;
+}
+
 /** The event objective tells the model what it is deciding, without choosing its response. */
 export function objectiveText(info: SituationInfo): string {
   if (info.kind === "bedtime") return "beds work now: decide what to do until day";
@@ -124,8 +134,18 @@ export class SituationDecisions implements SituationHost {
   answeringNight(): "night" | "for now" | null {
     const running = this.host.stack.at(-1)?.running;
     const step = running?.step;
+    // A `sleep` answers the night only from its bed shelter: its walk to a far bed may still fail.
+    if (inBedShelterPhase(running)) return "night";
     if (step === undefined || SKILL_TRAITS[step.skill].answersNight !== true) return null;
     return step.skill === "dig_shelter" && running?.shelterBegunByDay === true ? "for now" : "night";
+  }
+
+  /**
+   * Any work counts: a `sleep` asked to climb out runs on under the choice that waits for it. A situation's own chosen
+   * `sleep` is no reason against itself: `besides` leaves that work's run out.
+   */
+  sleepRunning(besides?: Work): boolean {
+    return this.host.stack.some((work) => work !== besides && work.running?.step.skill === "sleep");
   }
 
   /** Waiters belong to decisions, never to the lifetime of a detached model request. */
@@ -257,7 +277,7 @@ export class SituationDecisions implements SituationHost {
   private async refreshBedtime(pending: PendingDecision): Promise<boolean> {
     const snapshot = await this.status().catch(() => null);
     if (!this.isCurrent(pending) || pending.controller.signal.aborted) return false;
-    if (snapshot === null || !bedtimeEligible(snapshot, this.persona) || !bedtimeEligible(this.latest ?? snapshot, this.persona)) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return false; }
+    if (snapshot === null || !this.bedtimeStillEligible(snapshot)) { this.ended(pending.info, "no longer eligible"); this.tell(pending, "no longer eligible"); return false; }
     const info = { ...pending.info, cause: bedtimeCause(snapshot) };
     this.evidence.set(info, this.evidence.get(pending.info)!);
     pending.info = info;
@@ -269,9 +289,15 @@ export class SituationDecisions implements SituationHost {
     return true;
   }
 
-  /** Snapshot, life and order fences also serve the final skill-dispatch guard. */
-  private validBedtime(pending: PendingDecision, snapshot: BotSnapshot | null): boolean {
-    return snapshot !== null && bedtimeEligible(snapshot, this.persona) && bedtimeEligible(this.latest ?? snapshot, this.persona) && !pending.controller.signal.aborted && !this.host.runSignal().aborted && topWork(this.host.stack) === pending.ordinary && snapshot.lastDeath?.observedAt === pending.input.snapshot.lastDeath?.observedAt;
+  /** Eligible by the status just read and by the newest observation. */
+  private bedtimeStillEligible(snapshot: BotSnapshot, besides?: Work): boolean {
+    const sleeping = this.sleepRunning(besides);
+    return bedtimeEligible(snapshot, this.persona, sleeping) && bedtimeEligible(this.latest ?? snapshot, this.persona, sleeping);
+  }
+
+  /** Snapshot, life and order fences also serve the final skill-dispatch guard of `chosen`, the pushed bedtime work. */
+  private validBedtime(pending: PendingDecision, snapshot: BotSnapshot | null, chosen?: Work): boolean {
+    return snapshot !== null && this.bedtimeStillEligible(snapshot, chosen) && !pending.controller.signal.aborted && !this.host.runSignal().aborted && topWork(this.host.stack) === pending.ordinary && snapshot.lastDeath?.observedAt === pending.input.snapshot.lastDeath?.observedAt;
   }
 
   private async apply(pending: PendingDecision, answer: WorkDecision): Promise<void> {
@@ -291,7 +317,7 @@ export class SituationDecisions implements SituationHost {
     const situation = pushSituation(this.host.stack, { info: pending.info, order: pending.order, told: pending.told }, pending.input.objective.text, answer);
     const stopped = this.stopped;
     if (pending.info.kind === "bedtime") situation.situation!.canStart = (snapshot, dispatch = false) => {
-      const valid = stopped === this.stopped && this.host.stack.includes(situation) && (!dispatch || this.host.stack.at(-1) === situation) && !this.endings.has(situation) && situation.step?.signal.aborted !== true && this.validBedtime(pending, snapshot);
+      const valid = stopped === this.stopped && this.host.stack.includes(situation) && (!dispatch || this.host.stack.at(-1) === situation) && !this.endings.has(situation) && situation.step?.signal.aborted !== true && this.validBedtime(pending, snapshot, situation);
       if (!valid) { situation.planned = null; this.end("bedtime", "no longer eligible", snapshot ?? pending.input.snapshot); }
       return valid;
     };
@@ -354,6 +380,11 @@ export class SituationDecisions implements SituationHost {
       // A bed take-back runs to its answer: another situation's choice waits for it (spec 2026-12-07-l4b-bed-take-back, O7); reflexes do not come through here.
       if (chosenOver && snapshot.clock?.takingBackBed === true) return;
       if (stop.situation.situation?.canStart?.(snapshot) === false) return;
+      // A cooperative exit needs no safe point: the shelter climbs out itself. Its own event (`day came`) asks nothing.
+      if (inSleepShelter(stop.work.running, snapshot)) {
+        if (stop.situation !== stop.work) stop.work.running!.requestShelterExit?.(true);
+        return;
+      }
       if (snapshot.clock?.sleeping === true ? !chosenOver : !restsOnLand(snapshot)) return;
       if (traits.finishesInPlace === true && !chosenOver) return;
       if (stop.situation.situation?.info.kind === "bedtime" && stop.work.running?.step.skill === "dig_shelter") { stop.work.running.requestShelterExit?.(true); return; }
@@ -468,7 +499,7 @@ export class SituationDecisions implements SituationHost {
   }
 
   private view(info: SituationInfo, snapshot: BotSnapshot, running: Work | undefined, ordinary: Work | undefined, pushed: boolean, combatStance: CombatStanceView | undefined, chosen?: string) {
-    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: snapshot.clock?.timeOfDay ?? null, combatStance, sheltering: running?.running?.step.skill === "dig_shelter", ...(chosen === undefined ? {} : { chosen }), ...this.eventEvidence(info, snapshot) });
+    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: snapshot.clock?.timeOfDay ?? null, combatStance, sheltering: running?.running?.step.skill === "dig_shelter" || inBedShelterPhase(running?.running), ...(chosen === undefined ? {} : { chosen }), ...this.eventEvidence(info, snapshot) });
   }
 
   /** The event owns one draw, including skipped events; fresh menu facts never reroll it. */

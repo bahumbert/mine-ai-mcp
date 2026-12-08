@@ -51,6 +51,21 @@ interface StepRunnerHost {
   observe?(snapshot: BotSnapshot): void;
 }
 
+/**
+ * A `dig_shelter` step, and a `sleep` step that may dig one, can be asked to end cooperatively: the ask goes on the
+ * running record, and the skill gets the hooks that answer it and report back to that record.
+ */
+function wireShelter(running: NonNullable<Work["running"]>): Pick<SkillContext, "shelterExitRequested" | "shelterBegunByDay" | "shelterPhase"> {
+  if (running.step.skill !== "dig_shelter" && running.step.skill !== "sleep") return {};
+  let exitRequested = false;
+  running.requestShelterExit = (requested) => { exitRequested = requested; };
+  return {
+    shelterExitRequested: () => exitRequested,
+    shelterBegunByDay: (byDay) => { running.shelterBegunByDay = byDay; },
+    shelterPhase: (on) => { running.shelterPhase = on; },
+  };
+}
+
 export class StepRunner {
   private readonly lives = new WeakMap<StepRun, number>();
   private readonly hostileInterruptions = new HostileInterruptions(monotonicNow);
@@ -72,8 +87,8 @@ export class StepRunner {
     options.log(`step ${work.taken} for ${JSON.stringify(work.objective.text)}: ${label}${decision.thought === "" ? "" : ` (${decision.thought})`}`);
     const controller = new AbortController();
     work.step = controller;
-    let exitRequested = false;
-    const running: NonNullable<Work["running"]> = { step: decision.step, controller, ...(decision.step.skill === "dig_shelter" ? { requestShelterExit: (requested: boolean) => { exitRequested = requested; } } : {}) };
+    const running: NonNullable<Work["running"]> = { step: decision.step, controller };
+    const shelter = wireShelter(running);
     work.running = running;
     this.host.journalState(label);
     const started = monotonicNow();
@@ -104,10 +119,7 @@ export class StepRunner {
     const context = this.stepContext(work, controller, gain, started, phases, choice, (receipt) => {
       if (!sealed) evidence.record(receipt);
     });
-    if (decision.step.skill === "dig_shelter") Object.assign(context, {
-      shelterExitRequested: () => exitRequested,
-      shelterBegunByDay: (byDay: boolean) => { running.shelterBegunByDay = byDay; },
-    });
+    Object.assign(context, shelter);
     try {
       const canStart = work.situation?.canStart;
       if (work.situation !== null) delete work.situation.canStart;

@@ -51,6 +51,8 @@ export interface SituationHost {
   underCover(at: Position): Promise<boolean>;
   busy(): readonly SituationKind[];
   answeringNight(): "night" | "for now" | null;
+  /** Whether a `sleep` step is running; absent when the host runs no steps. */
+  sleepRunning?(): boolean;
   raise(info: SituationInfo, snapshot: BotSnapshot): void;
   end(kind: SituationKind, detail: string, snapshot: BotSnapshot): void;
   /** Each drained observation, fallback polls included, after its events are decided (the open-sky report follows the night). */
@@ -78,9 +80,12 @@ export function bedtimeActive(snapshot: BotSnapshot): boolean {
   return inOverworld(snapshot) && sameDimension(snapshot.dimension, "overworld") && time !== undefined && time >= BEDTIME_START_TICK && time <= BEDTIME_END_TICK;
 }
 
-/** Missing eligibility does not consume this night's offer. */
-export function bedtimeEligible(snapshot: BotSnapshot, persona: Persona): boolean {
-  return bedtimeActive(snapshot) && snapshot.health > 0 && snapshot.clock?.sleeping !== true && hasBed(snapshot) && personaSkills(persona).includes("sleep");
+/**
+ * Missing eligibility does not consume this night's offer. A running `sleep` step is offered nothing: it is the night's
+ * choice already, and its bed shelter waits for bedtime itself (spec 2026-12-07-l4b-shelter-bed D5).
+ */
+export function bedtimeEligible(snapshot: BotSnapshot, persona: Persona, sleepRunning: boolean): boolean {
+  return !sleepRunning && bedtimeActive(snapshot) && snapshot.health > 0 && snapshot.clock?.sleeping !== true && hasBed(snapshot) && personaSkills(persona).includes("sleep");
 }
 
 /** The time-to-day fact belongs to the snapshot the model will actually read. */
@@ -256,7 +261,7 @@ export class SituationWatch {
     const time = snapshot.clock?.timeOfDay;
     if (inOverworld(snapshot) && time !== undefined && time < DUSK_FROM_TICK) this.#bedtimeHandled = false;
     if ((!inOverworld(snapshot) || !sameDimension(snapshot.dimension, "overworld") || (time !== undefined && (time < DUSK_FROM_TICK || time > BEDTIME_END_TICK))) && this.host.busy().includes("bedtime")) this.host.end("bedtime", inOverworld(snapshot) ? "day came" : "left the overworld", snapshot);
-    if (this.#bedtimeHandled || !bedtimeEligible(snapshot, this.host.persona)) return;
+    if (this.#bedtimeHandled || !bedtimeEligible(snapshot, this.host.persona, this.host.sleepRunning?.() === true)) return;
     this.#bedtimeHandled = true;
     this.host.raise({ kind: "bedtime", cause: bedtimeCause(snapshot), raisedAt: monotonicNow() }, snapshot);
   }

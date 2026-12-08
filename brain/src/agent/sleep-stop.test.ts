@@ -1,8 +1,10 @@
 // A step the model chooses ends a running `sleep` at its safe point; the sleep's own event never does (a7 Task 4, Design C).
+// A `sleep` in the shelter it dug for its bed is asked to climb out instead (spec 2026-12-07-l4b-shelter-bed D5).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock, flush } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
+import { shelterRuntime } from "../skills/dig-shelter.test.ts";
 import { CARRY, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 
 type Clock = ReturnType<typeof createFakeClock>;
@@ -81,7 +83,7 @@ test("a chosen step waits for dry land while the bot is awake in water, then end
   } finally { await h.stop(); }
 });
 
-for (const inBed of [false, true]) test(`the sleep's own event ending (day came) does not abort it ${inBed ? "in bed" : "on the way to bed"}`, async () => {
+for (const [where, inBed, shelterPhase] of [["on the way to bed", false, false], ["in bed", true, false], ["in its shelter", false, true]] as const) test(`the sleep's own event ending (day came) does not abort it ${where}`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const h = setup(clock);
@@ -93,9 +95,14 @@ for (const inBed of [false, true]) test(`the sleep's own event ending (day came)
     await h.start();
     h.agent["situations"].raise({ kind: "night", cause: "Night", raisedAt: 0 }, h.runtime.snapshot);
     await reaches(clock, () => h.stack.at(-1)?.situation != null && h.stack.at(-1)?.running?.step.skill === "sleep");
-    const sleeping = h.stack.at(-1)!.running!.controller;
+    const running = h.stack.at(-1)!.running!;
+    const sleeping = running.controller;
+    const asked: boolean[] = [];
+    running.shelterPhase = shelterPhase;
+    running.requestShelterExit = (requested) => { asked.push(requested); };
     await observeWith(h, { clock: { timeOfDay: 23_459, phase: "day", minutesUntilChange: 1, sleeping: inBed } });
     assert.equal(sleeping.signal.aborted, false, "dawn ends the event after its own sleep returns, never by cutting it");
+    assert.equal(asked.includes(true), false, "its own event asks no early climb: the shelter sees the day itself");
     assert.ok(h.stack.includes(work), "the set-aside work is still waiting under it");
   } finally { await h.stop(); }
 });
@@ -142,6 +149,140 @@ test("a chosen eat waits behind a take-back sleep that then ends on its own, and
     assert.equal(h.runtime.submitted.some((call) => call.tool === "eat_food"), true, "the eat runs once the sleep ended by itself");
     assert.equal(h.runtime.cancelled.length, 0, "nothing cancelled the take-back sleep");
   } finally { await h.stop(); }
+});
+
+/** A `sleep` in its bed shelter's phase under `reading`, a low-health event over it answered "eat": what it was asked. */
+async function lowHealthOverShelterSleep(h: Harness, clock: Clock, reading: Partial<BotSnapshot>) {
+  const work = ordinary(h);
+  const sleeping = new AbortController();
+  const asked: boolean[] = [];
+  h.runtime.snapshot = { ...h.runtime.snapshot, clock: nightClock(false), footing: DRY, health: 4, ...reading };
+  work.running = { step: { skill: "sleep" }, controller: sleeping, shelterPhase: true, requestShelterExit: (requested) => { asked.push(requested); } };
+  h.action.reply(EAT);
+  h.agent["situations"].raise({ kind: "low_health", health: 4, cause: "health", raisedAt: 0 }, h.runtime.snapshot);
+  await clock.settle(h.agent["situations"].settled(), 20_000);
+  await observeWith(h, {});
+  return { sleeping, asked };
+}
+
+// A dig drops the bot a cell: off the ground the ask still goes out, since a cooperative exit needs no safe point.
+test("another event's choice during the sleep shelter falling into a dug cell asks the shelter exit and aborts nothing", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  try {
+    const { sleeping, asked } = await lowHealthOverShelterSleep(h, clock, { footing: { onGround: false, inWater: false, inLava: false } });
+    assert.equal(asked.at(-1), true, "the shelter is asked to end");
+    assert.equal(sleeping.signal.aborted, false, "the sleep step is not cut in its hole");
+  } finally { await h.stop(); }
+});
+
+test("in bed (clock.sleeping) with shelterPhase true, another event's choice aborts as today", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  try {
+    const { sleeping, asked } = await lowHealthOverShelterSleep(h, clock, { clock: nightClock(true) });
+    assert.equal(await abortsSoon(clock, sleeping), true, "a sleeper is woken by the cancel, as in any bed");
+    assert.equal(asked.includes(true), false);
+  } finally { await h.stop(); }
+});
+
+test("TB's takingBackBed skip holds in the sleep shelter: no exit is asked until the take-back settled", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  try {
+    const { sleeping, asked } = await lowHealthOverShelterSleep(h, clock, { clock: { ...nightClock(false), takingBackBed: true } });
+    assert.deepEqual(asked, [], "the take-back runs to its answer");
+    assert.equal(sleeping.signal.aborted, false);
+    await observeWith(h, { clock: nightClock(false) });
+    assert.equal(asked.at(-1), true, "then the shelter is asked to end");
+    assert.equal(sleeping.signal.aborted, false);
+  } finally { await h.stop(); }
+});
+
+/** An agent whose ordinary work is about to sleep where the bed is refused: it digs the shelter for it at `timeOfDay`. */
+function bedShelterAgent(clock: Clock, timeOfDay: number) {
+  const runtime = shelterRuntime(timeOfDay);
+  const h = setup(clock, { runtime });
+  runtime.snapshot = { ...runtime.snapshot, lastDeath: null, footing: DRY, vehicle: null, inventory: [{ name: "dirt", count: 4 }, { name: "white_bed", count: 1 }, { name: "bread", count: 3 }] };
+  runtime.failNext.sleep = { error: "[BED_NO_SAFE_ZONE] no safe zone here" };
+  h.agent["situations"].underCover = async () => true;
+  const work = ordinary(h);
+  h.action.reply({ step: { skill: "sleep" as const } }, EAT, CARRY);
+  return { h, runtime, work };
+}
+
+// The whole path: the skill starts the bed shelter on the refusal, the runner wires its phase and exit, the host asks.
+test("another event's chosen step during the bed shelter's dig phase requests the shelter exit and does not abort", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { h, runtime, work } = bedShelterAgent(clock, 12_100);
+  // Each dig stays pending 200 wait slices: the dig phase is still open while the other event decides.
+  runtime.durations.raw_action = 200;
+  const digs = () => runtime.submitted.filter((call) => call.tool === "raw_action");
+  try {
+    await h.start();
+    await reaches(clock, () => digs().length === 1).catch(() => undefined);
+    assert.equal(digs().length, 1, "the refusal started the bed shelter's dig");
+    const sleeping = work.running!.controller;
+    assert.equal(work.running?.shelterPhase, true, "the runner records the shelter phase");
+    runtime.snapshot = { ...runtime.snapshot, health: 4 };
+    h.agent["situations"].raise({ kind: "low_health", health: 4, cause: "health", raisedAt: 0 }, runtime.snapshot);
+    await clock.settle(h.agent["situations"].settled(), 20_000);
+    // This agent reads `runtime`, not the harness's own fake: observe what it reads.
+    h.agent["situations"].observe(runtime.snapshot);
+    await flush();
+    await flush();
+    assert.equal(sleeping.signal.aborted, false, "the shelter is asked to end, not cut");
+    await reaches(clock, () => runtime.submitted.some((call) => call.tool === "eat_food"));
+    assert.deepEqual(runtime.cancelled, [], "no action was cancelled");
+    assert.equal(digs().length, 1, "the asked shelter digs no further");
+    assert.equal(work.steps[0]?.outcome, "done", work.steps[0]?.detail);
+  } finally { await h.stop(); }
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("an abort in bed inside the bed shelter cancels the sleep and the chosen step runs", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  // 13000: the bed window is open, so the shelter's own `sleep` call follows its digs.
+  const { h, runtime } = bedShelterAgent(clock, 13_000);
+  runtime.failNext.sleep = { error: "[BED_NO_SAFE_ZONE] no safe zone here", effect: () => { runtime.durations.sleep = 100_000; } };
+  try {
+    await h.start();
+    await reaches(clock, () => runtime.submitted.filter((call) => call.tool === "sleep").length === 2);
+    runtime.snapshot = { ...runtime.snapshot, health: 4, clock: nightClock(true) };
+    h.agent["situations"].raise({ kind: "low_health", health: 4, cause: "health", raisedAt: 0 }, runtime.snapshot);
+    await reaches(clock, () => runtime.submitted.some((call) => call.tool === "eat_food"));
+    assert.equal(runtime.cancelled.length, 1, "the sleep in bed was cancelled once");
+    assert.ok(h.events.some((event) => event.kind === "step" && event.step === "sleep" && event.outcome === "interrupted"));
+  } finally { await h.stop(); }
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+// The asked shelter climbs out while the choice waits above it: the `sleep` still runs, below the top work.
+test("no bedtime offer while the asked bed shelter still runs under the waiting choice", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { h, runtime, work } = bedShelterAgent(clock, 12_100);
+  runtime.durations.raw_action = 5_000;
+  try {
+    await h.start();
+    await reaches(clock, () => runtime.submitted.some((call) => call.tool === "raw_action"));
+    runtime.snapshot = { ...runtime.snapshot, health: 4 };
+    h.agent["situations"].raise({ kind: "low_health", health: 4, cause: "health", raisedAt: 0 }, runtime.snapshot);
+    await clock.settle(h.agent["situations"].settled(), 20_000);
+    runtime.snapshot = { ...runtime.snapshot, clock: { phase: "night", timeOfDay: 12_542, minutesUntilChange: 1, sleeping: false } };
+    // The status answer, not the raw fake record: it carries the item families that name the bed.
+    h.agent["situations"].observe(await runtime.status());
+    await flush();
+    await flush();
+    assert.equal(work.running?.step.skill, "sleep", "the sleep still runs");
+    assert.equal(h.situations().filter((event) => event.event === "raised" && event.situation === "bedtime").length, 0);
+  } finally { await h.stop(); }
+  assert.equal(clock.pendingGlobalTimers(), 0);
 });
 
 test("takingBackBed holds only a sleep: a chosen stop of another step still fires", async () => {
