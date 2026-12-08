@@ -4,8 +4,7 @@ tags: [regression, exclusive]
 description: >-
   An own pocket bed 6 blocks off at night, with no bed carried: the sleep walks back to it and either fails as
   unreachable, or sleeps to the morning and takes the bed back. The real server takes the bed use through the pocket
-  wall and wakes the sleeper inside the pocket, so the take-back succeeds; the fake leaves her outside and its take-back
-  fails.
+  wall and wakes the sleeper inside the pocket, so the take-back succeeds.
 client:
   command: bun
   cwd: ../..

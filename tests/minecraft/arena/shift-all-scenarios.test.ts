@@ -51,6 +51,9 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["contract/scenarios/bed-refused-monster-near.yaml", /exclusive/u],
   // A contract check that sleeps and wakes with the night on: the daylight cycle and the sleeping share are the whole server's.
   ["contract/scenarios/bed-wake-occupied.yaml", /exclusive/u],
+  // The same night, slept to the dawn wake to read where it puts the sleeper.
+  ["contract/scenarios/bed-wake-position.yaml", /exclusive/u],
+  ["contract/scenarios/bed-wake-position-pocket.yaml", /exclusive/u],
   // A night the server does not skip (playersSleepingPercentage 101, the daylight cycle on, a time set): all three are the whole server's.
   ["scenarios/sleep/night-not-skipped.yaml", /exclusive/u],
   // The take-back scenes set the time, the daylight cycle and the sleeping share (two sleep through a night the server does not skip, one sleeps by day): the whole server's.

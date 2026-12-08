@@ -1060,12 +1060,14 @@ for (const tps of RATES) {
   });
 
   // Spec D9: the bed in a roofed pocket, the bot elsewhere with no bed carried. The walk's budget: `sleep.test.ts` "bed walk".
-  test(`next action: an own pocket bed 6 blocks off is walked to at night and slept in, or answers BED_UNREACHABLE, at ${tps} tps`, async () => {
-    const h = ownPocketBed(tps, { server: { timeOfDay: NIGHT } });
+  test(`next action: an own pocket bed 6 blocks off is walked to at night, slept in and taken back after the dawn wake, at ${tps} tps`, async () => {
+    // Late in the night and a share above 100: the wake is the measured dawn one (contract `bed-wake-position-pocket`), not the unmeasured skip.
+    const h = ownPocketBed(tps, { server: { timeOfDay: 23_300, playersSleepingPercentage: 101 } });
     h.bot.entity.position = new Vec3(-4.5, 64, 0.5);
     const result = await oneSleep(h);
-    if (result.status === "failed") assert.match(result.error, /\[BED_UNREACHABLE\]/);
-    else assert.deepEqual([result.status, result.sleep.morning], ["succeeded", true], JSON.stringify(result));
+    assert.deepEqual([result.status, result.sleep?.morning, result.sleep?.bedTakeBack?.outcome], ["succeeded", true, "taken"], JSON.stringify(result));
+    assert.equal(carried(h), 1);
+    assert.deepEqual(names(h, FOOT, HEAD), ["air", "air"]);
   });
 }
 

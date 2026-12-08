@@ -38,6 +38,7 @@ import { bedWakeAtDawn } from "./checks/bed-wake-at-dawn.ts";
 import { bedDayRespawn } from "./checks/bed-day-respawn.ts";
 import { bedBreak } from "./checks/bed-break.ts";
 import { bedWakeOccupied } from "./checks/bed-wake-occupied.ts";
+import { bedWakePosition, bedWakePositionPocket } from "./checks/bed-wake-position.ts";
 import { boatDismountIgnored } from "./checks/boat-dismount-ignored.ts";
 import { useEntitySneakInBoat } from "./checks/use-entity-sneak-in-boat.ts";
 import { boatFollowsVehicleMove } from "./checks/boat-follows-vehicle-move.ts";
@@ -203,6 +204,8 @@ export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   bedDayRespawn,
   bedBreak,
   bedWakeOccupied,
+  bedWakePosition,
+  bedWakePositionPocket,
   bedRefusedMonsterNear,
   rainAndThunderState,
   clickWindowHotbarSwap,

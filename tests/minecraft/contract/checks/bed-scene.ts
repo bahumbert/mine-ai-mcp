@@ -1,6 +1,7 @@
 /** The bed checks' shared scene and steps: a red bed beside the feet, what the client hears when it is slept in, and a sleep that is tried. */
 import assert from "node:assert/strict";
 import type { Block } from "prismarine-block";
+import { SERVER_ANSWER_TICKS } from "../../../../src/world/world-age.ts";
 import type { ContractFixture } from "../checks.ts";
 import { ANSWER_WALL_MS, answerArrives } from "../server-answer.ts";
 import { type ContractBot, type ContractSubject, type LocalPoint, settleWithin } from "../subject.ts";
@@ -41,6 +42,16 @@ export function recordCells(packet: { chunkCoordinates: { x: number; y: number; 
     state: record >> 12,
   }));
 }
+
+/** The bed window Mineflayer allows a sleep in: the day times `bed-sleep-and-wake` names (12541 to 23458). */
+export const NIGHT_FROM = 12_541;
+export const WINDOW_END = 23_458;
+
+/**
+ * The latest the dawn wake of a sleep begun at day time `sleepStart` is accepted, in server ticks: the ticks to the window's end, the answer's own
+ * 40 ticks (`SERVER_ANSWER_TICKS`) and two time packets (20 ticks each) for the age read stale at each end.
+ */
+export const dawnWakeGiveUpTicks = (sleepStart: number): number => WINDOW_END - sleepStart + 1 + SERVER_ANSWER_TICKS + 2 * 20;
 
 /** The sleep Mineflayer waits for (`bed.js:waitUntilSleep`) is its own 3 s timer on the wall clock, a client duration the server's ticks do not move; one more second so its error is the one seen. */
 export const SLEEP_WALL_MS = 4_000;

@@ -422,3 +422,27 @@ test("a sleeper whose health is set to 0 by the scene wakes as she dies: not asl
   await sleepIn(h);
   assert.equal(h.bot.isSleeping, true, "she can sleep again: the bed is free and the sleeper record is gone");
 });
+
+/** The centre of the cell before the foot, where the dawn wake falls back to. */
+const BEFORE_FOOT = new Vec3(0.5, 64, 0.5);
+
+// The fake's own rule between the two measured shapes (contracts `bed-wake-position`, `-pocket`): these shapes are unmeasured on a server.
+for (const { why, cells, sent } of [
+  { why: "feet cell beside the head solid", cells: { "2,64,1": "stone" }, sent: [BEFORE_FOOT] },
+  { why: "head cell beside the head solid", cells: { "2,65,1": "stone" }, sent: [BEFORE_FOOT] },
+  { why: "cell beside the head not loaded", cells: { "2,64,1": "void" }, sent: [BEFORE_FOOT] },
+  { why: "cells beside the head and before the foot both blocked", cells: { "2,64,1": "stone", "0,65,0": "stone" }, sent: [] },
+]) {
+  test(`the dawn wake's position with the ${why}`, async () => {
+    const h = bedroom({
+      position: { x: -1.5, y: 64, z: 0.5 },
+      cells: { ...BED_CELLS, ...(cells as NonNullable<FakeBotOptions["cells"]>) },
+      server: { timeOfDay: 23_300, playersSleepingPercentage: 101 },
+    });
+    await sleepIn(h);
+    // 158 ticks from 23300 to the window's end, 20 a second.
+    await h.clock.advance(9_000);
+    assert.equal(h.bot.isSleeping, false);
+    assert.deepEqual(h.server.sentPositions, sent);
+  });
+}

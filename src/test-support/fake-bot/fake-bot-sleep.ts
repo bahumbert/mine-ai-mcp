@@ -5,7 +5,8 @@
  * as measured by the contract checks `bed-sleep-and-wake`, `bed-wake-at-dawn` (the wake at the window's end with the share above 100), `bed-refused-monster-near` and `rain-and-thunder-state`
  * (Mine Labs 2026-10-23): accepted at night or under a dark sky, refused with an action-bar message by day or with a monster
  * near, the sleeper's pose and bed in her metadata, the bed shown occupied, and the night skipped once every player has slept
- * 100 ticks, which wakes her at the dawn (never, with the `playersSleepingPercentage` gamerule above 100: `fake-server.ts`). Not measured (the contract driver runs one bot): the other players' sleep, which
+ * 100 ticks, which wakes her at the dawn (never, with the `playersSleepingPercentage` gamerule above 100: `fake-server.ts`). The wake at the window's end
+ * also sends a `position` (`bed-wake-position`, `bed-wake-position-pocket`); the night skip and `bot.wake()` send none: unmeasured. Not measured (the contract driver runs one bot): the other players' sleep, which
  * the server reads from their metadata here; a bed another player sleeps in. Day uses are measured by `bed-day-respawn`
  * (2026-12-05, 20/10 tps): a changed spawn sends `block.minecraft.set_spawn` before the daytime refusal, a repeated use
  * only the refusal, an out-of-reach use nothing, and solid blocks above both halves the obstruction refusal. Other obstruction shapes are unmeasured.
@@ -229,6 +230,31 @@ function sendSeat(bot: FakeBot, world: FakeWorld, server: FakeServer, head: Vec3
   });
 }
 
+/** Whether the feet cell at `point` and the one above it are loaded and not solid. */
+function freeToStand(world: FakeWorld, point: Vec3): boolean {
+  const feet = point.floored();
+  return [feet, feet.offset(0, 1, 0)].every((cell) => {
+    const block = world.blockAt(cell);
+    return block !== null && block.boundingBox !== "block";
+  });
+}
+
+/**
+ * Where the dawn wake stands her: the point beside the head (`standUpPoint`; open ground, contract check `bed-wake-position`), else the centre of the cell
+ * before the foot (a walled 1-wide pocket, `bed-wake-position-pocket`; real 1.21.4, 3 runs each at 20 and 10 tps), else nowhere: unmeasured.
+ */
+function dawnWakePoint(world: FakeWorld, { head, foot }: Pick<Sleeper, "head" | "foot">): Vec3 | null {
+  const beforeFoot = foot.minus(head.minus(foot)).offset(0.5, 0, 0.5);
+  return [standUpPoint(head, foot), beforeFoot].find((point) => freeToStand(world, point)) ?? null;
+}
+
+/** The dawn wake: she leaves the bed, then one `position` stands her where the server was measured to. */
+function wakeAtDawn(bot: FakeBot, world: FakeWorld, server: FakeServer, bed: Pick<Sleeper, "head" | "foot">): void {
+  tellLeftBed(bot, world, server, bed);
+  const point = dawnWakePoint(world, bed);
+  if (point !== null) server.sendPosition(point);
+}
+
 /**
  * A hurt wakes a sleeper before the damage is told, in the same tick: the leave-bed animation, then a `position` that stands her beside the bed, then the
  * `damage_event` (contract check `respawn-while-asleep`, real 1.21.4, 3 runs: a hit of 3 and a hit of 100 both). The wake is
@@ -259,12 +285,12 @@ export function attachFakeSleep(bot: FakeBot, parts: FakeSleepParts): void {
     sendSeat(bot, world, server, head, foot);
   };
 
-  /** She leaves the bed (`wake`, or the skip): the server's record first, what the client hears after. */
-  const wakeUp = () => {
+  /** She leaves the bed (`wake`, the skip or the dawn): the server's record first, what the client hears after. */
+  const wakeUp = (tell: typeof tellLeftBed = tellLeftBed) => {
     if (sleeper === null) return;
     const bed = sleeper;
     sleeper = null;
-    server.answer(() => tellLeftBed(bot, world, server, bed));
+    server.answer(() => tell(bot, world, server, bed));
   };
 
   parts.combat.beforeBotHurt(() => {
@@ -309,8 +335,9 @@ export function attachFakeSleep(bot: FakeBot, parts: FakeSleepParts): void {
   };
   onServerTick(server, () => {
     if (sleeper === null) return;
-    // `Player.tick`: a sleep ends once the sky is bright (an operator's `time set`; not measured).
-    if (!server.skyAllowsSleep) return wakeUp();
+    // `Player.tick`: a sleep ends once the sky is bright. Measured at the bed window's end (`bed-wake-at-dawn`, `bed-wake-position`); a sky an operator's
+    // `time set` or the weather turns bright takes the same path here, unmeasured.
+    if (!server.skyAllowsSleep) return wakeUp(wakeAtDawn);
     sleeper.ticks += 1;
     skipNightIfEveryoneSleeps();
   });

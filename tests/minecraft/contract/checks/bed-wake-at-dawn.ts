@@ -7,20 +7,16 @@ import assert from "node:assert/strict";
 import { SERVER_ANSWER_TICKS } from "../../../../src/world/world-age.ts";
 import type { ContractCheck } from "../checks.ts";
 import { afterServerTicks, answerArrivesWhileMoving } from "../server-answer.ts";
-import { BED_FIXTURE, trySleep, untilBedOccupied } from "./bed-scene.ts";
+import { BED_FIXTURE, dawnWakeGiveUpTicks, NIGHT_FROM, trySleep, untilBedOccupied, WINDOW_END } from "./bed-scene.ts";
 
-/** The night the sleep starts in: the Mineflayer window `bed-sleep-and-wake` names (12541 to 23458). */
+/** The night the sleep starts in, inside the bed window. */
 const SLEEP_START = 23_000;
-const WINDOW_END = 23_458;
-const NIGHT_FROM = 12_541;
-/** Server ticks from the sleep's start (23000) to the window's end: 459 (23458 - 23000 + 1, the figure the plan takes). */
-const TICKS_TO_WINDOW_END = WINDOW_END - SLEEP_START + 1;
 /** A time packet comes every 20 server ticks (`fake-server.ts` "Time packets"): the day the client holds at the wake is at most one packet stale. */
 const TIME_PACKET_TICKS = 20;
 /** The sleeper alone is still asleep this many server ticks on (a skip, when it happens, is at 100). */
 const ASLEEP_TICKS = 200;
-/** Two time packets (20 ticks each) for the age read stale at each end, and the answer's own 40 ticks (`SERVER_ANSWER_TICKS`): the latest wake the check accepts. */
-const WAKE_GIVE_UP_TICKS = TICKS_TO_WINDOW_END + SERVER_ANSWER_TICKS + 2 * 20;
+/** The latest wake the check accepts. */
+const WAKE_GIVE_UP_TICKS = dawnWakeGiveUpTicks(SLEEP_START);
 /** A day that jumped to the dawn (a skip) reads 24000 at once: below this bound the day ran on from the window's end, 142 ticks of slack. */
 const NO_JUMP_BELOW = 23_600;
 
