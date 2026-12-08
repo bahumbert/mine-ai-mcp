@@ -340,7 +340,8 @@ function nightSituation(overrides: { readonly objective?: Objective | null; read
   const deciding = overrides.deciding ?? true;
   const info: SituationInfo = { kind: "night", cause: "Night has just fallen (day comes in 2.0 min)", raisedAt: 0 };
   const snapshot: BotSnapshot = {
-    ...snapshotWith([{ name: "white_bed", count: 1, families: ["bed"] }]),
+    ...snapshotWith([]),
+    respawn: { kind: "bed", position: { x: 3, y: 64, z: 0 }, distance: 3 },
     armourPoints: 0,
     combat: { melee: null, bow: null, arrows: 0, shield: null },
     clock: { phase: "night", minutesUntilChange: 2, timeOfDay: 14_000 },

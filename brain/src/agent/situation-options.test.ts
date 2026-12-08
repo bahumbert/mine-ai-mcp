@@ -50,6 +50,8 @@ interface Input {
   readonly timeOfDay?: number | null;
   readonly combatStance?: CombatStanceView;
   readonly sheltering?: boolean;
+  readonly bedShelter?: boolean;
+  readonly chosen?: string;
 }
 function view(input: Input = {}) {
   const now = input.snapshot ?? snapshot();
@@ -61,8 +63,12 @@ function view(input: Input = {}) {
     ...(input.combatStance === undefined ? {} : { combatStance: input.combatStance }),
     ...(input.caution === undefined ? {} : { caution: input.caution }),
     ...(input.sheltering === undefined ? {} : { sheltering: input.sheltering }),
+    ...(input.bedShelter === undefined ? {} : { bedShelter: input.bedShelter }),
+    ...(input.chosen === undefined ? {} : { chosen: input.chosen }),
   });
 }
+const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";
+const BED_DIG_REASON = "sleep digs a shelter for your carried bed";
 const option = (v: ReturnType<typeof view>, label: string) => v.options.find((entry) => entry.label === label);
 const hasOption = (v: ReturnType<typeof view>, label: string): boolean => option(v, label) !== undefined;
 const fact = (v: ReturnType<typeof view>, text: string): boolean => v.facts.includes(text);
@@ -100,7 +106,7 @@ test("draw-off cannot hide sleep or respawn choices, and unusable homes do not s
     for (const info of [nightInfo, { ...nightInfo, kind: "bedtime" as const }, respawnInfo]) {
       const v = view({ caution, info, places: [house("Home", 400)], snapshot: snapshot({ inventory: bed }) });
       assert.equal(hasOption(v, "sleep"), true);
-      if (info.kind === "respawn") assert.equal(hasOption(v, "dig an emergency shelter here"), true);
+      if (info.kind === "respawn") assert.equal(hasOption(view({ caution, info, places: [house("Home", 400)] }), "dig an emergency shelter here"), true);
       assert.equal(hasOption(view({ caution, info }), "sleep"), false);
     }
     const noGo = view({ caution, skills: ["dig_shelter"], places: [house("Home", 25)] });
@@ -225,18 +231,59 @@ test("nearestOwnHome picks the nearest own house with a record and ignores the r
   assert.equal(nearestOwnHome([stranger, recordless], snapshot()), null);
 });
 
-test("a carried bed (family bed) offers sleep at night from 12542, not at 12541 (the bedtime edge)", () => {
-  const before = view({ snapshot: snapshot({ inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 12_541 } }) });
+test("a respawn bed only: sleep from 12542, not at 12541, dig as today", () => {
+  const before = view({ snapshot: snapshot({ respawn: bedRespawn, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 12_541 } }) });
   assert.equal(hasOption(before, "sleep"), false);
-  const after = view({ snapshot: snapshot({ inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 12_542 } }) });
+  assert.equal(hasOption(before, "dig an emergency shelter here"), true);
+  const after = view({ snapshot: snapshot({ respawn: bedRespawn, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 12_542 } }) });
   assert.deepEqual(option(after, "sleep"), { label: "sleep", form: '{"skill":"sleep"}' });
+  assert.equal(hasOption(after, "dig an emergency shelter here"), true);
+});
+
+test("a night event with a carried bed at 12000 and at 12542: sleep listed, dig hidden 'sleep digs a shelter for your carried bed'", () => {
+  for (const timeOfDay of [12_000, 12_542]) {
+    const v = view({ snapshot: snapshot({ inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay } }) });
+    assert.deepEqual(option(v, "sleep"), { label: "sleep", form: '{"skill":"sleep"}' }, String(timeOfDay));
+    assert.equal(hasOption(v, "dig an emergency shelter here"), false, String(timeOfDay));
+    assert.deepEqual(v.hidden, [`dig an emergency shelter here: ${BED_DIG_REASON}`], String(timeOfDay));
+  }
+  const walk = view({ night: false, snapshot: snapshot({ inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 11_999 } }) });
+  assert.equal(hasOption(walk, "sleep"), false, "at 11999 with no night event: no sleep");
+  assert.equal(hasOption(walk, "dig an emergency shelter here"), false, "at 11999 with no night event: no dig");
+});
+
+test("low-health night with a carried bed: the dig as today", () => {
+  const v = view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 13_000 } }) });
+  assert.equal(hasOption(v, "sleep"), false);
+  assert.deepEqual(option(v, "dig an emergency shelter here"), { label: "dig an emergency shelter here", form: '{"skill":"dig_shelter"}' });
+  assert.deepEqual(v.hidden, []);
+});
+
+test("a carried bed with the risk draw off (playSafe false): sleep listed, dig hidden by the bed", () => {
+  const caution = { curveVersion: "overworld-v1", danger: 1, factor: .8, chance: .12, draw: .8, playSafe: false, boldness: "cautious", exposure: .24 } as const;
+  const v = view({ caution, boldness: "cautious", snapshot: snapshot({ inventory: bed, combat: { melee: null, bow: null, arrows: 0, shield: null, exposure: .24 } }) });
+  assert.equal(hasOption(v, "sleep"), true);
+  assert.deepEqual(v.hidden, [`dig an emergency shelter here: ${BED_DIG_REASON}`]);
+});
+
+test("low-health and night views of a sleep shelter say that sleep runs", () => {
+  const lowInput = { info: lowHealthInfo, snapshot: snapshot({ health: 6, inventory: bed }), sheltering: true, bedShelter: true } as const;
+  const low = view(lowInput);
+  assert.equal(fact(low, SLEEP_SHELTER_FACT), true);
+  assert.equal(hasOption(low, "dig an emergency shelter here"), false);
+  assert.deepEqual(low.hidden, ["dig an emergency shelter here: sleep is running"]);
+  const night = view({ snapshot: snapshot({ inventory: bed }), sheltering: true, bedShelter: true });
+  assert.equal(fact(night, SLEEP_SHELTER_FACT), true);
+  assert.equal(fact(view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, inventory: bed }), sheltering: true, bedShelter: true, chosen: "eat" }), SLEEP_SHELTER_FACT), false, "a chosen step ends the shelter: no carry-on fact");
+  assert.equal(fact(view({ info: lowHealthInfo, snapshot: snapshot({ health: 6, inventory: bed }), sheltering: true }), SLEEP_SHELTER_FACT), false, "a dig shelter is no sleep shelter");
+  assert.equal(fact(view({ snapshot: snapshot({ inventory: bed }), sheltering: true }), SLEEP_SHELTER_FACT), false);
 });
 
 test("the sheltering fact is true for every choice: any step ends a running shelter, carry on keeps it", () => {
   const bedtime: SituationInfo = { kind: "bedtime", cause: "Night has just fallen", raisedAt: 0 };
   const night = snapshot({ inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 12_600 } });
   const sheltered = view({ info: bedtime, snapshot: night, sheltering: true });
-  const shelterFact = "dig_shelter is running; any step you choose, dig_shelter included, first ends this shelter and climbs out; carry on keeps this shelter as it is. A carried bed needs two supported flat cells; if there is no space, move and call sleep again.";
+  const shelterFact = "dig_shelter is running; any step you choose, dig_shelter included, first ends this shelter and climbs out; carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.";
   assert.equal(fact(sheltered, shelterFact), true);
   assert.equal(sheltered.facts.some((text) => text.includes("choosing another step first ends the shelter")), false);
   const unsheltered = view({ info: bedtime, snapshot: night, sheltering: false });
@@ -244,7 +291,7 @@ test("the sheltering fact is true for every choice: any step ends a running shel
 });
 
 test("before 12542 dig is bare and sleep is not offered", () => {
-  const v = view({ snapshot: snapshot({ inventory: bed, clock: { phase: "day", minutesUntilChange: 6, timeOfDay: 12_100 } }) });
+  const v = view({ snapshot: snapshot({ clock: { phase: "day", minutesUntilChange: 6, timeOfDay: 12_100 } }) });
   assert.deepEqual(option(v, "dig an emergency shelter here"), { label: "dig an emergency shelter here", form: '{"skill":"dig_shelter"}' });
   assert.equal(hasOption(v, "sleep"), false);
   assert.ok(fact(v, "beds work in 0.4 min"));

@@ -499,7 +499,7 @@ export class SituationDecisions implements SituationHost {
   }
 
   private view(info: SituationInfo, snapshot: BotSnapshot, running: Work | undefined, ordinary: Work | undefined, pushed: boolean, combatStance: CombatStanceView | undefined, chosen?: string) {
-    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: snapshot.clock?.timeOfDay ?? null, combatStance, sheltering: running?.running?.step.skill === "dig_shelter" || inBedShelterPhase(running?.running), ...(chosen === undefined ? {} : { chosen }), ...this.eventEvidence(info, snapshot) });
+    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: snapshot.clock?.timeOfDay ?? null, combatStance, sheltering: running?.running?.step.skill === "dig_shelter" || inBedShelterPhase(running?.running), bedShelter: inBedShelterPhase(running?.running), ...(chosen === undefined ? {} : { chosen }), ...this.eventEvidence(info, snapshot) });
   }
 
   /** The event owns one draw, including skipped events; fresh menu facts never reroll it. */

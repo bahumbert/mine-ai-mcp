@@ -72,8 +72,15 @@ export interface SituationViewInput {
   readonly night: boolean;
   readonly timeOfDay: number | null;
   readonly sheltering?: boolean;
+  /** The shelter is a `sleep` step's (not a dig's): the shelter phase of the sleep step. */
+  readonly bedShelter?: boolean;
   /** The step an earlier event chose that has not started: option 1 lets it run. */
   readonly chosen?: string;
+}
+
+/** A bed in the inventory (family `bed`): a `sleep` places it at night whatever the clock (plan 2026-12-07-l4b-shelter-bed-2). */
+export function carriedBed(snapshot: BotSnapshot): boolean {
+  return snapshot.inventory.some((stack) => stack.families?.includes("bed") === true);
 }
 
 /** The step object as the model writes it: one key, its JSON text. */
@@ -84,6 +91,11 @@ function step(value: Record<string, string | number>): string {
 /** The dig option's form and its label (also the start of every reason it is withheld). */
 export const SHELTER_FORM = step({ skill: "dig_shelter" });
 export const SHELTER_OPTION_LABEL = "dig an emergency shelter here";
+/** Why the dig is hidden at night with a carried bed: the sleep step digs its shelter. */
+const BED_DIG_REASON = "sleep digs a shelter for your carried bed";
+/** The facts of a shelter a `sleep` step dug: a choice that is not yet started would end it, so the fact is not shown with one. */
+const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";
+const DIG_SHELTER_FACT = "dig_shelter is running; any step you choose, dig_shelter included, first ends this shelter and climbs out; carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.";
 
 /** The menu without the dig, for the ground the dig's own search found unfit; a view with no dig option is returned as it is. */
 export function withoutShelter(view: SituationView, noGround: string): SituationView {
@@ -235,9 +247,12 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
     if (nightEvent && !close && !playSafe) hidden.push(`go home: ${drawReason}`);
     else result.push({ label: "go home", form: goTo(availableHome.door) });
   }
-  if (nightEvent && timeOfDay !== null && timeOfDay >= BEDTIME_START_TICK && hasBed(snapshot) && has("sleep")) result.push({ label: "sleep", form: step({ skill: "sleep" }) });
+  // A carried bed is placed at night whatever the clock (plan 2026-12-07-l4b-shelter-bed-2 T6); a respawn bed waits for the bedtime tick.
+  const bedSleep = nightEvent && has("sleep") && carriedBed(snapshot);
+  if (bedSleep || (nightEvent && timeOfDay !== null && timeOfDay >= BEDTIME_START_TICK && hasBed(snapshot) && has("sleep"))) result.push({ label: "sleep", form: step({ skill: "sleep" }) });
   if ((nightEvent || lowHealthNight) && has("dig_shelter")) {
-    if (lowHealthNight && input.sheltering === true) hidden.push(`${SHELTER_OPTION_LABEL}: dig_shelter is running`);
+    if (lowHealthNight && input.sheltering === true) hidden.push(`${SHELTER_OPTION_LABEL}: ${input.bedShelter === true ? "sleep" : "dig_shelter"} is running`);
+    else if (bedSleep) hidden.push(`${SHELTER_OPTION_LABEL}: ${BED_DIG_REASON}`);
     else if (close) hidden.push(`${SHELTER_OPTION_LABEL}: home ${distance} blocks away (close: ${limit} or less)`);
     else if (!playSafe) hidden.push(`${SHELTER_OPTION_LABEL}: ${drawReason}`);
     else result.push({ label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
@@ -258,7 +273,8 @@ export function situationView(input: SituationViewInput): SituationView {
   const { info, snapshot, deaths, night, timeOfDay } = input;
   const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
   const facts = [
-    ...(info.kind === "bedtime" && input.sheltering ? ["dig_shelter is running; any step you choose, dig_shelter included, first ends this shelter and climbs out; carry on keeps this shelter as it is. A carried bed needs two supported flat cells; if there is no space, move and call sleep again."] : []),
+    ...(info.kind === "bedtime" && input.sheltering && !input.bedShelter ? [DIG_SHELTER_FACT] : []),
+    ...(input.bedShelter === true && input.chosen === undefined ? [SLEEP_SHELTER_FACT] : []),
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
     ...(found === null ? [] : respawnFacts(snapshot, found)),

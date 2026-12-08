@@ -20,7 +20,7 @@ const SLEEP_FORM = '{"skill":"sleep"}';
 const HOME_FORM = '{"skill":"go_to","x":400,"y":64,"z":0}';
 const NO_GROUND = "no ground near here";
 const NIGHT = { phase: "night", timeOfDay: 13_000, minutesUntilChange: 1 } as const;
-const BED = { name: "white_bed", count: 1, families: ["bed"] };
+const BED_RESPAWN = { kind: "bed" as const, position: { x: 3, y: 64, z: 0 }, distance: 3 };
 const DIED = { dimension: "overworld", position: { x: 10, y: 64, z: 0 }, observedAt: "2026-11-29T10:00:00Z", minutesAgo: 1, cause: "death", worldTicksAgo: null, carried: null };
 const homeAt = (x: number): KnownPlace => ({ name: "Home", detail: "", own: true, house: { size: "small", style: "medieval", door: { x, y: 64, z: 0 }, facing: "north", materials: {} } });
 
@@ -121,7 +121,7 @@ scene("a respawn at night with carry on and the dig only is skipped once the dig
     assert.equal(r.inputs.length, 0, "no model call");
     // The next action: a bedtime raised afterwards is asked (the slot was released).
     r.tiers.action.reply({ done: "carry on" });
-    await r.raise("bedtime", { clock: { phase: "day", timeOfDay: 12_600, minutesUntilChange: 10, sleeping: false }, inventory: [BED] }); await r.settle();
+    await r.raise("bedtime", { clock: { phase: "day", timeOfDay: 12_600, minutesUntilChange: 10, sleeping: false }, respawn: BED_RESPAWN }); await r.settle();
     assert.equal(r.rows("requested").filter((row) => row.situation === "bedtime").length, 1);
   });
 });
@@ -165,7 +165,7 @@ scene("a carry-on answer to the far-home menu ends the event once and the ordina
 scene("dry ground keeps the dig with one ground read per request; draw off, close home, low health and a running dig read nothing", async (clock) => {
   for (const [name, options, kind, extra] of [
     ["dry", { home: 400 }, "night", {}], ["draw off", { home: 400, random: 0.999 }, "night", {}], ["close home", { home: 3 }, "night", {}],
-    ["low health", { home: 400 }, "low_health", { health: 4, clock: { phase: "day", timeOfDay: 6_000, minutesUntilChange: 10, sleeping: false } }], ["bedtime while digging", { home: 400 }, "bedtime", { clock: { phase: "day", timeOfDay: 12_600, minutesUntilChange: 10, sleeping: false }, inventory: [BED] }],
+    ["low health", { home: 400 }, "low_health", { health: 4, clock: { phase: "day", timeOfDay: 6_000, minutesUntilChange: 10, sleeping: false } }], ["bedtime while digging", { home: 400 }, "bedtime", { clock: { phase: "day", timeOfDay: 12_600, minutesUntilChange: 10, sleeping: false }, respawn: BED_RESPAWN }],
   ] as const) await withRig(clock, options, async (r) => {
     r.state.water = name !== "dry";
     r.tiers.action.reply({ done: "carry on" });
@@ -191,7 +191,7 @@ scene("a respawn at night on water is asked without the dig (the fight reflex op
   });
   await withRig(clock, {}, async (r) => {
     r.tiers.action.reply({ done: "carry on" });
-    await r.raise("bedtime", { clock: { phase: "day", timeOfDay: 12_600, minutesUntilChange: 10, sleeping: false }, inventory: [BED] }); await r.settle();
+    await r.raise("bedtime", { clock: { phase: "day", timeOfDay: 12_600, minutesUntilChange: 10, sleeping: false }, respawn: BED_RESPAWN }); await r.settle();
     const requested = r.rows("requested")[0]!;
     assert.deepEqual(requested.offeredForms, [CARRY_FORM, SLEEP_FORM]);
     assert.ok(requested.noGround?.startsWith(NO_GROUND));

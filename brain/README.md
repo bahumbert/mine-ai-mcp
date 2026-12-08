@@ -71,7 +71,7 @@ and known recent fights. A choice that has begun finishes before a situation's n
 `dig_shelter` digs a closed hole nearby, roofs it with a carried full block that stays put (keeping materials its
 objective needs), waits inside until day or the optional `minutes` (1–15), then climbs out. By day, give minutes to
 dig in; without them it is done without digging. The model or a player's order chooses the skill: there is no
-automatic night dig or periodic nightfall abort. Situation events ask the model beside the running step; its choice
+automatic night dig or periodic nightfall abort. With a bed carried at night the menu offers `sleep` instead and hides the dig: `sleep` digs its own shelter when no protected region is here, and the bed is taken back in the morning. Situation events ask the model beside the running step; its choice
 stops that step only at a safe point on a fresh read. Dawn ends the night situation and resumes the set-aside work;
 later calls keep the event's fresh facts, and an order's requester hears its choice once. The newest hole is saved for the monitor.
 

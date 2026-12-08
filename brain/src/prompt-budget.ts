@@ -11,11 +11,13 @@ import type { MindTier } from "./brain-log.ts";
 export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   chat: 6000,
   // Death places + recover_items: maximum floor 7196 against room 7170; raise 7320 -> 7350 (master 2026-12-05).
+  // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): work floor 7207 against room 7200; raise 7350 -> 7360 (master 2026-12-08).
   // the story of each raise is in `.agent/knowledge/facts/prompts.md`.
-  work: 7350,
+  work: 7360,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
-  goal: 6260,
+  // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).
+  goal: 6270,
   narrate: 6000,
   sign: 6000,
 };

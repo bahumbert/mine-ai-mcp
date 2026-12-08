@@ -104,7 +104,7 @@ for (const tps of [20, 10]) for (const stage of ["answer", "safe", "climb", "bas
       assert.equal(captured.controller.signal.aborted, false);
       assert.equal(runtime.submitted.some(({ tool }) => tool === "sleep"), false, "thinking does not end shelter");
       assert.ok(inputs[0]!.situation!.view.options.some(({ label }) => label === "sleep"));
-      assert.ok(inputs[0]!.situation!.view.facts.some((fact) => fact.includes("two supported flat cells")));
+      assert.ok(inputs[0]!.situation!.view.facts.some((fact) => fact.includes("digs its own shelter")));
       if (stepChanged) {
         captured.requestShelterExit!(true);
         await reaches(clock, () => work.running === null);
@@ -238,7 +238,7 @@ for (const kind of ["night", "respawn"] as const) for (const change of ["fresh",
       assert.equal(decided.choiceForm, '{"done":"carry on"}');
       assert.ok(decided.offeredForms?.includes('{"skill":"sleep"}'));
       assert.equal(inputs[1]!.snapshot.clock?.timeOfDay, 13_000);
-      assert.equal(decided.running, null); assert.deepEqual(decided.hidden, []);
+      assert.equal(decided.running, null); assert.deepEqual(decided.hidden, ["dig an emergency shelter here: sleep digs a shelter for your carried bed"]);
       assert.ok(decided.options?.includes('carry on with "fresh work" (Alice hears what you decide)'));
       assert.equal(decided.weigh?.[3], "food 5/20, you do not heal by yourself, you cannot sprint, no food carried");
       assert.equal(decided.weigh?.[4], "order from Alice");
