@@ -116,7 +116,7 @@ test("the scene leaves its bot to the host's stop, never quits it itself", async
   server.stop();
   await clock.advance(DRIVER_CLOCK_STOPPED_MS + 10_000);
   assert.equal((await pending).status, "failed");
-  assert.equal(quits, 0, "a quit before the host's final observations reads as a lost client");
+  assert.equal(quits, 0, "the host's stop closes the bot; the scene does not quit it too");
 });
 
 for (const rate of [20, 10] as const) for (const target of ["bedtime watch observation", "held answer", "shelter hold", "sleep metadata", "wake metadata"]) {

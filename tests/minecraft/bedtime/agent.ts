@@ -11,7 +11,7 @@ import type { Persona } from "../../../brain/src/persona.ts";
 import { createMinecraftRuntime } from "../../../src/runtime/minecraft-runtime.ts";
 import { createMinecraftMcpServer } from "../../../src/server/mcp.ts";
 
-/** Own the runtime, protocol and scripted Agent for one physical scene; `quitBot: false` leaves the bot connected for the host's stop. */
+/** Own the runtime, protocol and scripted Agent for one physical scene; `quitBot: false` leaves the bot connected for the host's stop, which closes it (a quit would be harmless too: the host reads an asked close as no lost client, `scenario-transport.ts`). */
 export async function createBedtimeAgent(bot: Bot, artifacts: string, signal?: AbortSignal, persona: Partial<Persona> = {}, options: { quitBot: boolean } = { quitBot: true }) {
   const cleanups: (() => Promise<void>)[] = [];
   const releases = new Set<() => void>();
