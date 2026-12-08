@@ -25,5 +25,7 @@ players:
 goal:
   kind: all
   timeout: 180
+  # Longest still span 342 ticks (3 runs at 20 tps, 3 at 10 tps): 2 x 342 rounded up to 20.
+  stillTicks: 700
   goals:
     - { kind: completion, who: Actor }

@@ -86,6 +86,39 @@ for (const rate of [20, 10] as const) test(`the real scene tears down after its 
   assert.equal(bot.listenerCount("sleep") + bot.listenerCount("wake"), listeners);
 });
 
+test("a protect param makes its region before the Agent watches", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _timers = clock.install();
+  const { bot, server } = createFakeBot({ clock, username: "Bedtime", server: { timeOfDay: 12_541 } });
+  bot.setMaxListeners(40);
+  const corner_a = { x: -3, y: -61, z: -3 }, corner_b = { x: 3, y: -57, z: 3 };
+  const context = scenarioTestContext({ bot, scenario: scenarioDefinitionSchema.parse({ goal: { kind: "completion" }, params: { mode: "carried", protect: { corner_a, corner_b, label: "bedtime camp" } } }), call: async () => assert.fail("the scene uses its own real runtime") });
+  const watching = Promise.withResolvers<unknown[]>();
+  const pending = run(context, { beforeWait(label, scene) { if (label === "initial watch observation") watching.resolve(scene.calls.map(call => call.request)); } });
+  const requests = await clock.settle(watching.promise, 10_000);
+  const protect = requests[0];
+  assert.equal(Reflect.get(protect as object, "name"), "protect_region", "protect_region is the first call, before the Agent's watch");
+  const args = Reflect.get(protect as object, "arguments") as Record<string, unknown>;
+  assert.deepEqual([args.corner_a, args.corner_b, args.label], [corner_a, corner_b, "bedtime camp"]);
+  server.stop();
+  await clock.advance(DRIVER_CLOCK_STOPPED_MS + 10_000);
+  assert.equal((await pending).status, "failed");
+});
+
+test("the scene leaves its bot to the host's stop, never quits it itself", async () => {
+  const clock = createFakeClock({ mode: "mocked" }); using _timers = clock.install();
+  const { bot, server } = createFakeBot({ clock, username: "Bedtime", server: { timeOfDay: 12_541 } });
+  bot.setMaxListeners(40);
+  let quits = 0;
+  const quit = bot.quit.bind(bot);
+  bot.quit = reason => { quits += 1; quit(reason); };
+  const context = scenarioTestContext({ bot, scenario: scenarioDefinitionSchema.parse({ goal: { kind: "completion" }, params: { mode: "carried" } }), call: async () => assert.fail("no host action") });
+  const pending = run(context);
+  server.stop();
+  await clock.advance(DRIVER_CLOCK_STOPPED_MS + 10_000);
+  assert.equal((await pending).status, "failed");
+  assert.equal(quits, 0, "a quit before the host's final observations reads as a lost client");
+});
+
 for (const rate of [20, 10] as const) for (const target of ["bedtime watch observation", "held answer", "shelter hold", "sleep metadata", "wake metadata"]) {
   test(`the composed scene stops at ${target} without a later action at ${rate} tps`, async () => {
     const clock = createFakeClock({ mode: "mocked" }); using _timers = clock.install();

@@ -11,8 +11,8 @@ import type { Persona } from "../../../brain/src/persona.ts";
 import { createMinecraftRuntime } from "../../../src/runtime/minecraft-runtime.ts";
 import { createMinecraftMcpServer } from "../../../src/server/mcp.ts";
 
-/** Own the runtime, protocol and scripted Agent for one physical scene. */
-export async function createBedtimeAgent(bot: Bot, artifacts: string, signal?: AbortSignal, persona: Partial<Persona> = {}) {
+/** Own the runtime, protocol and scripted Agent for one physical scene; `quitBot: false` leaves the bot connected for the host's stop. */
+export async function createBedtimeAgent(bot: Bot, artifacts: string, signal?: AbortSignal, persona: Partial<Persona> = {}, options: { quitBot: boolean } = { quitBot: true }) {
   const cleanups: (() => Promise<void>)[] = [];
   const releases = new Set<() => void>();
   const controller = new AbortController();
@@ -20,7 +20,7 @@ export async function createBedtimeAgent(bot: Bot, artifacts: string, signal?: A
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
   cleanups.push(async () => signal?.removeEventListener("abort", abort));
-  cleanups.push(async () => bot.quit());
+  if (options.quitBot) cleanups.push(async () => bot.quit());
   let running: Promise<void> | undefined;
   let agent: Agent | undefined;
   let settleDecisions: () => Promise<void> = async () => {};
