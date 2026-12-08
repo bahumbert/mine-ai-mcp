@@ -10,7 +10,7 @@ import type { Objective, KnownPlace } from "../mind.ts";
 import type { Boldness } from "../persona.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
-import { foodFact, gearFact, healthFact, homeCloseBlocks, situationView } from "./situation-options.ts";
+import { foodFact, gearFact, healthFact, homeCloseBlocks, situationView, withoutShelter } from "./situation-options.ts";
 import type { SituationInfo } from "./situations.ts";
 import type { CautionDraw } from "../../../src/world/risk-score.ts";
 
@@ -283,8 +283,17 @@ test("the sheltering fact is true for every choice: any step ends a running shel
   const bedtime: SituationInfo = { kind: "bedtime", cause: "Night has just fallen", raisedAt: 0 };
   const night = snapshot({ inventory: bed, clock: { phase: "night", minutesUntilChange: 1, timeOfDay: 12_600 } });
   const sheltered = view({ info: bedtime, snapshot: night, sheltering: true });
-  const shelterFact = "dig_shelter is running; any step you choose, dig_shelter included, first ends this shelter and climbs out; carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.";
-  assert.equal(fact(sheltered, shelterFact), true);
+  const shelterFact = (included: string) => `dig_shelter is running; any step you choose${included} first ends this shelter and climbs out; carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.`;
+  // "dig_shelter included" only where the menu lists the dig: a hidden one is refused when picked.
+  for (const [menu, input, lists] of [
+    ["carried bed", { snapshot: night }, false],
+    ["close home", { snapshot: { ...night, inventory: [], respawn: bedRespawn }, places: [house("Home", 25)] }, false],
+    ["bed respawn", { snapshot: { ...night, inventory: [], respawn: bedRespawn } }, true],
+  ] as const) {
+    const v = view({ info: bedtime, sheltering: true, ...input });
+    assert.equal(hasOption(v, "dig an emergency shelter here"), lists, menu);
+    assert.equal(fact(v, shelterFact(lists ? ", dig_shelter included," : "")), true, menu);
+  }
   assert.equal(sheltered.facts.some((text) => text.includes("choosing another step first ends the shelter")), false);
   const unsheltered = view({ info: bedtime, snapshot: night, sheltering: false });
   assert.equal(unsheltered.facts.some((text) => text.startsWith("dig_shelter is running")), false);
@@ -653,4 +662,26 @@ test("whose work comes from the ordinary work, not the running situation", () =>
   const v = view({ objective: order("Shelter for the night"), ordinary: order("build the farm", "Bob") });
   assert.equal(v.weigh[4], "order from Bob");
   assert.ok(v.options[0]!.label.endsWith(" (Bob hears what you decide)"));
+});
+
+test("each hiding site gives its withheld form with the hidden text; with nothing hidden there is no field", () => {
+  const dig = (reason: string) => ({ form: '{"skill":"dig_shelter"}', text: `dig an emergency shelter here: ${reason}` });
+  const off = { curveVersion: "overworld-v1", danger: 1, factor: .8, chance: .12, draw: .8, playSafe: false, boldness: "steady", exposure: .24 } as const;
+  const nothingLost = { form: '{"skill":"recover_items"}', text: "go back for your things: you lost nothing" };
+  const emptyDeath = snapshot({ lastDeath: death({ carried: [] }) });
+  const cases = [
+    [view({ caution: off, places: [house("Home", 400)] }), [{ form: '{"skill":"go_to","x":400,"y":64,"z":0}', text: "go home: chance 0.12, draw 0.8: off" }, dig("chance 0.12, draw 0.8: off")]],
+    [view({ info: lowHealthInfo, sheltering: true }), [dig("dig_shelter is running")]],
+    [view({ info: lowHealthInfo, sheltering: true, bedShelter: true }), [dig("sleep is running")]],
+    [view({ snapshot: snapshot({ inventory: bed }) }), [dig(BED_DIG_REASON)]],
+    [view({ places: [house("Home", 25)] }), [dig("home 25 blocks away (close: 92.4 or less)")]],
+    [view({ info: respawnInfo, night: false, snapshot: emptyDeath }), [nothingLost]],
+    [withoutShelter(view(), "no spot"), [dig("no spot")]],
+    [withoutShelter(view({ info: respawnInfo, snapshot: emptyDeath }), "no spot"), [nothingLost, dig("no spot")]],
+  ] as const;
+  for (const [v, withheld] of cases) {
+    assert.deepEqual(v.withheld, withheld);
+    assert.deepEqual(v.hidden, withheld.map(({ text }) => text));
+  }
+  assert.equal("withheld" in view(), false);
 });

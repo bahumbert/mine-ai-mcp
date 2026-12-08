@@ -6,7 +6,7 @@ import { chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, workSystemPromp
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
 import { goalParts, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { chatP50, chatWorst, filler, goalP50, goalWorst, narrateWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, narrateWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
 
@@ -136,7 +136,7 @@ const room = (tier: "work" | "goal" | "chat"): number => PROMPT_BUDGET[tier] - r
 test("the worst work prompt with a stance, its refusal and eight fights fits the work room at floor", () => {
   for (const unknownLast of [false, true]) {
     const view = stanceWorst(unknownLast);
-    const input = { ...workWorst(), combatStance: view, situation: situationWorst(view) };
+    const input = { ...workWorst(), combatStance: view, situation: askedAgainWorst(view) };
     const fitted = fitPrompt(workSystemPrompt(input.persona, true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
     assert.match(fitted.text, /combat stance /u);
     assert.ok(fitted.estimated <= room("work"), `unknown last ${unknownLast}: ${fitted.estimated} tokens against ${room("work")}`);
@@ -175,9 +175,10 @@ test("six maximal persona stances keep the work prompt within the work room at f
 
 test("the combined work case (six maximal stances, the worst stance view and its situation) fits the work room at floor", () => {
   const view = stanceWorst(true);
-  const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }), combatStance: view, situation: situationWorst(view) };
+  const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }), combatStance: view, situation: askedAgainWorst(view) };
   const fitted = fitPrompt(workSystemPrompt(input.persona, true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
   assert.match(fitted.text, /combat stance /u);
+  assert.match(fitted.text, /Your last answer \{"skill":"dig_shelter","minutes":15\} was not offered/u);
   assert.match(fitted.text, /You have stayed within 16 blocks/u);
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
 });

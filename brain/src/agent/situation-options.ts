@@ -35,6 +35,12 @@ export interface SituationOption {
   readonly form: string;
 }
 
+/** A step the menu hid on purpose: its form, as it would have been offered, and the hidden text that says why. */
+export interface WithheldStep {
+  readonly form: string;
+  readonly text: string;
+}
+
 export interface SituationView {
   readonly caution?: SituationCaution;
   readonly home: { readonly distance: number; readonly closeLimit: number; readonly class: "close" | "far" } | null;
@@ -42,8 +48,10 @@ export interface SituationView {
   /** Exactly five: boldness, gear, health, food, whose work. */
   readonly weigh: readonly string[];
   readonly options: readonly SituationOption[];
-  /** Explanations for the journal and monitor only, never the prompt. */
+  /** Explanations for the journal and monitor; the prompt shows the no-ground one (`noGround`), and any one whose step was picked all the same (`withheld`). */
   readonly hidden: readonly string[];
+  /** The hidden steps (only when there are any): a decision that picks one is asked again, never run. */
+  readonly withheld?: readonly WithheldStep[];
   /** The flow's own no-ground text when the dig was withheld for the ground (`withoutShelter`); the model reads it on the options line. */
   readonly noGround?: string;
   /** A dig runs now (only when true): the ground where it would stand is not readable. */
@@ -91,16 +99,19 @@ function step(value: Record<string, string | number>): string {
 /** The dig option's form and its label (also the start of every reason it is withheld). */
 export const SHELTER_FORM = step({ skill: "dig_shelter" });
 export const SHELTER_OPTION_LABEL = "dig an emergency shelter here";
+const RECOVER_FORM = step({ skill: "recover_items" });
 /** Why the dig is hidden at night with a carried bed: the sleep step digs its shelter. */
 const BED_DIG_REASON = "sleep digs a shelter for your carried bed";
 /** The facts of a shelter a `sleep` step dug: a choice that is not yet started would end it, so the fact is not shown with one. */
 const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";
-const DIG_SHELTER_FACT = "dig_shelter is running; any step you choose, dig_shelter included, first ends this shelter and climbs out; carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.";
+/** The facts of a running dig. It names the dig as a choice only where the menu lists it: a hidden one is refused when picked. */
+const digShelterFact = (digListed: boolean): string => `dig_shelter is running; any step you choose${digListed ? ", dig_shelter included," : ""} first ends this shelter and climbs out; carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.`;
 
 /** The menu without the dig, for the ground the dig's own search found unfit; a view with no dig option is returned as it is. */
 export function withoutShelter(view: SituationView, noGround: string): SituationView {
   if (!view.options.some(({ form }) => form === SHELTER_FORM)) return view;
-  return { ...view, options: view.options.filter(({ form }) => form !== SHELTER_FORM), hidden: [...view.hidden, `${SHELTER_OPTION_LABEL}: ${noGround}`], noGround };
+  const text = `${SHELTER_OPTION_LABEL}: ${noGround}`;
+  return { ...view, options: view.options.filter(({ form }) => form !== SHELTER_FORM), hidden: [...view.hidden, text], withheld: [...(view.withheld ?? []), { form: SHELTER_FORM, text }], noGround };
 }
 
 /** A walk to a block, rounded down as the runtime's block convention reads it. */
@@ -227,11 +238,13 @@ function carryOnOption(input: SituationViewInput, hearing: string): SituationOpt
   return { label: `${label}${hearing}`, form: step({ done: "carry on" }) };
 }
 
-function options(input: SituationViewInput, hearing: string): { options: SituationOption[]; hidden: string[]; home: SituationView["home"] } {
+function options(input: SituationViewInput, hearing: string): { options: SituationOption[]; withheld: WithheldStep[]; home: SituationView["home"] } {
   const { info, snapshot, places, skills, night, timeOfDay } = input;
   const has = (skill: SkillName): boolean => skills.includes(skill);
   const result: SituationOption[] = [carryOnOption(input, hearing)];
-  const hidden: string[] = [];
+  const withheld: WithheldStep[] = [];
+  const hide = (form: string, label: string, reason: string): void => { withheld.push({ form, text: `${label}: ${reason}` }); };
+  const hideDig = (reason: string): void => hide(SHELTER_FORM, SHELTER_OPTION_LABEL, reason);
   const home = nearestOwnHome(places, snapshot);
   const nightEvent = (info.kind === "bedtime" ? bedtimeActive(snapshot) : night) && info.kind !== "low_health";
   const lowHealthNight = info.kind === "low_health" && night;
@@ -244,36 +257,38 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   const playSafe = info.kind !== "night" || input.caution?.playSafe !== false;
   const drawReason = input.caution === undefined ? "legacy draw-on (no risk evidence)" : `chance ${input.caution.chance}, draw ${input.caution.draw}: off`;
   if (availableHome !== null) {
-    if (nightEvent && !close && !playSafe) hidden.push(`go home: ${drawReason}`);
+    if (nightEvent && !close && !playSafe) hide(goTo(availableHome.door), "go home", drawReason);
     else result.push({ label: "go home", form: goTo(availableHome.door) });
   }
   // A carried bed is placed at night whatever the clock (plan 2026-12-07-l4b-shelter-bed-2 T6); a respawn bed waits for the bedtime tick.
   const bedSleep = nightEvent && has("sleep") && carriedBed(snapshot);
   if (bedSleep || (nightEvent && timeOfDay !== null && timeOfDay >= BEDTIME_START_TICK && hasBed(snapshot) && has("sleep"))) result.push({ label: "sleep", form: step({ skill: "sleep" }) });
   if ((nightEvent || lowHealthNight) && has("dig_shelter")) {
-    if (lowHealthNight && input.sheltering === true) hidden.push(`${SHELTER_OPTION_LABEL}: ${input.bedShelter === true ? "sleep" : "dig_shelter"} is running`);
-    else if (bedSleep) hidden.push(`${SHELTER_OPTION_LABEL}: ${BED_DIG_REASON}`);
-    else if (close) hidden.push(`${SHELTER_OPTION_LABEL}: home ${distance} blocks away (close: ${limit} or less)`);
-    else if (!playSafe) hidden.push(`${SHELTER_OPTION_LABEL}: ${drawReason}`);
+    if (lowHealthNight && input.sheltering === true) hideDig(`${input.bedShelter === true ? "sleep" : "dig_shelter"} is running`);
+    else if (bedSleep) hideDig(BED_DIG_REASON);
+    else if (close) hideDig(`home ${distance} blocks away (close: ${limit} or less)`);
+    else if (!playSafe) hideDig(drawReason);
     else result.push({ label: SHELTER_OPTION_LABEL, form: SHELTER_FORM });
   }
   const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
   if (found?.pile != null && has("recover_items") && sameDimension(found.pile.dimension, snapshot.dimension)) {
-    result.push({ label: "go back for your things", form: step({ skill: "recover_items" }) });
+    result.push({ label: "go back for your things", form: RECOVER_FORM });
   } else if (found !== null && found.pile === null) {
-    hidden.push(`go back for your things: ${nothingLostReason(found.last, snapshot.inventory) === "checked" ? "already looked for" : "you lost nothing"}`);
+    hide(RECOVER_FORM, "go back for your things", nothingLostReason(found.last, snapshot.inventory) === "checked" ? "already looked for" : "you lost nothing");
   }
   const food = info.kind === "low_health" && snapshot.food < 20 && has("eat") ? mostFilling(snapshot) : null;
   if (food !== null) result.push({ label: "eat", form: step({ skill: "eat", food: food.name }) });
-  return { options: result, hidden, home: distance === null ? null : { distance, closeLimit: limit, class: close ? "close" : "far" } };
+  return { options: result, withheld, home: distance === null ? null : { distance, closeLimit: limit, class: close ? "close" : "far" } };
 }
 
 /** The facts, the Weigh line and the options of one event, as the work tier's prompt part shows them (spec D5). */
 export function situationView(input: SituationViewInput): SituationView {
   const { info, snapshot, deaths, night, timeOfDay } = input;
   const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
+  const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
+  const menu = options(input, hearing);
   const facts = [
-    ...(info.kind === "bedtime" && input.sheltering && !input.bedShelter ? [DIG_SHELTER_FACT] : []),
+    ...(info.kind === "bedtime" && input.sheltering && !input.bedShelter ? [digShelterFact(menu.options.some(({ form }) => form === SHELTER_FORM))] : []),
     ...(input.bedShelter === true && input.chosen === undefined ? [SLEEP_SHELTER_FACT] : []),
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
@@ -281,10 +296,9 @@ export function situationView(input: SituationViewInput): SituationView {
     ...(night && info.kind !== "low_health" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
   ];
   const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];
-  const hearing = input.ordinary?.requester ? ` (${input.ordinary.requester} hears what you decide)` : "";
-  const menu = options(input, hearing);
   const reflex = fightReflexOption(input);
-  return { facts, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden: menu.hidden, home: menu.home, ...(input.sheltering === true ? { sheltering: true } : {}), ...(input.caution === undefined ? {} : { caution: input.caution }) };
+  const hidden = menu.withheld.map(({ text }) => text);
+  return { facts, weigh, options: reflex === null ? menu.options : [...menu.options, reflex], hidden, ...(menu.withheld.length === 0 ? {} : { withheld: menu.withheld }), home: menu.home, ...(input.sheltering === true ? { sheltering: true } : {}), ...(input.caution === undefined ? {} : { caution: input.caution }) };
 }
 
 /** The fight reflex option at low health and respawn only: its label shows the current stance, its state and the last fights (one line, no semicolon). */

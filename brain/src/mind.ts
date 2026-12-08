@@ -181,6 +181,8 @@ export interface WorkInput {
     readonly deciding: boolean;
     /** The step an earlier situation chose that has not started (it waits on the stack): another step replaces it, carry on lets it run. */
     readonly chosen?: string;
+    /** The step the last answer picked though the menu hid it (`view.withheld`), and why: this call asks again. */
+    readonly refused?: { readonly pick: string; readonly reason: string };
   };
   /** Step key -> refusals since that step last ran; mutable, owned by the agent's work for this objective (counted here, reset there). */
   readonly refused?: Map<string, number>;

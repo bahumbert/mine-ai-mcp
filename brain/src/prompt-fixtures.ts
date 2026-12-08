@@ -3,7 +3,8 @@ import minecraftData from "minecraft-data";
 import { smeltingData } from "#src/world/smelting.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { caringHints, caringNeeds } from "./caring.ts";
-import { situationView } from "./agent/situation-options.ts";
+import { situationView, withoutShelter } from "./agent/situation-options.ts";
+import { describeNoSpot } from "./shelter/spot.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import { summariseFights, type FightRecord } from "./fight-record.ts";
@@ -247,6 +248,17 @@ export function situationWorst(combatStance?: CombatStanceView): NonNullable<Wor
   return { info, view, objective: order, running: "get_items", deciding: true };
 }
 
+/**
+ * {@link situationWorst} asked again after its longest hidden pick: the ground read found no spot (every reason a dig's
+ * search can give) and the model picked the dig all the same, so the options line carries that text twice.
+ */
+export function askedAgainWorst(combatStance?: CombatStanceView): NonNullable<WorkInput["situation"]> {
+  const situation = situationWorst(combatStance);
+  const noGround = describeNoSpot({ spots: [], columns: 169, reasons: { open_walls: 22, open_floor: 21, too_hard: 21, unknown_cells: 21, protected: 21, occupied: 21, no_support: 21, no_room: 21, no_bed_room: 0 } });
+  const view = withoutShelter(situation.view, noGround);
+  return { ...situation, view, refused: { pick: '{"skill":"dig_shelter","minutes":15}', reason: view.hidden.at(-1)! } };
+}
+
 /** A long stay's shared envelope, with six tried steps and result details past the prompt's character cap. */
 function stayWorst(): NonNullable<WorkInput["stay"]> {
   return { x: -144.6, y: 76, z: 96.5, minutes: 23, objectives: 7, tried: Array.from({ length: 6 }, (_, index) => ({
@@ -271,7 +283,7 @@ export function workWorst(): WorkInput {
     paused: ["a", "b", "c", "d"].map((name) => ({ text: `set aside objective ${name}: ${filler(80, name)}`, requester: null, purpose: null })),
     earlierFailures: failures(8, 2, 700, objective),
     ownsTemporaryHouse: true,
-    situation: situationWorst(),
+    situation: askedAgainWorst(),
     stay: stayWorst(),
   };
 }

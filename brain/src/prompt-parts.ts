@@ -321,7 +321,9 @@ function eventOptionsLine(situation: NonNullable<WorkInput["situation"]>): strin
   const forms = situation.view.options.map((option) => `${option.label}: ${option.form}`).join("; ");
   const stop = situation.deciding && situation.running !== null ? " Any other answer stops the running step at a safe place first." : "";
   const notListed = situation.view.noGround === undefined ? "" : ` Not listed: ${SHELTER_OPTION_LABEL}: ${situation.view.noGround}.`;
-  return `- What you can do now (your choice): ${forms}.${notListed}${stop}`;
+  const { refused } = situation;
+  const askedAgain = refused === undefined ? "" : ` Your last answer ${refused.pick} was not offered: ${refused.reason}. Choose one of the options listed above.`;
+  return `- What you can do now (your choice): ${forms}.${notListed}${stop}${askedAgain}`;
 }
 
 /**

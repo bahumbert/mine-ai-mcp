@@ -7,7 +7,7 @@ import type { BrainEvent, SituationLogEvent } from "../brain-log.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { ModelUnavailable } from "../chat-model.ts";
 import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
-import { chosenOfferedForm } from "./offered-form.ts";
+import { chosenOfferedForm, matchesOfferedForm } from "./offered-form.ts";
 import { modelRetryDelay } from "../model-wait.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { personaSkills } from "../persona.ts";
@@ -67,6 +67,11 @@ function inBedShelterPhase(running: Work["running"] | undefined): boolean {
 /** In that shelter and not asleep: the step is then treated as a running `dig_shelter`. */
 function inSleepShelter(running: Work["running"], snapshot: BotSnapshot): boolean {
   return inBedShelterPhase(running) && snapshot.clock?.sleeping !== true;
+}
+
+/** The entry of the menu's hidden steps that a pick matches, by the one rule for "on the menu". */
+function withheldMatch(view: SituationView, pick: unknown) {
+  return view.withheld?.find(({ form }) => matchesOfferedForm(JSON.parse(form), pick));
 }
 
 /** The event objective tells the model what it is deciding, without choosing its response. */
@@ -209,7 +214,27 @@ export class SituationDecisions implements SituationHost {
     pending.input = { ...pending.input, situation: { ...pending.input.situation!, view } };
   }
 
-  /** Unavailability preserves the event; two unusable decisions leave the running work alone. */
+  /** A step the asked menu hid on purpose is journalled `refused` and given back to the next request with its reason. */
+  private refuseWithheld(pending: PendingDecision, answer: WorkDecision): boolean {
+    if (answer.kind !== "step") return false;
+    const situation = pending.input.situation!;
+    const withheld = withheldMatch(situation.view, answer.step);
+    if (withheld === undefined) return false;
+    const pick = JSON.stringify(answer.step);
+    this.host.journal({ kind: "situation", event: "refused", situation: pending.info.kind, text: pending.info.cause, ...this.journalEvidence(pending.info, situation.view), choiceForm: pick, reason: withheld.text });
+    pending.input = { ...pending.input, situation: { ...situation, refused: { pick, reason: withheld.text } } };
+    return true;
+  }
+
+  /** The correction must be true of the menu now asked: it takes that menu's reason, and goes once the step is no longer hidden. */
+  private refreshRefusal(pending: PendingDecision): void {
+    const { refused, ...situation } = pending.input.situation!;
+    if (refused === undefined) return;
+    const withheld = withheldMatch(situation.view, JSON.parse(refused.pick));
+    pending.input = { ...pending.input, situation: { ...situation, ...(withheld === undefined ? {} : { refused: { pick: refused.pick, reason: withheld.text } }) } };
+  }
+
+  /** Unavailability preserves the event; two unusable answers (a hidden pick counts as one) leave the running work alone. */
   private async decide(pending: PendingDecision): Promise<void> {
     const signal = AbortSignal.any([pending.controller.signal, this.host.runSignal()]);
     if (pending.info.kind === "bedtime" && !await this.refreshBedtime(pending)) return;
@@ -221,12 +246,14 @@ export class SituationDecisions implements SituationHost {
         this.refreshChosen(pending);
         await this.checkGround(pending, signal);
         if (!this.isCurrent(pending) || signal.aborted) return;
+        this.refreshRefusal(pending);
         const view = pending.input.situation!.view;
         if (view.noGround !== undefined && this.oneOption(pending.info, view)) { this.skipped(pending.info, view); return; }
         this.host.journal({ kind: "situation", event: "requested", situation: pending.info.kind, text: pending.info.cause, ...this.journalEvidence(pending.info, view), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}) });
         const answer = await this.host.options.mind.next(pending.input, signal);
-        if (this.isCurrent(pending) && !signal.aborted) await this.apply(pending, answer);
-        return;
+        if (!this.isCurrent(pending) || signal.aborted) return;
+        if (!this.refuseWithheld(pending, answer)) { await this.apply(pending, answer); return; }
+        if (++unusable >= 2) { this.decided(pending, "no usable answer"); return; }
       } catch (error) {
         if (!this.isCurrent(pending) || signal.aborted) return;
         if (error instanceof ModelUnavailable) {
