@@ -1122,14 +1122,17 @@ carried match is selected. Earlier entries can move items used by later entries.
 Use `sleep` to skip the night or set the player's respawn point. It
 takes no tool-specific arguments. Success proves the bot reached a bed within 32
 blocks or placed one from inventory, entered the bed without hostile
-interference, and woke when morning arrived or the respawn point was set.
+interference, and woke when morning arrived or the respawn point was set (a day take-back, below, proves none of these).
 At night the call returns when you are out of bed: in the morning, or earlier
 with the reason (`[BED_WOKE_AT_NIGHT]`: out of bed with the night still on;
 `[BED_NIGHT_NOT_OVER]`: still in bed when the wait ended). The wait counts
 server ticks, so a slow server gets the same game time.
-After a night slept to the morning, a bed that `sleep` itself placed outside
-every protected region is broken and carried again (`bedTakeBack` says the
-outcome); by day, inside a protected region, or placed another way, it stays.
+A carried bed is placed only inside a
+protected region you may build in or in a closed pocket underground; elsewhere the call uses a free bed standing in
+such a region, else answers `[BED_NO_SAFE_ZONE]`. After a night slept to the morning, a bed that `sleep` itself placed
+outside every protected region is broken and carried again (`bedTakeBack` says the outcome). A later `sleep` call by
+day that would use such a bed standing in reach takes it back instead where possible (`succeeded` whatever the outcome, which `bedTakeBack` says; `respawnSet` false). A bed inside a
+protected region, or placed another way, stays.
 Defined in [src/actions/sleep/contract.ts](../../src/actions/sleep/contract.ts).
 
 ### `raw_action`

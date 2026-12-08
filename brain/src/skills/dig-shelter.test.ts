@@ -23,7 +23,7 @@ test("dig_shelter accepts optional whole minutes from 1 to 15 and describes both
 });
 
 test("the sleep line names the carried bed and the respawn point", () => {
-  assert.equal(skillUsage("sleep", styleOrDefault(undefined)), '{"skill":"sleep"}  sleep in a bed, which also makes it your respawn point: a free bed nearby, else the one you carry, placed and left in a protected region; elsewhere at night it digs a shelter for it and climbs out with it in the morning (sleeping at night or in a thunderstorm only; by day it only sets the respawn point)');
+  assert.equal(skillUsage("sleep", styleOrDefault(undefined)), '{"skill":"sleep"}  sleep in a bed, which makes it your respawn point: a free bed nearby, else the one you carry, placed and left in a protected region; elsewhere at night it digs a shelter for it and leaves with it at dawn (sleeps at night or in thunder; by day sets respawn, but takes back a bed it put outside a region)');
   assert.equal(stepSchema.safeParse({ skill: "sleep" }).success, true);
 });
 
