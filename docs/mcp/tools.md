@@ -357,8 +357,8 @@ reads the same data for the item a break yields and how many breaks a request
 may take. `[UNKNOWN_DROP_NAMES]` names what Minecraft does not have;
 `[DROP_DATA_UNAVAILABLE]` means no data ships for this version or any older
 one. `mobs` gives, per mob, whether it spawns in the bot's dimension (`spawnsInDimension`,
-a boolean), how many are `loaded` now, and (when none are loaded) its `lastSeen`
-sighting; also `hostile`, `spawnData` (whether this version ships spawn data),
+a boolean), how many are `loaded` now, and (when none are loaded) its kept `sightings`
+places, newest first; also `hostile`, `spawnData` (whether this version ships spawn data),
 `biomes` (the biome spawner lists it is in, in this dimension), `elsewhere` (the other
 dimensions it spawns in), `explored` (the nearest explored chunk of one of those
 biomes, from the frontier) and `fight` (the species melee margin, when priced). The

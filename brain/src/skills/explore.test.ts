@@ -503,7 +503,7 @@ test("a drop of a mob with no biome spawner names no dimension: it may spawn onl
   const runtime = knowing([facts("blaze_rod", { item: true })]);
   runtime.mobDrops = { blaze_rod: [{ mob: "blaze", chance: 0.5, hostile: true, spawnsInDimension: false, spawnData: true, biomes: [], elsewhere: [] }] };
   runtime.notDropped = new Set(["blaze_rod"]);
-  await assertRefused(runtime, "blaze_rod", "blaze_rod: blaze drops it; blaze: none loaded, no biome spawner lists it: it may spawn only in structures; explore cannot detect structures");
+  await assertRefused(runtime, "blaze_rod", "blaze_rod: blaze drops it; blaze: none loaded, no biome spawner lists it: it may spawn only in structures; explore cannot detect structures; leave \"for\" out to just explore, and the new land you reach shows what is there");
 });
 
 test("an item with block sources keeps the block refusal, though the mob that drops it spawns in no walked dimension", async () => {

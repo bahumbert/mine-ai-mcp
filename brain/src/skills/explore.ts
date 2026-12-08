@@ -232,7 +232,7 @@ function otherDimensionDetail(item: string, mobs: readonly MobSource[]): string 
   const names = mobs.map((source) => source.mob).join(", ");
   const whereabouts = mobs.map((source) => `${source.mob}: ${describeWhereabouts(source)}`).join("; ");
   const dimensioned = mobs.some((source) => (source.elsewhere?.length ?? 0) > 0);
-  return `${item}: ${names} drop${mobs.length === 1 ? "s" : ""} it; ${whereabouts}; ${dimensioned ? "explore walks only the dimension you are in" : "explore cannot detect structures"}`;
+  return `${item}: ${names} drop${mobs.length === 1 ? "s" : ""} it; ${whereabouts}; ${dimensioned ? "explore walks only the dimension you are in" : `explore cannot detect structures; leave "for" out to just explore, and the new land you reach shows what is there`}`;
 }
 
 /** Without name facts (an older runtime, a failed read): a block by the runtime's block read, a creature by the newest entity registry. */
