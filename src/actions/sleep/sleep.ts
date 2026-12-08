@@ -24,8 +24,8 @@ import { personalRespawnObservation, recordPersonalRespawn } from "../portal-ent
 import { bedHead } from "./bed-head.js";
 import { describeBedMisses, isBedBlock, isBedItem, placeCarriedBed, type RefusedBedPlacement } from "./bed-placement.js";
 import { bedSiteAllowed, findUnoccupiedBed, isBedOccupied, standsInUsableSafeZone } from "./bed-site.js";
-import { answerWokenNight, bedSleptIn, bedTakeBackOperations, stillStands, takeBackStateOf } from "./bed-take-back.js";
-import type { BedTakeBackOperations, WokenNight } from "./bed-take-back.js";
+import { answerOwedTakeBack, bedSleptIn, bedTakeBackOperations, dayTakeBackOf, stillStands, takeBackStateOf } from "./bed-take-back.js";
+import type { BedTakeBackOperations, OwedTakeBack } from "./bed-take-back.js";
 import { useDayBedWithConfirmation } from "./day-bed-use.js";
 import { bedCells, rememberOwnBed } from "./own-beds.js";
 import {
@@ -60,6 +60,8 @@ const HOSTILE_SLEEP_VERTICAL_RANGE = 5;
 interface AvailableBed {
   readonly block: WorldBlock;
   readonly placed: boolean;
+  /** A free bed that stood within use where the call began: by day, an own one outside every safe zone is taken back. */
+  readonly stoodInReach?: boolean;
 }
 
 interface NearbySleepHostile {
@@ -99,8 +101,8 @@ function usableFromHere(bot: Bot, block: WorldBlock): boolean {
 /** One request's placement: its sent cells, and which bed item left with how many of it carried at the send. */
 export type SentBed = OwnPlacement & { item?: string; carriedAtSend?: number };
 
-/** What one request keeps across its attempts: the bed it sent, and the night it saw end with a take-back still owed. */
-export type SleepMemory = SentBed & { woke?: WokenNight };
+/** What one request keeps across its attempts: the bed it sent, and a take-back still owed (`woke`: after a morning, or by day). */
+export type SleepMemory = SentBed & { woke?: OwedTakeBack };
 
 /** Whether `block` is the bed this request sent: that item, on the sent foot and head. The block shows no owner. */
 function isSentBed(block: WorldBlock, sent: SentBed): boolean {
@@ -145,7 +147,7 @@ async function findOrPlaceBed(bot: Bot, ownBed: SentBed, signal?: AbortSignal): 
   if (sent.kind === "not_landed") forgetPlacement(ownBed);
   // A free bed in reach comes before any walk: a bed the bot would have to walk to is not used while one is carried.
   const inReach = findUnoccupiedBed(bot, (block) => usableFromHere(bot, block));
-  if (inReach) return { kind: "available", bed: { block: inReach, placed: false } };
+  if (inReach) return { kind: "available", bed: { block: inReach, placed: false, stoodInReach: true } };
 
   const placement = await placeCarriedBed(bot, signal, (cells, item) => {
     recordPlacementSent(ownBed, cells, bot.time?.age);
@@ -387,8 +389,22 @@ async function awaitMorningAndTakeBack(
   if (woke.status !== "succeeded" || !slept) return woke;
   const state = takeBackStateOf(bot, slept);
   if (!state) return woke;
-  memory.woke = { state, morning: woke.sleep, ...(bed && { bedEvidence: () => bedUseEvidence(bot, bed) }) };
-  return answerWokenNight(bot, memory.woke, takeBack, context);
+  memory.woke = { state, before: woke.sleep, ...(bed && { bedEvidence: () => bedUseEvidence(bot, bed) }) };
+  return answerOwedTakeBack(bot, memory.woke, takeBack, context);
+}
+
+/** What the bed she reached is for at this hour: a sleep, a day use, or by day the take-back of an own unsheltered bed. */
+async function useReachedBed(bot: Bot, bed: AvailableBed, memory: SleepMemory, takeBack: BedTakeBackOperations, context: ActionContext): Promise<SleepResult> {
+  const timeOfDay = bot.time.timeOfDay;
+  const night = isBedSleepTime(timeOfDay);
+  // A bed this request placed, or walked to, is used: only one that already stood in reach is taken back (spec D3).
+  const owed = !night && bed.stoodInReach ? dayTakeBackOf(bot, bed.block, timeOfDay, () => bedUseEvidence(bot, bed)) : null;
+  if (owed) {
+    memory.woke = owed;
+    return answerOwedTakeBack(bot, owed, takeBack, context);
+  }
+  if (night || (bot.isRaining && bot.thunderState > 0)) return sleepInBed(bot, bed, timeOfDay, memory, takeBack, context);
+  return setRespawnAtBed(bot, bed, timeOfDay, context.signal);
 }
 
 /** The evidence of a sleep that ended: `bed` is null when the bot was already asleep, so no bed was found or placed. */
@@ -455,8 +471,8 @@ export async function executeSleep(
     };
   }
 
-  // This request already saw the morning: only the take-back is left, never another use of that bed.
-  if (memory.woke) return answerWokenNight(bot, memory.woke, takeBack, context);
+  // This request already owes a take-back: only that is left, never a use of that bed.
+  if (memory.woke) return answerOwedTakeBack(bot, memory.woke, takeBack, context);
 
   if (bot.isSleeping) {
     // At night a sleeper is waited for like one this call put to bed (a resumed sleep, or a reflex that gave the body back with her in bed).
@@ -495,10 +511,7 @@ export async function executeSleep(
     };
   }
 
-  const timeOfDay = bot.time.timeOfDay;
-  const canSleep = isBedSleepTime(timeOfDay) || (bot.isRaining && bot.thunderState > 0);
-  if (canSleep) return sleepInBed(bot, bed, timeOfDay, memory, takeBack, context);
-  return setRespawnAtBed(bot, bed, timeOfDay, signal);
+  return useReachedBed(bot, bed, memory, takeBack, context);
 }
 
 export function formatSleepResult(result: SleepResult): string {

@@ -6,7 +6,7 @@ import type { Position3 } from "../../utils/index.js";
 export const SLEEP = "sleep" as const;
 
 export const SLEEP_DESCRIPTION =
-  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach from where you stand, else places the carried one on flat ground nearby; with no bed carried, walks to the nearest free loaded bed. A carried bed is placed only inside a protected region you may build in or in a closed pocket underground; elsewhere the call uses a free bed standing in such a region, else answers [BED_NO_SAFE_ZONE]. At night the call returns when you are out of bed: in the morning, or earlier with the reason. After a night slept to the morning, a bed that sleep itself placed outside every protected region is broken and carried again; by day, or inside a protected region, the bed stays.";
+  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach from where you stand, else places the carried one on flat ground nearby; with no bed carried, walks to the nearest free loaded bed. A carried bed is placed only inside a protected region you may build in or in a closed pocket underground; elsewhere the call uses a free bed standing in such a region, else answers [BED_NO_SAFE_ZONE]. At night the call returns when you are out of bed: in the morning, or earlier with the reason. A bed that sleep itself placed outside every protected region is broken and carried again after a night slept to the morning, or when a later sleep call by day would use it (it is then taken back, not used). A bed inside a protected region stays.";
 
 export const bedPositionSchema = z.strictObject({
   x: z.number(),
@@ -27,7 +27,7 @@ export const nearbySleepHostileSchema = z.strictObject({
 
 export const sleepInputSchema = z.strictObject({});
 
-/** What the take-back of the bed the bot placed after a night slept to the morning did (`bedTakeBack`, plan 2026-12-07 D1-D3). */
+/** What the take-back of a bed the bot placed did, after a night slept to the morning or by day (`bedTakeBack`, plan 2026-12-07 D1-D3). */
 export const bedTakeBackSchema = z.strictObject({
   outcome: z.enum(["taken", "kept_region", "kept_occupied", "kept_no_room", "gone", "failed"]),
   position: bedPositionSchema,
@@ -113,16 +113,21 @@ export const sleepOutcomes = {
   },
   noBedInInventory: (bedName: string, position: Position3) =>
     `No bed remains in inventory; the ${bedName} at ${position.x},${position.y},${position.z} stays where it is.`,
-  /** The answer of the take-back after a morning: what it did with the bed (`bedTakeBack`), in facts only. */
+  /** The answer of a take-back, after a morning or by day: what it did with the bed (`bedTakeBack`), in facts only. */
   takeBack: {
+    /** Said first by a day call that met an own bed outside every safe zone (spec 2026-12-07-l4b-shelter-bed D3). */
+    dayTakeBack: "By day, a bed you placed outside every safe zone is not used but taken back where possible.",
+    /** Said last by a day take-back that left the bed standing for want of a slot or a dig. */
+    dayRetry: "To take it back, stand beside it with a free inventory slot and call sleep again by day.",
     taken: (bedName: string, position: Position3) =>
       `Bed taken back: the ${bedName} from ${position.x},${position.y},${position.z} is in your inventory again, so that place is no longer your respawn point.`,
     keptRegion: (bedName: string, position: Position3, region: string) =>
       `The ${bedName} at ${position.x},${position.y},${position.z} stays: it is inside ${region}.`,
     keptOccupied: (bedName: string, position: Position3, player: string) =>
       `The ${bedName} at ${position.x},${position.y},${position.z} stays: ${player} is sleeping in it.`,
-    keptNoRoom: (bedName: string, position: Position3) =>
-      `The ${bedName} at ${position.x},${position.y},${position.z} stays: no free inventory slot to carry it; it is still your respawn point.`,
+    /** `isRespawn`: a day take-back may meet a bed that was never slept in, so is no respawn point. */
+    keptNoRoom: (bedName: string, position: Position3, isRespawn = true) =>
+      `The ${bedName} at ${position.x},${position.y},${position.z} stays: no free inventory slot to carry it${isRespawn ? "; it is still your respawn point" : ""}.`,
     gone: (bedName: string, position: Position3) =>
       `The ${bedName} you placed at ${position.x},${position.y},${position.z} is no longer there.`,
     failed: (bedName: string, position: Position3, cause: string) =>

@@ -1,4 +1,4 @@
-/** After a night slept to the morning, the bed `sleep` placed outside every protected region is broken and carried again (spec 2026-12-07-l4b-bed-take-back D1-D3, an owner exception to Rule #0). */
+/** A bed `sleep` placed outside every protected region is broken and carried again, after a night slept to the morning or by day (specs 2026-12-07-l4b-bed-take-back D1-D3 and -shelter-bed D3, owner exceptions to Rule #0). */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
@@ -12,7 +12,7 @@ import type { WorldBlock } from "../../world/index.js";
 import type { ActionContext } from "../action.js";
 import { collectBlock } from "../collect-block/collect-block.js";
 import { parseCollectBlockRequest } from "../collect-block/contract.js";
-import { forgetPersonalRespawn } from "../portal-entry/respawn-knowledge.js";
+import { forgetPersonalRespawn, personalRespawnObservation } from "../portal-entry/respawn-knowledge.js";
 import { isBedBlock } from "./bed-placement.js";
 import { type BedTakeBack, type SleepEvidence, type SleepResult, sleepOutcomes } from "./contract.js";
 import { type OwnBed, bedCells, forgetOwnBed, ownBedAt, whileTakingBackBed } from "./own-beds.js";
@@ -45,8 +45,8 @@ export interface BedTakeBackOperations {
   takeBack(state: TakeBackState, context: ActionContext): Promise<BedTakeBack>;
 }
 
-/** What the sleep answer says of the slept bed. */
-export interface SleptBedTakeBack {
+/** What the sleep answer says of the bed. */
+export interface TakeBackReport {
   readonly takeBack: BedTakeBack;
   readonly sentence: string;
   /** False once the respawn record that named this bed is cleared. */
@@ -63,10 +63,10 @@ function forgetBrokenBed(bot: Bot, bed: OwnBed): boolean {
   return forgetPersonalRespawn(bot, [bed.head, bed.foot]);
 }
 
-/** The remembered bed that is exactly the slept one: both cells, since a bed sharing one cell is another bed. */
-function ownBedSlept(bot: Bot, slept: WorldBlock): OwnBed | null {
-  const { head, foot } = bedCells(slept);
-  const own = ownBedAt(bot, head, slept.name);
+/** The remembered bed that is exactly this one: both cells, since a bed sharing one cell is another bed. */
+function ownBedExactly(bot: Bot, block: WorldBlock): OwnBed | null {
+  const { head, foot } = bedCells(block);
+  const own = ownBedAt(bot, head, block.name);
   return own && own.head.equals(head) && own.foot.equals(foot) ? own : null;
 }
 
@@ -113,22 +113,30 @@ export function judgeTakeBack(bot: Bot, bed: OwnBed): BedTakeBack | "take" {
   return "take";
 }
 
+/** Whether the recorded respawn is this bed: either of its cells, as the use that recorded it saw them. */
+function isRespawnBed(bot: Bot, bed: OwnBed): boolean {
+  const at = personalRespawnObservation(bot)?.position;
+  return at !== undefined && [bed.head, bed.foot].some((cell) => cell.equals(new Vec3(at.x, at.y, at.z)));
+}
+
 /** The answer's sentence for one outcome; a failed take-back says whether the bed still stands (`broken`). */
-function takeBackSentence(name: string, done: BedTakeBack, broken: boolean): string {
+function takeBackSentence(bot: Bot, state: TakeBackState, done: BedTakeBack): string {
   const { takeBack } = sleepOutcomes;
+  const { name } = state.bed;
+  const broken = state.brokenAtAge !== null;
   switch (done.outcome) {
     case "taken": return takeBack.taken(name, done.position);
     case "kept_region": return takeBack.keptRegion(name, done.position, done.region ?? "a protected region");
     case "kept_occupied": return takeBack.keptOccupied(name, done.position, done.detail ?? "another player");
-    case "kept_no_room": return takeBack.keptNoRoom(name, done.position);
+    case "kept_no_room": return takeBack.keptNoRoom(name, done.position, isRespawnBed(bot, state.bed));
     case "gone": return takeBack.gone(name, done.position);
     case "failed": return (broken ? takeBack.failedBroken : takeBack.failed)(name, done.position, done.detail ?? "no cause was given");
   }
 }
 
-/** A take-back not yet begun of the bed just slept in; null when it is not one this bot placed. */
-export function takeBackStateOf(bot: Bot, slept: WorldBlock): TakeBackState | null {
-  const bed = ownBedSlept(bot, slept);
+/** A take-back not yet begun of the bed `block` is a half of; null when it is not one this bot placed. */
+export function takeBackStateOf(bot: Bot, block: WorldBlock): TakeBackState | null {
+  const bed = ownBedExactly(bot, block);
   return bed && { bed, carriedBefore: null, digStarted: false, brokenAtAge: null, baseline: new Set() };
 }
 
@@ -146,7 +154,7 @@ export function finishTakeBack(
   state: TakeBackState,
   operations: BedTakeBackOperations,
   context: ActionContext,
-): Promise<SleptBedTakeBack> {
+): Promise<TakeBackReport> {
   return whileTakingBackBed(bot, async () => {
     const judged = judgeState(bot, state);
     const done = judged === "take" ? await operations.takeBack(state, context) : judged;
@@ -155,33 +163,54 @@ export function finishTakeBack(
     const cleared = done.outcome === "gone"
       ? forgetBrokenBed(bot, state.bed)
       : done.outcome === "taken" || (done.outcome === "failed" && broken);
-    return { takeBack: done, sentence: takeBackSentence(state.bed.name, done, broken), respawnKept: !cleared };
+    return { takeBack: done, sentence: takeBackSentence(bot, state, done), respawnKept: !cleared };
   });
 }
 
-/** A night one request saw end in the morning, its take-back still owed: a resumed attempt does only that. */
-export interface WokenNight {
+/** A take-back one request still owes, after a morning it saw or by day: a resumed attempt does only that. */
+export interface OwedTakeBack {
   readonly state: TakeBackState;
-  readonly morning: SleepEvidence;
+  /** The answer as it stood before the take-back: its observation opens the final one. */
+  readonly before: SleepEvidence;
   /** What the answer says of the bed, read after the take-back; absent when the attempt found her already in it. */
   readonly bedEvidence?: () => Pick<SleepEvidence, "placedBed" | "bedPosition" | "warning">;
+  /** The next step the answer names when the bed was left standing for want of a slot or a dig. */
+  readonly retry?: string;
 }
 
-/** The morning's answer with what became of the bed. */
-export async function answerWokenNight(
+/**
+ * By day a bed this bot placed outside every safe zone is not used but taken back (spec 2026-12-07-l4b-shelter-bed D3):
+ * what the call then owes, or null for a bed to use as any other.
+ */
+export function dayTakeBackOf(
   bot: Bot,
-  woke: WokenNight,
+  block: WorldBlock,
+  timeOfDay: number,
+  bedEvidence: NonNullable<OwedTakeBack["bedEvidence"]>,
+): OwedTakeBack | null {
+  const state = takeBackStateOf(bot, block);
+  if (!state || safeZoneAt(bot, state.bed.head) || safeZoneAt(bot, state.bed.foot)) return null;
+  const { dayTakeBack: observation, dayRetry: retry } = sleepOutcomes.takeBack;
+  const before = { asleep: false, morning: false, respawnSet: false, timeOfDay, placedBed: false, observation };
+  return { state, before, bedEvidence, retry };
+}
+
+/** The owed answer with what became of the bed. */
+export async function answerOwedTakeBack(
+  bot: Bot,
+  owed: OwedTakeBack,
   operations: BedTakeBackOperations,
   context: ActionContext,
 ): Promise<SleepResult> {
-  const done = await finishTakeBack(bot, woke.state, operations, context);
-  // The morning's warning was read with the bed still standing: only a reading made now may say it stays.
-  const { warning: _beforeTakeBack, ...morning } = woke.morning;
-  const observation = `${sleepOutcomes.sleptMorning} ${done.sentence}`;
-  return {
-    status: "succeeded",
-    sleep: { ...morning, ...woke.bedEvidence?.(), observation, respawnSet: done.respawnKept, bedTakeBack: done.takeBack },
-  };
+  const done = await finishTakeBack(bot, owed.state, operations, context);
+  // A warning read before was read with the bed still standing: only a reading made now may say it stays.
+  const { warning: _beforeTakeBack, ...before } = owed.before;
+  const { outcome } = done.takeBack;
+  const stands = outcome === "kept_no_room" || (outcome === "failed" && owed.state.brokenAtAge === null);
+  const observation = [before.observation, done.sentence, ...(stands && owed.retry ? [owed.retry] : [])].join(" ");
+  // Only a night's sleep set a respawn there to keep: a day take-back sets none.
+  const respawnSet = before.respawnSet && done.respawnKept;
+  return { status: "succeeded", sleep: { ...before, ...owed.bedEvidence?.(), observation, respawnSet, bedTakeBack: done.takeBack } };
 }
 
 /** Whether the cell holds a bed; one that is not loaded cannot be read as cleared. */
