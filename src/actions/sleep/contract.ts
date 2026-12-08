@@ -47,6 +47,8 @@ export const sleepEvidenceSchema = z.strictObject({
   otherPlayers: z.array(otherPlayerSleepSchema).optional(),
   nearbyHostiles: z.array(nearbySleepHostileSchema).optional(),
   bedTakeBack: bedTakeBackSchema.optional(),
+  /** The block of this bot's inventory that closed the roof over its pocket bed, and its cell. */
+  roofClosed: z.strictObject({ x: z.number(), y: z.number(), z: z.number(), item: z.string() }).optional(),
   observation: z.string(),
   warning: z.string().optional(),
 });
@@ -97,6 +99,9 @@ export const sleepOutcomes = {
       .map((hostile) => `${hostile.name} (${hostile.distance.toFixed(2)} blocks)`)
       .join(", ")}.`,
   sleptMorning: "Slept through the night and woke up in the morning.",
+  /** Said last when `closePocketRoof`'s block landed: what the inventory lost, and where it is. */
+  roofClosed: (item: string, position: Position3) =>
+    `Before the night, 1 ${item} from your inventory was placed at ${position.x},${position.y},${position.z} to close the roof over your pocket bed.`,
   /** A bed used outside the bed window (by day, a thunderstorm or a late answer past 23459): the weather is named only when it is seen, the bed only when she is in it. */
   inBedByDay: (state: { thunder: boolean; inBed: boolean; timeOfDay: number }) =>
     `Bed used by day (time of day ${state.timeOfDay}${state.thunder ? ", thunderstorm" : ""}): ${state.inBed ? "in bed" : "out of bed"}. Your respawn point is set.`,

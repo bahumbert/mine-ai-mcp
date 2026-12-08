@@ -23,7 +23,7 @@ import { describeNavigation } from "../navigation-result.js";
 import { personalRespawnObservation, recordPersonalRespawn } from "../portal-entry/respawn-knowledge.js";
 import { bedHead } from "./bed-head.js";
 import { describeBedMisses, isBedBlock, isBedItem, placeCarriedBed, type RefusedBedPlacement } from "./bed-placement.js";
-import { closePocketRoof } from "./bed-roof.js";
+import { closePocketRoof, withRoofClosed, type RoofClose } from "./bed-roof.js";
 import { bedSiteAllowed, findUnoccupiedBed, isBedOccupied, standsInUsableSafeZone } from "./bed-site.js";
 import { answerOwedTakeBack, bedSleptIn, bedTakeBackOperations, dayTakeBackOf, stillStands, takeBackStateOf } from "./bed-take-back.js";
 import type { BedTakeBackOperations, OwedTakeBack } from "./bed-take-back.js";
@@ -103,8 +103,8 @@ function usableFromHere(bot: Bot, block: WorldBlock): boolean {
 /** One request's placement: its sent cells, and which bed item left with how many of it carried at the send. */
 export type SentBed = OwnPlacement & { item?: string; carriedAtSend?: number };
 
-/** What one request keeps across its attempts: the bed it sent, and a take-back still owed (`woke`: after a morning, or by day). */
-export type SleepMemory = SentBed & { woke?: OwedTakeBack };
+/** What one request keeps across its attempts: the bed it sent, the roof block it sent, and a take-back still owed (`woke`: after a morning, or by day). */
+export type SleepMemory = SentBed & { woke?: OwedTakeBack; roof?: RoofClose };
 
 /** Whether `block` is the bed this request sent: that item, on the sent foot and head. The block shows no owner. */
 function isSentBed(block: WorldBlock, sent: SentBed): boolean {
@@ -315,7 +315,7 @@ async function sleepInBed(
   context: ActionContext,
 ): Promise<SleepResult> {
   const { signal } = context;
-  await closePocketRoof(bot, bed.block, signal);
+  await closePocketRoof(bot, bed.block, memory, signal);
   const observedHostiles = hostileSleepFailure(bot, bed, timeBefore);
   if (observedHostiles) return observedHostiles;
 
@@ -441,6 +441,20 @@ export async function executeSleep(
   memory: SleepMemory = startOwnPlacement(),
   takeBack: BedTakeBackOperations = bedTakeBackOperations(bot, navigation),
   context: ActionContext = { signal },
+): Promise<SleepResult> {
+  const result = await sleepSteps(bot, navigation, signal, memory, takeBack, context);
+  // Two statements: the steps set `memory.roof` while they are awaited.
+  return withRoofClosed(bot, memory.roof, result);
+}
+
+/** One attempt's steps, up to the answer `executeSleep` adds the roof block to. */
+async function sleepSteps(
+  bot: Bot,
+  navigation: NavigationRuntime,
+  signal: AbortSignal | undefined,
+  memory: SleepMemory,
+  takeBack: BedTakeBackOperations,
+  context: ActionContext,
 ): Promise<SleepResult> {
   signal?.throwIfAborted();
   if (bot.game.dimension !== "overworld") {

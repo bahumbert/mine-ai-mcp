@@ -1131,7 +1131,8 @@ A carried bed is placed only inside a
 protected region you may build in or in a closed pocket underground; elsewhere the call uses a free bed standing in
 such a region, else answers `[BED_NO_SAFE_ZONE]`. Before it sleeps in a bed it placed outside every protected region, it
 closes a roof opened over its head with a carried building block, if it has one (only that one cell, and only when the
-rest of the pocket around the bed is closed). After a night slept to the morning, a bed that `sleep` itself placed
+rest of the pocket around the bed is closed). The answer then names that block and its cell in `roofClosed`, and says
+so in a sentence (a cancelled call carries no evidence, so it names neither). After a night slept to the morning, a bed that `sleep` itself placed
 outside every protected region is broken and carried again (`bedTakeBack` says the outcome). A later `sleep` call by
 day that would use such a bed standing in reach takes it back instead where possible (`succeeded` whatever the outcome, which `bedTakeBack` says; `respawnSet` false). A bed inside a
 protected region, or placed another way, stays.

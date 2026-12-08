@@ -11,7 +11,7 @@ import type { FakeBotOptions, FakeHarness } from "../../test-support/fake-bot/in
 import { listenersAddedSince } from "../../test-support/fake-bot/listener-counts.js";
 import { SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
 import { createNavigateAction } from "../navigate/navigate.js";
-import type { SleepResult } from "./contract.js";
+import { sleepOutcomes, sleepResultSchema, type SleepResult } from "./contract.js";
 import { rememberOwnBed } from "./own-beds.js";
 import { createSleepAction } from "./sleep.js";
 import {
@@ -23,6 +23,9 @@ import {
 const ROOF = new Vec3(0, 66, 0);
 /** The wall beside her feet, opposite the bed. */
 const SIDE = new Vec3(-1, 64, 0);
+/** What the answer says of the one dirt placed in `ROOF`. */
+const SAID = "Before the night, 1 dirt from your inventory was placed at 0,66,0 to close the roof over your pocket bed.";
+const times = (text: string, part: string) => text.split(part).length - 1;
 /** The event a placement into the roof cell listens for (Mineflayer `place_block.js`). */
 const ROOF_UPDATE = `blockUpdate:${ROOF}`;
 
@@ -89,11 +92,71 @@ for (const tps of RATES) {
   test(`an own pocket bed under an open roof, one dirt carried: the roof is dirt before she sleeps, at ${tps} tps`, async () => {
     const h = openPocket(tps, { carried: { dirt: 1 } });
     const atSleep = roofAtSleep(h);
+    // Broken again in the night: the block is still named, it left the inventory.
+    h.bot.once("sleep", () => { h.world.setCell(ROOF, "air"); });
     const result = await oneSleep(h);
+    assert.equal(h.bot.blockAt(ROOF)?.name, "air");
     assert.equal(atSleep.name, "dirt", JSON.stringify(result));
     assert.equal(result.sleep?.morning, true, JSON.stringify(result));
     assertTaken(h, result, "closed roof");
     assert.equal(carried(h, "dirt"), 0);
+    assert.deepEqual(result.sleep?.roofClosed, { x: 0, y: 66, z: 0, item: "dirt" });
+    assert.ok(result.sleep?.observation.endsWith(` ${SAID}`), result.sleep?.observation);
+    sleepResultSchema.parse(result);
+  });
+
+  test(`a hostile near the bed after the roof close: the failed answer still names the block, at ${tps} tps`, async () => {
+    const h = openPocket(tps, { carried: { dirt: 1 }, entities: { 17: { name: "zombie", position: new Vec3(5.5, 64, 0.5) } } });
+    const result = await oneSleep(h);
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    const error = result.status === "failed" ? result.error : "";
+    assert.match(error, /^\[BED_HOSTILES_NEARBY\]/);
+    assert.deepEqual(result.sleep?.roofClosed, { x: 0, y: 66, z: 0, item: "dirt" });
+    assert.ok(error.endsWith(` ${SAID}`), error);
+    assert.ok(result.sleep?.observation.endsWith(` ${SAID}`), result.sleep?.observation);
+    sleepResultSchema.parse(result);
+  });
+
+  test(`a second close that places nothing keeps the first block named, at ${tps} tps`, async () => {
+    const h = openPocket(tps, { carried: { dirt: 2 } });
+    using _timers = h.clock.install();
+    await using navigation = createNavigationRuntime(h.bot);
+    const runner = new ActionRunner({ clock: h.clock });
+    h.bot.once("sleep", () => {
+      runner.claim("hostile_reflex", "a reflex", async () => {
+        await h.bot.wake();
+        // The server's answer to the wake: the resumed attempt finds her out of bed.
+        await h.clock.sleep(1_000);
+        h.world.setCell(ROOF, "air");
+        h.entities.spawn({ name: "zombie", position: new Vec3(0.5, 66, 0.5) });
+        return { value: null, continuation: { kind: "resume" as const } };
+      });
+    });
+    const output = await h.clock.settle(runner.run(createSleepAction(h.bot, navigation), {}), SETTLE_MS);
+    const result = output.result as SleepResult;
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.equal(carried(h, "dirt"), 1);
+    assert.deepEqual(result.sleep?.roofClosed, { x: 0, y: 66, z: 0, item: "dirt" }, JSON.stringify(result));
+  });
+
+  test(`a reflex taking the body during the take-back after a closed roof: the resumed answer says it once, at ${tps} tps`, async () => {
+    const h = openPocket(tps, { carried: { dirt: 1 } });
+    using _timers = h.clock.install();
+    await using navigation = createNavigationRuntime(h.bot);
+    const runner = new ActionRunner({ clock: h.clock });
+    const claimed = h.server.onPacket("block_dig", () => {
+      claimed();
+      runner.claim("hostile_reflex", "a reflex", async () => {
+        await h.clock.sleep(1_000);
+        return { value: null, continuation: { kind: "resume" as const } };
+      });
+    });
+    const output = await h.clock.settle(runner.run(createSleepAction(h.bot, navigation), {}), SETTLE_MS);
+    const result = output.result as SleepResult;
+    assert.deepEqual(output.interruptions, ["a reflex"]);
+    assertTaken(h, result, "resumed take-back");
+    assert.deepEqual(result.sleep?.roofClosed, { x: 0, y: 66, z: 0, item: "dirt" });
+    assert.equal(times(result.sleep!.observation, SAID), 1, result.sleep!.observation);
   });
 
   for (const row of NOTHING_PLACED) {
@@ -106,6 +169,7 @@ for (const tps of RATES) {
       assert.equal(roofPlacements(h), 0);
       assert.deepEqual(open.map((cell) => h.bot.blockAt(cell)?.name), open.map(() => "air"));
       assert.equal(carried(h, block), 1);
+      assert.equal(result.sleep?.roofClosed, undefined);
       row.also?.(h, result);
     });
   }
@@ -157,6 +221,8 @@ for (const tps of RATES) {
       await using navigation = createNavigationRuntime(h.bot);
       const runner = new ActionRunner({ clock: h.clock });
       const atSleep = roofAtSleep(h);
+      // Broken again in the night: only the resumed attempt's own look, before the click, can have seen it land.
+      h.bot.once("sleep", () => { h.world.setCell(ROOF, "air"); });
       const reflex = { aborted: false, gaveBack: false };
       const claimed = h.server.onPacket("block_place", () => {
         claimed();
@@ -176,10 +242,50 @@ for (const tps of RATES) {
         assert.deepEqual(output.interruptions, ["a reflex"]);
         assert.equal(atSleep.name, "dirt");
         assertTaken(h, output.result as SleepResult, "resumed");
+        const { sleep } = output.result as SleepResult;
+        assert.deepEqual(sleep?.roofClosed, { x: 0, y: 66, z: 0, item: "dirt" });
+        assert.equal(times(sleep!.observation, SAID), 1, sleep!.observation);
       } else {
         assert.equal(output.result.status, "cancelled", JSON.stringify(output.result));
         assert.equal(atSleep.name, null, "no sleep after the cancel");
       }
+    });
+  }
+
+  test(`the bed gone while a reflex holds the body: the resumed refusal still names the block, at ${tps} tps`, async () => {
+    const h = openPocket(tps, { carried: { dirt: 1 } });
+    using _timers = h.clock.install();
+    await using navigation = createNavigationRuntime(h.bot);
+    const runner = new ActionRunner({ clock: h.clock });
+    const claimed = h.server.onPacket("block_place", () => {
+      claimed();
+      runner.claim("hostile_reflex", "a reflex", async () => {
+        await h.clock.sleep(1_000);
+        for (const cell of [FOOT, HEAD]) h.world.setCell(cell, "air");
+        return { value: null, continuation: { kind: "resume" as const } };
+      });
+    });
+    const output = await h.clock.settle(runner.run(createSleepAction(h.bot, navigation), {}), SETTLE_MS);
+    const result = output.result as SleepResult;
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    // No bed: no attempt looks at the roof again before the answer, and the answer carries no evidence.
+    assert.equal(result.sleep, undefined);
+    assert.equal(result.status === "failed" ? result.error : "", `${sleepOutcomes.noBedFound} ${SAID}`);
+  });
+
+  /** What shows after a place packet the server never answered: only the block and the lowered count together are proof. */
+  const HALF_PROOFS = [
+    { why: "another's dirt stands there and ours is still carried", show: (h: FakeHarness) => h.world.setCell(ROOF, "dirt") },
+    { why: "ours left the inventory and the cell is empty", show: (h: FakeHarness) => h.inventory.updateSlot(h.bot.inventory.items()[0]!.slot, null as never) },
+  ];
+  for (const half of HALF_PROOFS) {
+    test(`no block is named when ${half.why}, at ${tps} tps`, async () => {
+      const h = openPocket(tps, { carried: { dirt: 1 } });
+      // The first one only: the bed click sends a block_place too.
+      const first = h.server.onPacket("block_place", () => { first(); h.server.stop(); half.show(h); });
+      const result = await oneSleep(h);
+      assert.equal(result.status, "failed", JSON.stringify(result));
+      assert.equal(result.sleep?.roofClosed, undefined, JSON.stringify(result));
     });
   }
 
@@ -188,6 +294,7 @@ for (const tps of RATES) {
     const atSleep = roofAtSleep(h);
     const result = await oneSleep(h);
     assert.equal(atSleep.name, "oak_planks", JSON.stringify(result));
+    assert.equal(result.sleep?.roofClosed?.item, "oak_planks", JSON.stringify(result));
   });
 
   test(`a server stopped at the roof's place packet ends the sleep BED_SLEEP_REJECTED within the stall bound, at ${tps} tps`, async () => {
@@ -202,6 +309,8 @@ for (const tps of RATES) {
     assert.equal(roofPlacements(h), 1, "that packet was the roof's");
     assert.equal(result.status, "failed", JSON.stringify(result));
     assert.match(result.error ?? "", /\[BED_SLEEP_REJECTED\]/);
+    // The block never landed: nothing is named.
+    assert.equal(result.sleep?.roofClosed, undefined, JSON.stringify(result));
     assert.ok(h.clock.now() - stoppedAt! <= SERVER_CLOCK_STOPPED_MS + 10_000, `answered ${h.clock.now() - stoppedAt!} ms after the stop`);
     await h.clock.settle(navigation.close(), 5_000);
     await h.clock.advance(SERVER_CLOCK_STOPPED_MS + 1_000);

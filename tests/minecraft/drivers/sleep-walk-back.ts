@@ -52,7 +52,8 @@ async function sleepNotingTheClick(context: ScenarioContext) {
 /**
  * A bed `sleep` places by day, a move away from it, then a night `sleep` that has to walk back. It passes when the walk
  * fails as unreachable, or when the night ends in the morning with the bed taken back (spec 2026-12-07-l4b-shelter-bed D9).
- * With `roofClosed`, only the second passes, and only with the roof over the click solid.
+ * With `roofClosed`, only the second passes, and only with the roof over the click solid and that block named in the
+ * answer's `roofClosed`.
  */
 export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const { moveBy: [dx, dy, dz], roofClosed } = requestSchema.parse(context.scenario.params);
@@ -87,12 +88,14 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     `moved to ${movedTo}`,
     `clicked from ${clickedFrom}`,
     `roof over the click=${roof.name}`,
+    `roofClosed=${JSON.stringify(result.sleep?.roofClosed)}`,
     `returned at ${cellOf(bot)}`,
     `after ${bot.time.age - startAge} server ticks`,
   ].join(" ");
   context.log?.(read);
   const unreachable = result.status === "failed" && result.error.includes("[BED_UNREACHABLE]");
   const taken = result.status === "succeeded" && result.sleep.morning && takeBack?.outcome === "taken";
-  const passed = roofClosed ? taken && roof.solid : unreachable || taken;
+  const named = result.sleep?.roofClosed?.item === roof.name;
+  const passed = roofClosed ? taken && roof.solid && named : unreachable || taken;
   return { status: passed ? "succeeded" : "failed", detail: read };
 }
