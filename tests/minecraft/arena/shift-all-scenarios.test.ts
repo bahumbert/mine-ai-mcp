@@ -60,6 +60,10 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   // The night scenes set the time and the daylight cycle (a lone sleeper's skip, a night the server does not skip): the whole server's.
   ["scenarios/sleep/bed-no-safe-zone.yaml", /exclusive/u],
   ["scenarios/sleep/bed-pocket-night.yaml", /exclusive/u],
+  // The day take-back and the walk back to a pocket bed set the time and the daylight cycle (the walk-backs also the sleeping share): the whole server's.
+  ["scenarios/sleep/bed-day-taken-back.yaml", /exclusive/u],
+  ["scenarios/sleep/bed-pocket-walk-back.yaml", /exclusive/u],
+  ["scenarios/sleep/bed-pocket-walk-back-underground.yaml", /exclusive/u],
   ["scenarios/drop/item-age-unloaded.yaml", /exclusive/u],
   ["scenarios/drop/item-age-unloaded-10.yaml", /exclusive/u],
   ["scenarios/drop/recover-old-pile.yaml", /exclusive/u],

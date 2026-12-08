@@ -528,6 +528,7 @@ const NO_COORDINATE_DRIVERS: Readonly<Record<string, string>> = {
   "idle-then-breathe.ts": "no action, reads the air",
   "lava-pool-escape.ts": "asks only view_status; the teleport is a chat command built from the params' pool floor through arenaPoint",
   "sleep-until-morning.ts": "one sleep action with no input; the bed is set up in the scenario's own commands (an exclusive scene, never shifted to a lane)",
+  "sleep-walk-back.ts": "two sleep actions with no input; it moves the actor by offsets from where it stands (@s), never to a coordinate",
   "unreachable-shooter-ledge.ts": "teleports by chat using arenaPoint; action inputs read claim identities without coordinates",
   "workshop.ts": "BLIND: its first call is a craft whose receipt the stand-in does not model, so it ends before the table and furnace cells",
   "zombie-at-night.ts": "no action; the zombie is summoned by a chat command relative to the actor (@s), and its position is never compared",
