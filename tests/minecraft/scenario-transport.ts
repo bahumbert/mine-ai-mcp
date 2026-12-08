@@ -25,22 +25,37 @@ export function reportScenarioCleanup(resource: AsyncDisposable | undefined, ses
   };
 }
 
-/** Emit the first unexpected connection end immediately, even while the owner's work is pending. */
+/**
+ * Emit the first unexpected connection end immediately, even while the owner's work is pending.
+ * A close this client asked for (`bot.end`, so `bot.quit` too) is not one: the trial's goals judge it.
+ */
 export function observeScenarioTransport(bot: Bot, session: NodeClientSession) {
-  let failure: string | undefined, disposed = false;
+  let failure: string | undefined, disposed = false, askedClose: string | undefined;
+  const lossOf = (reason: string): string =>
+    reason.startsWith("Minecraft connection ended: ") ? reason : `Minecraft connection ended: ${reason}`;
   const note = (reason: string): void => {
-    if (disposed || session.signal.aborted || failure !== undefined) return;
-    failure = reason.startsWith("Minecraft connection ended: ") ? reason : `Minecraft connection ended: ${reason}`;
+    if (disposed || session.signal.aborted || failure !== undefined || lossOf(reason) === askedClose) return;
+    failure = lossOf(reason);
     session.transportFailure?.(failure);
   };
   const ended = (reason: string) => note(reason);
+  // Mineflayer and minecraft-protocol end a failed connection through the protocol client; `bot.end` is the owner's call.
+  const end = bot.end;
+  const askedEnd: Bot["end"] = reason => {
+    // minecraft-protocol `client.js`: a close without a reason ends as `socketClosed`.
+    askedClose = lossOf(reason || "socketClosed");
+    session.log(`the scenario's client closed its own connection: ${reason}`);
+    end(reason);
+  };
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    if (bot.end === askedEnd) bot.end = end;
     bot.off("end", ended);
     session.signal.removeEventListener("abort", dispose);
   };
   if (!session.signal.aborted) {
+    bot.end = askedEnd;
     bot.on("end", ended);
     session.signal.addEventListener("abort", dispose, { once: true });
   }

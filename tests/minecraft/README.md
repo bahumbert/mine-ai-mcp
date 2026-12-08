@@ -249,6 +249,8 @@ Results include `INFRA` for an infrastructure failure and a cause line. The sess
 failures within the failed total: `session: N/M passed, F failed, I infra, C cancelled`. A successful retry is marked
 `after an infra retry`. The shared submitter exits 0 for success, 1 for product failures or cancellation, 3 when all
 failures are infrastructure, 2 for a submitter error, and 130 on interruption. Older daemons omit the infra count.
+A connection end the scenario's client asked for itself (`bot.quit`, `bot.end`) is no infrastructure failure: the
+goals decide the result.
 
 Before a batch of at least two trials, an unverified daemon runs the submitter's scenario tagged `canary`
 (`collect/sand-single.yaml`). `bench canary passed in <s> s` starts the batch and verifies the bench; a one-trial

@@ -99,9 +99,10 @@ test("successful finish stays observed until stop, which suppresses deliberate c
 
 test("observer keeps the first reason and cleanup causes, and is inert after disposal or pre-abort", () => {
   for (const aborted of [false, true]) {
-    const f = fixture(), added = listenersAddedSince(f.bot);
+    const f = fixture(), added = listenersAddedSince(f.bot), end = f.bot.end;
     if (aborted) f.stop();
     const observer = observeScenarioTransport(f.bot, f.session);
+    if (aborted) assert.equal(f.bot.end, end, "a pre-aborted observer leaves bot.end alone");
     observer.note("Minecraft connection ended: first reason"); f.bot.emit("end", "duplicate");
     const cleanup = new SuppressedError(new AggregateError([new Error("overlay cleanup"), new Error("runtime cleanup")], "disposal"), new Error("original driver"));
     const completion = observer.finish({ status: "succeeded", detail: scenarioFailureDetail(cleanup) });
@@ -110,7 +111,51 @@ test("observer keeps the first reason and cleanup causes, and is inert after dis
     for (const text of ["original driver", "runtime cleanup", "overlay cleanup"]) assert.ok(completion.detail!.includes(text));
     if (!aborted) assert.match(completion.detail!, /^Minecraft connection ended: first reason/u);
     observer.dispose(); observer.dispose(); observer.note("late"); f.bot.emit("end", "late");
+    assert.equal(f.bot.end, end, "disposal gives bot.end back");
     assert.deepEqual(f.events, aborted ? [] : ["Minecraft connection ended: first reason"]);
     assert.equal(added("end"), 0); assert.equal(getEventListeners(f.session.signal, "abort").length, 0); f.stop();
   }
+});
+
+test("a close the client asked for is no transport loss, with and without the host's runtime", async () => {
+  for (const rate of [20, 10]) for (const withRuntime of [true, false]) {
+    const f = fixture(rate), finished = Promise.withResolvers<void>(), ends: string[] = [];
+    using _timers = f.clock.install();
+    f.start.resolve();
+    f.session.finish = completion => { f.completions.push(completion); finished.resolve(); };
+    const added = listenersAddedSince(f.bot), seen = (reason: string) => { ends.push(reason); };
+    f.bot.on("end", seen);
+    const quit = async (): Promise<ClientCompletion> => { f.bot.quit(); return { status: "succeeded" }; };
+    const run = runObservedScenario(f.bot, f.session, transport => withRuntime
+      ? runWithRuntime({ run: quit }, f.bot, f.session, arenaFrame(ZERO_ARENA), transport) : quit(), () => {});
+    await finished.promise;
+    f.stop(); await run;
+    f.bot.off("end", seen);
+    assert.deepEqual(ends, ["disconnect.quitting"]);
+    assert.deepEqual(f.events, []);
+    assert.equal(f.completions[0]!.status, "succeeded", f.completions[0]!.detail ?? "");
+    assert.equal(added("end"), 0);
+  }
+});
+
+test("a loss before the close, another reason after it, and an end by the protocol client stay losses", () => {
+  const first = fixture(), observer = observeScenarioTransport(first.bot, first.session);
+  first.bot.emit("end", "lost first"); first.bot.quit();
+  assert.deepEqual(first.events, ["Minecraft connection ended: lost first"]);
+  observer.dispose(); first.stop();
+  const second = fixture(), other = observeScenarioTransport(second.bot, second.session);
+  second.bot._client.end("keepAliveError");
+  assert.deepEqual(second.events, ["Minecraft connection ended: keepAliveError"]);
+  other.dispose(); second.stop();
+  const third = fixture(), last = observeScenarioTransport(third.bot, third.session);
+  third.bot.quit(); last.note("keepAliveError");
+  assert.deepEqual(third.events, ["Minecraft connection ended: keepAliveError"]);
+  last.dispose(); third.stop();
+});
+
+test("a close asked without a reason is no loss either", () => {
+  const f = fixture(), observer = observeScenarioTransport(f.bot, f.session);
+  f.bot.end();
+  assert.deepEqual(f.events, []);
+  observer.dispose(); f.stop();
 });
