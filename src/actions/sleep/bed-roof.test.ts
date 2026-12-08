@@ -111,7 +111,7 @@ for (const tps of RATES) {
   }
 
   test(`the use through the wall from outside places no dirt, at ${tps} tps`, async () => {
-    // The surface walk of bed-take-back.test.ts: she is walked to within reach and is not beside a half.
+    // The surface walk of bed-take-back-day.test.ts: she is walked to within reach and is not beside a half.
     const h = openPocket(tps, { carried: { dirt: 1 } }, []);
     h.bot.entity.position = new Vec3(-4.5, 64, 0.5);
     const atSleep = { carriedDirt: -1 };
