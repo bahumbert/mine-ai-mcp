@@ -351,6 +351,8 @@ export class SituationDecisions implements SituationHost {
       const traits = SKILL_TRAITS[stop.work.running!.step.skill];
       // A step another event's answer chose ends a sleep (a7 Design C); the sleep's own event (`day came`) never cuts it.
       const chosenOver = traits.endsForChoice === true && stop.situation !== stop.work;
+      // A bed take-back runs to its answer: another situation's choice waits for it (spec 2026-12-07-l4b-bed-take-back, O7); reflexes do not come through here.
+      if (chosenOver && snapshot.clock?.takingBackBed === true) return;
       if (stop.situation.situation?.canStart?.(snapshot) === false) return;
       if (snapshot.clock?.sleeping === true ? !chosenOver : !restsOnLand(snapshot)) return;
       if (traits.finishesInPlace === true && !chosenOver) return;

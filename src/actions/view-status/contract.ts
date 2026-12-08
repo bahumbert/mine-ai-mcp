@@ -301,6 +301,10 @@ export const liveSituationSchema = z.strictObject({
       .describe("Minutes until the Overworld phase changes; null outside the Overworld."),
     sleeping: z.boolean(),
     raining: z.boolean(),
+    takingBackBed: z
+      .boolean()
+      .optional()
+      .describe("True only while the bot's own bed take-back runs (walking back to its bed, breaking it and picking it up); absent otherwise."),
   }),
   vehicle: z
     .strictObject({ name: z.string().min(1), id: z.number().int() })

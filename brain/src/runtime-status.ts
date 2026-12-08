@@ -52,6 +52,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
     /** Game time of day in ticks (0-24000); unset when an older runtime does not send it. */
     readonly timeOfDay?: number;
     readonly sleeping?: boolean;
+    /** True only while the bot's own bed take-back runs; unset otherwise and when an older runtime does not send it. */
+    readonly takingBackBed?: boolean;
   };
   /** The vehicle she rides (a boat, a minecart...); null when on foot; unset when an older runtime does not send it. */
   readonly vehicle?: { readonly name: string } | null;

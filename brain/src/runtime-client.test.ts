@@ -652,7 +652,7 @@ test("an older view_status parses; nullable condition facts stay unknown", async
 
 test("status reads time of day, sleeping, vehicle and footing; an older status without them parses and leaves them unset (plan 2026-11-15-p4-18-night-reflex-l2 T1)", async () => {
   // 12100 is day; the night (12542) is 442 ticks, 0.4 minutes, on (`src/world/daylight.ts:11-12,37-38`).
-  const clock = { phase: "day", minutesUntilChange: 0.4, timeOfDay: 12100, sleeping: false };
+  const clock = { phase: "day", minutesUntilChange: 0.4, timeOfDay: 12100, sleeping: false, takingBackBed: true };
   const position = { x: 0, y: 64, z: 0, onGround: false, inWater: true, inLava: null };
   const status = await McpBotRuntime.over(statusClient({ clock, vehicle: { name: "oak_boat", id: 7 }, position })).status();
   assert.deepEqual(status.clock, clock);
@@ -666,7 +666,7 @@ test("status reads time of day, sleeping, vehicle and footing; an older status w
   assert.deepEqual(older.clock, { phase: "day", minutesUntilChange: 9 });
   for (const field of ["vehicle", "footing"]) assert.equal(field in older, false, field);
   assert.equal("criticalHealth" in (older.policy ?? {}), false);
-  for (const field of ["timeOfDay", "sleeping"]) assert.equal(field in (older.clock ?? {}), false, field);
+  for (const field of ["timeOfDay", "sleeping", "takingBackBed"]) assert.equal(field in (older.clock ?? {}), false, field);
 });
 
 test("status reads the effective critical health (plan 2026-11-15-p4-18-night-reflex-l2 T1)", async () => {

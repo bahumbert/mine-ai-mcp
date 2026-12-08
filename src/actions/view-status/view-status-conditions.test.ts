@@ -9,6 +9,19 @@ import { temporaryBotData } from "../../test-support/bot-data.js";
 import { recordLastDeath } from "../../bot-data/index.js";
 import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 import { idleActivity, registry, loaded, liveBot } from "./view-status-fixtures.test.js";
+import { whileTakingBackBed } from "../sleep/own-beds.js";
+
+test("clock.takingBackBed is true while the take-back runs, absent once it settled", async (t) => {
+  const bot = liveBot();
+  const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
+  const during = await whileTakingBackBed(bot, async () => {
+    await Promise.resolve();
+    return observeLiveSituation(bot, data, idleActivity);
+  });
+  assert.equal(during.clock.takingBackBed, true, "true while it runs");
+  assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation: during }).situation.clock.takingBackBed, true);
+  assert.equal("takingBackBed" in observeLiveSituation(bot, data, idleActivity).clock, false, "absent once it settled");
+});
 
 test("status exposes the retained death after the live position has changed", (t) => {
   const bot = liveBot();

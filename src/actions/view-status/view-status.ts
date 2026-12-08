@@ -23,6 +23,7 @@ import { DEFAULT_COMBAT_POLICY } from "../../survival/policy/combat/contract.js"
 import type { HostileContext } from "../../survival/control/combat/context.js";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
 import { carriedFoods, rawFoodRule } from "./view-status-food.js";
+import { takingBackBed } from "../sleep/own-beds.js";
 import { isBurning } from "../../survival/perception/body.js";
 import { burnLeft } from "../../survival/perception/burn.js";
 import type { Position3 } from "../../utils/index.js";
@@ -114,6 +115,7 @@ export function observeLiveSituation(
       minutesUntilChange: ticksUntilChange === null ? null : round(ticksToMinutes(ticksUntilChange), 1),
       sleeping: snapshot.isSleeping,
       raining: snapshot.isRaining,
+      ...(takingBackBed(bot) ? { takingBackBed: true } : {}),
     },
     vehicle: observeVehicle(bot),
     position: {

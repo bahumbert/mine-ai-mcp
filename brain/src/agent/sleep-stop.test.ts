@@ -111,6 +111,54 @@ test("a low-health answer to carry on leaves the sleep running", async () => {
   } finally { await h.stop(); }
 });
 
+test("a sleep step whose snapshot says takingBackBed is not aborted by another situation's chosen step; once false it is", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  try {
+    const taking = { ...preDuskClock(false), takingBackBed: true };
+    const sleeping = await lowHealthOverSleep(h, clock, { clock: taking, footing: DRY }, [EAT]);
+    await observeWith(h, { clock: taking, footing: DRY });
+    assert.equal(sleeping.signal.aborted, false, "the take-back runs to its answer; the chosen eat waits");
+    await observeWith(h, { clock: preDuskClock(false), footing: DRY });
+    assert.equal(await abortsSoon(clock, sleeping), true, "once the take-back settled the chosen step ends the sleep");
+  } finally { await h.stop(); }
+});
+
+test("a chosen eat waits behind a take-back sleep that then ends on its own, and runs", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  ordinary(h);
+  h.runtime.durations.sleep = 5;
+  h.runtime.snapshot = { ...h.runtime.snapshot, clock: { ...preDuskClock(false), takingBackBed: true }, footing: DRY };
+  h.action.reply({ step: { skill: "sleep" as const } }, EAT);
+  try {
+    await h.start();
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "sleep"));
+    h.runtime.snapshot = { ...h.runtime.snapshot, health: 4 };
+    h.agent["situations"].raise({ kind: "low_health", health: 4, cause: "health", raisedAt: 0 }, h.runtime.snapshot);
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "eat_food")).catch(() => undefined);
+    assert.equal(h.runtime.submitted.some((call) => call.tool === "eat_food"), true, "the eat runs once the sleep ended by itself");
+    assert.equal(h.runtime.cancelled.length, 0, "nothing cancelled the take-back sleep");
+  } finally { await h.stop(); }
+});
+
+test("takingBackBed holds only a sleep: a chosen stop of another step still fires", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const work = ordinary(h);
+  const walking = new AbortController();
+  h.runtime.snapshot = { ...h.runtime.snapshot, clock: { ...preDuskClock(false), takingBackBed: true }, footing: DRY, health: 4 };
+  work.running = { step: { skill: "explore" as const, toward: "north" as const, chunks: 1 }, controller: walking };
+  h.action.reply(EAT);
+  try {
+    h.agent["situations"].raise({ kind: "low_health", health: 4, cause: "health", raisedAt: 0 }, h.runtime.snapshot);
+    assert.equal(await abortsSoon(clock, walking), true, "the reflex-side stop of a non-sleep step is unchanged");
+  } finally { await h.stop(); }
+});
+
 test("a chosen step does not end a running eat, even in bed", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

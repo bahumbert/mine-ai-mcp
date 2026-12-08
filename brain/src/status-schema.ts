@@ -44,7 +44,7 @@ export const viewStatusSchema = z.object({
       }),
       clock: z.object({
         phase: z.enum(["day", "night"]).nullable(), minutesUntilChange: z.number().nullable(),
-        timeOfDay: z.number().optional(), sleeping: z.boolean().optional(),
+        timeOfDay: z.number().optional(), sleeping: z.boolean().optional(), takingBackBed: z.boolean().optional(),
       }).optional(),
       vehicle: z.object({ name: z.string(), id: z.number() }).nullable().optional(),
       navigation: z.object({ coverExit: z.object({ at: positionSchema, plannedAt: z.string(), reached: z.boolean() }).nullable().optional() }).optional(),
