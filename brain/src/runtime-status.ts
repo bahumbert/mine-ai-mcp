@@ -1,7 +1,6 @@
 // The `view_status` slice the brain reasons about (BotSnapshot) and the parse that makes it from one reply.
 import type { CarriedStack } from "./carried-stack.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
-import type { SightingPlace } from "./gathering/sightings-text.ts";
 import type { LastDeath } from "./last-death.ts";
 import type { NearbyPlayer, Position } from "./runtime-client.ts";
 import { viewStatusSchema } from "./status-schema.ts";
@@ -28,8 +27,6 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly combat?: { readonly melee: string | null; readonly bow: string | null; readonly arrows: number; readonly shield: string | null; readonly exposure?: number; readonly rangedItems?: { readonly bow: string | null; readonly arrow: string | null } };
   readonly respawn?: { readonly kind: "bed" | "world_spawn" | "last_wake"; readonly position: Position; readonly distance: number | null } | null;
   readonly bedItem?: string | null;
-  /** Kept sighting places of the species none is loaded for, sorted by name; unset when the runtime sends none. */
-  readonly sightings?: readonly { readonly species: string; readonly places: readonly SightingPlace[] }[];
   /** The server difficulty (`peaceful`...); `unknown` or unset when the runtime did not say. */
   readonly difficulty?: string;
   readonly inventory: readonly CarriedStack[];

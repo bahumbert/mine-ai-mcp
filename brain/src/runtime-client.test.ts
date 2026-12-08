@@ -618,12 +618,6 @@ test("status copies bedItem", async () => {
   assert.equal((await McpBotRuntime.over(statusClient({ bedItem: null })).status()).bedItem, null, "no recipe: null is kept, not dropped");
 });
 
-test("status copies sightings, and an older runtime's answer has none", async () => {
-  const places = [{ x: 210, y: 64, z: -40, distance: 130, minutesAgo: 4, count: 3 }];
-  assert.deepEqual((await McpBotRuntime.over(statusClient({ sightings: [{ species: "cow", places }] })).status()).sightings, [{ species: "cow", places }]);
-  assert.equal("sightings" in await McpBotRuntime.over(statusClient({})).status(), false, "absent from an older runtime: the key is absent");
-});
-
 test("status accepts last wake and world spawn respawn records", async () => {
   for (const kind of ["last_wake", "world_spawn"] as const) {
     const respawn = { kind, position: { x: 1, y: 64, z: 2 }, distance: 12.4 };
