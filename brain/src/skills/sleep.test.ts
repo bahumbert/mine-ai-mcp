@@ -163,11 +163,14 @@ test("the bed shelter keeps out of the step's protected areas", async () => {
 // The evening wait (review shelter-2 S1, plan 2026-12-08-l4b-review-fixes R2): the night menu offers `sleep` from 12000,
 // the runtime uses a bed by day until 12542, so the step waits for the bed window and calls once more.
 const BED_AT = { x: 1, y: 64, z: 0 };
+const BED_NAME = "white_bed";
 const respawnSetByDay: SleepEvidence = { asleep: false, morning: false, respawnSet: true, timeOfDay: 12_000, placedBed: true, bedPosition: BED_AT, observation: sleepOutcomes.daytimeRespawnSet(12_000) };
-const takenBackByDay: SleepEvidence = {
-  asleep: false, morning: false, respawnSet: false, timeOfDay: 12_000, placedBed: false, bedTakeBack: { outcome: "taken", position: BED_AT },
-  observation: `${sleepOutcomes.takeBack.dayTakeBack} ${sleepOutcomes.takeBack.taken("white_bed", BED_AT)}`,
-};
+/** A day use that took the bed back: `taken`, or a take-back that did not (its words follow the day sentence). */
+const takeBackByDay = (outcome: "taken" | "failed" | "kept_occupied" | "gone", words: string): SleepEvidence => ({
+  asleep: false, morning: false, respawnSet: false, timeOfDay: 12_000, placedBed: false, bedTakeBack: { outcome, position: BED_AT },
+  observation: `${sleepOutcomes.takeBack.dayTakeBack} ${words}`,
+});
+const takenBackByDay = takeBackByDay("taken", sleepOutcomes.takeBack.taken(BED_NAME, BED_AT));
 const answered = (sleep: object) => ({ status: "succeeded", sleep });
 const timeOf = (runtime: FakeRuntime) => runtime.snapshot.clock!.timeOfDay!;
 const setTime = (runtime: FakeRuntime, timeOfDay: number) => { runtime.snapshot = { ...runtime.snapshot, clock: { phase: dayPhase(timeOfDay), timeOfDay, minutesUntilChange: null } }; };
@@ -359,4 +362,46 @@ test("a BED_NO_SAFE_ZONE answer to the second call digs the bed shelter", async 
   assert.deepEqual(await untilFirstDig(runtime, server), { status: "stopped" });
   assert.deepEqual(tools(runtime), ["sleep", "sleep", "raw_action"]);
   assert.ok(calledAt[0]! >= 12_542, `refused inside the window, not at ${calledAt[0]}`);
+});
+
+// A take-back other than `taken` that the day answer carried stays ahead of the second answer's words (review R2 note N2,
+// plan 2026-12-08-l4b-review-fixes R2b). The take-back's observation is the day sentence and the outcome's own sentence.
+const brokenLeft = takeBackByDay("failed", sleepOutcomes.takeBack.failedBroken(BED_NAME, BED_AT, "the bed was broken"));
+
+for (const tps of [20, 10] as const) test(`a take-back that failed (broken) stays ahead of the morning answer (${tps} tps)`, async () => {
+  const { runtime, server, calledAt } = eveningRuntime(12_000, { first: brokenLeft, tps });
+  assert.deepEqual(await runSleep(runtime, {}, server), { status: "done", detail: `${brokenLeft.observation} ${sleepOutcomes.sleptMorning}` });
+  assert.equal(sleepCalls(runtime), 2);
+  assert.ok(calledAt[1]! >= 12_542, `the second call comes inside the window, not at ${calledAt[1]}`);
+});
+
+test("a take-back that kept the bed stays ahead of a second answer that fails", async () => {
+  const left = takeBackByDay("kept_occupied", sleepOutcomes.takeBack.keptOccupied(BED_NAME, BED_AT, "Ayla"));
+  const { runtime, server } = eveningRuntime(12_000, { first: left, then: (bot) => { bot.failNext.sleep = { error: sleepOutcomes.noBedFound }; } });
+  assert.deepEqual(await runSleep(runtime, {}, server), { status: "failed", detail: `${left.observation} ${sleepOutcomes.noBedFound}` });
+  assert.equal(sleepCalls(runtime), 2);
+});
+
+test("a take-back that found the bed gone stays ahead of a second answer that is no safe zone", async () => {
+  const left = takeBackByDay("gone", sleepOutcomes.takeBack.gone(BED_NAME, BED_AT));
+  const areas = [{ regionId: 1, label: "house", owner: "Ayla", min: { x: -20, y: 0, z: -20 }, max: { x: 20, y: 100, z: 20 } }];
+  const { runtime, server } = eveningRuntime(12_000, { first: left, then: (bot) => { bot.failNext.sleep = { error: NO_SAFE_ZONE }; } });
+  const result = await runSleep(runtime, { areas }, server);
+  assert.equal(result.status, "failed");
+  assert.ok(result.status === "failed" && result.detail.startsWith(`${left.observation} no ground for a shelter with a bed: `), JSON.stringify(result));
+});
+
+test("a take-back other than taken with no second call is the first answer's words once", async () => {
+  const { runtime, server } = eveningRuntime(12_000, { first: brokenLeft, then: (_bot, clock) => clock.stop() });
+  assert.deepEqual(await runSleep(runtime, {}, server), { status: "done", detail: brokenLeft.observation });
+  assert.equal(sleepCalls(runtime), 1);
+});
+
+test("a stop during the second call answers stopped, with no take-back words", async () => {
+  const controller = new AbortController();
+  const { runtime, server } = eveningRuntime(12_000, { first: brokenLeft, then: (bot) => {
+    bot.failNext.sleep = { error: "[BED_HOSTILES_NEARBY] A zombie is near the bed.", effect: () => controller.abort() };
+  } });
+  assert.deepEqual(await runSleep(runtime, { signal: controller.signal }, server), { status: "stopped" });
+  assert.equal(sleepCalls(runtime), 2);
 });

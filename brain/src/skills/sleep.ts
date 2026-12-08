@@ -19,17 +19,34 @@ const BED_WINDOW_POLL_MS = 1_000;
 /**
  * Sleeps. An evening day use is not yet the night the step was chosen for: it waits for the bed window and calls once
  * more (review 2026-12-08 shelter-2 S1). A night `[BED_NO_SAFE_ZONE]` digs the bed shelter (owner 2026-12-07), by day it
- * is the step's failure.
+ * is the step's failure. A take-back other than `taken` in the first answer stays ahead of the second answer's words.
  */
 export async function sleep(context: SkillContext, _step: Extract<Step, { skill: "sleep" }>, why: string): Promise<SkillResult> {
   const useBed = () => context.body.act("sleep", {}, why, { signal: context.signal });
-  let outcome = await useBed();
+  const outcome = await useBed();
   const evening = context.signal.aborted ? null : await eveningDayUseStatus(context.runtime, outcome);
-  if (evening !== null) {
-    const window = await awaitBedWindow(context, evening);
-    if (window === "stopped") return { status: "stopped" };
-    if (window === "open") outcome = await useBed();
-  }
+  if (evening === null) return await answerOf(context, outcome);
+  const window = await awaitBedWindow(context, evening);
+  if (window === "stopped") return { status: "stopped" };
+  if (window === "ended") return await answerOf(context, outcome);
+  // A take-back that did not take the bed back is the bed's news: the second answer's words come after it.
+  const left = takeBackLeft(outcome);
+  const result = await answerOf(context, await useBed());
+  if (left === null || result.status === "stopped") return result;
+  return { ...result, detail: `${left} ${result.detail}` };
+}
+
+/**
+ * The words of an evening day take-back that did not take the bed back (`failed`, `gone`, `kept_*`), as the runtime
+ * sent them; null for `taken` or an answer with no take-back.
+ */
+function takeBackLeft(outcome: ActOutcome): string | null {
+  const use = sleepResultSchema.safeParse(outcome.result).data?.sleep;
+  return use?.bedTakeBack && use.bedTakeBack.outcome !== "taken" ? use.observation : null;
+}
+
+/** The step's answer to one settled `sleep` call: the bed shelter for a night no safe zone, else the call's own words. */
+async function answerOf(context: SkillContext, outcome: ActOutcome): Promise<SkillResult> {
   if (context.signal.aborted) return { status: "stopped" };
   if (outcome.code === "BED_NO_SAFE_ZONE" && await shelterNight(context.runtime)) return await shelterWithBed(context);
   // A night call answers only once the bot is out of bed, and a day call sets the respawn point or takes the bed back: the
