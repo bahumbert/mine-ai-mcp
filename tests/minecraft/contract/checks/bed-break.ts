@@ -6,14 +6,14 @@ import { SERVER_ANSWER_TICKS } from "../../../../src/world/world-age.ts";
 import type { ContractCheck } from "../checks.ts";
 import { ANSWER_WALL_MS } from "../server-answer.ts";
 import { type ContractSubject, settleWithin } from "../subject.ts";
-import { BED_FIXTURE, BED_FOOT, BED_HEAD, type Half, halfOf, recordCells, useBed } from "./bed-scene.ts";
+import { BED_FIXTURE, BED_FOOT, BED_HEAD, type Half, halfOf, recordCells, textOf, useBed } from "./bed-scene.ts";
 import { type Mark, markNow, tickOf } from "./server-tick-marks.ts";
 
 /** A bed cell change the client heard: its half, the packet or event, the state it carries, the world age and the server tick. */
 type Heard = { half: Half; source: "block_change" | "multi_block_change" | "blockUpdate"; state: string; age: number; mark: Mark };
 
-/** An item the server spawned on the break: where, what and how many (`getDroppedItem`, once its metadata arrived), and when. */
-type Dropped = { position: string; name: string | undefined; count: number | undefined; age: number; mark: Mark };
+/** An item the server spawned on the break: its entity id, where, what and how many (`getDroppedItem`, once its metadata arrived), and when. */
+type Dropped = { id: number; position: string; name: string | undefined; count: number | undefined; age: number; mark: Mark };
 
 /** Record every bed-cell change the server sends and every item the break drops, each with its world age and server tick. */
 function watchBreak(subject: ContractSubject) {
@@ -33,10 +33,10 @@ function watchBreak(subject: ContractSubject) {
     const position = newBlock?.position ?? oldBlock?.position;
     if (position) heard.push({ half: halfOf(subject, position), source: "blockUpdate", state: `${String(oldBlock?.name)}->${String(newBlock?.name)}`, age: bot.time.age, mark: markNow(subject) });
   };
-  const onItem = (entity: { name?: string; position: Vec3; getDroppedItem: () => { name: string; count: number } | null }) => {
+  const onItem = (entity: { id: number; name?: string; position: Vec3; getDroppedItem: () => { name: string; count: number } | null }) => {
     if (entity.name !== "item") return;
     const item = entity.getDroppedItem();
-    dropped.push({ position: entity.position.floored().toString(), name: item?.name, count: item?.count, age: bot.time.age, mark: markNow(subject) });
+    dropped.push({ id: entity.id, position: entity.position.floored().toString(), name: item?.name, count: item?.count, age: bot.time.age, mark: markNow(subject) });
   };
   bot._client.on("block_change", onBlockChange);
   bot._client.on("multi_block_change", onMulti);
@@ -130,8 +130,9 @@ async function measureDayUseAfterBreak(subject: ContractSubject): Promise<{ firs
     await useBed(subject);
     assert.ok(await subject.serverTicks(SERVER_ANSWER_TICKS, ANSWER_WALL_MS), "first day use: server stopped");
     const firstUse = messages.splice(0);
-    await settleWithin(subject, bot.dig(bot.blockAt(subject.world(BED_HEAD))!, true), ANSWER_WALL_MS);
+    const broke = await settleWithin(subject, bot.dig(bot.blockAt(subject.world(BED_HEAD))!, true), ANSWER_WALL_MS);
     assert.ok(await subject.serverTicks(SERVER_ANSWER_TICKS, ANSWER_WALL_MS), "the break: server stopped");
+    assert.deepEqual(await bedCells(subject), { head: false, foot: false }, `the break between the day uses (${broke === null ? "unsettled" : broke.error?.message ?? "completed"}) left a bed half on the server`);
     await placeBed(subject);
     messages.length = 0;
     await useBed(subject);
@@ -148,6 +149,8 @@ const BED_DROP_TICKS = 1;
 const MAX_TICKS_TO_RETURN = 20;
 /** The chat key the bed gives in daylight (measured: the first and the second day use after a break). */
 const NO_SLEEP = "block.minecraft.bed.no_sleep";
+/** The chat key a changed spawn gives, from the system (measured: the first day use after a break, before its `no_sleep`). */
+const SET_SPAWN = "block.minecraft.set_spawn";
 
 export const bedBreak: ContractCheck = {
   name: "bed-break",
@@ -171,7 +174,8 @@ export const bedBreak: ContractCheck = {
       assert.equal(headAir.length, 1, `${name} break: the head half changed to air ${headAir.length} times`);
       assert.deepEqual(airTicks("foot"), headAir, `${name} break: the halves did not go air on one tick`);
       // One red bed comes out, at the head cell, its item count 1; it appears within BED_DROP_TICKS of the air change.
-      assert.ok(result.dropped.length >= 1, `${name} break dropped nothing`);
+      // One item entity per break (none fails too: the set of zero ids is not 1): every drop of the break carries the same entity id.
+      assert.equal(new Set(result.dropped.map(drop => drop.id)).size, 1, `${name} break: ${textOf(result.dropped)}`);
       for (const drop of result.dropped) {
         assert.equal(drop.name, "red_bed", `${name} break dropped ${String(drop.name)}`);
         assert.equal(drop.count, 1, `${name} break dropped ${String(drop.count)} of them`);
@@ -179,7 +183,10 @@ export const bedBreak: ContractCheck = {
         assert.ok(drop.tick !== null && Math.abs(drop.tick - (headAir[0] ?? Number.NaN)) <= BED_DROP_TICKS, `${name} break: the drop at tick ${String(drop.tick)} is not within ${BED_DROP_TICKS} tick of the air change at ${String(headAir[0])}`);
       }
     }
-    assert.ok(dayUse.firstUse.some(message => message.key === NO_SLEEP), "the first day use gave no bed message");
-    assert.ok(dayUse.secondUse.some(message => message.key === NO_SLEEP), "the second day use, after the break and a new bed, gave no bed message");
+    const firstBedLines = dayUse.firstUse.filter(message => message.key?.startsWith("block.minecraft."));
+    const secondBedLines = dayUse.secondUse.filter(message => message.key?.startsWith("block.minecraft."));
+    assert.ok(dayUse.firstUse.some(message => message.key === SET_SPAWN && message.position === "system"), `first day use after a break: ${textOf(firstBedLines)}`);
+    assert.ok(firstBedLines.some(message => message.key === NO_SLEEP), `first day use after a break: ${textOf(firstBedLines)}`);
+    assert.deepEqual(secondBedLines, [{ key: NO_SLEEP, position: "game_info" }], `second day use, after the break and a new bed: ${textOf(secondBedLines)}`);
   },
 };
