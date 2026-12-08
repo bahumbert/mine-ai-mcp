@@ -6,7 +6,7 @@ import type { Position3 } from "../../utils/index.js";
 export const SLEEP = "sleep" as const;
 
 export const SLEEP_DESCRIPTION =
-  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach from where you stand, else places the carried one on flat ground nearby; with no bed carried, walks to the nearest free loaded bed. At night the call returns when you are out of bed: in the morning, or earlier with the reason. After a night slept to the morning, a bed that sleep itself placed outside every protected region is broken and carried again; by day, or inside a protected region, the bed stays.";
+  "Rest in a bed to sleep through the night or set your respawn point. Uses a free bed you can reach from where you stand, else places the carried one on flat ground nearby; with no bed carried, walks to the nearest free loaded bed. A carried bed is placed only inside a protected region you may build in or in a closed pocket underground; elsewhere the call uses a free bed standing in such a region, else answers [BED_NO_SAFE_ZONE]. At night the call returns when you are out of bed: in the morning, or earlier with the reason. After a night slept to the morning, a bed that sleep itself placed outside every protected region is broken and carried again; by day, or inside a protected region, the bed stays.";
 
 export const bedPositionSchema = z.strictObject({
   x: z.number(),
@@ -76,6 +76,12 @@ export const sleepOutcomes = {
   placedBedNotLoaded: (position: Position3) =>
     `[BED_NOT_LOADED] The bed this request placed at ${position.x},${position.y},${position.z} is in a chunk that is not loaded, so it cannot be checked: go back near it (navigate to ${position.x},${position.y},${position.z}), then call sleep again.`,
   placementFailed: (reason: string) => `[BED_PLACEMENT_FAILED] ${reason}`,
+  /** The gate left no footprint for the carried bed (`bed-site.ts`): `counts` says what refused the `origins` searched. */
+  noSafeZone: (origins: number, counts: string) =>
+    `[BED_NO_SAFE_ZONE] A carried bed is placed only inside a protected region you may build in or in a closed pocket underground; none of the ${origins} footprints within 4 blocks is one (${counts}). Go into such a region and call sleep again; or, outside another owner's region, stand in a roofed hole one block wide and two high with a space two long and two high beside your feet, closed all round by full blocks that do not fall, and call sleep again.`,
+  /** Said after `noSafeZone` when the free bed in a safe zone that was walked to instead could not be reached. */
+  shelteredBedUnreached: (position: Position3) =>
+    ` The free bed at ${position.x},${position.y},${position.z} in a protected region could not be reached.`,
   unreachable: (position: Position3, cause: string, distance: number) =>
     `[BED_UNREACHABLE] Could not navigate to bed at ${position.x},${position.y},${position.z}: ${cause}; the bed is ${distance.toFixed(1)} blocks away at y ${position.y}; check the route and call sleep again when the bed is reachable.`,
   daytimeRespawnSet: (timeOfDay: number) =>

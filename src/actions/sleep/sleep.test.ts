@@ -15,7 +15,7 @@ import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { parseSleepRequest, sleepOutcomes } from "./contract.js";
 import { beginSleep, createSleepAction, executeSleep, formatSleepResult, type SentBed } from "./sleep.js";
 import { ownBedAt } from "./own-beds.js";
-import { DAY, type Facing, HEAD_OFFSETS, bedCells, fakeNavigation, noTakeBack, setBed, sleeper } from "./sleep-fixtures.test.js";
+import { DAY, type Facing, HEAD_OFFSETS, bedCells, fakeNavigation, noTakeBack, region, setBed, sleeper } from "./sleep-fixtures.test.js";
 
 /** Bed blocks written to the server by a `block_place`: how many times the bot used a block. */
 const blockUses = (harness: FakeHarness): number => harness.server.packets.filter((packet) => packet.name === "block_place").length;
@@ -522,13 +522,15 @@ test("reports an observed nearby hostile instead of Mineflayer's generic sleep t
 });
 
 /**
- * A bot carrying one bed that places it on the stone at y 63; `placements` counts how many beds were put down. `extra`
- * sets the server's options (a tick rate) or the world's cells.
+ * A bot carrying one bed that places it on the stone at y 63 inside its own protected region (a site the gate allows, spec
+ * D2); `placements` counts how many beds were put down. `extra` sets the server's options (a tick rate) or the world's cells.
  */
 function bedPlacingBot(clock = createFakeClock({ mode: "mocked" }), walksOff = true, extra: { server?: FakeBotOptions["server"]; cells?: FakeBotOptions["cells"] } = {}) {
   const state = { placedAt: null as Vec3 | null, facing: "east" as Facing, placements: 0 };
   // The bot ends up eight blocks from the bed it places (placement walked it off), so every sleep has a route to take.
   const h = sleeper({ clock, cells: extra.cells, server: { timeOfDay: 15_000, startAge: 24_000, ...extra.server }, carried: { cyan_bed: 1 } });
+  // The bot's own region covers the floor it places on and the walk-off cell; a bed beyond it is outside every safe zone.
+  region(h, { x: -12, y: 55, z: -12 }, { x: 12, y: 75, z: 12 });
   // The fake server puts the bed whole, facing as she looks, and takes it from the stack (contract check `place-block-with-options`);
   // the test notes where and how, once the server has answered the click, and walks the bot off.
   h.server.onPacket("block_place", (data) => {
@@ -915,7 +917,7 @@ test("a resumed sleep walks to its own bed when the head is in reach but the foo
   assert.equal(routes, 1, "one route to the own foot");
 });
 
-test("a carried bed refused inside another owner's region fails naming the owner, and no route walks to a farther free bed", async () => {
+test("a carried bed refused inside another owner's region fails as no safe zone, and no route walks to a farther free bed", async () => {
   const { h, state } = bedPlacingBot(undefined, false);
   using _installed = h.clock.install();
   setProtectedRegionsProvider(h.bot, () => [
@@ -927,7 +929,7 @@ test("a carried bed refused inside another owner's region fails naming the owner
   const result = await h.clock.settle(executeSleep(h.bot, nav.navigation, {}), 60_000);
 
   assert.equal(result.status, "failed");
-  if (result.status === "failed") assert.ok(result.error.startsWith("[BED_PLACEMENT_FAILED]") && result.error.includes("(owner Tom)"), result.error);
+  if (result.status === "failed") assert.match(result.error, /^\[BED_NO_SAFE_ZONE\] /, result.error);
   assert.equal(nav.routes.count, 0, "no route walked to the far bed");
   assert.equal(state.placements, 0);
 });

@@ -14,23 +14,31 @@ import { ownBedAt, takingBackBed } from "./own-beds.js";
 import { beginSleep, createSleepAction, executeSleep, type SleepMemory } from "./sleep.js";
 import {
   AT_HEAD, BED, DAY, FOOT, HEAD, NIGHT, RATES, REGION_TEXT, SETTLE_MS, type Facing,
-  assertBrokenNotTaken, assertNotBroken, assertStayed, assertTaken, bedCells, breakBedAtWake, carried, digStarts, freeAfter,
+  assertBrokenNotTaken, assertNotBroken, assertStayed, assertTaken, bedCells, bedPocketWorld, breakBedAtWake, carried, digStarts, freeAfter,
   holdDrop, itemsLying, leftoverCheck, names, night, oneSleep, ownBedNight, region, sentToCells, setBed, sleepOnce, watchedTakeBack,
 } from "./sleep-fixtures.test.js";
 
 /** Calls where nothing is taken back: the answer carries no `bedTakeBack` and the bed stands, with what each case also keeps. */
 const NO_TAKE_BACK: readonly { why: string; start: (tps: number) => FakeHarness; also: (h: FakeHarness, result: SleepResult) => void }[] = [
   {
-    why: "a day use of an own bed, which says it stays",
-    start: (tps) => ownBedNight(tps, { server: { timeOfDay: DAY } }),
+    why: "a day use of an own bed inside a region, which says it stays",
+    start: (tps) => {
+      const h = ownBedNight(tps, { server: { timeOfDay: DAY } });
+      region(h, FOOT, HEAD);
+      return h;
+    },
     also: (_h, result) => {
       assert.equal(result.status, "succeeded", JSON.stringify(result));
       assert.equal(result.sleep?.warning, sleepOutcomes.noBedInInventory(BED, result.sleep!.bedPosition!));
     },
   },
   {
-    why: "a thunderstorm sleep by day",
-    start: (tps) => ownBedNight(tps, { server: { timeOfDay: DAY, weather: "thunder" } }),
+    why: "a thunderstorm sleep by day inside a region",
+    start: (tps) => {
+      const h = ownBedNight(tps, { server: { timeOfDay: DAY, weather: "thunder" } });
+      region(h, FOOT, HEAD);
+      return h;
+    },
     also: (_h, result) => assert.match(result.sleep?.observation ?? "", /^Bed used by day/),
   },
   {
@@ -54,8 +62,10 @@ const NO_TAKE_BACK: readonly { why: string; start: (tps: number) => FakeHarness;
 ];
 
 for (const tps of RATES) {
-  test(`a night slept to the morning in a bed sleep placed on open ground takes it back, at ${tps} tps`, async () => {
+  test(`a night slept to the morning in a bed sleep placed in a closed pocket takes it back, at ${tps} tps`, async () => {
+    // The pocket is the one site a carried bed may take outside a safe zone (spec D4); the morning takes it back all the same.
     const h = night(tps, { carried: { [BED]: 1 } });
+    bedPocketWorld(h, { floorY: 63, dir: "east" });
     const result = await oneSleep(h);
     assert.equal(result.status, "succeeded", JSON.stringify(result));
     assert.equal(result.sleep?.placedBed, true);
@@ -397,6 +407,8 @@ for (const tps of RATES) {
     using _timers = h.clock.install();
     await using navigation = createNavigationRuntime(h.bot);
     assertTaken(h, await sleepOnce(h, navigation), "the first night");
+    // The own bed is gone; the next night's carried bed may go only into a closed pocket (spec D2), built where the bot now stands.
+    bedPocketWorld(h, { floorY: 63, dir: "east" });
     h.server.setDayTime(24_000 + NIGHT);
     const next = await sleepOnce(h, navigation);
     assert.equal(next.status, "succeeded", JSON.stringify(next));
@@ -411,6 +423,7 @@ for (const tps of RATES) {
     await using navigation = createNavigationRuntime(h.bot);
     holdDrop(h);
     assertBrokenNotTaken(h, await sleepOnce(h, navigation), /never appeared/, "the first night");
+    bedPocketWorld(h, { floorY: 63, dir: "east" });
     h.server.setDayTime(24_000 + NIGHT);
     const next = await sleepOnce(h, navigation);
     assert.equal(next.status, "succeeded", JSON.stringify(next));

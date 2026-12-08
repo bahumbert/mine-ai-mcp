@@ -28,6 +28,10 @@ players:
     inventory:
       - { item: red_bed, count: 1 }
 params:
+  protect:
+    corner_a: { x: 2, y: -60, z: 0 }
+    corner_b: { x: 3, y: -60, z: 0 }
+    label: bed-day-kept footprint
   expectTakeBack: none
 goal:
   kind: all

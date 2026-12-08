@@ -34,6 +34,35 @@ export function setBed(harness: FakeHarness, name: string, foot: Vec3, options: 
   for (const [key, cell] of Object.entries(bedCells(name, foot, options))) harness.world.setCell(new Vec3(...key.split(",").map(Number) as [number, number, number]), cell);
 }
 
+/**
+ * The closed bed pocket of spec 2026-12-07-l4b-shelter-bed D4, in stone around the bot's cell: the shaft she stands in,
+ * roofed, and beside it toward `dir` the two bed cells with a free cell over each. `floorY` is the floor layer, her feet
+ * one above. She is centred in her cell, clear of the walls.
+ */
+export function bedPocketWorld(h: FakeHarness, { floorY, dir }: { floorY: number; dir: Facing }): { feet: Vec3; foot: Vec3; head: Vec3 } {
+  const cell = h.bot.entity.position.floored();
+  const feet = new Vec3(cell.x, floorY + 1, cell.z);
+  const foot = feet.plus(HEAD_OFFSETS[dir]);
+  const head = foot.plus(HEAD_OFFSETS[dir]);
+  for (let x = Math.min(feet.x, head.x) - 1; x <= Math.max(feet.x, head.x) + 1; x += 1) {
+    for (let z = Math.min(feet.z, head.z) - 1; z <= Math.max(feet.z, head.z) + 1; z += 1) {
+      for (let y = floorY; y <= floorY + 3; y += 1) h.world.setCell(new Vec3(x, y, z), "stone");
+    }
+  }
+  for (const column of [feet, foot, head]) for (const up of [0, 1]) h.world.setCell(column.offset(0, up, 0), "air");
+  h.bot.entity.position = feet.offset(0.5, 0, 0.5);
+  return { feet, foot, head };
+}
+
+/** Stone walls around a bot standing at the origin: every cell of x, z in -5..5 and y 64..66, but its own two cells. */
+export function walledCells(): Record<string, string> {
+  const cells: Record<string, string> = {};
+  for (let x = -5; x <= 5; x += 1) for (let z = -5; z <= 5; z += 1) for (const y of [64, 65, 66]) cells[`${x},${y},${z}`] = "stone";
+  delete cells["0,64,0"];
+  delete cells["0,65,0"];
+  return cells;
+}
+
 /** A bot at night on the fake's mocked clock, standing at the origin of the old tests. */
 export function sleeper(options: FakeBotOptions = {}): FakeHarness {
   const clock = options.clock ?? createFakeClock({ mode: "mocked" });
