@@ -5,20 +5,19 @@
  */
 import type { Bot } from "mineflayer";
 import { fallbackScaffoldItem, preferredScaffoldItem } from "../../navigation/mineflayer/movement-policy.js";
-import { safeZoneAt, type WorldBlock } from "../../world/index.js";
+import type { WorldBlock } from "../../world/index.js";
 import { placeSolidBlockInto } from "../../world/placement.js";
 import { openPocketCells } from "./bed-site.js";
-import { takeBackStateOf } from "./bed-take-back.js";
-import { bedCells } from "./own-beds.js";
+import { unshelteredTakeBackOf } from "./bed-take-back.js";
 
 /**
  * Put a carried building block over the bot's head when that is the one opening of its own pocket bed. Nothing is sent
  * otherwise. A block it could not place is no error, the night is slept all the same; a cancel throws.
  */
 export async function closePocketRoof(bot: Bot, bed: WorldBlock, signal?: AbortSignal): Promise<void> {
-  if (!takeBackStateOf(bot, bed)) return;
-  const { foot, head } = bedCells(bed);
-  if (safeZoneAt(bot, foot) || safeZoneAt(bot, head)) return;
+  const state = unshelteredTakeBackOf(bot, bed);
+  if (!state) return;
+  const { foot, head } = state.bed;
   const open = openPocketCells(bot, foot, head);
   const roof = bot.entity.position.floored().offset(0, 2, 0);
   if (open?.length !== 1 || !open[0]!.equals(roof)) return;

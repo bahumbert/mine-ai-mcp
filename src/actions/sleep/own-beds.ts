@@ -1,23 +1,15 @@
 /** The beds this bot placed with `sleep`, by both their cells, so a take-back knows which bed it may carry again. */
 import type { Bot } from "mineflayer";
-import { Vec3 } from "vec3";
+import type { Vec3 } from "vec3";
 import type { Position3 } from "../../utils/index.js";
 import type { WorldBlock } from "../../world/index.js";
-import { bedHead } from "./bed-head.js";
+import { bedHead, headStep } from "./bed-head.js";
 
 export interface OwnBed {
   readonly head: Vec3;
   readonly foot: Vec3;
   readonly name: string;
 }
-
-/** The step from the foot cell to the head cell for each facing (`bed.js` parseBedMetadata; bed-head.ts holds the same table). */
-const HEAD_STEP: Record<string, Vec3> = {
-  east: new Vec3(1, 0, 0),
-  west: new Vec3(-1, 0, 0),
-  north: new Vec3(0, 0, -1),
-  south: new Vec3(0, 0, 1),
-};
 
 const beds = new WeakMap<Bot, Map<string, OwnBed>>();
 
@@ -30,7 +22,7 @@ export function bedCells(block: WorldBlock): { head: Vec3; foot: Vec3 } {
   const head = bedHead(block);
   if (block.getProperties().part === "foot") return { head, foot: block.position };
   const { facing } = block.getProperties();
-  return { head, foot: head.minus(HEAD_STEP[String(facing)] ?? HEAD_STEP.south!) };
+  return { head, foot: head.minus(headStep(facing)) };
 }
 
 /** Remember a bed this bot placed; it is found again from either of its cells. */

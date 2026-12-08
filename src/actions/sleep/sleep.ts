@@ -28,6 +28,7 @@ import { bedSiteAllowed, findUnoccupiedBed, isBedOccupied, standsInUsableSafeZon
 import { answerOwedTakeBack, bedSleptIn, bedTakeBackOperations, dayTakeBackOf, stillStands, takeBackStateOf } from "./bed-take-back.js";
 import type { BedTakeBackOperations, OwedTakeBack } from "./bed-take-back.js";
 import { useDayBedWithConfirmation } from "./day-bed-use.js";
+import { otherPlayerSleepStates } from "./sleeper-metadata.js";
 import { bedCells, rememberOwnBed } from "./own-beds.js";
 import {
   SLEEP,
@@ -261,30 +262,6 @@ function hostileSleepFailure(bot: Bot, bed: AvailableBed, timeOfDay: number): Sl
       observation: error,
     },
   };
-}
-
-function otherPlayerSleepStates(bot: Bot): NonNullable<SleepEvidence["otherPlayers"]> {
-  const metadataKeys = bot.registry?.entitiesByName.player?.metadataKeys;
-  const poseIndex = metadataKeys?.indexOf("pose") ?? -1;
-  const sleepingPositionIndex = metadataKeys?.indexOf("sleeping_pos") ?? -1;
-
-  return Object.entries(bot.players)
-    .filter(([username]) => username && username !== bot.username)
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([username, player]) => {
-      const entity = player.entity as typeof player.entity | null | undefined;
-      if (!entity || poseIndex < 0 || sleepingPositionIndex < 0) {
-        return { username, sleepState: "unknown" as const };
-      }
-
-      const metadata = entity.metadata as unknown[];
-      const pose = metadata[poseIndex];
-      const sleepingPosition = metadata[sleepingPositionIndex];
-      return {
-        username,
-        sleepState: pose === 2 || sleepingPosition != null ? ("sleeping" as const) : ("awake" as const),
-      };
-    });
 }
 
 async function setRespawnAtBed(

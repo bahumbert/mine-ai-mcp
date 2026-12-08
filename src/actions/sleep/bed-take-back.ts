@@ -2,11 +2,10 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
-import type { Position3 } from "../../utils/index.js";
 import { hasInventorySpaceFor } from "../../world/inventory-capacity.js";
 import { carriedCount } from "../../world/inventory-count.js";
 import { findNewItemEntity, pickupObservedItem, snapshotEntityIds } from "../../world/item-pickup.js";
-import { describeSafeZone, safeZoneAt } from "../../world/safe-zone.js";
+import { describeSafeZone, safeZoneAt, type SafeZone } from "../../world/safe-zone.js";
 import { MS_PER_ON_TIME_TICK, SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForWorldAge } from "../../world/world-age.js";
 import type { WorldBlock } from "../../world/index.js";
 import type { ActionContext } from "../action.js";
@@ -16,6 +15,7 @@ import { forgetPersonalRespawn, personalRespawnObservation } from "../portal-ent
 import { isBedBlock } from "./bed-placement.js";
 import { type BedTakeBack, type SleepEvidence, type SleepResult, sleepOutcomes } from "./contract.js";
 import { type OwnBed, bedCells, forgetOwnBed, ownBedAt, whileTakingBackBed } from "./own-beds.js";
+import { sleepingPositionOf } from "./sleeper-metadata.js";
 import { BED_ROUTE_TICKS_PER_BLOCK, approachBed } from "./sleep.js";
 
 // Real 1.21.4 at 20 and 10 tps, 2026-12-07 (facts "Bed break", "Bed occupied at wake").
@@ -79,12 +79,6 @@ export function stillStands(bot: Bot, bed: OwnBed): boolean {
   return head.equals(bed.head) && foot.equals(bed.foot);
 }
 
-/** The cell a player's `sleeping_pos` names, the head of the bed it is in (contract check `bed-sleep-and-wake`). */
-function sleepingPositionOf(bot: Bot, entity: Bot["entity"] | null | undefined): Position3 | null {
-  const index = bot.registry.entitiesByName.player?.metadataKeys?.indexOf("sleeping_pos") ?? -1;
-  return (entity?.metadata as unknown as (Position3 | null | undefined)[] | undefined)?.[index] ?? null;
-}
-
 /** The bed block she lies in, by her own metadata; null when it names none. */
 export function bedSleptIn(bot: Bot): WorldBlock | null {
   const at = sleepingPositionOf(bot, bot.entity);
@@ -101,11 +95,16 @@ function otherSleeperAt(bot: Bot, head: Vec3): string | null {
   return null;
 }
 
+/** The safe zone over either half of an own bed: the head's, else the foot's. */
+function bedZone(bot: Bot, bed: OwnBed): SafeZone | null {
+  return safeZoneAt(bot, bed.head) ?? safeZoneAt(bot, bed.foot);
+}
+
 /** Whether the own bed may be broken now, else why it is left (D1). Gone is asked first: a broken bed does not "stay" anywhere. */
 export function judgeTakeBack(bot: Bot, bed: OwnBed): BedTakeBack | "take" {
   const position = plainCell(bed.head);
   if (!stillStands(bot, bed)) return { outcome: "gone", position };
-  const zone = safeZoneAt(bot, bed.head) ?? safeZoneAt(bot, bed.foot);
+  const zone = bedZone(bot, bed);
   if (zone) return { outcome: "kept_region", position, region: describeSafeZone(zone) };
   const sleeper = otherSleeperAt(bot, bed.head);
   if (sleeper !== null) return { outcome: "kept_occupied", position, detail: sleeper };
@@ -178,6 +177,12 @@ export interface OwedTakeBack {
   readonly retry?: string;
 }
 
+/** The take-back state of an own bed that stands in no safe zone, or null: a sheltered or foreign bed is not taken back. */
+export function unshelteredTakeBackOf(bot: Bot, block: WorldBlock): TakeBackState | null {
+  const state = takeBackStateOf(bot, block);
+  return state && !bedZone(bot, state.bed) ? state : null;
+}
+
 /**
  * By day a bed this bot placed outside every safe zone is not used but taken back (spec 2026-12-07-l4b-shelter-bed D3):
  * what the call then owes, or null for a bed to use as any other.
@@ -188,8 +193,8 @@ export function dayTakeBackOf(
   timeOfDay: number,
   bedEvidence: NonNullable<OwedTakeBack["bedEvidence"]>,
 ): OwedTakeBack | null {
-  const state = takeBackStateOf(bot, block);
-  if (!state || safeZoneAt(bot, state.bed.head) || safeZoneAt(bot, state.bed.foot)) return null;
+  const state = unshelteredTakeBackOf(bot, block);
+  if (!state) return null;
   const { dayTakeBack: observation, dayRetry: retry } = sleepOutcomes.takeBack;
   const before = { asleep: false, morning: false, respawnSet: false, timeOfDay, placedBed: false, observation };
   return { state, before, bedEvidence, retry };
