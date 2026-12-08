@@ -74,19 +74,25 @@ function isFreeHeadroom(bot: Bot, cell: Vec3): boolean {
 }
 
 /**
- * Whether the bed's two cells, the cell over each and the bot's own two cells make one closed space: the bot's feet beside
- * a half at its height, and a wall on every side of those six cells and over the three upper ones.
+ * The openings of the space made by the bed's two cells, the cell over each and the bot's own two cells: each cell on a
+ * side of those six or over the three upper ones that is no wall (a corner side cell may come twice). Null where there is no such space: the bot's feet not
+ * beside a half at its height, or a cell over the bed not free.
  */
-export function closedBedPocket(bot: Bot, foot: Vec3, head: Vec3): boolean {
+export function openPocketCells(bot: Bot, foot: Vec3, head: Vec3): Vec3[] | null {
   const feet = bot.entity.position.floored();
   const beside = (half: Vec3) => SIDES.some((side) => half.plus(side).equals(feet));
-  if (!beside(foot) && !beside(head)) return false;
+  if (!beside(foot) && !beside(head)) return null;
   const headroom = [foot.plus(UP), head.plus(UP)];
-  if (!headroom.every((cell) => isFreeHeadroom(bot, cell))) return false;
+  if (!headroom.every((cell) => isFreeHeadroom(bot, cell))) return null;
   const upper = [...headroom, feet.plus(UP)];
   const space = [foot, head, feet, ...upper];
   const walls = space
     .flatMap((cell) => SIDES.map((side) => cell.plus(side)))
     .filter((cell) => !space.some((inside) => inside.equals(cell)));
-  return [...walls, ...upper.map((cell) => cell.plus(UP))].every((cell) => isPocketWall(bot, cell));
+  return [...walls, ...upper.map((cell) => cell.plus(UP))].filter((cell) => !isPocketWall(bot, cell));
+}
+
+/** Whether the bed and the bot are in one space with a wall on every side of it and over it. */
+export function closedBedPocket(bot: Bot, foot: Vec3, head: Vec3): boolean {
+  return openPocketCells(bot, foot, head)?.length === 0;
 }

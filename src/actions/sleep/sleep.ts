@@ -23,6 +23,7 @@ import { describeNavigation } from "../navigation-result.js";
 import { personalRespawnObservation, recordPersonalRespawn } from "../portal-entry/respawn-knowledge.js";
 import { bedHead } from "./bed-head.js";
 import { describeBedMisses, isBedBlock, isBedItem, placeCarriedBed, type RefusedBedPlacement } from "./bed-placement.js";
+import { closePocketRoof } from "./bed-roof.js";
 import { bedSiteAllowed, findUnoccupiedBed, isBedOccupied, standsInUsableSafeZone } from "./bed-site.js";
 import { answerOwedTakeBack, bedSleptIn, bedTakeBackOperations, dayTakeBackOf, stillStands, takeBackStateOf } from "./bed-take-back.js";
 import type { BedTakeBackOperations, OwedTakeBack } from "./bed-take-back.js";
@@ -337,6 +338,7 @@ async function sleepInBed(
   context: ActionContext,
 ): Promise<SleepResult> {
   const { signal } = context;
+  await closePocketRoof(bot, bed.block, signal);
   const observedHostiles = hostileSleepFailure(bot, bed, timeBefore);
   if (observedHostiles) return observedHostiles;
 

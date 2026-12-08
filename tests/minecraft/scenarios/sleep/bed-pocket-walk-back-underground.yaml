@@ -3,8 +3,8 @@ name: sleep-bed-pocket-walk-back-underground
 tags: [regression, exclusive]
 description: >-
   The shape the night shelter leaves: an own bed in a roofed pocket under dirt, the bot then on the surface above and
-  aside, with no bed carried. The night sleep walks back to it and either fails as unreachable, or sleeps to the morning
-  and takes the bed back.
+  aside, with no bed carried and one dirt. The night sleep walks back to it, which digs the roof open; it must close the
+  roof over its head before it sleeps, sleep to the morning and take the bed back.
 client:
   command: bun
   cwd: ../..
@@ -25,14 +25,16 @@ players:
     op: true
     inventory:
       - { item: red_bed, count: 1 }
+      - { item: dirt, count: 1 }
 params:
   # Onto the surface; the teleport leaves the roof closed, and the walk back digs it open.
   moveBy: [-6, 3, 0]
+  roofClosed: true
 goal:
   kind: all
-  # goal.timeout counts game seconds (20 server ticks each, trial/run.ts), not wall time: a hang bound of 2400 ticks, about 2 x a measured run (still span's end at tick 1135-1202; 55 s at 20 tps, 109 s at 10).
+  # goal.timeout counts game seconds (20 server ticks each, trial/run.ts), not wall time: a hang bound of 2400 ticks, about 2 x a measured run (still span's end at tick 1136-1206; 59 s at 20 tps, 113 s at 10).
   timeout: 120
-  # The night in bed is one still span: longest 986, 985, 986 ticks over 3 runs at 20 tps and 1027, 1007, 1024 at 10 tps (the tick10 copy with `tick rate 10` in setup). 2 x 1027 = 2054, rounded up to 2060 (covers both rates).
+  # The night in bed is one still span: longest 986, 984, 986 ticks over 3 runs at 20 tps and 1025, 1006, 1025 at 10 tps (a temporary copy with `tick rate 10` in setup: `--tick-rate` leaves an exclusive scene at 20). 2 x 1025 = 2050, rounded up to 2060 (covers both rates).
   stillTicks: 2060
   goals:
     - { kind: completion, who: Actor }

@@ -13,6 +13,8 @@ const NIGHT_TIME = 22_400;
 const requestSchema = z.strictObject({
   /** Offsets from where the bot stands, not arena coordinates. */
   moveBy: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
+  /** The night must end taken back, with a solid block two over the cell the bot clicked from. */
+  roofClosed: z.boolean().optional(),
 });
 
 function cellOf(bot: Bot): string {
@@ -27,18 +29,21 @@ async function commandShows({ bot, signal }: ScenarioContext, command: string, s
   return shows();
 }
 
-/** One `sleep` call, with the cell the bot stood in when it clicked a bed to sleep ("none": no night click). */
+/** One `sleep` call, with the cell the bot stood in when it clicked a bed to sleep and the block two over it ("none": no night click). */
 async function sleepNotingTheClick(context: ScenarioContext) {
   const { bot } = context;
   const click = bot.sleep;
   let clickedFrom = "none";
+  let roof: { name: string; solid: boolean } = { name: "none", solid: false };
   bot.sleep = (bed) => {
     clickedFrom = cellOf(bot);
+    const over = bot.blockAt(bot.entity.position.floored().offset(0, 2, 0));
+    roof = { name: over?.name ?? "unloaded", solid: over?.boundingBox === "block" };
     return click.call(bot, bed);
   };
   try {
     const output = await context.call("sleep", {});
-    return { output, clickedFrom };
+    return { output, clickedFrom, roof };
   } finally {
     bot.sleep = click;
   }
@@ -47,9 +52,10 @@ async function sleepNotingTheClick(context: ScenarioContext) {
 /**
  * A bed `sleep` places by day, a move away from it, then a night `sleep` that has to walk back. It passes when the walk
  * fails as unreachable, or when the night ends in the morning with the bed taken back (spec 2026-12-07-l4b-shelter-bed D9).
+ * With `roofClosed`, only the second passes, and only with the roof over the click solid.
  */
 export async function run(context: ScenarioContext): Promise<ClientCompletion> {
-  const { moveBy: [dx, dy, dz] } = requestSchema.parse(context.scenario.params);
+  const { moveBy: [dx, dy, dz], roofClosed } = requestSchema.parse(context.scenario.params);
   const { bot } = context;
   const failed = (detail: string): ClientCompletion => ({ status: "failed", detail });
 
@@ -67,7 +73,7 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
 
   const movedTo = cellOf(bot);
   const startAge = bot.time.age;
-  const { output, clickedFrom } = await sleepNotingTheClick(context);
+  const { output, clickedFrom, roof } = await sleepNotingTheClick(context);
   const result = output.result as SleepResult;
   const error = result.status === "succeeded" ? undefined : result.error;
   const takeBack = result.sleep?.bedTakeBack;
@@ -80,11 +86,13 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     `detail=${JSON.stringify(takeBack?.detail)}`,
     `moved to ${movedTo}`,
     `clicked from ${clickedFrom}`,
+    `roof over the click=${roof.name}`,
     `returned at ${cellOf(bot)}`,
     `after ${bot.time.age - startAge} server ticks`,
   ].join(" ");
   context.log?.(read);
   const unreachable = result.status === "failed" && result.error.includes("[BED_UNREACHABLE]");
   const taken = result.status === "succeeded" && result.sleep.morning && takeBack?.outcome === "taken";
-  return { status: unreachable || taken ? "succeeded" : "failed", detail: read };
+  const passed = roofClosed ? taken && roof.solid : unreachable || taken;
+  return { status: passed ? "succeeded" : "failed", detail: read };
 }
