@@ -1,9 +1,12 @@
 // Mob drop sources and their optional whereabouts and combat assessments from view_block_drops.
 import { z } from "zod";
 import { nameFactsSchema } from "../../../src/actions/view-block-drops/name-facts.ts";
-import { sightingPlaceSchema } from "./sightings-text.ts";
+import { sightingPlaceSchema } from "#src/world/sighting-words.js";
 
 export { nameFactsSchema };
+
+/** A kept place as the brain reads it: the runtime's fields, with a newer runtime's extra key dropped, not refused. */
+const readSightingPlaceSchema = z.object(sightingPlaceSchema.shape);
 
 /** One mob an item drops from when killed; older runtimes omit the assessments. */
 export const mobSourceSchema = z.strictObject({
@@ -17,7 +20,7 @@ export const mobSourceSchema = z.strictObject({
   elsewhere: z.array(z.string()).optional(),
   explored: z.strictObject({ biome: z.string(), x: z.number(), z: z.number(), distance: z.number() }).nullable().optional(),
   /** Kept places while none is loaded, newest first (`view_block_drops`); unset when the runtime keeps none. */
-  sightings: z.array(sightingPlaceSchema).optional(),
+  sightings: z.array(readSightingPlaceSchema).optional(),
   /** An older runtime's single place: accepted and ignored for this release, so its answer still parses. */
   lastSeen: z.unknown().optional(),
   fight: z.strictObject({ margin: z.number().nullable(), fightMargin: z.number(), estimate: z.literal("species") }).optional(),

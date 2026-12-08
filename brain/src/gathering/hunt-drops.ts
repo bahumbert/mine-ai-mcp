@@ -1,10 +1,11 @@
 // Hunts one source per item and tells the model where the alternatives can be met and fought.
+import { describePlaces } from "#src/world/sighting-words.js";
+import { listBiomes } from "#src/world/spawn-biome-words.js";
 import { errorCode, type MobSource } from "../runtime-client.ts";
 import { act } from "./gather-action.ts";
 import type { MobWhereabouts } from "./mob-source.ts";
 import type { GatherContext, GatherResult } from "./gather-materials.ts";
 import { huntSources, type Knowledge } from "./how-to-get.ts";
-import { describeSightings } from "./sightings-text.ts";
 
 /** Hunts each item from its mob (`collect_mob_drop`: it finds, fights and picks up), one after the other. */
 export async function huntAll(context: GatherContext, hunts: ReadonlyMap<string, { readonly mob: string; readonly count: number }>, purpose: string, knowledge: Knowledge): Promise<GatherResult> {
@@ -70,15 +71,6 @@ export function describeSources(sources: readonly MobSource[], except: string): 
   return sources.filter((source) => source.mob !== except).map((source) => `${source.mob}: ${describeWhereabouts(source)}${describeFight(source)}${source.hostile ? ", hostile" : ""}`).join("; ");
 }
 
-/** Spawn biomes named in full up to this count; more are counted, so a long list cannot push the decisive facts out of a prompt cut. Why 3: with the longest biome names, the nearest explored place and the list still end inside the 300-character failure cut (2026-12-07). Twin of view-block-drops.ts. */
-const SPAWN_BIOMES_NAMED = 3;
-
-/** The spawn biomes in order: the first three named, the rest counted. */
-function listBiomes(biomes: readonly string[]): string {
-  if (biomes.length <= SPAWN_BIOMES_NAMED) return biomes.join(", ");
-  return `${biomes.slice(0, SPAWN_BIOMES_NAMED).join(", ")} and ${biomes.length - SPAWN_BIOMES_NAMED} more`;
-}
-
 /** Where the bot can meet this source, distinguishing absent spawn data from absent spawners. The nearest explored biome leads. */
 export function describeWhereabouts(source: MobWhereabouts): string {
   if ((source.loaded ?? 0) > 0) return `${source.loaded} loaded`;
@@ -95,7 +87,7 @@ export function describeWhereabouts(source: MobWhereabouts): string {
 
 /** The kept places are useful only while this species is absent from the loaded world; worded as the runtime words them. */
 export function describeLastSeen(source: MobWhereabouts): string {
-  return (source.loaded ?? 0) > 0 ? "" : describeSightings(source.mob, source.sightings ?? []);
+  return (source.loaded ?? 0) > 0 ? "" : describePlaces(source.mob, source.sightings ?? []);
 }
 
 /** Species estimates are advisory; a live target is still judged by the runtime gate. */

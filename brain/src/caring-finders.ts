@@ -1,5 +1,5 @@
 // Raw caring needs derived from the bot's observed condition.
-import { describeSightings } from "./gathering/sightings-text.ts";
+import { describePlaces } from "#src/world/sighting-words.js";
 import type { MobSource } from "./gathering/mob-source.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
 import { carriesFamily } from "./inventory-room.ts";
@@ -156,7 +156,7 @@ export function bedNeedFires(snapshot: BotSnapshot): boolean {
 /** One mob-sourced ingredient's clause: what is carried, what is loaded or was seen, and the hunt when it is worth it. */
 function bedMobClause({ item, count, from, hunt }: BedMobSource, carried: number): string {
   if (carried >= count) return `you carry the ${count} ${item}`;
-  const status = (from.loaded ?? 0) > 0 ? `${from.loaded} loaded` : from.sightings?.length ? describeSightings(from.mob, from.sightings) : "none loaded";
+  const status = (from.loaded ?? 0) > 0 ? `${from.loaded} loaded` : from.sightings?.length ? describePlaces(from.mob, from.sightings) : "none loaded";
   const need = carried > 0 ? `${count - carried} more ${item}` : `${count} ${item}`;
   const recommend = hunt && ((hunt.loaded ?? 0) > 0 || (hunt.sightings?.length ?? 0) > 0) ? `; hunting ${hunt.mob} for the ${need} is strongly recommended` : "";
   return `${item} from ${from.mob}: ${status}${recommend}`;

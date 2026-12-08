@@ -8,6 +8,7 @@ import { isHostileSpecies } from "../../survival/perception/combat/threats.js";
 import { rankedMobSources, unknownItemAnswer, type RankedMobSource } from "../../world/mob-drops.js";
 import { describePlaces, loadedMobCount, mobSightingsOf } from "../../world/mob-sightings.js";
 import { similarNames } from "../../world/similar-names.js";
+import { listBiomes } from "../../world/spawn-biome-words.js";
 import { speciesFight } from "../hunt-mob/margin-gate.js";
 import { type ActionContext } from "../action.js";
 import { defineSqlAction, sqlActionSource, type SqlAction } from "../sql-action.js";
@@ -136,15 +137,6 @@ function describeChance(chance: number): string {
 }
 
 type MobEntry = ViewBlockDropsResult["drops"]["mobs"][number];
-
-/** Spawn biomes named in full up to this count; more are counted, so a long list cannot push the decisive facts out of a prompt cut. Why 3: with the longest biome names, the nearest explored place and the list still end inside the 300-character failure cut (2026-12-07). Twin of brain hunt-drops.ts. */
-const SPAWN_BIOMES_NAMED = 3;
-
-/** The spawn biomes in order: the first three named, the rest counted. */
-function listBiomes(biomes: readonly string[]): string {
-  if (biomes.length <= SPAWN_BIOMES_NAMED) return biomes.join(", ");
-  return `${biomes.slice(0, SPAWN_BIOMES_NAMED).join(", ")} and ${biomes.length - SPAWN_BIOMES_NAMED} more`;
-}
 
 /** Whether a mob source spawns naturally here: the spawn data gap, the biomes, the other dimensions, or none. */
 function describeSpawn(source: MobEntry): string {

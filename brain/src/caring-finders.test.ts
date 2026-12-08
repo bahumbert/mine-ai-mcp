@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts } from "./caring-finders.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
-import type { SightingPlace } from "./gathering/sightings-text.ts";
+import type { SightingPlace } from "#src/world/sighting-words.js";
 import type { BotSnapshot } from "./runtime-client.ts";
 
 test("the weapon and first-tool families are named once, in the order the finders read them", () => {
