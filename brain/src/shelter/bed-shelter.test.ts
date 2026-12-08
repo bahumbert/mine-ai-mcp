@@ -201,7 +201,7 @@ test("no column with a pocket nor a plain one: failed with the bed search's own 
   r.runtime.blocksIn = async (min, max) => { if (++reads === 2) r.runtime.groundTop = 0; return blocksIn(min, max); };
   const result = await run(r.context);
   assert.equal(result.status, "failed");
-  assert.match(detailOf(result), /^no ground for a shelter with a bed: no ground near here .*\(of 169 columns.*169 no room for a bed beside the hole/u);
+  assert.match(detailOf(result), /^no ground for a shelter with a bed: no ground near here .*\(of 169 columns.*169 no room for a bed beside the hole\): go_to another patch of dry, solid ground and call sleep there; resumes: 0$/u);
   assert.deepEqual(r.runtime.submitted, []);
 });
 

@@ -241,19 +241,28 @@ function pocketFits(column: Column, bed: BedDirection): boolean {
 }
 
 /**
- * The first rule the column fails when its hole is dug with the bed pocket `bed` (none: the hole alone), in the order a
- * model reads the counts (water before caves before hardness...).
+ * The first rule the column fails in the order a model reads the counts (unknown cells, water and caves, floor,
+ * hardness, protection, occupancy, support). `bed` adds the pocket's cells to the unknown, hardness, protection and
+ * occupancy checks; `wallsOpen` says whether the walls, or the fluid in the hole, make the column open.
  */
-function failedRule(column: Column, input: SearchInput, bed?: BedDirection): SpotReason | null {
+function columnRule(column: Column, input: SearchInput, bed: BedDirection | undefined, wallsOpen: () => boolean): SpotReason | null {
   const pocket = pocketOf(column, bed);
   if (hasUnknownCell(column) || pocket.some(({ x, y, z }) => cellState(input.area, x, y, z) === "unknown")) return "unknown_cells";
-  if (hasOpenWalls(column, bed)) return "open_walls";
-  if (pocket.some(({ x, y, z }) => cellState(input.area, x, y, z) === "fluid")) return "open_walls";
+  if (wallsOpen()) return "open_walls";
   if (hasOpenFloor(column)) return "open_floor";
   if (isTooHard(column, bed)) return "too_hard";
   if (isProtected(column, input.areas, bed)) return "protected";
   if (isOccupied(column, input.occupants, bed)) return "occupied";
-  if (supportOf(column) === null) return "no_support";
+  return supportOf(column) === null ? "no_support" : null;
+}
+
+/**
+ * The first rule the column fails when its hole is dug with the bed pocket `bed` (none: the hole alone).
+ */
+function failedRule(column: Column, input: SearchInput, bed?: BedDirection): SpotReason | null {
+  const pocket = pocketOf(column, bed);
+  const rule = columnRule(column, input, bed, () => hasOpenWalls(column, bed) || pocket.some(({ x, y, z }) => cellState(input.area, x, y, z) === "fluid"));
+  if (rule !== null) return rule;
   return bed !== undefined && !pocketFits(column, bed) ? "no_bed_room" : null;
 }
 
@@ -273,25 +282,13 @@ function spotAt(column: Column, cost: number, bed: BedDirection | undefined): Sh
 }
 
 /**
- * The shaft's rules, which hold whatever the bed direction: the cells she stands and breathes in, the hole's floor, its
- * hardness, protection, occupancy and the roof. Null when the shaft alone passes.
- */
-function shaftRule(column: Column, input: SearchInput): SpotReason | null {
-  if (hasUnknownCell(column)) return "unknown_cells";
-  if (dugStates(column).includes("fluid")) return "open_walls";
-  if (hasOpenFloor(column)) return "open_floor";
-  if (isTooHard(column)) return "too_hard";
-  if (isProtected(column, input.areas)) return "protected";
-  if (isOccupied(column, input.occupants)) return "occupied";
-  return supportOf(column) === null ? "no_support" : null;
-}
-
-/**
- * The reason of a column with a bed that no direction passes: the shaft's own rule when the shaft alone fails; else a
- * pocket's rule-1 reason (unknown cells, open walls) when one direction failed on it; else `no_bed_room`.
+ * The reason of a column with a bed that no direction passes: the shaft's own rule when the shaft alone fails (the
+ * same {@link columnRule} with no pocket); else a pocket's rule-1 reason (unknown cells, open walls) when one direction
+ * failed on it; else `no_bed_room`.
  */
 function noBedReason(column: Column, input: SearchInput, reasons: readonly SpotReason[]): SpotReason {
-  return shaftRule(column, input) ?? reasons.find((reason) => reason === "unknown_cells" || reason === "open_walls") ?? "no_bed_room";
+  const shaft = columnRule(column, input, undefined, () => dugStates(column).includes("fluid"));
+  return shaft ?? reasons.find((reason) => reason === "unknown_cells" || reason === "open_walls") ?? "no_bed_room";
 }
 
 /**
@@ -354,13 +351,17 @@ const REASON_WORDS: Readonly<Record<SpotReason, string>> = {
   no_bed_room: "no room for a bed beside the hole",
 };
 
-/** The failure text for a search with no spot: how many columns failed for which reason, largest first. */
-export function describeNoSpot(search: SpotSearch): string {
+/**
+ * The failure text for a search with no spot: how many columns failed for which reason, largest first, then the
+ * closing words for the call that digs the shelter (`sleep` when a bed is carried: the night menu hides `dig_shelter`).
+ */
+export function describeNoSpot(search: SpotSearch, call: "dig_shelter" | "sleep" = "dig_shelter"): string {
   const counts = (Object.keys(REASON_WORDS) as SpotReason[])
     .filter((reason) => search.reasons[reason] > 0)
     .sort((a, b) => search.reasons[b] - search.reasons[a])
     .map((reason) => `${search.reasons[reason]} ${REASON_WORDS[reason]}`);
-  return `no ground near here to dig a closed hole in (of ${search.columns} columns up to ${SEARCH_RADIUS} blocks along each axis: ${counts.join(", ")}): go_to another patch of dry, solid ground and dig_shelter there`;
+  const closing = call === "sleep" ? "call sleep there" : "dig_shelter there";
+  return `no ground near here to dig a closed hole in (of ${search.columns} columns up to ${SEARCH_RADIUS} blocks along each axis: ${counts.join(", ")}): go_to another patch of dry, solid ground and ${closing}`;
 }
 
 /**

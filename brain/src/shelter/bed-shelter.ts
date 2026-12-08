@@ -63,7 +63,7 @@ async function findBedShelter(context: ShelterContext, act: ShelterAct, spent: S
   }
   const plain = await searchShelter(context.runtime, status, context.areas);
   if (plain.spots.length > 0) return plainShelter(context, spent, shouldFinish);
-  return withResumes({ status: "failed", detail: `no ground for a shelter with a bed: ${describeNoSpot(search)}` }, spent.causes);
+  return withResumes({ status: "failed", detail: `no ground for a shelter with a bed: ${describeNoSpot(search, "sleep")}` }, spent.causes);
 }
 
 /** The kind of the block in each cell, undefined where unloaded; null when the read failed. */

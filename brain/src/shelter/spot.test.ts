@@ -224,6 +224,28 @@ test("describeNoSpot lists the counts largest first with their words", () => {
     describeNoSpot({ spots: [], reasons: { ...reasons, open_walls: 0, open_floor: 0, too_hard: 0, unknown_cells: 0, protected: 0, no_bed_room: 5 }, columns: COLUMNS }),
     `no ground near here to dig a closed hole in (of 169 columns up to ${SEARCH_RADIUS} blocks along each axis: 5 no room for a bed beside the hole): go_to another patch of dry, solid ground and dig_shelter there`,
   );
+  assert.equal(
+    describeNoSpot({ spots: [], reasons, columns: COLUMNS }, "sleep"),
+    `no ground near here to dig a closed hole in (of 169 columns up to ${SEARCH_RADIUS} blocks along each axis: 80 water or open walls, 41 cave or open floor, 30 too hard or unbreakable, 12 unknown cells, 6 protected): go_to another patch of dry, solid ground and call sleep there`,
+  );
+});
+
+/** A column that fails two rules counts the earlier one: the earlier rule holds every column, the later one only the origin. */
+test("columnRule order: the earlier of each adjacent pair wins in a column that fails both", () => {
+  const everyColumn = { regionId: 1, label: "all", owner: "test", min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 70, z: 10 } };
+  const originColumn = { regionId: 2, label: "origin", owner: "test", min: { x: 0, y: 63, z: 0 }, max: { x: 0, y: 70, z: 0 } };
+  const everyCellOfTheOrigin = [{ x: 0.5, y: 64, z: 0.5 }];
+  const cases: [string, Record<string, string>, ProtectedArea[], Position[], SpotReason, SpotReason][] = [
+    ["unknown cells before open walls", { ...square(8, 61, 63, "unloaded"), [areaKey(0, 62, 0)]: "water" }, [], [], "unknown_cells", "open_walls"],
+    ["open floor before hardness", { ...square(10, 60, 60, "air"), ...column(0, 0, 61, 63, "obsidian") }, [], [], "open_floor", "too_hard"],
+    ["hardness before protection", square(8, 61, 63, "obsidian"), [originColumn], [], "too_hard", "protected"],
+    ["protection before occupancy", {}, [everyColumn], everyCellOfTheOrigin, "protected", "occupied"],
+  ];
+  for (const [label, change, areas, occupants, earlier, later] of cases) {
+    const { reasons } = shelterSpots(ground(change), FROM, areas, occupants);
+    assert.equal(reasons[later], 0, `${label}: ${later} counted`);
+    assert.ok(reasons[earlier] >= 1, `${label}: ${earlier} not counted`);
+  }
 });
 
 const BED_EAST = { dx: 1, dz: 0 };
