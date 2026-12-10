@@ -1,5 +1,5 @@
 import { ExecutionScope } from "../../../execution/execution-scope.js";
-import { waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
+import { PHYSICS_TICK_WALL_MS, waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 import { isHostile } from "../../perception/combat/threats.js";
 import { combatDecisionEvidence } from "../../policy/combat/decision.js";
 import type { CombatPosition } from "../../positioning/combat/position.js";
@@ -112,11 +112,12 @@ function recordingGoal(
 }
 
 /** Only the idle turn wait yields to a caller stop; physical responses keep the original owner. */
-async function waitForEngagementTick(
+export async function waitForEngagementTick(
   bot: FightEnvironment["bot"], signal: AbortSignal, pursuit?: CombatPursuitControl,
 ): Promise<void> {
   try {
-    await waitForPhysicsTicks(bot, 1, pursuit ? AbortSignal.any([signal, pursuit.signal]) : signal);
+    await waitForPhysicsTicks(bot, 1, pursuit ? AbortSignal.any([signal, pursuit.signal]) : signal,
+      { wallMs: PHYSICS_TICK_WALL_MS });
   } catch (cause) {
     signal.throwIfAborted();
     if (!pursuit?.signal.aborted || cause !== pursuit.signal.reason) throw cause;

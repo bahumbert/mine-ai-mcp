@@ -1,7 +1,7 @@
 import { Vec3 } from "vec3";
 import { driveHorizontalSteering } from "../../../navigation/steering/local-steering.js";
 import { clearPlannedRay, standingCell } from "../../positioning/combat/geometry.js";
-import { waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
+import { PHYSICS_TICK_WALL_MS, waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 import { observedEyeHeight } from "../../../world/block-visibility.js";
 import { clearCombatRay } from "../../../world/entity-geometry.js";
 import type { CombatOutcome } from "../../control/combat/contract.js";
@@ -222,7 +222,7 @@ export class EndermanFight {
     if (guarded) await this.weapons.raiseGuard();
     await this.scene.execution.run("lure", async () => {
       await this.weapons.face(this.scene.requestedTarget);
-      await waitForPhysicsTicks(this.scene.bot, 1, this.scene.signal);
+      await waitForPhysicsTicks(this.scene.bot, 1, this.scene.signal, { wallMs: PHYSICS_TICK_WALL_MS });
     });
     return { kind: "continue" };
   }
@@ -500,7 +500,7 @@ export class EndermanFight {
       if (guarded) await this.weapons.raiseGuard();
       await this.scene.execution.run("hold", async () => {
         await this.weapons.faceGuard();
-        await waitForPhysicsTicks(this.scene.bot, 1, this.scene.signal);
+        await waitForPhysicsTicks(this.scene.bot, 1, this.scene.signal, { wallMs: PHYSICS_TICK_WALL_MS });
       });
       return { kind: "continue" };
     }

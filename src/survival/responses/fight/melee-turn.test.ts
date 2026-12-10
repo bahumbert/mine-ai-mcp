@@ -8,8 +8,9 @@ import { observation } from "../../../test-support/navigation.js";
 import type { CombatLoadout } from "../../weapons/equipment.js";
 import type { EndermanFight } from "./enderman.js";
 import { FightMovement } from "./movement.js";
-import { runMeleeTurn } from "./melee-turn.js";
+import { prepareMeleeStance, runMeleeTurn } from "./melee-turn.js";
 import type { FightScene } from "./scene.js";
+import { assertWaitEnds } from "./stopped-physics-fixtures.test.js";
 import { FightWeapons } from "./weapons.js";
 import { serverTickPace } from "../../../world/server-tick-pace.js";
 import { serverPacedWallMs } from "../../../world/world-age.js";
@@ -256,6 +257,7 @@ function guardedTurn(options: {
   };
   if (options.secondAttacker) entities[8] = { name: "zombie", position: new Vec3(0.5, 64, 2.5) };
   const harness = createFakeBot({
+    clock: createFakeClock({ mode: "mocked" }),
     position: new Vec3(0.5, 64, 0.5),
     cells: options.cells,
     entities,
@@ -295,9 +297,19 @@ function guardedTurn(options: {
     kind: "melee", weapon: itemOf(bot.registry, "diamond_sword"),
     shield: options.shield === false ? null : itemOf(bot.registry, "shield"), cooldownTicks: 10,
   };
-  return { scene, approaches, attacks, locomotion, world: harness.world,
-    turn: () => harness.clock.settle(runMeleeTurn(scene, weapons, locomotion, roof, loadout), 500) };
+  return { scene, approaches, attacks, locomotion, world: harness.world, clock: harness.clock,
+    turn:() => harness.clock.settle(runMeleeTurn(scene, weapons, locomotion, roof, loadout), 500) };
 }
+
+test("a melee stance wait ends when physics stops", async () => {
+  const fixture = guardedTurn({ cells: { "0,63,-2": "lava" } });
+  using _timers = fixture.clock.install();
+  const roof = { state: { kind: "idle" } } as unknown as EndermanFight;
+  // The first call remembers the stance as refused; the second would not wait.
+  assert.equal(await assertWaitEnds(fixture.scene.bot, fixture.clock,
+    () => prepareMeleeStance(fixture.scene, fixture.locomotion, roof, false, false),
+    { before: () => { fixture.scene.refusedStance = null; } }), null);
+});
 
 for (const secondAttacker of [false, true]) {
   test(secondAttacker ? "a second attacker's push toward lava routes to a stance first" : "an imminent hit beside lava routes to a stance first", async () => {

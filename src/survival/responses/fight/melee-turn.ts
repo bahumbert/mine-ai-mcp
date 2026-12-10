@@ -1,4 +1,4 @@
-import { waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
+import { PHYSICS_TICK_WALL_MS, waitForPhysicsTicks } from "../../../utils/physics-ticks.js";
 import type { CombatOutcome } from "../../control/combat/contract.js";
 import { isRangedAttacker } from "../../perception/combat/observations.js";
 import { isHostile } from "../../perception/combat/threats.js";
@@ -54,7 +54,7 @@ export async function prepareMeleeStance(
   if (stopped && !immediateGuard)
     return { ...scene.result("unreachable"), premise: "no_melee_stance", observation: `No supported melee stance: ${stopped}.` };
   if (!stopped) {
-    await waitForPhysicsTicks(scene.bot, 1, scene.signal);
+    await waitForPhysicsTicks(scene.bot, 1, scene.signal, { wallMs: PHYSICS_TICK_WALL_MS });
     return null;
   }
   return "ready";
