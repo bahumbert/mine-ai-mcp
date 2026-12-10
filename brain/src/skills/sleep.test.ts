@@ -15,6 +15,9 @@ import { contextFor } from "./skill-fixtures.test.ts";
 /** The runtime's refusal outside every safe zone (spec 2026-12-07-l4b-shelter-bed D2; part 2 sends it). */
 const NO_SAFE_ZONE = "[BED_NO_SAFE_ZONE] A carried bed is placed only inside a protected region you may build in or in a closed pocket underground.";
 
+/** The step's detail when a refused `sleep` starts no shelter: the refusal, then what this step does at night. */
+const NOT_DUG = `${NO_SAFE_ZONE} At night, sleep digs a pocket for your carried bed itself where the ground allows.`;
+
 /** The shelter's flat ground with a bed carried, whose first `sleep` is refused: no safe zone here. */
 function bedRuntime(timeOfDay: number): FakeRuntime {
   const runtime = shelterRuntime(timeOfDay);
@@ -85,7 +88,7 @@ for (const [timeOfDay, digs] of [[11_999, false], [12_000, true], [13_000, true]
     const result = await untilFirstDig(runtime);
     assert.deepEqual(tools(runtime), digs ? ["sleep", "raw_action"] : ["sleep"]);
     assert.deepEqual(raw(runtime, "dig"), digs ? [{ operation: "dig", x: 0, y: 63, z: 0 }] : []);
-    assert.deepEqual(result, digs ? { status: "stopped" } : { status: "failed", detail: NO_SAFE_ZONE });
+    assert.deepEqual(result, digs ? { status: "stopped" } : { status: "failed", detail: NOT_DUG });
   });
 }
 
@@ -93,7 +96,7 @@ for (const [timeOfDay, digs] of [[11_999, false], [12_000, true], [13_000, true]
 test("a BED_NO_SAFE_ZONE answer off the overworld fails with the refusal, no dig", async () => {
   const runtime = bedRuntime(13_000);
   runtime.snapshot = { ...runtime.snapshot, clock: { phase: null, timeOfDay: 12_200, minutesUntilChange: null } };
-  assert.deepEqual(await runSleep(runtime), { status: "failed", detail: NO_SAFE_ZONE });
+  assert.deepEqual(await runSleep(runtime), { status: "failed", detail: NOT_DUG });
   assert.deepEqual(tools(runtime), ["sleep"]);
 });
 

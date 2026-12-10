@@ -113,6 +113,9 @@ function isSentBed(block: WorldBlock, sent: SentBed): boolean {
   return block.name === sent.item && foot.equals(sentFoot!) && head.equals(sentHead!);
 }
 
+/** Whether a bed used now is slept in: the night window, or a thunderstorm by day. */
+const bedSleepsNow = (bot: Bot) => isBedSleepTime(bot.time.timeOfDay) || (bot.isRaining && bot.thunderState > 0);
+
 /**
  * A carried bed that did not go down. With no site for it, a free bed standing in a safe zone is walked to before any
  * refusal (spec 2026-12-07-l4b-shelter-bed D2); not reached, the refusal stands, so the caller may still dig for the bed.
@@ -122,7 +125,7 @@ function answerRefusedPlacement(bot: Bot, placement: RefusedBedPlacement): BedAv
   const fullZone = placement.reason === "no_footprint" && usableSafeZoneAt(bot, bot.entity.position.floored()) !== null;
   const refusal = fullZone
     ? sleepOutcomes.placementFailed(placement.error)
-    : sleepOutcomes.noSafeZone(placement.origins, describeBedMisses(placement.misses));
+    : sleepOutcomes.noSafeZone(placement.origins, describeBedMisses(placement.misses), bedSleepsNow(bot));
   const sheltered = findUnoccupiedBed(bot, (block) => standsInUsableSafeZone(bot, block));
   if (!sheltered) return { kind: "failed", error: refusal };
   const unreachedError = refusal + sleepOutcomes.shelteredBedUnreached(sheltered.position);
@@ -382,7 +385,7 @@ async function useReachedBed(bot: Bot, bed: AvailableBed, memory: SleepMemory, t
     memory.woke = owed;
     return answerOwedTakeBack(bot, owed, takeBack, context);
   }
-  if (night || (bot.isRaining && bot.thunderState > 0)) return sleepInBed(bot, bed, timeOfDay, memory, takeBack, context);
+  if (bedSleepsNow(bot)) return sleepInBed(bot, bed, timeOfDay, memory, takeBack, context);
   return setRespawnAtBed(bot, bed, timeOfDay, context.signal);
 }
 

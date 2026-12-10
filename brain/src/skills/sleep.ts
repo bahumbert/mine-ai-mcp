@@ -45,10 +45,16 @@ function takeBackLeft(outcome: ActOutcome): string | null {
   return use?.bedTakeBack && use.bedTakeBack.outcome !== "taken" ? use.observation : null;
 }
 
+/** Said after a day `[BED_NO_SAFE_ZONE]`: what this step does about it at night (`answerOf`). */
+const NIGHT_DIGS_POCKET = "At night, sleep digs a pocket for your carried bed itself where the ground allows.";
+
 /** The step's answer to one settled `sleep` call: the bed shelter for a night no safe zone, else the call's own words. */
 async function answerOf(context: SkillContext, outcome: ActOutcome): Promise<SkillResult> {
   if (context.signal.aborted) return { status: "stopped" };
-  if (outcome.code === "BED_NO_SAFE_ZONE" && await shelterNight(context.runtime)) return await shelterWithBed(context);
+  if (outcome.code === "BED_NO_SAFE_ZONE") {
+    if (await shelterNight(context.runtime)) return await shelterWithBed(context);
+    return { status: "failed", detail: `${outcome.error ?? `sleep ${outcome.status}`} ${NIGHT_DIGS_POCKET}` };
+  }
   // A night call answers only once the bot is out of bed, and a day call sets the respawn point or takes the bed back: the
   // detail is what the action observed, "slept" only for an unreadable answer (report 2026-11-29-p410sc-sleep-answer-analysis).
   return resultOf("sleep", outcome, (result) => sleepResultSchema.safeParse(result).data?.sleep?.observation ?? "slept");

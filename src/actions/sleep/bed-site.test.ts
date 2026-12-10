@@ -74,6 +74,26 @@ test("in a full safe zone, a free bed that no route reaches leaves the placement
   assert.match(failure(result), /^\[BED_PLACEMENT_FAILED\] No nearby supported 2-block flat ground .* could not be reached\.$/);
 });
 
+/** How the refusal ends when this call could not have slept (day, no thunderstorm). */
+const DAY_REFUSAL_END =
+  /It is day: this answer asks for no shelter, and your respawn point is unchanged\. To set it now, go into such a region and call sleep again; else call sleep again at night\.$/;
+
+// The two weathers of the day: a thunderstorm lets the bot sleep, rain alone does not.
+test("a day thunderstorm lets the bot sleep: the refusal still names the roofed hole", async () => {
+  const h = carrier(20, { server: { timeOfDay: DAY, weather: "thunder" } });
+  const result = await oneSleep(h);
+  assertNoSafeZone(h, result, "thunderstorm");
+  assert.match(failure(result), /roofed hole/);
+});
+
+test("day rain with no thunder is day: the refusal ends with the day sentence", async () => {
+  const h = carrier(20, { server: { timeOfDay: DAY, weather: "rain" } });
+  assert.ok(h.bot.isRaining, "the rain is up before the call");
+  const result = await oneSleep(h);
+  assertNoSafeZone(h, result, "rain");
+  assert.match(failure(result), DAY_REFUSAL_END);
+});
+
 for (const tps of RATES) {
   test(`night, carried bed, open stone floor, no region: BED_NO_SAFE_ZONE with the refused count, nothing placed, at ${tps} tps`, async () => {
     const h = carrier(tps);
@@ -135,6 +155,14 @@ for (const tps of RATES) {
   test(`by day, a carried bed outside a safe zone is refused: no day-use packet, at ${tps} tps`, async () => {
     const h = carrier(tps, { server: { ticksPerSecond: tps, timeOfDay: DAY } });
     assertNoSafeZone(h, await oneSleep(h), "by day");
+  });
+
+  test(`day, carried bed, no region: the refusal asks for no shelter, at ${tps} tps`, async () => {
+    const h = carrier(tps, { server: { timeOfDay: DAY } });
+    const result = await oneSleep(h);
+    assertNoSafeZone(h, result, "open ground by day");
+    assert.match(failure(result), DAY_REFUSAL_END);
+    assert.doesNotMatch(failure(result), /roofed hole/);
   });
 
   test(`no allowed footprint and a free bed in the bot's own region 15 blocks off: walked to and used, at ${tps} tps`, async () => {

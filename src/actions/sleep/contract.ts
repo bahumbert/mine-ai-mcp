@@ -79,8 +79,11 @@ export const sleepOutcomes = {
     `[BED_NOT_LOADED] The bed this request placed at ${position.x},${position.y},${position.z} is in a chunk that is not loaded, so it cannot be checked: go back near it (navigate to ${position.x},${position.y},${position.z}), then call sleep again.`,
   placementFailed: (reason: string) => `[BED_PLACEMENT_FAILED] ${reason}`,
   /** The gate left no footprint for the carried bed (`bed-site.ts`): `counts` says what refused the `origins` searched. */
-  noSafeZone: (origins: number, counts: string) =>
-    `[BED_NO_SAFE_ZONE] A carried bed is placed only inside a protected region you may build in or in a closed pocket underground; none of the ${origins} footprints within 4 blocks is one (${counts}). Go into such a region and call sleep again; or, outside another owner's region, stand in a roofed hole one block wide and two high with a space two long and two high beside your feet, closed all round by full blocks that do not fall, and call sleep again.`,
+  noSafeZone: (origins: number, counts: string, sleeps: boolean) =>
+    `[BED_NO_SAFE_ZONE] A carried bed is placed only inside a protected region you may build in or in a closed pocket underground; none of the ${origins} footprints within 4 blocks is one (${counts}).` +
+    (sleeps
+      ? " Go into such a region and call sleep again; or, outside another owner's region, stand in a roofed hole one block wide and two high with a space two long and two high beside your feet, closed all round by full blocks that do not fall, and call sleep again."
+      : " It is day: this answer asks for no shelter, and your respawn point is unchanged. To set it now, go into such a region and call sleep again; else call sleep again at night."),
   /** Said after `noSafeZone` when the free bed in a safe zone that was walked to instead could not be reached. */
   shelteredBedUnreached: (position: Position3) =>
     ` The free bed at ${position.x},${position.y},${position.z} in a protected region could not be reached.`,
