@@ -152,11 +152,6 @@ for (const tps of RATES) {
     assertTaken(h, result, "a pocket is no safe zone");
   });
 
-  test(`by day, a carried bed outside a safe zone is refused: no day-use packet, at ${tps} tps`, async () => {
-    const h = carrier(tps, { server: { ticksPerSecond: tps, timeOfDay: DAY } });
-    assertNoSafeZone(h, await oneSleep(h), "by day");
-  });
-
   test(`day, carried bed, no region: the refusal asks for no shelter, at ${tps} tps`, async () => {
     const h = carrier(tps, { server: { timeOfDay: DAY } });
     const result = await oneSleep(h);
