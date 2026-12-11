@@ -842,7 +842,7 @@ test("the frontier-map queries run on the real bot-data schema, each in the dime
   database.exec(readFileSync(new URL("../../src/bot-data/bot-data.sql", import.meta.url), "utf8"));
   const chunk = (dimension: string, x: number, z: number, water: number, materials: readonly string[]) => {
     database.prepare("INSERT INTO frontier_chunks VALUES (?, ?, ?, ?, 'now', 'now', ?, 1)").run(`${dimension}|${x}|${z}`, dimension, x, z, water);
-    for (const material of materials) database.prepare("INSERT INTO frontier_chunk_materials VALUES (?, ?)").run(`${dimension}|${x}|${z}`, material);
+    for (const material of materials) database.prepare("INSERT INTO frontier_chunk_materials (chunk_key, material) VALUES (?, ?)").run(`${dimension}|${x}|${z}`, material);
   };
   chunk("overworld", 5, 0, 0.9, ["oak_log"]);          // 88 blocks east: water, logs
   chunk("overworld", 6, 0, 0.9, []);

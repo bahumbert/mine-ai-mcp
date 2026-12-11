@@ -195,6 +195,17 @@ function observationsOf(registry: object): Map<number, LoadedBlock> {
   return known;
 }
 
+/**
+ * The observation of one block state with no world position, as `liveBlockReader` gives it for a loaded cell: the frontier
+ * recorder reads a chunk's palette states through it, each state observed once per registry.
+ */
+export function stateObservation(bot: Pick<Bot, "registry">, stateId: number): LoadedBlock {
+  const known = observationsOf(bot.registry);
+  let observation = known.get(stateId);
+  if (observation === undefined) known.set(stateId, (observation = observeMineflayerBlock(blockClass(bot).fromStateId(stateId, 0))));
+  return observation;
+}
+
 /** Building the class walks the whole registry, so each registry builds it once. */
 const blockClasses = new WeakMap<object, ReturnType<typeof prismarineBlock>>();
 

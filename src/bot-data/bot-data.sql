@@ -186,6 +186,7 @@ CREATE TABLE IF NOT EXISTS frontier_chunks (
 CREATE TABLE IF NOT EXISTS frontier_chunk_materials (
   chunk_key TEXT NOT NULL,
   material TEXT NOT NULL,
+  sky TEXT CHECK (sky IS NULL OR sky IN ('open', 'under_water', 'roofed')),
   PRIMARY KEY (chunk_key, material),
   FOREIGN KEY (chunk_key)
     REFERENCES frontier_chunks (chunk_key)
@@ -544,9 +545,10 @@ INSERT INTO data_dictionary (database_name, table_name, column_name, description
   ('main', 'frontier_chunks', 'scanned_at', 'UTC timestamp when the complete chunk observation was committed.'),
   ('main', 'frontier_chunks', 'surface_water_fraction', 'Fraction from 0.0 to 1.0 of the 256 horizontal cells whose highest non-air block is water or a bubble column.'),
   ('main', 'frontier_chunks', 'is_frontier', '1 when at least one cardinal neighbour is not recorded; otherwise 0.'),
-  ('main', 'frontier_chunk_materials', NULL, 'Distinct non-routine block materials whose state IDs occur anywhere in each full vertical chunk palette; ubiquitous terrain and underground ores are excluded.'),
+  ('main', 'frontier_chunk_materials', NULL, 'Distinct non-routine block materials whose state IDs occur anywhere in each full vertical chunk palette; ubiquitous terrain and underground ores are excluded; sky says whether one lies open to the sky.'),
   ('main', 'frontier_chunk_materials', 'chunk_key', 'Parent frontier_chunks join key.'),
   ('main', 'frontier_chunk_materials', 'material', 'Minecraft block name.'),
+  ('main', 'frontier_chunk_materials', 'sky', 'open: some block of this material in the chunk is reached from the column top through empty or passable cells or tree parts; under_water: reached only below water; roofed: none reached (under ground, under a roof, a palette entry of a block gone, or lava: lava is passed but never marked, so a lava row reads roofed). NULL: recorded before this column.'),
   ('main', 'frontier_chunk_biomes', NULL, 'Minecraft biomes sampled across each chunk vertical biome palette.'),
   ('main', 'frontier_chunk_biomes', 'chunk_key', 'Parent frontier_chunks join key.'),
   ('main', 'frontier_chunk_biomes', 'biome', 'Minecraft biome name.'),

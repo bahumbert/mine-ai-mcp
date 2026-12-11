@@ -8,6 +8,9 @@ import { SqlBotData } from "../bot-data/index.js";
 import { ExecutionScope } from "../execution/execution-scope.js";
 import { sourcesOf } from "../world/block-drops.js";
 import { CHUNK_WIDTH, chunkPosition, loadedColumns, ownColumnReady } from "../world/chunks.js";
+import { stateObservation, type LoadedBlock } from "../navigation/index.js";
+import { materialSkyMarks } from "../world/chunk-sky.js";
+import { treePartTest } from "../world/target-situation.js";
 
 export interface SessionFrontierStatus {
   observedChunks: number;
@@ -59,6 +62,12 @@ interface PendingChunk extends FrontierChunk {
 export const RESCAN_AFTER_MS = 10 * 60_000;
 
 type SurfaceKind = "air" | "water" | "other";
+
+/** How a recorder reads a palette state for the sky marks: its observation and whether its block is a tree part. */
+interface SkyReaders {
+  readonly observe: (stateId: number) => LoadedBlock;
+  readonly isTreePart: (block: LoadedBlock) => boolean;
+}
 
 const SECTION_HEIGHT = 16;
 const CHUNK_SURFACE_CELLS = CHUNK_WIDTH * CHUNK_WIDTH;
@@ -184,10 +193,12 @@ class ChunkRecorder {
   private readonly scanErrors = new Map<string, string>();
   private readonly bot: Bot;
   private readonly data: SqlBotData;
+  private readonly sky: SkyReaders;
 
   constructor(bot: Bot, data: SqlBotData) {
     this.bot = bot;
     this.data = data;
+    this.sky = { observe: (stateId) => stateObservation(bot, stateId), isTreePart: treePartTest(bot) };
     this.observedChunks = Number(data.read("SELECT COUNT(*) AS count FROM frontier_chunks")[0]?.count ?? 0);
   }
 
@@ -247,7 +258,7 @@ class ChunkRecorder {
       this.pending.delete(key);
       using execution = new ExecutionScope({ bot: this.bot.username, operation: "frontier", targetId: null });
       try {
-        if (execution.runSync(`scan_and_record:${key}`, () => scanAndRecord(this.bot, this.data, chunk))) {
+        if (execution.runSync(`scan_and_record:${key}`, () => scanAndRecord(this.bot, this.data, chunk, this.sky))) {
           this.observedChunks += 1;
           this.notifyRecorded({ dimension: chunk.dimension, chunkX: chunk.chunkX, chunkZ: chunk.chunkZ });
         }
@@ -358,10 +369,11 @@ export function attachSessionFrontier(bot: Bot, data: SqlBotData): SessionFronti
   };
 }
 
-function scanAndRecord(bot: Bot, data: SqlBotData, chunk: PendingChunk): boolean {
+function scanAndRecord(bot: Bot, data: SqlBotData, chunk: PendingChunk, readers: SkyReaders): boolean {
   const key = chunkKey(chunk);
   const blockNameFor = (stateId: number) => bot.registry.blocksByStateId[stateId]?.name;
   const materials = namesFromPalettes(chunk.column.sections, 4096, blockNameFor, ROUTINE_MATERIALS);
+  const skyMarks = materialSkyMarks(chunk.column.sections, blockNameFor, readers.observe, readers.isTreePart, materials);
   const biomes = countNamesFromPalettes(chunk.column.biomes, 64, (biomeId) => bot.registry.biomes[biomeId]?.name);
   const surfaceWaterFraction = measureSurfaceWaterFraction(chunk.column.sections, blockNameFor);
   const scannedAt = new Date().toISOString();
@@ -371,8 +383,8 @@ function scanAndRecord(bot: Bot, data: SqlBotData, chunk: PendingChunk): boolean
       database.prepare("UPDATE frontier_chunks SET scanned_at = ?, surface_water_fraction = ? WHERE chunk_key = ?").run(scannedAt, surfaceWaterFraction, key);
       database.prepare("DELETE FROM frontier_chunk_materials WHERE chunk_key = ?").run(key);
       database.prepare("DELETE FROM frontier_chunk_biomes WHERE chunk_key = ?").run(key);
-      const insertMaterial = database.prepare("INSERT INTO frontier_chunk_materials (chunk_key, material) VALUES (?, ?)");
-      for (const material of materials) insertMaterial.run(key, material);
+      const insertMaterial = database.prepare("INSERT INTO frontier_chunk_materials (chunk_key, material, sky) VALUES (?, ?, ?)");
+      for (const material of materials) insertMaterial.run(key, material, skyMarks.get(material)!);
       const insertBiome = database.prepare("INSERT INTO frontier_chunk_biomes (chunk_key, biome, sample_count) VALUES (?, ?, ?)");
       for (const [biome, sampleCount] of biomes) insertBiome.run(key, biome, sampleCount);
       updateFrontierFlags(database, chunk);
@@ -406,10 +418,10 @@ function scanAndRecord(bot: Bot, data: SqlBotData, chunk: PendingChunk): boolean
     updateFrontierFlags(database, chunk);
 
     const insertMaterial = database.prepare(`
-      INSERT INTO frontier_chunk_materials (chunk_key, material)
-      VALUES (?, ?)
+      INSERT INTO frontier_chunk_materials (chunk_key, material, sky)
+      VALUES (?, ?, ?)
     `);
-    for (const material of materials) insertMaterial.run(key, material);
+    for (const material of materials) insertMaterial.run(key, material, skyMarks.get(material)!);
     const insertBiome = database.prepare(`
       INSERT INTO frontier_chunk_biomes (chunk_key, biome, sample_count)
       VALUES (?, ?, ?)

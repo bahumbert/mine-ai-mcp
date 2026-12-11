@@ -4,6 +4,10 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { SqlBotData } from "../bot-data/index.js";
 import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
+import { stateObservation } from "../navigation/index.js";
+import { blockClass } from "../navigation/mineflayer/world.js";
+import { materialSkyMarks, type SkyMark } from "../world/chunk-sky.js";
+import { treePartTest } from "../world/target-situation.js";
 import { attachSessionFrontier, RESCAN_AFTER_MS, SEEN_CAP, SEEN_MOVED, SEEN_TTL_MS, seenInWorld } from "./frontier.js";
 
 function temporaryBotData(): SqlBotData {
@@ -331,6 +335,114 @@ test("coalesces repeated chunk loads before scanning", async (t) => {
   await frontier.idle();
 
   assert.equal(directPaletteReads, 4096 * 2);
+});
+
+/** The readers a recorder builds once: a state's observation and its tree-part test, on the fake bot's registry. */
+const SKY_BOT = createFakeBot().bot;
+const SKY_TOP = 63;
+const SKY_SECTIONS = 4;
+
+/**
+ * Sections of a 64-high column (16 cells per section, palettes as Prismarine gives them) whose cells
+ * `stateAt(horizontalIndex, y)` names. Horizontal index 0 is x 0, z 0.
+ */
+function skySections(stateAt: (horizontalIndex: number, y: number) => number) {
+  return Array.from({ length: SKY_SECTIONS }, (_, section) => {
+    const cells = Array.from({ length: 4096 }, (_cell, index) => stateAt(index & 0xff, section * 16 + (index >> 8)));
+    return { data: { palette: [...new Set(cells)], get: (index: number) => cells[index]! } };
+  });
+}
+
+/**
+ * The marks of a chunk whose columns hold these stacks: `stacks[horizontalIndex]` lists state ids from the column's top
+ * (y 63) down; the cells above and beside the stacks are air.
+ */
+function skyMarksOf(stacks: Record<number, number[]>, materials: string[]): Map<string, SkyMark> {
+  return materialSkyMarks(
+    skySections((horizontalIndex, y) => {
+      const stack = stacks[horizontalIndex];
+      const depth = SKY_TOP - y;
+      return stack !== undefined && depth >= 0 && depth < stack.length ? stack[depth]! : AIR;
+    }),
+    (stateId: number) => REGISTRY.blocksByStateId[stateId]?.name,
+    (stateId: number) => stateObservation(SKY_BOT, stateId),
+    treePartTest(SKY_BOT),
+    materials,
+  );
+}
+
+const LOG_STACK = [AIR, stateOf("oak_leaves"), stateOf("oak_log"), stateOf("stone")];
+
+test("one column's marks: a log under its leaves is open, under stone roofed, under water under_water with the stone too, and a material no walk meets roofed", () => {
+  assert.equal(skyMarksOf({ 0: LOG_STACK }, ["oak_log"]).get("oak_log"), "open");
+  assert.equal(skyMarksOf({ 0: [stateOf("stone"), AIR, stateOf("oak_log"), stateOf("stone")] }, ["oak_log"]).get("oak_log"), "roofed");
+  const wet = skyMarksOf({ 0: [stateOf("water"), stateOf("water"), stateOf("oak_log"), stateOf("stone")] }, ["oak_log", "stone"]);
+  assert.equal(wet.get("oak_log"), "under_water");
+  assert.equal(wet.get("stone"), "under_water");
+  const unmet = skyMarksOf({ 0: LOG_STACK }, ["oak_log", "birch_log", "stone"]);
+  assert.equal(unmet.get("oak_log"), "open");
+  assert.equal(unmet.get("birch_log"), "roofed");
+});
+
+test("the best mark wins over the chunk's columns: open > under_water > roofed", () => {
+  const roofed = [stateOf("stone"), AIR, stateOf("oak_log"), stateOf("stone")];
+  const wet = [stateOf("water"), AIR, stateOf("oak_log"), stateOf("stone")];
+  assert.equal(skyMarksOf({ 0: LOG_STACK, 1: wet }, ["oak_log"]).get("oak_log"), "open", "open in A, under water in B");
+  assert.equal(skyMarksOf({ 0: wet, 1: roofed }, ["oak_log"]).get("oak_log"), "under_water", "under water in A, roofed in B");
+  assert.equal(skyMarksOf({ 0: LOG_STACK, 1: roofed }, ["oak_log"]).get("oak_log"), "open", "open in A, roofed in B");
+  // Same depth, the open column is met after the wet one: a first-mark-wins walk would answer under_water here.
+  assert.equal(skyMarksOf({ 0: wet, 1: LOG_STACK }, ["oak_log"]).get("oak_log"), "open", "under water in A, open in B");
+});
+
+test("a waterlogged slab over a log marks it under_water, and lava over a log leaves it open, lava itself roofed", () => {
+  const waterloggedSlab = blockClass(SKY_BOT).fromProperties(REGISTRY.blocksByName.oak_slab!.id, { type: "bottom", waterlogged: "true" }, 0).stateId;
+  const wet = skyMarksOf({ 0: [waterloggedSlab, stateOf("oak_log"), stateOf("stone")] }, ["oak_slab", "oak_log"]);
+  assert.equal(wet.get("oak_log"), "under_water");
+  assert.equal(wet.get("oak_slab"), "under_water");
+  assert.equal(skyMarksOf({ 0: [stateOf("lava"), stateOf("oak_log"), stateOf("stone")] }, ["oak_log"]).get("oak_log"), "open");
+  // Lava cells are passed unmarked: a lava material reads roofed (a data-dictionary note says so).
+  assert.equal(skyMarksOf({ 0: [stateOf("lava"), stateOf("stone")] }, ["lava"]).get("lava"), "roofed");
+});
+
+test("a section of passable blocks a material names is walked, not skipped", () => {
+  // Poppies are passable and no tree part: a section holding only them and air would be skipped if the material did not count.
+  assert.equal(skyMarksOf({ 0: [stateOf("poppy")] }, ["poppy"]).get("poppy"), "open");
+});
+
+/** A stack from y 63 down that fills one whole section with `top` and puts `below` in the next one. */
+const acrossSections = (top: number, ...below: number[]): number[] => [...Array.from({ length: 16 }, () => top), ...below];
+const everyColumn = (stack: number[]): Record<number, number[]> =>
+  Object.fromEntries(Array.from({ length: 256 }, (_, column) => [column, stack]));
+
+test("water and stone in a higher section carry down the column", () => {
+  assert.equal(skyMarksOf(everyColumn(acrossSections(stateOf("water"), stateOf("oak_log"))), ["oak_log"]).get("oak_log"), "under_water");
+  assert.equal(skyMarksOf({ 0: acrossSections(stateOf("stone"), stateOf("oak_log")) }, ["oak_log"]).get("oak_log"), "roofed");
+});
+
+test("a section of tree parts only is walked", () => {
+  const canopy = everyColumn(Array.from({ length: 16 }, () => stateOf("oak_leaves")));
+  assert.equal(skyMarksOf(canopy, ["oak_leaves"]).get("oak_leaves"), "open");
+});
+
+test("a rescan writes sky", async (t) => {
+  const { events, bot, column, data } = fixture();
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  await frontier.idle();
+  const skyOf = (material: string) =>
+    data.read("SELECT sky FROM frontier_chunk_materials WHERE chunk_key = 'overworld|-2|4' AND material = ?", material)[0]?.sky;
+  assert.equal(skyOf("oak_log"), "roofed", "the log sits in a section the walk never reaches");
+
+  // The top section becomes logs: the rescan reads them open to the sky.
+  column.sections[4]!.data = { value: stateOf("oak_log"), get: () => stateOf("oak_log") };
+  data.transaction((database) => database.prepare("UPDATE frontier_chunks SET scanned_at = ?").run(new Date(Date.now() - RESCAN_AFTER_MS - 1000).toISOString()), { name: "age" });
+  events.emit("chunkColumnLoad", new Vec3(-32, 0, 64));
+  await frontier.idle();
+
+  assert.equal(skyOf("oak_log"), "open");
 });
 
 test("stops recording when the session frontier closes", (t) => {
