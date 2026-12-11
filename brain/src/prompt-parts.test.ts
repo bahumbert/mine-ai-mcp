@@ -15,6 +15,8 @@ import { SKILL_NAMES } from "./actions.ts";
 import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
+import type { NearbyMob } from "./status-snapshot.ts";
+import type { MobKind } from "#src/actions/view-status/contract.js";
 import { StayWatch } from "./agent/stay.ts";
 
 const golden = (name: string) => readFileSync(new URL(`./fixtures/prompts-before/${name}.txt`, import.meta.url), "utf8").replace(/\r?\n$/u, "");
@@ -99,7 +101,7 @@ test("made retains objective progress independently of the visible steps", () =>
   const steps = part(parts, "steps");
   steps.render(2);
   assert.equal(progress.render(0), `${head}carried now +12 oak_log, +3 cooked_beef, -2 coal compared with then; 2 steps succeeded: "get 3 cooked_beef"; "eat cooked_beef"`);
-  assert.deepEqual(SHRINK_ORDER.work, ["steps", "made", "failures", "players", "areas", "paused", "situation-event", "stay"]);
+  assert.deepEqual(SHRINK_ORDER.work, ["steps", "made", "failures", "players", "areas", "paused", "situation-event", "animals", "stay"]);
   const old = unlimited(workParts({ ...workP50(), made: null }), "work").text;
   assert.equal(old, golden("work-p50").replace(`\n\n${progress.render(0)}`, ""));
   assert.equal(part(workParts({ ...workP50(), made: { ...made, doneLabels: ["x".repeat(81)] } }), "made").render(0).endsWith(`"${"x".repeat(79)}…"`), true);
@@ -211,6 +213,38 @@ test("the latest two steps keep their whole detail at every level", () => {
 test("the failures header says the reason tells what to do", () => {
   const rendered = part(workParts(workWorst()), "failures").render(0);
   assert.ok(rendered.startsWith("Steps that failed lately in this objective (the reason says what to do instead):\n"));
+});
+
+const mob = (name: string, kind: MobKind, count: number, distance: number): NearbyMob => ({ name, kind, hostile: kind === "hostile", count, distance });
+const animals = (count: number): NearbyMob[] => Array.from({ length: count }, (_, index) => mob(`animal_${index + 1}`, "animal", 1, index + 1));
+const workWithMobs = (mobs: readonly NearbyMob[]): WorkInput => ({ ...workP50(), snapshot: { ...workP50().snapshot, mobs: [...mobs] } });
+const animalsLine = (mobs: readonly NearbyMob[], level: number): string => part(workParts(workWithMobs(mobs)), "animals").render(level);
+
+test("the work Situation names the animals nearby, right after what you are doing", () => {
+  const mobs = [mob("cow", "animal", 3, 14.4), mob("pig", "animal", 1, 21.6)];
+  const lines = fitPrompt("", workParts(workWithMobs(mobs)), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4).text.split("\n");
+  const doing = lines.indexOf("- Currently doing: working on this objective.");
+  assert.equal(lines[doing + 1], "- Animals nearby: 3 cow 14 blocks away, 1 pig 22 blocks away.");
+});
+
+test("with only a villager and a zombie in sight, no line starts with Animals", () => {
+  const mobs = [mob("villager", "passive", 1, 5), mob("zombie", "hostile", 1, 3)];
+  const text = fitPrompt("", workParts(workWithMobs(mobs)), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4).text;
+  assert.ok(!text.split("\n").some((line) => line.startsWith("- Animals")));
+});
+
+test("the animals line shrinks at its bounds: level 1 shows 3, level 2 shows 1", () => {
+  assert.equal(animalsLine(animals(3), 1), "- Animals nearby: 1 animal_1 1 blocks away, 1 animal_2 2 blocks away, 1 animal_3 3 blocks away.");
+  assert.ok(animalsLine(animals(4), 1).endsWith(", and 1 more."));
+  assert.ok(animalsLine(animals(5), 1).endsWith(", and 2 more."));
+  assert.equal(animalsLine(animals(1), 2), "- Animals nearby: 1 animal_1 1 blocks away.");
+  assert.ok(animalsLine(animals(5), 2).endsWith(", and 4 more."));
+});
+
+test("the goal user message names no animals", () => {
+  const input: GoalInput = { ...goalP50(), snapshot: { ...goalP50().snapshot, mobs: animals(2) } };
+  const text = fitPrompt("", goalParts(input), SHRINK_ORDER.goal, Number.POSITIVE_INFINITY, 3.4).text;
+  assert.ok(!text.includes("- Animals"));
 });
 
 test("a refused step stays listed at every level", () => {
@@ -505,7 +539,7 @@ test("no situation: no event text; with one, the event sits between the situatio
   const withoutEvent = fitPrompt("", workParts({ ...workP50(), situation: undefined }), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4).text;
   assert.doesNotMatch(withoutEvent, /- Event: /u);
   const withEvent = fitPrompt("", workParts(workWorst()), SHRINK_ORDER.work, Number.POSITIVE_INFINITY, 3.4).text;
-  assert.match(withEvent, /- Currently doing: [^\n]*\n- You have stayed within 16 blocks[^\n]*\n- Event: [\s\S]*\n\nObjective \(an event\)/u);
+  assert.match(withEvent, /- Currently doing: [^\n]*\n- Animals nearby: [^\n]*\n- You have stayed within 16 blocks[^\n]*\n- Event: [\s\S]*\n\nObjective \(an event\)/u);
 });
 
 for (const deciding of [true, false]) test(`a situation objective is an event (deciding: ${deciding})`, () => {

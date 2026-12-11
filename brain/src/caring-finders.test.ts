@@ -99,6 +99,14 @@ test("food urgency respects hunger and carried points boundaries", () => {
   assert.equal(need({ ...base, snapshot: { ...hungry, foods: [{ name: "meal", count: 4, points: 5, saturation: 1 }] } }, "food").length, 0);
 });
 
+test("the food need names the animals in sight, and no villager", () => {
+  const cow = { name: "cow", kind: "animal" as const, hostile: false, count: 1, distance: 4 };
+  const villager = { name: "villager", kind: "passive" as const, hostile: false, count: 1, distance: 3 };
+  const hungryWith = (mobs: BotSnapshot["mobs"]) => ({ ...facts(), snapshot: { ...snapshotWith([]), food: 12, foods: [], mobs } });
+  assert.equal(need(hungryWith([cow]), "food")[0]?.text, "you carry no food; your hunger is 12/20; animals in sight: 1 cow 4 blocks away");
+  assert.equal(need(hungryWith([villager]), "food")[0]?.text, "you carry no food; your hunger is 12/20");
+});
+
 test("the food need says what raw food cooks into and when the hunger reflex eats it", () => {
   const beef = { name: "beef", count: 3, points: 3, saturation: 1.8, cooksInto: { name: "cooked_beef", points: 8 } };
   const emergency = { allow: "emergency_only", hungerAtMost: 6, healthBelow: 10, regenerationHunger: 18 } as const;

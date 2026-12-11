@@ -2,7 +2,8 @@
 import type { MindTier } from "./brain-log.ts";
 import { boatMaterials } from "./boats.ts";
 import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
-import { carriesFamily } from "./inventory-room.ts";
+import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
+import { animalsNearby } from "./animals-nearby.ts";
 import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
@@ -21,8 +22,6 @@ import { describeTime } from "./time-spent.ts";
  * never this text.
  */
 
-/** The player inventory's main slots (hotbar included): a full inventory stops crafting and gathering. */
-const INVENTORY_SLOTS = 36;
 /** The latest steps whose detail is never cut: the reason the model must follow is in the last ones. */
 const WHOLE_DETAIL_STEPS = 2;
 
@@ -38,10 +37,11 @@ const LATELY_SHOWN = [Infinity, 3, 1];
 const LATELY_LINE_CHARS = 300;
 const HINT_LINES_SHOWN = [HINTS.lines, 4, 2];
 const HISTORY_SHOWN = [Infinity, 6, 3];
+const ANIMALS_SHOWN = [Infinity, 3, 1];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["steps", "made", "failures", "players", "areas", "paused", "situation-event", "stay"],
+  work: ["steps", "made", "failures", "players", "areas", "paused", "situation-event", "animals", "stay"],
   goal: ["lately", "players", "areas", "hints", "stay"],
   chat: ["players", "areas", "history"],
   narrate: ["history"],
@@ -340,12 +340,29 @@ export function situationEventPart(situation: NonNullable<WorkInput["situation"]
   return { key: "situation-event", render, maxLevel: 1, label: () => "situation-event: facts line dropped", before: "\n" };
 }
 
+/**
+ * The animals in sight, right after "Currently doing" in the work Situation (the goal and chat tiers name none): all of
+ * them at level 0, then the first 3, then the first one. Empty when no animal is loaded.
+ */
+function animalsPart(snapshot: BotSnapshot): PromptPart {
+  const animals = animalsNearby(snapshot.mobs);
+  const render = (level: number): string => {
+    if (animals.length === 0) return "";
+    const shown = animals.slice(0, shownAt(ANIMALS_SHOWN, level));
+    const left = animals.length - shown.length;
+    return `- Animals nearby: ${shown.join(", ")}${left > 0 ? `, ${andMore(left)}` : ""}.`;
+  };
+  const label = (level: number) => `animals: ${Math.min(animals.length, shownAt(ANIMALS_SHOWN, level))} of ${animals.length} shown`;
+  return { key: "animals", render, maxLevel: ANIMALS_SHOWN.length - 1, label, before: "\n" };
+}
+
 /** The work tier's user message as parts, in the order it has always had them. */
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
   return [
     ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester], input.combatStance),
+    animalsPart(input.snapshot),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(objective.text)}`, "\n\n"),

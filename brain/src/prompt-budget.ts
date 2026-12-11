@@ -19,8 +19,9 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The merged tree (2026-12-11, merge of claude/phase4-level5 cf5f5be8, Task 11's longer work rule): the respawn worst (death-trip facts, all parts shrinkable) has its facts line whole at room 8532 (budget 8682, estimate 8532) and sheds it at room 8450 (budget 8600); the floor with every part at its floor is 6784 (facts shed there). Work set to 8682, the smallest budget that keeps the facts line whole (measured with step 1 between 8600 and 8700).
   // The work texts of Task 3b (plan 2026-12-11-l5-brain-prompts T3b): the death-trip facts line is red at 8700, 8725, 8737, 8744 and 8747, green at 8748, 8749 and 8750 (step 1 in the death-trip test); raise 8682 -> 8748, the smallest budget that keeps that facts line whole.
   // The work texts of Task 1b (plan 2026-12-11-l5-brain-prompts T1b, changes 2, 3 and 7): the death-trip facts line is red at 8750, 8775, 8788, 8794 and 8796, green at 8797, 8800 (step 1 in the death-trip test); raise 8748 -> 8797, the smallest budget that keeps that facts line whole.
+  // The animals line of Task 2 (plan 2026-12-11-l5-brain-prompts T2): the death-trip facts line is red at 8797 and at every budget below 8875, green from 8875 to 9100 (step 1 in the death-trip test, the exception of the plan's budget rule); raise 8797 -> 8875, the smallest budget that keeps that facts line whole.
   // the story of each raise is in `.agent/knowledge/facts/prompts.md`.
-  work: 8797,
+  work: 8875,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).

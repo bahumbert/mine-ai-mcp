@@ -1,5 +1,6 @@
 // Raw caring needs derived from the bot's observed condition.
 import { describePlaces } from "#src/world/sighting-words.js";
+import { animalsNearby } from "./animals-nearby.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
 import { carriesFamily } from "./inventory-room.ts";
@@ -115,7 +116,7 @@ const food: CaringFinder = ({ snapshot, foodReserve = ENOUGH_FOOD_POINTS }) => {
   if (points >= foodReserve) return [];
   const carried = snapshot.foods.length === 0 ? "you carry no food" : `you carry food for ${points} of the ${foodReserve} points you like to keep (${snapshot.foods.map((entry) => `${entry.count} ${entry.name}`).join(", ")})`;
   const starving = snapshot.food <= STARVING ? ": you are starving, food comes before anything else; a new crop takes many minutes to grow, an animal near is quicker" : "";
-  const animals = snapshot.mobs.filter((mob) => !mob.hostile).map((mob) => `${mob.count} ${mob.name} ${Math.round(mob.distance)} blocks away`);
+  const animals = animalsNearby(snapshot.mobs);
   const near = animals.length ? `; animals in sight: ${animals.join(", ")}` : "";
   const words = [carried, ...rawFoodWords(snapshot)].join("; ");
   return [{ kind: "food", urgency: snapshot.food <= STARVING ? URGENCY.starving : snapshot.food <= HUNGRY ? URGENCY.hungryLowFood : URGENCY.lowFood, basic: true, text: `${words}; your hunger is ${snapshot.food}/20${starving}${near}` }];

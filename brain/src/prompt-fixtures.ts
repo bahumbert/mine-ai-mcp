@@ -276,13 +276,22 @@ function stayWorst(): NonNullable<WorkInput["stay"]> {
   })) };
 }
 
+/** Ten animal kinds from the game data (spec D2's worst case), with two-digit counts and distances; all passive. */
+function animalsWorst(): BotSnapshot["mobs"] {
+  return minecraftData("1.21.4").entitiesArray.filter((entity) => entity.type === "animal").slice(0, 10).map((entity, index) => ({
+    name: entity.name, kind: "animal" as const, hostile: false, count: 10 + index, distance: 10 + index * 8,
+  }));
+}
+
 /** The work tier's worst case (spec D5): 10 steps and 8 failures (2 refused) of 700 characters, 4 paused, a night event. */
 export function workWorst(): WorkInput {
   const objective = "build a small house next to the river";
+  const crowd = crowdedSnapshotAndAreas();
   return {
     persona: bigPersona(),
     objective: { text: objective, requester: "Player4", purpose: null },
-    ...crowdedSnapshotAndAreas(),
+    ...crowd,
+    snapshot: { ...crowd.snapshot, mobs: animalsWorst() },
     steps: stepRecords(10, 700),
     made: {
       gained: Array.from({ length: 36 }, (_, index) => ({ item: filler(20, `gained${index}`).replaceAll(" ", "_"), count: 64 })),
