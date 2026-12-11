@@ -17,6 +17,7 @@ import {
 import type { NavigationArrivalResult, NavigationCalculationFailureEvent,
   NavigationCalculationFailureResult } from "../../orchestration/process-events.js";
 import { botEyesInWater } from "../../../world/eyes-in-water.js";
+import { createTurnYield, type TurnYieldOptions } from "../../../utils/turn-yield.js";
 import type { DropLossObserver } from "./mine-drops.js";
 import type { MineTargetDecision } from "./target-safety.js";
 import { MineTargeting } from "./mine-targeting.js";
@@ -178,6 +179,8 @@ export interface MineRequest extends DropLossObserver {
    * outcome, which is a question a fake can answer in a millisecond.
    */
   readonly route: Navigate;
+  /** The clock and turn of the run's event-loop yield; tests drive them. */
+  readonly turnYield?: TurnYieldOptions;
 }
 
 
@@ -283,8 +286,12 @@ export async function mine(bot: Bot, asked: MineRequest): Promise<MineResult> {
   const drive = request.route;
   const settle = (status: MineResult["status"]) => settledMineResult(targeting, status);
   const stops = { fruitless: 0 };
+  const turn = createTurnYield("mine-process run", request.turnYield);
 
-  while (!targeting.isSatisfied()) {
+  for (;;) {
+    await turn();
+    // Asked after the turn: a pickup handled during it can have met the quantity.
+    if (targeting.isSatisfied()) break;
     request.signal?.throwIfAborted();
     if (request.stopSignal?.aborted) {
       targeting.lastReason = String(request.stopSignal.reason);

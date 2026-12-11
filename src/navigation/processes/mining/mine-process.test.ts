@@ -6,6 +6,7 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import { occupyGoal } from "../../index.js";
 import { setCarriedCount } from "../../../test-support/carried-counts.js";
+import { countedTurnYield } from "../../../test-support/counted-turn-yield.js";
 import { type FakeHarness, createFakeBot, createFakeClock } from "../../../test-support/fake-bot/index.js";
 import { createMovements, createNavigationRuntime } from "../../runtime.js";
 import { createMovementPolicy } from "../../movements/policy.js";
@@ -2955,3 +2956,46 @@ test("every working stance refused in turn leaves the scan: a second target is m
     assert.ok(swings <= WORKING_OFFSETS.length + 1, `${swings} swings`);
   }
 });
+
+test("a mining run whose routes all answer at once takes turns", async () => {
+  using scene = mineScene({ blocks: [new Vec3(10, 64, 0)] });
+  const yields = countedTurnYield();
+  let routes = 0;
+  const result = await runMine(scene, {
+    turnYield: yields.options,
+    isSatisfied: () => routes === 40,
+    observedInventoryGain: () => routes,
+    route: async () => {
+      routes += 1;
+      return { status: "completed", elapsedMs: 0 };
+    },
+  });
+  assert.equal(result.status, "satisfied");
+  assert.equal(routes, 40);
+  assert.ok(yields.turns() >= 5, `${yields.turns()} turns for 40 iterations`);
+});
+
+for (const during of ["cancel", "quantity met"] as const) {
+  test(`a ${during} landing during a mining turn ends the run before the next route`, async () => {
+    using scene = mineScene({ blocks: [new Vec3(10, 64, 0)] });
+    const cancel = new AbortController();
+    let met = false;
+    let routes = 0;
+    const turn = async () => {
+      if (during === "cancel") cancel.abort(new Error("cancelled during the turn"));
+      else met = true;
+    };
+    const ended = runMine(scene, {
+      signal: cancel.signal,
+      isSatisfied: () => met,
+      turnYield: { budgetMs: 0, turn },
+      route: async () => {
+        routes += 1;
+        return { status: "completed", elapsedMs: 0 };
+      },
+    });
+    if (during === "cancel") await assert.rejects(ended, /cancelled during the turn/);
+    else assert.equal((await ended).status, "satisfied");
+    assert.equal(routes, 0);
+  });
+}

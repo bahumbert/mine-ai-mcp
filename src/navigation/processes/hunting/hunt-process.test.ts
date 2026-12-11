@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
+import { countedTurnYield } from "../../../test-support/counted-turn-yield.js";
 import { type FakeHarness, createFakeBot, createFakeClock, listenersAddedSince } from "../../../test-support/fake-bot/index.js";
 import { serverPacedWallMs } from "../../../world/world-age.js";
 import type { Goal } from "../../index.js";
@@ -840,5 +841,47 @@ for (const row of [
     targeting.scan();
     targeting.stop({ id: 7, position: { x: 5, y: 64, z: 0 }, distance: 5 }, "second approach failed");
     assert.equal(targeting.scan().length, row.remaining);
+  });
+}
+
+test("a hunt whose engagements all answer at once takes turns", async () => {
+  // Ids away from the bot's own entity id, which a scan leaves out.
+  const { bot } = fakeBot(Array.from({ length: 40 }, (_, index) => ({ id: 1_000 + index, at: new Vec3(2, 64, 0) })));
+  const yields = countedTurnYield();
+  let engagements = 0;
+  const result = await hunt(bot, request({
+    turnYield: yields.options,
+    engage: async () => {
+      engagements += 1;
+      return { kind: "defeated" };
+    },
+  }));
+  assert.equal(result.status, "no_targets");
+  assert.equal(engagements, 40);
+  assert.ok(yields.turns() >= 5, `${yields.turns()} turns for 40 iterations`);
+});
+
+for (const during of ["cancel", "quantity met"] as const) {
+  test(`a ${during} landing during a hunt's turn ends it before the next engagement`, async () => {
+    const { bot } = fakeBot([{ id: 1, at: new Vec3(2, 64, 0) }]);
+    const cancel = new AbortController();
+    let met = false;
+    let engagements = 0;
+    const turn = async () => {
+      if (during === "cancel") cancel.abort(new Error("cancelled during the turn"));
+      else met = true;
+    };
+    const ended = hunt(bot, request({
+      signal: cancel.signal,
+      isSatisfied: () => met,
+      turnYield: { budgetMs: 0, turn },
+      engage: async () => {
+        engagements += 1;
+        return { kind: "defeated" };
+      },
+    }));
+    if (during === "cancel") await assert.rejects(ended, /cancelled during the turn/);
+    else assert.equal((await ended).status, "satisfied");
+    assert.equal(engagements, 0);
   });
 }

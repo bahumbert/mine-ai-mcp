@@ -8,6 +8,7 @@ import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { mobSourcesOf } from "../../world/mob-drops.js";
 import { engagingCombat } from "../../test-support/combat.js";
+import { countedTurnYield } from "../../test-support/counted-turn-yield.js";
 import { type FakeClock, type FakeServerOptions, createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { exactBlockGoal } from "../../navigation/goals/index.js";
 import { createMovementPolicy } from "../../navigation/movements/policy.js";
@@ -843,3 +844,48 @@ for (const ticksPerSecond of [20, 10]) for (const carried of [0, 3]) {
     assert.deepEqual(goalMetSeen, [false, false, true]);
   });
 }
+
+/**
+ * A collection whose pursuit finds no target while the quarry stays loaded: each observation ends at once and the
+ * collection goes round on promises alone, until the 40th pursuit brings the drop.
+ */
+function quarryLoadedButNeverTargeted(turnYield: HuntMobDependencies["turnYield"], signal?: AbortSignal) {
+  const inventory = { count: 0 };
+  // `available` reads the registry's own entity type: the observation then ends at once.
+  const sheep = minecraftData("1.21.4").entitiesByName.sheep!.id;
+  const bot = huntBot([mob(7, sheep, "sheep", 2)], inventory);
+  const seen = { pursuits: 0 };
+  const result = huntMob(
+    bot,
+    { campSpawner: false, allowBelowMargin: false, allowWithoutShield: false, observeForMs: 60_000, mobName: "sheep", dropName: "white_wool", count: 1 },
+    { ...(signal && { signal }) },
+    {
+      ...dependencies(bot, inventory, []),
+      turnYield,
+      pursue: async () => {
+        seen.pursuits += 1;
+        if (seen.pursuits === 40) inventory.count = 1;
+        return { status: "no_targets", reason: null };
+      },
+    },
+  );
+  return { result, seen };
+}
+
+test("a collection whose pursuits and observations all answer at once takes turns", async () => {
+  const yields = countedTurnYield();
+  const { result, seen } = quarryLoadedButNeverTargeted(yields.options);
+  assert.equal((await result).status, "succeeded");
+  assert.equal(seen.pursuits, 40);
+  assert.ok(yields.turns() >= 5, `${yields.turns()} turns for 40 iterations`);
+});
+
+test("a cancel landing during a collection's turn ends it before the next pursuit", async () => {
+  const cancel = new AbortController();
+  const { result, seen } = quarryLoadedButNeverTargeted(
+    { budgetMs: 0, turn: async () => cancel.abort(new Error("cancelled during the turn")) }, cancel.signal);
+  const ended = await result;
+  assert.equal(ended.handoff?.kind, "interrupted");
+  assert.match("error" in ended ? ended.error : "", /cancelled during the turn/);
+  assert.equal(seen.pursuits, 0);
+});

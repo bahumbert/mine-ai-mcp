@@ -70,6 +70,8 @@ import {
 import { censusingPolicy, UnharvestableCensus } from "./unharvestable-census.js";
 import { inSection, markPhase } from "../../diagnostics/freeze-watch.js";
 import type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
+import { describeError } from "./describe-error.js";
+import { createTurnYield } from "../../utils/turn-yield.js";
 export type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
 
 /** The evidence fields the run counts as it goes: mutable here, copied into every outcome. */
@@ -145,16 +147,8 @@ const PIN_RELEASE_TICKS = 40;
 /** Releases one run will attempt before a ceiling that keeps coming back is reported instead. */
 const PIN_RELEASE_LIMIT = 3;
 
-/** Preserve both failures when a resource throws while unwinding another error. */
 const FAILED_EDGE_STEP: PolicyDecision = { kind: "prohibited", reason: "this move failed twice at this place a short while ago" };
 const ALLOWED_MOVEMENT: PolicyDecision = { kind: "allowed" };
-
-function describeError(cause: unknown): string {
-  if (cause instanceof SuppressedError) {
-    return `${describeError(cause.suppressed)}; cleanup failed: ${describeError(cause.error)}`;
-  }
-  return cause instanceof Error ? cause.message : String(cause);
-}
 
 export class NavigationRun {
   readonly context: RunContext;
@@ -448,7 +442,9 @@ export class NavigationRun {
   async #navigate(): Promise<NavigationOutcome> {
     let searchReason: SearchReason = "initial";
     if (this.request.escape) this.#relaxStyleRules();
-    for (;;) {
+    const turn = createTurnYield("navigation-run navigate");
+    for (let again = false; ; again = true) {
+      if (again) await turn(); // not before the first look: the run takes its position hold as it starts
       if (this.context.signal.aborted) return this.#stopped();
       // Observe: one fresh look at the world, and the goal frozen against it.
       const observation = this.context.bot.observe();

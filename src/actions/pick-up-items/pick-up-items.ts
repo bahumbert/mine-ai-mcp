@@ -17,6 +17,7 @@ import {
 import {createMovements, type NavigationRuntime, nearGoal} from '../../navigation/index.js';
 import {prepareBotForMovement} from '../../session/prepare-body.js';
 import type {ObserveRequest} from '../../session/request.js';
+import {createTurnYield, type TurnYieldOptions} from '../../utils/turn-yield.js';
 import type {DiscardedItems} from '../../world/discarded-items.js';
 import {droppedItemName, pickupObservedItem} from '../../world/item-pickup.js';
 import {CHUNK_WIDTH, chunkCoordinate} from '../../world/chunks.js';
@@ -292,9 +293,43 @@ function finishRecovery(
   if (state.recovery && !request.item) recordPileVisit(data, bot.username, state.recovery.observedAt, result);
   return result;
 }
+/** Walk to each observed drop in turn and settle its outcome; a full inventory settles all that are left. */
+async function pursueTargets(
+    bot: Bot, navigation: NavigationRuntime, state: State, before: Record<string, number>, turnYield?: TurnYieldOptions,
+    signal?: AbortSignal): Promise<void> {
+  // A drop already gone is settled without a wait: the loop takes its own turns.
+  const turn = createTurnYield('pick-up-items targets', turnYield);
+  while (state.next < state.targets.length) {
+    await turn();
+    signal?.throwIfAborted();
+    const target = state.targets[state.next]!;
+    if (target.outcome === 'collected') { state.next++; continue; }
+    state.currentTargetId = target.id;
+    state.currentTargetDistance = bot.entities[target.id]?.position.distanceTo(bot.entity.position) ?? null;
+    target.outcome =
+        bot.entities[target.id] ? await pursue(bot, navigation, target, state, signal) : 'gone_unconfirmed';
+    reconcileCollected(bot, before, state);
+    state.next++;
+    if (target.outcome === 'inventory_full') {
+      for (const rest of state.targets.slice(state.next)) rest.outcome = 'inventory_full';
+      state.next = state.targets.length;
+    }
+  }
+  state.currentTargetId = null;
+  state.currentTargetDistance = null;
+  reconcileCollected(bot, before, state);
+}
+interface Dependencies {
+  readonly bot: Bot;
+  readonly navigation: NavigationRuntime;
+  readonly data: SqlBotData;
+  readonly discarded: DiscardedItems;
+  /** The clock and turn of the pursuit's event-loop yield; tests drive them. */
+  readonly turnYield?: TurnYieldOptions;
+}
 function begin(
-    bot: Bot, navigation: NavigationRuntime, data: SqlBotData, discarded: DiscardedItems, request: PickUpItemsRequest,
-    lifetime: AbortSignal, observe: ObserveRequest = () => {}) {
+    {bot, navigation, data, discarded, turnYield}: Dependencies, request: PickUpItemsRequest, lifetime: AbortSignal,
+    observe: ObserveRequest = () => {}) {
   const before = inventoryCounts(bot);
   const state: State = {
     center: null,
@@ -349,24 +384,7 @@ function begin(
     observeLoaded();
     state.frozen = true;
     reconcileCollected(bot, before, state);
-    while (state.next < state.targets.length) {
-      context.signal?.throwIfAborted();
-      const target = state.targets[state.next]!;
-      if (target.outcome === 'collected') { state.next++; continue; }
-      state.currentTargetId = target.id;
-      state.currentTargetDistance = bot.entities[target.id]?.position.distanceTo(bot.entity.position) ?? null;
-      target.outcome =
-          bot.entities[target.id] ? await pursue(bot, navigation, target, state, context.signal) : 'gone_unconfirmed';
-      reconcileCollected(bot, before, state);
-      state.next++;
-      if (target.outcome === 'inventory_full') {
-        for (const rest of state.targets.slice(state.next)) rest.outcome = 'inventory_full';
-        state.next = state.targets.length;
-      }
-    }
-    state.currentTargetId = null;
-    state.currentTargetDistance = null;
-    reconcileCollected(bot, before, state);
+    await pursueTargets(bot, navigation, state, before, turnYield, context.signal);
     return finishRecovery(data, bot, request, before, state, recoveryReady);
   };
 }
@@ -380,7 +398,7 @@ export function formatPickUpItemsResult(result: PickUpItemsResult): string {
   ].join('\n');
 }
 export function createPickUpItemsAction(
-    bot: Bot, navigation: NavigationRuntime, data: SqlBotData, discarded: DiscardedItems) {
+    bot: Bot, navigation: NavigationRuntime, data: SqlBotData, discarded: DiscardedItems, turnYield?: TurnYieldOptions) {
   return defineAction({
     checkpointSchema: pickupCheckpointSchema,
     name: PICK_UP_ITEMS,
@@ -391,6 +409,7 @@ export function createPickUpItemsAction(
     execution: {kind: 'resumable_task', prepare: (signal) => prepareBotForMovement(bot, navigation, signal)},
     annotations: {title: PICK_UP_ITEMS, destructiveHint: false, openWorldHint: true},
     parse: parsePickUpItemsRequest,
-    begin: (request, lifetime, observe) => begin(bot, navigation, data, discarded, request, lifetime, observe)
+    begin: (request, lifetime, observe) =>
+        begin({bot, navigation, data, discarded, turnYield}, request, lifetime, observe)
   });
 }

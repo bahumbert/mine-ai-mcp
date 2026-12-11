@@ -26,6 +26,7 @@
  */
 import type { Bot } from "mineflayer";
 import { monotonicNow } from "../../../utils/monotonic-clock.js";
+import { createTurnYield, type TurnYieldOptions } from "../../../utils/turn-yield.js";
 import { nearEntityGoal, type BlockPosition, type MovementPolicy, type Navigate } from "../../index.js";
 import type { WaterPursuitAllowance } from "./water-pursuit.js";
 
@@ -132,6 +133,8 @@ export interface HuntRequest {
   /** Target sightings when selection changes, plus the refreshed final target when the hunt stops. */
   readonly onTargets?: (targets: readonly HuntTarget[]) => void | Promise<void>;
   readonly onTargetChanged?: (change: HuntTargetChange) => void;
+  /** The clock and turn of the pursuit's event-loop yield; tests drive them. */
+  readonly turnYield?: TurnYieldOptions;
 }
 
 export interface HuntResult {
@@ -421,7 +424,11 @@ function recordApproach(bot: Bot, request: HuntRequest, targeting: HuntTargeting
 /** Pursue eligible loaded quarry, preserving caller ownership across local approach stops. */
 export async function hunt(bot: Bot, request: HuntRequest): Promise<HuntResult> {
   const targeting = new HuntTargeting(bot, request);
-  while (!request.isSatisfied()) {
+  const turn = createTurnYield("hunt-process hunt", request.turnYield);
+  for (;;) {
+    await turn();
+    // Asked after the turn: a pickup handled during it can have met the quantity.
+    if (request.isSatisfied()) break;
     request.signal?.throwIfAborted();
     const targets = targeting.scan();
     await targeting.announce(targets);

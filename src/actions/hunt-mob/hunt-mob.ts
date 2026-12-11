@@ -13,13 +13,13 @@ import type { ObserveRequest } from "../../session/request.js";
 import {
   HOSTILE_CONTACT_RANGE,
   type CombatController,
-  type CombatOutcome,
   type CombatStyle,
   type CombatPursuitControl,
 } from "../../survival/index.js";
 import { Budgets } from "../../survival/state/budgets.js";
 import { DEFAULT_COMBAT_POLICY } from "../../survival/policy/combat/contract.js";
 import { monotonicNow, waitForSignal, type Position3 } from "../../utils/index.js";
+import { createTurnYield, type TurnYieldOptions } from "../../utils/turn-yield.js";
 import { createDiscardedItems, type DiscardedItems } from "../../world/discarded-items.js";
 import { hasInventorySpaceFor } from "../../world/inventory-capacity.js";
 import { hasItemFamily } from "../../world/item-families.js";
@@ -36,6 +36,8 @@ import { defineAction, type ActionContext } from "../action.js";
 import { huntAdmissionChecks, type HuntAdmissionDependencies, type HuntRefusal } from "./margin-gate.js";
 import { fightStop, pursuitStop } from "./hunt-stops.js";
 import { withHuntTerrain } from "./hunt-terrain.js";
+import { engageTarget, positionOf, type TargetEngagement } from "./engage-target.js";
+export { engageTarget, type TargetEngagement };
 import type { HostileContext } from "../../survival/control/combat/context.js";
 import {
   huntMobAnnotations,
@@ -78,12 +80,6 @@ const HUNT_SWEEP_RADIUS = 4;
 /** How many items besides the requested drop one kill is worth walking for. */
 const HUNT_SWEEP_LIMIT = 4;
 
-export interface TargetEngagement {
-  readonly outcome: CombatOutcome;
-  /** Where the target was when the server announced its death; null unless the outcome is `died`. */
-  readonly deathPosition: Position3 | null;
-}
-
 export interface HuntDrop {
   readonly name: string;
   readonly id: number;
@@ -114,6 +110,8 @@ export interface HuntMobDependencies extends HuntAdmissionDependencies {
   readonly gatherLoadedDrops: (drop: HuntDrop, context: ActionContext) => Promise<number>;
   /** Whether the combat policy permits raising a shield at all, which carrying one does not settle. */
   readonly shieldPermitted: () => boolean;
+  /** The clock and turn of the collection's event-loop yield; tests drive them. */
+  readonly turnYield?: TurnYieldOptions;
 }
 
 export function huntMobDependencies(
@@ -173,34 +171,6 @@ export function huntMobDependencies(
       sweepDropsAfterDeath(bot, navigation, combat, observation, context, discarded),
     gatherLoadedDrops: (drop, context) => gatherLoadedDrops(bot, navigation, combat, drop, context, discarded),
   };
-}
-
-function positionOf(entity: Entity): Position3 {
-  return { x: entity.position.x, y: entity.position.y, z: entity.position.z };
-}
-
-/** Combat owns the fight and safe release; collection also records the death position for pickup. */
-export async function engageTarget(
-  bot: Bot,
-  combat: CombatController,
-  target: Entity,
-  context: ActionContext,
-  satisfied?: () => boolean,
-  pursuit?: CombatPursuitControl,
-): Promise<TargetEngagement> {
-  let deathPosition: Position3 | null = null;
-  const onDeath = (entity: Entity) => {
-    if (entity.id === target.id) deathPosition = positionOf(entity);
-  };
-  bot.on("entityDead", onDeath);
-  try {
-    const signal = context.signal ?? new AbortController().signal;
-    const targetId = target.id;
-    const outcome = await combat.engage(targetId, signal, "pursue", satisfied || pursuit ? { satisfied, pursuit } : undefined);
-    return { outcome, deathPosition: outcome.kind === "died" ? (deathPosition ?? positionOf(target)) : null };
-  } finally {
-    bot.removeListener("entityDead", onDeath);
-  }
 }
 
 export type HuntDropCollection =
@@ -657,8 +627,12 @@ class HuntCollection {
 
   /** Resume collecting or the retained terminal handoff, never a finished pursuit. */
   async run(context: ActionContext): Promise<HuntMobResult> {
+    const turn = createTurnYield("hunt-mob collection", this.dependencies.turnYield);
     try {
       while (this.phase.kind !== "finishing") {
+        await turn();
+        // Before the phase and the camp move on: a cancel can land during the turn.
+        context.signal?.throwIfAborted();
         this.phase = { kind: "collecting" };
         if (this.available()) this.camp?.hunting();
         const result = await this.collect(context);

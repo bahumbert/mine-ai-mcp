@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { type PlayerDeathContext, readDeathStatus, recordEvent, recordLastDeath } from "../../bot-data/index.js";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { countedTurnYield } from "../../test-support/counted-turn-yield.js";
+import type { TurnYieldOptions } from "../../utils/turn-yield.js";
 import { Vec3 } from "vec3";
 import { temporaryBotData } from "../../test-support/bot-data.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
@@ -447,4 +449,39 @@ test("a filtered recovery marks no visit, so the other stacks of the pile are st
   assert.match("error" in rest ? rest.error : "", /^\[DEATH_ITEMS_NOT_SEEN\]/u);
   assert.deepEqual(pileVisits(scene), [{ deathObservedAt: new Date(640_000).toISOString(), outcome: "empty" }]);
   await assertNothingLeft(scene);
+});
+
+/** Forty observed drops that are all gone by the first walk's end: every later one is settled without any wait. */
+function dropsGoneAtTheFirstWalk(t: test.TestContext, turnYield: TurnYieldOptions) {
+  const { bot, clock, entities } = createFakeBot({ clock: createFakeClock({ mode: "mocked" }) });
+  const drops = Array.from({ length: 40 }, () =>
+    entities.spawn({ name: "item", position: new Vec3(3, 64, 0), item: { name: "gold_ingot", count: 1 }, pickupDelayTicks: 0 }));
+  const action = createPickUpItemsAction(bot, { navigate: async () => {
+    for (const drop of drops) entities.remove(drop.id);
+    return { status: "stopped", reason: "item removed", elapsedMs: 0 };
+  } } as never, temporaryBotData({ closeAfter: t }), createDiscardedItems(), turnYield);
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  return { clock, action, lifetime };
+}
+
+test("pickup of many drops already gone takes turns", async (t) => {
+  const yields = countedTurnYield();
+  const { clock, action, lifetime } = dropsGoneAtTheFirstWalk(t, yields.options);
+  using _timers = clock.install();
+  const result = await clock.settle(action.begin({ radius: 8, recoverDeathItems: false }, lifetime.signal, () => {})({}), 6_000);
+  assert.deepEqual(result.pickup.sightings.map((sighting) => sighting.outcome), Array(40).fill("gone_unconfirmed"));
+  assert.ok(yields.turns() >= 5, `${yields.turns()} turns for 40 iterations`);
+});
+
+test("a cancel landing during a pickup turn ends it before the next drop", async (t) => {
+  const cancel = new AbortController();
+  const { clock, action, lifetime } = dropsGoneAtTheFirstWalk(t,
+    { budgetMs: 0, turn: async () => cancel.abort(new Error("cancelled during the turn")) });
+  using _timers = clock.install();
+  let read: (() => { checkpoint: unknown }) | undefined;
+  const run = action.begin({ radius: 8, recoverDeathItems: false }, lifetime.signal, (observed) => { read = observed; });
+  await assert.rejects(clock.settle(run({ signal: cancel.signal }), 6_000), /cancelled during the turn/);
+  const { currentTargetId } = read!().checkpoint as { currentTargetId: number | null };
+  assert.equal(currentTargetId, null, "no drop was selected after the cancel");
 });
