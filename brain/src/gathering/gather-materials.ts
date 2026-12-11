@@ -48,6 +48,8 @@ export type GatherResult =
   | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string; readonly sealedBlock?: string; /** The collect's receipt says it was refused for want of a carried tool (`sealed.toolRefused`): make the tool, never walk farther. */ readonly toolRefused?: true }
   | { readonly status: "stopped" };
 
+export type FailedGather = Extract<GatherResult, { readonly status: "failed" }>;
+
 /** Told the inventory just before and just after one craft or smelt. */
 export type Spent = (before: Stacks, after: Stacks) => void;
 
@@ -213,7 +215,7 @@ async function gatherRounds(
   const state: RoundState = { wanted: [...bill], usedOwn: [], actions: [] };
   for (let round = 0, finishing = 0; finishing < MAX_ROUNDS;) {
     if (context.signal.aborted) return { status: "stopped" };
-    const inventory = (await context.runtime.status()).inventory;
+    const { inventory, foods } = await context.runtime.status();
     const missing = shortfall(state.wanted, inventory);
     const mark = roundMark(inventory, state.wanted, knowledge);
     // Completing carried-stock replacements has its own bound; it never grants another material round (D5, 2026-12-05).
@@ -231,7 +233,8 @@ async function gatherRounds(
       if (refused !== null) return refused;
       continue;
     }
-    const plan = await planRound(context.runtime, missing.map((entry) => entry === filling ? { item: "bucket", count: entry.count } : entry), inventory, knowledge);
+    const facts = { asked: new Set(state.wanted.map(({ item }) => item)), foods: new Set(foods.map(({ name }) => name)) };
+    const plan = await planRound(context.runtime, missing.map((entry) => entry === filling ? { item: "bucket", count: entry.count } : entry), inventory, knowledge, facts);
     if (typeof plan === "string") return failedWithProgress(context, state, bill, planningFailure(plan, state), knowledge);
     if (missing.length === 0 && plan.replacement?.tool == null) return finished(state, state.actions.length === 0 ? "had everything" : state.actions.join(", "));
 
@@ -248,7 +251,11 @@ async function gatherRounds(
       if (roundMark((await context.runtime.status()).inventory, state.wanted, knowledge) !== mark) continue;
       return stalled(context, state, bill, plan, inventory, missing, knowledge);
     }
-    if (typeof stepped === "string") return failedWithProgress(context, state, bill, { status: "failed", detail: stepped }, knowledge);
+    // Nothing can act, an input's source having refused earlier: that refusal is why, also for a craft waiting on it.
+    if (typeof stepped === "string") {
+      return plan.refused === undefined ? failedWithProgress(context, state, bill, { status: "failed", detail: stepped }, knowledge)
+        : failedAtRefusal(context, state, bill, plan.refused, knowledge);
+    }
     if (stepped.status === "stopped") return stepped;
     const next = await afterFailedRound({ context, step: stepped, plan, state, bill, keep, missing, knowledge, lossesBefore, replacementStep: work.replacement });
     if (next === "continue") {
@@ -279,16 +286,16 @@ interface RoundState {
   readonly usedOwn: ItemCount[];
   actions: string[];
   /** Last exhausted source, retained when the next planner cannot find a usable recipe. */
-  sourceFailure?: Extract<GatherResult, { readonly status: "failed" }>;
+  sourceFailure?: FailedGather;
   /** Why the world last refused a round the gathering went on from; a round that succeeds clears it. */
-  lastRefusal?: Extract<GatherResult, { readonly status: "failed" }>;
+  lastRefusal?: FailedGather;
 }
 
 /** A fight or a broken tool tier is survival as usual: at the generic setback, not why a source is refused. */
 const SURVIVAL_SETBACKS: readonly string[] = ["HOSTILE_CONTACT", "TOOL_TIER_LOST"];
 
 /** Notes a failed round the gathering goes on from; its refusal heads a later failure, a hostile contact's never does. */
-function setback(state: RoundState, step: Extract<GatherResult, { readonly status: "failed" }>, push = true, refused = errorCode(step.detail) !== "HOSTILE_CONTACT"): void {
+function setback(state: RoundState, step: FailedGather, push = true, refused = errorCode(step.detail) !== "HOSTILE_CONTACT"): void {
   if (push) state.actions.push(`setback (${step.detail})`);
   if (refused) state.lastRefusal = step;
 }
@@ -312,9 +319,13 @@ async function stalled(context: GatherContext, state: RoundState, bill: readonly
   if (missing.length === 0) return { status: "failed", detail: `could not finish replacing lost tools: ${reason}` };
   const refusal = state.lastRefusal;
   if (refusal === undefined) return failedWithProgress(context, state, bill, { status: "failed", detail: `cannot go on gathering ${describeMaterials(missing)}: ${reason}` }, knowledge);
-  // It heads the text: not listed again among the setbacks before it.
+  return failedAtRefusal(context, state, bill, refusal, knowledge, `${refusal.detail}; then no round could act: ${reason}`);
+}
+
+/** Ends a gathering at a refusal it went on from: it heads the text, so it is not listed again among the setbacks. */
+async function failedAtRefusal(context: GatherContext, state: RoundState, bill: readonly ItemCount[], refusal: FailedGather, knowledge: Knowledge, detail = refusal.detail): Promise<GatherResult> {
   state.actions = state.actions.filter((action) => action !== `setback (${refusal.detail})`);
-  return failedWithProgress(context, state, bill, { ...refusal, detail: `${refusal.detail}; then no round could act: ${reason}` }, knowledge);
+  return failedWithProgress(context, state, bill, { ...refusal, detail }, knowledge);
 }
 
 /** What the round tried and could not do, in the order {@link roundStep} tries it, from the runtime's planner. */
@@ -349,7 +360,7 @@ function smeltGap(job: SmeltJob, inventory: Stacks): string {
 }
 
 /** Planning failure keeps the last source's explanation and requested-item context. */
-function planningFailure(detail: string, state: RoundState): Extract<GatherResult, { readonly status: "failed" }> {
+function planningFailure(detail: string, state: RoundState): FailedGather {
   const source = state.sourceFailure;
   return { status: "failed", detail: source === undefined ? detail : `${detail}; ${source.detail}`, ...(source?.unavailable !== undefined && { unavailable: source.unavailable }) };
 }
@@ -441,16 +452,40 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
   if (step.status !== "failed") return null;
   // A setback that still got something (a pickaxe that broke after 15 of 16 stones) or a fight that interrupted
   // the work is survival as usual: the next round sees what is missing now, a new pickaxe included. Failing
-  // without progress for any other reason ends the gathering.
-  const after = shortfall(state.wanted, (await context.runtime.status()).inventory);
+  // without progress for any other reason ends the gathering, unless a carried furnace input is left to smelt.
+  const now = (await context.runtime.status()).inventory;
+  const after = shortfall(state.wanted, now);
   // A tool that broke on the way (live 2026-10-04: Tom underground, his pickaxe gone) is a setback too: the next
   // round goes on without it, or makes another.
   const survival = SURVIVAL_SETBACKS.includes(errorCode(step.detail) ?? "");
   if (units(after) >= units(missing) && !survival) {
-    return failedWithProgress(context, state, bill, step, knowledge);
+    return keepInputRefusal(outcome, now) ? "continue" : failedWithProgress(context, state, bill, step, knowledge);
   }
   setback(state, step, true, !survival);
   return "continue";
+}
+
+/**
+ * A planned furnace input's source refused while some of that input is carried: the refusal is kept for the gathering
+ * and the round is a setback, so the next rounds smelt what is carried (live 2026-12-09: 4 raw beef, no cow for a
+ * fifth, none cooked). Never for an input the gathering itself asks for, nor twice for one input.
+ */
+export function keepInputRefusal({ step, plan, state, knowledge }: RoundOutcome, inventory: Stacks): boolean {
+  if (step.status !== "failed") return false;
+  const job = plan.smelt.find(({ input }) => refusedSourceOf(input, step, plan, knowledge) && carried(inventory, input) > 0
+    && !knowledge.inputRefused.has(input) && !state.wanted.some(({ item }) => item === input));
+  if (job === undefined) return false;
+  knowledge.inputRefused.set(job.input, step);
+  setback(state, step);
+  return true;
+}
+
+/** Whether `step` is the refusal of `input`'s own source: its hunt's, or its block proved exhausted. */
+function refusedSourceOf(input: string, step: FailedGather, plan: Round, knowledge: Knowledge): boolean {
+  const hunted = knowledge.huntFailed.get(input);
+  if (hunted?.status === "failed" && hunted.detail === step.detail) return true;
+  return step.sourceExhausted !== undefined && step.sourceExhausted === step.unavailable
+    && [...plan.collect.values()].some(({ block, drop }) => block === step.unavailable && (drop ?? block) === input);
 }
 
 /** Only complete current-search evidence and this round's recipe provenance may grow avoidance. */

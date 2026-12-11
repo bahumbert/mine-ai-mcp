@@ -1,7 +1,7 @@
 // How an item is obtained, from the runtime's game data: crafted, smelted, grown, broken from a block or hunted.
 import type { BotRuntime, MobSource, SmeltingRecipe } from "../runtime-client.ts";
 import { carried } from "./stacks.ts";
-import type { GatherResult } from "./gather-materials.ts";
+import type { FailedGather, GatherResult } from "./gather-materials.ts";
 import { describeSources } from "./hunt-drops.ts";
 
 /** A drop this unlikely per break (apple from leaves, 0.5%) is rare: a fetch of it is bounded, and says the drop is rare. */
@@ -41,6 +41,8 @@ export interface Knowledge {
   readonly mob: Map<string, MobSource | null>;
   /** Source failures are returned again instead of submitting another hunt during this gathering. */
   readonly huntFailed: Map<string, GatherResult>;
+  /** Furnace inputs whose source refused while some was carried: the rest of the gathering smelts only what is carried. */
+  readonly inputRefused: Map<string, FailedGather>;
   /** Items that only come from crops someone grows (wheat): a farm, not gathering, gets them. */
   readonly cropOnly: Set<string>;
   /** Nearby woods, open logs first then other hits, nearest within each group; looked up once for any-wood recipes. */
@@ -78,7 +80,7 @@ export async function dropSourcesNote(runtime: BotRuntime, item: string): Promis
 
 /** `lost`: the tool classes broken earlier in the objective, shared with the next gathering of it. */
 export function newKnowledge(lost: Set<string> = new Set()): Knowledge {
-  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), sealedBy: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), cropOnly: new Set(), woods: null, rare: new Map() };
+  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), sealedBy: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), inputRefused: new Map(), cropOnly: new Set(), woods: null, rare: new Map() };
 }
 
 /** How a player gets an item, as `get_items` would: crafted, smelted, grown on a farm, broken from `block`, or hunted. */

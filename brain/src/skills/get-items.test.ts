@@ -13,7 +13,9 @@ import { acrossWaterWords } from "../gathering/fetch-farther.ts";
 import type { MobSource } from "../runtime-client.ts";
 import { act } from "../gathering/gather-action.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
-import { gatherMaterials, type GatherContext } from "../gathering/gather-materials.ts";
+import { gatherMaterials, keepInputRefusal, type GatherContext } from "../gathering/gather-materials.ts";
+import { planRound } from "../gathering/plan-round.ts";
+import { carried } from "../gathering/stacks.ts";
 import { smeltAtHome, craftAtHome } from "../gathering/stations.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
 import { caveFetchRuntime, contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools, GLASS_RECIPES } from "./skill-fixtures.test.ts";
@@ -663,6 +665,237 @@ test("a cooked food with no pickaxe: the pickaxe is crafted before the temporary
   assert.deepEqual(runtime.submitted.map(describeCall), ["craft wooden_pickaxe at table", "smelt_item"]);
   assert.deepEqual(smeltCalls(runtime), [{ item_name: "beef", count: 1, fuel_item_name: "coal", temporary_workstation: true }]);
   assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "cooked_beef")?.count, 1);
+});
+
+const COW = [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }];
+const NO_COW = "[HUNT_TARGET_NOT_LOADED] No loaded cow remained after observing beef 0/1.";
+const FOOD_HOME = { x: 0, y: 64, z: 0 };
+
+/**
+ * Raw beef carried with fuel and a furnace, and a cow to hunt for any beef the bill still needs. `foods` stays empty on
+ * purpose (the game would list the beef): it keeps carried-food-first off, to test a refused source on its own.
+ */
+function carriedBeefContext(beef: number): GatherContext & { runtime: FakeRuntime } {
+  const context = foodSmeltContext();
+  context.runtime.snapshot = { ...context.runtime.snapshot, inventory: [{ name: "beef", count: beef }, { name: "coal", count: 2 }, { name: "furnace", count: 1 }] };
+  context.runtime.mobDrops = { beef: COW };
+  return context;
+}
+
+function fetchFood(context: GatherContext, ...bill: [string, number][]) {
+  return gatherMaterials(context, bill.map(([item, count]) => ({ item, count })), "food", FOOD_HOME);
+}
+
+function hunted(runtime: FakeRuntime) {
+  return runtime.submitted.filter((call) => call.tool === "collect_mob_drop").map((call) => call.input.drop_name);
+}
+
+/** Check C's shape (2026-12-09): 4 raw beef carried for 5 cooked and no cow for the fifth. */
+async function refusedBeefFetch() {
+  const context = carriedBeefContext(4);
+  context.runtime.failNext.collect_mob_drop = { error: NO_COW };
+  return { context, result: await fetchFood(context, ["cooked_beef", 5]) };
+}
+
+/** Fuel, a furnace and `inventory` carried, and no source block anywhere she knows of. */
+function exhaustedSourceRuntime(...inventory: { name: string; count: number }[]): FakeRuntime {
+  const runtime = smeltRuntime([{ name: "coal", count: 2 }, { name: "furnace", count: 1 }, ...inventory]);
+  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] none usable";
+  runtime.alsoSeen = {};
+  return runtime;
+}
+
+test("a refused hunt for the rest of the beef smelts the carried beef, then ends with the refusal", async () => {
+  const { context: { runtime }, result } = await refusedBeefFetch();
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect_mob_drop", "smelt_item"]);
+  assert.deepEqual(smeltCalls(runtime).map(({ count }) => count), [4]);
+  assert.equal(carried(runtime.snapshot.inventory, "cooked_beef"), 4);
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.match(detail, /smelted 4 cooked_beef from beef/u);
+  assert.match(detail, /still missing 1 cooked_beef: \[HUNT_TARGET_NOT_LOADED\]/u);
+  assert.equal(detail.match(/HUNT_TARGET_NOT_LOADED/gu)?.length, 1, detail);
+});
+
+for (const { why, held, bill, made, missing } of [
+  { why: "sand", held: [{ name: "sand", count: 2 }], bill: ["glass", 3], made: "glass", missing: /still missing 1 glass: .*no sand within/u },
+  { why: "sand the panes wait for", held: [{ name: "sand", count: 2 }, { name: "crafting_table", count: 1 }], bill: ["glass_pane", 16], made: "glass", missing: /still missing 16 glass_pane: .*no sand within/u },
+  { why: "iron ore, which drops another item", held: [{ name: "raw_iron", count: 2 }, { name: "stone_pickaxe", count: 1 }], bill: ["iron_ingot", 3], made: "iron_ingot", missing: /still missing 1 iron_ingot: .*no iron_ore within/u },
+] satisfies { why: string; held: { name: string; count: number }[]; bill: [string, number]; made: string; missing: RegExp }[]) {
+  test(`an exhausted source smelts the carried part, then ends with it: ${why}`, async () => {
+    const runtime = exhaustedSourceRuntime(...held);
+    const result = await fetchFood({ ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) }, bill);
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.deepEqual(smeltCalls(runtime).map(({ count }) => count), [2]);
+    assert.equal(carried(runtime.snapshot.inventory, made), 2);
+    assert.match(result.status === "failed" ? result.detail : "", missing);
+  });
+}
+
+test("the fetch after a refused hunt tries the cow again and finishes the bill", async () => {
+  const { context } = await refusedBeefFetch();
+  const { runtime } = context;
+  runtime.submitted.length = 0;
+  const result = await fetchFood(context, ["cooked_beef", 5]);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect_mob_drop", "smelt_item"]);
+  assert.deepEqual(runtime.submitted.map(({ input }) => input.count), [1, 1]);
+  assert.equal(carried(runtime.snapshot.inventory, "cooked_beef"), 5);
+});
+
+for (const porkchop of [3, 0]) {
+  test(`a refused cow hunt leaves the porkchop job running, ${porkchop > 0 ? "its input carried" : "its pig still to hunt"}`, async () => {
+    const context = carriedBeefContext(4);
+    const { runtime } = context;
+    runtime.smelting = { ...runtime.smelting, cooked_porkchop: ["porkchop"] };
+    if (porkchop > 0) runtime.addItem("porkchop", porkchop);
+    runtime.mobDrops = { beef: COW, porkchop: [{ mob: "pig", chance: 1, hostile: false, loaded: 1 }] };
+    runtime.failNext.collect_mob_drop = { error: NO_COW };
+    const result = await fetchFood(context, ["cooked_beef", 5], ["cooked_porkchop", 3]);
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.match(result.status === "failed" ? result.detail : "", /still missing 1 cooked_beef: \[HUNT_TARGET_NOT_LOADED\]/u);
+    assert.deepEqual(hunted(runtime), porkchop > 0 ? ["beef"] : ["beef", "porkchop"]);
+    assert.deepEqual(smeltCalls(runtime).map(({ item_name, count }) => `${String(item_name)}:${String(count)}`).sort(), ["beef:4", "porkchop:3"]);
+    assert.equal(carried(runtime.snapshot.inventory, "cooked_beef"), 4);
+    assert.equal(carried(runtime.snapshot.inventory, "cooked_porkchop"), 3);
+  });
+}
+
+const refuseCow = (runtime: FakeRuntime) => { runtime.failNext.collect_mob_drop = { error: NO_COW }; };
+
+for (const { why, arrange, bill, code, calls } of [
+  { why: "the bill asks for more raw beef too", arrange: refuseCow, bill: [["beef", 6], ["cooked_beef", 2]], code: "HUNT_TARGET_NOT_LOADED", calls: ["collect_mob_drop"] },
+  { why: "the bill asks for the raw beef it carries", arrange: refuseCow, bill: [["beef", 4], ["cooked_beef", 5]], code: "HUNT_TARGET_NOT_LOADED", calls: ["collect_mob_drop"] },
+  { why: "the fight with the cow failed", arrange: (runtime) => { runtime.failNext.collect_mob_drop = { error: "[HUNT_ATTACK_FAILED] Combat with the selected cow failed: the swing never landed" }; },
+    bill: [["cooked_beef", 5]], code: "HUNT_ATTACK_FAILED", calls: ["collect_mob_drop"] },
+  { why: "the log collect for fuel stalled before the hunt", arrange: (runtime) => {
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "beef", count: 4 }] };
+    runtime.failNext.collect_block = { error: "[COLLECTION_STALLED] stopped" };
+  }, bill: [["cooked_beef", 5]], code: "COLLECTION_STALLED", calls: ["collect_block"] },
+  { why: "sand for the bill's glass is exhausted", arrange: (runtime) => {
+    runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] none usable";
+    runtime.alsoSeen = {};
+  }, bill: [["cooked_beef", 5], ["glass", 1]], code: "NO_TARGET_IN_RANGE", calls: ["collect_block"] },
+] satisfies { why: string; arrange: (runtime: FakeRuntime) => void; bill: [string, number][]; code: string; calls: string[] }[]) {
+  test(`a refusal that is not the carried beef's ends at once and smelts nothing: ${why}`, async () => {
+    const context = carriedBeefContext(4);
+    const { runtime } = context;
+    arrange(runtime);
+    const result = await fetchFood(context, ...bill);
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.deepEqual(runtime.submitted.map(({ tool }) => tool), calls);
+    const detail = result.status === "failed" ? result.detail : "";
+    assert.equal(detail.split(code).length, 2, detail);
+    assert.equal(carried(runtime.snapshot.inventory, "beef"), 4);
+  });
+}
+
+test("a hostile contact on the cow hunt keeps no refusal: the cow is hunted again and all five smelted at once", async () => {
+  const context = carriedBeefContext(4);
+  const { runtime } = context;
+  runtime.failNext.collect_mob_drop = { error: "[HOSTILE_CONTACT] fight response for zombie" };
+  const result = await fetchFood(context, ["cooked_beef", 5]);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect_mob_drop", "collect_mob_drop", "smelt_item"]);
+  assert.deepEqual(smeltCalls(runtime).map(({ count }) => count), [5]);
+  assert.equal(carried(runtime.snapshot.inventory, "cooked_beef"), 5);
+});
+
+test("a stalled fuel collect after the cow refusal is not taken for it", async () => {
+  const context = carriedBeefContext(4);
+  const { runtime } = context;
+  runtime.mobDrops = { beef: COW, leather: COW };
+  runtime.succeedEffects.collect_mob_drop = () => {
+    runtime.addItem("coal", -2);
+    runtime.failNext.collect_mob_drop = { error: NO_COW };
+    runtime.failNext.collect_block = { error: "[COLLECTION_STALLED] stopped" };
+  };
+  const result = await fetchFood(context, ["cooked_beef", 5], ["leather", 1]);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(result.status === "failed" ? result.detail : "", /COLLECTION_STALLED/u);
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_mob_drop", "collect_mob_drop", "collect_block"]);
+});
+
+test("beef all eaten on the way to the furnace after the refusal: the fetch ends with the refusal", async () => {
+  const context = carriedBeefContext(4);
+  const { runtime } = context;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 30, y: 64, z: 0 } };
+  runtime.failNext.collect_mob_drop = { error: NO_COW };
+  runtime.succeedEffects.navigate = () => { runtime.addItem("beef", -4); };
+  const result = await fetchFood(context, ["cooked_beef", 5]);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(result.status === "failed" ? result.detail : "", /^\[HUNT_TARGET_NOT_LOADED\]/u);
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect_mob_drop", "navigate"]);
+});
+
+/** `view_status`'s food list for 4 raw beef carried; the fake's list is static, so only a test that needs it sets it. */
+const FOODS_BEEF = [{ name: "beef", count: 4, points: 3, saturation: 1.8, cooksInto: { name: "cooked_beef", points: 8 } }];
+
+/** {@link carriedBeefContext}, with the beef listed as carried food. */
+function carriedRawFoodContext(beef: number) {
+  const context = carriedBeefContext(beef);
+  context.runtime.snapshot = { ...context.runtime.snapshot, foods: FOODS_BEEF };
+  return context;
+}
+
+const counted = (runtime: FakeRuntime) => runtime.submitted.map(({ tool, input }) => `${tool} ${String(input.count)}`);
+
+test("fuel still to craft and no cow: the carried beef is cooked before the hunt is tried", async () => {
+  const context = carriedRawFoodContext(4);
+  const { runtime } = context;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "beef", count: 4 }, { name: "oak_log", count: 1 }, { name: "furnace", count: 1 }] };
+  runtime.failNext.collect_mob_drop = { error: NO_COW };
+  const result = await fetchFood(context, ["cooked_beef", 5]);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(result.status === "failed" ? result.detail : "", /still missing 1 cooked_beef: \[HUNT_TARGET_NOT_LOADED\]/u);
+  assert.deepEqual(smeltCalls(runtime).map(({ count }) => count), [4]);
+  const tools = runtime.submitted.map(({ tool }) => tool);
+  assert.ok(tools.indexOf("smelt_item") < tools.indexOf("collect_mob_drop"), tools.join(", "));
+});
+
+for (const { why, beef, bill, calls } of [
+  { why: "fewer are carried than asked: smelted before the hunt", beef: 4, bill: [["cooked_beef", 5]], calls: ["smelt_item 4", "collect_mob_drop 1", "smelt_item 1"] },
+  { why: "the bill asks for the raw beef too: hunted first, one smelt", beef: 2, bill: [["beef", 2], ["cooked_beef", 3]], calls: ["collect_mob_drop 1", "smelt_item 3", "collect_mob_drop 2"] },
+  { why: "more than enough is carried: only what is asked is smelted, no hunt", beef: 8, bill: [["cooked_beef", 5]], calls: ["smelt_item 5"] },
+  { why: "none is carried: hunted first, one smelt", beef: 0, bill: [["cooked_beef", 5]], calls: ["collect_mob_drop 5", "smelt_item 5"] },
+] satisfies { why: string; beef: number; bill: [string, number][]; calls: string[] }[]) {
+  test(`raw food and ${why}`, async () => {
+    const context = carriedRawFoodContext(beef);
+    const result = await fetchFood(context, ...bill);
+    assert.equal(result.status, "done", JSON.stringify(result));
+    assert.deepEqual(counted(context.runtime), calls);
+  });
+}
+
+test("a cow hunt refused part way: the beef it brought is cooked, then the fetch ends with the refusal", async () => {
+  const context = carriedRawFoodContext(0);
+  const { runtime } = context;
+  runtime.failNext.collect_mob_drop = { error: NO_COW, effect: () => { runtime.addItem("beef", 3); } };
+  const result = await fetchFood(context, ["cooked_beef", 5]);
+  assert.deepEqual(counted(runtime), ["collect_mob_drop 5", "smelt_item 3"]);
+  assert.match(result.status === "failed" ? result.detail : "", /still missing 2 cooked_beef: \[HUNT_TARGET_NOT_LOADED\]/u);
+});
+
+test("an input that is no food is fetched in full before one smelt", async () => {
+  const runtime = smeltRuntime([{ name: "sand", count: 2 }, { name: "coal", count: 2 }, { name: "furnace", count: 1 }]);
+  runtime.world.set("2,64,0", "sand");
+  const result = await fetchFood({ ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) }, ["glass", 3]);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(counted(runtime), ["collect_block 1", "smelt_item 3"]);
+});
+
+test("a kept input refused a second time is not kept again", async () => {
+  const runtime = exhaustedSourceRuntime({ name: "sand", count: 2 });
+  const knowledge = newKnowledge();
+  const wanted = [{ item: "glass", count: 3 }];
+  const { inventory } = await runtime.status();
+  const plan = await planRound(runtime, wanted, inventory, knowledge);
+  assert.ok(typeof plan !== "string");
+  const step = { status: "failed", detail: "[NO_TARGET_IN_RANGE] none usable", unavailable: "sand", sourceExhausted: "sand" } as const;
+  const context = { ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) };
+  const outcome = { context, step, plan, state: { wanted, usedOwn: [], actions: [] }, bill: wanted, keep: [], missing: wanted, knowledge, lossesBefore: 0, replacementStep: undefined };
+  assert.equal(keepInputRefusal(outcome, inventory), true);
+  assert.equal(keepInputRefusal(outcome, inventory), false);
 });
 
 /** A gather that ends on ground thirty blocks from the step's start, as a successful collect can. */

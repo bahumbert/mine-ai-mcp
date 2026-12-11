@@ -4,6 +4,7 @@ import { toolToMake } from "../building/tool-loss.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { stackSizeOf } from "../newest-registry.ts";
 import type { BotRuntime, CraftingNeeds, ItemCount, SmeltingRecipe } from "../runtime-client.ts";
+import type { FailedGather } from "./gather-materials.ts";
 import { gatherFrom, howToGet, isOre, nearbyWoods, notDropped, unknownItem, type Knowledge } from "./how-to-get.ts";
 import { carried, type Stacks } from "./stacks.ts";
 import { placedStation, stationRange, STATION_RANGE_NONE_CARRIED } from "./stations.ts";
@@ -57,6 +58,16 @@ export interface Round {
   readonly replacement: { readonly kind: string; readonly tool: string | null; readonly need: readonly ItemCount[]; readonly required: boolean; readonly candidate: string | null } | null;
   readonly craft: readonly ItemCount[];
   readonly smelt: readonly SmeltJob[];
+  /** The source refusal of a smelted item that got no furnace job, none of its input being carried; absent: none. */
+  readonly refused?: FailedGather | undefined;
+}
+
+/** What the gathering, not the inventory, says about a round. */
+export interface RoundFacts {
+  /** Every item the gathering still has to reach, carried or not. */
+  readonly asked: ReadonlySet<string>;
+  /** The carried items that can be eaten, as `view_status` lists them. */
+  readonly foods: ReadonlySet<string>;
 }
 
 export const TABLE = { item: "crafting_table", count: 1 } as const;
@@ -113,7 +124,7 @@ export async function readyCrafts(runtime: BotRuntime, items: readonly ItemCount
 }
 
 /** What the next rounds need, or why it cannot be done. */
-export async function planRound(runtime: BotRuntime, missing: readonly ItemCount[], inventory: Stacks, knowledge: Knowledge): Promise<Round | string> {
+export async function planRound(runtime: BotRuntime, missing: readonly ItemCount[], inventory: Stacks, knowledge: Knowledge, facts: RoundFacts = { asked: new Set(), foods: new Set() }): Promise<Round | string> {
   const tally = new RoundTally(runtime, knowledge);
   for (const entry of missing) {
     const problem = await tally.need(entry.item, entry.count);
@@ -128,14 +139,14 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
   let tools: string[] = [];
   let furnaceNeedsTool: boolean | undefined;
   for (let pass = 0; pass < 8; pass += 1) {
-    const jobProblem = await addSmeltJobs(tally, inventory, missing);
+    const jobProblem = await addSmeltJobs(tally, inventory, missing, facts);
     if (jobProblem !== null) return jobProblem;
     if (tally.jobs.size > 0 && furnaceNeedsTool === undefined) {
       furnaceNeedsTool = (await placedStation(runtime, FURNACE, stationRange(inventory, FURNACE))) === undefined;
     }
     missingToolList = await missingTools(runtime, [...tally.collect.values(), ...tally.leaves.values()].map(({ block }) => block).concat(furnaceNeedsTool ? [FURNACE] : []), inventory, knowledge);
     tools = missingToolList.map(({ item }) => item);
-    if (pass > 0 && tally.jobs.size >= tally.smelts.size && craftedSeen === signature(tally.crafted) && toolsSeen === tools.join(",")) break;
+    if (pass > 0 && tally.jobs.size + tally.refused.size >= tally.smelts.size && craftedSeen === signature(tally.crafted) && toolsSeen === tools.join(",")) break;
     craftedSeen = signature(tally.crafted);
     toolsSeen = tools.join(",");
     const leafProblem = await addCraftLeaves(tally, inventory, missingToolList.filter(({ kind }) => kind === null || !knowledge.lost.has(kind)).map(({ item }) => item));
@@ -164,6 +175,7 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
     replacement,
     craft: [...tally.crafted].map(([item, count]) => ({ item, count })),
     smelt: [...tally.jobs.values()],
+    refused: [...tally.refused.values()][0],
   };
 }
 
@@ -242,6 +254,8 @@ class RoundTally {
   readonly crafted = new Map<string, number>();
   readonly smelts = new Map<string, number>();
   readonly jobs = new Map<string, SmeltJob>();
+  /** Smelted outputs with no job, their input's source having refused, with that refusal. */
+  readonly refused = new Map<string, FailedGather>();
   readonly runtime: BotRuntime;
   readonly knowledge: Knowledge;
 
@@ -270,12 +284,26 @@ class RoundTally {
   }
 }
 
+/** How much of a job of `count` the carried `input` covers: a job sized to this asks for no more of it. */
+function carriedPartOnly(count: number, input: string, inventory: Stacks): number {
+  return Math.min(count, carried(inventory, input));
+}
+
 /** Plans a furnace job for each smelted item not yet planned, and counts what its input, fuel and furnace still need; the reason one cannot be had, or null. */
-async function addSmeltJobs(tally: RoundTally, inventory: Stacks, missing: readonly ItemCount[]): Promise<string | null> {
-  const { knowledge, smelts, jobs, crafted } = tally;
-  for (const [output, count] of smelts) {
-    if (jobs.has(output)) continue;
+async function addSmeltJobs(tally: RoundTally, inventory: Stacks, missing: readonly ItemCount[], { asked, foods }: RoundFacts): Promise<string | null> {
+  const { knowledge, smelts, jobs, crafted, refused } = tally;
+  for (const [output, wanted] of smelts) {
+    if (jobs.has(output) || refused.has(output)) continue;
     const input = chooseInput(knowledge.smelted.get(output)!, inventory);
+    const asksInput = asked.has(input);
+    const refusal = asksInput ? undefined : knowledge.inputRefused.get(input);
+    // Carried food is cooked before more is fetched: the hunger reflex may eat it raw on the way (live 2026-12-09).
+    const cooksCarriedFirst = !asksInput && foods.has(input) && carried(inventory, input) > 0;
+    const count = refusal !== undefined || cooksCarriedFirst ? carriedPartOnly(wanted, input, inventory) : wanted;
+    if (refusal !== undefined && count === 0) {
+      refused.set(output, refusal);
+      continue;
+    }
     const fuel = chooseFuel(count, input, inventory, missing, knowledge.fuels);
     jobs.set(output, { output, count, input, ...fuel });
     for (const [item, wantedCount] of [[input, count], [fuel.fuel, fuel.fuelCount], [FURNACE, 1]] as const) {
