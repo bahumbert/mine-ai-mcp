@@ -1195,7 +1195,7 @@ test("a step that failed twice is refused every time, for any objective, until t
     // Failed once for the first order: it runs (second failure); then refused, on every try, until the objective ends.
     const prompts = await order("make me cooked beef then", CRAFT, CRAFT, CRAFT, CRAFT);
     assert.doesNotMatch(prompts[0] ?? "", /failed lately/u, "another objective's failure is guarded by key, not shown");
-    assert.match(prompts[1] ?? "", /- craft 3 cooked_beef, failed 2 times, the last 1 minute ago \(refused now\)/u);
+    assert.match(prompts[1] ?? "", /- craft 3 cooked_beef, failed 2 times, the last 1 minute ago \(refused now: do not send it\)/u);
     assert.match(prompts[2] ?? "", /"craft 3 cooked_beef" failed 2 times in the last 30 minutes.*refused: choose a different step, or give this objective up/u);
     assert.equal(prompts.length, 4, "refused at every try until the third refusal ended the objective");
     clock.stepWallClock(-800);

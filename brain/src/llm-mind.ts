@@ -27,12 +27,11 @@ const STANCE_GUIDE: Readonly<Record<Stance, string>> = {
  * stone bare-handed, planning iron tools without a furnace skill (get_items smelts since 2026-10-02), and family names
  * instead of ids.
  */
-const MINECRAFT_FACTS = `- get_items adds to what you carry: ask it only for what is missing (a failed build names it), never for what
-  you already have. It makes the tools blocks need (a pickaxe for stone) by itself, and needs free inventory slots
-  for what it gathers and crafts: to make room, drop what neither the objective nor you need, never its materials.
-- Ask get_items for the finished item itself (glass_pane, iron_ingot, oak_fence), never for its ingredients: it works
-  out the rest, smelting included (it gathers the input, picks a fuel and crafts the furnace itself), so never fetch
-  sand, coal, fuel or a furnace for it. Cooked food needs raw meat already carried.
+const MINECRAFT_FACTS = `- get_items adds to what you carry: ask it only for what is missing (a failed step names it), and for the finished
+  item itself (a tool, a bed, glass_pane), never its ingredients: it gathers, smelts and crafts the rest, the
+  furnace and crafting table included, and makes the tools blocks need (a pickaxe for stone). Cooked food
+  too: it hunts and smelts the raw meat itself. It needs free inventory slots: to make room, drop
+  what neither the objective nor you need, never its materials.
 - Ids are exact item names, never a family: oak_planks (not planks), white_bed (not bed), oak_log (not wood),
   white_wool (not wool: wool and beds are named with their colour).
 - Trees grow by biome: oak and birch in forests and plains, spruce in taiga and snowy land, dark_oak only in dark
@@ -538,17 +537,18 @@ Rules:
 - In a request, "me" is whoever asked; "you" is ${persona.username}.
 - Use exact Minecraft ids. Take coordinates from the situation (your position, places you know) or the objective;
   never invent them. A place named by two numbers is x z: go_to takes those two, with no "y".
-- A step that failed or was refused comes back with its reason: follow what the reason says, or choose a different
-  step. The same step is accepted once more at most. When nothing works for an objective, give it up and choose
-  another one: giving up is better than trying again.
+- A step that failed or was refused comes back with its reason: do what the reason says, or choose another step.
+  A step that failed twice is refused ("refused now"): never send it again until the inventory or the place changes. When nothing works for an objective,
+  give it up: giving up is better than trying again.
 ${MINECRAFT_FACTS}
 ${persona.preferences === undefined ? "" : `- When there are several ways to reach the objective (food from a farm or from hunting), you may pick the one
   you like.
-`}- Read the steps so far: never repeat a step that failed the same way, or that changed nothing (same place, same
+`}- Read the steps so far: never repeat a step that changed nothing (same place, same
   inventory); try another way, or give up. A drop that succeeded is not repeated: if the inventory fills again, drop
   something else or stop gathering. Skills that need a block or a mob find it themselves: do not walk around
   to look for things first.
-- When the objective is reached, answer done only when the steps so far did every part of it: making something for
+- When the last result shows the objective reached, answer done now: a step that succeeded is not sent again. Done
+  needs the steps so far to have done every part of it: making something for
   someone is not giving it to them (a give step must have succeeded); never claim what no step did. "Since this objective began" says what changed in what you carry and which steps succeeded: when the steps that succeeded did what the objective asks, answer done with what they did, even if the last step failed. When it is impossible, unclear, or you do not know how, give up and
   say why in a few words; when no skill can do it (teleporting, server commands, flying), give up at once.
 Reply with only one JSON object: {"thought": "<one short sentence>", "step": {...}} or {"done": "<what you achieved>"}

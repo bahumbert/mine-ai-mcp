@@ -223,7 +223,7 @@ test("the work tier knows crops ripen over time near water and bread is made fro
   await mind.next({ persona: testPersona(), objective: { text: "make bread", requester: "Tom", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] }, new AbortController().signal);
   assert.match(action.requests[0]?.[0]?.content ?? "", /Crops ripen over time near water[^\n]*bread is crafted from 3 wheat/u);
   // Live 2026-10-03: "give Tom 1 bread" ended "done (gave Tom 1 bread)" right after crafting it; no give step ran.
-  assert.match(action.requests[0]?.[0]?.content ?? "", /answer done only when the steps so far did every part of it/u);
+  assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /When the last result shows the objective reached, answer done now: a step that succeeded is not sent again\. Done needs the steps so far to have done every part of it/u);
 });
 
 test("the init prompt carries the style, the own goal, whose requests come first, and the freedom to decide", () => {
@@ -845,7 +845,7 @@ test("a step that failed once is shown and runs when sent again; failed twice, i
   const shown = scriptedMind();
   shown.action.reply({ thought: "Other.", step: { skill: "collect_block", block: "oak_log", count: 1 } });
   await shown.mind.next(workInput("Cook beef", { earlierFailures: [twice] }), signal);
-  assert.match(shown.action.requests[0]?.[1]?.content ?? "", /- craft 3 cooked_beef, failed 2 times, the last 4 minutes ago \(refused now\)/u);
+  assert.match(shown.action.requests[0]?.[1]?.content ?? "", /- craft 3 cooked_beef, failed 2 times, the last 4 minutes ago \(refused now: do not send it\)/u);
 });
 
 test("a step that failed twice is allowed again once the inventory or the place changed since, and is no longer shown (rule 2, A1b)", async () => {
@@ -903,11 +903,27 @@ test("a step unlike the ones that failed lately is not sent back; counts aside, 
   assert.equal(stepKey({ skill: "get_items", items: [{ item: "a", count: 1 }, { item: "b", count: 2 }] }), stepKey({ skill: "get_items", items: [{ item: "b", count: 9 }, { item: "a", count: 9 }] }));
 });
 
-test("the work tier is told a failed or refused step comes back with its reason, is accepted once more, and that giving up beats trying again", async () => {
+test("the work tier is told a failed step comes back with its reason, is refused after two failures, and that giving up beats trying again", async () => {
   const { mind, action } = scriptedMind();
   action.reply({ done: "ok" });
   await mind.next(workInput("anything"), signal);
-  assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /A step that failed or was refused comes back with its reason: follow what the reason says, or choose a different step\. The same step is accepted once more at most\. When nothing works for an objective, give it up and choose another one: giving up is better than trying again\./u);
+  assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /- A step that failed or was refused comes back with its reason: do what the reason says, or choose another step\. A step that failed twice is refused \("refused now"\): never send it again until the inventory or the place changes\. When nothing works for an objective, give it up: giving up is better than trying again\./u);
+});
+
+test("the work and goal tiers explain get_items once, cooked food included", () => {
+  for (const prompt of [workSystemPrompt(testPersona(), false), goalSystemPrompt(testPersona(), [])]) {
+    assert.ok(prompt.replace(/\s+/gu, " ").includes("- get_items adds to what you carry: ask it only for what is missing (a failed step names it), and for the finished item itself (a tool, a bed, glass_pane), never its ingredients: it gathers, smelts and crafts the rest, the furnace and crafting table included, and makes the tools blocks need (a pickaxe for stone). Cooked food too: it hunts and smelts the raw meat itself. It needs free inventory slots: to make room, drop what neither the objective nor you need, never its materials."));
+    assert.doesNotMatch(prompt, /raw meat already carried/u);
+  }
+});
+
+test("the steps-so-far rule no longer repeats the retry rule", async () => {
+  const { mind, action } = scriptedMind();
+  action.reply({ done: "ok" });
+  await mind.next(workInput("anything"), signal);
+  const system = (action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " ");
+  assert.ok(system.includes("- Read the steps so far: never repeat a step that changed nothing (same place, same inventory); try another way, or give up."));
+  assert.doesNotMatch(system, /failed the same way/u);
 });
 
 test("the work prompt lists improve_house only for a character that owns a temporary house (live 2026-10-10 run 9: chosen 3 times with none)", async () => {

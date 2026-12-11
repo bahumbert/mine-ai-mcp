@@ -244,7 +244,7 @@ function madePart(made: MadeSoFar | null | undefined): PromptPart {
 
 function describeEarlierFailure(failure: EarlierFailure, detailChars: number): string {
   const times = failure.count > 1 ? `failed ${failure.count} times, the last ` : "";
-  const refused = failure.count >= MAX_STEP_FAILURES ? " (refused now)" : "";
+  const refused = failure.count >= MAX_STEP_FAILURES ? " (refused now: do not send it)" : "";
   return `- ${failure.step}, ${times}${failure.minutesAgo} minute${failure.minutesAgo === 1 ? "" : "s"} ago${refused}: ${cut(failure.detail, detailChars)}`;
 }
 
@@ -269,7 +269,7 @@ function failuresPart(failures: readonly EarlierFailure[]): PromptPart {
   const render = (level: number): string => {
     if (failures.length === 0) return "";
     const lines = failuresShown(failures, level).map((failure) => describeEarlierFailure(failure, shownAt(FAILURE_DETAIL_CHARS, level)));
-    return `Steps that failed lately in this objective (sent again as they are, they fail again; the reason says what to do instead; one that failed twice is refused):\n${lines.join("\n")}`;
+    return `Steps that failed lately in this objective (the reason says what to do instead):\n${lines.join("\n")}`;
   };
   const label = (level: number) => `failures: ${failuresShown(failures, level).length} of ${failures.length} lines, details cut to ${shownAt(FAILURE_DETAIL_CHARS, level)} characters`;
   return { key: "failures", render, maxLevel: FAILURES_NOT_REFUSED_SHOWN.length - 1, label };

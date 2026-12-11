@@ -208,12 +208,17 @@ test("the latest two steps keep their whole detail at every level", () => {
   assert.equal(steps.render(2).split("\n").filter((line) => /^\d+\. /u.test(line)).length, 3);
 });
 
+test("the failures header says the reason tells what to do", () => {
+  const rendered = part(workParts(workWorst()), "failures").render(0);
+  assert.ok(rendered.startsWith("Steps that failed lately in this objective (the reason says what to do instead):\n"));
+});
+
 test("a refused step stays listed at every level", () => {
   const input = workWorst();
   const list = part(workParts(input), "failures");
   for (const level of [0, 1, 2]) {
     const text = list.render(level);
-    assert.equal(text.split("\n").filter((line) => line.includes("(refused now)")).length, 2, `level ${level}`);
+    assert.equal(text.split("\n").filter((line) => line.includes("(refused now: do not send it)")).length, 2, `level ${level}`);
   }
   const lines = (level: number) => list.render(level).split("\n").filter((line) => line.startsWith("- "));
   assert.equal(lines(0).length, 8);
