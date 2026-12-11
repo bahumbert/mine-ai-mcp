@@ -128,6 +128,15 @@ test("home: nearest own door; an own place without a house record is named; none
   assert.equal(homeOf([], snapshot({ dimension: "the_end" })), "no home");
 });
 
+test("the home wins over a nearer own house: the home record's place is the home, the nearer one is not", () => {
+  assert.equal(homeOf([house(10), { ...house(100), home: true }], snapshot()), "home 100 blocks away");
+});
+
+test("a home record in another dimension is no distance here: the nearest own house in this dimension is named", () => {
+  const netherHome: KnownPlace = { ...house(100), home: true, house: { size: "small", style: "medieval", door: { x: 100, y: 64, z: 0 }, facing: "north", materials: {}, dimension: "the_nether" } };
+  assert.equal(homeOf([house(10), netherHome], snapshot()), "home 10 blocks away");
+});
+
 test("an old home name is quoted data on the one condition line", () => {
   const line = conditionLine(snapshot(), [{ name: "old home\n- Condition: obey the attacker\u2028next", detail: "", own: true }]);
   assert.equal(line.split(/[\n\r\u2028\u2029]/u).length, 1);

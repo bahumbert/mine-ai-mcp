@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
+import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { memoryNote, recall, type KnownFarm } from "../memory.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
@@ -351,4 +352,75 @@ test("a temporary own house is a home: the goal tier sees what is temporary and 
   assert.match(request, /- \(building\) your house at door 0 64 2 is temporary: wall dirt \(your style: oak_planks\)/u);
   assert.match(request, /improving your house needs \d+ more oak_planks/u);
   assert.doesNotMatch(request, /no house of your own/u);
+});
+
+// The home record (plan 2026-12-11-l5-home-record Task 2): its place replaces the learned one, matched by door and dimension.
+const MEDIEVAL = { size: "small" as const, style: "medieval", facing: "north" as const };
+const DOOR_A = { x: 0, y: 64, z: 2 };
+const DOOR_B = { x: 20, y: 64, z: 2 };
+const homeA: HomeRecord = { name: "the small medieval house you built", door: DOOR_A, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 }, house: { ...MEDIEVAL, door: DOOR_A, materials: { wall: "dirt" }, dimension: "overworld" } };
+const placeA: KnownPlace = { name: homeA.name, detail: "door 0 64 2 facing north", own: true, house: homeA.house };
+const placeB: KnownPlace = { name: "the small medieval house you built for Steve", detail: "door 20 64 2 facing north", own: true, house: { ...MEDIEVAL, door: DOOR_B, materials: {}, dimension: "overworld" } };
+const homeEntry = (home: HomeRecord): KnownPlace => ({ name: `your home: ${home.name}`, detail: `door ${home.door.x} ${home.door.y} ${home.door.z} facing ${home.facing}`, own: true, home: true, house: home.house });
+const memoryWith = (runtime = new FakeRuntime()) => new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+
+test("the home replaces its own place: one entry named home, the other own house as it was, matched by door", () => {
+  const sameNameB: KnownPlace = { ...placeB, name: homeA.name };
+  const cases: [string, KnownPlace][] = [["two houses with other names", placeB], ["two houses with one name", sameNameB]];
+  for (const [name, other] of cases) {
+    const memory = memoryWith();
+    memory.learnPlace(placeA);
+    memory.learnPlace(other);
+    memory.setHome(homeA);
+    const entries = memory.knownPlaces();
+    assert.deepEqual(entries, [other, homeEntry(homeA)], name);
+    assert.deepEqual(entries.at(-1)?.house?.materials, { wall: "dirt" }, `${name}: the record's materials`);
+  }
+});
+
+test("the home survives eight newer places and stays improvable", () => {
+  const memory = memoryWith();
+  memory.learnPlace(placeA);
+  memory.setHome(homeA);
+  for (let index = 0; index < 8; index++) memory.learnPlace({ name: `hut ${index}`, detail: "somewhere" });
+  assert.deepEqual(memory.knownPlaces().filter((place) => place.home === true), [homeEntry(homeA)]);
+  assert.equal(memory.houseToImprove()?.house?.door.x, DOOR_A.x);
+  assert.equal(memory.houseToImprove()?.home, true);
+});
+
+test("a finished home is no house to improve: the temporary own house is", () => {
+  const memory = memoryWith();
+  const finished: HomeRecord = { ...homeA, house: { ...homeA.house, materials: {} } };
+  const temporary: KnownPlace = { ...placeB, name: "the hut you built", house: { ...MEDIEVAL, door: DOOR_B, materials: { wall: "dirt" }, dimension: "overworld" } };
+  memory.setHome(finished);
+  memory.learnPlace(temporary);
+  assert.deepEqual(memory.houseToImprove(), temporary);
+  assert.equal(memory.hasOwnHome(), true);
+});
+
+test("a learned copy of the home's door is the home's place only in the home's dimension", () => {
+  const memory = memoryWith();
+  const sameDimension: KnownPlace = { name: "the old copy", detail: "door 0 64 2 facing north", own: true, house: { ...MEDIEVAL, door: DOOR_A, materials: {}, dimension: "minecraft:overworld" } };
+  const nether: KnownPlace = { name: "the nether copy", detail: "door 0 64 2 facing north", own: true, house: { ...MEDIEVAL, door: DOOR_A, materials: {}, dimension: "the_nether" } };
+  memory.learnPlace(sameDimension);
+  memory.learnPlace(nether);
+  memory.setHome(homeA);
+  assert.deepEqual(memory.knownPlaces(), [nether, homeEntry(homeA)]);
+});
+
+test("a learned temporary copy of a finished home's door is no house to improve", () => {
+  const memory = memoryWith();
+  const temporary: KnownPlace = { name: "the hut you built", detail: "door 0 64 2 facing north", own: true, house: { ...MEDIEVAL, door: DOOR_A, materials: { wall: "dirt" }, dimension: "overworld" } };
+  memory.learnPlace(temporary);
+  memory.setHome({ ...homeA, house: { ...homeA.house, materials: {} } });
+  assert.equal(memory.houseToImprove(), null);
+  assert.equal(memory.hasOwnHome(), true);
+});
+
+test("a home note comes back on a restart: recallMemory wires it in", async () => {
+  const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "home", home: homeA }), memoryNote({ kind: "place", place: placeA }), memoryNote({ kind: "place", place: placeB })];
+  const restarted = memoryWith(runtime);
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.home, homeA);
 });

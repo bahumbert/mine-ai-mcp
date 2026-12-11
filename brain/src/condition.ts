@@ -33,12 +33,21 @@ export function nearestOwnHome(places: readonly KnownPlace[], snapshot: BotSnaps
   return nearest;
 }
 
+/** The home the bot calls home: its home record's place when it has one (the record is never the nearest house), else the nearest own house. */
+export function homePlace(places: readonly KnownPlace[], snapshot: BotSnapshot): { readonly name: string; readonly door: Position; readonly distance: number } | null {
+  // A home record in another dimension is no distance here: the nearest own house in this one is the fallback.
+  const flagged = places.find((place) => place.home === true && place.house !== undefined && (place.house.dimension === undefined || sameDimension(place.house.dimension, snapshot.dimension)));
+  if (flagged?.house === undefined) return nearestOwnHome(places, snapshot);
+  const { door } = flagged.house;
+  return { name: flagged.name, door, distance: distanceBetween(snapshot.position, door) };
+}
+
 /** The bot's own home, if any. */
 export function homeOf(places: readonly KnownPlace[], snapshot: BotSnapshot): string {
   const own = places.filter((place) => place.own === true);
   if (own.length === 0) return "no home";
   if (!sameDimension(snapshot.dimension, "overworld")) return "home in the overworld";
-  const nearest = nearestOwnHome(places, snapshot);
+  const nearest = homePlace(places, snapshot);
   return nearest === null ? `home: ${JSON.stringify(oneLine(own[0]!.name))}` : `home ${Math.round(nearest.distance)} blocks away`;
 }
 

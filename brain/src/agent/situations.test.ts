@@ -115,6 +115,19 @@ test("straight ways use clamped 3-D segments and omit a home route without a hom
   assert.doesNotMatch(f.raised[0]!.info.cause, /straight way to your home/u);
 });
 
+test("the home route goes to the home record's door, not to a nearer own house", async () => {
+  const far: KnownPlace = { name: "Far", detail: "", own: true, home: true, house: { size: "small", style: "medieval", door: { x: 100, y: 64, z: 0 }, facing: "north", materials: {} } };
+  const near: KnownPlace = { name: "Near", detail: "", own: true, house: { size: "small", style: "medieval", door: { x: -10, y: 64, z: 0 }, facing: "north", materials: {} } };
+  const latest = { ...death, position: { x: 100, y: 64, z: 50 }, worldTicksAgo: 200 };
+  const along = { ...latest, position: { x: 50, y: 80, z: 0 }, observedAt: "older" };
+  const f = fixture();
+  f.state.covered = true;
+  f.state.places = [far, near];
+  await f.watch.observe(snapshot(6_000));
+  await f.watch.observe(snapshot(6_000, { lastDeath: latest, recentDeaths: [latest, along] }));
+  assert.match(f.raised[0]!.info.cause, /The straight way to your home passes 16 blocks from a place you died lately/u);
+});
+
 test("death places beyond either end of the segment do not make a route warning", async () => {
   for (const x of [-17, 117]) {
     const f = fixture();

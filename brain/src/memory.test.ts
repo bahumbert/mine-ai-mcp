@@ -1,8 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm } from "./memory.ts";
+import type { HomeRecord } from "./mind.ts";
+import { temporaryBotData } from "../../src/test-support/bot-data.js";
 
 const LIMITS = { places: 8, lately: 5, farms: 4, times: 3 };
+
+const HOME: HomeRecord = {
+  name: "the small medieval house you built", door: { x: 0, y: 64, z: 2 }, facing: "north", dimension: "overworld",
+  min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 },
+  house: { size: "small", style: "medieval", door: { x: 0, y: 64, z: 2 }, facing: "north", materials: { wall: "dirt" } },
+};
+
+test("a home is remembered as a sentence and as data the brain reads back", () => {
+  const { note, context } = memoryNote({ kind: "home", home: HOME });
+  assert.equal(note, "My home is the small medieval house you built, door 0 64 2 facing north in overworld.");
+  assert.deepEqual(recall([context], LIMITS).home, HOME);
+  assert.equal(recall([], LIMITS).home, null);
+});
+
+test("the home note comes back through recallQuery, past nine newer place notes", (t) => {
+  const data = temporaryBotData({ botId: "Ayla", closeAfter: t });
+  const older = { ...HOME, name: "the old house" };
+  const places = Array.from({ length: 9 }, (_, index) => memoryNote({ kind: "place", place: { name: `hut ${index}`, detail: "north" } }).context);
+  const contexts = [memoryNote({ kind: "home", home: older }).context, memoryNote({ kind: "home", home: HOME }).context, ...places];
+  data.transaction((database) => {
+    const insert = database.prepare("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z, world_age_ticks) VALUES ('Ayla', 'memory', ?, '2026-12-11T00:00:00.000Z', 'overworld', 0, 64, 0, NULL)");
+    for (const context of contexts) insert.run(context);
+  });
+  assert.match(recallQuery("Ayla", LIMITS), /brain memory: home /u);
+  const rows = data.transaction((database) => database.prepare(recallQuery("Ayla", LIMITS)).all());
+  assert.deepEqual(recall(rows.map((row) => String(Object.values(row)[1])), LIMITS).home, HOME, "the second home is the latest one");
+});
 
 test("house claim metadata accepts absent or one-character owner/dimension and skips empty strings", () => {
   for (const field of ["owner", "dimension"]) for (const value of [undefined, "A", ""]) for (const kind of ["place", "unfinished_house"] as const) {

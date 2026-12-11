@@ -49,6 +49,8 @@ export interface KnownPlace {
   readonly detail: string;
   /** A house it built for itself: its own home. */
   readonly own?: boolean;
+  /** The home record's place: the house it calls home (see {@link HomeRecord}); only AgentMemory's own list sets it. */
+  readonly home?: boolean;
   /**
    * A house it built: what is needed to build it again in place. `materials` holds only the roles built with other
    * blocks than the style's; any such role makes the house temporary. Older notes have none.
@@ -67,6 +69,21 @@ export interface KnownPlace {
     readonly dimension?: string;
     readonly claim?: NonNullable<ClaimResult["claim"]>;
   };
+}
+
+/**
+ * The house the character calls home: its first own house, or the one it set with `set_home`. Kept apart from its
+ * places: a home is never forgotten by the newer places (see AgentMemory.knownPlaces).
+ */
+export interface HomeRecord {
+  readonly name: string;
+  readonly door: Position;
+  readonly facing: Facing;
+  readonly dimension: string;
+  /** The house's bounding box, as built. */
+  readonly min: Position;
+  readonly max: Position;
+  readonly house: NonNullable<KnownPlace["house"]>;
 }
 
 export interface ChatInput {

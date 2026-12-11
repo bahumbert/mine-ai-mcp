@@ -2,7 +2,10 @@
 import type { AgentOptions } from "../agent.ts";
 import type { Body } from "../body.ts";
 import { describeGrowthSince, describeStage, GROWTH_REACH, READING_GAP_MS, type Near } from "../farming/growth.ts";
-import type { KnownPlace } from "../mind.ts";
+import { sameDimension } from "../bot-data-sql.ts";
+import { temporaryRoles } from "../building/materials.ts";
+import { styleOrDefault } from "../building/plan.ts";
+import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type Memory, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
@@ -52,9 +55,18 @@ function farmPlace(farm: KnownFarm, near: Near | null, at: number, explainDry: b
   };
 }
 
+/** Whether a learned place is the house of a home record: the same door in the same dimension (its name may repeat). */
+function isHomeHouse(place: KnownPlace, home: HomeRecord): boolean {
+  const door = place.house?.door;
+  const dimension = place.house?.dimension;
+  return door !== undefined && door.x === home.door.x && door.y === home.door.y && door.z === home.door.z && dimension !== undefined && sameDimension(dimension, home.dimension);
+}
+
 export class AgentMemory {
   readonly stay = new StayWatch();
   readonly places: KnownPlace[] = [];
+  /** The house it calls home (its first own house, or the one set with `set_home`); null before one is known. */
+  home: HomeRecord | null = null;
   /** Its farms, oldest first, each as it was at its last tend. */
   readonly farms: KnownFarm[] = [];
   /** The hole it last dug in this run (see {@link rememberShelter}); none before the first dig-in. */
@@ -86,16 +98,55 @@ export class AgentMemory {
     // One general hydration explanation covers every farm; keep each farm's own dry count.
     const dryFarm = this.farms.find((farm) => farm.state.stage !== undefined && (farm.state.dry ?? 0) > 0);
     const farms = this.farms.map((farm) => farmPlace(farm, this.nearMinutes(farm), Date.now(), farm === dryFarm));
+    // The home record's house is listed once, as the home, even when a newer place is the same house or eight newer
+    // places have pushed its own note out of the list.
+    const record = this.home;
+    const places = record === null ? this.places : this.places.filter((place) => !isHomeHouse(place, record));
+    const home = this.homePlace();
+    const known = [...places, ...(home === null ? [] : [home]), ...farms];
     const house = this.building.unfinished;
-    if (house === null) return [...this.places, ...farms];
+    if (house === null) return known;
     const { x, y, z } = house.site.door;
-    return [...this.places, ...farms, { name: `your unfinished ${house.kind}`, detail: `door ${x} ${y} ${z}; go within ${RESUME_RANGE} blocks of the door, then build it again to finish it` }];
+    return [...known, { name: `your unfinished ${house.kind}`, detail: `door ${x} ${y} ${z}; go within ${RESUME_RANGE} blocks of the door, then build it again to finish it` }];
+  }
+
+  /** The home record as a place the models read (its name, door and facing), or null when none is known. */
+  homePlace(): KnownPlace | null {
+    const home = this.home;
+    if (home === null) return null;
+    const { x, y, z } = home.door;
+    return { name: `your home: ${home.name}`, detail: `door ${x} ${y} ${z} facing ${home.facing}`, own: true, home: true, house: { ...home.house, dimension: home.dimension } };
+  }
+
+  /** Sets the home: its first own house, or the one set with `set_home`; saved, so the next brain knows it. */
+  setHome(home: HomeRecord): void {
+    this.options.log(`home: ${home.name}`);
+    this.home = home;
+    this.memorize({ kind: "home", home });
+  }
+
+  /** Whether it has any own house, the home record or a learned own place. */
+  hasOwnHome(): boolean {
+    return this.home !== null || this.places.some((place) => place.own === true);
+  }
+
+  /**
+   * The house `improve_house` works on: the home when its house still has temporary parts, else the latest own house
+   * that does ({@link temporaryHouse}).
+   */
+  houseToImprove(): KnownPlace | null {
+    const home = this.homePlace();
+    const house = home?.house;
+    if (house !== undefined && temporaryRoles(house.materials, styleOrDefault(house.style), house.plainRoles).length > 0) return home;
+    return this.temporaryHouse();
   }
 
   /** Its latest own house that still has temporary parts: the latest note of each place name counts, an improved one no longer. */
   temporaryHouse(): KnownPlace | null {
+    const record = this.home;
     const latest = new Map<string, KnownPlace>();
-    for (const place of this.places) latest.set(place.name, place);
+    // The home record's own house is the home, never a temporary house of its own: its learned copy is left out.
+    for (const place of this.places) if (record === null || !isHomeHouse(place, record)) latest.set(place.name, place);
     return [...latest.values()].reverse().find((place) => place.own === true && Object.keys(place.house?.materials ?? {}).length > 0) ?? null;
   }
 
@@ -186,6 +237,7 @@ export class AgentMemory {
       const rows = await this.options.runtime.queryBotData(recallQuery(this.options.persona.username, limits));
       const recalled = recall(rows.map((row) => String(row[1] ?? "")), limits);
       this.places.push(...recalled.places);
+      this.home = recalled.home;
       this.lately.push(...recalled.lately);
       this.farms.push(...recalled.farms);
       for (const time of recalled.times) this.spent(time, false);

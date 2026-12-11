@@ -2,7 +2,7 @@
 import type { LastDeath } from "../last-death.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { pileToRecover } from "../../../src/bot-data/death-loss.ts";
-import { nearestOwnHome, oneLine } from "../condition.ts";
+import { homePlace, oneLine } from "../condition.ts";
 import type { KnownPlace } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { Persona } from "../persona.ts";
@@ -148,7 +148,7 @@ export function deathCause(death: LastDeath, snapshot: BotSnapshot, night: boole
   const place = places.find((entry) => sameDimension(death.dimension, snapshot.dimension) && distanceBetween(entry.at, death.position) <= DEATH_PLACE_RADIUS);
   const ages = (snapshot.recentDeaths ?? []).filter((entry) => place !== undefined && sameDimension(entry.dimension, death.dimension) && distanceBetween(entry.position, place.at) <= DEATH_PLACE_RADIUS && entry.worldTicksAgo !== null && entry.worldTicksAgo <= RECENT_DEATH_TICKS).map((entry) => entry.worldTicksAgo!);
   const repeat = death.worldTicksAgo !== null && place !== undefined && place.count > 1 && ages.length > 0 ? `. You died at that place ${place.count} times in the last ${(Math.max(...ages) / TICKS_PER_MINUTE).toFixed(1)} game minutes` : "";
-  const home = sameDimension(snapshot.dimension, "overworld") ? nearestOwnHome(homes, snapshot) : null;
+  const home = sameDimension(snapshot.dimension, "overworld") ? homePlace(homes, snapshot) : null;
   const homeRoute = home === null ? "" : routeSentence(snapshot.position, home.door, places, place, "home");
   const pile = pileToRecover<LastDeath>(death, snapshot.recentDeaths ?? [], snapshot.inventory, snapshot.position, snapshot.dimension).pile;
   const pileRoute = pileRouteSentence(snapshot, death, pile, places, place);

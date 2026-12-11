@@ -1,7 +1,7 @@
 // What a situation event shows the model (spec D5): the facts, the Weigh line and the options, all from the snapshot and the stack.
 import { sameDimension } from "../bot-data-sql.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
-import { decimal, nearestOwnHome, oneLine, promptFact } from "../condition.ts";
+import { decimal, homePlace, nearestOwnHome, oneLine, promptFact } from "../condition.ts";
 import type { SkillName } from "../actions.ts";
 import type { KnownPlace, Objective } from "../mind.ts";
 import { riskScore, type Boldness, type CautionDraw } from "../../../src/world/risk-score.ts";
@@ -156,7 +156,7 @@ function whoseWork(ordinary: Objective | null): string {
 
 /** Only an own house with a door record counts (spec D5); outside the overworld it is still in the overworld. */
 function homeFacts(places: readonly KnownPlace[], snapshot: BotSnapshot): string[] {
-  const home = nearestOwnHome(places, snapshot);
+  const home = homePlace(places, snapshot);
   if (home === null) return ["you know no home of yours"];
   if (!sameDimension(snapshot.dimension, "overworld")) return ["your home is in the overworld"];
   return [`your home ${JSON.stringify(cut(oneLine(home.name), 120))} is ${Math.round(home.distance)} blocks away (door at ${coordinates(home.door)})`];

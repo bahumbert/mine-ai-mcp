@@ -740,3 +740,12 @@ test("the way home names the mobs at a death place on it within 16 blocks, and n
     assert.equal(fact(v, WAY), expected, `z ${z} with ${hostilesNow.length} mobs`);
   }
 });
+
+test("the home fact names the home record, not a nearer own house; the night close house is still the nearest", () => {
+  const v = view({ places: [house("Home", 10), { ...house("Home", 100), home: true }] });
+  assert.ok(v.facts.some((text) => text.startsWith("your home ") && text.includes("is 100 blocks away")), v.facts.join(" | "));
+  // The night options read the nearest own house (10 blocks) as the close one, so they match a view with only that house.
+  const near = view({ places: [house("Home", 10)] });
+  assert.deepEqual(v.options.map((o) => o.label), near.options.map((o) => o.label));
+  assert.deepEqual(v.hidden, near.hidden);
+});
