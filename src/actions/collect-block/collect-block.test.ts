@@ -1365,6 +1365,167 @@ test("cancellation retains a met inventory target and lost drops, while an unexp
   }
 });
 
+/** One invocation with a fixed inherited draw, through the same begin path the tests above use. */
+function invokeWithDraw(harness: FakeHarness, request: ReturnType<typeof parseCollectBlockRequest>, draw: number, mineRun: MineRun) {
+  return beginCollectBlock(harness.bot, untouchedNavigation, request, createDiscardedItems(), () => {},
+    new AbortController().signal, { random: () => draw, mineRun })({});
+}
+
+/** Cave cell 30 blocks east of the bot (its roof at y 66). The ground is stone, but the scripted scans never give it to the run. */
+const FAR_CAVE_CELLS = { "29,64,0": "air", "29,65,0": "air", "9,78,0": "air" } as const;
+
+test("only far cave targets left: the call refuses, and a new call draws again", async () => {
+  const harness = caveCollectionHarness({ cells: FAR_CAVE_CELLS });
+  const far = new Vec3(30, 66, 0);
+  const request = parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" });
+  const first = await invokeWithDraw(harness, request, 0, async (_bot, mining) => {
+    scanCollection(harness, mining, [far]);
+    return { status: "no_targets", broken: [], reason: null, refused: 1 };
+  });
+  const error = "error" in first ? first.error : "";
+  assert.equal(first.status, "failed");
+  assert.ok(error.startsWith("[CAVE_TARGETS_TOO_FAR]"), error);
+  assert.ok(error.includes("16 blocks") && error.includes("gear exposure 1"), error);
+  assert.ok(error.includes("1 of them, the nearest 30"), error);
+  assert.equal(first.collected.blocksBroken, 0);
+  assert.equal(first.collected.caves?.refusedEnd, true);
+
+  const second = await invokeWithDraw(harness, request, 0.99, async (_bot, mining) => {
+    scanCollection(harness, mining, [far]);
+    mining.onBroken?.(far);
+    carry(harness, "cobblestone", 1);
+    return { status: "satisfied", broken: [far], reason: null };
+  });
+  assert.equal(second.status, "succeeded");
+  assert.equal(second.collected.caves?.brokeCave, 1);
+});
+
+test("a partial gain before the refusal keeps the open break and names the refusal", async () => {
+  const harness = caveCollectionHarness({ cells: { ...FAR_CAVE_CELLS, "9,78,0": "stone" } });
+  const open = new Vec3(9, 78, 0), far = new Vec3(30, 66, 0);
+  const request = parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady", count: 2 });
+  const result = await invokeWithDraw(harness, request, 0, async (_bot, mining) => {
+    scanCollection(harness, mining, [open]);
+    mining.onBroken?.(open);
+    carry(harness, "cobblestone", 1);
+    scanCollection(harness, mining, [far]);
+    return { status: "no_targets", broken: [open], reason: null, refused: 1 };
+  });
+  const error = "error" in result ? result.error : "";
+  assert.equal(result.status, "partial");
+  assert.deepEqual([result.collected.gained, result.collected.blocksBroken], [1, 1]);
+  assert.ok(error.startsWith("[CAVE_TARGETS_TOO_FAR]"), error);
+});
+
+test("unreachable with refused caves: the refusal names the old reason after Also", async () => {
+  const harness = caveCollectionHarness({ cells: FAR_CAVE_CELLS });
+  const request = parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" });
+  const old = outcomes.targetsUnreachable("stone", "fake route blocked");
+  const result = await invokeWithDraw(harness, request, 0, async (_bot, mining) => {
+    scanCollection(harness, mining, [new Vec3(30, 66, 0)]);
+    return { status: "unreachable", broken: [], reason: "fake route blocked", refused: 2 };
+  });
+  const error = "error" in result ? result.error : "";
+  assert.equal(result.status, "failed");
+  assert.ok(error.startsWith("[CAVE_TARGETS_TOO_FAR]"), error);
+  assert.ok(error.includes(` Also: ${old}`), error);
+  assert.equal(result.collected.caves?.refusedEnd, true);
+});
+
+test("a routing refusal keeps its own code and writes no refusedEnd, even with refused caves", async () => {
+  const harness = caveCollectionHarness({ cells: FAR_CAVE_CELLS });
+  const request = parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" });
+  const pick = { blocks: [{ name: "stone", cause: "unharvestable", toolClass: "pickaxe" as const, tools: ["wooden_pickaxe"], faceCount: 6 }], toolClass: "pickaxe" as const, tools: ["wooden_pickaxe"] };
+  const result = await invokeWithDraw(harness, request, 0, async (_bot, mining) => {
+    scanCollection(harness, mining, [new Vec3(30, 66, 0)]);
+    return { status: "unreachable", broken: [], reason: null, sealed: [pick], refused: 2,
+      routingRefusal: { unproductiveSearches: 4, limit: 4, walked: 0 } };
+  });
+  const error = "error" in result ? result.error : "";
+  assert.doesNotMatch(error, /CAVE_TARGETS_TOO_FAR/u);
+  assert.equal(result.sealed?.toolRefused, true);
+  assert.equal(result.collected.caves?.refusedEnd, undefined);
+});
+
+test("through the real mine, only far cave targets: the call refuses with no break", async () => {
+  // Coal ore is asked so that the stone ground is no target: the only coal ore is the far cave cell.
+  const harness = caveCollectionHarness({ cells: { ...FAR_CAVE_CELLS, "30,66,0": "coal_ore" } });
+  createMovements(harness.bot);
+  const result = await beginCollectBlock(harness.bot, shoreNavigation(harness),
+    parseCollectBlockRequest({ block_name: "coal_ore", cave_boldness: "steady", max_distance: 64 }), createDiscardedItems(), () => {},
+    new AbortController().signal, { random: () => 0 })({});
+  const error = "error" in result ? result.error : "";
+  assert.equal(result.status, "failed");
+  assert.ok(error.startsWith("[CAVE_TARGETS_TOO_FAR]"), error);
+  assert.equal(result.collected.blocksBroken, 0);
+});
+
+test("a refused same-need substitute is not counted as the asked blocks in the refusal", async () => {
+  // The asked stone cave cell (30,65,0) and a substitute deepslate cave cell beyond it (30,66,0): the text names one stone block.
+  const harness = caveCollectionHarness({ cells: { ...FAR_CAVE_CELLS, "30,65,0": "stone", "30,66,0": "deepslate" } });
+  const request = parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" });
+  const result = await beginCollectBlock(harness.bot, shoreNavigation(harness), request, createDiscardedItems(), () => {},
+    new AbortController().signal, { random: () => 0, mineRun: async (_bot, mining) => {
+      // The substitutes are asked after the scan's beginScan, as mine-target-scan.ts does; then both lists are weighed.
+      mining.targetCost?.beginScan();
+      const block = (position: Vec3) => ({ kind: "block" as const, position, routeMayBreak: true, excludedStances: new Set<string>() });
+      const asked = [new Vec3(30, 65, 0)];
+      const extras = (mining.additionalTargets?.(asked.map(block)) ?? []).map((position) => new Vec3(position.x, position.y, position.z));
+      const scan = { ...scanTargets([...asked, ...extras].map(block), [], harness.bot.entity.position, mining.targetCost, 64),
+        rejections: new Map<string, number>(), rejectionEvidence: [], underWaterRejections: 0, sealed: [] };
+      mining.onScan?.(scan);
+      return { status: "no_targets", broken: [], reason: null, refused: 2 };
+    } })({});
+  const error = "error" in result ? result.error : "";
+  assert.equal(result.status, "failed");
+  assert.ok(error.includes("are in caves: 1 of them, the nearest 30 blocks away"), error);
+});
+
+test("a run that refused a far cave cell and met its count stays a success", async () => {
+  const harness = caveCollectionHarness({ cells: { ...FAR_CAVE_CELLS, "9,78,0": "stone" } });
+  const open = new Vec3(9, 78, 0), far = new Vec3(30, 66, 0);
+  const request = parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" });
+  const result = await invokeWithDraw(harness, request, 0, async (_bot, mining) => {
+    scanCollection(harness, mining, [open, far]);
+    mining.onBroken?.(open);
+    carry(harness, "cobblestone", 1);
+    return { status: "satisfied", broken: [open], reason: null, refused: 1 };
+  });
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.collected.caves?.refusedEnd, undefined);
+});
+
+test("a capacity stop outranks refused caves: INVENTORY_FULL, and no refusedEnd", async () => {
+  const harness: FakeHarness = caveCollectionHarness({ cells: FAR_CAVE_CELLS, carried: { birch_log: 3, stone: stoneStacks(35) },
+    entities: { 7: { name: "item", position: new Vec3(0, 64, 0), getDroppedItem: () => itemOf(harness.bot.registry, "oak_log") } } });
+  const request = parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" });
+  const result = await invokeWithDraw(harness, request, 0, async (bot, mining) => {
+    scanCollection(harness, mining, [new Vec3(30, 66, 0)]);
+    mining.onLostDrop?.();
+    mining.onTargets?.([{ kind: "drop", entityId: 7, position: { x: 0, y: 64, z: 0 } }]);
+    bot.emit("physicsTick");
+    return { status: "no_targets", broken: [], reason: null, refused: 1 };
+  });
+  const error = "error" in result ? result.error : "";
+  assert.match(error, /INVENTORY_FULL/u, error);
+  assert.doesNotMatch(error, /CAVE_TARGETS_TOO_FAR/u);
+  assert.equal(result.collected.caves?.refusedEnd, undefined);
+});
+
+test("a sealed end refused for want of a tool keeps its code and writes no refusedEnd", async () => {
+  const harness = caveCollectionHarness({ cells: FAR_CAVE_CELLS });
+  const request = parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" });
+  const pick = { blocks: [{ name: "stone", cause: "unharvestable", toolClass: "pickaxe" as const, tools: ["wooden_pickaxe"], faceCount: 6 }], toolClass: "pickaxe" as const, tools: ["wooden_pickaxe"] };
+  const result = await invokeWithDraw(harness, request, 0, async (_bot, mining) => {
+    scanCollection(harness, mining, [new Vec3(30, 66, 0)]);
+    return { status: "unreachable", broken: [], reason: null, allSealed: true, attempted: false, sealed: [pick], refused: 1 };
+  });
+  const error = "error" in result ? result.error : "";
+  assert.ok(error.startsWith("[NO_REACHABLE_MATCHING_TARGETS]"), error);
+  assert.equal(result.sealed?.toolRefused, true);
+  assert.equal(result.collected.caves?.refusedEnd, undefined);
+});
+
 /** Real scanner admission at the injectable mine boundary; no simulated movement or dig answer. */
 function scanSameNeed(harness: FakeHarness, request: Parameters<MineRun>[1]) {
   const scan = scanMineTargets(harness.bot, request, {

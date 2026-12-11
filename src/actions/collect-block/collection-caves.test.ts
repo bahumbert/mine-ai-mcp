@@ -3,7 +3,7 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot, itemOf } from "../../test-support/fake-bot/index.js";
 import { collectBlockResultSchema, parseCollectBlockRequest } from "./contract.js";
-import { caveCollectionLines, cavePolicyFigures, createCollectionCaves, createCollectionSubstitutes } from "./collection-caves.js";
+import { caveAdmitRadius, caveCollectionLines, cavePolicyFigures, createCollectionCaves, createCollectionSubstitutes } from "./collection-caves.js";
 
 test("cave input bounds, exclusivity and defaults are enforced", () => {
   for (const cave_caution of [0, 1]) assert.equal(parseCollectBlockRequest({ block_name: "stone", cave_caution }).caveCaution, cave_caution);
@@ -331,3 +331,81 @@ test("unscoped same-need text names the recipe reason and tells the model to rep
   assert.match(text, /took cobblestone for the same need as cobbled_deepslate \(brewing_stand and 6 other recipes\)/u);
   assert.match(text, /Replan with the carried items/u);
 });
+
+test("the admit radius follows the owner's formula", () => {
+  for (const [exposure, radius] of [[1, 16], [0.84, 16], [0.62, 16.4], [0.52, 34.4], [0.24, 84.8], [0.19, 93.8]] as const)
+    assert.ok(Math.abs(caveAdmitRadius(exposure) - radius) < 1e-9, `exposure ${exposure}`);
+});
+
+test("a play-safe draw admits a cave target only within the radius", () => {
+  const cave = createFakeBot({ groundY: 70, cells: { "0,64,0": "air", "0,65,0": "air" } });
+  const position = { x: 1, y: 66, z: 0 };
+  const play = createCollectionCaves(cave.bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }), undefined, () => 0)!;
+  play.targetCost.beginScan();
+  assert.equal(play.targetCost.admits(position, 15.9), true);
+  assert.equal(play.targetCost.admits(position, 16.1), false);
+  assert.equal(play.receipt([]).admitRadius, 16);
+  play.onScan({ candidates: [{ position }], passedOver: [], refused: [] });
+  assert.equal(play.receipt([]).appliedScans, 1, "a cave target classified by the admission counts as applied");
+
+  const open = createCollectionCaves(createFakeBot({ groundY: 63 }).bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }), undefined, () => 0)!;
+  open.targetCost.beginScan();
+  assert.equal(open.targetCost.admits({ x: 0, y: 63, z: 0 }, 40), true, "an open target is admitted at any distance");
+
+  const unloaded = createCollectionCaves(createFakeBot({ loadedColumns: [] }).bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }), undefined, () => 0)!;
+  unloaded.targetCost.beginScan();
+  assert.equal(unloaded.targetCost.admits(position, 40), true, "an unknown target is admitted at any distance");
+});
+
+test("a radius applies only to a play-safe, weighed, inherited draw", () => {
+  const position = { x: 1, y: 66, z: 0 };
+  const cells = { "0,64,0": "air", "0,65,0": "air" };
+  const subjects = [
+    ["an off draw", createCollectionCaves(createFakeBot({ groundY: 70, cells }).bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }), undefined, () => 0.99)!],
+    ["a numeric caution", createCollectionCaves(createFakeBot({ groundY: 70, cells }).bot, parseCollectBlockRequest({ block_name: "stone", cave_caution: 0.5 }))!],
+    ["a peaceful game", createCollectionCaves(createFakeBot({ groundY: 70, cells, difficulty: "peaceful" }).bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }), undefined, () => 0)!],
+    ["an exact target", createCollectionCaves(createFakeBot({ groundY: 70, cells }).bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady", x: 1, y: 66, z: 0 }), undefined, () => 0)!],
+  ] as const;
+  for (const [label, caves] of subjects) {
+    caves.targetCost.beginScan();
+    assert.equal(caves.targetCost.admits(position, 40), true, label);
+    assert.equal(caves.receipt([]).admitRadius, undefined, label);
+  }
+});
+
+test("the draw line states the admitted radius and the refused count only on a play-safe draw", () => {
+  for (const [draw, present] of [[0, true], [0.99, false]] as const) {
+    const { bot } = createFakeBot({ groundY: 70, cells: { "0,64,0": "air", "0,65,0": "air" } });
+    const caves = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }), undefined, () => draw)!;
+    caves.targetCost.beginScan();
+    caves.onScan({ candidates: [], passedOver: [], refused: [cell(1), cell(2), cell(3)] });
+    const receipt = caves.receipt([]);
+    const [line] = caveCollectionLines({ ...receipt, sameNeed: null, runs: [receipt] });
+    assert.equal(line!.includes("Cave blocks admitted within 16 blocks; refused 3 (nearest"), present, line);
+  }
+});
+
+test("refused cave targets are counted per scan, the last scan kept apart, and passed over", () => {
+  const { bot } = createFakeBot({ groundY: 70, cells: { "0,64,0": "air", "0,65,0": "air" } });
+  const caves = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_boldness: "steady" }), undefined, () => 0)!;
+  caves.targetCost.beginScan();
+  caves.onScan({ candidates: [], passedOver: [], refused: [cell(1), cell(2), cell(3)] });
+  assert.equal(caves.receipt([]).refusedCave, 3);
+  assert.ok(caves.receipt([]).passedOverCave >= 3);
+  caves.targetCost.beginScan();
+  caves.onScan({ candidates: [], passedOver: [], refused: [cell(1)] });
+  assert.equal(caves.lastRefusal().count, 1);
+  assert.equal(caves.receipt([]).refusedCave, 3, "the largest count is kept");
+  assert.equal(caves.receipt([]).refusedNearest?.x, 1);
+  const receipt = caves.receipt([]);
+  const collected = { requested: 1, gained: 0, gainedByItem: {}, blocksBroken: 0, brokenAt: [],
+    caves: { ...receipt, sameNeed: null, runs: [receipt] } };
+  assert.equal(collectBlockResultSchema.safeParse({ status: "failed", error: "x", collected }).success, true);
+  assert.equal(caves.receipt([]).refusedEnd, undefined);
+  caves.markRefusedEnd();
+  assert.equal(caves.receipt([]).refusedEnd, true);
+});
+
+function cell(x: number) {
+  return { position: { x, y: 66, z: 0 } };
+}

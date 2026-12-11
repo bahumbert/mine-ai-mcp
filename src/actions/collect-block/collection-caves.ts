@@ -5,22 +5,54 @@ import type { BlockPosition, MineflayerBlock } from "../../navigation/index.js";
 import { caveReader } from "../../world/cave.js";
 import { gearExposure } from "../../world/gear-exposure.js";
 import { cautionChance, CAUTION_CURVE_VERSION, OVERWORLD_CAVE_DANGER, type Boldness, type CautionDraw } from "../../world/risk-score.js";
+import type { MineResult } from "../../navigation/processes/mining/mine-process.js";
 import type { CollectBlockRequest, CollectCaves } from "./contract.js";
-import { cellLabel, decimal, sameNeedClause } from "./contract.js";
+import { cellLabel, decimal, outcomes, sameNeedClause } from "./contract.js";
 import { blocksDropping, expectedDropName } from "./collection-facts.js";
 import { sameNeedItems } from "../../world/same-need.js";
 import { findLoadedBlockPositions } from "../../world/index.js";
 
 /** Owner-approved conversion of caution into blocks of extra target cost. */
 export const CAVE_TARGET_COST = 64;
+// Owner 2026-12-09: a play-safe draw admits a cave target only within caveAdmitRadius blocks of the bot.
+/** Owner 2026-12-09: the smallest admitted radius, whatever the gear. */
+const CAVE_RADIUS_FLOOR = 16;
+/** Owner 2026-12-09: the radius formula's base, in blocks of exposure-free reach. */
+const CAVE_RADIUS_BASE = 64;
+/** Owner 2026-12-09: each unit of gear exposure takes this many blocks off the base. */
+const CAVE_RADIUS_SLOPE = 90;
+/** Owner 2026-12-09: the radius is twice the remaining reach. */
+const CAVE_RADIUS_FACTOR = 2;
 /** Approved same-need search window, independently capped again by mining admission (P4-19 A1). */
 const SAME_NEED_SEARCH_LIMIT = 1_024;
 type Policy = { caveBoldness: Boldness; caveCaution?: never } | { caveCaution: number; caveBoldness?: never };
 type Receipt = CollectCaves["runs"][number];
-type CaveScan = { readonly candidates: readonly { readonly position: BlockPosition }[]; readonly passedOver: readonly { readonly position: BlockPosition }[] };
+type Nearest = Receipt["passedOverNearest"];
+type CaveScan = {
+  readonly candidates: readonly { readonly position: BlockPosition }[];
+  readonly passedOver: readonly { readonly position: BlockPosition }[];
+  /** The admitted blocks the caller refused this scan (mine-target-scan.ts `refused`); absent before the admission existed. */
+  readonly refused?: readonly { readonly position: BlockPosition }[];
+};
+type Witness = { count: number; nearest: Nearest };
 type ScanEvidence = Pick<Receipt, "openInReach" | "caveInReach" | "passedOverCave" | "passedOverNearest"> & {
   eligibleScans: number; appliedScans: number; eligible: boolean; applied: boolean; counted: boolean;
+  /** The largest refused cave count of one scan, with its nearest; `refusedLast` is the last scan's alone. */
+  refusedMax: Witness; refusedLast: Witness; refusedEnd: boolean;
 };
+
+/** Owner 2026-12-09: R = max(16, 2 × (64 − 90 × E)) blocks for gear exposure E, unrounded. */
+export function caveAdmitRadius(exposure: number): number {
+  return Math.max(CAVE_RADIUS_FLOOR, CAVE_RADIUS_FACTOR * (CAVE_RADIUS_BASE - CAVE_RADIUS_SLOPE * exposure));
+}
+
+/** The nearest of the cells from the feet, to the block centre; null for none. */
+function nearestFrom(positions: readonly BlockPosition[], feet: Vec3): Nearest {
+  return positions.reduce<Nearest>((nearest, position) => {
+    const distance = feet.distanceTo(new Vec3(position.x + 0.5, position.y + 0.5, position.z + 0.5));
+    return nearest === null || distance < nearest.distance ? { ...position, distance } : nearest;
+  }, null);
+}
 
 /** Recipe-derived alternatives are fixed per attempt; mining permission belongs only to this scan's cells. */
 export function createCollectionSubstitutes(bot: Bot, request: CollectBlockRequest, options: {
@@ -89,7 +121,8 @@ function notWeighed(bot: Bot, request: CollectBlockRequest, effective: number): 
 }
 
 /** Keep the scan's observed application separate from the final policy and retain the largest witness. */
-function recordCaveScan(evidence: ScanEvidence, scan: CaveScan, classify: (position: BlockPosition) => boolean | null, classes: ReadonlyMap<string, boolean | null>, feet: Vec3): void {
+function recordCaveScan(evidence: ScanEvidence, scan: CaveScan, classify: (position: BlockPosition) => boolean | null,
+  classes: ReadonlyMap<string, boolean | null>, substituted: ReadonlySet<string>, feet: Vec3): void {
   let knownCandidate = false;
   for (const target of scan.candidates) {
     const cave = classify(target.position);
@@ -102,13 +135,16 @@ function recordCaveScan(evidence: ScanEvidence, scan: CaveScan, classify: (posit
     if (evidence.applied) evidence.appliedScans++;
     evidence.counted = true;
   }
-  const passed = scan.passedOver.filter(({ position }) => classes.get(cellLabel(position)) === true);
+  // Refused cave cells are passed over too (spec D7): the draw's run 54 readers keep their meaning.
+  const refused = (scan.refused ?? []).map(({ position }) => position).filter((position) => classify(position) === true);
+  // The refusal text names the asked blocks only: a same-need substitute refused beside them counts in the receipt alone.
+  const asked = refused.filter((position) => !substituted.has(cellLabel(position)));
+  evidence.refusedLast = { count: asked.length, nearest: nearestFrom(asked, feet) };
+  if (refused.length > evidence.refusedMax.count) evidence.refusedMax = { count: refused.length, nearest: nearestFrom(refused, feet) };
+  const passed = [...scan.passedOver.map(({ position }) => position), ...refused].filter((position) => classes.get(cellLabel(position)) === true);
   if (passed.length <= evidence.passedOverCave) return;
   evidence.passedOverCave = passed.length;
-  evidence.passedOverNearest = passed.reduce<Receipt["passedOverNearest"]>((nearest, { position }) => {
-    const distance = feet.distanceTo(new Vec3(position.x + 0.5, position.y + 0.5, position.z + 0.5));
-    return nearest === null || distance < nearest.distance ? { ...position, distance } : nearest;
-  }, null);
+  evidence.passedOverNearest = nearestFrom(passed, feet);
 }
 
 /** Build a fresh reader and policy for one collection run; legacy requests build neither. */
@@ -122,9 +158,14 @@ export function createCollectionCaves(bot: Bot, request: CollectBlockRequest, su
   const baseSkip = () => notWeighed(bot, request, figures.risk ? 1 : figures.effectiveCaution);
   const skip = () => baseSkip() ?? (figures.risk?.playSafe === false ? "chance draw" : null);
   let reason = skip();
+  // The play-safe radius applies only where the cave weighing is in force (D1): decided again at each scan by `reason`.
+  const radius = figures.risk?.playSafe ? caveAdmitRadius(figures.exposure) : null;
   const evidence: ScanEvidence = { eligibleScans: 0, appliedScans: 0, eligible: baseSkip() === null, applied: false, counted: false,
-    openInReach: false, caveInReach: false, passedOverCave: 0, passedOverNearest: null };
+    openInReach: false, caveInReach: false, passedOverCave: 0, passedOverNearest: null,
+    refusedMax: { count: 0, nearest: null }, refusedLast: { count: 0, nearest: null }, refusedEnd: false };
   const classes = new Map<string, boolean | null>();
+  // The same-need substitutes this scan added (cleared per scan): their refusals are not the asked blocks'.
+  const substituted = new Set<string>();
   const classify = (p: BlockPosition) => {
     const value = reader.caveTarget(p);
     const old = classes.get(cellLabel(p));
@@ -133,8 +174,9 @@ export function createCollectionCaves(bot: Bot, request: CollectBlockRequest, su
   };
   const targetCost = {
     beginScan() {
-      substitutes?.clear(); reader.beginScan(); reason = skip();
+      substitutes?.clear(); substituted.clear(); reader.beginScan(); reason = skip();
       evidence.eligible = baseSkip() === null; evidence.applied = false; evidence.counted = false;
+      evidence.refusedLast = { count: 0, nearest: null };
     },
     enabled: () => reason === null,
     cost(position: BlockPosition) {
@@ -142,21 +184,39 @@ export function createCollectionCaves(bot: Bot, request: CollectBlockRequest, su
       if (reason === null && cave !== null) evidence.applied = true;
       return cave === null ? null : cave ? figures.effectiveCaution * CAVE_TARGET_COST : 0;
     },
+    /** Open and unknown targets are always admitted; a cave target is admitted within the radius of a play-safe weighed scan. */
+    admits(position: BlockPosition, distance: number): boolean {
+      if (reason !== null || radius === null) return true;
+      const cave = classify(position);
+      if (cave === true) evidence.applied = true;
+      return cave !== true || distance <= radius;
+    },
   };
   return {
-    targetCost, onScan: (scan: CaveScan) => recordCaveScan(evidence, scan, classify, classes, bot.entity.position),
-    additionalTargets: (asked: readonly { readonly position: BlockPosition }[]) => reason === null ? substitutes?.additionalTargets(asked, classify) ?? [] : [],
+    targetCost, onScan: (scan: CaveScan) => recordCaveScan(evidence, scan, classify, classes, substituted, bot.entity.position),
+    additionalTargets(asked: readonly { readonly position: BlockPosition }[]) {
+      const extras = reason === null ? substitutes?.additionalTargets(asked, classify) ?? [] : [];
+      for (const position of extras) substituted.add(cellLabel(position));
+      return extras;
+    },
     classOf: (position: BlockPosition): boolean | null => classes.get(cellLabel(position)) ?? null,
+    /** The last scan's refused cave count and its nearest: what a run that admitted nothing reports (plan D6). */
+    lastRefusal: (): Witness => ({ ...evidence.refusedLast }),
+    /** Marks this invocation as ended by the refusal, so its receipt says so (`refusedEnd`). */
+    markRefusedEnd: () => { evidence.refusedEnd = true; },
     /** Counts the given cells by the label `labelOf` gives them (the attempt's first-seen class; the scan's current one by default). */
     receipt: (broken: readonly BlockPosition[], labelOf: (position: BlockPosition) => boolean | null = (position) => classes.get(cellLabel(position)) ?? null): Receipt => {
       const labels = broken.map(labelOf);
       return { ...figures, weighed: reason === null, notWeighed: reason,
         ...(figures.risk && { risk: { ...figures.risk }, eligibleScans: evidence.eligibleScans, appliedScans: evidence.appliedScans }),
+        ...(reason === null && radius !== null && { admitRadius: radius }),
         brokeCave: labels.filter((label) => label === true).length,
         brokeOpen: labels.filter((label) => label === false).length,
         brokeUnknown: labels.filter((label) => label === null).length,
         openInReach: evidence.openInReach, caveInReach: evidence.caveInReach,
-        passedOverCave: evidence.passedOverCave, passedOverNearest: evidence.passedOverNearest };
+        passedOverCave: evidence.passedOverCave, passedOverNearest: evidence.passedOverNearest,
+        refusedCave: evidence.refusedMax.count, refusedNearest: evidence.refusedMax.nearest,
+        ...(evidence.refusedEnd && { refusedEnd: true }) };
     },
   };
 }
@@ -206,7 +266,28 @@ function caveDrawLine(receipt: Receipt): string {
   const skipped = receipt.weighed ? "" : ` not weighed (${receipt.notWeighed});`;
   const nearest = receipt.passedOverNearest === null ? "" : ` (nearest ${decimal(receipt.passedOverNearest.distance)} blocks away)`;
   const allCaves = receipt.caveInReach && !receipt.openInReach ? " Among classified targets, every matching block in range is in a cave." : "";
-  return `Cave preference chance ${Number((risk.chance * 100).toPrecision(12))}%, draw ${risk.draw}: ${risk.playSafe ? "on" : "off"}; gear exposure ${receipt.exposure}, danger ${risk.danger}, factor ${risk.factor};${skipped} took ${receipt.brokeOpen} open blocks and ${receipt.brokeCave} in caves (${receipt.brokeUnknown} unknown); passed over ${receipt.passedOverCave} cave blocks${nearest}; scans ${receipt.appliedScans}/${receipt.eligibleScans} applied/eligible; inherited from ${receipt.boldness}.${allCaves}`;
+  const refusedNearest = receipt.refusedNearest ? ` (nearest ${decimal(receipt.refusedNearest.distance)} blocks away)` : "";
+  const admitted = receipt.admitRadius === undefined ? ""
+    : ` Cave blocks admitted within ${decimal(receipt.admitRadius)} blocks; refused ${receipt.refusedCave ?? 0}${refusedNearest}.`;
+  return `Cave preference chance ${Number((risk.chance * 100).toPrecision(12))}%, draw ${risk.draw}: ${risk.playSafe ? "on" : "off"}; gear exposure ${receipt.exposure}, danger ${risk.danger}, factor ${risk.factor};${skipped} took ${receipt.brokeOpen} open blocks and ${receipt.brokeCave} in caves (${receipt.brokeUnknown} unknown); passed over ${receipt.passedOverCave} cave blocks${nearest}; scans ${receipt.appliedScans}/${receipt.eligibleScans} applied/eligible; inherited from ${receipt.boldness}.${admitted}${allCaves}`;
+}
+
+/**
+ * A run whose last scan admitted nothing but refused cave targets ends with the play-safe refusal, not the old code
+ * (plan 2026-12-11-l5-cave-draw D6). A route-guard end and a refusal for want of a tool keep their codes, as the brain reads them.
+ * `also` names the old reason and is read only when the refusal applies to an unreachable run.
+ * Side effect: when it returns text, it marks the receipt `refusedEnd` (the run really ends there).
+ */
+export function endOnCaveRefusal(caves: NonNullable<CollectionCaves>, selector: string, result: MineResult, wantsTool: boolean, also: () => string | null): string | null {
+  const refused = caves.lastRefusal();
+  if (refused.count === 0 || refused.nearest === null || (result.refused ?? 0) === 0) return null;
+  if (result.status !== "no_targets" && result.status !== "unreachable") return null;
+  if (result.routingRefusal || wantsTool) return null;
+  const receipt = caves.receipt([]);
+  if (receipt.admitRadius === undefined) return null;
+  caves.markRefusedEnd();
+  return outcomes.caveTargetsTooFar(selector, refused.count, refused.nearest.distance, receipt.exposure, receipt.admitRadius,
+    result.status === "unreachable" ? also() : null);
 }
 
 /** Present policy and observed sources; same-need text describes gains even after a later disabled scan. */

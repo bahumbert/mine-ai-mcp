@@ -35,7 +35,8 @@ import { blockMatchesSelector, expectedDropName, inventoryCounts, inventoryGains
 import { showTargets } from "./collection-highlights.js";
 import { createCollectionMovements } from "./collection-movements.js";
 import {
-  caveCollectionLines, createCollectionCaves, createCollectionSubstitutes, finishCollectionCaveRun, recordCollectionBreak, type CollectionCaves,
+  caveCollectionLines, createCollectionCaves, endOnCaveRefusal, createCollectionSubstitutes, finishCollectionCaveRun, recordCollectionBreak,
+  type CollectionCaves,
 } from "./collection-caves.js";
 import {
   cellLabel,
@@ -341,6 +342,10 @@ async function continueCollection(attempt: CollectionAttempt, context: ActionCon
     }, caves));
     if (context.signal?.aborted) return cancelCollection(attempt, context.signal.reason);
     const stopped = capacity.reason() ?? stall.reason();
+    const refusal = stopped === null && caves
+      ? endOnCaveRefusal(caves, request.selector, result, refusedForWantOfTool(result), () => stopReason(bot, request, attempt.start, result, gained()))
+      : null;
+    if (refusal !== null) return finish({ status: "stopped", broken, reason: refusal });
     return finish(stopped === null ? { ...result, broken } : { status: "stopped", broken, reason: stopped });
   } catch (error) {
     if (context.signal?.aborted) return cancelCollection(attempt, context.signal.reason);

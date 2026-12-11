@@ -145,6 +145,15 @@ export const outcomes = {
       `the digs they refused most are ${most.name}, which no carried tool can harvest${needs}. The bot walked ${walked} blocks. ` +
       `Carry a tool that harvests ${most.name} and collect again, or collect ${selector} somewhere else.`;
   },
+  /**
+   * The play-safe cave refusal (plan 2026-12-11-l5-cave-draw D6): facts and what helps, never an order. `also` is the old
+   * stop reason when the route ended unreachable, so the brain still reads what the run found.
+   */
+  caveTargetsTooFar: (selector: string, count: number, nearest: number, exposure: number, radius: number, also: string | null) =>
+    `[CAVE_TARGETS_TOO_FAR] The ${selector} blocks left within reach are in caves: ${count} of them, the nearest ${decimal(nearest)} blocks away. ` +
+    `With gear exposure ${exposure}, this call's cave draw (play safe) takes cave blocks only within ${decimal(radius)} blocks. ` +
+    `Better armour or weapon widens that; exploring may find ${selector} in the open; a new call draws again.` +
+    (also === null ? "" : ` Also: ${also}`),
   noLoadedTargets: (selector: string) => `[NO_LOADED_MATCHING_TARGETS] Observed 0 loaded ${selector} blocks.`,
   noTargetInRange: (selector: string, range: number, nearest: NearestBeyondRange | null) =>
     `[NO_TARGET_IN_RANGE] No ${selector} block left within ${range} blocks of where the run started; ` +
@@ -212,7 +221,7 @@ export const collectBlockInputSchema = z
     cave_caution: z.number().min(0).max(1).optional()
       .describe("Numeric cave caution (0 to 1) that ranks known cave targets against distance and weighs cave-only breaks. Not with cave_boldness."),
     cave_boldness: z.enum(BOLDNESS).optional()
-      .describe("Draw one cave preference per invocation from persona and gear: cautious, steady or bold. A resume draws again."),
+      .describe("Draw one cave preference per invocation from persona and gear: cautious, steady or bold. A resume draws again. On a play-safe draw, cave blocks are taken only within a radius set by gear exposure; none within it, the call refuses with CAVE_TARGETS_TOO_FAR."),
     for_item: z.string().regex(/^[a-z0-9_]+$/u, "a Minecraft id such as oak_log").optional()
       .describe("The recipe result the same-need search serves, such as oak_log. Omit to consider all interchangeable recipes."),
     allow_same_need: z.boolean().default(true)
@@ -287,6 +296,8 @@ const brokenCellSchema = z.strictObject({
   cave: z.boolean().optional(),
 });
 
+const cellNearestSchema = z.strictObject({ x: z.number(), y: z.number(), z: z.number(), distance: z.number().nonnegative() });
+
 const caveReceiptSchema = z.strictObject({
   mode: z.enum(["inherited", "numeric"]),
   boldness: z.enum(BOLDNESS).optional(),
@@ -311,7 +322,12 @@ const caveReceiptSchema = z.strictObject({
   openInReach: z.boolean(),
   caveInReach: z.boolean(),
   passedOverCave: z.number().int().nonnegative(),
-  passedOverNearest: z.strictObject({ x: z.number(), y: z.number(), z: z.number(), distance: z.number().nonnegative() }).nullable(),
+  passedOverNearest: cellNearestSchema.nullable(),
+  // Optional: receipts written before the play-safe radius (plan 2026-12-11-l5-cave-draw D7) have none of these.
+  admitRadius: z.number().positive().optional(),
+  refusedCave: z.number().int().nonnegative().optional(),
+  refusedNearest: cellNearestSchema.nullable().optional(),
+  refusedEnd: z.boolean().optional(),
 });
 
 const collectCavesSchema = caveReceiptSchema.extend({

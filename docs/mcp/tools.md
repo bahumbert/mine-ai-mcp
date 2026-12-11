@@ -638,9 +638,14 @@ Supply `cave_caution` (0 to 1) for a numeric preference, or `cave_boldness`
 (`cautious`, `steady`, `bold`) to draw a preference from the persona and current
 gear exposure. These inputs are mutually exclusive. With neither supplied,
 collection keeps its usual scan and result. A supplied policy classifies sources
-and ranks known cave targets by distance plus effective caution times 64 blocks;
-it can still mine caves when those are the available targets. Numeric effective
-caution is the supplied caution times gear exposure. Inherited policy draws once
+and ranks known cave targets by distance plus effective caution times 64 blocks.
+On a play-safe inherited draw, a cave target is admitted only within a radius of
+`max(16, 2 × (64 − 90 × gear exposure))` blocks from the bot, unrounded (gear exposure 1 gives 16);
+a cave target farther out is refused. When the last scan admits no target and refused at least one cave block, the call
+fails (or is partial) with `[CAVE_TARGETS_TOO_FAR]`, and its receipt gives the admitted radius and the refused count;
+a new call draws again. A route-guard end or a missing-tool seal keeps its own code. Numeric
+caution and an off draw still mine caves when those are the available targets.
+Numeric effective caution is the supplied caution times gear exposure. Inherited policy draws once
 per invocation from the shared caution curve: effective caution is 1 when the draw
 is below the chance, otherwise 0. It adds the whole 64-block cost or none, without
 multiplying by exposure or probability again. Cave chance uses danger 1 and factor
