@@ -2,6 +2,7 @@
 import type { ActOutcome } from "../body.ts";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { MOSTLY_WATER, sameDimension } from "../bot-data-sql.ts";
+import { deathPlaces } from "../death-places.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import { errorCode, type BotRuntime, type BotSnapshot, type KnowledgeRead, type Position, type SeenBlock } from "../runtime-client.ts";
 import { boatToMake } from "./boat-wood.ts";
@@ -152,6 +153,16 @@ function triedSet(runtime: BotRuntime): Set<string> {
   return tried;
 }
 
+/** Horizontal distance from `from` to a known place. */
+function distanceFrom(from: { readonly x: number; readonly z: number }, place: { readonly x: number; readonly z: number }): number {
+  return Math.hypot(place.x - from.x, place.z - from.z);
+}
+
+/** The nearer of a place and the current nearest (undefined: the place itself), by distance from `from`. */
+function nearer(from: Position, current: SeenBlock | undefined, candidate: SeenBlock): SeenBlock {
+  return current === undefined || distanceFrom(from, candidate) < distanceFrom(from, current) ? candidate : current;
+}
+
 /**
  * A near search that found none has looked at every place within its range: the record's places there are stale
  * (cut since, or never what the record says) and are not offered again this run (live 2026-10-07: spruce "seen" 6
@@ -176,8 +187,10 @@ interface FarCollection {
 /** Walk and collect once, preserving the existing post-action snapshot reads. */
 async function collectAtPlace(context: GatherContext, block: string, count: number, purpose: string, seen: SeenBlock, snapshot: BotSnapshot, collection: FarCollection) {
   const here = snapshot.position;
-  const why = `Go to the ${block} I saw ${describeWay(here, seen)}, for ${purpose}.`;
-  context.progress?.(`going ${describeWay(here, seen)} to the ${block} seen there, for ${purpose}`);
+  const way = describeWay(here, seen);
+  const sky = notOpen(seen) ? `, ${skyWords(seen.sky)}` : "";
+  const why = `Go to the ${block} I saw ${way}${sky}, for ${purpose}.`;
+  context.progress?.(`going ${way} to the ${block} ${notOpen(seen) ? `seen there (${skyPhrase(seen.sky)})` : "seen there"}, for ${purpose}`);
   context.heading?.({ x: seen.x, z: seen.z });
   const there = await act(context, "navigate", { x: seen.x, z: seen.z, near_y: Math.floor(here.y), range: 12 }, why);
   context.heading?.(null);
@@ -218,24 +231,28 @@ async function fetchFarther(context: GatherContext, block: string, count: number
   if (code !== null && EMPTY_NEAR_CODES.includes(code)) await forgetEmptyNear(context.runtime, block, start);
   const read = await readKnownPlaces(context.runtime, block, start, dimension);
   let complete = read.complete && snapshot.health > 0;
-  const places = read.values;
+  // Places the record says lie under ground, under water or under a roof are walked after the open ones; the rest keep their order.
+  const places = [...read.values.filter((place) => !notOpen(place)), ...read.values.filter((place) => notOpen(place))];
   if (places.length === 0) {
     const why = failed.status === "failed" ? ` (${failed.detail})` : "";
     snapshot = await context.runtime.status();
     return { status: "failed", unavailable: block, ...exhaustedSource(context, block, failed, complete, snapshot, initial), detail: `no ${block} within ${FETCH_RANGE} blocks that you may take, and you know of none farther away outside protected areas: explore for it (toward land you have not seen), use another material, or say so${why}` };
   }
   let last = failed;
-  // The nearest place skipped across the water (places come nearest first): the hint names it.
+  // The hints name the nearest place of each kind, by distance from where she stood (the walk visits open places first).
   let nearestAcross: SeenBlock | undefined;
   let wet = 0;
   let nearestWet: SeenBlock | undefined;
+  // The nearest place a walk failed to cross deep water to: nothing farther than it is walked this round.
+  let deepWater: SeenBlock | undefined;
   let tries = 0;
   let unresolved = places.length;
   for (const seen of places) {
     if (context.signal.aborted || tries >= FAR_TRIES) break;
-    if (seen.waterShare !== undefined && seen.waterShare > MOSTLY_WATER) {
+    if (deepWater !== undefined && distanceFrom(start, seen) > distanceFrom(start, deepWater)) continue;
+    if (isWet(seen)) {
       wet += 1;
-      nearestWet ??= seen;
+      nearestWet = nearer(start, nearestWet, seen);
       continue;
     }
     const { position: here, inventory } = snapshot;
@@ -243,7 +260,7 @@ async function fetchFarther(context: GatherContext, block: string, count: number
     if (!carriesFamily(inventory, "boat")) {
       const water = await context.runtime.waterAlong(here, { x: seen.x, y: here.y, z: seen.z }, dimension).catch(() => null);
       if (water !== null && water.share > MOSTLY_WATER) {
-        nearestAcross ??= seen;
+        nearestAcross = nearer(start, nearestAcross, seen);
         continue;
       }
     }
@@ -257,11 +274,15 @@ async function fetchFarther(context: GatherContext, block: string, count: number
       if (step.status === "failed" && errorCode(step.detail) === "NAVIGATION_SLOW") return { ...step, unavailable: block };
       // A failed walk after a tool out of reach is still that miss: the words name the places left.
       last = failed.status === "failed" && failed.toolOutOfReach === true && step.status === "failed" ? { ...step, toolOutOfReach: true } : step;
-      // The same water lies between her and the next far place: not walked to (live 2026-10-10 run 10: ~1500 blocks swum).
+      // The same water lies between her and any farther place: none is walked to (live 2026-10-10 run 10: ~1500 blocks swum). A nearer one is still walked.
       // The place is not marked tried, as the skip above: a boat may come (live T6 re-run 2026-11-16: the fetch with the boat went elsewhere).
-      if (step.status === "failed" && errorCode(step.detail) === "NAVIGATION_DEEP_WATER") return { status: "failed", unavailable: block, detail: await acrossWaterHint(context.runtime, block, nearestAcross ?? seen, failed) };
-      // A place that could not be reached is not offered again by the next round.
-      tried.add(`${seen.x},${seen.z}`);
+      if (step.status === "failed" && errorCode(step.detail) === "NAVIGATION_DEEP_WATER") {
+        deepWater = seen;
+        nearestAcross = nearer(start, nearestAcross, seen);
+      } else {
+        // A place that could not be reached is not offered again by the next round.
+        tried.add(`${seen.x},${seen.z}`);
+      }
       if (!sameDimension(snapshot.dimension, dimension)) break;
       continue;
     }
@@ -273,6 +294,7 @@ async function fetchFarther(context: GatherContext, block: string, count: number
     if (!sameDimension(snapshot.dimension, dimension)) break;
   }
   if (tries === 0) snapshot = await context.runtime.status();
+  if (deepWater !== undefined) return { status: "failed", unavailable: block, detail: await acrossWaterHint(context.runtime, block, nearestAcross ?? deepWater, failed) };
   if (tries === 0 && wet > 0 && nearestWet !== undefined) return { status: "failed", unavailable: block, detail: wetPlacesHint(block, wet, nearestWet, failed) };
   if (tries === 0 && nearestAcross !== undefined) return { status: "failed", unavailable: block, detail: await acrossWaterHint(context.runtime, block, nearestAcross, failed) };
   return last.status === "failed" ? { ...last, unavailable: block, ...exhaustedSource(context, block, failed, complete && unresolved === 0, snapshot, initial) } : last;
@@ -314,24 +336,74 @@ export async function notNear(context: Pick<GatherContext, "runtime">, block: st
   const code = errorCode(detail);
   // No code: already worded. `outOfReach` (a tool out of reach): a refusal or a failed walk is worded too.
   if (code === null || (!NO_NEAR_CODES.includes(code) && (!outOfReach || LOOP_READ_CODES.includes(code)))) return detail;
-  const { position: here, dimension } = await context.runtime.status();
+  const snapshot = await context.runtime.status();
+  const { position: here, dimension } = snapshot;
   // Only a search that found none within range proves the record near her stale (a walk may stop beside unsearched places).
   if (NO_NEAR_CODES.includes(code)) await forgetEmptyNear(context.runtime, block, here);
   // A place she may still take from in this world, else one seen in another dimension.
   const elsewhere = await context.runtime.seenAt(block, here, FETCH_RANGE).catch(() => null);
-  const seen = (await knownPlaces(context.runtime, block, here))[0] ?? (elsewhere !== null && sameDimension(elsewhere.dimension, dimension) ? null : elsewhere);
+  const places = await knownPlaces(context.runtime, block, here);
+  const seen = places[0] ?? (elsewhere !== null && sameDimension(elsewhere.dimension, dimension) ? null : elsewhere);
   const near = `no ${block} within ${FETCH_RANGE} blocks`;
   if (seen === null) return `${near}, and you know of none farther away: explore for it (toward land you have not seen), use another material, or say so (${detail})`;
   if (!sameDimension(seen.dimension, dimension)) return `${near}; you saw some in ${seen.dimension.replaceAll("_", " ")} around ${seen.x} ${seen.z} (${detail})`;
-  if (seen.waterShare !== undefined && seen.waterShare > MOSTLY_WATER) return `${near}; ${wetPlaceWords(block, 1, seen)} (${detail})`;
-  // Across water she knows (the explored chunks on the straight way are mostly water): a trip by boat (spec 2026-10-04).
-  const water = await context.runtime.waterAlong(here, { x: seen.x, y: here.y, z: seen.z }, dimension).catch(() => null);
-  if (water !== null && water.share > MOSTLY_WATER) {
-    const boat = carriesFamily((await context.runtime.status()).inventory, "boat");
-    const trip = boat ? `go_to ${seen.x} ${seen.z} crosses by boat (you carry one)` : `take a boat (get_items ${await boatToMake(context.runtime)}) and go_to ${seen.x} ${seen.z}`;
-    return `${near}; you saw some ${describeWay(here, seen)}, across the water, around ${seen.x} ${seen.z}: ${trip} if it is worth the trip, use another material, or say so (${detail})`;
+  if (!notOpen(seen)) {
+    if (isWet(seen)) return `${near}; ${wetPlaceWords(block, 1, seen)} (${detail})`;
+    return `${near}; ${await seenWords(context.runtime, here, dimension, seen, { lead: "you saw some", skyTail: "", deaths: deathTail(snapshot, seen) }, detail)}`;
   }
-  return `${near}; you saw some ${describeWay(here, seen)}, around ${seen.x} ${seen.z}: go_to ${seen.x} ${seen.z} yourself if it is worth the trip, use another material, or say so (${detail})`;
+  // The nearest lies under ground, under water or under a roof: the nearest place in the open is offered, if any (spec D6).
+  const open = places.find((place) => !notOpen(place) && !isWet(place));
+  if (open === undefined) {
+    if (isWet(seen)) return `${near}; ${wetPlaceWords(block, 1, seen)} (${detail})`;
+    return `${near}; ${await seenWords(context.runtime, here, dimension, seen, { lead: "you saw some", skyTail: `, ${skyWords(seen.sky)}`, deaths: deathTail(snapshot, seen) }, detail)}`;
+  }
+  const hidden = `the nearest ${block} you know of farther away, ${describeWay(here, seen)}, around ${seen.x} ${seen.z}, was ${skyWords(seen.sky)}${deathTail(snapshot, seen)}`;
+  return `${near}; ${hidden}; ${await seenWords(context.runtime, here, dimension, open, { lead: "the nearest seen in the open is", skyTail: "", deaths: deathTail(snapshot, open) }, detail)}`;
+}
+
+/** Wet by the record: mostly water, so a trip there is not offered. */
+export const isWet = (place: SeenBlock): boolean => place.waterShare !== undefined && place.waterShare > MOSTLY_WATER;
+
+/** A place the record says lies under ground, under water or under a roof: not seen in the open. */
+export function notOpen(place: SeenBlock): place is SeenBlock & { readonly sky: "roofed" | "under_water" } {
+  return place.sky === "roofed" || place.sky === "under_water";
+}
+
+/** How a not-open record says its place was seen (spec D6): the words after `seen there`. */
+export function skyPhrase(sky: "roofed" | "under_water"): string {
+  return sky === "under_water" ? "only under water" : "only under ground or under a roof, or gone since";
+}
+
+/** What a not-open record says of its place: where it was seen, and that it may be gone. */
+export function skyWords(sky: "roofed" | "under_water"): string {
+  return `seen there ${skyPhrase(sky)}`;
+}
+
+/** The nearest death place within the range of a place (`deathPlaces`): its count and distance, as a clause of the words; "" for none. */
+export function deathTail(snapshot: BotSnapshot, place: Pick<SeenBlock, "x" | "z">): string {
+  let nearest: { readonly count: number; readonly distance: number } | undefined;
+  for (const death of deathPlaces(snapshot)) {
+    const distance = distanceFrom(place, death.at);
+    if (distance <= FETCH_RANGE && (nearest === undefined || distance < nearest.distance)) nearest = { count: death.count, distance };
+  }
+  if (nearest === undefined) return "";
+  return `; you died ${nearest.count} ${nearest.count === 1 ? "time" : "times"} within ${Math.round(nearest.distance)} blocks of it lately`;
+}
+
+/**
+ * The way to a known place she may walk to: its way and coordinates, a trip by boat when it lies across deep water, else a
+ * go_to. `shape.lead` opens the words; `shape.skyTail` follows the coordinates; `shape.deaths` closes the words before `detail`.
+ */
+async function seenWords(runtime: BotRuntime, from: Position, dimension: string, place: SeenBlock, shape: { readonly lead: string; readonly skyTail: string; readonly deaths: string }, detail: string): Promise<string> {
+  const way = describeWay(from, place);
+  // Across deep water she knows (the explored chunks on the straight way are mostly water): a trip by boat (spec 2026-10-04).
+  const water = await runtime.waterAlong(from, { x: place.x, y: from.y, z: place.z }, dimension).catch(() => null);
+  if (water !== null && water.share > MOSTLY_WATER) {
+    const boat = carriesFamily((await runtime.status()).inventory, "boat");
+    const trip = boat ? `go_to ${place.x} ${place.z} crosses by boat (you carry one)` : `take a boat (get_items ${await boatToMake(runtime)}) and go_to ${place.x} ${place.z}`;
+    return `${shape.lead} ${way}, across the water, around ${place.x} ${place.z}${shape.skyTail}: ${trip} if it is worth the trip, use another material, or say so${shape.deaths} (${detail})`;
+  }
+  return `${shape.lead} ${way}, around ${place.x} ${place.z}${shape.skyTail}: go_to ${place.x} ${place.z} yourself if it is worth the trip, use another material, or say so${shape.deaths} (${detail})`;
 }
 
 /** "18 blocks south-west": how far `to` is from `from` across the ground, and which way. */

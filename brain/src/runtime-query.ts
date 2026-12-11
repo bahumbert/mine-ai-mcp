@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { botDataQueryResultSchema, type QueryBotDataCell } from "#src/actions/query-bot-data/contract.ts";
 import { seenPlacesSql } from "./bot-data-sql.ts";
-import type { Position, ProtectedArea, SeenBlock } from "./runtime-client.ts";
+import type { Position, ProtectedArea } from "./runtime-client.ts";
 
 /** Values from one knowledge query, with explicit evidence that its page was complete. */
 export interface KnowledgeRead<T> {
@@ -32,6 +32,16 @@ export async function readQueryBotData(call: (sql: string) => Promise<unknown>, 
   return { values: result.query.rows, complete: result.status === "succeeded" && evidence.success && !evidence.data.truncated };
 }
 
+/** Where a block was seen: the middle of an explored chunk holding it, with no known height. */
+export interface SeenBlock {
+  readonly dimension: string;
+  readonly x: number;
+  readonly z: number;
+  readonly waterShare?: number;
+  /** What lies over the block in its chunk: open to the sky, under water, or roofed over (no sky mark: absent). */
+  readonly sky?: "open" | "under_water" | "roofed";
+}
+
 /** Map one source page without losing transport truncation or the raw SQL-limit boundary. */
 export async function readSeenPlaces(query: ReadQuery, block: string, from: Position, beyond: number, limit: number, dimension: string): Promise<KnowledgeRead<SeenBlock>> {
   const rowLimit = Math.max(1, Math.floor(limit));
@@ -39,7 +49,13 @@ export async function readSeenPlaces(query: ReadQuery, block: string, from: Posi
   if (sql === null) return { values: [], complete: false };
   const read = await query(sql);
   return {
-    values: read.values.map((row) => ({ dimension: dimension.replace(/^minecraft:/u, ""), x: Number(row[0]), z: Number(row[1]), ...(row[2] !== undefined && row[2] !== null && { waterShare: Number(row[2]) }) })),
+    values: read.values.map((row) => ({
+      dimension: dimension.replace(/^minecraft:/u, ""),
+      x: Number(row[0]),
+      z: Number(row[1]),
+      ...(row[2] !== undefined && row[2] !== null && { waterShare: Number(row[2]) }),
+      ...(row[3] === "open" || row[3] === "under_water" || row[3] === "roofed" ? { sky: row[3] } : {}),
+    })),
     complete: read.complete && Number.isFinite(rowLimit) && read.values.length < rowLimit,
   };
 }

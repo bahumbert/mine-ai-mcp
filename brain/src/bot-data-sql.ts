@@ -63,7 +63,7 @@ export function seenPlacesSql(block: string, from: Position, beyond: number, lim
   if (!isBlockId(block) || here === null) return null;
   const squared = chunkDistanceSql("c.", from.x, from.z);
   const far = Math.floor(beyond);
-  return "SELECT c.chunk_x * 16 + 8, c.chunk_z * 16 + 8, c.surface_water_fraction FROM frontier_chunk_materials m JOIN frontier_chunks c ON c.chunk_key = m.chunk_key " +
+  return "SELECT c.chunk_x * 16 + 8, c.chunk_z * 16 + 8, c.surface_water_fraction, m.sky FROM frontier_chunk_materials m JOIN frontier_chunks c ON c.chunk_key = m.chunk_key " +
     `WHERE m.material = '${block}' AND ${here} AND ${squared} > ${far * far} ORDER BY ${squared} LIMIT ${Math.max(1, Math.floor(limit))}`;
 }
 

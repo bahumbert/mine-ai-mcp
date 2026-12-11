@@ -2,7 +2,7 @@
 import minecraftData from "minecraft-data";
 import { COMPASS_HEADINGS, type Step } from "../actions.ts";
 import { MOSTLY_WATER, sameDimension } from "../bot-data-sql.ts";
-import { describeWay, knownPlaces, wetPlaceWords } from "../gathering/fetch-farther.ts";
+import { deathTail, describeWay, isWet, knownPlaces, notOpen, skyWords, wetPlaceWords } from "../gathering/fetch-farther.ts";
 import { FETCH_RANGE } from "../gathering/limits.ts";
 import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { dropSourcesNote, obtainedBy } from "../gathering/how-to-get.ts";
@@ -137,7 +137,7 @@ export async function explore(context: SkillContext, step: ExploreStep, why: str
   // row, all seen or water, while she knew of oak 45 blocks off).
   const blockNote = knownBefore?.nearest === undefined || block === undefined
     ? ""
-    : `; ${blockHint(block, start, knownBefore, true)}`;
+    : `; ${await blockHint(context, block, start, knownBefore, true)}`;
   const knownNote = biome === undefined ? blockNote : biomeNote;
   // With a boat, water ahead is no reason to stop: the leg goes on to the far side and `navigate` crosses by boat (live
   // 2026-10-04: Vex made a boat to explore south-east, then was refused "water as far as you have seen" again).
@@ -440,7 +440,7 @@ async function exploreReport(context: SkillContext, step: ExploreStep, looked: {
     const known = nearest.nearest === undefined ? knownBefore : nearest;
     parts.push(known?.nearest === undefined
       ? `no ${block} seen on the way`
-      : blockHint(block, here, known));
+      : await blockHint(context, block, here, known));
   }
   let reached = false;
   if (biome !== undefined) {
@@ -478,25 +478,36 @@ interface FreeBlocks {
   readonly open: FoundBlock | SeenBlock | undefined;
 }
 
-/** Loaded observations first, otherwise a frontier place with no known height or loaded situation. */
+/**
+ * Loaded observations first, otherwise the frontier places: the nearest, and the first one neither wet nor seen only
+ * under ground, under water or under a roof (the only one offered as an automatic fetch).
+ */
 async function knownBlocks(context: SkillContext, block: string, from: Position): Promise<FreeBlocks> {
   const loaded = await nearestFree(context, block);
   if (loaded.nearest !== undefined) return loaded;
-  const place = (await knownPlaces(context.runtime, block, from))[0];
-  return { nearest: place, open: place?.waterShare !== undefined && place.waterShare > MOSTLY_WATER ? undefined : place };
+  const places = await knownPlaces(context.runtime, block, from);
+  return { nearest: places[0], open: places.find((place) => !notOpen(place) && !isWet(place)) };
 }
 
-/** A non-open nearest is named as such; only an open entry is offered as an automatic fetch. */
-function blockHint(block: string, from: Position, known: FreeBlocks, before = false): string {
+/**
+ * A non-open nearest is named as such, with the place in the open when there is one; only an open entry is offered as an
+ * automatic fetch.
+ */
+async function blockHint(context: SkillContext, block: string, from: Position, known: FreeBlocks, before = false): Promise<string> {
   const { nearest, open } = known;
   if (nearest === undefined) return `no ${block} seen on the way`;
-  if ("waterShare" in nearest && nearest.waterShare !== undefined && nearest.waterShare > MOSTLY_WATER) {
-    return wetPlaceWords(block, 1, nearest);
-  }
+  // A wet nearest is worded as wet, unless it is not open and the place in the open is offered (spec D6).
+  const sealed = "sky" in nearest && notOpen(nearest);
+  if ("waterShare" in nearest && isWet(nearest) && !(sealed && open !== undefined)) return wetPlaceWords(block, 1, nearest);
   const trip = open === undefined ? "" : `${describeWay(from, open)}, around ${open.x} ${open.z}: get_items ${block} ${before ? "fetches it" : "goes there and gathers it"}`;
   if ("situation" in nearest && nearest.situation !== undefined) {
     const situation = nearest.situation === "under_water" ? "under water" : "roofed over";
     return `the nearest ${block} you know of lies ${situation} at ${nearest.x} ${nearest.y} ${nearest.z}${open === undefined ? "" : `; the nearest in the open is ${trip}`}`;
+  }
+  if ("sky" in nearest && notOpen(nearest)) {
+    const tail = deathTail(await context.runtime.status(), nearest);
+    const ahead = open === undefined ? `; get_items ${block} goes there only after any place in the open` : `; the nearest in the open is ${trip}`;
+    return `the nearest ${block} you know of, around ${nearest.x} ${nearest.z}, was ${skyWords(nearest.sky)}${tail}${ahead}`;
   }
   return before ? `you already know of ${block} ${trip}` : `the nearest ${block} you know of is ${trip}`;
 }

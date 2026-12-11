@@ -4,8 +4,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { z } from "zod";
 import { exploredChunksSql, nearestLandSql, ownContainersSql, seenAtSql, waterShareSql } from "./bot-data-sql.ts";
-import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead } from "./runtime-query.ts";
-export type { KnowledgeRead } from "./runtime-query.ts";
+import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead, type SeenBlock } from "./runtime-query.ts";
+export type { KnowledgeRead, SeenBlock } from "./runtime-query.ts";
 import type { CarriedStack } from "./carried-stack.ts";
 import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
 import { readEventPage } from "./event-page.ts";
@@ -160,14 +160,6 @@ export interface BlockCell {
   readonly name: string;
   readonly holdsWater: boolean;
   readonly loaded: boolean;
-}
-
-/** Where a block was seen: the middle of an explored chunk holding it, with no known height. */
-export interface SeenBlock {
-  readonly dimension: string;
-  readonly x: number;
-  readonly z: number;
-  readonly waterShare?: number;
 }
 
 /** A block found by name or selector: where, and which block it is. */

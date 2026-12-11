@@ -6,7 +6,7 @@ import { biomePlaceText } from "./explore.ts";
 import { runStep } from "../skills.ts";
 import { DEFAULT_STYLE, STYLES } from "../building/styles.ts";
 import type { MobWhereabouts, NameFacts } from "../gathering/mob-source.ts";
-import type { BotSnapshot, ProtectedArea } from "../runtime-client.ts";
+import type { BotSnapshot, ProtectedArea, SeenBlock } from "../runtime-client.ts";
 import { cut } from "../prompt-budget.ts";
 import { FAILURE_DETAIL_CHARS, STEP_DETAIL_CHARS } from "../prompt-parts.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -85,6 +85,23 @@ test("a refused explore names drowned logs without offering them as a get_items 
   const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime));
   assert.match("detail" in result ? result.detail : "", /lies under water at 10 60 0/u);
   assert.doesNotMatch("detail" in result ? result.detail : "", /get_items oak_log.*fetches it/u);
+});
+
+test("explore states a nearest log seen only under ground or a roof, and offers the one in the open", async () => {
+  const detailOf = async (places: readonly SeenBlock[], deaths: BotSnapshot["recentDeaths"] = []) => {
+    const runtime = new FakeRuntime();
+    runtime.alsoSeen = { oak_log: places };
+    runtime.snapshot = { ...runtime.snapshot, recentDeaths: deaths };
+    runtime.unseenAlong = async () => null;
+    const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime));
+    return "detail" in result ? result.detail : "";
+  };
+  const roofed: SeenBlock = { dimension: "overworld", x: 300, z: 8, sky: "roofed" };
+  assert.match(await detailOf([roofed]), /the nearest oak_log you know of, around 300 8, was seen there only under ground or under a roof, or gone since; get_items oak_log goes there only after any place in the open/u);
+  assert.match(await detailOf([roofed], [{ dimension: "overworld", position: { x: 300, y: 64, z: 8 }, observedAt: "2026-12-11T00:00:00Z", minutesAgo: 3, worldTicksAgo: 100, carried: null, cause: "fell" }]), /gone since; you died 1 time within 0 blocks of it lately; get_items oak_log goes there only after/u);
+  assert.match(await detailOf([roofed, { dimension: "overworld", x: 460, z: 8, sky: "open" }]), /the nearest oak_log you know of, around 300 8, was seen there only under ground or under a roof, or gone since; the nearest in the open is \d+ blocks \S+, around 460 8: get_items oak_log (?:fetches it|goes there and gathers it)/u);
+  const wetRoofed: SeenBlock = { ...roofed, waterShare: 0.9 };
+  assert.match(await detailOf([wetRoofed, { dimension: "overworld", x: 460, z: 8, sky: "open" }]), /the nearest oak_log you know of, around 300 8, was seen there only under ground or under a roof, or gone since; the nearest in the open is \d+ blocks \S+, around 460 8/u, "a wet not-open nearest");
 });
 
 test("explore names a wet frontier place without offering a go_to or a fetch", async () => {

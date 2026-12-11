@@ -5,7 +5,8 @@ import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamable
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { sameDimensionSql } from "./bot-data-sql.ts";
+import { sameDimensionSql, seenPlacesSql } from "./bot-data-sql.ts";
+import { temporaryBotData } from "../../src/test-support/bot-data.js";
 import { conditionLine } from "./condition.ts";
 import { McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
 import { viewCraftingRequirementsResultSchema } from "../../src/actions/view-crafting-requirements/contract.js";
@@ -62,6 +63,28 @@ test("seen knowledge is incomplete at its SQL limit and for invalid SQL", async 
   const before = queries;
   assert.deepEqual(await runtime.readSeenPlaces("bad'block", { x: 0, y: 64, z: 0 }, 64, 256, "overworld"), { values: [], complete: false });
   assert.equal(queries, before);
+});
+
+test("seen places carry the sky mark of their material, when it is one of the three", async () => {
+  for (const [sky, expected] of [["open", { sky: "open" }], ["under_water", { sky: "under_water" }], ["roofed", { sky: "roofed" }], [null, {}], ["x", {}]] as const) {
+    let answer: unknown;
+    const runtime = McpBotRuntime.over({ close: async () => {}, callTool: async () => ({ structuredContent: { response: { format: "json", data: { result: answer } } } }) });
+    answer = { status: "succeeded", query: botDataQueryResultSchema.parse({ columns: ["x", "z", "water", "sky"], rows: [[8, 8, 0.1, sky]], returnedRows: 1, truncated: false }) };
+    const read = await runtime.readSeenPlaces("oak_log", { x: 0, y: 64, z: 0 }, 64, 256, "overworld");
+    assert.deepEqual(read.values, [{ dimension: "overworld", x: 8, z: 8, waterShare: 0.1, ...expected }], String(sky));
+  }
+});
+
+test("the seen-places query reads each material's sky from the real schema", (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  data.transaction((database) => {
+    database.prepare("INSERT INTO frontier_chunks (chunk_key, dimension, chunk_x, chunk_z, first_observed_at, scanned_at, surface_water_fraction) VALUES ('overworld|0|0', 'overworld', 0, 0, '2026-08-20T00:00:00.000Z', '2026-08-20T00:00:01.000Z', 0.1)").run();
+    database.prepare("INSERT INTO frontier_chunk_materials (chunk_key, material, sky) VALUES ('overworld|0|0', 'oak_log', 'roofed')").run();
+  });
+  const sql = seenPlacesSql("oak_log", { x: 0, y: 64, z: 0 }, 0, 256, "overworld");
+  assert.notEqual(sql, null);
+  const rows = data.transaction((database) => database.prepare(sql!).all().map((row) => Object.values(row)));
+  assert.deepEqual(rows, [[8, 8, 0.1, "roofed"]]);
 });
 
 test("crafting needs forwards optional avoided materials", async () => {

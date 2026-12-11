@@ -2,10 +2,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { botDataQueryResultSchema } from "#src/actions/query-bot-data/contract.ts";
-import { McpBotRuntime, type SeenBlock } from "../runtime-client.ts";
+import { McpBotRuntime, type BotSnapshot, type SeenBlock } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import { COLLECT_REFUSAL_SHAPES, collectRefusal, contextFor, describeCall, HOUSE_RECIPES, type CollectRefusalShape } from "../skills/skill-fixtures.test.ts";
-import { collectAll, isSourceMiss, knownPlaces, markToolOutOfReach, noneUsableNear, notNear } from "./fetch-farther.ts";
+import { collectAll, describeWay, isSourceMiss, knownPlaces, markToolOutOfReach, noneUsableNear, notNear, skyWords } from "./fetch-farther.ts";
 import type { FailedGather as Failed, GatherContext, GatherResult } from "./gather-materials.ts";
 import { newKnowledge, type Knowledge } from "./how-to-get.ts";
 import { HostileInterruptions } from "./hostile-interruptions.ts";
@@ -502,4 +502,136 @@ test("new durable death evidence denies exhaustion after healthy respawn, old or
     assert.equal(runtime.snapshot.health, 20, "the death can be reported after respawn");
     assert.equal(result.status === "failed" ? result.sourceExhausted : undefined, death === "new" ? undefined : "oak_log", `${stage}: ${death}`);
   }
+});
+
+/** A place as the bot data holds it: the middle of a chunk, with its `sky` mark when the record has one. */
+const withSky = (x: number, sky?: "open" | "under_water" | "roofed"): SeenBlock => ({ ...place(x), ...(sky !== undefined && { sky }) });
+
+/** The rationale of each navigate the runtime is asked for, in order (the fake keeps the calls, not their words). */
+function walkReasons(runtime: FakeRuntime): string[] {
+  const reasons: string[] = [];
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = (tool, input, ...rest: unknown[]) => {
+    if (tool === "navigate") reasons.push(String(rest[0]));
+    return submit(tool, input);
+  };
+  return reasons;
+}
+
+test("open places are walked before a nearer roofed one", async () => {
+  const runtime = missingRuntime();
+  runtime.alsoSeen = { oak_log: [withSky(250, "under_water"), withSky(300, "roofed"), withSky(460, "open"), withSky(620)] };
+  await fetch(runtime);
+  assert.deepEqual(walkedTo(runtime), [460, 620, 250, 300]);
+});
+
+test("a not-open walk says so, and only roofed places are still walked", async () => {
+  const runtime = missingRuntime();
+  runtime.alsoSeen = { oak_log: [withSky(300, "roofed"), withSky(460, "roofed")] };
+  const here = runtime.snapshot.position;
+  const reasons = walkReasons(runtime);
+  const result = await fetch(runtime);
+  assert.deepEqual(walkedTo(runtime), [300, 460]);
+  assert.equal(result.status, "failed");
+  const said = (at: number) => `Go to the oak_log I saw ${describeWay(here, place(at))}, seen there only under ground or under a roof, or gone since, for a recipe.`;
+  assert.deepEqual(reasons, [said(300), said(460)]);
+});
+
+test("wet and across-water rules unchanged", async () => {
+  const wet = missingRuntime();
+  wet.alsoSeen = { oak_log: [{ ...withSky(300, "roofed"), waterShare: 0.9 }, withSky(460, "roofed")] };
+  await fetch(wet);
+  assert.deepEqual(walkedTo(wet), [460]);
+  const across = missingRuntime();
+  across.alsoSeen = { oak_log: [withSky(460, "roofed")] };
+  across.waterAlong = async (_from, to) => (to.x === 460 ? { chunks: 1, share: 0.9 } : null);
+  const result = await fetch(across);
+  assert.deepEqual(walkedTo(across), []);
+  assert.match(result.status === "failed" ? result.detail : "", /the nearest oak_log you know of is across the water/u);
+});
+
+test("notNear names the open place after the not-open nearest", async () => {
+  const runtime = new FakeRuntime();
+  runtime.alsoSeen = { oak_log: [withSky(300, "roofed"), withSky(460, "open")] };
+  const here = runtime.snapshot.position;
+  assert.equal(await notNear(gathering(runtime), "oak_log", MISS),
+    `no oak_log within 64 blocks; the nearest oak_log you know of farther away, ${describeWay(here, place(300))}, around 300 8, was seen there only under ground or under a roof, or gone since; the nearest seen in the open is ${describeWay(here, place(460))}, around 460 8: go_to 460 8 yourself if it is worth the trip, use another material, or say so (${MISS})`);
+  const alone = new FakeRuntime();
+  alone.alsoSeen = { oak_log: [withSky(300, "roofed")] };
+  assert.equal(await notNear(gathering(alone), "oak_log", MISS),
+    `no oak_log within 64 blocks; you saw some ${describeWay(here, place(300))}, around 300 8, seen there only under ground or under a roof, or gone since: go_to 300 8 yourself if it is worth the trip, use another material, or say so (${MISS})`);
+});
+
+type Death = NonNullable<BotSnapshot["recentDeaths"]>[number];
+const deathAt = (x: number, y: number, z: number): Death => ({ dimension: "overworld", position: { x, y, z }, observedAt: "2026-12-11T00:00:00Z", minutesAgo: 3, worldTicksAgo: 100, carried: null, cause: "fell" });
+
+/** `notNear` naming the open place at 460 8, with these recent deaths. */
+async function namedWithDeaths(deaths: readonly Death[]): Promise<string> {
+  const runtime = new FakeRuntime();
+  runtime.alsoSeen = { oak_log: [withSky(460)] };
+  runtime.snapshot = { ...runtime.snapshot, recentDeaths: deaths };
+  return notNear(gathering(runtime), "oak_log", MISS);
+}
+
+test("the death clause counts deaths within 64 horizontal blocks of the named place, bounded there", async () => {
+  const three = (x: number, y: number, z: number) => Array.from({ length: 3 }, () => deathAt(x, y, z));
+  assert.match(await namedWithDeaths(three(524, 64, 8)), /; you died 3 times within 64 blocks of it lately \(/u);
+  assert.match(await namedWithDeaths(three(524, 24, 8)), /; you died 3 times within 64 blocks of it lately \(/u, "64 blocks across, 40 lower: counted");
+  assert.doesNotMatch(await namedWithDeaths(three(525, 64, 8)), /you died/u, "65 blocks across: not counted");
+  assert.match(await namedWithDeaths([deathAt(524, 64, 8)]), /; you died 1 time within 64 blocks of it lately \(/u);
+});
+
+test("the death clause names the nearest death place's count and distance, not the sum", async () => {
+  const deaths = [deathAt(472, 64, 8), deathAt(500, 64, 8), deathAt(500, 64, 8), deathAt(500, 64, 8)];
+  assert.match(await namedWithDeaths(deaths), /; you died 1 time within 12 blocks of it lately \(/u);
+});
+
+test("an offer across water still says she died there", async () => {
+  const runtime = new FakeRuntime();
+  runtime.alsoSeen = { oak_log: [withSky(460, "roofed")] };
+  runtime.waterAlong = async () => ({ chunks: 1, share: 0.9 });
+  runtime.snapshot = { ...runtime.snapshot, recentDeaths: [deathAt(460, 64, 8)] };
+  assert.match(await notNear(gathering(runtime), "oak_log", MISS), /; you died 1 time within 0 blocks of it lately \(/u);
+});
+
+test("a wet not-open nearest does not hide the open dry place", async () => {
+  const runtime = new FakeRuntime();
+  runtime.alsoSeen = { oak_log: [{ ...withSky(300, "under_water"), waterShare: 0.9 }, withSky(460, "open")] };
+  assert.match(await notNear(gathering(runtime), "oak_log", MISS), /was seen there only under water; the nearest seen in the open is \d+ blocks \S+, around 460 8: go_to 460 8/u);
+});
+
+test("a deep-water miss on a far open place still walks the nearer roofed one", async () => {
+  const runtime = missingRuntime();
+  runtime.alsoSeen = { oak_log: [withSky(300, "roofed"), withSky(460, "open")] };
+  runtime.failNext.navigate = { error: "[NAVIGATION_DEEP_WATER] deep" };
+  const result = await fetch(runtime);
+  assert.deepEqual(walkedTo(runtime), [460, 300]);
+  assert.match(result.status === "failed" ? result.detail : "", /the nearest oak_log you know of is across the water, [^,]*, around 460 8:/u);
+});
+
+test("the across-water hint names the nearest across place, whatever its walk order", async () => {
+  const runtime = missingRuntime();
+  runtime.alsoSeen = { oak_log: [withSky(300, "roofed"), withSky(460, "open")] };
+  runtime.waterAlong = async () => ({ chunks: 1, share: 0.9 });
+  const result = await fetch(runtime);
+  assert.match(result.status === "failed" ? result.detail : "", /the nearest oak_log you know of is across the water, [^,]*, around 300 8:/u);
+});
+
+test("the wet hint names the nearest wet place, whatever its walk order", async () => {
+  const runtime = missingRuntime();
+  runtime.alsoSeen = { oak_log: [{ ...withSky(300, "roofed"), waterShare: 0.9 }, { ...withSky(460, "open"), waterShare: 0.9 }] };
+  const result = await fetch(runtime);
+  assert.match(result.status === "failed" ? result.detail : "", /2 places, nearest around 300 8\)/u);
+});
+
+test("an under-water place is worded as seen only under water", () => {
+  assert.equal(skyWords("under_water"), "seen there only under water");
+});
+
+test("the walk's progress line says the place is seen there only under ground or a roof", async () => {
+  const runtime = missingRuntime();
+  runtime.alsoSeen = { oak_log: [withSky(300, "roofed")] };
+  const progress: string[] = [];
+  await collectAll({ ...gathering(runtime), progress: (line: string) => progress.push(line) }, [["oak_log", 1]], "a recipe", newKnowledge());
+  assert.ok(progress.includes(`going ${describeWay(runtime.snapshot.position, place(300))} to the oak_log seen there (only under ground or under a roof, or gone since), for a recipe`), progress.join(" | "));
 });
