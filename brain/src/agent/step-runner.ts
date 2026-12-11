@@ -2,12 +2,12 @@
 import { describeStep, stepKey, targetItems } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import { OWN_PURPOSE, type ActionTime, type ActivityPhase } from "../activities.ts";
-import type { Body } from "../body.ts";
+import { MEMORY_TOOLS, type Body } from "../body.ts";
 import { caringAnswer } from "../caring.ts";
 import { prefersRanged } from "../caring-finders.ts";
 import { resolveCavePolicy } from "../cave-caution.ts";
 import { createCaveEvidence } from "../cave-evidence.ts";
-import { watchDeath } from "../death-watch.ts";
+import { watchDeath, type DeathWatch } from "../death-watch.ts";
 import type { HouseSize } from "../building/house.ts";
 import { planHouse, styleOrDefault } from "../building/plan.ts";
 import type { TillFacts } from "../farming/site.ts";
@@ -67,6 +67,26 @@ function wireShelter(running: NonNullable<Work["running"]>): Pick<SkillContext, 
   };
 }
 
+/**
+ * Puts the running step on the body: no action but a memory note is sent once the bot has died during the step, and
+ * every action is told to both watches and timed. The returned release clears only what is still this step's: a newer
+ * step may have replaced it while this one unwound.
+ */
+function wireBody(body: Body, death: DeathWatch, gain: GainWatch, actions: ActionTime[]): () => void {
+  const gate: NonNullable<Body["beforeSubmit"]> = (tool) => MEMORY_TOOLS.has(tool) ? Promise.resolve(false) : death.check();
+  const report: NonNullable<Body["onAction"]> = (tool, input, ms, outcome) => {
+    gain.alive();
+    death.actionEnded(outcome);
+    if (!MEMORY_TOOLS.has(tool)) actions.push({ tool, input, ms, ended: monotonicNow() });
+  };
+  body.beforeSubmit = gate;
+  body.onAction = report;
+  return () => {
+    if (body.beforeSubmit === gate) body.beforeSubmit = null;
+    if (body.onAction === report) body.onAction = null;
+  };
+}
+
 export class StepRunner {
   private readonly lives = new WeakMap<StepRun, number>();
   private readonly hostileInterruptions = new HostileInterruptions(monotonicNow);
@@ -106,11 +126,7 @@ export class StepRunner {
     const life = this.host.memory.stay.life;
     const death = watchDeath({ baseline, controller, status: () => options.runtime.status().then((current) => this.recordReading(current)), log: options.log });
     const gain = watchGain(decision.step, snapshot, controller, { runtime: options.runtime, log: options.log, ...(options.noGain ?? { minutes: NO_GAIN_MINUTES, sampleMs: GAIN_SAMPLE_MS }), onSnapshot: [death.sample, (s) => this.host.observe?.(s), (s) => this.recordReading(s)] });
-    body.onAction = (tool, input, ms, outcome) => {
-      gain.alive();
-      death.actionEnded(outcome);
-      if (tool !== "note_save" && tool !== "note_delete") actions.push({ tool, input, ms, ended: monotonicNow() });
-    };
+    const releaseBody = wireBody(body, death, gain, actions);
     const phases: ActivityPhase[] = [];
     const choice = "caves" in decision.step ? decision.step.caves : undefined;
     const evidence = createCaveEvidence(choice === "accept");
@@ -141,7 +157,7 @@ export class StepRunner {
       // Cleared only while they are still this step's: a newer step may have replaced them while this one unwound.
       if (work.step === controller) work.step = null;
       if (work.running?.controller === controller) work.running = null;
-      body.onAction = null;
+      releaseBody();
     }
     await death.settled();
     sealed = true;

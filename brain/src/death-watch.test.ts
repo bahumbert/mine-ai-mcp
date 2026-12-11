@@ -1,6 +1,8 @@
 // Tests of the death watch of a running step (plan 2026-11-07-p4-02c T2, spec D2).
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import test from "node:test";
+import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 import type { ActOutcome } from "./body.ts";
 import { watchDeath } from "./death-watch.ts";
 import type { LastDeath } from "./last-death.ts";
@@ -150,6 +152,80 @@ test("a status read that answers after another abort changes nothing", async () 
   release(snapshotWith(T1));
   await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(watch.died(), null);
+});
+
+test("check reads the status, aborts on a new death and then knows it without reading again", async () => {
+  const { watch, controller, statusCalls } = setup(T0, [snapshotWith(T1)]);
+  assert.equal(await watch.check(), true);
+  assert.equal(controller.signal.aborted, true);
+  assert.equal(watch.died(), "you died during this step at -11 64 5 (Zombie)");
+  assert.equal(await watch.check(), true);
+  assert.equal(statusCalls(), 1);
+});
+
+for (const { name, answer, logged } of [
+  { name: "with no new death", answer: snapshotWith(T1), logged: [] },
+  { name: "whose status read throws", answer: new Error("socket closed"), logged: ["could not look for a death before an action: Error: socket closed"] },
+]) test(`check ${name} says false and leaves nothing behind`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { watch, controller, logs, statusCalls } = setup(T1, [answer]);
+  assert.equal(await watch.check(), false);
+  assert.equal(controller.signal.aborted, false);
+  assert.equal(statusCalls(), 1);
+  assert.deepEqual(logs, logged);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+/** A watch whose status read never answers, on a mocked clock the caller installed. */
+function unanswered() {
+  const controller = new AbortController();
+  const logs: string[] = [];
+  const watch = watchDeath({ baseline: T0, controller, status: () => new Promise<BotSnapshot>(() => {}), log: (line) => logs.push(line) });
+  return { watch, controller, logs };
+}
+
+test("check gives up on a status that never answers after 2 s", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { watch, controller, logs } = unanswered();
+  let answer: boolean | undefined;
+  const checking = watch.check().then((value) => { answer = value; });
+  await clock.advance(1_999, 1);
+  assert.equal(answer, undefined);
+  await clock.advance(1, 1);
+  await clock.settle(checking, 0);
+  assert.equal(answer, false);
+  assert.equal(controller.signal.aborted, false);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0] ?? "", /could not look for a death before an action: /u);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("check returns at once when the controller is aborted during the read, leaving no timer", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { watch, controller, logs } = unanswered();
+  const checking = watch.check();
+  controller.abort(new Error("an order"));
+  assert.equal(await clock.settle(checking, 0), false);
+  assert.equal(watch.died(), null);
+  assert.deepEqual(logs, []);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+test("check reads nothing for a controller aborted by another, a settled watch or a watch that is off", async () => {
+  const aborted = setup(T0, [snapshotWith(T1)]);
+  aborted.controller.abort(new Error("nothing gained in 5 minutes"));
+  assert.equal(await aborted.watch.check(), false);
+  assert.equal(aborted.watch.died(), null);
+  const settled = setup(T0, [snapshotWith(T1)]);
+  await settled.watch.settled();
+  assert.equal(await settled.watch.check(), false);
+  const off = setup(undefined, [snapshotWith(T1)]);
+  assert.equal(await off.watch.check(), false);
+  assert.deepEqual([aborted.statusCalls(), settled.statusCalls(), off.statusCalls()], [0, 0, 0]);
 });
 
 async function until(done: () => boolean): Promise<void> {
