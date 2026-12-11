@@ -14,6 +14,8 @@ export type MineResult = {
   readonly sealed?: readonly Seal[];
   readonly allSealed?: boolean;
   readonly attempted?: boolean;
+  /** Matches the caller's admission refused in the last scan; present only when some were. */
+  readonly refused?: number;
   readonly passedOver?: number;
   readonly passedOverNearest?: PassedOverNearest | null;
   /** Present only when the route guard gave the run up; `sealed` then holds what the counted searches could not harvest. */
@@ -29,6 +31,11 @@ function rejectionSummary(rejections: ReadonlyMap<string, number>): string {
   return `${total} loaded matching block(s) cannot be mined: ${detail}`;
 }
 
+/** The refused count of the last scan, present only when the caller's admission refused some. */
+function refusedField(targeting: MineTargeting): { readonly refused?: number } {
+  return targeting.refused > 0 ? { refused: targeting.refused } : {};
+}
+
 /** Preserve an attempted drain's failure; only a wholly unattempted drowned scan gets the special refusal. */
 function rejectedTargetsResult(targeting: MineTargeting): MineResult {
   const summary = rejectionSummary(targeting.rejections);
@@ -38,6 +45,7 @@ function rejectedTargetsResult(targeting: MineTargeting): MineResult {
   const satisfied = targeting.isSatisfied();
   return {
     status: satisfied ? "satisfied" : "unreachable", broken: targeting.broken, reason: targeting.lastReason,
+    ...refusedField(targeting),
     ...targeting.weighing.result(),
     ...(!satisfied && targeting.sealed.length > 0 && { sealed: targeting.sealed,
       allSealed: targeting.rejectionEvidence.length > 0 && targeting.rejectionEvidence.every((entry) => entry.kind === "seal"),
@@ -53,6 +61,7 @@ export function settledMineResult(targeting: MineTargeting, status: MineResult["
     status: satisfied ? "satisfied" : status,
     broken: targeting.broken,
     reason: targeting.lastReason,
+    ...refusedField(targeting),
     ...targeting.weighing.result(),
     ...(!satisfied && targeting.sealed.length > 0 && { sealed: targeting.sealed }),
   };
@@ -70,5 +79,8 @@ export function mineStopAfterScan(targeting: MineTargeting, targets: readonly Mi
   // Rejections and exhausted blacklists prove matching targets existed; an empty unexplored scan does not.
   if (targeting.rejections.size > 0) return rejectedTargetsResult(targeting);
   if (targeting.explorationFailure !== null) return settledMineResult(targeting, "stopped");
-  return targeting.exploring ? null : settledMineResult(targeting, targeting.blacklisted > 0 ? "unreachable" : "no_targets");
+  const exhausted = targeting.blacklisted > 0 ? "unreachable" : "no_targets";
+  // A match the caller refused is a known target that is not wanted: the run ends rather than exploring for another.
+  if (targeting.refused > 0) return settledMineResult(targeting, exhausted);
+  return targeting.exploring ? null : settledMineResult(targeting, exhausted);
 }

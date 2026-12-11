@@ -130,6 +130,19 @@ test("an admitted readable extra survives weighing when the asked cost is unread
   }
 });
 
+test("refused extras and asked blocks are listed, not targeted; a drop still is", () => {
+  const scene = scanScene();
+  scene.entities.spawn({ id: 100, name: "item", position: new Vec3(7, 64, 0), item: { name: "stone", count: 1 }, pickupDelayTicks: 1_000_000 });
+  const scan = scanMineTargets(scene.bot, {
+    ...scene.request,
+    targetCost: { beginScan() {}, cost: () => 0, admits: () => false },
+    additionalTargets: () => [extra],
+  }, scene.blacklist);
+  assert.deepEqual(scan.candidates.map((target) => target.position), [asked, extra]);
+  assert.deepEqual(scan.refused.map((target) => target.position), [asked, extra]);
+  assert.deepEqual(scan.targets.map((target) => target.kind), ["drop"]);
+});
+
 /** One gravel target enclosed on all six faces, with no tool to open stone. */
 /** One wall block for every face, or one per face in the order +x, -x, +y, -y, +z, -z. */
 function sealedScanScene(wall: string | readonly string[] = "stone") {

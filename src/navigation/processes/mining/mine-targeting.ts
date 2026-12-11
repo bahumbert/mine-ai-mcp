@@ -79,6 +79,8 @@ export class MineTargeting {
   sealed: readonly Seal[] = [];
   rejectionEvidence: readonly MineRejection[] = [];
   underWaterRejections = 0;
+  /** How many admitted matches the last scan's caller admission refused (a refusal is no target and no reason to cast). */
+  refused = 0;
   readonly weighing: MineWeighing;
   /** A previous approach or in-place break makes "none was walked to" false, even when it succeeded. */
   attemptedWork = false;
@@ -322,6 +324,7 @@ export class MineTargeting {
     this.sealed = scanResult.sealed;
     this.rejectionEvidence = scanResult.rejectionEvidence;
     this.underWaterRejections = scanResult.underWaterRejections;
+    this.refused = scanResult.refused.length;
     this.weighing.observe(scanResult, this.bot.entity.position);
     const tracked = this.#drops.update(found, now);
     // An item the bot stands in that never enters the inventory is one the
@@ -347,7 +350,8 @@ export class MineTargeting {
     // then, which keeps a second full scan off every ordinary refresh.
     // Known limitation: any loaded obsidian, even far away, is preferred over
     // casting nearby lava; travel and casting cost are not compared.
-    if (this.#targets.length === 0) this.#targets = this.#casts.scan();
+    // A refused match is obsidian the caller declined, so no lava is cast in its place (spec D5).
+    if (this.#targets.length === 0 && this.refused === 0) this.#targets = this.#casts.scan();
     // Recover observed drops before offering more blocks to mine. Cheap breaks
     // in a netherrack bank otherwise keep winning at the current stance until
     // the break budget is exhausted, with the requested items still on ledges.
@@ -406,7 +410,8 @@ export class MineTargeting {
       resolve: (observation) => {
         const targets = this.targets();
         if (targets.length > 0 && this.#goal !== null) return this.#goal.resolve(observation);
-        if (this.waterFailure === null && this.#branchGoal !== null) return this.#branchGoal.resolve(observation);
+        // A refused match ends the exploring leg (spec D5): no branch walk replaces it.
+        if (this.waterFailure === null && this.refused === 0 && this.#branchGoal !== null) return this.#branchGoal.resolve(observation);
         return { kind: "invalid", observation: "No mineable target remains in range." } as const;
       },
     };

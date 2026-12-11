@@ -145,7 +145,16 @@ export interface MineRequest extends DropLossObserver {
   /** Synchronous observer of each changed target set, including refreshes during a route. */
   readonly onTargets?: (targets: readonly MineTarget[]) => void;
   /** Optional per-scan cost budget and additional target distance; absent preserves the legacy scan. */
-  readonly targetCost?: { beginScan(): void; enabled?(): boolean; cost(position: BlockPosition): number | null };
+  /**
+   * `admits`: the caller's admission of a target at this straight-line distance from the feet; a block it refuses is no
+   * target of this scan, and it is listed in `MineScan.refused` (no exploring or casting in its place).
+   */
+  readonly targetCost?: {
+    beginScan(): void;
+    enabled?(): boolean;
+    cost(position: BlockPosition): number | null;
+    admits?(position: BlockPosition, distance: number): boolean;
+  };
   /** Every actual scan, including unchanged target sets and candidates passed over by weighing. */
   readonly onScan?: (scan: MineScan) => void;
   /** Preserve observed matching-block removals even when this attempt is cancelled. */
@@ -200,6 +209,8 @@ function afterStoppedRoute(
   route: Extract<NavigationResult, { status: "stopped" }>,
 ): MineResult | null {
   const currentTargets = targeting.refresh();
+  // A refused match with nothing else admitted ends the run at the loop head (mineStopAfterScan), not as a stopped route.
+  if (targeting.refused > 0 && currentTargets.length === 0) return null;
   if (targetsIdentity(currentTargets) !== leg.targets) return null;
   // A live item can vanish after pickup while the route still refers to it.
   // Productive work is not evidence that the remaining block is unreachable.

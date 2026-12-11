@@ -1894,6 +1894,160 @@ test("a route stopped by a failed break gives up that block, not the target near
   assert.equal(routes, 2);
 });
 
+test("admission decides the scan: a refused match is never routed to and ends no_targets without exploring, an admitted one is routed to as today", async () => {
+  const cases = [
+    { admits: false, routes: 0, status: "no_targets", refused: 1 },
+    { admits: true, routes: 1, status: "satisfied", refused: undefined },
+  ] as const;
+  for (const { admits, routes: expectedRoutes, status, refused } of cases) {
+    using scene = mineScene({ blocks: [new Vec3(3, 64, 0)], feet: new Vec3(0.5, 64, 0.5) });
+    let routes = 0;
+    let satisfied = false;
+    const result = await runMine(scene, {
+      explore: true,
+      isSatisfied: () => satisfied,
+      targetCost: { beginScan() {}, cost: () => 64, admits: () => admits },
+      route: async () => {
+        routes += 1;
+        satisfied = true;
+        return { status: "completed", elapsedMs: 0 };
+      },
+    });
+    assert.equal(routes, expectedRoutes, `routes when admits is ${admits}`);
+    assert.equal(result.status, status, `status when admits is ${admits}`);
+    assert.equal(result.refused, refused, `refused when admits is ${admits}`);
+  }
+});
+
+test("a refused match beside a rejected one ends unreachable and carries refused", async () => {
+  using scene = mineScene({ blocks: [new Vec3(2, 64, 0), new Vec3(3, 64, 0)], feet: new Vec3(0.5, 64, 0.5) });
+  const result = await runMine(scene, {
+    canMine: (block) => block.position.x === 2
+      ? { kind: "prohibited", reason: "not mineable in this test" }
+      : { kind: "mineable", routeMayBreak: true },
+    targetCost: { beginScan() {}, cost: () => 0, admits: (position) => position.x !== 3 },
+    route: async () => { throw new Error("nothing is routed to: the rejected cell is no target and the other is refused"); },
+  });
+  assert.equal(result.status, "unreachable");
+  assert.equal(result.refused, 1);
+});
+
+test("a refused match after a blacklisted one ends unreachable and carries refused", async () => {
+  using scene = mineScene({ blocks: [new Vec3(1, 64, 0), new Vec3(3, 64, 0)], feet: new Vec3(0.5, 64, 0.5) });
+  let routes = 0;
+  const result = await runMine(scene, {
+    targetCost: { beginScan() {}, cost: () => 0, admits: (position) => position.x === 1 },
+    route: async () => {
+      routes += 1;
+      if (routes > 1) throw new Error("the refused match was routed to");
+      return {
+        status: "stopped",
+        reason: "repeated_movement_failure: No face of the block at 1,64,0 is in view",
+        elapsedMs: 0,
+        failedBreak: { x: 1, y: 64, z: 0 },
+      };
+    },
+  });
+  assert.equal(routes, 1);
+  assert.equal(result.status, "unreachable");
+  assert.equal(result.refused, 1);
+});
+
+test("a refusal seen during an exploring leg ends the run, not a stopped route", async () => {
+  using scene = mineScene({ feet: new Vec3(0.5, 64, 0.5) });
+  let refuse = false;
+  const kinds: string[] = [];
+  const result = await runMine(scene, {
+    explore: true,
+    targetCost: { beginScan() {}, cost: () => 64, admits: () => !refuse },
+    route: async (options) => {
+      const observation = { position: scene.bot.entity.position, entities: new Map() } as never;
+      kinds.push(options.goal.resolve(observation).kind);
+      scene.world.setCell(new Vec3(30, 64, 0), "stone");
+      refuse = true;
+      return { status: "stopped", reason: "the exploring leg stopped", elapsedMs: 0 };
+    },
+  });
+  assert.deepEqual(kinds, ["active"]);
+  assert.equal(result.status, "no_targets");
+  assert.equal(result.refused, 1);
+});
+
+test("the next mine call from a refused exploring leg's mid-walk state settles within the bound without routing", async () => {
+  using scene = mineScene({ feet: new Vec3(0.5, 64, 0.5) });
+  let refuse = false;
+  const targetCost = () => ({ beginScan() {}, cost: () => 64, admits: () => !refuse });
+  const leg = await runMine(scene, {
+    explore: true,
+    targetCost: targetCost(),
+    route: async () => {
+      // Mid-walk: three cells along the branch, then a block there is refused.
+      scene.bot.entity.position = new Vec3(3.5, 64, 0.5);
+      scene.world.setCell(new Vec3(30, 64, 0), "stone");
+      refuse = true;
+      return { status: "stopped", reason: "the exploring leg stopped", elapsedMs: 0 };
+    },
+  });
+  assert.equal(leg.status, "no_targets");
+  assert.equal(leg.refused, 1);
+  // The next action from that state: runMine settles it within the bound or throws, and nothing is routed to.
+  const next = await runMine(scene, {
+    explore: true,
+    targetCost: targetCost(),
+    route: async () => { throw new Error("a refused match is never routed to from the mid-walk state"); },
+  });
+  assert.equal(next.status, "no_targets");
+  assert.equal(next.refused, 1);
+});
+
+test("a refusal seen while exploring makes the branch goal stop resolving", () => {
+  using scene = mineScene({ feet: new Vec3(0.5, 64, 0.5) });
+  let refuse = false;
+  const targeting = new MineTargeting(scene.bot, request(scene, {
+    explore: true,
+    targetCost: { beginScan() {}, cost: () => 64, admits: () => !refuse },
+  }));
+  const goal = targeting.routeGoal();
+  const observation = { position: scene.bot.entity.position, entities: new Map() } as never;
+  targeting.targets();
+  assert.equal(goal.resolve(observation).kind, "active");
+  scene.world.setCell(new Vec3(30, 64, 0), "stone");
+  refuse = true;
+  assert.deepEqual(targeting.refresh(), []);
+  assert.equal(targeting.refused, 1);
+  assert.equal(goal.resolve(observation).kind, "invalid");
+});
+
+test("a match admitted and then refused as the bot walks leaves no branch to mine", () => {
+  using scene = mineScene({ blocks: [new Vec3(3, 64, 0)], feet: new Vec3(0.5, 64, 0.5) });
+  let refuse = false;
+  const targeting = new MineTargeting(scene.bot, request(scene, {
+    explore: true,
+    targetCost: { beginScan() {}, cost: () => 64, admits: () => !refuse },
+  }));
+  const goal = targeting.routeGoal();
+  const observation = { position: scene.bot.entity.position, entities: new Map() } as never;
+  assert.equal(targeting.targets().length, 1);
+  refuse = true;
+  assert.deepEqual(targeting.refresh(), []);
+  assert.equal(goal.resolve(observation).kind, "invalid");
+});
+
+test("no cast when the scan refused obsidian", async () => {
+  using scene = castShore({ water_bucket: 1 });
+  scene.world.setCell(new Vec3(5, 64, 0), "obsidian");
+  let casts = 0;
+  const result = await runMine(scene, {
+    ...obsidianRequest(scene),
+    targetCost: { beginScan() {}, cost: () => 0, admits: () => false },
+    cast: async () => { casts += 1; throw new Error("a refused obsidian is never cast for"); },
+    route: async () => { throw new Error("a refused obsidian is never routed to"); },
+  });
+  assert.equal(casts, 0);
+  assert.equal(result.status, "no_targets");
+  assert.equal(result.refused, 1);
+});
+
 test("a quantity already in hand is not mined for", async () => {
   using scene = mineScene({ blocks: [new Vec3(5, 64, 0)] });
   let routes = 0;

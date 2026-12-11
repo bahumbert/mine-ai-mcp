@@ -33,6 +33,8 @@ export interface MineScan {
   readonly targets: readonly MineTarget[];
   readonly candidates: readonly MineBlockTarget[];
   readonly passedOver: readonly MineBlockTarget[];
+  /** Admitted blocks the caller's `admits` refused: listed, never targeted, and no reason to explore or cast. */
+  readonly refused: readonly MineBlockTarget[];
   /** Count each rejected matching block by the reason it was rejected for. */
   readonly rejections: ReadonlyMap<string, number>;
   readonly rejectionEvidence: readonly MineRejection[];
