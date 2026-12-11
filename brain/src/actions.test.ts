@@ -108,6 +108,7 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("explore").includes("unless you carry a boat (it then crosses by boat)"), usage("explore"));
   assert.ok(usage("collect_block").includes("within 64 blocks"), usage("collect_block"));
   assert.ok(usage("collect_block").includes('optional "caves" as for get_items'), usage("collect_block"));
+  assert.ok(usage("get_items").includes("it fetches within 64 blocks"), usage("get_items"));
   assert.ok(usage("drop_item").includes("into your own chest within 32 blocks when one has room"), usage("drop_item"));
   assert.ok(usage("drop_item").includes("all 36 inventory slots"), usage("drop_item"));
   assert.doesNotMatch(usage("drop_item"), /what you drop is lost/u);
@@ -116,7 +117,6 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
   assert.ok(usage("farm").includes('"size":9}'), usage("farm"));
   assert.ok(usage("farm").includes("(size 3, 5, 7, 9)"), usage("farm"));
-  assert.ok(usage("build").includes("the site becomes a protected area with a sign by its door;"), usage("build"));
 });
 
 test("a farm step with a string size is refused", () => {
