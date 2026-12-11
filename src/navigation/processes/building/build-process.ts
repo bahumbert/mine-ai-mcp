@@ -30,6 +30,7 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { asVec3, monotonicNow } from "../../../utils/index.js";
+import type { TurnYieldOptions } from "../../../utils/turn-yield.js";
 import {
   findPlacementSupport,
   isAir,
@@ -37,7 +38,6 @@ import {
   type BlockPlacement,
   type BlockPlacementResult,
   type RefusalCause,
-  type WorldBlock,
 } from "../../../world/index.js";
 import {
   anyGoal,
@@ -55,11 +55,12 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { navigationFeet } from "../../world/block-geometry.js";
 import type { Position3 } from "../../world/world.js";
 import type { CellKeys } from "../../mineflayer/movement-policy.js";
-import { facingVector, type HorizontalFacing } from "../../../world/facing.js";
-import type { BlockAxis, BlockHalf } from "../../../world/block-states.js";
 import { endShortUnlessCellFreed } from "./build-body-cells.js";
+import { described, faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 import { enclosesBot } from "./build-enclosure.js";
+import { workInReach } from "./build-in-reach.js";
 
+export { faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 export { enclosesBot } from "./build-enclosure.js";
 export type { CellKeys } from "../../mineflayer/movement-policy.js";
 
@@ -92,83 +93,6 @@ const IDLE_PASSES = 2;
  */
 const REFRESH_MS = 250;
 
-export interface BuildCell {
-  readonly position: BlockPosition;
-  readonly blockName: string;
-  /**
-   * The facing an oriented block must have. Minecraft gives a door or stairs the
-   * placing player's facing, so the bot looks that way while placing it; the
-   * same block facing elsewhere is a wrong block. A door hung sideways in a
-   * wall swings its open panel across the doorway, and navigation, which
-   * passes an open door from any side, walked into it for good.
-   */
-  readonly facing?: HorizontalFacing;
-  /** The upper or lower half of stairs, a slab (its `type`) or a trapdoor, set by where the side face is clicked. */
-  readonly half?: BlockHalf;
-  /** The axis of a log or pillar, set by the face it is placed against. */
-  readonly axis?: BlockAxis;
-}
-
-/**
- * Whether placing against this face (pointing from the support into the cell) can give the cell its asked states
- * (ADR-013): an axis comes from the face's own axis; a top half never rests on the block below, a bottom half never
- * hangs from the block above, and a side face takes either half from where it is clicked.
- */
-export function faceFits(face: { readonly x: number; readonly y: number; readonly z: number }, cell: BuildCell): boolean {
-  if (cell.axis !== undefined && (cell.axis === "x" ? face.x : cell.axis === "y" ? face.y : face.z) === 0) return false;
-  if (cell.half === "top" && face.y > 0) return false;
-  if (cell.half === "bottom" && face.y < 0) return false;
-  return true;
-}
-
-/** The states a block has, in the cell's terms: a slab's `type` is its half. */
-function statesOf(block: WorldBlock): { readonly facing: unknown; readonly half: unknown; readonly axis: unknown } {
-  const properties = block.getProperties() as Readonly<Record<string, unknown>>;
-  return { facing: properties.facing, half: properties.half ?? properties.type, axis: properties.axis };
-}
-
-/** Whether `block` is what `cell` asks for: its block, in every state the cell asks (ADR-013), any other state free. */
-export function holdsCell(block: WorldBlock, cell: BuildCell): boolean {
-  if (block.name !== cell.blockName) return false;
-  if (cell.facing === undefined && cell.half === undefined && cell.axis === undefined) return true;
-  const states = statesOf(block);
-  return (cell.facing === undefined || states.facing === cell.facing) &&
-    (cell.half === undefined || states.half === cell.half) &&
-    (cell.axis === undefined || states.axis === cell.axis);
-}
-
-/** A block for the audit: its name, and the states the cell asks about, as they are. */
-function described(block: WorldBlock, cell: BuildCell): string {
-  const states = statesOf(block);
-  const shown = [
-    cell.facing !== undefined && typeof states.facing === "string" ? `facing ${states.facing}` : null,
-    cell.half !== undefined && typeof states.half === "string" ? states.half : null,
-    cell.axis !== undefined && typeof states.axis === "string" ? `along ${states.axis}` : null,
-  ].filter((part): part is string => part !== null);
-  return [block.name, ...shown].join(" ");
-}
-
-/** What one cell of the structure is, as of the last look at the world. */
-export type BuildCellState =
-  | { readonly kind: "correct" }
-  /** Empty enough, something solid beside it, its block carried, and safe to fill. */
-  | { readonly kind: "placeable"; readonly support: WorldBlock; readonly face: Vec3 }
-  /** Holds another block, and the request allows digging it out; a cell asked to be air always does. */
-  | { readonly kind: "diggable"; readonly holds: string }
-  /** Holds another block, and the request leaves such cells alone. */
-  | { readonly kind: "blocked"; readonly holds: string }
-  /** Not loaded, so nothing is known until the bot is nearer. */
-  | { readonly kind: "unloaded" }
-  /** Nothing solid on any side to place against. */
-  | { readonly kind: "unsupported" }
-  | { readonly kind: "not_carried" }
-  /** Filling it would leave the bot's feet with no way out. */
-  | { readonly kind: "would_enclose" }
-  /** The bot's own feet or head. */
-  | { readonly kind: "occupied" }
-  /** A failed placement, dig or route whose refusal still applies. */
-  | { readonly kind: "refused"; readonly reason: string; readonly cause: RefusalCause };
-
 export interface BuildRequest {
   readonly cells: readonly BuildCell[];
   readonly removeWrongBlocks: boolean;
@@ -189,6 +113,8 @@ export interface BuildRequest {
   readonly signal?: AbortSignal;
   /** A policy stop observed between completed cell operations/routes. */
   readonly stopSignal?: AbortSignal;
+  /** Injectable clock and turn of the in-reach loop's yield. */
+  readonly turnYield?: TurnYieldOptions;
 }
 
 export interface BuildResult {
@@ -230,12 +156,8 @@ const keyOf = (position: BlockPosition) => packKey(position.x, position.y, posit
  * soul sand, mud), the floored position is the floor block itself (live 2026-10-03: on farmland at y 75.94, a water
  * cell beside her read as sealing her in).
  */
-function feetOf(bot: Bot): Vec3 {
+export function feetOf(bot: Bot): Vec3 {
   return asVec3(navigationFeet(bot.entity.position, bot.entity.onGround === true));
-}
-
-function withinReach(bot: Bot, position: BlockPosition): boolean {
-  return feetOf(bot).distanceTo(asVec3(position)) <= BUILD_REACH;
 }
 
 function boundsOf(cells: readonly BuildCell[]): { min: Vec3; max: Vec3 } {
@@ -280,9 +202,17 @@ export class BuildTargeting {
     this.#bounds = boundsOf(request.cells);
   }
 
-  /** Work done or given up on, whose standing still across passes means the run is idle. */
+  /** Work done or given up on: an in-reach iteration that leaves it as it was ends its loop. */
   get workDone(): number {
     return this.progress.placed + this.progress.dug + this.progress.refused.size;
+  }
+
+  /** Stamped refusals a later failure made final: no new entry in `refused`, yet one cell less to try. */
+  #madeFinal = 0;
+
+  /** What a pass must move not to count as idle (run 54 review: refused cells admitted again hid fresh ones). */
+  get passProgress(): number {
+    return this.workDone + this.#madeFinal;
   }
 
   refuse(cell: BuildCell, reason: string, cause: RefusalCause): void {
@@ -291,6 +221,7 @@ export class BuildTargeting {
       reason = `${reason}; tried again when the clouds near the build, its cells or the bot's feet change`;
       this.lastRouteRefusal = reason;
     }
+    if (stamp === undefined && this.progress.refused.get(keyOf(cell.position))?.stamp !== undefined) this.#madeFinal += 1;
     this.progress.refused.set(keyOf(cell.position), { reason, cause, ...(stamp !== undefined && { stamp }) });
     this.#refreshedAtMs = Number.NEGATIVE_INFINITY;
   }
@@ -483,95 +414,6 @@ export class BuildTargeting {
   }
 }
 
-/**
- * Baritone's builder breaks and places in reach before it will consider
- * pathing anywhere. Lowest first, refreshing after each so a cell placed this
- * pass supports the next; a cell that fails is refused for the run.
- */
-async function workInReach(
-  bot: Bot,
-  request: BuildRequest,
-  targeting: BuildTargeting,
-  movements: MovementPolicy,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  let worked = false;
-  // The bot has usually just arrived somewhere, so what is in reach, occupied,
-  // or enclosing is not what the last look said.
-  targeting.refresh();
-  for (;;) {
-    signal?.throwIfAborted();
-    if (request.stopSignal?.aborted) return worked;
-    const target = targeting
-      .targets()
-      .find((cell) => withinReach(bot, cell.position) && targeting.canWorkFrom(cell, bot.entity.position));
-    if (!target) return worked;
-    const state = targeting.stateOf(target);
-    if (state.kind === "diggable") await digCell(bot, request, targeting, movements, target, state.holds, signal);
-    else if (state.kind === "placeable") await placeCell(bot, request, targeting, target, state, signal);
-    else {
-      // A cell within reach that still reads as unloaded is nothing to work on.
-      return worked;
-    }
-    worked = true;
-    targeting.refresh();
-  }
-}
-
-/**
- * Break what blocks a cell. A reflex that aborts the attempt after the block came out still gets the dig counted
- * (spec 2026-10-18 R2: progress is kept before an abort can throw), or the resumed attempt would report less than it did.
- */
-async function digCell(
-  bot: Bot,
-  request: BuildRequest,
-  targeting: BuildTargeting,
-  movements: MovementPolicy,
-  target: BuildCell,
-  holds: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  const heldBefore = bot.blockAt(asVec3(target.position))?.name;
-  try {
-    const dug = await request.breakInPlace({ movements, position: target.position, signal });
-    if (dug.status === "broken") targeting.progress.dug += 1;
-    else targeting.refuse(target, `${holds} there could not be cleared: ${dug.reason}`, dug.cause === "policy" ? "policy" : "placement");
-  } catch (error) {
-    if (bot.blockAt(asVec3(target.position))?.name !== heldBefore) targeting.progress.dug += 1;
-    throw error;
-  }
-}
-
-/** Put the cell's block down; an abort after the block landed still counts the placement (same rule as `digCell`). */
-async function placeCell(
-  bot: Bot,
-  request: BuildRequest,
-  targeting: BuildTargeting,
-  target: BuildCell,
-  state: Extract<BuildCellState, { kind: "placeable" }>,
-  signal?: AbortSignal,
-): Promise<void> {
-  const item = bot.inventory.items().find((candidate) => candidate.name === target.blockName)!;
-  try {
-    const placed = await request.place({
-      item,
-      support: state.support,
-      face: state.face,
-      expectedCells: [target.position],
-      matches: (block) => holdsCell(block, target),
-      ...(target.facing !== undefined && { lookDirection: facingVector(target.facing) }),
-      ...(target.half !== undefined && { half: target.half }),
-      signal,
-    });
-    if (placed.kind === "placed") targeting.progress.placed += 1;
-    else targeting.refuse(target, placed.error, placed.cause ?? "placement");
-  } catch (error) {
-    const block = bot.blockAt(asVec3(target.position));
-    if (block !== null && holdsCell(block, target)) targeting.progress.placed += 1;
-    throw error;
-  }
-}
-
 export async function build(
   bot: Bot,
   request: BuildRequest,
@@ -637,7 +479,7 @@ async function workOrWalk(
   idlePasses: number,
   onPlacement?: (placed: PlacedScaffold) => void,
 ): Promise<WorkPass> {
-  const workBefore = targeting.workDone;
+  const progressBefore = targeting.passProgress;
   if (await workInReach(bot, request, targeting, movements, request.signal)) return { idlePasses: 0 };
   if (targeting.targets().length === 0) return { shortReason: null };
 
@@ -653,7 +495,7 @@ async function workOrWalk(
     }
   }
 
-  const idle = targeting.workDone === workBefore ? idlePasses + 1 : 0;
+  const idle = targeting.passProgress === progressBefore ? idlePasses + 1 : 0;
   if (idle < IDLE_PASSES) return { idlePasses: idle };
   const lastRoute = targeting.lastRouteRefusal === undefined
     ? `last route ${route.status}`
