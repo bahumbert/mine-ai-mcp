@@ -191,6 +191,14 @@ test("a lover sees a deferred upgrade after home", () => {
   assert.deepEqual(caringNeeds(facts(snapshot), 2).filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["home", 1.5], ["bed", 1.5], ["gear_craftable", 0.6]]);
 });
 
+test("a ready upgrade before a home reaches a neutral persona's hints", () => {
+  const snapshot = { ...equipped(), toolUpgrade: { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], tier: "unknown" as const, harvestGain: 12, ready: true, table: false, missing: [] } };
+  const needs = caringNeeds(facts(snapshot), caringWeight(persona(undefined)));
+  const upgrade = needs.find((n) => n.kind === "tool_upgrade");
+  assert.equal(upgrade?.shown, true, JSON.stringify(upgrade));
+  assert.match(caringHints(needs).map((hint) => hint.text).join("; "), /ready from what you carry: get_items iron_pickaxe makes it/);
+});
+
 test("gains answer raw basic needs even when the hint would be hidden", () => {
   const empty = snapshotWith([]);
   const pickaxe = { inventory: [{ name: "pickaxe", count: 1, families: ["pickaxe"] }] };

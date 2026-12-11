@@ -15,7 +15,7 @@ test("the weapon and first-tool families are named once, in the order the finder
 const facts = (snapshot = snapshotWith([])): CaringFacts => ({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null });
 const need = (f: CaringFacts, kind: string) => findCaringNeeds(f).filter((entry) => entry.kind === kind);
 
-test("tool upgrades require a home and describe each tier", () => {
+test("tool upgrades need a home unless ready from what is carried, and say their reach", () => {
   // Registry-backed gain: src/actions/view-status/tool-upgrade.test.ts.
   const upgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], harvestGain: 12 };
   const base = facts({ ...snapshotWith([{ name: "stone_pickaxe", count: 1, families: ["pickaxe"] }]), toolUpgrade: { ...upgrade, tier: "unknown" } });
@@ -39,6 +39,21 @@ test("tool upgrades require a home and describe each tier", () => {
     assert.equal(result?.item, "stone_pickaxe");
     assert.ok(result?.text.includes(material));
   }
+});
+
+test("a tool upgrade is said ready from what is carried, or its missing items named, with or without a home", () => {
+  const upgrade = { class: "pickaxe", item: "wooden_pickaxe", next: "stone_pickaxe", ingredients: ["cobblestone", "stick"], harvestGain: 75, tier: "unknown" as const };
+  const carrying = (extra: object) => facts({ ...snapshotWith([{ name: "wooden_pickaxe", count: 1, families: ["pickaxe"] }]), toolUpgrade: { ...upgrade, ...extra } });
+  // No home: only a ready upgrade that needs no crafting table is worth a hint.
+  assert.deepEqual(need(carrying({ ready: false, table: false, missing: [] }), "tool_upgrade"), []);
+  assert.deepEqual(need(carrying({ ready: true, table: true, missing: [] }), "tool_upgrade"), []);
+  assert.deepEqual(need(carrying({ ready: true, table: false, missing: [] }), "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.4, basic: false, item: "stone_pickaxe", text: "a stone_pickaxe (from cobblestone, stick) would improve your wooden_pickaxe; ready from what you carry: get_items stone_pickaxe makes it" }]);
+  // With a home, on the unknown row: missing items are named, a ready upgrade that needs a table says so.
+  const stone = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], harvestGain: 12, tier: "unknown" as const };
+  const homed = (extra: object) => ({ ...facts({ ...snapshotWith([{ name: "stone_pickaxe", count: 1, families: ["pickaxe"] }]), toolUpgrade: { ...stone, ...extra } }), ownHome: true });
+  assert.deepEqual(need(homed({ ready: false, table: false, missing: [{ item: "iron_ingot", count: 3 }] }), "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.55, basic: false, item: "iron_pickaxe", text: "a iron_pickaxe (from iron_ingot, stick) would improve your stone_pickaxe; missing: 3 iron_ingot" }]);
+  assert.equal(need(homed({ ready: false, table: true, missing: [] }), "tool_upgrade")[0]?.text, "a iron_pickaxe (from iron_ingot, stick) would improve your stone_pickaxe");
+  assert.deepEqual(need(homed({ ready: true, table: true, missing: [] }), "tool_upgrade"), [{ kind: "tool_upgrade", urgency: 0.55, basic: false, item: "iron_pickaxe", text: "a iron_pickaxe (from iron_ingot, stick) would improve your stone_pickaxe; ready from what you carry: get_items iron_pickaxe makes it (needs a crafting table)" }]);
 });
 
 test("bare hands favour home and defer tools until an own home", () => {

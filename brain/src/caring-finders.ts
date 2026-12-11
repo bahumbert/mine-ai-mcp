@@ -49,7 +49,9 @@ export interface CaringFacts {
 }
 export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
-const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, upgradeBeforeHome: 0.3 } as const;
+/** A need is shown when its weighted urgency reaches this (`caring.ts`); the neutral weight is 1. */
+export const CARING_SHOW_AT = 0.4;
+const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
 
 /** The weapon's night terms: night, 3 minutes or less to night, or a hostile in sight (estimates). */
 function nightDanger(snapshot: BotSnapshot): boolean {
@@ -174,15 +176,21 @@ const bed: CaringFinder = (facts) => {
   return [{ kind: "bed", urgency: URGENCY.home, basic: false, text: `you carry no bed${location}${recipe}${mobs}` }];
 };
 
-/** Suggest the runtime's next tool tier once the bot has a home. */
+/** Suggest the runtime's next tool tier: after a home, or before it when the carried items make it with no table. */
 const toolUpgrade: CaringFinder = ({ snapshot, ownHome }) => {
   const upgrade = snapshot.toolUpgrade;
-  if (!ownHome || !upgrade) return [];
+  if (!upgrade) return [];
+  // Without a home, only an upgrade the bot can craft from what it carries, with no table, is worth a hint.
+  const readyNow = upgrade.ready === true;
+  if (!ownHome && !(readyNow && upgrade.table !== true)) return [];
   const next = `a ${upgrade.next} (from ${upgrade.ingredients.join(", ")})`;
-  const text = upgrade.tier === "lags" ? `your ${upgrade.item} lags your other tools: ${next} would be better`
+  const tierText = upgrade.tier === "lags" ? `your ${upgrade.item} lags your other tools: ${next} would be better`
     : upgrade.tier === "same" && upgrade.harvestGain > 0 ? `your tools share a tier: ${next} harvests ${upgrade.harvestGain} more kinds of blocks than your ${upgrade.item}`
     : `${next} would improve your ${upgrade.item}`;
-  return [{ kind: "tool_upgrade", urgency: URGENCY.toolUpgrade, basic: false, item: upgrade.next, text }];
+  const ready = readyNow ? `; ready from what you carry: get_items ${upgrade.next} makes it${upgrade.table === true ? " (needs a crafting table)" : ""}` : "";
+  const missing = !readyNow && upgrade.missing?.length ? `; missing: ${upgrade.missing.map((entry) => `${entry.count} ${entry.item}`).join(", ")}` : "";
+  const urgency = ownHome ? URGENCY.toolUpgrade : URGENCY.toolUpgradeBeforeHome;
+  return [{ kind: "tool_upgrade", urgency, basic: false, item: upgrade.next, text: `${tierText}${ready}${missing}` }];
 };
 
 /** Finders in tie-break order. */

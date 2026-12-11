@@ -1,7 +1,7 @@
 // Weights caring needs for the goal prompt and attributes gains that answer them.
 import { SLOT_OF_FAMILY } from "#src/actions/equip/contract.js";
 import { feelingOf } from "./activity-draw.ts";
-import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, type BedSources, type CaringFacts, type CaringKind, type CaringNeed, type RangedSources } from "./caring-finders.ts";
+import { CARING_SHOW_AT, FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, type BedSources, type CaringFacts, type CaringKind, type CaringNeed, type RangedSources } from "./caring-finders.ts";
 import { carried } from "./gathering/stacks.ts";
 import { HUNT_CHANCE, huntSources } from "./gathering/how-to-get.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
@@ -24,7 +24,6 @@ export async function rangedSources(runtime: BotRuntime, snapshot: BotSnapshot):
 
 export interface WeightedNeed extends CaringNeed { readonly weighted: number; readonly shown: boolean }
 export const CARING_SHOWN = 2;
-export const CARING_SHOW_AT = 0.4;
 const HOME_KINDS: ReadonlySet<CaringKind> = new Set(["home", "bed"]);
 const BASIC_WORDS: Partial<Record<CaringKind, string>> = { weapon: "a weapon", ranged: "a bow and arrows", tools: "tools", food: "food" };
 /** Family vocabulary answering each need; worn tools and empty armour slots are narrowed from the snapshot. */
