@@ -6,6 +6,7 @@ import { AgentMemory } from "../agent/agent-memory.ts";
 import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { STRUCTURAL_ROLES } from "../building/blueprint.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
+import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { houseBox } from "./build-house.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
@@ -414,7 +415,28 @@ test("a house at given coordinates has its door there and is built from in front
   assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 20, y: 64, z: 6, range: 1 });
 });
 
-test("a house's blocks carry their states to build_structure: stairs facing and half, beams along their wall", async () => {
+test("sent to a remote known site that the walk cannot reach, build fails with the site's coordinates, leaves nothing behind, and the next build there is not stuck", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  // The home hint's list step names a known site 250 blocks away (the survey's radius is 256).
+  const step = stepSchema.parse({ skill: "build", structure: "house", size: "small", own: true, x: 258, y: 64, z: 5 });
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 8.5, y: 64, z: 8.5 }, inventory: SMALL_MEDIEVAL };
+  const context = contextFor(runtime, { style: "medieval", building: { unfinished: null } });
+  runtime.failNext.navigate = { error: "[NAVIGATION_NO_PATH] no path to 258 64 7" };
+  const stranded = await clock.settle(runStep(step, context), 10_000);
+  assert.equal(stranded.status, "failed");
+  assert.match(stranded.status === "failed" ? stranded.detail : "", /^could not reach the site of a small medieval house at 258 64 5: \[NAVIGATION_NO_PATH\] no path to 258 64 7$/u);
+  assert.deepEqual(runtime.submitted.map((call) => call.tool).filter((tool) => tool === "protect_region" || tool === "build_structure"), [], "no area protected and no block placed before the walk");
+  // The next build at the same coordinates starts from the same state: the walk is asked again and the house is built.
+  runtime.walkOnNavigate = true;
+  const again = await clock.settle(runStep(step, context), 10_000);
+  assert.equal(again.status, "done", JSON.stringify(again));
+  assert.equal(runtime.submitted.filter((call) => call.tool === "navigate").length, 2);
+  assert.ok(builds(runtime).length > 0);
+});
+
+test("a house's blocks carry their states to build_structure:stairs facing and half, beams along their wall", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
   assert.equal((await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval" }))).status, "done");

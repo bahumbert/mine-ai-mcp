@@ -11,6 +11,7 @@ import { AgentMemory } from "./agent/agent-memory.ts";
 import { GameFacts } from "./agent/game-facts.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
+import type { HomeSite } from "./building/site-survey.ts";
 
 test("the weapon and first-tool families are named once, in the order the finders read them", () => {
   assert.deepEqual(WEAPON_FAMILIES, ["sword", "axe"]);
@@ -246,6 +247,19 @@ test("the home hint offers the list step only when it covers every role", () => 
   assert.deepEqual(need({ ...facts(), ownHome: true, cheapHouse: { blocks: ["dirt"], door: true, styleDoor } }, "home"), []);
 });
 
+test("the home hint names the best known sites, and its list step carries the first one's coordinates", () => {
+  const sites: HomeSite[] = [
+    { door: { x: 120, y: 70, z: -44 }, spread: 1, wet: 0, trees: 3 },
+    { door: { x: 8, y: 64, z: 5 }, spread: 0, wet: 4, trees: 0 },
+  ];
+  const snapshot = { ...snapshotWith([]), position: { x: 0, y: 64, z: 0 } };
+  const text = need({ ...facts(snapshot), cheapHouse: { blocks: ["cobblestone", "dirt"], door: true, styleDoor: "oak_door" }, homeSites: sites }, "home")[0]?.text;
+  const step = JSON.stringify({ skill: "build", structure: "house", size: "small", own: true, materials: ["cobblestone", "dirt"], x: 120, y: 70, z: -44 });
+  assert.equal(text, `${HOME_HEAD}; a temporary house from what you carry: ${step} (improve_house swaps in your style's blocks later); best known sites: `
+    + "128 blocks east at 120 70 -44 (flat within 1, dry, 3 of 100 columns under trees); "
+    + "9 blocks south-east at 8 64 5 (flat within 0, water in 4 of 100 columns, 0 of 100 columns under trees)");
+});
+
 /** The home hint the goal tier builds for a bot carrying `inventory` (the shared fake: sand and gravel fall). */
 async function homeHint(inventory: BotSnapshot["inventory"]): Promise<string | undefined> {
   const runtime = new FakeRuntime();
@@ -268,6 +282,32 @@ test("caringFor hands the home hint the shortest list of carried full blocks tha
   // A falling block is no full block for a house.
   const falling = await homeHint([{ name: "sand", count: 200 }]);
   assert.ok(falling?.endsWith("the roof alone takes 49 (you carry no full block)"), String(falling));
+});
+
+/** A shared fake runtime whose bot-data reads answer the site survey's row shape (`homeSitesSql`: x, z, ground y, spread, wet, trees) and count the reads. */
+function surveyedHome(): { readonly runtime: FakeRuntime; readonly memory: AgentMemory; readonly reads: () => number } {
+  const runtime = new FakeRuntime();
+  let reads = 0;
+  runtime.queryBotData = async () => {
+    reads += 1;
+    return [[3, 2, 70, 1, 0, 4]];
+  };
+  const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  return { runtime, memory, reads: () => reads };
+}
+
+test("caringFor reads the site survey into the home hint only while the hint can fire", async () => {
+  const snapshot = { ...snapshotWith([]), position: { x: 56, y: 70, z: 17 } };
+  const homeless = surveyedHome();
+  const { needs } = await caringFor({ memory: homeless.memory, facts: new GameFacts(homeless.runtime, () => undefined), runtime: homeless.runtime, style: undefined, log: () => undefined }, snapshot, 1);
+  assert.ok(needs.find((entry) => entry.kind === "home")?.text.endsWith("; best known sites: 20 blocks south at 56 70 37 (flat within 1, dry, 4 of 100 columns under trees)"), String(needs.find((entry) => entry.kind === "home")?.text));
+  assert.equal(homeless.reads(), 1);
+
+  const housed = surveyedHome();
+  housed.memory.learnPlace({ name: "the small house you built", detail: "door 0 64 2 facing north", own: true });
+  const result = await caringFor({ memory: housed.memory, facts: new GameFacts(housed.runtime, () => undefined), runtime: housed.runtime, style: undefined, log: () => undefined }, snapshot, 1);
+  assert.equal(result.needs.some((entry) => entry.kind === "home"), false);
+  assert.equal(housed.reads(), 0, "a bot with a house of its own does not read the survey");
 });
 
 test("gearBetter entries fire armour_unworn with the equip best text, off-hand included, the hand entry left out", () => {

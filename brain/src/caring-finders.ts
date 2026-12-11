@@ -1,6 +1,7 @@
 // Raw caring needs derived from the bot's observed condition.
 import { describePlaces } from "#src/world/sighting-words.js";
 import { animalsNearby } from "./animals-nearby.ts";
+import { sitesClause, type HomeSite } from "./building/site-survey.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
 import { carriesFamily } from "./inventory-room.ts";
@@ -48,6 +49,8 @@ export interface CaringFacts {
   readonly foodReserve?: number;
   /** The bed's recipe facts (null or absent: the bed need keeps its old text). */
   readonly bed?: BedSources | null;
+  /** The best known house sites, best first (the survey; absent or empty: the home hint names none). */
+  readonly homeSites?: readonly HomeSite[];
 }
 export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
@@ -150,14 +153,17 @@ const home: CaringFinder = (facts) => {
   if (facts.ownHome || facts.unfinished) return [];
   const takes = facts.smallHouse.length ? `; a small house takes ${facts.smallHouse.map((entry) => `${entry.count} ${entry.role}`).join(", ")} blocks` : "";
   const carries = facts.carriedBlocks.length ? `; build can use other blocks per role: you carry ${facts.carriedBlocks.map((entry) => `${entry.count} ${entry.name}`).join(", ")}` : "";
-  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}${cheapHouseClause(facts.cheapHouse)}` }];
+  const sites = facts.homeSites ?? [];
+  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}${cheapHouseClause(facts.cheapHouse, sites[0])}${sitesClause(sites, facts.snapshot.position)}` }];
 };
 
 /** The home hint's offer of a house from carried blocks: the ready step when they cover it, else the part they cannot. */
-function cheapHouseClause(cheap: OpportunityFacts["cheapHouse"]): string {
+function cheapHouseClause(cheap: OpportunityFacts["cheapHouse"], site: HomeSite | undefined): string {
   if (cheap === undefined) return "";
   if ("blocks" in cheap) {
-    const step = JSON.stringify({ skill: "build", structure: "house", size: "small", own: true, materials: cheap.blocks });
+    // The step builds at the first known site's door when there is one (the survey), else where the bot stands.
+    const at = site === undefined ? {} : { x: site.door.x, y: site.door.y, z: site.door.z };
+    const step = JSON.stringify({ skill: "build", structure: "house", size: "small", own: true, materials: cheap.blocks, ...at });
     const door = cheap.door ? "" : `; it also takes 1 ${cheap.styleDoor} (you carry no door)`;
     return `; a temporary house from what you carry: ${step} (improve_house swaps in your style's blocks later)${door}`;
   }

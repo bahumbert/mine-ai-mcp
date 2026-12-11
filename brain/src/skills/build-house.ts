@@ -256,7 +256,7 @@ function earlierProtections(context: SkillContext, label: string, door: Position
 }
 
 /** Everything a new house touches: its protected box and the box its site leveling digs and fills. */
-function siteBox(plan: ReturnType<typeof planHouse>): { readonly min: Position; readonly max: Position } {
+export function siteBox(plan: ReturnType<typeof planHouse>): { readonly min: Position; readonly max: Position } {
   const house = houseBox(plan.batches.flat());
   const level = levelBox({ minX: house.min.x, maxX: house.max.x, minZ: house.min.z, maxZ: house.max.z }, plan.site.door.y);
   return {

@@ -2,6 +2,7 @@
 import type { Activity } from "../activities.ts";
 import { MAX_LISTED_BLOCKS } from "../actions.ts";
 import { shortfall } from "../building/blueprint.ts";
+import { HomeSurvey, type HomeSite } from "../building/site-survey.ts";
 import { carriedDoor, improvement, roleCells, rolesFromBlocks, temporaryRoles } from "../building/materials.ts";
 import { chooseSite, planHouse, styleOrDefault } from "../building/plan.ts";
 import { bedSources, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
@@ -24,6 +25,17 @@ export interface OpportunitySource {
   readonly log: (line: string) => void;
 }
 
+/** One site survey per bot: its 60 s cache must not be shared between bots. */
+const surveys = new WeakMap<BotRuntime, HomeSurvey>();
+
+function surveyFor(source: OpportunitySource): HomeSurvey {
+  const existing = surveys.get(source.runtime);
+  if (existing !== undefined) return existing;
+  const created = new HomeSurvey(source.log);
+  surveys.set(source.runtime, created);
+  return created;
+}
+
 /** The caring needs, weighted by the persona's feeling, and the house facts read once for the hints. */
 export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, foodReserve?: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
   const { memory } = source;
@@ -35,12 +47,15 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   let carriedBlockFacts: OpportunityFacts["carriedBlocks"] = [];
   let cheapHouse: OpportunityFacts["cheapHouse"];
   let temporaryHouse: OpportunityFacts["temporaryHouse"] = null;
+  let homeSites: readonly HomeSite[] = [];
   try {
     if (!ownHome && unfinished === null) {
       houseShortfallFacts = await houseShortfall(source, snapshot);
       smallHouse = roleCells(styleOrDefault(source.style), "small");
       carriedBlockFacts = await carriedBlocks(source, snapshot);
       cheapHouse = await cheapHouseFacts(source, snapshot);
+      // Read only while the home hint can fire (a house of her own or an unfinished one has none).
+      homeSites = await surveyFor(source).sites(source.runtime, snapshot, styleOrDefault(source.style));
     }
     temporaryHouse = await temporaryHouseFacts(source);
   } catch (error) {
@@ -50,7 +65,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   const rangedPreference = prefersRanged(snapshot);
   const ranged = rangedNeedFires(snapshot, rangedPreference) ? await rangedSources(source.runtime, snapshot) : null;
   const bed = await bedFor(source, snapshot);
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed }, weight), houseFacts };
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites }, weight), houseFacts };
 }
 
 /** The bed recipe facts for the bed need, read only while the need fires; a failed lookup leaves the need's old text. */

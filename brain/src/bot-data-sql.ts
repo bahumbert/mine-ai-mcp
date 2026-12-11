@@ -67,6 +67,21 @@ export function seenPlacesSql(block: string, from: Position, beyond: number, lim
     `WHERE m.material = '${block}' AND ${here} AND ${squared} > ${far * far} ORDER BY ${squared} LIMIT ${Math.max(1, Math.floor(limit))}`;
 }
 
+/**
+ * The explored chunks of `dimension` within `radius` blocks of `from` whose ground rows (`frontier_chunk_ground`) have no
+ * lava, best first: dry before wet, then the flattest ground, the fewest trees, the nearest. Rows: `chunk_x, chunk_z,
+ * ground_y, ground_spread, wet_columns, tree_columns`. Null for a dimension that could break the literal.
+ */
+export function homeSitesSql(from: Position, radius: number, dimension: string, limit: number): string | null {
+  const here = sameDimensionSql("c.dimension", dimension);
+  if (here === null) return null;
+  const squared = chunkDistanceSql("c.", from.x, from.z);
+  const reach = Math.floor(radius);
+  return "SELECT c.chunk_x, c.chunk_z, g.ground_y, g.ground_spread, g.wet_columns, g.tree_columns FROM frontier_chunk_ground g JOIN frontier_chunks c ON c.chunk_key = g.chunk_key " +
+    `WHERE ${here} AND g.lava_columns = 0 AND ${squared} <= ${reach * reach} ` +
+    `ORDER BY (g.wet_columns > 0), g.ground_spread, g.tree_columns, ${squared} LIMIT ${Math.max(1, Math.floor(limit))}`;
+}
+
 const chunkListSql = (chunks: readonly (readonly [number, number])[]) => chunks.map(([x, z]) => `(chunk_x = ${Math.floor(x)} AND chunk_z = ${Math.floor(z)})`).join(" OR ");
 
 /** How many of these chunks of `dimension` were explored, and their mean surface water share (`COUNT, AVG`). */
