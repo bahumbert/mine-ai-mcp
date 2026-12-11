@@ -582,6 +582,17 @@ test("status rejects a non-string carried armour slot", async () => {
   await assert.rejects(McpBotRuntime.over(client).status());
 });
 
+test("status keeps the upgrade's ready, table and missing and the mob kind; an older runtime leaves them unset", async () => {
+  const upgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], tier: "unknown", harvestGain: 12, ready: false, table: true, missing: [{ item: "iron_ingot", count: 3 }] };
+  const sheep = (count: number, distance: number) => ({ name: "sheep", kind: "animal", hostile: false, count, nearest: { distance, position: { x: 1, y: 64, z: 1 } } });
+  const kept = await McpBotRuntime.over(statusClient({ toolUpgrade: upgrade, nearby: { players: [], mobs: [sheep(2, 4), sheep(1, 3)] } })).status();
+  assert.deepEqual(kept.toolUpgrade, upgrade);
+  assert.deepEqual(kept.mobs.map((mob) => mob.kind), ["animal"]);
+  const old = await McpBotRuntime.over(statusClient({ toolUpgrade: { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot"], tier: "unknown", harvestGain: 12 }, nearby: { players: [], mobs: [{ name: "zombie", hostile: true, count: 1, nearest: { distance: 9 } }] } })).status();
+  assert.equal(old.toolUpgrade?.ready, undefined);
+  assert.equal(old.mobs[0]?.kind, undefined);
+});
+
 test("status carries gear readouts and rejects malformed entries", async () => {
   const toolUpgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], tier: "unknown", harvestGain: 12 };
   assert.deepEqual((await McpBotRuntime.over(statusClient({ toolUpgrade })).status()).toolUpgrade, toolUpgrade);

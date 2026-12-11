@@ -8,8 +8,17 @@ import { snapshotTools, type ToolSnapshotEntry } from "../../world/tool-tiers.js
 import { serverTagsOf } from "../../world/server-tags.js";
 import type { SeenSource } from "../../runtime/frontier.js";
 import { planCraftingFromInventory } from "../../utils/craft-plan.js";
+import { CRAFTING_STATION } from "../../world/workstations.js";
 
-export interface ToolUpgrade { class: string; item: string; next: string; ingredients: string[]; tier: "lags" | "same" | "unknown"; harvestGain: number }
+export interface ToolUpgrade {
+  class: string; item: string; next: string; ingredients: string[]; tier: "lags" | "same" | "unknown"; harvestGain: number;
+  /** The carried items alone make the next tier; seen sources only rank the plan. A table is not checked here (see table). */
+  ready: boolean;
+  /** A crafting table is needed for it and none is carried (a table placed nearby does not count). */
+  table: boolean;
+  /** What the plan still lacks; empty when ready. */
+  missing: { item: string; count: number }[];
+}
 type Recipes = (name: string) => PrismarineRecipe[];
 interface Candidate { entry: ToolSnapshotEntry; family: ItemFamily; members: string[]; next: string; gain: number; durability: number; gap: number; id: number }
 type Priority = Pick<Candidate, "gap" | "gain" | "durability" | "id">;
@@ -18,7 +27,8 @@ export function compareUpgradePriority(a: Priority, b: Priority): number {
   return b.gap - a.gap || b.gain - a.gain || (a.gap ? 0 : b.durability - a.durability) || a.id - b.id;
 }
 const require = createRequire(import.meta.url);
-const memo = new WeakMap<Bot, { key: string; selection: Omit<ToolUpgrade, "ingredients"> | null; result: ToolUpgrade | null }>();
+type Selection = Omit<ToolUpgrade, "ingredients" | "ready" | "table" | "missing">;
+const memo = new WeakMap<Bot, { key: string; selection: Selection | null; result: ToolUpgrade | null }>();
 const inputs = (recipe: PrismarineRecipe) => new Set(recipe.delta.filter((item) => item.count < 0).map((item) => item.id));
 const intersects = (a: Set<number>, b: Set<number>) => [...a].some((id) => b.has(id));
 
@@ -80,7 +90,7 @@ export function toolUpgrade(bot: Bot, seen?: (item: string) => SeenSource): Tool
   const same = materials.length > 1 && materials.every((a, i) => materials.slice(i + 1).every((b) => intersects(a, b)));
   candidates.sort(compareUpgradePriority);
   const chosen = candidates[0];
-  const selection: Omit<ToolUpgrade, "ingredients"> | null = chosen ? { class: chosen.family, item: chosen.entry.item!, next: chosen.next,
+  const selection: Selection | null = chosen ? { class: chosen.family, item: chosen.entry.item!, next: chosen.next,
     tier: chosen.gap ? "lags" : same ? "same" : "unknown", harvestGain: chosen.gain } : null;
   const entry: NonNullable<ReturnType<typeof memo.get>> = { key, selection, result: null };
   memo.set(bot, entry);
@@ -97,5 +107,9 @@ function projectIngredients(bot: Bot, entry: NonNullable<ReturnType<typeof memo.
   const step = plan.plan.steps.find((item) => item.item === selection.next);
   if (!step) return null;
   const ingredients = [...new Set(step.ingredients.map((item) => item.item))];
-  return entry.result = { ...selection, ingredients };
+  const ready = plan.kind === "ready";
+  const tableCarried = bot.inventory.items().some((item) => item.name === CRAFTING_STATION);
+  const table = plan.plan.requiresCraftingTable && !tableCarried;
+  const missing = ready ? [] : plan.plan.missingMaterials.map((material) => ({ item: material.item, count: material.count }));
+  return entry.result = { ...selection, ingredients, ready, table, missing };
 }

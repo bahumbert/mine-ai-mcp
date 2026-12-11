@@ -88,3 +88,34 @@ test("equal tier and harvest gain prefer durability, then registry id", () => {
   assert.ok(compareUpgradePriority({ ...base, id: 1 }, base) < 0);
   assert.ok(compareUpgradePriority(base, { ...base, id: 1 }) > 0);
 });
+
+test("a carried upgrade is ready with nothing missing", () => {
+  const { bot } = createFakeBot({ carried: { wooden_pickaxe: 1, stick: 2, cobblestone: 3, crafting_table: 1 } });
+  const result = toolUpgrade(bot);
+  assert.equal(result?.next, "stone_pickaxe");
+  assert.equal(result?.ready, true);
+  assert.equal(result?.table, false);
+  assert.deepEqual(result?.missing, []);
+});
+
+test("a ready upgrade without a crafting table says so", () => {
+  const { bot } = createFakeBot({ carried: { wooden_pickaxe: 1, stick: 2, cobblestone: 3 } });
+  const result = toolUpgrade(bot);
+  assert.equal(result?.ready, true);
+  assert.equal(result?.table, true);
+});
+
+test("a partly carried upgrade names what is missing", () => {
+  const seen = (item: string) => ({ count: item === "cobblestone" ? 10 : 0, nearest: item === "cobblestone" ? 1 : null });
+  const { bot } = createFakeBot({ carried: { wooden_pickaxe: 1, stick: 2, cobblestone: 1, crafting_table: 1 } });
+  const result = toolUpgrade(bot, seen);
+  assert.equal(result?.ready, false);
+  assert.deepEqual(result?.missing, [{ item: "cobblestone", count: 2 }]);
+});
+
+test("an iron upgrade names the ingot the planner asks for", () => {
+  const { bot } = createFakeBot({ carried: { stone_pickaxe: 1, stone_axe: 1, stick: 2, crafting_table: 1 } });
+  const result = toolUpgrade(bot);
+  assert.equal(result?.next, "iron_pickaxe");
+  assert.deepEqual(result?.missing, [{ item: "iron_ingot", count: 3 }]);
+});

@@ -3,6 +3,7 @@ import type { z } from "zod";
 import { parseLastDeath, parseRecentDeaths } from "./last-death.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import type { viewStatusSchema } from "./status-schema.ts";
+import type { MobKind } from "#src/actions/view-status/contract.js";
 
 /** A carried food kind and what one restores (game data). */
 export interface CarriedFood {
@@ -37,7 +38,7 @@ export interface RawFoodRule {
 
 /** The optional upgrade readout supplied by recent runtimes. */
 export interface ToolUpgradeSnapshot {
-  readonly toolUpgrade?: { readonly class: string; readonly item: string; readonly next: string; readonly ingredients: readonly string[]; readonly tier: "lags" | "same" | "unknown"; readonly harvestGain: number } | null;
+  readonly toolUpgrade?: { readonly class: string; readonly item: string; readonly next: string; readonly ingredients: readonly string[]; readonly tier: "lags" | "same" | "unknown"; readonly harvestGain: number; readonly ready?: boolean; readonly table?: boolean; readonly missing?: readonly { readonly item: string; readonly count: number }[] } | null;
 }
 
 /** The survival policy's revision and the setting the brain manages. */
@@ -59,6 +60,8 @@ export interface BotPolicy {
 /** A loaded mob species and its nearest observed position. */
 export interface NearbyMob {
   readonly name: string;
+  /** The game's mob category (animal, hostile, ...); unset from an older runtime. */
+  readonly kind?: MobKind;
   readonly hostile: boolean;
   readonly count: number;
   readonly distance: number;
@@ -66,13 +69,14 @@ export interface NearbyMob {
 }
 
 /** The runtime lists a species once per age group: one entry per species, counts added, the nearest distance kept. */
-function mobSpecies(groups: readonly { name: string; hostile: boolean; count: number; nearest: { distance: number; position?: Position | undefined } }[]): NearbyMob[] {
+function mobSpecies(groups: readonly { name: string; kind?: MobKind | undefined; hostile: boolean; count: number; nearest: { distance: number; position?: Position | undefined } }[]): NearbyMob[] {
   const species = new Map<string, NearbyMob>();
   for (const group of groups) {
     const seen = species.get(group.name);
     const nearest = { distance: group.nearest.distance, ...(group.nearest.position === undefined ? {} : { position: group.nearest.position }) };
+    const kind = group.kind === undefined ? {} : { kind: group.kind };
     species.set(group.name, seen === undefined
-      ? { name: group.name, hostile: group.hostile, count: group.count, ...nearest }
+      ? { name: group.name, ...kind, hostile: group.hostile, count: group.count, ...nearest }
       : { ...seen, count: seen.count + group.count, ...(group.nearest.distance < seen.distance ? nearest : {}) });
   }
   return [...species.values()].sort((a, b) => a.distance - b.distance);

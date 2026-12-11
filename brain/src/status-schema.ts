@@ -1,5 +1,6 @@
 // The runtime status fields the brain accepts, including optional fields from newer runtimes.
 import { z } from "zod";
+import { MOB_KINDS } from "#src/actions/view-status/contract.js";
 
 export const positionSchema = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const gearSlot = z.enum(["hand", "off-hand", "head", "torso", "legs", "feet"]);
@@ -26,7 +27,7 @@ export const viewStatusSchema = z.object({
       armourCarried: z.array(z.object({ item: z.string(), count: z.number(), slot: z.string().optional() })).nullable().optional(),
       gearBetter: z.array(z.strictObject({ slot: gearSlot, item: z.string(), sourceSlot: z.number().int().nullable() })).optional(),
       gearCraftable: z.array(z.strictObject({ slot: gearSlot, item: z.string(), table: z.boolean() })).optional(),
-      toolUpgrade: z.strictObject({ class: z.string(), item: z.string(), next: z.string(), ingredients: z.array(z.string()), tier: z.enum(["lags", "same", "unknown"]), harvestGain: z.number().int() }).nullable().optional(),
+      toolUpgrade: z.strictObject({ class: z.string(), item: z.string(), next: z.string(), ingredients: z.array(z.string()), tier: z.enum(["lags", "same", "unknown"]), harvestGain: z.number().int(), ready: z.boolean().optional(), table: z.boolean().optional(), missing: z.array(z.strictObject({ item: z.string(), count: z.number().int() })).optional() }).nullable().optional(),
       light: z.object({ sky: z.number().nullable(), block: z.number().nullable(), openSkyAbove: z.number().nullable() }).nullable().optional(),
       combat: z.object({ melee: z.string().nullable(), bow: z.string().nullable(), arrows: z.number(), shield: z.string().nullable(), exposure: z.number().optional(), rangedItems: z.object({ bow: z.string().nullable(), arrow: z.string().nullable() }).optional() }).nullable().optional(),
       respawn: z.object({ kind: z.enum(["bed", "world_spawn", "last_wake"]), position: positionSchema, distance: z.number().nullable() }).nullable().optional(),
@@ -38,7 +39,7 @@ export const viewStatusSchema = z.object({
       }),
       nearby: z.object({
         players: z.array(z.object({ username: z.string(), position: positionSchema.nullable() })),
-        mobs: z.array(z.object({ name: z.string(), hostile: z.boolean().default(false), count: z.number(), nearest: z.object({ distance: z.number(), position: positionSchema.optional() }) })).default([]),
+        mobs: z.array(z.object({ name: z.string(), kind: z.enum(MOB_KINDS).optional(), hostile: z.boolean().default(false), count: z.number(), nearest: z.object({ distance: z.number(), position: positionSchema.optional() }) })).default([]),
       }),
       clock: z.object({
         phase: z.enum(["day", "night"]).nullable(), minutesUntilChange: z.number().nullable(),
