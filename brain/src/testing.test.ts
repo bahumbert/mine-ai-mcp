@@ -99,3 +99,15 @@ test("a held combat answer waits for release before applying", async () => {
   assert.equal((await pending).revision, "r1+");
   assert.equal(fake.snapshot.policy?.criticalHealth, 12);
 });
+
+test("the fake's block kinds carry the light a block emits and the tags spots use, as game data does", async () => {
+  const kinds = await new FakeRuntime().blockKinds(["torch", "wall_torch", "glowstone", "brown_mushroom", "water", "stone", "short_grass", "oak_leaves"]);
+  assert.deepEqual([kinds.torch!.solid, kinds.torch!.fullCube, kinds.torch!.emitLight], [false, false, 14]);
+  assert.deepEqual([kinds.wall_torch!.solid, kinds.wall_torch!.emitLight], [false, 14]);
+  assert.deepEqual([kinds.glowstone!.solid, kinds.glowstone!.fullCube, kinds.glowstone!.emitLight], [true, true, 15]);
+  assert.deepEqual([kinds.brown_mushroom!.solid, kinds.brown_mushroom!.emitLight], [false, 1]);
+  assert.deepEqual([kinds.stone!.emitLight, kinds.stone!.fluid], [0, undefined]);
+  assert.equal(kinds.water!.fluid, true);
+  assert.deepEqual(kinds.short_grass!.tags, ["replaceable"]);
+  assert.deepEqual(kinds.oak_leaves!.tags, ["leaves"]);
+});

@@ -16,8 +16,11 @@ export interface FakeRecipe {
   readonly needs: readonly ItemCount[];
 }
 
-/** Blocks the fake world reports as not solid ground. */
-const FAKE_NOT_SOLID = new Set(["air", "water", "lava", "short_grass", "dandelion"]);
+/** Blocks the fake world reports as not solid ground. torch, wall_torch, brown_mushroom: boundingBox `empty` in minecraft-data 1.21.4 `blocks.json` (checked by hand); the others as before. */
+const FAKE_NOT_SOLID = new Set(["air", "water", "lava", "short_grass", "dandelion", "torch", "wall_torch", "brown_mushroom"]);
+
+/** The light the fake's blocks give, from game data (minecraft-data 1.21.4 `blocks.json`, `emitLight`); others give none. */
+const FAKE_EMIT_LIGHT: Readonly<Record<string, number>> = { torch: 14, wall_torch: 14, glowstone: 15, brown_mushroom: 1 };
 
 /** Blocks the fake reports as falling when unsupported: sand and gravel fall, dirt and stone do not (`src/actions/view-blocks/view-blocks.test.ts` "kinds say whether a block is a full cube and whether it falls", on the runtime's own traits; contract check `tests/minecraft/contract/checks/block-classes-falling.ts`). */
 const FAKE_FALLING = new Set(["sand", "gravel"]);
@@ -323,6 +326,8 @@ export class FakeRuntime implements BotRuntime {
     stone: ["mineable/pickaxe"], cobblestone: ["mineable/pickaxe"], iron_ore: ["mineable/pickaxe"], coal_ore: ["mineable/pickaxe"],
     oak_log: ["logs", "mineable/axe"], spruce_log: ["logs", "mineable/axe"], oak_door: ["doors"], spruce_door: ["doors"],
     oak_planks: ["planks"], birch_planks: ["planks"], spruce_planks: ["planks"], birch_log: ["logs", "mineable/axe"],
+    // short_grass in `replaceable`, oak_leaves in `leaves`: src/world/data/block-tags/1.21.4.json (checked by hand).
+    short_grass: ["replaceable"], oak_leaves: ["leaves"],
   };
 
   /** Where blocks were seen, by name, as the bot data's frontier map would answer (others: never seen). */
@@ -420,7 +425,16 @@ export class FakeRuntime implements BotRuntime {
 
   private kindOf(name: string): BlockKind {
     const solid = !FAKE_NOT_SOLID.has(name);
-    return { tool: this.toolClasses[name] ?? null, solid, fullCube: solid && !/_(stairs|slab|door|pane)$/u.test(name), ...(FAKE_FALLING.has(name) && { falls: true }), harvest: this.harvestTools[name] ?? null };
+    return {
+      tool: this.toolClasses[name] ?? null,
+      solid,
+      fullCube: solid && !/_(stairs|slab|door|pane)$/u.test(name),
+      ...(FAKE_FALLING.has(name) && { falls: true }),
+      // water is a fluid (**unverified**: the runtime's `fluid` field for water is not yet a contract check).
+      ...(name === "water" && { fluid: true }),
+      emitLight: FAKE_EMIT_LIGHT[name] ?? 0,
+      harvest: this.harvestTools[name] ?? null,
+    };
   }
 
   /** Non-open situations reported by view_blocks find (water-targets T2); absent means open. */

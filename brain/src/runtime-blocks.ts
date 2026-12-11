@@ -22,6 +22,8 @@ export interface BlockKind {
   readonly hardness?: number | null;
   /** Whether the block holds a fluid in its default state (water, lava, a water plant, a waterlogged state). Optional: an older runtime omits it. */
   readonly fluid?: boolean;
+  /** The light the block gives, from game data (a torch 14); an older runtime omits it: 0. */
+  readonly emitLight?: number;
   /** False for the fallback kind of a name the registry does not know (an unloaded cell). Only a box read (`blocksIn`) reports it. */
   readonly known?: boolean;
 }
@@ -35,5 +37,10 @@ export const blockKindSchema = z.object({
   tags: z.array(z.string()).optional(),
   hardness: z.number().nullable().optional(),
   fluid: z.boolean().optional(),
+  emit_light: z.number().int().min(0).max(15).optional(),
   known: z.boolean().optional(),
-}).transform(({ full_cube, ...kind }) => (full_cube === undefined ? kind : { ...kind, fullCube: full_cube }));
+}).transform(({ full_cube, emit_light, ...kind }) => ({
+  ...kind,
+  ...(full_cube !== undefined && { fullCube: full_cube }),
+  ...(emit_light !== undefined && { emitLight: emit_light }),
+}));

@@ -121,6 +121,7 @@ export function kindOf(bot: Pick<Bot, "registry">, name: string): BlockKind | nu
     harvest: harvest.length > 0 ? harvest : null,
     hardness: digHardness(block),
     fluid,
+    emit_light: block.emitLight ?? 0,
   };
 }
 
@@ -132,7 +133,7 @@ function digHardness(block: { readonly diggable?: boolean; readonly hardness?: n
 }
 
 /** The kind given to a cell name the registry does not know (an unloaded cell): nothing is known, so nothing is claimed. */
-const UNKNOWN_BOX_KIND: BoxBlockKind = { tool: null, solid: false, full_cube: false, falls: false, harvest: null, hardness: null, fluid: false, tags: [], known: false };
+const UNKNOWN_BOX_KIND: BoxBlockKind = { tool: null, solid: false, full_cube: false, falls: false, harvest: null, hardness: null, fluid: false, emit_light: 0, tags: [], known: false };
 
 function box(bot: Bot, request: NonNullable<ViewBlocksRequest["box"]>): NonNullable<ViewBlocksReport["box"]> {
   const layers: NonNullable<ViewBlocksReport["box"]>["layers"] = [];

@@ -290,13 +290,17 @@ test("box kinds preserve new runtime facts and the exact shape of older replies"
       dirt: { tool: "shovel", solid: true, full_cube: true, harvest: null, hardness: 0.5, fluid: false, falls: false, tags: ["mineable/shovel"], known: true },
       sand: { tool: "shovel", solid: true, full_cube: true, harvest: null, hardness: 0.5, fluid: false, falls: true, known: true },
       water: { tool: null, solid: false, full_cube: false, harvest: null, hardness: null, fluid: true, tags: [], known: true },
+      torch: { tool: null, solid: false, full_cube: false, harvest: null, hardness: 0, fluid: false, falls: false, emit_light: 14, tags: [], known: true },
     }, expected: {
       dirt: { tool: "shovel", solid: true, fullCube: true, harvest: null, hardness: 0.5, fluid: false, falls: false, tags: ["mineable/shovel"], known: true },
       sand: { tool: "shovel", solid: true, fullCube: true, harvest: null, hardness: 0.5, fluid: false, falls: true, known: true },
       water: { tool: null, solid: false, fullCube: false, harvest: null, hardness: null, fluid: true, tags: [], known: true },
+      torch: { tool: null, solid: false, fullCube: false, harvest: null, hardness: 0, fluid: false, falls: false, emitLight: 14, tags: [], known: true },
     } },
     { kinds: { dirt: { tool: "shovel", solid: true, full_cube: true, harvest: null } },
       expected: { dirt: { tool: "shovel", solid: true, fullCube: true, harvest: null } } },
+    { kinds: { stone: { tool: "pickaxe", solid: true, full_cube: true, harvest: null, emit_light: 0 } },
+      expected: { stone: { tool: "pickaxe", solid: true, fullCube: true, harvest: null, emitLight: 0 } } },
   ]) {
     const area = await McpBotRuntime.over(boxClient(kinds)).blocksIn({ x: 0, y: 64, z: 0 }, { x: 1, y: 64, z: 0 });
     assert.deepEqual(area.kinds, expected);
