@@ -123,3 +123,20 @@ test("a farm step with a string size is refused", () => {
   assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", size: "5" }).success, false);
   assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", size: 5 }).success, true);
 });
+
+test("build takes its materials as a role map or as a list of one to six blocks", () => {
+  const build = { skill: "build", structure: "house", size: "small" };
+  assert.deepEqual(stepSchema.parse({ ...build, materials: ["cobblestone", "dirt"] }), { ...build, materials: ["cobblestone", "dirt"] });
+  assert.deepEqual(stepSchema.parse({ ...build, materials: { roof: "dirt" } }), { ...build, materials: { roof: "dirt" } });
+  const seven = ["a", "b", "c", "d", "e", "f", "g"];
+  assert.equal(stepSchema.safeParse({ ...build, materials: seven.slice(0, 6) }).success, true, "six blocks are the most");
+  assert.equal(stepSchema.safeParse({ ...build, materials: seven }).success, false, "seven are refused");
+  assert.equal(stepSchema.safeParse({ ...build, materials: [] }).success, false);
+  assert.equal(stepSchema.safeParse({ ...build, materials: [""] }).success, false);
+  assert.equal(stepSchema.safeParse({ ...build, materials: { roof: "" } }).success, false, "the object form is unchanged");
+  assert.equal(stepSchema.safeParse({ ...build, materials: { attic: "dirt" } }).success, false);
+  assert.equal(describeStep(stepSchema.parse({ ...build, materials: ["cobblestone", "dirt"] })), "build a small house with cobblestone, dirt");
+  assert.equal(describeStep(stepSchema.parse({ ...build, materials: { wall: "dirt", roof: "dirt" } })), "build a small house with wall dirt, roof dirt");
+  const usage = skillUsage("build", STYLES.get(DEFAULT_STYLE)!);
+  assert.ok(usage.includes('; or "materials":["<block id>", ...] (full blocks you carry, most used first): code fills every part with them as full blocks, open windows, a carried door or your style\'s'), usage);
+});

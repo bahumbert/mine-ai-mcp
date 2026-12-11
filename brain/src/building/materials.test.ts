@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BlockKind } from "../runtime-client.ts";
-import { checkMaterials, improvement, temporaryRoles } from "./materials.ts";
+import { STRUCTURAL_ROLES } from "./blueprint.ts";
+import { checkMaterials, improvement, roleCells, rolesFromBlocks, temporaryRoles } from "./materials.ts";
 import { STYLES } from "./styles.ts";
 
 const medieval = STYLES.get("medieval")!;
@@ -74,4 +75,60 @@ test("restoring temporary roles clears them and charges the style's changed cell
   const roof = improvement(medieval, { ...house, materials: { roof: "oak_planks" }, shapes: { roof: { stairs: "oak_stairs", slab: "oak_slab" } } }, ["roof"]);
   assert.deepEqual(roof.bill, [{ item: "spruce_stairs", count: 42 }, { item: "spruce_slab", count: 7 }]);
   assert.deepEqual(roof.rest, {});
+});
+
+const rustic = STYLES.get("rustic")!;
+
+test("roleCells counts the cells of each role of the style's house, air out", () => {
+  const cells = roleCells(medieval, "small");
+  assert.deepEqual(cells.filter((entry) => STRUCTURAL_ROLES.includes(entry.role)).map(({ role, count }) => [role, count]),
+    [["foundation", 16], ["floor", 9], ["wall", 27], ["pillar", 12], ["trim", 12], ["roof", 49]]);
+  assert.ok(cells.every((entry) => entry.count > 0));
+});
+
+test("rolesFromBlocks fills the biggest roles first", () => {
+  const cells = roleCells(medieval, "small");
+  const { materials, short } = rolesFromBlocks(["cobblestone", "dirt"], cells, new Map([["cobblestone", 107], ["dirt", 37]]), undefined);
+  assert.equal(materials.door, undefined);
+  assert.deepEqual(materials, { roof: "cobblestone", wall: "cobblestone", foundation: "cobblestone", pillar: "cobblestone", trim: "dirt", floor: "dirt", window: "air" });
+  assert.deepEqual(short, []);
+});
+
+test("rolesFromBlocks takes a block that covers a role, else the one with the most left, and reports what the list lacks", () => {
+  const cells = roleCells(medieval, "small");
+  const lacking = rolesFromBlocks(["cobblestone"], cells, new Map([["cobblestone", 40]]), undefined);
+  for (const role of STRUCTURAL_ROLES) assert.equal(lacking.materials[role], "cobblestone");
+  assert.deepEqual(lacking.short, [{ item: "cobblestone", count: 85 }]);
+  // No block covers the roof's 49: the first listed of equals takes it, and the wall then finds the other with more left.
+  const two = rolesFromBlocks(["dirt", "cobblestone"], cells, new Map([["dirt", 48], ["cobblestone", 48]]), undefined);
+  assert.equal(two.materials.roof, "dirt");
+  assert.equal(two.materials.wall, "cobblestone", "dirt has -1 left after the roof, cobblestone 48");
+  assert.ok(two.short.length > 0);
+  // The list covers exactly at 125 cells and lacks one at 124.
+  assert.deepEqual(rolesFromBlocks(["dirt"], cells, new Map([["dirt", 125]]), undefined).short, []);
+  assert.deepEqual(rolesFromBlocks(["dirt"], cells, new Map([["dirt", 124]]), undefined).short, [{ item: "dirt", count: 1 }]);
+});
+
+test("rolesFromBlocks names the part no block covers once the bigger parts took theirs", () => {
+  const cells = roleCells(medieval, "small");
+  // Cobblestone takes roof, wall and foundation (8 left), dirt pillar and trim (6 left): the floor's 9 fits neither.
+  const split = rolesFromBlocks(["cobblestone", "dirt"], cells, new Map([["cobblestone", 100], ["dirt", 30]]), undefined);
+  assert.deepEqual(split.lacking, [{ role: "floor", count: 9, most: { name: "cobblestone", left: 8 } }]);
+  assert.deepEqual(split.short, [{ item: "cobblestone", count: 1 }]);
+  assert.deepEqual(rolesFromBlocks(["cobblestone", "dirt"], cells, new Map([["cobblestone", 107], ["dirt", 37]]), undefined).lacking, []);
+  // No block listed: the biggest part lacks and nothing is left to name.
+  assert.deepEqual(rolesFromBlocks([], cells, new Map(), undefined).lacking[0], { role: "roof", count: 49, most: null });
+});
+
+test("a plain role the style shapes stays temporary until it is improved", () => {
+  assert.deepEqual(temporaryRoles({ window: "air" }, rustic, ["roof", "wall"]), ["roof", "window"], "roof has stairs; wall has no shape");
+  assert.deepEqual(temporaryRoles({ window: "air" }, rustic, ["pillar", "trim"]), ["pillar", "trim", "window"], "logs lie along an axis");
+  assert.deepEqual(temporaryRoles({}, rustic, ["foundation", "floor", "wall"]), []);
+  const house = { size: "small" as const, door: { x: 0, y: 64, z: 0 }, facing: "north" as const, materials: { window: "air" }, plainRoles: ["roof", "wall"] as const };
+  const roof = improvement(rustic, house, ["roof"]);
+  assert.deepEqual(roof.plainRoles, [], "the improved roof is out, the wall has no shape to be temporary in");
+  assert.deepEqual(roof.bill, [{ item: "oak_stairs", count: 42 }, { item: "oak_slab", count: 7 }]);
+  assert.deepEqual(roof.rest, { window: "air" });
+  const frame = improvement(rustic, { ...house, plainRoles: ["roof", "pillar"] }, ["roof"]);
+  assert.deepEqual(frame.plainRoles, ["pillar"], "a role left plain that the style shapes stays");
 });

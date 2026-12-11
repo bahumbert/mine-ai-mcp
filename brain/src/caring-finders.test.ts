@@ -6,6 +6,11 @@ import { snapshotWith } from "./prompt-fixtures.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import type { SightingPlace } from "#src/world/sighting-words.js";
 import type { BotSnapshot } from "./runtime-client.ts";
+import { caringFor } from "./agent/house-opportunities.ts";
+import { AgentMemory } from "./agent/agent-memory.ts";
+import { GameFacts } from "./agent/game-facts.ts";
+import { Body, INSTANT_TYPING } from "./body.ts";
+import { FakeRuntime, testPersona } from "./testing.ts";
 
 test("the weapon and first-tool families are named once, in the order the finders read them", () => {
   assert.deepEqual(WEAPON_FAMILIES, ["sword", "axe"]);
@@ -216,6 +221,53 @@ test("home urgency stays high after basics and carried bed suppresses bed", () =
   const noBed = { ...snapshot, inventory: snapshot.inventory.map((stack) => ({ ...stack, families: ["sword", "pickaxe", "axe"] })) };
   assert.equal(need(facts(noBed), "bed")[0]?.urgency, 0.75);
   assert.equal(need({ ...base, smallHouse: [{ role: "wall", count: 2 }], carriedBlocks: [{ name: "block", count: 3 }] }, "home")[0]?.text, "you have no house of your own yet; a small house takes 2 wall blocks; build can use other blocks per role: you carry 3 block");
+});
+
+const HOME_HEAD = "you have no house of your own yet";
+const LIST_STEP = (blocks: readonly string[]) => JSON.stringify({ skill: "build", structure: "house", size: "small", own: true, materials: blocks });
+
+test("the home hint offers the list step only when it covers every role", () => {
+  const home = (cheapHouse: CaringFacts["cheapHouse"]) => need({ ...facts(), cheapHouse }, "home")[0]?.text;
+  const styleDoor = "oak_door";
+  assert.equal(home({ blocks: ["cobblestone", "dirt"], door: false, styleDoor }),
+    `${HOME_HEAD}; a temporary house from what you carry: ${LIST_STEP(["cobblestone", "dirt"])} (improve_house swaps in your style's blocks later); it also takes 1 oak_door (you carry no door)`);
+  assert.equal(home({ blocks: ["cobblestone", "dirt"], door: true, styleDoor }),
+    `${HOME_HEAD}; a temporary house from what you carry: ${LIST_STEP(["cobblestone", "dirt"])} (improve_house swaps in your style's blocks later)`);
+  assert.equal(home({ role: "roof", need: 49, most: { name: "cobblestone", count: 48 } }),
+    `${HOME_HEAD}; a temporary house takes one kind of full block per part: the roof alone takes 49 (your most: 48 cobblestone)`);
+  assert.equal(home({ role: "floor", need: 9, most: { name: "cobblestone", count: 8 } }),
+    `${HOME_HEAD}; a temporary house takes one kind of full block per part: the floor alone takes 9 (your most: 8 cobblestone)`);
+  assert.equal(home({ role: "roof", need: 49, most: null }),
+    `${HOME_HEAD}; a temporary house takes one kind of full block per part: the roof alone takes 49 (you carry no full block)`);
+  assert.equal(home(undefined), HOME_HEAD, "no facts: the hint keeps its old text");
+  // The clauses follow the old ones, and a house of its own or an unfinished one has no home hint at all.
+  const both = need({ ...facts(), smallHouse: [{ role: "wall", count: 2 }], carriedBlocks: [{ name: "dirt", count: 3 }], cheapHouse: { blocks: ["dirt"], door: true, styleDoor } }, "home")[0]?.text;
+  assert.equal(both?.startsWith(`${HOME_HEAD}; a small house takes 2 wall blocks; build can use other blocks per role: you carry 3 dirt; a temporary house from what you carry: `), true);
+  assert.deepEqual(need({ ...facts(), ownHome: true, cheapHouse: { blocks: ["dirt"], door: true, styleDoor } }, "home"), []);
+});
+
+/** The home hint the goal tier builds for a bot carrying `inventory` (the shared fake: sand and gravel fall). */
+async function homeHint(inventory: BotSnapshot["inventory"]): Promise<string | undefined> {
+  const runtime = new FakeRuntime();
+  const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  const { needs } = await caringFor({ memory, facts: new GameFacts(runtime, () => undefined), runtime, style: undefined, log: () => undefined }, snapshotWith(inventory), 1);
+  return needs.find((entry) => entry.kind === "home")?.text;
+}
+
+test("caringFor hands the home hint the shortest list of carried full blocks that covers the house, most carried first", async () => {
+  const covered = await homeHint([{ name: "dirt", count: 37 }, { name: "cobblestone", count: 107 }, { name: "sand", count: 500 }]);
+  assert.ok(covered?.endsWith(`a temporary house from what you carry: ${LIST_STEP(["cobblestone", "dirt"])} (improve_house swaps in your style's blocks later); it also takes 1 oak_door (you carry no door)`), String(covered));
+  const withDoor = await homeHint([{ name: "cobblestone", count: 140 }, { name: "oak_door", count: 1 }]);
+  assert.ok(withDoor?.endsWith(`${LIST_STEP(["cobblestone"])} (improve_house swaps in your style's blocks later)`), String(withDoor));
+  // 48 of each of three blocks sum past 125 but no one covers the roof's 49.
+  const split = await homeHint([{ name: "cobblestone", count: 48 }, { name: "dirt", count: 48 }, { name: "stone", count: 48 }]);
+  assert.ok(split?.endsWith("a temporary house takes one kind of full block per part: the roof alone takes 49 (your most: 48 cobblestone)"), String(split));
+  // 100 cobblestone and 30 dirt cover 125 cells in all, but the floor is left with 8 and 6: the hint names the floor, not the roof.
+  const unlucky = await homeHint([{ name: "cobblestone", count: 100 }, { name: "dirt", count: 30 }]);
+  assert.ok(unlucky?.endsWith("a temporary house takes one kind of full block per part: the floor alone takes 9 (your most: 8 cobblestone)"), String(unlucky));
+  // A falling block is no full block for a house.
+  const falling = await homeHint([{ name: "sand", count: 200 }]);
+  assert.ok(falling?.endsWith("the roof alone takes 49 (you carry no full block)"), String(falling));
 });
 
 test("gearBetter entries fire armour_unworn with the equip best text, off-hand included, the hand entry left out", () => {

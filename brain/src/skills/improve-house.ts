@@ -1,7 +1,7 @@
 // Swapping the temporary parts of her own house for the style's blocks (improve_house).
 import type { Step } from "../actions.ts";
 import { describeMaterials, FACING_VECTOR, shortfall, type BlockRole, type MaterialCount } from "../building/blueprint.ts";
-import { improvement } from "../building/materials.ts";
+import { improvement, temporaryRoles } from "../building/materials.ts";
 import { builderStand, styleOrDefault, type HousePlan, type Materials } from "../building/plan.ts";
 import { withMaterialsKept } from "../gathering/gather-materials.ts";
 import type { KnownPlace } from "../mind.ts";
@@ -19,13 +19,15 @@ import { noteArea } from "./protected-areas.ts";
 export async function improveHouse(context: SkillContext, step: Extract<Step, { skill: "improve_house" }>): Promise<SkillResult> {
   const place = context.ownHouse?.() ?? null;
   const house = place?.house;
-  if (place === null || house === undefined || Object.keys(house.materials).length === 0) return { status: "failed", detail: "you have no temporary house of your own to improve" };
+  if (place === null || house === undefined) return { status: "failed", detail: "you have no temporary house of your own to improve" };
   const style = styleOrDefault(house.style);
-  const temporary = Object.keys(house.materials) as BlockRole[];
+  // Temporary parts: other blocks than the style's, and full-block parts the style would shape (a house from a list of blocks).
+  const temporary = temporaryRoles(house.materials, style, house.plainRoles);
+  if (temporary.length === 0) return { status: "failed", detail: "you have no temporary house of your own to improve" };
   const roles = step.roles ?? temporary;
   const notTemporary = roles.filter((role) => !temporary.includes(role));
   if (notTemporary.length > 0) return { status: "failed", detail: `your house is not temporary in ${notTemporary.join(", ")}: its temporary parts are ${temporary.join(", ")}` };
-  const { after, rest, bill } = improvement(style, house, roles);
+  const { after, rest, plainRoles, bill } = improvement(style, house, roles);
   const kind = `${house.size} ${style.id} house`;
   const what = `your ${kind}`;
   const snapshot = await context.runtime.status();
@@ -36,7 +38,7 @@ export async function improveHouse(context: SkillContext, step: Extract<Step, { 
   const there = await context.body.act("navigate", navigateInput(builderStand(after.site), 1), `Walk to ${what}.`, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
   if (there.status !== "succeeded") return { status: "failed", detail: `could not reach ${what} at ${x} ${y} ${z}: ${there.error ?? there.status}` };
-  return withMaterialsKept(context.runtime, bill.map((entry) => entry.item), () => improveOnSite(context, { place, house, style, roles, after, rest, bill, kind, what }));
+  return withMaterialsKept(context.runtime, bill.map((entry) => entry.item), () => improveOnSite(context, { place, house, style, roles, after, rest, plainRoles, bill, kind, what }));
 }
 
 /** What {@link improveHouse} worked out before the house is protected and improved. */
@@ -47,13 +49,14 @@ interface ImprovePlan {
   readonly roles: readonly BlockRole[];
   readonly after: HousePlan;
   readonly rest: Materials;
+  readonly plainRoles: readonly BlockRole[];
   readonly bill: readonly MaterialCount[];
   readonly kind: string;
   readonly what: string;
 }
 
 /** {@link improveHouse} from the protection of the house to the end. */
-async function improveOnSite(context: SkillContext, { place, house, style, roles, after, rest, bill, kind, what }: ImprovePlan): Promise<SkillResult> {
+async function improveOnSite(context: SkillContext, { place, house, style, roles, after, rest, plainRoles, bill, kind, what }: ImprovePlan): Promise<SkillResult> {
   // Protected again under the same label (the runtime keeps one region per box), as a build does.
   const protection = await context.runtime.protectRegion({
     ...houseBox(after.batches.flat()),
@@ -69,8 +72,9 @@ async function improveOnSite(context: SkillContext, { place, house, style, roles
     : { ...claim.position, y: claim.position.y - 1 }];
   const stopped = await buildParts(context, after, what, { reserved: bill, keepAlways, leave: () => undefined, again: "; improve your house again" });
   if (stopped !== null) return stopped;
-  context.remember?.({ ...place, house: { ...house, materials: rest } });
+  const { plainRoles: _improved, ...kept } = house;
+  context.remember?.({ ...place, house: { ...kept, materials: rest, ...(plainRoles.length > 0 && { plainRoles }) } });
   const swapped = roles.map((role) => style.palette[role]);
-  const still = Object.entries(rest).map(([role, block]) => `${role} ${block}`).join(", ");
+  const still = [...Object.entries(rest).map(([role, block]) => `${role} ${block}`), ...plainRoles.filter((role) => rest[role] === undefined).map((role) => `${role} as full blocks`)].join(", ");
   return { status: "done", detail: `improved ${what}: ${roles.join(", ")} now ${swapped.join(", ")}${still === "" ? "" : `; still temporary: ${still}`}` };
 }

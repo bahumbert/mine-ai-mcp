@@ -104,6 +104,15 @@ test("an unfinished house keeps its materials; an older note has none", () => {
   assert.deepEqual(recall([memoryNote({ kind: "unfinished_house", house: older }).context], LIMITS).unfinished, older);
 });
 
+test("the plain roles of a house from a list of blocks survive a restart in both envelopes", () => {
+  const plainRoles = ["foundation", "floor", "wall", "pillar", "trim", "roof"] as const;
+  const house = { size: "small" as const, style: "rustic", door: { x: 0, y: 64, z: 2 }, facing: "north" as const, materials: { window: "air" }, plainRoles: [...plainRoles] };
+  const place = { name: "my house", detail: "", own: true, house };
+  assert.deepEqual(recall([memoryNote({ kind: "place", place }).context], LIMITS).places, [place]);
+  const unfinished = { kind: "small rustic house", site: { door: house.door, facing: house.facing }, part: 1, materials: house.materials, plainRoles: [...plainRoles] };
+  assert.deepEqual(recall([memoryNote({ kind: "unfinished_house", house: unfinished }).context], LIMITS).unfinished, unfinished);
+});
+
 test("persisted house shapes round-trip in both envelopes, accepting one-character names and rejecting empty ones", () => {
   for (const value of ["", "a", "oak_stairs"]) for (const kind of ["place", "unfinished_house"] as const) {
     const shapes = { roof: { stairs: value, slab: "oak_slab" } };

@@ -41,6 +41,8 @@ export interface CaringFacts {
   readonly unfinished: boolean;
   readonly smallHouse: OpportunityFacts["smallHouse"];
   readonly carriedBlocks: OpportunityFacts["carriedBlocks"];
+  /** The cheap house from carried blocks, for the home hint (absent: the hint keeps its old text). */
+  readonly cheapHouse?: OpportunityFacts["cheapHouse"];
   readonly ranged: RangedSources | null;
   readonly prefersRanged?: boolean;
   readonly foodReserve?: number;
@@ -148,8 +150,20 @@ const home: CaringFinder = (facts) => {
   if (facts.ownHome || facts.unfinished) return [];
   const takes = facts.smallHouse.length ? `; a small house takes ${facts.smallHouse.map((entry) => `${entry.count} ${entry.role}`).join(", ")} blocks` : "";
   const carries = facts.carriedBlocks.length ? `; build can use other blocks per role: you carry ${facts.carriedBlocks.map((entry) => `${entry.count} ${entry.name}`).join(", ")}` : "";
-  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}` }];
+  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}${cheapHouseClause(facts.cheapHouse)}` }];
 };
+
+/** The home hint's offer of a house from carried blocks: the ready step when they cover it, else the part they cannot. */
+function cheapHouseClause(cheap: OpportunityFacts["cheapHouse"]): string {
+  if (cheap === undefined) return "";
+  if ("blocks" in cheap) {
+    const step = JSON.stringify({ skill: "build", structure: "house", size: "small", own: true, materials: cheap.blocks });
+    const door = cheap.door ? "" : `; it also takes 1 ${cheap.styleDoor} (you carry no door)`;
+    return `; a temporary house from what you carry: ${step} (improve_house swaps in your style's blocks later)${door}`;
+  }
+  const most = cheap.most === null ? "you carry no full block" : `your most: ${cheap.most.count} ${cheap.most.name}`;
+  return `; a temporary house takes one kind of full block per part: the ${cheap.role} alone takes ${cheap.need} (${most})`;
+}
 
 /** Whether the bed need is wanted: no bed carried and no bed respawn point. */
 export function bedNeedFires(snapshot: BotSnapshot): boolean {

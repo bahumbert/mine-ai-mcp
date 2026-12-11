@@ -1,7 +1,7 @@
 import type { Step } from "./actions.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { Activity } from "./activities.ts";
-import type { Facing, Variants } from "./building/blueprint.ts";
+import type { BlockRole, Facing, Variants } from "./building/blueprint.ts";
 import type { HouseSize } from "./building/house.ts";
 import type { Materials } from "./building/plan.ts";
 import type { ActivityChance } from "./activity-draw.ts";
@@ -61,6 +61,8 @@ export interface KnownPlace {
     readonly materials: Materials;
     /** Substitute stairs and slabs, saved at build time; older notes keep full blocks. */
     readonly shapes?: Variants;
+    /** The roles built as plain full blocks even with the style's own block (a house from a list of blocks); older notes have none. */
+    readonly plainRoles?: readonly BlockRole[];
     readonly owner?: string;
     readonly dimension?: string;
     readonly claim?: NonNullable<ClaimResult["claim"]>;

@@ -1,14 +1,15 @@
 // Building a house from the persona's style (build): the site, its protection and leveling, then the parts.
 import type { Step } from "../actions.ts";
 import { isCanopy } from "../block-kinds.ts";
-import { describeMaterials, shortfall } from "../building/blueprint.ts";
-import { checkMaterials, shapesForMaterials } from "../building/materials.ts";
+import { describeMaterials, shortfall, STRUCTURAL_ROLES } from "../building/blueprint.ts";
+import { carriedDoor, checkMaterials, roleCells, rolesFromBlocks, shapesForMaterials } from "../building/materials.ts";
 import { builderStand, chooseSite, planHouse, siteAt, styleOrDefault, type HousePlan, type Site } from "../building/plan.ts";
+import type { Style } from "../building/styles.ts";
 import type { HouseSize } from "../building/house.ts";
 import { levelBox } from "../building/terrain.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { withMaterialsKept } from "../gathering/gather-materials.ts";
-import { areaKey, type BotRuntime, type Position, type ProtectedArea } from "../runtime-client.ts";
+import { areaKey, type BotRuntime, type BotSnapshot, type Position, type ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { buildParts } from "./house-parts.ts";
 import { ensureClaimSign, signToUse, type ClaimResult } from "./claim-sign.ts";
@@ -41,13 +42,9 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const own = resumed?.owner === undefined ? step.own === true || context.requester === undefined : resumed.owner === context.self;
   const toward = own || context.requester === undefined ? null : findPlayer(snapshot, context.requester)?.position ?? null;
   // A resumed house keeps the materials it was started with; the step's are ignored then.
-  const materials = resumed === null ? step.materials ?? {} : resumed.materials ?? {};
-  if (resumed === null && Object.keys(materials).length > 0) {
-    const refusal = checkMaterials(materials, style, await context.runtime.blockKinds(Object.values(materials).filter((block) => block !== "air")));
-    if (refusal !== null) return { status: "failed", detail: `cannot build ${what} with those materials: ${refusal}` };
-  }
-  const shapes = resumed === null ? shapesForMaterials(style, materials) : resumed.shapes ?? {};
-  const plan = planHouse(style, step.size, resumed?.site ?? (at === null ? chooseSite(snapshot.position, toward) : siteAt(at, toward)), materials, shapes);
+  const chosen = resumed === null ? await newHouseMaterials(context, style, step, snapshot.inventory) : { materials: resumed.materials ?? {}, shapes: resumed.shapes ?? {}, plainRoles: resumed.plainRoles ?? [] };
+  if (typeof chosen === "string") return { status: "failed", detail: `cannot build ${what} with those materials: ${chosen}` };
+  const plan = planHouse(style, step.size, resumed?.site ?? (at === null ? chooseSite(snapshot.position, toward) : siteAt(at, toward)), chosen.materials, chosen.shapes, chosen.plainRoles);
   if (resumed === null) {
     // A new site clear of every protected area before anything is protected or dug, and if not, where the nearest
     // clear one is (live 2026-10-03: told only "choose another zone clear of it", she stepped one block at a time,
@@ -80,6 +77,27 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: context.requester }), dimension: snapshot.dimension }
     : { ...(resumed.owner !== undefined && { owner: resumed.owner }), ...(resumed.dimension !== undefined && { dimension: resumed.dimension }) };
   return withMaterialsKept(context.runtime, plan.bill.map((entry) => entry.item), () => buildOnSite(context, { step, kind, what, style, own, resumed, plan, identity }));
+}
+
+/** What a new house is made of: the step's role map or its list of full blocks filled into the structural roles; else the sentence that refuses them. */
+async function newHouseMaterials(context: SkillContext, style: Style, step: Extract<Step, { skill: "build" }>, inventory: BotSnapshot["inventory"]): Promise<Pick<HousePlan, "materials" | "shapes" | "plainRoles"> | string> {
+  const listed = step.materials;
+  if (!Array.isArray(listed)) {
+    const materials = listed ?? {};
+    const refusal = Object.keys(materials).length === 0 ? null : checkMaterials(materials, style, await context.runtime.blockKinds(Object.values(materials).filter((block) => block !== "air")));
+    return refusal ?? { materials, shapes: shapesForMaterials(style, materials), plainRoles: [] };
+  }
+  const kinds = await context.runtime.blockKinds([...new Set([...listed, ...inventory.map((stack) => stack.name)])]);
+  const falling = listed.find((block) => kinds[block]?.falls === true);
+  if (falling !== undefined) return `${falling} falls when nothing holds it up: list full blocks that stay in place`;
+  const unknown = listed.find((block) => kinds[block] === undefined);
+  if (unknown !== undefined) return `${unknown} is no block id: list full blocks you carry`;
+  const notFull = listed.find((block) => kinds[block]?.fullCube !== true);
+  if (notFull !== undefined) return `${notFull} is not a full block: list full blocks you carry`;
+  const carried = new Map<string, number>();
+  for (const stack of inventory) carried.set(stack.name, (carried.get(stack.name) ?? 0) + stack.count);
+  const { materials } = rolesFromBlocks(listed, roleCells(style, step.size), carried, carriedDoor(inventory, (name) => kinds[name]));
+  return checkMaterials(materials, style, kinds) ?? { materials, shapes: {}, plainRoles: STRUCTURAL_ROLES };
 }
 
 /** Add the selected sign to a fresh house's shortfall without crafting during construction. */
@@ -139,7 +157,7 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
   noteArea(context, protection.area);
   let claimRecord = resumed?.claim;
   const leaveUnfinished = (part: number, prepared = true, refused = resumed?.refused) => {
-    if (context.building !== undefined) context.building.unfinished = { kind, site: plan.site, part, prepared, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...identity, ...(claimRecord !== undefined && { claim: claimRecord }), ...(refused !== undefined && refused.length > 0 && { refused }) };
+    if (context.building !== undefined) context.building.unfinished = { kind, site: plan.site, part, prepared, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claimRecord !== undefined && { claim: claimRecord }), ...(refused !== undefined && refused.length > 0 && { refused }) };
   };
   // The site first, the first time only: everything above the floor in the house's box dug, holes under it filled, so
   // no part meets terrain, water or loose stone (live 2026-10-01/02).
@@ -177,7 +195,7 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
     name: `the ${kind} you built${own ? "" : ` for ${identity.owner ?? context.requester}`}`,
     detail: `door ${door.x} ${door.y} ${door.z} facing ${facing}; stand on its roof at ${roof.x} ${roof.y} ${roof.z}`,
     ...(own && { own: true }),
-    house: { size: step.size, style: style.id, door, facing, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...identity, ...(claimRecord !== undefined && { claim: claimRecord }) },
+    house: { size: step.size, style: style.id, door, facing, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claimRecord !== undefined && { claim: claimRecord }) },
   });
   return { status: "done", detail: `built ${what}, door at ${door.x} ${door.y} ${door.z} facing ${facing}${claimClause(claim, identity.owner)}` };
 }

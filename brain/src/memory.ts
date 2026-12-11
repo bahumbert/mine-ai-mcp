@@ -105,7 +105,8 @@ const claimFields = {
   dimension: z.string().min(1).optional(),
   claim: z.strictObject({ position, facing, attach: z.enum(["ground", "wall"]), placed: z.boolean() }).optional(),
 };
-const houseSchema = z.object({ size: z.enum(Object.keys(HOUSE_SIZES) as [HouseSize, ...HouseSize[]]), style: z.string().min(1), door: position, facing, materials, shapes: shapes.optional(), ...claimFields });
+const plainRoles = z.array(z.enum(BUILD_ROLES));
+const houseSchema = z.object({ size: z.enum(Object.keys(HOUSE_SIZES) as [HouseSize, ...HouseSize[]]), style: z.string().min(1), door: position, facing, materials, shapes: shapes.optional(), plainRoles: plainRoles.optional(), ...claimFields });
 const memorySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("place"), place: z.object({ name: z.string().min(1), detail: z.string(), own: z.boolean().optional(), house: houseSchema.optional() }) }),
   z.object({ kind: z.literal("own_objective"), outcome: z.string().min(1) }),
@@ -118,6 +119,7 @@ const memorySchema = z.discriminatedUnion("kind", [
       prepared: z.boolean().optional(),
       materials: materials.optional(),
       shapes: shapes.optional(),
+      plainRoles: plainRoles.optional(),
       refused: z.array(position).optional(),
       ...claimFields,
     }).nullable(),

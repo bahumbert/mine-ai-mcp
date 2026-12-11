@@ -334,7 +334,7 @@ test("with no house the goal tier is told what a small one takes and which full 
   planner.reply({ objective: "rest a while" });
   await until(() => planner.requests.length === 1);
   const request = planner.requests[0]?.[1]?.content ?? "";
-  assert.match(request, /- \(caring\) you have no house of your own yet; a small house takes 16 foundation, 9 floor, 27 wall, [^\n]*; build can use other blocks per role: you carry 150 dirt, 64 cobblestone\n/u);
+  assert.match(request, /- \(caring\) you have no house of your own yet; a small house takes 16 foundation, 9 floor, 27 wall, [^\n]*; build can use other blocks per role: you carry 150 dirt, 64 cobblestone; a temporary house from what you carry: \{"skill":"build","structure":"house","size":"small","own":true,"materials":\["dirt"\]\} \(improve_house swaps in your style's blocks later\)\n/u);
 });
 
 test("a temporary own house is a home: the goal tier sees what is temporary and what improving it needs", async (t) => {

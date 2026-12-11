@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { describeStep, stepSchema } from "../actions.ts";
 import { runStep, type UnfinishedHouse } from "../skills.ts";
+import { STRUCTURAL_ROLES } from "../building/blueprint.ts";
 import { houseBox } from "./build-house.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
 import type { KnownPlace } from "../mind.ts";
@@ -611,4 +612,85 @@ test("the nearest clear site is named at the walking level of its column, not at
   assert.equal(flat[2], "64");
   const lowered = /at (-?\d+) (-?\d+) (-?\d+): build there/u.exec(await ask({ x: Number(flat[1]), z: Number(flat[3]) }))!;
   assert.deepEqual([lowered[1], lowered[2], lowered[3]], [flat[1], "61", flat[3]], "the column's ground is 4 lower: the door stands on it");
+});
+
+/** A runtime carrying `inventory` and a sign. */
+function listRuntime(inventory: readonly { name: string; count: number }[]): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [...inventory, { name: "oak_sign", count: 1 }] };
+  return runtime;
+}
+
+const BUILT_FROM_LIST = { floor: "cobblestone", wall: "cobblestone", pillar: "cobblestone", trim: "cobblestone", roof: "cobblestone", window: "air" };
+
+test("a list of blocks builds a temporary house of full blocks", async () => {
+  const runtime = listRuntime([{ name: "cobblestone", count: 140 }, { name: "oak_door", count: 1 }]);
+  const places: KnownPlace[] = [];
+  const context = contextFor(runtime, { style: "medieval", self: "Ayla", ownHouse: () => places.at(-1) ?? null, remember: (next) => places.push(next) });
+  const result = await runStep({ skill: "build", structure: "house", size: "small", materials: ["cobblestone"], own: true }, context);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  const blocks = builds(runtime).flatMap((call) => call.blocks);
+  assert.deepEqual([...new Set(blocks.map((cell) => cell.block_name))].sort(), ["air", "cobblestone", "oak_door"], "every part is a full block, the carried door hung, the windows open");
+  assert.ok(blocks.filter((cell) => cell.block_name !== "oak_door").every((cell) => !("facing" in cell) && !("axis" in cell)), "no stairs, no log axis");
+  const house = places.at(-1)?.house;
+  assert.deepEqual(house?.plainRoles, STRUCTURAL_ROLES);
+  assert.deepEqual(house?.materials, BUILT_FROM_LIST, "the foundation is the style's own block: no substitute");
+  // The next action from that end state: improve_house with the style's blocks and panes carried.
+  runtime.submitted.length = 0;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...SMALL_MEDIEVAL, { name: "oak_sign", count: 1 }] };
+  const improved = await runStep({ skill: "improve_house" }, context);
+  assert.equal(improved.status, "done", JSON.stringify(improved));
+  const swapped = builds(runtime).flatMap((call) => call.blocks.map((cell) => cell.block_name));
+  assert.ok(swapped.includes("spruce_stairs") && swapped.includes("oak_log") && swapped.includes("glass_pane"), swapped.join(","));
+  assert.deepEqual(places.at(-1)?.house?.materials, {});
+  assert.deepEqual(places.at(-1)?.house?.plainRoles ?? [], []);
+});
+
+test("a listed door is not needed: the style's door goes in the bill, a carried one is hung", async () => {
+  const missing = await runStep({ skill: "build", structure: "house", size: "small", materials: ["cobblestone"] }, contextFor(listRuntime([{ name: "cobblestone", count: 140 }]), { style: "medieval" }));
+  assert.deepEqual(missing, { status: "failed", detail: "missing 1 oak_door for a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then build again" });
+  const spruce = listRuntime([{ name: "cobblestone", count: 140 }, { name: "spruce_door", count: 1 }]);
+  const places: KnownPlace[] = [];
+  const done = await runStep({ skill: "build", structure: "house", size: "small", materials: ["cobblestone"], own: true }, contextFor(spruce, { style: "medieval", remember: (next) => places.push(next) }));
+  assert.equal(done.status, "done", JSON.stringify(done));
+  assert.equal(places.at(-1)?.house?.materials.door, "spruce_door");
+  assert.ok(builds(spruce).flatMap((call) => call.blocks).some((cell) => cell.block_name === "spruce_door"));
+});
+
+test("a listed falling or non-full block is refused", async () => {
+  // The listed block need not be the one a part is assigned: every listed name is checked (spec D1).
+  for (const [list, refusal] of [[["sand"], "sand falls"], [["oak_slab"], "oak_slab is not a full block"], [["cobblestone", "oak_slab"], "oak_slab is not a full block"], [["cobblestone", "gravel"], "gravel falls"]] as const) {
+    const runtime = listRuntime([{ name: "cobblestone", count: 140 }, { name: "oak_door", count: 1 }, { name: "sand", count: 140 }, { name: "gravel", count: 140 }, { name: "oak_slab", count: 140 }]);
+    const result = await runStep({ skill: "build", structure: "house", size: "small", materials: [...list] }, contextFor(runtime, { style: "medieval" }));
+    assert.equal(result.status, "failed");
+    assert.ok((result.status === "failed" ? result.detail : "").startsWith("cannot build a small medieval house with those materials: ") && (result.status === "failed" ? result.detail : "").includes(refusal), JSON.stringify(result));
+    assert.equal(runtime.submitted.length, 0, "nothing is placed");
+  }
+  const noBlock = listRuntime([{ name: "cobblestone", count: 140 }]);
+  noBlock.notBlocks = new Set(["flint"]);
+  const unknown = await runStep({ skill: "build", structure: "house", size: "small", materials: ["flint"] }, contextFor(noBlock, { style: "medieval" }));
+  assert.match(unknown.status === "failed" ? unknown.detail : "", /flint is no block id/u);
+});
+
+test("a resumed list house keeps its plain roles", async () => {
+  const runtime = listRuntime([{ name: "oak_planks", count: 200 }, { name: "oak_door", count: 1 }]);
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (tool, input, ...rest) => {
+    if (tool === "build_structure" && builds(runtime).length === 2) runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+    return submit(tool, input, ...rest);
+  };
+  const context = contextFor(runtime, { style: "rustic", building });
+  const first = await runStep({ skill: "build", structure: "house", size: "small", materials: ["oak_planks"] }, context);
+  assert.match(first.status === "failed" ? first.detail : "", /stopped at part 3\/\d+/u);
+  assert.deepEqual(building.unfinished?.plainRoles, STRUCTURAL_ROLES, "the style's own blocks are plain too");
+  const firstPart = builds(runtime)[0]!.blocks;
+  runtime.submitted.length = 0;
+  runtime.submit = submit;
+  const second = await runStep({ skill: "build", structure: "house", size: "small" }, context);
+  assert.equal(second.status, "done", JSON.stringify(second));
+  assert.deepEqual(builds(runtime)[0]!.blocks, firstPart, "the resume rechecks part 1 with the same full blocks");
+  const names = new Set(builds(runtime).flatMap((call) => call.blocks.map((cell) => cell.block_name)));
+  assert.deepEqual([...names].sort(), ["air", "oak_door", "oak_planks"], "no stairs, slabs or logs on the way");
+  assert.equal(building.unfinished, null);
 });

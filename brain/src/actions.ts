@@ -15,6 +15,8 @@ const coordinate = z.number().int().min(-30_000_000).max(30_000_000);
 
 /** The runtime's `collect_block` limit (src/actions/collect-block/contract.ts `MAX_COLLECT_BLOCKS`). */
 const MAX_COLLECT = 32;
+/** Blocks one `build` step lists as the materials of a house made of what is carried (the six structural parts). */
+export const MAX_LISTED_BLOCKS = 6;
 /** Kinds of items one `get_items` step fetches: a house needs six. */
 const MAX_GET_ITEMS = 8;
 /** Kinds of items one `drop_item` step drops (src/actions/drop-item/contract.ts). */
@@ -110,8 +112,11 @@ export const stepSchema = z.discriminatedUnion("skill", [
     x: coordinate.optional(),
     y: z.number().int().min(-64).max(320).optional(),
     z: coordinate.optional(),
-    /** Other blocks for some roles: those parts use that block and its own stairs/slabs where the style does (roof: oak_planks gives oak_stairs and oak_slab); the house is temporary. */
-    materials: z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1)).optional(),
+    /**
+     * Other blocks for some roles: those parts use that block and its own stairs/slabs where the style does (roof: oak_planks gives oak_stairs and oak_slab); the house is temporary.
+     * Or a list of full blocks: code fills every structural part with them as full blocks (a house from what is carried).
+     */
+    materials: z.union([z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1)), z.array(z.string().min(1)).min(1).max(MAX_LISTED_BLOCKS)]).optional(),
     /** The house is the bot's own (it was asked to build itself one, or it is for its own goal), not the asker's. */
     own: z.boolean().optional(),
   }),
@@ -180,7 +185,7 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     case "farm": return `{"skill":"farm","crop":"<item to plant>","size":9}  make a crop farm like a player: a size x size plot (size ${FARM_SIZES.join(", ")}) right behind you (away from whoever asked; or add "x","y","z" for its middle, y at walking level), leveled, water poured in its middle, tilled and planted with the crop item (wheat_seeds, carrot, potato, beetroot_seeds); needs a hoe, some of the crop item and a bucket (or a water bucket) carried; farming one of your farms again (within ${FARM_RANGE} blocks of its middle) harvests what is ripe and replants it; crops take a while to ripen near the water`;
     case "build": {
       const bills = SIZES.map((size) => `${size} = ${describeMaterials(planHouse(style, size, chooseSite({ x: 0, y: 64, z: 0 }, null)).bill)}`).join("; ");
-      return `{"skill":"build","structure":"house","size":"<${SIZES.join("|")}>"}  build a house in your ${style.id} style where you stand, its door facing whoever asked; add "x","y","z" (the door, at walking level) to build it at a given place: it walks there itself; it levels its own site first (trees, slopes, holes); every block must be carried first (${bills}); add \"materials\":{\"<role>\":\"<block id>\"} (roles: ${BUILD_ROLES.join(", ")}) to build some parts with other blocks you carry (a full block for every role but window and door; window may be \"air\"); those parts are built with that block, and its own stairs and slabs where your style uses stairs and slabs (roof: oak_planks gives oak_stairs and oak_slab), and the house is then temporary: improve_house later swaps them for your style's; add \"own\":true when the house is to be yours (you were asked to build yourself a house, or it is for your own goal): it is then your own house, not the asker's`;
+      return `{"skill":"build","structure":"house","size":"<${SIZES.join("|")}>"}  build a house in your ${style.id} style where you stand, its door facing whoever asked; add "x","y","z" (the door, at walking level) to build it at a given place: it walks there itself; it levels its own site first (trees, slopes, holes); every block must be carried first (${bills}); add \"materials\":{\"<role>\":\"<block id>\"} (roles: ${BUILD_ROLES.join(", ")}) to build some parts with other blocks you carry (a full block for every role but window and door; window may be \"air\"); those parts are built with that block, and its own stairs and slabs where your style uses stairs and slabs (roof: oak_planks gives oak_stairs and oak_slab), and the house is then temporary: improve_house later swaps them for your style's; or "materials":["<block id>", ...] (full blocks you carry, most used first): code fills every part with them as full blocks, open windows, a carried door or your style's; add \"own\":true when the house is to be yours (you were asked to build yourself a house, or it is for your own goal): it is then your own house, not the asker's`;
     }
     case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap the temporary parts of your own house (all of them, or the roles listed) for your style's blocks, in place; every block needed must be carried first`;
   }
@@ -253,7 +258,8 @@ export function describeStep(step: Step): string {
 }
 
 /** ` with wall dirt, roof dirt` for the roles a build step gives other blocks; nothing without. */
-function describeMaterialChoice(materials: Partial<Record<(typeof BUILD_ROLES)[number], string>> | undefined): string {
+function describeMaterialChoice(materials: Partial<Record<(typeof BUILD_ROLES)[number], string>> | readonly string[] | undefined): string {
+  if (Array.isArray(materials)) return ` with ${materials.join(", ")}`;
   const entries = Object.entries(materials ?? {});
   return entries.length === 0 ? "" : ` with ${entries.map(([role, block]) => `${role} ${block}`).join(", ")}`;
 }

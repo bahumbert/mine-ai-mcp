@@ -1,7 +1,8 @@
 // The things a character could do now, with the facts about a house of its own that the goal tier needs to choose among them.
 import type { Activity } from "../activities.ts";
-import { BUILD_ROLES, shortfall } from "../building/blueprint.ts";
-import { improvement, temporaryRoles } from "../building/materials.ts";
+import { MAX_LISTED_BLOCKS } from "../actions.ts";
+import { shortfall } from "../building/blueprint.ts";
+import { carriedDoor, improvement, roleCells, rolesFromBlocks, temporaryRoles } from "../building/materials.ts";
 import { chooseSite, planHouse, styleOrDefault } from "../building/plan.ts";
 import { bedSources, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
 import { bedNeedFires, prefersRanged, rangedNeedFires, type BedSources } from "../caring-finders.ts";
@@ -30,22 +31,24 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   let houseShortfallFacts: Shortfall[] = [];
   let smallHouse: OpportunityFacts["smallHouse"] = [];
   let carriedBlockFacts: OpportunityFacts["carriedBlocks"] = [];
+  let cheapHouse: OpportunityFacts["cheapHouse"];
   let temporaryHouse: OpportunityFacts["temporaryHouse"] = null;
   try {
     if (!ownHome && unfinished === null) {
       houseShortfallFacts = await houseShortfall(source, snapshot);
-      smallHouse = smallHouseRoles(source, snapshot);
+      smallHouse = roleCells(styleOrDefault(source.style), "small");
       carriedBlockFacts = await carriedBlocks(source, snapshot);
+      cheapHouse = await cheapHouseFacts(source, snapshot);
     }
     temporaryHouse = await temporaryHouseFacts(source);
   } catch (error) {
     source.log(`could not work out what a house of its own needs: ${String(error)}`);
   }
-  const houseFacts = { houseShortfall: houseShortfallFacts, smallHouse, carriedBlocks: carriedBlockFacts, temporaryHouse };
+  const houseFacts = { houseShortfall: houseShortfallFacts, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, temporaryHouse };
   const rangedPreference = prefersRanged(snapshot);
   const ranged = rangedNeedFires(snapshot, rangedPreference) ? await rangedSources(source.runtime, snapshot) : null;
   const bed = await bedFor(source, snapshot);
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, ranged, prefersRanged: rangedPreference, foodReserve, bed }, weight), houseFacts };
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed }, weight), houseFacts };
 }
 
 /** The bed recipe facts for the bed need, read only while the need fires; a failed lookup leaves the need's old text. */
@@ -59,7 +62,7 @@ async function bedFor(source: OpportunitySource, snapshot: BotSnapshot): Promise
   }
 }
 
-type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carriedBlocks" | "temporaryHouse">;
+type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carriedBlocks" | "cheapHouse" | "temporaryHouse">;
 
 /** Reuse the house and caring facts gathered before the activity draw. */
 export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts }): Opportunity[] {
@@ -67,10 +70,29 @@ export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapsho
   return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, ownHome: memory.places.some((place) => place.own === true), ...caring.houseFacts }, drawn, caring.needs);
 }
 
-/** What the style's small house is made of: its cells per role (air excluded), in the order of the roles. */
-function smallHouseRoles(source: OpportunitySource, snapshot: BotSnapshot): OpportunityFacts["smallHouse"] {
-  const cells = planHouse(styleOrDefault(source.style), "small", chooseSite(snapshot.position, null)).cells;
-  return BUILD_ROLES.map((role) => ({ role, count: cells.filter((cell) => cell.role === role && cell.block !== "air").length })).filter((entry) => entry.count > 0);
+/**
+ * The cheap house the carried blocks can build: every full block carried that does not fall (the game's `fullCube` and
+ * `falls`), most first, and the shortest prefix of them (the step lists at most {@link MAX_LISTED_BLOCKS}) that
+ * `rolesFromBlocks` covers. When none covers: the biggest structural part, its cells and the most carried full block.
+ */
+async function cheapHouseFacts(source: OpportunitySource, snapshot: BotSnapshot): Promise<NonNullable<OpportunityFacts["cheapHouse"]>> {
+  const style = styleOrDefault(source.style);
+  const cells = roleCells(style, "small");
+  const kinds = await source.facts.kindsOf(snapshot.inventory.map((stack) => stack.name));
+  const carried = new Map<string, number>();
+  for (const stack of snapshot.inventory) {
+    const kind = kinds.get(stack.name);
+    if (kind?.fullCube === true && kind.falls !== true) carried.set(stack.name, (carried.get(stack.name) ?? 0) + stack.count);
+  }
+  const blocks = [...carried].sort((a, b) => b[1] - a[1]).map(([name]) => name);
+  const door = carriedDoor(snapshot.inventory, (name) => kinds.get(name));
+  for (let length = 1; length <= Math.min(blocks.length, MAX_LISTED_BLOCKS); length += 1) {
+    const list = blocks.slice(0, length);
+    if (rolesFromBlocks(list, cells, carried, door).short.length === 0) return { blocks: list, door: door !== undefined, styleDoor: style.palette.door };
+  }
+  // The part the greedy fill could not cover with what the bigger parts left (the roof when no block covers it).
+  const [first] = rolesFromBlocks(blocks.slice(0, MAX_LISTED_BLOCKS), cells, carried, door).lacking;
+  return { role: first!.role, need: first!.count, most: first!.most === null ? null : { name: first!.most.name, count: first!.most.left } };
 }
 
 /** The most carried blocks that fill a whole cell (what `build` may use for a wall, floor or roof), at most five. */
@@ -87,11 +109,14 @@ async function temporaryHouseFacts(source: OpportunitySource): Promise<Opportuni
   const house = place?.house;
   if (house === undefined) return null;
   const style = styleOrDefault(house.style);
-  const roles = temporaryRoles(house.materials, style);
+  const roles = temporaryRoles(house.materials, style, house.plainRoles);
   const missing = shortfall(improvement(style, house, roles).bill, (await source.runtime.status()).inventory);
   return {
     door: house.door,
-    roles: roles.map((role) => ({ role, block: house.materials[role]!, style: style.palette[role] })),
+    // A plain part with the style's own block (a house from a list of blocks) is the style's stairs or slabs later.
+    roles: roles.map((role) => house.materials[role] === undefined
+      ? { role, block: style.palette[role], style: style.variants?.[role]?.stairs ?? style.palette[role] }
+      : { role, block: house.materials[role]!, style: style.palette[role] }),
     shortfall: await source.facts.withActivities(missing),
   };
 }

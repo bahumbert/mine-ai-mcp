@@ -29,6 +29,12 @@ export interface Shortfall {
   readonly activity: Activity;
 }
 
+/** What the home hint says about a house from carried blocks: a list that covers it, or the part it cannot cover. */
+export type CheapHouse =
+  | { readonly blocks: readonly string[]; readonly door: boolean; /** The style's own door, named when none is carried. */ readonly styleDoor: string }
+  /** The part no carried block covered when its turn came, its cells, and the block with the most left then (`count` left); null: none carried. */
+  | { readonly role: BlockRole; readonly need: number; readonly most: { readonly name: string; readonly count: number } | null };
+
 export interface OpportunityFacts {
   readonly now: number;
   readonly snapshot: BotSnapshot;
@@ -43,6 +49,12 @@ export interface OpportunityFacts {
   readonly smallHouse: readonly { readonly role: BlockRole; readonly count: number }[];
   /** Carried blocks that fill a whole cell, most first, at most five: what `build` may use for a part; looked up only while she has no home. */
   readonly carriedBlocks: readonly { readonly name: string; readonly count: number }[];
+  /**
+   * The cheap house, read only while she has no home: the shortest most-carried-first list of full, non-falling blocks
+   * that covers every structural part of the small house (and whether a door is carried), else the biggest part, what it
+   * takes and the most carried full block. Absent for a caller that does not look it up.
+   */
+  readonly cheapHouse?: CheapHouse;
   /** Her own house built with other blocks than her style's (it counts as her home), and what improving it needs. */
   readonly temporaryHouse: {
     readonly door: Position;

@@ -19,6 +19,9 @@ export interface FakeRecipe {
 /** Blocks the fake world reports as not solid ground. */
 const FAKE_NOT_SOLID = new Set(["air", "water", "lava", "short_grass", "dandelion"]);
 
+/** Blocks the fake reports as falling when unsupported: sand and gravel fall, dirt and stone do not (`src/actions/view-blocks/view-blocks.test.ts` "kinds say whether a block is a full cube and whether it falls", on the runtime's own traits; contract check `tests/minecraft/contract/checks/block-classes-falling.ts`). */
+const FAKE_FALLING = new Set(["sand", "gravel"]);
+
 /** Drops of blocks that do not drop themselves, for the fake `collect_block`. */
 const FAKE_DROPS: Readonly<Record<string, string>> = { stone: "cobblestone", short_grass: "wheat_seeds", fern: "wheat_seeds", iron_ore: "raw_iron" };
 
@@ -417,7 +420,7 @@ export class FakeRuntime implements BotRuntime {
 
   private kindOf(name: string): BlockKind {
     const solid = !FAKE_NOT_SOLID.has(name);
-    return { tool: this.toolClasses[name] ?? null, solid, fullCube: solid && !/_(stairs|slab|door|pane)$/u.test(name), harvest: this.harvestTools[name] ?? null };
+    return { tool: this.toolClasses[name] ?? null, solid, fullCube: solid && !/_(stairs|slab|door|pane)$/u.test(name), ...(FAKE_FALLING.has(name) && { falls: true }), harvest: this.harvestTools[name] ?? null };
   }
 
   /** Non-open situations reported by view_blocks find (water-targets T2); absent means open. */

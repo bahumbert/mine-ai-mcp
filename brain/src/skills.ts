@@ -1,7 +1,7 @@
 import type { Activity } from "./activities.ts";
 import { describeStep, type Step } from "./actions.ts";
 import type { Materials, Site } from "./building/plan.ts";
-import type { Variants } from "./building/blueprint.ts";
+import type { BlockRole, Variants } from "./building/blueprint.ts";
 import type { Body } from "./body.ts";
 import type { CavePolicy } from "./cave-caution.ts";
 import type { KnownPlace, SignLinesInput } from "./mind.ts";
@@ -109,6 +109,8 @@ export interface UnfinishedHouse {
   readonly materials?: Materials;
   /** Remembered substitute shapes; an older note without them keeps full blocks. */
   readonly shapes?: Variants;
+  /** The roles planned as plain full blocks even with the style's own block (a house from a list of blocks); an older note has none. */
+  readonly plainRoles?: readonly BlockRole[];
   /**
    * The cells the runtime refused in the last run that stopped on them (an older note has none). A refusal is often
    * transient (an animal in the cell, a route that timed out), so the house is kept; it is given up only when a
