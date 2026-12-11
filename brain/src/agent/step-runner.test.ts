@@ -51,6 +51,33 @@ for (const throws of [false, true]) test(`a house claim uses the persona's sign 
   assert.equal(body.onAction, null);
 });
 
+test("a failed step is recorded in the bed window it failed in", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  const failedSteps = new FailedSteps();
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const work = newWork({ text: "gather wood", requester: null, purpose: null });
+  const chosen = decision({ skill: "collect_block", block: "oak_log", count: 1 });
+  // The bed window needs the clock's phase too (situations.ts inOverworld).
+  const byDay = { ...runtime.snapshot, clock: { phase: "day" as const, minutesUntilChange: null, timeOfDay: 6000, sleeping: false } };
+  const atBedtime = { ...byDay, clock: { phase: "night" as const, minutesUntilChange: null, timeOfDay: 12_542, sleeping: false } };
+  runtime.snapshot = byDay;
+  for (let i = 0; i < 2; i++) {
+    runtime.failNext.collect_block = { error: "no path to the log" };
+    const before = await runtime.status();
+    const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+    await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+  }
+  assert.equal(work.steps.at(-1)?.outcome, "failed");
+  assert.equal(failedSteps.earlier(byDay)[0]?.count, 2);
+  assert.equal(failedSteps.earlier(atBedtime)[0]?.count, 0);
+  assert.equal(failedSteps.earlier(atBedtime)[0]?.changed, true);
+});
+
 const caveRun = { mode: "inherited", boldness: "steady", exposure: 1, effectiveCaution: 1,
   weighed: true, notWeighed: null, brokeCave: 1, brokeOpen: 0, brokeUnknown: 0, openInReach: true,
   caveInReach: true, passedOverCave: 0, passedOverNearest: null } satisfies CollectCaves["runs"][number];

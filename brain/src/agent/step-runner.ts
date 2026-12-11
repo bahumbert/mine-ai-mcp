@@ -21,6 +21,7 @@ import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
 import type { GameFacts } from "./game-facts.ts";
+import { bedtimeActive } from "./situations.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { noteDone, observe } from "./made-so-far.ts";
 import { carriedOf, ENDS, type StepDecision, type StepRun, type Work } from "./work.ts";
@@ -253,7 +254,7 @@ export class StepRunner {
     if (record.outcome === "done") noteDone(work, label);
     work.carried.push(carried);
     const restarted = record.outcome === "failed" && record.detail.includes(BODY_RESTARTED);
-    if (record.outcome === "failed" && !restarted) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position);
+    if (record.outcome === "failed" && !restarted) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position, run.after === null ? null : bedtimeActive(run.after));
     options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ms, activity, times, purpose, ...(run.caves !== undefined && { caves: run.caves }) });
     this.host.journalState(null);
     if (work.steps.length > STEP_MEMORY) {

@@ -144,9 +144,15 @@ export interface EarlierFailure {
   readonly detail: string;
   readonly objective: string;
   readonly minutesAgo: number;
-  /** How many times it failed in the last {@link FAILED_STEP_MINUTES} minutes (the latest is the one shown). */
+  /**
+   * How many times it failed in the last {@link FAILED_STEP_MINUTES} minutes in the current bed window (by day or at
+   * bedtime; a failure with an unknown window counts in both). The latest is the one shown.
+   */
   readonly count: number;
-  /** The inventory or the position differs from the state after its last failure: a refused step is then allowed again. */
+  /**
+   * The inventory or the position differs from the state after its last failure, or the bed window differs from the
+   * window of its last failure: a refused step is then allowed again.
+   */
   readonly changed: boolean;
 }
 
