@@ -17,6 +17,8 @@ export interface StepCaves {
   readonly byChoice: number;
   readonly avoided: number;
   readonly forced: number;
+  /** Runs ended by the play-safe cave radius with no cave block broken (plan 2026-12-11-l5-cave-draw D7). */
+  readonly refused: number;
   /** Historical distance reference, not the probability of an actual choice. */
   readonly expectedSum: number;
   readonly expectedCount: number;
@@ -29,7 +31,8 @@ type Receipt = CollectCaves["runs"][number];
 function addReceipt(previous: StepCaves | undefined, run: Receipt, accepted: boolean): StepCaves {
   const choice = run.brokeCave > 0 && (run.openInReach || accepted);
   const forced = run.brokeCave > 0 && !choice;
-  const avoided = run.weighed && run.passedOverCave > 0 && run.brokeOpen > 0 && run.brokeCave === 0 && run.brokeUnknown === 0;
+  const refused = run.refusedEnd === true && run.brokeCave === 0;
+  const avoided = run.weighed && run.passedOverCave > 0 && run.brokeOpen > 0 && run.brokeCave === 0 && run.brokeUnknown === 0 && !refused;
   return {
     mode: run.mode, ...(run.boldness === undefined ? {} : { boldness: run.boldness }),
     ...(run.caution === undefined ? {} : { caution: run.caution }), exposure: run.exposure,
@@ -39,7 +42,7 @@ function addReceipt(previous: StepCaves | undefined, run: Receipt, accepted: boo
     brokeUnknown: (previous?.brokeUnknown ?? 0) + run.brokeUnknown,
     passedOverCave: (previous?.passedOverCave ?? 0) + run.passedOverCave,
     byChoice: (previous?.byChoice ?? 0) + Number(choice), avoided: (previous?.avoided ?? 0) + Number(avoided),
-    forced: (previous?.forced ?? 0) + Number(forced),
+    forced: (previous?.forced ?? 0) + Number(forced), refused: (previous?.refused ?? 0) + Number(refused),
     expectedSum: (previous?.expectedSum ?? 0) + (choice || avoided ? 1 - run.effectiveCaution : 0),
     expectedCount: (previous?.expectedCount ?? 0) + Number(choice || avoided),
     runs: [...(previous?.runs ?? []), structuredClone(run)],

@@ -85,3 +85,31 @@ test("snapshots retain independent invocation receipts across resumes and mutati
   assert.equal(evidence.snapshot()!.runs![0]!.risk!.draw, 0.1);
   assert.equal(journal.runs![2]!.risk, undefined);
 });
+
+test("a refused-end run is counted once, as refused", () => {
+  const evidence = createCaveEvidence(false);
+  evidence.record(result([{ ...receipt, refusedEnd: true, refusedCave: 2, brokeCave: 0, brokeOpen: 1, passedOverCave: 2,
+    openInReach: false }]));
+  const caves = evidence.snapshot()!;
+  assert.deepEqual([caves.refused, caves.avoided, caves.forced, caves.byChoice], [1, 0, 0, 0]);
+});
+
+test("a run that broke a cave block before the refusal counts as forced, not refused", () => {
+  const evidence = createCaveEvidence(false);
+  evidence.record(result([{ ...receipt, refusedEnd: true, refusedCave: 2, brokeCave: 1, openInReach: false }], "partial"));
+  const caves = evidence.snapshot()!;
+  assert.deepEqual([caves.refused, caves.forced, caves.avoided], [0, 1, 0]);
+});
+
+test("a run that saw far caves but succeeded is not refused", () => {
+  const evidence = createCaveEvidence(false);
+  evidence.record(result([{ ...receipt, refusedCave: 3, brokeCave: 0, brokeOpen: 2, passedOverCave: 3 }]));
+  const caves = evidence.snapshot()!;
+  assert.deepEqual([caves.refused, caves.avoided], [0, 1]);
+});
+
+test("an old receipt without the refusal fields counts no refusals", () => {
+  const evidence = createCaveEvidence(false);
+  evidence.record(result([{ ...receipt, brokeCave: 0, brokeOpen: 1, passedOverCave: 1 }]));
+  assert.equal(evidence.snapshot()!.refused, 0);
+});
