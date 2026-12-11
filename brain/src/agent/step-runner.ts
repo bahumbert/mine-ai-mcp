@@ -18,6 +18,7 @@ import type { StepRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
+import { ownHousesOf } from "../skills/set-home.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
 import type { GameFacts } from "./game-facts.ts";
@@ -199,7 +200,10 @@ export class StepRunner {
         catch { return []; }
       },
       remember: (place) => memory.learnPlace(place),
-      ownHouse: () => memory.temporaryHouse(),
+      ownHouse: () => memory.houseToImprove(),
+      ownHouses: () => ownHousesOf(memory.places, memory.home),
+      home: () => memory.home,
+      setHome: (home) => memory.setHome(home),
       farms: memory.farms,
       nearMinutes: (farm) => memory.nearMinutes(farm),
       rememberFarm: (farm) => memory.learnFarm(farm),
@@ -242,7 +246,7 @@ export class StepRunner {
     const endPurpose = ENDS.get(decision.step.skill);
     if (endPurpose !== undefined && !(work.purpose === "caring" && decision.step.skill === "build")) work.purpose = endPurpose;
     const { purpose } = work;
-    const forCaring = room !== null && (decision.step.skill === "craft_item" || decision.step.skill === "get_items") && caringAnswer(snapshot, room, prefersRanged(snapshot), this.host.memory.places.some((place) => place.own === true), new Set(targetItems(decision.step).map(({ item }) => item)), this.host.options.persona.foodReserve);
+    const forCaring = room !== null && (decision.step.skill === "craft_item" || decision.step.skill === "get_items") && caringAnswer(snapshot, room, prefersRanged(snapshot), this.host.memory.hasOwnHome(), new Set(targetItems(decision.step).map(({ item }) => item)), this.host.options.persona.foodReserve);
     const times = spans.map((span) => {
       const spanPurpose = OWN_PURPOSE.has(span.activity) ? span.activity : forCaring ? "caring" : purpose;
       return { ...span, ...(spanPurpose !== null && { purpose: spanPurpose }) };

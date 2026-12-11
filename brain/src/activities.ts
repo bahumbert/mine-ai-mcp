@@ -136,7 +136,8 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "recover_items":
     case "drop_item":
     case "protect_area":
-    case "release_area": return null;
+    case "release_area":
+    case "set_home": return null;
   }
 }
 
@@ -167,6 +168,7 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   combat_stance: [],
   protect_area: [],
   release_area: [],
+  set_home: [],
 };
 
 /** A part of a step's time spent on one activity. */

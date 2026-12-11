@@ -2,12 +2,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { describeStep, stepSchema } from "../actions.ts";
-import { runStep, type UnfinishedHouse } from "../skills.ts";
+import { AgentMemory } from "../agent/agent-memory.ts";
+import { runStep, type SkillContext, type UnfinishedHouse } from "../skills.ts";
 import { STRUCTURAL_ROLES } from "../building/blueprint.ts";
+import { Body, INSTANT_TYPING } from "../body.ts";
 import { houseBox } from "./build-house.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
-import type { KnownPlace } from "../mind.ts";
-import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL } from "../testing.ts";
+import type { HomeRecord, KnownPlace } from "../mind.ts";
+import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL, testPersona } from "../testing.ts";
 import { contextFor, GLASS_RECIPES, builds, refusedBuild } from "./skill-fixtures.test.ts";
 
 /** A small medieval house at door 0 64 2 facing north, temporary in wall and roof, as `build` remembers it. */
@@ -693,4 +695,91 @@ test("a resumed list house keeps its plain roles", async () => {
   const names = new Set(builds(runtime).flatMap((call) => call.blocks.map((cell) => cell.block_name)));
   assert.deepEqual([...names].sort(), ["air", "oak_door", "oak_planks"], "no stairs, slabs or logs on the way");
   assert.equal(building.unfinished, null);
+});
+
+/** What a context wired like the agent's knows about the home: the record, the own houses learned, what was set. */
+function homeContext(runtime: FakeRuntime, known: KnownPlace[] = [], extra: Partial<SkillContext> = {}) {
+  const state: { home: HomeRecord | null; set: HomeRecord[] } = { home: null, set: [] };
+  const context = contextFor(runtime, {
+    style: "medieval", self: "Ayla",
+    remember: (next) => known.push(next),
+    ownHouses: () => known.filter((place) => place.own === true && place.house !== undefined),
+    home: () => state.home,
+    setHome: (home) => { state.home = home; state.set.push(home); },
+    ...extra,
+  });
+  return { context, state };
+}
+
+/** `runtime` moved to a fresh site at `x`, carrying a full small medieval house and a sign. */
+function moveToNewSite(runtime: FakeRuntime, x: number): void {
+  runtime.submitted.length = 0;
+  runtime.snapshot = { ...runtime.snapshot, position: { x, y: 64, z: 0.5 }, inventory: [...SMALL_MEDIEVAL, { name: "oak_sign", count: 1 }] };
+}
+
+test("a first own house becomes the home; a second does not; an ordered house never", async () => {
+  const runtime = listRuntime(SMALL_MEDIEVAL);
+  const known: KnownPlace[] = [];
+  const { context, state } = homeContext(runtime, known);
+  const first = await runStep({ skill: "build", structure: "house", size: "small", own: true }, context);
+  assert.equal(first.status, "done", JSON.stringify(first));
+  assert.equal(state.set.length, 1);
+  const home = state.set[0]!;
+  const area = runtime.areas.at(-1)!;
+  assert.equal(home.name, known[0]!.name);
+  assert.deepEqual([home.door, home.facing, home.dimension, home.min, home.max], [known[0]!.house!.door, known[0]!.house!.facing, known[0]!.house!.dimension, area.min, area.max], "the box is the protected box the build made");
+  assert.deepEqual(home.house, known[0]!.house, "the record holds the house descriptor the place holds");
+  moveToNewSite(runtime, 40.5);
+  const second = await runStep({ skill: "build", structure: "house", size: "small", own: true }, context);
+  assert.equal(second.status, "done", JSON.stringify(second));
+  assert.equal(state.set.length, 1, "the home stays the first house");
+  moveToNewSite(runtime, 80.5);
+  const ordered = await runStep({ skill: "build", structure: "house", size: "small" }, { ...context, requester: "Steve" });
+  assert.equal(ordered.status, "done", JSON.stringify(ordered));
+  assert.equal(state.set.length, 1, "a house built for an asker is never the home");
+});
+
+test("an own house learned before any home record keeps being the home: a new one does not replace it", async () => {
+  const runtime = listRuntime(SMALL_MEDIEVAL);
+  const old: KnownPlace = { name: "the small medieval house you built", detail: "door 100 64 2 facing north", own: true, house: { size: "small", style: "medieval", door: { x: 100, y: 64, z: 2 }, facing: "north", materials: {}, dimension: "overworld" } };
+  const { context, state } = homeContext(runtime, [old]);
+  const result = await runStep({ skill: "build", structure: "house", size: "small", own: true }, context);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(state.set, []);
+});
+
+test("a build stopped before it is done sets no home; the resume that finishes it does", async () => {
+  const runtime = listRuntime(SMALL_MEDIEVAL);
+  const building: { unfinished: UnfinishedHouse | null } = { unfinished: null };
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (tool, input, ...rest) => {
+    if (tool === "build_structure" && builds(runtime).length === 2) runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+    return submit(tool, input, ...rest);
+  };
+  const { context, state } = homeContext(runtime, [], { building });
+  const first = await runStep({ skill: "build", structure: "house", size: "small", own: true }, context);
+  assert.equal(first.status, "failed");
+  assert.deepEqual(state.set, [], "an unfinished house is no home");
+  runtime.submit = submit;
+  const second = await runStep({ skill: "build", structure: "house", size: "small", own: true }, context);
+  assert.equal(second.status, "done", JSON.stringify(second));
+  assert.equal(state.set.length, 1);
+});
+
+test("improving the home writes it back: the improved house, not a later temporary one", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...SMALL_MEDIEVAL, { name: "oak_sign", count: 1 }] };
+  const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  const homeA: KnownPlace = { ...TEMPORARY_HOUSE, house: { ...TEMPORARY_HOUSE.house!, dimension: "overworld" } };
+  const later: KnownPlace = { name: "the hut you built", detail: "door 20 64 2 facing north", own: true, house: { size: "small", style: "medieval", door: { x: 20, y: 64, z: 2 }, facing: "north", materials: { wall: "dirt" }, dimension: "overworld" } };
+  memory.setHome({ name: homeA.name, door: homeA.house!.door, facing: "north", dimension: "overworld", min: { x: -4, y: 62, z: 0 }, max: { x: 4, y: 69, z: 8 }, house: homeA.house! });
+  memory.learnPlace(later);
+  const context = contextFor(runtime, { style: "medieval", ownHouse: () => memory.houseToImprove(), remember: (place) => memory.learnPlace(place), home: () => memory.home, setHome: (home) => memory.setHome(home) });
+  const improved = await runStep({ skill: "improve_house" }, context);
+  assert.equal(improved.status, "done", JSON.stringify(improved));
+  assert.ok(builds(runtime).flatMap((call) => call.blocks).every((cell) => cell.x <= 4), "the cells are the home's, not the hut's at x 20");
+  assert.deepEqual(memory.home?.house.materials, {}, "the record is improved");
+  assert.deepEqual([memory.home?.min, memory.home?.max], [{ x: -4, y: 62, z: 0 }, { x: 4, y: 69, z: 8 }], "its box is as it was");
+  assert.deepEqual(memory.places, [later], "no copy of the home was learned as a place");
+  assert.equal(memory.houseToImprove()?.name, later.name, "the next house to improve is the hut");
 });

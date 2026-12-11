@@ -424,3 +424,21 @@ test("a home note comes back on a restart: recallMemory wires it in", async () =
   await restarted.recallMemory();
   assert.deepEqual(restarted.home, homeA);
 });
+
+test("the home cut from the places still counts as an own home: no 'no house of your own' line; temporary it is still to improve, finished it is not", async (t) => {
+  for (const [temporary, finished] of [[true, false], [false, true]] as const) {
+    const runtime = new FakeRuntime();
+    runtime.notes = [memoryNote({ kind: "home", home: finished ? { ...homeA, house: { ...homeA.house, materials: {} } } : homeA })];
+    const memory = memoryWith(runtime);
+    await memory.recallMemory();
+    assert.deepEqual(memory.places, [], "no place note is left for the home");
+    assert.equal(memory.hasOwnHome(), true);
+    const { planner } = agentFor(t, runtime, { goal: "live well", style: "medieval" });
+    planner.reply({ objective: "rest a while" });
+    await until(() => planner.requests.length === 1);
+    const request = planner.requests[0]?.[1]?.content ?? "";
+    assert.doesNotMatch(request, /no house of your own/u);
+    if (temporary) assert.match(request, /- \(building\) your house at door 0 64 2 is temporary: wall dirt \(your style: oak_planks\)/u);
+    else assert.doesNotMatch(request, /is temporary/u);
+  }
+});

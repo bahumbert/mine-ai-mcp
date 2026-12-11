@@ -10,6 +10,7 @@ import { levelBox } from "../building/terrain.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { withMaterialsKept } from "../gathering/gather-materials.ts";
 import { areaKey, type BotRuntime, type BotSnapshot, type Position, type ProtectedArea } from "../runtime-client.ts";
+import type { KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
 import { buildParts } from "./house-parts.ts";
 import { ensureClaimSign, signToUse, type ClaimResult } from "./claim-sign.ts";
@@ -145,7 +146,7 @@ function claimClause(claim: ClaimResult | null, owner: string | undefined): stri
 
 /** {@link build} from the protection of the site to the end. */
 async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<SkillResult> {
-  const { step, kind, what, style, own, resumed, plan, identity } = sitePlan;
+  const { kind, what, resumed, plan, identity } = sitePlan;
   // Protected before the first block and again on every resume (the runtime keeps one region per box): its own
   // gathering and goals must not dig into the house (ADR-012). The build itself still works inside it.
   const protection = await context.runtime.protectRegion({
@@ -190,14 +191,22 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
   }
   if (context.building !== undefined) context.building.unfinished = null;
   const { door, facing } = plan.site;
-  const roof = plan.roofTop;
-  context.remember?.({
-    name: `the ${kind} you built${own ? "" : ` for ${identity.owner ?? context.requester}`}`,
-    detail: `door ${door.x} ${door.y} ${door.z} facing ${facing}; stand on its roof at ${roof.x} ${roof.y} ${roof.z}`,
-    ...(own && { own: true }),
-    house: { size: step.size, style: style.id, door, facing, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claimRecord !== undefined && { claim: claimRecord }) },
-  });
+  await rememberHouse(context, sitePlan, claimRecord);
   return { status: "done", detail: `built ${what}, door at ${door.x} ${door.y} ${door.z} facing ${facing}${claimClause(claim, identity.owner)}` };
+}
+
+/**
+ * Remembers a finished house as a place; the first own house it knows (no home record, no own house learned before:
+ * an older memory's nearest own house is already its home) is also its home, the choice of `set_home` coming later.
+ */
+async function rememberHouse(context: SkillContext, { step, kind, style, own, plan, identity }: SitePlan, claim: NonNullable<ClaimResult["claim"]> | undefined): Promise<void> {
+  const { door, facing } = plan.site;
+  const roof = plan.roofTop;
+  const house: NonNullable<KnownPlace["house"]> = { size: step.size, style: style.id, door, facing, materials: plan.materials, ...(Object.keys(plan.shapes).length > 0 && { shapes: plan.shapes }), ...(plan.plainRoles.length > 0 && { plainRoles: plan.plainRoles }), ...identity, ...(claim !== undefined && { claim }) };
+  const name = `the ${kind} you built${own ? "" : ` for ${identity.owner ?? context.requester}`}`;
+  const firstOwn = own && context.setHome !== undefined && context.home?.() === null && (context.ownHouses?.().length ?? 0) === 0;
+  context.remember?.({ name, detail: `door ${door.x} ${door.y} ${door.z} facing ${facing}; stand on its roof at ${roof.x} ${roof.y} ${roof.z}`, ...(own && { own: true }), house });
+  if (firstOwn) context.setHome?.({ name, door, facing, dimension: identity.dimension ?? (await context.runtime.status()).dimension, ...houseBox(plan.batches.flat()), house });
 }
 
 /** Levels the site of a house about to be built; null when it is ready, else the result that ends the build. */

@@ -23,6 +23,8 @@ const MAX_GET_ITEMS = 8;
 const MAX_DROP_ITEMS = 12;
 /** Farming this close to the middle of a farm she knows tends that farm instead of starting a new one. */
 export const FARM_RANGE = 8;
+/** `set_home` makes the nearest own house within this many blocks the home when none holds the bot (skills/set-home.ts). */
+export const SET_HOME_RANGE = 16;
 /** A follow_player on her own goal lasts this many minutes unless the step says otherwise (skills/follow.ts). */
 export const FOLLOW_OWN_MINUTES = 5;
 /** The runtime's limit for a centre and radius (src/actions/protect-region/contract.ts `MAX_REGION_RADIUS`). */
@@ -121,6 +123,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
     own: z.boolean().optional(),
   }),
   z.strictObject({ skill: z.literal("improve_house"), roles: z.array(z.enum(BUILD_ROLES)).min(1).optional() }),
+  z.strictObject({ skill: z.literal("set_home") }),
 ]);
 
 export type Step = z.infer<typeof stepSchema>;
@@ -146,7 +149,7 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "farm",
+  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "set_home", "farm",
 ] as const satisfies readonly SkillName[];
 
 /** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep). */
@@ -154,7 +157,7 @@ export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; 
   follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, craft_item: {}, get_items: {},
   eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
   combat_stance: { finishesInPlace: true },
-  hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, farm: {},
+  hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, set_home: {}, farm: {},
 };
 
 /**
@@ -188,6 +191,7 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
       return `{"skill":"build","structure":"house","size":"<${SIZES.join("|")}>"}  build a house in your ${style.id} style where you stand, its door facing whoever asked; add "x","y","z" (the door, at walking level) to build it at a given place: it walks there itself; it levels its own site first (trees, slopes, holes); every block must be carried first (${bills}); add \"materials\":{\"<role>\":\"<block id>\"} (roles: ${BUILD_ROLES.join(", ")}) to build some parts with other blocks you carry (a full block for every role but window and door; window may be \"air\"); those parts are built with that block, and its own stairs and slabs where your style uses stairs and slabs (roof: oak_planks gives oak_stairs and oak_slab), and the house is then temporary: improve_house later swaps them for your style's; or "materials":["<block id>", ...] (full blocks you carry, most used first): code fills every part with them as full blocks, open windows, a carried door or your style's; add \"own\":true when the house is to be yours (you were asked to build yourself a house, or it is for your own goal): it is then your own house, not the asker's`;
     }
     case "improve_house": return `{"skill":"improve_house","roles":["<role>", ...]}  swap the temporary parts of your own house (all of them, or the roles listed) for your style's blocks, in place; every block needed must be carried first`;
+    case "set_home": return `{"skill":"set_home"}  make the house of yours you stand in (or the nearest within ${SET_HOME_RANGE} blocks) your home: the house your situation calls home, where improve_house works first`;
   }
 }
 
@@ -254,6 +258,7 @@ export function describeStep(step: Step): string {
     case "farm": return `farm ${step.crop ?? "the crop it has"} (${step.size}x${step.size})${step.x === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}`;
     case "build": return `build a ${step.size} ${step.structure}${step.x === undefined || step.y === undefined || step.z === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}${describeMaterialChoice(step.materials)}${step.own === true ? " for yourself" : ""}`;
     case "improve_house": return `improve your house${step.roles === undefined ? "" : ` (${step.roles.join(", ")})`}`;
+    case "set_home": return "make this house your home";
   }
 }
 

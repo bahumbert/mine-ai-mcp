@@ -10,6 +10,7 @@ import { houseBox } from "./build-house.ts";
 import { buildParts } from "./house-parts.ts";
 import { navigateInput } from "./positions.ts";
 import { noteArea } from "./protected-areas.ts";
+import { isHomeHouse } from "./set-home.ts";
 
 /**
  * Swaps the temporary parts of its own house for the style's blocks, in place: the house's cells are sent again with
@@ -73,7 +74,11 @@ async function improveOnSite(context: SkillContext, { place, house, style, roles
   const stopped = await buildParts(context, after, what, { reserved: bill, keepAlways, leave: () => undefined, again: "; improve your house again" });
   if (stopped !== null) return stopped;
   const { plainRoles: _improved, ...kept } = house;
-  context.remember?.({ ...place, house: { ...kept, materials: rest, ...(plainRoles.length > 0 && { plainRoles }) } });
+  const improved = { ...kept, materials: rest, ...(plainRoles.length > 0 && { plainRoles }) };
+  // The home is kept in its record, never as a place under its "your home: ..." name; any other house is a place.
+  const home = context.home?.();
+  if (home !== null && home !== undefined && isHomeHouse(home, house.door, house.dimension)) context.setHome?.({ ...home, house: improved });
+  else context.remember?.({ ...place, house: improved });
   const swapped = roles.map((role) => style.palette[role]);
   const still = [...Object.entries(rest).map(([role, block]) => `${role} ${block}`), ...plainRoles.filter((role) => rest[role] === undefined).map((role) => `${role} as full blocks`)].join(", ");
   return { status: "done", detail: `improved ${what}: ${roles.join(", ")} now ${swapped.join(", ")}${still === "" ? "" : `; still temporary: ${still}`}` };

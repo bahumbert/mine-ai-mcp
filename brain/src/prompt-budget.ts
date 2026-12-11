@@ -22,7 +22,8 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The animals line of Task 2 (plan 2026-12-11-l5-brain-prompts T2): the death-trip facts line is red at 8797 and at every budget below 8875, green from 8875 to 9100 (step 1 in the death-trip test, the exception of the plan's budget rule); raise 8797 -> 8875, the smallest budget that keeps that facts line whole.
   // the story of each raise is in `.agent/knowledge/facts/prompts.md`.
   // The build line's list form (plan 2026-12-11-l5-home-record T1, spec D1: 190 more characters in the build usage): the death-trip facts line is red at 8890, 8900 and 8905, green at 8910 and 8950 (a bisection in steps of 5 and 10, not 1); raise 8875 -> 8910, the smallest budget measured that keeps that facts line whole.
-  work: 8910,
+  // The set_home usage line (plan 2026-12-11-l5-home-record T3: one more skill line of 172 characters): the death-trip facts line is red at 8935, 8950 and 8955, green at 8960 (a bisection in steps of 5 and 10, not 1); raise 8910 -> 8960, the smallest budget measured that keeps that facts line whole.
+  work: 8960,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).

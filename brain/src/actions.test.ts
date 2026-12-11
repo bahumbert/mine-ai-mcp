@@ -1,7 +1,7 @@
 // Cave choices on model-selected block fetching steps, with the other step arguments kept strict.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { describeStep, SKILL_NAMES, SKILL_TRAITS, type SkillName, skillUsage, stepSchema } from "./actions.ts";
+import { describeStep, describeStepError, SKILL_NAMES, SKILL_TRAITS, type SkillName, skillUsage, stepSchema } from "./actions.ts";
 import { DEFAULT_STYLE, STYLES } from "./building/styles.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { workSystemPrompt } from "./llm-mind.ts";
@@ -139,4 +139,14 @@ test("build takes its materials as a role map or as a list of one to six blocks"
   assert.equal(describeStep(stepSchema.parse({ ...build, materials: { wall: "dirt", roof: "dirt" } })), "build a small house with wall dirt, roof dirt");
   const usage = skillUsage("build", STYLES.get(DEFAULT_STYLE)!);
   assert.ok(usage.includes('; or "materials":["<block id>", ...] (full blocks you carry, most used first): code fills every part with them as full blocks, open windows, a carried door or your style\'s'), usage);
+});
+
+test("set_home takes no field, is a listed skill and says what it does", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "set_home" }), { skill: "set_home" });
+  for (const extra of [{ x: 1 }, { house: "mine" }, { name: "home" }]) assert.equal(stepSchema.safeParse({ skill: "set_home", ...extra }).success, false);
+  assert.ok((SKILL_NAMES as readonly string[]).includes("set_home"));
+  assert.equal(describeStep({ skill: "set_home" }), "make this house your home");
+  assert.deepEqual(SKILL_TRAITS.set_home, {});
+  assert.equal(skillUsage("set_home", STYLES.get(DEFAULT_STYLE)!), '{"skill":"set_home"}  make the house of yours you stand in (or the nearest within 16 blocks) your home: the house your situation calls home, where improve_house works first');
+  assert.match(describeStepError({ skill: "set_home", x: 1 }, stepSchema.safeParse({ skill: "set_home", x: 1 }).error!), /set_home takes only: no fields besides skill/u);
 });

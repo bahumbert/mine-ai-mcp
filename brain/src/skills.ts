@@ -4,7 +4,7 @@ import type { Materials, Site } from "./building/plan.ts";
 import type { BlockRole, Variants } from "./building/blueprint.ts";
 import type { Body } from "./body.ts";
 import type { CavePolicy } from "./cave-caution.ts";
-import type { KnownPlace, SignLinesInput } from "./mind.ts";
+import type { HomeRecord, KnownPlace, SignLinesInput } from "./mind.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
 import type { KnownFarm } from "./memory.ts";
 import { farm } from "./farming/farm-skill.ts";
@@ -26,6 +26,7 @@ import { levelArea } from "./skills/level-area.ts";
 import type { Near } from "./farming/growth.ts";
 import { protectArea, releaseArea } from "./skills/protect-area.ts";
 import { collectBlock, eat, equip, goTo, hunt, recoverItems } from "./skills/single-action.ts";
+import { setHome } from "./skills/set-home.ts";
 import { sleep } from "./skills/sleep.ts";
 
 export interface SkillContext {
@@ -57,6 +58,12 @@ export interface SkillContext {
   readonly building?: { unfinished: UnfinishedHouse | null };
   /** Its own house that still has temporary parts, as last remembered (a place with a `house` whose materials are not empty). */
   readonly ownHouse?: () => KnownPlace | null;
+  /** Every own house it knows, the home's included under its house name, one per door: what `set_home` chooses among. */
+  readonly ownHouses?: () => readonly KnownPlace[];
+  /** The home record, null while it has none (its first own house, or the one `set_home` chose). */
+  readonly home?: () => HomeRecord | null;
+  /** Makes a house the home: kept apart from the last places and saved for the next brain. */
+  readonly setHome?: (home: HomeRecord) => void;
   /** The protected areas the agent knows (ADR-012), updated in place when a skill protects or releases one. */
   readonly areas?: ProtectedArea[];
   /** The character's own username: areas it owns are its own builds. */
@@ -155,6 +162,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "release_area": return await releaseArea(context, step.area);
       case "build": return await build(context, step);
       case "improve_house": return await improveHouse(context, step);
+      case "set_home": return await setHome(context);
       case "farm": return await farm(context, step);
     }
   } catch (error) {

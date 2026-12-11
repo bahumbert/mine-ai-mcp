@@ -26,7 +26,7 @@ export interface OpportunitySource {
 /** The caring needs, weighted by the persona's feeling, and the house facts read once for the hints. */
 export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, foodReserve?: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
   const { memory } = source;
-  const ownHome = memory.places.some((place) => place.own === true);
+  const ownHome = memory.hasOwnHome();
   const unfinished = memory.building.unfinished;
   let houseShortfallFacts: Shortfall[] = [];
   let smallHouse: OpportunityFacts["smallHouse"] = [];
@@ -67,7 +67,7 @@ type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carr
 /** Reuse the house and caring facts gathered before the activity draw. */
 export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts }): Opportunity[] {
   const { memory } = source;
-  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, ownHome: memory.places.some((place) => place.own === true), ...caring.houseFacts }, drawn, caring.needs);
+  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, ownHome: memory.hasOwnHome(), ...caring.houseFacts }, drawn, caring.needs);
 }
 
 /**
@@ -105,7 +105,7 @@ async function carriedBlocks(source: OpportunitySource, snapshot: BotSnapshot): 
 
 /** Its temporary own house, which roles are temporary, and what improving them needs beyond what it carries. */
 async function temporaryHouseFacts(source: OpportunitySource): Promise<OpportunityFacts["temporaryHouse"]> {
-  const place = source.memory.temporaryHouse();
+  const place = source.memory.houseToImprove();
   const house = place?.house;
   if (house === undefined) return null;
   const style = styleOrDefault(house.style);
