@@ -53,6 +53,25 @@ const playerMessageEventInputSchema = z.strictObject({
   payload: playerMessagePayloadSchema,
 });
 
+/** A hostile species near a place: how many, and the nearest one's distance in blocks (one decimal). */
+export const hostileGroupSchema = z.strictObject({
+  name: z.string().min(1),
+  count: z.number().int().positive(),
+  nearest: z.number().nonnegative(),
+});
+export type HostileGroup = z.infer<typeof hostileGroupSchema>;
+
+/**
+ * Where a death happened (spec `2026-12-11-l5-death-trips` D1): the cave rule's surface, whether the feet are in a cave,
+ * and the hostile mobs within the pile's scan radius at the death. A null `surfaceY` is an unloaded or unread column.
+ */
+export const deathPlaceSchema = z.strictObject({
+  inCave: z.boolean().nullable(),
+  surfaceY: z.number().nullable(),
+  hostiles: z.array(hostileGroupSchema),
+});
+export type DeathPlaceFacts = z.infer<typeof deathPlaceSchema>;
+
 /**
  * The state a death happened in (P4-01 spec D3), read when the server's cause packet arrives: the real server clears the
  * inventory before the `death` event (`knowledge/facts/live-testing.md` "Gear at death"). Optional on the payload so
@@ -86,6 +105,8 @@ const playerDeathContextSchema = z.strictObject({
       distance: z.number().nullable(),
     })
     .nullable(),
+  /** The death place (`deathPlaceSchema`); absent when the read failed or the death predates it. */
+  place: deathPlaceSchema.optional(),
 });
 export type PlayerDeathContext = z.infer<typeof playerDeathContextSchema>;
 

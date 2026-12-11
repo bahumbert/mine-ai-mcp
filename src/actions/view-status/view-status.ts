@@ -11,6 +11,7 @@ import {
   updateBotStatus,
   type SqlBotData,
 } from "../../bot-data/index.js";
+import { deathHostilesNow } from "../../runtime/death-context.js";
 import {
   DEFAULT_MAXIMUM_DROP,
   MAXIMUM_BUCKET_DROP,
@@ -82,7 +83,7 @@ export function observeLiveSituation(
   const ticksUntilChange =
     phase === null ? null : phase === "night" ? ticksUntilDay(snapshot.timeOfDay) : ticksUntilNight(snapshot.timeOfDay);
   const carried = carriedStacks(snapshot.inventory);
-  const { lastDeath, recentDeaths } = readDeathStatus(data, bot.username, bot.time?.age);
+  const { lastDeath, recentDeaths } = readDeathStatus(data, bot.username, bot.time?.age, deathHostilesNow(bot, snapshot.dimension));
   const { vitals: armourVitals, ...conditionFacts } = observeConditionFacts(bot, seen);
   const sightings = unloadedSightings(bot);
   return {

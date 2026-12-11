@@ -138,6 +138,23 @@ test("a scan stays within its read budget and later scans resume", () => {
   assert.ok(CAVE_READS_PER_SCAN > 0);
 });
 
+const column = (name: string, from: number, to: number): Cells =>
+  Object.fromEntries(Array.from({ length: to - from + 1 }, (_, i) => [`0,${from + i},0`, name]));
+
+test("surfaceAt reads the cave rule's surface", () => {
+  assert.equal(fixture({ ...column("stone", 60, 70) }, 29).reader.surfaceAt(0, 0), 70);
+  assert.equal(fixture({ ...column("stone", 60, 70), "0,75,0": "oak_leaves" }, 29).reader.surfaceAt(0, 0), 70);
+  assert.equal(fixture({ "0,63,0": "sand", ...column("water", 64, 70) }, 62).reader.surfaceAt(0, 0), 63);
+});
+
+test("surfaceAt is null for an unloaded column and when the budget ends before a surface", () => {
+  const unloaded = createFakeBot({ groundY: 63, loadedColumns: [] });
+  assert.equal(caveReader(unloaded.bot).surfaceAt(0, 0), null);
+  const { bot } = createFakeBot({ groundY: 10 });
+  assert.equal(caveReader(bot, { readsPerScan: 4, heightHint: () => 31 }).surfaceAt(0, 0), null);
+  assert.equal(caveReader(bot, { readsPerScan: 100_000, heightHint: () => 31 }).surfaceAt(0, 0), 10);
+});
+
 test("a cached cave still wins over unknown cells when the budget is exhausted", () => {
   const { bot } = createFakeBot({ groundY: 70, cells: opening() });
   const reader = caveReader(bot, { readsPerScan: 20, heightHint: () => 71 });

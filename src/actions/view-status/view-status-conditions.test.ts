@@ -36,7 +36,7 @@ test("status exposes the retained death after the live position has changed", (t
   assert.deepEqual(situation.lastDeath, {
     dimension: "overworld", position: { x: 4.5, y: 63, z: -9.5 },
     observedAt: "2026-09-13T09:00:00.000Z", cause: "fell from a high place",
-    worldTicksAgo: null,
+    worldTicksAgo: null, hostilesNow: [],
   });
   assert.match(formatViewStatusResult({ status: "succeeded", situation }), /Last death: `4.5, 63, -9.5`/);
 });

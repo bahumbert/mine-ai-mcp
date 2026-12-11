@@ -182,6 +182,7 @@ test("death requests cancellation once, records one event, and detaches without 
       bestMelee: null,
       carried: [],
       enclosed: false,
+      place: { inCave: false, surfaceY: 63, hostiles: [] },
       respawn: null,
     },
   });
@@ -246,7 +247,7 @@ test("records the last alive vitals and the gear at death", async (t) => {
   assert.equal(
     event?.summary,
     "Gear died at 1, 64, 1 in overworld.\n" +
-      "State at death: held iron_sword; armour head iron_helmet; food 9; last health 14 (1.2 s before); in the open; respawn unknown",
+      "State at death: held iron_sword; armour head iron_helmet; food 9; last health 14 (1.2 s before); in the open; open sky; no hostile near; respawn unknown",
   );
 
   assert.deepEqual(event?.type === "player_death" ? event.payload.context : undefined, {
@@ -259,6 +260,7 @@ test("records the last alive vitals and the gear at death", async (t) => {
     carried: [{ item: "iron_helmet", count: 1 }, { item: "iron_sword", count: 1 }],
     enclosed: false,
     respawn: null,
+    place: { inCave: false, surfaceY: 63, hostiles: [] },
   });
   assert.equal(f.bot.heldItem, null, "the server cleared the hands after the cause packet, as measured");
 });

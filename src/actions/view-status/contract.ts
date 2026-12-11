@@ -4,6 +4,7 @@ import { z } from "zod";
 import { actionResultSchema, type ActionOutput } from "../action.js";
 import { toolSnapshotSchema } from "../../world/tool-tiers.js";
 import { sightingPlaceSchema } from "../../world/mob-sightings.js";
+import { deathPlaceSchema, hostileGroupSchema } from "../../bot-data/event-log.js";
 
 export const VIEW_STATUS = "view_status" as const;
 
@@ -160,12 +161,17 @@ export const liveSituationSchema = z.strictObject({
     worldTicksAgo: z.number().int().nonnegative().nullable().optional(),
     carried: z.array(z.strictObject({ item: z.string(), count: z.number().int().positive() })).optional(),
     pileChecked: z.boolean().optional(),
+    place: deathPlaceSchema.optional().describe("Where the bot died: cave or open sky, the surface's y and the hostile mobs within 16 blocks then."),
+    hostilesNow: z.array(hostileGroupSchema).nullable().optional()
+      .describe("The hostile mobs the game shows within 16 blocks of this death's place now; null when the place is not loaded."),
   }).nullable(),
   recentDeaths: z.array(z.strictObject({
     dimension: z.string(), position: positionSchema, observedAt: z.string(), cause: z.string().nullable(),
     worldTicksAgo: z.number().int().nonnegative().nullable(),
     carried: z.array(z.strictObject({ item: z.string(), count: z.number().int().positive() })).optional(),
     pileChecked: z.boolean().optional(),
+    place: deathPlaceSchema.optional(),
+    hostilesNow: z.array(hostileGroupSchema).nullable().optional(),
   })).optional(),
   vitals: z.strictObject({
     health: z.number(),

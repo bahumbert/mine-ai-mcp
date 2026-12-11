@@ -178,7 +178,7 @@ function formatPlayerDeath(
     `- Dimension: \`${payload.dimension}\``,
     `- Position: \`${payload.position.x}, ${payload.position.y}, ${payload.position.z}\``,
     `- Cause: ${payload.cause ?? "not reported"}`,
-    ...(payload.context ? [`- State at death: ${describeDeathContext(payload.context)}`] : []),
+    ...(payload.context ? [`- State at death: ${describeDeathContext(payload.context, payload.position.y)}`] : []),
   ].join("\n");
 }
 

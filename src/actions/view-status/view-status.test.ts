@@ -593,3 +593,39 @@ test("the raw-food rule follows policy edits and reset", async (t) => {
   await policy.reset("test reset");
   assert.equal(observeLiveSituation(never, data, idleActivity).inventory.rawFood.allow, "emergency_only");
 });
+
+test("hostilesNow counts around each death", (t) => {
+  const { bot } = createFakeBot({
+    position: { x: 0.5, y: 64, z: 0.5 },
+    groundY: 63,
+    loadedColumns: [[0, 0], [7, 0]],
+    entities: {
+      2: { name: "zombie", position: { x: 115.5, y: 64, z: 0.5 } },
+      3: { name: "zombie", position: { x: 8.5, y: 64, z: 0.5 } },
+    },
+  });
+  const data = temporaryBotData({ botId: bot.username, closeAfter: t });
+  const payload = (x: number) => ({ dimension: "overworld", position: { x, y: 64, z: 0.5 }, cause: null, worldAge: 24_000 });
+  recordEvent(data, bot.username, { type: "player_death", observedAt: "unloaded", summary: "died", payload: payload(400.5) });
+  recordEvent(data, bot.username, { type: "player_death", observedAt: "near", summary: "died", payload: payload(120.5) });
+  const situation = observeLiveSituation(bot, data, idleActivity);
+  const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation });
+  assert.deepEqual(parsed.situation.lastDeath?.hostilesNow, [{ name: "zombie", count: 1, nearest: 5 }]);
+  assert.equal(parsed.situation.recentDeaths?.[1]?.hostilesNow, null);
+  const withoutFacts = { ...parsed.situation, lastDeath: { ...parsed.situation.lastDeath!, hostilesNow: undefined, place: undefined } };
+  assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: withoutFacts }).success, true);
+});
+
+test("a death's place and hostilesNow parse when present and bad values are refused", (t) => {
+  const { bot } = createFakeBot();
+  const data = temporaryBotData({ botId: bot.username, closeAfter: t });
+  const context = { lastAlive: null, food: 20, held: null, armour: { head: null, chest: null, legs: null, feet: null },
+    carriesWeapon: false, bestMelee: null, enclosed: false, respawn: null,
+    place: { inCave: null, surfaceY: 59, hostiles: [{ name: "zombie", count: 2, nearest: 3 }] } };
+  recordEvent(data, bot.username, { type: "player_death", observedAt: "died", summary: "died", payload: {
+    dimension: "overworld", position: { x: 1, y: 31, z: 0 }, cause: null, worldAge: 24_000, context } });
+  const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation: observeLiveSituation(bot, data, idleActivity) });
+  assert.deepEqual(parsed.situation.lastDeath?.place, context.place);
+  const badCount = { ...parsed.situation.lastDeath!, place: { inCave: true, surfaceY: 59, hostiles: [{ name: "zombie", count: 0, nearest: 3 }] } };
+  assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation: { ...parsed.situation, lastDeath: badCount } }).success, false);
+});

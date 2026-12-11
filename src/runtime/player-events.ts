@@ -191,7 +191,7 @@ function recordPlayerDeath(
   const dimension = bot.game.dimension;
   const observedAt = new Date().toISOString();
   const died = `${bot.username} died at ${position.x}, ${position.y}, ${position.z} in ${dimension}${cause ? `: ${cause}` : ""}.`;
-  const summary = context ? `${died}\nState at death: ${describeDeathContext(context)}` : died;
+  const summary = context ? `${died}\nState at death: ${describeDeathContext(context, position.y)}` : died;
 
   cancelForegroundAction(`${bot.username} died${cause ? `: ${cause}` : ""}.`);
   guarded(() =>
