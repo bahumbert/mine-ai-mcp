@@ -19,6 +19,8 @@ const MAX_GET_ITEMS = 8;
 const MAX_DROP_ITEMS = 12;
 /** Farming this close to the middle of a farm she knows tends that farm instead of starting a new one. */
 export const FARM_RANGE = 8;
+/** A follow_player on her own goal lasts this many minutes unless the step says otherwise (skills/follow.ts). */
+export const FOLLOW_OWN_MINUTES = 5;
 /** The runtime's limit for a centre and radius (src/actions/protect-region/contract.ts `MAX_REGION_RADIUS`). */
 const MAX_AREA_RADIUS = 31;
 

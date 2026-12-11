@@ -8,7 +8,7 @@ import { boatToMake } from "./boat-wood.ts";
 import { act, blocksBroken } from "./gather-action.ts";
 import type { GatherContext, GatherResult } from "./gather-materials.ts";
 import { RARE_DROP_BREAKS, type Knowledge } from "./how-to-get.ts";
-import { FAR_TRIES } from "./limits.ts";
+import { FAR_TRIES, FETCH_RANGE } from "./limits.ts";
 import type { CollectEntry } from "./plan-round.ts";
 
 /** The runtime's `collect_block` limit per call (src/actions/collect-block/contract.ts `MAX_COLLECT_BLOCKS`). */
@@ -19,13 +19,6 @@ function caveInput(policy: GatherContext["cavePolicy"]): Record<string, unknown>
   if (policy === undefined) return {};
   return policy.caveBoldness === undefined ? { cave_caution: policy.caveCaution } : { cave_boldness: policy.caveBoldness };
 }
-
-/**
- * How far (horizontally) a fetch goes for what it gathers, from where each collect starts (spec 2026-10-03
- * fetch-range): never a trip by itself (live 2026-10-03: unbounded, a fetch for a scarce wood walked 900 blocks across
- * an ocean). Farther is a decision of the model: a `go_to` of its own.
- */
-export const FETCH_RANGE = 64;
 
 export async function collectAll(context: GatherContext, targets: readonly (readonly [string, CollectEntry | number])[], purpose: string, knowledge: Knowledge, forItems: ReadonlyMap<string, string> = new Map()): Promise<GatherResult> {
   const done: string[] = [];

@@ -1,11 +1,8 @@
 // Making room in the inventory and giving items up: drop_item, with its chest deposit and the room made for crafts.
 import { dropEntries, type Step } from "../actions.ts";
-import { bestTool, junkHint, junkStacks, KEPT_KINDS, kindOf } from "../inventory-room.ts";
+import { bestTool, CHEST_REACH, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf } from "../inventory-room.ts";
 import type { BotSnapshot, CarriedStack } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-
-/** The player inventory's main slots (hotbar included). */
-const INVENTORY_SLOTS = 36;
 
 /**
  * Frees a slot for a craft or a smelt from the carried items neither its own work nor the objective needs (the same
@@ -59,9 +56,6 @@ function keepLastOfKind(entries: readonly { item: string; count?: number }[], in
   }
   return { entries: result.filter((entry) => entry.count !== 0), kept };
 }
-
-/** How far a remembered own chest may be for a drop to walk to it instead of burying. */
-const CHEST_REACH = 32;
 
 /**
  * Deposits what a drop gives up into the nearest own chest (one she placed, or one in her own protected region) in the

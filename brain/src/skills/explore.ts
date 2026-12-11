@@ -2,7 +2,8 @@
 import minecraftData from "minecraft-data";
 import { COMPASS_HEADINGS, type Step } from "../actions.ts";
 import { MOSTLY_WATER, sameDimension } from "../bot-data-sql.ts";
-import { describeWay, FETCH_RANGE, knownPlaces, wetPlaceWords } from "../gathering/fetch-farther.ts";
+import { describeWay, knownPlaces, wetPlaceWords } from "../gathering/fetch-farther.ts";
+import { FETCH_RANGE } from "../gathering/limits.ts";
 import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { dropSourcesNote, obtainedBy } from "../gathering/how-to-get.ts";
 import { describeWhereabouts } from "../gathering/hunt-drops.ts";
