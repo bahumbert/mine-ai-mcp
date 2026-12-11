@@ -5,6 +5,8 @@ import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { memoryNote, recall, type KnownFarm } from "../memory.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
+import type { KnownContainer, Position } from "../runtime-client.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { say, agentFor, journaledAgent, clockedAgentFor, clockUntil } from "./agent-fixtures.test.ts";
@@ -441,4 +443,79 @@ test("the home cut from the places still counts as an own home: no 'no house of 
     if (temporary) assert.match(request, /- \(building\) your house at door 0 64 2 is temporary: wall dirt \(your style: oak_planks\)/u);
     else assert.doesNotMatch(request, /is temporary/u);
   }
+});
+
+// The home's chests and bed (plan 2026-12-11-l5-home-record Task 4): read at most once per 30 s, kept when a read fails.
+class ThrowingContainers extends FakeRuntime {
+  failing = false;
+  override async knownContainers(owner: string, near: Position, within: number, dimension: string): Promise<readonly KnownContainer[]> {
+    if (this.failing) throw new Error("bot data is busy");
+    return super.knownContainers(owner, near, within, dimension);
+  }
+}
+
+test("the home's chests are read at most once per 30 s, the first read at once", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.containers = [{ x: 0, y: 64, z: 4, blockName: "chest", slotCount: 27, usedSlots: 5 }];
+  const memory = memoryWith(runtime);
+  memory.setHome(homeA);
+  const snapshot = { ...runtime.snapshot };
+  await memory.refreshHome(runtime, snapshot, monotonicNow());
+  assert.equal(runtime.containerQueries.length, 1, "the first read at once");
+  await clockTo(clock, 29_999);
+  await memory.refreshHome(runtime, snapshot, monotonicNow());
+  assert.equal(runtime.containerQueries.length, 1, "no read inside 30 s");
+  await clockTo(clock, 30_000);
+  await memory.refreshHome(runtime, snapshot, monotonicNow());
+  assert.equal(runtime.containerQueries.length, 2, "a read again at 30 s");
+  assert.deepEqual(runtime.containerQueries[0], { owner: testPersona().username, dimension: "overworld" });
+  memory.setHome({ ...homeA, name: "the hut you built", door: DOOR_B, house: { ...homeA.house, door: DOOR_B } });
+  await memory.refreshHome(runtime, snapshot, monotonicNow());
+  assert.equal(runtime.containerQueries.length, 3, "a new home read at once, not after the old home's 30 s");
+});
+
+test("the home's entry names its bed and chests once read, keeps the last read when a read fails, and logs one line per failure streak", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new ThrowingContainers();
+  runtime.snapshot = { ...runtime.snapshot, respawn: { kind: "bed", position: { x: 0, y: 64, z: 3 }, distance: 2 } };
+  runtime.containers = [{ x: 0, y: 64, z: 4, blockName: "chest", slotCount: 27, usedSlots: 5 }];
+  const logs: string[] = [];
+  const memory = new AgentMemory({ runtime, log: (line) => logs.push(line), persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  memory.setHome(homeA);
+  const homeDetail = () => memory.knownPlaces().find((place) => place.home === true)?.detail;
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  const read = "door 0 64 2 facing north; temporary: wall dirt; your bed there is your respawn point; chests there: 1 (5 of 27 slots used)";
+  assert.equal(homeDetail(), read);
+  runtime.failing = true;
+  await clockTo(clock, 30_000);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  assert.equal(homeDetail(), read, "the last read kept after a failed one");
+  await clockTo(clock, 60_000);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  assert.equal(homeDetail(), read, "still kept after a second failure");
+  assert.equal(logs.filter((line) => line.startsWith("could not read the chests of your home")).length, 1, "one line for the failure streak");
+  runtime.failing = false;
+  await clockTo(clock, 90_000);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  assert.equal(homeDetail(), read, "a read that works again keeps the same detail");
+  assert.equal(logs.filter((line) => line.startsWith("could not read the chests of your home")).length, 1, "no new line after the streak ends");
+});
+
+
+test("a home record of the same house (improve_house, set_home again) keeps its read: bed and chests stay named, and it is not read again inside 30 s", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, respawn: { kind: "bed", position: { x: 0, y: 64, z: 3 }, distance: 2 } };
+  runtime.containers = [{ x: 0, y: 64, z: 4, blockName: "chest", slotCount: 27, usedSlots: 5 }];
+  const memory = memoryWith(runtime);
+  memory.setHome(homeA);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  memory.setHome({ ...homeA, house: { ...homeA.house, materials: { wall: "dirt", roof: "oak_planks" } } });
+  assert.equal(memory.knownPlaces().find((place) => place.home === true)?.detail, "door 0 64 2 facing north; temporary: wall dirt, roof oak_planks; your bed there is your respawn point; chests there: 1 (5 of 27 slots used)");
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  assert.equal(runtime.containerQueries.length, 1, "the same house is not read again inside 30 s");
 });

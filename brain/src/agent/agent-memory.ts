@@ -7,12 +7,14 @@ import { styleOrDefault } from "../building/plan.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type Memory, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import type { Position, ProtectedArea } from "../runtime-client.ts";
+import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
 import { RESUME_RANGE } from "../skills/build-house.ts";
 import { isHomeHouse } from "../skills/set-home.ts";
 import { lastOfPlay, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
 import { StayWatch } from "./stay.ts";
+import { homeDetail } from "./home-view.ts";
+import { sameDimension } from "../bot-data-sql.ts";
 
 /** Known places shown to the models; the oldest is forgotten first. */
 const KNOWN_PLACES = 8;
@@ -26,10 +28,16 @@ const ACTIVITY_MEMORY = 200;
 const ROTATE_EVERY_MS = 10 * 60_000;
 /** At most this many notes deleted in one `note_delete`. */
 const DELETE_BATCH = 500;
+/** How often the home's chests are read again (its bed is seen at every goal call). */
+const HOME_READ_MS = 30_000;
+/** How far from the home's door its chests are read (the chests inside its box are the ones counted). */
+const HOME_CHEST_REACH = 16;
 
 /** A position reading and the per-farm intervals since its last tend; never persisted across a restart. */
 interface FarmReading { readonly position: Position; readonly dimension: string; readonly at: number }
 interface FarmNearTime { readonly started: number; reading: FarmReading | null; near: number; unknown: number }
+/** What the home's place shows from the last goal call: its bed respawn point, and its chests as last read (null: not read yet). */
+interface HomeRead { home: HomeRecord; respawn: BotSnapshot["respawn"]; chests: readonly KnownContainer[] | null; readAt: number; failing: boolean }
 
 /** Growth reach is horizontal from the middle of the farm's chunk, including negative coordinates (T1 facts). */
 function isNearFarm(farm: KnownFarm, reading: FarmReading): boolean {
@@ -65,6 +73,8 @@ export class AgentMemory {
   readonly places: KnownPlace[] = [];
   /** The house it calls home (its first own house, or the one set with `set_home`); null before one is known. */
   home: HomeRecord | null = null;
+  /** The home's bed and chests as the last goal call saw them (see {@link refreshHome}). */
+  private homeRead: HomeRead | null = null;
   /** Its farms, oldest first, each as it was at its last tend. */
   readonly farms: KnownFarm[] = [];
   /** The hole it last dug in this run (see {@link rememberShelter}); none before the first dig-in. */
@@ -113,14 +123,41 @@ export class AgentMemory {
     const home = this.home;
     if (home === null) return null;
     const { x, y, z } = home.door;
-    return { name: `your home: ${home.name}`, detail: `door ${x} ${y} ${z} facing ${home.facing}`, own: true, home: true, house: { ...home.house, dimension: home.dimension } };
+    // Its temporary parts, bed and chests are named once a goal call has read them (refreshHome); before, the door alone.
+    const read = this.homeRead?.home === home ? this.homeRead : null;
+    const detail = read === null ? `door ${x} ${y} ${z} facing ${home.facing}` : homeDetail(home, read.respawn, read.chests);
+    return { name: `your home: ${home.name}`, detail, own: true, home: true, house: { ...home.house, dimension: home.dimension } };
   }
 
   /** Sets the home: its first own house, or the one set with `set_home`; saved, so the next brain knows it. */
   setHome(home: HomeRecord): void {
     this.options.log(`home: ${home.name}`);
+    // A new record of the same house (improve_house, set_home again) keeps its read: the same door and dimension is not a new home.
+    if (this.homeRead !== null && isHomeHouse(this.home, home.door, home.dimension)) this.homeRead.home = home;
     this.home = home;
     this.memorize({ kind: "home", home });
+  }
+
+  /**
+   * Called before every goal call: keeps the bed respawn point of this call, and reads the home's chests (in its box,
+   * within {@link HOME_CHEST_REACH} of its door) at most once per {@link HOME_READ_MS} of `now`. A failed read keeps the
+   * last chests and is logged once per failure streak. The owner is the persona's username.
+   */
+  async refreshHome(runtime: BotRuntime, snapshot: BotSnapshot, now: number): Promise<void> {
+    const home = this.home;
+    if (home === null) return;
+    if (this.homeRead?.home !== home) this.homeRead = { home, respawn: undefined, chests: null, readAt: Number.NEGATIVE_INFINITY, failing: false };
+    const read = this.homeRead;
+    read.respawn = snapshot.respawn;
+    if (!sameDimension(snapshot.dimension, home.dimension) || now - read.readAt < HOME_READ_MS) return;
+    read.readAt = now;
+    try {
+      read.chests = await runtime.knownContainers(this.options.persona.username, home.door, HOME_CHEST_REACH, home.dimension);
+      read.failing = false;
+    } catch (error) {
+      if (!read.failing) this.options.log(`could not read the chests of your home: ${String(error)}`);
+      read.failing = true;
+    }
   }
 
   /** Whether it has any own house, the home record or a learned own place. */

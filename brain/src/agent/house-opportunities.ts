@@ -6,6 +6,7 @@ import { carriedDoor, improvement, roleCells, rolesFromBlocks, temporaryRoles } 
 import { chooseSite, planHouse, styleOrDefault } from "../building/plan.ts";
 import { bedSources, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
 import { bedNeedFires, prefersRanged, rangedNeedFires, type BedSources } from "../caring-finders.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities, type Opportunity, type OpportunityFacts, type Shortfall } from "../opportunities.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -26,6 +27,7 @@ export interface OpportunitySource {
 /** The caring needs, weighted by the persona's feeling, and the house facts read once for the hints. */
 export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, foodReserve?: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
   const { memory } = source;
+  await memory.refreshHome(source.runtime, snapshot, monotonicNow());
   const ownHome = memory.hasOwnHome();
   const unfinished = memory.building.unfinished;
   let houseShortfallFacts: Shortfall[] = [];
