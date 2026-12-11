@@ -9,6 +9,7 @@ import { runStep } from "../skills.ts";
 import type { CavePolicy } from "../cave-caution.ts";
 import { newKnowledge, RARE_DROP_BREAKS } from "../gathering/how-to-get.ts";
 import { huntAll } from "../gathering/hunt-drops.ts";
+import { acrossWaterWords } from "../gathering/fetch-farther.ts";
 import type { MobSource } from "../runtime-client.ts";
 import { act } from "../gathering/gather-action.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
@@ -1123,7 +1124,7 @@ test("the boat named across water is the one her carried wood makes, oak_boat wh
   runtime.water = Object.fromEntries(Array.from({ length: 40 }, (_unused, index) => [`${index + 1},0`, 1]));
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "birch_planks", count: 5 }] };
   const birch = await runStep({ skill: "collect_block", block: "oak_log", count: 3 }, contextFor(runtime));
-  assert.match(birch.status === "failed" ? birch.detail : "", /take a boat \(get_items birch_boat\) and go_to there/u);
+  assert.match(birch.status === "failed" ? birch.detail : "", /take a boat \(get_items birch_boat\) and go_to 700 8/u);
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "birch_planks", count: 2 }] };
   const short = await runStep({ skill: "collect_block", block: "oak_log", count: 3 }, contextFor(runtime));
   assert.match(short.status === "failed" ? short.detail : "", /get_items birch_boat\)/u, "a recipe the wood has, short of planks");
@@ -1276,21 +1277,21 @@ test("a fetch stays within 64 blocks and, finding nothing, says where she last s
   runtime.seen = { dark_oak_log: { dimension: "overworld", x: 700, z: 8 } };
   const result = await runStep({ skill: "collect_block", block: "dark_oak_log", count: 3 }, contextFor(runtime));
   assert.equal(runtime.submitted[0]?.input.max_distance, 64);
-  assert.match(result.status === "failed" ? result.detail : "", /^no dark_oak_log within 64 blocks; you saw some 700 blocks east, around 700 8: go_to there yourself if it is worth the trip/u);
+  assert.match(result.status === "failed" ? result.detail : "", /^no dark_oak_log within 64 blocks; you saw some 700 blocks east, around 700 8: go_to 700 8 yourself if it is worth the trip/u);
   // Across the sea she knows: a trip by boat, with one carried or to get first.
   runtime.water = Object.fromEntries(Array.from({ length: 40 }, (_unused, index) => [`${index + 1},0`, 1]));
   const across = await runStep({ skill: "collect_block", block: "dark_oak_log", count: 3 }, contextFor(runtime));
-  assert.match(across.status === "failed" ? across.detail : "", /you saw some 700 blocks east, across the water, around 700 8: take a boat \(get_items oak_boat\) and go_to there/u);
+  assert.match(across.status === "failed" ? across.detail : "", /you saw some 700 blocks east, across the water, around 700 8: take a boat \(get_items oak_boat\) and go_to 700 8/u);
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_boat", count: 1 }] };
   const boat = await runStep({ skill: "collect_block", block: "dark_oak_log", count: 3 }, contextFor(runtime));
-  assert.match(boat.status === "failed" ? boat.detail : "", /go_to there crosses by boat \(you carry one\)/u);
+  assert.match(boat.status === "failed" ? boat.detail : "", /go_to 700 8 crosses by boat \(you carry one\)/u);
   // The boat is whatever carried item has the boat family, a raft or a modded skiff too; a name alone is no boat.
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "mythril_skiff", count: 1, families: ["boat"] }] };
   const skiff = await runStep({ skill: "collect_block", block: "dark_oak_log", count: 3 }, contextFor(runtime));
-  assert.match(skiff.status === "failed" ? skiff.detail : "", /go_to there crosses by boat \(you carry one\)/u);
+  assert.match(skiff.status === "failed" ? skiff.detail : "", /go_to 700 8 crosses by boat \(you carry one\)/u);
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "paper_boat", count: 1, families: [] }] };
   const paper = await runStep({ skill: "collect_block", block: "dark_oak_log", count: 3 }, contextFor(runtime));
-  assert.match(paper.status === "failed" ? paper.detail : "", /take a boat \(get_items oak_boat\) and go_to there/u);
+  assert.match(paper.status === "failed" ? paper.detail : "", /take a boat \(get_items oak_boat\) and go_to 700 8/u);
   runtime.water = {};
   runtime.seen = { dark_oak_log: { dimension: "the_nether", x: 40, z: -8 } };
   const nether = await runStep({ skill: "collect_block", block: "dark_oak_log", count: 3 }, contextFor(runtime));
@@ -1879,6 +1880,12 @@ test("a tool that broke in one fetch is remembered by the next fetch of the same
   assert.deepEqual(runtime.submitted.map(describeCall).slice(0, 2), ["craft wooden_shovel at table", "collect dirt"]);
 });
 
+test("the words of a place across the water name its go_to X Z, not go_to there", () => {
+  const words = acrossWaterWords("spruce_log", "oak_boat", { x: 583, z: 761 }, { x: -696, z: 216 }, "none near");
+  assert.ok(words.includes("or go_to -696 216 yourself. Or use another material"), words);
+  assert.doesNotMatch(words, /go_to there/u);
+});
+
 test("in the Nether, logs seen in the overworld are named as the overworld's, not offered as a walk; Nether places are walked to", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, dimension: "the_nether" };
@@ -1889,5 +1896,5 @@ test("in the Nether, logs seen in the overworld are named as the overworld's, no
   assert.match(elsewhere.status === "failed" ? elsewhere.detail : "", /you saw some in overworld around 700 8/u);
   runtime.seen = { dark_oak_log: { dimension: "the_nether", x: 700, z: 8 } };
   const here = await runStep({ skill: "collect_block", block: "dark_oak_log", count: 3 }, contextFor(runtime));
-  assert.match(here.status === "failed" ? here.detail : "", /you saw some 700 blocks east, around 700 8: go_to there yourself/u);
+  assert.match(here.status === "failed" ? here.detail : "", /you saw some 700 blocks east, around 700 8: go_to 700 8 yourself/u);
 });

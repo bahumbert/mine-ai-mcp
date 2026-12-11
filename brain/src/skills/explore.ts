@@ -66,6 +66,15 @@ async function nearestBiomeAt(context: SkillContext, biome: string, from: Positi
 /** Whether a biome chunk is within fetching range: the walk stops there, and the report says go_to stands in it. */
 const inReach = (place: BiomePlace): boolean => place.distance <= FETCH_RANGE;
 
+/** The one wording of a biome place an explore names (spec D3): within reach, where to stand and what then; farther, the go_to. */
+export function biomePlaceText(biome: string, way: string, place: { readonly x: number; readonly z: number }, within: boolean): string {
+  const gx = Math.floor(place.x);
+  const gz = Math.floor(place.z);
+  return within
+    ? `${biome} is within reach, ${way}, around ${gx} ${gz}: go_to ${gx} ${gz} stands in it, then do there what you need ${biome} for; exploring for ${biome} again finds the same place`
+    : `you have seen ${biome} ${way}, around ${gx} ${gz}: go_to ${gx} ${gz}`;
+}
+
 /** Each creature's whereabouts as a refusal or a miss says them, every one named (a villager too), joined by `; `; "" when the read fails. */
 async function whereaboutsNote(context: SkillContext, mobs: ReadonlySet<string>): Promise<string> {
   const read = await context.runtime.mobWhereabouts([...mobs]).catch((): Readonly<Record<string, MobWhereabouts>> => ({}));
@@ -113,8 +122,8 @@ export async function explore(context: SkillContext, step: ExploreStep, why: str
   }
   // A biome within reach needs no walk; a farther one is named in a refusal made before any leg (spec D6).
   const biomeAhead = biome === undefined ? null : await nearestBiomeAt(context, biome, start);
-  if (biomeAhead !== null && inReach(biomeAhead)) return { status: "done", detail: `${biome} already around you, ${describeWay(start, biomeAhead)}, around ${biomeAhead.x} ${biomeAhead.z}` };
-  const biomeNote = biomeAhead === null ? "" : `; you have seen ${biome} ${describeWay(start, biomeAhead)}, around ${biomeAhead.x} ${biomeAhead.z}: go_to there`;
+  if (biome !== undefined && biomeAhead !== null && inReach(biomeAhead)) return { status: "done", detail: biomePlaceText(biome, describeWay(start, biomeAhead), biomeAhead, true) };
+  const biomeNote = biome === undefined || biomeAhead === null ? "" : `; ${biomePlaceText(biome, describeWay(start, biomeAhead), biomeAhead, false)}`;
   // A creature's whereabouts lead a refusal made before any leg, and a miss's report (spec D7, D10).
   const creatureNote = creatures.size === 0 ? "" : await whereaboutsNote(context, creatures);
   // A block she already knows of is named in the result, with get_items to fetch it (live 2026-10-07: Ayla explored
@@ -327,7 +336,7 @@ async function waterAheadRefusal(context: SkillContext, start: Position, ahead: 
   const atSea = await context.runtime.waterAlong({ x: start.x - 16, y: start.y, z: start.z }, start).catch(() => null);
   if (atSea !== null && atSea.share > MOSTLY_WATER && await onWater(context.runtime, start)) {
     const land = await context.runtime.nearestLand(start).catch(() => null);
-    const back = land === null ? "you know of no land near" : `the nearest land you have seen is ${describeWay(start, land)}, around ${land.x} ${land.z}: go_to there first`;
+    const back = land === null ? "you know of no land near" : `the nearest land you have seen is ${describeWay(start, land)}, around ${land.x} ${land.z}: go_to ${land.x} ${land.z} first`;
     return { status: "failed", detail: `you are out on the water, and ${ahead}; ${back}${knownNote}` };
   }
   // Unseen land may lie only across water (live 2026-10-07: every way from Ayla's coast was seen or water, and she
@@ -404,8 +413,8 @@ async function biomeLine(context: SkillContext, biome: string, here: Position, w
   const place = walkedIn ?? await nearestBiomeAt(context, biome, here);
   if (place === null) return { text: `no ${biome} seen on the way`, reached: false };
   const way = describeWay(here, place);
-  if (inReach(place)) return { text: `found ${biome} ${way}, around ${place.x} ${place.z}: go_to there to stand in it`, reached: true };
-  return { text: `no ${biome} within reach; you have seen ${biome} ${way}, around ${place.x} ${place.z}: go_to there`, reached: false };
+  if (inReach(place)) return { text: `found ${biome}: ${biomePlaceText(biome, way, place, true)}`, reached: true };
+  return { text: `no ${biome} within reach; ${biomePlaceText(biome, way, place, false)}`, reached: false };
 }
 
 /** What explore tells after its walk: where she ended, the water crossed, what she looked for, and the unseen land left. */

@@ -258,7 +258,7 @@ async function acrossWaterHint(runtime: BotRuntime, block: string, place: SeenBl
 
 /** The words for a known place across deep water: where, which way, how to cross, and that a fetch with a boat goes there itself. */
 export function acrossWaterWords(block: string, boat: string, from: { readonly x: number; readonly z: number }, place: { readonly x: number; readonly z: number }, failed: string): string {
-  return `the nearest ${block} you know of is across the water, ${describeWay(from, place)}, around ${place.x} ${place.z}: take a boat (get_items ${boat}); with a boat carried, get_items ${block} again also goes to the places across the water, nearest first, or go_to there yourself. Or use another material, or say so (${failed})`;
+  return `the nearest ${block} you know of is across the water, ${describeWay(from, place)}, around ${place.x} ${place.z}: take a boat (get_items ${boat}); with a boat carried, get_items ${block} again also goes to the places across the water, nearest first, or go_to ${place.x} ${place.z} yourself. Or use another material, or say so (${failed})`;
 }
 
 /** The eight compass directions, by the angle from east going south (Minecraft's +z is south). */
@@ -285,10 +285,10 @@ export async function notNear(context: Pick<GatherContext, "runtime">, block: st
   const water = await context.runtime.waterAlong(here, { x: seen.x, y: here.y, z: seen.z }, dimension).catch(() => null);
   if (water !== null && water.share > MOSTLY_WATER) {
     const boat = carriesFamily((await context.runtime.status()).inventory, "boat");
-    const trip = boat ? "go_to there crosses by boat (you carry one)" : `take a boat (get_items ${await boatToMake(context.runtime)}) and go_to there`;
+    const trip = boat ? `go_to ${seen.x} ${seen.z} crosses by boat (you carry one)` : `take a boat (get_items ${await boatToMake(context.runtime)}) and go_to ${seen.x} ${seen.z}`;
     return `${near}; you saw some ${describeWay(here, seen)}, across the water, around ${seen.x} ${seen.z}: ${trip} if it is worth the trip, use another material, or say so (${detail})`;
   }
-  return `${near}; you saw some ${describeWay(here, seen)}, around ${seen.x} ${seen.z}: go_to there yourself if it is worth the trip, use another material, or say so (${detail})`;
+  return `${near}; you saw some ${describeWay(here, seen)}, around ${seen.x} ${seen.z}: go_to ${seen.x} ${seen.z} yourself if it is worth the trip, use another material, or say so (${detail})`;
 }
 
 /** "18 blocks south-west": how far `to` is from `from` across the ground, and which way. */
