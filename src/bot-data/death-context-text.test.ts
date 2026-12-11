@@ -29,7 +29,7 @@ test("depth is floored death y against the surface: open sky above it, 1 block (
   const place = { inCave: false, surfaceY: 59, hostiles: [] };
   const cases: Array<[number, string]> = [
     [60, "open sky"],
-    [59.5, "1 block below the surface"],
+    [59.5, "open sky"],
     [59, "1 block below the surface"],
     [58.2, "1 block below the surface"],
     [57, "2 blocks below the surface"],

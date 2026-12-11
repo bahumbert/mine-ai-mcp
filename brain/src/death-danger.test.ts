@@ -18,6 +18,8 @@ test("depthText: the blocks below the surface from the floored feet, one block a
   assert.equal(depthText(place(59), { x: 10, y: 60, z: 0 }), "under the open sky");
   assert.equal(depthText(undefined, { x: 10, y: 32, z: 0 }), null);
   assert.equal(depthText(place(null), { x: 10, y: 32, z: 0 }), null);
+  assert.equal(depthText(place(62), { x: 10, y: 62.9375, z: 0 }), "under the open sky");
+  assert.equal(depthText(place(62), { x: 10, y: 62, z: 0 }), "1 block below the surface (surface at y 62)");
 });
 
 test("speciesList: count desc then nearest asc, x1 not written, one decimal, at most the given number shown", () => {

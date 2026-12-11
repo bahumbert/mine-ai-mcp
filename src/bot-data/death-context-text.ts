@@ -6,12 +6,13 @@ const SHOWN_HOSTILE_SPECIES = 3;
 
 /**
  * The depth of a death place (spec D1): `cave, N blocks below the surface` or `N blocks below the surface`, with
- * N = max(1, D) where D = surface - the death's floored y; `open sky` when D is below 0; `depth unknown` without a surface.
+ * N = max(1, D) where D = surface - the death's floored y; `open sky` when the death's y is above the surface (a feet
+ * height in (surface, surface + 1) on farmland or a path is open sky too); `depth unknown` without a surface.
  */
 function describePlaceDepth(place: DeathPlaceFacts, deathY: number): string {
   if (place.surfaceY === null) return "depth unknown";
+  if (deathY > place.surfaceY) return "open sky";
   const depth = place.surfaceY - Math.floor(deathY);
-  if (depth < 0) return "open sky";
   const blocks = Math.max(1, depth);
   const below = `${blocks} ${blocks === 1 ? "block" : "blocks"} below the surface`;
   return place.inCave ? `cave, ${below}` : below;

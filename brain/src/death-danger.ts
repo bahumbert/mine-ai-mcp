@@ -10,11 +10,11 @@ import { distanceBetween } from "./skills/positions.ts";
 /** At most this many species in one fact (spec Global: at most 3 shown; the runtime records at most 4). */
 export const SPECIES_SHOWN = 3;
 
-/** `N blocks below the surface` for a feet block at `at` (D = surfaceY - floor(y), N = max(1, D)); null when the surface is unknown or the sky is open (D < 0). */
+/** `N blocks below the surface` for a feet block at `at` (D = surfaceY - floor(y), N = max(1, D)); null when the surface is unknown or the sky is open (feet y above the surface: open sky, a partial block such as farmland or a path included). */
 export function belowSurfaceText(place: DeathPlaceFacts | undefined, at: Position): string | null {
   if (place === undefined || place.surfaceY === null) return null;
+  if (at.y > place.surfaceY) return null;
   const depth = place.surfaceY - Math.floor(at.y);
-  if (depth < 0) return null;
   const blocks = Math.max(1, depth);
   return `${blocks} ${blocks === 1 ? "block" : "blocks"} below the surface`;
 }
