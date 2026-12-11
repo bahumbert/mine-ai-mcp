@@ -298,7 +298,7 @@ function guardedTurn(options: {
     shield: options.shield === false ? null : itemOf(bot.registry, "shield"), cooldownTicks: 10,
   };
   return { scene, approaches, attacks, locomotion, world: harness.world, clock: harness.clock,
-    turn:() => harness.clock.settle(runMeleeTurn(scene, weapons, locomotion, roof, loadout), 500) };
+    turn: () => harness.clock.settle(runMeleeTurn(scene, weapons, locomotion, roof, loadout), 500) };
 }
 
 test("a melee stance wait ends when physics stops", async () => {
