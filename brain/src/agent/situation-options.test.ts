@@ -685,3 +685,58 @@ test("each hiding site gives its withheld form with the hidden text; with nothin
   }
   assert.equal("withheld" in view(), false);
 });
+
+const bareCombat = { melee: null, bow: null, arrows: 0, shield: null, exposure: 1 } as const;
+const placeAt = (surfaceY: number | null, hostiles: { name: string; count: number; nearest: number }[] = [], inCave: boolean | null = true) => ({ inCave, surfaceY, hostiles });
+
+test("respawn facts name the pile's danger after the distance fact, in order", () => {
+  const last = death({ position: { x: 10, y: 32, z: -4 }, carried: [{ item: "stone", count: 4 }], worldTicksAgo: 840, place: placeAt(59, [{ name: "zombie", count: 2, nearest: 3 }]), hostilesNow: [{ name: "zombie", count: 1, nearest: 5 }] });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: last, recentDeaths: [last], combat: bareCombat }) });
+  const at = v.facts.findIndex((text) => text.startsWith("your things are "));
+  assert.deepEqual(v.facts.slice(at, at + 4), [
+    "your things are 34 blocks away, about 0.2 min of walking",
+    "your things lie 27 blocks below the surface (surface at y 59), in a cave; when you died there, hostile mobs within 16 blocks: zombie x2 (3.0 blocks)",
+    "the game shows you these hostile mobs within 16 blocks of your things now: zombie (5.0 blocks from them)",
+    "you carry no weapon (bare hands, no bow with arrows)",
+  ]);
+});
+
+test("an earlier pile reads its own place and its own mobs now, not the last death's", () => {
+  const earlier = death({ position: { x: 40, y: 32, z: 0 }, observedAt: "2026-11-16T09:50:00Z", carried: [{ item: "stone", count: 4 }], worldTicksAgo: 24_000, place: placeAt(40, [], false), hostilesNow: null });
+  const last = death({ carried: [], worldTicksAgo: 840, place: placeAt(59, [{ name: "zombie", count: 1, nearest: 2 }]), hostilesNow: [] });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: last, recentDeaths: [last, earlier], combat: bareCombat }) });
+  assert.ok(fact(v, "your things lie 8 blocks below the surface (surface at y 40); when you died there, no hostile mob was within 16 blocks"));
+  assert.ok(fact(v, "your things' place is not loaded now"));
+  assert.equal(v.facts.some((text) => text.includes("surface at y 59")), false);
+  assert.equal(v.facts.some((text) => text.includes("the game shows you no hostile mob within 16 blocks of your things now")), false);
+});
+
+test("a pile in another dimension gets only its dimension fact: no place, no mobs now, no weapon", () => {
+  const last = death({ dimension: "the_nether", carried: [{ item: "stone", count: 4 }], worldTicksAgo: 840, place: placeAt(59, [{ name: "zombie", count: 2, nearest: 3 }]), hostilesNow: [{ name: "zombie", count: 1, nearest: 5 }] });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: last, recentDeaths: [last], combat: bareCombat }) });
+  assert.ok(fact(v, "your things are in the_nether"));
+  assert.equal(v.facts.some((text) => /blocks below the surface|under the open sky|when you died there|not loaded now|hostile mob|no weapon/u.test(text)), false, v.facts.join(" | "));
+});
+
+test("no pile, no weapon fact: a death with no pile to go back for names no weapon", () => {
+  const last = death({ carried: [], worldTicksAgo: 840 });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: last, recentDeaths: [last], combat: bareCombat }) });
+  assert.equal(v.facts.some((text) => text.startsWith("you carry no weapon")), false, v.facts.join(" | "));
+});
+
+test("a pile with no place reads no depth, no mobs and no mobs now, and keeps the weapon fact", () => {
+  const last = death({ carried: [{ item: "stone", count: 4 }], worldTicksAgo: 840 });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: last, recentDeaths: [last], combat: bareCombat }) });
+  assert.equal(v.facts.some((text) => /blocks below the surface|under the open sky|when you died there|the game shows you|not loaded now/u.test(text)), false, v.facts.join(" | "));
+  assert.ok(fact(v, "you carry no weapon (bare hands, no bow with arrows)"));
+});
+
+test("the way home names the mobs at a death place on it within 16 blocks, and nothing at 16.1 or with no mobs", () => {
+  const WAY = "the game shows you these hostile mobs at the place you died on the straight way home: drowned (3.0 blocks from that place)";
+  for (const [z, hostilesNow, expected] of [[16, [{ name: "drowned", count: 1, nearest: 3 }], true], [16.1, [{ name: "drowned", count: 1, nearest: 3 }], false], [16, [], false]] as const) {
+    const here = death({ position: { x: 0, y: 64, z: 0 }, carried: [], worldTicksAgo: 200 });
+    const killer = death({ position: { x: 50, y: 64, z }, worldTicksAgo: 200, hostilesNow: [...hostilesNow] });
+    const v = view({ info: respawnInfo, places: [house("Home", 100)], snapshot: snapshot({ lastDeath: here, recentDeaths: [here, killer] }) });
+    assert.equal(fact(v, WAY), expected, `z ${z} with ${hostilesNow.length} mobs`);
+  }
+});

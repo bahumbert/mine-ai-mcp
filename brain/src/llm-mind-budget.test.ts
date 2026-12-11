@@ -173,6 +173,19 @@ test("six maximal persona stances keep the work prompt within the work room at f
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
 });
 
+test("the worst respawn keeps its death-trip facts whole at the work room (plan 2026-12-11-l5-death-trips T2 step 4)", () => {
+  const input = { ...workWorst(), situation: situationWorst() };
+  const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.match(fitted.text, /- Facts: /u);
+  assert.match(fitted.text, /your things lie 6 blocks below the surface \(surface at y 59\), in a cave; when you died there, hostile mobs within 16 blocks/u);
+  assert.match(fitted.text, /the game shows you these hostile mobs within 16 blocks of your things now/u);
+  assert.match(fitted.text, /you carry no weapon \(bare hands, no bow with arrows\)/u);
+  assert.match(fitted.text, /the game shows you these hostile mobs at the place you died on the straight way home/u);
+  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+});
+
+// The combined case below sheds its facts line even at 9000 (measured 2026-12-11: 8801 estimated, facts line dropped):
+// it is the stance, refusal and respawn at once; the test keeps its fit, not its facts.
 test("the combined work case (six maximal stances, the worst stance view and its situation) fits the work room at floor", () => {
   const view = stanceWorst(true);
   const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }), combatStance: view, situation: askedAgainWorst(view) };

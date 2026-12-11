@@ -7,6 +7,7 @@ import { describeStance, type CombatStanceView, type StanceValue } from "./comba
 import { cut } from "./prompt-budget.ts";
 import { distanceBetween } from "./skills/positions.ts";
 import { deathPlaces } from "./death-places.ts";
+import { belowSurfaceText, newestDeathAt } from "./death-danger.ts";
 
 /** The stance's configured fields, or null when the view has none (an older runtime). */
 type StanceConfigured = Readonly<Record<string, StanceValue>> | null | undefined;
@@ -116,7 +117,9 @@ function deathPlacesSegment(snapshot: BotSnapshot): string | null {
   if (places.length === 0) return null;
   const descriptions = places.map(({ at, count, causes, newestTicksAgo, distance }) => {
     const age = newestTicksAgo === null ? "age unknown" : `newest ${decimal(newestTicksAgo / 1200)} game min ago`;
-    return `${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)} (${count} deaths, ${age}${causes.length ? `: ${causes.map((cause) => JSON.stringify(cause)).join(" / ")}` : ""}, ${Math.round(distance)} blocks away)`;
+    // The depth of the place's newest death (spec D3): only below the surface; open sky and no place add nothing.
+    const below = belowSurfaceText(newestDeathAt(snapshot, at)?.place, at);
+    return `${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)} (${count} deaths, ${age}${causes.length ? `: ${causes.map((cause) => JSON.stringify(cause)).join(" / ")}` : ""}, ${Math.round(distance)} blocks away${below === null ? "" : `, ${below}`})`;
   });
   return promptFact(`places you died lately: ${descriptions.join(", ")}`, 240);
 }

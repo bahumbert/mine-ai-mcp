@@ -237,3 +237,22 @@ test("off in the stance: melee, bow and shield say so (a bow with no arrows keep
 test("without a stance argument the line is as before", () => {
   assert.doesNotMatch(conditionLine(snapshot({ combat: fightGear }), []), /combat stance/u);
 });
+
+test("a death place gives its depth last in its parenthesis, and none for open sky or no place", () => {
+  const at = (y: number, place?: { inCave: boolean | null; surfaceY: number | null; hostiles: [] }) => ({ ...death, position: { x: 0, y, z: 0 }, worldTicksAgo: 1200, cause: "fell", ...(place === undefined ? {} : { place }) });
+  const below = { inCave: true, surfaceY: 59, hostiles: [] as [] };
+  const underground = snapshot({ position: { x: 0, y: 32, z: 0 }, recentDeaths: [at(32, below)] });
+  assert.ok(conditionLine(underground, []).endsWith('places you died lately: 0 32 0 (1 deaths, newest 1 game min ago: "fell", 0 blocks away, 27 blocks below the surface).'));
+  assert.ok(conditionLine(snapshot({ position: { x: 0, y: 64, z: 0 }, recentDeaths: [at(64, below)] }), []).endsWith('places you died lately: 0 64 0 (1 deaths, newest 1 game min ago: "fell", 0 blocks away).'));
+  assert.ok(conditionLine(snapshot({ position: { x: 0, y: 64, z: 0 }, recentDeaths: [at(64)] }), []).endsWith('places you died lately: 0 64 0 (1 deaths, newest 1 game min ago: "fell", 0 blocks away).'));
+});
+
+test("the 240 cut takes the second place's depth before the first place's", () => {
+  const died = (x: number, cause: string) => ({ ...death, position: { x, y: 32, z: 0 }, worldTicksAgo: 1200, cause, place: { inCave: true, surfaceY: 59, hostiles: [] as [] } });
+  const recentDeaths = [died(0, "0".repeat(60)), died(0, "1".repeat(60)), died(40, "2".repeat(60)), died(40, "3".repeat(60))];
+  const segment = conditionLine(snapshot({ position: { x: 0, y: 32, z: 0 }, recentDeaths }), []).split("; ").find((part) => part.startsWith("places you died lately:"))!.slice(0, -1);
+  assert.ok(segment.includes(`0 32 0 (2 deaths, newest 1 game min ago: "${"0".repeat(60)}" / "${"1".repeat(60)}", 0 blocks away, 27 blocks below the surface)`));
+  assert.equal(segment.split("27 blocks below the surface").length - 1, 1);
+  assert.equal(segment.length, 240);
+  assert.ok(segment.endsWith("…"));
+});

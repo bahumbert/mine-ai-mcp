@@ -66,6 +66,24 @@ test("r52ab: the respawn event warns that the straight way home passes a death p
   assert.match(situationEventPart({ info, view, objective: null, running: null, deciding: true }).render(1), /The straight way to your home passes 0 blocks from it/u);
 });
 
+test("the respawn cause is byte for byte the same with and without a death's place and hostilesNow (spec D4)", async () => {
+  const causeOf = async (extra: Partial<LastDeath>) => {
+    const f = fixture();
+    f.state.covered = true;
+    f.state.places = [{ name: "Home", detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 946, y: 65, z: -43 }, facing: "north", materials: {} } }];
+    const respawn = { x: 977, y: 87, z: -8 };
+    const latest = { ...death, position: respawn, worldTicksAgo: 200, ...extra };
+    const recentDeaths = [latest, { ...latest, position: { x: 970, y: 80, z: -15 }, worldTicksAgo: 900 }, { ...latest, position: { x: 960, y: 70, z: -30 }, worldTicksAgo: 2400 }];
+    await f.watch.observe(snapshot(14_000));
+    await f.watch.observe(snapshot(14_000, { position: respawn, lastDeath: latest, recentDeaths }));
+    return f.raised.find(({ info }) => info.kind === "respawn")!.info.cause;
+  };
+  const bare = await causeOf({});
+  const withPlace = await causeOf({ place: { inCave: true, surfaceY: 59, hostiles: [{ name: "zombie", count: 2, nearest: 3 }] }, hostilesNow: [{ name: "zombie", count: 1, nearest: 5 }] });
+  assert.match(bare, /The straight way to your home passes 0 blocks from it/u);
+  assert.equal(withPlace, bare);
+});
+
 test("r52ab twin: when no death left a pile, the respawn names no things route and keeps the home route", async () => {
   const f = fixture();
   f.state.covered = true;

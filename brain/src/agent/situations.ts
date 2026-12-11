@@ -11,6 +11,7 @@ import { hasBed } from "./bed-availability.ts";
 import { cut } from "../prompt-budget.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import { deathPlaces, DEATH_PLACE_RADIUS, RECENT_DEATH_TICKS, type DeathPlace } from "../death-places.ts";
+import { segmentDistance } from "../death-danger.ts";
 import { distanceBetween } from "../skills/positions.ts";
 
 // Game knowledge, unverified here (backlog P4-18): sunset to first surface monster spawns in clear weather.
@@ -152,14 +153,6 @@ export function deathCause(death: LastDeath, snapshot: BotSnapshot, night: boole
   const pile = pileToRecover<LastDeath>(death, snapshot.recentDeaths ?? [], snapshot.inventory, snapshot.position, snapshot.dimension).pile;
   const pileRoute = pileRouteSentence(snapshot, death, pile, places, place);
   return cut(`${prefix}You died ${age} ago at ${coordinates(death.position)}${cause === "" ? "" : ` (${cause})`} and respawned at ${kind}${coordinates(arrival.position)}${repeat}${homeRoute}${pileRoute}`, 480);
-}
-
-/** Distance from a point to a clamped, three-dimensional straight segment. */
-function segmentDistance(start: Position, end: Position, point: Position): number {
-  const dx = end.x - start.x, dy = end.y - start.y, dz = end.z - start.z;
-  const length = dx * dx + dy * dy + dz * dz;
-  const t = length === 0 ? 0 : Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.y - start.y) * dy + (point.z - start.z) * dz) / length));
-  return Math.hypot(point.x - start.x - t * dx, point.y - start.y - t * dy, point.z - start.z - t * dz);
 }
 
 /** Describe one straight way without implying that navigation will follow it. */

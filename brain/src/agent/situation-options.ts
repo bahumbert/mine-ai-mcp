@@ -12,6 +12,7 @@ import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type 
 import { distanceBetween } from "../skills/positions.ts";
 import { hasBed } from "./bed-availability.ts";
 import type { LastDeath } from "../last-death.ts";
+import { noWeaponFact, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
 import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
@@ -190,15 +191,32 @@ function respawnPile(snapshot: BotSnapshot): { readonly last: LastDeath; readonl
 function respawnFacts(snapshot: BotSnapshot, found: { readonly last: LastDeath; readonly pile: LastDeath | null }): string[] {
   const { last, pile } = found;
   const facts: string[] = [nothingLostReason(last, snapshot.inventory) === "checked" ? "your things there were already looked for" : lostItemsFact(last.carried, snapshot.inventory)];
-  if (pile === null) return facts;
-  if (pile !== last) facts.push(earlierPileFact(pile, snapshot.inventory));
-  if (pile.worldTicksAgo !== null) facts.push(`dropped things vanish 5 game minutes after a death while their place is loaded; at most ${(pile.worldTicksAgo / TICKS_PER_MINUTE).toFixed(1)} have passed`);
-  if (!sameDimension(pile.dimension, snapshot.dimension)) facts.push(`your things are in ${pile.dimension}`);
-  else {
-    const distance = distanceBetween(snapshot.position, pile.position);
-    facts.push(`your things are ${Math.round(distance)} blocks away, about ${(distance / HOME_WALK_BLOCKS_PER_SECOND / 60).toFixed(1)} min of walking`);
+  if (pile !== null) {
+    if (pile !== last) facts.push(earlierPileFact(pile, snapshot.inventory));
+    if (pile.worldTicksAgo !== null) facts.push(`dropped things vanish 5 game minutes after a death while their place is loaded; at most ${(pile.worldTicksAgo / TICKS_PER_MINUTE).toFixed(1)} have passed`);
+    if (!sameDimension(pile.dimension, snapshot.dimension)) facts.push(`your things are in ${pile.dimension}`);
+    else {
+      const distance = distanceBetween(snapshot.position, pile.position);
+      facts.push(`your things are ${Math.round(distance)} blocks away, about ${(distance / HOME_WALK_BLOCKS_PER_SECOND / 60).toFixed(1)} min of walking`);
+      // The pile's place, the mobs the game shows around it now and the weapon (spec D3, D5), after its distance.
+      // Only a pile in this dimension gets them (spec D3: "When the respawn has a pile in this dimension").
+      const place = pilePlaceFact(pile);
+      if (place !== null) facts.push(place);
+      const now = pileNowFact(pile);
+      if (now !== null) facts.push(now);
+      const weapon = noWeaponFact(snapshot);
+      if (weapon !== null) facts.push(weapon);
+    }
   }
   return facts;
+}
+
+/** The way home past a death place with mobs the game shows now (spec D4): only in the overworld, to the nearest own home's door. */
+function wayFacts(snapshot: BotSnapshot, places: readonly KnownPlace[]): string[] {
+  if (!sameDimension(snapshot.dimension, "overworld")) return [];
+  const home = nearestOwnHome(places, snapshot);
+  const way = home === null ? null : wayHomeFact(snapshot, home.door);
+  return way === null ? [] : [way];
 }
 
 /** An earlier death's pile the trip goes to: its place, its age when the game age is known, and what it lost. */
@@ -293,6 +311,7 @@ export function situationView(input: SituationViewInput): SituationView {
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
     ...(found === null ? [] : respawnFacts(snapshot, found)),
+    ...(found === null ? [] : wayFacts(snapshot, input.places)),
     ...(night && info.kind !== "low_health" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
   ];
   const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];

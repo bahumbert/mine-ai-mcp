@@ -5,8 +5,9 @@ import { SKILL_NAMES } from "./actions.ts";
 import { caringHints, caringNeeds } from "./caring.ts";
 import { situationView, withoutShelter } from "./agent/situation-options.ts";
 import { describeNoSpot } from "./shelter/spot.ts";
-import type { SituationInfo } from "./agent/situations.ts";
+import { deathCause, type SituationInfo } from "./agent/situations.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
+import type { LastDeath } from "./last-death.ts";
 import { summariseFights, type FightRecord } from "./fight-record.ts";
 import type { ChatLine, ChatInput, EarlierFailure, GoalInput, KnownPlace, NarrateInput, Objective, StepRecord, WorkInput } from "./mind.ts";
 import { findOpportunities, type Opportunity } from "./opportunities.ts";
@@ -239,8 +240,16 @@ export function situationWorst(combatStance?: CombatStanceView): NonNullable<Wor
   const home: KnownPlace = { name: filler(40, "home"), detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 400, y: 64, z: 0 }, facing: "north", materials: {} } };
   // The longest gear of spec D5: melee, bow and shield ids of 30 characters; exposure 1 gives the longest risk suffix (100%).
   const item30 = (index: number) => `long_gear_item_${index}`.padEnd(30, "x");
-  const snapshot: BotSnapshot = { ...crowdedSnapshotAndAreas().snapshot, lastDeath: { dimension: "overworld", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, cause: filler(120, "death"), worldTicksAgo: null, carried: null }, combat: { melee: item30(0), bow: item30(1), arrows: 128, shield: item30(2), exposure: 1 } };
-  const info: SituationInfo = { kind: "respawn", cause: "It is night (day comes in 7.9 min). You died 1 min ago at -645 53 -27 (Zombie) and respawned at 912 64 0", raisedAt: 0 };
+  // The death-danger facts at their longest (plan 2026-12-11-l5-death-trips T2): four species of 30 characters at the pile's
+  // place and now, and the same on the death at x 40 that lies on the way home (its mobs now name the way fact).
+  const species = Array.from({ length: 4 }, (_, index) => ({ name: `hostile_mob_${index}`.padEnd(30, "x"), count: 4 - index, nearest: 3 + index }));
+  const crowded = crowdedSnapshotAndAreas().snapshot;
+  const recentDeaths = (crowded.recentDeaths ?? []).map((death) => (death.position.x === 40 ? { ...death, place: { inCave: true, surfaceY: 59, hostiles: species }, hostilesNow: species } : death));
+  // No melee and no arrows: the weapon fact (spec D3) at its full length; the bow and shield ids keep their 30 characters.
+  const lastDeath: LastDeath = { dimension: "overworld", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, cause: filler(120, "death"), worldTicksAgo: null, carried: null, place: { inCave: true, surfaceY: 59, hostiles: species }, hostilesNow: species };
+  const snapshot: BotSnapshot = { ...crowded, recentDeaths, lastDeath, combat: { melee: null, bow: item30(1), arrows: 0, shield: item30(2), exposure: 1 } };
+  // The respawn cause is the real `deathCause` text (plan 2026-12-11-l5-death-trips T2 step 3), not a hand-written string.
+  const info: SituationInfo = { kind: "respawn", cause: deathCause(lastDeath, snapshot, true, [home]), raisedAt: 0 };
   const view = situationView({
     info, snapshot, places: [home], objective: order, pushed: false, skills: SKILL_NAMES, boldness: "bold", ordinary: order,
     deaths: { total: 2, atNight: 1 }, night: true, timeOfDay: 12_100, combatStance,
