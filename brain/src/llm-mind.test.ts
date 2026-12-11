@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
-import { calledNames, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
+import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type WorkInput } from "./mind.ts";
 import { describeStep, stepKey } from "./actions.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "./testing.ts";
@@ -19,13 +19,21 @@ test("work instructions say a place named by two numbers is x z, with no y, once
   assert.equal(workSystemPrompt(testPersona(), false).split(sentence).length - 1, 1);
 });
 
-test("work and goal offer the persona's own combat stances with short health and weapon facts", () => {
+test("the work tier offers the persona's own combat stances with short health and weapon facts", () => {
   const persona = testPersona({ combatStances: { careful: { engage_min_health: 17, critical_health: 13, recover_to_health: 19, prefer_ranged: true }, inherited: {} } });
-  for (const prompt of [workSystemPrompt(persona, false), goalSystemPrompt(persona, [])]) {
-    assert.ok(prompt.includes("careful = pursue 17+, cover below 13, heal to 19, bow with arrows, else up close"));
-    assert.ok(prompt.includes("inherited = runtime defaults"));
-    assert.ok(prompt.includes('"skill":"combat_stance"'));
-  }
+  const prompt = workSystemPrompt(persona, false);
+  assert.ok(prompt.includes("careful = pursue 17+, cover below 13, heal to 19, bow with arrows, else up close"));
+  assert.ok(prompt.includes("inherited = runtime defaults"));
+  assert.ok(prompt.includes('"skill":"combat_stance"'));
+});
+
+test("the goal tier lists its skills by name only, with no JSON forms, in the chat tier's sentence", () => {
+  const persona = testPersona({ combatStances: { careful: { engage_min_health: 17, critical_health: 13, recover_to_health: 19, prefer_ranged: true }, inherited: {} } });
+  const goal = goalSystemPrompt(persona, []);
+  assert.doesNotMatch(goal, /"skill":"/u);
+  assert.match(capabilities(persona), /^What you can do: follow player, .*, and combine these\nstep by step into bigger jobs\.\n$/u);
+  assert.ok(goal.includes(`and then say so.\n${capabilities(persona)}- get_items`));
+  assert.ok(chatSystemPrompt(persona).includes(`\n\n${capabilities(persona)}\nFor each message`));
 });
 
 const signInput = { persona: testPersona(), occasion: "claim" as const, owner: "Steve", what: "a house" };
