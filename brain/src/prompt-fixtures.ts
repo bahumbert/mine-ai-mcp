@@ -77,7 +77,7 @@ export function stepRecords(count: number, detailLength: number): StepRecord[] {
   }));
 }
 
-/** `count` earlier failures of the objective `objective`, the first `refused` of them failed twice (refused now). */
+/** `count` earlier failures of the objective `objective`, the first `refused` of them failed twice (marked refused in the prompt). */
 export function failures(count: number, refused: number, detailLength: number, objective: string): EarlierFailure[] {
   return Array.from({ length: count }, (_, index) => ({
     step: `craft ${index + 1} cooked_beef`,

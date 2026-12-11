@@ -134,6 +134,8 @@ export const MAX_STEP_FAILURES = 2;
 export const MAX_REFUSALS = 3;
 /** How far it must have moved since a step last failed for the step to be allowed again. */
 export const MOVED_BLOCKS = 8;
+/** What lifts the refusal of a step that failed twice (`agent/failed-steps.ts` `changed`). */
+export const REFUSAL_LIFTS = `what you carry changes, you are ${MOVED_BLOCKS} blocks from where it failed, or bedtime starts or ends`;
 /** Steps of the current objective shown to the work tier: the latest ones are what it needs. */
 export const PROMPT_STEPS = 10;
 

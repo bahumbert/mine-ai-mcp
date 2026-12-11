@@ -231,7 +231,7 @@ test("the work tier knows crops ripen over time near water and bread is made fro
   await mind.next({ persona: testPersona(), objective: { text: "make bread", requester: "Tom", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] }, new AbortController().signal);
   assert.match(action.requests[0]?.[0]?.content ?? "", /Crops ripen over time near water[^\n]*bread is crafted from 3 wheat/u);
   // Live 2026-10-03: "give Tom 1 bread" ended "done (gave Tom 1 bread)" right after crafting it; no give step ran.
-  assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /When the last result shows the objective reached, answer done now: a step that succeeded is not sent again\. Done needs the steps so far to have done every part of it/u);
+  assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /When the last result shows the objective reached, answer done now\. Send a step that just succeeded again only if the objective needs it done once more\. Done needs the steps so far to have done every part of it/u);
 });
 
 test("the init prompt carries the style, the own goal, whose requests come first, and the freedom to decide", () => {
@@ -848,7 +848,7 @@ test("a step that failed once is shown and runs when sent again; failed twice, i
     refused.action.reply({ thought: "Again.", step: craft }, { thought: "Again.", step: craft }, { thought: "Again.", step: { skill: "collect_block", block: "oak_log", count: 1 } });
     assert.equal((await refused.mind.next(workInput("Cook beef", { earlierFailures: [twice] }), signal)).kind, "step");
     assert.equal(refused.action.requests.length, 3, "refused at every try, until another step is chosen");
-    assert.match(refused.action.requests[1]?.at(-1)?.content ?? "", /"craft 6 cooked_beef" failed 2 times in the last 30 minutes, the last 4 minutes ago.*Smelted in a furnace instead.*refused: choose a different step, or give this objective up/u);
+    assert.match(refused.action.requests[1]?.at(-1)?.content ?? "", /"craft 6 cooked_beef" failed 2 times in the last 30 minutes, the last 4 minutes ago.*Smelted in a furnace instead.*refused until what you carry changes, you are 8 blocks from where it failed, or bedtime starts or ends: choose a different step, or give this objective up/u);
   }
   const shown = scriptedMind();
   shown.action.reply({ thought: "Other.", step: { skill: "collect_block", block: "oak_log", count: 1 } });
@@ -915,12 +915,12 @@ test("the work tier is told a failed step comes back with its reason, is refused
   const { mind, action } = scriptedMind();
   action.reply({ done: "ok" });
   await mind.next(workInput("anything"), signal);
-  assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /- A step that failed or was refused comes back with its reason: do what the reason says, or choose another step\. A step that failed twice is refused \("refused now"\): never send it again until the inventory or the place changes\. When nothing works for an objective, give it up: giving up is better than trying again\./u);
+  assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /- A step that failed or was refused comes back with its reason: do what the reason says, or choose another step\. A step that failed twice is refused \("refused now"\): never send it again until what you carry changes, you are 8 blocks from where it failed, or bedtime starts or ends\. When nothing works for an objective, give it up: giving up is better than trying again\./u);
 });
 
 test("the work and goal tiers explain get_items once, cooked food included", () => {
   for (const prompt of [workSystemPrompt(testPersona(), false), goalSystemPrompt(testPersona(), [])]) {
-    assert.ok(prompt.replace(/\s+/gu, " ").includes("- get_items adds to what you carry: ask it only for what is missing (a failed step names it), and for the finished item itself (a tool, a bed, glass_pane), never its ingredients: it gathers, smelts and crafts the rest, the furnace and crafting table included, and makes the tools blocks need (a pickaxe for stone). Cooked food too: it hunts and smelts the raw meat itself. It needs free inventory slots: to make room, drop what neither the objective nor you need, never its materials."));
+    assert.ok(prompt.replace(/\s+/gu, " ").includes("- get_items adds to what you carry: ask it only for what is missing (a failed step names it), and for the finished item itself (a tool, a bed, glass_pane), never its ingredients: it gathers, smelts and crafts the rest, the furnace and crafting table included, and makes the tools blocks need (a pickaxe for stone). For cooked meat, ask get_items for the cooked meat itself: it smelts the raw meat you carry and hunts animals for the rest. It needs free inventory slots: to make room, drop what neither the objective nor you need, never its materials."));
     assert.doesNotMatch(prompt, /raw meat already carried/u);
   }
 });
@@ -950,7 +950,7 @@ test("a step that just succeeded, sent again identically, goes back once per obj
   action.reply({ thought: "Again.", step: give }, { thought: "Done.", done: "gave the logs" });
   const input = workInput("give me 4 oak logs", { steps: [{ step: describeStep(give), outcome: "done", detail: "gave 4 oak_log" }] });
   assert.deepEqual(await mind.next(input, signal), { kind: "done", summary: "gave the logs" });
-  assert.match(action.requests[1]?.at(-1)?.content ?? "", /just succeeded: if that did what was asked, answer done/u);
+  assert.match(action.requests[1]?.at(-1)?.content ?? "", /just succeeded: if the objective is reached, answer done; send it again only if the objective needs it done once more/u);
   // Sent again after that, it stands.
   action.reply({ thought: "Once more.", step: give });
   assert.equal((await mind.next(input, signal)).kind, "step");

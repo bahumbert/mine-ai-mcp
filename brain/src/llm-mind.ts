@@ -4,7 +4,7 @@ import { stancesOf } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import type { ChatModel, ChatTurn } from "./chat-model.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
-import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, PLACES, ROUTES, sameWords, type ChatDecision, type ChatInput, type ChatLine, type ChosenObjective, type GoalInput, type Mind, type NarrateInput, type SignLinesInput, type Place, type StepRecord, type WorkDecision, type WorkInput } from "./mind.ts";
+import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, PLACES, REFUSAL_LIFTS, ROUTES, sameWords, type ChatDecision, type ChatInput, type ChatLine, type ChosenObjective, type GoalInput, type Mind, type NarrateInput, type SignLinesInput, type Place, type StepRecord, type WorkDecision, type WorkInput } from "./mind.ts";
 import { ACTIVITIES, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
@@ -29,9 +29,9 @@ const STANCE_GUIDE: Readonly<Record<Stance, string>> = {
  */
 const MINECRAFT_FACTS = `- get_items adds to what you carry: ask it only for what is missing (a failed step names it), and for the finished
   item itself (a tool, a bed, glass_pane), never its ingredients: it gathers, smelts and crafts the rest, the
-  furnace and crafting table included, and makes the tools blocks need (a pickaxe for stone). Cooked food
-  too: it hunts and smelts the raw meat itself. It needs free inventory slots: to make room, drop
-  what neither the objective nor you need, never its materials.
+  furnace and crafting table included, and makes the tools blocks need (a pickaxe for stone). For cooked meat,
+  ask get_items for the cooked meat itself: it smelts the raw meat you carry and hunts animals for the rest. It needs free
+  inventory slots: to make room, drop what neither the objective nor you need, never its materials.
 - Ids are exact item names, never a family: oak_planks (not planks), white_bed (not bed), oak_log (not wood),
   white_wool (not wool: wool and beds are named with their colour).
 - Trees grow by biome: oak and birch in forests and plains, spruce in taiga and snowy land, dark_oak only in dark
@@ -281,7 +281,7 @@ export class LlmMind implements Mind {
         const last = input.steps.at(-1);
         if (last !== undefined && last.outcome === "done" && last.step === label && !this.resent(input).has(label)) {
           this.resent(input).add(label);
-          throw new SendBack(`"${label}" just succeeded: if that did what was asked, answer done; send it again only if it must be done once more`);
+          throw new SendBack(`"${label}" just succeeded: if the objective is reached, answer done; send it again only if the objective needs it done once more`);
         }
         const earlier = input.earlierFailures?.find((failure) => failure.key === key && failure.count >= MAX_STEP_FAILURES && !failure.changed);
         if (earlier !== undefined) {
@@ -291,7 +291,7 @@ export class LlmMind implements Mind {
           if (refusals >= MAX_REFUSALS) {
             return { kind: "give_up", guard: true, reason: `"${describeStep(step.data)}" was refused ${MAX_REFUSALS} times: it failed ${earlier.count} times lately (${earlier.detail}) and nothing changed since` };
           }
-          throw new SendBack(`"${describeStep(step.data)}" failed ${earlier.count} times in the last ${FAILED_STEP_MINUTES} minutes, the last ${earlier.minutesAgo} minute${earlier.minutesAgo === 1 ? "" : "s"} ago, as "${earlier.step}" for ${JSON.stringify(earlier.objective)}: ${earlier.detail}. It is refused: choose a different step, or give this objective up`);
+          throw new SendBack(`"${describeStep(step.data)}" failed ${earlier.count} times in the last ${FAILED_STEP_MINUTES} minutes, the last ${earlier.minutesAgo} minute${earlier.minutesAgo === 1 ? "" : "s"} ago, as "${earlier.step}" for ${JSON.stringify(earlier.objective)}: ${earlier.detail}. It is refused until ${REFUSAL_LIFTS}: choose a different step, or give this objective up`);
         }
         return { kind: "step", step: step.data, thought: reply.thought };
       }
@@ -539,7 +539,7 @@ Rules:
 - Use exact Minecraft ids. Take coordinates from the situation (your position, places you know) or the objective;
   never invent them. A place named by two numbers is x z: go_to takes those two, with no "y".
 - A step that failed or was refused comes back with its reason: do what the reason says, or choose another step.
-  A step that failed twice is refused ("refused now"): never send it again until the inventory or the place changes. When nothing works for an objective,
+  A step that failed twice is refused ("refused now"): never send it again until ${REFUSAL_LIFTS}. When nothing works for an objective,
   give it up: giving up is better than trying again.
 ${MINECRAFT_FACTS}
 ${persona.preferences === undefined ? "" : `- When there are several ways to reach the objective (food from a farm or from hunting), you may pick the one
@@ -548,8 +548,8 @@ ${persona.preferences === undefined ? "" : `- When there are several ways to rea
   inventory); try another way, or give up. A drop that succeeded is not repeated: if the inventory fills again, drop
   something else or stop gathering. Skills that need a block or a mob find it themselves: do not walk around
   to look for things first.
-- When the last result shows the objective reached, answer done now: a step that succeeded is not sent again. Done
-  needs the steps so far to have done every part of it: making something for
+- When the last result shows the objective reached, answer done now. Send a step that just succeeded again only if the
+  objective needs it done once more. Done needs the steps so far to have done every part of it: making something for
   someone is not giving it to them (a give step must have succeeded); never claim what no step did. "Since this objective began" says what changed in what you carry and which steps succeeded: when the steps that succeeded did what the objective asks, answer done with what they did, even if the last step failed. When it is impossible, unclear, or you do not know how, give up and
   say why in a few words; when no skill can do it (teleporting, server commands, flying), give up at once.
 Reply with only one JSON object: {"thought": "<one short sentence>", "step": {...}} or {"done": "<what you achieved>"}

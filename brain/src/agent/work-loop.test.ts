@@ -1196,7 +1196,7 @@ test("a step that failed twice is refused every time, for any objective, until t
     const prompts = await order("make me cooked beef then", CRAFT, CRAFT, CRAFT, CRAFT);
     assert.doesNotMatch(prompts[0] ?? "", /failed lately/u, "another objective's failure is guarded by key, not shown");
     assert.match(prompts[1] ?? "", /- craft 3 cooked_beef, failed 2 times, the last 1 minute ago \(refused now: do not send it\)/u);
-    assert.match(prompts[2] ?? "", /"craft 3 cooked_beef" failed 2 times in the last 30 minutes.*refused: choose a different step, or give this objective up/u);
+    assert.match(prompts[2] ?? "", /"craft 3 cooked_beef" failed 2 times in the last 30 minutes.*refused until what you carry changes, you are 8 blocks from where it failed, or bedtime starts or ends: choose a different step, or give this objective up/u);
     assert.equal(prompts.length, 4, "refused at every try until the third refusal ended the objective");
     clock.stepWallClock(-800);
     await clock.advance(31 * 60_000, 1_000);
@@ -1422,7 +1422,7 @@ test("a give done and sent again identically goes back once, and the order ends 
   await agent.handle(say("Steve", "give me 2 dirt"));
   await until(() => runtime.said.length === 2);
   assert.equal(runtime.submitted.filter((call) => call.tool === "drop_item").length, 1);
-  assert.match(action.requests[2]?.at(-1)?.content ?? "", /just succeeded: if that did what was asked, answer done/u);
+  assert.match(action.requests[2]?.at(-1)?.content ?? "", /just succeeded: if the objective is reached, answer done; send it again only if the objective needs it done once more/u);
 });
 
 test("the junk hint never lists what the objective gathers (live 2026-10-11: cobblestone listed for \"Mine cobblestone\")", async (t) => {
