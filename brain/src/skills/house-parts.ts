@@ -25,6 +25,23 @@ interface PartsOptions {
   readonly again: string;
   /** Forgets the unfinished house, when resuming it keeps meeting the same refused cell. */
   readonly abandon?: () => void;
+  /** Cells of the bot's own chests inside the house: an air cell there is left out of every part and the final check, so the chest is never dug out (spec D1c). */
+  readonly spare?: readonly Position[];
+}
+
+/** The chests of the bot's own within this many blocks of a house's door are read for its spare cells (as the home's chests, `agent-memory.ts`). */
+const SPARE_CHEST_REACH = 16;
+
+/**
+ * The cells of the bot's own chests inside a house's box, read once before its parts are sent; [] when the bot has no
+ * name or the house no dimension, and when the read fails (the house is built as it was before, the read is not fatal).
+ */
+export async function spareCells(context: SkillContext, box: { readonly min: Position; readonly max: Position }, door: Position, dimension: string | undefined): Promise<Position[]> {
+  if (context.self === undefined || dimension === undefined) return [];
+  const chests = await context.runtime.knownContainers(context.self, door, SPARE_CHEST_REACH, dimension).catch(() => []);
+  return chests
+    .filter((chest) => chest.x >= box.min.x && chest.x <= box.max.x && chest.y >= box.min.y && chest.y <= box.max.y && chest.z >= box.min.z && chest.z <= box.max.z)
+    .map((chest) => ({ x: chest.x, y: chest.y, z: chest.z }));
 }
 
 /**
@@ -53,9 +70,11 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
   // A tool worn out mid-build is made again once per kind, and the part is built again (live 2026-10-09: Tom's house
   // stopped at part 1/9, "stone_pickaxe was lost").
   const toolLosses = new ToolLosses();
+  const spare = options.spare ?? [];
+  const spared = (cell: { readonly x: number; readonly y: number; readonly z: number; readonly block: string }) => cell.block === "air" && spare.some((at) => sameCell(at, cell));
   for (let index = 0; index < parts.length; index += 1) {
     const partIndex = index % plan.batches.length;
-    const blocks = (parts[index] ?? []).filter((cell) => lastPart.get(`${cell.x},${cell.y},${cell.z}`) === partIndex).map(({ x, y, z, block, facing, half, axis }) => ({
+    const blocks = (parts[index] ?? []).filter((cell) => lastPart.get(`${cell.x},${cell.y},${cell.z}`) === partIndex && !spared(cell)).map(({ x, y, z, block, facing, half, axis }) => ({
       x, y, z, block_name: block,
       ...(facing !== undefined && { facing }),
       ...(half !== undefined && { half }),

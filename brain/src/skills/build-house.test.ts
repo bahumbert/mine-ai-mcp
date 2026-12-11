@@ -8,7 +8,7 @@ import { STRUCTURAL_ROLES } from "../building/blueprint.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { houseBox } from "./build-house.ts";
-import type { ProtectedArea } from "../runtime-client.ts";
+import type { KnownContainer, ProtectedArea } from "../runtime-client.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE as SMALL_MEDIEVAL, testPersona } from "../testing.ts";
 import { contextFor, GLASS_RECIPES, builds, refusedBuild } from "./skill-fixtures.test.ts";
@@ -804,4 +804,69 @@ test("improving the home writes it back: the improved house, not a later tempora
   assert.deepEqual([memory.home?.min, memory.home?.max], [{ x: -4, y: 62, z: 0 }, { x: 4, y: 69, z: 8 }], "its box is as it was");
   assert.deepEqual(memory.places, [later], "no copy of the home was learned as a place");
   assert.equal(memory.houseToImprove()?.name, later.name, "the next house to improve is the hut");
+});
+
+/** The house of {@link TEMPORARY_HOUSE} with its dimension, as a build records it. */
+const OWN_HOUSE: KnownPlace = { ...TEMPORARY_HOUSE, house: { ...TEMPORARY_HOUSE.house!, dimension: "minecraft:overworld" } };
+
+/** A chest of hers, as `knownContainers` reports it (opened: 27 slots, none used). */
+function chestAt(cell: { x: number; y: number; z: number }, dimension = "minecraft:overworld"): KnownContainer & { readonly dimension: string } {
+  return { x: cell.x, y: cell.y, z: cell.z, blockName: "minecraft:chest", slotCount: 27, usedSlots: 0, dimension };
+}
+
+const sameAt = (left: { x: number; y: number; z: number }, right: { x: number; y: number; z: number }) => left.x === right.x && left.y === right.y && left.z === right.z;
+
+/** The cells improve_house sends for the house, with the given chests of hers, and the chest questions asked of the runtime. */
+async function improvedCells(containers: readonly (KnownContainer & { readonly dimension: string })[]): Promise<{ cells: { x: number; y: number; z: number; block_name: string }[]; queries: readonly { owner: string; dimension: string }[] }> {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
+  runtime.containers = [...containers];
+  const result = await runStep({ skill: "improve_house", roles: ["roof"] }, contextFor(runtime, { self: "Ayla", ownHouse: () => OWN_HOUSE, remember: () => {} }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  return { cells: builds(runtime).flatMap((call) => call.blocks), queries: runtime.containerQueries };
+}
+
+test("improve_house leaves an own chest inside the house where it stands, asks for the chests of its own dimension, and a chest outside the box has no effect", async () => {
+  const baseline = (await improvedCells([])).cells;
+  const inside = baseline.find((cell) => cell.block_name === "air")!;
+  assert.ok(inside !== undefined, "precondition: the house has an air cell to hold a chest");
+  const withChest = await improvedCells([chestAt(inside)]);
+  assert.deepEqual(withChest.cells, baseline.filter((cell) => !sameAt(cell, inside)));
+  assert.deepEqual(withChest.queries.at(-1), { owner: "Ayla", dimension: "minecraft:overworld" });
+  assert.deepEqual((await improvedCells([chestAt({ x: 50, y: 64, z: 50 })])).cells, baseline, "a chest outside the house is not spared");
+});
+
+test("a build keeps a chest of hers inside the house, a resumed build too", async () => {
+  const position = { x: 0.5, y: 64, z: 0.5 };
+  const baseline = new FakeRuntime();
+  baseline.snapshot = { ...baseline.snapshot, position, inventory: SMALL_MEDIEVAL };
+  await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(baseline, { style: "medieval", self: "Ayla" }));
+  const inside = builds(baseline).flatMap((call) => call.blocks).find((cell) => cell.block_name === "air")!;
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position, inventory: SMALL_MEDIEVAL };
+  runtime.containers = [chestAt(inside)];
+  const building = { unfinished: null };
+  runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  const context = contextFor(runtime, { style: "medieval", self: "Ayla", building });
+  const first = await runStep({ skill: "build", structure: "house", size: "small" }, context);
+  assert.match(first.status === "failed" ? first.detail : "", /stopped at part 1\/\d+/u);
+  // Back near the site (get_items walks back to where it started), it resumes there.
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 3.5, y: 64, z: 0.5 }, inventory: [{ name: "oak_door", count: 1 }] };
+  const second = await runStep({ skill: "build", structure: "house", size: "small" }, context);
+  assert.equal(second.status, "done");
+  assert.ok(builds(runtime).length > 2);
+  assert.deepEqual(builds(runtime).flatMap((call) => call.blocks).filter((cell) => sameAt(cell, inside)), []);
+});
+
+test("a failed read of the chests of hers builds the house as it did before", async () => {
+  const position = { x: 0.5, y: 64, z: 0.5 };
+  const baseline = new FakeRuntime();
+  baseline.snapshot = { ...baseline.snapshot, position, inventory: SMALL_MEDIEVAL };
+  assert.equal((await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(baseline, { style: "medieval", self: "Ayla" }))).status, "done");
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position, inventory: SMALL_MEDIEVAL };
+  runtime.knownContainers = async () => { throw new Error("the bot database is locked"); };
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", self: "Ayla" }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(builds(runtime), builds(baseline));
 });

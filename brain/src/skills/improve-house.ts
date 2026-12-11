@@ -7,7 +7,7 @@ import { withMaterialsKept } from "../gathering/gather-materials.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { houseBox } from "./build-house.ts";
-import { buildParts } from "./house-parts.ts";
+import { buildParts, spareCells } from "./house-parts.ts";
 import { navigateInput } from "./positions.ts";
 import { noteArea } from "./protected-areas.ts";
 import { isHomeHouse } from "./set-home.ts";
@@ -71,7 +71,8 @@ async function improveOnSite(context: SkillContext, { place, house, style, roles
   const keepAlways = claim === undefined ? [] : [claim.position, claim.attach === "wall"
     ? { ...claim.position, x: claim.position.x - fx, z: claim.position.z - fz }
     : { ...claim.position, y: claim.position.y - 1 }];
-  const stopped = await buildParts(context, after, what, { reserved: bill, keepAlways, leave: () => undefined, again: "; improve your house again" });
+  const spare = await spareCells(context, houseBox(after.batches.flat()), house.door, house.dimension);
+  const stopped = await buildParts(context, after, what, { reserved: bill, keepAlways, spare, leave: () => undefined, again: "; improve your house again" });
   if (stopped !== null) return stopped;
   const { plainRoles: _improved, ...kept } = house;
   const improved = { ...kept, materials: rest, ...(plainRoles.length > 0 && { plainRoles }) };

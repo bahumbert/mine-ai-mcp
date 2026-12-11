@@ -10,8 +10,8 @@ import { flatWorld } from "../../../src/test-support/navigation.ts";
 import { planHouse, styleOrDefault } from "../building/plan.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
-import { buildParts } from "./house-parts.ts";
-import { contextFor } from "./skill-fixtures.test.ts";
+import { buildParts, spareCells } from "./house-parts.ts";
+import { builds, contextFor } from "./skill-fixtures.test.ts";
 
 for (const state of ["wrong", "correct", "unloaded", "abort"] as const) test(`a kept claim support is ${state}: the build respects its observed support`, async () => {
   const support = { x: 1, y: 64, z: 2 };
@@ -58,4 +58,39 @@ test("kept supports are refused to the movement policy", () => {
   const options = { isRequestedBreak: siteBreakRequest(request), ignoreRegionsOwnedBy: bot.username };
   assert.notEqual(createMovements(bot, options).evaluateBreak(dirt, support, flatWorld()).decision.kind, "prohibited");
   assert.equal(createMovements(bot, { ...options, protectedCells: new Set([packKey(1, 64, 2)]) }).evaluateBreak(dirt, support, flatWorld()).decision.kind, "prohibited", "production policy protects a keep cell even when its replacement is requested");
+});
+
+/** The cells every build_structure input of a run lists, in order, with the spare cells left out. */
+async function sentCells(spare: readonly { x: number; y: number; z: number }[]): Promise<{ x: number; y: number; z: number; block_name: string }[]> {
+  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const runtime = new FakeRuntime();
+  await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here", spare });
+  return builds(runtime).flatMap((call) => call.blocks);
+}
+
+const sameAt = (left: { x: number; y: number; z: number }, right: { x: number; y: number; z: number }) => left.x === right.x && left.y === right.y && left.z === right.z;
+
+test("a spared air cell is left out of every part and the final check: a chest stands there", async () => {
+  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const spared = plan.batches.flat().find((cell) => cell.block === "air")!;
+  const unspared = await sentCells([]);
+  assert.ok(unspared.some((cell) => sameAt(cell, spared)), "precondition: the cell is built without a spare");
+  assert.deepEqual(await sentCells([spared]), unspared.filter((cell) => !sameAt(cell, spared)), "every other cell is still listed, in its order");
+});
+
+test("a spare cell that is not air is still built: only air cells are spared", async () => {
+  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const wall = plan.batches.flat().find((cell) => cell.block !== "air")!;
+  assert.deepEqual(await sentCells([wall]), await sentCells([]));
+});
+
+test("spareCells reads nothing without the bot's name or the house's dimension, and reads its chests inside the box otherwise", async () => {
+  const box = { min: { x: -5, y: 60, z: -5 }, max: { x: 5, y: 70, z: 5 } };
+  const door = { x: 0, y: 64, z: 2 };
+  const runtime = new FakeRuntime();
+  runtime.containers = [{ x: 0, y: 65, z: 1, blockName: "minecraft:chest", slotCount: 27, usedSlots: 0 }, { x: 50, y: 64, z: 50, blockName: "minecraft:chest", slotCount: 27, usedSlots: 0 }];
+  assert.deepEqual(await spareCells(contextFor(runtime), box, door, "minecraft:overworld"), [], "no bot name: nothing read");
+  assert.deepEqual(await spareCells(contextFor(runtime, { self: "Ayla" }), box, door, undefined), [], "no dimension: nothing read");
+  assert.deepEqual(runtime.containerQueries, []);
+  assert.deepEqual(await spareCells(contextFor(runtime, { self: "Ayla" }), box, door, "minecraft:overworld"), [{ x: 0, y: 65, z: 1 }], "only the chest inside the box");
 });

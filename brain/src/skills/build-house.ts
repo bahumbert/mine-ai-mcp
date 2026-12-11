@@ -12,7 +12,7 @@ import { withMaterialsKept } from "../gathering/gather-materials.ts";
 import { areaKey, type BotRuntime, type BotSnapshot, type Position, type ProtectedArea } from "../runtime-client.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult, UnfinishedHouse } from "../skills.ts";
-import { buildParts } from "./house-parts.ts";
+import { buildParts, spareCells } from "./house-parts.ts";
 import { ensureClaimSign, signToUse, type ClaimResult } from "./claim-sign.ts";
 import { levelZone } from "./level-zone.ts";
 import { distanceBetween, findPlayer, navigateInput } from "./positions.ts";
@@ -172,8 +172,10 @@ async function buildOnSite(context: SkillContext, sitePlan: SitePlan): Promise<S
     leaveUnfinished(resumed?.part ?? 0);
     return { status: "stopped" };
   }
+  const spare = await spareCells(context, houseBox(plan.batches.flat()), plan.site.door, identity.dimension);
   const stopped = await buildParts(context, plan, what, {
     reserved: plan.bill,
+    spare,
     keepAlways: plan.sign === null ? [] : [plan.sign.position, plan.sign.support, ...(claimRecord?.attach === "wall" || claim?.status === "unknown" || claim?.status === "taken" ? [plan.sign.wall] : [])],
     leave: (part, refused) => leaveUnfinished(part, true, refused),
     refusedBefore: resumed?.refused,
