@@ -68,3 +68,82 @@ for (const failed of [false, true]) test(`go_to ${failed ? "failed" : "done"} de
   assert.match("detail" in outcome ? outcome.detail : "", /; iron_pickaxe broke on the way; wooden_pickaxe remains; wooden_shovel broke on the way; no shovel remains$/u);
   if (failed) assert.match("detail" in outcome ? outcome.detail : "", /^\[NAVIGATION_NO_PATH\]/u);
 });
+
+// A go_to with x z alone walks to the floor there nearest the bot's feet (spec D1): the status read gives the height.
+const endAt = (x: number, y: number, z: number) => ({ navigation: { end: { x, y, z }, toolsLost: [] } });
+
+// Rows: the feet height, the near_y sent (its floor, truncation would give -40 for -40.3), the floor walked to, the detail.
+test("go_to x z sends the feet height's floor as near_y, above ground and underground", async () => {
+  const rows = [[71.9, 71, 66, "reached 40 66 12"], [-40.3, -41, -41, "reached 40 -41 12"]] as const;
+  for (const [feetY, nearY, endY, detail] of rows) {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 3.7, y: feetY, z: -2.2 } };
+    runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, endY, 12.5) } };
+    const result = await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime));
+    assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, z: 12, near_y: nearY, range: 1 });
+    assert.deepEqual(result, { status: "done", detail });
+  }
+});
+
+test("go_to x z whose walk answers no end says the ground it reached", async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.navigate = { result: { status: "succeeded" } };
+  const result = await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime));
+  assert.deepEqual(result, { status: "done", detail: "reached the ground at 40 12" });
+});
+
+test("go_to x z whose status read throws fails and sends no walk", async () => {
+  const runtime = new FakeRuntime();
+  runtime.status = async () => { throw new Error("transport closed"); };
+  const result = await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime));
+  assert.deepEqual(result, { status: "failed", detail: "could not read where you stand: transport closed" });
+  assert.equal(runtime.submitted.some((call) => call.tool === "navigate"), false);
+});
+
+test("go_to x z stopped during the status read is stopped and sends no walk", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  const held = runtime.holdNextStatus();
+  const pending = runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime, { signal: controller.signal }));
+  // The status read must start before any walk: a run that ends first (the old code walks with no read) fails this named assert, not a hang.
+  const first = await Promise.race([held.started.then(() => "status read began"), pending.then(() => "run ended first")]);
+  assert.equal(first, "status read began");
+  controller.abort();
+  held.release();
+  assert.deepEqual(await pending, { status: "stopped" });
+  assert.equal(runtime.submitted.some((call) => call.tool === "navigate"), false);
+});
+
+test("go_to x z whose status read throws after a stop is stopped and sends no walk", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  runtime.status = async () => { controller.abort(); throw new Error("transport closed"); };
+  const result = await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime, { signal: controller.signal }));
+  assert.deepEqual(result, { status: "stopped" });
+  assert.equal(runtime.submitted.some((call) => call.tool === "navigate"), false);
+});
+
+test("go_to x z that ends underground is followed by a go_to with y from there", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 3.7, y: -40.3, z: -2.2 } };
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, -41, 12.5) } };
+  assert.deepEqual(await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime)), { status: "done", detail: "reached 40 -41 12" });
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 66, 12.5) } };
+  assert.deepEqual(await runStep({ skill: "go_to", x: 40, y: 66, z: 12 }, contextFor(runtime)), { status: "done", detail: "reached 40 66 12" });
+});
+
+test("go_to x z stopped during the walk is stopped", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, 66, 12.5) }, effect: () => controller.abort() };
+  const result = await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime, { signal: controller.signal }));
+  assert.deepEqual(result, { status: "stopped" });
+});
+
+test("go_to x z refused for water keeps the refusal code", async () => {
+  const runtime = new FakeRuntime();
+  runtime.failNext.navigate = { error: "[NAVIGATION_TARGET_WATER] (40, 12) is water with no shore within reach" };
+  const result = await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime));
+  assert.equal(result.status, "failed");
+  assert.match("detail" in result ? result.detail : "", /^\[NAVIGATION_TARGET_WATER\]/u);
+});

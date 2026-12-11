@@ -39,7 +39,7 @@ const MAX_EXPLORE_CHUNKS = 8;
 export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("follow_player"), player: playerName, distance: z.number().int().min(1).max(8).default(3), minutes: z.number().int().min(1).max(15).optional() }),
   z.strictObject({ skill: z.literal("go_to_player"), player: playerName }),
-  z.strictObject({ skill: z.literal("go_to"), x: coordinate, y: z.number().int().min(-64).max(320), z: coordinate }),
+  z.strictObject({ skill: z.literal("go_to"), x: coordinate, y: z.number().int().min(-64).max(320).optional(), z: coordinate }),
   z.strictObject({ skill: z.literal("recover_items") }),
   z.strictObject({
     skill: z.literal("explore"),
@@ -156,9 +156,9 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
   switch (skill) {
     case "follow_player": return `{"skill":"follow_player","player":"<username>","distance":3}  follow that player: asked by them, it lasts until they stop talking to you for 10 minutes (or say stop); on your own, add "minutes":<1-15> for how long`;
     case "go_to_player": return `{"skill":"go_to_player","player":"<username>"}  walk up to that player once`;
-    case "go_to": return `{"skill":"go_to","x":0,"y":64,"z":0}  walk to block coordinates`;
+    case "go_to": return `{"skill":"go_to","x":0,"z":0}  walk to block x z, to the floor there nearest your height; add "y":<n> for another floor`;
     case "recover_items": return `{"skill":"recover_items"}  go to where you last died and pick up what you dropped there`;
-    case "explore": return `{"skill":"explore","toward":"<${COMPASS_WORDS.join("|")}>","chunks":<1-${MAX_EXPLORE_CHUNKS}>,"for":"<block, creature, creature drop or biome id, optional: leave it out to just explore>"}  walk that way past the edge of the land you know (4 chunks of 16 blocks take about a minute), to find what you know of nowhere ("for": it stops once one is within reach and says where; get_items itself goes to a block you know of; sheep need only be in sight and get_items hunts their drops (zombie: a hunt step); for a biome such as plains, it stops once one is in reach); it does not set off toward water you have seen; you stay where it ends, so fetch or build there, or go back`;
+    case "explore": return `{"skill":"explore","toward":"<${COMPASS_WORDS.join("|")}>","chunks":<1-${MAX_EXPLORE_CHUNKS}>,"for":"<id>"}  ("for", optional: the game id of a block, creature, creature drop or biome; leave it out to just explore) walk that way past the edge of the land you know (4 chunks of 16 blocks take about a minute), to find what you know of nowhere ("for": it stops once one is within reach and says where; get_items itself goes to a block you know of; sheep need only be in sight and get_items hunts their drops (zombie: a hunt step); for a biome such as plains, it stops once one is in reach); it does not set off toward water you have seen; you stay where it ends, so fetch or build there, or go back`;
     case "collect_block": return `{"skill":"collect_block","block":"<block id>","count":<1-${MAX_COLLECT}>}  find, walk to and mine the nearest such blocks within 64 blocks by itself (no need to look for them first; farther, it says where you last saw some); name the block, not the drop (stone drops cobblestone; oak_log, dirt, coal_ore...)`;
     case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>}  walk to the player and hand over items you carry`;
     case "drop_item": return `{"skill":"drop_item","items":[{"item":"<item id>","count":<n>}, ...]}  get rid of items you carry (buried in a small hole beside you, so you do not pick them up again), up to ${MAX_DROP_ITEMS} kinds in one step (no "count": all of that item), e.g. to make room: crafting and gathering stop when all 36 inventory slots are taken, and a slot is freed only when a whole stack goes, so drop all of everything you do not need at once; what you drop is lost`;
@@ -225,7 +225,7 @@ export function describeStep(step: Step): string {
   switch (step.skill) {
     case "follow_player": return `follow ${step.player} at ${step.distance} blocks`;
     case "go_to_player": return `go to ${step.player}`;
-    case "go_to": return `go to ${step.x} ${step.y} ${step.z}`;
+    case "go_to": return step.y === undefined ? `go to ${step.x} ${step.z}` : `go to ${step.x} ${step.y} ${step.z}`;
     case "recover_items": return "recover your things";
     case "explore": return `explore ${step.chunks} chunks ${step.toward}${step.for === undefined ? "" : ` for ${step.for}`}`;
     case "collect_block": return `collect ${step.count} ${step.block}`;

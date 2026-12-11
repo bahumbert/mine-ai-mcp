@@ -375,7 +375,7 @@ test("explore for an item that only drops from blocks names those blocks and say
 
 test("the explore template marks for as optional, and the refusal of a word like none says to leave it out", async () => {
   // Run 15: 86 explore steps with "for": "none", 6 with "unknown".
-  assert.match(skillUsage("explore", STYLES.get(DEFAULT_STYLE)!), /"for":"<block, creature, creature drop or biome id, optional: leave it out to just explore>"/u);
+  assert.match(skillUsage("explore", STYLES.get(DEFAULT_STYLE)!), /"for":"<id>"\}  \("for", optional: the game id of a block, creature, creature drop or biome; leave it out to just explore\) walk that way /u);
   assert.match(skillUsage("explore", STYLES.get(DEFAULT_STYLE)!), /for a biome such as plains, it stops once one is in reach/u);
   // A hostile mob is hunted with a hunt step: get_items does not hunt it (spec D5).
   assert.match(skillUsage("explore", STYLES.get(DEFAULT_STYLE)!), /get_items hunts their drops \(zombie: a hunt step\)/u);

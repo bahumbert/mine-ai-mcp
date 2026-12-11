@@ -65,6 +65,22 @@ test("describeStep says equip best", () => {
   assert.equal(describeStep({ skill: "equip", item: "iron_sword" }), "equip iron_sword");
 });
 
+test("go_to takes x z alone, keeps a given y, and needs both x and z", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "go_to", x: 1, z: 2 }), { skill: "go_to", x: 1, z: 2 });
+  assert.deepEqual(stepSchema.parse({ skill: "go_to", x: 1, y: 64, z: 2 }), { skill: "go_to", x: 1, y: 64, z: 2 });
+  assert.equal(stepSchema.safeParse({ skill: "go_to", x: 1 }).success, false);
+  assert.equal(describeStep({ skill: "go_to", x: 1, z: 2 }), "go to 1 2");
+  assert.equal(describeStep({ skill: "go_to", x: 1, y: 64, z: 2 }), "go to 1 64 2");
+});
+
+test("the go_to usage line gives x z and says that y is optional", () => {
+  assert.equal(skillUsage("go_to", STYLES.get(DEFAULT_STYLE)!), '{"skill":"go_to","x":0,"z":0}  walk to block x z, to the floor there nearest your height; add "y":<n> for another floor');
+});
+
+test("the explore usage line names no category word in for", () => {
+  assert.doesNotMatch(skillUsage("explore", STYLES.get(DEFAULT_STYLE)!), /"for":"<block/u);
+});
+
 test("block-fetching steps accept optional cave choices and reject unknown arguments", () => {
   for (const step of [
     { skill: "get_items", items: [{ item: "cobblestone", count: 3 }] },

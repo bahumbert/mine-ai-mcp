@@ -1,4 +1,5 @@
 // The skills that are one body action: go_to, recover_items, collect_block, eat, equip, hunt, and `once`.
+import { z } from "zod";
 import { collectBlockResultSchema, sameNeedClause } from "#src/actions/collect-block/contract.js";
 import { equipResultSchema } from "#src/actions/equip/contract.js";
 import { pickUpItemsResultSchema, type PickUpItemsResult } from "#src/actions/pick-up-items/contract.js";
@@ -53,8 +54,30 @@ export function resultOf(tool: ForegroundTool, outcome: ActOutcome, doneDetail: 
   return { status: "failed", detail: [outcome.error ?? `${tool} ${outcome.status}`, ...parts].join("; ") };
 }
 
+/** The end of a walk as `navigate` reports it (`navigationEvidenceSchema.end`, src/actions/navigate/contract.ts:115); loose, as gather-action.ts `navigationLossSchema`. */
+const navigationEndSchema = z.object({ navigation: z.object({ end: z.object({ x: z.number(), y: z.number(), z: z.number() }) }) });
+
+/**
+ * A go_to with y walks to that block. Without y (spec D1) it walks to the ground at x z nearest the bot's own height, which
+ * is read first: the status read is the only place the height comes from, so a failed or stopped read sends no walk.
+ */
 export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string): Promise<SkillResult> {
-  return await once(context, "navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE }, why, `reached ${step.x} ${step.y} ${step.z}`, (result) => lostTools(result).map(lostToolDetail));
+  const losses = (result: unknown) => lostTools(result).map(lostToolDetail);
+  if (step.y !== undefined) return await once(context, "navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE }, why, `reached ${step.x} ${step.y} ${step.z}`, losses);
+  let here: BotSnapshot;
+  try {
+    here = await context.runtime.status();
+  } catch (error) {
+    if (context.signal.aborted) return { status: "stopped" };
+    return { status: "failed", detail: `could not read where you stand: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  // A stop during the read sends no walk. Body.act would also refuse an aborted call; this line keeps the rule at the step.
+  if (context.signal.aborted) return { status: "stopped" };
+  const doneDetail = (result: unknown): string => {
+    const end = navigationEndSchema.safeParse(result);
+    return end.success ? `reached ${Math.floor(end.data.navigation.end.x)} ${Math.floor(end.data.navigation.end.y)} ${Math.floor(end.data.navigation.end.z)}` : `reached the ground at ${step.x} ${step.z}`;
+  };
+  return await once(context, "navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), range: GO_TO_RANGE }, why, doneDetail, losses);
 }
 
 /**
