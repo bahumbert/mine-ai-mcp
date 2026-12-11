@@ -4,7 +4,7 @@ import type { ActOutcome } from "../body.ts";
 import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { DEPTH, describeNoSpot, entryOf, isInHole, shelterBox, shelterSpots, spotCells, type ShelterSpot, type SpotOptions, type SpotSearch } from "./spot.ts";
-import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, stopped, timingsOf, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
+import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, roofFromFloor, stopped, timingsOf, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
 
 export type { ShelterContext, ShelterHole, ShelterTimings } from "./resume.ts";
 
@@ -208,6 +208,22 @@ export async function endAfterDig(context: ShelterContext, act: ShelterAct, stat
   return failure === undefined && state.depth === 0 ? { status: "done", detail: "the shelter time ended when I reached the spot: nothing dug" } : null;
 }
 
+/**
+ * An open hole: one wait slice, then the roof tried again from the floor (`roofFromFloor`: a late fall or a refused place
+ * left it open), then the wait for the day as before. The retry comes a slice later: a refused place answers 0.1-0.14 s
+ * after the dig (run 54), so an immediate retry would likely be refused too.
+ */
+async function waitThenRoof(context: ShelterContext, act: ShelterAct, state: ShelterProgress): Promise<DayWait> {
+  let slices = 0;
+  const slice = await waitForDay(context, state.spot, () => { slices += 1; return slices >= 2; });
+  if (slice.outcome !== "until") return slice;
+  state.roof = await roofFromFloor(context, act, state);
+  if (context.signal.aborted) return { outcome: "stopped", waitedMs: slice.waitedMs };
+  if (state.roof.placed) context.onHole?.({ x: state.spot.x, y: state.spot.y, z: state.spot.z, depth: state.depth, roofed: true });
+  const rest = await waitForDay(context, state.spot);
+  return { ...rest, waitedMs: slice.waitedMs + rest.waitedMs };
+}
+
 /** Run the shelter stages, retaining the dug depth and interruption causes across resumes. */
 async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: ShelterAct, spent: ShelterSpent = { causes: [], waitedMs: 0 }): Promise<SkillResult> {
   let spot = await findShelter(context, act);
@@ -226,7 +242,7 @@ async function runShelter(context: ShelterContext, act: ShelterAct, rawAct: Shel
       state.roof = await roofAfterReturn(context, rawAct, state);
       if (context.signal.aborted) return stopped;
       context.onHole?.({ x: state.spot.x, y: state.spot.y, z: state.spot.z, depth: state.depth, roofed: state.roof.placed });
-      const wait = await waitForDay(context, state.spot);
+      const wait = state.roof.placed ? await waitForDay(context, state.spot) : await waitThenRoof(context, rawAct, state);
       waitedMs += wait.waitedMs;
       if (wait.outcome === "stopped") return stopped;
       if (wait.outcome === "day") return withResumes(await finishShelter(context, rawAct, state, waitedMs), state.causes);
