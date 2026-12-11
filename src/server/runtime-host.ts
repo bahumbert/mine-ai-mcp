@@ -25,6 +25,7 @@ import { createMinecraftMcpServer } from "./mcp.js";
 import { joinAsNeoForgeClient, readNeoForgeComponents } from "./neoforge-client.js";
 import { watchServerTags } from "../world/server-tags.js";
 import { watchAirHistory } from "../world/air-supply.js";
+import { watchSyncSections } from "../diagnostics/sync-sections.js";
 
 const DEBUG_CONNECTION_TIMEOUT_MS = 24 * 60 * 60 * 1_000;
 /** `send_message` itself gives up on the echo after 5 s; this bounds a call that never settles at all. */
@@ -115,10 +116,16 @@ function createWatchedBot(configuration: HostOptions): Bot {
     version: configuration.version,
     ...BOT_PHYSICS_OPTIONS,
   });
+  attachBotWatchers(bot);
+  return bot;
+}
+
+/** The watchers of a new bot: its listeners under sync sections first (a freeze names the listener it sat in), then the captures. */
+export function attachBotWatchers(bot: Bot): void {
+  watchSyncSections(bot);
   watchServerTags(bot);
   watchAirHistory(bot);
   watchHeightHints(bot);
-  return bot;
 }
 
 async function connectBot(configuration: HostOptions): Promise<ConnectedBot> {

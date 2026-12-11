@@ -15,9 +15,31 @@ import { emitFakeTags } from "../test-support/fake-bot/fake-bot-tags.js";
 import { serverTagsOf } from "../world/server-tags.js";
 import { sleepMs } from "../utils/wall-timers.js";
 import { parseHostOptions } from "./config.js";
-import { kickReason, startRuntimeHost } from "./runtime-host.js";
+import { attachBotWatchers, kickReason, startRuntimeHost } from "./runtime-host.js";
+import { readOpenSections } from "../diagnostics/freeze-watch-check.js";
+import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../diagnostics/freeze-watch.js";
 
 const source = { kind: "unavailable", reason: "Host lifecycle test" } as const;
+
+test("a bot's watchers put its listeners under sync sections: a listener reads its own section open", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "runtime-host-sections-"));
+  const watch = startFreezeWatch({ dir, botName: "Test", stallMs: 60_000 });
+  try {
+    const { bot } = createFakeBot();
+    attachBotWatchers(bot);
+    let seen: string[] = [];
+    function probe() {
+      seen = readOpenSections(activeFreezeViews()!, freezeClockMs()).map((section) => section.name);
+    }
+    bot.on("physicsTick", probe);
+    const index = bot.rawListeners("physicsTick").indexOf(probe);
+    bot.emit("physicsTick");
+    assert.deepEqual(seen, [`bot physicsTick #${index} probe`]);
+  } finally {
+    watch[Symbol.dispose]();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 /** The `physicsTick` listeners the tool plugin and the pathfinder it loads a tick later keep on a bot for good: a plugin cannot be unloaded, so a real bot keeps them after the host is gone. */
 const TOOL_PLUGIN_PHYSICS_LISTENERS = await (async () => {

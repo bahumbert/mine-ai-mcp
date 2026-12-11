@@ -68,7 +68,7 @@ import {
   type SearchObservation,
 } from "./search-answers.js";
 import { censusingPolicy, UnharvestableCensus } from "./unharvestable-census.js";
-import { markPhase } from "../../diagnostics/freeze-watch.js";
+import { inSection, markPhase } from "../../diagnostics/freeze-watch.js";
 import type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
 export type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
 
@@ -678,7 +678,7 @@ export class NavigationRun {
         search.cancel();
         return { kind: "planning_stalled", failure: stall };
       }
-      const update = search.advance();
+      const update = inSection("navigation search slice", () => search.advance());
       if (update.kind !== "progress") this.#events.emit(searchFinishedEvent(searchId, goal.revision, update));
       this.#counters.searchSlices += 1;
       this.#events.emit({

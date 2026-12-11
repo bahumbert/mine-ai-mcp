@@ -4,7 +4,12 @@ import type { PlannedStep } from "../movements/movement.js";
 import { createMovementPolicy } from "../movements/policy.js";
 import { createNavigator } from "./navigator.js";
 import assert from "node:assert/strict";
+import { mkdtempDisposable } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { readOpenSections } from "../../diagnostics/freeze-watch-check.js";
+import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../../diagnostics/freeze-watch.js";
 import { FakeNavigationBot, flatWorld, observation, onEvent, settle } from "../../test-support/navigation.js";
 import { type FakeBot, createFakeBot } from "../../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
@@ -325,6 +330,35 @@ test("the step field's fingerprint is part of a search's identity", async () => 
   // A field that has moved is a different question, not the run going in
   // circles, so the fingerprint has to be in the identity that says so.
   assert.match(outcome.failure.observation, /\|field:zombie@2,63,0$/);
+});
+
+test("each search slice runs as an open section the freeze file names, closed between slices and after the run", async () => {
+  await using dir = await mkdtempDisposable(path.join(os.tmpdir(), "search-sections-"));
+  using _watch = startFreezeWatch({ dir: dir.path, botName: "Test", stallMs: 60_000 });
+  const openNames = () => readOpenSections(activeFreezeViews()!, freezeClockMs()).map((section) => section.name);
+  const expanding: string[][] = [];
+  const betweenSlices: string[][] = [];
+  const navigator = createNavigator({
+    world: flatWorld(),
+    bot: new FakeNavigationBot(),
+    telemetry: onEvent((event) => {
+      if (event.kind === "search_slice") betweenSlices.push(openNames());
+    }),
+  });
+  // The step field is priced while the search expands, so its reads see what a freeze record taken then would hold.
+  navigator.setStepFieldProvider(() => ({
+    costAt: () => {
+      expanding.push(openNames());
+      return 0;
+    },
+    fingerprint: "sections",
+  }));
+  const outcome = await settle(navigator, { goal: nearGoal({ x: 5, y: 63, z: 0 }, 0), policy: walking() });
+  assert.equal(outcome.kind, "completed");
+  assert.ok(expanding.length > 0 && betweenSlices.length > 0);
+  for (const names of expanding) assert.deepEqual(names, ["navigation search slice"]);
+  for (const names of betweenSlices) assert.deepEqual(names, []);
+  assert.deepEqual(openNames(), []);
 });
 
 // ── The bot is not where the search thought ──────────────────────────────────
