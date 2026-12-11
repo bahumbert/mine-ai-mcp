@@ -2,7 +2,7 @@
 // phases the footing reflex keeps). A helper file, not a test file: it registers no test.
 import assert from "node:assert/strict";
 import { Vec3 } from "vec3";
-import { createNavigationRuntime, installNativeDigClock, type NavigationRuntime } from "../../navigation/index.js";
+import { createMovements, createNavigationRuntime, exactBlockGoal, installNativeDigClock, type NavigationRuntime } from "../../navigation/index.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { combatTestContext, engagingCombat, unexpectedEngage } from "../../test-support/combat.js";
 import { createFakeBot, createFakeClock, listenersAddedSince, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
@@ -81,6 +81,15 @@ export function knockedHide({ rate = 20, ...options }: KnockOptions = {}) {
 }
 
 export type KnockedHide = ReturnType<typeof knockedHide>;
+
+/** Leave the hide through the public navigation runtime: the result and the server ticks it took. */
+export async function leave(f: KnockedHide) {
+  const start = f.server.gameTime;
+  let arrivedAt = 0;
+  const route = await f.clock.settle(f.navigation.navigate({ movements: createMovements(f.bot), goal: exactBlockGoal({ x: 4, y: 64, z: 3 }) })
+    .then((done) => { arrivedAt = f.server.gameTime; return done; }), 60_000);
+  return { route, ticks: arrivedAt - start };
+}
 
 export const HORIZONTAL = ["forward", "back", "left", "right"] as const;
 
