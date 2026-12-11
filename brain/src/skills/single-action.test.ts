@@ -1,6 +1,8 @@
 // One-action skills keep the walk's tool losses in both successful and failed model details.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { navigateOutcomes } from "#src/actions/navigate/contract.js";
+import { stepKey, stepSchema, type Step } from "../actions.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
@@ -146,4 +148,26 @@ test("go_to x z refused for water keeps the refusal code", async () => {
   const result = await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime));
   assert.equal(result.status, "failed");
   assert.match("detail" in result ? result.detail : "", /^\[NAVIGATION_TARGET_WATER\]/u);
+});
+
+test("go_to with y refused for no footing offers the same x z without y", async () => {
+  const runtime = new FakeRuntime();
+  const error = navigateOutcomes.unsupportedTarget({ x: -584, y: 70, z: 168 }, 1, 64);
+  runtime.failNext.navigate = { error };
+  const step: Step = { skill: "go_to", x: -584, y: 70, z: 168 };
+  const result = await runStep(step, contextFor(runtime));
+  const offer = `{"skill":"go_to","x":-584,"z":168} (no "y") walks to the floor there nearest your height`;
+  assert.deepEqual(result, { status: "failed", detail: `${error}; ${offer}` });
+  // The next action taken from that detail parses, has no y, and is a different step from the refused one.
+  const offered = stepSchema.parse(JSON.parse(offer.slice(0, offer.indexOf("}") + 1)));
+  assert.equal("y" in offered, false);
+  assert.notEqual(stepKey(offered), stepKey(step));
+});
+
+test("go_to with y refused for water keeps its text", async () => {
+  const runtime = new FakeRuntime();
+  const error = "[NAVIGATION_TARGET_WATER] x";
+  runtime.failNext.navigate = { error };
+  const result = await runStep({ skill: "go_to", x: 40, y: 64, z: 12 }, contextFor(runtime));
+  assert.deepEqual(result, { status: "failed", detail: error });
 });
