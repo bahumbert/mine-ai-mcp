@@ -17,14 +17,16 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The death-trip facts (plan 2026-12-11-l5-death-trips T2): the respawn worst keeps its facts line whole at 8538 against room 8600 (budget 8750); at 8500 the fit sheds it; raise 7650 -> 8750.
   // The go_to usage line and the work rule "A place named by two numbers is x z" (plan 2026-12-11-l5-place-texts T11): work floor 7517 against room 7500 (deficit 17); raise 7650 -> 7700 (7517 + 150 rounded up to the next 50; room 7550).
   // The merged tree (2026-12-11, merge of claude/phase4-level5 cf5f5be8, Task 11's longer work rule): the respawn worst (death-trip facts, all parts shrinkable) has its facts line whole at room 8532 (budget 8682, estimate 8532) and sheds it at room 8450 (budget 8600); the floor with every part at its floor is 6784 (facts shed there). Work set to 8682, the smallest budget that keeps the facts line whole (measured with step 1 between 8600 and 8700).
+  // The work texts of Task 3b (plan 2026-12-11-l5-brain-prompts T3b): the death-trip facts line is red at 8700, 8725, 8737, 8744 and 8747, green at 8748, 8749 and 8750 (step 1 in the death-trip test); raise 8682 -> 8748, the smallest budget that keeps that facts line whole.
   // the story of each raise is in `.agent/knowledge/facts/prompts.md`.
-  work: 8682,
+  work: 8748,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).
   // The go_to x z and explore texts (plan 2026-12-11-l5-place-texts T1): goal floor 5993 against room 5970 (deficit 23); raise 6270 -> 6300 (5993 + 300 rounded up to the next 50; room 6000).
   // The go_to usage line and the work rule for a place named by two numbers (plan 2026-12-11-l5-place-texts T11): goal floor 6025 against room 6000 (deficit 25, the stance worst); raise 6300 -> 6350 (6025 + 300 rounded up to the next 50; room 6050).
-  goal: 6350,
+  // The work and goal texts of Task 3b (plan 2026-12-11-l5-brain-prompts T3b): goal floor 6078 against room 6050 (deficit 28, the stance worst); raise 6350 -> 6400 (6078 + 300 rounded up to the next 50; room 6100).
+  goal: 6400,
   narrate: 6000,
   sign: 6000,
 };

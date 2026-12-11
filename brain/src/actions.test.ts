@@ -1,7 +1,7 @@
 // Cave choices on model-selected block fetching steps, with the other step arguments kept strict.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { describeStep, SKILL_NAMES, SKILL_TRAITS, skillUsage, stepSchema } from "./actions.ts";
+import { describeStep, SKILL_NAMES, SKILL_TRAITS, type SkillName, skillUsage, stepSchema } from "./actions.ts";
 import { DEFAULT_STYLE, STYLES } from "./building/styles.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { workSystemPrompt } from "./llm-mind.ts";
@@ -100,4 +100,26 @@ test("block-fetching steps accept optional cave choices and reject unknown argum
   for (const other of [{ skill: "sleep" }, { skill: "craft_item", item: "stick", count: 1 }]) {
     assert.equal(stepSchema.safeParse({ ...other, caves: "accept" }).success, false);
   }
+});
+
+test("skill lines say what the code does, with the code's numbers", () => {
+  const usage = (skill: SkillName): string => skillUsage(skill, STYLES.get(DEFAULT_STYLE)!);
+  assert.ok(usage("follow_player").includes("(5 without it)"), usage("follow_player"));
+  assert.ok(usage("explore").includes("unless you carry a boat (it then crosses by boat)"), usage("explore"));
+  assert.ok(usage("collect_block").includes("within 64 blocks"), usage("collect_block"));
+  assert.ok(usage("collect_block").includes('optional "caves" as for get_items'), usage("collect_block"));
+  assert.ok(usage("drop_item").includes("into your own chest within 32 blocks when one has room"), usage("drop_item"));
+  assert.ok(usage("drop_item").includes("all 36 inventory slots"), usage("drop_item"));
+  assert.doesNotMatch(usage("drop_item"), /what you drop is lost/u);
+  assert.ok(usage("craft_item").includes("at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it)"), usage("craft_item"));
+  assert.ok(usage("level_area").includes("(it fetches the tools and fill it needs)"), usage("level_area"));
+  assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
+  assert.ok(usage("farm").includes('"size":9}'), usage("farm"));
+  assert.ok(usage("farm").includes("(size 3, 5, 7, 9)"), usage("farm"));
+  assert.ok(usage("build").includes("the site becomes a protected area with a sign by its door;"), usage("build"));
+});
+
+test("a farm step with a string size is refused", () => {
+  assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", size: "5" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "farm", crop: "wheat_seeds", size: 5 }).success, true);
 });
