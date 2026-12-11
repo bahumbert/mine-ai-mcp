@@ -8,7 +8,7 @@ import { enclosedInPlace } from "../../../src/survival/responses/shelter-cells.t
 import { protectionShell } from "../../../src/survival/positioning/combat/planner.ts";
 import { readResumeObservation } from "./evade-flight-observation.ts";
 import type { ScenarioCall, ScenarioContext } from "../scenario.ts";
-import { trialParams, qualifyKnock, qualifyArm, qualifySecondFlight, qualifyHold, trialStatus, type TrialParams, type TrialEvent, type TraceEvent } from "./hurt-no-food-judge.ts";
+import { trialParams, qualifyKnock, qualifyArm, qualifyShell, qualifyShellEnd, qualifySecondFlight, qualifyHold, trialStatus, type TrialParams, type TrialEvent, type TraceEvent } from "./hurt-no-food-judge.ts";
 import { trialOutcome } from "./receipt-trials.ts";
 import { drainFood } from "./fixture-food.ts";
 let commandOrdinal = 0;
@@ -92,6 +92,12 @@ async function witnessHold(context: ScenarioContext, p: TrialParams, tag: string
   } finally { bot.off("blockUpdate", changed); }
   return { began, removedAt, broken, readings };
 }
+/** Stacks summed by item name: the count of each item the inventory holds, so a declared list compares as a multiset. */
+function sumCounts(stacks: readonly { name: string; count: number }[]): Record<string, number> {
+  const totals: Record<string, number> = {};
+  for (const { name, count } of stacks) totals[name] = (totals[name] ?? 0) + count;
+  return totals;
+}
 /** Drain the actor's food when the scene asks, validate the declared actor and read back the requested policy. */
 async function prepareTrial(context: ScenarioContext) {
   const p = trialParams(context.arena).parse(context.scenario.params);
@@ -100,6 +106,9 @@ async function prepareTrial(context: ScenarioContext) {
   const food = bot.food;
   assert.ok(bot.health === 6 && food >= 1 && food <= 4, `P4-26 requires health 6 and food 1-4 (got [${bot.health}, ${food}])`);
   assert.ok(bot.inventory.items().every(item => !bot.registry.foodsByName[item.name]), "P4-26 actor carries food");
+  // A shell scene's shelter is its subject: the stacks it needs (or lacks) must be the declared ones before anything is in flight.
+  if (p.mode === "shell") assert.deepEqual(sumCounts(bot.inventory.items()), sumCounts((p.inventory ?? []).map(({ item, count }) => ({ name: item, count }))),
+    "P4-26 shell inventory differs from its declared inventory");
   const before = await context.call("view_status", {});
   assert.ok(before.survivalPolicy?.revision, "policy revision unavailable");
   const combat = { hide: p.hide_policy, ...(p.evade_timeout_ms ? { evade_timeout_ms: p.evade_timeout_ms } : {}),
@@ -220,10 +229,12 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     successor = await observeSuccessor(context, p, active, bot.time.age);
   }
   const responseProof = p.mode === "knock" ? qualifyKnock(events, trace, p.hide_policy === "never" ? "evade" : "hide")
-    : p.mode === "arm" ? qualifyArm(events, stored!.effective.combat) : p.mode === "second_flight" ? qualifySecondFlight(events) : qualifyHold(events, p, hold);
+    : p.mode === "arm" ? qualifyArm(events, stored!.effective.combat) : p.mode === "second_flight" ? qualifySecondFlight(events)
+    : p.mode === "shell" ? qualifyShell(events, p.expect!) : qualifyHold(events, p, hold);
   const verdict = trialStatus(p.mode, responseProof, horizon, lateDeath, successor);
   return { status: verdict.status, detail: JSON.stringify({ mode: p.mode, food, arm: `${p.mobs[0]!.type}/${p.hide_policy}`,
     policy: stored, admission, horizon, foreground, successor, events, trace, hold, lateDeath, responseProof,
+    ...(p.mode === "shell" ? { shellEnd: qualifyShellEnd(events) } : {}),
     outcomes: events.filter(e => e.receipt.source === "hostile_reflex" && e.receipt.kind === "outcome").map(e => ({ ...trialOutcome(e.receipt), tick: e.worldAge, inWindow: e.ordinal <= horizon.ordinal })),
     proof: verdict.proof, ...(verdict.cause !== undefined ? { cause: verdict.cause } : {}) }) };
 }

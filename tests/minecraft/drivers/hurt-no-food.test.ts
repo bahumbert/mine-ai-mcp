@@ -158,7 +158,9 @@ test("death, abort and throwing cleanup settle the order and retire trial resour
     if (end !== "death") await assert.rejects(pending, end === "abort" ? /trial cancelled/ : end === "cleanup_error" ? /cleanup failed/
       : end === "no_trace" ? /P4-26 trace seam absent: run .agent\/scripts\/scenario\/p426-preflight.sh/ : /body ownership did not settle after threat cleanup/);
     else { const completion = await pending; const detail = JSON.parse(completion.detail!); assert.equal(completion.status, "failed");
-      assert.equal(detail.proof, "red"); assert.equal(detail.cause, "died"); assert.equal(detail.horizon.died, true); assert.equal(detail.food, food); }
+      assert.equal(detail.proof, "red"); assert.equal(detail.cause, "died"); assert.equal(detail.horizon.died, true); assert.equal(detail.food, food);
+      // The shell end is a shell scene's field only: a knock scene's detail keeps its keys as they were (green before: a guard).
+      assert.equal("shellEnd" in detail, false); }
     // A `no_trace` run ends before its navigate starts (the seam comes first): there is no foreground action to cancel.
     assert.equal(cancelled, end === "no_trace" ? 0 : 1); assert.equal(subscribed, 0); assert.equal(globalThis.__p426Trace, originalTrace);
     assert.deepEqual((["death", "messagestr", "blockUpdate"] as const).map(event => bot.listenerCount(event)), baseline);
@@ -177,7 +179,9 @@ for (const rate of [20, 10]) test(`a missing trace seam fails inside every scene
       const scenario = await loadScenario(new URL(file, directory).pathname);
       const stillTicks = scenario.goal.stillTicks;
       assert.ok(stillTicks !== undefined, `${file} declares no goal.stillTicks`);
-      const h = hungerServer(rate, 20);
+      // Only a shell scene's declared stacks reach the fake: the other scenes keep the empty inventory they were measured with.
+      const stacks = (scenario.params as { mode?: string }).mode === "shell" ? scenario.players[0]!.inventory ?? [] : [];
+      const h = hungerServer(rate, 20, "answers", stacks);
       using _timers = h.clock.install();
       const policy = new SurvivalPolicyState(h.bot, h.clock.now);
       const ok = (action: string): ScenarioCall => ({ action, durationMs: 0, summary: action, result: { status: "succeeded" } });
@@ -205,7 +209,8 @@ for (const rate of [20, 10]) test(`a missing trace seam fails inside every scene
       if (age > 20 + 40 * acknowledgements) red.push(`${file} at ${rate} tps: rejected at age ${age}, more than the seam wait and ${acknowledgements} cleanup acknowledgements`);
     }
   }
-  assert.equal(scenes, 8);
+  // Eight scenes of the arm, hold, knock and second-flight modes, plus the four shell scenes (`shell-*.yaml`).
+  assert.equal(scenes, 12);
   assert.deepEqual(red, []);
 });
 
@@ -438,6 +443,6 @@ test("every scene of this driver drains in the driver and declares no harness fo
       scenes++;
     }
   }
-  assert.equal(scenes, 8);
+  assert.equal(scenes, 12);
 });
 

@@ -16,12 +16,14 @@ import { shiftScenario } from "../arena/shift-scenario.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
 import type { ScenarioCall } from "../scenario.ts";
 import { run } from "../drivers/hurt-no-food.ts";
+import { declaredSlots } from "../drivers/hunger-server-fixture.test.ts";
 import { traceFromPhysics } from "../drivers/p426-trace-fake.ts";
 import { HIDE_DEPTH, WALL_IN_BLOCKS } from "../../../src/survival/responses/shelter-construction.ts";
 
 const directory = new URL("./scenarios/combat/", import.meta.url);
 const files = readdirSync(directory).filter(file => file.endsWith(".yaml")).sort();
-assert.equal(files.length, 6);
+// Six scenes of the arm, hold, knock and second-flight modes, plus the four shell scenes (`shell-*.yaml`).
+assert.equal(files.length, 10);
 // A hide that can wall in centres only a body standing off its cell's middle, which the takeover's timing decides:
 // the knock proof then met no owned phase (15 of 15 trials at 20 tps and at 10, 2026-12-06). With too few blocks the
 // hide digs a shaft, an owned phase wherever the body stops.
@@ -51,7 +53,8 @@ for (const file of files) for (const rate of [20, 10]) for (const exit of file =
     const actor = shifted.scenario.players[0]!;
     assert.ok(Array.isArray(actor.pos));
     const food = offset.x === 0 ? 3 : 4;
-    const h = createFakeBot({ clock, username: actor.name, health: 6, food,
+    // A shell scene's declared stacks are its subject (the driver asserts them); the other scenes keep the fake's empty inventory.
+    const h = createFakeBot({ clock, username: actor.name, health: 6, food, slots: (scenario.params as { mode?: string }).mode === "shell" ? declaredSlots(actor.inventory ?? []) : {},
       position: new Vec3(...actor.pos), groundY: actor.pos[1] - 1, server: { ticksPerSecond: rate } });
     const { bot } = h;
     const baseline = (["death", "messagestr", "blockUpdate"] as const).map(event => bot.listenerCount(event));
@@ -127,11 +130,14 @@ for (const file of files) for (const rate of [20, 10]) for (const exit of file =
     const detail = JSON.parse(completion.detail!);
     assert.equal(detail.food, food);
     assert.equal(detail.horizon.died, false); assert.equal(detail.lateDeath, exit === "death");
-    if (p.mode === "arm") assert.equal(detail.horizon.tick - detail.admission, 600);
+    if (p.mode === "arm" || p.mode === "shell") assert.equal(detail.horizon.tick - detail.admission, 600);
     assert.equal(cancelled, exit === "pending" ? 1 : 0); assert.deepEqual((["death", "messagestr", "blockUpdate"] as const).map(event => bot.listenerCount(event)), baseline);
-    const expectedProof = p.mode === "arm" ? "counted" : exit === "not_exercised" ? "not_exercised" : ["query_error", "late", "ambiguous"].includes(exit) ? "not_counted" : ["recovered", "boundary"].includes(exit) ? "green" : "red";
+    // A shell scene's proof is its declared expectation met (green) or not (red): the fake hides for every shell scene, so only `hide` expectations are green.
+    const shellExpect = (scenario.params as { expect?: string }).expect;
+    const expectedProof = p.mode === "arm" ? "counted" : p.mode === "shell" ? (shellExpect === "hide" ? "green" : "red") : exit === "not_exercised" ? "not_exercised" : ["query_error", "late", "ambiguous"].includes(exit) ? "not_counted" : ["recovered", "boundary"].includes(exit) ? "green" : "red";
     assert.equal(detail.proof, expectedProof);
-    assert.equal(completion.status, ["counted", "green"].includes(expectedProof) ? "succeeded" : "failed");
+    // trialStatus: arm and shell scenes finish succeeded whatever their proof; the proof carries the verdict.
+    assert.equal(completion.status, p.mode === "shell" || ["counted", "green"].includes(expectedProof) ? "succeeded" : "failed");
     if (["query_error", "late"].includes(exit)) assert.equal(detail.cause, detail.successor.observationError);
     if (exit === "boundary") assert.equal(detail.successor.ticks, p.successor_ticks);
     if (exit === "after_boundary") assert.ok(detail.successor.ticks > p.successor_ticks);

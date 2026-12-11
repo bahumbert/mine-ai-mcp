@@ -14,7 +14,9 @@ export interface TraceEvent { readonly ordinal: number; readonly sample: TraceSa
 declare global { interface P426TraceSample extends TraceSample {} var __p426Trace: ((sample: P426TraceSample) => void) | undefined; var __p426Phase: P426TraceSample["phase"] | undefined; }
 /** Every position is transformed exactly once, at the YAML boundary. */
 export function trialParams(frame: ArenaFrame) {
-  return z.strictObject({ mode: z.enum(["knock", "hold", "arm", "second_flight"]),
+  return z.strictObject({ mode: z.enum(["knock", "hold", "arm", "second_flight", "shell"]),
+    // A shell scene's expected first response (`qualifyShell`) and the inventory its preconditions must show (`prepareTrial`).
+    expect: z.enum(["hide", "no_hide"]).optional(), inventory: z.array(z.strictObject({ item: z.string(), count: z.number().int().positive() })).optional(),
     hide_policy: z.enum(["when_exposed", "never", "when_recovery_possible"]),
     mobs: z.array(z.strictObject({ type: z.enum(["zombie", "skeleton"]), at: arenaPoint(frame),
       speed: z.number().positive().optional(), attack_damage: z.number().positive().optional() })).min(1),
@@ -25,7 +27,9 @@ export function trialParams(frame: ArenaFrame) {
     slowness: z.number().int().min(0).max(5).optional(),
     // Extra pursuers sent after a fight that did not witness the second flight, while the observation window lasts.
     repursuits: z.number().int().positive().optional() })
-    .refine(p => p.target.some((value, i) => value !== p.next_target[i]), "successor target must be distinct");
+    .refine(p => p.target.some((value, i) => value !== p.next_target[i]), "successor target must be distinct")
+    .refine(p => p.mode !== "shell" || p.expect !== undefined, "a shell scene declares expect")
+    .refine(p => p.mode === "shell" || (p.expect === undefined && p.inventory === undefined), "expect and inventory belong to a shell scene");
 }
 export type TrialParams = z.output<ReturnType<typeof trialParams>>;
 type TrialVerdict = { status: "succeeded" | "failed"; proof: string; cause?: string };
@@ -36,7 +40,8 @@ function unproven(mode: TrialParams["mode"], proof: string, cause = `the ${mode}
 /** Report the trial outcome: an arm only records its window, every other declared mode passes on a green proof alone. */
 export function trialStatus(mode: TrialParams["mode"], proof: string, horizon: { died: boolean }, lateDeath: boolean,
   successor: { arrived: boolean; observationError: string | null; late?: boolean } | null): TrialVerdict {
-  if (mode === "arm") return { status: "succeeded", proof };
+  // A shell scene is an arm: its verdict is the proof (`qualifyShell`), read from the detail, not the status.
+  if (mode === "arm" || mode === "shell") return { status: "succeeded", proof };
   if (horizon.died || lateDeath) return { status: "failed", proof: "red", cause: "died" };
   if (proof === "red") return { status: "failed", proof: "red" };
   if (proof !== "green") return unproven(mode, proof);
@@ -73,14 +78,44 @@ export function qualifyKnock(events: readonly TrialEvent[], trace: readonly Trac
   const outcome = trialOutcome(end.receipt);
   return responseEnded(outcome) && Number(outcome.knocks ?? 0) >= 1 ? "green" : "red";
 }
-/** The terminal decision must belong to the first admission, even when cleanup collected it after the horizon. */
-export function qualifyArm(events: readonly TrialEvent[], combat: unknown): string {
+/** The first admission's pair: its claim, and its terminal outcome only when no second claim comes before that outcome. */
+function firstAdmissionPair(events: readonly TrialEvent[]): { claim: TrialEvent; end: TrialEvent } | null {
   const claim = events.find(e => e.receipt.source === "hostile_reflex" && e.receipt.kind === "claim");
   const end = claim && events.find(e => e.ordinal > claim.ordinal && e.receipt.source === "hostile_reflex" && e.receipt.kind === "outcome");
-  if (claim && end && events.some(e => e.ordinal > claim.ordinal && e.ordinal < end.ordinal && e.receipt.source === "hostile_reflex" && e.receipt.kind === "claim")) return "not_counted";
-  if (!paired(claim, end)) return "not_counted";
-  const inputs = objectOf(objectOf(objectOf(objectOf(end!.receipt.evidence).decision).selection).inputs);
+  if (claim && end && events.some(e => e.ordinal > claim.ordinal && e.ordinal < end.ordinal && e.receipt.source === "hostile_reflex" && e.receipt.kind === "claim")) return null;
+  return claim && paired(claim, end) ? { claim, end } : null;
+}
+/** The terminal decision must belong to the first admission, even when cleanup collected it after the horizon. */
+export function qualifyArm(events: readonly TrialEvent[], combat: unknown): string {
+  const pair = firstAdmissionPair(events);
+  if (!pair) return "not_counted";
+  const inputs = objectOf(objectOf(objectOf(objectOf(pair.end.receipt.evidence).decision).selection).inputs);
   return inputs.recoveryAvailable === false && isDeepStrictEqual(inputs.policy, combat) ? "counted" : "not_counted";
+}
+/** The first admission's terminal outcome, when it is counted as a shell scene's: no second claim, and no recovery source. */
+function shellFirstOutcome(events: readonly TrialEvent[]): Record<string, unknown> | null {
+  const pair = firstAdmissionPair(events);
+  if (!pair) return null;
+  const inputs = objectOf(objectOf(objectOf(objectOf(pair.end.receipt.evidence).decision).selection).inputs);
+  return inputs.recoveryAvailable === false ? trialOutcome(pair.end.receipt) : null;
+}
+/**
+ * A shell scene's first admission with no recovery source: `no_hide` is red when the bot hid, `hide` is green when it hid. The
+ * decision is the verdict; whether the shell then closed is `qualifyShellEnd`. The shell is the scene's subject: a pair whose
+ * decision inputs lack `recoveryAvailable: false` proves nothing.
+ */
+export function qualifyShell(events: readonly TrialEvent[], expect: "hide" | "no_hide"): string {
+  const outcome = shellFirstOutcome(events);
+  if (!outcome) return "not_counted";
+  const hid = outcome.response === "hide";
+  if (expect === "no_hide") return hid ? "red" : "green";
+  return hid ? "green" : "red";
+}
+/** Whether a counted shell scene's first admission ended `hidden` (the shell closed), or how it ended otherwise. */
+export function qualifyShellEnd(events: readonly TrialEvent[]): "hidden" | "not_hidden" | "not_counted" {
+  const outcome = shellFirstOutcome(events);
+  if (!outcome) return "not_counted";
+  return outcome.response === "hide" && outcome.outcome === "hidden" ? "hidden" : "not_hidden";
 }
 /** The block cell a position is in: the answered record keys a flight by it (`responseScope`), and a bot coasts a tenth of a block between receipts. */
 function cellOf(position: unknown): string | null {

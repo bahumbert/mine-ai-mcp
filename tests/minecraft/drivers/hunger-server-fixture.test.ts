@@ -5,10 +5,15 @@ import { createFakeBot, createFakeClock } from "../../../src/test-support/fake-b
 // Stopgap until the fake runs status effects: the chat stand-in plays `effect give ... hunger infinite 255` as the real
 // server did in the traced trials (about one food point per 3 server ticks until the effect is cleared).
 const TICKS_PER_FOOD = 3;
-/** `ignores` never starts the effect, `keeps` never clears it. */
-export function hungerServer(rate: number, food: number, mode: "answers" | "ignores" | "keeps" = "answers") {
+/** A scene's declared stacks (`players[].inventory`) as the fake's slots: the main inventory from slot 9, in declared order. */
+export function declaredSlots(stacks: readonly { item: string; count?: number }[]): Record<number, { name: string; count: number }> {
+  return Object.fromEntries(stacks.map(({ item, count }, i) => [9 + i, { name: item, count: count ?? 1 }]));
+}
+/** `ignores` never starts the effect, `keeps` never clears it. `stacks` are the scene's declared inventory (`declaredSlots`). */
+export function hungerServer(rate: number, food: number, mode: "answers" | "ignores" | "keeps" = "answers",
+  stacks: readonly { item: string; count?: number }[] = []) {
   const clock = createFakeClock({ mode: "mocked" });
-  const h = createFakeBot({ clock, health: 6, food, server: { ticksPerSecond: rate } });
+  const h = createFakeBot({ clock, health: 6, food, slots: declaredSlots(stacks), server: { ticksPerSecond: rate } });
   const commands: string[] = [];
   let draining = false, ticks = 0;
   h.bot.chat = command => {
