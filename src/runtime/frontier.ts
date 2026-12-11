@@ -9,7 +9,7 @@ import { ExecutionScope } from "../execution/execution-scope.js";
 import { sourcesOf } from "../world/block-drops.js";
 import { CHUNK_WIDTH, chunkPosition, loadedColumns, ownColumnReady } from "../world/chunks.js";
 import { stateObservation, type LoadedBlock } from "../navigation/index.js";
-import { materialSkyMarks } from "../world/chunk-sky.js";
+import { materialSkyMarks, type WindowGround } from "../world/chunk-sky.js";
 import { treePartTest } from "../world/target-situation.js";
 
 export interface SessionFrontierStatus {
@@ -373,7 +373,10 @@ function scanAndRecord(bot: Bot, data: SqlBotData, chunk: PendingChunk, readers:
   const key = chunkKey(chunk);
   const blockNameFor = (stateId: number) => bot.registry.blocksByStateId[stateId]?.name;
   const materials = namesFromPalettes(chunk.column.sections, 4096, blockNameFor, ROUTINE_MATERIALS);
-  const skyMarks = materialSkyMarks(chunk.column.sections, blockNameFor, readers.observe, readers.isTreePart, materials);
+  // The game plugin supplies the world's floor; Mineflayer's type omits it (as target-ground.ts reads it).
+  const worldFloor = (bot.game as typeof bot.game & { minY: number }).minY;
+  const sky = materialSkyMarks(chunk.column.sections, blockNameFor, readers.observe, readers.isTreePart, materials, worldFloor);
+  const skyMarks = sky.marks;
   const biomes = countNamesFromPalettes(chunk.column.biomes, 64, (biomeId) => bot.registry.biomes[biomeId]?.name);
   const surfaceWaterFraction = measureSurfaceWaterFraction(chunk.column.sections, blockNameFor);
   const scannedAt = new Date().toISOString();
@@ -387,6 +390,7 @@ function scanAndRecord(bot: Bot, data: SqlBotData, chunk: PendingChunk, readers:
       for (const material of materials) insertMaterial.run(key, material, skyMarks.get(material)!);
       const insertBiome = database.prepare("INSERT INTO frontier_chunk_biomes (chunk_key, biome, sample_count) VALUES (?, ?, ?)");
       for (const [biome, sampleCount] of biomes) insertBiome.run(key, biome, sampleCount);
+      recordWindowGround(database, key, sky.ground);
       updateFrontierFlags(database, chunk);
     }, { name: "rescanChunk" });
     // Not a new chunk: no count, no listener. Its flags are rechecked anyway: a flag a past bug left stuck clears at the next scan.
@@ -427,8 +431,20 @@ function scanAndRecord(bot: Bot, data: SqlBotData, chunk: PendingChunk, readers:
       VALUES (?, ?, ?)
     `);
     for (const [biome, sampleCount] of biomes) insertBiome.run(key, biome, sampleCount);
+    recordWindowGround(database, key, sky.ground);
     return true;
   }, { name: "scanAndRecord" });
+}
+
+/** Replaces the chunk's window ground row (spec 2026-12-11-l5-home-record D5); a chunk with no window ground keeps no row. */
+function recordWindowGround(database: DatabaseSync, key: string, ground: WindowGround | null): void {
+  database.prepare("DELETE FROM frontier_chunk_ground WHERE chunk_key = ?").run(key);
+  if (ground === null) return;
+  database
+    .prepare(
+      "INSERT INTO frontier_chunk_ground (chunk_key, ground_y, ground_spread, wet_columns, lava_columns, tree_columns) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .run(key, ground.groundY, ground.spread, ground.wet, ground.lava, ground.trees);
 }
 
 /** Recheck only the new chunk and the four chunks whose frontier state it can change. */

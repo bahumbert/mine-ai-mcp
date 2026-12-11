@@ -30,6 +30,8 @@ const REFUSED: ReadonlyMap<string, RegExp> = new Map([
   ["scenarios/combat/pacing-target-slow-server.yaml", /exclusive/u],
   ["scenarios/bucket/raised-step-fall-rescue-20.yaml", /exclusive/u],
   ["scenarios/bucket/raised-step-fall-rescue-10.yaml", /exclusive/u],
+  // Reads the server's view distance, which only its own trial server sends; its chunks sit beyond it.
+  ["scenarios/explore/ground-survey.yaml", /exclusive/u],
   ["scenarios/dragon/supported-staging-20.yaml", /world\.type/u],
   ["scenarios/dragon/supported-staging-10.yaml", /world\.type/u],
   // Passenger-gated hurts use execute on; the lane grammar cannot translate entity relations.

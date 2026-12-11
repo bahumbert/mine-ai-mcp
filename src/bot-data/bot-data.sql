@@ -294,6 +294,15 @@ GROUP BY
 CREATE INDEX IF NOT EXISTS frontier_chunk_biomes_by_biome
   ON frontier_chunk_biomes (biome);
 
+CREATE TABLE IF NOT EXISTS frontier_chunk_ground (
+  chunk_key TEXT PRIMARY KEY REFERENCES frontier_chunks (chunk_key) ON DELETE CASCADE,
+  ground_y INTEGER NOT NULL,
+  ground_spread INTEGER NOT NULL,
+  wet_columns INTEGER NOT NULL,
+  lava_columns INTEGER NOT NULL,
+  tree_columns INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
 CREATE VIEW IF NOT EXISTS frontier_map_chunks AS
 SELECT
   c.dimension,
@@ -553,6 +562,13 @@ INSERT INTO data_dictionary (database_name, table_name, column_name, description
   ('main', 'frontier_chunk_biomes', 'chunk_key', 'Parent frontier_chunks join key.'),
   ('main', 'frontier_chunk_biomes', 'biome', 'Minecraft biome name.'),
   ('main', 'frontier_chunk_biomes', 'sample_count', 'Number of 4x4x4 biome samples with this biome across the loaded chunk column.'),
+  ('main', 'frontier_chunk_ground', NULL, 'The ground of a chunk''s central 10 x 10 columns (local 3..12), for choosing a house site.'),
+  ('main', 'frontier_chunk_ground', 'chunk_key', 'Parent frontier_chunks join key.'),
+  ('main', 'frontier_chunk_ground', 'ground_y', 'The lower median ground of the dry columns + 1 (feet level; all columns when none is dry). A column whose ground the walk never found is left out.'),
+  ('main', 'frontier_chunk_ground', 'ground_spread', 'max - min of the dry columns'' ground (all when none is dry); 0 is flat.'),
+  ('main', 'frontier_chunk_ground', 'wet_columns', 'Of the 100 window columns, those with water above their ground (out of 100).'),
+  ('main', 'frontier_chunk_ground', 'lava_columns', 'Of the 100 window columns, those with lava above their ground (out of 100).'),
+  ('main', 'frontier_chunk_ground', 'tree_columns', 'Of the 100 window columns, those with a tree part above their ground (out of 100).'),
   ('main', 'frontier_map_chunks', NULL, 'One compact map row per observed chunk, derived from the canonical frontier tables.'),
   ('main', 'frontier_map_chunks', 'dimension', 'Mineflayer dimension containing the chunk.'),
   ('main', 'frontier_map_chunks', 'chunk_x', 'Chunk X coordinate.'),

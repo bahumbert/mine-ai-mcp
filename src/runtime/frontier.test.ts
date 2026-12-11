@@ -353,11 +353,14 @@ function skySections(stateAt: (horizontalIndex: number, y: number) => number) {
   });
 }
 
+/** The chunk's world floor in these tests: the sections start at y 0. */
+const SKY_MIN_Y = 0;
+
 /**
- * The marks of a chunk whose columns hold these stacks: `stacks[horizontalIndex]` lists state ids from the column's top
- * (y 63) down; the cells above and beside the stacks are air.
+ * The sky walk of a chunk whose columns hold these stacks: `stacks[horizontalIndex]` lists state ids from the column's
+ * top (y 63) down; the cells above and beside the stacks are air.
  */
-function skyMarksOf(stacks: Record<number, number[]>, materials: string[]): Map<string, SkyMark> {
+function skyWalkOf(stacks: Record<number, number[]>, materials: string[]) {
   return materialSkyMarks(
     skySections((horizontalIndex, y) => {
       const stack = stacks[horizontalIndex];
@@ -368,7 +371,13 @@ function skyMarksOf(stacks: Record<number, number[]>, materials: string[]): Map<
     (stateId: number) => stateObservation(SKY_BOT, stateId),
     treePartTest(SKY_BOT),
     materials,
+    SKY_MIN_Y,
   );
+}
+
+/** The marks of a chunk whose columns hold these stacks (see `skyWalkOf`). */
+function skyMarksOf(stacks: Record<number, number[]>, materials: string[]): Map<string, SkyMark> {
+  return skyWalkOf(stacks, materials).marks;
 }
 
 const LOG_STACK = [AIR, stateOf("oak_leaves"), stateOf("oak_log"), stateOf("stone")];
@@ -443,6 +452,104 @@ test("a rescan writes sky", async (t) => {
   await frontier.idle();
 
   assert.equal(skyOf("oak_log"), "open");
+});
+
+/** The window's columns (local x and z 3..12) as horizontal indexes (z * 16 + x), row by row. */
+const WINDOW_COLUMNS = Array.from({ length: 100 }, (_, position) => (3 + Math.floor(position / 10)) * 16 + 3 + (position % 10));
+
+/** Stacks for the window's 100 columns: `stackOf(position)` for each, in row order (0..99). Other columns are air. */
+const windowStacks = (stackOf: (position: number) => number[]): Record<number, number[]> =>
+  Object.fromEntries(WINDOW_COLUMNS.map((column, position) => [column, stackOf(position)]));
+
+/** A stack from y 63 down to the ground at `y`: air above it, the ground block at `y`. */
+const grassAt = (y: number): number[] => [...Array.from({ length: SKY_TOP - y }, () => AIR), stateOf("grass_block")];
+
+test("a flat window: ground_y one above the ground, spread 0, no wet, lava or tree columns", () => {
+  const ground = skyWalkOf(windowStacks(() => [stateOf("grass_block")]), []).ground;
+  assert.deepEqual(ground, { groundY: 64, spread: 0, wet: 0, lava: 0, trees: 0 });
+});
+
+test("wet, tree and lava columns count apart from the dry ground, and each keeps its own ground", () => {
+  const cases = [
+    // A pond: its sand is not the ground.
+    { name: "a pond", stackOf: (position: number) => (position < 20 ? [stateOf("water"), stateOf("water"), stateOf("water"), stateOf("sand")] : [stateOf("grass_block")]),
+      expected: { groundY: 64, spread: 0, wet: 20, lava: 0, trees: 0 } },
+    // Trees: their ground is under them.
+    { name: "trees", stackOf: (position: number) => (position < 10 ? [stateOf("oak_leaves"), stateOf("oak_log"), stateOf("grass_block")] : grassAt(61)),
+      expected: { groundY: 62, spread: 0, wet: 0, lava: 0, trees: 10 } },
+    { name: "lava", stackOf: (position: number) => (position < 3 ? [stateOf("lava"), stateOf("stone")] : [stateOf("grass_block")]),
+      expected: { groundY: 64, spread: 0, wet: 0, lava: 3, trees: 0 } },
+  ];
+  for (const { name, stackOf, expected } of cases) {
+    assert.deepEqual(skyWalkOf(windowStacks(stackOf), []).ground, expected, name);
+  }
+});
+
+test("a stepped window: the lower median of the dry grounds, and the spread between them", () => {
+  // Equal shares: 25 columns each on grounds 60, 61, 62 and 63, in row order.
+  const ground = skyWalkOf(windowStacks((position) => grassAt(60 + Math.floor(position / 25))), []).ground;
+  assert.deepEqual(ground, { groundY: 62, spread: 3, wet: 0, lava: 0, trees: 0 });
+});
+
+test("columns outside the window do not count: a pillar at local x 0 would make a spread of 3", () => {
+  const pillar = Array.from({ length: 10 }, () => stateOf("stone"));
+  const stacks = { ...windowStacks(() => grassAt(60)), [5 * 16]: pillar };
+  assert.deepEqual(skyWalkOf(stacks, []).ground, { groundY: 61, spread: 0, wet: 0, lava: 0, trees: 0 });
+});
+
+test("the window's bounds: a pillar on local x or z 3 or 12 counts, one on 2 or 13 does not", () => {
+  // The window's other columns stand on 60 (stop cell): one ten-block pillar stops at 63 and widens the spread to 3 only inside.
+  const pillar = Array.from({ length: 10 }, () => stateOf("stone"));
+  const cases: readonly (readonly [string, number, number])[] = [
+    ["x 2, outside", 5 * 16 + 2, 0],
+    ["x 3, inside", 5 * 16 + 3, 3],
+    ["x 12, inside", 5 * 16 + 12, 3],
+    ["x 13, outside", 5 * 16 + 13, 0],
+    ["z 2, outside", 2 * 16 + 5, 0],
+    ["z 3, inside", 3 * 16 + 5, 3],
+    ["z 12, inside", 12 * 16 + 5, 3],
+    ["z 13, outside", 13 * 16 + 5, 0],
+  ];
+  // Every mismatch is listed, so one red run shows each side of both bounds.
+  const wrong = cases.flatMap(([name, column, spread]) => {
+    const got = skyWalkOf({ ...windowStacks(() => grassAt(60)), [column]: pillar }, []).ground?.spread;
+    return got === spread ? [] : [`${name}: spread ${got}, expected ${spread}`];
+  });
+  assert.deepEqual(wrong, []);
+});
+
+test("a window with no stopped column has no ground", () => {
+  assert.equal(skyWalkOf({}, []).ground, null);
+});
+
+test("a rescan replaces the chunk's ground row", async (t) => {
+  const { events, bot, column, data } = fixture();
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  await frontier.idle();
+  const groundRows = () =>
+    data.read("SELECT ground_y, ground_spread, wet_columns, lava_columns, tree_columns FROM frontier_chunk_ground WHERE chunk_key = 'overworld|-2|4'");
+  // The fixture's water lies above stone at y -2 (its bot's floor is -64): 50 window columns wet, the rest dry at -2.
+  assert.deepEqual(groundRows(), [{ ground_y: -1, ground_spread: 0, wet_columns: 50, lava_columns: 0, tree_columns: 0 }]);
+
+  // The top section becomes stone: every window column stands on y 15 now, none wet.
+  column.sections[4]!.data = { value: stateOf("stone"), get: () => stateOf("stone") };
+  data.transaction((database) => database.prepare("UPDATE frontier_chunks SET scanned_at = ?").run(new Date(Date.now() - RESCAN_AFTER_MS - 1000).toISOString()), { name: "age" });
+  events.emit("chunkColumnLoad", new Vec3(-32, 0, 64));
+  await frontier.idle();
+
+  assert.deepEqual(groundRows(), [{ ground_y: 16, ground_spread: 0, wet_columns: 0, lava_columns: 0, tree_columns: 0 }]);
+
+  // Every section becomes air: no window column stops, so the rescan leaves the chunk no ground row.
+  for (const section of column.sections) section.data = { value: AIR, get: () => AIR };
+  data.transaction((database) => database.prepare("UPDATE frontier_chunks SET scanned_at = ?").run(new Date(Date.now() - RESCAN_AFTER_MS - 1000).toISOString()), { name: "age" });
+  events.emit("chunkColumnLoad", new Vec3(-32, 0, 64));
+  await frontier.idle();
+
+  assert.deepEqual(groundRows(), [], "a rescan with no stopped window column deletes the old row");
 });
 
 test("stops recording when the session frontier closes", (t) => {

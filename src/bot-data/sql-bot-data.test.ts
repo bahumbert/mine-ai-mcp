@@ -234,6 +234,17 @@ test("a fresh database has the sky column on frontier_chunk_materials", (t) => {
   assert.ok(migrated.read("SELECT name FROM pragma_table_info('frontier_chunk_materials')").some((row) => row.name === "sky"));
 });
 
+test("an old database gains the empty ground table", (t) => {
+  const storage = persistentBotData(t);
+  const original = storage.open("ground-migration");
+  original.transaction((db) => {
+    db.exec("DROP TABLE IF EXISTS frontier_chunk_ground");
+  });
+  original.close();
+  const migrated = storage.open("ground-migration");
+  assert.deepEqual(migrated.read("SELECT COUNT(*) AS count FROM frontier_chunk_ground"), [{ count: 0 }]);
+});
+
 test("persistent files are stable per world and scope, and neither shares the other's writes", (t) => {
   const storage = persistentBotData(t);
   const shared = storage.open("local/world");
