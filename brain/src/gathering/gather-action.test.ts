@@ -183,5 +183,6 @@ test("a failed action says it was refused for want of a tool only when a collect
     const failed = await act(contextFor(runtime), tool, tool === "navigate" ? { x: 1, z: 1 } : { block_name: "gravel" }, "Go on.");
     assert.equal(failed?.status, "failed", name);
     assert.equal(failed?.status === "failed" ? failed.toolRefused : undefined, expected, name);
+    assert.deepEqual(failed?.status === "failed" ? failed.sealTools : undefined, expected && (refused.result.sealed as { tools: string[] }).tools, name);
   }
 });

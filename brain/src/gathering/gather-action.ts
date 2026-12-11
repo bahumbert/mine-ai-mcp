@@ -45,9 +45,15 @@ function recordSeal(knowledge: Knowledge | undefined, block: string, outcome: Ac
   return block;
 }
 
-/** The receipt says this failed collect was refused for want of a carried tool; a reflex interruption never is (as `recordSeal`). */
-export function toolRefusal(outcome: ActOutcome): boolean {
-  return errorCode(outcome.error ?? "") !== "HOSTILE_CONTACT" && collectBlockResultSchema.safeParse(outcome.result).data?.sealed?.toolRefused === true;
+/**
+ * What a failed collect carries when the receipt says it was refused for want of a carried tool: the flag, and the tools
+ * that would open the seal. Nothing for a reflex interruption (as `recordSeal`).
+ */
+function toolRefusal(outcome: ActOutcome): { readonly toolRefused?: true; readonly sealTools?: readonly string[] } {
+  if (errorCode(outcome.error ?? "") === "HOSTILE_CONTACT") return {};
+  const seal = collectBlockResultSchema.safeParse(outcome.result).data?.sealed;
+  if (seal?.toolRefused !== true) return {};
+  return { toolRefused: true, ...(seal.tools.length > 0 && { sealTools: seal.tools }) };
 }
 
 /**
@@ -78,7 +84,7 @@ export async function act(context: Pick<GatherContext, "runtime" | "body" | "sig
   }
   observe?.(outcome);
   if (outcome.status === "succeeded") return null;
-  return { status: "failed", detail: outcome.error ?? `${tool} ${outcome.status}`, ...(sealedBlock !== undefined && { sealedBlock }), ...(tool === "collect_block" && toolRefusal(outcome) && { toolRefused: true as const }) };
+  return { status: "failed", detail: outcome.error ?? `${tool} ${outcome.status}`, ...(sealedBlock !== undefined && { sealedBlock }), ...(tool === "collect_block" && toolRefusal(outcome)) };
 }
 
 /** What a `collect_block` result reports (src/actions/collect-block/contract.ts `collected`), on success and on failure. */

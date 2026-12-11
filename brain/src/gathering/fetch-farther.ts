@@ -6,10 +6,10 @@ import { carriesFamily } from "../inventory-room.ts";
 import { errorCode, type BotRuntime, type BotSnapshot, type KnowledgeRead, type Position, type SeenBlock } from "../runtime-client.ts";
 import { boatToMake } from "./boat-wood.ts";
 import { act, blocksBroken } from "./gather-action.ts";
-import type { GatherContext, GatherResult } from "./gather-materials.ts";
-import { RARE_DROP_BREAKS, type Knowledge } from "./how-to-get.ts";
+import type { FailedGather, GatherContext, GatherResult } from "./gather-materials.ts";
+import { nearbyWoods, RARE_DROP_BREAKS, type Knowledge } from "./how-to-get.ts";
 import { FAR_TRIES, FETCH_RANGE } from "./limits.ts";
-import type { CollectEntry } from "./plan-round.ts";
+import { needsTable, TABLE, type CollectEntry } from "./plan-round.ts";
 
 /** The runtime's `collect_block` limit per call (src/actions/collect-block/contract.ts `MAX_COLLECT_BLOCKS`). */
 const MAX_COLLECT = 32;
@@ -41,11 +41,15 @@ export async function collectAll(context: GatherContext, targets: readonly (read
       };
       // A rare drop is also told the breaks it has left, so one call cannot spend the budget of its chance (hundreds of leaves).
       const breaksLeft = (): number | null => rare === undefined ? null : Math.max(1, RARE_DROP_BREAKS - rare.broken - broken);
+      const collection = { observe: countBroken, breaksLeft, recipeInput, knowledge };
       let step = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${source} for ${purpose}.`, knowledge, countBroken);
-      if (step?.status === "failed" && noneUsableNear(step)) step = await fetchFarther(context, block, count, purpose, step, { observe: countBroken, breaksLeft, recipeInput });
+      if (step?.status === "failed") step = await checkToolReach(context, block, step, collection);
+      const nearOutOfReach = step?.status === "failed" && step.toolOutOfReach === true;
+      if (step?.status === "failed" && noneUsableNear(step)) step = await fetchFarther(context, block, count, purpose, step, collection);
       // The blocks broken, as the runtime counts them, not the drops that came (a rare drop comes from few of them).
       if (rare !== undefined) rare.broken += broken;
-      if (step !== null) return step.status === "failed" ? { ...step, detail: await notNear(context, block, step.detail) } : step;
+      // After a near tool out of reach, a plain far miss is worded too; any other far failure keeps its own words.
+      if (step !== null) return step.status === "failed" ? { ...step, detail: await notNear(context, block, step.detail, step.toolOutOfReach === true || (nearOutOfReach && noneUsableNear(step))) } : step;
     }
     done.push(...(gained.size === 0 ? [`collected ${total} ${drop ?? block}`] : [...gained].filter(([, count]) => count > 0).map(([item, count]) => `collected ${count} ${item}`)));
   }
@@ -66,17 +70,51 @@ const NO_NEAR_CODES: readonly string[] = ["NO_TARGET_IN_RANGE", "NO_LOADED_MATCH
 const SOURCE_MISS_CODES: readonly string[] = [...NO_NEAR_CODES, "NO_REACHABLE_MATCHING_TARGETS"];
 /** The codes whose near places are empty of anything she may take: a source miss, or only blocks under water. */
 const EMPTY_NEAR_CODES: readonly string[] = [...SOURCE_MISS_CODES, "TARGETS_UNDER_WATER"];
+/** The codes the gathering loop reads off a failed step (interruption, lost tool, slow walk): words never go before them. */
+const LOOP_READ_CODES: readonly string[] = ["HOSTILE_CONTACT", "TOOL_TIER_LOST", "NAVIGATION_SLOW"];
 
 /** Failed gathering step: the code its refusal text opens with. */
 const failedCode = (step: Extract<GatherResult, { status: "failed" }>): string => errorCode(step.detail) ?? "";
 
 /**
  * Nothing within range, or nothing there she can take (inside protected areas, under water, blocked). A refusal for
- * want of a carried tool is the receipt's `toolRefused` (R5b, 2026-12-06), never the words of its text.
+ * want of a carried tool is the receipt's `toolRefused` (R5b, 2026-12-06), never the words of its text; it counts here
+ * only when that tool is out of reach (`toolOutOfReach`).
  */
-export function noneUsableNear(step: Extract<GatherResult, { status: "failed" }>): boolean {
+export function noneUsableNear(step: FailedGather): boolean {
   const code = failedCode(step);
-  return NO_NEAR_CODES.includes(code) || (EMPTY_NEAR_CODES.includes(code) && step.toolRefused !== true);
+  return NO_NEAR_CODES.includes(code) || (EMPTY_NEAR_CODES.includes(code) && (step.toolRefused !== true || step.toolOutOfReach === true));
+}
+
+/**
+ * Flags a tool refusal whose tool the next round could not make without the refused block, asked as that round asks it
+ * (table when needed, wood order). Live 2026-12-11: in a cave with no pickaxe, the same refused log step three times.
+ */
+export async function markToolOutOfReach(runtime: BotRuntime, knowledge: Knowledge, block: string, drop: string | null, step: FailedGather): Promise<FailedGather> {
+  const tool = step.sealTools?.[0];
+  if (step.toolRefused !== true || tool === undefined || !EMPTY_NEAR_CODES.includes(failedCode(step))) return step;
+  const name = drop ?? block;
+  const sealed = [...knowledge.sealedBy.keys()];
+  try {
+    const table = await needsTable(runtime, (await runtime.status()).inventory) ? [TABLE] : [];
+    if (await remakesLostTool(runtime, knowledge, block, table, step.sealTools!)) return step;
+    const woods = await nearbyWoods(runtime, knowledge);
+    // The round's own wood order and avoided names; the refused name goes last when the scan saw none.
+    const prefer = woods.includes(name) ? woods : [...woods, name];
+    const needs = await runtime.craftingNeeds([...table, { item: tool, count: 1 }], prefer, [...knowledge.avoid]);
+    const lacksRefused = needs.status === "missing_materials" && needs.missing.some(({ item }) => item === name || sealed.includes(item));
+    return lacksRefused ? { ...step, toolOutOfReach: true } : step;
+  } catch {
+    return step; // Unread, the refusal stays as it was: the next round asks the planner itself.
+  }
+}
+
+/** A tool lost on the way is made again by the next round from carried stock, with any tool that opens the seal. */
+async function remakesLostTool(runtime: BotRuntime, knowledge: Knowledge, block: string, table: readonly (typeof TABLE)[], tools: readonly string[]): Promise<boolean> {
+  const kind = knowledge.sealedBy.get(block)?.toolClass;
+  if (kind === undefined || !knowledge.lost.has(kind)) return false;
+  for (const item of tools) if ((await runtime.craftingNeeds([...table, { item, count: 1 }])).status === "ready") return true;
+  return false;
 }
 
 /** Only a collect's source miss, without a missing-tool refusal, can prove exhaustion. */
@@ -132,6 +170,7 @@ interface FarCollection {
   readonly observe: (outcome: ActOutcome) => void;
   readonly breaksLeft: () => number | null;
   readonly recipeInput: Readonly<Record<string, unknown>>;
+  readonly knowledge: Knowledge;
 }
 
 /** Walk and collect once, preserving the existing post-action snapshot reads. */
@@ -145,8 +184,16 @@ async function collectAtPlace(context: GatherContext, block: string, count: numb
   if (there !== null) return { snapshot: await context.runtime.status(), result: there, navigationFailed: true };
   const { observe, breaksLeft, recipeInput } = collection;
   const source = recipeInput.drop === undefined ? block : `${String(recipeInput.drop)} from ${block}`;
-  const result = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${source} for ${purpose}.`, undefined, observe);
+  let result = await act(context, "collect_block", { block_name: block, count, max_distance: FETCH_RANGE, ...recipeInput, ...caveInput(context.cavePolicy), ...(breaksLeft() !== null && { max_breaks: breaksLeft() }) }, `Gather ${count} ${source} for ${purpose}.`, undefined, observe);
+  if (result?.status === "failed") result = await checkToolReach(context, block, result, collection);
   return { snapshot: await context.runtime.status(), result, navigationFailed: false };
+}
+
+/** `markToolOutOfReach` for a gathering's own collect, near or far; "stopped" when an abort arrived while it asked. */
+async function checkToolReach(context: GatherContext, block: string, step: FailedGather, { knowledge, recipeInput }: FarCollection): Promise<GatherResult> {
+  const drop = typeof recipeInput.drop === "string" ? recipeInput.drop : null;
+  const marked = await markToolOutOfReach(context.runtime, knowledge, block, drop, step);
+  return context.signal.aborted ? { status: "stopped" } : marked;
 }
 
 /** Durable death evidence can arrive after respawn has already restored health (T6b1 review, 2026-12-04). */
@@ -208,7 +255,8 @@ async function fetchFarther(context: GatherContext, block: string, count: number
     if (attempt.navigationFailed && step !== null) {
       // A slow walk is about her tools or depth, not the place (spec P4-02c D4, 2026-11-07).
       if (step.status === "failed" && errorCode(step.detail) === "NAVIGATION_SLOW") return { ...step, unavailable: block };
-      last = step;
+      // A failed walk after a tool out of reach is still that miss: the words name the places left.
+      last = failed.status === "failed" && failed.toolOutOfReach === true && step.status === "failed" ? { ...step, toolOutOfReach: true } : step;
       // The same water lies between her and the next far place: not walked to (live 2026-10-10 run 10: ~1500 blocks swum).
       // The place is not marked tried, as the skip above: a boat may come (live T6 re-run 2026-11-16: the fetch with the boat went elsewhere).
       if (step.status === "failed" && errorCode(step.detail) === "NAVIGATION_DEEP_WATER") return { status: "failed", unavailable: block, detail: await acrossWaterHint(context.runtime, block, nearestAcross ?? seen, failed) };
@@ -262,11 +310,13 @@ const COMPASS = ["east", "south-east", "south", "south-west", "west", "north-wes
  * (the bot data's explored chunks), how far and which way, or that it knows of none; the model decides what to do (go there, use another
  * material, tell whoever asked). Other failures are passed on as they are.
  */
-export async function notNear(context: Pick<GatherContext, "runtime">, block: string, detail: string): Promise<string> {
+export async function notNear(context: Pick<GatherContext, "runtime">, block: string, detail: string, outOfReach = false): Promise<string> {
   const code = errorCode(detail);
-  if (code === null || !NO_NEAR_CODES.includes(code)) return detail;
+  // No code: already worded. `outOfReach` (a tool out of reach): a refusal or a failed walk is worded too.
+  if (code === null || (!NO_NEAR_CODES.includes(code) && (!outOfReach || LOOP_READ_CODES.includes(code)))) return detail;
   const { position: here, dimension } = await context.runtime.status();
-  await forgetEmptyNear(context.runtime, block, here);
+  // Only a search that found none within range proves the record near her stale (a walk may stop beside unsearched places).
+  if (NO_NEAR_CODES.includes(code)) await forgetEmptyNear(context.runtime, block, here);
   // A place she may still take from in this world, else one seen in another dimension.
   const elsewhere = await context.runtime.seenAt(block, here, FETCH_RANGE).catch(() => null);
   const seen = (await knownPlaces(context.runtime, block, here))[0] ?? (elsewhere !== null && sameDimension(elsewhere.dimension, dimension) ? null : elsewhere);

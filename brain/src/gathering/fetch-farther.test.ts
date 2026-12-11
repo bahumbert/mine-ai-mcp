@@ -4,10 +4,10 @@ import test from "node:test";
 import { botDataQueryResultSchema } from "#src/actions/query-bot-data/contract.ts";
 import { McpBotRuntime, type SeenBlock } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
-import { COLLECT_REFUSAL_SHAPES, collectRefusal, contextFor, type CollectRefusalShape } from "../skills/skill-fixtures.test.ts";
-import { collectAll, isSourceMiss, knownPlaces, noneUsableNear, notNear } from "./fetch-farther.ts";
-import type { GatherContext, GatherResult } from "./gather-materials.ts";
-import { newKnowledge } from "./how-to-get.ts";
+import { COLLECT_REFUSAL_SHAPES, collectRefusal, contextFor, describeCall, HOUSE_RECIPES, type CollectRefusalShape } from "../skills/skill-fixtures.test.ts";
+import { collectAll, isSourceMiss, knownPlaces, markToolOutOfReach, noneUsableNear, notNear } from "./fetch-farther.ts";
+import type { FailedGather as Failed, GatherContext, GatherResult } from "./gather-materials.ts";
+import { newKnowledge, type Knowledge } from "./how-to-get.ts";
 import { HostileInterruptions } from "./hostile-interruptions.ts";
 
 const MISS = "[NO_TARGET_IN_RANGE] none near";
@@ -63,8 +63,10 @@ const stepOf = (detail: string, toolRefused = false): Extract<GatherResult, { st
 
 test("a refusal for want of a tool is read from the receipt flag, never from the words (R5b)", () => {
   const WORDS = "walled in by stone, which no carried tool can harvest (needs a pickaxe)";
-  // [code, flag, text, noneUsableNear, isSourceMiss]
-  const table: readonly (readonly [string, boolean, string, boolean, boolean])[] = [
+  // [code, flag, text, noneUsableNear, isSourceMiss, the tool out of reach]
+  const table: readonly (readonly [string, boolean, string, boolean, boolean, true?])[] = [
+    ["NO_REACHABLE_MATCHING_TARGETS", true, "every block is walled in", true, false, true],
+    ["OTHER_CODE", true, "walled in", false, false, true],
     ["NO_REACHABLE_MATCHING_TARGETS", true, "every block is walled in", false, false],
     ["NO_REACHABLE_MATCHING_TARGETS", false, WORDS, true, true],
     ["NO_TARGET_IN_RANGE", false, "none near", true, true],
@@ -75,8 +77,8 @@ test("a refusal for want of a tool is read from the receipt flag, never from the
     ["TARGETS_UNDER_WATER", true, "never mines under water", false, false],
     ["TOOL_TIER_LOST", false, "tool broke", false, false],
   ];
-  for (const [code, flag, text, near, miss] of table) {
-    const step = stepOf(`[${code}] ${text}`, flag);
+  for (const [code, flag, text, near, miss, outOfReach] of table) {
+    const step: Failed = { ...stepOf(`[${code}] ${text}`, flag), ...(outOfReach && { toolOutOfReach: outOfReach }) };
     assert.equal(noneUsableNear(step), near, `noneUsableNear ${code} flag=${flag} ${text}`);
     assert.equal(isSourceMiss(step), miss, `isSourceMiss ${code} flag=${flag} ${text}`);
   }
@@ -88,10 +90,226 @@ test("a failed step with no code in its text is no near miss and no source miss"
   assert.equal(isSourceMiss(step), false);
 });
 
-test("notNear passes every collect failure that is not a near miss on unchanged, a tool refusal included", async () => {
-  const refusal = collectRefusal("all sealed, tool").error;
-  for (const detail of [refusal, "[NO_REACHABLE_MATCHING_TARGETS] walled in", "[TARGETS_UNDER_WATER] never mines under water", "[OTHER] failed", "collect_block failed"]) {
-    assert.equal(await notNear(gathering(new FakeRuntime()), "oak_log", detail), detail);
+test("notNear passes on unchanged every failure that is not a near miss, and with the tool out of reach one with no code or a code the gathering acts on", async () => {
+  const plain = [collectRefusal("all sealed, tool").error, "[NO_REACHABLE_MATCHING_TARGETS] walled in", "[TARGETS_UNDER_WATER] never mines under water", "[OTHER] failed", "collect_block failed"];
+  const kept = ["no oak_log within 64 blocks that you may take, explore for it", "[HOSTILE_CONTACT] fight response for zombie#1 at 1,64,1 (3.0 blocks)", "[TOOL_TIER_LOST] wooden_axe was lost", "[NAVIGATION_SLOW] slow"];
+  for (const [outOfReach, details] of [[false, plain], [true, kept]] as const) {
+    for (const detail of details) assert.equal(await notNear(gathering(new FakeRuntime()), "oak_log", detail, outOfReach), detail);
+  }
+});
+
+test("notNear words a failure as a near miss when its tool is out of reach", async () => {
+  const refusal = collectRefusal("routing refusal", "oak_log").error;
+  assert.equal(await notNear(gathering(new FakeRuntime()), "oak_log", refusal, true),
+    `no oak_log within 64 blocks, and you know of none farther away: explore for it (toward land you have not seen), use another material, or say so (${refusal})`);
+});
+
+const CHEAPEST_TOOLS = ["wooden_pickaxe", "stone_pickaxe"];
+const CIRCULAR = collectRefusal("routing refusal", "oak_log");
+
+/** Every wooden thing, the pickaxe included, comes from oak logs, and the world loaded around holds none. */
+function oakOnlyRuntime(carried: FakeRuntime["snapshot"]["inventory"] = []): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  const { crafting_table, wooden_pickaxe, oak_planks, stick } = HOUSE_RECIPES;
+  runtime.recipes = { crafting_table, wooden_pickaxe, oak_planks, stick };
+  runtime.snapshot = { ...runtime.snapshot, inventory: carried };
+  return runtime;
+}
+
+/** The failed step `act` returns for a collect of oak logs refused for want of a pickaxe. */
+const refusedForPickaxe = (): Failed => ({ status: "failed", detail: CIRCULAR.error, toolRefused: true, sealTools: CHEAPEST_TOOLS });
+
+/** Records the items of each question put to the crafting planner. */
+function askedItems(runtime: FakeRuntime): string[][] {
+  const asked: string[][] = [];
+  const ordinary = runtime.craftingNeeds.bind(runtime);
+  // Every argument goes on, the avoided names included.
+  runtime.craftingNeeds = (...args) => {
+    asked.push(args[0].map(({ item, count }) => `${item}:${count}`));
+    return ordinary(...args);
+  };
+  return asked;
+}
+
+/**
+ * A planner that names the first preferred wood it was not told to avoid as what is lacking, as the real one does with
+ * no wood carried and equal seen counts (the seen count ranks above preference there).
+ */
+function lacksFirstPreferred(runtime: FakeRuntime): void {
+  Object.assign(runtime, { craftingNeeds: async (_items: unknown, prefer: readonly string[] = [], avoid: readonly string[] = []) => {
+    runtime.preferences.push(prefer);
+    return { status: "missing_materials", missing: [{ item: prefer.find((wood) => !avoid.includes(wood))!, count: 1 }] };
+  } });
+}
+
+/** One question to `markToolOutOfReach` and what it must answer; `flagged` unset: the row asserts the question alone. */
+interface ReachRow {
+  readonly row: string;
+  readonly flagged?: boolean;
+  readonly carried?: FakeRuntime["snapshot"]["inventory"];
+  readonly arrange?: (runtime: FakeRuntime, knowledge: Knowledge) => void;
+  readonly step?: Partial<Failed>;
+  /** The collect's block and drop; oak logs for themselves unless set. */
+  readonly source?: readonly [string, string | null];
+  readonly asked?: readonly (readonly string[])[];
+  readonly prefer?: readonly string[];
+}
+
+/** The gathering's note that `block` is walled in by what takes a pickaxe. */
+const sealByPickaxe = (knowledge: Knowledge, block: string): void => {
+  knowledge.sealedBy.set(block, { toolClass: "pickaxe", tools: CHEAPEST_TOOLS, retried: false });
+};
+
+/** Birch is the nearest loaded wood, then oak. */
+const birchThenOak = (runtime: FakeRuntime, knowledge: Knowledge): void => {
+  knowledge.woods = ["birch_log", "oak_log"];
+  lacksFirstPreferred(runtime);
+};
+const TABLE_AND_PICKAXE = ["crafting_table:1", "wooden_pickaxe:1"];
+
+const REACH_ROWS: readonly ReachRow[] = [
+  { row: "1: nothing carried", flagged: true, asked: [TABLE_AND_PICKAXE], prefer: ["oak_log"] },
+  { row: "2: planks for the pickaxe, no table", carried: [{ name: "oak_planks", count: 5 }], asked: [TABLE_AND_PICKAXE] },
+  { row: "3: planks and a table carried", carried: [{ name: "oak_planks", count: 5 }, { name: "crafting_table", count: 1 }], asked: [["wooden_pickaxe:1"]] },
+  { row: "4: open birch near", flagged: false, arrange: birchThenOak, prefer: ["birch_log", "oak_log"] },
+  { row: "5: the birch near sealed too", flagged: true, prefer: ["birch_log", "oak_log"], arrange: (runtime, knowledge) => {
+    birchThenOak(runtime, knowledge);
+    sealByPickaxe(knowledge, "birch_log");
+  } },
+  { row: "5b: the birch near exhausted earlier", flagged: true, prefer: ["birch_log", "oak_log"], arrange: (runtime, knowledge) => {
+    birchThenOak(runtime, knowledge);
+    knowledge.avoid.add("birch_log");
+  } },
+  { row: "5c: a drop collect lacking its drop", flagged: true, source: ["stone", "oak_log"] },
+  { row: "5d: the pickaxe broke and stock makes another", flagged: false, carried: [{ name: "cobblestone", count: 3 }, { name: "crafting_table", count: 1 }], arrange: (runtime, knowledge) => {
+    // Cobblestone only: the fake planner counts no carried sticks.
+    runtime.recipes = { ...runtime.recipes, stone_pickaxe: { makes: 1, needs: [{ item: "cobblestone", count: 3 }] } };
+    sealByPickaxe(knowledge, "oak_log");
+    knowledge.lost.add("pickaxe");
+  } },
+  { row: "5e: the pickaxe broke and stock makes none", flagged: true, arrange: (_runtime, knowledge) => {
+    sealByPickaxe(knowledge, "oak_log");
+    knowledge.lost.add("pickaxe");
+  } },
+  { row: "6: a tool with no recipe", flagged: false, step: { sealTools: ["iron_pickaxe"] } },
+  { row: "7: the planner fails on the tool", flagged: false, arrange: (runtime) => { runtime.unplannable = ["wooden_pickaxe"]; } },
+  { row: "8: the planner read throws", flagged: false, arrange: (runtime) => { runtime.craftingNeeds = async () => { throw new Error("planner down"); }; } },
+  { row: "9: no tool refusal", flagged: false, step: { toolRefused: undefined }, asked: [] },
+  { row: "10: another code", flagged: false, step: { detail: "[OTHER_CODE] walled in" } },
+];
+
+for (const { row, flagged, carried = [], arrange, step: change, source = ["oak_log", null], asked, prefer } of REACH_ROWS) {
+  test(`markToolOutOfReach flags a tool refusal only when the next round could not make the tool without the refused block (row ${row})`, async () => {
+    const runtime = oakOnlyRuntime(carried);
+    const knowledge = newKnowledge();
+    arrange?.(runtime, knowledge);
+    const questions = askedItems(runtime);
+    const step = { ...refusedForPickaxe(), ...change } as Failed;
+    const marked = await markToolOutOfReach(runtime, knowledge, source[0]!, source[1] ?? null, step);
+    if (flagged === true) assert.deepEqual(marked, { ...step, toolOutOfReach: true });
+    if (flagged === false) assert.equal(marked, step);
+    if (asked !== undefined) assert.deepEqual(questions, asked);
+    if (prefer !== undefined) assert.deepEqual(runtime.preferences, [prefer]);
+  });
+}
+
+/** The circular fixture with oak logs seen `count` places away, nearest first, and the first collect refused. */
+function circularRuntime(count: number): FakeRuntime {
+  const runtime = oakOnlyRuntime();
+  runtime.alsoSeen = { oak_log: Array.from({ length: count }, (_, index) => place(300 + index * 160)) };
+  runtime.failNext.collect_block = CIRCULAR;
+  return runtime;
+}
+
+/** Refuses every collect, not only the next one. */
+function refuseEveryCollect(runtime: FakeRuntime): void {
+  runtime.failNext.collect_block = { ...CIRCULAR, effect: () => refuseEveryCollect(runtime) };
+}
+
+/** The places walked to, by x. */
+const walkedTo = (runtime: FakeRuntime): unknown[] => runtime.submitted.filter(({ tool }) => tool === "navigate").map(({ input }) => input.x);
+
+test("a circular tool refusal walks to the known place and collects there", async () => {
+  const runtime = circularRuntime(1);
+  const result = await fetch(runtime);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect oak_log", "navigate", "collect oak_log"]);
+  assert.deepEqual(walkedTo(runtime), [300]);
+});
+
+test("every known place refused circularly: the walk stops at FAR_TRIES and the words offer the next place", async () => {
+  const runtime = circularRuntime(6);
+  refuseEveryCollect(runtime);
+  const knowledge = newKnowledge();
+  // Wear is the gathering's knowledge, as `gatherMaterials` sets it: a far collect learns the seal through it.
+  const result = await collectAll({ ...gathering(runtime), wear: knowledge }, [["oak_log", 1]], "a recipe", knowledge);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  if (result.status !== "failed") return;
+  assert.deepEqual(walkedTo(runtime), [300, 460, 620, 780, 940]);
+  assert.match(result.detail, /^no oak_log within 64 blocks; you saw some /u);
+  assert.match(result.detail, /go_to 1100 8 /u);
+  assert.equal(result.detail.split(CIRCULAR.error).length, 2, "the refusal is said once");
+  assert.equal(result.sourceExhausted, undefined);
+  assert.equal(result.sealedBlock, "oak_log");
+});
+
+test("a circular walk that ends on a failed navigation is worded with the places", async () => {
+  const runtime = circularRuntime(1);
+  runtime.failNext.navigate = { error: "[NO_PATH] no path" };
+  const result = await fetch(runtime);
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  if (result.status !== "failed") return;
+  assert.match(result.detail, /^no oak_log within 64 blocks.*\(\[NO_PATH\] no path\)$/u);
+});
+
+test("a far collect that fails for another reason after a circular refusal is passed on as it is", async () => {
+  const runtime = circularRuntime(2);
+  const full = "[INVENTORY_FULL] All 36 inventory slots are occupied";
+  runtime.failNext.collect_block = { ...CIRCULAR, effect: () => { runtime.failNext.collect_block = { error: full }; } };
+  const result = await fetch(runtime);
+  assert.equal(result.status === "failed" ? result.detail : undefined, full);
+});
+
+test("a plain far miss after a circular refusal is still worded", async () => {
+  const runtime = circularRuntime(1);
+  runtime.failNext.collect_block = { ...CIRCULAR, effect: () => { runtime.failNext.collect_block = { error: "[TARGETS_UNDER_WATER] never mines under water" }; } };
+  const result = await fetch(runtime);
+  assert.match(result.status === "failed" ? result.detail : "", /^no oak_log within 64 blocks.*\(\[TARGETS_UNDER_WATER\] never mines under water\)$/u);
+});
+
+test("a flagged walk's words forget no place she never searched", async () => {
+  const runtime = circularRuntime(6);
+  const home = runtime.snapshot.position;
+  // The runtime's record answers nearest first (bot-data-sql's distance order).
+  const ordinary = runtime.seenPlaces.bind(runtime);
+  runtime.seenPlaces = async (block, from, beyond, limit) => [...await ordinary(block, from, beyond, limit)]
+    .sort((a, b) => Math.hypot(a.x - from.x, a.z - from.z) - Math.hypot(b.x - from.x, b.z - from.z));
+  // Every walk fails on the way, ending beside the sixth place, which is never tried.
+  const stopShort = (): void => {
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 1090, y: 64, z: 8 } };
+    runtime.failNext.navigate = { error: "[NO_PATH] no path", effect: stopShort };
+  };
+  runtime.failNext.navigate = { error: "[NO_PATH] no path", effect: stopShort };
+  await fetch(runtime);
+  assert.deepEqual((await knownPlaces(runtime, "oak_log", home)).map(({ x }) => x), [1100]);
+});
+
+test("an abort during the circular check stops the gathering, no walk", async () => {
+  // [known places, which of the tool questions aborts (the second is the far collect's), walks]
+  for (const [places, abortAt, walks] of [[1, 1, 0], [0, 1, 0], [2, 2, 1]] as const) {
+    const runtime = circularRuntime(places);
+    refuseEveryCollect(runtime);
+    const controller = new AbortController();
+    const ordinary = runtime.craftingNeeds.bind(runtime);
+    let questions = 0;
+    runtime.craftingNeeds = (items, prefer) => {
+      if (items.slice(0, 2).some(({ item }) => item === "wooden_pickaxe") && ++questions === abortAt) controller.abort();
+      return ordinary(items, prefer);
+    };
+    const result = await fetch(runtime, "oak_log", controller.signal);
+    assert.deepEqual(result, { status: "stopped" }, `${places} places, abort at question ${abortAt}`);
+    assert.equal(walkedTo(runtime).length, walks, `${places} places, abort at question ${abortAt}`);
   }
 });
 

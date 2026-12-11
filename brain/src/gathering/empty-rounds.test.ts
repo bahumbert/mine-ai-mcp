@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
-import { errorCode, type ItemCount } from "../runtime-client.ts";
+import type { ItemCount } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { collectRefusal, contextFor, describeCall, HOUSE_RECIPES, type CollectRefusalShape } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -16,6 +16,8 @@ const LOG = [{ item: "oak_log", count: 1 }];
 const STICKS = { item: "stick", count: 4 };
 const STALL = /then no round could act|cannot go on gathering/u;
 const HOSTILE = "[HOSTILE_CONTACT] fight response for zombie#1 at 1,64,1 (3.0 blocks)";
+/** How a fetch opens when no oak log is near and no farther place is known. */
+const NO_PLACE_KNOWN = "no oak_log within 64 blocks that you may take, and you know of none farther away outside protected areas: explore for it";
 type Failed = Extract<GatherResult, { readonly status: "failed" }>;
 
 /** A gathering context with its own interruption history and a still clock. */
@@ -65,7 +67,7 @@ const SEALED_CASES: readonly { readonly shape: CollectRefusalShape; readonly hos
 ];
 
 for (const { shape, hostileFirst } of SEALED_CASES) {
-  test(`a sealed source with no tool material ends after one empty round (${shape}${hostileFirst ? ", after a hostile contact" : ""})`, async () => {
+  test(`a sealed source with no tool material ends at the explore words after one collect (${shape}${hostileFirst ? ", after a hostile contact" : ""})`, async () => {
     const runtime = sealedWoodRuntime();
     const refusal = collectRefusal(shape, "oak_log");
     const seal = (): void => { runtime.failNext.collect_block = refusal; };
@@ -77,19 +79,18 @@ for (const { shape, hostileFirst } of SEALED_CASES) {
     assert.deepEqual(runtime.submitted.map(describeCall), Array(hostileFirst ? 2 : 1).fill("collect oak_log"));
     // With nothing listed before it, the refusal opens the whole text, so its code is read.
     const said = hostileFirst ? ownPart(result.detail) : result.detail;
-    assert.equal(errorCode(said), "NO_REACHABLE_MATCHING_TARGETS", result.detail);
-    assert.match(said, /then no round could act: crafting_table needs /u);
+    assert.ok(said.startsWith(NO_PLACE_KNOWN), result.detail);
     assert.equal(result.detail.split(refusal.error).length, 2, "the refusal is said once");
-    assert.equal(result.sealedBlock, "oak_log");
-    assert.equal(result.toolRefused, true);
+    // A hostile contact heads no later failure, and its step is never judged for the tool.
+    assert.equal(said.includes("HOSTILE_CONTACT"), false, result.detail);
 
     const knowledge = newKnowledge();
     const { tools } = refusal.result.sealed as { tools: string[] };
     knowledge.sealedBy.set("oak_log", { toolClass: "pickaxe", tools, retried: false });
     planner.calls = 0;
     await planRound(runtime, LOG, [], knowledge);
-    // Two plans (the refused round, the empty one), the table's load and the reason, never 23 empty rounds; the
-    // hostile contact adds one plan.
+    // The refused round's plan and the tool question after its collect, never 23 empty rounds; the hostile contact adds
+    // one plan.
     assert.ok(spentCalls <= (hostileFirst ? 4 : 3) * planner.calls, `${spentCalls} planner calls, one plan takes ${planner.calls}`);
   });
 }
@@ -104,19 +105,49 @@ test("next action after a stall: a fresh get_items collects the item", async () 
   assert.equal(runtime.submitted.map(describeCall).at(-1), "collect oak_log");
 });
 
-for (const { placed, calls } of [
-  { placed: false, calls: ["collect oak_log"] },
-  { placed: true, calls: ["collect oak_log", "navigate"] },
-]) {
-  test(`no tool material with a ${placed ? "placed table near: one walk, then" : "carried table:"} the gathering ends`, async () => {
-    const runtime = sealedWoodRuntime(placed ? [] : [{ name: "crafting_table", count: 1 }]);
-    if (placed) runtime.world.set("3,64,0", "crafting_table");
-    runtime.failNext.collect_block = collectRefusal("routing refusal", "oak_log");
-    const result = asFailed(await gather(runtime, LOG));
-    assert.deepEqual(runtime.submitted.map(describeCall), calls);
-    assert.match(result.detail, /then no round could act: wooden_pickaxe needs /u);
-  });
+test("a circular tool refusal with a placed table ends at the explore words, no walk to the table", async () => {
+  const runtime = sealedWoodRuntime();
+  runtime.world.set("3,64,0", "crafting_table");
+  runtime.failNext.collect_block = collectRefusal("routing refusal", "oak_log");
+  const result = asFailed(await gather(runtime, LOG));
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect oak_log"]);
+  assert.ok(result.detail.startsWith(NO_PLACE_KNOWN), result.detail);
+});
+
+/** Trial 1 (live 2026-12-11): oak logs seen `count` places away, nearest first. */
+function seenFarther(count: number): FakeRuntime {
+  const runtime = sealedWoodRuntime();
+  runtime.alsoSeen = { oak_log: Array.from({ length: count }, (_, index) => ({ dimension: "overworld", x: 300 + index * 160, z: 8 })) };
+  return runtime;
 }
+
+test("the refused oak nearest and birch loaded farther: the question the next round asks, so no bare stall", async () => {
+  const runtime = sealedWoodRuntime();
+  runtime.world.set("2,64,0", "oak_log");
+  runtime.world.set("9,64,0", "birch_log");
+  // With no wood carried and equal seen counts the real planner names the first preferred wood.
+  Object.assign(runtime, { craftingNeeds: async (_items: unknown, prefer: readonly string[] = []) => ({ status: "missing_materials", missing: [{ item: prefer[0] ?? "oak_log", count: 1 }] }) });
+  runtime.failNext.collect_block = collectRefusal("routing refusal", "oak_log");
+  const result = asFailed(await gather(runtime, LOG));
+  assert.ok(result.detail.startsWith(NO_PLACE_KNOWN), result.detail);
+});
+
+test("trial 1 replay: six known places refused: the D4 words, then the stall", async () => {
+  const runtime = seenFarther(6);
+  const refusal = collectRefusal("routing refusal", "oak_log");
+  const refuse = (): void => { runtime.failNext.collect_block = { ...refusal, effect: refuse }; };
+  refuse();
+  const result = asFailed(await gather(runtime, LOG));
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect oak_log", ...Array(5).fill(["navigate", "collect oak_log"]).flat()]);
+  const said = ownPart(result.detail);
+  assert.match(said, /^no oak_log within 64 blocks; you saw some /u);
+  assert.match(said, /go_to 1100 8 .*; then no round could act: crafting_table needs /u);
+  assert.equal(result.detail.split(refusal.error).length, 2, "the refusal is said once");
+  // The next action from where the walks ended: the places refused are not walked again, and the fetch ends.
+  delete runtime.failNext.collect_block;
+  const next = await runStep({ skill: "get_items", items: LOG }, contextFor(runtime));
+  assert.equal(next.status, "done", JSON.stringify(next));
+});
 
 /** Stock-only planks and a table standing near: the sticks of the bill are one walk and one craft away. */
 function stickRuntime(): FakeRuntime {
@@ -155,8 +186,8 @@ test("race: a craft ready in planning but not at the station ends at once (no li
 
 /** One gathering into the N2 stall, aborted during its `abortAt`th planner read; how many reads it made. */
 async function stallReading(abortAt: number): Promise<{ readonly result: GatherResult; readonly reads: number }> {
-  const runtime = sealedWoodRuntime([{ name: "crafting_table", count: 1 }]);
-  runtime.failNext.collect_block = collectRefusal("routing refusal", "oak_log");
+  const runtime = stickRuntime();
+  refuseCraftAtStation(runtime);
   const controller = new AbortController();
   const ordinary = runtime.craftingNeeds.bind(runtime);
   let reads = 0;
@@ -165,14 +196,14 @@ async function stallReading(abortAt: number): Promise<{ readonly result: GatherR
     if (reads === abortAt) controller.abort();
     return ordinary(items, prefer);
   };
-  const result = await gatherMaterials({ ...gathering(runtime), signal: controller.signal }, LOG, "supplies", runtime.snapshot.position);
+  const result = await gatherMaterials({ ...gathering(runtime), signal: controller.signal }, [STICKS], "supplies", runtime.snapshot.position);
   return { result, reads };
 }
 
 test("an abort while the reason is read stops the gathering instead of failing it", async () => {
   // The reason is the stall's last planner read.
   const whole = await stallReading(0);
-  assert.match(asFailed(whole.result).detail, /then no round could act/u);
+  assert.match(asFailed(whole.result).detail, STALL);
   assert.deepEqual((await stallReading(whole.reads)).result, { status: "stopped" });
 });
 

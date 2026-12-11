@@ -180,7 +180,7 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
 }
 
 /** Whether crafting needs a new table instead of one carried or placed nearby. */
-async function needsTable(runtime: BotRuntime, inventory: Stacks): Promise<boolean> {
+export async function needsTable(runtime: BotRuntime, inventory: Stacks): Promise<boolean> {
   return carried(inventory, TABLE.item) === 0
     && (await placedStation(runtime, TABLE.item, STATION_RANGE_NONE_CARRIED)) === undefined;
 }
