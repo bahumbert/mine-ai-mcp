@@ -5,7 +5,7 @@ import type { ActOutcome } from "../body.ts";
 import type { BlockKind, BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { digIn, digShelterFlow, endAfterDig, reachASpot, searchShelter, waitForDay, WHY, type DayWait, type ShelterSpent } from "./dig-in.ts";
-import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, stopped, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
+import { cellOf, finishShelter, isBusy, resumeShelter, retryBusy, roofAfterReturn, roofFromFloor, stopped, withResumes, type ShelterAct, type ShelterContext, type ShelterProgress } from "./resume.ts";
 import { DEPTH, describeNoSpot, isInHole, pocketCells, type ShelterSpot } from "./spot.ts";
 
 /** What a `sleep` call told: whether it reached the morning, and what the model is told. */
@@ -27,6 +27,8 @@ interface BedProgress extends ShelterProgress {
   bedGone: boolean;
   /** Set once the pocket's digs are over: a later pass never digs there again, where the bed may stand. */
   pocketDug: boolean;
+  /** The bed window came with the roof not placed, so no `sleep` was sent; false again once a roof is on. */
+  openPocket: boolean;
   waitedMs: number;
   /** Whether a cooperative end is asked: the night may still be on, so no further `sleep` call. */
   readonly finishAsked: () => boolean;
@@ -144,18 +146,43 @@ async function lookForBed(context: ShelterContext, state: BedProgress): Promise<
 
 const bedClause = ({ at, seen }: LeftBed) => (seen ? `the bed stays at ${cellOf(at)}` : `a bed may stand at ${cellOf(at)}`);
 
+/** Tells the hole as its roof step left it; a roof that is on closes the pocket. */
+function noteHole(context: ShelterContext, state: BedProgress): void {
+  const { x, y, z } = state.spot;
+  const roofed = state.roof?.placed === true;
+  if (roofed) state.openPocket = false;
+  context.onHole?.({ x, y, z, depth: state.depth, roofed });
+}
+
+/** Tries a missing roof again from the shaft floor, and tells the hole anew only when that put it on. */
+async function roofAgain(context: ShelterContext, act: ShelterAct, state: BedProgress): Promise<void> {
+  const wasPlaced = state.roof?.placed === true;
+  state.roof = await roofFromFloor(context, act, state);
+  if (!wasPlaced && state.roof.placed) noteHole(context, state);
+}
+
 /**
- * Steps onto the shaft floor (a bot in a pocket cell blocks every bed footprint) and sleeps once. An interruption when
- * the step failed or the call was cut; null when the shelter ended before a sleep (the day, a cooperative exit, a body
- * busy until then).
+ * Steps onto the shaft floor (a bot in a pocket cell blocks every bed footprint) and sleeps once, in a roofed hole only:
+ * `open` when the roof is still not placed, and no call is sent. An interruption when the step failed or the call was
+ * cut; null when the shelter ended before a sleep (the day, a cooperative exit, a body busy until then).
  */
-async function sleepFromFloor(context: ShelterContext, act: ShelterAct, state: BedProgress): Promise<BedNight | Interruption | null> {
+async function sleepFromFloor(context: ShelterContext, act: ShelterAct, state: BedProgress): Promise<BedNight | Interruption | "open" | null> {
   const floor = { x: state.spot.x, y: state.spot.y - DEPTH, z: state.spot.z };
   if (cellOf((await context.runtime.status()).position) !== cellOf(floor)) {
     const moved = await act("navigate", { ...floor, range: 0 });
     if (await context.dayCame()) return null;
     if (moved.status !== "succeeded") return { cause: moved.error ?? moved.status, what: "could not step to the shaft floor" };
   }
+  await roofAgain(context, act, state);
+  // A stop, the day or a cooperative end is never told as an open pocket.
+  if (context.signal.aborted || await context.dayCame()) return null;
+  if (state.roof?.placed !== true) {
+    state.openPocket = true;
+    return "open";
+  }
+  // A busy body at the roof try is waited out, and the reflex may have moved her off the floor read above.
+  const { position } = await context.runtime.status();
+  if (cellOf(position) !== cellOf(floor)) return { cause: `left the shaft floor, now at ${cellOf(position)}`, what: "could not sleep in my bed" };
   const outcome = await act("sleep", {});
   // `retryBusy` gives a busy refusal back only once the shelter is over.
   if (isBusy(outcome)) return null;
@@ -172,7 +199,10 @@ async function sleepFromFloor(context: ShelterContext, act: ShelterAct, state: B
 function bedWords(state: BedProgress): string {
   const floor = `${state.spot.x} ${state.spot.y - state.depth} ${state.spot.z}`;
   if (state.night?.morning === true) return `slept in my bed in a shelter at ${floor}: ${state.night.words}`;
-  const unanswered = state.cut === null ? "not used, the shelter ended before I slept" : `sleep interrupted (${state.cut})`;
+  const unsent = state.openPocket
+    ? "not used: no sleep call, a carried bed is placed only in a closed pocket and this hole is open"
+    : "not used, the shelter ended before I slept";
+  const unanswered = state.cut === null ? unsent : `sleep interrupted (${state.cut})`;
   return `sheltered at ${floor}; the bed: ${state.night?.words ?? unanswered}`;
 }
 
@@ -202,7 +232,7 @@ async function waitEnded(context: ShelterContext, rawAct: ShelterAct, state: Bed
 }
 
 /** The night's sleep, its time counted as time sheltered; what {@link sleepFromFloor} answered. */
-async function sleepOnce(context: ShelterContext, act: ShelterAct, state: BedProgress): Promise<BedNight | Interruption | null> {
+async function sleepOnce(context: ShelterContext, act: ShelterAct, state: BedProgress): ReturnType<typeof sleepFromFloor> {
   const now = context.now ?? (() => performance.now());
   const started = now();
   const slept = await sleepFromFloor(context, act, state);
@@ -218,8 +248,11 @@ async function stayTheNight(context: ShelterContext, { act, rawAct }: BedActs, s
     if (wait.outcome !== "until") return waitEnded(context, rawAct, state, wait);
     const slept = await sleepOnce(context, act, state);
     if (context.signal.aborted) return stopped;
-    if (slept !== null && "cause" in slept) return slept;
-    if (slept === null || slept.morning) return finishBed(context, rawAct, state);
+    // An open pocket waits out the night as after an answer; `night` stays null, so a later round may still sleep.
+    if (slept !== "open") {
+      if (slept !== null && "cause" in slept) return slept;
+      if (slept === null || slept.morning) return finishBed(context, rawAct, state);
+    }
   }
   const wait = await waitForDay(context, state.spot);
   state.waitedMs += wait.waitedMs;
@@ -237,11 +270,13 @@ async function shelterRound(context: ShelterContext, acts: BedActs, state: BedPr
   if (dug.failure !== undefined) return { cause: dug.failure.error ?? dug.failure.status, what: `could not dig the hole at ${state.spot.x} ${state.spot.y - state.depth - 1} ${state.spot.z}` };
   state.roof = await roofAfterReturn(context, rawAct, state);
   if (context.signal.aborted) return stopped;
-  context.onHole?.({ x: state.spot.x, y: state.spot.y, z: state.spot.z, depth: state.depth, roofed: state.roof.placed });
+  noteHole(context, state);
   const stuck = state.pocketDug ? null : await digPocket(context, act, state.spot);
   if (context.signal.aborted) return stopped;
   if (stuck === null) {
     state.pocketDug = true;
+    await roofAgain(context, rawAct, state);
+    if (context.signal.aborted) return stopped;
     return stayTheNight(context, acts, state);
   }
   if (isBusy(stuck.outcome) && await context.dayCame()) return finishBed(context, rawAct, state);
@@ -272,7 +307,7 @@ async function runBedShelter(context: ShelterContext, acts: BedActs, shouldFinis
   if ("status" in spot) return spot;
   const state: BedProgress = {
     spot, depth: 0, landed: true, roof: null, causes: [], night: null, cut: null, sleepSent: false, bed: null, bedGone: false,
-    pocketDug: false, waitedMs: 0, finishAsked: () => shouldFinish?.() === true,
+    pocketDug: false, openPocket: false, waitedMs: 0, finishAsked: () => shouldFinish?.() === true,
   };
   for (;;) {
     const round = await shelterRound(context, acts, state);
@@ -290,15 +325,15 @@ async function runBedShelter(context: ShelterContext, acts: BedActs, shouldFinis
       const next = await findBedShelter(context, acts.act, state, shouldFinish);
       if ("status" in next) return next;
       state.spot = next; state.depth = 0; state.landed = true; state.roof = null; state.pocketDug = false;
-      state.sleepSent = false; state.bed = null; state.bedGone = false;
+      state.sleepSent = false; state.bed = null; state.bedGone = false; state.openPocket = false;
     }
   }
 }
 
 /**
- * Digs a hole with a bed pocket, roofs it, sleeps there once the bed window opens and climbs out by day, calling
- * `sleep` once more by day when the bed still stands; where no pocket fits, the plain night shelter. A cut sleep is
- * resumed. `shouldFinish` asks for a cooperative end: no further sleep call, she climbs out.
+ * Digs a hole with a bed pocket, roofs it, sleeps there once the bed window opens (no call while the roof is not placed)
+ * and climbs out by day, calling `sleep` once more by day when the bed still stands; where no pocket fits, the plain
+ * night shelter. A cut sleep is resumed. `shouldFinish` asks for a cooperative end: no further sleep call, she climbs out.
  * `context.dayCame` is the end of the shelter's night (the evening is still night).
  */
 export async function bedShelterFlow(context: ShelterContext, shouldFinish?: () => boolean): Promise<SkillResult> {

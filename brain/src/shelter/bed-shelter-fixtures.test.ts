@@ -32,9 +32,13 @@ export function sleepEvidence(overrides: Partial<SleepEvidence>): SleepEvidence 
  * fails (`raw-action.ts`: the block did not change), a placed block appears beside its support, a `navigate` puts it on
  * its target (a range-1 climb one cell under it, on its scaffold: facts `houses-night-shelter-end-state.md` "Mine
  * Labs"), and the day comes with the answer of a `sleep` that reaches the morning.
+ * `lateFallAt`: a dig at that y does not move the bot, as a client that shows the fall late; assumed, not measured
+ * (unverified: run 54 shows only the 3 s unseen fall and a `navigate` that succeeded later).
+ * `placeFails`: the first N `place` calls are refused as run 54's were and change nothing.
  */
-export function rig(options: { readonly timeOfDay?: number } = {}) {
+export function rig(options: { readonly timeOfDay?: number; readonly lateFallAt?: number; readonly placeFails?: number } = {}) {
   const runtime = new FakeRuntime();
+  const faults = { placeFails: options.placeFails ?? 0 };
   const night = { over: false };
   const controller = new AbortController();
   const moveTo = (x: number, y: number, z: number) => { runtime.snapshot = { ...runtime.snapshot, position: { x, y, z } }; };
@@ -46,7 +50,7 @@ export function rig(options: { readonly timeOfDay?: number } = {}) {
     const here = runtime.snapshot.position;
     if (input.operation === "dig") {
       runtime.world.set(`${x},${y},${z}`, "air");
-      if (x === Math.floor(here.x) && z === Math.floor(here.z) && y < here.y) moveTo(x + 0.5, y, z + 0.5);
+      if (x === Math.floor(here.x) && z === Math.floor(here.z) && y < here.y && y !== options.lateFallAt) moveTo(x + 0.5, y, z + 0.5);
     }
     // The roof goes on the support's west face (the support is the hole's east neighbour).
     if (input.operation === "place") runtime.world.set(`${x - 1},${y},${z}`, String(input.block_name));
@@ -63,6 +67,11 @@ export function rig(options: { readonly timeOfDay?: number } = {}) {
   const asked: string[] = [];
   body.act = async (tool, input, reason, actOptions) => {
     asked.push(tool);
+    if (tool === "raw_action" && input.operation === "place" && faults.placeFails > 0) {
+      faults.placeFails -= 1;
+      const cell = `(${Number(input.x) - 1}, ${String(input.y)}, ${String(input.z)})`;
+      runtime.failNext.raw_action = { error: `[RAW_ACTION_FAILED] Server processed placement, but block at ${cell} is still air` };
+    }
     const isAir = tool === "raw_action" && input.operation === "dig" && runtime.world.get(`${String(input.x)},${String(input.y)},${String(input.z)}`) === "air";
     return isAir ? NOT_OBSERVED : act(tool, input, reason, actOptions);
   };
@@ -103,7 +112,7 @@ export function rig(options: { readonly timeOfDay?: number } = {}) {
     let done = false;
     runtime.succeedEffects.raw_action = (input) => { effect(input); if (!done && matches(input)) { done = true; then(); } };
   };
-  return { runtime, context, controller, night, moveTo, setTime, answerSleep, answerDayUse, refuseSleep, placeBed, asked, calls, raw, digs, order, after };
+  return { runtime, context, controller, night, faults, moveTo, setTime, answerSleep, answerDayUse, refuseSleep, placeBed, asked, calls, raw, digs, order, after };
 }
 
 export type Rig = ReturnType<typeof rig>;

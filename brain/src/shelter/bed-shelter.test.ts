@@ -6,12 +6,14 @@ import { bedShelterFlow } from "./bed-shelter.ts";
 import {
   answerNoMorning,
   BEDTIME,
+  BUSY,
   detailOf,
   failure,
   FLOOR,
   intercept,
   isCell,
   POCKET,
+  type Rig,
   rig,
   run,
   slabFloors,
@@ -238,4 +240,175 @@ test("next action: after a done bed shelter, a second one from where the climb e
     assert.match(detailOf(result), /^slept in my bed in a shelter at /u);
     assert.equal(r.runtime.submitted.slice(first).filter((call) => call.tool === "sleep").length, 1);
   }
+});
+
+// A roof left open at the dig (run 54: a late fall, or a place answered "still air") is tried again from the floor.
+
+const OPEN_WORDS = "not used: no sleep call, a carried bed is placed only in a closed pocket and this hole is open";
+const PLACE_AT_DIG = ["dig", "dig", "dig", "place"];
+const POCKET_DIGS = ["dig", "dig", "dig", "dig"];
+/** The sleep, then the climb out through the roof. */
+const SLEEP_AND_CLIMB = ["sleep", "dig", "navigate"];
+
+/** One flow, with what `onHole` said of the roof each time. */
+async function runNotingRoof(r: Rig, alive?: () => void) {
+  const roofed: boolean[] = [];
+  const result = await run({ ...r.context, ...(alive && { alive }), onHole: (hole) => roofed.push(hole.roofed) });
+  return { result, roofed };
+}
+
+for (const [name, firstStepFails] of [
+  ["the fall of the third dig seen late and still late after the pocket: navigate to the floor, roofed, slept", false],
+  ["a step to the floor that fails after the pocket changes nothing: the step before the sleep roofs, no resume", true],
+] as const) {
+  test(name, async () => {
+    const r = rig({ lateFallAt: 61 }); r.answerSleep();
+    let walks = 0;
+    intercept(r, (tool) => (firstStepFails && tool === "navigate" && ++walks === 1 ? failure("[NO_PATH] no route") : null));
+    const { result, roofed } = await runNotingRoof(r);
+    assert.deepEqual(r.order(), ["dig", "dig", "dig", ...POCKET_DIGS, "navigate", "place", ...SLEEP_AND_CLIMB]);
+    assert.deepEqual(r.calls("navigate")[0], { ...FLOOR, range: 0 });
+    assert.deepEqual(roofed, [false, true]);
+    assert.equal(result.status, "done", detailOf(result));
+    assert.match(detailOf(result), /^slept in my bed in a shelter at 0 61 0.*resumes: 0$/u);
+  });
+}
+
+test("the fall of the third dig caught up during the pocket digs: roofed without a navigate, slept", async () => {
+  const r = rig({ lateFallAt: 61 }); r.answerSleep();
+  r.after((input) => isCell(input, POCKET[0]!), () => r.moveTo(0.5, 61, 0.5));
+  const { result, roofed } = await runNotingRoof(r);
+  assert.deepEqual(r.order(), ["dig", "dig", "dig", ...POCKET_DIGS, "place", ...SLEEP_AND_CLIMB]);
+  assert.deepEqual(roofed, [false, true]);
+  assert.equal(result.status, "done", detailOf(result));
+});
+
+for (const [name, placeFails, order] of [
+  ["a roof place answered still air: placed again after the pocket, slept", 1, [...PLACE_AT_DIG, ...POCKET_DIGS, "place"]],
+  ["the roof refused at the dig and after the pocket, placed at the window: slept", 2, [...PLACE_AT_DIG, ...POCKET_DIGS, "place", "place"]],
+] as const) {
+  test(name, async () => {
+    const r = rig({ placeFails }); r.answerSleep();
+    const { result, roofed } = await runNotingRoof(r);
+    assert.deepEqual(r.order(), [...order, ...SLEEP_AND_CLIMB]);
+    assert.deepEqual(roofed, [false, true]);
+    assert.equal(result.status, "done", detailOf(result));
+  });
+}
+
+/** A first night with a roof that is never placed: the day comes in the first wait after the third `place`. */
+async function openHoleNight() {
+  const r = rig({ placeFails: 9 }); r.answerSleep();
+  const { result } = await runNotingRoof(r, () => { if (r.raw("place").length === 3) r.night.over = true; });
+  return { r, result };
+}
+
+test("a roof that is never placed: no sleep call, waits for day, the words say why", async () => {
+  const { r, result } = await openHoleNight();
+  assert.deepEqual(r.calls("sleep"), []);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.ok(detailOf(result).includes(`the bed: ${OPEN_WORDS}`), detailOf(result));
+  assert.ok(detailOf(result).includes("in an open hole (the roof was not placed)"), detailOf(result));
+  assert.deepEqual(r.order(), [...PLACE_AT_DIG, ...POCKET_DIGS, "place", "place", "navigate"]);
+});
+
+test("next action: the night after one in an open hole, the carried bed is slept in", async () => {
+  const { r } = await openHoleNight();
+  const first = r.runtime.submitted.length;
+  r.night.over = false; r.faults.placeFails = 0; r.answerSleep();
+  const next = await run(r.context);
+  assert.equal(next.status, "done", detailOf(next));
+  const asked = r.runtime.submitted.slice(first);
+  assert.equal(asked.filter((call) => call.tool === "sleep").length, 1);
+  assert.ok(asked.some((call) => call.input.operation === "place"), "the roof is placed");
+});
+
+/** The roof open at the window, then in the first wait a push out of the hole, so that a later round roofs it. */
+function pushedFromOpenHole() {
+  const r = rig({ placeFails: 3 });
+  let pushed = false;
+  const push = () => { if (!pushed && r.raw("place").length === 3) { pushed = true; r.moveTo(0.5, 64, 3.5); } };
+  return { r, push };
+}
+
+test("the roof open at the window, pushed out and back: the round's roof is placed and she sleeps", async () => {
+  const { r, push } = pushedFromOpenHole(); r.answerSleep();
+  const { result, roofed } = await runNotingRoof(r, push);
+  assert.deepEqual(r.order(), [...PLACE_AT_DIG, ...POCKET_DIGS, "place", "place", "navigate", "place", ...SLEEP_AND_CLIMB]);
+  assert.deepEqual(r.calls("navigate")[0], { ...FLOOR, range: 0 });
+  assert.equal(roofed.at(-1), true);
+  assert.ok(detailOf(result).startsWith("slept in my bed in a shelter at 0 61 0"), detailOf(result));
+  assert.match(detailOf(result), /resumes: 1 \(left the hole at 0 64 3\)$/u);
+});
+
+for (const [name, dayWith, bed] of [
+  ["a refused sleep", (r: Rig) => r.refuseSleep("[BED_HOSTILES_NEARBY] a zombie", () => { r.night.over = true; }), "[BED_HOSTILES_NEARBY] a zombie"],
+  // The day right after the later round's roof: no answer, so the words rest on the open mark alone.
+  ["no sleep call", (r: Rig) => r.after((input) => input.operation === "place", () => { r.night.over = true; }), "not used, the shelter ended before I slept"],
+] as const) {
+  test(`the roof placed by a later round, then the day with ${name}: the words do not say open`, async () => {
+    const { r, push } = pushedFromOpenHole();
+    dayWith(r);
+    const { result } = await runNotingRoof(r, push);
+    assert.doesNotMatch(detailOf(result), /this hole is open/u);
+    assert.ok(detailOf(result).includes(`the bed: ${bed}; `), detailOf(result));
+    assert.match(detailOf(result), /in a hole roofed with/u);
+  });
+}
+
+test("a reflex takes the body at the window's roof try and moves her out: back to the floor, then the sleep", async () => {
+  const r = rig({ placeFails: 2 }); r.answerSleep();
+  let places = 0;
+  const sleptFrom: unknown[] = [];
+  intercept(r, (tool, input) => {
+    if (tool === "sleep") sleptFrom.push(r.runtime.snapshot.position);
+    if (input.operation !== "place" || ++places !== 3) return null;
+    r.moveTo(0.5, 64, 3.5); return BUSY;
+  });
+  const { result } = await runNotingRoof(r);
+  assert.deepEqual(sleptFrom, [{ x: 0.5, y: 61, z: 0.5 }]);
+  assert.match(detailOf(result), /^slept in my bed .*resumes: 1 \(left the shaft floor, now at 0 64 3\)$/u);
+});
+
+test("a stop during the roof try before the sleep answers stopped: nothing asked after it", async () => {
+  const r = rig({ placeFails: 2 }); r.answerSleep();
+  r.after((input) => input.operation === "place", () => r.controller.abort());
+  const { result } = await runNotingRoof(r);
+  assert.equal(result.status, "stopped", detailOf(result));
+  assert.deepEqual(r.order(), [...PLACE_AT_DIG, ...POCKET_DIGS, "place", "place"]);
+  assert.equal(r.asked.length, r.order().length);
+});
+
+test("the day comes during the pocket digs with the roof open: no further roof try, no sleep call", async () => {
+  const r = rig({ placeFails: 1 }); r.answerSleep();
+  r.after((input) => isCell(input, POCKET[3]!), () => { r.night.over = true; });
+  await runNotingRoof(r);
+  assert.deepEqual([r.raw("place").length, r.calls("sleep")], [1, []]);
+});
+
+// (unverified: a defensive read-back; no run or contract check shows a `navigate` that succeeds without moving her)
+test("a step to the floor answered succeeded while she is not on it: no roof from there, no sleep call", async () => {
+  const r = rig({ lateFallAt: 61 }); r.answerSleep();
+  intercept(r, (tool, input) => (tool === "navigate" && input.range === 0 ? { status: "succeeded", error: null, code: null, preempted: false } : null));
+  const { result } = await runNotingRoof(r, () => { r.night.over = true; });
+  assert.deepEqual([r.raw("place"), r.calls("sleep")], [[], []]);
+  assert.ok(detailOf(result).includes(`the bed: ${OPEN_WORDS}`), detailOf(result));
+});
+
+test("a stop during the roof try after the pocket answers stopped: nothing asked after it", async () => {
+  const r = rig({ placeFails: 1 }); r.answerSleep();
+  r.after((input) => input.operation === "place", () => r.controller.abort());
+  const { result } = await runNotingRoof(r);
+  assert.equal(result.status, "stopped", detailOf(result));
+  assert.deepEqual(r.order(), [...PLACE_AT_DIG, ...POCKET_DIGS, "place"]);
+  assert.equal(r.asked.length, r.order().length);
+});
+
+test("the day comes during the roof try before the sleep: no sleep call, the shelter ended", async () => {
+  const r = rig({ placeFails: 2 }); r.answerSleep();
+  r.after((input) => input.operation === "place", () => { r.night.over = true; });
+  const { result } = await runNotingRoof(r);
+  assert.deepEqual(r.calls("sleep"), []);
+  assert.ok(detailOf(result).includes("the bed: not used, the shelter ended before I slept"), detailOf(result));
+  assert.doesNotMatch(detailOf(result), /this hole is open/u);
 });
