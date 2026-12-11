@@ -158,7 +158,7 @@ const bedText = (f: CaringFacts) => need(f, "bed")[0]?.text;
 test("the bed hint names the recipe and strongly recommends the hunt when the wool's mob is loaded or was seen", () => {
   assert.equal(bedText(bedWith(sheep(2), sheep(2))), `${BED_BASE}; ${BED_TAKES}; white_wool from sheep: 2 loaded; hunting sheep for the 3 white_wool is strongly recommended`);
   const seen = sheep(0, [seenSheep]);
-  assert.equal(bedText(bedWith(seen, seen)), `${BED_BASE}; ${BED_TAKES}; white_wool from sheep: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; hunting sheep for the 3 white_wool is strongly recommended`);
+  assert.equal(bedText(bedWith(seen, seen)), `${BED_BASE}; ${BED_TAKES}; white_wool from sheep: go_to X Z walks to one: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; hunting sheep for the 3 white_wool is strongly recommended`);
   assert.equal(bedText(bedWith(sheep(0), sheep(0))), `${BED_BASE}; ${BED_TAKES}; white_wool from sheep: none loaded`);
   assert.equal(bedText(bedWith(sheep(2), sheep(2), 2)), `${BED_BASE}; ${BED_TAKES}; white_wool from sheep: 2 loaded; hunting sheep for the 1 more white_wool is strongly recommended`);
   assert.equal(bedText(bedWith(sheep(2), sheep(2), 3)), `${BED_BASE}; ${BED_TAKES}; you carry the 3 white_wool`);

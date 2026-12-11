@@ -4,7 +4,7 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import type { SightingPlace } from "./sighting-words.js";
 
-export { describePlaces, sightingPlaceSchema } from "./sighting-words.js";
+export { SIGHTING_LEAD, describePlaces, sightingPlaceSchema } from "./sighting-words.js";
 export type { SightingPlace };
 
 const HERD_RADIUS = 16;
@@ -89,7 +89,7 @@ export function createMobSightings(bot: Bot) {
       if (now == null) return [];
       return (entries.get(name) ?? [])
         .filter((place) => place.dimension === bot.game.dimension)
-        .map(({ x, y, z, count, worldAge }) => ({ x, y, z, distance: Math.round(bot.entity.position.distanceTo(new Vec3(x, y, z))), minutesAgo: Math.floor(Math.max(0, now - worldAge) / TICKS_PER_MINUTE), count }));
+        .map(({ x, y, z, count, worldAge }) => ({ x, y, z, distance: Math.round(horizontalBlocks(bot.entity.position, { x, z })), minutesAgo: Math.floor(Math.max(0, now - worldAge) / TICKS_PER_MINUTE), count }));
     },
     /** Every species with kept places in the bot's dimension, sorted by name. */
     seen(now: number | null): readonly { species: string; places: readonly SightingPlace[] }[] {

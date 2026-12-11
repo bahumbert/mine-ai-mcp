@@ -13,7 +13,12 @@ function describePlace(species: string, place: SightingPlace): string {
   return `${who} went out of sight ${place.minutesAgo} ${place.minutesAgo === 1 ? "minute" : "minutes"} ago at ${place.x} ${place.z}, ${place.distance} blocks from you`;
 }
 
-/** Every kept place of `species`, newest first, in the one wording; "" when there is none. */
-export function describePlaces(species: string, places: readonly SightingPlace[]): string {
-  return places.map((place) => describePlace(species, place)).join("; ");
+/** The lead of a list of places: what a go_to with x and z does with one of them (the numbers follow in each place). */
+export const SIGHTING_LEAD = "go_to X Z walks to one";
+
+/** Every kept place of `species`, newest first, in the one wording; "" when there is none. `lead` puts SIGHTING_LEAD before them. */
+export function describePlaces(species: string, places: readonly SightingPlace[], options: { readonly lead?: boolean } = {}): string {
+  if (places.length === 0) return "";
+  const text = places.map((place) => describePlace(species, place)).join("; ");
+  return (options.lead ?? true) ? `${SIGHTING_LEAD}: ${text}` : text;
 }

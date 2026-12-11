@@ -286,8 +286,19 @@ test("describePlaces words each place: one count, a count above 1 with a second 
   const near = { x: 1158, y: 64, z: -2335, distance: 128, minutesAgo: 3, count: 1 };
   const herd = { x: 1158, y: 64, z: -2335, distance: 128, minutesAgo: 3, count: 3 };
   const far = { x: 1300, y: 64, z: -2200, distance: 150, minutesAgo: 9, count: 1 };
-  assert.equal(describePlaces("sheep", [near]), "a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you");
-  assert.equal(describePlaces("sheep", [herd, far]), "3 sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; a sheep went out of sight 9 minutes ago at 1300 -2200, 150 blocks from you");
+  assert.equal(describePlaces("sheep", [near]), "go_to X Z walks to one: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you");
+  assert.equal(describePlaces("sheep", [herd, far]), "go_to X Z walks to one: 3 sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; a sheep went out of sight 9 minutes ago at 1300 -2200, 150 blocks from you");
   assert.equal(describePlaces("sheep", []), "");
-  assert.equal(describePlaces("axolotl", [{ ...near, minutesAgo: 1 }]), "an axolotl went out of sight 1 minute ago at 1158 -2335, 128 blocks from you");
+  assert.equal(describePlaces("axolotl", [{ ...near, minutesAgo: 1 }]), "go_to X Z walks to one: an axolotl went out of sight 1 minute ago at 1158 -2335, 128 blocks from you");
+  assert.equal(describePlaces("sheep", [near], { lead: false }), "a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you");
+  assert.equal(describePlaces("sheep", [], { lead: false }), "");
+});
+
+test("a place 192 blocks off horizontally and 40 blocks up is kept and shown at 192", () => {
+  const h = createFakeBot(); const sightings = createMobSightings(h.bot);
+  departAt(h, "sheep", 192.5, 104);
+  const places = sightings.places("sheep", h.bot.time.age);
+  assert.deepEqual(placeXs(places), [192]);
+  assert.equal(places[0]?.distance, 192);
+  sightings.dispose();
 });

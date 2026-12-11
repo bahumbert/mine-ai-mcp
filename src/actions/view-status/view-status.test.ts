@@ -149,7 +149,7 @@ test("sightings lists the mob species with places and none loaded, never a dropp
       { species: "cow", places: [{ x: 100, y: 64, z: 0, distance: 100, minutesAgo: 0, count: 1 }] },
       { species: "sheep", places: [{ x: 105, y: 64, z: 0, distance: 105, minutesAgo: 0, count: 1 }] },
     ]);
-    assert.match(formatViewStatusResult({ status: "succeeded", situation }), /^- Out of sight: a cow went out of sight 0 minutes ago at 100 0, 100 blocks from you; a sheep went out of sight 0 minutes ago at 105 0, 105 blocks from you$/mu);
+    assert.match(formatViewStatusResult({ status: "succeeded", situation }), /^- Out of sight \(go_to X Z walks to one\): a cow went out of sight 0 minutes ago at 100 0, 100 blocks from you; a sheep went out of sight 0 minutes ago at 105 0, 105 blocks from you$/mu);
     const empty = observeLiveSituation(createFakeBot().bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
     assert.equal("sightings" in empty, false);
     assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation: empty }), /Out of sight/u);

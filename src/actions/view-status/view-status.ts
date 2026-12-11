@@ -28,7 +28,7 @@ import { isBurning } from "../../survival/perception/body.js";
 import { burnLeft } from "../../survival/perception/burn.js";
 import type { Position3 } from "../../utils/index.js";
 import { airSupplyTicks } from "../../world/air-supply.js";
-import { describePlaces } from "../../world/mob-sightings.js";
+import { SIGHTING_LEAD, describePlaces } from "../../world/mob-sightings.js";
 import { unloadedSightings } from "./status-sightings.js";
 import { readDragonClouds } from "../../world/dragon-hazards.js";
 import {
@@ -366,7 +366,7 @@ function positionLines(situation: LiveSituation): string[] {
     ...(situation.vehicle ? [`- Riding ${situation.vehicle.name} #${situation.vehicle.id}`] : []),
     `- Last death: ${lastDeath ? `${at(lastDeath.position)} in \`${lastDeath.dimension}\` at ${lastDeath.observedAt}${lastDeath.cause ? ` (${lastDeath.cause})` : ""}` : "none recorded"}`,
     `- Recent deaths: ${recentDeaths?.length ?? 0}, newest ${newest == null ? "unknown" : `${newest} ticks ago`}`,
-    ...(situation.sightings ? [`- Out of sight: ${situation.sightings.map(({ species, places }) => describePlaces(species, places)).join("; ")}`] : []),
+    ...(situation.sightings ? [`- Out of sight (${SIGHTING_LEAD}): ${situation.sightings.map(({ species, places }) => describePlaces(species, places, { lead: false })).join("; ")}`] : []),
   ];
 }
 

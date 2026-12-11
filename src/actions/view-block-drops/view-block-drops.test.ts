@@ -200,7 +200,7 @@ test("a kept sighting place is worded before the spawn text, and only while none
     items: [{ item: "beef", sources: [], mobs: [mob] }] } });
   const place = { x: 1158, y: 64, z: -2335, distance: 128, minutesAgo: 3, count: 1 };
   const base = { ...source, mob: "sheep", chance: 1, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, hostile: false, sightings: [place] };
-  assert.match(format(base), /hunted from sheep \(none loaded; a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; spawns in plains, none explored\)/u);
+  assert.match(format(base), /hunted from sheep \(none loaded; go_to X Z walks to one: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you; spawns in plains, none explored\)/u);
   assert.match(format({ ...base, loaded: 2 }), /hunted from sheep \(2 loaded\)/u);
 });
 
