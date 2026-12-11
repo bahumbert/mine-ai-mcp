@@ -14,6 +14,11 @@ test("work instructions credit successful steps even when the last failed", () =
   assert.equal(workSystemPrompt(testPersona(), false).split(sentence).length - 1, 1);
 });
 
+test("work instructions say a place named by two numbers is x z, with no y, once", () => {
+  const sentence = 'never invent them. A place named by two numbers is x z: go_to takes those two, with no "y".';
+  assert.equal(workSystemPrompt(testPersona(), false).split(sentence).length - 1, 1);
+});
+
 test("work and goal offer the persona's own combat stances with short health and weapon facts", () => {
   const persona = testPersona({ combatStances: { careful: { engage_min_health: 17, critical_health: 13, recover_to_health: 19, prefer_ranged: true }, inherited: {} } });
   for (const prompt of [workSystemPrompt(persona, false), goalSystemPrompt(persona, [])]) {

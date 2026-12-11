@@ -14,13 +14,15 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): work floor 7207 against room 7200; raise 7350 -> 7360 (master 2026-12-08).
   // A refused situation pick asked again (plan 2026-12-07-l4b-shelter-bed-3 T16): work floor 7439 against room 7210; raise 7360 -> 7600 (master 2026-12-08).
   // The go_to x z and explore texts (plan 2026-12-11-l5-place-texts T1): work floor 7463 against room 7450 (deficit 13); raise 7600 -> 7650 (7463 + 150 rounded up to the next 50; room 7500).
+  // The go_to usage line and the work rule "A place named by two numbers is x z" (plan 2026-12-11-l5-place-texts T11): work floor 7517 against room 7500 (deficit 17); raise 7650 -> 7700 (7517 + 150 rounded up to the next 50; room 7550).
   // the story of each raise is in `.agent/knowledge/facts/prompts.md`.
-  work: 7650,
+  work: 7700,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).
   // The go_to x z and explore texts (plan 2026-12-11-l5-place-texts T1): goal floor 5993 against room 5970 (deficit 23); raise 6270 -> 6300 (5993 + 300 rounded up to the next 50; room 6000).
-  goal: 6300,
+  // The go_to usage line and the work rule for a place named by two numbers (plan 2026-12-11-l5-place-texts T11): goal floor 6025 against room 6000 (deficit 25, the stance worst); raise 6300 -> 6350 (6025 + 300 rounded up to the next 50; room 6050).
+  goal: 6350,
   narrate: 6000,
   sign: 6000,
 };

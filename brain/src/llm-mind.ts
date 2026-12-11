@@ -537,7 +537,7 @@ ${skillList(persona, ownsTemporaryHouse)}
 Rules:
 - In a request, "me" is whoever asked; "you" is ${persona.username}.
 - Use exact Minecraft ids. Take coordinates from the situation (your position, places you know) or the objective;
-  never invent them.
+  never invent them. A place named by two numbers is x z: go_to takes those two, with no "y".
 - A step that failed or was refused comes back with its reason: follow what the reason says, or choose a different
   step. The same step is accepted once more at most. When nothing works for an objective, give it up and choose
   another one: giving up is better than trying again.
