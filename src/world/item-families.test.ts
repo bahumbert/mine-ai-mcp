@@ -242,3 +242,15 @@ test("two bots, two indexes: a packet to one is not seen by the other", () => {
   assert.equal(familyIndexOf(second.bot).itemFamilies("stick").includes("sword"), false);
   assert.equal(familyIndexOf(second.bot).source().source, "shipped");
 });
+
+// Membership is game data: shulker_box comes from the shulker_boxes item tag (src/world/data/item-tags/1.21.4.json, the only
+// shipped version with that tag); chest, trapped_chest, barrel, hopper, dropper and dispenser come from the vanilla override
+// (src/world/data/item-families/minecraft.json, families.container); ender_chest and crafting_table are in neither.
+test("the container item family: the storage items of the shulker_boxes tag and the vanilla override, not the crafting table", () => {
+  const index = familyIndexOf(watchedBot("1.21.4").bot);
+  assert.ok(index.itemFamilies("chest").includes("container"));
+  assert.ok(index.itemFamilies("barrel").includes("container"));
+  assert.ok(index.itemFamilies("shulker_box").includes("container"));
+  assert.equal(index.itemFamilies("ender_chest").includes("container"), false);
+  assert.equal(index.itemFamilies("crafting_table").includes("container"), false);
+});

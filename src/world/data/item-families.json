@@ -23,7 +23,8 @@
     "sign": ["signs"],
     "boat": ["boats"],
     "station": [],
-    "falling_block": []
+    "falling_block": [],
+    "container": ["shulker_boxes"]
   },
   "block": {
     "container": ["shulker_boxes"],
