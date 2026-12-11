@@ -4,6 +4,7 @@ import { recordCombatResourceReceipt } from "../../runtime/combat-resource-recei
 import { serverTickPace, type TickMark } from "../../world/server-tick-pace.js";
 import { serverPacedWallMs } from "../../world/world-age.js";
 import { monotonicNow, waitForSignal } from "../../utils/index.js";
+import { createTurnYield, type TurnYieldOptions } from "../../utils/turn-yield.js";
 import { entityMetadata } from "../../world/end-fight.js";
 import { shieldInOffHand } from "./equipment.js";
 
@@ -23,7 +24,8 @@ export class CombatItemUse {
   readonly #holdFacing: (ticks: number, wallEnd?: number) => Promise<void | "held" | "interrupted">;
 
   constructor(bot: Bot, holdFacing: (ticks: number, wallEnd?: number) => Promise<void | "held" | "interrupted">,
-    private readonly trace: (event: { stage: string; posture: string; usingHeldItem: boolean }) => void = () => {}) {
+    private readonly trace: (event: { stage: string; posture: string; usingHeldItem: boolean }) => void = () => {},
+    private readonly turnYield?: TurnYieldOptions) {
     this.#bot = bot;
     this.#holdFacing = holdFacing;
   }
@@ -60,8 +62,10 @@ export class CombatItemUse {
     const pace = serverTickPace(this.#bot), mark = pace.mark();
     const wallEnd = Math.min(wallLimit, mark.ms + serverPacedWallMs(SHIELD_READY_TICKS));
     let clientTicks = 0;
+    const turn = createTurnYield("item-use raiseShield", this.turnYield);
     while (!stop() && !pace.ready(mark, SHIELD_READY_TICKS, clientTicks) &&
         monotonicNow() < wallEnd) {
+      await turn();
       if (await this.#holdFacing(1, wallEnd) === "interrupted" || !this.shieldRaised) return;
       clientTicks++;
     }
@@ -71,7 +75,9 @@ export class CombatItemUse {
   /** One owner for shield readiness and waiting; the caller assesses geometry and its own lifecycle. */
   async guardUntil<Outcome>(assess: () => Outcome | null): Promise<Outcome> {
     await this.raiseShield(() => assess() !== null);
+    const turn = createTurnYield("item-use guardUntil", this.turnYield);
     for (;;) {
+      await turn();
       const outcome = assess();
       if (outcome !== null) return outcome;
       await this.#holdFacing(1);

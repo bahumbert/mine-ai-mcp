@@ -1,6 +1,7 @@
 import type { Bot } from "mineflayer";
 import { monotonicNow } from "../../utils/index.js";
 import { PHYSICS_TICK_WALL_MS, waitForPhysicsTicks } from "../../utils/physics-ticks.js";
+import { createTurnYield } from "../../utils/turn-yield.js";
 import { fireContactCells } from "../perception/body.js";
 import { extinguishFireAt } from "../positioning/fire-clearance.js";
 import { CombatItemUse } from "../weapons/item-use.js";
@@ -181,7 +182,9 @@ export async function hideInPlace(bot: Bot, options: HideOptions): Promise<HideR
   bot.deactivateItem();
   const inLiquid = shelterLiquidFailure(bot);
   if (inLiquid) return concludeHide(build, { ...inLiquid, refusal: describeShelterRefusal(build, "liquid") });
+  const turn = createTurnYield("hide hideInPlace", options.threatContext.turnYield);
   while (!build.enclosed) {
+    await turn();
     const pass = await constructShelterPass(build);
     if (pass === "again") continue;
     if (pass === "built") break;

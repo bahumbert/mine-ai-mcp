@@ -5,6 +5,7 @@ import { createNavigationRuntime, createMovements, exactBlockGoal } from "../../
 import { EMPTY_OVERLAY_IDENTITY } from "../../navigation/search/planning-overlay.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { combatTestContext } from "../../test-support/combat.js";
+import { countedTurnYield } from "../../test-support/counted-turn-yield.js";
 import { createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { observation } from "../../test-support/navigation.js";
 import { completeResponse, describeResponse } from "../control/combat/settlement.js";
@@ -227,6 +228,25 @@ test(`a ${end} arrow clears the veto at ${ticksPerSecond} tps`, async () => {
   const cleared = resolve();
   assert.notEqual(cleared.revision, refused.revision);
   assert.equal(cleared.isSatisfied(node, fixture.navigation.world), true);
+});
+
+test("a flight whose routes and refusals answer at once still takes event-loop turns", async () => {
+  const fixture = reachFixture({ distance: 9 });
+  using _timers = fixture.clock.install();
+  // No shield is allowed: the arrow is refused, the route returns at once and the loop goes round with no tick.
+  fixture.entities.spawn({ id: 8, name: "arrow", position: new Vec3(0.5, 70, 8.5), velocity: new Vec3(0, 0, -0.5) });
+  const caller = new AbortController();
+  let routes = 0;
+  fixture.navigation.navigate = async () => {
+    if (++routes === 800) caller.abort(new Error("rounds seen"));
+    return { status: "completed", elapsedMs: 0 };
+  };
+  const { options, turns } = countedTurnYield();
+  const context = { ...fixture.context, policy: { ...fixture.context.policy, shield: false }, turnYield: options };
+  await fixture.clock.settle(evade(fixture.bot, fixture.navigation as unknown as NavigationRuntime, fixture.request,
+    context, fixture.bot.health, caller.signal), evadeWallMs(15_000) + 1_000);
+  assert.equal(routes, 800);
+  assert.ok(turns() >= routes / 8, `${turns()} turns in ${routes} rounds with no wait`);
 });
 
 for (const ticksPerSecond of [20, 10]) for (const mode of ["sub-block", "stops", "stale", "melee"] as const) {

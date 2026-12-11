@@ -4,6 +4,7 @@ import { DEFAULT_COMBAT_POLICY, type CombatPolicy } from "../../policy/combat/co
 import { DEFAULT_FOOD_POLICY, type FoodPolicy, type SurvivalPolicy } from "../../policy/contract.js";
 import type { SurvivalResources } from "../../state/resources.js";
 import type { FootingRecovery } from "../../responses/footing.js";
+import type { TurnYieldOptions } from "../../../utils/turn-yield.js";
 
 /** Automatic responses retain footing through effect settlement and recovery cleanup. */
 export interface FootingClaim {
@@ -38,6 +39,8 @@ export interface ResponseContext extends HostileContext {
   readonly policy: Readonly<CombatPolicy>;
   readonly food: Readonly<FoodPolicy>;
   readonly perception: Pick<CombatPerception, "read" | "observedHits" | "creeperClearance" | "tick" | "resolvedIds">;
+  /** The clock and turn of the response loops that can go round with no wait; absent in production. */
+  readonly turnYield?: TurnYieldOptions;
 }
 
 /** Combat scopes read combat and food; navigation reads its live policy at the runtime boundary. */

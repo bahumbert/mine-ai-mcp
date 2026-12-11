@@ -4,6 +4,7 @@ import { createMovements, type NavigationRuntime } from "../../navigation/index.
 import { isHeadPassable, isPassable, isSafeSupport, navigationFeet } from "../../navigation/world/block-geometry.js";
 import { monotonicNow } from "../../utils/index.js";
 import { PhysicsStoppedError, waitForPhysicsTicks } from "../../utils/physics-ticks.js";
+import { createTurnYield } from "../../utils/turn-yield.js";
 import type { ResponseContext } from "../control/combat/context.js";
 import { encounterBaseline, type ClockEnd, type EvadeResponseResult, type FlightEnd } from "../control/combat/response-result.js";
 import type { EvadeReconsideration, ReconsiderableEvade, ReconsideredHide } from "../policy/combat/evade-reconsider-a3.js";
@@ -227,7 +228,9 @@ async function followEvadeRoutes(flight: Flight): Promise<{ route: Route; guardS
   let retriedAt: string | null = null;
   let retryRefresh = -1;
   let route: Route = { status: "stopped", reason: "navigation timeout", elapsedMs: 0 };
+  const turn = createTurnYield("evade followEvadeRoutes", flight.context.turnYield);
   while (!clock.exhausted) {
+    await turn();
     signal.throwIfAborted();
     const routeStart = bot.entity.position.floored();
     const phase = await ownedPhase(flight, () => navigateEvade(flight));

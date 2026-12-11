@@ -24,7 +24,7 @@ import {
   perchedDragonContact,
   readDragonBreathHazards,
 } from "../../../world/dragon-hazards.js";
-import { entityHealth, dragonPhase, isDragonLanding, isDragonPerched, observedDragonLandingCenter, perchAttackCell, perchedDragonHead, perchedDragonBodyParts } from "../../../world/end-fight.js";
+import { dragonPhase, isDragonLanding,isDragonPerched, observedDragonLandingCenter, perchAttackCell, perchedDragonHead, perchedDragonBodyParts } from "../../../world/end-fight.js";
 import { nearestBodyPoint } from "../../../world/entity-geometry.js";
 import { REGENERATION_HUNGER } from "../../../world/food.js";
 import { hasItemFamily } from "../../../world/item-families.js";
@@ -61,6 +61,7 @@ import {
 } from "../../weapons/equipment.js";
 import { CombatItemUse } from "../../weapons/item-use.js";
 import { drawUntilFull } from "../../weapons/draw-progress.js";
+import { createTurnYield } from "../../../utils/turn-yield.js";
 import { attackAndRestart } from "../../weapons/swing-readiness.js";
 import {
   canMeleeTarget,
@@ -73,6 +74,7 @@ import { FootingRecovery } from "../footing.js";
 import { crystalOpeningAttempt, inCrystalFiringBand } from "./crystal-openings.js";
 import { crystalReturnMovements } from "./crystal-return-policy.js";
 import { aimDragonBow } from "./dragon-bow-aim.js";
+import { createPerchDiagnostics, point } from "./perch-diagnostics.js";
 import { enclosedInPlace, hideInPlace, WALL_IN_BLOCKS } from "../hide.js";
 import type { Facts } from "../../state/answered.js";
 import { supportedPerchDescent } from "./perch-descent.js";
@@ -293,8 +295,10 @@ export class EndCombat {
     };
     const aim = () => aimDragonBow(bot, observation, this.eyePosition().offset(0, -0.1, 0));
     const use = new CombatItemUse(bot, async ticks => { for (let i = 0; i < ticks; i++) await this.tick(signal); });
+    const turn = createTurnYield("execute shootDragon", this.threatContext.turnYield);
     try {
       for (;;) {
+        await turn();
         signal.throwIfAborted();
         if (observation.died) return finish("dragon_died");
         if (!observation.loaded) return finish("stopped", "Selected dragon is no longer loaded in the original dimension; disappearance is not a kill.");
@@ -804,7 +808,9 @@ export class EndCombat {
   /** Reach a safe melee stance and release the selected crystal's swing, retaining the approach on interruption. */
   private async strikeCrystal(observation: CrystalObservation, signal: AbortSignal, crystal: Bot["entity"], movements: () => MovementPolicy): Promise<EndCombatResult | null> {
     const bot = this.bot;
+    const turn = createTurnYield("execute strikeCrystal", this.threatContext.turnYield);
     while (!observation.destroyed && !observation.shot) {
+      await turn();
       signal.throwIfAborted();
       if (this.danger) {
         const escape = await this.evade(signal);
@@ -904,7 +910,9 @@ export class EndCombat {
   async preparePerch(targetId: number, signal: AbortSignal, observation: PerchObservation): Promise<EndCombatResult> {
     this.perchPreparation.restore(observation);
     const dragon = this.bot.entities[targetId];
+    const turn = createTurnYield("execute preparePerch", this.threatContext.turnYield);
     for (;;) {
+      await turn();
       signal.throwIfAborted();
       if (this.bot.game.dimension !== observation.dimension || !dragon?.isValid || dragon.name !== "ender_dragon" || dragon !== observation.target)
         return this.perchResult(observation, "stopped", "Selected dragon or its dimension is no longer observed.");
@@ -1165,41 +1173,15 @@ export class EndCombat {
       return finish("stopped", "Dimension changed during this perch request.");
     if (!dragon?.isValid || dragon.name !== "ender_dragon" || dragon !== observation.target)
       return finish("stopped", "Selected dragon is not loaded");
-    // Report branch decisions, plus a heartbeat while an awaited route/dig is
-    // pending. These observations never participate in movement decisions.
-    let diagnostic = { reason: "starting", decidedAtMs: Date.now(), details: {} as Facts };
-    let reportedReason: string | null = null, reportedAt = 0;
-    const point = (p: Vec3) => ({ x: p.x, y: p.y, z: p.z });
-    const emitDiagnostic = () => {
-      const now = monotonicNow();
-      if (reportedReason === diagnostic.reason && now - reportedAt < 2000) return;
-      [reportedReason, reportedAt] = [diagnostic.reason, now];
-      const head = perchedDragonHead(bot, dragon);
-      this.recordDecision({ boundary: "dragon_perch", targetId, atMs: Date.now(),
-        ...diagnostic, stage: observation.stage, lastBlockerText: observation.blockedBy,
-        feet: point(bot.entity.position), grounded: bot.entity.onGround, health: bot.health,
-        nativePhase: dragonPhase(bot, dragon), dragonHealth: entityHealth(bot, dragon), dragonPosition: point(dragon.position),
-        estimatedHead: head ? point(head.position) : null,
-        selectedPart: selectedPart ? { id: selectedPart.id, name: selectedPart.name ?? null, position: point(selectedPart.position),
-          eyeDistance: meleeDistance(bot, selectedPart) } : null,
-        fallbackReason: targeting.blockedHeadRoute?.reason ?? null,
-        eyeToHeadDistance: head ? meleeDistance(bot, head) : null,
-        maximumStrikeY: head ? head.position.y - 2.8 : null,
-        cooldownReady: observation.ready, heldItem: bot.heldItem?.name ?? null,
-        digPermitted: this.policy().combat.terrain.dig,
-        clouds: readDragonBreathHazards(bot).map(c => ({ ...c })),
-        currentCloudExposure: dragonExposure(bot, bot.entity.position),
-        currentContact: perchedDragonContact(bot, bot.entity.position),
-        incomingFireballIds: incomingDragonFireballs(bot).map(e => e.id),
-      });
-    };
-    const report = (reason: string, details: Facts = {}) => {
-      diagnostic = { reason, decidedAtMs: Date.now(), details };
-      emitDiagnostic();
-    };
+    const { emit: emitDiagnostic, report } = createPerchDiagnostics({
+      bot, dragon, targetId, observation, policy: this.policy, record: this.recordDecision,
+      choice: () => ({ part: selectedPart, fallbackReason: targeting.blockedHeadRoute?.reason ?? null }),
+    });
     bot.on("physicsTick", emitDiagnostic);
+    const turn = createTurnYield("execute perchWindow", this.threatContext.turnYield);
     try {
       for (;;) {
+        await turn();
         signal.throwIfAborted();
         observation.refresh();
         if (observation.died) return finish("dragon_died");
