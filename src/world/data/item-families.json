@@ -25,7 +25,8 @@
     "station": [],
     "falling_block": [],
     "container": ["shulker_boxes"],
-    "chest": []
+    "chest": [],
+    "storage": ["shulker_boxes"]
   },
   "block": {
     "container": ["shulker_boxes"],

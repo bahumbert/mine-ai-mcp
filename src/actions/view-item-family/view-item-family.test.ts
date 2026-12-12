@@ -20,6 +20,16 @@ test("the container family is accepted and lists the chest", async () => {
   assert.ok(result.members.includes("chest"));
 });
 
+// Production change that turns this red: no `storage` family, so the chest and the barrel are not listed.
+test("the storage family is accepted and lists the chest and the barrel, not the hopper", async () => {
+  const { bot } = createFakeBot();
+  const result = await viewItemFamily(bot, parseViewItemFamilyRequest({ family: "storage" }), {});
+  assert.equal(result.status, "succeeded");
+  assert.ok(result.members.includes("chest"));
+  assert.ok(result.members.includes("barrel"));
+  assert.equal(result.members.includes("hopper"), false);
+});
+
 test("an unknown family is refused", () => {
   assert.throws(() => parseViewItemFamilyRequest({ family: "unknown" }));
 });

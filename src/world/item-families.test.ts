@@ -262,3 +262,13 @@ test("the chest item family holds the chests and not the barrel", () => {
   assert.ok(familyMembers(bot, "chest").includes("ender_chest"));
   assert.equal(familyMembers(bot, "chest").includes("barrel"), false, "a barrel is a container, not a chest");
 });
+
+// Production change that turns this red: no `storage` family in the item map or the vanilla override (the first includes("storage") fails).
+test("the storage item family: the chests, the barrel and the shulker box, not the hopper, the dropper, the dispenser, the ender chest or the crafting table", () => {
+  const index = familyIndexOf(watchedBot("1.21.4").bot);
+  for (const name of ["chest", "trapped_chest", "barrel", "shulker_box"]) assert.ok(index.itemFamilies(name).includes("storage"), name);
+  for (const name of ["hopper", "dropper", "dispenser", "ender_chest", "crafting_table"]) assert.equal(index.itemFamilies(name).includes("storage"), false, name);
+  assert.ok(index.itemFamilies("hopper").includes("container"), "the container family is unchanged");
+  assert.ok(index.itemFamilies("chest").includes("chest"), "the chest family is unchanged");
+  assert.ok(index.itemFamilies("chest").includes("container"), "the chest stays in container");
+});
