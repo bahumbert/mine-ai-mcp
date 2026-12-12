@@ -97,13 +97,9 @@ function slowShaftCellFailure(build: ShelterBuild, block: DigBlock): StepFailure
   };
 }
 
-/**
- * What the failure of a shaft cell says about the cells before it: the bot stands in them. The cells of the shaft record are
- * those; a cell abandoned by a displaced body (`isDisplacedBeforeLanding`) is counted in `build.dug` but is not one it stands in.
- */
+/** What the failure of a shaft cell says about the cells before it: the bot stands in them. */
 function shaftAlreadyDug(build: ShelterBuild): string {
-  const standingIn = build.shaft?.descended ?? 0;
-  return standingIn > 0 ? `; ${standingIn} shaft ${standingIn === 1 ? "cell" : "cells"} already dug, the bot stands in them` : "";
+  return build.dug > 0 ? `; ${build.dug} shaft ${build.dug === 1 ? "cell" : "cells"} already dug, the bot stands in them` : "";
 }
 
 /**
@@ -154,19 +150,6 @@ async function breakShaftCell(build: ShelterBuild, block: DigBlock, standing: Ve
   return dig.knock === "recovered" ? "again" : dig.knock;
 }
 
-/**
- * Whether a cell that broke but was not landed in is the cell of a body that was pushed off its column (P4-26, plan
- * 2026-12-11-l5-hurt-no-food-a1 D5): a knock the footing reflex released at once moved it onto the next cell's solid ground,
- * so no knock is pending. The open cell stays counted in `build.dug`, no shaft record exists, and the next pass digs the
- * shaft in the cell the body is in. Not a restart: a shaft that already landed (the next pass would end in `shaft geometry
- * changed`), a body still in its column (it did not fall) and a build that has abandoned `HIDE_DEPTH` cells.
- */
-function isDisplacedBeforeLanding(build: ShelterBuild, standing: Vec3): boolean {
-  if (build.shaft !== undefined || build.dug >= HIDE_DEPTH) return false;
-  const feet = shelterFeet(build.bot);
-  return feet.x !== standing.x || feet.z !== standing.z;
-}
-
 /** Dig one cell of the shaft and drop into it: "dug", "blocked" when the ground will not take it, "retry" after a knock. */
 async function digShelterShaftCell(build: ShelterBuild): Promise<"dug" | "blocked" | "retry" | StepEnd> {
   const { bot, options, itemUse } = build;
@@ -191,12 +174,11 @@ async function digShelterShaftCell(build: ShelterBuild): Promise<"dug" | "blocke
   const broke = await breakShaftCell(build, below, standing);
   if (broke !== "broke") return broke;
   const landedBelow = () => bot.entity.onGround && bot.entity.position.y <= standing.y - 0.5;
-  for (let waited = 0; waited < DESCENT_TICKS && !landedBelow() && monotonicNow() < build.constructionDeadline; waited += 1) {
+  for (let waited = 0; waited < DESCENT_TICKS && !landedBelow(); waited += 1) {
     await waitForShelterTicks(build, 1, "construction");
   }
   build.dug += 1;
   if (!landedBelow()) {
-    if (isDisplacedBeforeLanding(build, standing)) return "again";
     return { kind: "failed", error: `Dug at ${below.position}, but the bot did not land below the shaft opening` };
   }
   build.shaft = { origin: build.shaft?.origin ?? standing, bottom: shelterFeet(bot), descended: (build.shaft?.descended ?? 0) + 1, complete: false };
