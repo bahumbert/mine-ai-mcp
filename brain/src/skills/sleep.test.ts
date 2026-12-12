@@ -117,6 +117,19 @@ test("no bed carried: the free bed walk as today, one runtime sleep and nothing 
   assert.deepEqual(runtime.submitted, [{ tool: "sleep", input: {} }]);
 });
 
+// By day with no bed carried and the nearest free bed out of reach, the runtime names that bed: the step's failure with its words, whatever
+// the hour (dusk 12000 included: no bed is carried, so no bed shelter is dug for it), and one runtime call only. The runtime
+// sends the code only before 12542, so 11999 (day) and 12000 (the evening, where a BED_NO_SAFE_ZONE digs) are the rows.
+for (const timeOfDay of [11_999, 12_000]) {
+  test(`a BED_OUT_OF_REACH_BY_DAY answer at ${timeOfDay} fails with its words: no dig, no second sleep`, async () => {
+    const farBed = sleepOutcomes.farBedByDay({ x: 12, y: 64, z: 0 }, 12, 0);
+    const runtime = shelterRuntime(timeOfDay);
+    runtime.failNext.sleep = { error: farBed };
+    assert.deepEqual(await runSleep(runtime), { status: "failed", detail: farBed });
+    assert.deepEqual(tools(runtime), ["sleep"]);
+  });
+}
+
 // A refusal that starts no shelter: only the skill's own look at the signal turns it into `stopped`.
 test("a stop during a refused sleep answers stopped, not the refusal", async () => {
   const runtime = bedRuntime(13_000);

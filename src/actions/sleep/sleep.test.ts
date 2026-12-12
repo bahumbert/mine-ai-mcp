@@ -3,7 +3,8 @@ import test from "node:test";
 import { Vec3 } from "vec3";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { parseSleepRequest, sleepOutcomes } from "./contract.js";
-import { executeSleep, formatSleepResult } from "./sleep.js";
+import { formatSleepResult } from "./sleep-format.js";
+import { executeSleep } from "./sleep.js";
 import { DAY, bedCells, fakeNavigation, sleeper } from "./sleep-fixtures.test.js";
 import { blockUses } from "./sleep-placing-fixtures.test.js";
 

@@ -95,14 +95,23 @@ for (const tps of RATES) {
     assert.equal(digStarts(h), 0);
   });
 
-  test(`by day with no bed carried, an own bed out of reach is walked to and used, not taken back, at ${tps} tps`, async () => {
+  test(`by day with no bed carried, an own bed out of reach is only named, and from beside it the next call takes it back, at ${tps} tps`, async () => {
     const h = night(tps, { cells: bedCells(BED, FOOT), server: { timeOfDay: DAY } });
     rememberOwnBed(h.bot, h.bot.blockAt(HEAD)!);
     h.bot.entity.position = new Vec3(-4.5, 64, 0.5);
-    const result = await oneSleep(h);
-    assert.equal(result.sleep?.observation, sleepOutcomes.daytimeRespawnSet(result.sleep!.timeOfDay), JSON.stringify(result));
-    assert.equal(result.sleep?.bedTakeBack, undefined);
+    using _timers = h.clock.install();
+    await using navigation = createNavigationRuntime(h.bot);
+    const served = h.server.respawnPoint;
+    const named = await sleepOnce(h, navigation);
+    assert.equal(named.status, "failed", JSON.stringify(named));
+    assert.match(named.status === "failed" ? named.error : "", /^\[BED_OUT_OF_REACH_BY_DAY\] .*stands at 1,64,0,/);
+    assert.deepEqual(h.server.respawnPoint, served, "the respawn point is unchanged");
     assert.equal(digStarts(h), 0);
+    assert.equal(h.bot.entity.position.x, -4.5, "no walk was made");
+    // The next action from that answer: the model goes to the bed and calls sleep again; the own bed in reach is taken back by day.
+    h.bot.entity.position = new Vec3(0.5, 64, 0.5);
+    const again = await sleepOnce(h, navigation);
+    assert.equal(again.sleep?.bedTakeBack?.outcome, "taken", JSON.stringify(again));
   });
 
   for (const [record, at] of [["no respawn record", null], ["the respawn at its head", HEAD], ["the respawn at its foot", FOOT]] as const) {

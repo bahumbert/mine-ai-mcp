@@ -7,24 +7,12 @@ import type { FakeBotOptions } from "../../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { recordPlacementSent, startOwnPlacement } from "../../world/index.js";
 import { executeSleep, type SentBed } from "./sleep.js";
-import { HEAD_OFFSETS, bedCells, noTakeBack, setBed, sleeper, type Facing } from "./sleep-fixtures.test.js";
+import { HEAD_OFFSETS, bedCells, noRouteNavigation, noTakeBack, setBed, sleeper, type Facing } from "./sleep-fixtures.test.js";
 import { abortAfterPlacement, bedPlacingBot, sleepAttempts, walkToPlacedBed } from "./sleep-placing-fixtures.test.js";
 
 /** The foot of a bed whose head lies at `head` facing `facing`: the head is one block toward the facing from the foot. */
 function bedFoot(head: Vec3, facing: Facing): Vec3 {
   return head.minus(HEAD_OFFSETS[facing]);
-}
-
-/** A navigation that finds no route and counts the routes asked for: a bed it is sent to is out of reach. */
-function noRouteNavigation() {
-  const routes = { count: 0 };
-  const navigation = {
-    navigate: async () => {
-      routes.count += 1;
-      return { status: "stopped", reason: "no route", elapsedMs: 0 };
-    },
-  } as unknown as NavigationRuntime;
-  return { navigation, routes };
 }
 
 /** One night sleep of a bot carrying a bed, with the given free beds (by foot, facing east unless said). */

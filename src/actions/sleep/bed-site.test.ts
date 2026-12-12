@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import type { NavigationRuntime } from "../../navigation/index.js";
 import type { FakeBotOptions, FakeCell, FakeHarness } from "../../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { bedSiteAllowed } from "./bed-site.js";
@@ -19,9 +18,9 @@ import {
   bedCells,
   bedPocketWorld,
   carried,
-  fakeNavigation,
   names,
   night,
+  noRouteNavigation,
   oneSleep,
   region,
   walledCells,
@@ -62,9 +61,8 @@ function assertPlacedOn(result: SleepResult, cells: readonly Vec3[], why: string
 
 /** One `sleep` call whose every walk ends with no route. */
 async function sleepWithNoRoute(h: FakeHarness): Promise<SleepResult> {
-  const noRoute = { ...fakeNavigation, navigate: async () => ({ status: "stopped", reason: "no route", elapsedMs: 0 }) } as unknown as NavigationRuntime;
   using _timers = h.clock.install();
-  return await h.clock.settle(executeSleep(h.bot, noRoute, {}), 60_000);
+  return await h.clock.settle(executeSleep(h.bot, noRouteNavigation().navigation, {}), 60_000);
 }
 
 test("in a full safe zone, a free bed that no route reaches leaves the placement failure, naming it", async () => {
@@ -158,6 +156,19 @@ for (const tps of RATES) {
     assertNoSafeZone(h, result, "open ground by day");
     assert.match(failure(result), DAY_REFUSAL_END);
     assert.doesNotMatch(failure(result), /roofed hole/);
+  });
+
+  // Plan 2026-12-10-small-fixes Task 4: the day refusal of a far bed is for a bot with no bed carried; this walk stays by day.
+  test(`by day, no allowed footprint and a free bed in the bot's own region 15 blocks off: still walked to and used, at ${tps} tps`, async () => {
+    const foot = new Vec3(15, 64, 0);
+    const h = carrier(tps, { cells: bedCells("white_bed", foot), server: { timeOfDay: DAY } });
+    region(h, foot, new Vec3(16, 64, 0));
+    const result = await oneSleep(h);
+    assert.equal(result.status, "succeeded", JSON.stringify(result));
+    assert.equal(result.sleep?.respawnSet, true);
+    assert.equal(result.sleep?.placedBed, false);
+    assert.ok(h.bot.entity.position.distanceTo(foot) <= 4, `walked there: ${h.bot.entity.position}`);
+    assert.equal(carried(h), 1, "the carried bed stays carried");
   });
 
   test(`no allowed footprint and a free bed in the bot's own region 15 blocks off: walked to and used, at ${tps} tps`, async () => {

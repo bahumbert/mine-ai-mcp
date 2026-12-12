@@ -59,7 +59,8 @@ for (const ticksPerSecond of [20, 10]) {
   for (const exit of ["arrival", "long-arrival", "deadline", "rounded-deadline", "stopped", "stopped-near", "cancel", "death", "throw"] as const) {
     test(`bed walk ${exit} owns and retires its server deadline at ${ticksPerSecond} tps`, async () => {
       const bed = new Vec3(exit === "long-arrival" || exit === "rounded-deadline" ? 50 : exit === "stopped-near" ? 4 : 20, 64, 0);
-      const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, simulatePhysics: true,
+      // A day thunderstorm: the bot may sleep, so the far bed is walked to (by clear day it is only named), and the answer comes at once.
+      const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY, weather: "thunder" }, simulatePhysics: true,
         cells: bedCells("white_bed", bed) });
       using _timers = h.clock.install();
       await using native = createNavigationRuntime(h.bot);
@@ -105,7 +106,7 @@ for (const ticksPerSecond of [20, 10]) {
   }
 
   for (const cancelHeld of [false, true]) test(`bed walk reflex ${cancelHeld ? "cancel while held" : "resume with fresh budget"} at ${ticksPerSecond} tps`, async () => {
-    const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY }, simulatePhysics: true,
+    const h = sleeper({ server: { ticksPerSecond, timeOfDay: DAY, weather: "thunder" }, simulatePhysics: true,
       cells: bedCells("white_bed", new Vec3(20, 64, 0)) });
     using _timers = h.clock.install();
     await using native = createNavigationRuntime(h.bot);

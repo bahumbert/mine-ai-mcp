@@ -83,6 +83,18 @@ export const HEAD = new Vec3(2, 64, 0);
 export const AT_HEAD = { x: 2, y: 64, z: 0 };
 export const SETTLE_MS = 240_000;
 
+/** A navigation that finds no route and counts the routes asked for: a bed it is sent to is out of reach. */
+export function noRouteNavigation() {
+  const routes = { count: 0 };
+  const navigation = {
+    navigate: async () => {
+      routes.count += 1;
+      return { status: "stopped", reason: "no route", elapsedMs: 0 };
+    },
+  } as unknown as NavigationRuntime;
+  return { navigation, routes };
+}
+
 /** A night at `tps` with a physical body, so the take-back's walk, dig and pickup run on the real navigation. */
 export function night(tps: number, options: FakeBotOptions = {}): FakeHarness {
   const h = sleeper({ simulatePhysics: true, ...options, server: { ticksPerSecond: tps, ...options.server } });
