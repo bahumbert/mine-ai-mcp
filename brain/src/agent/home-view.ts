@@ -5,7 +5,7 @@ import type { HomeRecord } from "../mind.ts";
 import type { BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
 
 /** Whether a position lies inside the home's box, its edges included. */
-function insideHome(home: HomeRecord, at: Position): boolean {
+export function insideHome(home: HomeRecord, at: Position): boolean {
   return at.x >= home.min.x && at.x <= home.max.x && at.y >= home.min.y && at.y <= home.max.y && at.z >= home.min.z && at.z <= home.max.z;
 }
 

@@ -34,6 +34,12 @@ test("a drop that worked is never counted as gaining, whatever the inventory did
   assert.equal(verdictOf(stateAfter([drop, drop, drop], ["a:9", "a:5", "a:9"]), "drop_item"), "drop 4 dirt changed nothing 3 times in a row: dropped 4 dirt");
 });
 
+test("a store that worked is never counted as gaining, whatever the inventory did: the same store three times changed nothing", () => {
+  const store = done("store all cobblestone at home", "stored 64 cobblestone in your home chest at 1 64 -2");
+  assert.equal(verdictOf(stateAfter([store, store, store], ["a:64", "a:0", "a:64"]), "store_items"), "store all cobblestone at home changed nothing 3 times in a row: stored 64 cobblestone in your home chest at 1 64 -2");
+  assert.equal(verdictOf(stateAfter([store, store, store], ["a:64", "a:0", "a:64"]), "get_items"), "the same step (store all cobblestone at home) was done 3 times in a row and the objective is not reached", "a skill that is not a drop or a store still gains when the inventory changes");
+});
+
 test("a failure or another step in between breaks the in-a-row count of the same step", () => {
   const collect = done("collect 16 dirt", "collected 16 dirt");
   const sand = done("collect 16 sand", "collected 16 sand");

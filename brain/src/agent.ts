@@ -443,7 +443,7 @@ export class Agent {
     const validation = stageWorkValidation(work);
     try {
       const paused = this.stack.slice(0, -1).map((below) => below.objective);
-      const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: this.memory.stay.view(), made: madeSoFar(work, monotonicNow()), combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.houseToImprove() !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, this.runSignal);
+      const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: this.memory.stay.view(), made: madeSoFar(work, monotonicNow()), combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.houseToImprove() !== null, hasHome: this.memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, this.runSignal);
       await this.situations.settled();
       if (this.runSignal.aborted || this.stack.at(-1) !== work) return null;
       validation.commit();

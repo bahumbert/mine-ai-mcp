@@ -195,6 +195,8 @@ export interface WorkInput {
   readonly earlierFailures?: readonly EarlierFailure[];
   /** It owns a house with temporary parts: only then is `improve_house` offered in the skill list. */
   readonly ownsTemporaryHouse?: boolean;
+  /** It has a home record: only then is `store_items` offered in the skill list. */
+  readonly hasHome?: boolean;
   /**
    * A situation event on the stack (spec 2026-11-15-p4-18-night-reflex-l2 D5): what it is, what the model reads of it, the
    * work it interrupts or sets aside, and whether this call decides (`deciding`) or a pushed situation's later call.

@@ -150,3 +150,20 @@ test("set_home takes no field, is a listed skill and says what it does", () => {
   assert.equal(skillUsage("set_home", STYLES.get(DEFAULT_STYLE)!), '{"skill":"set_home"}  make the house of yours you stand in (or the nearest within 16 blocks) your home: the house your situation calls home, where improve_house works first');
   assert.match(describeStepError({ skill: "set_home", x: 1 }, stepSchema.safeParse({ skill: "set_home", x: 1 }).error!), /set_home takes only: no fields besides skill/u);
 });
+
+test("store_items takes items with an optional count, up to 12 kinds as drop_item does, and no other field", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone" }, { item: "dirt", count: 10 }] }), { skill: "store_items", items: [{ item: "cobblestone" }, { item: "dirt", count: 10 }] });
+  const kinds = (count: number) => Array.from({ length: count }, (_, index) => ({ item: `item_${index}` }));
+  assert.equal(stepSchema.safeParse({ skill: "store_items", items: kinds(12) }).success, true, "12 kinds");
+  assert.equal(stepSchema.safeParse({ skill: "store_items", items: kinds(13) }).success, false, "a 13th kind");
+  for (const bad of [{ skill: "store_items" }, { skill: "store_items", items: [] }, { skill: "store_items", item: "dirt" }, { skill: "store_items", items: [{ item: "dirt", count: 0 }] }, { skill: "store_items", items: [{ item: "dirt" }], x: 1 }]) {
+    assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
+  }
+  assert.ok((SKILL_NAMES as readonly string[]).includes("store_items"));
+  assert.deepEqual(SKILL_TRAITS.store_items, {});
+  assert.equal(describeStep({ skill: "store_items", items: [{ item: "cobblestone" }, { item: "dirt", count: 10 }] }), "store all cobblestone, 10 dirt at home");
+});
+
+test("the store_items line says what the code does, in the spec's words", () => {
+  assert.equal(skillUsage("store_items", STYLES.get(DEFAULT_STYLE)!), '{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home');
+});

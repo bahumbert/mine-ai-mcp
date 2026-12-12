@@ -39,7 +39,7 @@ function reallyDropped(result: Readonly<Record<string, unknown>> | undefined): {
  * The last tool of a class, the last bed and the last boat stay in the inventory: one is kept, the best carried (`bestTool`)
  * (live 2026-10-10 run 8: Ayla dropped her stone pickaxe, axe, shovel, boat and bed; Yuki her axe while crafting one).
  */
-function keepLastOfKind(entries: readonly { item: string; count?: number }[], inventory: readonly CarriedStack[]): { entries: { item: string; count?: number }[]; kept: string[] } {
+export function keepLastOfKind(entries: readonly { item: string; count?: number }[], inventory: readonly CarriedStack[]): { entries: { item: string; count?: number }[]; kept: string[] } {
   const carried = (item: string) => inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
   const result = entries.map((entry) => ({ ...entry }));
   const kept: string[] = [];

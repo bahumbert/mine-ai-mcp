@@ -47,12 +47,12 @@ export function loopVerdict(state: LoopState, record: StepRecord, skill: string,
 /**
  * A step done each time but leaving the inventory different gained something (live 2026-10-09: three "collected 32
  * cobblestone" in a row ended an objective as "changed nothing"): only an unchanged inventory means it is stuck. A drop
- * is never "gaining": one that worked needs no repeat, and drop, pick up, drop moves the inventory too (live 2026-10-10
- * run 7: one drop step 26 times in a row).
+ * or a store is never "gaining": one that worked needs no repeat, and drop, pick up, drop moves the inventory too (live
+ * 2026-10-10 run 7: one drop step 26 times in a row); a store, a fetch and a store of the same item are no progress.
  */
 function gainedInventory(state: LoopState, record: StepRecord, skill: string, same: number): boolean {
   const carriedLast = state.carried.slice(-same);
-  return record.outcome === "done" && skill !== "drop_item" && carriedLast.some((kept) => kept !== carriedLast[0]);
+  return record.outcome === "done" && skill !== "drop_item" && skill !== "store_items" && carriedLast.some((kept) => kept !== carriedLast[0]);
 }
 
 /** Failed steps (the newest included) with the record's detail, or the record's class under the same known carried inventory. */

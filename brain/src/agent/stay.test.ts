@@ -78,3 +78,11 @@ test("objective identities survive replacement; tries count outcomes, code prefi
   watch.record(attempt);
   assert.equal(view.tried[0]?.count, 3, "a prompt view is a snapshot, not mutable history");
 });
+
+test("a done store_items never counts as unchanged, as a done drop_item does not", () => {
+  const watch = new StayWatch();
+  watch.observe(HERE, WORLD, 0, undefined);
+  for (const skill of ["drop_item", "store_items"]) watch.record({ ...attempt, step: `${skill} dirt`, skill, outcome: "done", detail: "kept at home", inventoryUnchanged: true });
+  const view = watch.view(600_000)!;
+  assert.deepEqual(view.tried.map(({ step, done, unchanged }) => [step, done, unchanged]), [["drop_item dirt", 1, 0], ["store_items dirt", 1, 0]]);
+});

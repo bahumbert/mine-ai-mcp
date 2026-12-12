@@ -21,6 +21,8 @@ export const MAX_LISTED_BLOCKS = 6;
 const MAX_GET_ITEMS = 8;
 /** Kinds of items one `drop_item` step drops (src/actions/drop-item/contract.ts). */
 const MAX_DROP_ITEMS = 12;
+/** The kinds a `drop_item` or `store_items` step moves: no `count` means all of that item. */
+const movedItems = z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(2304).optional() })).min(1).max(MAX_DROP_ITEMS);
 /** Farming this close to the middle of a farm she knows tends that farm instead of starting a new one. */
 export const FARM_RANGE = 8;
 /** `set_home` makes the nearest own house within this many blocks the home when none holds the bot (skills/set-home.ts). */
@@ -60,10 +62,11 @@ export const stepSchema = z.discriminatedUnion("skill", [
   // Several at once (live 2026-10-04: a full inventory took 20 steps of dropping one item each); one item still reads.
   z.strictObject({
     skill: z.literal("drop_item"),
-    items: z.array(z.strictObject({ item: minecraftId, count: z.number().int().min(1).max(2304).optional() })).min(1).max(MAX_DROP_ITEMS).optional(),
+    items: movedItems.optional(),
     item: minecraftId.optional(),
     count: z.number().int().min(1).max(2304).optional(),
   }).refine((step) => (step.items === undefined) !== (step.item === undefined), { message: "drop_item takes items: [{item, count}, ...]" }),
+  z.strictObject({ skill: z.literal("store_items"), items: movedItems }),
   z.strictObject({ skill: z.literal("craft_item"), item: minecraftId, count: z.number().int().min(1).max(64).default(1) }),
   z.strictObject({
     skill: z.literal("get_items"),
@@ -149,12 +152,12 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "set_home", "farm",
+  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "set_home", "farm",
 ] as const satisfies readonly SkillName[];
 
 /** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep). */
 export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; readonly answersNight?: true; readonly endsForChoice?: true }> = {
-  follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, craft_item: {}, get_items: {},
+  follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, store_items: {}, craft_item: {}, get_items: {},
   eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
   combat_stance: { finishesInPlace: true },
   hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, set_home: {}, farm: {},
@@ -174,6 +177,7 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     case "collect_block": return `{"skill":"collect_block","block":"<block id>","count":<1-${MAX_COLLECT}>}  find, walk to and mine the nearest such blocks within ${FETCH_RANGE} blocks by itself (no need to look for them first; farther, it says where you last saw some); name the block, not the drop (stone drops cobblestone; oak_log, dirt, coal_ore...; optional "caves" as for get_items)`;
     case "give_item": return `{"skill":"give_item","player":"<username>","item":"<item id>","count":<1-64>}  walk to the player and hand over items you carry`;
     case "drop_item": return `{"skill":"drop_item","items":[{"item":"<item id>","count":<n>}, ...]}  get rid of items you carry: into your own chest within ${CHEST_REACH} blocks when one has room, else buried in a small hole beside you (lost, so you do not pick them up again), up to ${MAX_DROP_ITEMS} kinds in one step (no "count": all of that item), e.g. to make room: crafting and gathering stop when all ${INVENTORY_SLOTS} inventory slots are taken, and a slot is freed only when a whole stack goes, so drop all of everything you do not need at once`;
+    case "store_items": return `{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home`;
     case "craft_item": return `{"skill":"craft_item","item":"<item id>","count":<1-64>}  craft from your inventory: at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it); intermediate items (planks, sticks) are crafted automatically; it never gathers the item's other materials`;
     case "get_items": return `{"skill":"get_items","items":[{"item":"<item id>","count":<n>}]}  get <n> more of up to ${MAX_GET_ITEMS} item kinds: chop, dig (crafts a wooden pickaxe for stone), craft with a carried table or smelt (gathers input/fuel and crafts a furnace); keep carried items, then return here; it fetches within ${FETCH_RANGE} blocks, else walks to the nearest places where you saw some (up to ${FAR_TRIES}) and gathers there; when it knows of none, it says so (explore for it); takes minutes; optional "caves":"avoid"|"accept": omit for your own caution; avoid prefers open blocks, accept takes the nearest even in caves`;
     case "eat": return `{"skill":"eat","food":"<carried food id>"}  eat something you carry`;
@@ -244,6 +248,7 @@ export function describeStep(step: Step): string {
     case "collect_block": return `collect ${step.count} ${step.block}`;
     case "give_item": return `give ${step.count} ${step.item} to ${step.player}`;
     case "drop_item": return `drop ${dropEntries(step).map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")}`;
+    case "store_items": return `store ${step.items.map((entry) => `${entry.count ?? "all"} ${entry.item}`).join(", ")} at home`;
     case "craft_item": return `craft ${step.count} ${step.item}`;
     case "get_items": return `get ${describeMaterials(step.items)}`;
     case "eat": return `eat ${step.food}`;

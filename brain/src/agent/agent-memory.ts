@@ -31,7 +31,7 @@ const DELETE_BATCH = 500;
 /** How often the home's chests are read again (its bed is seen at every goal call). */
 const HOME_READ_MS = 30_000;
 /** How far from the home's door its chests are read (the chests inside its box are the ones counted). */
-const HOME_CHEST_REACH = 16;
+export const HOME_CHEST_REACH = 16;
 
 /** A position reading and the per-farm intervals since its last tend; never persisted across a restart. */
 interface FarmReading { readonly position: Position; readonly dimension: string; readonly at: number }

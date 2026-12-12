@@ -66,7 +66,7 @@ export class StayWatch {
     const previous = this.tried.get(record.step);
     const done = record.outcome === "done";
     const failed = record.outcome === "failed";
-    const unchanged = done && record.skill !== "drop_item" && record.inventoryUnchanged;
+    const unchanged = done && record.skill !== "drop_item" && record.skill !== "store_items" && record.inventoryUnchanged;
     const code = failed ? errorCode(record.detail) : null;
     const codes = { ...previous?.codes };
     if (code !== null) codes[code] = (codes[code] ?? 0) + 1;

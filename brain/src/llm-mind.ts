@@ -229,7 +229,7 @@ export class LlmMind implements Mind {
     const skills = personaSkills(input.persona);
     let signChecked = false;
     const refused = input.refused ?? new Map<string, number>();
-    return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true), workParts(input), signal, (json) => {
+    return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true), workParts(input), signal, (json) => {
       const reply = workReplySchema.parse(json);
       // "give_up" or "done" written as a skill inside "step" (live 2026-10-03, twice in a row: the reason, "all nearby
       // oak logs are in protected areas", was lost with the rejected reply) is read as what it says.
@@ -522,17 +522,17 @@ export function signLinesSystemPrompt(persona: Persona): string {
   return `${personaPrompt(persona)}\nReply with only a JSON object: {"lines": ["..."]}.`;
 }
 
-function skillList(persona: Persona, improveHouse = true): string {
-  return personaSkills(persona).filter((skill) => improveHouse || skill !== "improve_house").map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
+function skillList(persona: Persona, improveHouse = true, hasHome = false): string {
+  return personaSkills(persona).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items")).map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
 }
 
 /** The work tier (ADR-011): one step at a time, with the results of the last ones in view. */
-export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean): string {
+export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean, hasHome = false): string {
   return `${personaPrompt(persona)}
 
 You work towards your current objective one step at a time: pick the next step, see what it did, then pick again.
 Skills (use only these, with this exact JSON):
-${skillList(persona, ownsTemporaryHouse)}
+${skillList(persona, ownsTemporaryHouse, hasHome)}
 
 Rules:
 - In a request, "me" is whoever asked; "you" is ${persona.username}.

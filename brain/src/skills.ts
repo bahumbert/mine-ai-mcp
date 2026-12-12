@@ -28,6 +28,7 @@ import { protectArea, releaseArea } from "./skills/protect-area.ts";
 import { collectBlock, eat, equip, goTo, hunt, recoverItems } from "./skills/single-action.ts";
 import { setHome } from "./skills/set-home.ts";
 import { sleep } from "./skills/sleep.ts";
+import { storeItems } from "./skills/store-items.ts";
 
 export interface SkillContext {
   /** A step chosen by a situation can cooperatively end only its captured shelter run. */
@@ -149,6 +150,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "collect_block": return await collectBlock(context, step, why);
       case "give_item": return await giveItem(context, step.player, step.item, step.count);
       case "drop_item": return await dropItems(context, step, why);
+      case "store_items": return await storeItems(context, step, why);
       case "craft_item": return await craftItem(context, step, why);
       case "get_items": return await getItems(context, step.items, undefined, { fromChests: true });
       case "eat": return await eat(context, step, why);
