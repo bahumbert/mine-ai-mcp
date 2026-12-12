@@ -105,6 +105,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     ...(situation.combat == null ? {} : { combat: situation.combat }),
     ...(situation.respawn === undefined ? {} : { respawn: situation.respawn }),
     ...(situation.bedItem === undefined ? {} : { bedItem: situation.bedItem }),
+    ...(situation.chestItem === undefined ? {} : { chestItem: situation.chestItem }),
     difficulty: situation.difficulty,
     inventory: situation.inventory.stacks.map(({ name, count, durability, families }) => ({ name, count, durability, families })),
     foods: situation.inventory.foods,

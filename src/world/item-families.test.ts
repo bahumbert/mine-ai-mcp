@@ -254,3 +254,11 @@ test("the container item family: the storage items of the shulker_boxes tag and 
   assert.equal(index.itemFamilies("ender_chest").includes("container"), false);
   assert.equal(index.itemFamilies("crafting_table").includes("container"), false);
 });
+
+test("the chest item family holds the chests and not the barrel", () => {
+  const { bot } = createFakeBot({ version: "1.21.4" });
+  assert.ok(familyMembers(bot, "chest").includes("chest"));
+  assert.ok(familyMembers(bot, "chest").includes("trapped_chest"));
+  assert.ok(familyMembers(bot, "chest").includes("ender_chest"));
+  assert.equal(familyMembers(bot, "chest").includes("barrel"), false, "a barrel is a container, not a chest");
+});

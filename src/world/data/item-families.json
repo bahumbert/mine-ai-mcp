@@ -24,7 +24,8 @@
     "boat": ["boats"],
     "station": [],
     "falling_block": [],
-    "container": ["shulker_boxes"]
+    "container": ["shulker_boxes"],
+    "chest": []
   },
   "block": {
     "container": ["shulker_boxes"],

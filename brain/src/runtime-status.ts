@@ -27,6 +27,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
   readonly combat?: { readonly melee: string | null; readonly bow: string | null; readonly arrows: number; readonly shield: string | null; readonly exposure?: number; readonly rangedItems?: { readonly bow: string | null; readonly arrow: string | null } };
   readonly respawn?: { readonly kind: "bed" | "world_spawn" | "last_wake"; readonly position: Position; readonly distance: number | null } | null;
   readonly bedItem?: string | null;
+  /** First registry chest craftable without consuming a chest; unset from an older runtime. */
+  readonly chestItem?: string | null;
   /** The server difficulty (`peaceful`...); `unknown` or unset when the runtime did not say. */
   readonly difficulty?: string;
   readonly inventory: readonly CarriedStack[];

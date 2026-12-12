@@ -26,7 +26,7 @@ type ArmourSlot = (typeof ARMOUR_SLOTS)[number];
 
 const round = (value: number, digits: number) => Math.round(value * 10 ** digits) / 10 ** digits;
 
-export type ConditionFacts = Pick<LiveSituation, "armourWorn" | "armourCarried" | "gearBetter" | "gearCraftable" | "toolUpgrade" | "light" | "combat" | "respawn" | "bedItem"> & {
+export type ConditionFacts = Pick<LiveSituation, "armourWorn" | "armourCarried" | "gearBetter" | "gearCraftable" | "toolUpgrade" | "light" | "combat" | "respawn" | "bedItem" | "chestItem"> & {
   readonly vitals: Pick<LiveSituation["vitals"], "armour" | "armourToughness">;
 };
 
@@ -50,6 +50,7 @@ export function observeConditionFacts(bot: Bot, seen?: (item: string) => SeenSou
       distance: spawn.distance === null ? null : round(spawn.distance, 1),
     },
     bedItem: craftableFamilyItem(bot, "bed"),
+    chestItem: craftableFamilyItem(bot, "chest"),
   };
 }
 

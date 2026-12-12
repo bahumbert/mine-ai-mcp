@@ -79,6 +79,13 @@ test("view_status names the bed item a player would craft, and parses it", (t) =
   assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation: { ...situation, bedItem: null } }).situation.bedItem, null, "no bed recipe: null parses");
 });
 
+test("view_status names the chest item a player would craft, and parses it", (t) => {
+  const situation = situationOf(liveBot(), t);
+  assert.equal(situation.chestItem, "chest", "the first registry chest whose recipe takes no chest (trapped_chest takes one)");
+  assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.chestItem, "chest");
+  assert.equal(viewStatusResultSchema.parse({ status: "succeeded", situation: { ...situation, chestItem: null } }).situation.chestItem, null, "no chest recipe: null parses");
+});
+
 test("view_status describes the last wake and parses its kind", (t) => {
   const bot = liveBot({ cells: GROUND });
   recordWake(bot, { x: FEET.x, y: FEET.y, z: FEET.z + 12 }, "overworld");
