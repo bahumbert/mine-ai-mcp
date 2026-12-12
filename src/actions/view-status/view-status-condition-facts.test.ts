@@ -10,6 +10,7 @@ import { FEET, idleActivity, liveBot } from "./view-status-fixtures.test.js";
 import { recordWake } from "../portal-entry/respawn-knowledge.js";
 import { gearExposure } from "../../world/gear-exposure.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { observeConditionFacts } from "./condition-facts.js";
 
 /** Open ground under the bot's feet: the fake answers sky 15 / block 0 for open air over a block (measured, light-in-cells). */
 const GROUND = { "-10,98,18": "stone" } as const;
@@ -151,4 +152,11 @@ test("view_status exposes the next tool upgrade through its contract", (t) => {
   const situation = situationOf(bot, t);
   assert.equal(situation.toolUpgrade?.next, "iron_pickaxe");
   assert.deepEqual(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.toolUpgrade, situation.toolUpgrade);
+});
+
+test("no armour worn: the first piece an empty slot could make and what it lacks; absent once a piece is ready", () => {
+  const { bot } = createFakeBot({ carried: { leather: 3 } });
+  assert.deepEqual(observeConditionFacts(bot).armourNext, [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 1 }] }]);
+  const ready = createFakeBot({ carried: { leather: 4, crafting_table: 1 } }).bot;
+  assert.equal("armourNext" in observeConditionFacts(ready), false);
 });

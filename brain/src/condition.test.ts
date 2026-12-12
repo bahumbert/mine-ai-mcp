@@ -76,6 +76,18 @@ test("Ayla's unworn iron set", () => {
   assert.ok(conditionLine(snapshot({ armour: { worn, carried: items.map((item) => ({ item, count: 1 })) } }), []).includes(`armour: none worn; carried, not worn: ${items.join(", ")};`));
 });
 
+test("no armour worn: the first piece an empty slot could make, what it lacks and the table; armour worn or no field: today's text", () => {
+  const armourNext = [{ slot: "feet" as const, item: "leather_boots", table: true, missing: [{ item: "leather", count: 4 }] }];
+  const bare = { armour: { worn, carried: [] } };
+  assert.ok(conditionLine(snapshot({ ...bare, armourNext }), []).includes("armour: none worn; first armour piece: leather_boots, 4 more leather (needs a crafting table); "));
+  const withTable = [{ slot: "feet" as const, item: "leather_boots", table: false, missing: [{ item: "leather", count: 1 }] }];
+  const line = conditionLine(snapshot({ ...bare, armourNext: withTable }), []);
+  assert.ok(line.includes("armour: none worn; first armour piece: leather_boots, 1 more leather; "), line);
+  assert.ok(!line.includes("crafting table"), line);
+  const wornHelmet = [{ slot: "head", item: "iron_helmet" }, { slot: "torso", item: null }, { slot: "legs", item: null }, { slot: "feet", item: null }];
+  assert.equal(conditionLine(snapshot({ armour: { worn: wornHelmet, carried: [] }, armourNext }), []), conditionLine(snapshot({ armour: { worn: wornHelmet, carried: [] } }), []));
+});
+
 test("better carried armour and off-hand gear are marked, while old readouts stay unchanged", () => {
   const facts = { armour: { worn, carried: [{ item: "iron_chestplate", count: 1 }] }, combat: { melee: null, bow: null, arrows: 0, shield: null } };
   const old = conditionLine(snapshot(facts), []);

@@ -56,16 +56,27 @@ export function decimal(value: number): string {
   return String(Number(value.toFixed(1)));
 }
 
+/** The first armour piece a bot with no armour could make: what the bag lacks for it, and the table when one is needed. */
+function firstArmourText(next: NonNullable<BotSnapshot["armourNext"]>): string | null {
+  const piece = next[0];
+  if (piece === undefined) return null;
+  const lacks = piece.missing.map(({ item, count }) => `${count} more ${item}`).join(" and ");
+  return `first armour piece: ${piece.item}, ${lacks}${piece.table ? " (needs a crafting table)" : ""}`;
+}
+
 /** Worn slots and carried pieces are separate facts; best carried gear does not say what is worn. */
 function armourSegments(snapshot: BotSnapshot): string[] {
   if (snapshot.armour === undefined) return [];
   const { worn, carried } = snapshot.armour;
   const points = typeof snapshot.armourPoints === "number" ? `${snapshot.armourPoints} points${(snapshot.armourToughness ?? 0) > 0 ? `, toughness ${snapshot.armourToughness}` : ""} ` : "";
   const slots = worn.slice(0, 4);
-  const armour = slots.every((entry) => entry.item === null) ? "armour: none worn" : `armour ${points}worn: ${slots.map(({ slot, item }) => `${slot} ${item ?? "none"}`).join(", ")}`;
+  const noneWorn = slots.every((entry) => entry.item === null);
+  const armour = noneWorn ? "armour: none worn" : `armour ${points}worn: ${slots.map(({ slot, item }) => `${slot} ${item ?? "none"}`).join(", ")}`;
+  const first = noneWorn && snapshot.armourNext !== undefined ? firstArmourText(snapshot.armourNext) : null;
+  const armourParts = first === null ? [armour] : [armour, first];
   const items = carried.slice(0, 4).map(({ item, count }) => `${count > 1 ? `${count} ` : ""}${item}${snapshot.gearBetter?.some((entry) => entry.item === item && entry.slot !== "hand" && entry.slot !== "off-hand") ? " (better)" : ""}`);
   if (carried.length > 4) items.push(`and ${carried.length - 4} more`);
-  return items.length === 0 ? [armour] : [armour, `carried, not worn: ${items.join(", ")}`];
+  return items.length === 0 ? armourParts : [...armourParts, `carried, not worn: ${items.join(", ")}`];
 }
 
 /** What the fight reflex can take by itself, as the runtime reports it; a weapon the stance turns off says so. */

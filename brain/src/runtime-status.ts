@@ -21,6 +21,8 @@ export interface BotSnapshot extends ToolUpgradeSnapshot {
     readonly worn: readonly { readonly slot: string; readonly item: string | null }[];
     readonly carried: readonly { readonly item: string; readonly count: number; readonly slot?: string }[];
   };
+  /** With no armour worn: the first armour piece an empty slot could make and what it lacks; unset when none, or from an older runtime. */
+  readonly armourNext?: readonly { readonly slot: "head" | "torso" | "legs" | "feet"; readonly item: string; readonly table: boolean; readonly missing: readonly { readonly item: string; readonly count: number }[] }[];
   readonly gearBetter?: readonly { readonly slot: "hand" | "off-hand" | "head" | "torso" | "legs" | "feet"; readonly item: string; readonly sourceSlot: number | null }[];
   readonly gearCraftable?: readonly { readonly slot: "hand" | "off-hand" | "head" | "torso" | "legs" | "feet"; readonly item: string; readonly table: boolean }[];
   readonly light?: { readonly sky: number | null; readonly block: number | null; readonly openSkyAbove: number | null };

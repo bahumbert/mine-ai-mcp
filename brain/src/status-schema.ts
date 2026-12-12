@@ -25,6 +25,7 @@ export const viewStatusSchema = z.object({
       }),
       armourWorn: z.array(z.object({ slot: z.string(), item: z.string().nullable() })).nullable().optional(),
       armourCarried: z.array(z.object({ item: z.string(), count: z.number(), slot: z.string().optional() })).nullable().optional(),
+      armourNext: z.array(z.strictObject({ slot: z.enum(["head", "torso", "legs", "feet"]), item: z.string(), table: z.boolean(), missing: z.array(z.strictObject({ item: z.string(), count: z.number().int() })) })).optional(),
       gearBetter: z.array(z.strictObject({ slot: gearSlot, item: z.string(), sourceSlot: z.number().int().nullable() })).optional(),
       gearCraftable: z.array(z.strictObject({ slot: gearSlot, item: z.string(), table: z.boolean() })).optional(),
       toolUpgrade: z.strictObject({ class: z.string(), item: z.string(), next: z.string(), ingredients: z.array(z.string()), tier: z.enum(["lags", "same", "unknown"]), harvestGain: z.number().int(), ready: z.boolean().optional(), table: z.boolean().optional(), missing: z.array(z.strictObject({ item: z.string(), count: z.number().int() })).optional() }).nullable().optional(),

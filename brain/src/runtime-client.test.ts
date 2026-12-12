@@ -620,6 +620,13 @@ test("status keeps the upgrade's ready, table and missing and the mob kind; an o
   assert.equal(old.mobs[0]?.kind, undefined);
 });
 
+test("status keeps the first armour piece of a bot with no armour and an older runtime leaves it unset", async () => {
+  const armourNext = [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 4 }] }];
+  assert.deepEqual((await McpBotRuntime.over(statusClient({ armourNext })).status()).armourNext, armourNext);
+  assert.equal("armourNext" in await McpBotRuntime.over(statusClient({})).status(), false);
+  await assert.rejects(McpBotRuntime.over(statusClient({ armourNext: [{ slot: "hand", item: "leather_boots", table: true, missing: [] }] })).status());
+});
+
 test("status carries gear readouts and rejects malformed entries", async () => {
   const toolUpgrade = { class: "pickaxe", item: "stone_pickaxe", next: "iron_pickaxe", ingredients: ["iron_ingot", "stick"], tier: "unknown", harvestGain: 12 };
   assert.deepEqual((await McpBotRuntime.over(statusClient({ toolUpgrade })).status()).toolUpgrade, toolUpgrade);
