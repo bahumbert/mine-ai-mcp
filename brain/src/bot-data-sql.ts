@@ -13,11 +13,26 @@ export function sameDimensionSql(column: string, dimension: string): string | nu
   return `replace(${column}, 'minecraft:', '') = '${dimension.replace(/^minecraft:/u, "")}'`;
 }
 
+/** A storage block that is the bot's own: one it placed, or one it opened inside a protected region it owns. */
+export interface KnownContainer {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly blockName: string;
+  /** Slots it has; null when the bot never opened it (its room is unknown). */
+  readonly slotCount: number | null;
+  /** Slots holding something when it was last opened (0 when never opened). */
+  readonly usedSlots: number;
+  /** What its last opening showed, summed per item (first seen first); absent when the bot never opened it. */
+  readonly items?: readonly { readonly item: string; readonly count: number }[];
+}
+
 /**
  * The statement listing `owner`'s own containers in `dimension` within `within` blocks of `near` (horizontally), nearest
- * first, as rows `x, y, z, block name, slot count, used slots`: the ones it placed (`placed_containers`, the slots from
- * its last opening, null when never opened) and the ones it opened inside a protected region it owns. Null for an owner
- * or a dimension that could break the SQL literals (only the characters of a Minecraft username and a dimension id).
+ * first, as rows `x, y, z, block name, slot count, used slots, contents JSON`: the ones it placed (`placed_containers`,
+ * the slots and contents from its last opening, null when never opened) and the ones it opened inside a protected region
+ * it owns. Null for an owner or a dimension that could break the SQL literals (only the characters of a Minecraft username
+ * and a dimension id).
  */
 export function ownContainersSql(owner: string, near: Position, within: number, dimension: string): string | null {
   const placedHere = sameDimensionSql("p.dimension", dimension);
@@ -26,14 +41,35 @@ export function ownContainersSql(owner: string, near: Position, within: number, 
   if (!/^\w{1,16}$/u.test(owner) || placedHere === null || openedHere === null || regionHere === null) return null;
   const [x, z, reach] = [Math.floor(near.x), Math.floor(near.z), Math.floor(within)];
   const squared = `((x - (${x})) * (x - (${x})) + (z - (${z})) * (z - (${z})))`;
-  return "SELECT x, y, z, name, slots, used FROM (" +
-    "SELECT p.block_x AS x, p.block_y AS y, p.block_z AS z, p.block_name AS name, c.slot_count AS slots, json_array_length(c.contents_json) AS used " +
+  return "SELECT x, y, z, name, slots, used, contents FROM (" +
+    "SELECT p.block_x AS x, p.block_y AS y, p.block_z AS z, p.block_name AS name, c.slot_count AS slots, json_array_length(c.contents_json) AS used, c.contents_json AS contents " +
     `FROM placed_containers p LEFT JOIN observed_containers c ON c.container_key = p.container_key WHERE p.placed_by_bot_id = '${owner}' AND ${placedHere} ` +
     "UNION " +
-    "SELECT c.block_x, c.block_y, c.block_z, c.block_name, c.slot_count, json_array_length(c.contents_json) " +
+    "SELECT c.block_x, c.block_y, c.block_z, c.block_name, c.slot_count, json_array_length(c.contents_json), c.contents_json " +
     `FROM observed_containers c JOIN protected_regions r ON ${regionHere} AND lower(r.owner) = lower('${owner}') ` +
     "AND c.block_x BETWEEN r.min_x AND r.max_x AND c.block_y BETWEEN r.min_y AND r.max_y AND c.block_z BETWEEN r.min_z AND r.max_z " +
     `WHERE ${openedHere}) WHERE ${squared} <= ${reach * reach} ORDER BY ${squared}`;
+}
+
+/**
+ * One row of `ownContainersSql` as a `KnownContainer`: the contents JSON (`[{slot, item, count}]`, as last read) summed per
+ * item, first seen first; `items` stays absent for a row with no contents (never opened).
+ */
+export function containerRow(row: readonly (string | number | null)[]): KnownContainer {
+  const base = {
+    x: Number(row[0]),
+    y: Number(row[1]),
+    z: Number(row[2]),
+    blockName: String(row[3]),
+    slotCount: row[4] === null ? null : Number(row[4]),
+    usedSlots: Number(row[5] ?? 0),
+  };
+  if (typeof row[6] !== "string") return base;
+  const totals = new Map<string, number>();
+  for (const { item, count } of JSON.parse(row[6]) as readonly { item: string; count: number }[]) {
+    totals.set(item, (totals.get(item) ?? 0) + count);
+  }
+  return { ...base, items: [...totals].map(([item, count]) => ({ item, count })) };
 }
 
 /** `(chunk_x - cx)² + (chunk_z - cz)²` of the chunk middles, for the table aliased `prefix` ("c." or ""). */

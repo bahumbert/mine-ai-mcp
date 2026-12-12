@@ -3,7 +3,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { z } from "zod";
-import { exploredChunksSql, nearestLandSql, ownContainersSql, seenAtSql, waterShareSql } from "./bot-data-sql.ts";
+import { containerRow, exploredChunksSql, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, waterShareSql } from "./bot-data-sql.ts";
+
+export type { KnownContainer } from "./bot-data-sql.ts";
 import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead, type SeenBlock } from "./runtime-query.ts";
 export type { KnowledgeRead, SeenBlock } from "./runtime-query.ts";
 import type { CarriedStack } from "./carried-stack.ts";
@@ -127,18 +129,6 @@ export interface DropSource {
   readonly planted: boolean;
   /** For a planted source, the item the crop is planted from (wheat_seeds for wheat). */
   readonly seed?: string;
-}
-
-/** A storage block that is the bot's own: one it placed, or one it opened inside a protected region it owns. */
-export interface KnownContainer {
-  readonly x: number;
-  readonly y: number;
-  readonly z: number;
-  readonly blockName: string;
-  /** Slots it has; null when the bot never opened it (its room is unknown). */
-  readonly slotCount: number | null;
-  /** Slots holding something when it was last opened (0 when never opened). */
-  readonly usedSlots: number;
 }
 
 /** Furnace knowledge for some items: the recipes making each (none: not smeltable) and how far each fuel goes. */
@@ -665,7 +655,7 @@ export class McpBotRuntime implements BotRuntime {
   async knownContainers(owner: string, near: Position, within: number, dimension: string): Promise<readonly KnownContainer[]> {
     const sql = ownContainersSql(owner, near, within, dimension);
     const rows = sql === null ? [] : await this.queryBotData(sql);
-    return rows.map((row) => ({ x: Number(row[0]), y: Number(row[1]), z: Number(row[2]), blockName: String(row[3]), slotCount: row[4] === null ? null : Number(row[4]), usedSlots: Number(row[5] ?? 0) }));
+    return rows.map(containerRow);
   }
 
   async queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]> {

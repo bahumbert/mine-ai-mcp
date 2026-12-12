@@ -773,7 +773,7 @@ test("knownContainers' SQL runs on the real bot-data schema: placed, never opene
   const database = new DatabaseSync(":memory:");
   database.exec(readFileSync(new URL("../../src/bot-data/bot-data.sql", import.meta.url), "utf8"));
   const placed = (dimension: string, x: number, bot: string, block = "chest") => database.prepare("INSERT INTO placed_containers VALUES (?, ?, ?, 64, 0, ?, ?, 'now')").run(`${dimension}|${x}|64|0`, dimension, x, block, bot);
-  const opened = (dimension: string, x: number, used: number) => database.prepare("INSERT INTO observed_containers VALUES (?, ?, ?, 64, 0, 'chest', 27, ?, 'Tester', 'now')").run(`${dimension}|${x}|64|0`, dimension, x, JSON.stringify(Array.from({ length: used }, () => ({}))));
+  const opened = (dimension: string, x: number, used: number) => database.prepare("INSERT INTO observed_containers VALUES (?, ?, ?, 64, 0, 'chest', 27, ?, 'Tester', 'now')").run(`${dimension}|${x}|64|0`, dimension, x, JSON.stringify(Array.from({ length: used }, (_, slot) => ({ slot, item: "dirt", count: 1 }))));
   placed("minecraft:overworld", 10, "Tester");
   opened("minecraft:overworld", 10, 4);
   placed("overworld", 12, "Tester", "barrel");
@@ -796,9 +796,9 @@ test("knownContainers' SQL runs on the real bot-data schema: placed, never opene
   const near = { x: 8, y: 64, z: 0 };
   const overworld = await runtime.knownContainers("Tester", near, 32, "overworld");
   assert.deepEqual(overworld, [
-    { x: 10, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 4 },
+    { x: 10, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 4, items: [{ item: "dirt", count: 4 }] },
     { x: 12, y: 64, z: 0, blockName: "barrel", slotCount: null, usedSlots: 0 },
-    { x: 20, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 5 },
+    { x: 20, y: 64, z: 0, blockName: "chest", slotCount: 27, usedSlots: 5, items: [{ item: "dirt", count: 5 }] },
   ]);
   assert.deepEqual((await runtime.knownContainers("Tester", near, 32, "minecraft:overworld")).map(({ x }) => x), [10, 12, 20], "either spelling of the overworld asks the same rows");
   assert.deepEqual((await runtime.knownContainers("Tester", near, 32, "the_nether")).map(({ x }) => x), [11]);
