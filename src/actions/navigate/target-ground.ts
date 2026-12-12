@@ -1,7 +1,7 @@
 /** What navigate reads of a destination's cells: standable ground, a column's surface, the shore near a watery target. */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { canOccupyWater, cellsWithin, isSafeSupport, liveBlockReader, standsOnDryGround, type BlockPosition, type MineflayerBlock } from "../../navigation/index.js";
+import { canOccupyWater, cellsWithin, isSafeSupport, liveBlockReader, standsOnDryGround, standsOnDryGroundThroughDoors, type BlockPosition, type MineflayerBlock } from "../../navigation/index.js";
 import { tagsOf } from "../../world/block-tags.js";
 
 /** How far below a target to look for ground when refusing it, so the refusal can name the height instead. */
@@ -30,7 +30,24 @@ export function targetSupported(bot: Bot, target: { x: number; y: number; z: num
 /** How far around a watery target the existing shore search looks. */
 export const SHORE_SEARCH_RADIUS = 8;
 
-export type AmbiguousSurface = { readonly kind: "ambiguous"; readonly observation: string; readonly floors: readonly number[]; readonly topSolid: boolean };
+/**
+ * A column the walk cannot resolve by its top alone. `topStandable` is false for a column of exactly one floor under a
+ * top nobody can stand on (a house's bottom slab ridge over its door cell): that floor is the destination, and
+ * `highest` is what its height-required text names.
+ */
+export type AmbiguousSurface = {
+  readonly kind: "ambiguous";
+  readonly observation: string;
+  readonly floors: readonly number[];
+  readonly topSolid: boolean;
+  readonly topStandable: boolean;
+  readonly highest: { readonly name: string; readonly y: number };
+};
+
+/** The refusal of a column with several floors and no height named, over the floors `floors` lists. */
+export function heightRequiredText(column: { x: number; z: number }, highest: AmbiguousSurface["highest"], floors: readonly number[]): string {
+  return `[NAVIGATION_HEIGHT_REQUIRED] Column ${column.x}, ${column.z} has highest block ${highest.name} at y=${highest.y}; observed standable feet heights: ${floors.join(", ") || "none"}. Supply y (or near_y) to choose a floor.`;
+}
 
 type SurfaceObservation =
   | { readonly kind: "surface"; readonly y: number; readonly name: string; readonly solid: boolean }
@@ -57,17 +74,20 @@ export function surfaceAt(bot: Bot, x: number, z: number): SurfaceObservation | 
       highest = { kind: "surface", y, name: block.name, solid: !cell.traits.empty };
       canopyOrRoof = isCanopyOrRoof(block, bot.version);
     }
-    if (y + 2 <= top && standsOnDryGround(read, { x, y: y + 1, z })) floors.push(y + 1);
+    if (y + 2 <= top && standsOnDryGroundThroughDoors(read, { x, y: y + 1, z })) floors.push(y + 1);
   }
-  if (highest && (canopyOrRoof || floors.length > 1)) {
-    return {
-      kind: "ambiguous",
-      observation: `[NAVIGATION_HEIGHT_REQUIRED] Column ${x}, ${z} has highest block ${highest.name} at y=${highest.y}; observed standable feet heights: ${floors.join(", ") || "none"}. Supply y (or near_y) to choose a floor.`,
-      floors,
-      topSolid: highest.solid,
-    };
-  }
-  return highest;
+  if (highest === null) return null;
+  // One floor and a solid top nobody can stand on (the cell above it is no floor): the floor is the column's place to stand.
+  const topUnstandable = highest.solid && !canopyOrRoof && floors.length === 1 && !floors.includes(highest.y + 1);
+  if (!canopyOrRoof && floors.length <= 1 && !topUnstandable) return highest;
+  return {
+    kind: "ambiguous",
+    observation: heightRequiredText({ x, z }, highest, floors),
+    floors,
+    topSolid: highest.solid,
+    topStandable: !topUnstandable,
+    highest: { name: highest.name, y: highest.y },
+  };
 }
 
 /** A top that is a canopy (the game's leaves tag) or a roof nothing breaks (the Nether's): never the ground itself. */

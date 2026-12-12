@@ -27,6 +27,8 @@ export interface SceneModel {
   readonly sky: Uint8Array;
   readonly block: Uint8Array;
   readonly hour: NavScene["hour"];
+  /** Cells below the flat floor that the scene's `geometry` empties (a pocket in the dirt), as `x,y,z`; the model holds no cell there. */
+  readonly pockets: ReadonlySet<string>;
 }
 
 interface Placed { readonly from: Point; readonly to: Point; readonly name: string }
@@ -57,15 +59,16 @@ export function buildSceneModel(scenario: Scenario, params: NavScene, legIndex =
   const solid = new Uint8Array(cells), torch = new Uint8Array(cells);
   const at = (x: number, y: number, z: number) => ((x - origin[0]) * size[1] + (y - origin[1])) * size[2] + (z - origin[2]);
   for (let x = 0; x < size[0]; x++) for (let z = 0; z < size[2]; z++) solid[at(x + origin[0], FLOOR_Y, z + origin[2])] = 1;
+  const pockets = new Set<string>();
   for (const { from, to, name } of blocks) {
     for (let x = Math.min(from[0], to[0]); x <= Math.max(from[0], to[0]); x++) for (let y = Math.min(from[1], to[1]); y <= Math.max(from[1], to[1]); y++)
       for (let z = Math.min(from[2], to[2]); z <= Math.max(from[2], to[2]); z++) {
-        if (y < FLOOR_Y) continue;
+        if (y < FLOOR_Y) { if (TRANSPARENT.has(name)) pockets.add(`${x},${y},${z}`); continue; }
         solid[at(x, y, z)] = TRANSPARENT.has(name) ? 0 : 1;
         torch[at(x, y, z)] = name === "torch" ? 1 : 0;
       }
   }
-  const model = { origin, size, solid, hour: params.hour, sky: new Uint8Array(cells), block: new Uint8Array(cells) };
+  const model = { origin, size, solid, pockets, hour: params.hour, sky: new Uint8Array(cells), block: new Uint8Array(cells) };
   fillLight(model, torch);
   return model;
 }
@@ -114,7 +117,7 @@ const insideModel = (model: SceneModel, [x, y, z]: Point) => x >= model.origin[0
   x < model.origin[0] + model.size[0] && y < model.origin[1] + model.size[1] && z < model.origin[2] + model.size[2];
 
 export function solidAt(model: SceneModel, cell: Point): boolean {
-  if (cell[1] <= FLOOR_Y) return true;
+  if (cell[1] <= FLOOR_Y) return !model.pockets.has(cell.join(","));
   return insideModel(model, cell) ? model.solid[indexOf(model, cell)] === 1 : false;
 }
 

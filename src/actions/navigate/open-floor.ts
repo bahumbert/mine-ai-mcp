@@ -3,12 +3,16 @@
  * `near_y` ends on the open floor of its column, never on a cave floor under it. A cave is what the cave rule
  * (`world/cave.ts`, owner 2026-11-08) says, the one the collection draw and `view_status` already use. Overworld only: the
  * Nether's bedrock roof is the column's surface there, so every real floor would read as a cave.
+ *
+ * `ambiguousDestination` is where `navigate` resolves every ambiguous column. A column of exactly one floor under a top
+ * nobody can stand on (a house's door cell under its slab ridge, plan 2026-12-11-l5-home-record-a1 Task 10) is judged by
+ * that floor in `unstandableTopFloor`, whatever `open_floor` says: the cave rule still refuses a cave floor.
  */
 import type { Bot } from "mineflayer";
 import type { Goal } from "../../navigation/index.js";
 import { caveReader, type CaveReader } from "../../world/cave.js";
 import { anyRegionAt } from "../../world/protected-regions.js";
-import { landNear, SHORE_SEARCH_RADIUS, solidGroundFloor, type AmbiguousSurface, type ShoreFloor } from "./target-ground.js";
+import { heightRequiredText, landNear, SHORE_SEARCH_RADIUS, solidGroundFloor, type AmbiguousSurface, type ShoreFloor } from "./target-ground.js";
 
 type Cell = { readonly x: number; readonly y: number; readonly z: number };
 
@@ -29,6 +33,38 @@ function isCaveCell(bot: Bot, reader: CaveReader, cell: Cell): boolean {
 /** The floors of an ambiguous column that are no cave. */
 function openFloorsOf(bot: Bot, reader: CaveReader, column: { x: number; z: number }, floors: readonly number[]): number[] {
   return floors.filter((y) => !isCaveCell(bot, reader, { x: column.x, y, z: column.z }));
+}
+
+/** The refusal of a column with no place to stand that the walk may take. */
+export const NO_STANDABLE_SURFACE = "No standable surface was observed in the destination column.";
+
+/** Where a walk to an ambiguous column ends, or why it cannot: the whole of what `navigate` asks of a column it could not read by its top. */
+export function ambiguousDestination(
+  bot: Bot,
+  target: { x: number; z: number; nearY: number | null; openFloor: boolean },
+  surface: AmbiguousSurface,
+): { readonly cell: Cell } | { readonly refusal: string } {
+  if (!surface.topStandable) return unstandableTopFloor(bot, target, surface);
+  // The caller named the height it means (its own feet): the floor nearest it, neither the canopy nor a cave.
+  if (target.nearY === null || surface.floors.length === 0) return { refusal: surface.observation };
+  return { cell: floorDestination(bot, { ...target, nearY: target.nearY }, surface) };
+}
+
+/**
+ * Where a walk to a column of one floor under a top nobody can stand on ends (a house's door cell under its slab ridge):
+ * on that floor, unless it is a cave by the cave rule, whatever `open_floor` says: such a walk never enters a cave. No
+ * height named: the refusal that lists the open floors only. Outside the overworld the floor itself.
+ */
+export function unstandableTopFloor(
+  bot: Bot,
+  target: { x: number; z: number; nearY: number | null },
+  surface: AmbiguousSurface,
+  reader: CaveReader = caveReader(bot),
+): { readonly cell: Cell } | { readonly refusal: string } {
+  const floors = bot.game.dimension === "overworld" ? openFloorsOf(bot, reader, target, surface.floors) : surface.floors;
+  if (floors.length === 0) return { refusal: NO_STANDABLE_SURFACE };
+  if (target.nearY === null) return { refusal: heightRequiredText(target, surface.highest, floors) };
+  return { cell: { x: target.x, y: nearestTo(floors, target.nearY), z: target.z } };
 }
 
 /** Where a walk to an ambiguous column ends: the floor nearest `nearY`, with `openFloor` after the cave floors are set aside. */

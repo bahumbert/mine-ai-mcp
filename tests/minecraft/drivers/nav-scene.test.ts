@@ -15,15 +15,16 @@ import { FRESH_SERVER_GAMERULES } from "../arena/gamerule-defaults.ts";
 import { settingsOf } from "../arena/settings.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
 import type { ScenarioContext } from "../scenario.ts";
-import { OPEN_FLOOR_SUPPORTED, callInput, countDarkCells, navSceneParams, wayTouched, type NavScene } from "./nav-scene.ts";
+import { OPEN_FLOOR_SUPPORTED, callInput, countDarkCells, navSceneParams, stateProblem, wayTouched, type NavScene } from "./nav-scene.ts";
 import { buildSceneModel, lightOf, routeCosts, solidAt } from "./nav-scene-model.ts";
-import { runLeg } from "./nav-scene-run.ts";
+import { protectScene, runLeg } from "./nav-scene-run.ts";
 
 const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SCENES = {
   "open-floor-day": "day", "open-floor-night": "night", "cave-only-way-kept": "day",
   "dark-cost-day": "day", "dark-cost-night": "night", "dark-cost-hunt": "day", "dark-cost-torch-placed": "night",
   "walk-up-from-cave-shallow": "day", "walk-up-from-cave-deep": "day",
+  "house-floor-day": "day", "house-floor-closed-day": "day",
 } as const;
 /** A lane's offset and an x offset no lane has: a driver that forgets or doubles either axis is seen. */
 const SIDEWAYS = arenaFrame({ x: 64, z: 1536 });
@@ -73,6 +74,9 @@ for (const [name, hour] of Object.entries(SCENES)) {
     assert.deepEqual(lane.params.entities.map(({ at }) => at), zero.params.entities.map(({ at }) => move(at)));
     assert.deepEqual(lane.params.darkRun && [lane.params.darkRun.from, lane.params.darkRun.to], zero.params.darkRun && [move(zero.params.darkRun.from), move(zero.params.darkRun.to)]);
     assert.deepEqual(Object.values(lane.params.ways).flat().map(({ min, max }) => [min, max]), Object.values(zero.params.ways).flat().map(({ min, max }) => [move(min), move(max)]));
+    assert.deepEqual(lane.params.states.map(({ at }) => at), zero.params.states.map(({ at }) => move(at)));
+    assert.deepEqual(lane.params.protect && [lane.params.protect.corner_a, lane.params.protect.corner_b].map(({ x, y, z }) => [x, y, z]),
+      zero.params.protect && [zero.params.protect.corner_a, zero.params.protect.corner_b].map(({ x, y, z }) => move([x, y, z])));
     const { settings } = settingsOf(zero.scenario, FRESH_SERVER_GAMERULES);
     assert.equal(settings.time, hour === "night" ? "midnight" : "noon", "the YAML's time is the params' hour");
     const { pos } = zero.scenario.players[0]!;
@@ -170,6 +174,34 @@ for (const ticksPerSecond of [20, 10]) {
     }
   });
 }
+
+test("a block state the scene expects is read as the game's property, whatever type the reader gives it, and a missing one is named", () => {
+  const rule: NavScene["states"][number] = { at: [4, -60, -1], name: "open", value: "true" };
+  assert.equal(stateProblem({ open: true }, rule), null, "a boolean property");
+  assert.equal(stateProblem({ open: "true" }, rule), null, "a text property");
+  assert.match(stateProblem({ open: false }, rule) ?? "", /4,-60,-1 has open=false, wanted true/u);
+  assert.match(stateProblem({ half: "lower" }, rule) ?? "", /has no open state/u);
+  assert.match(stateProblem(undefined, rule) ?? "", /has no open state/u);
+});
+
+test("house-floor-day protects its house region before the first leg, and a refused region fails the scene by its own text", async () => {
+  const sent: { action: string; input: Record<string, unknown> }[] = [];
+  const answer = (status: "succeeded" | "failed"): ScenarioContext["call"] => async (action, input) => {
+    sent.push({ action, input: input as Record<string, unknown> });
+    const result = status === "failed" ? { status, error: "refused: too big" } as const : { status } as const;
+    return { action, durationMs: 0, result, summary: status === "failed" ? "refused: too big" : "ok" };
+  };
+  const rig = await legRig("house-floor-day", { call: answer("succeeded") });
+  assert.equal(await protectScene(rig.context, rig.params), null);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.action, "protect_region");
+  const refused = await legRig("house-floor-day", { call: answer("failed") });
+  assert.match(await protectScene(refused.context, refused.params) ?? "", /protect_region failed: refused: too big/u);
+  const none = await legRig("open-floor-day", { call: answer("succeeded") });
+  sent.length = 0;
+  assert.equal(await protectScene(none.context, none.params), null, "a scene with no region sends nothing");
+  assert.equal(sent.length, 0);
+});
 
 function roundAll(costs: Record<string, number>): Record<string, number> {
   return Object.fromEntries(Object.entries(costs).filter(([, cost]) => Number.isFinite(cost)).map(([way, cost]) => [way, Math.round(cost)]));

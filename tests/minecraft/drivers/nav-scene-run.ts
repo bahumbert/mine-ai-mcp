@@ -9,7 +9,7 @@ import { Vec3 } from "vec3";
 import { chunkLightAt, lightAt } from "../../../src/world/light.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
 import type { ScenarioContext } from "../scenario.ts";
-import { callInput, countDarkCells, isDarkLight, navSceneParams, wayTouched, type NavLeg, type NavScene, type Point } from "./nav-scene.ts";
+import { callInput, countDarkCells, isDarkLight, navSceneParams, stateProblem, wayTouched, type NavLeg, type NavScene, type Point } from "./nav-scene.ts";
 import { createSearchLog, type SearchStart } from "./nav-scene-searches.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
@@ -42,6 +42,7 @@ function problemsOf(context: ScenarioContext, scene: NavScene): string[] {
   if (feet.join(",") !== scene.start.join(",")) problems.push(`the Actor's feet are in ${feet.join(",")}, not ${scene.start.join(",")}`);
   for (const cell of scene.air) if (!emptyAt(context, cell)) problems.push(`${cell.join(",")} is not empty`);
   for (const cell of scene.solid) if (!solidAtCell(context, cell)) problems.push(`${cell.join(",")} is not solid`);
+  for (const rule of scene.states) { const problem = stateProblem(context.bot.blockAt(vec(rule.at))?.getProperties(), rule); if (problem) problems.push(problem); }
   for (const rule of scene.light) { const problem = lightProblem(context, rule); if (problem) problems.push(problem); }
   if (scene.darkRun) {
     const dark = darkCells(context, scene.darkRun);
@@ -127,12 +128,22 @@ export async function runLeg(context: ScenarioContext, scene: NavScene, leg: Nav
     end: context.bot.entity.position.toArray().map((v) => Number(v.toFixed(2))), summary: wrong.length > 0 ? output.summary : undefined } };
 }
 
+/** Protect the scene's region before the first leg; the problem when the action does not succeed, else null. */
+export async function protectScene(context: ScenarioContext, scene: NavScene): Promise<string | null> {
+  if (!scene.protect) return null;
+  const { corner_a, corner_b, label } = scene.protect;
+  const region = await context.call("protect_region", { corner_a, corner_b, label, reason: "The scene's house stands in this region, as a bot's own house does." });
+  return region.result.status === "succeeded" ? null : `protect_region failed: ${region.summary}`;
+}
+
 /** The run of every navigation scene: the same checks, the params say which. */
 export async function runNavScene(context: ScenarioContext): Promise<ClientCompletion> {
   const scene = navSceneParams(context);
   const problems = await settled(context, scene.settleTicks, () => problemsOf(context, scene));
   if (problems[0] === CLOCK_STOPPED) return { status: "failed", detail: CLOCK_STOPPED };
   if (problems.length > 0) return { status: "failed", detail: `PRECONDITION: ${problems.join("; ")}` };
+  const refused = await protectScene(context, scene);
+  if (refused) return { status: "failed", detail: refused };
   const dark = scene.darkRun ? darkCells(context, scene.darkRun) : null;
   const outcomes: LegOutcome[] = [];
   for (const leg of scene.legs) {

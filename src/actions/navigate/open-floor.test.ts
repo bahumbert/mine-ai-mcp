@@ -10,6 +10,7 @@ import type { Goal } from "../../navigation/index.js";
 import { MemoryWorld } from "../../navigation/world/memory-world.js";
 import { createFakeBot, type FakeCell } from "../../test-support/fake-bot/index.js";
 import { ActionRunner } from "../../session/action-runner.js";
+import { BOTTOM_SLAB, houseDoorColumn, houseRegionAround, houseRoomColumn, oakDoor } from "../../test-support/house-column.js";
 import { caveReader } from "../../world/cave.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { parseNavigateRequest } from "./contract.js";
@@ -197,6 +198,111 @@ for (const { name, cells, call, y, cases } of arrivalRows) test(`arrival: ${name
   const { targetY, satisfied } = await walk(bot(119, cells), call);
   assert.equal(targetY, y);
   for (const [x, cellY, z, arrived] of cases) assert.equal(satisfied!(x, cellY, z), arrived, `cell ${x} ${cellY} ${z}`);
+});
+
+// The live house (plan 2026-12-11-l5-home-record-a1 Task 10): footing 103, the door's feet 104, a bottom slab ridge at 109, five above.
+const NO_STANDABLE = "No standable surface was observed in the destination column.";
+const openDoor = oakDoor(true);
+const doorColumn = (extra: Cells = {}) => ({ ...houseDoorColumn(3, 0, 103, { body: openDoor[0], head: openDoor[1], ridge: BOTTOM_SLAB }), ...extra });
+/** The house as a bot's own: a region over it, so the cave rule does not set its door floor aside. */
+function ownHouse(cells: Cells) {
+  const harness = bot(103, cells);
+  setProtectedRegionsProvider(harness.bot, () => houseRegionAround(103));
+  return harness;
+}
+
+for (const [name, cells] of [["a door column", doorColumn()], ["a column inside the house", houseRoomColumn(3, 0, 103, BOTTOM_SLAB)]] as const) {
+  test(`${name} under a bottom slab ridge: the floor, whatever near_y is, with or without a cave pocket under it`, async () => {
+    for (const nearY of [104, 10, 300]) {
+      assert.equal((await walk(ownHouse(cells), { near_y: nearY, open_floor: true })).targetY, 104, `near_y ${nearY}`);
+      assert.equal((await walk(ownHouse(cells), { near_y: nearY })).targetY, 104, `near_y ${nearY} without open_floor`);
+    }
+    assert.equal((await walk(ownHouse({ ...cells, ...pocket(3, 60) }), { near_y: 104, open_floor: true })).targetY, 104, "a cave pocket under it is set aside");
+  });
+}
+
+test("a house floor under its ridge outside every region is a cave: refused with the old text, never walked into", async () => {
+  const outside = () => bot(103, doorColumn());
+  assert.equal(caveReader(outside().bot).inCave({ x: 3, y: 104, z: 0 }), true, "premise: the cave rule calls the door cell a cave outside a region");
+  for (const openFloor of [true, false]) {
+    const refused = await walk(outside(), { near_y: 104, open_floor: openFloor });
+    assert.equal(refused.targetY, null, `open_floor ${openFloor}`);
+    assert.equal(refused.error, NO_STANDABLE, `open_floor ${openFloor}`);
+  }
+});
+
+test("a fence post over a cave pocket, near_y far above: still refused, with or without open_floor and near_y", async () => {
+  const post = () => bot(119, { ...pocket(3, 66), "3,120,0": "oak_fence" });
+  assert.equal(caveReader(post().bot).inCave({ x: 3, y: 66, z: 0 }), true, "premise: surface 120 is above the 5 of cave.ts");
+  for (const input of [{ near_y: 72, open_floor: true }, { near_y: 72 }, { near_y: 300, open_floor: true }, { open_floor: true }, {}]) {
+    const walked = await walk(post(), input);
+    assert.equal(walked.error, NO_STANDABLE, JSON.stringify(input));
+    assert.equal(walked.error.includes("[NAVIGATION_HEIGHT_REQUIRED]"), false, "no cave floor is listed");
+  }
+});
+
+test("outside the overworld the one floor under an unstandable top is the floor, with no cave rule; no near_y asks for a height", async () => {
+  const end = () => { const harness = bot(103, doorColumn()); harness.bot.game.dimension = "the_end"; return harness; };
+  assert.equal((await walk(end(), { near_y: 104 })).targetY, 104, "outside a region: the overworld would call it a cave");
+  assert.equal((await walk(end(), { near_y: 300, open_floor: true })).targetY, 104);
+  assert.match((await walk(end(), {})).error, /NAVIGATION_HEIGHT_REQUIRED.*feet heights: 104\./u);
+});
+
+test("a bottom slab on open stone ground has no floor at all: the old refusal", async () => {
+  for (const input of [{ near_y: 64, open_floor: true }, { near_y: 64 }, {}]) assert.equal((await walk(bot(63, { "3,64,0": BOTTOM_SLAB }), input)).error, NO_STANDABLE, JSON.stringify(input));
+});
+
+test("a house column with no near_y asks for a height and lists its one floor", async () => {
+  const asked = await walk(ownHouse(doorColumn()), { open_floor: true });
+  assert.match(asked.error, /NAVIGATION_HEIGHT_REQUIRED/u);
+  assert.match(asked.error, /observed standable feet heights: 104\./u);
+  assert.equal(asked.targetY, null);
+  assert.match((await walk(ownHouse(doorColumn()), {})).error, /observed standable feet heights: 104\./u, "without open_floor too");
+});
+
+test("a house column with several floors keeps the old path: its cave floor is listed and near_y picks among them", async () => {
+  const withCave = () => ownHouse(doorColumn(pocket(3, 60)));
+  assert.match((await walk(withCave(), { open_floor: true })).error, /observed standable feet heights: 104, 60\./u);
+  assert.equal((await walk(withCave(), { near_y: 61 })).targetY, 60, "without open_floor the nearest floor, cave floor included");
+});
+
+test("a carpeted column is a destination: the carpet's own cell", async () => {
+  for (const openFloor of [true, false]) assert.equal((await walk(bot(63, { "3,64,0": "white_carpet" }), { near_y: 64, open_floor: openFloor })).targetY, 64, `open_floor ${openFloor}`);
+});
+
+// Task 11: a closed door the route opens is a floor of its column.
+const closedDoor = oakDoor(false);
+const closedDoorColumn = (ridge: FakeCell = BOTTOM_SLAB, extra: Cells = {}) => ({ ...houseDoorColumn(3, 0, 103, { body: closedDoor[0], head: closedDoor[1], ridge }), ...extra });
+const STAIR_RIDGE: FakeCell = { name: "oak_stairs", properties: { half: "bottom", facing: "north", shape: "straight", waterlogged: false } };
+
+test("a closed door under a slab ridge: the door cell, with no cave and with a cave pocket under it (Tom's and Sana's houses)", async () => {
+  for (const nearY of [104, 10, 300]) assert.equal((await walk(bot(103, closedDoorColumn()), { near_y: nearY, open_floor: true })).targetY, 104, `no cave, near_y ${nearY}`);
+  for (const [name, harness] of [["outside a region", () => bot(103, closedDoorColumn(BOTTOM_SLAB, pocket(3, 60)))], ["inside a region", () => ownHouse(closedDoorColumn(BOTTOM_SLAB, pocket(3, 60)))]] as const) {
+    assert.equal((await walk(harness(), { near_y: 104, open_floor: true })).targetY, 104, `a cave pocket under it, ${name}: the cave floor is set aside`);
+  }
+});
+
+for (const [ridgeName, ridge] of [["a stair", STAIR_RIDGE], ["a plank", "oak_planks"]] as const) {
+  test(`a closed door under ${ridgeName} ridge: near_y at the door gives the door, near_y on the roof gives the roof`, async () => {
+    const house = () => bot(103, closedDoorColumn(ridge));
+    assert.equal((await walk(house(), { near_y: 104, open_floor: true })).targetY, 104, "old: the roof, 110");
+    assert.equal((await walk(house(), { near_y: 111, open_floor: true })).targetY, 110, "a bot on the roof: the roof stays reachable");
+    assert.match((await walk(house(), { open_floor: true })).error, /NAVIGATION_HEIGHT_REQUIRED.*feet heights: 110, 104\./u, "no near_y: both floors are offered");
+  });
+}
+
+test("a bare closed door in the open: near_y at the ground gives the door cell; a closed fence gate the gate cell", async () => {
+  const bare = () => bot(63, { "3,64,0": closedDoor[0], "3,65,0": closedDoor[1] });
+  assert.equal((await walk(bare(), { near_y: 64, open_floor: true })).targetY, 64, "old: 66, on top of the door");
+  assert.equal((await walk(bare(), { near_y: 64 })).targetY, 64, "without open_floor too");
+  assert.equal((await walk(bot(63, { "3,64,0": { name: "oak_fence_gate", properties: { open: false, powered: false, in_wall: false } } }), { near_y: 64 })).targetY, 64);
+});
+
+test("a closed iron door and a closed trapdoor keep their columns: no door floor", async () => {
+  const iron = (half: "lower" | "upper"): FakeCell => ({ name: "iron_door", properties: { half, open: false, powered: false } });
+  assert.equal((await walk(bot(63, { "3,64,0": iron("lower"), "3,65,0": iron("upper") }), { near_y: 64, open_floor: true })).targetY, 66, "on top of the iron door, as before");
+  const trapdoor = { "3,64,0": { name: "oak_trapdoor", properties: { half: "bottom", open: false, powered: false, waterlogged: false } } } as const;
+  assert.equal((await walk(bot(63, trapdoor), { near_y: 64, open_floor: true })).error, NO_STANDABLE, "refused, as before");
 });
 
 test("a reader out of budget keeps every floor: the nearest to near_y", () => {

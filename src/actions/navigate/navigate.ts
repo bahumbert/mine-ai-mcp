@@ -28,7 +28,7 @@ import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
 import { describeEscape, describeRefusedDrop } from "./describe-escape.js";
-import { arrivalOutsideCaves, floorDestination } from "./open-floor.js";
+import { ambiguousDestination, arrivalOutsideCaves, NO_STANDABLE_SURFACE } from "./open-floor.js";
 import { startFromSeat } from "./seated-leg.js";
 import { digCounterOf, walkLegDistance, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
 import { standsAtSea, watchSwim } from "./swim-watch.js";
@@ -397,10 +397,9 @@ function destinationGoal(leg: NavigateLeg): Goal {
 function resolveSurfaceDestination(leg: NavigateLeg, surface: NonNullable<ReturnType<typeof surfaceAt>>): ReturnType<Goal["resolve"]> | null {
   const { bot, request } = leg;
   if (surface.kind === "ambiguous") {
-    // The caller named the height it means (its own feet): the floor nearest it, neither the canopy nor a cave.
-    const nearY = request.nearY ?? null;
-    if (nearY === null || surface.floors.length === 0) return { kind: "invalid", observation: surface.observation };
-    leg.destination = floorDestination(bot, { x: request.x, z: request.z, nearY, openFloor: request.openFloor }, surface);
+    const chosen = ambiguousDestination(bot, { x: request.x, z: request.z, nearY: request.nearY ?? null, openFloor: request.openFloor }, surface);
+    if ("refusal" in chosen) return { kind: "invalid", observation: chosen.refusal };
+    leg.destination = chosen.cell;
     walkWindowOf(leg).resetLeg(walkLegDistance(leg), request.range);
     return null;
   }
@@ -408,7 +407,7 @@ function resolveSurfaceDestination(leg: NavigateLeg, surface: NonNullable<Return
   if (!shore) return { kind: "invalid", observation: navigateOutcomes.targetOnWater(request, SHORE_SEARCH_RADIUS) };
   const ground = surfaceAt(bot, shore.x, shore.z);
   if (!ground || ground.kind === "ambiguous" || !standable(bot, new Vec3(shore.x, ground.y + 1, shore.z))) {
-    return { kind: "invalid", observation: "No standable surface was observed in the destination column." };
+    return { kind: "invalid", observation: NO_STANDABLE_SURFACE };
   }
   leg.destination = { x: shore.x, y: ground.y + 1, z: shore.z };
   walkWindowOf(leg).resetLeg(walkLegDistance(leg), request.range);

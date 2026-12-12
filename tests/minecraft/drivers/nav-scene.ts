@@ -6,7 +6,7 @@
 import { z } from "zod";
 import { navigateInputSchema } from "../../../src/actions/navigate/contract.ts";
 import { arenaActionInput } from "../arena/frame.ts";
-import { arenaPoint } from "../arena/params.ts";
+import { arenaCell, arenaPoint } from "../arena/params.ts";
 import type { ScenarioContext } from "../scenario.ts";
 
 export type Point = readonly [number, number, number];
@@ -52,6 +52,10 @@ function sceneSchema(context: Pick<ScenarioContext, "arena">) {
     start: point,
     air: z.array(point).default([]),
     solid: z.array(point).default([]),
+    /** The state property a block must hold (S6: a door's `open`), as the game spells its value (`"true"`). */
+    states: z.array(z.strictObject({ at: point, name: z.string(), value: z.string() })).default([]),
+    /** A region the driver protects before the first leg (`protect_region`): the cave rule lets a house floor under a ridge stand only inside one. */
+    protect: z.strictObject({ corner_a: arenaCell(context.arena), corner_b: arenaCell(context.arena), label: z.string() }).optional(),
     light: z.array(light).default([]),
     /** Cells along a line (x from `from` to `to`, at `from`'s y and z) that read block 0, and sky 0 by day. */
     darkRun: z.strictObject({ from: point, to: point, atLeast: z.number().int().positive(), rule: z.enum(["day", "night"]) }).optional(),
@@ -78,6 +82,13 @@ export function navSceneParams(context: Pick<ScenarioContext, "scenario" | "aren
 export function callInput(leg: Pick<NavLeg, "call" | "openFloor">, supported: boolean = OPEN_FLOOR_SUPPORTED): Record<string, unknown> {
   const withField = leg.openFloor && supported && leg.call.action === "navigate";
   return withField ? { ...leg.call.input, open_floor: true } : { ...leg.call.input };
+}
+
+/** What is wrong with a block's state property against the scene's rule, or null; `properties` is what the client's block reads (`getProperties()`). */
+export function stateProblem(properties: Readonly<Record<string, unknown>> | undefined, rule: NavScene["states"][number]): string | null {
+  const actual = properties?.[rule.name];
+  if (actual === undefined) return `${rule.at.join(",")} has no ${rule.name} state`;
+  return String(actual) === rule.value ? null : `${rule.at.join(",")} has ${rule.name}=${String(actual)}, wanted ${rule.value}`;
 }
 
 /** A cell's light as a reader gives it: null for a layer the client holds no data for. */
