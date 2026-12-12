@@ -4,6 +4,7 @@ import { readCriticalHealth } from "../../survival/state/combat-policy.js";
 import { bodyFallRule, fallBudget } from "../../world/fall-damage.js";
 import { protectedRegionAt, readProtectedRegions, regionRefusalText, sameOwner } from "../../world/protected-regions.js";
 import { sealedPitRefusal } from "./sealed-pit-refusal.js";
+import { createDarkStepPrice } from "./dark-step-price.js";
 /**
  * The production movement policy: what the bot may dig, place, or step on,
  * and what each costs, answered with Mineflayer's own knowledge of blocks,
@@ -570,7 +571,7 @@ export function createMineflayerMovementPolicy(
   // routes obey the policy as it stands when asked.
   return Object.freeze({
     ...policy,
-    hurtingDropNow: () => hurtingDropSnapshot(bot),
+    hurtingDropNow: () => hurtingDropSnapshot(bot), darkStepPrice: createDarkStepPrice(bot),
     ...(ownRegionEscape !== undefined && { ownRegionEscape }),
     opensOnlyIntoFlowingWater: (x: number, y: number, z: number, world: WorldView) => opensOnlyIntoFlowingWater(world, x, y, z),
     get allowDownward() {

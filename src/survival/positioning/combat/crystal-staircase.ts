@@ -314,13 +314,13 @@ export async function buildCrystalStaircase(bot: Bot, navigation: NavigationRunt
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     if (!insideBox(plan.box, feetOf(bot))) {
-      const foot = await navigation.navigate({ goal: nearGoal(plan.foot, BUILD_REACH), movements: digs(planKeys), signal });
+      const foot = await navigation.navigate({ goal: nearGoal(plan.foot, BUILD_REACH), movements: digs(planKeys), signal, darkCost: false });
       signal.throwIfAborted();
       if (foot.status === "stopped")
         return { reason: `[CRYSTAL_STAIRCASE_INCOMPLETE] The way to the staircase's foot failed: ${foot.reason} Reach the foot at ${plan.foot} before retrying this crystal.` };
     } else if (policy.combat.terrain.dig && startEnclosed?.()) {
       const cell = feetOf(bot);
-      const out = await navigation.navigate({ goal: leaveCellGoal(cell, plan.box), signal,
+      const out = await navigation.navigate({ goal: leaveCellGoal(cell, plan.box), signal, darkCost: false,
         movements: crystalWorkRoutePolicy(bot, plan, keptWith(planKeys, towerKeys), { allowDigging: true }) });
       signal.throwIfAborted();
       if (out.status === "stopped")
@@ -341,13 +341,14 @@ function canSeeClearance(bot: Bot, target: BlockPosition, standing: BlockPositio
     target, DIG_REACH, observeMineflayerBlock(block).collisionShapes) !== null;
 }
 
-/** Builder exit legs keep their policy. Work goals also refuse a replan starting after a knock outside the box. */
+/** Builder exit legs keep their policy. Work goals also refuse a replan starting after a knock outside the box. Walked at the old prices: no dark cost. */
 function navigateForWork(bot: Bot, navigation: NavigationRuntime, box: WorkBox, options: Parameters<BuildRequest["route"]>[0]) {
-  if (!options.onArrival) return navigation.navigate(options);
+  if (!options.onArrival) return navigation.navigate({ ...options, darkCost: false });
   if (!insideBox(box, feetOf(bot))) return Promise.resolve({ status: "stopped", reason: OUTSIDE_WORK_BOX, elapsedMs: 0 } as const);
   const goal = options.goal;
   return navigation.navigate({
     ...options,
+    darkCost: false,
     goal: { resolve: observed => insideBox(box, navigationFeet(observed.position, observed.stance === "supported")) ? goal.resolve(observed)
       : { kind: "invalid", observation: OUTSIDE_WORK_BOX } },
   });

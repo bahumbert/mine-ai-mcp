@@ -86,6 +86,12 @@ export interface NavigationRequest {
    * say so here.
    */
   readonly stepField?: null | undefined;
+  /**
+   * Opts this run out of the dark price (`MovementPolicy.darkStepPrice`: a dark cell costs twice). `false` is the only value a caller can
+   * supply. Every ordinary walk pays; what must walk at the old prices says so here: an evade, a fight's own steps, the End, a flight.
+   * An `escape` run is never priced either.
+   */
+  readonly darkCost?: false | undefined;
   /** Told of each block this run's route placed (scaffold) once the world confirmed it, with its block state. */
   readonly onPlacement?: (placement: { readonly position: BlockPosition; readonly stateId: number }) => void;
 }

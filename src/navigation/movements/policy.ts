@@ -8,6 +8,7 @@ import type { BlockObservation, BlockPosition, WorldView } from "../world/world.
 import type { MovementKind } from "./movement.js";
 import type { DiveAdmission } from "../world/swimming.js";
 import type { FallRule } from "../../world/fall-damage.js";
+import type { DarkStepPriceProvider } from "../step-field.js";
 
 export interface ToolSelection {
   readonly itemType: number | null;
@@ -141,6 +142,12 @@ export interface MovementPolicy {
   readonly hurtingDropNow?: () => HurtingDropSnapshot;
   /** The block a route places, or null. A run reads it once per search, so a live selection still plans one block per route. */
   readonly scaffold: ScaffoldSelection | null;
+  /**
+   * What a dark cell costs, asked once at the start of each search (`DarkStepPrice`, owner 2026-12-12). Absent: no cell is priced for the dark.
+   * It is a hook of its own and not a `decideStep` rule: that closure is built once with the policy and cannot know the search's hour, and an
+   * escape or evade, which must walk at the old prices, drops the hook (`relaxedForEscape`) or opts out in its request (`darkCost: false`).
+   */
+  readonly darkStepPrice?: DarkStepPriceProvider;
   readonly placementPenalty: number;
   readonly movementTicks: Readonly<Record<MovementKind, number>>;
   /**

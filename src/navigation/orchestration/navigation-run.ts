@@ -6,7 +6,7 @@
  * Cleanup releases controls, the subscription and plan-ahead work before
  * evidence measures the resources left behind.
  */
-import type { MutationClassification } from "../execution/mutations.js";
+import { CHANGE_COUNTER, type Counters } from "./run-counters.js";
 import { executeWorldEffect } from "../execution/world-effect.js";
 import { pinReleaseTicks } from "../execution/confirmation-deadline.js";
 import { OpenedPassages } from "../execution/opened-passages.js";
@@ -16,7 +16,6 @@ import { priceExcavation } from "../movements/excavation.js";
 
 import {
   airMatcher,
-  type MovementKind,
   type PlannedStep,
   type PredictedWorldEffect,
   type RoutePlan,
@@ -29,7 +28,7 @@ import { EMPTY_OVERLAY_IDENTITY, OverlayInterner, PlanningOverlay } from "../sea
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { IncrementalSearch } from "../search/search.js";
 
-import type { StepField } from "../step-field.js";
+import type { DarkStepPrice, StepField } from "../step-field.js";
 import { forRun, type RunTelemetry } from "../telemetry/index.js";
 import { navigationFeet } from "../world/block-geometry.js";
 import { overheadPinningCell } from "../world/overhead-pin.js";
@@ -73,31 +72,6 @@ import type { NavigationRunDependencies, RunContext } from "./navigation-run-con
 import { describeError } from "./describe-error.js";
 import { createTurnYield } from "../../utils/turn-yield.js";
 export type { NavigationRunDependencies, RunContext } from "./navigation-run-context.js";
-
-/** The evidence fields the run counts as it goes: mutable here, copied into every outcome. */
-interface Counters {
-  searches: number;
-  searchSlices: number;
-  plans: number;
-  continuations: number;
-  replans: number;
-  movementAttempts: Partial<Record<MovementKind, number>>;
-  breaks: number;
-  placements: number;
-  activations: number;
-  expectedMutations: number;
-  conflictingMutations: number;
-  invalidatingChanges: number;
-  irrelevantChanges: number;
-}
-
-/** Which counter each world-change classification lands in. */
-const CHANGE_COUNTER = {
-  expected: "expectedMutations",
-  conflicting: "conflictingMutations",
-  invalidating: "invalidatingChanges",
-  irrelevant: "irrelevantChanges",
-} as const satisfies Record<MutationClassification, keyof Counters>;
 
 type PlanningResult =
   | {
@@ -635,10 +609,11 @@ export class NavigationRun {
       goal = prelude.latestGoal;
       root = prelude.observation;
     }
-    const identity = this.#searchIdentity(goal, node, root, field, ahead);
+    const dark = this.#darkPrice(node);
+    const identity = this.#searchIdentity(goal, node, root, field, dark, ahead);
     if (this.#searchIdentities.has(identity)) return { kind: "repeated", identity };
     this.#searchIdentities.add(identity);
-    const started = this.#beginSearch(goal, node, reason, field, ahead, root);
+    const started = this.#beginSearch(goal, node, reason, field, dark, ahead, root);
     const answer = await this.#advanceSearch(started, goal, node, searchStart, signal, ahead);
     if (answer.kind === "plan" || answer.kind === "calculation_failed") return { ...answer, identity };
     if (answer.kind === "stopped" || answer.kind === "start_changed" || answer.kind === "stale")
@@ -646,10 +621,19 @@ export class NavigationRun {
     return answer;
   }
   /** Key the resolved goal and root the search uses, including support changes within one feet cell. */
-  #searchIdentity(goal: ActiveGoal, node: PlanningNode, root: NavigationObservation, field: StepField | null, ahead: PlanAhead | null): string {
+  #searchIdentity(goal: ActiveGoal, node: PlanningNode, root: NavigationObservation, field: StepField | null, dark: DarkStepPrice | null, ahead: PlanAhead | null): string {
     return `${goal.revision}|${blockKey(node.feet)}|${root.worldRevision}|${root.resourceRevision}` +
       (ahead ? "" : `|pose:${root.position.x},${root.position.y},${root.position.z}:${root.stance}`) +
-      `|movement-failures:${this.#movementFailures.size}|own-regions:${this.#ownRegionsOpened}|escape:${this.#relaxedRules.length}|hurt:${this.#hurtingDropArmed}|field:${field?.fingerprint ?? "none"}`;
+      `|movement-failures:${this.#movementFailures.size}|own-regions:${this.#ownRegionsOpened}|escape:${this.#relaxedRules.length}|hurt:${this.#hurtingDropArmed}|dark:${dark?.fingerprint ?? "none"}|field:${field?.fingerprint ?? "none"}`;
+  }
+  /**
+   * This search's dark price, asked once, from the cell it starts in (the hour and the dimension are read then, never per cell). Null for a request
+   * that opted out, an escape (speed first: it walks at the old prices), a dive (bounded by its air: the old prices) and a policy with no light
+   * to read. A route being walked when dusk comes keeps its plan; the next search, a continuation or a replan, reads the new hour.
+   */
+  #darkPrice(node: PlanningNode): DarkStepPrice | null {
+    if (this.request.darkCost === false || this.request.escape || this.#policy.dive) return null;
+    return this.#policy.darkStepPrice?.(node.feet) ?? null;
   }
   /** Advance in slices so physics runs and the live goal and position can be checked between slices. */
   async #advanceSearch(
@@ -735,7 +719,7 @@ export class NavigationRun {
     return refusal === null ? judged : { kind: "refused", observation: refusal, goalRevision: judged.latestGoal.revision };
   }
   /** Allocate and announce a search past its prelude. Its id (telemetry and `onSearchSettled`) counts over the whole run, restarts included. */
-  #beginSearch(goal: ActiveGoal, node: PlanningNode, reason: SearchReason, field: StepField | null,
+  #beginSearch(goal: ActiveGoal, node: PlanningNode, reason: SearchReason, field: StepField | null, dark: DarkStepPrice | null,
     ahead: PlanAhead | null, root: NavigationObservation) {
     const searchId = `${this.context.runId}:search:${++this.#counters.searches}`;
     const census = new UnharvestableCensus();
@@ -757,6 +741,7 @@ export class NavigationRun {
         player: root.player,
         protectedFeet: this.#visitedFeet,
         stepField: field,
+        darkPrice: dark,
       },
       // The larger budget belongs to a search that shares its time with movement.
       limits: ahead ? (this.request.continuationSearchLimits ?? this.request.searchLimits) : this.request.searchLimits,

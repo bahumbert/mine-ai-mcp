@@ -8,7 +8,7 @@ import { BREAK_OPENS_INTO_LIQUID, createMovementPolicy, type MovementPolicy } fr
 import { createMovements } from "../runtime.js";
 import type { MemoryWorld } from "../world/memory-world.js";
 import type { BlockPosition } from "../world/world.js";
-import { RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER, RELAXED_FALL_DAMAGE, RelaxedRulesUsed, isShutInByEscapableRefusals } from "./escape-policy.js";
+import { RELAXED_DIG_STRAIGHT_DOWN, RELAXED_FLOWING_WATER, RELAXED_FALL_DAMAGE, RelaxedRulesUsed, isShutInByEscapableRefusals, relaxedForEscape } from "./escape-policy.js";
 import type { NavigationCalculationFailure } from "./process-events.js";
 
 const FEET = { x: 0, y: 63, z: 0 } as const;
@@ -108,6 +108,13 @@ test("a start shut in only by digging off is no escape case", () => {
     closest: { position: { x: 0, y: -55, z: -1 }, heuristic: 1, routeCost: 10, basis: "best_heuristic_search_node" as const } };
   const policy = createMovementPolicy({ allowDigging: false, allowDownward: false });
   assert.equal(isShutInByEscapableRefusals(failure, failureAScene(), policy, FAILURE_A_START), false);
+});
+
+test("an escape leg walks at the old prices: the relaxed policy carries no dark price (plan 2026-12-11-l5-death-trips-a2 Task 2)", () => {
+  const { bot } = createFakeBot();
+  const own = createMovements(bot);
+  assert.equal(typeof own.darkStepPrice, "function", "the bot's own policy prices the dark");
+  assert.equal(relaxedForEscape(own).darkStepPrice, undefined);
 });
 
 test("no lava near the start: nothing to relax, so no escape search is started", () => {

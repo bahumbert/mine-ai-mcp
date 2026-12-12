@@ -111,6 +111,11 @@ export interface NavigateOptions {
    * threat avoidance while their goal chooses the required separation.
    */
   readonly stepField?: null;
+  /**
+   * `false` opts the route out of the dark price: a dark cell costs twice for every ordinary walk (owner 2026-12-12), and what must walk at the old
+   * prices (an evade, a fight's own steps, the End, a flight) says so. Absent, the policy's price applies; an `escape` route is never priced.
+   */
+  readonly darkCost?: false;
   /** Told of each block the route placed as scaffold, once the world confirmed it. */
   readonly onPlacement?: (placement: { readonly position: BlockPosition; readonly stateId: number }) => void;
   /** Told once per terminal calculation of the run's searches (complete, partial or failed). Observation only; omitted, nothing changes. */
@@ -171,6 +176,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     ...(options.onSearchSettled && { onSearchSettled: options.onSearchSettled }),
     ...(options.onBreakConfirmed && { onBreakConfirmed: options.onBreakConfirmed }),
     stepField: options.stepField,
+    ...(options.darkCost === false && { darkCost: false as const }),
     ...(options.escape && { escape: true }),
     ...(options.hurtingDropRetry !== undefined && { hurtingDropRetry: options.hurtingDropRetry }),
     signal,

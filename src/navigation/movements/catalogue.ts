@@ -47,7 +47,6 @@ import { type GeneratedMovements, MovementCandidates } from "./movement-candidat
  */
 import {
   type BlockObservation,
-  type BlockPosition,
   type LoadedBlock,
   type PlayerState,
   type WorldView,
@@ -56,14 +55,14 @@ import {
   activationGroupAt,
   packKey,
 } from "../world/world.js";
-import type { PlanningState } from "./movement.js";
+import type { PlanningState, RefusedDrop } from "./movement.js";
 import type { DigContext, MovementPolicy, ScaffoldSelection } from "./policy.js";
 
-import type { StepField } from "../step-field.js";
+import type { DarkStepPrice, StepField } from "../step-field.js";
 import { type Dig, type StanceSight, priceExcavation, releasesLava, stanceSight } from "./excavation.js";
 
 export type { GeneratedMovements } from "./movement-candidates.js";
-export type { GeneratedMovement, PlanningState } from "./movement.js";
+export type { GeneratedMovement, PlanningState, RefusedDrop } from "./movement.js";
 
 export interface RouteFeet { has(key: number): boolean }
 
@@ -83,13 +82,8 @@ export interface GenerationContext {
    * refuses a cell; only the policy can do that.
    */
   readonly stepField?: StepField | null;
-}
-
-export interface RefusedDrop {
-  readonly blocks: number;
-  readonly damage: number;
-  readonly landing: BlockPosition;
-  readonly into: "ground";
+  /** What a dark cell costs in this search, built once at its start (`DarkStepPrice`): its own field beside `stepField`, so a hunt (`stepField: null`) pays it too. */
+  readonly darkPrice?: DarkStepPrice | null;
 }
 
 /** The generation context plus what changes per expansion: the state, the dig context, and what this node has prepared. */
@@ -955,6 +949,7 @@ export function createMovementCatalogue(): MovementCatalogue {
         refusedDrop: generation.refusedDrop,
         routeFeet,
         stepField: generation.stepField,
+        darkPrice: generation.darkPrice,
         scaffold: generation.policy.scaffold,
         state,
         digContext,

@@ -38,9 +38,12 @@ const isLiquidRefusal = (decision: PolicyDecision): boolean =>
 /** `policy` as the escape leg sees it. A policy that cannot tell flowing from source water keeps its liquid rules whole. */
 export function relaxedForEscape(policy: MovementPolicy): MovementPolicy {
   const flowingOnly = policy.opensOnlyIntoFlowingWater;
-  if (flowingOnly === undefined) return Object.freeze({ ...policy, allowDownward: true, decideStep: pricedLavaSpread(policy) });
+  // The way out is walked at the old prices, speed first (owner 2026-12-12 asked the dark price of ordinary walks): no dark price.
+  const unpriced = { darkStepPrice: undefined };
+  if (flowingOnly === undefined) return Object.freeze({ ...policy, ...unpriced, allowDownward: true, decideStep: pricedLavaSpread(policy) });
   return Object.freeze({
     ...policy,
+    ...unpriced,
     allowDownward: true,
     decideStep: pricedLavaSpread(policy),
     confirmBreak: (block: BlockObservation, position: BlockPosition, world: WorldView): PolicyDecision => {

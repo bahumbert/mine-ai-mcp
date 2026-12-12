@@ -491,7 +491,7 @@ export class EndCombat {
         movements,
         signal,
         stopSignal: stop.signal,
-        stepField: null,
+        stepField: null, darkCost: false,
         ...(maximumMs !== undefined ? { timeoutMs: Math.max(1, maximumMs) } : {}),
       });
       signal.throwIfAborted();

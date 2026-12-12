@@ -209,6 +209,7 @@ export class FightMovement {
           // that cost here would make the approach detour around its own target
           // or refuse it outright; combat is exempt by construction.
           stepField: null,
+          darkCost: false,
           searchLimits: { maximumRadius: COMBAT_APPROACH_RADIUS },
         });
         if (stop.signal.aborted) return null;
@@ -248,6 +249,7 @@ export class FightMovement {
           stopSignal: stop.signal,
           supportedWalkGuard: guard,
           stepField: null,
+          darkCost: false,
           searchLimits: { maximumRadius: COMBAT_APPROACH_RADIUS },
         });
         signal.throwIfAborted();

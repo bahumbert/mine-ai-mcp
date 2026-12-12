@@ -172,6 +172,8 @@ async function navigateEvade(flight: Flight): Promise<{ route: Route; reached: b
           scaffolding: context.policy.terrain.place }),
         goal: { resolve: (observation) => observed.goal.resolve(observation) },
         signal, stopSignal: AbortSignal.any([footing.signal, incoming.signal, reached.signal, handoff.signal, clock.signal]),
+        // An evade is walked at the old prices: speed first, no dark cost.
+        darkCost: false,
         timeoutMs: clock.remainingMs(), searchLimits: { primaryTimeoutMs: 500, failureTimeoutMs: 500, maximumRadius: 48 },
       });
     return { route, reached: reached.signal.aborted, incoming: incoming.signal.aborted, handoff: handoff.signal.aborted };

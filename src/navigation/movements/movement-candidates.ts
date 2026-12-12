@@ -634,7 +634,7 @@ function stepHazard(context: MovementGenerationContext, x: number, y: number, z:
   const penalty = context.cells.stepPenalty(x, y, z, context.policy);
   if (penalty === null) return null;
   if (hasUnstableFallingSupport(context.view.blockAt, x, y - 1, z)) return null;
-  return context.stepField ? penalty + context.stepField.costAt(x, y, z) : penalty;
+  return penalty + (context.stepField?.costAt(x, y, z) ?? 0) + (context.darkPrice?.costAt(x, y, z) ?? 0);
 }
 
 /** Whether a dig earlier in the list clears the same cell as the one at `index`: the cell is dug once, so it is charged once. */

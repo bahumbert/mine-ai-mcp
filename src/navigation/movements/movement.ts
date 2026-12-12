@@ -163,6 +163,14 @@ export function stateMatcher(stateId: number): BlockMatcher {
   };
 }
 
+/** A fall the policy refused: how far, the damage, where it would land (a failed search names the least damaging). */
+export interface RefusedDrop {
+  readonly blocks: number;
+  readonly damage: number;
+  readonly landing: BlockPosition;
+  readonly into: "ground";
+}
+
 export const airMatcher: BlockMatcher = {
   description: "empty block",
   matches: (block) => block.kind === "loaded" && block.traits.empty,

@@ -381,10 +381,10 @@ export class IncrementalSearch {
     // the axes — ten blocks up scored the same as ten blocks along, when it
     // costs more than twice as much — and `cavern-ore-return` went from 13
     // visited nodes to 6,230 and failed.
-    this.#goal = {
+    this.#goal = { // a search starting in the dark pays its steps twice over: its estimate is scaled by the price's `heuristicScale`, fixed at its start
       ...options.goal,
-      heuristic: (node) => options.goal.heuristic(node) * this.#context.policy.heuristicWeight,
-      progress: (node) => (options.goal.progress ?? options.goal.heuristic)(node) * this.#context.policy.heuristicWeight,
+      heuristic: (node) => options.goal.heuristic(node) * this.#context.policy.heuristicWeight * (this.#context.darkPrice?.heuristicScale ?? 1),
+      progress: (node) => (options.goal.progress ?? options.goal.heuristic)(node) * this.#context.policy.heuristicWeight * (this.#context.darkPrice?.heuristicScale ?? 1),
     };
     const heuristic = this.#goal.heuristic(options.start.node);
     this.#root = this.#store.add(
