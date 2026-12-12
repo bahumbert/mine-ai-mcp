@@ -997,12 +997,41 @@ test("an explore for a block the last explore found known goes back every time, 
   const after = workInput("get wood", { steps: [found, { step: "get 16 oak_log", outcome: "failed", detail: "[NO_PATH] no route" }] });
   assert.equal((await failedGet.mind.next(after, signal)).kind, "step");
 
-  // Another block stands; so does an explore whose result named none.
+  // Another block stands (an explore whose result named no place is the table's "none seen on the way" row below).
   const other = scriptedMind();
-  other.action.reply({ thought: "Look.", step: explore("spruce_log") }, { thought: "Look.", step: explore("oak_log") });
+  other.action.reply({ thought: "Look.", step: explore("spruce_log") });
   assert.equal((await other.mind.next(input, signal)).kind, "step");
-  const none = workInput("get wood", { steps: [{ step: describeStep({ ...explore("oak_log"), chunks: 3 }), outcome: "done", detail: "no oak_log seen on the way" }] });
-  assert.equal((await other.mind.next(none, signal)).kind, "step");
+});
+
+test("the explore send-back names the place from each explore text a block can get, and is not sent when the text names no place get_items goes to (set 55 F3: 'found one known north-east is water as far as you have seen' 37.4 a run)", async () => {
+  const explore = { skill: "explore", toward: "north", chunks: 2, for: "oak_log" } as const;
+  const trip = "20 blocks east, around 30 4: get_items oak_log goes there and gathers it";
+  // Each text is what `skills/explore.ts` `blockHint` and `fetch-farther.ts` `wetPlaceWords`, `acrossWaterWords` and `exhaustedSource` write today.
+  const cases: ReadonlyArray<readonly [string, string, string | null]> = [
+    ["open place, hyphenated way, negative coordinates", "the nearest oak_log you know of is 13 blocks north-west, around -20 -30: get_items oak_log goes there and gathers it", "13 blocks north-west, around -20 -30"],
+    ["place known before the walk", "you already know of oak_log 20 blocks east, around 30 4: get_items oak_log fetches it", "20 blocks east, around 30 4"],
+    ["roofed nearest, open place offered", `the nearest oak_log you know of lies roofed over at 3 60 4; the nearest in the open is ${trip}`, "20 blocks east, around 30 4"],
+    ["seen only under a roof, open place offered after a death note", `the nearest oak_log you know of, around 3 4, was seen there only under ground or under a roof, or gone since; you died 2 times within 10 blocks of it lately; the nearest in the open is ${trip}`, "20 blocks east, around 30 4"],
+    ["roofed nearest, no open place", "the nearest oak_log you know of lies under water at 3 60 4", null],
+    ["seen only under a roof, no open place", "the nearest oak_log you know of, around 3 4, was seen there only under ground or under a roof, or gone since; get_items oak_log goes there only after any place in the open", null],
+    ["mostly water", "the oak_log you know of farther away was seen only in chunks that are mostly water (1 place, nearest around 3 4): it may lie under water, and get_items does not go there; explore toward land you have not seen, use another material, or say so", null],
+    ["across the water", "the nearest oak_log you know of is across the water, 30 blocks north-east, around 20 -20: take a boat (get_items oak_boat); with a boat carried, get_items oak_log again also goes to the places across the water, nearest first, or go_to 20 -20 yourself. Or use another material, or say so (none near)", null],
+    ["none farther away", "no oak_log within 64 blocks that you may take, and you know of none farther away outside protected areas: explore for it (toward land you have not seen), use another material, or say so", null],
+    ["none seen on the way", "no oak_log seen on the way", null],
+  ];
+  for (const [name, text, place] of cases) {
+    const { action, mind } = scriptedMind();
+    action.reply({ thought: "Look.", step: explore }, { thought: "Gather.", done: "ok" });
+    const input = workInput("get wood", { steps: [{ step: describeStep({ ...explore, chunks: 3 }), outcome: "done", detail: `explored north: ${text}` }] });
+    const next = await mind.next(input, signal);
+    if (place === null) {
+      assert.equal(next.kind, "step", name);
+      assert.equal(action.requests.length, 1, name);
+    } else {
+      assert.equal(next.kind, "done", name);
+      assert.ok(action.requests[1]?.at(-1)?.content.includes(`(your explore for oak_log found one known ${place}: get_items oak_log gathers it)`), name);
+    }
+  }
 });
 
 test("the chat prompt keeps whom the work is for, and reads 'where you are' as the bot's own place (live 2026-10-11: 'build yourself a house' restated without 'yourself')", () => {

@@ -489,6 +489,17 @@ async function knownBlocks(context: SkillContext, block: string, from: Position)
   return { nearest: places[0], open: places.find((place) => !notOpen(place) && !isWet(place)) };
 }
 
+const GOES_AND_GATHERS_IT = "goes there and gathers it";
+const FETCHES_IT = "fetches it";
+
+/**
+ * The place `get_items` goes to for `block` in an explore result ("20 blocks east, around 30 4"), or null: the trip clause
+ * `blockHint` writes, the only text that offers a fetch (set 55 F3: a result with no such clause was quoted whole).
+ */
+export function fetchablePlace(detail: string, block: string): string | null {
+  return new RegExp(`(\\d+ blocks [a-z-]+, around -?\\d+ -?\\d+): get_items ${block} (?:${GOES_AND_GATHERS_IT}|${FETCHES_IT})`, "u").exec(detail)?.[1] ?? null;
+}
+
 /**
  * A non-open nearest is named as such, with the place in the open when there is one; only an open entry is offered as an
  * automatic fetch.
@@ -499,7 +510,7 @@ async function blockHint(context: SkillContext, block: string, from: Position, k
   // A wet nearest is worded as wet, unless it is not open and the place in the open is offered (spec D6).
   const sealed = "sky" in nearest && notOpen(nearest);
   if ("waterShare" in nearest && isWet(nearest) && !(sealed && open !== undefined)) return wetPlaceWords(block, 1, nearest);
-  const trip = open === undefined ? "" : `${describeWay(from, open)}, around ${open.x} ${open.z}: get_items ${block} ${before ? "fetches it" : "goes there and gathers it"}`;
+  const trip = open === undefined ? "" : `${describeWay(from, open)}, around ${open.x} ${open.z}: get_items ${block} ${before ? FETCHES_IT : GOES_AND_GATHERS_IT}`;
   if ("situation" in nearest && nearest.situation !== undefined) {
     const situation = nearest.situation === "under_water" ? "under water" : "roofed over";
     return `the nearest ${block} you know of lies ${situation} at ${nearest.x} ${nearest.y} ${nearest.z}${open === undefined ? "" : `; the nearest in the open is ${trip}`}`;

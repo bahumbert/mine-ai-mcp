@@ -13,6 +13,7 @@ import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./promp
 import { goalParts, historyPart, narrateParts, narrateText, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
 import { extractJsonObject, signFlipped } from "./model-reply-checks.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
+import { fetchablePlace } from "./skills/explore.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
 
 /** A disposition, not a rule: what the character does with a request stays its own call (Rule #0). */
@@ -572,16 +573,15 @@ serves in the end, not the work it takes on the way: stone, wood or anything fet
 }
 
 /**
- * Where the last explore for `block` said one is known ("the nearest oak_log you know of is <where>, around x z: ..."),
- * or null: none explored for it, its result named none, or a `get_items` of it failed since (then it is not fetchable
- * and exploring is fair). From the step records only.
+ * Where the last explore for `block` said `get_items` goes to one ("20 blocks east, around 30 4"), or null: none explored
+ * for it, its result named no such place, or a `get_items` of it failed since (exploring is fair). From the step records only.
  */
 function knownByEarlierExplore(steps: readonly StepRecord[], block: string): string | null {
   for (const record of steps.toReversed()) {
     if (record.step.startsWith("get ") && record.outcome === "failed" && record.step.split(/[^a-z0-9_]+/u).includes(block)) return null;
     if (!record.step.startsWith("explore ") || !record.step.endsWith(` for ${block}`)) continue;
     // Done or failed: a walk that stopped still names the block it knows (`skills/explore.ts` adds that before it decides the outcome).
-    return record.detail.includes("you know of") ? /you know of is (.*?): get_items /u.exec(record.detail)?.[1] ?? record.detail : null;
+    return fetchablePlace(record.detail, block);
   }
   return null;
 }

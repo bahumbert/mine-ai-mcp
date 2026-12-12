@@ -117,8 +117,11 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("craft_item").includes("at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it)"), usage("craft_item"));
   assert.ok(usage("level_area").includes("(it fetches the tools and fill it needs)"), usage("level_area"));
   assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
-  assert.ok(usage("farm").includes('"size":9}'), usage("farm"));
-  assert.ok(usage("farm").includes("(size 3, 5, 7, 9)"), usage("farm"));
+  // The size is a choice, never a literal the model copies (set 55 B1: 142 of 142 farm steps asked 9x9 from `"size":9`).
+  assert.ok(usage("farm").includes('"size":<3|5|7|9>}'), usage("farm"));
+  assert.doesNotMatch(usage("farm"), /"size":\d/u);
+  // What each size needs, from size x size - 1 cells (the middle is water), so the model picks by what it carries.
+  assert.ok(usage("farm").includes("(size 3, 5, 7 or 9, plants 8, 24, 48 or 80 of the crop item)"), usage("farm"));
 });
 
 test("a farm step with a string size is refused", () => {

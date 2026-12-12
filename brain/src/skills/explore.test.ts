@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { skillUsage, stepSchema } from "../actions.ts";
-import { biomePlaceText } from "./explore.ts";
+import { biomePlaceText, fetchablePlace } from "./explore.ts";
 import { runStep } from "../skills.ts";
 import { DEFAULT_STYLE, STYLES } from "../building/styles.ts";
 import type { MobWhereabouts, NameFacts } from "../gathering/mob-source.ts";
@@ -148,6 +148,8 @@ test("explore walks on through land she has seen to where unseen land comes into
   runtime.world.set("20,64,8", "oak_log");
   const known = await runStep(stepSchema.parse({ skill: "explore", toward: "north", for: "oak_log" }), contextFor(runtime));
   assert.match(known.status === "failed" ? known.detail : "", /; you already know of oak_log 12 blocks east, around 20 8: get_items oak_log fetches it$/u);
+  // The send-back of the mind reads the place from the producer's own text (`fetchablePlace`, set 55 F3), not from a copy of it.
+  assert.equal(fetchablePlace(known.status === "failed" ? known.detail : "", "oak_log"), "12 blocks east, around 20 8");
 });
 
 test("a way sailed without finding land is not sailed again from near there", async () => {
@@ -214,6 +216,7 @@ test("explore walks one compass way from where she stands, in legs, and says whe
   near.world.set("80,64,2", "oak_log");
   const found = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "oak_log" }), contextFor(near));
   assert.equal(withoutWays(found.status === "done" ? found.detail : ""), "explored east: now 96 blocks east from where you started, at 96 64 0; the nearest oak_log you know of is 16 blocks west, around 80 2: get_items oak_log goes there and gathers it");
+  assert.equal(fetchablePlace(found.status === "done" ? found.detail : "", "oak_log"), "16 blocks west, around 80 2");
   // Seen before, out of sight now: the bot data's record counts too.
   const seen = new FakeRuntime();
   seen.seen = { spruce_log: { dimension: "overworld", x: -366, z: -18 } };
@@ -300,6 +303,8 @@ test("explore names only blocks she may take: a log in a wall of her protected h
   const house = { regionId: 4, label: "small medieval house", owner: "Ayla", reason: "", min: { x: 36, y: 60, z: -4 }, max: { x: 44, y: 70, z: 4 } } as unknown as ProtectedArea;
   const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: "oak_log" }), contextFor(runtime, { areas: [house] }));
   assert.equal(withoutWays(result.status === "done" ? result.detail : ""), "explored east: now 64 blocks east from where you started, at 64 64 0; the nearest oak_log you know of is 86 blocks east, around 150 0: get_items oak_log goes there and gathers it");
+  assert.equal(fetchablePlace(result.status === "done" ? result.detail : "", "oak_log"), "86 blocks east, around 150 0");
+  assert.equal(fetchablePlace(result.status === "done" ? result.detail : "", "oak_log_x"), null);
 });
 
 test("explore does not set off toward ground she knows to be mostly water, and says how much water she crossed", async () => {
