@@ -114,6 +114,8 @@ const OWN_TEST = new Set([
   "craft-lifetime-edges.ts", // a physical-only driver like craft-lifetime.ts, with no coordinate at all: its table is in reach and its zombie and kills are relative to the actor (@s).
   "crystal-return-contact.ts", // crystal-return-contact.test.ts owns both framed targets and observer lifetime.
   "passing-body.ts", // passing-body.test.ts runs it in a lane: framed input, body, witness, expected and next cells; the stand-in has no tagged body to hold a cell.
+  "open-floor-day.ts", "open-floor-night.ts", "cave-only-way-kept.ts", "dark-cost-day.ts", "dark-cost-night.ts", "dark-cost-hunt.ts", "dark-cost-torch-placed.ts",
+  "walk-up-from-cave-shallow.ts", "walk-up-from-cave-deep.ts", // nav-scene-run.ts reads every cell through the arena frame; nav-scene.test.ts checks each scene's params in a lane (the stand-in has no stone to assert on).
   "bamboo-offset-stance.ts", // its cell follows the lane's absolute coordinates, so no zero run shifts into it; bamboo-offset-stance.test.ts runs it in a lane.
 ]);
 /** The real-driver framed receipt and command fixture in evade-flight-resume.test.ts owns these physical modes. */

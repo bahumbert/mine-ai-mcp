@@ -1,0 +1,176 @@
+/**
+ * The nine navigation scenes of plan 2026-12-11-l5-death-trips-a2 Task 0, checked without a server: their params read in a
+ * lane, the call each leg sends on the old and the new `navigate` contract, the walk witness, and an offline model of each
+ * dark-cost scene's light and route costs (the scene must prefer the tunnel before the price and the open way after it).
+ */
+import assert from "node:assert/strict";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { loadScenario, scenarioDefinitionSchema } from "mine-labs";
+import { navigateInputSchema } from "../../../src/actions/navigate/contract.ts";
+import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
+import { ZERO_ARENA, arenaActionInput, arenaFrame } from "../arena/frame.ts";
+import { FRESH_SERVER_GAMERULES } from "../arena/gamerule-defaults.ts";
+import { settingsOf } from "../arena/settings.ts";
+import { scenarioTestContext } from "../scenario-test-context.ts";
+import type { ScenarioContext } from "../scenario.ts";
+import { OPEN_FLOOR_SUPPORTED, callInput, countDarkCells, navSceneParams, wayTouched, type NavScene } from "./nav-scene.ts";
+import { buildSceneModel, lightOf, routeCosts, solidAt } from "./nav-scene-model.ts";
+import { runLeg } from "./nav-scene-run.ts";
+
+const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SCENES = {
+  "open-floor-day": "day", "open-floor-night": "night", "cave-only-way-kept": "day",
+  "dark-cost-day": "day", "dark-cost-night": "night", "dark-cost-hunt": "day", "dark-cost-torch-placed": "night",
+  "walk-up-from-cave-shallow": "day", "walk-up-from-cave-deep": "day",
+} as const;
+/** A lane's offset and an x offset no lane has: a driver that forgets or doubles either axis is seen. */
+const SIDEWAYS = arenaFrame({ x: 64, z: 1536 });
+const file = (name: string) => path.join(MINECRAFT_DIR, `scenarios/navigation/${name}.yaml`);
+
+async function sceneOf(name: string, arena = arenaFrame(ZERO_ARENA)) {
+  const scenario = await loadScenario(file(name));
+  return { scenario, params: navSceneParams({ scenario, arena }) };
+}
+
+test("a walk sends open_floor only to a navigate contract that has the field", () => {
+  const leg = { call: { action: "navigate", input: { x: 10, z: 0, near_y: -60, range: 0, dig: false, scaffold: false } }, openFloor: true };
+  const sent = callInput(leg);
+  assert.equal(OPEN_FLOOR_SUPPORTED, "open_floor" in navigateInputSchema.shape);
+  assert.equal("open_floor" in sent, OPEN_FLOOR_SUPPORTED);
+  assert.doesNotThrow(() => navigateInputSchema.parse(sent), "the call must parse on the contract of the code under test");
+  assert.equal("open_floor" in callInput(leg, false), false, "an old contract: the same call without the field");
+  assert.equal(callInput(leg, true).open_floor, true);
+  assert.equal("open_floor" in callInput({ ...leg, openFloor: false }, true), false, "a leg that does not ask for it never sends it");
+  assert.equal("open_floor" in callInput({ call: { action: "collect_mob_drop", input: { mob_name: "cow", drop_name: "beef" } }, openFloor: true }, true), false, "only navigate has the field");
+});
+
+test("the walk witness names each way a sample stood in, edges included", () => {
+  const ways = { tunnel: [{ min: [20, -60, -1], max: [60, -59, 1] }], open: [{ min: [20, -60, 12], max: [60, -60, 40] }, { min: [20, -60, -40], max: [60, -60, -12] }] } as const;
+  assert.deepEqual(wayTouched([[19.9, -60, 0]], ways), [], "just before the box");
+  assert.deepEqual(wayTouched([[20, -60, 0]], ways), ["tunnel"], "the box's low x edge counts");
+  assert.deepEqual(wayTouched([[60.99, -60, 1.99]], ways), ["tunnel"], "the cell of the high edge counts up to its far face");
+  assert.deepEqual(wayTouched([[61, -60, 0]], ways), [], "the next cell does not");
+  assert.deepEqual(wayTouched([[30, -60, -12.5], [31, -60, 13]], ways), ["open"], "two boxes of one way name it once");
+  assert.deepEqual(wayTouched([[30, -60, 0], [30, -60, 13]], ways), ["open", "tunnel"], "a mixed walk names both, sorted");
+});
+
+for (const [name, hour] of Object.entries(SCENES)) {
+  test(`${name}: params read in a lane are the zero run's moved by the offset, and the hour matches the world's time`, async () => {
+    const zero = await sceneOf(name), lane = await sceneOf(name, SIDEWAYS);
+    assert.equal(zero.params.hour, hour);
+    const move = (p: readonly number[]) => SIDEWAYS.world(p as [number, number, number]);
+    assert.deepEqual(lane.params.start, move(zero.params.start));
+    assert.deepEqual(lane.params.air, zero.params.air.map(move));
+    assert.deepEqual(lane.params.solid, zero.params.solid.map(move));
+    assert.deepEqual(lane.params.light.map(({ at }) => at), zero.params.light.map(({ at }) => move(at)));
+    assert.deepEqual(lane.params.legs.map((leg) => leg.call.input), zero.params.legs.map((leg) => arenaActionInput(leg.call.input, SIDEWAYS)));
+    assert.deepEqual(lane.params.legs.map((leg) => leg.place.map(({ at }) => at)), zero.params.legs.map((leg) => leg.place.map(({ at }) => move(at))));
+    assert.deepEqual(lane.params.legs.map((leg) => leg.fills.map(({ from, to }) => [from, to])), zero.params.legs.map((leg) => leg.fills.map(({ from, to }) => [move(from), move(to)])));
+    assert.deepEqual(lane.params.legs.map((leg) => leg.staleLight.map(({ at }) => at)), zero.params.legs.map((leg) => leg.staleLight.map(({ at }) => move(at))));
+    assert.deepEqual(lane.params.legs.map((leg) => leg.expect.endWithin?.at), zero.params.legs.map((leg) => leg.expect.endWithin && move(leg.expect.endWithin.at)));
+    assert.deepEqual(lane.params.entities.map(({ at }) => at), zero.params.entities.map(({ at }) => move(at)));
+    assert.deepEqual(lane.params.darkRun && [lane.params.darkRun.from, lane.params.darkRun.to], zero.params.darkRun && [move(zero.params.darkRun.from), move(zero.params.darkRun.to)]);
+    assert.deepEqual(Object.values(lane.params.ways).flat().map(({ min, max }) => [min, max]), Object.values(zero.params.ways).flat().map(({ min, max }) => [move(min), move(max)]));
+    const { settings } = settingsOf(zero.scenario, FRESH_SERVER_GAMERULES);
+    assert.equal(settings.time, hour === "night" ? "midnight" : "noon", "the YAML's time is the params' hour");
+    const { pos } = zero.scenario.players[0]!;
+    assert.ok(Array.isArray(pos), "the Actor's position is a point");
+    assert.deepEqual(pos.map(Math.floor), zero.params.start, "the Actor starts in the cell the driver expects");
+  });
+
+  test(`${name}: every cell the driver expects empty is not a model block and every solid one is`, async () => {
+    const { scenario, params } = await sceneOf(name);
+    const model = buildSceneModel(scenario, params);
+    for (const cell of params.air) assert.equal(solidAt(model, cell), false, `air ${cell}`);
+    for (const cell of params.solid) assert.equal(solidAt(model, cell), true, `solid ${cell}`);
+    assert.equal(solidAt(model, params.start), false, "the Actor's feet cell is free");
+  });
+}
+
+test("every light the scene expects is the light the game's rules give (sky and torch light fall by one a cell)", async () => {
+  for (const name of Object.keys(SCENES)) {
+    const { scenario, params } = await sceneOf(name);
+    const model = buildSceneModel(scenario, params);
+    for (const rule of params.light) {
+      const light = lightOf(model, rule.at);
+      if (rule.sky !== undefined) assert.equal(light.sky, rule.sky, `${name} sky at ${rule.at}`);
+      if (rule.block !== undefined) assert.equal(light.block, rule.block, `${name} block at ${rule.at}`);
+      if (rule.blockMin !== undefined) assert.ok(light.block >= rule.blockMin, `${name} block ${light.block} < ${rule.blockMin} at ${rule.at}`);
+    }
+    if (params.darkRun) {
+      const dark = countDarkCells(params.darkRun, (cell) => lightOf(model, cell));
+      assert.ok(dark >= params.darkRun.atLeast, `${name}: ${dark} dark cells on the line, ${params.darkRun.atLeast} wanted`);
+    }
+  }
+});
+
+const WAY_SCENES: readonly [string, NavScene["hour"]][] = [["dark-cost-day", "day"], ["dark-cost-hunt", "day"], ["dark-cost-night", "night"], ["dark-cost-torch-placed", "night"], ["cave-only-way-kept", "day"]];
+
+for (const [name] of WAY_SCENES) {
+  test(`${name}: the model's cheapest route takes the way the scene says before the price and after it, by 10 % at least`, async () => {
+    const { scenario, params } = await sceneOf(name);
+    for (const [index, leg] of params.legs.entries()) {
+      const model = buildSceneModel(scenario, params, index);
+      const costs = routeCosts(model, params, leg);
+      const expected = leg.expect;
+      assert.ok(expected.way !== undefined && expected.wayBefore !== undefined, `${name} leg ${index} names its ways`);
+      assert.equal(costs.before.best, expected.wayBefore, `${name} leg ${index} before the price`);
+      assert.equal(costs.after.best, expected.way, `${name} leg ${index} after the price`);
+      for (const phase of ["before", "after"] as const) {
+        const [cheap, dear] = [costs[phase].byWay[costs[phase].best]!, Math.min(...Object.entries(costs[phase].byWay).filter(([way]) => way !== costs[phase].best).map(([, cost]) => cost))];
+        if (Number.isFinite(dear)) assert.ok(dear >= cheap * 1.1, `${name} leg ${index} ${phase}: the other way costs ${dear}, the best ${cheap}: under 10 % apart`);
+      }
+      if (params.costs?.[leg.name]) assert.deepEqual(params.costs[leg.name], { before: roundAll(costs.before.byWay), after: roundAll(costs.after.byWay) }, `${name} leg ${index}: the YAML's stated costs are the model's`);
+    }
+  });
+}
+
+/** A leg on the shared fake: the scene's own blocks are not in the fake's world, so only the driver's own bounds and cleanup are exercised. */
+async function legRig(name: string, options: { ticksPerSecond?: number; call?: ScenarioContext["call"] } = {}) {
+  const { client: _client, ...scene } = await loadScenario(file(name));
+  const clock = createFakeClock({ mode: "mocked" });
+  const harness = createFakeBot({ clock, server: { ticksPerSecond: options.ticksPerSecond ?? 20 } });
+  const call: ScenarioContext["call"] = options.call ?? (async (action) => ({ action, durationMs: 0, result: { status: "succeeded" }, summary: "ok" }));
+  const context = scenarioTestContext({ bot: harness.bot, scenario: scenarioDefinitionSchema.parse(scene), call });
+  const params = navSceneParams({ scenario: scene as never, arena: context.arena });
+  return { clock, harness, context, params, leg: params.legs[0]!, added: listenersAddedSince(harness.bot) };
+}
+
+test("a walk that returns and a walk that throws both release the position sampler", async () => {
+  const rig = await legRig("open-floor-day");
+  const outcome = await runLeg(rig.context, rig.params, rig.leg);
+  assert.equal(outcome.ok, false, "the fake's bot never ends on the top floor");
+  assert.equal(rig.added("physicsTick"), 0);
+  const failing = await legRig("open-floor-day", { call: async () => { throw new Error("connection ended"); } });
+  await assert.rejects(runLeg(failing.context, failing.params, failing.leg), /connection ended/u);
+  assert.equal(failing.added("physicsTick"), 0);
+});
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`blocks the server never builds end the leg on a bounded precondition at ${ticksPerSecond} tps, and a stopped server ends it on its clock`, async () => {
+    for (const stopped of [false, true]) {
+      const rig = await legRig("dark-cost-torch-placed", { ticksPerSecond });
+      using _timers = rig.clock.install();
+      if (stopped) rig.harness.server.stop();
+      const age = rig.context.bot.time.age;
+      const outcome = await rig.clock.settle(runLeg(rig.context, rig.params, rig.leg), 31_000);
+      const message = JSON.stringify(outcome.detail);
+      assert.equal(outcome.ok, false);
+      if (stopped) {
+        assert.match(message, /the server's clock stood still/u);
+        assert.equal(rig.context.bot.time.age, age, "the stopped server's age never moved");
+      } else {
+        assert.match(message, /is not torch yet/u);
+        assert.ok(rig.context.bot.time.age - age >= rig.params.settleTicks, "the wait lasted the scene's settle ticks of server time");
+      }
+      assert.equal(rig.added("physicsTick"), 0);
+      assert.equal(rig.clock.pendingGlobalTimers(), 0);
+    }
+  });
+}
+
+function roundAll(costs: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(costs).filter(([, cost]) => Number.isFinite(cost)).map(([way, cost]) => [way, Math.round(cost)]));
+}
