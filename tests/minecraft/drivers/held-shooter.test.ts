@@ -4,7 +4,8 @@ import test from "node:test";
 import { createRequire } from "node:module";
 import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
-import { holdShooter, waitForNavigationStart } from "./evade-flight.ts";
+import { holdShooter } from "./evade-flight.ts";
+import { waitForNavigationStart } from "./evade-flight-policy.ts";
 import { attributeCommand, createMeasureReader } from "../contract/checks/combat-data-measure.ts";
 
 function fixture(ticksPerSecond: number, mob = "skeleton") {
