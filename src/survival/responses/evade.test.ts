@@ -359,6 +359,94 @@ test("a melee threat that stops following ends the evade separated", async () =>
   assert.equal((await fixture.run()).result.kind, "separated");
 });
 
+/** Let `ticks` of world age pass, looking every 250 ms of the installed clock; `between` moves the world before each look. */
+async function observeForTicks(fixture: ReturnType<typeof reachFixture>, observed: EvadeObservation, ticks: number, between?: () => void) {
+  const until = fixture.bot.time.age! + ticks;
+  while (fixture.bot.time.age! < until) {
+    await fixture.clock.advance(250);
+    between?.();
+    observed.observe();
+  }
+}
+
+// A creeper hurts only by reaching the bot (its fuse in the combat data), so one that stopped following is disengaged
+// although its attack kind is `unmodelled`; a witch, with no fuse in the data, keeps range or dead only.
+for (const [name, ticksPerSecond, basis] of [["creeper", 20, "disengaged"], ["creeper", 10, "disengaged"], ["witch", 20, null]] as const)
+  test(`a ${name} 20 blocks away and still for 40 ticks of world age is ${basis ?? "without a basis"} at ${ticksPerSecond} tps`, async () => {
+    const fixture = reachFixture({ name, distance: 20, ticksPerSecond });
+    using _installed = fixture.clock.install();
+    using clock = new EvadeClock(fixture.bot, 300);
+    const observed = new EvadeObservation(fixture.bot, fixture.context, fixture.request.threats, 36, clock);
+    await observeForTicks(fixture, observed, 60);
+    const [end] = observed.ends();
+    assert.equal(end?.advancing, false);
+    assert.equal(end?.basis, basis);
+  });
+
+// The follow range of the data (16) holds the bound when the policy's clear range is below it: the wiring of `followRange` (T10).
+for (const [distance, basis] of [[12, null], [16, "disengaged"], [17, "disengaged"]] as const)
+  test(`a creeper at ${distance} blocks with a clear range of 10 is ${basis ?? "without a basis"}: its data follow range is 16`, async () => {
+    const fixture = reachFixture({ name: "creeper", distance });
+    using _installed = fixture.clock.install();
+    using clock = new EvadeClock(fixture.bot, 300);
+    const context = { ...fixture.context, policy: { ...fixture.context.policy, evade_clear_range: 10 } };
+    const observed = new EvadeObservation(fixture.bot, context, fixture.request.threats, 36, clock);
+    await observeForTicks(fixture, observed, 60);
+    const [end] = observed.ends();
+    assert.equal(end?.advancing, false);
+    assert.equal(end?.basis, basis);
+  });
+
+test("a creeper that stopped following ends the whole evade separated, and leaves nothing behind", async () => {
+  const fixture = reachFixture({ name: "creeper", distance: 20 });
+  using _installed = fixture.clock.install();
+  const nothingLeft = leavesNothing(fixture);
+  const result = await fixture.run();
+  assert.equal(result.result.kind, "separated");
+  assert.equal(result.ends[0]?.basis, "disengaged");
+  const receipt = describeResponse(completeResponse(result, new AbortController().signal)) as Record<string, unknown>;
+  assert.equal(receipt.outcome, "safe_separation");
+  assert.equal(receipt.detail, "creeper#7 stopped following at 20.0 blocks (gained 0.0)");
+  await nothingLeft();
+});
+
+test("a creeper that stopped does not release the evade while a zombie still comes at the bot", async () => {
+  const fixture = reachFixture({ name: "creeper", distance: 20 });
+  using _installed = fixture.clock.install();
+  const zombie = fixture.entities.spawn({ id: 8, name: "zombie", position: new Vec3(10.5, 64, 0.5) });
+  using clock = new EvadeClock(fixture.bot, 300);
+  const threats = [...fixture.request.threats, { id: 8, name: "zombie", position: { x: 10.5, y: 64, z: 0.5 }, distance: 10 }];
+  const observed = new EvadeObservation(fixture.bot, fixture.context, threats, 36, clock);
+  await observeForTicks(fixture, observed, 60, () => { zombie.position.x -= 0.25; });
+  const ends = observed.ends();
+  assert.equal(ends.find((end) => end.id === 7)?.basis, "disengaged");
+  const zombieEnd = ends.find((end) => end.id === 8);
+  assert.equal(zombieEnd?.advancing, true);
+  assert.equal(zombieEnd?.basis, null);
+  assert.equal(ends.every((end) => end.basis !== null), false, "the evade is not separated: the zombie decides");
+});
+
+test("a stopped creeper no longer blocks a cover wait for a hidden shooter whose window is not filled", async () => {
+  // Intended change: the creeper has a basis now, so only the skeleton (hidden, no window yet) is judged by `canWaitInCover`.
+  const fixture = reachFixture({ shooter: true, distance: 9, cover: true });
+  using _installed = fixture.clock.install();
+  fixture.entities.spawn({ id: 8, name: "creeper", position: new Vec3(20.5, 64, 0.5) });
+  using clock = new EvadeClock(fixture.bot, 300);
+  const threats = [...fixture.request.threats, { id: 8, name: "creeper", position: { x: 20.5, y: 64, z: 0.5 }, distance: 20 }];
+  const observed = new EvadeObservation(fixture.bot, fixture.context, threats, 36, clock);
+  // The skeleton is out of the bot's sight while the window fills: its window stays at one look.
+  const skeleton = fixture.bot.entities[7]!;
+  skeleton.isValid = false;
+  await observeForTicks(fixture, observed, 60);
+  skeleton.isValid = true;
+  observed.observe();
+  const ends = observed.ends();
+  assert.equal(ends.find((end) => end.id === 8)?.basis, "disengaged");
+  assert.equal(ends.find((end) => end.id === 7)?.basis, null);
+  assert.equal(ends.find((end) => end.id === 7)?.advancing, null);
+  assert.equal(observed.canWaitInCover(ends, false), true);
+});
+
 test("an arrow in flight keeps the evade going", async () => {
   const fixture = reachFixture();
   using _installed = fixture.clock.install();
