@@ -238,3 +238,13 @@ test("a stance naming engage_min_health above recover_to_health is refused; equa
   assert.equal(personaWithStances({ brawler: { engage_min_health: 14, recover_to_health: 14 } }).success, true, "recover equal to engage");
   assert.equal(personaWithStances({ brawler: { engage_min_health: 14, recover_to_health: 18 } }).success, true, "recover above engage");
 });
+
+test("the block that lights a home defaults to torch, may be another, and takes no spacing key (plan 2026-12-11-l6-light-at-home Task 3, owner O2)", () => {
+  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  assert.deepEqual(personaSchema.parse(base).settings.light, { block: "torch" });
+  assert.deepEqual(personaSchema.parse({ ...base, settings: {} }).settings.light, { block: "torch" });
+  assert.deepEqual(personaSchema.parse({ ...base, settings: { light: { block: "lantern" } } }).settings.light, { block: "lantern" });
+  assert.equal(personaSchema.safeParse({ ...base, settings: { light: { block: "" } } }).success, false, "an empty block name");
+  assert.equal(personaSchema.safeParse({ ...base, settings: { light: { spacingInterior: 6 } } }).success, false, "no interior spacing key");
+  assert.equal(personaSchema.safeParse({ ...base, settings: { light: { spacingArea: 6 } } }).success, false, "no area spacing key");
+});

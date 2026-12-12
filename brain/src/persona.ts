@@ -135,6 +135,12 @@ export const personaSchema = z.strictObject({
       dislikes: feelingMultiplier(0.6),
       hates: feelingMultiplier(0.3),
     }).prefault({}),
+    /**
+     * Lighting its home (plan 2026-12-11-l6-light-at-home). The owner asked for torches; `block` is the one choice the
+     * plan needs: the block `light_zone` places when the step names none, and the block the caring hint offers to craft.
+     * No spacing key: the owner will parameterise the spacing later (O2, 2026-12-11), so the strict object refuses one.
+     */
+    light: z.strictObject({ block: z.string().min(1).default("torch") }).prefault({}),
   }).prefault({}),
   /** Per-tier model ids for this character; missing tiers use the `MINE_AI_LLM_<TIER>_MODEL` defaults. */
   models: z.strictObject({ chat: modelId.optional(), action: modelId.optional(), planner: modelId.optional() }).default({}),
