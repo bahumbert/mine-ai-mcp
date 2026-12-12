@@ -5,6 +5,7 @@ import { needsCombatRecovery } from "./health.js";
 import type { EvadeReason, HostileDirective, HostileThreat } from "./response.js";
 import { compareTargets, type TargetFacts } from "./target-utility.js";
 import type { ThreatAssessment } from "../../perception/combat/threat-assessment.js";
+import type { ShelterEstimate } from "../../responses/shelter-estimate.js";
 import { bareHand } from "../../../world/combat-data.js";
 
 /** Intent authorizes a quarry; automatic engagement permission does not erase it. */
@@ -65,7 +66,32 @@ export interface CombatDecisionFacts {
   readonly protectiveHideAllowed?: boolean;
   /** The failure kind retained for this cell's first flight, null while unanswered; absent means null inside version 1. */
   readonly answeredEvade?: string | null;
+  /**
+   * P4-26 part 3: what the construction would do here (`estimateShelter`), read only when a contact exists. A hide whose
+   * shell cannot close is no hide (`shellBuildable`). Absent in older captures and with no contact: the old order decides.
+   */
+  readonly shelter?: ShelterEstimate;
   readonly answered: ReadonlySet<string>;
+}
+
+/** Whether a hide's shell can close here: a capture without the estimate (older, or no contact) keeps the old order. */
+export function shellBuildable(facts: CombatDecisionFacts): boolean {
+  return facts.shelter === undefined || facts.shelter.closes;
+}
+
+/**
+ * Why the estimate refused a hide the stance permits, else null: the words the model reads beside the old order's
+ * answer (`; no shelter: <why>`). A stance with no hide permitted refused nothing, so it says nothing.
+ */
+export function shellRefusal(facts: CombatDecisionFacts): string | null {
+  if (shellBuildable(facts) || !(facts.hideAllowed || facts.protectiveHideAllowed === true)) return null;
+  return facts.shelter?.why ?? "the shell cannot close here";
+}
+
+/** `; no shelter: <why>` after a refused hide's wording, nothing when no hide was refused. */
+export function withShellRefusal(facts: CombatDecisionFacts, text: string): string {
+  const why = shellRefusal(facts);
+  return why === null ? text : `${text}; no shelter: ${why}`;
 }
 
 /** Automatic defence can hold contact without authorizing a pursuit at low health. */
@@ -89,10 +115,11 @@ export function combatDecisionEvidence(
   purpose: CombatPurpose,
   decision: HostileDirective,
 ): Facts {
+  const { shelter, ...recorded } = facts;
   return {
     purpose: { ...purpose },
     inputs: {
-      ...facts,
+      ...recorded,
       assessment: {
         ...facts.assessment,
         bot: { ...facts.assessment.bot }, weapon: { ...facts.assessment.weapon }, source: { ...facts.assessment.source },
@@ -111,6 +138,7 @@ export function combatDecisionEvidence(
       quarryAnsweredFights: [...(facts.quarryAnsweredFights ?? [])],
       reachHeldFights: [...(facts.reachHeldFights ?? [])],
       answered: [...facts.answered],
+      ...(shelter && { shelter: { ...shelter } }),
     },
     decision:
       "threats" in decision
@@ -131,11 +159,14 @@ export function combatResponseExclusions(
     return entry === undefined ? fallback : { kind: "answered", entry };
   };
   const policy = facts.policy;
+  const refusal = shellRefusal(facts);
   const hide: ResponseExclusion =
     policy.hide === "never"
       ? { kind: "prohibited", field: "hide" }
       : policy.hide === "when_recovery_possible" && policy.recover === "never"
         ? { kind: "prohibited", field: "recover" }
+        : refusal !== null
+          ? { kind: "missing_equipment", item: refusal }
         : !facts.hideAllowed
           ? { kind: "missing_equipment", item: "food or an observed source of regeneration" }
           : answered("hide", answered("recovery", unavailable));
@@ -248,14 +279,16 @@ function withdraw(facts: CombatDecisionFacts, purpose: CombatPurpose, threats: r
     ? { kind: "evade", threats, safeRange: facts.policy.evade_safe_range, reason }
     : purpose.kind === "automatic"
       ? defendContact(facts, threats)
-      : blocked("Withdrawal is prohibited or answered for this scope.");
+      : blocked(purpose.kind === "recovery" || purpose.kind === "handoff"
+        ? withShellRefusal(facts, "Withdrawal is prohibited or answered for this scope.")
+        : "Withdrawal is prohibited or answered for this scope.");
 }
 
 export function decideCombatResponse(facts: CombatDecisionFacts, purpose: CombatPurpose): HostileDirective {
   const { policy, contacts, health, answered } = facts;
   const threats = contacts.map(({ id, name, position, distance }) => ({ id, name, position, distance }));
   const evade = (reason: EvadeReason) => withdraw(facts, purpose, threats, reason);
-  const hideAvailable = facts.hideAllowed && !answered.has("hide");
+  const hideAvailable = facts.hideAllowed && !answered.has("hide") && shellBuildable(facts);
 
   if (facts.fireball && policy.melee && !answered.has("deflect"))
     return { kind: "deflect", targetId: facts.fireball.id, reason: "incoming_fireball", threats: [facts.fireball] };
@@ -277,7 +310,7 @@ export function decideCombatResponse(facts: CombatDecisionFacts, purpose: Combat
     if (policy.retreat && !answered.has("evade")) return evade("withdraw");
     return hideAvailable
       ? { kind: "hide", threats, reason: "cornered" }
-      : blocked("No permitted, unanswered handoff response remains.");
+      : blocked(withShellRefusal(facts, "No permitted, unanswered handoff response remains."));
   }
   if (purpose.kind === "pursuit") {
     if (fightAnswered(facts, purpose.targetId)) return evade("unreachable");
@@ -339,7 +372,7 @@ function exposedToShooters(facts: CombatDecisionFacts, reachMatters: boolean): b
  */
 function noRecoveryHide(facts: CombatDecisionFacts, threats: readonly HostileThreat[]): HostileDirective | null {
   const cannotHeal = !facts.recoveryAvailable || ((facts.a2DecisionVersion ?? 0) >= 2 && facts.answered.has("recovery"));
-  if (facts.p426DecisionVersion !== 1 || !cannotHeal) return null;
+  if (facts.p426DecisionVersion !== 1 || !cannotHeal || !shellBuildable(facts)) return null;
   return shooterCoverClass(facts) && facts.protectiveHideAllowed === true && !facts.answered.has("hide")
     ? { kind: "hide", threats, reason: "cover" }
     : null;
@@ -349,7 +382,7 @@ function noRecoveryHide(facts: CombatDecisionFacts, threats: readonly HostileThr
 function decideAutomaticCombat(facts: CombatDecisionFacts, purpose: Extract<CombatPurpose, { kind: "automatic" }>, threats: readonly HostileThreat[]): HostileDirective {
   const { policy, contacts, health, answered, assessment } = facts;
   const evade = (reason: EvadeReason) => withdraw(facts, purpose, threats, reason);
-  const hideAvailable = facts.hideAllowed && !answered.has("hide");
+  const hideAvailable = facts.hideAllowed && !answered.has("hide") && shellBuildable(facts);
   const hurtBadly = health < policy.critical_health;
   if (!(hurtBadly ? threats.length > 0 : contacts.some((threat) => threat.inContact))) return { kind: "none" };
   if (hurtBadly) {

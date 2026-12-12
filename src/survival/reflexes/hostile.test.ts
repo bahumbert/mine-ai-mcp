@@ -649,7 +649,8 @@ function reflexFixture(engage: CombatController["engage"], navigate: NavigationR
     // A diamond sword keeps lifecycle tests above fight_margin; explicit equipment replaces it.
     groundY: options.stand?.groundY ?? null,
     entities: options.entities,
-    carried: options.carried ?? { diamond_sword: 1 },
+    // A cap block, so a hide the decision picks is one whose shell can close (P4-26 part 3); a test with its own `carried` says its own.
+    carried: options.carried ?? { diamond_sword: 1, cobblestone: 32 },
     health: options.health,
     food: options.food,
     slots: options.slots,
@@ -2356,11 +2357,13 @@ test("a hide that could not be built is recorded once and then the reflex stands
 
 test("a changed shelter permission retries a failed hide while an unrelated bow edit does not", async () => {
   const fixture = reflexFixture(async (targetId) => died(targetId), undefined, { entities: { 7: hostile("zombie", 3) } });
-  const edit = (bow: boolean, place: boolean) =>
+  // The shelter permission that changes is `dig`: a refused `place` is a hide the shell estimate no longer starts (P4-26 part 3),
+  // so the failed hide this test retries is one the construction itself could not finish.
+  const edit = (bow: boolean, dig: boolean) =>
     fixture.controller.policy.edit({
       operation: "set",
       expected_revision: fixture.controller.policy.snapshot().revision,
-      changes: { combat: { retreat: false, melee: false, shield: false, bow, terrain: { dig: false, place } } },
+      changes: { combat: { retreat: false, melee: false, shield: false, bow, terrain: { dig, place: true } } },
       lifetime: { kind: "session" },
       reason: "test",
     });
@@ -3443,7 +3446,8 @@ function goalReflex(rate: number, entities: Record<number, FakeEntitySpec>, metA
   }, undefined, { clock: createFakeClock({ mode: "mocked" }), simulatePhysics: true, server: { ticksPerSecond: rate, startAge: 1_000 },
     stand: { position: new Vec3(0, 64, 0), groundY: 63 }, entities,
     // The shield a hostile-mob hunt's admission asks for (plan 2026-11-18-scenario-reds-part2-a6 T13q).
-    carried: { diamond_sword: 1, shield: 1 } });
+    // And a cap block: the hide's shell closes on this stone, so the reflex's answers are the ones this suite measured (P4-26 part 3).
+    carried: { diamond_sword: 1, shield: 1, cobblestone: 1 } });
   const input = z.object({});
   let attempts = 0;
   const action = defineAction({ name: "navigate", description: "A journey that publishes whether its goal is met", inputSchema: input,

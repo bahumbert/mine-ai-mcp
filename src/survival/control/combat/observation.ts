@@ -22,6 +22,7 @@ import { decideCombatResponse, type CombatContact, type CombatDecisionFacts } fr
 import { permitsHide, permitsProtectiveHide } from "../../policy/combat/permissions.js";
 import type { HostileDirective, HostileThreat } from "../../policy/combat/response.js";
 import { carriesCombatWeapon, carriesRangedWeapon, isShield, MELEE_RANGE, readCombatItems } from "../../weapons/equipment.js";
+import { estimateShelter } from "../../responses/shelter-estimate.js";
 import { contextPolicy, type HostileContext } from "./context.js";
 import { answeredEvadeKind, responseScope } from "./scopes/response.js";
 const NO_CONTEXT: HostileContext = { resolvedIds: new Set(), attackerIds: new Set() };
@@ -149,6 +150,8 @@ export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CON
         }
       : null,
     contacts,
+    // The shell's read costs a few block reads: only when a contact makes a hide possible (P4-26 part 3 D1).
+    ...(contacts.length > 0 && { shelter: estimateShelter(bot, policy.terrain) }),
     ...observeAnsweredFights(bot, context, contacts),
     a2DecisionVersion: 3,
     a3DecisionVersion: 2,

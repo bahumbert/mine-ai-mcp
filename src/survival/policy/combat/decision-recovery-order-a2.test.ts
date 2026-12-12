@@ -113,7 +113,8 @@ test("all 56 claims keep their captured order; a2 v1 changes only Kenji to hide/
 });
 
 test("live observation and its serialized evidence select the healing order", () => {
-  const { bot } = createFakeBot({ health: 10, entities: {
+  // A cap block: the hide's shell closes, the test's subject is the order (P4-26 part 3).
+  const { bot } = createFakeBot({ health: 10, carried: { cobblestone: 1 }, entities: {
     7: { name: "skeleton", position: new Vec3(5.5, 64, 0.5) },
   } });
   bot.entities[7]!.setEquipment(0, itemOf(bot.registry, "bow"));

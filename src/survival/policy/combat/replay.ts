@@ -58,6 +58,11 @@ const inputs = z.object({
   // P4-26: no default, so an old capture keeps the pre-P4-26 order; absent eligibility is false.
   p426DecisionVersion: z.literal(1).optional(),
   protectiveHideAllowed: z.boolean().optional(),
+  // P4-26 part 3: absent in older captures and when no contact existed; the old order decides then.
+  shelter: z.object({
+    path: z.enum(["enclosed", "ring", "shaft"]), capBlocks: z.number(), shaftCells: z.number(), closes: z.boolean(),
+    digTicks: z.number().nullable(), why: z.string().nullable(),
+  }).optional(),
   answeredEvade: z.string().nullable().optional(),
   answered: z.array(z.string()),
   contacts: z.array(

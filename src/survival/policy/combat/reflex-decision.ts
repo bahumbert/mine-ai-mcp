@@ -1,5 +1,5 @@
 import type { ResponseDecision } from "../../control/contract.js";
-import { combatResponseExclusions, type CombatDecisionFacts } from "./decision.js";
+import { combatResponseExclusions, withShellRefusal, type CombatDecisionFacts } from "./decision.js";
 import type { EvadeReason, HideReason, HostileDirective, HostileResponse } from "./response.js";
 import { bareHand } from "../../../world/combat-data.js";
 
@@ -70,6 +70,14 @@ export function decideHostileReflex(observed: HostileDecisionFacts): ResponseDec
  * accept from one it should fix with a policy edit or a different request.
  */
 export function describeDirectiveReason(reason: EvadeReason | HideReason | "incoming_fireball", facts?: CombatDecisionFacts): string {
+  const text = baseDirectiveReason(reason, facts);
+  // The evades that stand where a hide would have: when the shell estimate refused that hide, the model reads why (P4-26 D3).
+  return facts && AFTER_REFUSED_HIDE.has(reason) ? withShellRefusal(facts, text) : text;
+}
+
+const AFTER_REFUSED_HIDE: ReadonlySet<string> = new Set<EvadeReason>(["hurt", "second_flight", "unreachable", "withdraw", "outmatched"]);
+
+function baseDirectiveReason(reason: EvadeReason | HideReason | "incoming_fireball", facts?: CombatDecisionFacts): string {
   switch (reason) {
     case "hurt":
       return "hurt: health is below the engagement minimum";

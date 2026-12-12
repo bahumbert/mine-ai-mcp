@@ -71,7 +71,9 @@ function botWith(options: SceneOptions): Bot {
 
 /** The bot at the origin on stone, the mobs along +x on its row, and the world to change under them. */
 function sceneWith(options: SceneOptions): { bot: Bot; world: FakeWorld } {
-  const carried: Record<string, number> = {};
+  // One cap block: the shaft's shell closes on this stone, so a hide the scene's decision picks is a hide that can be built
+  // (P4-26 part 3); a scene that lists cobblestone itself adds to it.
+  const carried: Record<string, number> = { cobblestone: 1 };
   for (const item of options.items ?? []) {
     const { name, count } = typeof item === "string" ? { name: item, count: 1 } : item;
     carried[name] = (carried[name] ?? 0) + count;

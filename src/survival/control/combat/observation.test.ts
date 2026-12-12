@@ -149,3 +149,38 @@ test("assessment reads held bonuses, observations, explosion fuses and varying m
   assert.equal(assessed.contacts.find((c) => c.id === 4)!.unknownMelee, false);
   assert.equal(assessContacts(bot, contacts, { ...context, perception: undefined }).contacts.find((c) => c.id === 3)!.explosion!.fuseRemainingTicks, null);
 });
+
+// P4-26 part 3 (D1, D2): the shell estimate rides on the observation only when a contact makes a hide possible.
+test("the observation carries the shell estimate only with a contact: stone under a bare bot cannot close", () => {
+  const lone = createFakeBot({ health: 6 });
+  assert.equal(observeCombatDecision(lone.bot).shelter, undefined, "no contact: no estimate, the old order decides");
+  const { bot } = createFakeBot({ health: 6, entities: { 2: { name: "zombie", position: new Vec3(2.5, 64, 0.5) } } });
+  const facts = observeCombatDecision(bot, { resolvedIds: new Set<number>(), attackerIds: new Set<number>() });
+  assert.equal(facts.shelter?.closes, false);
+  assert.equal(facts.shelter?.path, "shaft");
+  assert.equal(facts.shelter?.why, "no block to cap a shelter, and stone drops nothing without a pickaxe");
+  const evidence = combatDecisionEvidence(facts, { kind: "automatic" }, decideCombatResponse(facts, { kind: "automatic" }));
+  assert.deepEqual((evidence as unknown as { inputs: { shelter?: unknown } }).inputs.shelter, { ...facts.shelter }, "the receipt records the estimate");
+  const carrying = createFakeBot({ health: 6, carried: { cobblestone: 4 },
+    entities: { 2: { name: "zombie", position: new Vec3(2.5, 64, 0.5) } } });
+  const withBlock = observeCombatDecision(carrying.bot, { resolvedIds: new Set<number>(), attackerIds: new Set<number>() });
+  assert.equal(withBlock.shelter?.closes, true, "a cap block makes the same stone shaft close");
+  // The analysis replays a recorded receipt: the estimate it carries decides again as it did live.
+  const recorded = (input: typeof facts) => JSON.parse(JSON.stringify(
+    combatDecisionEvidence(input, { kind: "automatic" }, decideCombatResponse(input, { kind: "automatic" }))));
+  const hurt = (directive: unknown) => { const { kind, reason } = directive as { kind: string; reason?: string }; return { kind, reason }; };
+  assert.deepEqual(hurt(replayCombatDecision(recorded(facts))), { kind: "evade", reason: "hurt" });
+  assert.deepEqual(hurt(replayCombatDecision(recorded(withBlock))), { kind: "hide", reason: "hurt" });
+});
+
+test("in water or lava the stance permits no hide and the shell estimate changes no decision", () => {
+  for (const body of [{ isInWater: true }, { isInLava: true }]) {
+    const { bot } = createFakeBot({ health: 6, entities: { 2: { name: "zombie", position: new Vec3(2.5, 64, 0.5) } } });
+    Object.assign(bot.entity, body);
+    const facts = observeCombatDecision(bot, { resolvedIds: new Set<number>(), attackerIds: new Set<number>() });
+    assert.equal(facts.hideAllowed, false, JSON.stringify(body));
+    assert.equal(facts.protectiveHideAllowed, false, JSON.stringify(body));
+    const { shelter: _shelter, ...without } = facts;
+    assert.deepEqual(decideCombatResponse(facts, { kind: "automatic" }), decideCombatResponse(without, { kind: "automatic" }));
+  }
+});
