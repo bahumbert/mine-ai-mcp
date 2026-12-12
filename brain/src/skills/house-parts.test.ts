@@ -94,3 +94,52 @@ test("spareCells reads nothing without the bot's name or the house's dimension, 
   assert.deepEqual(runtime.containerQueries, []);
   assert.deepEqual(await spareCells(contextFor(runtime, { self: "Ayla" }), box, door, "minecraft:overworld"), [{ x: 0, y: 65, z: 1 }], "only the chest inside the box");
 });
+
+/** The cells every build_structure input lists for a house whose world holds `world` (name by `x,y,z`), with the bot's runtime as `setup` left it. */
+async function sentWith(world: Readonly<Record<string, string>>, setup: (runtime: FakeRuntime) => void = () => {}): Promise<{ x: number; y: number; z: number; block_name: string }[]> {
+  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const runtime = new FakeRuntime();
+  for (const [key, name] of Object.entries(world)) runtime.world.set(key, name);
+  setup(runtime);
+  await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here" });
+  return builds(runtime).flatMap((call) => call.blocks);
+}
+
+test("a light block in a planned air cell is left out of every part and the final check: the torch stays", async () => {
+  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const cell = plan.batches.flat().find((planned) => planned.block === "air")!;
+  const unlit = await sentWith({});
+  assert.ok(unlit.some((sent) => sameAt(sent, cell)), "precondition: the cell is built without a torch");
+  assert.deepEqual(await sentWith({ [`${cell.x},${cell.y},${cell.z}`]: "torch" }), unlit.filter((sent) => !sameAt(sent, cell)), "every other cell is still listed, in its order");
+});
+
+test("a block with no light in a planned air cell is still listed: only light is kept", async () => {
+  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const cell = plan.batches.flat().find((planned) => planned.block === "air")!;
+  const stone = await sentWith({ [`${cell.x},${cell.y},${cell.z}`]: "stone" });
+  assert.ok(stone.some((sent) => sameAt(sent, cell)), "the cell holding stone is still listed");
+  assert.deepEqual(stone, await sentWith({}));
+});
+
+test("a failed light read sends the parts as today: the torch cell is listed", async () => {
+  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const cell = plan.batches.flat().find((planned) => planned.block === "air")!;
+  const failing = (runtime: FakeRuntime) => { runtime.blocksIn = async () => { throw new Error("view_blocks failed"); }; };
+  assert.deepEqual(await sentWith({ [`${cell.x},${cell.y},${cell.z}`]: "torch" }, failing), await sentWith({}));
+});
+
+for (const liquidOrFire of ["lava", "fire"] as const) test(`${liquidOrFire} in a planned air cell is still listed and built over: a replaceable block is no light to keep`, async () => {
+  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const cell = plan.batches.flat().find((planned) => planned.block === "air")!;
+  const listed = await sentWith({ [`${cell.x},${cell.y},${cell.z}`]: liquidOrFire });
+  assert.ok(listed.some((sent) => sameAt(sent, cell)), "the cell is listed in the part and the final check");
+  assert.deepEqual(listed, await sentWith({}), "every input is the same as with no block in the cell");
+});
+
+test("lava whose kind in the read carries no replaceable tag (a 1.19.4 read) is still listed and built over", async () => {
+  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const cell = plan.batches.flat().find((planned) => planned.block === "air")!;
+  const listed = await sentWith({ [`${cell.x},${cell.y},${cell.z}`]: "lava" }, (runtime) => { runtime.blockTags = { ...runtime.blockTags, lava: [] }; });
+  assert.ok(listed.some((sent) => sameAt(sent, cell)), "the cell is listed although the read's lava kind has no tag");
+  assert.deepEqual(listed, await sentWith({}), "every input is the same as with no block in the cell");
+});
