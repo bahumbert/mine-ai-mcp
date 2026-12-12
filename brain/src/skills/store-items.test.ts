@@ -6,7 +6,7 @@ import { planHouse, styleOrDefault } from "../building/plan.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { CarriedStack, ForegroundState, ForegroundTool, KnownContainer, Position } from "../runtime-client.ts";
 import { runStep, type SkillResult } from "../skills.ts";
-import { FakeRuntime } from "../testing.ts";
+import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
 import { houseBox } from "./build-house.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 import { CHEST_PLACE_TRIES } from "./store-items.ts";
@@ -25,7 +25,7 @@ const SPOTS: readonly Position[] = [{ x: -1, y: 64, z: -3 }, { x: 1, y: 64, z: -
 
 const chestAt = (x: number, z: number, slots: Pick<KnownContainer, "slotCount" | "usedSlots"> = { slotCount: 27, usedSlots: 3 }): KnownContainer => ({ x, y: 64, z, blockName: "chest", ...slots });
 const COBBLE = (count: number): CarriedStack => ({ name: "cobblestone", count });
-const CHEST_STACK: CarriedStack = { name: "chest", count: 1, families: ["container"] };
+const CHEST_STACK: CarriedStack = { name: "chest", count: 1, families: vanillaItemFamilies("chest") };
 const STONE_PICKAXE: CarriedStack = { name: "stone_pickaxe", count: 1 };
 
 /** Every deposit moves its items whole, as the game does, and a placed container stands in the world and leaves the inventory. */
@@ -117,7 +117,7 @@ test("a count never takes more than is carried, and a smaller one moves exactly 
 });
 
 test("with no chest inside, a carried container is placed at the first spot, whatever it is called, and filled", async () => {
-  const runtime = homeRuntime([COBBLE(64), { name: "barrel", count: 1, families: ["container"] }], []);
+  const runtime = homeRuntime([COBBLE(64), { name: "barrel", count: 1, families: vanillaItemFamilies("barrel") }], []);
   const result = await store(runtime, [{ item: "cobblestone" }]);
   assert.equal(result.status, "done");
   assert.deepEqual(tools(runtime), ["navigate", "place_block", "use_container"]);
@@ -156,6 +156,30 @@ test("no usable chest and no container: refused before any walk, with the chest 
     assert.deepEqual(await store(runtime, [{ item: "cobblestone" }]), { status: "failed", detail: text });
     assert.deepEqual(runtime.submitted, [], "no walk, no place");
   }
+});
+
+// Red on the old code: it read the family container, so a carried hopper counted as a container to place (D3.6).
+test("a carried hopper is no container: with only a hopper and no chest in the home, refused before any walk, with the chest text", async () => {
+  const runtime = homeRuntime([COBBLE(64), { name: "hopper", count: 1, families: vanillaItemFamilies("hopper") }], []);
+  assert.deepEqual(await store(runtime, [{ item: "cobblestone" }]), { status: "failed", detail: "no chest in your home has room and you carry none: get_items chest makes one" });
+  assert.deepEqual(runtime.submitted, [], "no walk, no place");
+});
+
+// Red on the old code: the family container held the dropper and the dispenser, so either one counted as a container to place (D3.6).
+test("a carried dropper or dispenser is no container either: with no chest in the home, refused before any walk", async () => {
+  for (const name of ["dropper", "dispenser"]) {
+    const runtime = homeRuntime([COBBLE(64), { name, count: 1, families: vanillaItemFamilies(name) }], []);
+    assert.deepEqual(await store(runtime, [{ item: "cobblestone" }]), { status: "failed", detail: "no chest in your home has room and you carry none: get_items chest makes one" }, name);
+    assert.deepEqual(runtime.submitted, [], "no walk, no place");
+  }
+});
+
+// Red on the old code: the first container carried was the hopper, so the hopper was placed (D3.6: only a storage container is placed).
+test("a hopper and a barrel carried, no chest in the home: the barrel is placed, never the hopper", async () => {
+  const runtime = homeRuntime([COBBLE(64), { name: "hopper", count: 1, families: vanillaItemFamilies("hopper") }, { name: "barrel", count: 1, families: vanillaItemFamilies("barrel") }], []);
+  const result = await store(runtime, [{ item: "cobblestone" }]);
+  assert.equal(result.status, "done");
+  assert.deepEqual(calls(runtime, "place_block"), [{ block_name: "barrel", ...SPOTS[0] }]);
 });
 
 test("a chest that takes only part: the rest goes to the next chest, else into a placed container, else it is named as still carried", async () => {

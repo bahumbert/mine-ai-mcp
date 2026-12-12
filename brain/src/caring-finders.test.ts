@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts, type ChestFacts, type HomeLightFacts } from "./caring-finders.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
+import { vanillaItemFamilies } from "./testing.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import type { SightingPlace } from "#src/world/sighting-words.js";
 import type { BotSnapshot } from "./runtime-client.ts";
@@ -379,8 +380,15 @@ test("the chest need fires only with an own home, no chest at home and no contai
   assert.equal(need({ ...homed(), ownHome: false }, "chest").length, 0, "no own home");
   assert.equal(need(homed({ chest: { ...chestFacts({ status: "ready" }), homeChests: 1 } }), "chest").length, 0, "a chest at home");
   assert.equal(need(homed({ chest: null }), "chest").length, 0, "no fact: the home read or the item is missing");
-  const barrel = { ...homed().snapshot, inventory: [{ name: "barrel", count: 1, families: ["container"] }] };
-  assert.equal(need(homed({ snapshot: barrel }), "chest").length, 0, "a carried barrel (family container) silences it");
+  const barrel = { ...homed().snapshot, inventory: [{ name: "barrel", count: 1, families: vanillaItemFamilies("barrel") }] };
+  assert.equal(need(homed({ snapshot: barrel }), "chest").length, 0, "a carried barrel (family storage) silences it");
+});
+
+// Red on the old code: the finder read the family container, which holds the hopper; a hopper is no chest at home (D3.6).
+test("the chest need: a carried hopper does not silence it; a carried storage item (chest, barrel, shulker box) does", () => {
+  const carrying = (name: string) => ({ ...homed().snapshot, inventory: [{ name, count: 1, families: vanillaItemFamilies(name) }] });
+  assert.equal(need(homed({ snapshot: carrying("hopper") }), "chest").length, 1, "a hopper is not a storage container");
+  for (const name of ["chest", "barrel", "shulker_box"]) assert.equal(need(homed({ snapshot: carrying(name) }), "chest").length, 0, `a carried ${name} silences it`);
 });
 
 const INSIDE = `your home has no light inside: monsters can spawn in it in the dark; {"skill":"light_zone","zone":"interior"} places your torch (you carry 12)`;

@@ -15,7 +15,7 @@ import { lastOfPlay, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts"
 import { StayWatch } from "./stay.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import { carriesFamily } from "../inventory-room.ts";
+import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import type { HomeLightFacts } from "../caring-finders.ts";
 import { carried as carriedCount } from "../gathering/stacks.ts";
 import { HOME_LIGHT_RANGE, lightSpacing, type LightZone } from "../skills/light-plan.ts";
@@ -205,7 +205,7 @@ export class AgentMemory {
 
   private async readHomeChests(runtime: BotRuntime, read: HomeRead, snapshot: BotSnapshot, now: number): Promise<void> {
     const { home } = read;
-    const carried = carriesFamily(snapshot.inventory, "container");
+    const carried = carriesFamily(snapshot.inventory, STORAGE_FAMILY);
     if (!sameDimension(snapshot.dimension, home.dimension) || (now - read.readAt < HOME_READ_MS && carried === read.carried)) return;
     read.readAt = now;
     read.carried = carried;

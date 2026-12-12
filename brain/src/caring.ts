@@ -2,6 +2,7 @@
 import { SLOT_OF_FAMILY } from "#src/actions/equip/contract.js";
 import { feelingOf } from "./activity-draw.ts";
 import { CARING_SHOW_AT, FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, type BedSources, type CaringFacts, type ChestFacts, type CaringKind, type CaringNeed, type RangedSources } from "./caring-finders.ts";
+import { STORAGE_FAMILY } from "./inventory-room.ts";
 import { carried } from "./gathering/stacks.ts";
 import { HUNT_CHANCE, huntSources } from "./gathering/how-to-get.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
@@ -29,7 +30,7 @@ const BASIC_WORDS: Partial<Record<CaringKind, string>> = { weapon: "a weapon", r
 /** Family vocabulary answering each need; worn tools and empty armour slots are narrowed from the snapshot. */
 export const ANSWERED_BY: Readonly<Record<CaringKind, readonly string[]>> = {
   weapon: WEAPON_FAMILIES, ranged: ["bow", "arrow"], tools: FIRST_TOOL_FAMILIES, food: ["food"],
-  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], chest: ["container"], home_light: [], tool_wear: [], home: [], gear_craftable: [], tool_upgrade: [],
+  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], chest: [STORAGE_FAMILY], home_light: [], tool_wear: [], home: [], gear_craftable: [], tool_upgrade: [],
 };
 
 /** The feeling about caring relative to neutral, with a finite fallback for zero neutral. */

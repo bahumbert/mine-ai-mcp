@@ -16,7 +16,7 @@ test("the answer vocabulary reads the named families, so each family is written 
   assert.deepEqual(ANSWERED_BY.tools, FIRST_TOOL_FAMILIES);
 });
 import { snapshotWith } from "./prompt-fixtures.ts";
-import { FakeRuntime, testPersona } from "./testing.ts";
+import { FakeRuntime, testPersona, vanillaItemFamilies } from "./testing.ts";
 import { personaSchema, type Preferences } from "./persona.ts";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 
@@ -400,7 +400,7 @@ test("the chest need ties after the day weapon and hungry food at 0.7, and after
 });
 
 const lightOf = (extra: Partial<HomeLightFacts>): HomeLightFacts => ({ interiorUncovered: 0, areaUncovered: null, block: { name: "torch", count: 12 }, lightBlock: "torch", craft: "you carry no torch", ...extra });
-const withBedAndChest = (snapshot: BotSnapshot) => ({ ...snapshot, inventory: [...snapshot.inventory, { name: "white_bed", count: 1, families: ["bed"] }, { name: "chest", count: 1, families: ["container"] }] });
+const withBedAndChest = (snapshot: BotSnapshot) => ({ ...snapshot, inventory: [...snapshot.inventory, { name: "white_bed", count: 1, families: ["bed"] }, { name: "chest", count: 1, families: vanillaItemFamilies("chest") }] });
 
 test("the light lines show at the neutral weight and hide at 0.5 (the area line 0.45 * 0.5 is under the show threshold), and take the third place", () => {
   const area = lightOf({ areaUncovered: 4 });
@@ -416,10 +416,18 @@ test("the light lines show at the neutral weight and hide at 0.5 (the area line 
 
 test("a gained container answers the chest need only while that need is in the needs", () => {
   const before = equipped();
-  const after = { inventory: [{ name: "barrel", count: 1, families: ["container"] }] };
+  const after = { inventory: [{ name: "barrel", count: 1, families: vanillaItemFamilies("barrel") }] };
   assert.equal(caringAnswer(before, after, false, true, new Set(["barrel"]), undefined, chestOf()), true);
   assert.equal(caringAnswer(before, after, false, true, new Set(["barrel"]), undefined, null), false, "no chest need");
   assert.equal(caringAnswer(before, after, false, true, new Set(["barrel"]), undefined, { ...chestOf(), homeChests: 1 }), false, "a chest at home");
+});
+
+// Red on the old code: ANSWERED_BY.chest read the family container, so a gained hopper answered the need (D3.6: it is no chest).
+test("a gained hopper does not answer the chest need; a gained chest does", () => {
+  const before = equipped();
+  const gained = (name: string) => ({ inventory: [{ name, count: 1, families: vanillaItemFamilies(name) }] });
+  assert.equal(caringAnswer(before, gained("hopper"), false, true, new Set(["hopper"]), undefined, chestOf()), false, "a hopper is no chest");
+  assert.equal(caringAnswer(before, gained("chest"), false, true, new Set(["chest"]), undefined, chestOf()), true, "a chest answers it");
 });
 
 const HOME_BOX: HomeRecord = { name: "the small medieval house you built", door: { x: 0, y: 64, z: 2 }, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 }, house: { size: "small", style: "medieval", facing: "north", door: { x: 0, y: 64, z: 2 }, materials: {}, dimension: "overworld" } };
@@ -445,12 +453,17 @@ test("caringFor names the chest item from the status's chestItem, and gives no c
   for (const chestItem of [null, undefined] as const) assert.equal(await chestNeedText([], chestItem), undefined, `no chestItem (${chestItem === null ? "null" : "an older status"}): no fact, no line`);
 });
 
-test("caringFor gives the chest need no fact without a home, a chest at home, a carried container or a craft answer", async () => {
+test("caringFor gives the chest need no fact without a home, a chest at home, a carried storage container or a craft answer", async () => {
   assert.equal(await chestNeedText([], "barrel", { home: false }), undefined, "no home: no fact, the home is not set");
   assert.equal(await chestNeedText([], "barrel", { failRead: true }), undefined, "a home whose first read failed: homeStoreRoom is null, no fact");
   assert.equal(await chestNeedText([], "barrel", { containers: [chestInBox()] }), undefined, "a chest inside the home box");
-  assert.equal(await chestNeedText([{ name: "barrel", count: 1, families: ["container"] }], "barrel"), undefined, "a carried container");
+  assert.equal(await chestNeedText([{ name: "barrel", count: 1, families: vanillaItemFamilies("barrel") }], "barrel"), undefined, "a carried storage container");
   assert.equal(await chestNeedText([], "barrel", { craft: async () => { throw new Error("planner down"); } }), undefined, "a failed craft lookup: no fact");
+});
+
+// Red on the old code: chestFor read the family container, so a carried hopper silenced the need (D3.6: a hopper is no chest).
+test("caringFor: a carried hopper is no chest, so the chest need stays", async () => {
+  assert.equal(await chestNeedText([{ name: "hopper", count: 1, families: vanillaItemFamilies("hopper") }], "barrel"), `${CHEST_TEXT}; get_items barrel makes one from what you carry`);
 });
 
 test("a chest stored into the home box is in the next goal call's read inside 30 s: no chest need after the store", async () => {
@@ -460,7 +473,7 @@ test("a chest stored into the home box is in the next goal call's read inside 30
   runtime.craftingNeeds = async () => ({ status: "ready", missing: [], inputs: [] });
   const source = caringSource(runtime);
   source.memory.setHome(HOME_BOX);
-  const carrying = { ...snapshotWith([{ name: "chest", count: 1, families: ["container"] }]), dimension: "overworld", position: { x: 40, y: 64, z: 2 }, chestItem: "chest" };
+  const carrying = { ...snapshotWith([{ name: "chest", count: 1, families: vanillaItemFamilies("chest") }]), dimension: "overworld", position: { x: 40, y: 64, z: 2 }, chestItem: "chest" };
   // The goal call with the chest carried: no need, and the home is read with its box empty.
   assert.equal((await caringFor(source, carrying, 1)).needs.find((need) => need.kind === "chest"), undefined);
   // store_items puts the chest into the box: it leaves the inventory, and the box now holds it.

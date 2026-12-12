@@ -32,8 +32,15 @@ export function bestTool<Stack extends CarriedStack>(stacks: readonly Stack[]): 
 /** The failures of a full inventory: a workstation or a craft without room, a pickup or a collect with no free slot. */
 export const FULL_INVENTORY = /WORKSTATION_NO_ROOM|INVENTORY_FULL|no free inventory slot|needs inventory room/u;
 
-/** The families of a carried item the work always needs: the four armour slots, the crafting stations and a container (a chest the bot carries to place at home is never buried). */
-const ALWAYS_NEEDED_FAMILIES = ["helmet", "chestplate", "leggings", "boots", "station", "container"];
+/**
+ * The family of a carried item that stores items: a chest, a barrel, a shulker box (data: `item-families/minecraft.json`). Every
+ * reader of "a carried container" reads it, never `container`, which also holds the hopper, the dropper and the dispenser, none
+ * of which the bot places to store in (owner 2026-12-12, spec D3.6).
+ */
+export const STORAGE_FAMILY = "storage";
+
+/** The families of a carried item the work always needs: the four armour slots, the crafting stations and a storage container (a chest the bot carries to place at home is never buried). */
+const ALWAYS_NEEDED_FAMILIES = ["helmet", "chestplate", "leggings", "boots", "station", STORAGE_FAMILY];
 
 /** What the work in hand needs besides what the inventory shows. */
 export interface RoomFacts {
@@ -111,12 +118,12 @@ export function heldKinds(chests: readonly Pick<KnownContainer, "items">[]): Rea
 export interface StoreHint { readonly distance: number; readonly room: boolean; readonly chestItem: string | null; readonly held: ReadonlySet<string> }
 
 /**
- * The store hint of a bot with a home in its dimension (`homeStoreRoom` of the memory, or null): a carried container counts
- * as room, and `chestItem` is the status's, the item the game crafts a chest from. Null when there is no such home.
+ * The store hint of a bot with a home in its dimension (`homeStoreRoom` of the memory, or null): a carried storage container
+ * (`STORAGE_FAMILY`) counts as room, and `chestItem` is the status's, the item the game crafts a chest from. Null when there is no such home.
  */
 export function storeHintFor(snapshot: Pick<BotSnapshot, "inventory" | "chestItem">, home: { readonly distance: number; readonly room: boolean; readonly held: ReadonlySet<string> } | null): StoreHint | null {
   if (home === null) return null;
-  return { distance: home.distance, room: home.room || carriesFamily(snapshot.inventory, "container"), chestItem: snapshot.chestItem ?? null, held: home.held };
+  return { distance: home.distance, room: home.room || carriesFamily(snapshot.inventory, STORAGE_FAMILY), chestItem: snapshot.chestItem ?? null, held: home.held };
 }
 
 /** Why nothing can be stored yet and what changes that: the end of the hint for a home with no chest to store into. */

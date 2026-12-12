@@ -7,7 +7,7 @@ import { carriedDoor, improvement, roleCells, rolesFromBlocks, temporaryRoles } 
 import { chooseSite, planHouse, styleOrDefault } from "../building/plan.ts";
 import { bedSources, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
 import { bedNeedFires, prefersRanged, rangedNeedFires, type BedSources, type ChestFacts, type CraftOffer } from "../caring-finders.ts";
-import { carriesFamily } from "../inventory-room.ts";
+import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities, type Opportunity, type OpportunityFacts, type Shortfall } from "../opportunities.ts";
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
@@ -70,10 +70,10 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites, chest, homeLight: memory.homeLight() }, weight), houseFacts };
 }
 
-/** The chest need's fact, read only while the need can fire: an own home with no chest in its box, no container carried, and a chest item from the status. Null (no need) when the craft lookup fails. */
+/** The chest need's fact, read only while the need can fire: an own home with no chest in its box, no storage container carried, and a chest item from the status. Null (no need) when the craft lookup fails. */
 async function chestFor(source: OpportunitySource, snapshot: BotSnapshot): Promise<ChestFacts | null> {
   const item = snapshot.chestItem;
-  if (!item || !source.memory.hasOwnHome() || carriesFamily(snapshot.inventory, "container")) return null;
+  if (!item || !source.memory.hasOwnHome() || carriesFamily(snapshot.inventory, STORAGE_FAMILY)) return null;
   const home = source.memory.homeStoreRoom(snapshot);
   if (home === null || home.chests > 0) return null;
   try {

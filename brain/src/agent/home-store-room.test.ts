@@ -6,7 +6,7 @@ import { Body, INSTANT_TYPING } from "../body.ts";
 import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { KnownContainer } from "../runtime-client.ts";
-import { FakeRuntime, testPersona } from "../testing.ts";
+import { FakeRuntime, testPersona, vanillaItemFamilies } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 
 const DOOR = { x: 0, y: 64, z: 2 };
@@ -71,4 +71,23 @@ test("homeStoreRoom measures from the position it is given, else from where the 
   assert.equal(memory.homeStoreRoom()?.distance, 40);
   assert.equal(memory.homeStoreRoom({ position: { x: 3, y: 90, z: -2 }, dimension: "overworld" })?.distance, 5, "horizontal: the height counts for nothing");
   assert.equal(memory.homeStoreRoom({ position: { x: 3, y: 90, z: -2 }, dimension: "the_nether" }), null, "another dimension");
+});
+
+// Red on the old code: readHomeChests read the family container, so a carried hopper changed the read and forced a re-read (D3.6: a hopper is no storage container).
+test("a carried hopper does not re-read the home's chests; a carried chest does", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  let reads = 0;
+  runtime.knownContainers = async () => { reads += 1; return [chest(0, 27, 3)]; };
+  const memory = memoryWith(runtime);
+  memory.setHome(HOME);
+  const now = monotonicNow();
+  await memory.refreshHome(runtime, runtime.snapshot, now);
+  assert.equal(reads, 1, "the first read");
+  const carrying = (name: string) => ({ ...runtime.snapshot, inventory: [{ name, count: 1, families: vanillaItemFamilies(name) }] });
+  await memory.refreshHome(runtime, carrying("hopper"), now);
+  assert.equal(reads, 1, "a carried hopper is no change to the read");
+  await memory.refreshHome(runtime, carrying("chest"), now);
+  assert.equal(reads, 2, "a carried chest is a change to the read");
 });

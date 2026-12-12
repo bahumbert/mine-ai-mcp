@@ -10,7 +10,7 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { TillFacts } from "../farming/site.ts";
-import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
+import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona, vanillaItemFamilies } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
@@ -147,8 +147,8 @@ async function barrelSpanPurposes(containers: FakeRuntime["containers"]): Promis
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 2.5 }, chestItem: "chest", inventory: [] };
   runtime.containers = containers;
   // The gained barrel carries its family, as the game's inventory does; the fake's plain stacks carry none.
-  runtime.succeedEffects.collect_block = () => { runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "barrel", count: 1, families: ["container"] }] }; };
-  runtime.succeedEffects.craft_item = () => { runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "barrel", count: 1, families: ["container"] }] }; };
+  runtime.succeedEffects.collect_block = () => { runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "barrel", count: 1, families: vanillaItemFamilies("barrel") }] }; };
+  runtime.succeedEffects.craft_item = () => { runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "barrel", count: 1, families: vanillaItemFamilies("barrel") }] }; };
   const events: BrainEvent[] = [];
   const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {}, journal: (event: BrainEvent) => events.push(event) };
   const body = new Body(runtime, () => {}, INSTANT_TYPING);

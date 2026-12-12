@@ -61,7 +61,7 @@ test("junkHint with everything needed says store once, or today's text without a
 });
 
 test("storeHintFor: no home gives none; a carried container makes room; the chest item and the held kinds are the status's and the home's", () => {
-  const withChest = { inventory: [stack("cobblestone", 64), { name: "chest", count: 1, families: ["container"] }], chestItem: "chest" };
+  const withChest = { inventory: [stack("cobblestone", 64), stack("chest", 1)], chestItem: "chest" };
   const without = { inventory: [stack("cobblestone", 64)], chestItem: "barrel" };
   assert.equal(storeHintFor(without, null), null);
   assert.deepEqual(storeHintFor(without, { distance: 12, room: false, held: NONE }), { distance: 12, room: false, chestItem: "barrel", held: NONE });
@@ -117,11 +117,47 @@ test("a seventh junk kind, beyond the six shown, is in neither list", () => {
 });
 
 test("a carried container is needed: neededItems holds it, junkStacks and junkHint never list it", () => {
-  const carried = snapshot([stack("cobblestone", 64), { name: "chest", count: 2, families: ["container"] }, stack("dirt", 5)]);
+  const carried = snapshot([stack("cobblestone", 64), { name: "chest", count: 2, families: vanillaItemFamilies("chest") }, stack("dirt", 5)]);
   const needed = neededItems(carried);
   assert.equal(needed.has("chest"), true);
   assert.deepEqual(junkStacks(carried, needed).map((junk) => junk.name), ["cobblestone", "dirt"]);
   assert.doesNotMatch(junkHint(carried, needed), /chest/u);
+});
+
+// A control, not a red proof: the old code keeps these too (the family container holds them all). It guards the storage containers a bot keeps (D3.6).
+test("a carried chest, barrel and shulker box are needed: the storage family, never listed as junk", () => {
+  const carried = snapshot([stack("cobblestone", 64), stack("chest", 1), stack("barrel", 1), stack("shulker_box", 1)]);
+  const needed = neededItems(carried);
+  assert.deepEqual(["chest", "barrel", "shulker_box"].filter((name) => !needed.has(name)), []);
+  assert.deepEqual(junkStacks(carried, needed).map((junk) => junk.name), ["cobblestone"]);
+});
+
+// Red on the old code: the family container held the hopper, so the old code kept it (D3.6: a hopper is not a storage container).
+test("a carried hopper is junk: neededItems does not hold it, junkStacks and junkHint list it", () => {
+  const carried = snapshot([stack("cobblestone", 64), stack("hopper", 1), stack("chest", 1)]);
+  const needed = neededItems(carried);
+  assert.equal(needed.has("hopper"), false);
+  assert.equal(needed.has("chest"), true);
+  assert.deepEqual(junkStacks(carried, needed).map((junk) => junk.name), ["cobblestone", "hopper"]);
+  assert.match(junkHint(carried, needed), /hopper \(1 slot\)/u);
+});
+
+// Red on the old code: the family container held the dropper and the dispenser, so the old code kept them (D3.6: neither stores items for the bot).
+test("a carried dropper and dispenser are junk too: the family storage holds neither", () => {
+  const carried = snapshot([stack("cobblestone", 64), stack("dropper", 1), stack("dispenser", 1)]);
+  const needed = neededItems(carried);
+  assert.equal(needed.has("dropper"), false);
+  assert.equal(needed.has("dispenser"), false);
+  assert.deepEqual(junkStacks(carried, needed).map((junk) => junk.name), ["cobblestone", "dispenser", "dropper"]);
+});
+
+// Red on the old code: storeHintFor read the family container, so a carried hopper gave room (D3.6).
+test("storeHintFor: a carried hopper is no room; a carried chest or barrel is room (the storage family)", () => {
+  const hopper = { inventory: [stack("cobblestone", 64), stack("hopper", 1)], chestItem: "chest" };
+  assert.equal(storeHintFor(hopper, { distance: 12, room: false, held: NONE })?.room, false, "a hopper is not room");
+  const barrel = { inventory: [stack("barrel", 1)], chestItem: "barrel" };
+  assert.equal(storeHintFor(barrel, { distance: 12, room: false, held: NONE })?.room, true, "a barrel is room");
+  assert.equal(storeHintFor({ inventory: [stack("chest", 1)], chestItem: "chest" }, { distance: 12, room: false, held: NONE })?.room, true, "a chest is room");
 });
 
 test("neededItems: an item the objective names is never junk, and neither is the block a step mines (live 2026-10-11: Theo's hint dropped cobblestone for \"Mine cobblestone\")", () => {

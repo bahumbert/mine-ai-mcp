@@ -6,7 +6,7 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { chestSpots } from "../building/blueprint.ts";
 import { house, HOUSE_SIZES } from "../building/house.ts";
 import { styleOrDefault } from "../building/plan.ts";
-import { INVENTORY_SLOTS } from "../inventory-room.ts";
+import { INVENTORY_SLOTS, STORAGE_FAMILY } from "../inventory-room.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { CarriedStack, KnownContainer, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -153,7 +153,7 @@ export async function storeItems(context: SkillContext, step: Extract<Step, { sk
   const { target, notes } = itemsToStore(step.items, before.inventory);
   if (target.size === 0) return { status: "failed", detail: `nothing stored; ${notes.join("; ")}` };
   const chests = await homeChests(context, home);
-  const container = before.inventory.find((stack) => stack.families?.includes("container"));
+  const container = before.inventory.find((stack) => stack.families?.includes(STORAGE_FAMILY));
   if (chests.usable.length === 0 && container === undefined) {
     return { status: "failed", detail: `no chest in your home has room and you carry none${before.chestItem ? `: get_items ${before.chestItem} makes one` : ""}` };
   }
@@ -166,7 +166,7 @@ export async function storeItems(context: SkillContext, step: Extract<Step, { sk
     if (ledger.interrupted || listItems(remainingOf(ledger)) === "") break;
   }
   let placement: Placement = { at: null, error: null };
-  const carried = ledger.inventory.find((stack) => stack.families?.includes("container"));
+  const carried = ledger.inventory.find((stack) => stack.families?.includes(STORAGE_FAMILY));
   if (!ledger.interrupted && listItems(remainingOf(ledger)) !== "" && carried !== undefined) {
     const placed = await placeContainer(context, home, carried, chests.all.map(({ x, y, z }) => ({ x, y, z })), ledger, why);
     if (placed === "stopped") return { status: "stopped" };

@@ -7,7 +7,7 @@ import { neededItems } from "../inventory-room.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { CarriedStack } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
-import { FakeRuntime } from "../testing.ts";
+import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
 import { makeRoom } from "./drop-items.ts";
 import { contextFor, describeCall, HOUSE_RECIPES, needsOnlyTools } from "./skill-fixtures.test.ts";
 
@@ -521,9 +521,26 @@ test("a refused drop names how storing becomes possible when no inside chest has
   assert.match(await refusalWith({ containers: [] }), NO_CHEST_WORDS);
 });
 
-test("a refused drop counts a carried container as room, whatever the home's chests are", async () => {
-  const carried: CarriedStack[] = [{ name: "chest", count: 1, families: ["container"] }];
+test("a refused drop counts a carried storage container as room, whatever the home's chests are", async () => {
+  const carried: CarriedStack[] = [{ name: "chest", count: 1, families: vanillaItemFamilies("chest") }];
   assert.match(await refusalWith({ carried }), STORE_WORDS);
+});
+
+// Red on the old code: the family container counted a carried hopper as room to store in (D3.6: a hopper is junk, not storage).
+test("a refused drop does not count a carried hopper as room: it is no storage container", async () => {
+  const carried: CarriedStack[] = [{ name: "hopper", count: 1, families: vanillaItemFamilies("hopper") }];
+  assert.match(await refusalWith({ carried, containers: [] }), NO_CHEST_WORDS);
+});
+
+// The next action from the hopper end state (a carried hopper is junk): drop_item buries it, with no chest to deposit in. A control, not a red proof: the old code also drops an asked-for hopper (test-writing T9).
+test("drop_item buries a carried hopper: it is junk, not a storage container, so no deposit", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "hopper", count: 1, families: vanillaItemFamilies("hopper") }] };
+  runtime.containers = [];
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "hopper", dropped: 1 }] });
+  const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "hopper" }] }), { ...contextFor(runtime), self: "Ayla" });
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.map((call) => call.input.items), [[{ item_name: "hopper" }]], "the burial only, no deposit");
 });
 
 test("a refused drop whose home chest holds a full stack of a carried junk kind drops that kind at once; a stack short of full still says store first (owner 2026-12-12)", async () => {
@@ -553,7 +570,7 @@ test("a refused drop whose home chests cannot be read keeps today's text: it nev
 });
 
 test("a drop that names only the carried chest, with nothing else carried, still drops it as an order; with other items it is kept", async () => {
-  const chest: CarriedStack = { name: "chest", count: 1, families: ["container"] };
+  const chest: CarriedStack = { name: "chest", count: 1, families: vanillaItemFamilies("chest") };
   const needed = (snapshot: Parameters<typeof neededItems>[0]) => neededItems(snapshot);
   const alone = new FakeRuntime();
   alone.snapshot = { ...alone.snapshot, inventory: [chest] };
@@ -571,7 +588,7 @@ test("a drop that names only the carried chest, with nothing else carried, still
 
 test("makeRoom for a craft drops the junk and never the carried chest", async () => {
   const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "chest", count: 9, families: ["container"] }, { name: "dirt", count: 5 }] };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "chest", count: 9, families: vanillaItemFamilies("chest") }, { name: "dirt", count: 5 }] };
   runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "dirt", dropped: 5 }] });
   const made = await makeRoom({ ...contextFor(runtime), needed: (snapshot) => neededItems(snapshot) }, new Set());
   assert.equal(made, true);

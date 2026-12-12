@@ -4,7 +4,7 @@ import { animalsNearby } from "./animals-nearby.ts";
 import { sitesClause, type HomeSite } from "./building/site-survey.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
-import { carriesFamily } from "./inventory-room.ts";
+import { STORAGE_FAMILY, carriesFamily } from "./inventory-room.ts";
 import type { OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot, ItemCount } from "./runtime-client.ts";
 import { cookableFoods } from "./status-snapshot.ts";
@@ -224,9 +224,9 @@ function chestCraftWords(item: string, craft: CraftOffer): string {
   return "you cannot make one now";
 }
 
-/** A home without a chest, and no container carried: the bot can keep what it cannot carry in a chest of its home. */
+/** A home without a chest, and no storage container carried: the bot can keep what it cannot carry in a chest of its home. */
 const chest: CaringFinder = ({ ownHome, chest: fact, snapshot }) => {
-  if (!ownHome || !fact || fact.homeChests > 0 || carriesFamily(snapshot.inventory, "container")) return [];
+  if (!ownHome || !fact || fact.homeChests > 0 || carriesFamily(snapshot.inventory, STORAGE_FAMILY)) return [];
   return [{ kind: "chest", urgency: URGENCY.chest, basic: false, text: `you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items; ${chestCraftWords(fact.item, fact.craft)}` }];
 };
 
