@@ -4,7 +4,7 @@ import type { Body } from "../body.ts";
 import { describeGrowthSince, describeStage, GROWTH_REACH, READING_GAP_MS, type Near } from "../farming/growth.ts";
 import { temporaryRoles } from "../building/materials.ts";
 import { styleOrDefault } from "../building/plan.ts";
-import type { HomeRecord, KnownPlace } from "../mind.ts";
+import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
 import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type Memory, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
@@ -60,6 +60,12 @@ interface LightRead {
 }
 /** What the home's place shows from the last goal call: its bed respawn point, and its chests as last read (null: not read yet). */
 interface HomeRead { home: HomeRecord; respawn: BotSnapshot["respawn"]; chests: readonly KnownContainer[] | null; readAt: number; failing: boolean; bot: Pick<BotSnapshot, "position" | "dimension">; carried: boolean; light: LightRead }
+
+/** The home's inside chests as the no-free-cell fact compares them: how many, and whether one has room (see `homeChestRoom`). */
+const chestsKey = (home: HomeRecord, chests: readonly KnownContainer[]): string => {
+  const { chests: count, room } = homeChestRoom(home, chests);
+  return `${count}|${room}`;
+};
 
 const unreadLight = (): LightRead => ({ interior: null, area: null, interiorAt: Number.NEGATIVE_INFINITY, areaAt: Number.NEGATIVE_INFINITY, failing: false, carried: 0, craft: null, inRange: false });
 
@@ -122,6 +128,8 @@ export class AgentMemory {
   home: HomeRecord | null = null;
   /** The home's bed and chests as the last goal call saw them (see {@link refreshHome}). */
   private homeRead: HomeRead | null = null;
+  /** A `store_items` found no free cell at this home for the carried chest (see {@link keepNoFreeCell}); never persisted: a restart forgets it. */
+  private noFreeCell: { readonly home: string; readonly chests: string; readonly at: number } | null = null;
   /** The light each block name gives, asked of the runtime once (game data). */
   private readonly emitLights = new Map<string, number>();
   /** Its farms, oldest first, each as it was at its last tend. */
@@ -332,6 +340,30 @@ export class AgentMemory {
     const bot = at ?? read.bot;
     if (!sameDimension(bot.dimension, this.home.dimension)) return null;
     return { distance: Math.round(Math.hypot(bot.position.x - this.home.door.x, bot.position.z - this.home.door.z)), ...homeChestRoom(this.home, read.chests) };
+  }
+
+  /**
+   * A `store_items` ended with no free cell at the home for the carried chest (the result's `noFreeCell`): kept for this
+   * home with its chests as the last read has them, so the next full inventory is told to drop instead of walking home
+   * again (review 2026-12-12 storage F1). Nothing is kept before the home's chests were read. See {@link noFreeCellKept}.
+   */
+  keepNoFreeCell(): void {
+    const read = this.homeRead;
+    if (this.home === null || read?.home !== this.home || read.chests === null) return;
+    this.noFreeCell = { home: JSON.stringify(this.home), chests: chestsKey(this.home, read.chests), at: monotonicNow() };
+  }
+
+  /**
+   * Whether the kept no-free-cell still stands: for the same home record (box and house included), the same inside chests
+   * (`chests`, else the last read's: one more, one less or one with room ends it) and for {@link FAILED_STEP_MINUTES}. A
+   * fact that stopped standing is forgotten for good.
+   */
+  noFreeCellKept(chests: readonly KnownContainer[] | null = this.homeRead?.chests ?? null): boolean {
+    const kept = this.noFreeCell;
+    if (kept === null) return false;
+    const standing = this.home !== null && chests !== null && kept.home === JSON.stringify(this.home) && kept.chests === chestsKey(this.home, chests) && monotonicNow() - kept.at < FAILED_STEP_MINUTES * 60_000;
+    if (!standing) this.noFreeCell = null;
+    return standing;
   }
 
   /** Whether it has any own house, the home record or a learned own place. */

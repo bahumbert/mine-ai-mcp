@@ -433,6 +433,9 @@ test("an earlier pile of unknown game age keeps its place and names no age, with
   }
 });
 
+/** What the hidden "go back" says: why, and what offers it again (the refusal's own rule, `failed-steps.ts` `pileTripRefusal`; review 2026-12-12 homes N1). */
+const PILE_TRIED_HIDDEN = "go back for your things: already tried from here with the same things; it is offered again when where you stand or what you carry changes";
+
 test("the respawn menu hides go back only for a pile tried from here with the same things carried, and says so", () => {
   const trips = new FailedSteps();
   const lost = death({ carried: [{ item: "stone", count: 4 }], worldTicksAgo: 840 });
@@ -443,8 +446,8 @@ test("the respawn menu hides go back only for a pile tried from here with the sa
   trips.endPileTrip({ status: "failed", detail: "[RECOVERY_SITE_UNREACHABLE] No route to the death site." }, false);
   const hidden = menu(here);
   assert.equal(hasOption(hidden, "go back for your things"), false);
-  assert.deepEqual(hidden.hidden, ["go back for your things: already tried from here"]);
-  assert.deepEqual(hidden.withheld, [{ form: '{"skill":"recover_items"}', text: "go back for your things: already tried from here" }]);
+  assert.deepEqual(hidden.hidden, [PILE_TRIED_HIDDEN]);
+  assert.deepEqual(hidden.withheld, [{ form: '{"skill":"recover_items"}', text: PILE_TRIED_HIDDEN }]);
   // The same-bag, same-place and other-pile rules are asserted in failed-steps.test.ts.
   assert.ok(hasOption(view({ info: respawnInfo, snapshot: here }), "go back for your things"), "no trip memory given: offered as before");
 });

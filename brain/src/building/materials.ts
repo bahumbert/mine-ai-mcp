@@ -8,6 +8,8 @@ import type { Style } from "./styles.ts";
 
 /** The tag the game gives every door block (`doors`), read from `view_blocks` kinds. */
 const DOOR_TAG = "doors";
+/** The game's tag of the doors a hand opens (`src/navigation/mineflayer/world.ts` `openable` reads it): every door but the iron one. */
+const HAND_DOOR_TAG = "mob_interactable_doors";
 
 /**
  * Why `materials` cannot build a house in `style`, from the game's data about each block (`kinds`, by block id as
@@ -67,9 +69,13 @@ export function rolesFromBlocks(blocks: readonly string[], cells: readonly RoleC
 /** A part of the house no listed block covered when its turn came, and the block with the most left then. */
 export interface LackingRole { readonly role: BlockRole; readonly count: number; readonly most: { readonly name: string; readonly left: number } | null }
 
-/** The first item of `inventory` the game tags as a door (`kindOf` reads the game's data per block id), if any is carried. */
+/**
+ * The first item of `inventory` the game tags as a door a hand can open (`kindOf` reads the game's data per block id), if
+ * any is carried. That is the tag the runtime's `openable` reads: the iron door is a `doors` block no hand opens, so a
+ * house hung with it would shut its owner out.
+ */
 export function carriedDoor(inventory: readonly { readonly name: string }[], kindOf: (name: string) => BlockKind | null | undefined): string | undefined {
-  return inventory.find((stack) => (kindOf(stack.name)?.tags ?? []).includes(DOOR_TAG))?.name;
+  return inventory.find((stack) => (kindOf(stack.name)?.tags ?? []).includes(HAND_DOOR_TAG))?.name;
 }
 
 const shaped = new WeakMap<Style, ReadonlySet<BlockRole>>();

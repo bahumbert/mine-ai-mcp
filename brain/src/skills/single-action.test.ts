@@ -172,6 +172,23 @@ test("go_to with y refused for no footing offers the same x z without y", async 
   assert.notEqual(stepKey(offered), stepKey(step));
 });
 
+test("go_to with y gets the offer from the outcome's code, not from its text (review 2026-12-12 homes S2)", async () => {
+  const offer = `{"skill":"go_to","x":-584,"z":168} (no "y") walks to the open floor there`;
+  // A seam, not a runtime answer: on every real path a settled failure's `code` is its text's bracket prefix (`body.ts` `errorCode`) and
+  // a runtime refusal never carries this code. The refused state is the one the fake can give with a code and no bracketed text, so
+  // it pins the decision to `outcome.code` (red on the old text test). The real-shape proof is the settled test above.
+  const refused = new FakeRuntime();
+  refused.refuseNext = { state: "refused", code: "NAVIGATION_TARGET_UNSUPPORTED", error: "no footing at that height", activeActionId: null, unretrievedActionId: null };
+  const byCode = await runStep({ skill: "go_to", x: -584, y: 70, z: 168 }, contextFor(refused));
+  assert.deepEqual(byCode, { status: "failed", detail: `NAVIGATION_TARGET_UNSUPPORTED: no footing at that height; ${offer}` });
+  // Guard, green before and after the change: a text that only quotes the code (its own code is another one, or none) gets no offer.
+  for (const error of ["[NAVIGATION_TARGET_WATER] not [NAVIGATION_TARGET_UNSUPPORTED]", "the route said [NAVIGATION_TARGET_UNSUPPORTED] once"]) {
+    const quoted = new FakeRuntime();
+    quoted.failNext.navigate = { error };
+    assert.deepEqual(await runStep({ skill: "go_to", x: -584, y: 70, z: 168 }, contextFor(quoted)), { status: "failed", detail: error });
+  }
+});
+
 test("go_to with y refused for water keeps its text", async () => {
   const runtime = new FakeRuntime();
   const error = "[NAVIGATION_TARGET_WATER] x";

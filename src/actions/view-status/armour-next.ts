@@ -29,10 +29,12 @@ const require = createRequire(import.meta.url);
 
 /**
  * The one armour piece to show for the empty slots: the fewest units short over every empty slot, a tie going to the lower
- * tier. Empty when no armour slot is empty, a piece for an empty slot is ready now, or no candidate can be planned (a planner
- * that throws counts as not plannable). The prompt shows it only when no armour is worn at all (`armourSegments`).
+ * tier. Empty when any armour slot is filled (the prompt shows the piece only when no armour is worn at all, `armourSegments`,
+ * so nothing is planned for it: review 2026-12-12 hide F2), a piece for an empty slot is ready now, or no candidate can be
+ * planned (a planner that throws counts as not plannable).
  */
 export function armourNext(bot: Bot, planner: Planner = planCraftingFromInventory): ArmourNext[] {
+  if (ARMOUR_SLOT_NAMES.some((slot) => bot.inventory.slots[bot.getEquipmentDestSlot(slot)] != null)) return [];
   const key = JSON.stringify([serverTagsOf(bot)?.revision ?? null, bot.inventory.slots.map((item) => item && [item.name, item.count, item.durabilityUsed])]);
   const cached = memo.get(bot);
   if (cached?.key === key && cached.planner === planner) return cached.result;
@@ -42,8 +44,6 @@ export function armourNext(bot: Bot, planner: Planner = planCraftingFromInventor
 }
 
 function chooseArmourNext(bot: Bot, planner: Planner): ArmourNext[] {
-  const empty = ARMOUR_SLOT_NAMES.filter((slot) => bot.inventory.slots[bot.getEquipmentDestSlot(slot)] == null);
-  if (empty.length === 0) return [];
   const index = familyIndexOf(bot);
   const data = gearDataFor(bot.version);
   const Item = (require("prismarine-item") as (registry: Bot["registry"]) => typeof PrismarineItem)(bot.registry);
@@ -52,7 +52,7 @@ function chooseArmourNext(bot: Bot, planner: Planner): ArmourNext[] {
   const tableCarried = bot.inventory.items().some((item) => item.name === CRAFTING_STATION);
   const pieces = Object.values(bot.registry.items).map((item) => new Item(item.id, 1));
   const options: Option[] = [];
-  for (const slot of empty) {
+  for (const slot of ARMOUR_SLOT_NAMES) {
     for (const candidate of pieces.filter((item) => fitsGearSlot(index, data, item, slot))) {
       const answer = planWithoutThrow(bot, planner, candidate, recipes);
       if (answer === null) continue;

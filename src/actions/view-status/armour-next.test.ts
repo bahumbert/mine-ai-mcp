@@ -36,9 +36,26 @@ test("every slot worn: empty", () => {
   assert.deepEqual(armourNext(bot), []);
 });
 
-test("one piece worn, the rest empty: the first piece for an empty slot (the prompt shows it only with no armour worn)", () => {
-  const { bot } = createFakeBot({ slots: { 5: { name: "iron_helmet" } }, carried: { leather: 3 } });
-  assert.deepEqual(armourOut(bot), [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 1 }] }]);
+// Review 2026-12-12 hide F2: the prompt shows the piece only with no armour worn (`armourSegments`), so a bot with any piece worn
+// gets the empty answer before any craft plan is asked.
+test("any piece worn: the empty answer and no craft plan is asked; none worn: the piece, planned as before", () => {
+  const asked = (slots: Record<number, { name: string }>) => {
+    const { bot } = createFakeBot({ slots, carried: { leather: 3 } });
+    let calls = 0;
+    const planner: typeof planCraftingFromInventory = (...args) => { calls += 1; return planCraftingFromInventory(...args); };
+    return { answer: armourNext(bot, planner), calls };
+  };
+  for (const [name, slots] of [["head", { 5: { name: "iron_helmet" } }], ["torso", { 6: { name: "iron_chestplate" } }], ["legs", { 7: { name: "iron_leggings" } }], ["feet", { 8: { name: "iron_boots" } }]] as const) {
+    assert.deepEqual(asked(slots), { answer: [], calls: 0 }, `${name} worn`);
+  }
+  const none = asked({});
+  assert.deepEqual(none.answer.map(({ slot, item, table, missing }) => ({ slot, item, table, missing })), [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 1 }] }]);
+  assert.ok(none.calls > 0, "none worn: the planner is asked");
+  // A piece put on after the answer was memoised ends the answer on the next read (the early return sits before the memo).
+  const { bot } = createFakeBot({ carried: { leather: 3 } });
+  assert.equal(armourNext(bot).length, 1);
+  bot.inventory.updateSlot(bot.getEquipmentDestSlot("head"), itemOf(bot.registry, "iron_helmet", 1));
+  assert.deepEqual(armourNext(bot), []);
 });
 
 test("the memo key follows the inventory", () => {

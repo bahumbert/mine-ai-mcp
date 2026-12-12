@@ -66,9 +66,12 @@ const navigationEndSchema = z.object({ navigation: z.object({ end: z.object({ x:
 export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string): Promise<SkillResult> {
   const losses = (result: unknown) => lostTools(result).map(lostToolDetail);
   if (step.y !== undefined) {
-    const result = await once(context, "navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE }, why, `reached ${step.x} ${step.y} ${step.z}`, losses);
-    // No footing at y: name the same x z without y, the walk that goes to the ground there (spec D1).
-    if (result.status !== "failed" || !result.detail.startsWith("[NAVIGATION_TARGET_UNSUPPORTED]")) return result;
+    const outcome = await context.body.act("navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE }, why, { signal: context.signal });
+    if (context.signal.aborted) return { status: "stopped" };
+    const result = resultOf("navigate", outcome, `reached ${step.x} ${step.y} ${step.z}`, losses);
+    // No footing at y: name the same x z without y, the walk that goes to the ground there (spec D1). The outcome's code
+    // decides, never its text (as claim-sign.ts `signOutcome`).
+    if (result.status !== "failed" || outcome.code !== "NAVIGATION_TARGET_UNSUPPORTED") return result;
     return { status: "failed", detail: `${result.detail}; {"skill":"go_to","x":${step.x},"z":${step.z}} (no "y") walks to the open floor there` };
   }
   let here: BotSnapshot;

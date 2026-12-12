@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { BlockKind } from "../runtime-client.ts";
 import { STRUCTURAL_ROLES } from "./blueprint.ts";
-import { checkMaterials, improvement, roleCells, rolesFromBlocks, temporaryRoles } from "./materials.ts";
+import { carriedDoor, checkMaterials, improvement, roleCells, rolesFromBlocks, temporaryRoles } from "./materials.ts";
 import { STYLES } from "./styles.ts";
 
 const medieval = STYLES.get("medieval")!;
@@ -15,6 +15,10 @@ const kinds: Record<string, BlockKind> = {
   glass: { ...full, fullCube: true },
   spruce_door: { tool: "axe", solid: false, fullCube: false, harvest: null, tags: ["doors", "wooden_doors"] },
   oak_slab: { ...full, fullCube: false, tags: ["slabs"] },
+  // The game's tags (src/world/data/block-tags/1.21.4.json): a hand opens the doors of `mob_interactable_doors`, the iron door is not among them.
+  oak_door: { tool: "axe", solid: false, fullCube: false, harvest: null, tags: ["doors", "wooden_doors", "mob_interactable_doors"] },
+  copper_door: { tool: "pickaxe", solid: false, fullCube: false, harvest: null, tags: ["doors", "mob_interactable_doors"] },
+  iron_door: { tool: "pickaxe", solid: false, fullCube: false, harvest: null, tags: ["doors"] },
 };
 
 test("valid materials are accepted, none are accepted", () => {
@@ -34,6 +38,17 @@ test("a structural role needs a full block", () => {
 
 test("a door needs the game's doors tag", () => {
   assert.equal(checkMaterials({ door: "dirt" }, medieval, kinds), "door: dirt is not a door (your style uses oak_door).");
+});
+
+test("a carried door is one a hand can open: an iron door is passed over, a copper door is taken (review 2026-12-12 homes S1)", () => {
+  const carry = (...names: string[]) => names.map((name) => ({ name, count: 1 }));
+  const kindOf = (name: string) => kinds[name];
+  assert.equal(carriedDoor(carry("iron_door", "oak_door"), kindOf), "oak_door");
+  assert.equal(carriedDoor(carry("iron_door"), kindOf), undefined);
+  assert.equal(carriedDoor(carry("dirt", "copper_door"), kindOf), "copper_door");
+  assert.equal(carriedDoor(carry("dirt"), kindOf), undefined);
+  // A door the model names itself is still checked by the `doors` tag only.
+  assert.equal(checkMaterials({ door: "iron_door" }, medieval, kinds), null);
 });
 
 test("every bad role gets its own sentence", () => {

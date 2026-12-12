@@ -99,6 +99,14 @@ test("trial status preserves death and successor evidence in priority order", ()
   for (const proof of ["counted", "not_counted", "not_exercised"])
     assert.deepEqual(trialStatus("arm", proof, { died: true }, true, null), { status: "succeeded", proof });
 });
+// Review 2026-12-12 hide F1: a shell scene's verdict is its decision, and the status stays succeeded; a death is named beside the decision so a count of the proofs shows it.
+test("a shell scene's result names a death beside its decision, and keeps the verdict rule", () => {
+  for (const proof of ["green", "red", "not_counted"]) {
+    assert.deepEqual(trialStatus("shell", proof, { died: false }, false, null), { status: "succeeded", proof }, `${proof}: no death, today's result`);
+    assert.deepEqual(trialStatus("shell", proof, { died: true }, false, null), { status: "succeeded", proof: `${proof}; died` }, `${proof}: died inside the horizon`);
+    assert.deepEqual(trialStatus("shell", proof, { died: false }, true, null), { status: "succeeded", proof: `${proof}; died` }, `${proof}: died after it`);
+  }
+});
 test("captured pending knock belongs to its exact request and takeover interval", () => {
   // t00173, t1b-pilot20: ordered claim 14, pending 31, terminal 38 (2026-11-28).
   const status = { request: { requestId: 4 } } as TrialEvent["receipt"]["status"];

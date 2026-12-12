@@ -5,7 +5,7 @@ import { stepSchema } from "../actions.ts";
 import { runStep } from "../skills.ts";
 import { neededItems } from "../inventory-room.ts";
 import type { HomeRecord } from "../mind.ts";
-import type { CarriedStack } from "../runtime-client.ts";
+import type { CarriedStack, KnownContainer } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { FakeRuntime, vanillaItemFamilies } from "../testing.ts";
 import { makeRoom } from "./drop-items.ts";
@@ -534,13 +534,13 @@ const STORE_WORDS = /keep them at home first with one store_items step, without 
 const NO_CHEST_WORDS = /; store_items keeps them at home once a chest is there or carried \(get_items chest\)$/u;
 
 /** A drop of cobblestone the work needs, with granite to spare, from a bot 140 blocks from `home`; the refusal's text. */
-async function refusalWith(options: { home?: HomeRecord | null; containers?: FakeRuntime["containers"]; carried?: CarriedStack[] } = {}): Promise<string> {
+async function refusalWith(options: { home?: HomeRecord | null; containers?: FakeRuntime["containers"]; carried?: CarriedStack[]; noFreeCellKept?: (chests: readonly KnownContainer[]) => boolean } = {}): Promise<string> {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: [{ name: "cobblestone", count: 64 }, { name: "granite", count: 20 }, ...(options.carried ?? [])] };
   runtime.containers = options.containers ?? [];
   const needed = (snapshot: Parameters<typeof neededItems>[0]) => neededItems(snapshot, { houseBill: ["cobblestone"] });
   const home = options.home === undefined ? HOME_RECORD : options.home;
-  const refused = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(runtime), self: "Ayla", needed, home: () => home });
+  const refused = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "cobblestone" }] }), { ...contextFor(runtime), self: "Ayla", needed, home: () => home, ...(options.noFreeCellKept !== undefined && { noFreeCellKept: options.noFreeCellKept }) });
   assert.equal(refused.status, "failed");
   assert.deepEqual(runtime.submitted, [], "a refusal acts on nothing");
   return refused.status === "failed" ? refused.detail : "";
@@ -561,6 +561,22 @@ test("a refused drop names how storing becomes possible when no inside chest has
 test("a refused drop counts a carried storage container as room, whatever the home's chests are", async () => {
   const carried: CarriedStack[] = [{ name: "chest", count: 1, families: vanillaItemFamilies("chest") }];
   assert.match(await refusalWith({ carried }), STORE_WORDS);
+});
+
+// Review 2026-12-12 storage F1: the carried chest cannot be placed at this home (a store_items said so): it is no room, the refusal says why and the drop is the answer.
+test("a refused drop at a home with no free cell counts a carried container as no room, says why, and a chest of the home with room still counts", async () => {
+  const carried: CarriedStack[] = [{ name: "chest", count: 1, families: vanillaItemFamilies("chest") }];
+  const seen: KnownContainer[][] = [];
+  const noFreeCellKept = (chests: readonly KnownContainer[]) => { seen.push([...chests]); return true; };
+  const detail = await refusalWith({ carried, containers: [{ ...HOME_CHEST, usedSlots: 27 }], noFreeCellKept });
+  assert.match(detail, /drop them all in one drop_item step.*; your home has no free cell for the chest you carry: empty a chest there/u, "its sentence is asserted whole in inventory-room.test.ts");
+  assert.doesNotMatch(detail, /store_items/u, "never store_items with a carried chest");
+  assert.deepEqual(seen.map((chests) => chests.length), [1], "asked with the chests read at the home");
+  const noChest = await refusalWith({ carried, containers: [], noFreeCellKept });
+  assert.match(noChest, /no free cell for the chest you carry: clear a floor cell before you store$/u, "a home with no chest has none to empty");
+  assert.doesNotMatch(noChest, /empty a chest/u);
+  assert.match(await refusalWith({ carried, containers: [HOME_CHEST], noFreeCellKept }), STORE_WORDS, "a chest with room counts");
+  assert.match(await refusalWith({ carried, containers: [{ ...HOME_CHEST, usedSlots: 27 }], noFreeCellKept: () => false }), STORE_WORDS, "not kept: the carried chest is room as before");
 });
 
 // Red on the old code: the family container counted a carried hopper as room to store in (D3.6: a hopper is junk, not storage).

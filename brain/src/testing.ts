@@ -328,7 +328,7 @@ export class FakeRuntime implements BotRuntime {
   blockTags: Readonly<Record<string, readonly string[]>> = {
     dirt: ["dirt", "mineable/shovel"], grass_block: ["dirt", "mineable/shovel"], sand: ["mineable/shovel"], gravel: ["mineable/shovel"],
     stone: ["mineable/pickaxe"], cobblestone: ["mineable/pickaxe"], iron_ore: ["mineable/pickaxe"], coal_ore: ["mineable/pickaxe"],
-    oak_log: ["logs", "mineable/axe"], spruce_log: ["logs", "mineable/axe"], oak_door: ["doors"], spruce_door: ["doors"],
+    oak_log: ["logs", "mineable/axe"], spruce_log: ["logs", "mineable/axe"], oak_door: ["doors", "mob_interactable_doors"], spruce_door: ["doors", "mob_interactable_doors"],
     oak_planks: ["planks"], birch_planks: ["planks"], spruce_planks: ["planks"], birch_log: ["logs", "mineable/axe"],
     // short_grass in `replaceable`, oak_leaves in `leaves`: src/world/data/block-tags/1.21.4.json (checked by hand).
     // air in `air` and `replaceable` (same file): a torch is placed into air.

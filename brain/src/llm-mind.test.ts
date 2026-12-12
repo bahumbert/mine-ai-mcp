@@ -864,7 +864,7 @@ test("a step that failed once is shown and runs when sent again; failed twice, i
     refused.action.reply({ thought: "Again.", step: craft }, { thought: "Again.", step: craft }, { thought: "Again.", step: { skill: "collect_block", block: "oak_log", count: 1 } });
     assert.equal((await refused.mind.next(workInput("Cook beef", { earlierFailures: [twice] }), signal)).kind, "step");
     assert.equal(refused.action.requests.length, 3, "refused at every try, until another step is chosen");
-    assert.match(refused.action.requests[1]?.at(-1)?.content ?? "", /"craft 6 cooked_beef" failed 2 times in the last 30 minutes, the last 4 minutes ago.*Smelted in a furnace instead.*refused until what you carry changes, you are 8 blocks from where it failed, or bedtime starts or ends: choose a different step, or give this objective up/u);
+    assert.match(refused.action.requests[1]?.at(-1)?.content ?? "", /"craft 6 cooked_beef" failed 2 times in the last 30 minutes, the last 4 minutes ago.*Smelted in a furnace instead.*refused until what you carry changes, you are 8 or more blocks from where it failed, or bedtime starts or ends: choose a different step, or give this objective up/u);
   }
   const shown = scriptedMind();
   shown.action.reply({ thought: "Other.", step: { skill: "collect_block", block: "oak_log", count: 1 } });
@@ -931,7 +931,7 @@ test("the work tier is told a failed step comes back with its reason, is refused
   const { mind, action } = scriptedMind();
   action.reply({ done: "ok" });
   await mind.next(workInput("anything"), signal);
-  assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /- A step that failed or was refused comes back with its reason: do what the reason says, or choose another step\. A step that failed twice is refused \("refused now"\): never send it again until what you carry changes, you are 8 blocks from where it failed, or bedtime starts or ends\. When nothing works for an objective, give it up: giving up is better than trying again\./u);
+  assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /- A step that failed or was refused comes back with its reason: do what the reason says, or choose another step\. A step that failed twice is refused \("refused now"\): never send it again until what you carry changes, you are 8 or more blocks from where it failed, or bedtime starts or ends\. When nothing works for an objective, give it up: giving up is better than trying again\./u);
 });
 
 test("the work and goal tiers explain get_items once, cooked food included", () => {

@@ -38,6 +38,8 @@ interface Ledger {
 interface Placement {
   at: Position | null;
   error: string | null;
+  /** The home has no free cell for the container (the world read shows none): kept by the agent for this home (`SkillResult.noFreeCell`). */
+  noFreeCell?: true;
 }
 
 const carriedOf = (inventory: readonly CarriedStack[], item: string): number => inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
@@ -121,7 +123,7 @@ async function placeContainer(context: SkillContext, home: HomeRecord, container
     refusal = outcome.error ?? `place_block ${outcome.status}`;
     taken.push(spot);
   }
-  return { at: null, error: refusal === null ? NO_FREE_CELL : `could not place a chest in your home: ${refusal}` };
+  return refusal === null ? { at: null, error: NO_FREE_CELL, noFreeCell: true } : { at: null, error: `could not place a chest in your home: ${refusal}` };
 }
 
 /** The result, counted from the inventory: what went in and where, the room it made, what is still carried; a failure leads with its cause. */
@@ -134,7 +136,7 @@ function describeOutcome(ledger: Ledger, placement: Placement, notes: readonly s
   const stillCarrying = left === "" ? [] : [`still carrying ${left}`];
   if (stored === "" || placement.error !== null || ledger.interrupted) {
     const cause = placement.error ?? ledger.lastError ?? "nothing could be stored";
-    return { status: "failed", detail: [cause, ...(stored === "" ? [] : [`stored ${stored} ${chests} first`]), ...empty, ...stillCarrying, ...notes].join("; ") };
+    return { status: "failed", detail: [cause, ...(stored === "" ? [] : [`stored ${stored} ${chests} first`]), ...empty, ...stillCarrying, ...notes].join("; "), ...(placement.noFreeCell === true && { noFreeCell: true as const }) };
   }
   const free = Math.max(0, INVENTORY_SLOTS - ledger.inventory.length);
   const room = free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`;

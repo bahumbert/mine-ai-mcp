@@ -292,7 +292,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   }
   const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
   if (found?.pile != null && has("recover_items") && sameDimension(found.pile.dimension, snapshot.dimension)) {
-    if (input.pileTried?.(found.pile, snapshot) === true) hide(RECOVER_FORM, "go back for your things", "already tried from here");
+    if (input.pileTried?.(found.pile, snapshot) === true) hide(RECOVER_FORM, "go back for your things", "already tried from here with the same things; it is offered again when where you stand or what you carry changes");
     else result.push({ label: "go back for your things", form: RECOVER_FORM });
   } else if (found !== null && found.pile === null) {
     hide(RECOVER_FORM, "go back for your things", nothingLostReason(found.last, snapshot.inventory) === "checked" ? "already looked for" : "you lost nothing");

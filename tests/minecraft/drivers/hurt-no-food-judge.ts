@@ -40,8 +40,10 @@ function unproven(mode: TrialParams["mode"], proof: string, cause = `the ${mode}
 /** Report the trial outcome: an arm only records its window, every other declared mode passes on a green proof alone. */
 export function trialStatus(mode: TrialParams["mode"], proof: string, horizon: { died: boolean }, lateDeath: boolean,
   successor: { arrived: boolean; observationError: string | null; late?: boolean } | null): TrialVerdict {
-  // A shell scene is an arm: its verdict is the proof (`qualifyShell`), read from the detail, not the status.
-  if (mode === "arm" || mode === "shell") return { status: "succeeded", proof };
+  // A shell scene is an arm: its verdict is the proof (`qualifyShell`), read from the detail, not the status. A death is named
+  // beside the decision (`; died`), so a count of the proofs shows it; the verdict rule stays (review 2026-12-12 hide F1).
+  if (mode === "shell") return { status: "succeeded", proof: horizon.died || lateDeath ? `${proof}; died` : proof };
+  if (mode === "arm") return { status: "succeeded", proof };
   if (horizon.died || lateDeath) return { status: "failed", proof: "red", cause: "died" };
   if (proof === "red") return { status: "failed", proof: "red" };
   if (proof !== "green") return unproven(mode, proof);

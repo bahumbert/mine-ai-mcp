@@ -200,6 +200,7 @@ export class StepRunner {
       style: persona.style,
       lightBlock: persona.settings.light.block,
       homeLightStale: () => memory.markHomeLightStale(),
+      noFreeCellKept: (chests) => memory.noFreeCellKept(chests),
       signLines: async (input, signal) => {
         try { return await options.mind.signLines({ ...input, persona }, signal); }
         catch { return []; }
@@ -276,8 +277,11 @@ export class StepRunner {
     if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) {
       // The home's distance is from where the step ended (the dimension is the step's start: a step ends in another one only through a portal).
       const home = memory.homeStoreRoom(position === null ? undefined : { position, dimension: snapshot.dimension });
-      record = { ...record, detail: `${record.detail}; ${junkHint(room, this.neededFor(room, work), storeHintFor({ inventory: room.inventory, chestItem: snapshot.chestItem }, home))}` };
+      const noFreeCell = home !== null && memory.noFreeCellKept() ? { chests: home.chests } : undefined;
+      record = { ...record, detail: `${record.detail}; ${junkHint(room, this.neededFor(room, work), storeHintFor({ inventory: room.inventory, chestItem: snapshot.chestItem }, home === null ? null : { ...home, ...(noFreeCell !== undefined && { noFreeCell }) }))}` };
     }
+    // A store_items that found no free cell at the home for the carried chest: kept for this home, read from the result's field (never its text).
+    if (result.status === "failed" && result.noFreeCell === true) memory.keepNoFreeCell();
     work.steps.push(record);
     memory.stay.record({ ...record, objective: { text: work.objective.text, startedAt: work.start?.at ?? started },
       skill: decision.step.skill, inventoryUnchanged: carried !== null && carried === carriedOf(snapshot),

@@ -10,7 +10,7 @@ import type { KnownFarm } from "./memory.ts";
 import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
-import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "./runtime-client.ts";
+import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
 import { combatStance } from "./skills/combat-stance.ts";
@@ -73,6 +73,8 @@ export interface SkillContext {
   readonly lightBlock?: string;
   /** Told when a `light_zone` step placed light blocks: the agent's read of its home's light is out of date. */
   readonly homeLightStale?: () => void;
+  /** Whether a `store_items` found no free cell at the home lately, given the chests read at its door (`AgentMemory.noFreeCellKept`): a carried container is then no room for a refused drop's hint. */
+  readonly noFreeCellKept?: (chests: readonly KnownContainer[]) => boolean;
   /** The protected areas the agent knows (ADR-012), updated in place when a skill protects or releases one. */
   readonly areas?: ProtectedArea[];
   /** The character's own username: areas it owns are its own builds. */
@@ -145,7 +147,8 @@ export interface LightOutcome {
 
 export type SkillResult =
   | { readonly status: "done"; readonly detail: string; readonly light?: LightOutcome }
-  | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome }
+  /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
+  | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome; readonly noFreeCell?: true }
   /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). */
   | { readonly status: "stopped"; readonly light?: LightOutcome };
 

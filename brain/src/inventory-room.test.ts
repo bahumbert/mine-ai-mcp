@@ -270,3 +270,25 @@ test("the light block the home's raised light need offers is needed: a full inve
   assert.match(hint, /nothing you are doing needs 51 oak_log \(1 slot\), 44 oak_stairs \(1 slot\), 22 stick \(1 slot\), 16 glass_pane \(1 slot\), 12 oak_sapling \(1 slot\): drop them all in one drop_item step, without counts \(\{"skill":"drop_item","items":\[\{"item":"oak_log"\},\{"item":"oak_stairs"\},\{"item":"stick"\},\{"item":"glass_pane"\},\{"item":"oak_sapling"\}\]\}\)$/u);
   assert.doesNotMatch(hint, /torch/u, "the torches are not in the list nor the items JSON");
 });
+
+// Review 2026-12-12 storage F1: store_items found no free cell to put the carried chest on, and every full inventory sent the bot home again.
+const NO_CELL = "your home has no free cell for the chest you carry: empty a chest there or clear a floor cell before you store";
+const NO_CELL_AT_EMPTY_HOME = "your home has no free cell for the chest you carry: clear a floor cell before you store";
+
+test("storeHintFor: a home that has no free cell takes no room from a carried container; a chest of the home with room still counts", () => {
+  const withChest = { inventory: [stack("cobblestone", 64), stack("chest", 1)], chestItem: "chest" };
+  assert.deepEqual(storeHintFor(withChest, { distance: 12, room: false, held: NONE, noFreeCell: { chests: 1 } }), { distance: 12, room: false, chestItem: "chest", held: NONE, noFreeCell: { chests: 1 } }, "the carried chest cannot be placed there");
+  assert.deepEqual(storeHintFor(withChest, { distance: 12, room: true, held: NONE, noFreeCell: { chests: 1 } }), { distance: 12, room: true, chestItem: "chest", held: NONE, noFreeCell: { chests: 1 } }, "a chest with room is room");
+  assert.deepEqual(storeHintFor(withChest, { distance: 12, room: false, held: NONE }), { distance: 12, room: true, chestItem: "chest", held: NONE }, "unchanged without the fact");
+});
+
+test("junkHint for a home with no free cell says why and what helps, never store_items, and the drop stays the answer", () => {
+  const carried = snapshot([stack("cobblestone", 64), stack("chest", 1)]);
+  const hint = junkHint(carried, neededItems(carried), { distance: 140, room: false, chestItem: "chest", held: NONE, noFreeCell: { chests: 1 } });
+  assert.equal(hint, `${DROP_TODAY}; ${NO_CELL}`);
+  assert.doesNotMatch(hint, /store_items/u);
+  const allNeeded = snapshot([stack("stone_axe", 1)]);
+  assert.equal(junkHint(allNeeded, neededItems(allNeeded), { distance: 9, room: false, chestItem: "chest", held: NONE, noFreeCell: { chests: 1 } }), `everything you carry is needed: give up something you need least; ${NO_CELL}`);
+  // A home with no chest at all has none to empty: the clause names only the floor cell (task review item 1).
+  assert.equal(junkHint(carried, neededItems(carried), { distance: 140, room: false, chestItem: "chest", held: NONE, noFreeCell: { chests: 0 } }), `${DROP_TODAY}; ${NO_CELL_AT_EMPTY_HOME}`);
+});

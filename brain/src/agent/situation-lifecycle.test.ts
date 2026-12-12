@@ -208,7 +208,7 @@ for (const [name, ended] of [["a trip still cut short (the death came before the
     await h.sample({});
     await reaches(clock, () => h.action.requests.length >= 1);
     assert.doesNotMatch(h.action.requests[0]?.at(-1)?.content ?? "", /go back for your things: \{"skill":"recover_items"\}/u);
-    assert.ok(h.situations().some((entry) => entry.event === "raised" && entry.situation === "respawn" && entry.hidden?.includes("go back for your things: already tried from here")));
+    assert.ok(h.situations().some((entry) => entry.event === "raised" && entry.situation === "respawn" && entry.hidden?.includes("go back for your things: already tried from here with the same things; it is offered again when where you stand or what you carry changes")));
   } finally { await h.stop(); }
 });
 

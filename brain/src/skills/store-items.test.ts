@@ -231,6 +231,19 @@ test("a floor with no free cell refuses the placing and says what to do, and a s
   assert.deepEqual(tools(runtime), ["navigate"], "no place_block was sent at a cell the world read shows taken");
 });
 
+test("a floor with no free cell says so in a field of the result, not only in its text; every other failure leaves the field out (review 2026-12-12 storage F1)", async () => {
+  const noCell = homeRuntime([COBBLE(64), CHEST_STACK], []);
+  for (let x = -1; x <= 1; x += 1) for (let z = -3; z <= -1; z += 1) noCell.world.set(`${x},64,${z}`, "white_bed");
+  assert.deepEqual(await store(noCell, [{ item: "cobblestone" }]), { status: "failed", detail: "no free cell in your home to put the chest on: clear a floor cell (it and the cell above must be empty) or build a bigger house; still carrying 64 cobblestone", noFreeCell: true });
+  // A refusal of the game at a free cell is another failure: the home has room for the chest, so nothing is kept.
+  const refused = homeRuntime([COBBLE(64), CHEST_STACK], []);
+  failInTurn(refused, "place_block", Array.from({ length: CHEST_PLACE_TRIES }, () => "[PLACE_BLOCK_REFUSED] the server refused"));
+  const result = await store(refused, [{ item: "cobblestone" }]);
+  assert.match(detailOf(result), /^could not place a chest in your home: /u);
+  assert.equal("noFreeCell" in result, false);
+  assert.equal("noFreeCell" in await store(homeRuntime([COBBLE(64)], []), [{ item: "cobblestone" }]), false, "no chest to place at all");
+});
+
 test("only what is not carried, or only the last tool, leaves nothing to store: failed with the reasons, no walk", async () => {
   const runtime = homeRuntime([STONE_PICKAXE]);
   const kept = await store(runtime, [{ item: "stone_pickaxe" }, { item: "dirt" }]);

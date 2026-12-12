@@ -550,3 +550,53 @@ test("controls: with no fresh light read (home 140 blocks away) the torches are 
   const detail = await lightNeedDetail(HOME_AT_140,"mine stone", { skill: "collect_block", block: "stone", count: 5 }, LIVE_TORCHES, true);
   assert.match(detail, /24 torch \(1 slot\)/u);
 });
+
+// Review 2026-12-12 storage F1: a home whose floor has no free cell for the carried chest, its own chest full.
+test("after a store_items ended with no free cell, the next full inventory gives the drop advice with the reason, and the drop runs and frees the slot", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const door = { x: 0, y: 64, z: 0 };
+  const { min, max } = houseBox(planHouse(styleOrDefault(undefined), "small", { door, facing: "south" }).batches.flat());
+  const home: HomeRecord = { name: "your home", door, facing: "south", dimension: "overworld", min, max, house: { size: "small", style: styleOrDefault(undefined).id, door, facing: "south", materials: {}, dimension: "overworld" } };
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: [{ name: "granite", count: 64 }, { name: "chest", count: 1, families: vanillaItemFamilies("chest") }] };
+  runtime.containers = [{ x: -1, y: 64, z: -1, blockName: "chest", slotCount: 27, usedSlots: 27 }];
+  for (let x = -1; x <= 1; x += 1) for (let z = -3; z <= -1; z += 1) runtime.world.set(`${x},64,${z}`, "white_bed");
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  memory.setHome(home);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const work = newWork({ text: "mine stone", requester: null, purpose: null });
+  const play = async (step: Step) => {
+    const chosen = decision(step);
+    const before = await runtime.status();
+    const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+    await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+    return { run, record: work.steps.at(-1)! };
+  };
+  const full = async () => {
+    runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
+    return (await play({ skill: "collect_block", block: "stone", count: 5 })).record.detail;
+  };
+  assert.match(await full(), /keep them at home first with one store_items step/u, "the first full inventory offers store_items: the carried chest is room");
+  const stored = await play({ skill: "store_items", items: [{ item: "granite" }] });
+  assert.equal(stored.record.outcome, "failed");
+  assert.match(stored.record.detail, /^no free cell in your home to put the chest on/u);
+  const detail = await full();
+  assert.match(detail, /drop them all in one drop_item step.*; your home has no free cell for the chest you carry: empty a chest there/u, "its sentence is asserted whole in inventory-room.test.ts");
+  assert.doesNotMatch(detail, /store_items/u);
+  // The next action from the kept refusal: the drop runs, buries the granite and frees the slot.
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "granite", dropped: 64 }], effect: () => runtime.addItem("granite", -64) });
+  runtime.submitted.length = 0;
+  const dropped = await play({ skill: "drop_item", items: [{ item: "granite" }] });
+  assert.equal(dropped.record.outcome, "done", dropped.record.detail);
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), ["drop_item"], "no walk home, no deposit");
+  assert.equal((await runtime.status()).inventory.some((stack) => stack.name === "granite"), false);
+  // Thirty minutes on, the home is offered again.
+  await clock.advance(30 * 60_000, 60_000);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  runtime.addItem("granite", 64);
+  assert.match(await full(), /keep them at home first with one store_items step/u, "after 30 minutes the carried chest is room again");
+});

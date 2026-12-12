@@ -436,7 +436,7 @@ test("sent to a remote known site that the walk cannot reach, build fails with t
   assert.ok(builds(runtime).length > 0);
 });
 
-test("a house's blocks carry their states to build_structure:stairs facing and half, beams along their wall", async () => {
+test("a house's blocks carry their states to build_structure: stairs facing and half, beams along their wall", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
   assert.equal((await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval" }))).status, "done");
@@ -679,6 +679,15 @@ test("a listed door is not needed: the style's door goes in the bill, a carried 
   assert.equal(done.status, "done", JSON.stringify(done));
   assert.equal(places.at(-1)?.house?.materials.door, "spruce_door");
   assert.ok(builds(spruce).flatMap((call) => call.blocks).some((cell) => cell.block_name === "spruce_door"));
+});
+
+test("a carried iron door is no door of the house: the style's door is asked for as if none were carried (review 2026-12-12 homes S1)", async () => {
+  const runtime = listRuntime([{ name: "cobblestone", count: 140 }, { name: "iron_door", count: 1 }]);
+  // The game tags the iron door `doors` but not `mob_interactable_doors`: nothing but redstone opens it.
+  runtime.blockTags = { ...runtime.blockTags, iron_door: ["doors"] };
+  const result = await runStep({ skill: "build", structure: "house", size: "small", materials: ["cobblestone"] }, contextFor(runtime, { style: "medieval" }));
+  assert.deepEqual(result, { status: "failed", detail: "missing 1 oak_door for a small medieval house (the rest is carried): fetch exactly the missing items with get_items, then build again" });
+  assert.equal(runtime.submitted.length, 0, "nothing is placed");
 });
 
 test("a listed falling or non-full block is refused", async () => {
