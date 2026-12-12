@@ -110,7 +110,8 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("collect_block").includes("within 64 blocks"), usage("collect_block"));
   assert.ok(usage("collect_block").includes('optional "caves" as for get_items'), usage("collect_block"));
   assert.ok(usage("get_items").includes("it fetches within 64 blocks"), usage("get_items"));
-  assert.ok(usage("drop_item").includes("into your own chest within 32 blocks when one has room"), usage("drop_item"));
+  const heldClause = "into your own chest within 32 blocks when one has room and does not hold a full stack of that item yet";
+  assert.equal(usage("drop_item").split(heldClause).length - 1, 1, `the held-stack clause appears once: ${usage("drop_item")}`);
   assert.ok(usage("drop_item").includes("all 36 inventory slots"), usage("drop_item"));
   assert.doesNotMatch(usage("drop_item"), /what you drop is lost/u);
   assert.ok(usage("craft_item").includes("at a crafting table near you (it walks there), else one you carry, set down; with none it makes one first (it may chop wood for it)"), usage("craft_item"));
