@@ -4,12 +4,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { createMovements, exactBlockGoal } from "../../navigation/index.js";
 import { engagingCombat, unexpectedEngage } from "../../test-support/combat.js";
 import { executeHostileResponse } from "../control/combat/respond.js";
 import { completeResponse, encounterReceipt } from "../control/combat/settlement.js";
 import { CombatPerception } from "../perception/combat/observations.js";
-import { HIDE_SETTLE_MS, knockedHide, type KnockedHide } from "./hide-knock-fixture.test.js";
+import { HIDE_SETTLE_MS, knockedHide, leave, type KnockedHide } from "./hide-knock-fixture.test.js";
 
 const SHAFT = { carried: { cobblestone: 5, iron_pickaxe: 1 } };
 const CAP = new Vec3(0, 63, 0);
@@ -33,15 +32,6 @@ function refuseCap(f: KnockedHide, refusals: number, afterRefusal: () => void = 
     afterRefusal();
     if (++refused >= refusals) setMode(f, "survival");
   });
-}
-
-/** Leave the shaft through the public runtime: the result and the server ticks it took. */
-async function leave(f: KnockedHide) {
-  const start = f.server.gameTime;
-  let arrivedAt = 0;
-  const route = await f.clock.settle(f.navigation.navigate({ movements: createMovements(f.bot), goal: exactBlockGoal({ x: 4, y: 64, z: 3 }) })
-    .then((done) => { arrivedAt = f.server.gameTime; return done; }), 60_000);
-  return { route, ticks: arrivedAt - start };
 }
 
 for (const rate of [20, 10]) {
