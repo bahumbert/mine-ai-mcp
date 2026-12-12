@@ -9,7 +9,7 @@ import { Vec3 } from "vec3";
 import { combatTestContext } from "../../test-support/combat.js";
 import { createFakeBot, createFakeClock, listenersAddedSince, type FakeBot, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
 import { DEFAULT_COMBAT_POLICY } from "../policy/combat/contract.js";
-import { hideInPlace, HIDE_DEPTH } from "./hide.js";
+import { hideInPlace, HIDE_DEPTH, noHideProgress, type HideProgress } from "./hide.js";
 import { HORIZONTAL, knockedHide, knockWhen, leave, steering, type KnockedHide } from "./hide-knock-fixture.test.js";
 
 type Harness = ReturnType<typeof createFakeBot>;
@@ -71,8 +71,8 @@ function displacedScene(push: Push, options: Omit<FakeBotOptions, "clock" | "ove
   holder.harness = harness;
   const added = listenersAddedSince(harness.bot);
   /** The hide to its end, then (T6) none of the listeners it used is left on the bot. */
-  const hide = async (maximumMs?: number) => {
-    const result = await harness.clock.settle(hideFor(harness.bot, maximumMs), HIDE_LIMIT_MS);
+  const hide = async (maximumMs?: number, progress?: HideProgress) => {
+    const result = await harness.clock.settle(hideFor(harness.bot, maximumMs, progress), HIDE_LIMIT_MS);
     for (const event of ["physicsTick", "death", "entityGone"]) assert.equal(added(event), 0, `${event} listener left by the hide`);
     assert.deepEqual([...calls.held], [], "a steering control the hide pressed is still held at its end");
     return result;
@@ -80,12 +80,13 @@ function displacedScene(push: Push, options: Omit<FakeBotOptions, "clock" | "ove
   return { ...harness, calls, hide };
 }
 
-function hideFor(bot: FakeBot, maximumMs: number = DEFAULT_COMBAT_POLICY.recovery_timeout_ms) {
+function hideFor(bot: FakeBot, maximumMs: number = DEFAULT_COMBAT_POLICY.recovery_timeout_ms, progress?: HideProgress) {
   return hideInPlace(bot, {
     threatContext: { ...combatTestContext(bot), resolvedIds: new Set(), attackerIds: new Set() },
     signal: new AbortController().signal,
     recoverTo: 18,
     maximumMs,
+    progress,
   });
 }
 
@@ -144,6 +145,18 @@ for (const rate of [20, 10]) {
     const gapMs = calls.presses[0]!.at - calls.firstDigEndedAt;
     assert.ok(gapMs >= 0 && gapMs <= 50, `the first press came ${gapMs} ms after the dig`);
   });
+
+  // The record a fatal hide's receipt keeps (D4) counts the abandoned cell too: it equals the result's counts after a restart and a walk back.
+  for (const [name, walk, dug] of [["restart", undefined, HIDE_DEPTH + 1], ["walk back", "script", HIDE_DEPTH]] as const) {
+    test(`the progress record of a displaced hide counts every cell broken after a ${name} at ${rate} tps`, async () => {
+      const { hide } = displacedScene(pushThenDrop, { ...options, walk });
+      const progress = noHideProgress();
+      const result = await hide(undefined, progress);
+      assert.equal(result.dug, dug);
+      assert.deepEqual(progress, { started: true, dug: result.dug, walled: result.walled, capped: result.capped,
+        swings: result.swings, knocks: result.knocks });
+    });
+  }
 
   test(`a body displaced after a first cell it walked back into keeps today's failure on the second cell at ${rate} tps`, async () => {
     const { calls, hide } = displacedScene(pushEveryDig, { ...options, walk: "script" });

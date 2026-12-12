@@ -10,7 +10,7 @@ import { responsePolicyChanged } from "../../policy/combat/permissions.js";
 import type { HostileDirective, HostileResponse } from "../../policy/combat/response.js";
 import { deflectFireball } from "../../responses/deflect.js";
 import { evade } from "../../responses/evade.js";
-import { hideInPlace, type HideOptions } from "../../responses/hide.js";
+import { hideInPlace, type HideOptions, type HideProgress } from "../../responses/hide.js";
 import { contextPolicy, type ResponseContext } from "./context.js";
 import type { CombatController, CombatOutcome } from "./contract.js";
 import {
@@ -51,6 +51,8 @@ export type HostileResponseRequest = Exclude<HostileResponse, { kind: "hide" | "
   (Extract<HostileResponse, { kind: "fight" }> & { readonly caller?: FightOptions }) |
   (Extract<HostileResponse, { kind: "hide" }> & {
     readonly recovery?: Pick<HideOptions, "recoverTo" | "maximumMs" | "holdWhile" | "protective">;
+    /** Where the hide leaves what it built, so the caller can report a hide it never got a result from (a death). */
+    readonly progress?: HideProgress;
   });
 
 /**
@@ -232,6 +234,7 @@ async function hide(
   const result = await hideInPlace(bot, {
     navigation,
     signal,
+    progress: request.progress,
     threatContext: context,
     recoverTo: recoveryHealth(context.policy),
     maximumMs: context.policy.recovery_timeout_ms,

@@ -45,7 +45,26 @@ export interface HideOptions {
   readonly reason?: HideReason;
   /** Establish this side first when the caller knows the direction of knockback. */
   readonly firstWallDirection?: Vec3;
+  /**
+   * The caller's record of what this hide built, rewritten whenever `hideInPlace` ends, whether it returned, threw or was
+   * aborted by a death: the result of an aborted hide is never returned, and its counts are what the receipt keeps.
+   */
+  readonly progress?: HideProgress;
 }
+
+/** What a hide had built when it ended: the counts of `HideResult` a fatal hide's outcome keeps (a cancel keeps none). */
+export interface HideProgress {
+  /** `hideInPlace` ran: false for a response that ended before it (a death in the preparation, a seated hide), whose receipt keeps no hide. */
+  started: boolean;
+  dug: number;
+  walled: number;
+  capped: boolean;
+  swings: number;
+  knocks: number;
+}
+
+/** A progress record of a hide that built nothing. */
+export const noHideProgress = (): HideProgress => ({ started: false, dug: 0, walled: 0, capped: false, swings: 0, knocks: 0 });
 
 /** One hide in progress: what the steps share, and the counters its result reports. */
 export interface ShelterBuild {

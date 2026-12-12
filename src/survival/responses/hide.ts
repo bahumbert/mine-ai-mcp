@@ -10,6 +10,7 @@ import {
   blockedCellsText,
   holdShelterGuard,
   type HideOptions,
+  type HideProgress,
   type PlacementRefusal,
   repelShelterIntruder,
   type ShelterBuild,
@@ -22,7 +23,7 @@ import { constructShelterPass, type MarginPass, sealMarginCells } from "./shelte
 import { describeShelterRefusal, type ShelterRefusal } from "./shelter-refusal.js";
 
 export { enclosedInPlace } from "./shelter-cells.js";
-export type { HideOptions } from "./shelter-build.js";
+export { noHideProgress, type HideOptions, type HideProgress } from "./shelter-build.js";
 export { HIDE_DEPTH, WALL_IN_BLOCKS } from "./shelter-construction.js";
 
 interface HideEvidence {
@@ -79,6 +80,11 @@ function startShelterBuild(bot: Bot, options: HideOptions): ShelterBuild {
   return build;
 }
 
+/** The counts of the build as it stands, the part of the result a fatal hide still has (`HideOptions.progress`). */
+function buildProgress(build: ShelterBuild): HideProgress {
+  return { started: true, dug: build.dug, walled: build.walled, capped: build.capped, swings: build.swings, knocks: build.knocks ?? 0 };
+}
+
 /** The margin pass of a hide that ended before the shell stood: nothing was sealed. */
 const noMargin = (): MarginPass => ({ placed: 0, ticks: 0, skipped: [] });
 
@@ -103,6 +109,16 @@ function concludeHide(build: ShelterBuild, conclusion: HideConclusion, margin: M
     hungerAfter: bot.food,
     ...conclusion,
   };
+}
+
+/**
+ * The result of a hide the bot died in, written by the caller that never got one: the build's counts from `progress`, no
+ * recovery (a death is not one), no margin. `health` and `hunger` are the body's at the death.
+ */
+export function diedHideResult(progress: HideProgress, health: number, hunger: number): HideResult {
+  const { dug, walled, capped, swings, knocks } = progress;
+  return { kind: "failed", error: "The bot died during the hide", recovery: null, dug, walled, capped, swings, knocks,
+    enclosed: false, margin: noMargin(), ate: null, healthAfter: health, hungerAfter: hunger };
 }
 
 /**
@@ -178,6 +194,7 @@ async function recoverInShelter(build: ShelterBuild): Promise<HideConclusion> {
 export async function hideInPlace(bot: Bot, options: HideOptions): Promise<HideResult> {
   const build = startShelterBuild(bot, options);
   using _releaseGuard = { [Symbol.dispose]: () => build.itemUse.lowerShield() };
+  using _progress = { [Symbol.dispose]: () => { if (options.progress) Object.assign(options.progress, buildProgress(build)); } };
   bot.clearControlStates();
   bot.deactivateItem();
   const inLiquid = shelterLiquidFailure(bot);

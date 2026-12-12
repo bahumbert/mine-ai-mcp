@@ -2,6 +2,7 @@
 import type { Bot, BotEvents } from "mineflayer";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { executeHostileResponse } from "../control/combat/respond.js";
+import { diedHideResult, noHideProgress, type HideProgress } from "../responses/hide.js";
 import { observeCombatDecision } from "../control/combat/observation.js";
 import { encounterBaseline, type EncounterEvidence, type HostileResponseResult, type HostileSettlement } from "../control/combat/response-result.js";
 import { completeResponse } from "../control/combat/settlement.js";
@@ -92,12 +93,13 @@ export async function prepareShield(scene: HostileScene, signal: AbortSignal): P
 /** Where and how far from each loaded entity the bot was at its death, taken at the first `death` event. */
 function deathCapture(bot: Bot) {
   const death: {
-    value: { position: EncounterEvidence["finalPosition"]; health: number; distances: Map<number, number> } | null;
+    value: { position: EncounterEvidence["finalPosition"]; health: number; food: number; distances: Map<number, number> } | null;
   } = { value: null };
   const capture = () => {
     death.value ??= {
       position: { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z },
       health: bot.health,
+      food: bot.food,
       distances: new Map(
         Object.values(bot.entities).map((entity) => [entity.id, entity.position.distanceTo(bot.entity.position)]),
       ),
@@ -134,36 +136,43 @@ function abandonedEvidence(
   };
 }
 
-/** A settlement rewritten for a bot that died during the response, with the distances at the moment of death. */
+/**
+ * A settlement rewritten for a bot that died during the response, with the distances at the moment of death. A hide that
+ * never returned (the reflex aborted it on the death) keeps what it built: its `progress` becomes the receipt's `hide`.
+ * A response that died before `hideInPlace` ran (in the preparation, or a seated hide) built nothing and keeps no `hide`.
+ */
 function diedDuring(
   settlement: HostileSettlement,
   atDeath: NonNullable<ReturnType<typeof deathCapture>["death"]["value"]>,
+  progress: HideProgress | undefined,
 ): HostileSettlement {
-  const evidence = settlement.evidence;
+  const evidence = {
+    ...settlement.evidence,
+    healthAfter: atDeath.health,
+    finalPosition: atDeath.position,
+    finalDistances: settlement.evidence.threats.map((threat) => ({
+      id: threat.id,
+      distance:
+        atDeath.distances.get(threat.id) ??
+        Math.hypot(
+          threat.position.x - atDeath.position.x,
+          threat.position.y - atDeath.position.y,
+          threat.position.z - atDeath.position.z,
+        ),
+    })),
+  };
   return {
     ...settlement,
     kind: "bot_died",
     reason: "The bot died during this response.",
-    evidence: {
-      ...evidence,
-      healthAfter: atDeath.health,
-      finalPosition: atDeath.position,
-      finalDistances: evidence.threats.map((threat) => ({
-        id: threat.id,
-        distance:
-          atDeath.distances.get(threat.id) ??
-          Math.hypot(
-            threat.position.x - atDeath.position.x,
-            threat.position.y - atDeath.position.y,
-            threat.position.z - atDeath.position.z,
-          ),
-      })),
-    },
+    physical: settlement.physical ?? (progress?.started ? { ...evidence, response: "hide", knocks: progress.knocks, followUp: null,
+      result: diedHideResult(progress, atDeath.health, atDeath.food) } : null),
+    evidence,
   };
 }
 
 /** Prepare only where leaving the boat is safe; deep water keeps the response in its seat. */
-async function executeResponse(scene: HostileScene, directive: HostileResponse, healthBefore: number, signal: AbortSignal, start: ResponseStart) {
+async function executeResponse(scene: HostileScene, directive: HostileResponse, healthBefore: number, signal: AbortSignal, start: ResponseStart, progress: HideProgress | undefined) {
   signal.throwIfAborted();
   const { bot, policy, navigation, controller, context } = scene;
   if (seatedAtSea(bot, policy.combat.evade_safe_range))
@@ -173,7 +182,8 @@ async function executeResponse(scene: HostileScene, directive: HostileResponse, 
   const reads: ReconsiderationReads = {};
   const physical = await executeHostileResponse(bot, navigation, controller,
     directive.kind === "fight" ? { ...directive, caller: { satisfied: () => requestEndsFight(scene, start) } }
-      : directive.kind === "evade" ? { ...directive, reconsider: evadeReconsideration(scene, directive, reads) } : directive,
+      : directive.kind === "evade" ? { ...directive, reconsider: evadeReconsideration(scene, directive, reads) }
+        : directive.kind === "hide" ? { ...directive, progress } : directive,
     context, healthBefore, signal);
   return withSelection(physical, reads);
 }
@@ -256,6 +266,8 @@ export async function respondToHostile(
   });
   const healthBefore = bot.health;
   const { death, capture } = deathCapture(bot);
+  // Only a hide builds anything a death can leave unreported: its record is read when the bot dies (`diedDuring`).
+  const progress = directive.kind === "hide" ? noHideProgress() : undefined;
   const answeredAttackers = new Set(
     directive.threats.filter((threat) => attackerIds.has(threat.id)).map((threat) => threat.id),
   );
@@ -267,12 +279,12 @@ export async function respondToHostile(
   try {
     let settlement: HostileSettlement;
     try {
-      const physical = await executeResponse(scene, directive, healthBefore, signal, start);
+      const physical = await executeResponse(scene, directive, healthBefore, signal, start, progress);
       settlement = completeResponse(physical, signal);
     } catch (cause) {
       settlement = abandonedEvidence(bot, directive, healthBefore, cause, signal);
     }
-    if (death.value) return finalize(diedDuring(settlement, death.value));
+    if (death.value) return finalize(diedDuring(settlement, death.value, progress));
     if (signal.aborted && settlement.kind !== "failed")
       return finalize({ ...settlement, kind: "cancelled", reason: messageOf(signal.reason) });
     for (const id of settlement.evidence.killedTargetIds) {
