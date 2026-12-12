@@ -17,10 +17,13 @@ export interface FakeRecipe {
 }
 
 /** Blocks the fake world reports as not solid ground. torch, wall_torch, brown_mushroom: boundingBox `empty` in minecraft-data 1.21.4 `blocks.json` (checked by hand); the others as before. */
-const FAKE_NOT_SOLID = new Set(["air", "water", "lava", "short_grass", "dandelion", "torch", "wall_torch", "brown_mushroom"]);
+const FAKE_NOT_SOLID = new Set(["air", "water", "lava", "short_grass", "dandelion", "torch", "wall_torch", "redstone_torch", "brown_mushroom"]);
 
-/** The light the fake's blocks give, from game data (minecraft-data 1.21.4 `blocks.json`, `emitLight`); others give none. */
-const FAKE_EMIT_LIGHT: Readonly<Record<string, number>> = { torch: 14, wall_torch: 14, glowstone: 15, brown_mushroom: 1 };
+/** The light the fake's blocks give, from game data (minecraft-data 1.21.4 `blocks.json`, `emitLight`; redstone_torch 7 and its boundingBox `empty` read there too); others give none. */
+const FAKE_EMIT_LIGHT: Readonly<Record<string, number>> = { torch: 14, wall_torch: 14, redstone_torch: 7, glowstone: 15, brown_mushroom: 1 };
+
+/** The kind of a cell a box read cannot read (an unloaded chunk): nothing known, nothing claimed; as the runtime's `UNKNOWN_BOX_KIND` (`src/actions/view-blocks/view-blocks.ts:136`). */
+const UNKNOWN_BOX_KIND: BlockKind = { tool: null, solid: false, fullCube: false, harvest: null, emitLight: 0, tags: [], known: false };
 
 /** Blocks the fake reports as falling when unsupported: sand and gravel fall, dirt and stone do not (`src/actions/view-blocks/view-blocks.test.ts` "kinds say whether a block is a full cube and whether it falls", on the runtime's own traits; contract check `tests/minecraft/contract/checks/block-classes-falling.ts`). */
 const FAKE_FALLING = new Set(["sand", "gravel"]);
@@ -292,7 +295,8 @@ export class FakeRuntime implements BotRuntime {
     for (let x = min.x; x <= max.x; x += 1) for (let y = min.y; y <= max.y; y += 1) for (let z = min.z; z <= max.z; z += 1) {
       blocks.set(`${x},${y},${z}`, this.world.get(`${x},${y},${z}`) ?? (y <= this.groundTop ? "dirt" : "air"));
     }
-    const kinds = Object.fromEntries([...new Set(blocks.values())].map((name): [string, BlockKind] => [name, this.kindOf(name)]));
+    // As the runtime's box read: every known kind with its game tags and `known: true` (`src/actions/view-blocks/view-blocks.ts:159`), a cell the world names "unloaded" the unknown kind (`:136`; `unloadedCells` still answers `cellsAt` only).
+    const kinds = Object.fromEntries([...new Set(blocks.values())].map((name): [string, BlockKind] => [name, name === "unloaded" ? UNKNOWN_BOX_KIND : { ...this.kindOf(name), tags: this.blockTags[name] ?? [], known: true }]));
     return { blocks, kinds };
   }
 
@@ -327,7 +331,8 @@ export class FakeRuntime implements BotRuntime {
     oak_log: ["logs", "mineable/axe"], spruce_log: ["logs", "mineable/axe"], oak_door: ["doors"], spruce_door: ["doors"],
     oak_planks: ["planks"], birch_planks: ["planks"], spruce_planks: ["planks"], birch_log: ["logs", "mineable/axe"],
     // short_grass in `replaceable`, oak_leaves in `leaves`: src/world/data/block-tags/1.21.4.json (checked by hand).
-    short_grass: ["replaceable"], oak_leaves: ["leaves"],
+    // air in `air` and `replaceable` (same file): a torch is placed into air.
+    air: ["air", "replaceable"], short_grass: ["replaceable"], oak_leaves: ["leaves"],
   };
 
   /** Where blocks were seen, by name, as the bot data's frontier map would answer (others: never seen). */
@@ -423,6 +428,9 @@ export class FakeRuntime implements BotRuntime {
     return Object.fromEntries(names.filter((name) => !this.notBlocks.has(name)).map((name) => [name, { ...this.kindOf(name), tags: this.blockTags[name] ?? [] }]));
   }
 
+  /** Fields a test sets on the kind of a block name, for both `blockKinds` and the box read (a block the fake has no data for: an invented light block). */
+  blockKindOverrides: Readonly<Record<string, Partial<BlockKind>>> = {};
+
   private kindOf(name: string): BlockKind {
     const solid = !FAKE_NOT_SOLID.has(name);
     return {
@@ -434,6 +442,7 @@ export class FakeRuntime implements BotRuntime {
       ...(name === "water" && { fluid: true }),
       emitLight: FAKE_EMIT_LIGHT[name] ?? 0,
       harvest: this.harvestTools[name] ?? null,
+      ...this.blockKindOverrides[name],
     };
   }
 

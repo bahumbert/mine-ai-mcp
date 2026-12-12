@@ -4,8 +4,9 @@ import type { ForegroundTool } from "./runtime-client.ts";
 /**
  * The kinds of work a character spends its time on (spec 2026-10-03-specialisations-preferences): our vocabulary, like
  * the skill names, not game knowledge. Preferences name them, the time per activity is counted in them, and the
- * opportunities a character sees are tagged with them. Some have no skill yet (trading, pvp, guarding, storing): a
- * persona may still love or hate them, the feeling is in the prompt until the skill exists.
+ * opportunities a character sees are tagged with them. Some have no skill yet (trading, pvp, guarding): a persona may
+ * still love or hate them, the feeling is in the prompt until the skill exists. Storing has `store_items`, but that is an
+ * errand like `drop_item` (no activity: {@link activityOf} gives null), so no skill does storing as work yet.
  */
 export const ACTIVITIES = [
   "building", "terraforming", "farming", "mining", "woodcutting", "digging", "foraging", "hunting", "mob_combat", "pvp",
@@ -128,7 +129,8 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
       return step.items.some(({ item }) => facts.foods.has(item)) ? "cooking" : "crafting";
     }
     case "eat":
-    case "equip": return "caring";
+    case "equip":
+    case "light_zone": return "caring";
     case "sleep":
     case "dig_shelter": return "sheltering";
     case "give_item":
@@ -165,6 +167,7 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   store_items: [],
   eat: ["caring"],
   equip: ["caring"],
+  light_zone: ["caring"],
   sleep: ["sheltering"],
   dig_shelter: ["sheltering"],
   combat_stance: [],

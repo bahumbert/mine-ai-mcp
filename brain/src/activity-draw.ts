@@ -15,7 +15,8 @@ export type FeelingMultipliers = Persona["settings"]["feelingMultipliers"];
 
 /**
  * Never drawn: getting there is never a purpose (spec 2026-10-04), following and fighting players need someone and come
- * from requests. The activities no skill does yet (trading, guarding, storing) are out by having no skill.
+ * from requests. The activities no skill does yet (trading, guarding) are out by having no skill; storing is out the same
+ * way: `store_items` is an errand with no activity.
  */
 const NOT_DRAWN: ReadonlySet<Activity> = new Set(["travelling", "sheltering", "following", "pvp"]);
 

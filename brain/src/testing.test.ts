@@ -100,6 +100,22 @@ test("a held combat answer waits for release before applying", async () => {
   assert.equal(fake.snapshot.policy?.criticalHealth, 12);
 });
 
+test("the fake's box read gives each kind its game tags and `known`, and an unloaded cell the unknown kind, as the runtime's box read does", async () => {
+  // The runtime's box read (`src/actions/view-blocks/view-blocks.ts:159`): `{ ...kind, tags, known: true }`; the unknown kind (`:136`) has no tags and `known: false`.
+  const fake = new FakeRuntime();
+  fake.world.set("1,64,0", "short_grass");
+  fake.world.set("2,64,0", "torch");
+  fake.world.set("3,64,0", "unloaded");
+  const read = await fake.blocksIn({ x: 0, y: 64, z: 0 }, { x: 3, y: 64, z: 0 });
+  assert.deepEqual([...read.blocks.values()], ["air", "short_grass", "torch", "unloaded"]);
+  // `air` is in the game's tags `air` and `replaceable` (src/world/data/block-tags/1.21.4.json).
+  assert.deepEqual(read.kinds.air!.tags, ["air", "replaceable"]);
+  assert.deepEqual(read.kinds.short_grass!.tags, ["replaceable"]);
+  assert.deepEqual([read.kinds.torch!.known, read.kinds.torch!.emitLight, read.kinds.torch!.tags], [true, 14, []]);
+  assert.deepEqual([read.kinds.unloaded!.known, read.kinds.unloaded!.tags, read.kinds.unloaded!.solid], [false, [], false]);
+  assert.deepEqual((await fake.blockKinds(["air"])).air!.tags, ["air", "replaceable"], "the lookup and the box read agree");
+});
+
 test("the fake's block kinds carry the light a block emits and the tags spots use, as game data does", async () => {
   const kinds = await new FakeRuntime().blockKinds(["torch", "wall_torch", "glowstone", "brown_mushroom", "water", "stone", "short_grass", "oak_leaves"]);
   assert.deepEqual([kinds.torch!.solid, kinds.torch!.fullCube, kinds.torch!.emitLight], [false, false, 14]);

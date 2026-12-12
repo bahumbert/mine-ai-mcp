@@ -152,6 +152,20 @@ test("set_home takes no field, is a listed skill and says what it does", () => {
   assert.match(describeStepError({ skill: "set_home", x: 1 }, stepSchema.safeParse({ skill: "set_home", x: 1 }).error!), /set_home takes only: no fields besides skill/u);
 });
 
+test("light_zone takes a zone and an optional block, refuses a spacing and any other field, and says what it does", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "light_zone", zone: "interior" }), { skill: "light_zone", zone: "interior" });
+  assert.deepEqual(stepSchema.parse({ skill: "light_zone", zone: "area", block: "redstone_torch" }), { skill: "light_zone", zone: "area", block: "redstone_torch" });
+  // Owner O2 (2026-12-11): one spacing in code, none in the step.
+  for (const bad of [{ zone: "interior", spacing: 6 }, { zone: "interior", x: 1 }, { zone: "yard" }, {}, { zone: "area", block: "Torch" }]) {
+    assert.equal(stepSchema.safeParse({ skill: "light_zone", ...bad }).success, false, JSON.stringify(bad));
+  }
+  assert.ok((SKILL_NAMES as readonly string[]).includes("light_zone"));
+  assert.equal(describeStep({ skill: "light_zone", zone: "interior" }), "light your home's inside");
+  assert.equal(describeStep({ skill: "light_zone", zone: "area", block: "lantern" }), "light your home's area with lantern");
+  assert.equal(skillUsage("light_zone", STYLES.get(DEFAULT_STYLE)!), '{"skill":"light_zone","zone":"interior"}  put light blocks you carry on the floor of your home\'s room; "zone":"area" does the ground around your home and your areas near it; "block" picks which you carry');
+  assert.doesNotMatch(skillUsage("light_zone", STYLES.get(DEFAULT_STYLE)!), /spacing|\d+ blocks/u, "the line shows no spacing");
+});
+
 test("store_items takes items with an optional count, up to 12 kinds as drop_item does, and no other field", () => {
   assert.deepEqual(stepSchema.parse({ skill: "store_items", items: [{ item: "cobblestone" }, { item: "dirt", count: 10 }] }), { skill: "store_items", items: [{ item: "cobblestone" }, { item: "dirt", count: 10 }] });
   const kinds = (count: number) => Array.from({ length: count }, (_, index) => ({ item: `item_${index}` }));

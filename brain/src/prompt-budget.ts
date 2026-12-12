@@ -24,7 +24,8 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The build line's list form (plan 2026-12-11-l5-home-record T1, spec D1: 190 more characters in the build usage): the death-trip facts line is red at 8890, 8900 and 8905, green at 8910 and 8950 (a bisection in steps of 5 and 10, not 1); raise 8875 -> 8910, the smallest budget measured that keeps that facts line whole.
   // The set_home usage line (plan 2026-12-11-l5-home-record T3: one more skill line of 172 characters): the death-trip facts line is red at 8935, 8950 and 8955, green at 8960 (a bisection in steps of 5 and 10, not 1); raise 8910 -> 8960, the smallest budget measured that keeps that facts line whole.
   // The chest contents in the home line, the store hint and the get_items clause (plan 2026-12-11-l6-storage-stock Task 4, P4-13 row claimed): the death-trip facts line, measured with the store usage line (hasHome), is red at 9000, 9020, 9040, 9050 and 9051, green at 9052 (estimate 9052), 9060 and 9100 (a bisection down to step 1); raise 8960 -> 9052, the smallest budget measured that keeps that facts line whole.
-  work: 9052,
+  // The light_zone usage line (plan 2026-12-11-l6-light-at-home T4: one more skill line of 206 characters, shown to every bot): the death-trip facts line, measured with hasHome, is red at 9052, 9100, 9105, 9110 and 9111, green at 9112 (estimate 9112), 9113, 9115 and 9120 (a bisection down to step 1); raise 9052 -> 9112, the smallest budget measured that keeps that facts line whole.
+  work: 9112,
   // Combined goal floor 5947 against room 5920; raise 6220 -> 6250 (same master decision).
   // Bed take-back sleep line: goal floor 5958 against room 5950 (deficit 8); raise 6250 -> 6260 (master 2026-12-08, plan 2026-12-07-l4b-bed-take-back T3).
   // Carried-bed night option (plan 2026-12-07-l4b-shelter-bed-2 T6): goal floor 5969 against room 5960 (deficit 9); raise 6260 -> 6270 (master 2026-12-08).

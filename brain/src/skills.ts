@@ -10,7 +10,7 @@ import type { KnownFarm } from "./memory.ts";
 import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
-import type { BotRuntime, BotSnapshot, ProtectedArea } from "./runtime-client.ts";
+import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
 import { combatStance } from "./skills/combat-stance.ts";
@@ -23,6 +23,8 @@ import { getItems } from "./skills/get-items.ts";
 import { giveItem } from "./skills/give-item.ts";
 import { improveHouse } from "./skills/improve-house.ts";
 import { levelArea } from "./skills/level-area.ts";
+import type { LightZone } from "./skills/light-plan.ts";
+import { lightZone } from "./skills/light-zone.ts";
 import type { Near } from "./farming/growth.ts";
 import { protectArea, releaseArea } from "./skills/protect-area.ts";
 import { collectBlock, eat, equip, goTo, hunt, recoverItems } from "./skills/single-action.ts";
@@ -65,6 +67,10 @@ export interface SkillContext {
   readonly home?: () => HomeRecord | null;
   /** Makes a house the home: kept apart from the last places and saved for the next brain. */
   readonly setHome?: (home: HomeRecord) => void;
+  /** The persona's light block (`light.block`): what `light_zone` places when the step names none. */
+  readonly lightBlock?: string;
+  /** Told when a `light_zone` step placed light blocks: the agent's read of its home's light is out of date. */
+  readonly homeLightStale?: () => void;
   /** The protected areas the agent knows (ADR-012), updated in place when a skill protects or releases one. */
   readonly areas?: ProtectedArea[];
   /** The character's own username: areas it owns are its own builds. */
@@ -127,11 +133,19 @@ export interface UnfinishedHouse {
   readonly refused?: readonly { readonly x: number; readonly y: number; readonly z: number }[];
 }
 
+/** What a `light_zone` step found after its call: the cells now holding the block and the spots still without light (spec 2026-12-11-l6-light-at-home D4); the journal keeps it. */
+export interface LightOutcome {
+  readonly zone: LightZone;
+  readonly block: string;
+  readonly placed: readonly Position[];
+  readonly left: number;
+}
+
 export type SkillResult =
-  | { readonly status: "done"; readonly detail: string }
-  | { readonly status: "failed"; readonly detail: string }
-  /** Aborted by the agent (a new order or "stop"); nothing to report. */
-  | { readonly status: "stopped" };
+  | { readonly status: "done"; readonly detail: string; readonly light?: LightOutcome }
+  | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome }
+  /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). */
+  | { readonly status: "stopped"; readonly light?: LightOutcome };
 
 /**
  * Brain-level skills: short programs over atomic actions, one per step the model chooses (ADR-011). Following is done
@@ -165,6 +179,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "build": return await build(context, step);
       case "improve_house": return await improveHouse(context, step);
       case "set_home": return await setHome(context);
+      case "light_zone": return await lightZone(context, step);
       case "farm": return await farm(context, step);
     }
   } catch (error) {

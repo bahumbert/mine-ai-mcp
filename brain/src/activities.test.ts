@@ -49,12 +49,11 @@ test("each skill has its activity, hunting by the mob's category, errands none",
     { skill: "combat_stance", stance: "balanced" },
     { skill: "recover_items" },
   ] satisfies Step[]) assert.equal(activityOf(step, [], facts), null, step.skill);
-  assert.deepEqual(SKILL_ACTIVITIES.combat_stance, []);
-  assert.deepEqual(activityTimes({ skill: "combat_stance", stance: "balanced" }, [], facts, 0, 3_000), []);
+  assert.deepEqual(SKILL_ACTIVITIES.combat_stance, []);  assert.deepEqual(activityTimes({ skill: "combat_stance", stance: "balanced" }, [], facts, 0, 3_000), []);
 });
 
 test("eating and equipping count as caring; sleep and sheltering count separately", () => {
-  for (const step of [{ skill: "eat", food: "bread" }, { skill: "equip", item: "bread" }] satisfies Step[]) {
+  for (const step of [{ skill: "eat", food: "bread" }, { skill: "equip", item: "bread" }, { skill: "light_zone", zone: "interior" }] satisfies Step[]) {
     assert.equal(activityOf(step, [], facts), "caring", step.skill);
   }
   const eat: Step = { skill: "eat", food: "bread" };

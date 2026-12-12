@@ -26,17 +26,9 @@ test("the home record of these tests is the box `build` protects", () => {
 /** A read of the fake's world over a box, as the runtime's box read gives it: names, and per kind the game tags and `known`. */
 async function readOf(world: Readonly<Record<string, string>>, min: Position, max: Position, hand: Readonly<Record<string, Partial<BlockKind>>> = {}): Promise<BlockArea> {
   const runtime = new FakeRuntime();
-  // The game's tags: `air` is in `air` and `replaceable`, short_grass in `replaceable`, oak_leaves in `leaves` (src/world/data/block-tags/1.21.4.json).
-  runtime.blockTags = { ...runtime.blockTags, air: ["air", "replaceable"] };
   for (const [key, name] of Object.entries(world)) runtime.world.set(key, name);
   const read = await runtime.blocksIn(min, max);
-  const withTags = await runtime.blockKinds(Object.keys(read.kinds).filter((name) => name !== "unloaded"));
-  const kinds = Object.fromEntries(Object.keys(read.kinds).map((name): [string, BlockKind] => {
-    // The runtime's kind of a cell it cannot read (`UNKNOWN_BOX_KIND`, src/actions/view-blocks/view-blocks.ts:136).
-    if (name === "unloaded") return [name, { tool: null, solid: false, fullCube: false, harvest: null, emitLight: 0, tags: [], known: false }];
-    return [name, { ...withTags[name]!, ...hand[name] }];
-  }));
-  return { blocks: read.blocks, kinds };
+  return { blocks: read.blocks, kinds: Object.fromEntries(Object.entries(read.kinds).map(([name, kind]): [string, BlockKind] => [name, { ...kind, ...hand[name] }])) };
 }
 
 const own = (regionId: number, min: Position, max: Position, label = "farm plot", owner = "Xena"): ProtectedArea => ({ regionId, label, owner, min, max });

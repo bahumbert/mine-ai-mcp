@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { collectBlockResultSchema, type CollectCaves } from "#src/actions/collect-block/contract.ts";
+import type { AgentOptions } from "../agent.ts";
 import type { Step } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
+import type { BrainEvent } from "../brain-log.ts";
 import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { TillFacts } from "../farming/site.ts";
@@ -270,3 +272,56 @@ for (const missing of ["cancelled", "connection"] as const) {
     assert.equal(clock.pendingGlobalTimers(), 0);
   });
 }
+
+/** A runner whose memory holds the small medieval house (door 0 64 0, facing north) as its home, with `inventory` carried; builds put each block into the fake world. */
+function lightRunner(inventory: { name: string; count: number }[]) {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: -5.5 }, inventory };
+  runtime.succeedEffects.build_structure = (input) => {
+    for (const block of input.blocks as { x: number; y: number; z: number; block_name: string }[]) runtime.world.set(`${block.x},${block.y},${block.z}`, block.block_name);
+  };
+  const events: BrainEvent[] = [];
+  const options: AgentOptions = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {}, journal: (event) => events.push(event) };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  const door = { x: 0, y: 64, z: 0 };
+  memory.setHome({ name: "your home", door, facing: "north", dimension: "overworld", min: { x: -4, y: 62, z: -2 }, max: { x: 4, y: 69, z: 6 }, house: { size: "small", style: "medieval", door, facing: "north", materials: {} } });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  return { runtime, runner, events };
+}
+
+for (const outcome of ["done", "stopped"] as const) {
+  test(`a light_zone step that placed torches journals what it found (${outcome}), with the persona's light block as the default`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { runtime, runner, events } = lightRunner([{ name: "torch", count: 5 }]);
+    const work = newWork({ text: "light the home", requester: null, purpose: "caring" });
+    // The torch is the persona's own setting: the step names no block.
+    const chosen = decision({ skill: "light_zone", zone: "interior" });
+    if (outcome === "stopped") runtime.failNext.build_structure = { error: "cancelled", effect: () => { runtime.world.set("-1,64,1", "torch"); work.step!.abort(); } };
+    const before = await runtime.status();
+    const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+    assert.equal(run.result.status, outcome);
+    const found = { zone: "interior", block: "torch", placed: [{ x: -1, y: 64, z: 1 }], left: 0 };
+    assert.deepEqual(run.result.status === "done" || run.result.status === "stopped" ? run.result.light : undefined, found);
+    await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+    const journal = events.find((event) => event.kind === "step");
+    assert.ok(journal?.kind === "step");
+    assert.deepEqual(journal.light, found);
+    assert.equal(journal.activity, "caring");
+    assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+}
+
+test("a light_zone step refused before any read journals no light record", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, runner, events } = lightRunner([{ name: "cobblestone", count: 5 }]);
+  const work = newWork({ text: "light the home", requester: null, purpose: "caring" });
+  const chosen = decision({ skill: "light_zone", zone: "interior" });
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  assert.deepEqual(run.result, { status: "failed", detail: "you carry no torch" });
+  await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+  assert.equal(Object.hasOwn(events.find((event) => event.kind === "step")!, "light"), false);
+});
