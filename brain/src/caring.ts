@@ -25,7 +25,8 @@ export async function rangedSources(runtime: BotRuntime, snapshot: BotSnapshot):
 
 export interface WeightedNeed extends CaringNeed { readonly weighted: number; readonly shown: boolean }
 export const CARING_SHOWN = 2;
-const HOME_KINDS: ReadonlySet<CaringKind> = new Set(["home", "bed"]);
+/** The needs of one's own house: they form one line with its own place, outside the cap of two of the other needs. */
+const HOME_KINDS: ReadonlySet<CaringKind> = new Set(["home", "bed", "chest", "home_light"]);
 const BASIC_WORDS: Partial<Record<CaringKind, string>> = { weapon: "a weapon", ranged: "a bow and arrows", tools: "tools", food: "food" };
 /** Family vocabulary answering each need; worn tools and empty armour slots are narrowed from the snapshot. */
 export const ANSWERED_BY: Readonly<Record<CaringKind, readonly string[]>> = {
@@ -43,20 +44,21 @@ export function caringWeight(persona: Pick<Persona, "preferences" | "settings">)
 
 /** Sort needs by safety and weight, then select the prompt's bounded set. */
 export function caringNeeds(facts: CaringFacts, weight: number): WeightedNeed[] {
-  const sorted = findCaringNeeds(facts).map((need) => ({ ...need, weighted: need.urgency * weight }))
+  return chooseShown(findCaringNeeds(facts), weight);
+}
+
+/** Weight the needs, sort them and mark the bounded set the prompt shows. */
+export function chooseShown(needs: readonly CaringNeed[], weight: number): WeightedNeed[] {
+  const sorted = needs.map((need) => ({ ...need, weighted: need.urgency * weight }))
     .sort((a, b) => Number(b.urgency === 1) - Number(a.urgency === 1)
       || Number(b.urgency === 1 && b.kind === "food") - Number(a.urgency === 1 && a.kind === "food")
       || b.weighted - a.weighted);
   let shown = 0;
-  let homeShown = false;
   return sorted.map((need) => {
     const safety = need.urgency === 1;
-    const joinsHome = HOME_KINDS.has(need.kind) && homeShown;
-    const show = safety || (need.weighted >= CARING_SHOW_AT && (joinsHome || shown < CARING_SHOWN));
-    if (show) {
-      if (!joinsHome || safety) shown++;
-      if (HOME_KINDS.has(need.kind)) homeShown = true;
-    }
+    if (HOME_KINDS.has(need.kind)) return { ...need, shown: safety || need.weighted >= CARING_SHOW_AT };
+    const show = safety || (need.weighted >= CARING_SHOW_AT && shown < CARING_SHOWN);
+    if (show) shown++;
     return { ...need, shown: show };
   });
 }

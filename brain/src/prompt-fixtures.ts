@@ -2,7 +2,7 @@
 import minecraftData from "minecraft-data";
 import { smeltingData } from "#src/world/smelting.ts";
 import { SKILL_NAMES } from "./actions.ts";
-import { caringHints, caringNeeds } from "./caring.ts";
+import { caringHints, caringNeeds, chooseShown } from "./caring.ts";
 import { situationView, withoutShelter } from "./agent/situation-options.ts";
 import { describeNoSpot } from "./shelter/spot.ts";
 import { deathCause, type SituationInfo } from "./agent/situations.ts";
@@ -337,8 +337,8 @@ export function workWorst(): WorkInput {
   };
 }
 
-/** Synthetic envelope: home, armour and craftable hints from different snapshots, plus four activity hints. */
-export function goalWorst(): GoalInput {
+/** The goal prompt's caring hints at their worst, shared by goalWorst and goalWorstApart (the bench measures both, plus goalWorstSafety, in `fixturePrompts` of .agent/bench/prompt-cases.ts): the home, bed, chest and light needs, armour, craftable gear. */
+function worstCaring() {
   const home = caringNeeds({
     snapshot: goalP50().snapshot, ownHome: false, unfinished: false, ranged: null,
     smallHouse: (["foundation", "floor", "wall", "roof"] as const).map((role) => ({ role, count: 999 })),
@@ -373,18 +373,74 @@ export function goalWorst(): GoalInput {
     snapshot: goalP50().snapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [],
     chest: { item: gearName("chest0"), homeChests: 0, craft: { status: "missing_materials", missing: [0, 1, 2].map((index) => ({ item: gearName(`plank${index}`), count: 8 })) } },
   }, 1).find((need) => need.kind === "chest")!;
+  // The inside light at its worst: no torch carried, the craft clause with three missing items (fillers, as the chest's).
+  const light = caringNeeds({
+    snapshot: goalP50().snapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [],
+    homeLight: { interiorUncovered: 3, areaUncovered: null, block: null, lightBlock: "torch", craft: `you carry no torch: ${[0, 1, 2].map((index) => `8 ${gearName(`stick${index}`)}`).join(", ")} missing` },
+  }, 1).find((need) => need.kind === "home_light")!;
+  return { home: home.filter((need) => need.kind === "home" || need.kind === "bed"), armour, craftable, chest, light, gearName };
+}
+
+/** Four drawn activity hints of 230 characters each. */
+const farmHints = () => Array.from({ length: 4 }, (_, index) => ({ activities: ["farming" as const], text: filler(230, `farm${index}`) }));
+
+/** The goal prompt at its worst: the house line (bed, chest and inside light) as one hint, the armour and craftable hints, four drawn hints. */
+export function goalWorst(): GoalInput {
+  const { home, armour, craftable, chest, light } = worstCaring();
+  const house = chooseShown([...home, chest, light].map(({ kind, urgency, basic, text }) => ({ kind, urgency, basic, text })), 1);
   return {
     ...goalP50(),
     persona: bigPersona(),
     ...crowdedSnapshotAndAreas(),
     lately: Array.from({ length: 5 }, (_, index) => filler(560, `lately${index + 1}`)),
     opportunities: [
-      ...caringHints(home.filter((need) => need.kind === "home" || need.kind === "bed")),
+      ...caringHints(house),
+      { activities: ["caring"], pressing: true, text: armour.text },
+      { activities: ["caring"], pressing: true, text: craftable.text },
+      ...farmHints(),
+    ],
+    basics: ["a weapon", "tools", "food"],
+    stay: stayWorst(),
+  };
+}
+
+/** The old layout, kept as a second measured case: the bed and home line, armour, craftable, the chest line apart, four drawn hints. */
+export function goalWorstApart(): GoalInput {
+  const { home, armour, craftable, chest } = worstCaring();
+  return {
+    ...goalP50(),
+    persona: bigPersona(),
+    ...crowdedSnapshotAndAreas(),
+    lately: Array.from({ length: 5 }, (_, index) => filler(560, `lately${index + 1}`)),
+    opportunities: [
+      ...caringHints(home),
       { activities: ["caring"], pressing: true, text: armour.text },
       { activities: ["caring"], pressing: true, text: craftable.text },
       { activities: ["caring"], pressing: true, text: chest.text },
-      ...Array.from({ length: 4 }, (_, index) => ({ activities: ["farming" as const], text: filler(230, `farm${index}`) })),
+      ...farmHints(),
     ],
+    basics: ["a weapon", "tools", "food"],
+    stay: stayWorst(),
+  };
+}
+
+/** The safety arm: starving food and a night weapon (urgency 1, shown at any weight) take the two places of the cap, the house line
+ * (three parts at their worst) shows beside them, and armour and craftable are not shown. The combination the old rule never reached. */
+export function goalWorstSafety(): GoalInput {
+  const { home, chest, light } = worstCaring();
+  const starving = caringNeeds({
+    snapshot: { ...goalP50().snapshot, food: 0, foods: [] }, ownHome: false, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [],
+  }, 1).find((need) => need.kind === "food")!;
+  // A night clock makes the weapon urgent by the finder's own rule; no urgency is forced by hand.
+  const weapon = caringNeeds({ snapshot: { ...goalP50().snapshot, inventory: [], combat: undefined, clock: { phase: "night", minutesUntilChange: 8 } }, ownHome: false, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [] }, 1).find((need) => need.kind === "weapon")!;
+  if (weapon.urgency !== 1) throw new Error(`night weapon urgency is ${weapon.urgency}, expected 1`);
+  const needs = [starving, weapon, ...[...home, chest, light].map(({ kind, urgency, basic, text }) => ({ kind, urgency, basic, text }))];
+  return {
+    ...goalP50(),
+    persona: bigPersona(),
+    ...crowdedSnapshotAndAreas(),
+    lately: Array.from({ length: 5 }, (_, index) => filler(560, `lately${index + 1}`)),
+    opportunities: [...caringHints(chooseShown(needs, 1)), ...farmHints()],
     basics: ["a weapon", "tools", "food"],
     stay: stayWorst(),
   };

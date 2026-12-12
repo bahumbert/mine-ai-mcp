@@ -3,7 +3,8 @@ import test from "node:test";
 import type { KnownFarm } from "./memory.ts";
 import { describeOpportunities, findOpportunities, type OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
-import { caringNeeds, type WeightedNeed } from "./caring.ts";
+import { caringNeeds, chooseShown, type WeightedNeed } from "./caring.ts";
+import { RECORDED_CALLS } from "./fixtures/caring-home-light-live.test.ts";
 
 const NOW = Date.parse("2026-10-03T12:00:00Z");
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -109,6 +110,20 @@ test("caring lines come first, then the drawn activity's lines, at most six", ()
   assert.equal(found.length, 6);
   assert.equal(found[0]?.text, homeNeeds.filter((need) => need.kind === "home" || need.kind === "bed").map((need) => need.text).join("; "));
   assert.equal(found[0]?.pressing, true);
+});
+
+test("the recorded call 1 of the light need: the house line first, two other needs, the drawn farm line behind them", () => {
+  // Plan 2026-12-11-l6-light-at-home-a1 Task 10 test 7: bed .75, chest .7, tool_wear .6, tool_upgrade .55, home_light .55 at weight 1.
+  const named = RECORDED_CALLS[0]!.map((need) => ({ ...need, text: need.kind, basic: true }));
+  const needs = chooseShown(named, 1);
+  const found = findOpportunities(settled({ farms: [farm()] }), ["farming"], needs);
+  assert.deepEqual(found.slice(0, 3).map((hint) => ({ text: hint.text, pressing: hint.pressing })), [
+    { text: "bed; chest; home_light", pressing: true },
+    { text: "tool_wear", pressing: true },
+    { text: "tool_upgrade", pressing: true },
+  ]);
+  assert.equal(found[3]?.text.startsWith("your wheat_seeds farm"), true, "the drawn activity's line follows the caring lines");
+  assert.equal(found.length, 4);
 });
 
 test("an unfinished house comes before having no home; a home's materials are one building line, by the work that gets them", () => {

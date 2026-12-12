@@ -672,7 +672,8 @@ test("the objective journal keeps finite, rounded and hidden caring needs", asyn
     const own = events.find((event) => event.kind === "objective" && event.event === "own");
     assert.ok(own?.kind === "objective" && own.caring && own.caring.length > 0);
     assert.ok(own.caring.every((need) => Number.isFinite(need.weighted)));
-    if (weight === 3.14159) assert.deepEqual(own.caring, [{ kind: "home", weighted: 2.36, shown: true }, { kind: "bed", weighted: 2.36, shown: true }, { kind: "weapon", weighted: 2.2, shown: true }, { kind: "food", weighted: 1.1, shown: false }]);
+    if (weight === 3.14159) assert.deepEqual(own.caring, [{ kind: "home", weighted: 2.36, shown: true }, { kind: "bed", weighted: 2.36, shown: true }, { kind: "weapon", weighted: 2.2, shown: true }, { kind: "food", weighted: 1.1, shown: true }]);
+    // Food (starving-free but hungry, 1.1) takes the second non-house place after the weapon; home and bed take none.
     } finally { await stop(); }
   }
 });
@@ -722,7 +723,8 @@ test("an own objective journals the named tool upgrade", async () => {
     await untilInSlices(clock, () => events.some((event) => event.kind === "objective" && event.event === "own"));
     const own = events.find((event) => event.kind === "objective" && event.event === "own");
     assert.ok(own?.kind === "objective");
-    assert.ok(own.caring?.some((need) => need.kind === "tool_upgrade" && need.item === "iron_pickaxe" && !need.shown));
+    // The house kinds take no place of the cap, so the tool upgrade is the first non-house need and shows.
+    assert.ok(own.caring?.some((need) => need.kind === "tool_upgrade" && need.item === "iron_pickaxe" && need.shown));
   } finally { await stop(); }
 });
 

@@ -192,14 +192,15 @@ test("reachable caring combinations fit the goal room with and without a stance"
     ["home armour", { ...equipped, ...armour }, false, 1, ["armour_unworn", "home", "bed"]],
     ["home gear", { ...equipped, gearCraftable: [{ slot: "head" as const, item: "iron_helmet", table: true }] }, false, 2, ["home", "bed", "gear_craftable"]],
     ["starving home", { ...equipped, food: 5, foods: [] }, false, 1, ["food", "home", "bed"]],
-    ["starving armour", { ...equipped, ...armour, food: 5, foods: [] }, true, 1, ["food", "armour_unworn"]],
+    // The bed is a house kind: it shows beside the two places (food, armour) without taking one.
+    ["starving armour", { ...equipped, ...armour, food: 5, foods: [] }, true, 1, ["food", "armour_unworn", "bed"]],
   ] as const;
   const room = PROMPT_BUDGET.goal - reservedTokens("goal");
   for (const [name, snapshot, ownHome, weight, expected] of cases) {
     const needs = caringNeeds({ snapshot, ownHome, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null }, weight);
     assert.deepEqual(needs.filter((need) => need.shown).map((need) => need.kind), expected, name);
     for (const stance of [false, true]) {
-      const input = { ...goalWorst(), opportunities: [...caringHints(needs), ...goalWorst().opportunities.slice(3)], ...(stance ? { combatStance: stanceWorst() } : {}) };
+      const input = { ...goalWorst(), opportunities: [...caringHints(needs), ...goalWorst().opportunities.filter((opportunity) => opportunity.pressing !== true)], ...(stance ? { combatStance: stanceWorst() } : {}) };
       const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room, 3.4);
       assert.ok(fitted.estimated <= room, `${name}, stance ${stance}: ${fitted.estimated} > ${room}`);
       console.log(`${name}, stance ${stance}: ${fitted.estimated}/${room}`);
@@ -357,6 +358,18 @@ test("the hint part keeps pressing lines when it shrinks: level 0 keeps 6 lines 
   // Past 1600 characters a hint goes at level 0 too: 3 lines of 400 characters fit, the fourth does not.
   const long: GoalInput = { ...input, opportunities: hints(6, 0, 400) };
   assert.equal(part(goalParts(long), "hints").render(0).split("\n").filter((line) => line.startsWith("- ")).length, 3);
+});
+
+test("the worst house line takes one place, and a drawn farm line still survives at level 0", () => {
+  // Call 1 of the recorded light need: the house line, armour, craftable and four farm hints of 230 characters at the worst.
+  const worst = goalWorst();
+  const hintsAt = (level: number) => part(goalParts({ ...worst, drawn: ["farming"] }), "hints").render(level);
+  assert.ok(hintsAt(0).includes("farm0"), "the first drawn farm line is kept at level 0");
+  const caring = worst.opportunities.filter((hint) => hint.activities.includes("caring"));
+  assert.equal(caring.length, 3, "house line, armour and craftable");
+  // The house line is one hint: home, bed, chest and the inside light joined by "; ", first among the caring hints.
+  assert.ok(caring[0]!.text.includes("; "), "the first caring hint is the joined house line");
+  assert.equal(caring[0]!.text.split("; ").length >= 2, true, "two or more house texts in one place");
 });
 
 test("basics follow the draw and are omitted when empty", () => {
