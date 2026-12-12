@@ -193,6 +193,18 @@ class CaveScan implements CaveReader {
     return findSurface(column, x, z, this.#minY, this.#readCell, this.#isTree);
   }
 
+  /**
+   * True when the highest known solid block is at or below the target, so no solid block lies above it (the target may
+   * be that block). Judged from heights already known: the surface, or the walk's cursor (every cell above it was read
+   * as air). It reads no cell, so the scan budget of other targets stays whole; an unknown height answers false and the
+   * cave answer stands.
+   */
+  private openSkyAt(target: BlockPosition): boolean {
+    const column = this.columnAt(target.x, target.z);
+    if (column === null) return false;
+    return (column.surface ?? column.next) <= target.y;
+  }
+
   caveTarget(target: BlockPosition): boolean | null {
     const key = `${target.x},${target.y},${target.z}`;
     const cached = this.#targets.get(key);
@@ -203,7 +215,12 @@ class CaveScan implements CaveReader {
       for (let z = target.z - CAVE_REACH; z <= target.z + CAVE_REACH; z++) {
         const cave = this.inRange(x, z, target.y - CAVE_REACH, target.y + CAVE_REACH,
           x === target.x && z === target.z ? target.y : undefined);
-        if (cave === true) { this.#targets.set(key, true); return true; }
+        // A cave reached from open sky is no cave target: the target's own column settles it; the open-sky check reads no cell.
+        if (cave === true) {
+          const open = this.openSkyAt(target);
+          this.#targets.set(key, !open);
+          return !open;
+        }
         if (cave === null) unknown = true;
       }
     }

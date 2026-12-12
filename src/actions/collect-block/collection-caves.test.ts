@@ -278,6 +278,19 @@ test("an open source is classified without adding cave cost", () => {
   assert.equal(caves.receipt([]).openInReach, true);
 });
 
+test("an open-sky block beside a pocket is taken first and never refused", () => {
+  const cells: Record<string, string> = { "3,67,0": "air", "3,68,0": "air", "3,69,0": "stone", "3,70,0": "stone", "3,71,0": "stone", "3,72,0": "stone", "3,73,0": "stone", "0,70,0": "short_grass" };
+  const { bot } = createFakeBot({ groundY: 70, cells });
+  const caves = createCollectionCaves(bot, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }))!;
+  const position = { x: 0, y: 70, z: 0 };
+  caves.targetCost.beginScan();
+  assert.equal(caves.targetCost.cost(position), 0, "open sky is no cave: no avoid cost");
+  assert.equal(caves.targetCost.admits(position, 40), true);
+  caves.onScan({ candidates: [{ position }], passedOver: [], refused: [{ position }] });
+  assert.equal(caves.receipt([]).refusedCave, 0, "an open-sky block is not counted as a refused cave");
+  assert.equal(caves.classOf(position), false);
+});
+
 test("same-need cell permission rejects palette entries and replacements, retaining only stable removal identity", () => {
   const { bot, world } = createFakeBot({ groundY: null, cells: { "9,78,0": "stone" } });
   const substitutes = createCollectionSubstitutes(bot, parseCollectBlockRequest({ block_name: "deepslate", cave_caution: 1 }), {
