@@ -7,6 +7,7 @@ import { createFakeClock } from "#src/test-support/fake-bot/fake-clock.js";
 import { cut } from "../prompt-budget.ts";
 import { runStep } from "../skills.ts";
 import { stepSchema } from "../actions.ts";
+import { FailedSteps } from "../agent/failed-steps.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
@@ -122,4 +123,53 @@ test("recover_items aborted during its pending call cancels it and releases the 
   await clock.advance(1_001);
   assert.equal(clock.pendingGlobalTimers(), 0);
   assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["pick_up_items", "eat_food"]);
+});
+
+// Plan 2026-12-11-l5-death-trips-a2 Task 4: the trip memory is read before the body acts, and a begun trip is on record at once.
+const PILE = { dimension: "overworld", position: { x: 50, y: 64, z: 0 }, observedAt: "2026-12-12T10:00:00Z", minutesAgo: 1, cause: null, worldTicksAgo: null, carried: [{ item: "stone", count: 4 }] };
+/** A fake runtime of a bot that just respawned at the origin; `PILE` is the pile to recover. */
+function respawned(): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, dimension: "overworld", inventory: [], lastDeath: PILE, recentDeaths: [PILE] };
+  return runtime;
+}
+const RECOVER = stepSchema.parse({ skill: "recover_items" });
+const UNREACHABLE = "[RECOVERY_SITE_UNREACHABLE] No route to the death site.";
+
+test("recover_items for a pile tried from here with the same things carried fails at once with the text and sends no action", async () => {
+  const runtime = respawned();
+  const trips = new FailedSteps();
+  trips.beginPileTrip(await runtime.status());
+  trips.endPileTrip({ status: "failed", detail: UNREACHABLE }, false);
+  const result = await runStep(RECOVER, contextFor(runtime, { pileTrips: trips }));
+  assert.equal(result.status, "failed");
+  assert.match(result.status === "failed" ? result.detail : "", /^\[RECOVERY_TRY_REPEATED\] You tried this pile/u); // the whole text is asserted in failed-steps.test.ts
+  assert.deepEqual(runtime.submitted, []);
+});
+
+test("recover_items for a first trip puts the trip on record before the action runs", async () => {
+  const runtime = respawned();
+  const trips = new FailedSteps();
+  let onRecordWhenActing: boolean | null = null;
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (...args) => {
+    if (args[0] === "pick_up_items") onRecordWhenActing = trips.pileTried(PILE, runtime.snapshot);
+    return await submit(...args);
+  };
+  runtime.failNext.pick_up_items = { error: UNREACHABLE };
+  assert.equal((await runStep(RECOVER, contextFor(runtime, { pileTrips: trips }))).status, "failed");
+  assert.equal(onRecordWhenActing, true);
+});
+
+test("recover_items with a sword carried now is tried again, and with no trip memory or an unreadable status it runs as before", async () => {
+  const runtime = respawned();
+  const trips = new FailedSteps();
+  trips.beginPileTrip(await runtime.status());
+  trips.endPileTrip({ status: "failed", detail: UNREACHABLE }, false);
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "iron_sword", count: 1 }] };
+  assert.equal((await runStep(RECOVER, contextFor(runtime, { pileTrips: trips }))).status, "done");
+  const blind = respawned();
+  blind.status = async () => { throw new Error("status unavailable"); };
+  assert.equal((await runStep(RECOVER, contextFor(blind, { pileTrips: trips }))).status, "done");
+  assert.equal((await runStep(RECOVER, contextFor(respawned()))).status, "done");
 });

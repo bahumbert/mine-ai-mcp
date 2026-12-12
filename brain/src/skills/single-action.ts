@@ -90,8 +90,20 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
 /**
  * Recover at the runtime's retained death site. The detail is one line the model's prompt can cut: a failure starts with its
  * error code and reason, then the gains and the counts (a cut keeps the start, prompt-parts.ts).
+ * The first trip to a pile is never refused; a repeat from the same place with the same things carried, after a trip that
+ * found no route or ended in a death, fails at once with no body action (`FailedSteps.pileTripRefusal`). A status that cannot
+ * be read sends the trip as it was: the runtime decides, and no trip is recorded.
  */
 export async function recoverItems(context: SkillContext, why: string): Promise<SkillResult> {
+  if (context.pileTrips !== undefined) {
+    const here = await context.runtime.status().catch(() => null);
+    if (context.signal.aborted) return { status: "stopped" };
+    if (here !== null) {
+      const refusal = context.pileTrips.pileTripRefusal(here);
+      if (refusal !== null) return { status: "failed", detail: refusal };
+      context.pileTrips.beginPileTrip(here);
+    }
+  }
   const outcome = await context.body.act("pick_up_items", { recover_death_items: true }, why, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
   const result = pickUpItemsResultSchema.safeParse(outcome.result);

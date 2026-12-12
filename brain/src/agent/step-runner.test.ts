@@ -383,6 +383,109 @@ for (const outcome of ["done", "stopped"] as const) {
   });
 }
 
+// Plan 2026-12-11-l5-death-trips-a2 Task 4 ("order test"): the trip memory is written when a death ends the trip step, before the step record and the respawn menu.
+const TRIP_PILE = { dimension: "overworld", position: { x: 50, y: 64, z: 0 }, observedAt: "2026-12-12T10:00:00Z", minutesAgo: 1, cause: null, worldTicksAgo: null, carried: [{ item: "stone", count: 4 }] as { item: string; count: number }[] | null };
+const TRIP_END = "[RECOVERY_TRY_REPEATED] You tried this pile";
+
+/** A runner over a bot that respawned at the origin with `TRIP_PILE` to recover and a real trip memory. */
+function tripRunner() {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0, y: 64, z: 0 }, dimension: "overworld", inventory: [], lastDeath: TRIP_PILE, recentDeaths: [TRIP_PILE] };
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const failedSteps = new FailedSteps();
+  const runner = new StepRunner({ options, body, memory: new AgentMemory(options, body), facts: new GameFacts(runtime, options.log), failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  // Settles when the trip's body action is sent (the step is then running); `submit` is the fake's, wrapped to tell it.
+  let started!: () => void;
+  const actionStarted = new Promise<void>((resolve) => { started = resolve; });
+  const submit = runtime.submit.bind(runtime);
+  runtime.submit = async (...args) => {
+    if (args[0] === "pick_up_items") started();
+    return await submit(...args);
+  };
+  return { runtime, runner, failedSteps, actionStarted, work: newWork({ text: "get my things back", requester: null, purpose: null }), chosen: decision({ skill: "recover_items" }) };
+}
+
+test("a death on a pile trip: the trip is on record before the step record, the respawn menu hides it and the next try is refused with no action", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, runner, failedSteps, actionStarted, work, chosen } = tripRunner();
+  runtime.durations.pick_up_items = 100_000;
+  const before = await runtime.status();
+  const running = runner.runChosenStep(work, chosen, before);
+  await clock.settle(actionStarted, 1_000);
+  // The bot dies on the way with an empty bag: its own death leaves no pile, so the one to recover is still `TRIP_PILE`.
+  runtime.die("Zombie");
+  const second = { ...runtime.snapshot.lastDeath!, carried: [] };
+  runtime.snapshot = { ...runtime.snapshot, lastDeath: second, recentDeaths: [second, TRIP_PILE] };
+  const run = await clock.settle(running, 2_000);
+  assert.match(run.died ?? "", /^you died during this step/u);
+  const respawned = await runtime.status();
+  assert.equal(failedSteps.pileTried(TRIP_PILE, respawned), true, "a menu built before the step record is written");
+  await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+  assert.equal(failedSteps.pileTried(TRIP_PILE, respawned), true, "a menu built after the step record");
+  const next = await clock.settle(runner.runChosenStep(work, chosen, respawned), 1_000);
+  assert.equal(next.result.status, "failed");
+  assert.match(next.result.status === "failed" ? next.result.detail : "", /^\[RECOVERY_TRY_REPEATED\] .* it ended "died" 1 min ago\./u);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "pick_up_items").length, 1, "the refused try sent no action");
+  await clock.settle(runner.recordStep(work, chosen, next, respawned), 1_000);
+  assert.equal(failedSteps.pileTried(TRIP_PILE, respawned), true, "the record of a refused try does not lift the earlier trip");
+  // The next action from the refused state: the step after the refusal runs and ends, through the runner.
+  const eat = decision({ skill: "eat", food: "bread" });
+  const meal = await clock.settle(runner.runChosenStep(work, eat, respawned), 1_000);
+  assert.deepEqual(meal.result, { status: "done", detail: "ate bread" });
+  await clock.settle(runner.recordStep(work, eat, meal, respawned), 1_000);
+  assert.equal(work.steps.at(-1)?.outcome, "done");
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+for (const [name, error, refused] of [
+  ["RECOVERY_SITE_UNREACHABLE", "[RECOVERY_SITE_UNREACHABLE] No route to the death site.", true],
+  ["DEATH_ITEMS_NOT_SEEN", "[DEATH_ITEMS_NOT_SEEN] No dropped item is seen within 16 blocks of your death.", false],
+] as const) test(`a pile trip that ends ${name} ${refused ? "is refused" : "is tried"} again from here with the same bag`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, runner, work, chosen } = tripRunner();
+  runtime.failNext.pick_up_items = { error };
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+  const again = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  assert.equal(again.result.status === "failed" && again.result.detail.startsWith(TRIP_END), refused);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "pick_up_items").length, refused ? 1 : 2);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
+// A trip cut off by the agent or broken by an error ends with no route and no death: nothing stays on record.
+for (const cut of ["an abort of the running step", "an action that throws"] as const) test(`a pile trip ended by ${cut} is tried again from here with the same bag`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, runner, failedSteps, actionStarted, work, chosen } = tripRunner();
+  const before = await runtime.status();
+  let attempts = 0;
+  if (cut === "an action that throws") {
+    const submit = runtime.submit.bind(runtime);
+    runtime.submit = async (...args) => {
+      if (args[0] === "pick_up_items") { attempts += 1; throw new Error("the connection broke"); }
+      return await submit(...args);
+    };
+  } else runtime.durations.pick_up_items = 100_000;
+  const running = runner.runChosenStep(work, chosen, before);
+  if (cut === "an abort of the running step") {
+    await clock.settle(actionStarted, 1_000);
+    work.step!.abort();
+  }
+  const first = await clock.settle(running, 2_000);
+  assert.notEqual(first.result.status, "done");
+  assert.equal(failedSteps.pileTried(TRIP_PILE, before), false, "the trip is no longer on record");
+  runtime.durations.pick_up_items = 0;
+  const again = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  assert.equal(again.result.status === "failed" && again.result.detail.startsWith(TRIP_END), false);
+  if (cut === "an action that throws") assert.equal(attempts, 2);
+  else assert.equal(runtime.submitted.filter((call) => call.tool === "pick_up_items").length, 2);
+  assert.equal(clock.pendingGlobalTimers(), 0);
+});
+
 test("a light_zone step refused before any read journals no light record", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

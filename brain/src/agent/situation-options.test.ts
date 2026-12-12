@@ -10,6 +10,7 @@ import type { Objective, KnownPlace } from "../mind.ts";
 import type { Boldness } from "../persona.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
+import { FailedSteps } from "./failed-steps.ts";
 import { foodFact, gearFact, healthFact, homeCloseBlocks, situationView, withoutShelter } from "./situation-options.ts";
 import type { SituationInfo } from "./situations.ts";
 import type { CautionDraw } from "../../../src/world/risk-score.ts";
@@ -52,6 +53,7 @@ interface Input {
   readonly sheltering?: boolean;
   readonly bedShelter?: boolean;
   readonly chosen?: string;
+  readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
 }
 function view(input: Input = {}) {
   const now = input.snapshot ?? snapshot();
@@ -65,6 +67,7 @@ function view(input: Input = {}) {
     ...(input.sheltering === undefined ? {} : { sheltering: input.sheltering }),
     ...(input.bedShelter === undefined ? {} : { bedShelter: input.bedShelter }),
     ...(input.chosen === undefined ? {} : { chosen: input.chosen }),
+    ...(input.pileTried === undefined ? {} : { pileTried: input.pileTried }),
   });
 }
 const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";
@@ -428,6 +431,22 @@ test("an earlier pile of unknown game age keeps its place and names no age, with
     assert.equal(v.facts.some((line) => line.includes("at your death")), false, loss);
     assert.ok(hasOption(v, "go back for your things"), loss);
   }
+});
+
+test("the respawn menu hides go back only for a pile tried from here with the same things carried, and says so", () => {
+  const trips = new FailedSteps();
+  const lost = death({ carried: [{ item: "stone", count: 4 }], worldTicksAgo: 840 });
+  const here = snapshot({ inventory: [], lastDeath: lost, recentDeaths: [lost] });
+  const menu = (now: BotSnapshot) => view({ info: respawnInfo, snapshot: now, pileTried: (pile, at) => trips.pileTried(pile, at) });
+  assert.ok(hasOption(menu(here), "go back for your things"), "first trip: offered");
+  trips.beginPileTrip(here);
+  trips.endPileTrip({ status: "failed", detail: "[RECOVERY_SITE_UNREACHABLE] No route to the death site." }, false);
+  const hidden = menu(here);
+  assert.equal(hasOption(hidden, "go back for your things"), false);
+  assert.deepEqual(hidden.hidden, ["go back for your things: already tried from here"]);
+  assert.deepEqual(hidden.withheld, [{ form: '{"skill":"recover_items"}', text: "go back for your things: already tried from here" }]);
+  // The same-bag, same-place and other-pile rules are asserted in failed-steps.test.ts.
+  assert.ok(hasOption(view({ info: respawnInfo, snapshot: here }), "go back for your things"), "no trip memory given: offered as before");
 });
 
 test("an earlier pile is offered at 800 blocks from the bot and not at 801", () => {

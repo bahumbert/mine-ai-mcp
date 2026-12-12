@@ -1,8 +1,14 @@
 // The steps that failed lately for any objective, kept for the work tier, which refuses a second repeat.
+import { sameDimension } from "../bot-data-sql.ts";
+import type { LastDeath } from "../last-death.ts";
 import { FAILED_STEP_MINUTES, MOVED_BLOCKS, type EarlierFailure, type Objective } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
-import { bedtimeActive } from "./situations.ts";
+import type { SkillResult } from "../skills.ts";
+import { itemsLostAtDeath } from "../../../src/bot-data/death-loss.ts";
+import { distanceBetween } from "../skills/positions.ts";
+import { respawnPile } from "./situation-options.ts";
+import { bedtimeActive, coordinates } from "./situations.ts";
 import { carriedOf } from "./work.ts";
 
 /** How many failed steps are kept (live 2026-10-10). */
@@ -11,9 +17,98 @@ const FAILED_STEP_MEMORY = 8;
 /** One failure: when it happened, and in which bed window (null: the clock was unknown). */
 interface Failure { readonly at: number; readonly bedtime: boolean | null }
 
+/** The error code of a pile trip whose walk found no route (`src/actions/pick-up-items/pick-up-items.ts`, `approach`). */
+const SITE_UNREACHABLE = "RECOVERY_SITE_UNREACHABLE";
+/**
+ * How a pile trip ended, as the refusal text names it: no route, a death on the way, or `cut short` while the step is
+ * still unwinding. A death raises the respawn menu before the step's record is written, so a trip counts from its
+ * start as one that went wrong, and its end only lifts it (`endPileTrip`).
+ */
+type PileTripEnd = typeof SITE_UNREACHABLE | "died" | "cut short";
+
+/** One trip to a pile: which pile (the death's time and dimension), what it held, and the state the bot started it from. */
+interface PileTrip {
+  readonly pile: Pick<LastDeath, "observedAt" | "dimension" | "position">;
+  /** The items the pile held (null: the death did not record what the bot carried). */
+  readonly items: number | null;
+  readonly carried: string;
+  readonly from: Position;
+  end: PileTripEnd;
+  at: number;
+}
+
+/** The pile a recovery trip from `snapshot` goes to (the one the respawn menu offers), or null when there is none. */
+function pileOf(snapshot: BotSnapshot): LastDeath | null {
+  return respawnPile(snapshot)?.pile ?? null;
+}
+
 export class FailedSteps {
   /** Steps that failed lately, whatever the objective, newest last: shown to the work tier, which refuses a second repeat. */
   private readonly failedSteps: { readonly objective: Objective; readonly step: string; readonly key: string; readonly detail: string; readonly at: number; readonly failures: readonly Failure[]; readonly carried: string | null; readonly position: Position | null }[] = [];
+
+  /** The pile trips of the last {@link FAILED_STEP_MINUTES} minutes that ended without the things back, one per pile, newest last. */
+  private pileTrips: PileTrip[] = [];
+  /** The trip whose step is running: its end is recorded when the step ends. */
+  private openTrip: PileTrip | null = null;
+
+  /**
+   * A trip to the pile `snapshot` shows begins: on record at once as `cut short` (replacing an earlier trip to the same
+   * pile, which was allowed because the bag or the place had changed). Nothing is recorded when no pile is known.
+   */
+  beginPileTrip(snapshot: BotSnapshot): void {
+    this.openTrip = null;
+    const pile = pileOf(snapshot);
+    if (pile === null) return;
+    const lost = itemsLostAtDeath(pile.carried, snapshot.inventory);
+    const trip: PileTrip = { pile, items: lost === null ? null : lost.reduce((sum, [, count]) => sum + count, 0), carried: carriedOf(snapshot), from: snapshot.position, end: "cut short", at: monotonicNow() };
+    this.pileTrips = [...this.pileTrips.filter((earlier) => !this.samePile(earlier, pile)), trip].slice(-FAILED_STEP_MEMORY);
+    this.openTrip = trip;
+  }
+
+  /**
+   * The running trip's step ended with `result`, after a death `died` or not. No route and a death keep the trip on
+   * record; any other end (done, items not seen, a hostile close, a stop) lifts it. Without a begun trip (a refused
+   * try began none) nothing changes.
+   */
+  endPileTrip(result: SkillResult, died: boolean): void {
+    const trip = this.openTrip;
+    if (trip === null) return;
+    this.openTrip = null;
+    const unreachable = result.status === "failed" && result.detail.startsWith(`[${SITE_UNREACHABLE}]`);
+    if (!died && !unreachable) {
+      this.pileTrips = this.pileTrips.filter((earlier) => earlier !== trip);
+      return;
+    }
+    trip.end = died ? "died" : SITE_UNREACHABLE;
+    trip.at = monotonicNow();
+  }
+
+  /** Why a trip from `snapshot` is refused (the text the step fails with), or null: the pile was not tried from here with these things. */
+  pileTripRefusal(snapshot: BotSnapshot): string | null {
+    const pile = pileOf(snapshot);
+    const trip = pile === null ? null : this.triedFrom(pile, snapshot);
+    if (trip === null) return null;
+    const minutes = Math.max(1, Math.round((monotonicNow() - trip.at) / 60_000));
+    const what = trip.items === null ? "your things" : `${trip.items} items`;
+    return `[RECOVERY_TRY_REPEATED] You tried this pile, ${what} at ${coordinates(trip.pile.position)}, from here with the same things carried; it ended "${trip.end}" ${minutes} min ago. It is tried again when what you carry or where you stand changes.`;
+  }
+
+  /** Whether the respawn menu should hide the trip to `pile` from `snapshot` (the same answer as {@link pileTripRefusal}). */
+  pileTried(pile: LastDeath, snapshot: BotSnapshot): boolean {
+    return this.triedFrom(pile, snapshot) !== null;
+  }
+
+  /** The trip to `pile` begun from the same place (within {@link MOVED_BLOCKS}) with the same things carried, still remembered. */
+  private triedFrom(pile: Pick<LastDeath, "observedAt" | "dimension">, snapshot: BotSnapshot): PileTrip | null {
+    const now = monotonicNow();
+    const carried = carriedOf(snapshot);
+    return this.pileTrips.find((trip) => this.samePile(trip, pile) && now - trip.at <= FAILED_STEP_MINUTES * 60_000
+      && trip.carried === carried && distanceBetween(trip.from, snapshot.position) < MOVED_BLOCKS) ?? null;
+  }
+
+  private samePile(trip: PileTrip, pile: Pick<LastDeath, "observedAt" | "dimension">): boolean {
+    return trip.pile.observedAt === pile.observedAt && sameDimension(trip.pile.dimension, pile.dimension);
+  }
 
   /**
    * A failed step, kept {@link FAILED_STEP_MINUTES} minutes (the latest of each step, with when it failed; at most {@link FAILED_STEP_MEMORY}).

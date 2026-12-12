@@ -85,6 +85,8 @@ export interface SituationViewInput {
   readonly bedShelter?: boolean;
   /** The step an earlier event chose that has not started: option 1 lets it run. */
   readonly chosen?: string;
+  /** Whether a trip to this pile was already tried from here with the same things carried (`FailedSteps.pileTried`); absent: never. */
+  readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
 }
 
 /** A bed in the inventory (family `bed`): a `sleep` places it at night whatever the clock (plan 2026-12-07-l4b-shelter-bed-2). */
@@ -181,7 +183,7 @@ export function foodFact(snapshot: BotSnapshot): string {
 }
 
 /** The respawn's last death and the one pile a recovery trip can reach (spec D3, `pileToRecover`); null when there is no death. */
-function respawnPile(snapshot: BotSnapshot): { readonly last: LastDeath; readonly pile: LastDeath | null } | null {
+export function respawnPile(snapshot: BotSnapshot): { readonly last: LastDeath; readonly pile: LastDeath | null } | null {
   const last = snapshot.lastDeath;
   if (last == null) return null;
   return { last, pile: pileToRecover<LastDeath>(last, snapshot.recentDeaths ?? [], snapshot.inventory, snapshot.position, snapshot.dimension).pile };
@@ -290,7 +292,8 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   }
   const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
   if (found?.pile != null && has("recover_items") && sameDimension(found.pile.dimension, snapshot.dimension)) {
-    result.push({ label: "go back for your things", form: RECOVER_FORM });
+    if (input.pileTried?.(found.pile, snapshot) === true) hide(RECOVER_FORM, "go back for your things", "already tried from here");
+    else result.push({ label: "go back for your things", form: RECOVER_FORM });
   } else if (found !== null && found.pile === null) {
     hide(RECOVER_FORM, "go back for your things", nothingLostReason(found.last, snapshot.inventory) === "checked" ? "already looked for" : "you lost nothing");
   }

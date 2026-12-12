@@ -40,6 +40,8 @@ export interface SkillContext {
   /** Told true while a `sleep` step is in the shelter it dug for its bed, false when that ends. */
   readonly shelterPhase?: (on: boolean) => void;
   readonly combatStance?: import("./agent/stance-keeper.ts").StanceKeeper;
+  /** The pile trips tried lately: `recover_items` refuses a repeat from the same place with the same things, and records its own trip. */
+  readonly pileTrips?: Pick<import("./agent/failed-steps.ts").FailedSteps, "pileTripRefusal" | "beginPileTrip">;
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;

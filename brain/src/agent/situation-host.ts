@@ -6,6 +6,7 @@ import type { AgentOptions } from "../agent.ts";
 import type { BrainEvent, SituationLogEvent } from "../brain-log.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { ModelUnavailable } from "../chat-model.ts";
+import type { LastDeath } from "../last-death.ts";
 import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
 import { chosenOfferedForm, matchesOfferedForm } from "./offered-form.ts";
 import { modelRetryDelay } from "../model-wait.ts";
@@ -35,6 +36,8 @@ export interface DecisionsHost {
   narrate(order: Work, line: string): void;
   /** The combat stance's view of the snapshot given; absent when the host has no stance. */
   combatStanceView?(snapshot: BotSnapshot): CombatStanceView;
+  /** Whether a trip to this pile was tried from here with the same things carried (`FailedSteps.pileTried`): the respawn menu hides the offer then. */
+  readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
 }
 
 interface PendingDecision {
@@ -526,7 +529,7 @@ export class SituationDecisions implements SituationHost {
   }
 
   private view(info: SituationInfo, snapshot: BotSnapshot, running: Work | undefined, ordinary: Work | undefined, pushed: boolean, combatStance: CombatStanceView | undefined, chosen?: string) {
-    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: snapshot.clock?.timeOfDay ?? null, combatStance, sheltering: running?.running?.step.skill === "dig_shelter" || inBedShelterPhase(running?.running), bedShelter: inBedShelterPhase(running?.running), ...(chosen === undefined ? {} : { chosen }), ...this.eventEvidence(info, snapshot) });
+    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: snapshot.clock?.timeOfDay ?? null, combatStance, sheltering: running?.running?.step.skill === "dig_shelter" || inBedShelterPhase(running?.running), bedShelter: inBedShelterPhase(running?.running), ...(chosen === undefined ? {} : { chosen }), ...(this.host.pileTried === undefined ? {} : { pileTried: this.host.pileTried }), ...this.eventEvidence(info, snapshot) });
   }
 
   /** The event owns one draw, including skipped events; fresh menu facts never reroll it. */

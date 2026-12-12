@@ -162,6 +162,8 @@ export class StepRunner {
     }
     await death.settled();
     sealed = true;
+    // The end of a pile trip is kept now, where the death is joined: no wait for the step's record (`FailedSteps.endPileTrip`).
+    if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTrip(result, death.died() !== null);
     const caves = evidence.snapshot();
     const run = { label, result, started, actions, phases, after, stalled: gain.stalled(), died: death.died(),
       ...(caves !== undefined && { caves: Object.freeze(caves) }) };
@@ -186,6 +188,7 @@ export class StepRunner {
     const { requester } = work.objective;
     return {
       combatStance: this.host.combatStance,
+      pileTrips: this.host.failedSteps,
       runtime,
       body,
       cavePolicy: resolveCavePolicy(persona.boldness, choice),

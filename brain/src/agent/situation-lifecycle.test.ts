@@ -193,6 +193,25 @@ test("later respawn call past five wall minutes keeps go back (no wall cut, spec
   } finally { await h.stop(); }
 });
 
+// Plan 2026-12-11-l5-death-trips-a2 Task 4: the agent's trip memory reaches the respawn menu through the situation host.
+for (const [name, ended] of [["a trip still cut short (the death came before the step record)", false], ["a trip that ended in a death", true]] as const) test(`the respawn menu of the agent hides go back for a pile already tried from here: ${name}`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  h.action.reply(HOME, CARRY);
+  try {
+    await h.start();
+    h.runtime.die("Zombie");
+    const trips = h.agent["failedSteps"];
+    trips.beginPileTrip(h.runtime.snapshot);
+    if (ended) trips.endPileTrip({ status: "stopped" }, true);
+    await h.sample({});
+    await reaches(clock, () => h.action.requests.length >= 1);
+    assert.doesNotMatch(h.action.requests[0]?.at(-1)?.content ?? "", /go back for your things: \{"skill":"recover_items"\}/u);
+    assert.ok(h.situations().some((entry) => entry.event === "raised" && entry.situation === "respawn" && entry.hidden?.includes("go back for your things: already tried from here")));
+  } finally { await h.stop(); }
+});
+
 test("a later respawn prompt follows its newest snapshot: items back in the inventory drop the pile sentence, its facts and go back; the respawn place stays the one at the raise", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
