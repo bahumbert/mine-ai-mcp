@@ -26,7 +26,26 @@ function bedClause(home: HomeRecord, respawn: BotSnapshot["respawn"]): string {
   return bedHere ? "your bed there is your respawn point" : "no bed there is known as your respawn point";
 }
 
-/** The chests inside the home's box: how many, the slots used of the slots known, and any never opened. */
+/** The chests inside the home's box, how many, and whether one can take items (a free slot, or never opened: its room is unknown). */
+export function homeChestRoom(home: HomeRecord, chests: readonly KnownContainer[]): { readonly room: boolean; readonly chests: number } {
+  const inside = chests.filter((chest) => insideHome(home, chest));
+  return { room: inside.some((chest) => chest.slotCount === null || chest.usedSlots < chest.slotCount), chests: inside.length };
+}
+
+/** Most kinds a chest clause names; the others are only counted. */
+const MOST_KINDS_NAMED = 4;
+
+/** The kinds the chests hold, summed over the chests, most plentiful first (equal counts by name): `320 cobblestone, 64 oak_log, 2 more kinds`; null when none is known. */
+function contentsClause(chests: readonly KnownContainer[]): string | null {
+  const totals = new Map<string, number>();
+  for (const { item, count } of chests.flatMap((chest) => chest.items ?? [])) totals.set(item, (totals.get(item) ?? 0) + count);
+  if (totals.size === 0) return null;
+  const kinds = [...totals].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const named = kinds.slice(0, MOST_KINDS_NAMED).map(([item, count]) => `${count} ${item}`);
+  return kinds.length > MOST_KINDS_NAMED ? [...named, `${kinds.length - MOST_KINDS_NAMED} more kinds`].join(", ") : named.join(", ");
+}
+
+/** The chests inside the home's box: how many, the slots used of the slots known, any never opened, and what they hold. */
 function chestClause(home: HomeRecord, chests: readonly KnownContainer[]): string {
   const inside = chests.filter((chest) => insideHome(home, chest));
   if (inside.length === 0) return "no chest there";
@@ -36,7 +55,8 @@ function chestClause(home: HomeRecord, chests: readonly KnownContainer[]): strin
   const summary = never === 0
     ? `${used} of ${opened.reduce((sum, chest) => sum + (chest.slotCount ?? 0), 0)} slots used`
     : `${used} slots used, ${never} never opened`;
-  return `chests there: ${inside.length} (${summary})`;
+  const contents = contentsClause(inside);
+  return `chests there: ${inside.length} (${summary}${contents === null ? "" : `: ${contents}`})`;
 }
 
 /**

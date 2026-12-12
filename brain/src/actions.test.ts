@@ -4,6 +4,7 @@ import test from "node:test";
 import { describeStep, describeStepError, SKILL_NAMES, SKILL_TRAITS, type SkillName, skillUsage, stepSchema } from "./actions.ts";
 import { DEFAULT_STYLE, STYLES } from "./building/styles.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
+import { CHEST_FETCH_RANGE } from "./gathering/limits.ts";
 import { workSystemPrompt } from "./llm-mind.ts";
 import { testPersona } from "./testing.ts";
 
@@ -162,6 +163,12 @@ test("store_items takes items with an optional count, up to 12 kinds as drop_ite
   assert.ok((SKILL_NAMES as readonly string[]).includes("store_items"));
   assert.deepEqual(SKILL_TRAITS.store_items, {});
   assert.equal(describeStep({ skill: "store_items", items: [{ item: "cobblestone" }, { item: "dirt", count: 10 }] }), "store all cobblestone, 10 dirt at home");
+});
+
+test("the get_items line says it first takes from the chests the bot knows within the chest fetch range, the constant's number (spec D3.3)", () => {
+  const usage = skillUsage("get_items", STYLES.get(DEFAULT_STYLE)!);
+  assert.ok(usage.includes(`keep carried items, then return here; it first takes what the chests you know of within ${CHEST_FETCH_RANGE} blocks hold; it fetches within`), usage);
+  assert.equal(CHEST_FETCH_RANGE, 1024);
 });
 
 test("the store_items line says what the code does, in the spec's words", () => {

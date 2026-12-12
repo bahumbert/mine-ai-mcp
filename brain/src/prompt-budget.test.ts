@@ -98,12 +98,12 @@ test("separators: empty renders are skipped with their separator, none before th
 });
 
 test("budgetFor takes the table value, cut by the window minus the reply room, never under MIN_BUDGET", () => {
-  assert.equal(budgetFor("work", null), 8960);
-  assert.equal(budgetFor("work", 16384), 8960);
+  assert.equal(budgetFor("work", null), 9052);
+  assert.equal(budgetFor("work", 16384), 9052);
   assert.equal(budgetFor("goal", null), 6400);
   assert.equal(budgetFor("goal", 16384), 6400);
-  assert.equal(budgetFor("work", 11008), 8960);
-  assert.equal(budgetFor("work", 11007), 8959);
+  assert.equal(budgetFor("work", 11100), 9052);
+  assert.equal(budgetFor("work", 11099), 9051);
   assert.equal(budgetFor("goal", 8448), 6400);
   assert.equal(budgetFor("goal", 8447), 6399);
   assert.equal(budgetFor("work", 4096), 2048);
@@ -112,8 +112,8 @@ test("budgetFor takes the table value, cut by the window minus the reply room, n
 
 test("reservedTokens sums the rows of a tier", () => {
   assert.equal(reservedTokens("chat"), 0);
-  assert.equal(reservedTokens("work"), 150);
-  assert.equal(reservedTokens("goal"), 300);
+  assert.equal(reservedTokens("work"), 0, "P4-13 claimed its row");
+  assert.equal(reservedTokens("goal"), 150);
   assert.equal(reservedTokens("narrate"), 0);
 });
 

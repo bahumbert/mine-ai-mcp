@@ -141,6 +141,15 @@ test("the worst case of every tier fits its budget with the room still reserved"
   const work = workWorst();
   const goal = goalWorst();
   const chat = chatWorst();
+  // P4-13 claimed its row (plan 2026-12-11-l6-storage-stock Task 4): the worst cases hold the longest home line (4 kinds, `, 2 more kinds`),
+  // the longest store hint (the last steps' details are never cut) and the store usage line, so the room is measured, not reserved.
+  for (const [tier, input] of [["work", work], ["goal", goal]] as const) {
+    const text = unlimited(tier === "work" ? workParts(work) : goalParts(goal), tier).text;
+    assert.match(text, /chests there: \d+ \(\d+ of \d+ slots used: [^;]+, 2 more kinds\)/u, `${tier}: the longest chest clause`);
+    assert.equal(input.places.some((place) => place.home === true), true, `${tier}: a home place`);
+  }
+  assert.ok(unlimited(workParts(work), "work").text.includes("drop_item buries them only when you cannot store"), "the longest store hint, in the last steps");
+  assert.ok(work.hasHome === true && workSystemPrompt(work.persona, true, work.hasHome).includes('{"skill":"store_items"'), "the store usage line");
   for (const snapshot of [work.snapshot, goal.snapshot, chat.snapshot]) {
     assert.equal(snapshot.recentDeaths?.length, 4);
     assert.ok(snapshot.recentDeaths?.every((death) => death.cause?.length === 60));
@@ -149,7 +158,7 @@ test("the worst case of every tier fits its budget with the room still reserved"
   for (const persona of [work.persona, goal.persona, chat.persona, narrate.persona]) assert.ok(personaPrompt(persona).length >= 1800);
   const cases: [MindTier, string, readonly PromptPart[]][] = [
     ["chat", chatSystemPrompt(chat.persona, true), chatParts(chat, true)],
-    ["work", workSystemPrompt(work.persona, work.ownsTemporaryHouse === true), workParts(work)],
+    ["work", workSystemPrompt(work.persona, work.ownsTemporaryHouse === true, work.hasHome === true), workParts(work)],
     ["goal", goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal)],
     ["narrate", narrateSystemPrompt(narrate.persona), narrateParts(narrate, "news", "tell")],
   ];

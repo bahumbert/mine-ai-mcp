@@ -5,6 +5,8 @@ import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.t
 import { collectBlockResultSchema, type CollectCaves } from "#src/actions/collect-block/contract.ts";
 import type { Step } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
+import type { HomeRecord } from "../mind.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import { TillFacts } from "../farming/site.ts";
 import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
@@ -76,6 +78,44 @@ test("a failed step is recorded in the bed window it failed in", async () => {
   assert.equal(failedSteps.earlier(byDay)[0]?.count, 2);
   assert.equal(failedSteps.earlier(atBedtime)[0]?.count, 0);
   assert.equal(failedSteps.earlier(atBedtime)[0]?.changed, true);
+});
+
+/** A full-inventory failure of a mining step, recorded with a home at `home` read by the memory; the failure detail the model reads. */
+async function fullInventoryDetail(home: HomeRecord | null, containers: FakeRuntime["containers"], dimension = "overworld"): Promise<string> {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, dimension, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: [{ name: "granite", count: 64 }] };
+  runtime.containers = containers;
+  runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  if (home !== null) memory.setHome(home);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const work = newWork({ text: "mine stone", requester: null, purpose: null });
+  const chosen = decision({ skill: "collect_block", block: "stone", count: 5 });
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+  assert.equal(work.steps.at(-1)?.outcome, "failed");
+  return work.steps.at(-1)!.detail;
+}
+
+test("a full-inventory failure names the store clause from the home read when the home is in the bot's dimension, and none when it is in the Nether", async () => {
+  const door = { x: 140, y: 64, z: 0 };
+  const house = { size: "small" as const, style: "medieval", door, facing: "south" as const, materials: {} };
+  const homeIn = (dimension: string): HomeRecord => ({ name: "your home", door, facing: "south", dimension, min: { x: 138, y: 63, z: -4 }, max: { x: 142, y: 68, z: 1 }, house: { ...house, dimension } });
+  const chest = { x: 139, y: 64, z: -2, blockName: "chest", slotCount: 27, usedSlots: 3 };
+  const storeFirst = /keep them at home first with one store_items step.*\(your home is 140 blocks away\)/u; // the whole text is asserted in inventory-room.test.ts
+  assert.match(await fullInventoryDetail(homeIn("overworld"), [chest]), storeFirst);
+  const noRoom = await fullInventoryDetail(homeIn("overworld"), [{ ...chest, usedSlots: 27 }]);
+  assert.match(noRoom, /store_items keeps them at home once a chest is there or carried \(get_items chest\)$/u, "no chest with room: the drop stays the answer");
+  const nether = await fullInventoryDetail(homeIn("the_nether"), [{ ...chest, dimension: "the_nether" }]);
+  assert.doesNotMatch(nether, /store_items/u, "a home in the Nether: no store clause");
+  assert.match(nether, /drop them all in one drop_item step/u);
+  assert.doesNotMatch(await fullInventoryDetail(null, []), /store_items/u, "no home: today's text");
 });
 
 const caveRun = { mode: "inherited", boldness: "steady", exposure: 1, effectiveCaution: 1,

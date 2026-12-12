@@ -31,8 +31,8 @@ export function bestTool<Stack extends CarriedStack>(stacks: readonly Stack[]): 
 /** The failures of a full inventory: a workstation or a craft without room, a pickup or a collect with no free slot. */
 export const FULL_INVENTORY = /WORKSTATION_NO_ROOM|INVENTORY_FULL|no free inventory slot|needs inventory room/u;
 
-/** The families of a carried item the work always needs: the four armour slots and the crafting stations. */
-const ALWAYS_NEEDED_FAMILIES = ["helmet", "chestplate", "leggings", "boots", "station"];
+/** The families of a carried item the work always needs: the four armour slots, the crafting stations and a container (a chest the bot carries to place at home is never buried). */
+const ALWAYS_NEEDED_FAMILIES = ["helmet", "chestplate", "leggings", "boots", "station", "container"];
 
 /** What the work in hand needs besides what the inventory shows. */
 export interface RoomFacts {
@@ -93,17 +93,38 @@ export function junkStacks(snapshot: Pick<BotSnapshot, "inventory">, needed: Rea
     .sort((a, b) => b.slots - a.slots || b.count - a.count || a.name.localeCompare(b.name));
 }
 
+/** What the full-inventory hint knows of storing: the home's horizontal distance, whether a chest there (or a carried container) can take items, and the item that makes a chest. */
+export interface StoreHint { readonly distance: number; readonly room: boolean; readonly chestItem: string | null }
+
+/**
+ * The store hint of a bot with a home in its dimension (`homeStoreRoom` of the memory, or null): a carried container counts
+ * as room, and `chestItem` is the status's, the item the game crafts a chest from. Null when there is no such home.
+ */
+export function storeHintFor(snapshot: Pick<BotSnapshot, "inventory" | "chestItem">, home: { readonly distance: number; readonly room: boolean } | null): StoreHint | null {
+  if (home === null) return null;
+  return { distance: home.distance, room: home.room || carriesFamily(snapshot.inventory, "container"), chestItem: snapshot.chestItem ?? null };
+}
+
+/** Why nothing can be stored yet and what changes that: the end of the hint for a home with no chest to store into. */
+function noChestClause(store: StoreHint): string {
+  return `store_items keeps them at home once a chest is there or carried${store.chestItem === null ? "" : ` (get_items ${store.chestItem})`}`;
+}
+
 /**
  * What to drop from a full inventory: the carried items nothing in the work needs, each with its whole count and the
- * stacks it takes, most stacks first. Null when everything carried is needed.
+ * stacks it takes, most stacks first. With a home and a chest to store into, it says to store first and bury only when
+ * storing cannot (owner 2026-12-11); with a home and none, it says how storing becomes possible. The "everything needed"
+ * answer says "store" once.
  */
-export function junkHint(snapshot: Pick<BotSnapshot, "inventory">, needed: ReadonlySet<string>): string {
+export function junkHint(snapshot: Pick<BotSnapshot, "inventory">, needed: ReadonlySet<string>, store: StoreHint | null = null): string {
   const junk = junkStacks(snapshot, needed);
-  if (junk.length === 0) return "everything you carry is needed: give up something you need least, or store it";
+  if (junk.length === 0) return `everything you carry is needed: give up something you need least${store !== null && !store.room ? `; ${noChestClause(store)}` : ", or store it"}`;
   const shown = junk.slice(0, MOST_SHOWN);
   const list = shown.map(({ name, count, slots }) => `${count} ${name} (${slots} ${slots === 1 ? "slot" : "slots"})`).join(", ");
   const items = JSON.stringify(shown.map(({ name }) => ({ item: name })));
-  return `your inventory is full: nothing you are doing needs ${list}: drop them all in one drop_item step, without counts ({"skill":"drop_item","items":${items}})`;
+  const full = `your inventory is full: nothing you are doing needs ${list}: `;
+  if (store?.room === true) return `${full}keep them at home first with one store_items step, without counts ({"skill":"store_items","items":${items}}) (your home is ${Math.round(store.distance)} blocks away); drop_item buries them only when you cannot store`;
+  return `${full}drop them all in one drop_item step, without counts ({"skill":"drop_item","items":${items}})${store === null ? "" : `; ${noChestClause(store)}`}`;
 }
 
 /**

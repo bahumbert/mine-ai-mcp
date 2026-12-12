@@ -9,7 +9,9 @@ import { deathCause, type SituationInfo } from "./agent/situations.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { LastDeath } from "./last-death.ts";
 import { summariseFights, type FightRecord } from "./fight-record.ts";
-import type { ChatLine, ChatInput, EarlierFailure, GoalInput, KnownPlace, NarrateInput, Objective, StepRecord, WorkInput } from "./mind.ts";
+import type { ChatLine, ChatInput, EarlierFailure, GoalInput, HomeRecord, KnownPlace, NarrateInput, Objective, StepRecord, WorkInput } from "./mind.ts";
+import { junkHint } from "./inventory-room.ts";
+import { homeDetail } from "./agent/home-view.ts";
 import { findOpportunities, type Opportunity } from "./opportunities.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
@@ -183,9 +185,25 @@ export function farmPromptFacts() {
   return { places: memory.knownPlaces(), opportunities };
 }
 
-/** 2 own places, 6 notes, 4 real farm descriptions and 1 unfinished house. */
+/**
+ * The home place at its longest (plan 2026-12-11-l6-storage-stock Task 4, the claimed P4-13 row): its temporary part, its bed,
+ * and four inside chests holding six kinds of 30-character names with five-digit counts, so the clause names four and `, 2 more kinds`
+ * through the real `homeDetail`.
+ */
+function homePlaceWorst(): KnownPlace {
+  const door = { x: 400, y: 64, z: 0 };
+  const house = { size: "small" as const, style: "medieval", door, facing: "north" as const, materials: { wall: "temporary_block".padEnd(30, "x") }, dimension: "overworld" };
+  const home: HomeRecord = { name: "the small medieval house you built", door, facing: "north", dimension: "overworld", min: { x: 397, y: 63, z: -3 }, max: { x: 403, y: 70, z: 3 }, house };
+  const kinds = Array.from({ length: 6 }, (_, index) => ({ item: `stored_kind_${index}`.padEnd(30, "x"), count: 99_999 - index }));
+  const chests = Array.from({ length: 4 }, (_, index) => ({ x: 398 + index, y: 64, z: 2, blockName: "container_block", slotCount: 27, usedSlots: 27, items: kinds.slice(index === 0 ? 0 : 1) }));
+  const respawn: BotSnapshot["respawn"] = { kind: "bed", position: { x: 399, y: 64, z: 1 }, distance: 400 };
+  return { name: `your home: ${home.name}`, detail: homeDetail(home, respawn, chests), own: true, home: true, house };
+}
+
+/** The home, 2 own places, 6 notes, 4 real farm descriptions and 1 unfinished house. */
 function manyPlaces(): KnownPlace[] {
   return [
+    homePlaceWorst(),
     { name: "own house", detail: "door 1 76 3 facing north", own: true },
     { name: "house for Tom", detail: "door 9 70 3 facing east" },
     ...Array.from({ length: 6 }, (_, index) => ({ name: `note ${index + 1}`, detail: `iron at ${index * 40} 20 -45` })),
@@ -283,6 +301,13 @@ function animalsWorst(): BotSnapshot["mobs"] {
   }));
 }
 
+/** The last step of the work worst case: a failed mine whose full-inventory hint is the longest store hint (six junk kinds of 30-character names, a home 99999 blocks away), a detail the prompt never cuts. */
+function fullInventoryStep(): StepRecord {
+  const junk = Array.from({ length: 6 }, (_, index) => ({ name: `junk_kind_${index}`.padEnd(30, "x"), count: 99_999, families: [] as string[] }));
+  const hint = junkHint({ inventory: junk }, new Set(), { distance: 99_999, room: true, chestItem: "container_item" });
+  return { step: "collect 5 stone", outcome: "failed", detail: `[INVENTORY_FULL] no free inventory slot; ${hint}` };
+}
+
 /** The work tier's worst case (spec D5): 10 steps and 8 failures (2 refused) of 700 characters, 4 paused, a night event. */
 export function workWorst(): WorkInput {
   const objective = "build a small house next to the river";
@@ -292,7 +317,7 @@ export function workWorst(): WorkInput {
     objective: { text: objective, requester: "Player4", purpose: null },
     ...crowd,
     snapshot: { ...crowd.snapshot, mobs: animalsWorst() },
-    steps: stepRecords(10, 700),
+    steps: [...stepRecords(9, 700), fullInventoryStep()],
     made: {
       gained: Array.from({ length: 36 }, (_, index) => ({ item: filler(20, `gained${index}`).replaceAll(" ", "_"), count: 64 })),
       used: Array.from({ length: 36 }, (_, index) => ({ item: filler(20, `used${index}`).replaceAll(" ", "_"), count: 64 })),
@@ -301,6 +326,7 @@ export function workWorst(): WorkInput {
     paused: ["a", "b", "c", "d"].map((name) => ({ text: `set aside objective ${name}: ${filler(80, name)}`, requester: null, purpose: null })),
     earlierFailures: failures(8, 2, 700, objective),
     ownsTemporaryHouse: true,
+    hasHome: true,
     situation: askedAgainWorst(),
     stay: stayWorst(),
   };

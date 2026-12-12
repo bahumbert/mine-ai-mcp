@@ -13,7 +13,7 @@ import { planHouse, styleOrDefault } from "../building/plan.ts";
 import type { TillFacts } from "../farming/site.ts";
 import { GAIN_SAMPLE_MS, NO_GAIN_MINUTES, watchGain, type GainWatch } from "../gain-watch.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
-import { FULL_INVENTORY, junkHint, neededItems } from "../inventory-room.ts";
+import { FULL_INVENTORY, junkHint, neededItems, storeHintFor } from "../inventory-room.ts";
 import type { StepRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -265,7 +265,11 @@ export class StepRunner {
           ? { step: label, outcome: "interrupted", detail: "set aside for something more urgent, or stopped" }
           : { step: label, outcome: result.status, detail: result.detail };
     // A full inventory names what to drop, with whole counts, and spares what the work needs (live 2026-10-10/11).
-    if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) record = { ...record, detail: `${record.detail}; ${junkHint(room, this.neededFor(room, work))}` };
+    if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) {
+      // The home's distance is from where the step ended (the dimension is the step's start: a step ends in another one only through a portal).
+      const home = memory.homeStoreRoom(position === null ? undefined : { position, dimension: snapshot.dimension });
+      record = { ...record, detail: `${record.detail}; ${junkHint(room, this.neededFor(room, work), storeHintFor({ inventory: room.inventory, chestItem: snapshot.chestItem }, home))}` };
+    }
     work.steps.push(record);
     memory.stay.record({ ...record, objective: { text: work.objective.text, startedAt: work.start?.at ?? started },
       skill: decision.step.skill, inventoryUnchanged: carried !== null && carried === carriedOf(snapshot),

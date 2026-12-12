@@ -13,7 +13,7 @@ import { RESUME_RANGE } from "../skills/build-house.ts";
 import { isHomeHouse } from "../skills/set-home.ts";
 import { lastOfPlay, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
 import { StayWatch } from "./stay.ts";
-import { homeDetail } from "./home-view.ts";
+import { homeChestRoom, homeDetail } from "./home-view.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 
 /** Known places shown to the models; the oldest is forgotten first. */
@@ -37,7 +37,7 @@ export const HOME_CHEST_REACH = 16;
 interface FarmReading { readonly position: Position; readonly dimension: string; readonly at: number }
 interface FarmNearTime { readonly started: number; reading: FarmReading | null; near: number; unknown: number }
 /** What the home's place shows from the last goal call: its bed respawn point, and its chests as last read (null: not read yet). */
-interface HomeRead { home: HomeRecord; respawn: BotSnapshot["respawn"]; chests: readonly KnownContainer[] | null; readAt: number; failing: boolean }
+interface HomeRead { home: HomeRecord; respawn: BotSnapshot["respawn"]; chests: readonly KnownContainer[] | null; readAt: number; failing: boolean; bot: Pick<BotSnapshot, "position" | "dimension"> }
 
 /** Growth reach is horizontal from the middle of the farm's chunk, including negative coordinates (T1 facts). */
 function isNearFarm(farm: KnownFarm, reading: FarmReading): boolean {
@@ -146,9 +146,10 @@ export class AgentMemory {
   async refreshHome(runtime: BotRuntime, snapshot: BotSnapshot, now: number): Promise<void> {
     const home = this.home;
     if (home === null) return;
-    if (this.homeRead?.home !== home) this.homeRead = { home, respawn: undefined, chests: null, readAt: Number.NEGATIVE_INFINITY, failing: false };
+    if (this.homeRead?.home !== home) this.homeRead = { home, respawn: undefined, chests: null, readAt: Number.NEGATIVE_INFINITY, failing: false, bot: snapshot };
     const read = this.homeRead;
     read.respawn = snapshot.respawn;
+    read.bot = { position: snapshot.position, dimension: snapshot.dimension };
     if (!sameDimension(snapshot.dimension, home.dimension) || now - read.readAt < HOME_READ_MS) return;
     read.readAt = now;
     try {
@@ -158,6 +159,20 @@ export class AgentMemory {
       if (!read.failing) this.options.log(`could not read the chests of your home: ${String(error)}`);
       read.failing = true;
     }
+  }
+
+  /**
+   * How far home is and whether a chest there can take items, from the last home read: `distance` is horizontal, door to
+   * `at` (the bot where it is now; else where it stood at the last goal call), rounded; `room` is an inside chest with a
+   * free slot or never opened; `chests` the inside count. Null with no home, no read yet, or the bot in another dimension
+   * than the home (nothing to store there).
+   */
+  homeStoreRoom(at?: Pick<BotSnapshot, "position" | "dimension">): { distance: number; room: boolean; chests: number } | null {
+    const read = this.homeRead;
+    if (this.home === null || read?.home !== this.home || read.chests === null) return null;
+    const bot = at ?? read.bot;
+    if (!sameDimension(bot.dimension, this.home.dimension)) return null;
+    return { distance: Math.round(Math.hypot(bot.position.x - this.home.door.x, bot.position.z - this.home.door.z)), ...homeChestRoom(this.home, read.chests) };
   }
 
   /** Whether it has any own house, the home record or a learned own place. */

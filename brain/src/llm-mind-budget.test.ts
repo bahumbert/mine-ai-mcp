@@ -32,7 +32,7 @@ test("a model with no token count fits with 3.4 characters per token", async () 
   const input = workWorst();
   assert.deepEqual(await mind.next(input, signal), { kind: "done", summary: "ok" });
   const sent = action.requests[0]?.[1]?.content ?? "";
-  const expected = fitPrompt(workSystemPrompt(input.persona, true), workParts(input), SHRINK_ORDER.work, PROMPT_BUDGET.work, 3.4);
+  const expected = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, PROMPT_BUDGET.work, 3.4);
   assert.equal(sent, expected.text);
   assert.ok(expected.shrunk.length > 0, "the worst case does shrink: the fit is not a no-op");
 });
@@ -137,7 +137,7 @@ test("the worst work prompt with a stance, its refusal and eight fights fits the
   for (const unknownLast of [false, true]) {
     const view = stanceWorst(unknownLast);
     const input = { ...workWorst(), combatStance: view, situation: askedAgainWorst(view) };
-    const fitted = fitPrompt(workSystemPrompt(input.persona, true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+    const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
     assert.match(fitted.text, /combat stance /u);
     assert.ok(fitted.estimated <= room("work"), `unknown last ${unknownLast}: ${fitted.estimated} tokens against ${room("work")}`);
   }
@@ -165,7 +165,7 @@ function sixMaximalStances() {
 
 test("six maximal persona stances keep the work prompt within the work room at floor", () => {
   const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }) };
-  const system = workSystemPrompt(input.persona, true);
+  const system = workSystemPrompt(input.persona, true, input.hasHome === true);
   for (const name of Object.keys(input.persona.combatStances ?? {})) {
     assert.ok(system.includes(`${name} = pursue 16+, cover below 12, heal to 20, bow with arrows, else up close`), `${name} prints its four facts`);
   }
@@ -175,7 +175,7 @@ test("six maximal persona stances keep the work prompt within the work room at f
 
 test("the worst respawn keeps its death-trip facts whole at the work room (plan 2026-12-11-l5-death-trips T2 step 4)", () => {
   const input = { ...workWorst(), situation: situationWorst() };
-  const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
   assert.match(fitted.text, /- Facts: /u);
   assert.match(fitted.text, /your things lie 6 blocks below the surface \(surface at y 59\), in a cave; when you died there, hostile mobs within 16 blocks/u);
   assert.match(fitted.text, /the game shows you these hostile mobs within 16 blocks of your things now/u);
@@ -189,7 +189,7 @@ test("the worst respawn keeps its death-trip facts whole at the work room (plan 
 test("the combined work case (six maximal stances, the worst stance view and its situation) fits the work room at floor", () => {
   const view = stanceWorst(true);
   const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }), combatStance: view, situation: askedAgainWorst(view) };
-  const fitted = fitPrompt(workSystemPrompt(input.persona, true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
   assert.match(fitted.text, /combat stance /u);
   assert.match(fitted.text, /Your last answer \{"skill":"dig_shelter","minutes":15\} was not offered/u);
   assert.match(fitted.text, /You have stayed within 16 blocks/u);

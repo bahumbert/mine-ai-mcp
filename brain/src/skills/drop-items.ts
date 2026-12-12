@@ -1,6 +1,9 @@
 // Making room in the inventory and giving items up: drop_item, with its chest deposit and the room made for crafts.
+import { HOME_CHEST_REACH } from "../agent/agent-memory.ts";
+import { homeChestRoom } from "../agent/home-view.ts";
 import { dropEntries, type Step } from "../actions.ts";
-import { bestTool, CHEST_REACH, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf } from "../inventory-room.ts";
+import { sameDimension } from "../bot-data-sql.ts";
+import { bestTool, CHEST_REACH, INVENTORY_SLOTS, junkHint, junkStacks, KEPT_KINDS, kindOf, type StoreHint, storeHintFor } from "../inventory-room.ts";
 import type { BotSnapshot, CarriedStack } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 
@@ -78,6 +81,21 @@ async function storeInChest(context: SkillContext, entries: readonly { item: str
 }
 
 /**
+ * What the refusal of a drop says about storing: the home's distance from the bot and whether a chest in its box (or a carried
+ * container) can take items. The chests are read at the home's door, not near the bot (`storeInChest` reads near the bot). Null
+ * with no home, no name to read chests under, the home in another dimension, or a read of the chests that failed.
+ */
+async function storeHintAtHome(context: SkillContext, before: BotSnapshot): Promise<StoreHint | null> {
+  const home = context.home?.() ?? null;
+  if (home === null || context.self === undefined || !sameDimension(before.dimension, home.dimension)) return null;
+  // A read that fails says nothing of the chests: today's text, as the step runner's (no read yet is no hint there too).
+  const chests = await context.runtime.knownContainers(context.self, home.door, HOME_CHEST_REACH, home.dimension).catch(() => null);
+  if (chests === null) return null;
+  const { room } = homeChestRoom(home, chests);
+  return storeHintFor(before, { distance: Math.hypot(before.position.x - home.door.x, before.position.z - home.door.z), room });
+}
+
+/**
  * Buries the items in a pit; only a place with no pit within reach (water all around, bedrock) puts them on the ground,
  * and the action itself walks off from them. The step says what was really dropped, never what was asked (live 2026-10-10 run 7: 26
  * identical drops each "done" while the action dropped 0), and whether the inventory has room again.
@@ -98,7 +116,7 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
     return false;
   });
   // What may go instead is said with the refusal, or the same drop came back (run 11: up to 7 times in a row).
-  if (entries.length === 0) return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${needed.size === 0 ? "" : `; ${junkHint(before, needed)}`}` };
+  if (entries.length === 0) return { status: "failed", detail: `nothing dropped; ${kept.join("; ")}${needed.size === 0 ? "" : `; ${junkHint(before, needed, await storeHintAtHome(context, before))}`}` };
   const stored = await storeInChest(context, entries, before, why);
   if (stored !== null) return stored;
   const items = entries.map((entry) => ({ item_name: entry.item, ...(entry.count !== undefined && { count: entry.count }) }));
