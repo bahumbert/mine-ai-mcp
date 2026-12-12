@@ -67,7 +67,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   const ranged = rangedNeedFires(snapshot, rangedPreference) ? await rangedSources(source.runtime, snapshot) : null;
   const bed = await bedFor(source, snapshot);
   const chest = await chestFor(source, snapshot);
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites, chest }, weight), houseFacts };
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites, chest, homeLight: memory.homeLight() }, weight), houseFacts };
 }
 
 /** The chest need's fact, read only while the need can fire: an own home with no chest in its box, no container carried, and a chest item from the status. Null (no need) when the craft lookup fails. */

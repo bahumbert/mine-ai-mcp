@@ -16,6 +16,10 @@ import { StayWatch } from "./stay.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { carriesFamily } from "../inventory-room.ts";
+import type { HomeLightFacts } from "../caring-finders.ts";
+import { carried as carriedCount } from "../gathering/stacks.ts";
+import { HOME_LIGHT_RANGE, lightSpacing, type LightZone } from "../skills/light-plan.ts";
+import { readZone } from "../skills/light-zone.ts";
 
 /** Known places shown to the models; the oldest is forgotten first. */
 const KNOWN_PLACES = 8;
@@ -33,12 +37,52 @@ const DELETE_BATCH = 500;
 const HOME_READ_MS = 30_000;
 /** How far from the home's door its chests are read (the chests inside its box are the ones counted). */
 export const HOME_CHEST_REACH = 16;
+/** How often the home's room is read for light (spec 2026-12-11-l6-light-at-home D6; an estimate: a torch is placed or broken rarely, a read is one box). */
+export const HOME_LIGHT_READ_MS = 60_000;
+/** How often the ground around the home is read for light, only while its room is lit (an estimate: a read is a few dozen box slices). */
+export const HOME_AREA_READ_MS = 300_000;
 
 /** A position reading and the per-farm intervals since its last tend; never persisted across a restart. */
 interface FarmReading { readonly position: Position; readonly dimension: string; readonly at: number }
 interface FarmNearTime { readonly started: number; reading: FarmReading | null; near: number; unknown: number }
+/** What the light read of the home found: the uncovered points of its room and of its area (null: not read yet), when each was read, and what the craft clause was worked out for. */
+interface LightRead {
+  interior: number | null;
+  area: number | null;
+  interiorAt: number;
+  areaAt: number;
+  failing: boolean;
+  /** The light block carried at the last goal call. */
+  carried: number;
+  craft: { readonly need: number; readonly text: string } | null;
+}
 /** What the home's place shows from the last goal call: its bed respawn point, and its chests as last read (null: not read yet). */
-interface HomeRead { home: HomeRecord; respawn: BotSnapshot["respawn"]; chests: readonly KnownContainer[] | null; readAt: number; failing: boolean; bot: Pick<BotSnapshot, "position" | "dimension">; carried: boolean }
+interface HomeRead { home: HomeRecord; respawn: BotSnapshot["respawn"]; chests: readonly KnownContainer[] | null; readAt: number; failing: boolean; bot: Pick<BotSnapshot, "position" | "dimension">; carried: boolean; light: LightRead }
+
+const unreadLight = (): LightRead => ({ interior: null, area: null, interiorAt: Number.NEGATIVE_INFINITY, areaAt: Number.NEGATIVE_INFINITY, failing: false, carried: 0, craft: null });
+
+/**
+ * `runtime` whose box reads count the cells they did not get: a cell the game names `unloaded`
+ * (`src/actions/view-blocks/view-blocks.ts:46`) and the cells of a box the runtime read nothing of (a chunk not loaded).
+ */
+function countingUnreadCells(runtime: BotRuntime): { readonly runtime: BotRuntime; readonly unread: () => number } {
+  let unread = 0;
+  const blocksIn: BotRuntime["blocksIn"] = async (min, max) => {
+    const read = await runtime.blocksIn(min, max);
+    const volume = (max.x - min.x + 1) * (max.y - min.y + 1) * (max.z - min.z + 1);
+    unread += Math.max(0, volume - [...read.blocks.values()].filter((name) => name !== "unloaded").length);
+    return read;
+  };
+  // Every other member is the runtime's own, called on the runtime: a stand-in `this` would take the state a call writes (a reconnect's client and `lost`).
+  const watching = new Proxy(runtime, {
+    get(target, key) {
+      if (key === "blocksIn") return blocksIn;
+      const member: unknown = Reflect.get(target, key, target);
+      return typeof member === "function" ? member.bind(target) : member;
+    },
+  });
+  return { runtime: watching, unread: () => unread };
+}
 
 /** Growth reach is horizontal from the middle of the farm's chunk, including negative coordinates (T1 facts). */
 function isNearFarm(farm: KnownFarm, reading: FarmReading): boolean {
@@ -76,6 +120,8 @@ export class AgentMemory {
   home: HomeRecord | null = null;
   /** The home's bed and chests as the last goal call saw them (see {@link refreshHome}). */
   private homeRead: HomeRead | null = null;
+  /** The light each block name gives, asked of the runtime once (game data). */
+  private readonly emitLights = new Map<string, number>();
   /** Its farms, oldest first, each as it was at its last tend. */
   readonly farms: KnownFarm[] = [];
   /** The hole it last dug in this run (see {@link rememberShelter}); none before the first dig-in. */
@@ -149,10 +195,16 @@ export class AgentMemory {
   async refreshHome(runtime: BotRuntime, snapshot: BotSnapshot, now: number): Promise<void> {
     const home = this.home;
     if (home === null) return;
-    if (this.homeRead?.home !== home) this.homeRead = { home, respawn: undefined, chests: null, readAt: Number.NEGATIVE_INFINITY, failing: false, bot: snapshot, carried: false };
+    if (this.homeRead?.home !== home) this.homeRead = { home, respawn: undefined, chests: null, readAt: Number.NEGATIVE_INFINITY, failing: false, bot: snapshot, carried: false, light: unreadLight() };
     const read = this.homeRead;
     read.respawn = snapshot.respawn;
     read.bot = { position: snapshot.position, dimension: snapshot.dimension };
+    await this.readHomeChests(runtime, read, snapshot, now);
+    await this.readHomeLight(runtime, read, snapshot, now);
+  }
+
+  private async readHomeChests(runtime: BotRuntime, read: HomeRead, snapshot: BotSnapshot, now: number): Promise<void> {
+    const { home } = read;
     const carried = carriesFamily(snapshot.inventory, "container");
     if (!sameDimension(snapshot.dimension, home.dimension) || (now - read.readAt < HOME_READ_MS && carried === read.carried)) return;
     read.readAt = now;
@@ -164,6 +216,92 @@ export class AgentMemory {
       if (!read.failing) this.options.log(`could not read the chests of your home: ${String(error)}`);
       read.failing = true;
     }
+  }
+
+  /** What `light_zone` is about, read for the caring hint: spec D6 (the room each {@link HOME_LIGHT_READ_MS}, the area each {@link HOME_AREA_READ_MS} once the room is lit, within {@link HOME_LIGHT_RANGE} of the door, in the home's dimension). */
+  private async readHomeLight(runtime: BotRuntime, read: HomeRead, snapshot: BotSnapshot, now: number): Promise<void> {
+    const { home, light } = read;
+    const block = this.options.persona.settings.light.block;
+    light.carried = carriedCount(snapshot.inventory, block);
+    const away = Math.round(Math.hypot(snapshot.position.x - home.door.x, snapshot.position.z - home.door.z));
+    if (!sameDimension(snapshot.dimension, home.dimension) || away > HOME_LIGHT_RANGE) return;
+    let readNow = false;
+    if (now - light.interiorAt >= HOME_LIGHT_READ_MS) {
+      light.interiorAt = now;
+      readNow = true;
+      await this.readLightZone(runtime, home, light, "interior");
+    }
+    if (light.interior === 0 && now - light.areaAt >= HOME_AREA_READ_MS) {
+      light.areaAt = now;
+      readNow = true;
+      await this.readLightZone(runtime, home, light, "area");
+    }
+    const need = light.interior === 0 ? (light.area ?? 0) : (light.interior ?? 0);
+    if (light.carried > 0 || need === 0) light.craft = null;
+    else if (readNow || light.craft?.need !== need) light.craft = { need, text: await this.craftClause(runtime, block, need) };
+  }
+
+  /** One zone's uncovered points, from the same plan `light_zone` makes; a failed read, or one with cells not loaded, keeps the last result and is logged once per streak. */
+  private async readLightZone(runtime: BotRuntime, home: HomeRecord, light: LightRead, zone: LightZone): Promise<void> {
+    const name = this.options.persona.settings.light.block;
+    const counting = countingUnreadCells(runtime);
+    try {
+      const emitLight = await this.emitLightOf(runtime, name);
+      const spacing = lightSpacing(emitLight);
+      if (spacing < 1) throw new Error(`${name} gives light ${emitLight}: too little to light a zone`);
+      const plan = await readZone(counting.runtime, home, zone, this.options.persona.username, { name, emitLight }, spacing);
+      if (counting.unread() > 0) throw new Error(`${counting.unread()} cells of the ${zone} are not loaded`);
+      if (zone === "interior") light.interior = plan.uncovered.length;
+      else light.area = plan.uncovered.length;
+      light.failing = false;
+    } catch (error) {
+      if (!light.failing) this.options.log(`could not read the light of your home: ${String(error)}`);
+      light.failing = true;
+    }
+  }
+
+  /** The light a block gives (the game's data), asked of the runtime once per block name. */
+  private async emitLightOf(runtime: BotRuntime, name: string): Promise<number> {
+    const known = this.emitLights.get(name);
+    if (known !== undefined) return known;
+    const emitLight = (await runtime.blockKinds([name]))[name]?.emitLight ?? 0;
+    this.emitLights.set(name, emitLight);
+    return emitLight;
+  }
+
+  /** Spec D5's craft clause for `need` of the light block: what a craft makes from what is carried, what it lacks, or that the bot carries none. */
+  private async craftClause(runtime: BotRuntime, item: string, need: number): Promise<string> {
+    try {
+      const craft = await runtime.craftingNeeds([{ item, count: need }]);
+      if (craft.status === "ready") return `get_items ${item} makes ${need} from what you carry`;
+      if (craft.status === "missing_materials" && craft.missing.length > 0) return `${need} ${item} take ${craft.missing.map((entry) => `${entry.count} ${entry.item}`).join(", ")}`;
+    } catch (error) {
+      this.options.log(`could not work out what a ${item} takes: ${String(error)}`);
+    }
+    return `you carry no ${item}`;
+  }
+
+  /** The home's light as the last reads left it, with the light block carried at the last goal call; null with no home or before the room was read. */
+  homeLight(): HomeLightFacts | null {
+    const read = this.homeRead;
+    if (this.home === null || read?.home !== this.home || read.light.interior === null) return null;
+    const { light } = read;
+    const lightBlock = this.options.persona.settings.light.block;
+    return {
+      interiorUncovered: light.interior ?? 0,
+      areaUncovered: light.area,
+      block: light.carried > 0 ? { name: lightBlock, count: light.carried } : null,
+      lightBlock,
+      craft: light.carried > 0 ? "" : light.craft?.text ?? `you carry no ${lightBlock}`,
+    };
+  }
+
+  /** Light was placed (the skill context's `homeLightStale`): the next goal call reads the room and the area again. */
+  markHomeLightStale(): void {
+    const light = this.homeRead?.light;
+    if (light === undefined) return;
+    light.interiorAt = Number.NEGATIVE_INFINITY;
+    light.areaAt = Number.NEGATIVE_INFINITY;
   }
 
   /**

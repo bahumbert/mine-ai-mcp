@@ -196,6 +196,7 @@ export class StepRunner {
       self: persona.username,
       style: persona.style,
       lightBlock: persona.settings.light.block,
+      homeLightStale: () => memory.markHomeLightStale(),
       signLines: async (input, signal) => {
         try { return await options.mind.signLines({ ...input, persona }, signal); }
         catch { return []; }

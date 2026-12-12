@@ -1,7 +1,7 @@
 // Tests raw caring needs before persona weighting.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts, type ChestFacts } from "./caring-finders.ts";
+import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts, type ChestFacts, type HomeLightFacts } from "./caring-finders.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import type { SightingPlace } from "#src/world/sighting-words.js";
@@ -381,5 +381,36 @@ test("the chest need fires only with an own home, no chest at home and no contai
   assert.equal(need(homed({ chest: null }), "chest").length, 0, "no fact: the home read or the item is missing");
   const barrel = { ...homed().snapshot, inventory: [{ name: "barrel", count: 1, families: ["container"] }] };
   assert.equal(need(homed({ snapshot: barrel }), "chest").length, 0, "a carried barrel (family container) silences it");
+});
+
+const INSIDE = `your home has no light inside: monsters can spawn in it in the dark; {"skill":"light_zone","zone":"interior"} places your torch (you carry 12)`;
+const AREA = (n: number) => `${n} spots of your home's area have no light near them: monsters can spawn there in the dark; {"skill":"light_zone","zone":"area"} places your torch (you carry 12)`;
+const lightFacts = (extra: Partial<HomeLightFacts> = {}): HomeLightFacts => ({ interiorUncovered: 0, areaUncovered: null, block: { name: "torch", count: 12 }, lightBlock: "torch", craft: "get_items torch makes 4 from what you carry", ...extra });
+const lit = (homeLight: HomeLightFacts | null | undefined) => need({ ...facts(), ownHome: true, homeLight }, "home_light");
+
+test("the home light need: the interior line first at 0.55, else the area line naming its count at 0.45, never a spacing", () => {
+  assert.deepEqual(lit(lightFacts({ interiorUncovered: 1 })), [{ kind: "home_light", urgency: 0.55, basic: false, text: INSIDE }]);
+  assert.deepEqual(lit(lightFacts({ areaUncovered: 4 })), [{ kind: "home_light", urgency: 0.45, basic: false, text: AREA(4) }]);
+  assert.deepEqual(lit(lightFacts({ areaUncovered: 1 })).map((entry) => entry.text), [AREA(1)], "one uncovered point is a need");
+  assert.deepEqual(lit(lightFacts({ interiorUncovered: 2, areaUncovered: 4 })).map((entry) => entry.text), [INSIDE], "at most one line: the inside first");
+  for (const entry of [...lit(lightFacts({ interiorUncovered: 3 })), ...lit(lightFacts({ areaUncovered: 9 }))]) assert.doesNotMatch(entry.text, /every \d|spacing|apart/u, "the model is never told a spacing");
+});
+
+test("the home light need fires nothing with no read, a lit interior and an area that is lit or not read", () => {
+  assert.deepEqual(lit(undefined), [], "no facts");
+  assert.deepEqual(lit(null), [], "no home or no read");
+  assert.deepEqual(lit(lightFacts()), [], "interior 0, area not read");
+  assert.deepEqual(lit(lightFacts({ areaUncovered: 0 })), [], "interior 0, area 0");
+});
+
+test("a light block not carried: the line offers the craft clause the reader worked out in place of the step", () => {
+  const craft = "get_items torch makes 3 from what you carry";
+  assert.equal(lit(lightFacts({ interiorUncovered: 3, block: null, craft }))[0]?.text, `your home has no light inside: monsters can spawn in it in the dark; ${craft}`);
+  assert.equal(lit(lightFacts({ areaUncovered: 5, block: null, craft: "you carry no torch" }))[0]?.text, "5 spots of your home's area have no light near them: monsters can spawn there in the dark; you carry no torch");
+});
+
+test("the home light need comes last in the finders' order, after the chest", () => {
+  const both = { ...homed(), homeLight: lightFacts({ interiorUncovered: 1 }) };
+  assert.deepEqual(findCaringNeeds(both).map((entry) => entry.kind).filter((kind) => kind === "chest" || kind === "home_light"), ["chest", "home_light"]);
 });
 

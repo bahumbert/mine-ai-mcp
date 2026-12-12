@@ -1,7 +1,7 @@
 // Tests persona-weighted caring needs and their presentation.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ANSWERED_BY, basicsMissing, bedSources, caringAnswer, caringHints, caringNeeds, caringWeight, rangedSources, type CaringFacts, type ChestFacts, type WeightedNeed } from "./caring.ts";
+import { ANSWERED_BY, basicsMissing, bedSources, caringAnswer, caringHints, caringNeeds, caringWeight, rangedSources, type CaringFacts, type ChestFacts, type HomeLightFacts, type WeightedNeed } from "./caring.ts";
 import type { HomeRecord } from "./mind.ts";
 import type { BotSnapshot, CraftingNeeds, KnownContainer } from "./runtime-client.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
@@ -397,6 +397,21 @@ test("the chest need ties after the day weapon and hungry food at 0.7, and after
   assert.deepEqual(caringNeeds(homedWith(tied), 1).filter((n) => n.kind === "chest").map((n) => n.weighted), [0.7]);
   const night = { ...equipped(), clock: { phase: "night" as const, minutesUntilChange: 8 }, gearCraftable: [{ slot: "torso" as const, item: "iron_chestplate", table: false }] };
   assert.deepEqual(kinds(caringNeeds(homedWith(night), 1), ["gear_craftable", "bed", "chest"]), ["gear_craftable", "bed", "chest"]);
+});
+
+const lightOf = (extra: Partial<HomeLightFacts>): HomeLightFacts => ({ interiorUncovered: 0, areaUncovered: null, block: { name: "torch", count: 12 }, lightBlock: "torch", craft: "you carry no torch", ...extra });
+const withBedAndChest = (snapshot: BotSnapshot) => ({ ...snapshot, inventory: [...snapshot.inventory, { name: "white_bed", count: 1, families: ["bed"] }, { name: "chest", count: 1, families: ["container"] }] });
+
+test("the light lines show at the neutral weight and hide at 0.5 (the area line 0.45 * 0.5 is under the show threshold), and take the third place", () => {
+  const area = lightOf({ areaUncovered: 4 });
+  const base = withBedAndChest(equipped());
+  assert.deepEqual(caringNeeds(homedWith(base, { chest: null, homeLight: area }), 1).filter((n) => n.kind === "home_light").map((n) => [n.shown, n.weighted]), [[true, 0.45]]);
+  assert.deepEqual(caringNeeds(homedWith(base, { chest: null, homeLight: area }), 0.5).filter((n) => n.kind === "home_light").map((n) => n.shown), [false], "0.225 < 0.4");
+  assert.deepEqual(caringNeeds(homedWith(base, { chest: null, homeLight: lightOf({ interiorUncovered: 2 }) }), 0.5).filter((n) => n.kind === "home_light").map((n) => n.shown), [false], "0.275 < 0.4");
+  // The bed (0.75) and the chest (0.7) take the two shown places; the inside light (0.55) is the third, hidden.
+  const crowded = caringNeeds(homedWith(equipped(), { homeLight: lightOf({ interiorUncovered: 2 }) }), 1);
+  assert.deepEqual(crowded.map((n) => [n.kind, n.shown]), [["bed", true], ["chest", true], ["home_light", false]]);
+  assert.equal(caringHints(caringNeeds(homedWith(base, { chest: null, homeLight: area }), 1)).length, 1, "a hint for the line");
 });
 
 test("a gained container answers the chest need only while that need is in the needs", () => {

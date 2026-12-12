@@ -325,8 +325,23 @@ function lightRunner(inventory: { name: string; count: number }[]) {
   const door = { x: 0, y: 64, z: 0 };
   memory.setHome({ name: "your home", door, facing: "north", dimension: "overworld", min: { x: -4, y: 62, z: -2 }, max: { x: 4, y: 69, z: 6 }, house: { size: "small", style: "medieval", door, facing: "north", materials: {} } });
   const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
-  return { runtime, runner, events };
+  return { runtime, runner, events, memory };
 }
+
+test("a light_zone step that placed a torch makes the home's light read again at the next goal call, not a minute later", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, runner, memory } = lightRunner([{ name: "torch", count: 5 }]);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  assert.equal(memory.homeLight()?.interiorUncovered, 1, "the room is dark before the step");
+  const work = newWork({ text: "light the home", requester: null, purpose: "caring" });
+  const chosen = decision({ skill: "light_zone", zone: "interior" });
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  assert.equal(run.result.status, "done");
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow() + 1);
+  assert.equal(memory.homeLight()?.interiorUncovered, 0, "the torch placed 1 ms ago is read at once");
+});
 
 for (const outcome of ["done", "stopped"] as const) {
   test(`a light_zone step that placed torches journals what it found (${outcome}), with the persona's light block as the default`, async () => {

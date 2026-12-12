@@ -9,7 +9,7 @@ import type { OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot, ItemCount } from "./runtime-client.ts";
 import { cookableFoods } from "./status-snapshot.ts";
 
-export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "bed" | "chest";
+export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "bed" | "chest" | "home_light";
 export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean; readonly item?: string }
 export interface RangedSources { readonly bow: { readonly item: string; readonly ingredients: readonly string[] } | null; readonly arrow: { readonly item: string; readonly ingredients: readonly string[]; readonly droppedBy: readonly string[] } | null; readonly arrows: number }
 /** One mob-sourced ingredient of a bed's recipe: its count, the first source (`from`) and the first source the bot can hunt now (`hunt`, or null). */
@@ -40,6 +40,19 @@ const HUNGRY = 14;
 export type CraftOffer = { readonly status: "ready" } | { readonly status: "missing_materials"; readonly missing: readonly ItemCount[] } | { readonly status: "other" };
 /** The chest need's fact: the item a chest is made of, the chests inside the home box, and the craft answer. */
 export interface ChestFacts { readonly item: string; readonly homeChests: number; readonly craft: CraftOffer }
+/**
+ * The light of the home as its last read left it (`AgentMemory.homeLight`): the points of the room and, once the room is
+ * covered, of the home's area that no light reaches and that have a place for a light block (`areaUncovered` null: not
+ * read yet), the light block (`light.block`) carried (null: none) and, for the zone that needs it, the craft clause the
+ * reader worked out (spec D5, without its leading `; `).
+ */
+export interface HomeLightFacts {
+  readonly interiorUncovered: number;
+  readonly areaUncovered: number | null;
+  readonly block: { readonly name: string; readonly count: number } | null;
+  readonly lightBlock: string;
+  readonly craft: string;
+}
 export interface CaringFacts {
   readonly snapshot: BotSnapshot;
   readonly ownHome: boolean;
@@ -57,12 +70,14 @@ export interface CaringFacts {
   readonly homeSites?: readonly HomeSite[];
   /** The chest need's fact (null or absent: no need). */
   readonly chest?: ChestFacts | null;
+  /** The home's light read (null or absent: no home or no read yet, no need). */
+  readonly homeLight?: HomeLightFacts | null;
 }
 export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
 /** A need is shown when its weighted urgency reaches this (`caring.ts`); the neutral weight is 1. */
 export const CARING_SHOW_AT = 0.4;
-const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, chest: 0.7 /* estimate: a home without storage, under the bed */, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
+const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, chest: 0.7 /* estimate: a home without storage, under the bed */, homeLightInside: 0.55 /* estimate: below the bed and the chest, above the area */, homeLightArea: 0.45 /* estimate: just over the show threshold at the neutral weight */, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
 
 /** The weapon's night terms: night, 3 minutes or less to night, or a hostile in sight (estimates). */
 function nightDanger(snapshot: BotSnapshot): boolean {
@@ -215,6 +230,22 @@ const chest: CaringFinder = ({ ownHome, chest: fact, snapshot }) => {
   return [{ kind: "chest", urgency: URGENCY.chest, basic: false, text: `you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items; ${chestCraftWords(fact.item, fact.craft)}` }];
 };
 
+/** What the light line offers: the step with the carried light block, or the craft clause when none is carried. The model is never told a spacing. */
+function lightOffer(zone: "interior" | "area", { block, craft }: HomeLightFacts): string {
+  return block === null ? craft : `{"skill":"light_zone","zone":"${zone}"} places your ${block.name} (you carry ${block.count})`;
+}
+
+/** A home with points of its room (else of its area) that no light reaches: one line offering the light step; points with no place for a light block fire nothing. */
+const homeLight: CaringFinder = ({ homeLight: light }) => {
+  if (!light) return [];
+  if (light.interiorUncovered > 0) {
+    return [{ kind: "home_light", urgency: URGENCY.homeLightInside, basic: false, text: `your home has no light inside: monsters can spawn in it in the dark; ${lightOffer("interior", light)}` }];
+  }
+  const area = light.areaUncovered ?? 0;
+  if (area <= 0) return [];
+  return [{ kind: "home_light", urgency: URGENCY.homeLightArea, basic: false, text: `${area} spots of your home's area have no light near them: monsters can spawn there in the dark; ${lightOffer("area", light)}` }];
+};
+
 /** Suggest the runtime's next tool tier: after a home, or before it when the carried items make it with no table. */
 const toolUpgrade: CaringFinder = ({ snapshot, ownHome }) => {
   const upgrade = snapshot.toolUpgrade;
@@ -233,7 +264,7 @@ const toolUpgrade: CaringFinder = ({ snapshot, ownHome }) => {
 };
 
 /** Finders in tie-break order. */
-export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, home, bed, chest];
+export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, home, bed, chest, homeLight];
 
 /** Find all needs in tie-break order. */
 export function findCaringNeeds(facts: CaringFacts): CaringNeed[] {
