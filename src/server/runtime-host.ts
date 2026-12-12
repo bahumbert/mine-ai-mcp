@@ -25,6 +25,7 @@ import { createMinecraftMcpServer } from "./mcp.js";
 import { joinAsNeoForgeClient, readNeoForgeComponents } from "./neoforge-client.js";
 import { watchServerTags } from "../world/server-tags.js";
 import { watchAirHistory } from "../world/air-supply.js";
+import { watchPlacedLights } from "../world/placed-lights.js";
 import { watchSyncSections } from "../diagnostics/sync-sections.js";
 
 const DEBUG_CONNECTION_TIMEOUT_MS = 24 * 60 * 60 * 1_000;
@@ -125,6 +126,7 @@ export function attachBotWatchers(bot: Bot): void {
   watchSyncSections(bot);
   watchServerTags(bot);
   watchAirHistory(bot);
+  watchPlacedLights(bot);
   watchHeightHints(bot);
 }
 

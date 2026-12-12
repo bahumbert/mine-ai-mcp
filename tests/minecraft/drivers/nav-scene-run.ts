@@ -6,18 +6,19 @@
  */
 import type { ClientCompletion } from "mine-labs/client";
 import { Vec3 } from "vec3";
-import { lightAt } from "../../../src/world/light.ts";
+import { chunkLightAt, lightAt } from "../../../src/world/light.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
 import type { ScenarioContext } from "../scenario.ts";
-import { callInput, countDarkCells, navSceneParams, wayTouched, type NavLeg, type NavScene, type Point } from "./nav-scene.ts";
+import { callInput, countDarkCells, isDarkLight, navSceneParams, wayTouched, type NavLeg, type NavScene, type Point } from "./nav-scene.ts";
+import { createSearchLog, type SearchStart } from "./nav-scene-searches.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
 type LightRule = NavScene["light"][number];
 
 const vec = ([x, y, z]: readonly number[]) => new Vec3(x!, y!, z!);
 
-function lightProblem(context: ScenarioContext, rule: LightRule): string | null {
-  const light = lightAt(context.bot, vec(rule.at));
+function lightProblem(context: ScenarioContext, rule: LightRule, read: typeof lightAt = lightAt): string | null {
+  const light = read(context.bot, vec(rule.at));
   const show = `${rule.at.join(",")} reads sky ${light.sky} block ${light.block}`;
   if (rule.sky !== undefined && light.sky !== rule.sky) return `${show}, wanted sky ${rule.sky}`;
   if (rule.block !== undefined && light.block !== rule.block) return `${show}, wanted block ${rule.block}`;
@@ -72,9 +73,22 @@ async function buildLegBlocks(context: ScenarioContext, scene: NavScene, leg: Na
   ];
   const problems = await settled(context, scene.settleTicks, read);
   if (problems.length > 0 || leg.staleLight.length === 0) return problems;
-  // The premise of a placed light: the client was sent no light for it, so the chunk's value still reads.
+  // The premise of a placed light: the client was sent no light for it, so the chunk's own value still reads (`lightAt` adds the placed torches, Task 2b).
   if (await waitServerTicks(context.bot, scene.settleTicks, { signal: context.signal }) === "stalled") return [CLOCK_STOPPED];
-  return leg.staleLight.flatMap((rule) => lightProblem(context, rule) ?? []);
+  return leg.staleLight.flatMap((rule) => lightProblem(context, rule, chunkLightAt) ?? []);
+}
+
+/** What the client's light says as a search starts: at the bot's feet, and along the scene's dark line (how many cells are dark, how many read no data). */
+function searchStart(context: ScenarioContext, scene: NavScene): SearchStart {
+  const { x, y, z } = context.bot.entity.position;
+  const feet: Point = [Math.floor(x), Math.floor(y + 0.01), Math.floor(z)];
+  const run = scene.darkRun;
+  const line = run ? Array.from({ length: run.to[0] - run.from[0] + 1 }, (_, i) => lightAt(context.bot, vec([run.from[0] + i, run.from[1], run.from[2]]))) : null;
+  return {
+    feet, light: lightAt(context.bot, vec(feet)),
+    darkCells: line && line.filter((light) => isDarkLight(light, run!.rule)).length,
+    unknownCells: line && line.filter((light) => light.sky === null || light.block === null).length,
+  };
 }
 
 interface LegOutcome { readonly ok: boolean; readonly detail: Record<string, unknown> }
@@ -103,11 +117,13 @@ export async function runLeg(context: ScenarioContext, scene: NavScene, leg: Nav
   const built = await buildLegBlocks(context, scene, leg);
   if (built.length > 0) return { ok: false, detail: { leg: leg.name, precondition: built } };
   const sampler = walkSampler(context);
+  const searches = createSearchLog(() => searchStart(context, scene));
+  const unsubscribe = context.onNavigationEvent?.((event) => searches.observe(event));
   let output: Awaited<ReturnType<ScenarioContext["call"]>>;
-  try { output = await context.call(leg.call.action, callInput(leg)); } finally { sampler.stop(); }
+  try { output = await context.call(leg.call.action, callInput(leg)); } finally { sampler.stop(); unsubscribe?.(); }
   const wrong = legVerdict(context, scene, leg, output.result.status, sampler.samples);
   const touched = wayTouched(sampler.samples, scene.ways);
-  return { ok: wrong.length === 0, detail: { leg: leg.name, status: output.result.status, wrong, touched, sent: callInput(leg),
+  return { ok: wrong.length === 0, detail: { leg: leg.name, status: output.result.status, wrong, touched, searches: searches.records(), sent: callInput(leg),
     end: context.bot.entity.position.toArray().map((v) => Number(v.toFixed(2))), summary: wrong.length > 0 ? output.summary : undefined } };
 }
 

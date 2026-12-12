@@ -13,15 +13,16 @@
  * - A layer the client holds no data for reads null (`world/light.ts`) and adds nothing; a torch-lit cell costs the normal price at every hour.
  *
  * Cost per cell is a typed-array lookup (owner 2026-12-12, "make the light read cheap"): each 16 x 16 x 16 section is resolved once per search
- * (its two light arrays, or "no light data", or "the fake's: ask `lightAt`") and keeps one answer per cell for the whole search; the last section
+ * (its two light arrays, or "no light data", or "the fake's: ask `chunkLightAt`") and keeps one answer per cell for the whole search; the last section
  * used is kept, so a walk through one section looks nothing up. Nothing is built per cell. A column that holds no light sections in either layer (the
- * shared fake's, or a real one whose light has not arrived yet, which `lightAt` reads as 0 and 0) is read through `lightAt`. The price only adds to a
+ * shared fake's, or a real one whose light has not arrived yet, which `lightAt` reads as 0 and 0) is read through `chunkLightAt`. The price only adds to a
  * step, so no cell becomes cheaper than today.
  */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import { dayPhase } from "../../world/daylight.js";
-import { lightAt } from "../../world/light.js";
+import { chunkLightAt } from "../../world/light.js";
+import { placedLightAt, placedLightsNear, placedLightsOf, type PlacedLight } from "../../world/placed-lights.js";
 import { HORIZONTAL_TICKS_PER_BLOCK } from "../goals/index.js";
 import type { DarkStepPrice, DarkStepPriceProvider } from "../step-field.js";
 
@@ -50,13 +51,15 @@ interface SectionLight {
   readonly chunkZ: number;
   /** The section's index from the world's floor (the light arrays hold one more below it). */
   readonly level: number;
-  /** The fake's column holds no light sections: each cell is asked of `lightAt`. */
+  /** The fake's column holds no light sections: each cell is asked of `chunkLightAt`. */
   readonly fallback: boolean;
   readonly skyMode: LayerMode;
   readonly sky: LightSection | null;
   readonly blockMode: LayerMode;
   readonly block: LightSection | null;
   readonly answers: Int8Array;
+  /** The placed lights (`placed-lights.ts`) that reach a cell of this section, from the list the search began with; empty for most sections. */
+  readonly placed: readonly PlacedLight[];
 }
 
 const SECTION_CELLS = 4096;
@@ -73,9 +76,9 @@ function layerSections(column: LightColumn, layer: "sky" | "block"): readonly un
 }
 
 /** The section at `level` (blocks' index from the world's floor) of the column, as the light arrays index it: one above. */
-function readSection(column: LightColumn | null | undefined, chunkX: number, chunkZ: number, level: number): SectionLight {
+function readSection(column: LightColumn | null | undefined, chunkX: number, chunkZ: number, level: number, placed: readonly PlacedLight[]): SectionLight {
   const answers = new Int8Array(SECTION_CELLS);
-  const where = { chunkX, chunkZ, level, answers };
+  const where = { chunkX, chunkZ, level, answers, placed };
   if (!column) return { ...where, fallback: false, skyMode: NO_DATA, sky: null, blockMode: NO_DATA, block: null };
   const sky = layerSections(column, "sky");
   const block = layerSections(column, "block");
@@ -101,6 +104,7 @@ class SectionLightReader {
     private readonly bot: Bot,
     private readonly night: boolean,
     private readonly minY: number,
+    private readonly placed: readonly PlacedLight[],
   ) {}
 
   /** What a step into the cell costs beyond the ordinary: `DARK_STEP_TICKS` in the dark, else 0. */
@@ -126,17 +130,27 @@ class SectionLightReader {
     const key = ((chunkX + 2_097_152) * 4_194_304 + (chunkZ + 2_097_152)) * 64 + level + 32;
     section = this.#sections.get(key);
     if (section === undefined) {
-      section = readSection(this.bot.world.getColumn(chunkX, chunkZ) as unknown as LightColumn | null | undefined, chunkX, chunkZ, level);
+      const [x0, y0, z0] = [chunkX * 16, this.minY + level * 16, chunkZ * 16] as const;
+      const placed = placedLightsNear(this.placed, [x0, y0, z0], [x0 + 15, y0 + 15, z0 + 15]);
+      section = readSection(this.bot.world.getColumn(chunkX, chunkZ) as unknown as LightColumn | null | undefined, chunkX, chunkZ, level, placed);
       this.#sections.set(key, section);
     }
     this.#recent[slot] = section;
     return section;
   }
 
-  /** Whether the section's light for the cell makes it dark, reading the least that settles it. */
+  /**
+   * Whether the cell is dark: the chunk says so and no light placed since reaches it (`placed-lights.ts`). The list is the one the search began with, cut once
+   * per section to the lights that reach it, and an empty one costs this a single check, only for a cell the chunk calls dark.
+   */
   #isDark(section: SectionLight, index: number, x: number, y: number, z: number): boolean {
+    return this.#chunkIsDark(section, index, x, y, z) && (section.placed.length === 0 || placedLightAt(section.placed, x, y, z) === 0);
+  }
+
+  /** Whether the section's light for the cell makes it dark, reading the least that settles it. */
+  #chunkIsDark(section: SectionLight, index: number, x: number, y: number, z: number): boolean {
     if (section.fallback) {
-      const light = lightAt(this.bot, new Vec3(x, y, z));
+      const light = chunkLightAt(this.bot, new Vec3(x, y, z)); // the chunk's own light: the placed list is the search's snapshot, applied by `#isDark`
       return this.night ? light.block === 0 : light.sky === 0 && light.block === 0;
     }
     if (!this.night) {
@@ -154,7 +168,7 @@ export function createDarkStepPrice(bot: Bot): DarkStepPriceProvider {
     const game = bot.game as typeof bot.game & { minY: number };
     if (game.dimension !== "overworld") return null;
     const night = dayPhase(bot.time.timeOfDay ?? 0) === "night";
-    const { costAt } = new SectionLightReader(bot, night, game.minY);
+    const { costAt } = new SectionLightReader(bot, night, game.minY, placedLightsOf(bot));
     return {
       costAt,
       fingerprint: night ? "dark:night" : "dark:day",

@@ -27,7 +27,7 @@ import type { MovementPolicy, PolicyDecision, ScaffoldSelection } from "../movem
 import { EMPTY_OVERLAY_IDENTITY, OverlayInterner, PlanningOverlay } from "../search/planning-overlay.js";
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { IncrementalSearch } from "../search/search.js";
-
+import { startsDiving } from "../search/start-water.js";
 import type { DarkStepPrice, StepField } from "../step-field.js";
 import { forRun, type RunTelemetry } from "../telemetry/index.js";
 import { navigationFeet } from "../world/block-geometry.js";
@@ -628,11 +628,11 @@ export class NavigationRun {
   }
   /**
    * This search's dark price, asked once, from the cell it starts in (the hour and the dimension are read then, never per cell). Null for a request
-   * that opted out, an escape (speed first: it walks at the old prices), a dive (bounded by its air: the old prices) and a policy with no light
-   * to read. A route being walked when dusk comes keeps its plan; the next search, a continuation or a replan, reads the new hour.
+   * that opted out, an escape (speed first: it walks at the old prices), a dive (`startsDiving`, bounded by its air: the old prices) and a policy with
+   * no light to read. A route being walked when dusk comes keeps its plan; the next search, a continuation or a replan, reads the new hour.
    */
   #darkPrice(node: PlanningNode): DarkStepPrice | null {
-    if (this.request.darkCost === false || this.request.escape || this.#policy.dive) return null;
+    if (this.request.darkCost === false || this.request.escape || startsDiving(this.context.world, this.#policy, node.feet)) return null;
     return this.#policy.darkStepPrice?.(node.feet) ?? null;
   }
   /** Advance in slices so physics runs and the live goal and position can be checked between slices. */

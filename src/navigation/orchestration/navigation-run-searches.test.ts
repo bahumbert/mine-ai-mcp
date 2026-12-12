@@ -367,12 +367,36 @@ test("each search builds its dark price once, from the cell it starts in; a requ
   assert.equal(starts.length, asked, "an escape walks at the old prices");
 });
 
-test("a dive walks at the old prices: its search is never given a dark price", async () => {
+/** A sea four deep over stone at y 58, x -6..6, z -4..4, with air above it: a bot on its floor starts a search in water. */
+function seaWorld(): MemoryWorld {
+  const world = new MemoryWorld();
+  for (let x = -6; x <= 6; x++)
+    for (let z = -4; z <= 4; z++)
+      for (let y = 58; y <= 66; y++)
+        world.load({ x, y, z }, y === 58 ? { stateId: 1 } : y <= 62
+          ? { stateId: 2, traits: { empty: true, liquid: "water", liquidSource: true, safeToBreak: false } } : { stateId: 0 });
+  return world;
+}
+
+test("a walk on dry ground is priced although its policy carries a dive admission: the admission is on every walk once the air is known", async () => {
+  // The dive session adds `dive` to every request whose air supply is known, a dry walk included (`diving.ts:327`), so a policy with one is not a dive.
   const { policy, starts } = darkSpyPolicy();
-  const diving = createMovementPolicy({ allowSprinting: false, darkStepPrice: policy.darkStepPrice, dive: { origin: { x: 0, y: 63, z: 0 }, airTicks: 300 } });
-  const navigator = createNavigator({ world: flatWorld(), bot: new FakeNavigationBot(), createId: () => "dark-dive" });
-  const outcome = await settle(navigator, { goal: nearGoal({ x: 3, y: 63, z: 0 }, 0), policy: diving });
+  const withAdmission = createMovementPolicy({ allowSprinting: false, darkStepPrice: policy.darkStepPrice, dive: { origin: { x: 0, y: 63, z: 0 }, airTicks: 300 } });
+  const navigator = createNavigator({ world: flatWorld(), bot: new FakeNavigationBot(), createId: () => "dark-dry-admission" });
+  const outcome = await settle(navigator, { goal: nearGoal({ x: 3, y: 63, z: 0 }, 0), policy: withAdmission });
   assert.equal(outcome.kind, "completed");
+  assert.deepEqual(starts[0], { x: 0, y: 63, z: 0 }, "the search was given the dark price, asked from its start cell");
+});
+
+test("a dive walks at the old prices: a search that starts in water is never given a dark price", async () => {
+  const { policy, starts } = darkSpyPolicy();
+  const diving = createMovementPolicy({ allowSprinting: false, darkStepPrice: policy.darkStepPrice, dive: { origin: { x: 0, y: 59, z: 0 }, airTicks: 300 } });
+  const bot = new FakeNavigationBot();
+  bot.current = { ...observation(0, 59, 0), stance: "swimming" };
+  const searches: string[] = [];
+  const navigator = createNavigator({ world: seaWorld(), bot, createId: () => "dark-dive", telemetry: onEvent((event) => { if (event.kind === "search_started") searches.push(event.searchId); }) });
+  await settle(navigator, { goal: nearGoal({ x: 3, y: 59, z: 0 }, 0), policy: diving, searchLimits: EARLY_COMMIT });
+  assert.ok(searches.length > 0, "the dive searched");
   assert.equal(starts.length, 0, "a dive is bounded by its air: the old prices");
 });
 

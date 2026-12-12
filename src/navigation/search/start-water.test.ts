@@ -6,7 +6,7 @@ import { MemoryWorld } from "../world/memory-world.js";
 import { waterOccupancy } from "../world/water.js";
 import { packKey } from "../world/world.js";
 import { pouredColumn } from "./fixtures/poured-column.js";
-import { startWaterRegion } from "./start-water.js";
+import { startWaterRegion, startsDiving } from "./start-water.js";
 
 const POLICY = createMovementPolicy({ allowPlacing: false });
 
@@ -50,6 +50,16 @@ test("dry roots, unloaded roots and disabled swimming have no region", () => {
   assert.equal(startWaterRegion(world, POLICY, { x: 6, y: 67, z: 0 }).size, 0);
   assert.equal(startWaterRegion(world, POLICY, { x: 100, y: 67, z: 0 }).size, 0);
   assert.equal(startWaterRegion(world, createMovementPolicy({ allowSwimming: false }), { x: 0, y: 67, z: 0 }).size, 0);
+});
+
+test("a search is a dive only when its policy carries a dive admission and its start cell is water", () => {
+  // The dive session puts the admission on every request once the air is known (`diving.ts`), a dry walk included.
+  const pool = column(4, true);
+  const diving = createMovementPolicy({ allowPlacing: false, dive: { origin: { x: 0, y: 1, z: 0 }, airTicks: 300 } });
+  assert.equal(startsDiving(pool, diving, { x: 0, y: 1, z: 0 }), true, "admission, start in water");
+  assert.equal(startsDiving(pool, POLICY, { x: 0, y: 1, z: 0 }), false, "no admission: a walk that happens to start in water");
+  assert.equal(startsDiving(pool, diving, { x: 0, y: 4, z: 0 }), false, "admission, start on dry ground (the cell above the water)");
+  assert.equal(startsDiving(pool, diving, { x: 9, y: 1, z: 9 }), false, "admission, start cell unloaded");
 });
 
 test("504 unavailable cells fit, 513 stop at 512 nearest first", () => {

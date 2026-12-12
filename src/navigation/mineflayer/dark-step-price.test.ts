@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { BEDTIME_END_TICK, BEDTIME_START_TICK } from "../../world/daylight.js";
+import { watchPlacedLights } from "../../world/placed-lights.js";
 import { createFakeBot, type FakeHarness } from "../../test-support/fake-bot/index.js";
 import { HORIZONTAL_TICKS_PER_BLOCK } from "../goals/index.js";
 import type { DarkStepPrice } from "../step-field.js";
@@ -171,6 +172,54 @@ test("a cell is settled by the least light read: by day a lit sky reads no block
     costAt(price, { x: 4, y: -60, z: 0 }); // asked twice, read once
     assert.deepEqual(reads, expected, `at ${timeOfDay}`);
   }
+});
+
+test("a torch placed after the chunk was sent lights the cells it reaches, by day and at night; beyond its reach, and in a search built before it, they stay dark", () => {
+  const TORCH = new Vec3(3, -60, 3); // three steps from NEARBY (11); FAR is in the same chunk, so the same sections hold data
+  const FAR = { x: 15, y: -60, z: 15 };
+  for (const timeOfDay of [NOON, MIDNIGHT]) {
+    const harness = sceneAt(timeOfDay);
+    watchPlacedLights(harness.bot);
+    lightAtCell(harness.bot, { x: 1, y: -60, z: 5 }, 15, 15); // a marker, so the section holds data in both layers, as one the server sent does
+    for (const cell of [FEET, NEARBY, FAR]) lightAtCell(harness.bot, cell, 0, 0);
+    const before = priceFrom(harness);
+    assert.equal(costAt(before), PRICE, `at ${timeOfDay}: the chunk says dark before the torch`);
+    harness.world.setCell(TORCH, "torch");
+    const after = priceFrom(harness);
+    assert.equal(costAt(after), 0, `at ${timeOfDay}: three cells from the torch (11): lit`);
+    assert.equal(costAt(after, FAR), PRICE, `at ${timeOfDay}: 30 steps from it (0): still dark`);
+    assert.equal(costAt(before, { x: 4, y: -60, z: 0 }), PRICE, `at ${timeOfDay}: a search built before the torch reads the list it began with`);
+    harness.world.setCell(TORCH, "air");
+    assert.equal(costAt(priceFrom(harness)), PRICE, `at ${timeOfDay}: the torch broken again`);
+  }
+});
+
+test("a torch in the next chunk lights the cells of this one within its reach, and not one step past it", () => {
+  // Light crosses a chunk border: a torch at x 28 (chunk 1) reaches x 14 (14 steps, light 0: out) and x 15 only through the 13 steps of its own reach (light 1).
+  const harness = sceneAt(MIDNIGHT, { loadedColumns: [[0, 0], [1, 0]] });
+  watchPlacedLights(harness.bot);
+  const reaching = { x: 15, y: -60, z: 0 }; // 13 steps from the torch: light 1
+  const beyond = { x: 14, y: -60, z: 0 }; // 14 steps: light 0
+  for (const cell of [reaching, beyond]) lightAtCell(harness.bot, cell, 0, 0);
+  lightAtCell(harness.bot, { x: 1, y: -60, z: 5 }, 15, 15); // a marker, so the section holds data in both layers
+  harness.world.setCell(new Vec3(28, -60, 0), "torch");
+  const price = priceFrom(harness);
+  assert.equal(costAt(price, reaching), 0, "13 steps: lit");
+  assert.equal(costAt(price, beyond), PRICE, "14 steps: dark");
+});
+
+test("a column with no light section is read through the chunk's light and the search's own list: a torch placed after the search began changes nothing for it", () => {
+  const harness = sceneAt(MIDNIGHT);
+  watchPlacedLights(harness.bot);
+  // The torch block comes from a second fake and the update is heard by hand: this world holds no torch, so the fake's own measured light of the cell (open air at
+  // night: sky 15, block 0) is the chunk's and only the placed list can change the answer.
+  const other = sceneAt(MIDNIGHT);
+  const torchCell = new Vec3(3, -60, 3);
+  other.world.setCell(torchCell, "torch");
+  const before = priceFrom(harness);
+  harness.bot.emit("blockUpdate", null, other.bot.blockAt(torchCell)!);
+  assert.equal(costAt(before), PRICE, "built before the torch, in a section the fake holds no light data for");
+  assert.equal(costAt(priceFrom(harness)), 0, "a search begun after it reads the torch");
 });
 
 test("a search begun at tick 12541 prices the day, the next at 12542 the night; the first keeps its price", () => {

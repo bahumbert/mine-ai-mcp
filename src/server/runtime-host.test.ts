@@ -12,6 +12,8 @@ import { SqlBotData } from "../bot-data/index.js";
 import { plugin as toolPlugin } from "mineflayer-tool";
 import { createFakeBot, createFakeClock, type FakeBotOptions } from "../test-support/fake-bot/index.js";
 import { emitFakeTags } from "../test-support/fake-bot/fake-bot-tags.js";
+import { Vec3 } from "vec3";
+import { placedLightsOf } from "../world/placed-lights.js";
 import { serverTagsOf } from "../world/server-tags.js";
 import { sleepMs } from "../utils/wall-timers.js";
 import { parseHostOptions } from "./config.js";
@@ -20,6 +22,13 @@ import { readOpenSections } from "../diagnostics/freeze-watch-check.js";
 import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../diagnostics/freeze-watch.js";
 
 const source = { kind: "unavailable", reason: "Host lifecycle test" } as const;
+
+test("a bot's watchers include the placed-light list: a torch placed after the chunk was sent is listed", () => {
+  const harness = createFakeBot({ groundY: -61, position: new Vec3(0.5, -60, 0.5) });
+  attachBotWatchers(harness.bot);
+  harness.world.setCell(new Vec3(4, -60, 0), "torch");
+  assert.deepEqual(placedLightsOf(harness.bot).map(({ x, y, z, emit }) => [x, y, z, emit]), [[4, -60, 0, 14]]);
+});
 
 test("a bot's watchers put its listeners under sync sections: a listener reads its own section open", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "runtime-host-sections-"));

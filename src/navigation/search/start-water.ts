@@ -7,6 +7,14 @@ import type { MovementPolicy } from "../movements/policy.js";
 // Compute bound; the measured r48h poured column needs 14 cells (poured-column fixture).
 export const START_WATER_CELLS = 512;
 
+/**
+ * Whether a search starting at `start` is a dive: the policy carries a dive admission and the start cell is water. The admission alone says nothing:
+ * the dive session puts one on every request once the bot's air is known (about 40 server ticks after a login, a dry walk included: `diving.ts`).
+ */
+export function startsDiving(world: WorldView, policy: MovementPolicy, start: BlockPosition): boolean {
+  return policy.dive !== undefined && isWater(world.blockAt(start.x, start.y, start.z));
+}
+
 /** Collect nearest unavailable water, stopping at ordinary water, collisions and unloaded cells. */
 export function startWaterRegion(world: WorldView, policy: MovementPolicy, start: BlockPosition): ReadonlySet<number> {
   const region = new Set<number>();

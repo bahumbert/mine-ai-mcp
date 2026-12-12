@@ -4,11 +4,17 @@ tags: [regression]
 description: >-
   Plan 2026-12-11-l5-death-trips-a2 Task 0 (Task 2b: a torch placed after the chunk was sent counts as light), night.
   The ridge of dark-cost-night with no torch in the world at the start: the driver, an op Actor, has the server set the
-  seven torches (/setblock, x 2..38, z -10) during the trial, after the chunk was sent. The server sends no light packet
-  for them (contract check light-in-cells: 0 packets in 300 ticks), so the client's light still reads 0 beside them: the
-  driver asserts that premise (a torch block there, block light 0 on the north way's cell) before the walk, so a client
-  that was told about the light shows as a failed scene, not a pass. Red before Task 2 (the walk ignores light) and
-  after Task 2 alone (the chunk says dark); green with Tasks 2 and 2b: the lit north way.
+  seven torches (/setblock, x 2..38, z -15) during the trial, after the chunk was sent. The server sends no light packet
+  for them (contract check light-in-cells: 0 packets in 300 ticks), so the chunk's light still reads 0 beside them: the
+  driver asserts that premise (a torch block there, the chunk's own block light 0 on the north way's cell) before the
+  walk, so a client that was told about the light shows as a failed scene, not a pass. Red before Task 2 (the walk
+  ignores light) and after Task 2 alone (the chunk says dark); green with Tasks 2 and 2b: the lit north way. The torch
+  row stands 15 cells north of the start and the south way, because the client counts a placed torch by steps
+  (dx + dy + dz, walls ignored: placed-lights.ts), which a row 10 cells away carries through the 7-thick ridge to the
+  start and the south way (first run on Task 2b: block 2 at the start, the whole way lit, 13 of 13 red). An eighth
+  torch (x 0, z -13) lights the start cell alone (block 1; the cell beside it reads 0), as the torches of dark-cost-night
+  do: a search that starts in a dark cell scales its estimate by 2 and goes straight (12 of 12 runs without it took the
+  unlit way, 40 nodes), which is the start coefficient of Task 2 and not the placed list this scene is for.
 reset:
   - "fill -16 -60 -16 50 -40 16 air"
 setup:
@@ -43,18 +49,19 @@ params:
   costs:
     lit-by-placed-torches:
       before: { unlit: 160, lit: 213 }
-      after: { unlit: 271, lit: 213 }
+      after: { unlit: 318, lit: 221 }
   settleTicks: 200
   legs:
     - name: lit-by-placed-torches
       place:
-        - { at: [2, -60, -10], block: torch }
-        - { at: [8, -60, -10], block: torch }
-        - { at: [14, -60, -10], block: torch }
-        - { at: [20, -60, -10], block: torch }
-        - { at: [26, -60, -10], block: torch }
-        - { at: [32, -60, -10], block: torch }
-        - { at: [38, -60, -10], block: torch }
+        - { at: [0, -60, -13], block: torch }
+        - { at: [2, -60, -15], block: torch }
+        - { at: [8, -60, -15], block: torch }
+        - { at: [14, -60, -15], block: torch }
+        - { at: [20, -60, -15], block: torch }
+        - { at: [26, -60, -15], block: torch }
+        - { at: [32, -60, -15], block: torch }
+        - { at: [38, -60, -15], block: torch }
       staleLight:
         - { at: [20, -60, -9], block: 0 }
         - { at: [12, -60, -9], block: 0 }
