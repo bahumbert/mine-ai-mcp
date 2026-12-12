@@ -120,6 +120,44 @@ test("a full-inventory failure names the store clause from the home read when th
   assert.doesNotMatch(await fullInventoryDetail(null, []), /store_items/u, "no home: today's text");
 });
 
+const CHEST_HOME: HomeRecord = { name: "the small medieval house you built", door: { x: 0, y: 64, z: 2 }, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 }, house: { size: "small", style: "medieval", facing: "north", door: { x: 0, y: 64, z: 2 }, materials: {}, dimension: "overworld" } };
+
+/** The purposes of a get_items step's journal spans when it gains one barrel (a container) at the home door, the home box holding `containers`. */
+async function barrelSpanPurposes(containers: FakeRuntime["containers"]): Promise<readonly (string | undefined)[]> {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 2.5 }, chestItem: "chest", inventory: [] };
+  runtime.containers = containers;
+  // The gained barrel carries its family, as the game's inventory does; the fake's plain stacks carry none.
+  runtime.succeedEffects.collect_block = () => { runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "barrel", count: 1, families: ["container"] }] }; };
+  runtime.succeedEffects.craft_item = () => { runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "barrel", count: 1, families: ["container"] }] }; };
+  const events: BrainEvent[] = [];
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {}, journal: (event: BrainEvent) => events.push(event) };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  memory.setHome(CHEST_HOME);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const work = newWork({ text: "fetch a barrel", requester: null, purpose: null });
+  const chosen = decision({ skill: "get_items", items: [{ item: "barrel", count: 1 }] });
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+  const journal = events.find((event) => event.kind === "step");
+  assert.ok(journal?.kind === "step");
+  assert.ok(journal.times !== undefined, "a step journal entry carries its spans");
+  return journal.times.map((span) => span.purpose);
+}
+
+test("a barrel gained at home with the home box empty is caring time: its journal span says caring", async () => {
+  assert.ok((await barrelSpanPurposes([])).includes("caring"));
+});
+
+test("the same barrel with a chest in the home box is not caring time", async () => {
+  assert.equal((await barrelSpanPurposes([{ x: 0, y: 64, z: 4, blockName: "chest", slotCount: 27, usedSlots: 3 }])).includes("caring"), false);
+});
+
 const caveRun = { mode: "inherited", boldness: "steady", exposure: 1, effectiveCaution: 1,
   weighed: true, notWeighed: null, brokeCave: 1, brokeOpen: 0, brokeUnknown: 0, openInReach: true,
   caveInReach: true, passedOverCave: 0, passedOverNearest: null } satisfies CollectCaves["runs"][number];

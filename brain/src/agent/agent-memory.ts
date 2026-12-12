@@ -15,6 +15,7 @@ import { lastOfPlay, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts"
 import { StayWatch } from "./stay.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
 import { sameDimension } from "../bot-data-sql.ts";
+import { carriesFamily } from "../inventory-room.ts";
 
 /** Known places shown to the models; the oldest is forgotten first. */
 const KNOWN_PLACES = 8;
@@ -37,7 +38,7 @@ export const HOME_CHEST_REACH = 16;
 interface FarmReading { readonly position: Position; readonly dimension: string; readonly at: number }
 interface FarmNearTime { readonly started: number; reading: FarmReading | null; near: number; unknown: number }
 /** What the home's place shows from the last goal call: its bed respawn point, and its chests as last read (null: not read yet). */
-interface HomeRead { home: HomeRecord; respawn: BotSnapshot["respawn"]; chests: readonly KnownContainer[] | null; readAt: number; failing: boolean; bot: Pick<BotSnapshot, "position" | "dimension"> }
+interface HomeRead { home: HomeRecord; respawn: BotSnapshot["respawn"]; chests: readonly KnownContainer[] | null; readAt: number; failing: boolean; bot: Pick<BotSnapshot, "position" | "dimension">; carried: boolean }
 
 /** Growth reach is horizontal from the middle of the farm's chunk, including negative coordinates (T1 facts). */
 function isNearFarm(farm: KnownFarm, reading: FarmReading): boolean {
@@ -140,18 +141,22 @@ export class AgentMemory {
 
   /**
    * Called before every goal call: keeps the bed respawn point of this call, and reads the home's chests (in its box,
-   * within {@link HOME_CHEST_REACH} of its door) at most once per {@link HOME_READ_MS} of `now`. A failed read keeps the
-   * last chests and is logged once per failure streak. The owner is the persona's username.
+   * within {@link HOME_CHEST_REACH} of its door) at most once per {@link HOME_READ_MS} of `now`, and again at once when
+   * the bot's carried container changed since the last read (a chest stored or placed, or one crafted: the box's count
+   * must not be stale for a chest that just left the inventory). A failed read keeps the last chests and is logged once
+   * per failure streak. The owner is the persona's username.
    */
   async refreshHome(runtime: BotRuntime, snapshot: BotSnapshot, now: number): Promise<void> {
     const home = this.home;
     if (home === null) return;
-    if (this.homeRead?.home !== home) this.homeRead = { home, respawn: undefined, chests: null, readAt: Number.NEGATIVE_INFINITY, failing: false, bot: snapshot };
+    if (this.homeRead?.home !== home) this.homeRead = { home, respawn: undefined, chests: null, readAt: Number.NEGATIVE_INFINITY, failing: false, bot: snapshot, carried: false };
     const read = this.homeRead;
     read.respawn = snapshot.respawn;
     read.bot = { position: snapshot.position, dimension: snapshot.dimension };
-    if (!sameDimension(snapshot.dimension, home.dimension) || now - read.readAt < HOME_READ_MS) return;
+    const carried = carriesFamily(snapshot.inventory, "container");
+    if (!sameDimension(snapshot.dimension, home.dimension) || (now - read.readAt < HOME_READ_MS && carried === read.carried)) return;
     read.readAt = now;
+    read.carried = carried;
     try {
       read.chests = await runtime.knownContainers(this.options.persona.username, home.door, HOME_CHEST_REACH, home.dimension);
       read.failing = false;

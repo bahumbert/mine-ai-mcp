@@ -9,7 +9,7 @@ import type { OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot, ItemCount } from "./runtime-client.ts";
 import { cookableFoods } from "./status-snapshot.ts";
 
-export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "bed";
+export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "bed" | "chest";
 export interface CaringNeed { readonly kind: CaringKind; readonly urgency: number; readonly text: string; readonly basic: boolean; readonly item?: string }
 export interface RangedSources { readonly bow: { readonly item: string; readonly ingredients: readonly string[] } | null; readonly arrow: { readonly item: string; readonly ingredients: readonly string[]; readonly droppedBy: readonly string[] } | null; readonly arrows: number }
 /** One mob-sourced ingredient of a bed's recipe: its count, the first source (`from`) and the first source the bot can hunt now (`hunt`, or null). */
@@ -36,6 +36,10 @@ const ENOUGH_FOOD_POINTS = 20;
 const STARVING = 6;
 /** Hunger at or under this is hungry with little food carried (estimate). */
 const HUNGRY = 14;
+/** A chest's craft answer: ready from what is carried, the materials it lacks, or `other` (no plan, or not known). */
+export type CraftOffer = { readonly status: "ready" } | { readonly status: "missing_materials"; readonly missing: readonly ItemCount[] } | { readonly status: "other" };
+/** The chest need's fact: the item a chest is made of, the chests inside the home box, and the craft answer. */
+export interface ChestFacts { readonly item: string; readonly homeChests: number; readonly craft: CraftOffer }
 export interface CaringFacts {
   readonly snapshot: BotSnapshot;
   readonly ownHome: boolean;
@@ -51,12 +55,14 @@ export interface CaringFacts {
   readonly bed?: BedSources | null;
   /** The best known house sites, best first (the survey; absent or empty: the home hint names none). */
   readonly homeSites?: readonly HomeSite[];
+  /** The chest need's fact (null or absent: no need). */
+  readonly chest?: ChestFacts | null;
 }
 export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
 /** A need is shown when its weighted urgency reaches this (`caring.ts`); the neutral weight is 1. */
 export const CARING_SHOW_AT = 0.4;
-const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
+const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, chest: 0.7 /* estimate: a home without storage, under the bed */, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
 
 /** The weapon's night terms: night, 3 minutes or less to night, or a hostile in sight (estimates). */
 function nightDanger(snapshot: BotSnapshot): boolean {
@@ -196,6 +202,19 @@ const bed: CaringFinder = (facts) => {
   return [{ kind: "bed", urgency: URGENCY.home, basic: false, text: `you carry no bed${location}${recipe}${mobs}` }];
 };
 
+/** The chest need's craft words: what it takes from what is carried, the materials it lacks, or that no way is known now. */
+function chestCraftWords(item: string, craft: CraftOffer): string {
+  if (craft.status === "ready") return `get_items ${item} makes one from what you carry`;
+  if (craft.status === "missing_materials" && craft.missing.length > 0) return `one ${item} takes ${craft.missing.map((entry) => `${entry.count} ${entry.item}`).join(", ")}`;
+  return "you cannot make one now";
+}
+
+/** A home without a chest, and no container carried: the bot can keep what it cannot carry in a chest of its home. */
+const chest: CaringFinder = ({ ownHome, chest: fact, snapshot }) => {
+  if (!ownHome || !fact || fact.homeChests > 0 || carriesFamily(snapshot.inventory, "container")) return [];
+  return [{ kind: "chest", urgency: URGENCY.chest, basic: false, text: `you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items; ${chestCraftWords(fact.item, fact.craft)}` }];
+};
+
 /** Suggest the runtime's next tool tier: after a home, or before it when the carried items make it with no table. */
 const toolUpgrade: CaringFinder = ({ snapshot, ownHome }) => {
   const upgrade = snapshot.toolUpgrade;
@@ -214,7 +233,7 @@ const toolUpgrade: CaringFinder = ({ snapshot, ownHome }) => {
 };
 
 /** Finders in tie-break order. */
-export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, home, bed];
+export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, home, bed, chest];
 
 /** Find all needs in tie-break order. */
 export function findCaringNeeds(facts: CaringFacts): CaringNeed[] {

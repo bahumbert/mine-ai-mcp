@@ -1,7 +1,7 @@
 // Tests raw caring needs before persona weighting.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts } from "./caring-finders.ts";
+import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts, type ChestFacts } from "./caring-finders.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import type { SightingPlace } from "#src/world/sighting-words.js";
@@ -363,5 +363,23 @@ test("gear_craftable keeps all six craftable entries, not only four", () => {
     { slot: "head", item: "diamond_helmet", table: true },
   ] as const;
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable: [...gearCraftable] } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_helmet, iron_chestplate, iron_leggings, iron_boots, iron_shovel, diamond_helmet (needs a crafting table); get_items makes them");
+});
+
+const CHEST_HEAD = "you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items";
+const chestFacts = (craft: ChestFacts["craft"], item = "chest"): ChestFacts => ({ item, homeChests: 0, craft });
+const homed = (extra: Partial<CaringFacts> = {}): CaringFacts => ({ ...facts(), ownHome: true, chest: chestFacts({ status: "ready" }), ...extra });
+
+test("the chest need's ready text names the fact's item (the missing and other texts: caring.test.ts)", () => {
+  assert.deepEqual(need(homed(), "chest"), [{ kind: "chest", urgency: 0.7, basic: false, text: `${CHEST_HEAD}; get_items chest makes one from what you carry` }]);
+  assert.equal(need(homed({ chest: chestFacts({ status: "ready" }, "barrel") }), "chest")[0]?.text, `${CHEST_HEAD}; get_items barrel makes one from what you carry`, "the item is the fact's, never a name in the finder");
+});
+
+test("the chest need fires only with an own home, no chest at home and no container carried", () => {
+  assert.equal(need(homed(), "chest").length, 1);
+  assert.equal(need({ ...homed(), ownHome: false }, "chest").length, 0, "no own home");
+  assert.equal(need(homed({ chest: { ...chestFacts({ status: "ready" }), homeChests: 1 } }), "chest").length, 0, "a chest at home");
+  assert.equal(need(homed({ chest: null }), "chest").length, 0, "no fact: the home read or the item is missing");
+  const barrel = { ...homed().snapshot, inventory: [{ name: "barrel", count: 1, families: ["container"] }] };
+  assert.equal(need(homed({ snapshot: barrel }), "chest").length, 0, "a carried barrel (family container) silences it");
 });
 

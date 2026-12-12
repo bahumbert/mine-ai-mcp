@@ -1,7 +1,9 @@
 // Tests persona-weighted caring needs and their presentation.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ANSWERED_BY, basicsMissing, bedSources, caringAnswer, caringHints, caringNeeds, caringWeight, rangedSources, type CaringFacts } from "./caring.ts";
+import { ANSWERED_BY, basicsMissing, bedSources, caringAnswer, caringHints, caringNeeds, caringWeight, rangedSources, type CaringFacts, type ChestFacts, type WeightedNeed } from "./caring.ts";
+import type { HomeRecord } from "./mind.ts";
+import type { BotSnapshot, CraftingNeeds, KnownContainer } from "./runtime-client.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
 import { caringFor } from "./agent/house-opportunities.ts";
@@ -16,6 +18,7 @@ test("the answer vocabulary reads the named families, so each family is written 
 import { snapshotWith } from "./prompt-fixtures.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
 import { personaSchema, type Preferences } from "./persona.ts";
+import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 
 test("ranged sources preserve available recipes and likely mob drops when one lookup fails", async () => {
   const runtime = new FakeRuntime();
@@ -371,4 +374,88 @@ test("caringFor looks up no bed recipe or sources while a bed is carried", async
   const { needs } = await caringFor(caringSource(runtime), snapshot, 1);
   assert.equal(needs.find((need) => need.kind === "bed"), undefined);
   assert.equal(bedLookups, 0);
+});
+
+const chestOf = (craft: ChestFacts["craft"] = { status: "ready" }): ChestFacts => ({ item: "chest", homeChests: 0, craft });
+const homedWith = (snapshot: BotSnapshot, extra: Partial<CaringFacts> = {}): CaringFacts => ({ ...facts(snapshot), ownHome: true, chest: chestOf(), ...extra });
+const kinds = (needs: readonly WeightedNeed[], pick: readonly string[]) => needs.map((need) => need.kind).filter((kind) => pick.includes(kind));
+
+test("the chest need shows on its own line right after the bed, and the cap of two counts the bed's line", () => {
+  const needs = caringNeeds(homedWith(equipped()), 1);
+  assert.deepEqual(needs.filter((n) => n.shown).map((n) => n.kind), ["bed", "chest"]);
+  assert.deepEqual(caringHints(needs).map((hint) => hint.text), [needs.find((n) => n.kind === "bed")!.text, needs.find((n) => n.kind === "chest")!.text]);
+  // Armour (0.8) and the bed (0.75) take the two shown; the chest (0.7) is the third: hidden.
+  const armed = caringNeeds(homedWith({ ...equipped(), gearBetter: [{ slot: "torso", item: "iron_chestplate", sourceSlot: 3 }] }), 1);
+  assert.deepEqual(armed.map((n) => [n.kind, n.shown]), [["armour_unworn", true], ["bed", true], ["chest", false]]);
+  // Weight 0.5 takes the chest to 0.35, under the show threshold.
+  assert.equal(caringNeeds(homedWith(equipped()), 0.5).find((n) => n.kind === "chest")?.shown, false);
+});
+
+test("the chest need ties after the day weapon and hungry food at 0.7, and after the night gear at 0.8 before the bed", () => {
+  const tied = { ...snapshotWith([]), clock: { phase: "day" as const, minutesUntilChange: 8 }, food: 12, foods: [] };
+  assert.deepEqual(kinds(caringNeeds(homedWith(tied), 1), ["weapon", "food", "chest"]), ["weapon", "food", "chest"]);
+  assert.deepEqual(caringNeeds(homedWith(tied), 1).filter((n) => n.kind === "chest").map((n) => n.weighted), [0.7]);
+  const night = { ...equipped(), clock: { phase: "night" as const, minutesUntilChange: 8 }, gearCraftable: [{ slot: "torso" as const, item: "iron_chestplate", table: false }] };
+  assert.deepEqual(kinds(caringNeeds(homedWith(night), 1), ["gear_craftable", "bed", "chest"]), ["gear_craftable", "bed", "chest"]);
+});
+
+test("a gained container answers the chest need only while that need is in the needs", () => {
+  const before = equipped();
+  const after = { inventory: [{ name: "barrel", count: 1, families: ["container"] }] };
+  assert.equal(caringAnswer(before, after, false, true, new Set(["barrel"]), undefined, chestOf()), true);
+  assert.equal(caringAnswer(before, after, false, true, new Set(["barrel"]), undefined, null), false, "no chest need");
+  assert.equal(caringAnswer(before, after, false, true, new Set(["barrel"]), undefined, { ...chestOf(), homeChests: 1 }), false, "a chest at home");
+});
+
+const HOME_BOX: HomeRecord = { name: "the small medieval house you built", door: { x: 0, y: 64, z: 2 }, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 }, house: { size: "small", style: "medieval", facing: "north", door: { x: 0, y: 64, z: 2 }, materials: {}, dimension: "overworld" } };
+const chestInBox = (): KnownContainer => ({ x: 0, y: 64, z: 4, blockName: "chest", slotCount: 27, usedSlots: 3 });
+
+/** The chest need's text as `caringFor` builds it for a bot at its home (`home`) that carries `inventory` with `chestItem`, the home's `containers` read and a craft lookup `craft`. */
+async function chestNeedText(inventory: BotSnapshot["inventory"], chestItem: string | null | undefined, options: { home?: boolean; containers?: KnownContainer[]; craft?: () => Promise<CraftingNeeds>; failRead?: boolean } = {}): Promise<string | undefined> {
+  const runtime = new FakeRuntime();
+  runtime.containers = options.containers ?? [];
+  if (options.failRead) runtime.knownContainers = async () => { throw new Error("bot data is busy"); };
+  runtime.craftingNeeds = options.craft ?? (async () => ({ status: "ready", missing: [], inputs: [] }));
+  const snapshot = { ...snapshotWith(inventory), dimension: "overworld", position: { x: 40, y: 64, z: 2 }, chestItem };
+  runtime.snapshot = snapshot;
+  const source = caringSource(runtime);
+  if (options.home !== false) source.memory.setHome(HOME_BOX);
+  const { needs } = await caringFor(source, snapshot, 1);
+  return needs.find((need) => need.kind === "chest")?.text;
+}
+const CHEST_TEXT = "you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items";
+
+test("caringFor names the chest item from the status's chestItem, and gives no chest need without one", async () => {
+  assert.equal(await chestNeedText([], "barrel"), `${CHEST_TEXT}; get_items barrel makes one from what you carry`);
+  for (const chestItem of [null, undefined] as const) assert.equal(await chestNeedText([], chestItem), undefined, `no chestItem (${chestItem === null ? "null" : "an older status"}): no fact, no line`);
+});
+
+test("caringFor gives the chest need no fact without a home, a chest at home, a carried container or a craft answer", async () => {
+  assert.equal(await chestNeedText([], "barrel", { home: false }), undefined, "no home: no fact, the home is not set");
+  assert.equal(await chestNeedText([], "barrel", { failRead: true }), undefined, "a home whose first read failed: homeStoreRoom is null, no fact");
+  assert.equal(await chestNeedText([], "barrel", { containers: [chestInBox()] }), undefined, "a chest inside the home box");
+  assert.equal(await chestNeedText([{ name: "barrel", count: 1, families: ["container"] }], "barrel"), undefined, "a carried container");
+  assert.equal(await chestNeedText([], "barrel", { craft: async () => { throw new Error("planner down"); } }), undefined, "a failed craft lookup: no fact");
+});
+
+test("a chest stored into the home box is in the next goal call's read inside 30 s: no chest need after the store", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.craftingNeeds = async () => ({ status: "ready", missing: [], inputs: [] });
+  const source = caringSource(runtime);
+  source.memory.setHome(HOME_BOX);
+  const carrying = { ...snapshotWith([{ name: "chest", count: 1, families: ["container"] }]), dimension: "overworld", position: { x: 40, y: 64, z: 2 }, chestItem: "chest" };
+  // The goal call with the chest carried: no need, and the home is read with its box empty.
+  assert.equal((await caringFor(source, carrying, 1)).needs.find((need) => need.kind === "chest"), undefined);
+  // store_items puts the chest into the box: it leaves the inventory, and the box now holds it.
+  runtime.containers = [chestInBox()];
+  await clock.advance(5_000, 1_000);
+  const stored = { ...carrying, inventory: [] };
+  assert.equal((await caringFor(source, stored, 1)).needs.find((need) => need.kind === "chest"), undefined, "the box holds a chest: the need is not told as untrue");
+});
+
+test("caringFor offers the craft's missing materials and says it cannot make one for any other status", async () => {
+  assert.equal(await chestNeedText([], "chest", { craft: async () => ({ status: "missing_materials", missing: [{ item: "oak_planks", count: 8 }], inputs: [] }) }), `${CHEST_TEXT}; one chest takes 8 oak_planks`);
+  assert.equal(await chestNeedText([], "chest", { craft: async () => ({ status: "planner_failed", missing: [], inputs: [] }) }), `${CHEST_TEXT}; you cannot make one now`);
 });

@@ -1,7 +1,7 @@
 // Weights caring needs for the goal prompt and attributes gains that answer them.
 import { SLOT_OF_FAMILY } from "#src/actions/equip/contract.js";
 import { feelingOf } from "./activity-draw.ts";
-import { CARING_SHOW_AT, FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, type BedSources, type CaringFacts, type CaringKind, type CaringNeed, type RangedSources } from "./caring-finders.ts";
+import { CARING_SHOW_AT, FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, type BedSources, type CaringFacts, type ChestFacts, type CaringKind, type CaringNeed, type RangedSources } from "./caring-finders.ts";
 import { carried } from "./gathering/stacks.ts";
 import { HUNT_CHANCE, huntSources } from "./gathering/how-to-get.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
@@ -29,7 +29,7 @@ const BASIC_WORDS: Partial<Record<CaringKind, string>> = { weapon: "a weapon", r
 /** Family vocabulary answering each need; worn tools and empty armour slots are narrowed from the snapshot. */
 export const ANSWERED_BY: Readonly<Record<CaringKind, readonly string[]>> = {
   weapon: WEAPON_FAMILIES, ranged: ["bow", "arrow"], tools: FIRST_TOOL_FAMILIES, food: ["food"],
-  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], tool_wear: [], home: [], gear_craftable: [], tool_upgrade: [],
+  armour_unworn: ["helmet", "chestplate", "leggings", "boots"], bed: ["bed"], chest: ["container"], tool_wear: [], home: [], gear_craftable: [], tool_upgrade: [],
 };
 
 /** The feeling about caring relative to neutral, with a finite fallback for zero neutral. */
@@ -79,9 +79,9 @@ export function basicsMissing(needs: readonly WeightedNeed[]): string[] {
   return [...new Set(words)];
 }
 
-/** Whether observed inventory gains of the step's `targets` answer a need present before the step. */
-export function caringAnswer(before: BotSnapshot, after: Pick<BotSnapshot, "inventory">, ranged: boolean, ownHome: boolean, targets: ReadonlySet<string>, foodReserve?: number): boolean {
-  const facts: CaringFacts = { snapshot: before, ownHome, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, prefersRanged: ranged, foodReserve };
+/** Whether observed inventory gains of the step's `targets` answer a need present before the step. `chest` is presence-only here (the step runner has no craft read): its craft stand-in does not decide whether the need fires. */
+export function caringAnswer(before: BotSnapshot, after: Pick<BotSnapshot, "inventory">, ranged: boolean, ownHome: boolean, targets: ReadonlySet<string>, foodReserve?: number, chest: ChestFacts | null = null): boolean {
+  const facts: CaringFacts = { snapshot: before, ownHome, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, prefersRanged: ranged, foodReserve, chest };
   const needs = caringNeeds(facts, 1);
   const families = new Set(needs.filter((need) => need.kind !== "armour_unworn").flatMap((need) => ANSWERED_BY[need.kind]));
   for (const [family, slot] of SLOT_OF_FAMILY) {

@@ -32,6 +32,7 @@ export const PROMPT_BUDGET: Readonly<Record<MindTier, number>> = {
   // The go_to x z and explore texts (plan 2026-12-11-l5-place-texts T1): goal floor 5993 against room 5970 (deficit 23); raise 6270 -> 6300 (5993 + 300 rounded up to the next 50; room 6000).
   // The go_to usage line and the work rule for a place named by two numbers (plan 2026-12-11-l5-place-texts T11): goal floor 6025 against room 6000 (deficit 25, the stance worst); raise 6300 -> 6350 (6025 + 300 rounded up to the next 50; room 6050).
   // The work and goal texts of Task 3b (plan 2026-12-11-l5-brain-prompts T3b): goal floor 6078 against room 6050 (deficit 28, the stance worst); raise 6350 -> 6400 (6078 + 300 rounded up to the next 50; room 6100).
+  // The chest need's hint line (plan 2026-12-11-l6-storage-stock-a1 Task 12, the fixture's longest craft clause): goal worst unlimited 5160 with it against 5174 without (the hint cap of six lines drops a farm line for it), floor 3745 against 3688 (+57); room 6250 (6400 less the reserved 150); no raise, the worst fits.
   goal: 6400,
   narrate: 6000,
   sign: 6000,

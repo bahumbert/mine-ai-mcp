@@ -247,7 +247,10 @@ export class StepRunner {
     const endPurpose = ENDS.get(decision.step.skill);
     if (endPurpose !== undefined && !(work.purpose === "caring" && decision.step.skill === "build")) work.purpose = endPurpose;
     const { purpose } = work;
-    const forCaring = room !== null && (decision.step.skill === "craft_item" || decision.step.skill === "get_items") && caringAnswer(snapshot, room, prefersRanged(snapshot), this.host.memory.hasOwnHome(), new Set(targetItems(decision.step).map(({ item }) => item)), this.host.options.persona.foodReserve);
+    // The chest fact is presence-only here (no craft read at the step's end): the need is named by its home box and the status's item.
+    const homeRoom = this.host.memory.homeStoreRoom(snapshot);
+    const chest = homeRoom !== null && snapshot.chestItem ? { item: snapshot.chestItem, homeChests: homeRoom.chests, craft: { status: "other" as const } } : null;
+    const forCaring = room !== null && (decision.step.skill === "craft_item" || decision.step.skill === "get_items") && caringAnswer(snapshot, room, prefersRanged(snapshot), this.host.memory.hasOwnHome(), new Set(targetItems(decision.step).map(({ item }) => item)), this.host.options.persona.foodReserve, chest);
     const times = spans.map((span) => {
       const spanPurpose = OWN_PURPOSE.has(span.activity) ? span.activity : forCaring ? "caring" : purpose;
       return { ...span, ...(spanPurpose !== null && { purpose: spanPurpose }) };

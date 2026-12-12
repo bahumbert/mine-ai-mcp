@@ -362,6 +362,12 @@ export function goalWorst(): GoalInput {
   const gear = caringNeeds({ snapshot: gearSnapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [] }, 1);
   const armour = gear.find((need) => need.kind === "armour_unworn")!;
   const craftable = gear.find((need) => need.kind === "gear_craftable")!;
+  // The chest need at its worst: an own home with no chest in its box, and the longest craft clause (three missing items,
+  // fillers of a real item name's length: the length is what the ledger measures).
+  const chest = caringNeeds({
+    snapshot: goalP50().snapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [],
+    chest: { item: gearName("chest0"), homeChests: 0, craft: { status: "missing_materials", missing: [0, 1, 2].map((index) => ({ item: gearName(`plank${index}`), count: 8 })) } },
+  }, 1).find((need) => need.kind === "chest")!;
   return {
     ...goalP50(),
     persona: bigPersona(),
@@ -371,6 +377,7 @@ export function goalWorst(): GoalInput {
       ...caringHints(home.filter((need) => need.kind === "home" || need.kind === "bed")),
       { activities: ["caring"], pressing: true, text: armour.text },
       { activities: ["caring"], pressing: true, text: craftable.text },
+      { activities: ["caring"], pressing: true, text: chest.text },
       ...Array.from({ length: 4 }, (_, index) => ({ activities: ["farming" as const], text: filler(230, `farm${index}`) })),
     ],
     basics: ["a weapon", "tools", "food"],

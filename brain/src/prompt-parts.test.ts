@@ -6,7 +6,7 @@ import type { CombatStanceView } from "./combat-stances.ts";
 import { chatParts, chatSystemPrompt, goalSystemPrompt, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { ACTIVITIES } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
-import { caringHints, caringNeeds } from "./caring.ts";
+import { caringHints, caringNeeds, type CaringFacts } from "./caring.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, narrateParts, narrateText, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
@@ -166,6 +166,20 @@ test("the worst case of every tier fits its budget with the room still reserved"
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], PROMPT_BUDGET[tier] - reservedTokens(tier), 3.4);
     assert.equal(fitted.overBudget, false, `${tier}: ${fitted.estimated} tokens estimated, shrunk ${fitted.shrunk.join(" | ")}`);
   }
+});
+
+test("the chest hint enters the goal prompt only when it fires", () => {
+  // Plan 2026-12-11-l6-storage-stock-a1 Task 12, test 6: the line is in the goal prompt for an own home with no chest in its box, and only then.
+  // A carried bed takes the bed need off, so the chest (0.7) is one of the two shown with the weapon (0.7, earlier in the order).
+  const snapshot = { ...goalP50().snapshot, inventory: [...goalP50().snapshot.inventory, { name: "white_bed", count: 1, families: ["bed"] }] };
+  const promptWith = (chest: CaringFacts["chest"]) => {
+    const needs = caringNeeds({ snapshot, ownHome: true, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, chest }, 1);
+    return unlimited(goalParts({ ...goalP50(), opportunities: caringHints(needs) }), "goal").text;
+  };
+  const chest = { item: "chest", homeChests: 0, craft: { status: "ready" as const } };
+  assert.match(promptWith(chest), /you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items; get_items chest makes one from what you carry/u);
+  assert.doesNotMatch(promptWith({ ...chest, homeChests: 1 }), /no chest at home/u, "a chest in the home box");
+  assert.doesNotMatch(promptWith(null), /no chest at home/u, "no fact: no line");
 });
 
 test("reachable caring combinations fit the goal room with and without a stance", () => {
