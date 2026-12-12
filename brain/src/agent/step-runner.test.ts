@@ -83,11 +83,11 @@ test("a failed step is recorded in the bed window it failed in", async () => {
 });
 
 /** A full-inventory failure of a mining step, recorded with a home at `home` read by the memory; the failure detail the model reads. */
-async function fullInventoryDetail(home: HomeRecord | null, containers: FakeRuntime["containers"], dimension = "overworld"): Promise<string> {
+async function fullInventoryDetail(home: HomeRecord | null, containers: FakeRuntime["containers"], dimension = "overworld", inventory = [{ name: "granite", count: 64 }]): Promise<string> {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, dimension, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory: [{ name: "granite", count: 64 }] };
+  runtime.snapshot = { ...runtime.snapshot, dimension, position: { x: 0.5, y: 64, z: 0.5 }, chestItem: "chest", inventory };
   runtime.containers = containers;
   runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
   const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
@@ -118,6 +118,23 @@ test("a full-inventory failure names the store clause from the home read when th
   assert.doesNotMatch(nether, /store_items/u, "a home in the Nether: no store clause");
   assert.match(nether, /drop them all in one drop_item step/u);
   assert.doesNotMatch(await fullInventoryDetail(null, []), /store_items/u, "no home: today's text");
+});
+
+// A home 140 blocks from the bot, with a chest of room in its box (the kinds the chest holds decide the hint, owner 2026-12-12).
+const HOME_AT_140: HomeRecord = {
+  name: "your home", door: { x: 140, y: 64, z: 0 }, facing: "south", dimension: "overworld", min: { x: 138, y: 63, z: -4 }, max: { x: 142, y: 68, z: 1 },
+  house: { size: "small", style: "medieval", door: { x: 140, y: 64, z: 0 }, facing: "south", materials: {}, dimension: "overworld" },
+};
+const CHEST_AT_HOME = { x: 139, y: 64, z: -2, blockName: "chest", slotCount: 27, usedSlots: 3 };
+
+test("a full-inventory failure whose home chest holds a full stack of a carried kind says drop that kind, and keeps the store text for a stack short of full", async () => {
+  const granite = [{ name: "granite", count: 64 }];
+  const holding = (item: string, count: number) => [{ ...CHEST_AT_HOME, items: [{ item, count }] }];
+  assert.match(await fullInventoryDetail(HOME_AT_140, holding("granite", 64), "overworld", granite), /drop them all in one drop_item step, without counts \(\{"skill":"drop_item","items":\[\{"item":"granite"\}\]\}\)$/u, "a full stack held: no store clause");
+  assert.doesNotMatch(await fullInventoryDetail(HOME_AT_140, holding("granite", 64), "overworld", granite), /store_items/u);
+  assert.match(await fullInventoryDetail(HOME_AT_140, holding("granite", 63), "overworld", granite), /keep them at home first with one store_items step.*\(your home is 140 blocks away\)/u, "63 of 64: not held, storing still the answer");
+  const withDirt = [{ name: "granite", count: 64 }, { name: "dirt", count: 5 }];
+  assert.match(await fullInventoryDetail(HOME_AT_140, holding("granite", 64), "overworld", withDirt), /your inventory is full: nothing you are doing needs 64 granite \(1 slot\), 5 dirt \(1 slot\): keep dirt at home first with one store_items step, without counts \(\{"skill":"store_items","items":\[\{"item":"dirt"\}\]\}\) \(your home is 140 blocks away\); your home chests already hold granite, so drop it with one drop_item step, without counts \(\{"skill":"drop_item","items":\[\{"item":"granite"\}\]\}\)$/u, "a dirt stack the chests do not hold: store it, drop the granite");
 });
 
 const CHEST_HOME: HomeRecord = { name: "the small medieval house you built", door: { x: 0, y: 64, z: 2 }, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 }, house: { size: "small", style: "medieval", facing: "north", door: { x: 0, y: 64, z: 2 }, materials: {}, dimension: "overworld" } };

@@ -393,6 +393,14 @@ test("a refused drop counts a carried container as room, whatever the home's che
   assert.match(await refusalWith({ carried }), STORE_WORDS);
 });
 
+test("a refused drop whose home chest holds a full stack of a carried junk kind drops that kind at once; a stack short of full still says store first (owner 2026-12-12)", async () => {
+  const dropGranite = /your inventory is full: nothing you are doing needs 20 granite \(1 slot\): drop them all in one drop_item step, without counts \(\{"skill":"drop_item","items":\[\{"item":"granite"\}\]\}\)$/u;
+  assert.match(await refusalWith({ containers: [{ ...HOME_CHEST, items: [{ item: "granite", count: 64 }] }] }), dropGranite);
+  assert.match(await refusalWith({ containers: [{ ...HOME_CHEST, items: [{ item: "granite", count: 63 }] }] }), STORE_WORDS, "63 of 64 is not held");
+  const dirt: CarriedStack[] = [{ name: "dirt", count: 5, families: [] }];
+  assert.match(await refusalWith({ carried: dirt, containers: [{ ...HOME_CHEST, items: [{ item: "granite", count: 64 }] }] }), /your inventory is full: nothing you are doing needs 20 granite \(1 slot\), 5 dirt \(1 slot\): keep dirt at home first with one store_items step, without counts \(\{"skill":"store_items","items":\[\{"item":"dirt"\}\]\}\) \(your home is 140 blocks away\); your home chests already hold granite, so drop it with one drop_item step, without counts \(\{"skill":"drop_item","items":\[\{"item":"granite"\}\]\}\)$/u, "the held granite is dropped, the dirt stored");
+});
+
 test("a refused drop with no home, or a home in another dimension, keeps today's text", async () => {
   const today = /nothing dropped; kept all 64 cobblestone: your current work needs them; your inventory is full: nothing you are doing needs 20 granite \(1 slot\): drop them all in one drop_item step, without counts \(\{"skill":"drop_item","items":\[\{"item":"granite"\}\]\}\)$/u;
   assert.match(await refusalWith({ home: null, containers: [HOME_CHEST] }), today);

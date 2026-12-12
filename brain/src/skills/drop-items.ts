@@ -91,8 +91,8 @@ async function storeHintAtHome(context: SkillContext, before: BotSnapshot): Prom
   // A read that fails says nothing of the chests: today's text, as the step runner's (no read yet is no hint there too).
   const chests = await context.runtime.knownContainers(context.self, home.door, HOME_CHEST_REACH, home.dimension).catch(() => null);
   if (chests === null) return null;
-  const { room } = homeChestRoom(home, chests);
-  return storeHintFor(before, { distance: Math.hypot(before.position.x - home.door.x, before.position.z - home.door.z), room });
+  const { room, held } = homeChestRoom(home, chests);
+  return storeHintFor(before, { distance: Math.hypot(before.position.x - home.door.x, before.position.z - home.door.z), room, held });
 }
 
 /**

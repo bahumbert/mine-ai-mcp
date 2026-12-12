@@ -1,6 +1,7 @@
 // The home's detail in the places list (plan 2026-12-11-l5-home-record Task 4): its temporary parts, its bed and its chests, read inside its box.
 import { temporaryRoles } from "../building/materials.ts";
 import { styleOrDefault } from "../building/plan.ts";
+import { heldKinds } from "../inventory-room.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BotSnapshot, KnownContainer, Position } from "../runtime-client.ts";
 
@@ -26,10 +27,13 @@ function bedClause(home: HomeRecord, respawn: BotSnapshot["respawn"]): string {
   return bedHere ? "your bed there is your respawn point" : "no bed there is known as your respawn point";
 }
 
-/** The chests inside the home's box, how many, and whether one can take items (a free slot, or never opened: its room is unknown). */
-export function homeChestRoom(home: HomeRecord, chests: readonly KnownContainer[]): { readonly room: boolean; readonly chests: number } {
+/**
+ * The chests inside the home's box: how many, whether one can take items (a free slot, or never opened: its room is unknown),
+ * and the kinds they hold a full stack of (`held`, summed over them; none when no inside chest was opened).
+ */
+export function homeChestRoom(home: HomeRecord, chests: readonly KnownContainer[]): { readonly room: boolean; readonly chests: number; readonly held: ReadonlySet<string> } {
   const inside = chests.filter((chest) => insideHome(home, chest));
-  return { room: inside.some((chest) => chest.slotCount === null || chest.usedSlots < chest.slotCount), chests: inside.length };
+  return { room: inside.some((chest) => chest.slotCount === null || chest.usedSlots < chest.slotCount), chests: inside.length, held: heldKinds(inside) };
 }
 
 /** Most kinds a chest clause names; the others are only counted. */

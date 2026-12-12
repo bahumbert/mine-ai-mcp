@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bestTool, consumedBy, junkHint, junkStacks, kindOf, neededItems, storeHintFor } from "./inventory-room.ts";
+import { bestTool, consumedBy, heldKinds, junkHint, junkStacks, kindOf, neededItems, storeHintFor } from "./inventory-room.ts";
 import { FakeRuntime, vanillaItemFamilies } from "./testing.ts";
 
 const stack = (name: string, count: number) => ({ name, count, families: vanillaItemFamilies(name) });
@@ -33,19 +33,20 @@ test("junkHint with everything needed says to give something up", () => {
 
 const STORE_FIRST = 'your inventory is full: nothing you are doing needs 64 cobblestone (1 slot): keep them at home first with one store_items step, without counts ({"skill":"store_items","items":[{"item":"cobblestone"}]}) (your home is 140 blocks away); drop_item buries them only when you cannot store';
 const DROP_TODAY = 'your inventory is full: nothing you are doing needs 64 cobblestone (1 slot): drop them all in one drop_item step, without counts ({"skill":"drop_item","items":[{"item":"cobblestone"}]})';
+const NONE = new Set<string>();
 
 test("junkHint with a home whose chest has room puts store_items first and drop_item last (owner 2026-12-11: storing before dropping)", () => {
   const carried = snapshot([stack("cobblestone", 64)]);
-  assert.equal(junkHint(carried, neededItems(carried), { distance: 140, room: true, chestItem: null }), STORE_FIRST);
-  assert.equal(junkHint(carried, neededItems(carried), { distance: 139.6, room: true, chestItem: "chest" }), STORE_FIRST, "the chest item is named only when there is no room");
-  assert.equal(junkHint(carried, neededItems(carried), { distance: 0.4, room: true, chestItem: null }), STORE_FIRST.replace("140 blocks", "0 blocks"), "the distance is rounded");
+  assert.equal(junkHint(carried, neededItems(carried), { distance: 140, room: true, chestItem: null, held: NONE }), STORE_FIRST);
+  assert.equal(junkHint(carried, neededItems(carried), { distance: 139.6, room: true, chestItem: "chest", held: NONE }), STORE_FIRST, "the chest item is named only when there is no room");
+  assert.equal(junkHint(carried, neededItems(carried), { distance: 0.4, room: true, chestItem: null, held: NONE }), STORE_FIRST.replace("140 blocks", "0 blocks"), "the distance is rounded");
 });
 
 test("junkHint with a home and no chest to store into keeps the drop and says what makes storing possible", () => {
   const carried = snapshot([stack("cobblestone", 64)]);
   const needed = neededItems(carried);
-  assert.equal(junkHint(carried, needed, { distance: 140, room: false, chestItem: "chest" }), `${DROP_TODAY}; store_items keeps them at home once a chest is there or carried (get_items chest)`);
-  assert.equal(junkHint(carried, needed, { distance: 140, room: false, chestItem: null }), `${DROP_TODAY}; store_items keeps them at home once a chest is there or carried`);
+  assert.equal(junkHint(carried, needed, { distance: 140, room: false, chestItem: "chest", held: NONE }), `${DROP_TODAY}; store_items keeps them at home once a chest is there or carried (get_items chest)`);
+  assert.equal(junkHint(carried, needed, { distance: 140, room: false, chestItem: null, held: NONE }), `${DROP_TODAY}; store_items keeps them at home once a chest is there or carried`);
   assert.equal(junkHint(carried, needed, null), DROP_TODAY, "no home: byte for byte today's text");
   assert.equal(junkHint(carried, needed), DROP_TODAY, "no argument: today's text");
 });
@@ -54,19 +55,65 @@ test("junkHint with everything needed says store once, or today's text without a
   const carried = snapshot([stack("stone_axe", 1)]);
   const needed = neededItems(carried);
   assert.equal(junkHint(carried, needed), "everything you carry is needed: give up something you need least, or store it");
-  assert.equal(junkHint(carried, needed, { distance: 9, room: true, chestItem: null }), "everything you carry is needed: give up something you need least, or store it");
-  assert.equal(junkHint(carried, needed, { distance: 9, room: false, chestItem: "chest" }), "everything you carry is needed: give up something you need least; store_items keeps them at home once a chest is there or carried (get_items chest)", "no chest to store into: its own 'or store it' goes, the clause says it once");
-  assert.equal(junkHint(carried, needed, { distance: 9, room: false, chestItem: null }), "everything you carry is needed: give up something you need least; store_items keeps them at home once a chest is there or carried");
+  assert.equal(junkHint(carried, needed, { distance: 9, room: true, chestItem: null, held: NONE }), "everything you carry is needed: give up something you need least, or store it");
+  assert.equal(junkHint(carried, needed, { distance: 9, room: false, chestItem: "chest", held: NONE }), "everything you carry is needed: give up something you need least; store_items keeps them at home once a chest is there or carried (get_items chest)", "no chest to store into: its own 'or store it' goes, the clause says it once");
+  assert.equal(junkHint(carried, needed, { distance: 9, room: false, chestItem: null, held: NONE }), "everything you carry is needed: give up something you need least; store_items keeps them at home once a chest is there or carried");
 });
 
-test("storeHintFor: no home gives none; a carried container makes room; the chest item is the status's", () => {
+test("storeHintFor: no home gives none; a carried container makes room; the chest item and the held kinds are the status's and the home's", () => {
   const withChest = { inventory: [stack("cobblestone", 64), { name: "chest", count: 1, families: ["container"] }], chestItem: "chest" };
   const without = { inventory: [stack("cobblestone", 64)], chestItem: "barrel" };
   assert.equal(storeHintFor(without, null), null);
-  assert.deepEqual(storeHintFor(without, { distance: 12, room: false }), { distance: 12, room: false, chestItem: "barrel" });
-  assert.deepEqual(storeHintFor(without, { distance: 12, room: true }), { distance: 12, room: true, chestItem: "barrel" });
-  assert.deepEqual(storeHintFor(withChest, { distance: 12, room: false }), { distance: 12, room: true, chestItem: "chest" }, "a carried container is room");
-  assert.deepEqual(storeHintFor({ inventory: [stack("cobblestone", 64)] }, { distance: 3, room: false }),{ distance: 3, room: false, chestItem: null }, "an older status has no chest item");
+  assert.deepEqual(storeHintFor(without, { distance: 12, room: false, held: NONE }), { distance: 12, room: false, chestItem: "barrel", held: NONE });
+  assert.deepEqual(storeHintFor(without, { distance: 12, room: true, held: NONE }), { distance: 12, room: true, chestItem: "barrel", held: NONE });
+  assert.deepEqual(storeHintFor(withChest, { distance: 12, room: false, held: NONE }), { distance: 12, room: true, chestItem: "chest", held: NONE }, "a carried container is room");
+  assert.deepEqual(storeHintFor({ inventory: [stack("cobblestone", 64)] }, { distance: 3, room: false, held: NONE }), { distance: 3, room: false, chestItem: null, held: NONE }, "an older status has no chest item");
+  const held = new Set(["cobblestone"]);
+  assert.deepEqual(storeHintFor(without, { distance: 12, room: true, held }), { distance: 12, room: true, chestItem: "barrel", held }, "the held kinds of the home are copied");
+});
+
+test("heldKinds: a kind is held when the chests hold a full stack of it, summed over them, on each side of the stack size (T10)", () => {
+  const heldOf = (...chests: [string, number][][]) => [...heldKinds(chests.map((items) => ({ items: items.map(([item, count]) => ({ item, count })) })))].sort();
+  assert.deepEqual(heldOf([["cobblestone", 63]]), [], "63 of a 64 stack");
+  assert.deepEqual(heldOf([["cobblestone", 64]]), ["cobblestone"], "a full stack");
+  assert.deepEqual(heldOf([["egg", 15]]), [], "a stack of 16");
+  assert.deepEqual(heldOf([["egg", 16]]), ["egg"], "a full stack of 16");
+  assert.deepEqual(heldOf([["stone_pickaxe", 1]]), ["stone_pickaxe"], "a tool does not stack: one is full");
+  assert.deepEqual(heldOf([["not_an_item", 1]]), ["not_an_item"], "an unknown item counts as a stack of 1");
+  assert.deepEqual(heldOf([["cobblestone", 40]], [["cobblestone", 24]]), ["cobblestone"], "40 and 24 make 64 over two chests");
+  assert.deepEqual(heldOf([["cobblestone", 40]], [["cobblestone", 23]]), [], "40 and 23 make 63");
+  assert.deepEqual(heldOf([], [["cobblestone", 300]], []), ["cobblestone"], "a chest without items adds nothing; an empty one adds nothing");
+  assert.deepEqual(heldKinds([{}]), new Set(), "a chest never opened adds nothing");
+});
+
+test("junkHint with a home chest that holds a full stack of a junk kind: store the rest, drop the held kind at once (owner 2026-12-12)", () => {
+  const held = { distance: 140, room: true, chestItem: null, held: new Set(["cobblestone"]) };
+  const carried = snapshot([stack("cobblestone", 64), stack("dirt", 12)]);
+  assert.equal(junkHint(carried, neededItems(carried), held), 'your inventory is full: nothing you are doing needs 64 cobblestone (1 slot), 12 dirt (1 slot): keep dirt at home first with one store_items step, without counts ({"skill":"store_items","items":[{"item":"dirt"}]}) (your home is 140 blocks away); your home chests already hold cobblestone, so drop it with one drop_item step, without counts ({"skill":"drop_item","items":[{"item":"cobblestone"}]})');
+  const three = snapshot([stack("cobblestone", 64), stack("dirt", 12), stack("gravel", 5)]);
+  assert.equal(junkHint(three, neededItems(three), { ...held, held: new Set(["cobblestone", "dirt"]) }), 'your inventory is full: nothing you are doing needs 64 cobblestone (1 slot), 12 dirt (1 slot), 5 gravel (1 slot): keep gravel at home first with one store_items step, without counts ({"skill":"store_items","items":[{"item":"gravel"}]}) (your home is 140 blocks away); your home chests already hold cobblestone, dirt, so drop them with one drop_item step, without counts ({"skill":"drop_item","items":[{"item":"cobblestone"},{"item":"dirt"}]})', "two held kinds: them");
+  assert.equal(junkHint(carried, neededItems(carried), { ...held, held: new Set(["cobblestone", "dirt"]) }), 'your inventory is full: nothing you are doing needs 64 cobblestone (1 slot), 12 dirt (1 slot): drop them all in one drop_item step, without counts ({"skill":"drop_item","items":[{"item":"cobblestone"},{"item":"dirt"}]})', "every shown kind held: drop them all, no store clause");
+});
+
+test("junkHint with every shown kind held drops them all, with no store clause", () => {
+  const carried = snapshot([stack("cobblestone", 64)]);
+  assert.equal(junkHint(carried, neededItems(carried), { distance: 140, room: true, chestItem: null, held: new Set(["cobblestone"]) }), DROP_TODAY);
+});
+
+test("junkHint with no room keeps the drop clause whatever is held, and the held kinds change nothing without a store hint", () => {
+  const carried = snapshot([stack("cobblestone", 64)]);
+  const needed = neededItems(carried);
+  const heldCobble = new Set(["cobblestone"]);
+  assert.equal(junkHint(carried, needed, { distance: 140, room: false, chestItem: "chest", held: heldCobble }), `${DROP_TODAY}; store_items keeps them at home once a chest is there or carried (get_items chest)`);
+  assert.equal(junkHint(carried, needed, null), DROP_TODAY);
+});
+
+// A control, not a red proof: the old code passes it too (it never names a seventh kind). It guards the six-kind cap that the held text keeps (test-writing T9).
+test("a seventh junk kind, beyond the six shown, is in neither list", () => {
+  const carried = snapshot(["a", "b", "c", "d", "e", "f", "g"].map((letter) => stack(`junk_${letter}`, 1)));
+  const hint = junkHint(carried, new Set(), { distance: 140, room: true, chestItem: null, held: new Set(["junk_g"]) });
+  assert.doesNotMatch(hint, /junk_g/u);
+  assert.match(hint, /^your inventory is full: nothing you are doing needs 1 junk_a \(1 slot\), .*junk_f \(1 slot\): keep them at home first with one store_items step/u);
 });
 
 test("a carried container is needed: neededItems holds it, junkStacks and junkHint never list it", () => {

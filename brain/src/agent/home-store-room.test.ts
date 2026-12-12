@@ -53,8 +53,15 @@ test("homeStoreRoom: the distance is horizontal from the door to the bot, rounde
   ];
   for (const [name, containers, expected] of cases) {
     const memory = await readHome(containers, 40.4);
-    assert.deepEqual(memory.homeStoreRoom(), { distance: 40, ...expected }, name);
+    assert.deepEqual(memory.homeStoreRoom(), { distance: 40, held: new Set<string>(), ...expected }, name);
   }
+});
+
+test("homeStoreRoom carries the kinds the inside chests hold a full stack of (the held kinds of the home)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const memory = await readHome([{ ...chest(0, 27, 2), items: [{ item: "cobblestone", count: 64 }, { item: "bread", count: 3 }] }, { ...chest(9, 27, 0), items: [{ item: "dirt", count: 64 }] }]);
+  assert.deepEqual(memory.homeStoreRoom()?.held, new Set(["cobblestone"]), "bread is short of a stack; the chest outside the box holds none");
 });
 
 test("homeStoreRoom measures from the position it is given, else from where the bot stood at the last read", async () => {

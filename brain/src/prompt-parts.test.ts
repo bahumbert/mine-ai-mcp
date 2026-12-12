@@ -148,7 +148,7 @@ test("the worst case of every tier fits its budget with the room still reserved"
     assert.match(text, /chests there: \d+ \(\d+ of \d+ slots used: [^;]+, 2 more kinds\)/u, `${tier}: the longest chest clause`);
     assert.equal(input.places.some((place) => place.home === true), true, `${tier}: a home place`);
   }
-  assert.ok(unlimited(workParts(work), "work").text.includes("drop_item buries them only when you cannot store"), "the longest store hint, in the last steps");
+  assert.ok(unlimited(workParts(work), "work").text.includes("your home chests already hold"), "the longest store hint (two kinds held: the split of 1024 characters), in the last steps");
   assert.ok(work.hasHome === true && workSystemPrompt(work.persona, true, work.hasHome).includes('{"skill":"store_items"'), "the store usage line");
   for (const snapshot of [work.snapshot, goal.snapshot, chat.snapshot]) {
     assert.equal(snapshot.recentDeaths?.length, 4);

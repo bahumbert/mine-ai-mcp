@@ -307,10 +307,10 @@ export class AgentMemory {
   /**
    * How far home is and whether a chest there can take items, from the last home read: `distance` is horizontal, door to
    * `at` (the bot where it is now; else where it stood at the last goal call), rounded; `room` is an inside chest with a
-   * free slot or never opened; `chests` the inside count. Null with no home, no read yet, or the bot in another dimension
+   * free slot or never opened; `chests` the inside count; `held` the kinds the inside chests hold a full stack of. Null with no home, no read yet, or the bot in another dimension
    * than the home (nothing to store there).
    */
-  homeStoreRoom(at?: Pick<BotSnapshot, "position" | "dimension">): { distance: number; room: boolean; chests: number } | null {
+  homeStoreRoom(at?: Pick<BotSnapshot, "position" | "dimension">): { distance: number; room: boolean; chests: number; held: ReadonlySet<string> } | null {
     const read = this.homeRead;
     if (this.home === null || read?.home !== this.home || read.chests === null) return null;
     const bot = at ?? read.bot;

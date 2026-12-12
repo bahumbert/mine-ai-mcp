@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { HomeRecord } from "../mind.ts";
 import type { BotSnapshot, KnownContainer } from "../runtime-client.ts";
-import { homeDetail } from "./home-view.ts";
+import { homeChestRoom, homeDetail } from "./home-view.ts";
 
 type Respawn = BotSnapshot["respawn"];
 
@@ -79,4 +79,16 @@ test("the home's detail puts the temporary clause, the bed and the chests in tha
     homeDetail(temporaryHome, bedInside, [chest(0, 27, 5), chest(1, 27, 4)]),
     `${DOOR_TEXT}; temporary: wall cobblestone, roof oak_planks, window open; your bed there is your respawn point; chests there: 2 (9 of 54 slots used)`,
   );
+});
+
+test("homeChestRoom holds the kinds the inside chests hold a full stack of, summed over them; an unopened, empty or outside chest adds none", () => {
+  const holding = (x: number, usedSlots: number, items: { item: string; count: number }[]): KnownContainer => ({ ...chest(x, 27, usedSlots), items });
+  const heldOf = (chests: KnownContainer[]) => [...homeChestRoom(finishedHome, chests).held].sort();
+  assert.deepEqual(heldOf([holding(0, 8, [{ item: "cobblestone", count: 300 }, { item: "oak_log", count: 64 }])]), ["cobblestone", "oak_log"]);
+  assert.deepEqual(heldOf([holding(0, 1, [{ item: "cobblestone", count: 40 }]), holding(1, 1, [{ item: "cobblestone", count: 24 }])]), ["cobblestone"], "summed over the chests");
+  assert.deepEqual(heldOf([chest(0, null, 0)]), [], "never opened");
+  assert.deepEqual(heldOf([chest(0, 27, 0)]), [], "opened and empty");
+  assert.deepEqual(heldOf([holding(9, 1, [{ item: "dirt", count: 64 }])]), [], "outside the box");
+  assert.deepEqual(heldOf([]), [], "no chest");
+  assert.equal(homeChestRoom(finishedHome, []).chests, 0);
 });

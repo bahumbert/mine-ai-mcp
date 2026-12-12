@@ -301,10 +301,15 @@ function animalsWorst(): BotSnapshot["mobs"] {
   }));
 }
 
-/** The last step of the work worst case: a failed mine whose full-inventory hint is the longest store hint (six junk kinds of 30-character names, a home 99999 blocks away), a detail the prompt never cuts. */
+/**
+ * The last step of the work worst case: a failed mine whose full-inventory hint is the longest store hint (six junk kinds of
+ * 30-character names, a home 99999 blocks away, the home's chests holding 1 to 5 of the kinds a full stack: the first split of
+ * the longest hint is kept, 2 held (1024 characters; 2 to 5 held tie, 1 held is 1022), a detail the prompt never cuts.
+ */
 function fullInventoryStep(): StepRecord {
   const junk = Array.from({ length: 6 }, (_, index) => ({ name: `junk_kind_${index}`.padEnd(30, "x"), count: 99_999, families: [] as string[] }));
-  const hint = junkHint({ inventory: junk }, new Set(), { distance: 99_999, room: true, chestItem: "container_item" });
+  const hints = [1, 2, 3, 4, 5].map((held) => junkHint({ inventory: junk }, new Set(), { distance: 99_999, room: true, chestItem: "container_item", held: new Set(junk.slice(0, held).map(({ name }) => name)) }));
+  const hint = hints.reduce((longest, next) => (next.length > longest.length ? next : longest));
   return { step: "collect 5 stone", outcome: "failed", detail: `[INVENTORY_FULL] no free inventory slot; ${hint}` };
 }
 
