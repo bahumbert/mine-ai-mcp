@@ -83,6 +83,43 @@ test("walking to a crafting table close by sends navigate its coordinates only, 
   assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 3, y: 64, z: 0, range: 2 });
 });
 
+test("drop_item refuses a stack of the light block while the raised light need stands, and drops the stick (plan 2026-12-11-l6-light-at-home-a1 Task 11, test 5)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "torch", count: 24, families: ["light"] }, { name: "stick", count: 22, families: [] }] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "stick", dropped: 22 }] });
+  const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "torch" }, { item: "stick" }] }), { ...contextFor(runtime), needed: (snapshot) => neededItems(snapshot, { lightBlock: "torch" }) });
+  assert.equal(JSON.stringify(runtime.submitted.map((call) => call.input.items)), JSON.stringify([[{ item_name: "stick" }]]), "only the stick went to the action");
+  const detail = result.status === "done" ? result.detail : "";
+  assert.match(detail, /kept all 24 torch: your current work needs them/u);
+});
+
+test("drop_item sends the light block when the torch is all that is carried: the need never makes a dead end (plan 2026-12-11-l6-light-at-home-a1 Task 11, test 5, nothing-else case)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "torch", count: 24, families: ["light"] }] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "torch", dropped: 24 }] });
+  const result = await runStep(stepSchema.parse({ skill: "drop_item", items: [{ item: "torch" }] }), { ...contextFor(runtime), needed: (snapshot) => neededItems(snapshot, { lightBlock: "torch" }) });
+  assert.equal(result.status, "done", "everything carried is needed: the drop goes through");
+  assert.equal(JSON.stringify(runtime.submitted.map((call) => call.input.items)), JSON.stringify([[{ item_name: "torch" }]]), "the torch went to the action");
+});
+
+test("makeRoom never picks the light block while the raised light need stands, and frees the next junk stack (plan 2026-12-11-l6-light-at-home-a1 Task 11, test 6)", async () => {
+  const runtime = new FakeRuntime();
+  // One stack each: junkStacks sorts by count, so the torch stack (64) is the first junk kind without the need.
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "torch", count: 64, families: ["light"] }, { name: "stick", count: 22, families: [] }, { name: "dirt", count: 20, families: [] }] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "stick", dropped: 22 }] });
+  const made = await makeRoom({ ...contextFor(runtime), self: "Ayla", needed: (snapshot) => neededItems(snapshot, { lightBlock: "torch" }) }, new Set());
+  assert.equal(made, true, "a slot came free from the stick");
+  assert.equal(JSON.stringify(runtime.submitted.map((call) => call.input.items)), JSON.stringify([[{ item_name: "stick", count: 22 }]]), "the stick went, not the torch");
+});
+
+test("makeRoom with no light need picks the torch stack first (control for test 6)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "torch", count: 64, families: ["light"] }, { name: "stick", count: 22, families: [] }, { name: "dirt", count: 20, families: [] }] };
+  runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "torch", dropped: 64 }] });
+  await makeRoom({ ...contextFor(runtime), self: "Ayla", needed: (snapshot) => neededItems(snapshot, {}) }, new Set());
+  assert.equal(JSON.stringify(runtime.submitted.map((call) => call.input.items)), JSON.stringify([[{ item_name: "torch", count: 64 }]]), "without the need the largest junk stack is the torch");
+});
+
 test("drop_item keeps the last item of a kept family whatever its name: a sword called obsidian_blade, a bamboo_raft (B6)", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "obsidian_blade", count: 1, families: ["sword"] }, { name: "bamboo_raft", count: 1, families: ["boat"] }, { name: "dirt", count: 20, families: [] }] };

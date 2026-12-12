@@ -14,6 +14,7 @@ import { houseBox } from "../skills/build-house.ts";
 import { roomBox, roomCells } from "../skills/light-plan.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { AgentMemory, HOME_AREA_READ_MS, HOME_LIGHT_READ_MS } from "./agent-memory.ts";
+import { junkHint, neededItems } from "../inventory-room.ts";
 
 const at = (x: number, y: number, z: number): Position => ({ x, y, z });
 const keyOf = ({ x, y, z }: Position) => `${x},${y},${z}`;
@@ -41,14 +42,17 @@ interface Rig {
   lightRoom(): void;
 }
 
-function rig(inventory: CarriedStack[] = torches(12), options: { home?: HomeRecord | null } = {}): Rig {
+function rig(inventory: CarriedStack[] = torches(12), options: { home?: HomeRecord | null; lightBlock?: string } = {}): Rig {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: at(0, 64, -5), dimension: "overworld", inventory };
   const boxes: { min: Position; max: Position }[] = [];
   const read = runtime.blocksIn.bind(runtime);
   runtime.blocksIn = async (min, max) => { boxes.push({ min, max }); return read(min, max); };
   const logs: string[] = [];
-  const memory = new AgentMemory({ runtime, log: (line) => logs.push(line), persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
+  // An invented light block the fake has no data for: it gives light (14, as a torch) only when a test names it.
+  if (options.lightBlock !== undefined) runtime.blockKindOverrides = { [options.lightBlock]: { emitLight: 14 } };
+  const persona = testPersona({ settings: { ...testPersona().settings, light: { block: options.lightBlock ?? "torch" } } });
+  const memory = new AgentMemory({ runtime, log: (line) => logs.push(line), persona }, new Body(runtime, () => undefined, INSTANT_TYPING));
   if (options.home !== null) memory.setHome(options.home ?? HOME);
   return {
     runtime, memory, logs,
@@ -320,4 +324,59 @@ test("caringFor gives the light need once the home is read: the inside line, the
   bare.runtime.craftingNeeds = craftOf({ status: "ready" });
   const { needs } = await caringFor(caringSource(bare.runtime, bare.memory), bare.runtime.snapshot, 1);
   assert.equal(needs.find((need) => need.kind === "home_light")?.text, "your home has no light inside: monsters can spawn in it in the dark; get_items torch makes 1 from what you carry", "no torch carried: the craft clause");
+});
+
+test("lightBlockKept: the light block is kept at the home while the raised need shows, at the weight that shows it; not at a low weight, not far from home (plan 2026-12-11-l6-light-at-home-a1 Task 11)", async () => {
+  const near = rig();
+  await near.refresh();
+  assert.equal(near.memory.lightBlockKept(1), "torch", "the unlit room, the neutral weight: kept");
+  assert.equal(near.memory.lightBlockKept(0.5), null, "the same need at a low caring weight: not shown, not kept");
+  const far = rig();
+  await far.refresh({ position: at(0, 64, -100) });
+  assert.equal(far.memory.lightBlockKept(1), null, "far from the home: no read there, nothing kept");
+});
+
+test("lightBlockKept: a read taken at the home is dropped out of range, out of its dimension, and returns at the home (plan 2026-12-11-l6-light-at-home-a1 Task 11)", async () => {
+  const bot = rig();
+  await bot.refresh();
+  assert.equal(bot.memory.lightBlockKept(1), "torch", "at the home: kept");
+  await bot.refresh({ position: at(0, 64, -100) });
+  assert.equal(bot.memory.lightBlockKept(1), null, "far: the read at the home is no longer kept");
+  await bot.refresh({ position: at(0, 64, -5), dimension: "the_nether" });
+  assert.equal(bot.memory.lightBlockKept(1), null, "in the nether, at the home's coordinates: not kept");
+  await bot.refresh();
+  assert.equal(bot.memory.lightBlockKept(1), "torch", "back at the home in the overworld: kept again");
+});
+
+test("lightBlockKept: the bounds of the inside need (0.4 / 0.55) and of the area need (0.4 / 0.45) at the weight (plan 2026-12-11-l6-light-at-home-a1 Task 11)", async () => {
+  const inside = rig();
+  await inside.refresh();
+  assert.equal(inside.memory.lightBlockKept(0.73), "torch", "inside: 0.73 x 0.55 = 0.4015, shown");
+  assert.equal(inside.memory.lightBlockKept(0.72), null, "inside: 0.72 x 0.55 = 0.396, not shown");
+  const area = rig();
+  area.lightRoom();
+  await area.refresh();
+  assert.equal(area.memory.lightBlockKept(0.89), "torch", "area: 0.89 x 0.45 = 0.4005, shown");
+  assert.equal(area.memory.lightBlockKept(0.88), null, "area: 0.88 x 0.45 = 0.396, not shown");
+});
+
+test("lightBlockKept: both counts 0 (room and area lit) -> null, and the junk hint still lists the torches as before (plan 2026-12-11-l6-light-at-home-a1 Task 11, control 4)", async () => {
+  const bot = rig();
+  bot.lightRoom();
+  // A torch in every cell of the box round the house: the area read finds no unlit point.
+  for (let x = HOME.min.x - 8; x <= HOME.max.x + 8; x += 1) for (let y = HOME.min.y - 2; y <= HOME.max.y + 2; y += 1) for (let z = HOME.min.z - 8; z <= HOME.max.z + 8; z += 1) bot.runtime.world.set(keyOf(at(x, y, z)), "torch");
+  await bot.refresh();
+  const light = bot.memory.homeLight();
+  assert.equal(light?.interiorUncovered, 0, "the room is lit: count 0");
+  assert.equal(light?.areaUncovered, 0, "the area is lit: count 0");
+  assert.equal(bot.memory.lightBlockKept(1), null, "both counts 0: nothing kept");
+  const { snapshot } = bot.runtime;
+  assert.match(junkHint(snapshot, neededItems(snapshot, {})), /torch/u, "the torches are listed as junk, as before the change");
+});
+
+test("lightBlockKept: the persona's light block is the one kept: lantern is kept, torch is not (plan 2026-12-11-l6-light-at-home-a1 Task 11, test 7)", async () => {
+  const bot = rig(torches(12), { lightBlock: "lantern" });
+  await bot.refresh();
+  assert.equal(bot.memory.lightBlockKept(1), "lantern", "the persona's block is kept");
+  assert.notEqual(bot.memory.lightBlockKept(1), "torch", "the torch is not kept under a lantern persona");
 });

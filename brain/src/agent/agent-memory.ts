@@ -16,7 +16,7 @@ import { StayWatch } from "./stay.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
-import type { HomeLightFacts } from "../caring-finders.ts";
+import { CARING_SHOW_AT, homeLightUrgency, type HomeLightFacts } from "../caring-finders.ts";
 import { carried as carriedCount } from "../gathering/stacks.ts";
 import { HOME_LIGHT_RANGE, lightSpacing, type LightZone } from "../skills/light-plan.ts";
 import { readZone } from "../skills/light-zone.ts";
@@ -55,11 +55,13 @@ interface LightRead {
   /** The light block carried at the last goal call. */
   carried: number;
   craft: { readonly need: number; readonly text: string } | null;
+  /** Whether the bot was in the home's dimension and within {@link HOME_LIGHT_RANGE} of the door at the last goal call. */
+  inRange: boolean;
 }
 /** What the home's place shows from the last goal call: its bed respawn point, and its chests as last read (null: not read yet). */
 interface HomeRead { home: HomeRecord; respawn: BotSnapshot["respawn"]; chests: readonly KnownContainer[] | null; readAt: number; failing: boolean; bot: Pick<BotSnapshot, "position" | "dimension">; carried: boolean; light: LightRead }
 
-const unreadLight = (): LightRead => ({ interior: null, area: null, interiorAt: Number.NEGATIVE_INFINITY, areaAt: Number.NEGATIVE_INFINITY, failing: false, carried: 0, craft: null });
+const unreadLight = (): LightRead => ({ interior: null, area: null, interiorAt: Number.NEGATIVE_INFINITY, areaAt: Number.NEGATIVE_INFINITY, failing: false, carried: 0, craft: null, inRange: false });
 
 /**
  * `runtime` whose box reads count the cells they did not get: a cell the game names `unloaded`
@@ -224,7 +226,8 @@ export class AgentMemory {
     const block = this.options.persona.settings.light.block;
     light.carried = carriedCount(snapshot.inventory, block);
     const away = Math.round(Math.hypot(snapshot.position.x - home.door.x, snapshot.position.z - home.door.z));
-    if (!sameDimension(snapshot.dimension, home.dimension) || away > HOME_LIGHT_RANGE) return;
+    light.inRange = sameDimension(snapshot.dimension, home.dimension) && away <= HOME_LIGHT_RANGE;
+    if (!light.inRange) return;
     let readNow = false;
     if (now - light.interiorAt >= HOME_LIGHT_READ_MS) {
       light.interiorAt = now;
@@ -239,6 +242,19 @@ export class AgentMemory {
     const need = light.interior === 0 ? (light.area ?? 0) : (light.interior ?? 0);
     if (light.carried > 0 || need === 0) light.craft = null;
     else if (readNow || light.craft?.need !== need) light.craft = { need, text: await this.craftClause(runtime, block, need) };
+  }
+
+  /**
+   * The light block the home's raised light need offers, for the needed set (`neededItems`): kept while the room, or the area
+   * once the room is lit, has an uncovered point the caring weight shows (spec D6), read at the home and within its range.
+   * Null otherwise: no home, no read there, or no need shown.
+   */
+  lightBlockKept(weight: number): string | null {
+    const read = this.homeRead;
+    if (this.home === null || read?.home !== this.home || !read.light.inRange) return null;
+    const { interior, area } = read.light;
+    const urgency = interior === null ? 0 : homeLightUrgency(interior, area ?? 0);
+    return urgency > 0 && urgency * weight >= CARING_SHOW_AT ? this.options.persona.settings.light.block : null;
   }
 
   /** One zone's uncovered points, from the same plan `light_zone` makes; a failed read, or one with cells not loaded, keeps the last result and is logged once per streak. */

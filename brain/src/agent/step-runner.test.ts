@@ -7,8 +7,10 @@ import type { AgentOptions } from "../agent.ts";
 import type { Step } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
+import { planHouse, styleOrDefault } from "../building/plan.ts";
 import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import { houseBox } from "../skills/build-house.ts";
 import { TillFacts } from "../farming/site.ts";
 import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona, vanillaItemFamilies } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
@@ -497,4 +499,54 @@ test("a light_zone step refused before any read journals no light record", async
   assert.deepEqual(run.result, { status: "failed", detail: "you carry no torch" });
   await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
   assert.equal(Object.hasOwn(events.find((event) => event.kind === "step")!, "light"), false);
+});
+
+// A home at the bot's door, the house of home-light.test.ts (one grid point of light in its room): its light read is fresh from the first goal call.
+function nearHome(): HomeRecord {
+  const style = styleOrDefault("medieval");
+  const door = { x: 0, y: 64, z: 0 };
+  const { min, max } = houseBox(planHouse(style, "small", { door, facing: "north" }).batches.flat());
+  return { name: "your home", door, facing: "north", dimension: "overworld", min, max, house: { size: "small", style: style.id, door, facing: "north", materials: {} } };
+}
+
+/** One step run with the home's light read taken at the bot's place (the room unlit); the detail the model reads. */
+async function lightNeedDetail(home: HomeRecord, objective: string, step: Step, inventory: { name: string; count: number }[], full: boolean): Promise<string> {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, dimension: "overworld", position: { x: 0.5, y: 64, z: -4.5 }, inventory: inventory.map((stack) => ({ ...stack, families: vanillaItemFamilies(stack.name) })) };
+  if (full) runtime.failNext.collect_block = { error: "[INVENTORY_FULL] no free inventory slot" };
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  memory.setHome(home);
+  await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const work = newWork({ text: objective, requester: null, purpose: null });
+  const chosen = decision(step);
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
+  await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+  assert.equal(work.steps.at(-1)?.outcome, "failed");
+  return work.steps.at(-1)!.detail;
+}
+
+const LIVE_TORCHES = [{ name: "oak_log", count: 51 }, { name: "torch", count: 24 }, { name: "stick", count: 22 }];
+
+test("a full inventory with an unlit home room names no torch: the light need keeps them (plan 2026-12-11-l6-light-at-home-a1 Task 11, the FULL_INVENTORY path)", async () => {
+  const detail = await lightNeedDetail(nearHome(),"mine stone", { skill: "collect_block", block: "stone", count: 5 }, LIVE_TORCHES, true);
+  assert.match(detail, /nothing you are doing needs 51 oak_log \(1 slot\), 22 stick \(1 slot\)/u);
+  assert.doesNotMatch(detail, /torch/u);
+});
+
+test("the drop refusal of the named dirt names no torch while the light need stands (plan 2026-12-11-l6-light-at-home-a1 Task 11, the drop_item path)", async () => {
+  const dirt = [{ name: "dirt", count: 242 }, ...LIVE_TORCHES];
+  const detail = await lightNeedDetail(nearHome(),"Replace the dirt walls", { skill: "drop_item", items: [{ item: "dirt", count: 242 }] }, dirt, false);
+  assert.match(detail, /kept all 242 dirt: your current work needs them/u);
+  assert.doesNotMatch(detail, /torch/u);
+});
+
+test("controls: with no fresh light read (home 140 blocks away) the torches are listed as junk, as before", async () => {
+  const detail = await lightNeedDetail(HOME_AT_140,"mine stone", { skill: "collect_block", block: "stone", count: 5 }, LIVE_TORCHES, true);
+  assert.match(detail, /24 torch \(1 slot\)/u);
 });

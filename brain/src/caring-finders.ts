@@ -77,7 +77,14 @@ export type CaringFinder = (facts: CaringFacts) => readonly CaringNeed[];
 /** Hint weights, estimates tuned from runs. */
 /** A need is shown when its weighted urgency reaches this (`caring.ts`); the neutral weight is 1. */
 export const CARING_SHOW_AT = 0.4;
-const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, chest: 0.7 /* estimate: a home without storage, under the bed */, homeLightInside: 0.55 /* estimate: below the bed and the chest, above the area */, homeLightArea: 0.45 /* estimate: just over the show threshold at the neutral weight */, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
+/** The urgencies of the home's light needs, for the light block's kept need (`AgentMemory.lightBlockKept`). */
+export const HOME_LIGHT_URGENCY = { inside: 0.55 /* estimate: below the bed and the chest, above the area */, area: 0.45 /* estimate: just over the show threshold at the neutral weight */ } as const;
+/** The home's light need's urgency from its uncovered point counts: the room's first, the area's only with none in the room; 0 when neither. */
+export function homeLightUrgency(interiorUncovered: number, areaUncovered: number): number {
+  if (interiorUncovered > 0) return HOME_LIGHT_URGENCY.inside;
+  return areaUncovered > 0 ? HOME_LIGHT_URGENCY.area : 0;
+}
+const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, chest: 0.7 /* estimate: a home without storage, under the bed */, homeLightInside: HOME_LIGHT_URGENCY.inside, homeLightArea: HOME_LIGHT_URGENCY.area, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
 
 /** The weapon's night terms: night, 3 minutes or less to night, or a hostile in sight (estimates). */
 function nightDanger(snapshot: BotSnapshot): boolean {

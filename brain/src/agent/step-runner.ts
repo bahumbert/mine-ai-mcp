@@ -3,7 +3,7 @@ import { describeStep, stepKey, targetItems } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import { OWN_PURPOSE, type ActionTime, type ActivityPhase } from "../activities.ts";
 import { MEMORY_TOOLS, type Body } from "../body.ts";
-import { caringAnswer } from "../caring.ts";
+import { caringAnswer, caringWeight } from "../caring.ts";
 import { prefersRanged } from "../caring-finders.ts";
 import { resolveCavePolicy } from "../cave-caution.ts";
 import { createCaveEvidence } from "../cave-evidence.ts";
@@ -309,6 +309,6 @@ export class StepRunner {
     const house = this.host.memory.building.unfinished;
     const houseBill = house === null ? [] : planHouse(styleOrDefault(this.host.options.persona.style), (house.kind.split(" ")[0] ?? "small") as HouseSize, house.site, house.materials ?? {}, house.shapes ?? {}, house.plainRoles ?? []).bill.map((entry) => entry.item);
     const needed = this.host.neededWork(work);
-    return neededItems(snapshot, { houseBill, wanted: needed.wanted, objective: needed.objective.text });
+    return neededItems(snapshot, { houseBill, wanted: needed.wanted, objective: needed.objective.text, lightBlock: this.host.memory.lightBlockKept(caringWeight(this.host.options.persona)) ?? undefined });
   }
 }

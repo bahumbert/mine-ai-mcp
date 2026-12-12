@@ -50,6 +50,8 @@ export interface RoomFacts {
   readonly wanted?: ReadonlySet<string>;
   /** The objective's text: any carried item it names (an id such as `cobblestone` in "Mine cobblestone") is what it gathers. */
   readonly objective?: string;
+  /** The light block the home's raised light need offers, kept while some point of the home's room or area has no light (`AgentMemory.lightBlockKept`). */
+  readonly lightBlock?: string;
 }
 
 /**
@@ -59,6 +61,7 @@ export interface RoomFacts {
  */
 export function neededItems(snapshot: Pick<BotSnapshot, "inventory" | "foods">, facts: RoomFacts = {}): Set<string> {
   const needed = new Set<string>([...(facts.houseBill ?? []), ...(facts.wanted ?? []), ...snapshot.foods.map((food) => food.name)]);
+  if (facts.lightBlock !== undefined) needed.add(facts.lightBlock);
   const named = new Set(facts.objective?.toLowerCase().match(/[a-z][a-z0-9_]*/gu) ?? []);
   // One tool of each class (and one bed, one boat) is needed: the best one carried ({@link bestTool}); the others are spare (run 15 N5).
   for (const kind of KEPT_KINDS) {

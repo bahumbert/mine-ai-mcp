@@ -259,3 +259,14 @@ test("a family-less stack from an older runtime falls back to empty families: no
   assert.deepEqual([...neededItems(carried)], []);
   assert.equal(kindOf(olderRuntime("stone_pickaxe")), null);
 });
+
+// The 16:07:38 inventory of the first live run of the light need (plan 2026-12-11-l6-light-at-home-a1 Task 11): 242 dirt the objective names, and the kinds nothing needs.
+const liveFullInventory = () => snapshot([familied("dirt", ["block"], 242), familied("oak_log", ["log"], 51), familied("oak_stairs", ["stairs"], 44), familied("torch", ["light"], 24), familied("stick", [], 22), familied("glass_pane", [], 16), familied("oak_sapling", ["sapling"], 12)]);
+
+test("the light block the home's raised light need offers is needed: a full inventory keeps the torches and names only the other junk (plan 2026-12-11-l6-light-at-home-a1 Task 11)", () => {
+  const carried = liveFullInventory();
+  const objective = "Replace the dirt walls";
+  const hint = junkHint(carried, neededItems(carried, { objective, lightBlock: "torch" }));
+  assert.match(hint, /nothing you are doing needs 51 oak_log \(1 slot\), 44 oak_stairs \(1 slot\), 22 stick \(1 slot\), 16 glass_pane \(1 slot\), 12 oak_sapling \(1 slot\): drop them all in one drop_item step, without counts \(\{"skill":"drop_item","items":\[\{"item":"oak_log"\},\{"item":"oak_stairs"\},\{"item":"stick"\},\{"item":"glass_pane"\},\{"item":"oak_sapling"\}\]\}\)$/u);
+  assert.doesNotMatch(hint, /torch/u, "the torches are not in the list nor the items JSON");
+});
