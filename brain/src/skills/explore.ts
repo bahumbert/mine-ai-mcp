@@ -364,9 +364,10 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
       }
       return waterAheadRefusal(context, start, ahead, knownNote);
     }
-    // Caves under the ground and trees over it make the column ambiguous: the walk is to the ground nearest her own
-    // height (live 2026-10-04: "observed standable feet heights: 70, -19, -47"; live 2026-10-07: the highest was a canopy).
-    const outcome = await context.body.act("navigate", { x: target.x, z: target.z, near_y: Math.floor(here.y), range: 4 }, why, { signal: context.signal });
+    // Caves under the ground and trees over it make the column ambiguous (live 2026-10-04: "observed standable feet
+    // heights: 70, -19, -47"; live 2026-10-07: the highest was a canopy): the walk is to the open floor of the column,
+    // also from underground (owner 2026-12-12: exploring is on the overworld; `near_y` only picks among open floors).
+    const outcome = await context.body.act("navigate", { x: target.x, z: target.z, near_y: Math.floor(here.y), open_floor: true, range: 4 }, why, { signal: context.signal });
     toolsLost.push(...lostTools(outcome.result));
     if (context.signal.aborted) return { status: "stopped" };
     const before = here;

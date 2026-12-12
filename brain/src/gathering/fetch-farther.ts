@@ -192,7 +192,8 @@ async function collectAtPlace(context: GatherContext, block: string, count: numb
   const why = `Go to the ${block} I saw ${way}${sky}, for ${purpose}.`;
   context.progress?.(`going ${way} to the ${block} ${notOpen(seen) ? `seen there (${skyPhrase(seen.sky)})` : "seen there"}, for ${purpose}`);
   context.heading?.({ x: seen.x, z: seen.z });
-  const there = await act(context, "navigate", { x: seen.x, z: seen.z, near_y: Math.floor(here.y), range: 12 }, why);
+  // A place seen open to the sky is walked to on its open floor, never a cave floor under it; a roofed, under-water or unmarked one keeps the floor nearest her height.
+  const there = await act(context, "navigate", { x: seen.x, z: seen.z, near_y: Math.floor(here.y), ...(seen.sky === "open" && { open_floor: true }), range: 12 }, why);
   context.heading?.(null);
   if (there !== null) return { snapshot: await context.runtime.status(), result: there, navigationFailed: true };
   const { observe, breaksLeft, recipeInput } = collection;

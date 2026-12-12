@@ -22,7 +22,13 @@ export const navigateInputSchema = z
       .int()
       .optional()
       .describe(
-        "With y omitted: when the column has several standable heights (trees over the ground, caves under it), go to the one nearest this height, usually the bot's own feet, instead of refusing the target.",
+        "With y omitted: when the column has several standable heights (trees over the ground, caves under it), go to the one nearest this height, usually the bot's own feet, instead of refusing the target (with open_floor, among the open floors only).",
+      ),
+    open_floor: z
+      .boolean()
+      .default(false)
+      .describe(
+        "With y omitted and near_y given, in the overworld: a floor inside a cave is set aside, so the walk ends on the open ground of the column (outside, or in a house) and never on a cave floor under it; near_y then chooses only among the open floors. A column whose floors are all caves keeps the one nearest near_y. A column under the sea walks to the nearest land that has an open floor. Arrival also needs a cell that is not inside a cave, the destination itself excepted.",
       ),
     range: z
       .number()
@@ -56,6 +62,8 @@ export interface NavigateRequest {
   readonly z: number;
   /** With `y` null: the floor nearest this height is taken when the column has several. */
   readonly nearY?: number | null;
+  /** With `y` null and `nearY`: a cave floor of an ambiguous column is set aside (overworld only), see {@link navigateInputSchema}. */
+  readonly openFloor: boolean;
   readonly range: number;
   readonly scaffold: boolean;
   readonly dig: boolean;
@@ -70,6 +78,7 @@ export function parseNavigateRequest(input: unknown): NavigateRequest {
     y: value.y ?? null,
     z: value.z,
     nearY: value.near_y ?? null,
+    openFloor: value.open_floor,
     range: value.range,
     scaffold: value.scaffold,
     dig: value.dig,

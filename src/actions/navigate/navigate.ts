@@ -28,6 +28,7 @@ import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
 import { describeEscape, describeRefusedDrop } from "./describe-escape.js";
+import { arrivalOutsideCaves, floorDestination } from "./open-floor.js";
 import { startFromSeat } from "./seated-leg.js";
 import { digCounterOf, walkLegDistance, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
 import { standsAtSea, watchSwim } from "./swim-watch.js";
@@ -387,7 +388,7 @@ function destinationGoal(leg: NavigateLeg): Goal {
       }
       const problem = portalProblem(leg);
       if (problem) return { kind: "invalid", observation: problem };
-      return nearGoal(leg.destination!, request.range).resolve(observation);
+      return arrivalOutsideCaves(leg.bot, request, leg.destination!, nearGoal(leg.destination!, request.range).resolve(observation));
     },
   };
 }
@@ -399,8 +400,7 @@ function resolveSurfaceDestination(leg: NavigateLeg, surface: NonNullable<Return
     // The caller named the height it means (its own feet): the floor nearest it, neither the canopy nor a cave.
     const nearY = request.nearY ?? null;
     if (nearY === null || surface.floors.length === 0) return { kind: "invalid", observation: surface.observation };
-    const floor = [...surface.floors].sort((a, b) => Math.abs(a - nearY) - Math.abs(b - nearY))[0]!;
-    leg.destination = { x: request.x, y: floor, z: request.z };
+    leg.destination = floorDestination(bot, { x: request.x, z: request.z, nearY, openFloor: request.openFloor }, surface);
     walkWindowOf(leg).resetLeg(walkLegDistance(leg), request.range);
     return null;
   }

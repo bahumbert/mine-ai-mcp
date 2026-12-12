@@ -75,7 +75,7 @@ test("go_to takes x z alone, keeps a given y, and needs both x and z", () => {
 });
 
 test("the go_to usage line gives x z and says that y is optional", () => {
-  assert.equal(skillUsage("go_to", STYLES.get(DEFAULT_STYLE)!), '{"skill":"go_to","x":0,"z":0}  walk to block x z, to the floor there nearest your height: a place named by two numbers takes no "y" (your y is the height where you stand, not there); add "y":<n> only for a place named with its y');
+  assert.equal(skillUsage("go_to", STYLES.get(DEFAULT_STYLE)!), '{"skill":"go_to","x":0,"z":0}  walk to block x z, to the open floor there; add "y":<n> to go to a floor under the ground');
 });
 
 test("the explore usage line names no category word in for", () => {

@@ -71,7 +71,7 @@ for (const failed of [false, true]) test(`go_to ${failed ? "failed" : "done"} de
   if (failed) assert.match("detail" in outcome ? outcome.detail : "", /^\[NAVIGATION_NO_PATH\]/u);
 });
 
-// A go_to with x z alone walks to the floor there nearest the bot's feet (spec D1): the status read gives the height.
+// A go_to with x z alone walks to the open floor there (spec D1, Task 1 of plan 2026-12-11-l5-death-trips-a2): the status read gives the height `near_y` picks by.
 const endAt = (x: number, y: number, z: number) => ({ navigation: { end: { x, y, z }, toolsLost: [] } });
 
 // Rows: the feet height, the near_y sent (its floor, truncation would give -40 for -40.3), the floor walked to, the detail.
@@ -82,9 +82,17 @@ test("go_to x z sends the feet height's floor as near_y, above ground and underg
     runtime.snapshot = { ...runtime.snapshot, position: { x: 3.7, y: feetY, z: -2.2 } };
     runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, endY, 12.5) } };
     const result = await runStep({ skill: "go_to", x: 40, z: 12 }, contextFor(runtime));
-    assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, z: 12, near_y: nearY, range: 1 });
+    // `open_floor` (plan 2026-12-11-l5-death-trips-a2 Task 1): the walk ends on the open floor of the column, never a cave floor of it.
+    assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, z: 12, near_y: nearY, open_floor: true, range: 1 });
     assert.deepEqual(result, { status: "done", detail });
   }
+});
+
+test("go_to with y sends the block it names and no open_floor", async () => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.navigate = { result: { status: "succeeded", ...endAt(40.5, -41, 12.5) } };
+  await runStep({ skill: "go_to", x: 40, y: -41, z: 12 }, contextFor(runtime));
+  assert.deepEqual(runtime.submitted.find((call) => call.tool === "navigate")?.input, { x: 40, y: -41, z: 12, range: 1 });
 });
 
 test("go_to x z whose walk answers no end says the ground it reached", async () => {
@@ -156,7 +164,7 @@ test("go_to with y refused for no footing offers the same x z without y", async 
   runtime.failNext.navigate = { error };
   const step: Step = { skill: "go_to", x: -584, y: 70, z: 168 };
   const result = await runStep(step, contextFor(runtime));
-  const offer = `{"skill":"go_to","x":-584,"z":168} (no "y") walks to the floor there nearest your height`;
+  const offer = `{"skill":"go_to","x":-584,"z":168} (no "y") walks to the open floor there`;
   assert.deepEqual(result, { status: "failed", detail: `${error}; ${offer}` });
   // The next action taken from that detail parses, has no y, and is a different step from the refused one.
   const offered = stepSchema.parse(JSON.parse(offer.slice(0, offer.indexOf("}") + 1)));

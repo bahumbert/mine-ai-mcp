@@ -109,6 +109,18 @@ for (const stage of ["collect", "navigate"] as const) test(`a failed far ${stage
   ]);
 });
 
+// A place the record marks open to the sky is walked to its open floor; a roofed, under-water or unmarked one keeps the floor nearest her height (plan 2026-12-11-l5-death-trips-a2 Task 1).
+for (const [sky, openFloor] of [["open", true], ["roofed", false], ["under_water", false], [undefined, false]] as const) test(`a far walk to a place marked ${sky ?? "with no sky"} ${openFloor ? "sends" : "does not send"} open_floor`, async () => {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.seen = { oak_log: { dimension: "overworld", x: 300, z: 8, ...(sky !== undefined && { sky }) } };
+  await fetchOak(runtime);
+  const walk = runtime.submitted.find((call) => call.tool === "navigate" && "near_y" in call.input);
+  assert.ok(walk, "a walk to the place was sent");
+  assert.equal("open_floor" in walk.input, openFloor);
+  if (openFloor) assert.equal(walk.input.open_floor, true);
+});
+
 for (const stage of ["collect", "navigate"] as const) test(`a dimension change during a failed far ${stage} stops trying the old dimension's places`, async () => {
   const runtime = movingFetch("minecraft:the_nether", stage);
   const result = await fetchOak(runtime);

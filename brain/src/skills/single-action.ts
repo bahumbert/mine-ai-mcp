@@ -59,8 +59,9 @@ export function resultOf(tool: ForegroundTool, outcome: ActOutcome, doneDetail: 
 const navigationEndSchema = z.object({ navigation: z.object({ end: z.object({ x: z.number(), y: z.number(), z: z.number() }) }) });
 
 /**
- * A go_to with y walks to that block. Without y (spec D1) it walks to the ground at x z nearest the bot's own height, which
- * is read first: the status read is the only place the height comes from, so a failed or stopped read sends no walk.
+ * A go_to with y walks to that block. Without y (spec D1) it walks to the open floor at x z (`open_floor`: never a cave floor
+ * under it; `near_y`, the bot's own height, only picks among the open floors, say a roof or the ground under it), which is
+ * read first: the status read is the only place the height comes from, so a failed or stopped read sends no walk.
  */
 export async function goTo(context: SkillContext, step: Extract<Step, { skill: "go_to" }>, why: string): Promise<SkillResult> {
   const losses = (result: unknown) => lostTools(result).map(lostToolDetail);
@@ -68,7 +69,7 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
     const result = await once(context, "navigate", { x: step.x, y: step.y, z: step.z, range: GO_TO_RANGE }, why, `reached ${step.x} ${step.y} ${step.z}`, losses);
     // No footing at y: name the same x z without y, the walk that goes to the ground there (spec D1).
     if (result.status !== "failed" || !result.detail.startsWith("[NAVIGATION_TARGET_UNSUPPORTED]")) return result;
-    return { status: "failed", detail: `${result.detail}; {"skill":"go_to","x":${step.x},"z":${step.z}} (no "y") walks to the floor there nearest your height` };
+    return { status: "failed", detail: `${result.detail}; {"skill":"go_to","x":${step.x},"z":${step.z}} (no "y") walks to the open floor there` };
   }
   let here: BotSnapshot;
   try {
@@ -83,7 +84,7 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
     const end = navigationEndSchema.safeParse(result);
     return end.success ? `reached ${Math.floor(end.data.navigation.end.x)} ${Math.floor(end.data.navigation.end.y)} ${Math.floor(end.data.navigation.end.z)}` : `reached the ground at ${step.x} ${step.z}`;
   };
-  return await once(context, "navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), range: GO_TO_RANGE }, why, doneDetail, losses);
+  return await once(context, "navigate", { x: step.x, z: step.z, near_y: Math.floor(here.position.y), open_floor: true, range: GO_TO_RANGE }, why, doneDetail, losses);
 }
 
 /**

@@ -328,7 +328,7 @@ test("with a boat, explore sets off over the water: one leg to the whole distanc
   runtime.water = { "0,-1": 0.9, "0,-2": 0.95, "0,-3": 0.95, "0,-4": 0.9 };
   const result = await runStep(stepSchema.parse({ skill: "explore", toward: "north" }), contextFor(runtime));
   assert.equal(result.status, "done");
-  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "navigate").map((call) => call.input), [{ x: 8, z: -56, near_y: 64, range: 4 }]);
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "navigate").map((call) => call.input), [{ x: 8, z: -56, near_y: 64, open_floor: true, range: 4 }]);
 });
 
 test("the boat is a carried item of the boat family (B6: a bamboo_raft is one), and a name ending in _boat with no family is none", async () => {
@@ -367,6 +367,20 @@ test("a leg over caves or under trees goes to the ground nearest her own height,
   const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 2 }), contextFor(runtime));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(runtime.submitted.map((call) => [call.input.x, call.input.y, call.input.near_y, call.input.z]), [[32, undefined, 64, 0]]);
+});
+
+test("explore from underground still asks for the open floor of its target column (plan 2026-12-11-l5-death-trips-a2 Task 1)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 30, z: 0.5 } };
+  const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 2 }), contextFor(runtime));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(runtime.submitted.map((call) => [call.input.x, call.input.near_y, call.input.open_floor, call.input.z]), [[32, 30, true, 0]]);
+  // Next action from where the walk ended (on the open floor): the next step starts and ends.
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 32.5, y: 71, z: 0.5 } };
+  const next = await runStep(stepSchema.parse({ skill: "go_to", x: 40, z: 0 }), contextFor(runtime));
+  assert.equal(next.status, "done", JSON.stringify(next));
+  assert.deepEqual(runtime.submitted.at(-1)?.input, { x: 40, z: 0, near_y: 71, open_floor: true, range: 1 });
 });
 
 test("explore stopped on the way says why and where it got to; known water ahead ends the walk where it is", async () => {
