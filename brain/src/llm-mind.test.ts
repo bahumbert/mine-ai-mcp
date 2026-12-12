@@ -32,8 +32,24 @@ test("the goal tier lists its skills by name only, with no JSON forms, in the ch
   const goal = goalSystemPrompt(persona, []);
   assert.doesNotMatch(goal, /"skill":"/u);
   assert.match(capabilities(persona), /^What you can do: follow player, .*, and combine these\nstep by step into bigger jobs\.\n$/u);
-  assert.ok(goal.includes(`and then say so.\n${capabilities(persona)}- get_items`));
+  assert.ok(goal.includes(`and then say so.\n${capabilities(persona)}An objective says`));
   assert.ok(chatSystemPrompt(persona).includes(`\n\n${capabilities(persona)}\nFor each message`));
+});
+
+test("the goal tier says in one sentence what an objective is, once, right after the names and before the rules", () => {
+  const sentence = "An objective says what you want to achieve and why, in one sentence of your own words: it is not a skill call.";
+  const persona = testPersona();
+  const goal = goalSystemPrompt(persona, []);
+  assert.equal(goal.split(sentence).length - 1, 1);
+  assert.ok(goal.includes(`${capabilities(persona)}${sentence}\n`));
+  assert.ok(goal.indexOf(sentence) < goal.indexOf("- get_items"));
+});
+
+test("the chat and work tiers do not say what an objective is", () => {
+  const sentence = "An objective says what you want to achieve and why, in one sentence of your own words: it is not a skill call.";
+  const persona = testPersona();
+  assert.ok(!workSystemPrompt(persona, false).includes(sentence));
+  assert.ok(!chatSystemPrompt(persona).includes(sentence));
 });
 
 const signInput = { persona: testPersona(), occasion: "claim" as const, owner: "Steve", what: "a house" };
