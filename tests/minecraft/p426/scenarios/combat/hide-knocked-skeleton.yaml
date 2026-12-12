@@ -1,7 +1,7 @@
 template: ../../../templates/flat-single-action.yaml
 name: p426-hide-knocked-skeleton
 tags: [reliability]
-description: Independent P4-26 owned-phase knock evidence and successor request. Run .agent/scripts/scenario/p426-preflight.sh and apply .agent/scripts/scenario/p426-temporary-trace.patch first.
+description: Independent P4-26 owned-phase knock evidence and successor request; the bot starts on the second layer, one terrace below the apex. Run .agent/scripts/scenario/p426-preflight.sh and apply .agent/scripts/scenario/p426-temporary-trace.patch first.
 world:
   type: flat
   time: midnight
@@ -32,7 +32,9 @@ reset:
 setup: [difficulty normal]
 players:
   - name: Actor
-    pos: [0.8, -48, 0.5]
+    # The start is one terrace below the apex: at the apex a shaft's cap has no solid face and the shell estimate
+    # refuses the hide (Task 1b), so the scene would end in an evade it does not prove.
+    pos: [1.8, -49, 0.5]
     health: 6
     op: true
     # Too few to wall in, a three-cell shaft's drops included: the hide digs a shaft, an owned phase wherever the body
