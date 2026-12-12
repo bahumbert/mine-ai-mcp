@@ -1,5 +1,5 @@
 // navigation run: what each search plans with after a movement failure, the step field snapshot and a caged bot.
-import { exactBlockGoal, nearGoal } from "../goals/index.js";
+import { HORIZONTAL_TICKS_PER_BLOCK, exactBlockGoal, nearGoal } from "../goals/index.js";
 import type { PlannedStep } from "../movements/movement.js";
 import { createMovementPolicy } from "../movements/policy.js";
 import { createNavigator } from "./navigator.js";
@@ -341,7 +341,7 @@ function darkSpyPolicy(fingerprint = "dark:test") {
     allowSprinting: false,
     darkStepPrice: (start) => {
       starts.push(start);
-      return { costAt: () => 0, fingerprint, heuristicScale: 1 };
+      return { costAt: () => 0, fingerprint, heuristicScale: 1, progressScale: 1 };
     },
   });
   return { policy, starts };
@@ -365,6 +365,26 @@ test("each search builds its dark price once, from the cell it starts in; a requ
   const escaping = await settle(navigator, { goal: nearGoal({ x: 3, y: 63, z: 0 }, 0), policy, escape: true });
   assert.equal(escaping.kind, "completed");
   assert.equal(starts.length, asked, "an escape walks at the old prices");
+});
+
+test("the dark price's second argument is the goal's estimate of the search's own start, for the first search and for each continuation", async () => {
+  // The goal is exact at x 5 (range 0): its estimate of a start at x is 4 ticks a block, `|5 - x|` blocks (`goals/index.ts`, `ticksToReach`).
+  const starts: Array<{ x: number; y: number; z: number }> = [];
+  const estimates: number[] = [];
+  const policy = createMovementPolicy({
+    allowSprinting: false,
+    darkStepPrice: (start, estimate) => {
+      starts.push(start);
+      estimates.push(estimate);
+      return { costAt: () => 0, fingerprint: "dark:estimate", heuristicScale: 1, progressScale: 1 };
+    },
+  });
+  const navigator = createNavigator({ world: flatWorld(), bot: new FakeNavigationBot(), createId: () => "dark-estimate" });
+  const outcome = await settle(navigator, { goal: nearGoal({ x: 5, y: 63, z: 0 }, 0), policy, searchLimits: EARLY_COMMIT });
+  assert.equal(outcome.kind, "completed");
+  assert.ok(starts.length > 1, `expected continuations, saw ${starts.length} searches`);
+  assert.equal(estimates[0], 20, "the first search: 5 blocks at 4 ticks");
+  starts.forEach((start, index) => assert.equal(estimates[index], HORIZONTAL_TICKS_PER_BLOCK * Math.abs(5 - start.x), `search ${index} from x ${start.x}`));
 });
 
 /** A sea four deep over stone at y 58, x -6..6, z -4..4, with air above it: a bot on its floor starts a search in water. */
@@ -405,7 +425,7 @@ test("a walk ends on the lit ground past a dark band and the next walk back thro
   const dark = (x: number) => x >= 1 && x <= 4;
   const policy = createMovementPolicy({
     allowSprinting: false,
-    darkStepPrice: (start) => ({ costAt: (x) => (dark(x) ? 4 : 0), fingerprint: "dark:band", heuristicScale: dark(start.x) ? 2 : 1 }),
+    darkStepPrice: (start) => ({ costAt: (x) => (dark(x) ? 4 : 0), fingerprint: "dark:band", heuristicScale: dark(start.x) ? 2 : 1, progressScale: dark(start.x) ? 2 : 1 }),
   });
   const bot = new FakeNavigationBot();
   const navigator = createNavigator({ world: flatWorld(), bot, createId: () => "dark-next-action" });

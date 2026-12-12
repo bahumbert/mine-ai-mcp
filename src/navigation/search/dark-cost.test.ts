@@ -11,21 +11,23 @@ import { type GeneratedMovement, createMovementCatalogue } from "../movements/ca
 import { createMovementPolicy } from "../movements/policy.js";
 import type { DarkStepPrice } from "../step-field.js";
 import { IncrementalSearch, type SearchUpdate } from "./search.js";
+import { MemoryWorld } from "../world/memory-world.js";
 import type { BlockPosition } from "../world/world.js";
 
 const FEET = { x: -4, y: 63, z: 0 };
 const GOAL = { x: 4, y: 63, z: 0 };
 
 /** A dark price over the cells `isDark` names: the owner's factor 2 as the plan states it (one more ordinary sprinted block). */
-function darkOver(isDark: (x: number, z: number) => boolean, heuristicScale = 1): DarkStepPrice {
+function darkOver(isDark: (x: number, z: number) => boolean, heuristicScale = 1, progressScale = heuristicScale): DarkStepPrice {
   return {
     costAt: (x, _y, z) => (isDark(x, z) ? HORIZONTAL_TICKS_PER_BLOCK : 0),
-    fingerprint: `test:${heuristicScale}`,
+    fingerprint: `test:${heuristicScale}:${progressScale}`,
     heuristicScale,
+    progressScale,
   };
 }
 
-function searchWith(darkPrice: DarkStepPrice | null, goal = GOAL, start = FEET, expansions?: { limitAt: number }) {
+function searchWith(darkPrice: DarkStepPrice | null, goal = GOAL, start = FEET, expansions?: { limitAt: number }, world: MemoryWorld = flatWorld()) {
   const resolved = exactBlockGoal(goal).resolve(observation(start.x, start.y, start.z));
   if (resolved.kind !== "active") throw new Error(resolved.observation);
   let spent = 0;
@@ -37,7 +39,7 @@ function searchWith(darkPrice: DarkStepPrice | null, goal = GOAL, start = FEET, 
     ...(expansions ? { limits: { failureTimeoutMs: expansions.limitAt - 1 } } : {}),
     now: expansions ? () => spent : () => 0,
     context: {
-      world: flatWorld(),
+      world,
       policy: createMovementPolicy(),
       player: WELL_FED,
       catalogue: expansions
@@ -55,6 +57,16 @@ function routeOf(update: SearchUpdate): readonly BlockPosition[] {
 }
 
 const BUDGET = { maximumExpansions: 5_000, maximumMilliseconds: Infinity } as const;
+
+/** A goal far off the loaded ground: the search ends on its failure limit (60 ticks of `limitAt`) with a segment toward it. */
+const FAR = { x: 400, y: 63, z: 0 };
+
+/** The blocks east of the start that the partial segment toward `FAR` reaches under `darkPrice`. */
+function segmentOf(darkPrice: DarkStepPrice | null): number {
+  const update = searchWith(darkPrice, FAR, FEET, { limitAt: 60 }).advance({ maximumExpansions: 1_000, maximumMilliseconds: Infinity });
+  assert.equal(update.kind, "segment_ready", `the search ended ${update.kind}`);
+  return update.kind === "segment_ready" ? update.plan.end.x - FEET.x : -1;
+}
 
 function generateInto(darkPrice: DarkStepPrice | null): GeneratedMovement[] {
   return createMovementCatalogue()
@@ -117,16 +129,64 @@ test("a search whose start is dark, with the goal estimate scaled by 2, visits a
 test("a partial route over dark ground is no shorter than over lit ground (every coefficient of the family still reaches)", () => {
   // The goal is far off the loaded ground, so the search ends on its failure limit with a segment toward it. Strict coefficients (1.5, 2) charge a
   // step's cost nearly whole: at 8 ticks a dark block against a 4-tick estimate gain they pick nothing unless the estimate is scaled with the cost.
-  const far = { x: 400, y: 63, z: 0 };
-  const segment = (price: DarkStepPrice | null) => {
-    const update = searchWith(price, far, FEET, { limitAt: 60 }).advance({ maximumExpansions: 1_000, maximumMilliseconds: Infinity });
-    assert.equal(update.kind, "segment_ready", `the search ended ${update.kind}`);
-    return update.kind === "segment_ready" ? update.plan.end.x - FEET.x : -1;
-  };
-  const lit = segment(null);
-  const dark = segment(darkOver(() => true, 2));
+  const lit = segmentOf(null);
+  const dark = segmentOf(darkOver(() => true, 2));
   assert.ok(lit >= 5, `the lit segment is a real one: ${lit} blocks`);
   assert.ok(dark >= lit, `dark segment ${dark} blocks against ${lit} lit`);
-  const unscaled = segment(darkOver(() => true, 1));
+  const unscaled = segmentOf(darkOver(() => true, 1));
   assert.ok(unscaled < lit, `without the scale the dark segment is shorter (${unscaled} against ${lit}): the case the scale answers`);
 });
+
+// Plan 2026-12-11-l5-death-trips-a3 Task 2c: the heuristic scale orders the open set, the progress scale chooses the partial route. Already green
+// on the search as it stood: these pin what the search does with the two scales.
+test("a partial route over dark ground at heuristic 1.5 and progress 2 is as long as at scale 2 and as the unpriced one (9, 9, 9 blocks at 60 expansions)", () => {
+  const merged = segmentOf(darkOver(() => true, 2));
+  assert.equal(segmentOf(darkOver(() => true, 1.5, 2)), merged, "the careful scale on the open set, the merged progress: the same segment");
+  assert.equal(segmentOf(null), merged, "the unpriced search's segment");
+  assert.equal(merged, 9, "counted: nine blocks");
+});
+
+test("a partial route at heuristic 1.5 with progress 1.5 is the strict-progress one (8 blocks, counted): the progress is what the rule keeps at 2", () => {
+  assert.equal(segmentOf(darkOver(() => true, 1.5, 1.5)), 8);
+});
+
+/** Open ground x and z from `xMin` to `xMax` and `zMin` to `zMax`, the flat world's layers (the lane geometry needs more room than `flatWorld`'s 11 by 11). */
+function wideWorld(xMin: number, xMax: number, zMin: number, zMax: number): MemoryWorld {
+  const world = new MemoryWorld();
+  for (let x = xMin; x <= xMax; x += 1)
+    for (let z = zMin; z <= zMax; z += 1) {
+      world.load({ x, y: 62, z }, { stateId: 1 });
+      for (const y of [63, 64, 65]) world.load({ x, y, z }, { stateId: 0 });
+    }
+  return world;
+}
+
+const crossesBand = (way: readonly BlockPosition[], xMin: number, xMax: number, zMax: number) =>
+  way.filter((cell) => cell.x >= xMin && cell.x <= xMax && Math.abs(cell.z) <= zMax).length;
+
+test("a dark band 40 blocks long and 2 wide with lit ground beside it: heuristic 1.5 and heuristic 2 both take the lit ground, not the band (plan case (a) as written, a lit lane 40 by 6 at 260 against the band's 320, does not split the scales: the lane is cheaper at both)", () => {
+  // Plan 2026-12-11-l5-death-trips-a3 Task 2c case (a), run in the geometry the plan names: the band is 40 dark blocks at 8 ticks (320) and the lit
+  // ground lies 1 cell beyond its edge (z 3 and -3). Measured: heuristic 2 takes the lit ground too, so the scale does not change this route.
+  const world = wideWorld(-6, 46, -10, 10);
+  const dark = darkOver((x, z) => x >= -4 && x <= 40 && Math.abs(z) <= 2);
+  const goal = { x: 40, y: 63, z: 0 };
+  const careful = routeOf(searchWith(darkOver((x, z) => x >= -4 && x <= 40 && Math.abs(z) <= 2, 1.5, 2), goal, FEET, undefined, world).advance(BUDGET));
+  const merged = routeOf(searchWith(dark, goal, FEET, undefined, world).advance(BUDGET));
+  assert.deepEqual(careful.at(-1), goal, "the careful route arrives");
+  assert.deepEqual(merged.at(-1), goal, "the merged route arrives");
+  // The goal and its approach lie in the band, so each route keeps a few dark cells at its end (4 at most, measured).
+  assert.ok(crossesBand(careful, -3, 39, 2) <= 4, `heuristic 1.5 keeps off the band: ${JSON.stringify(careful)}`);
+  assert.ok(crossesBand(merged, -3, 39, 2) <= 4, `heuristic 2 keeps off the band: ${JSON.stringify(merged)}`);
+});
+
+test("a dark band 40 blocks long, a lit lane 3 times the length round it: the dark way is still taken at heuristic 1.5 (a price, not a ban)", () => {
+  // Plan 2026-12-11-l5-death-trips-a3 Task 2c case (b). The band spans z -40..40, so the lit way round it is about 122 blocks (488 ticks) against
+  // the band's 40 dark blocks (320): the dark way is cheaper, and the careful scale must not forbid it.
+  const world = wideWorld(-6, 46, -45, 45);
+  const goal = { x: 40, y: 63, z: 0 };
+  const band = (x: number, z: number) => x >= -4 && x <= 40 && Math.abs(z) <= 40;
+  const way = routeOf(searchWith(darkOver(band, 1.5, 2), goal, FEET, undefined, world).advance(BUDGET));
+  assert.deepEqual(way.at(-1), goal, "the route arrives");
+  assert.ok(crossesBand(way, -3, 39, 0) > 0 && way.some((cell) => cell.z === 0), `the route took the band: ${JSON.stringify(way)}`);
+});
+

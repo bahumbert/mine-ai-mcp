@@ -609,7 +609,7 @@ export class NavigationRun {
       goal = prelude.latestGoal;
       root = prelude.observation;
     }
-    const dark = this.#darkPrice(node);
+    const dark = this.#darkPrice(node, goal.heuristic(node));
     const identity = this.#searchIdentity(goal, node, root, field, dark, ahead);
     if (this.#searchIdentities.has(identity)) return { kind: "repeated", identity };
     this.#searchIdentities.add(identity);
@@ -631,9 +631,9 @@ export class NavigationRun {
    * that opted out, an escape (speed first: it walks at the old prices), a dive (`startsDiving`, bounded by its air: the old prices) and a policy with
    * no light to read. A route being walked when dusk comes keeps its plan; the next search, a continuation or a replan, reads the new hour.
    */
-  #darkPrice(node: PlanningNode): DarkStepPrice | null {
+  #darkPrice(node: PlanningNode, estimateTicks: number): DarkStepPrice | null {
     if (this.request.darkCost === false || this.request.escape || startsDiving(this.context.world, this.#policy, node.feet)) return null;
-    return this.#policy.darkStepPrice?.(node.feet) ?? null;
+    return this.#policy.darkStepPrice?.(node.feet, estimateTicks) ?? null;
   }
   /** Advance in slices so physics runs and the live goal and position can be checked between slices. */
   async #advanceSearch(

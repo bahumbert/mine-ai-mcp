@@ -384,7 +384,7 @@ export class IncrementalSearch {
     this.#goal = { // a search starting in the dark pays its steps twice over: its estimate is scaled by the price's `heuristicScale`, fixed at its start
       ...options.goal,
       heuristic: (node) => options.goal.heuristic(node) * this.#context.policy.heuristicWeight * (this.#context.darkPrice?.heuristicScale ?? 1),
-      progress: (node) => (options.goal.progress ?? options.goal.heuristic)(node) * this.#context.policy.heuristicWeight * (this.#context.darkPrice?.heuristicScale ?? 1),
+      progress: (node) => (options.goal.progress ?? options.goal.heuristic)(node) * this.#context.policy.heuristicWeight * (this.#context.darkPrice?.progressScale ?? this.#context.darkPrice?.heuristicScale ?? 1),
     };
     const heuristic = this.#goal.heuristic(options.start.node);
     this.#root = this.#store.add(

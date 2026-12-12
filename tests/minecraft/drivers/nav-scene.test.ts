@@ -1,5 +1,5 @@
 /**
- * The nine navigation scenes of plan 2026-12-11-l5-death-trips-a2 Task 0, checked without a server: their params read in a
+ * The ten navigation scenes of plans 2026-12-11-l5-death-trips-a2 Task 0 and a3 Task 2c, checked without a server: their params read in a
  * lane, the call each leg sends on the old and the new `navigate` contract, the walk witness, and an offline model of each
  * dark-cost scene's light and route costs (the scene must prefer the tunnel before the price and the open way after it).
  */
@@ -9,20 +9,22 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadScenario, scenarioDefinitionSchema } from "mine-labs";
 import { navigateInputSchema } from "../../../src/actions/navigate/contract.ts";
+import { HORIZONTAL_TICKS_PER_BLOCK, nearXzGoal } from "../../../src/navigation/goals/index.ts";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
+import { observation, planningStart } from "../../../src/test-support/navigation.ts";
 import { ZERO_ARENA, arenaActionInput, arenaFrame } from "../arena/frame.ts";
 import { FRESH_SERVER_GAMERULES } from "../arena/gamerule-defaults.ts";
 import { settingsOf } from "../arena/settings.ts";
 import { scenarioTestContext } from "../scenario-test-context.ts";
 import type { ScenarioContext } from "../scenario.ts";
-import { OPEN_FLOOR_SUPPORTED, callInput, countDarkCells, navSceneParams, stateProblem, wayTouched, type NavScene } from "./nav-scene.ts";
+import { OPEN_FLOOR_SUPPORTED, type Point, callInput, countDarkCells, navSceneParams, stateProblem, wayTouched, type NavScene } from "./nav-scene.ts";
 import { buildSceneModel, lightOf, routeCosts, solidAt } from "./nav-scene-model.ts";
 import { protectScene, runLeg } from "./nav-scene-run.ts";
 
 const MINECRAFT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SCENES = {
   "open-floor-day": "day", "open-floor-night": "night", "cave-only-way-kept": "day",
-  "dark-cost-day": "day", "dark-cost-night": "night", "dark-cost-hunt": "day", "dark-cost-torch-placed": "night",
+  "dark-cost-day": "day", "dark-cost-night": "night", "dark-cost-hunt": "day", "dark-cost-torch-placed": "night", "dark-cost-dark-start": "night",
   "walk-up-from-cave-shallow": "day", "walk-up-from-cave-deep": "day",
   "house-floor-day": "day", "house-floor-closed-day": "day",
 } as const;
@@ -110,7 +112,7 @@ test("every light the scene expects is the light the game's rules give (sky and 
   }
 });
 
-const WAY_SCENES: readonly [string, NavScene["hour"]][] = [["dark-cost-day", "day"], ["dark-cost-hunt", "day"], ["dark-cost-night", "night"], ["dark-cost-torch-placed", "night"], ["cave-only-way-kept", "day"]];
+const WAY_SCENES: readonly [string, NavScene["hour"]][] = [["dark-cost-day", "day"], ["dark-cost-hunt", "day"], ["dark-cost-night", "night"], ["dark-cost-torch-placed", "night"], ["dark-cost-dark-start", "night"], ["cave-only-way-kept", "day"]];
 
 for (const [name] of WAY_SCENES) {
   test(`${name}: the model's cheapest route takes the way the scene says before the price and after it, by 10 % at least`, async () => {
@@ -130,6 +132,28 @@ for (const [name] of WAY_SCENES) {
     }
   });
 }
+
+test("dark-cost-dark-start: each leg starts dark with a lit cell within 8 cells in x and z (one level), and its goal estimate is 37 blocks at 4 ticks", async () => {
+  // Plan 2026-12-11-l5-death-trips-a3 Task 2c: the careful scale applies only inside the reach and the 160-tick bound; the estimate is read from the
+  // production navigate goal (`nearXzGoal`, range 1), so the scene is in the window the plan names.
+  const { scenario, params } = await sceneOf("dark-cost-dark-start");
+  let start: Point = params.start;
+  for (const [index, leg] of params.legs.entries()) {
+    const input = leg.call.input as { x: number; y: number; z: number; range: number };
+    const model = buildSceneModel(scenario, params, index);
+    assert.equal(lightOf(model, start).block, 0, `leg ${index}: the start is dark`);
+    let lit = false;
+    for (const dy of [-1, 0, 1]) for (let dx = -8; dx <= 8; dx += 1) for (let dz = -8; dz <= 8; dz += 1)
+      if (lightOf(model, [start[0] + dx, start[1] + dy, start[2] + dz]).block > 0) lit = true;
+    assert.ok(lit, `leg ${index}: a lit cell within 8 cells of the start`);
+    const goal = nearXzGoal({ x: input.x, z: input.z }, input.range).resolve(observation(start[0], start[1], start[2]));
+    assert.equal(goal.kind, "active", `leg ${index}: the goal resolves`);
+    const feet = { x: start[0], y: start[1], z: start[2] };
+    const estimate = goal.kind === "active" ? goal.heuristic(planningStart(feet).node) : Number.NaN;
+    assert.equal(estimate, 37 * HORIZONTAL_TICKS_PER_BLOCK, `leg ${index}: 38 blocks less the range 1, at 4 ticks`);
+    start = [input.x, input.y, input.z];
+  }
+});
 
 /** A leg on the shared fake: the scene's own blocks are not in the fake's world, so only the driver's own bounds and cleanup are exercised. */
 async function legRig(name: string, options: { ticksPerSecond?: number; call?: ScenarioContext["call"] } = {}) {

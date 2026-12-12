@@ -143,7 +143,8 @@ export interface MovementPolicy {
   /** The block a route places, or null. A run reads it once per search, so a live selection still plans one block per route. */
   readonly scaffold: ScaffoldSelection | null;
   /**
-   * What a dark cell costs, asked once at the start of each search (`DarkStepPrice`, owner 2026-12-12). Absent: no cell is priced for the dark.
+   * What a dark cell costs, asked once at the start of each search with the goal's estimate from the start (`DarkStepPrice`, owner 2026-12-12;
+   * the careful weight of a dark start with a lit cell in reach, plan 2026-12-11-l5-death-trips-a3). Absent: no cell is priced for the dark.
    * It is a hook of its own and not a `decideStep` rule: that closure is built once with the policy and cannot know the search's hour, and an
    * escape or evade, which must walk at the old prices, drops the hook (`relaxedForEscape`) or opts out in its request (`darkCost: false`).
    */
