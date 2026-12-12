@@ -116,3 +116,20 @@ test("a cancelled equip keeps the craft result and allows the next step", async 
   assert.equal((await clock.settle(next, 0)).status, "done");
   assert.equal(equips, 1);
 });
+
+test("crafting that needs a table makes one from what it carries: a chest holding a crafting table in range is not taken from (only the get_items step takes)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.recipes = { ...shieldRuntime().recipes, crafting_table: { makes: 1, needs: [{ item: "oak_planks", count: 4 }] } };
+  runtime.simulateInventory = true;
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_planks", count: 10 }, { name: "iron_ingot", count: 1 }] };
+  runtime.queryBotData = async (sql) => {
+    runtime.queries.push(sql);
+    return [[10, 64, 0, "chest", "crafting_table", 1]];
+  };
+  runtime.failNext.craft_item = { error: "[WORKSTATION_NOT_CARRIED] No crafting_table is carried." };
+  const result = await runStep({ skill: "craft_item", item: "shield", count: 1 }, contextFor(runtime));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(runtime.submitted.filter((call) => call.tool === "use_container").length, 0);
+  assert.deepEqual(runtime.queries, []);
+  assert.ok(runtime.submitted.some((call) => call.tool === "craft_item" && JSON.stringify(call.input).includes("crafting_table")), "the table was crafted from the carried planks");
+});

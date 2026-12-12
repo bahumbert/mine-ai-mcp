@@ -150,7 +150,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "give_item": return await giveItem(context, step.player, step.item, step.count);
       case "drop_item": return await dropItems(context, step, why);
       case "craft_item": return await craftItem(context, step, why);
-      case "get_items": return await getItems(context, step.items);
+      case "get_items": return await getItems(context, step.items, undefined, { fromChests: true });
       case "eat": return await eat(context, step, why);
       case "equip": return await equip(context, step, why);
       case "sleep": return await sleep(context, step, why);
