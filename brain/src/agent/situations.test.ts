@@ -778,3 +778,102 @@ test("a held question is not raised after day comes", async () => {
   await f.watch.observe(bedSnapshot(12_100));
   assert.deepEqual(kinds(f), ["bedtime", "night"], "the hold ended with the day");
 });
+
+// A hold ends with the decision that held it (plan 2026-12-13-l6fix-review-fixes R1, review S1): a later stop or death must not consume a question no decision holds.
+for (const how of ["stop", "death"]) test(`a covered bot whose bedtime was answered keeps its night question after a later ${how}`, async () => {
+  const f = fixture();
+  f.state.covered = true;
+  f.state.queueRaised = true;
+  await f.watch.observe(bedSnapshot(12_600));
+  await f.watch.observe(bedSnapshot(12_650));
+  f.state.deciding = [];
+  await f.watch.observe(bedSnapshot(13_000));
+  if (how === "stop") f.watch.invalidate();
+  f.state.covered = false;
+  const extra = how === "death" ? { lastDeath: death } : {};
+  await f.watch.observe(bedSnapshot(15_000, { ...extra, position: { x: 50, y: 64, z: 0 } }));
+  await f.watch.observe(bedSnapshot(15_100, { ...extra, position: { x: 51, y: 64, z: 0 } }));
+  assert.equal(kinds(f).filter((kind) => kind === "night").length, 1, kinds(f).join(","));
+});
+
+test("a covered bot is not marked held by an open bedtime question: a stop then does not consume its night", async () => {
+  const f = fixture();
+  f.state.covered = true;
+  f.state.queueRaised = true;
+  await f.watch.observe(bedSnapshot(12_600));
+  await f.watch.observe(bedSnapshot(12_650));
+  assert.deepEqual(kinds(f), ["bedtime"], "covered: no night question due");
+  f.watch.invalidate();
+  f.state.deciding = [];
+  f.state.covered = false;
+  await f.watch.observe(bedSnapshot(12_700, { position: { x: 50, y: 64, z: 0 } }));
+  assert.deepEqual(kinds(f), ["bedtime", "night"], "walked out: one night question");
+});
+
+test("a night held behind a bedtime that ends with the bot covered keeps no hold: a stop then walking out still gets the question", async () => {
+  const f = fixture();
+  f.state.queueRaised = true;
+  await f.watch.observe(bedSnapshot(12_600));
+  assert.deepEqual(kinds(f), ["bedtime"]);
+  f.state.deciding = [];
+  f.state.covered = true;
+  await f.watch.observe(bedSnapshot(12_700, { position: { x: 50, y: 64, z: 0 } }));
+  f.watch.invalidate();
+  f.state.covered = false;
+  await f.watch.observe(bedSnapshot(12_800, { position: { x: 90, y: 64, z: 0 } }));
+  await f.watch.observe(bedSnapshot(12_900, { position: { x: 91, y: 64, z: 0 } }));
+  assert.deepEqual(kinds(f), ["bedtime", "night"]);
+});
+
+test("an exit-route night waits behind an open bedtime question and is raised once after it", async () => {
+  const f = fixture();
+  f.state.covered = true;
+  f.state.queueRaised = true;
+  await f.watch.observe(bedSnapshot(12_600, { coverExit: exit }));
+  assert.deepEqual(kinds(f), ["bedtime"]);
+  f.state.deciding = [];
+  await f.watch.observe(bedSnapshot(12_700, { coverExit: exit }));
+  await f.watch.observe(bedSnapshot(12_800, { coverExit: exit }));
+  assert.deepEqual(kinds(f), ["bedtime", "night"]);
+});
+
+test("a stop that ends an open bedtime consumes the exit-route night held behind it", async () => {
+  const f = fixture();
+  f.state.covered = true;
+  f.state.queueRaised = true;
+  await f.watch.observe(bedSnapshot(12_600, { coverExit: exit }));
+  f.watch.invalidate();
+  f.state.deciding = [];
+  await f.watch.observe(bedSnapshot(12_700, { coverExit: exit }));
+  assert.deepEqual(kinds(f), ["bedtime"]);
+});
+
+test("a held bedtime is consumed by a death seen first as a dead snapshot", async () => {
+  const f = fixture();
+  f.state.queueRaised = true;
+  await f.watch.observe(bedSnapshot(12_100));
+  await f.watch.observe(bedSnapshot(12_600));
+  assert.deepEqual(kinds(f), ["night"], "the bedtime is held");
+  f.state.deciding = []; // `observeLife` dropped the old life's decisions at health 0
+  await f.watch.observe(bedSnapshot(12_650, { health: 0 }));
+  await f.watch.observe(bedSnapshot(12_700, { lastDeath: { ...death, observedAt: "death-held" } }));
+  await f.watch.observe(bedSnapshot(12_800, { lastDeath: { ...death, observedAt: "death-held" } }));
+  assert.deepEqual(kinds(f), ["night", "respawn"], kinds(f).join(","));
+});
+
+test("a bedtime held by a night answered sleep keeps no hold once the night decision ended: a stop while the sleep step runs does not consume it", async () => {
+  const f = fixture();
+  f.state.queueRaised = true;
+  await f.watch.observe(bedSnapshot(12_100));
+  await f.watch.observe(bedSnapshot(12_600));
+  assert.deepEqual(kinds(f), ["night"], "the bedtime is held");
+  f.state.deciding = [];
+  f.state.answer = "night";
+  f.state.sleepRunning = true;
+  await f.watch.observe(bedSnapshot(12_601));
+  f.watch.invalidate();
+  f.state.answer = null;
+  f.state.sleepRunning = false;
+  await f.watch.observe(bedSnapshot(12_700));
+  assert.deepEqual(kinds(f), ["night", "bedtime"], "the sleep step failed: the bedtime offer still comes");
+});

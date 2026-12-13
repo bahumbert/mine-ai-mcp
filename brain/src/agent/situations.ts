@@ -265,10 +265,15 @@ export class SituationWatch {
     const time = snapshot.clock?.timeOfDay;
     if (inOverworld(snapshot) && time !== undefined && time < DUSK_FROM_TICK) { this.#bedtimeHandled = false; this.#held.clear(); }
     if ((!inOverworld(snapshot) || !sameDimension(snapshot.dimension, "overworld") || (time !== undefined && (time < DUSK_FROM_TICK || time > BEDTIME_END_TICK))) && this.host.busy().includes("bedtime")) this.host.end("bedtime", inOverworld(snapshot) ? "day came" : "left the overworld", snapshot);
-    if (this.#bedtimeHandled || !bedtimeEligible(snapshot, this.host.persona, this.host.sleepRunning?.() === true)) return;
+    if (this.#bedtimeHandled) return;
     // A death that raises the respawn consumes the held offer; this runs before `observeDeath`, and the host has dropped the old life's decisions already.
     if (this.#held.has("bedtime") && this.newDeath(snapshot) !== null && snapshot.health > 0) { this.consumeHeld(); return; }
-    if (this.host.deciding?.().includes("night") === true) { this.#held.add("bedtime"); return; }
+    // A hold ends with its holder: once no night is being decided, a later stop or death has nothing to consume.
+    // Not on a dead snapshot: the host dropped the decisions at health 0, and the respawn snapshot's death check still has to find the hold.
+    const nightDecided = this.host.deciding?.().includes("night") === true;
+    if (!nightDecided && snapshot.health > 0) this.#held.delete("bedtime");
+    if (!bedtimeEligible(snapshot, this.host.persona, this.host.sleepRunning?.() === true)) return;
+    if (nightDecided) { this.#held.add("bedtime"); return; }
     this.#held.delete("bedtime");
     this.#bedtimeHandled = true;
     this.host.raise({ kind: "bedtime", cause: bedtimeCause(snapshot), raisedAt: monotonicNow() }, snapshot);
@@ -372,17 +377,23 @@ export class SituationWatch {
   /** Eligibility is rechecked after cover I/O: a sleep or shelter can start while the read is held. */
   private canRaiseNight(snapshot: BotSnapshot): boolean {
     if (snapshot.clock?.sleeping === true || this.host.answeringNight() === "night" || this.host.busy().includes("night")) this.#handled = this.nightActive() || this.#handled;
-    const due = this.nightActive() && !this.#handled && this.host.answeringNight() === null && monotonicNow() >= this.#readyAt;
-    if (due && this.host.deciding?.().includes("bedtime") === true) { this.#held.add("night"); return false; }
-    return due;
+    return this.nightActive() && !this.#handled && this.host.answeringNight() === null && monotonicNow() >= this.#readyAt;
+  }
+
+  /** One question at a time: the night waits behind a bedtime question being decided, and only a night that would have been raised is held. */
+  private raiseOrHoldNight(snapshot: BotSnapshot, cause: string): void {
+    if (this.host.deciding?.().includes("bedtime") === true) { this.#held.add("night"); return; }
+    this.raiseNight(snapshot, cause);
   }
 
   /** Only covered cells are cached; exposed ones cause the single event immediately. */
   private async observeExposure({ snapshot, generation }: Observation): Promise<void> {
+    // A hold ends with its holder: with no bedtime decided, a later stop or death has no night to consume.
+    if (this.host.deciding?.().includes("bedtime") !== true) this.#held.delete("night");
     if (!this.canRaiseNight(snapshot)) return;
     const exit = snapshot.coverExit;
     if (exit != null && !exit.reached && this.#exitNights.get(exit.plannedAt) === this.#nightKey) {
-      this.raiseNight(snapshot, `Your route goes out under the open sky at ${coordinates(exit.at)}; you are at ${coordinates(snapshot.position)} (day comes in ${this.minutesToDay()!.toFixed(1)} min)`);
+      this.raiseOrHoldNight(snapshot, `Your route goes out under the open sky at ${coordinates(exit.at)}; you are at ${coordinates(snapshot.position)} (day comes in ${this.minutesToDay()!.toFixed(1)} min)`);
       return;
     }
     const key = coverKey(snapshot, this.#nightKey);
@@ -394,7 +405,7 @@ export class SituationWatch {
     if (newest !== null && !sameCoverKey(key, coverKey(newest.snapshot, this.#nightKey))) return;
     this.#cover = covered ? { key, readAt } : null;
     if (newest !== null || !this.canRaiseNight(snapshot) || covered) return;
-    this.raiseNight(snapshot, `Night has just fallen (day comes in ${this.minutesToDay()!.toFixed(1)} min)`);
+    this.raiseOrHoldNight(snapshot, `Night has just fallen (day comes in ${this.minutesToDay()!.toFixed(1)} min)`);
   }
 
   /** Set handled before notifying the host, so reentrant observations cannot duplicate a night. */
