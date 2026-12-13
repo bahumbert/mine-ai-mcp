@@ -1,7 +1,7 @@
 // Weights caring needs for the goal prompt and attributes gains that answer them.
 import { SLOT_OF_FAMILY } from "#src/actions/equip/contract.js";
 import { feelingOf } from "./activity-draw.ts";
-import { CARING_SHOW_AT, FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, type BedSources, type CaringFacts, type ChestFacts, type CaringKind, type CaringNeed, type RangedSources } from "./caring-finders.ts";
+import { CARING_SHOW_AT, FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, smeltedPiece, type BedSources, type CaringFacts, type ChestFacts, type CaringKind, type CaringNeed, type RangedSources } from "./caring-finders.ts";
 import { STORAGE_FAMILY } from "./inventory-room.ts";
 import { carried } from "./gathering/stacks.ts";
 import { HUNT_CHANCE, huntSources } from "./gathering/how-to-get.ts";
@@ -107,9 +107,11 @@ function answersFamily(stack: BotSnapshot["inventory"][number], families: Readon
   return stack.families?.some((family) => families.has(family) && !(avoided && family === "food")) ?? false;
 }
 
-/** The gear names the gear need offers, read from the same entries it lists (the hand is the weapon need's while that need is found). */
+/** The gear names the gear need offers, read from the same entries it lists, and the smelted piece it names (the hand is the weapon need's while that need is found). */
 function gearCraftableNames(snapshot: BotSnapshot, weaponNeeded: boolean): string[] {
-  return (snapshot.gearCraftable ?? []).filter((entry) => !(weaponNeeded && entry.slot === "hand")).map((entry) => entry.item);
+  const names = (snapshot.gearCraftable ?? []).filter((entry) => !(weaponNeeded && entry.slot === "hand")).map((entry) => entry.item);
+  const piece = smeltedPiece(snapshot);
+  return piece === null ? names : [...names, piece.item];
 }
 
 /** The better carried gear names the armour need lists (the hand is the weapon's, as in the finder). */

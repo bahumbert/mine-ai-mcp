@@ -272,6 +272,14 @@ test("a gained stack named in gearCraftable answers gear_craftable, an unrelated
   assert.equal(caringAnswer({ ...before, gearCraftable: undefined }, { inventory: [...before.inventory, { name: "iron_chestplate", count: 1 }] }, false, false, new Set(["iron_chestplate"])), false, "no gearCraftable entry");
 });
 
+test("a smelted piece is shown for a homed bot, hidden before a home at weight 1, and its gain answers the need", () => {
+  const snapshot = { ...equipped(), armourNext: [{ slot: "feet" as const, item: "iron_boots", table: false, missing: [], smelt: [{ item: "raw_iron", count: 4 }] }] };
+  assert.ok(caringNeeds({ ...facts(snapshot), ownHome: true }, 1).some((n) => n.kind === "gear_craftable" && n.shown));
+  assert.ok(!caringNeeds({ ...facts(snapshot), ownHome: false }, 1).some((n) => n.kind === "gear_craftable" && n.shown));
+  assert.equal(caringAnswer(snapshot, { inventory: [...snapshot.inventory, { name: "iron_boots", count: 1 }] }, false, true, new Set(["iron_boots"])), true, "the piece gained");
+  assert.equal(caringAnswer(snapshot, { inventory: [...snapshot.inventory, { name: "stone_axe", count: 1, families: ["axe"] }] }, false, true, new Set(["stone_axe"])), false, "unrelated gain");
+});
+
 test("a gained stack named in gearBetter answers armour_unworn, an unrelated gain does not", () => {
   const before = { ...equipped(), armour: { worn: [{ slot: "head" as const, item: "leather_cap" }], carried: [] }, gearBetter: [{ slot: "head" as const, item: "iron_helmet", sourceSlot: null }] };
   assert.equal(caringAnswer(before, { inventory: [...before.inventory, { name: "iron_helmet", count: 1 }] }, false, false, new Set(["iron_helmet"])), true, "named gain");

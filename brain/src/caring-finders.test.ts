@@ -366,6 +366,37 @@ test("gear_craftable keeps all six craftable entries, not only four", () => {
   assert.equal(need({ ...base, snapshot: { ...base.snapshot, gearCraftable: [...gearCraftable] } }, "gear_craftable")[0]?.text, "you can craft better gear from what you carry: iron_helmet, iron_chestplate, iron_leggings, iron_boots, iron_shovel, diamond_helmet (needs a crafting table); get_items makes them");
 });
 
+type ArmourNext = NonNullable<BotSnapshot["armourNext"]>;
+const pieceOf = (over: Partial<ArmourNext[number]> = {}): ArmourNext => [{ slot: "feet", item: "iron_boots", table: false, missing: [], smelt: [{ item: "raw_iron", count: 4 }], ...over }];
+const homedWith = (armourNext: ArmourNext | undefined, gearCraftable?: BotSnapshot["gearCraftable"], clock?: BotSnapshot["clock"]): CaringFacts => ({ ...facts({ ...snapshotWith([]), armourNext, gearCraftable, clock }), ownHome: true });
+const gearText = (f: CaringFacts) => need(f, "gear_craftable")[0]?.text;
+
+test("a smelted piece alone is the benched text, its urgency 0.6 by day, 0.8 at night, 0.3 before a home", () => {
+  assert.equal(gearText(homedWith(pieceOf())), "you can craft better gear once your 4 raw_iron are smelted: iron_boots; get_items smelts and makes it");
+  assert.equal(need(homedWith(pieceOf()), "gear_craftable")[0]?.urgency, 0.6);
+  assert.equal(need(homedWith(pieceOf(), undefined, { phase: "night", minutesUntilChange: 8 }), "gear_craftable")[0]?.urgency, 0.8);
+  assert.equal(need({ ...homedWith(pieceOf()), ownHome: false }, "gear_craftable")[0]?.urgency, 0.3);
+});
+
+test("craftable gear and the smelted piece share one line; the table words sit on the piece", () => {
+  const craft = [{ slot: "torso" as const, item: "iron_chestplate", table: false }];
+  assert.equal(gearText(homedWith(pieceOf(), craft)), "you can craft better gear from what you carry: iron_chestplate, or once your 4 raw_iron are smelted: iron_boots; get_items makes them");
+  assert.equal(gearText(homedWith(pieceOf({ table: true }))), "you can craft better gear once your 4 raw_iron are smelted: iron_boots (needs a crafting table); get_items smelts and makes it");
+});
+
+test("two smelt entries are joined with and", () => {
+  assert.equal(gearText(homedWith(pieceOf({ smelt: [{ item: "raw_iron", count: 4 }, { item: "raw_gold", count: 2 }] }))), "you can craft better gear once your 4 raw_iron and 2 raw_gold are smelted: iron_boots; get_items smelts and makes it");
+});
+
+test("no smelted part with a short ingredient, no smelt entry, no smelt field, no armourNext, or craftable gear for the same slot", () => {
+  assert.equal(need(homedWith(pieceOf({ missing: [{ item: "iron_ingot", count: 1 }], smelt: [{ item: "raw_iron", count: 3 }] })), "gear_craftable").length, 0, "short");
+  assert.equal(need(homedWith(pieceOf({ smelt: [] })), "gear_craftable").length, 0, "empty smelt");
+  assert.equal(need(homedWith(pieceOf({ smelt: undefined })), "gear_craftable").length, 0, "older runtime");
+  assert.equal(need(homedWith(undefined), "gear_craftable").length, 0, "no armourNext");
+  assert.equal(need(homedWith([]), "gear_craftable").length, 0, "empty armourNext");
+  assert.equal(gearText(homedWith(pieceOf(), [{ slot: "feet", item: "iron_boots", table: false }])), "you can craft better gear from what you carry: iron_boots; get_items makes them", "same slot");
+});
+
 const CHEST_HEAD = "you have no chest at home: what you cannot carry gets buried; a chest keeps it with store_items";
 const chestFacts = (craft: ChestFacts["craft"], item = "chest"): ChestFacts => ({ item, homeChests: 0, craft });
 const homed = (extra: Partial<CaringFacts> = {}): CaringFacts => ({ ...facts(), ownHome: true, chest: chestFacts({ status: "ready" }), ...extra });

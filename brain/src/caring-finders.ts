@@ -167,13 +167,28 @@ const armour: CaringFinder = ({ snapshot }) => {
   return [{ kind: "armour_unworn", urgency: URGENCY.armourUnworn, basic: false, text: `you carry ${pieces.map((piece) => piece.item).join(", ")} and wear nothing on ${slots.join(", ")}: equip wears them` }];
 };
 
-/** Ready-to-craft gear that beats what the bot wears or holds; the hand entry is the weapon need's while that need is found. */
+/** The first armour piece an empty slot makes once its carried raw inputs are smelted: its `smelt` lists them, none is short, and no craftable gear names its slot. Null from an older runtime or otherwise. */
+export function smeltedPiece(snapshot: BotSnapshot): { readonly item: string; readonly table: boolean; readonly smelt: readonly ItemCount[] } | null {
+  const piece = snapshot.armourNext?.[0];
+  if (!piece || piece.missing.length > 0 || !piece.smelt?.length) return null;
+  if ((snapshot.gearCraftable ?? []).some((entry) => entry.slot === piece.slot)) return null;
+  return { item: piece.item, table: piece.table, smelt: piece.smelt };
+}
+
+/** Ready-to-craft gear that beats what the bot wears or holds, and the first armour piece once smelted; the hand entry is the weapon need's while that need is found. */
 const gearCraftable: CaringFinder = (facts) => {
   const weaponNeeded = weapon(facts).length > 0;
   const items = (facts.snapshot.gearCraftable ?? []).filter((entry) => !(weaponNeeded && entry.slot === "hand"));
-  if (!items.length) return [];
+  const piece = smeltedPiece(facts.snapshot);
+  if (!items.length && piece === null) return [];
   const list = items.map((entry) => (entry.table ? `${entry.item} (needs a crafting table)` : entry.item)).join(", ");
-  return [{ kind: "gear_craftable", urgency: !facts.ownHome ? URGENCY.upgradeBeforeHome : nightDanger(facts.snapshot) ? URGENCY.gearCraftableNight : URGENCY.gearCraftable, basic: false, text: `you can craft better gear from what you carry: ${list}; get_items makes them` }];
+  const urgency = !facts.ownHome ? URGENCY.upgradeBeforeHome : nightDanger(facts.snapshot) ? URGENCY.gearCraftableNight : URGENCY.gearCraftable;
+  if (piece === null) return [{ kind: "gear_craftable", urgency, basic: false, text: `you can craft better gear from what you carry: ${list}; get_items makes them` }];
+  const smelted = `your ${piece.smelt.map(({ item, count }) => `${count} ${item}`).join(" and ")} are smelted: ${piece.item}${piece.table ? " (needs a crafting table)" : ""}`;
+  const text = items.length === 0
+    ? `you can craft better gear once ${smelted}; get_items smelts and makes it`
+    : `you can craft better gear from what you carry: ${list}, or once ${smelted}; get_items makes them`;
+  return [{ kind: "gear_craftable", urgency, basic: false, text }];
 };
 
 /** A missing home and its available building materials. */

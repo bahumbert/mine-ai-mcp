@@ -344,11 +344,14 @@ function worstCaring() {
     smallHouse: (["foundation", "floor", "wall", "roof"] as const).map((role) => ({ role, count: 999 })),
     carriedBlocks: Array.from({ length: 5 }, (_, index) => ({ name: filler(24, `block${index}`), count: 999 })),
   }, 2);
-  // The gear hints at their worst: four better worn-slot entries and six craftable entries, two of them needing a table.
+  // The gear hints at their worst: four better worn-slot entries, four craftable entries needing a table (one per slot,
+  // the hand left to the weapon need), and the first armour piece once its raw iron is smelted (the feet, empty; 327
+  // characters against 225 for the old six-entry list, which named two slots twice and so could take no piece).
   // The names are fillers of a real item name's length (16 characters), not game names: the length is what the ledger measures.
   const gearName = (seed: string) => filler(16, seed).replaceAll(" ", "_");
   const gearSnapshot = {
     ...goalP50().snapshot,
+    armourNext: [{ slot: "feet" as const, item: gearName("piece"), table: true, missing: [], smelt: [{ item: gearName("raw"), count: 8 }] }],
     gearBetter: [
       { slot: "head" as const, item: gearName("better0"), sourceSlot: 3 },
       { slot: "torso" as const, item: gearName("better1"), sourceSlot: 4 },
@@ -356,12 +359,10 @@ function worstCaring() {
       { slot: "feet" as const, item: gearName("better3"), sourceSlot: 6 },
     ],
     gearCraftable: [
-      { slot: "head" as const, item: gearName("craft0"), table: false },
-      { slot: "torso" as const, item: gearName("craft1"), table: false },
-      { slot: "legs" as const, item: gearName("craft2"), table: false },
-      { slot: "feet" as const, item: gearName("craft3"), table: false },
-      { slot: "head" as const, item: gearName("craft4"), table: true },
-      { slot: "torso" as const, item: gearName("craft5"), table: true },
+      { slot: "head" as const, item: gearName("craft0"), table: true },
+      { slot: "torso" as const, item: gearName("craft1"), table: true },
+      { slot: "legs" as const, item: gearName("craft2"), table: true },
+      { slot: "off-hand" as const, item: gearName("craft3"), table: true },
     ],
   };
   const gear = caringNeeds({ snapshot: gearSnapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [] }, 1);
