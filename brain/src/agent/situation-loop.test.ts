@@ -8,7 +8,8 @@ import { CARRY, FETCH, HOME, ordinary, reaches, setup } from "./situation-fixtur
 import { ModelQueue } from "../model-queue.ts";
 import { LlmMind } from "../llm-mind.ts";
 import { ModelUnavailable } from "../chat-model.ts";
-import type { KnownPlace, WorkInput } from "../mind.ts";
+import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
+import type { SituationKind } from "./situations.ts";
 import { createFakeServer } from "../../../src/test-support/fake-bot/fake-server.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
 import { shelterRuntime } from "../skills/dig-shelter.test.ts";
@@ -419,4 +420,176 @@ for (const reply of ["done", "give_up", "limit"] as const) test(`model ${reply} 
     h.agent["situations"].closed(event, "duplicate close");
     assert.equal(h.situations().filter((entry) => entry.event === "ended").length, 1);
   } finally { await h.stop(); }
+});
+
+// Plan 2026-12-13-l6fix-nightfall T2 (spec D2): a night or bedtime question stops the work call it makes stale.
+const carryOn: WorkDecision = { kind: "done", summary: "carry on" };
+const homeStep: WorkDecision = { kind: "step", step: HOME.step, thought: "" };
+const bedInventory = [{ name: "arbitrary", count: 1, families: ["bed"] }];
+
+/** A scripted mind whose work-tier calls (no situation) wait for their signal and are counted; each situation kind answers `answers[kind]` (carry on by default), held while `gate` is set. */
+function stoppableMind(answers: Partial<Record<SituationKind, WorkDecision>> = {}, gate?: Promise<void>, rejection: (reason: unknown) => unknown = (reason) => reason) {
+  const workSignals: AbortSignal[] = [];
+  const mind = scriptedMind().mind;
+  mind.next = async (input, signal) => {
+    const kind = input.situation?.info.kind;
+    if (kind === undefined) {
+      workSignals.push(signal);
+      await new Promise<never>((_, reject) => { signal.addEventListener("abort", () => reject(rejection(signal.reason)), { once: true }); });
+    }
+    if (gate !== undefined) await gate;
+    return answers[kind!] ?? carryOn;
+  };
+  return { mind, workSignals };
+}
+
+test("a night raised during a work call aborts it with WORK_CALL_STOPPED and the night's step runs", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { mind, workSignals } = stoppableMind({ night: homeStep });
+  const h = setup(clock, { mind });
+  ordinary(h);
+  const decisions = h.agent["situations"];
+  try {
+    await h.start();
+    await reaches(clock, () => workSignals.length === 1);
+    h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: "night", timeOfDay: 12_100, minutesUntilChange: null, sleeping: false } };
+    decisions.raise({ kind: "night", cause: "night", raisedAt: clock.now() }, h.runtime.snapshot);
+    assert.equal(workSignals[0]!.aborted, true, "the work call is stopped at the raise");
+    assert.match(String((workSignals[0]!.reason as Error).message), /^\[WORK_CALL_STOPPED\]/u);
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "navigate"));
+    assert.equal(h.stack.at(-1)?.situation?.info.kind, "night", "the night's step runs on top of the work");
+  } finally { decisions.stopFor(null); await h.stop(); }
+});
+
+test("a bedtime raised by the observation inside advance starts no work call", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => { open = resolve; });
+  let workCalls = 0;
+  const mind = scriptedMind().mind;
+  const h = setup(clock, { mind });
+  h.runtime.durations.navigate = 0;
+  // The status read of the second `advance` is the first reading to see bedtime: the clock turns right after its goal-pace wait (the step run's own reads would raise it earlier).
+  const guards = h.agent["guards"], paced = guards.waitForGoalBudget.bind(guards);
+  guards.waitForGoalBudget = async () => {
+    const ok = await paced();
+    if (workCalls === 1) h.runtime.snapshot = { ...h.runtime.snapshot, inventory: bedInventory, clock: { phase: "night", timeOfDay: 12_600, minutesUntilChange: null, sleeping: false } };
+    return ok;
+  };
+  mind.next = async (input) => {
+    if (input.situation?.info.kind === "bedtime") { await opened; return carryOn; }
+    return ++workCalls === 1 ? homeStep : carryOn;
+  };
+  ordinary(h);
+  try {
+    await h.start();
+    await reaches(clock, () => h.situations().some((event) => event.situation === "bedtime" && event.event === "raised"));
+    await flush();
+    await flush();
+    assert.equal(workCalls, 1, "no second work call while the bedtime question is open");
+    open();
+    await reaches(clock, () => workCalls === 2);
+  } finally { open(); h.agent["situations"].stopFor(null); await h.stop(); }
+});
+
+test("a carry-on answer after the abort asks the work step again once, counting no bad reply", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { mind, workSignals } = stoppableMind();
+  const h = setup(clock, { mind });
+  const work = ordinary(h);
+  const decisions = h.agent["situations"];
+  const interval = 60_000 / testPersona().settings.goalCallsPerMinute;
+  try {
+    await h.start();
+    await reaches(clock, () => workSignals.length === 1);
+    h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: "night", timeOfDay: 12_100, minutesUntilChange: null, sleeping: false } };
+    decisions.raise({ kind: "night", cause: "night", raisedAt: clock.now() }, h.runtime.snapshot);
+    await clock.settle(decisions.settled(), 20_000);
+    await flush();
+    assert.equal(workSignals.length, 1, "the goal pace holds the next work call back");
+    await clock.advance(interval);
+    await reaches(clock, () => workSignals.length === 2);
+    assert.equal(workSignals[1]!.aborted, false);
+    assert.deepEqual([work.badReplies, work.sentBacks], [0, 0]);
+    assert.ok(h.stack.includes(work), "the objective is not ended");
+  } finally { decisions.stopFor(null); await h.stop(); }
+});
+
+// Spec O1: only a night or bedtime question makes the work call stale; low health and respawn stop nothing.
+for (const [kind, stops] of [["night", true], ["bedtime", true], ["low_health", false], ["respawn", false]] as const) test(`a ${kind} raise ${stops ? "stops" : "does not stop"} the work call`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { mind, workSignals } = stoppableMind();
+  const h = setup(clock, { mind });
+  ordinary(h);
+  const decisions = h.agent["situations"];
+  try {
+    await h.start();
+    await reaches(clock, () => workSignals.length === 1);
+    h.runtime.snapshot = { ...h.runtime.snapshot, health: 4, inventory: bedInventory, clock: { phase: "night", timeOfDay: 12_600, minutesUntilChange: null, sleeping: false } };
+    decisions.raise({ kind, cause: kind, raisedAt: clock.now(), ...(kind === "low_health" ? { health: 4 } : {}) }, h.runtime.snapshot);
+    await clock.settle(decisions.settled(), 20_000);
+    assert.equal(workSignals[0]!.aborted, stops);
+    if (stops) assert.match(String((workSignals[0]!.reason as Error).message), new RegExp(`^\\[WORK_CALL_STOPPED\\] a ${kind} question`, "u"));
+  } finally { decisions.stopFor(null); await h.stop(); }
+});
+
+test("a stop right after the night raise: the work asks again after the goal pace, counting no bad reply", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { mind, workSignals } = stoppableMind();
+  const h = setup(clock, { mind });
+  const work = ordinary(h);
+  const decisions = h.agent["situations"];
+  try {
+    await h.start();
+    await reaches(clock, () => workSignals.length === 1);
+    h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: "night", timeOfDay: 12_100, minutesUntilChange: null, sleeping: false } };
+    decisions.raise({ kind: "night", cause: "night", raisedAt: clock.now() }, h.runtime.snapshot);
+    decisions.stopFor(null);
+    await clock.advance(60_000 / testPersona().settings.goalCallsPerMinute);
+    await reaches(clock, () => workSignals.length === 2);
+    assert.deepEqual([work.badReplies, work.sentBacks], [0, 0]);
+  } finally { await h.stop(); }
+});
+
+test("an order's work asks again at once after the stopped call (no goal pace)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { mind, workSignals } = stoppableMind();
+  const h = setup(clock, { mind });
+  const work = ordinary(h, "Bob");
+  const decisions = h.agent["situations"];
+  try {
+    await h.start();
+    await reaches(clock, () => workSignals.length === 1);
+    h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: "night", timeOfDay: 12_100, minutesUntilChange: null, sleeping: false } };
+    decisions.raise({ kind: "night", cause: "night", raisedAt: clock.now() }, h.runtime.snapshot);
+    await clock.settle(decisions.settled(), 20_000);
+    await flush();
+    await flush();
+    assert.equal(workSignals.length, 2, "asked again without waiting for the goal pace");
+    assert.deepEqual([work.badReplies, work.sentBacks], [0, 0]);
+  } finally { decisions.stopFor(null); await h.stop(); }
+});
+
+test("a stopped call whose model reports the server away counts no failure: the stop wins", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { mind, workSignals } = stoppableMind({}, undefined, () => new ModelUnavailable("away"));
+  const h = setup(clock, { mind });
+  ordinary(h, "Bob");
+  const decisions = h.agent["situations"];
+  try {
+    await h.start();
+    await reaches(clock, () => workSignals.length === 1);
+    h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: "night", timeOfDay: 12_100, minutesUntilChange: null, sleeping: false } };
+    decisions.raise({ kind: "night", cause: "night", raisedAt: clock.now() }, h.runtime.snapshot);
+    await clock.settle(decisions.settled(), 20_000);
+    await reaches(clock, () => workSignals.length === 2);
+    assert.equal(h.logs.some((line) => line.includes("model unavailable")), false, "no failure of the model server is counted or logged");
+  } finally { decisions.stopFor(null); await h.stop(); }
 });

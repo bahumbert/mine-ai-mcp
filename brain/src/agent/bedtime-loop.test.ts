@@ -200,7 +200,8 @@ for (const tps of [20, 10]) for (const stage of ["answer", "safe", "climb", "bas
   });
 }
 
-for (const kind of ["night", "respawn"] as const) for (const change of ["fresh", "bed", "sleep", "dawn"] as const) test(`bedtime queued behind ${kind}: ${change} is refreshed or ended before another model call`, async () => {
+// A bedtime is no longer queued behind an open night question (plan 2026-12-13-l6fix-nightfall T1): the night case is the next test group's.
+for (const kind of ["respawn"] as const) for (const change of ["fresh", "bed", "sleep", "dawn"] as const) test(`bedtime queued behind ${kind}: ${change} is refreshed or ended before another model call`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const first = gate(), inputs: WorkInput[] = [];
@@ -245,6 +246,43 @@ for (const kind of ["night", "respawn"] as const) for (const change of ["fresh",
       assert.equal(decided.setAside?.text, "fresh work"); assert.ok(decided.options?.includes("sleep"));
     }
   } finally { first.release(); decisions.stopFor(null); await h.stop(); }
+});
+
+// Plan 2026-12-13-l6fix-nightfall T1 (spec D1): the real queue and agent loop, one night question at a time.
+for (const chosen of ["go_to", "sleep"] as const) test(`the bedtime offer waits for the night's choice and ${chosen === "sleep" ? "is never offered once a sleep is chosen" : "comes once the chosen step starts"}`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const first = gate(), inputs: WorkInput[] = [];
+  const mind = scriptedMind().mind;
+  mind.next = async (input) => {
+    inputs.push(input);
+    if (input.situation?.info.kind === "night") { await first.promise; return chosen === "sleep" ? sleep : { kind: "step", step: HOME.step, thought: "" }; }
+    return carry;
+  };
+  const h = setup(clock, { mind }), decisions = h.agent["situations"];
+  h.runtime.durations.sleep = 100_000;
+  ordinary(h);
+  const bedtimeRaised = () => h.situations().filter((event) => event.situation === "bedtime" && event.event === "raised").length;
+  const observe = (time: number) => {
+    h.runtime.snapshot = { ...h.runtime.snapshot, inventory: [{ name: "arbitrary", count: 1, families: ["bed"] }], clock: { phase: "night", timeOfDay: time, minutesUntilChange: null, sleeping: false } };
+    decisions.observe(h.runtime.snapshot);
+  };
+  try {
+    h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: "day", timeOfDay: 12_100, minutesUntilChange: null, sleeping: false } };
+    decisions.raise({ kind: "night", cause: "night", raisedAt: 0 }, h.runtime.snapshot);
+    await reaches(clock, () => inputs.some((input) => input.situation?.info.kind === "night"));
+    observe(12_600);
+    await flush();
+    assert.equal(bedtimeRaised(), 0, "no bedtime offer while the night question is asked");
+    first.release();
+    await clock.settle(decisions.settled(), 20_000);
+    await h.start();
+    await reaches(clock, () => h.stack.some((work) => work.situation?.info.kind === "night" && work.running !== null));
+    observe(12_601);
+    await flush();
+    assert.equal(bedtimeRaised(), chosen === "sleep" ? 0 : 1, chosen === "sleep" ? "no bedtime offer while the chosen sleep waits or runs" : "the offer comes once the chosen step runs");
+  } finally { first.release(); decisions.stopFor(null); await h.stop(); }
+  assert.equal(clock.pendingGlobalTimers(), 0);
 });
 
 for (const tps of [20, 10]) for (const kind of ["night", "low_health"] as const) test(`${tps} tps ${kind}: a held answer never stops a replacement step`, async () => {

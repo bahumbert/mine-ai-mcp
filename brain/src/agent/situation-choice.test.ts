@@ -84,14 +84,16 @@ function rig(clock: FakeClock, answers: Partial<Record<SituationKind, WorkDecisi
   };
   const ran = (tool: string, x?: number) => h.runtime.submitted.some((call) => call.tool === tool && (x === undefined || call.input.x === x));
   const journaled = (event: string, kind?: SituationKind) => h.situations().filter((entry) => entry.event === event && (kind === undefined || entry.situation === kind));
-  /** Ordinary work running its long step, then bedtime raised and held (or answered), then the night raised behind it. */
-  const bedtimeThenNight = async () => {
+  /** Ordinary work running its long step, then bedtime raised and held (or answered), then the night raised behind it by the host (the watch holds it: `raiseNight` false). */
+  const bedtimeThenNight = async (raiseNight = true) => {
     ordinary(h);
     await h.start();
     await reaches(clock, () => ran("collect_block"));
     await h.sample({ clock: at(12_600) });
     await reaches(clock, () => asked.some((input) => input.situation?.info.kind === "bedtime"));
     await h.sample({ clock: at(13_300) });
+    // The watch holds a night behind a bedtime question (plan 2026-12-13-l6fix-nightfall T1): this raise keeps the host's replace-and-tell rules tested.
+    if (raiseNight) h.agent["situations"].raise({ kind: "night", cause: "Night has just fallen", raisedAt: clock.now() }, h.runtime.snapshot);
   };
   return { ...h, gates, asked, laterAsked, unavailable, stopsHeld, holdDispatch, ran, journaled, bedtimeThenNight };
 }
@@ -132,6 +134,22 @@ for (const footing of [DRY, WATER]) test(`a night asked behind a waiting bedtime
     await r.sample({ clock: at(23_459) });
     await reaches(clock, () => r.runtime.submitted.filter((call) => call.tool === "collect_block").length >= 2);
     assert.equal(r.journaled("ended", "night").at(-1)?.detail, "day came");
+  } finally { await r.stop(); }
+});
+
+for (const chosen of ["go_to", "carry on"] as const) test(`a night held behind a bedtime question is raised once the bedtime choice ${chosen === "go_to" ? "runs" : "is carried on"}`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const r = rig(clock, { bedtime: chosen === "go_to" ? NIGHT_STEP : CARRY_ON }, ["bedtime"]);
+  try {
+    await r.bedtimeThenNight(false);
+    assert.equal(r.journaled("raised", "night").length, 0, "the night waits while the bedtime is asked");
+    r.stopsHeld.open();
+    r.gates.get("bedtime")!.open();
+    if (chosen === "go_to") await reaches(clock, () => r.ran("navigate", 100));
+    await r.sample({ clock: at(13_301) });
+    await reaches(clock, () => r.journaled("raised", "night").length === 1);
+    assert.equal(askedOf(r, "bedtime").length, 1, "the bedtime is asked once");
   } finally { await r.stop(); }
 });
 

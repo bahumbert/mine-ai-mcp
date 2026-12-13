@@ -6,7 +6,7 @@ import { Inbox, type Heard } from "./inbox.ts";
 import type { BrainEvent } from "./brain-log.ts";
 import { describeStep } from "./actions.ts";
 import { stancesOf, type CombatStanceView } from "./combat-stances.ts";
-import { MAX_ERROR_WAIT_MS, modelRetryDelay } from "./model-wait.ts";
+import { MAX_ERROR_WAIT_MS, ModelFailures } from "./model-wait.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
 import { sameWords, type ChatLine, type Mind, type Objective, type ObjectiveEnd, type WorkDecision } from "./mind.ts";
 import type { Persona } from "./persona.ts";
@@ -23,6 +23,7 @@ import { madeSoFar, madeText, observe } from "./agent/made-so-far.ts";
 import { AgentNarration } from "./agent/narration.ts";
 import { pickOwnObjective, type OwnObjectiveHost } from "./agent/own-objective.ts";
 import { StepGuards } from "./agent/step-guards.ts";
+import { WorkCalls } from "./agent/work-call.ts";
 import { StepRunner } from "./agent/step-runner.ts";
 import { SituationDecisions } from "./agent/situation-host.ts";
 import { StanceKeeper } from "./agent/stance-keeper.ts";
@@ -105,12 +106,13 @@ export class Agent {
   private restUntil = 0;
   private wake: (() => void) | null = null;
   private runSignal: AbortSignal = new AbortController().signal;
-  /** Calls of any tier in a row that found the model server away (reset by any answer): sets how long the next wait is. */
-  private modelFailures = 0;
+  private readonly workCalls = new WorkCalls(); // the work-tier call in flight, stopped by a night or bedtime question (`situation-host.ts` `raise`)
+  private readonly modelFailures: ModelFailures;
   /** Wakes the chat loop when a line arrives (it sleeps until the burst window of the last one ends). */
   private wakeChat: (() => void) | null = null;
 
   constructor(private readonly options: AgentOptions) {
+    this.modelFailures = new ModelFailures(options.log, options.pollMs ?? DEFAULT_POLL_MS, options.random ?? Math.random);
     this.soil = options.soil ?? new TillFacts();
     this.body = new Body(options.runtime, options.log, options.typing ?? HUMAN_TYPING);
     this.facts = new GameFacts(options.runtime, options.log);
@@ -120,7 +122,7 @@ export class Agent {
       note: async (name) => { this.memory.noteCombatStance(name); }, fights: () => summariseFights(options.runtime.recentFights(), (revision) => this.stanceKeeper.stanceAt(revision)),
     }, options.persona.settings.combatStance);
     this.narration = new AgentNarration({ options, stack: this.stack, history: this.history, runSignal: () => this.runSignal, speak: (line, whisperTo) => this.speak(line, undefined, undefined, whisperTo) });
-    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), areas: () => this.memory.areas, runSignal: () => this.runSignal, wake: () => this.wake?.(), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot) });
+    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), areas: () => this.memory.areas, runSignal: () => this.runSignal, wake: () => this.wake?.(), stopWorkCall: (reason) => this.workCalls.stop(reason), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot) });
     this.guards = new StepGuards({
       options,
       pollMs: options.pollMs ?? DEFAULT_POLL_MS,
@@ -139,8 +141,8 @@ export class Agent {
       activity: () => this.activity,
       knownPlaces: () => this.memory.knownPlaces(),
       orderOnTop: () => (topWork(this.stack)?.objective.requester ?? null) !== null,
-      modelFailed: (error) => this.modelFailed(error),
-      resetModelFailures: () => { this.modelFailures = 0; },
+      modelFailed: (error) => this.modelFailures.failed(error),
+      resetModelFailures: () => this.modelFailures.reset(),
       runSignal: () => this.runSignal,
       combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot),
     };
@@ -169,7 +171,7 @@ export class Agent {
       runSignal: () => this.runSignal,
       restUntil: () => this.restUntil,
       lastFailed: () => this.lastFailed,
-      resetModelFailures: () => { this.modelFailures = 0; },
+      resetModelFailures: () => this.modelFailures.reset(),
       journalState: (step) => this.journalState(step),
       keepSettings: (snapshot) => this.keepSettings(snapshot),
     };
@@ -392,18 +394,12 @@ export class Agent {
    * work loop ask again. The objective stays where it is however long the server is away; nothing is counted against it.
    */
   private async waitForModel(error: ModelUnavailable): Promise<void> {
-    const delay = this.modelFailed(error);
+    const delay = this.modelFailures.failed(error);
     this.journalState("waiting for the model");
     await this.idle(delay);
     this.journalState(null);
   }
 
-  /** Counts one more failure of the model server in a row (any tier), logs it at the 1st, 10th, 100th, and returns how long to wait before asking again. */
-  private modelFailed(error: ModelUnavailable): number {
-    this.modelFailures += 1;
-    if (Number.isInteger(Math.log10(this.modelFailures))) this.options.log(`model unavailable (${this.modelFailures} times): ${error.message}`);
-    return modelRetryDelay(this.modelFailures, this.options.pollMs ?? DEFAULT_POLL_MS, this.options.random ?? Math.random);
-  }
   /** Takes one step towards `work`: one model call, then the chosen skill. */
   private async advance(work: Work): Promise<void> {
     await this.situations.settled();
@@ -435,26 +431,30 @@ export class Agent {
     if (verdict !== null) this.finish(work, "failed", verdict, "loop");
   }
   /**
-   * The model's decision for the next step of `work`. Null when the call gave none: an unusable reply is counted
-   * against the objective (two in a row, or too many send-backs, end it), or the agent is stopping.
+   * The model's decision for the next step of `work`. Null when none came: an unusable reply is counted against the objective (two in a row, or too many
+   * send-backs, end it); also the agent stopping, a night or bedtime question open (no call made), or one that stopped the call (nothing counted).
    */
   private async decideStep(work: Work, snapshot: BotSnapshot): Promise<WorkDecision | null> {
     const { persona, mind, log } = this.options;
+    if (this.situations.questionOpen()) return null; // its answer decides first: the loop waits at `settled()` and asks again
     const validation = stageWorkValidation(work);
+    const call = this.workCalls.begin();
     try {
       const paused = this.stack.slice(0, -1).map((below) => below.objective);
-      const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: this.memory.stay.view(), made: madeSoFar(work, monotonicNow()), combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.houseToImprove() !== null, hasHome: this.memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, this.runSignal);
+      const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: this.memory.stay.view(), made: madeSoFar(work, monotonicNow()), combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.houseToImprove() !== null, hasHome: this.memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, AbortSignal.any([this.runSignal, call.signal]));
       await this.situations.settled();
       if (this.runSignal.aborted || this.stack.at(-1) !== work) return null;
       validation.commit();
       work.badReplies = 0;
       work.sentBacks = 0;
-      this.modelFailures = 0;
+      this.modelFailures.reset();
       return decision;
     } catch (error) {
       // Stopped while it thought (an order stopped or the agent shutting down): nothing it did is counted or told.
       await this.situations.settled();
       if (this.runSignal.aborted || this.stack.at(-1) !== work) return null;
+      // A night or bedtime question stopped this call: no bad reply, no send-back, nothing told; the work asks again.
+      if (call.signal.aborted) return null;
       validation.commit();
       // The model server is away: no reply was given, so none is bad. The work loop waits and asks again.
       if (error instanceof ModelUnavailable) throw error;
@@ -472,7 +472,7 @@ export class Agent {
           : `could not work out what to do next after this: ${last.step} ${last.outcome}: ${last.detail}`, "bad-replies");
       }
       return null;
-    }
+    } finally { call.end(); }
   }
   /** Ends an objective: an order is reported in character; its own objectives are remembered for the goal tier. */
   private finish(work: Work, outcome: "done" | "failed", detail: string, ended: ObjectiveEnd): void {

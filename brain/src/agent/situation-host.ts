@@ -32,6 +32,8 @@ export interface DecisionsHost {
   areas(): readonly ProtectedArea[];
   runSignal(): AbortSignal;
   wake(): void;
+  /** Aborts the work-tier model call in flight, if any: a night or bedtime question just raised makes its answer stale. */
+  stopWorkCall?(reason: Error): void;
   journal(event: BrainEvent): void;
   narrate(order: Work, line: string): void;
   /** The combat stance's view of the snapshot given; absent when the host has no stance. */
@@ -153,7 +155,18 @@ export class SituationDecisions implements SituationHost {
    * `sleep` is no reason against itself: `besides` leaves that work's run out.
    */
   sleepRunning(besides?: Work): boolean {
-    return this.host.stack.some((work) => work !== besides && work.running?.step.skill === "sleep");
+    return this.host.stack.some((work) => work !== besides && (work.running?.step.skill === "sleep" || work.planned?.step.skill === "sleep"));
+  }
+
+  /** A night or bedtime question is queued or being asked: no work call starts meanwhile (spec 2026-12-13-l6fix-nightfall D2). */
+  questionOpen(): boolean {
+    return [...this.queue, ...(this.active === null ? [] : [this.active])].some(({ info }) => info.kind === "night" || info.kind === "bedtime");
+  }
+
+  /** The kinds whose question is queued or being asked, and the kind of the choice that waits to start (spec 2026-12-13-l6fix-nightfall D1). */
+  deciding(): readonly SituationKind[] {
+    const waiting = this.waitingChoice()?.situation?.info.kind;
+    return [...new Set([...this.queue.map(({ info }) => info.kind), ...(this.active === null ? [] : [this.active.info.kind]), ...(waiting === undefined ? [] : [waiting])])];
   }
 
   /** Waiters belong to decisions, never to the lifetime of a detached model request. */
@@ -180,6 +193,7 @@ export class SituationDecisions implements SituationHost {
     };
     this.queue.push({ generation: ++this.generation, observedAtRaise: this.latest, info, running, runningStep, ordinary, order, input, offered: view, controller: new AbortController(), told: false });
     this.host.journal({ kind: "situation", event: "raised", situation: info.kind, text: info.cause, ...this.journalEvidence(info, view), options: view.options.map(({ label }) => label), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}), weigh: view.weigh, running: label, setAside: running === undefined ? null : { text: running.objective.text, requester: running.objective.requester } });
+    if (info.kind === "night" || info.kind === "bedtime") this.host.stopWorkCall?.(new Error(`[WORK_CALL_STOPPED] a ${info.kind} question was raised`));
     this.startNext();
   }
 

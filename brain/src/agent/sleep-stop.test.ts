@@ -300,6 +300,26 @@ test("takingBackBed holds only a sleep: a chosen stop of another step still fire
   } finally { await h.stop(); }
 });
 
+test("a planned sleep counts as sleep running, its own excepted", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const work = ordinary(h);
+  const situations = h.agent["situations"];
+  try {
+    assert.equal(situations.sleepRunning(), false, "no sleep chosen");
+    work.planned = { kind: "step", step: { skill: "sleep" }, thought: "" };
+    assert.equal(situations.sleepRunning(), true, "a chosen sleep that waits to start");
+    assert.equal(situations.sleepRunning(work), false, "its own work is left out");
+    work.planned = { kind: "step", step: EAT.step, thought: "" };
+    assert.equal(situations.sleepRunning(), false, "another planned step is no sleep");
+    work.planned = null;
+    work.running = { step: { skill: "sleep" }, controller: new AbortController() };
+    assert.equal(situations.sleepRunning(), true, "a running sleep, as before");
+    assert.equal(situations.sleepRunning(work), false);
+  } finally { await h.stop(); }
+});
+
 test("a chosen step does not end a running eat, even in bed", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

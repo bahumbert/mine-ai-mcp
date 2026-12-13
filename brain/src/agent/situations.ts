@@ -54,6 +54,8 @@ export interface SituationHost {
   answeringNight(): "night" | "for now" | null;
   /** Whether a `sleep` step is running; absent when the host runs no steps. */
   sleepRunning?(): boolean;
+  /** The kinds whose question is queued or being asked, and the kind of the choice that waits to start; absent when the host queues nothing. */
+  deciding?(): readonly SituationKind[];
   raise(info: SituationInfo, snapshot: BotSnapshot): void;
   end(kind: SituationKind, detail: string, snapshot: BotSnapshot): void;
   /** Each drained observation, fallback polls included, after its events are decided (the open-sky report follows the night). */
@@ -192,6 +194,8 @@ export class SituationWatch {
   #nightKey = 0;
   #handled = false;
   #bedtimeHandled = false;
+  /** Night questions due while the other one is decided: not consumed, asked once it is chosen (plan 2026-12-13-l6fix-nightfall T1). */
+  readonly #held = new Set<"night" | "bedtime">();
   #readyAt = 0;
   #cover: CoveredCell | null = null;
   #exitNights = new Map<string, number | null>();
@@ -235,7 +239,14 @@ export class SituationWatch {
   }
 
   /** Stops invalidate I/O, while retaining the handled night until an observed day. */
-  invalidate(): void { this.#generation++; this.#latest = null; }
+  invalidate(): void { this.#generation++; this.#latest = null; this.consumeHeld(); }
+
+  /** A stop or a death ends the decision that held a question: it is consumed, as a raised one would have been. */
+  private consumeHeld(): void {
+    if (this.#held.has("bedtime")) this.#bedtimeHandled = true;
+    if (this.#held.has("night")) this.#handled = true;
+    this.#held.clear();
+  }
   nightActive(): boolean {
     const snapshot = this.#snapshot;
     return snapshot !== null && inOverworld(snapshot) && this.#duskPoint !== null && snapshot.clock?.timeOfDay !== undefined && nightFor(snapshot.clock.timeOfDay, this.#duskPoint);
@@ -252,9 +263,13 @@ export class SituationWatch {
   /** Bedtime must be observed even while an earlier dusk cover read is held. */
   private observeBedtime(snapshot: BotSnapshot): void {
     const time = snapshot.clock?.timeOfDay;
-    if (inOverworld(snapshot) && time !== undefined && time < DUSK_FROM_TICK) this.#bedtimeHandled = false;
+    if (inOverworld(snapshot) && time !== undefined && time < DUSK_FROM_TICK) { this.#bedtimeHandled = false; this.#held.clear(); }
     if ((!inOverworld(snapshot) || !sameDimension(snapshot.dimension, "overworld") || (time !== undefined && (time < DUSK_FROM_TICK || time > BEDTIME_END_TICK))) && this.host.busy().includes("bedtime")) this.host.end("bedtime", inOverworld(snapshot) ? "day came" : "left the overworld", snapshot);
     if (this.#bedtimeHandled || !bedtimeEligible(snapshot, this.host.persona, this.host.sleepRunning?.() === true)) return;
+    // A death that raises the respawn consumes the held offer; this runs before `observeDeath`, and the host has dropped the old life's decisions already.
+    if (this.#held.has("bedtime") && this.newDeath(snapshot) !== null && snapshot.health > 0) { this.consumeHeld(); return; }
+    if (this.host.deciding?.().includes("night") === true) { this.#held.add("bedtime"); return; }
+    this.#held.delete("bedtime");
     this.#bedtimeHandled = true;
     this.host.raise({ kind: "bedtime", cause: bedtimeCause(snapshot), raisedAt: monotonicNow() }, snapshot);
   }
@@ -287,6 +302,7 @@ export class SituationWatch {
       this.#newNight = true;
       this.#duskPoint = null;
       this.#handled = false;
+      this.#held.clear();
       this.#cover = null;
     } else if (inOverworld(snapshot) && time !== undefined && time <= BEDTIME_END_TICK && this.#newNight) {
       this.#newNight = false;
@@ -300,19 +316,27 @@ export class SituationWatch {
     if (this.nightActive() && (snapshot.clock?.sleeping === true || this.host.answeringNight() === "night" || this.host.busy().includes("night"))) this.#handled = true;
   }
 
+  /** The recorded death this snapshot shows and the baseline does not, once the baseline is read; else null. */
+  private newDeath(snapshot: BotSnapshot): LastDeath | null {
+    const death = snapshot.lastDeath;
+    if (!this.#deathInitialized || this.#deathBaseline === undefined || death == null || death.observedAt === this.#deathBaseline) return null;
+    return death;
+  }
+
   /** Null is a valid startup baseline; subsequent nulls never erase a recorded death. */
   private observeDeath(snapshot: BotSnapshot, wasNight: boolean): boolean {
-    const death = snapshot.lastDeath;
     if (!this.#deathInitialized) {
       this.#deathInitialized = true;
-      this.#deathBaseline = death == null ? death : death.observedAt;
+      this.#deathBaseline = snapshot.lastDeath == null ? snapshot.lastDeath : snapshot.lastDeath.observedAt;
       return false;
     }
-    if (this.#deathBaseline === undefined || death == null || death.observedAt === this.#deathBaseline) return false;
+    const death = this.newDeath(snapshot);
+    if (death === null) return false;
     if (this.#pendingDeath?.id !== death.observedAt) this.#pendingDeath = { id: death.observedAt, atNight: wasNight };
     if (snapshot.health <= 0) return false;
     this.#deaths.total++;
     if (this.#pendingDeath.atNight) this.#deaths.atNight++;
+    this.consumeHeld();
     this.#deathBaseline = death.observedAt;
     this.#pendingDeath = null;
     this.#lastAsk = null;
@@ -348,7 +372,9 @@ export class SituationWatch {
   /** Eligibility is rechecked after cover I/O: a sleep or shelter can start while the read is held. */
   private canRaiseNight(snapshot: BotSnapshot): boolean {
     if (snapshot.clock?.sleeping === true || this.host.answeringNight() === "night" || this.host.busy().includes("night")) this.#handled = this.nightActive() || this.#handled;
-    return this.nightActive() && !this.#handled && this.host.answeringNight() === null && monotonicNow() >= this.#readyAt;
+    const due = this.nightActive() && !this.#handled && this.host.answeringNight() === null && monotonicNow() >= this.#readyAt;
+    if (due && this.host.deciding?.().includes("bedtime") === true) { this.#held.add("night"); return false; }
+    return due;
   }
 
   /** Only covered cells are cached; exposed ones cause the single event immediately. */
@@ -374,6 +400,7 @@ export class SituationWatch {
   /** Set handled before notifying the host, so reentrant observations cannot duplicate a night. */
   private raiseNight(snapshot: BotSnapshot, cause: string): void {
     this.#handled = true;
+    this.#held.delete("night");
     this.host.raise({ kind: "night", cause, raisedAt: monotonicNow() }, snapshot);
   }
 }
