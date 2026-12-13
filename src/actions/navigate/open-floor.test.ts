@@ -305,7 +305,7 @@ test("a closed iron door and a closed trapdoor keep their columns: no door floor
   assert.equal((await walk(bot(63, trapdoor), { near_y: 64, open_floor: true })).error, NO_STANDABLE, "refused, as before");
 });
 
-// Plan 2026-12-13-l6fix-home-checks Task 1: a range 1 walk to the column of one's own chest or bed ends beside it, on the floor.
+// Plan 2026-12-13-l6fix-home-checks Task 1: a range 1 walk to the column of a chest or bed of a house inside a protected region ends beside it, on the floor.
 const HOUSE_REGION = { regionId: 1, dimension: "overworld", min: { x: 0, y: 64, z: -3 }, max: { x: 6, y: 67, z: 3 }, owner: "Tom", label: "house" };
 
 /** A room on the ground (top 63): plank walls x 0..6, z -3..3 from 64 to 66, air inside, a plank roof at 67, a chest at 3,64,0; the region over it unless `withRegion` is false. */
@@ -343,6 +343,8 @@ const KEEPS_THE_ROOF = [
   { name: "near_y 62, under the near_y window", extra: {}, call: { near_y: 62 } },
   { name: "near_y 66, over the near_y window", extra: {}, call: { near_y: 66 } },
   { name: "the room limit: no cell free up to destination y - 2", extra: { "3,65,0": "oak_planks", "3,66,0": "oak_planks" }, call: {} },
+  // The door is the chest's only open side: arrival refuses a doorway, so a floor destination would have no cell to arrive in (review 2026-12-13 runtime S2).
+  { name: "a closet: the door is the only open side", extra: { "4,64,0": "oak_planks", "3,64,-1": "oak_planks", "3,64,1": "oak_planks", "2,64,0": oakDoor(false)[0], "2,65,0": oakDoor(false)[1] }, call: {} },
 ] as const;
 
 for (const { name, extra, call } of BESIDE_THE_CHEST) test(`a walk to the home chest's column ends beside it, on the floor: ${name}`, async () => {

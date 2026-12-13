@@ -65,7 +65,7 @@ const HANDOVER_TEXT = "under critical_health";
 
 /**
  * Judge one drop from the recorded events. A handover: the fight ends `disengaged` for the zombie under
- * critical_health after the cut, then the reflex's response starts (the status shows it, or its settled outcome) and does
+ * critical_health after the cut (the read position taken before the summon, not at the drop), then the reflex's response starts (the status shows it, or its settled outcome) and does
  * not fail. A fight on: no such outcome, and the actor
  * kept hitting.
  */

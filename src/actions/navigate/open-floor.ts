@@ -114,12 +114,18 @@ function landWithOpenFloor(bot: Bot, reader: CaveReader, nearY: number): ShoreFl
   };
 }
 
+/** True for a cell holding a block a hand opens (a door, a gate): the doorway of a room, which no walk of `arrivalOffDoors` ends in. */
+function holdsOpenable(read: ReturnType<typeof liveBlockReader>, cell: Cell): boolean {
+  const block = read(cell.x, cell.y, cell.z);
+  return block.kind === "loaded" && block.traits.openable;
+}
+
 /** The cells of the neighbours a bot can stand in beside a cell, one block east, west, south and north. */
 const SIDE_STEPS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 
 /**
- * Where a walk with range 1 to a column ends when the column holds a filled cell of the caller's own house at the
- * caller's height (a chest, a bed) under a room: beside it, on the floor, never on the roof the old destination chose
+ * Where a walk with range 1 to a column ends when the column holds a filled cell of a house inside a protected region at
+ * the caller's height (a chest, a bed) under a room: beside it, on the floor, never on the roof the old destination chose
  * (level 6-fix, set 56: 5 of 5 walks to a home chest ended on the roof). The first height of `nearY`, one under it and one
  * over it whose cell is loaded and filled, is no place to stand, has a place to stand through doors beside it and has an
  * empty cell above it under the roof (`destinationY - 2` at most) inside a protected region; null when none, so the old
@@ -135,7 +141,9 @@ export function besideFilledCell(bot: Bot, target: { x: number; z: number; nearY
   for (const h of [target.nearY, target.nearY - 1, target.nearY + 1]) {
     const filled = loaded(target.x, h, target.z);
     if (filled === null || filled.traits.empty || standsOnDryGroundThroughDoors(read, { x: target.x, y: h, z: target.z })) continue;
-    if (!SIDE_STEPS.some(([dx, dz]) => standsOnDryGroundThroughDoors(read, { x: target.x + dx, y: h, z: target.z + dz }))) continue;
+    // A side cell that holds a door is no arrival (`arrivalOffDoors`): with only doorways open the old destination stands.
+    const arrivalBeside = (side: Cell) => !holdsOpenable(read, side) && standsOnDryGroundThroughDoors(read, side);
+    if (!SIDE_STEPS.some(([dx, dz]) => arrivalBeside({ x: target.x + dx, y: h, z: target.z + dz }))) continue;
     let room = false;
     for (let y = h + 1; y <= destinationY - 2 && !room; y++) room = loaded(target.x, y, target.z)?.traits.empty === true;
     if (!room) continue;
@@ -153,11 +161,7 @@ export function arrivalOffDoors(bot: Bot, goal: ReturnType<Goal["resolve"]>): ty
   if (goal.kind !== "active") return goal;
   const read = liveBlockReader(bot);
   const { endpoints: _enumerated, ...rest } = goal;
-  const inDoorway = (cell: Cell) => {
-    const block = read(cell.x, cell.y, cell.z);
-    return block.kind === "loaded" && block.traits.openable;
-  };
-  return { ...rest, isSatisfied: (node, world) => goal.isSatisfied(node, world) && !inDoorway(node.feet) };
+  return { ...rest, isSatisfied: (node, world) => goal.isSatisfied(node, world) && !holdsOpenable(read, node.feet) };
 }
 
 /**

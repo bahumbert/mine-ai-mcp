@@ -10,7 +10,7 @@ import { DRIVER_CLOCK_STOPPED_MS } from "./server-ticks.ts";
 const ZOMBIE = 7;
 const T0 = Date.UTC(2026, 11, 13, 12, 0, 0);
 const at = (ms: number) => new Date(T0 + ms).toISOString();
-/** The read position taken at the drop: events with a larger eventId were recorded after it. */
+/** The read position taken before the summon, never between the blow and the drop: events with a larger eventId were recorded after it. */
 const CUT = 5;
 /** The world age of the drop: status samples at or before it are not the response's. */
 const DROP_AGE = 100;

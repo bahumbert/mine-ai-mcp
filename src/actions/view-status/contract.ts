@@ -217,7 +217,7 @@ export const liveSituationSchema = z.strictObject({
       }),
     )
     .optional()
-    .describe("Only when an armour slot is empty: the first armour piece an empty slot could make, offered also when a piece is ready; missing is what its own recipe step's ingredients still lack after the carried furnace inputs in smelt (empty when the piece is ready, or ready once smelt is smelted); fewest units short, among pieces with none short the best, a tie among short ones to the lower tier; whether a table is needed. A bot wearing some pieces still gets it; the brain's prompt shows it only with no armour worn."),
+    .describe("Only when no armour is worn at all: the first armour piece an empty slot could make, offered also when a piece is ready; missing is what its own recipe step's ingredients still lack after the carried furnace inputs in smelt (empty when the piece is ready, or ready once smelt is smelted); fewest units short, among pieces with none short the best, a tie among short ones to the lower tier; whether a table is needed."),
   light: z
     .strictObject({
       sky: z.number().int().nullable().describe("Sky light at the feet cell (15 under open sky by day); null where the client holds no light data."),

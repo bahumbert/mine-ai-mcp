@@ -1,7 +1,7 @@
 /**
  * The destination of a `navigate` leg and the goal built on it: kept unresolved while the target's column is unloaded,
  * frozen once observed (the surface, the floor an ambiguous column resolves to, the shore, or the floor beside a filled cell
- * of one's own house), with the arrival narrowed where the destination asks for it. Moved out of `navigate.ts` with the
+ * of a house inside a protected region), with the arrival narrowed where the destination asks for it. Moved out of `navigate.ts` with the
  * house floor rule (plan 2026-12-13-l6fix-home-checks Task 1).
  */
 import { Vec3 } from "vec3";
@@ -39,8 +39,9 @@ export function destinationGoal(leg: NavigateLeg, portalProblem: (leg: NavigateL
 }
 
 /**
- * A range 1 walk with `near_y` and `open_floor` to the column of a filled cell of one's own house moves its destination
- * from the roof to the floor beside that cell (`besideFilledCell`); the doorway then counts as no arrival (`arrivalOffDoors`).
+ * A range 1 walk with `near_y` and `open_floor` to the column of a filled cell of a house inside a protected region moves
+ * its destination from the roof to the floor beside that cell (`besideFilledCell`, which needs a side cell that is no
+ * doorway); the doorway then counts as no arrival (`arrivalOffDoors`).
  */
 function narrowToHouseFloor(leg: NavigateLeg): void {
   const { request, destination } = leg;
