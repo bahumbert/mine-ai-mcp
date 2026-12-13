@@ -305,6 +305,84 @@ test("a closed iron door and a closed trapdoor keep their columns: no door floor
   assert.equal((await walk(bot(63, trapdoor), { near_y: 64, open_floor: true })).error, NO_STANDABLE, "refused, as before");
 });
 
+// Plan 2026-12-13-l6fix-home-checks Task 1: a range 1 walk to the column of one's own chest or bed ends beside it, on the floor.
+const HOUSE_REGION = { regionId: 1, dimension: "overworld", min: { x: 0, y: 64, z: -3 }, max: { x: 6, y: 67, z: 3 }, owner: "Tom", label: "house" };
+
+/** A room on the ground (top 63): plank walls x 0..6, z -3..3 from 64 to 66, air inside, a plank roof at 67, a chest at 3,64,0; the region over it unless `withRegion` is false. */
+function houseWithChest(extra: Cells = {}, withRegion = true) {
+  const harness = bot(63, {
+    ...cellsIn([0, 64, -3], [6, 66, 3], "oak_planks"),
+    ...cellsIn([1, 64, -2], [5, 66, 2], "air"),
+    ...cellsIn([0, 67, -3], [6, 67, 3], "oak_planks"),
+    "3,64,0": "chest",
+    ...extra,
+  });
+  if (withRegion) setProtectedRegionsProvider(harness.bot, () => [HOUSE_REGION]);
+  return harness;
+}
+const chestWalk = { open_floor: true, range: 1, near_y: 64 };
+
+// Rows: the house (its extra cells, and whether a region covers it), the call, the destination y. Roof 68, floor 64.
+const BESIDE_THE_CHEST = [
+  { name: "near_y at the chest", extra: {}, call: {} },
+  { name: "near_y 63, the walk from the ground outside (the one under)", extra: {}, call: { near_y: 63 } },
+  { name: "near_y 65 (the one over), the chest is the cell under it", extra: {}, call: { near_y: 65 } },
+  { name: "range 1.5, the top of the range window", extra: {}, call: { range: 1.5 } },
+  { name: "a bed is a filled cell like a chest", extra: { "3,64,0": "red_bed" }, call: {} },
+  { name: "the ambiguous branch: a cave pocket under the chest column", extra: pocket(3, 60), call: {} },
+  { name: "the room limit: only the cell at destination y - 2 is free", extra: { "3,65,0": "oak_planks" }, call: {} },
+] as const;
+const KEEPS_THE_ROOF = [
+  { name: "outside every region", withRegion: false, extra: {}, call: {} },
+  { name: "range 0", extra: {}, call: { range: 0 } },
+  { name: "range 2, over the range window", extra: {}, call: { range: 2 } },
+  { name: "range 4", extra: {}, call: { range: 4 } },
+  { name: "a wall column (no room under it)", extra: {}, call: { x: 0, z: 0 } },
+  { name: "a chest walled in on four sides", extra: { "2,64,0": "oak_planks", "4,64,0": "oak_planks", "3,64,-1": "oak_planks", "3,64,1": "oak_planks" }, call: {} },
+  { name: "a walk from the roof (near_y 68)", extra: {}, call: { near_y: 68 } },
+  { name: "near_y 62, under the near_y window", extra: {}, call: { near_y: 62 } },
+  { name: "near_y 66, over the near_y window", extra: {}, call: { near_y: 66 } },
+  { name: "the room limit: no cell free up to destination y - 2", extra: { "3,65,0": "oak_planks", "3,66,0": "oak_planks" }, call: {} },
+] as const;
+
+for (const { name, extra, call } of BESIDE_THE_CHEST) test(`a walk to the home chest's column ends beside it, on the floor: ${name}`, async () => {
+  assert.equal((await walk(houseWithChest(extra), { ...chestWalk, ...call })).targetY, 64);
+});
+
+for (const row of KEEPS_THE_ROOF) test(`a walk to the home chest's column keeps the old destination (the roof): ${row.name}`, async () => {
+  assert.equal((await walk(houseWithChest(row.extra, !("withRegion" in row)), { ...chestWalk, ...row.call })).targetY, 68);
+});
+
+test("a stone face inside a region keeps its top", async () => {
+  const harness = bot(63, cellsIn([2, 64, -2], [8, 70, 2], "stone"));
+  setProtectedRegionsProvider(harness.bot, () => [{ ...HOUSE_REGION, min: { x: 0, y: 64, z: -4 }, max: { x: 10, y: 71, z: 4 } }]);
+  assert.equal((await walk(harness, { ...chestWalk, x: 2 })).targetY, 71);
+});
+
+test("a chest beside a closed door: the doorway is no arrival", async () => {
+  const door = oakDoor(false);
+  const harness = houseWithChest({ "3,64,-3": door[0], "3,65,-3": door[1], "3,64,0": "air", "3,64,-2": "chest" });
+  const { targetY, satisfied } = await walk(harness, { ...chestWalk, z: -2 });
+  assert.equal(targetY, 64);
+  assert.equal(satisfied!(3, 64, -3), false, "the doorway");
+  assert.equal(satisfied!(2, 64, -2), true, "the floor beside the chest");
+});
+
+test("next action from the new end state: a second walk to the chest resolves to the floor again and is satisfied where the first ended", async () => {
+  const harness = houseWithChest();
+  assert.equal((await walk(harness, chestWalk, [2, 64, 0])).targetY, 64);
+  const second = await walk(harness, chestWalk);
+  assert.equal(second.targetY, 64);
+  assert.equal(second.satisfied!(2, 64, 0), true);
+});
+
+test("two filled cells in one column, with a floor beside each: the one at near_y wins, near_y first", async () => {
+  // A plank bench at 2,64,0 lifts the floor beside the upper chest to 65; the lower chest keeps its floor 64 at 4,64,0.
+  const stacked = () => houseWithChest({ "3,65,0": "chest", "2,64,0": "oak_planks" });
+  assert.equal((await walk(stacked(), { ...chestWalk, near_y: 64 })).targetY, 64);
+  assert.equal((await walk(stacked(), { ...chestWalk, near_y: 65 })).targetY, 65);
+});
+
 test("a reader out of budget keeps every floor: the nearest to near_y", () => {
   const harness = bot(119, pocket(3, 66));
   const column = surfaceAt(harness.bot, 3, 0);

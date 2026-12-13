@@ -9,8 +9,6 @@ import {
   isWater,
   liveBlockReader,
   createMovements,
-  nearGoal,
-  nearXzGoal,
   type Goal,
   type Navigate,
   type NavigationResult,
@@ -28,12 +26,12 @@ import { carriesBoat, crossByBoat, deepWaterOnTheWay, launchSpot } from "./boat-
 import { boatLeftEvidence, boatTakeBackBlocked, retryBoatTakeBack } from "./boat-left-retry.js";
 import { describeBoatLeft } from "./boat-take-back.js";
 import { describeEscape, describeRefusedDrop } from "./describe-escape.js";
-import { ambiguousDestination, arrivalOutsideCaves, NO_STANDABLE_SURFACE } from "./open-floor.js";
+import { destinationGoal } from "./destination-goal.js";
 import { startFromSeat } from "./seated-leg.js";
 import { digCounterOf, walkLegDistance, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
 import { standsAtSea, watchSwim } from "./swim-watch.js";
 import { describeToolsLost, settleToolsLost } from "./tool-lost.js";
-import { groundBelow, highestFloor, SHORE_SEARCH_RADIUS, shoreNear, standable, surfaceAt, targetSupported } from "./target-ground.js";
+import { groundBelow, highestFloor, targetSupported } from "./target-ground.js";
 /** Deep-water crossings one request makes by boat: there and on to the far side, then once more at most. */
 const MAX_CROSSINGS = 2;
 /** Deep open water in a row on the straight way that a bot with a boat crosses by boat before trying a way round. */
@@ -153,7 +151,7 @@ interface LegOptions {
 }
 
 /** One navigate leg: what it started from, and what its route has done so far (the mutable fields). */
-interface NavigateLeg {
+export interface NavigateLeg {
   readonly bot: Bot;
   readonly request: NavigateRequest;
   readonly dependencies: NavigateDependencies;
@@ -171,6 +169,8 @@ interface NavigateLeg {
   destination: { x: number; y: number; z: number } | null;
   /** The route is not held to the swim budget (see {@link LegOptions.unbudgeted}). */
   swimFree: boolean;
+  /** The destination was moved from a column's top to the floor beside a filled cell of a house (`besideFilledCell`): a doorway is no arrival. */
+  besideFilled?: boolean;
 }
 
 function beginNavigate(
@@ -369,52 +369,6 @@ function refusalBeforeRoute(leg: NavigateLeg): NavigateResult | null {
 }
 
 /**
- * The goal of the asked route. Keep an unloaded surface unresolved while approaching its column. Once observed, freeze
- * the actual destination, including height, for both search and the final receipt. Horizontal proximity alone never
- * completes it.
- */
-function destinationGoal(leg: NavigateLeg): Goal {
-  const { request } = leg;
-  return {
-    resolve(observation) {
-      if (leg.destination === null) {
-        const surface = surfaceAt(leg.bot, request.x, request.z);
-        if (surface === null) {
-          const approach = nearXzGoal(request, request.range).resolve(observation);
-          return approach.kind === "active" ? { ...approach, isSatisfied: () => false } : approach;
-        }
-        const resolved = resolveSurfaceDestination(leg, surface);
-        if (resolved !== null) return resolved;
-      }
-      const problem = portalProblem(leg);
-      if (problem) return { kind: "invalid", observation: problem };
-      return arrivalOutsideCaves(leg.bot, request, leg.destination!, nearGoal(leg.destination!, request.range).resolve(observation));
-    },
-  };
-}
-
-/** Sets the destination from the observed surface of the target's column; the refusal when it cannot. */
-function resolveSurfaceDestination(leg: NavigateLeg, surface: NonNullable<ReturnType<typeof surfaceAt>>): ReturnType<Goal["resolve"]> | null {
-  const { bot, request } = leg;
-  if (surface.kind === "ambiguous") {
-    const chosen = ambiguousDestination(bot, { x: request.x, z: request.z, nearY: request.nearY ?? null, openFloor: request.openFloor }, surface);
-    if ("refusal" in chosen) return { kind: "invalid", observation: chosen.refusal };
-    leg.destination = chosen.cell;
-    walkWindowOf(leg).resetLeg(walkLegDistance(leg), request.range);
-    return null;
-  }
-  const shore = shoreNear(bot, request);
-  if (!shore) return { kind: "invalid", observation: navigateOutcomes.targetOnWater(request, SHORE_SEARCH_RADIUS) };
-  const ground = surfaceAt(bot, shore.x, shore.z);
-  if (!ground || ground.kind === "ambiguous" || !standable(bot, new Vec3(shore.x, ground.y + 1, shore.z))) {
-    return { kind: "invalid", observation: NO_STANDABLE_SURFACE };
-  }
-  leg.destination = { x: shore.x, y: ground.y + 1, z: shore.z };
-  walkWindowOf(leg).resetLeg(walkLegDistance(leg), request.range);
-  return null;
-}
-
-/**
  * With a boat carried, a long stretch of deep open water on the straight way is crossed by boat at once, as a player
  * does, rather than walked round (live 2026-10-04: two and a half minutes round a bay 380 blocks across).
  */
@@ -441,7 +395,7 @@ type PlannedRoute =
 /** Plans and walks the route (`startedAt`: a `monotonicNow()` reading) under the swim watch, once more with a fallback scaffold when none of the policy's is carried. */
 async function planRoute(leg: NavigateLeg, context: ActionContext, startedAt: number): Promise<PlannedRoute> {
   const { bot, request } = leg;
-  const goal = destinationGoal(leg);
+  const goal = destinationGoal(leg, portalProblem);
   const swim = leg.swimFree || carriesBoat(bot) ? null : watchSwim(bot);
   try {
     const stopSignal = AbortSignal.any([...(swim ? [swim.signal] : []), walkWindowOf(leg).signal]);

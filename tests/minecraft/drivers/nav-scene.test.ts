@@ -26,7 +26,7 @@ const SCENES = {
   "open-floor-day": "day", "open-floor-night": "night", "cave-only-way-kept": "day",
   "dark-cost-day": "day", "dark-cost-night": "night", "dark-cost-hunt": "day", "dark-cost-torch-placed": "night", "dark-cost-dark-start": "night",
   "walk-up-from-cave-shallow": "day", "walk-up-from-cave-deep": "day",
-  "house-floor-day": "day", "house-floor-closed-day": "day",
+  "house-floor-day": "day", "house-floor-closed-day": "day", "house-chest-day": "day",
 } as const;
 /** A lane's offset and an x offset no lane has: a driver that forgets or doubles either axis is seen. */
 const SIDEWAYS = arenaFrame({ x: 64, z: 1536 });
