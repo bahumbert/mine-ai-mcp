@@ -62,6 +62,39 @@ export function footprintStandsOnCell(
  */
 export const AIR_COAST_TICKS = 10;
 
+// prismarine-physics `index.js`: `airborneAcceleration` 0.02 (:82, applied at :573), `airborneInertia` 0.91 (:81, :574),
+// `gravity` 0.08 (:62, applied at :601) and `airdrag` 0.98 (:63, applied at :603). A held key is scaled by 0.98 before
+// the acceleration (:743-744), measured: a still body's second air move is 0.0374, not 0.0382.
+const INPUT_SCALE = 0.98;
+const AIR_ACCELERATION = 0.02 * INPUT_SCALE;
+const AIR_INERTIA = 0.91;
+const GRAVITY = 0.08;
+const AIR_DRAG = 0.98;
+/** A fall this long is no drop: the bound only keeps the loop finite. */
+const AIRBORNE_TICK_BOUND = 400;
+
+/**
+ * Blocks of horizontal travel along the run until an airborne body's feet have fallen `height`, with the key held or not.
+ *
+ * `move` and `verticalMove` are the last air tick's displacements, as `MovementSnapshot.velocity` carries them (not
+ * prismarine's stored velocity, which is 0.91 of the move). Each next tick is `0.91 × move` plus 0.02 while the key is held
+ * and the vertical move `(previous − 0.08) × 0.98`. Asked after a tick that ended in the air: the tick that leaves the
+ * ground ends on ground inertia and is not an air move.
+ */
+export function airborneTravel(move: number, verticalMove: number, height: number, pressing: boolean): number {
+  let travel = 0;
+  let fallen = 0;
+  let horizontal = move;
+  let vertical = verticalMove;
+  for (let tick = 0; tick < AIRBORNE_TICK_BOUND && fallen < height; tick++) {
+    horizontal = horizontal * AIR_INERTIA + (pressing ? AIR_ACCELERATION : 0);
+    vertical = (vertical - GRAVITY) * AIR_DRAG;
+    travel += horizontal;
+    fallen -= vertical;
+  }
+  return travel;
+}
+
 /**
  * How far the bot travels after its inputs are released.
  *

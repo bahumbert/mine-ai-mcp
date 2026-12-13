@@ -70,7 +70,9 @@ test("hurting retries wait for free routes, require escape and a reader, and res
       assert.ok(!f.events.some(e => e.kind === "search_started" && e.reason === "calculation_failure"));
       const first = f.events.find(e => e.kind === "route_committed");
       assert.equal(first?.kind === "route_committed" && first.plan.steps.length, 3);
-    } else assert.equal(f.events.filter(e => e.kind === "search_started").length, mode === "default" ? 2 : mode === "stale" ? 3 : 1);
+    // A 6-block drop with a second arrival is steered back over its landing cell (plan 2026-12-13-l6fix-long-drop Task 1): the goal
+    // is the second arrival, so a continuation search follows the landing. The retry count is the searches before the route.
+    } else assert.equal(f.events.filter(e => e.kind === "search_started" && e.reason !== "segment_continuation").length, mode === "default" ? 2 : mode === "stale" ? 3 : 1);
     assert.deepEqual(result.evidence.hurtingDrops, mode === "default" ? [{ blocks: 6, damage: 3 }] : undefined);
     assert.deepEqual(result.evidence.escapeRelaxed, mode === "default" ? ["fall_damage"] : []);
     assert.equal(f.navigator.active, null);
@@ -91,7 +93,7 @@ test("the hurting retry reads a function opt-out when it arms, at 20 and 10 tps"
         : mode === "allowed" ? { hurtingDropRetry: () => true }
           : { hurtingDropRetry: () => searchesSettled === 0, onSearchSettled: () => { searchesSettled++; } };
       const result = await f.clock.settle(f.run(options), 20_000);
-      const searches = f.events.filter(e => e.kind === "search_started").length;
+      const searches = f.events.filter(e => e.kind === "search_started" && e.reason !== "segment_continuation").length; // see the first test
       if (mode === "allowed") {
         assert.equal(result.kind, "completed", `${rate} tps ${mode}`);
         assert.equal(searches, 2, `${rate} tps ${mode}`);
