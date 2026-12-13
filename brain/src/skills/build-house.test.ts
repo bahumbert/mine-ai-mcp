@@ -933,6 +933,17 @@ test("after the answer on her own house, a build clear of its area is not refuse
   assert.equal(there.status, "done", JSON.stringify(there));
 });
 
+// Review 2026-12-13 N1: her area of radius 31 holds her house, but a site 30 blocks away does not overlap the house itself, so
+// the answer names the clear site as for any other overlap (the probe: own area -40 to 40, own door 0 64 0, build at 30 64 0).
+test("a site 30 blocks from her house, inside her wide area, gets the clear site, not the answer on her house", async () => {
+  const { place, area } = await ownHouseAndArea();
+  const door = place.house!.door;
+  const wide = { ...area, min: { ...area.min, x: door.x - 40, z: door.z - 40 }, max: { ...area.max, x: door.x + 40, z: door.z + 40 } };
+  const far = await askOverArea([wide], [place], { skill: "build", structure: "house", size: "small", own: true, x: door.x + 30, y: door.y, z: door.z });
+  assert.match(far, /^the site of a small medieval house \(door at 30 64 -?\d+\) overlaps protected area #12 'small medieval house' \(yours: leveling would dig it up\); the nearest site clear of them has its door /u, far);
+  assert.doesNotMatch(far, /the house you built there/u);
+});
+
 /** What a context wired like the agent's knows about the home: the record, the own houses learned, what was set. */
 function homeContext(runtime: FakeRuntime, known: KnownPlace[] = [], extra: Partial<SkillContext> = {}) {
   const state: { home: HomeRecord | null; set: HomeRecord[] } = { home: null, set: [] };

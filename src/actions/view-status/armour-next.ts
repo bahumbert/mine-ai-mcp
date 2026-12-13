@@ -60,15 +60,21 @@ function chooseArmourNext(bot: Bot, planner: Planner): ArmourNext[] {
   const options: Option[] = [];
   for (const slot of ARMOUR_SLOT_NAMES) {
     for (const candidate of pieces.filter((item) => fitsGearSlot(index, data, item, slot))) {
-      const plan = planWithoutThrow(bot, planner, candidate, recipes);
-      if (plan === null) continue;
-      const step = plan.steps.find((entry) => entry.item === candidate.name);
+      const planned = planWithoutThrow(bot, planner, candidate, recipes);
+      if (planned === null) continue;
+      const step = planned.plan.steps.find((entry) => entry.item === candidate.name);
       if (step === undefined) continue;
+      const table = planned.plan.requiresCraftingTable && !tableCarried;
+      // A ready plan makes its own ingredients in earlier steps: its last step is not counted against the bag again.
+      if (planned.ready) {
+        options.push({ slot, item: candidate.name, table, missing: [], smelt: [], units: 0, gear: slot, stats: candidate });
+        continue;
+      }
       const covered = step.ingredients.map(({ item, count }) => ({ item, ...coverWithSmelt(bot, item, count - carriedCount(bot, item)) }));
       const missing = covered.filter((entry) => entry.left > 0).map((entry) => ({ item: entry.item, count: entry.left }));
       const smelt = covered.flatMap((entry) => entry.smelt);
       const units = missing.reduce((sum, entry) => sum + entry.count, 0);
-      options.push({ slot, item: candidate.name, table: plan.requiresCraftingTable && !tableCarried, missing, smelt, units, gear: slot, stats: candidate });
+      options.push({ slot, item: candidate.name, table, missing, smelt, units, gear: slot, stats: candidate });
     }
   }
   // Fewest units short first; with none short the better piece, otherwise the lower tier (compareGear's order, reversed).
@@ -97,11 +103,12 @@ function coverWithSmelt(bot: Bot, ingredient: string, lacking: number): { left: 
   return { left: Math.max(0, left), smelt: [...used].map(([item, count]) => ({ item, count })) };
 }
 
-/** The planner's plan for one candidate when it is ready or short of materials; null otherwise, or when it throws (not offered). */
-function planWithoutThrow(bot: Bot, planner: Planner, candidate: PrismarineItem, recipes: (id: number) => PrismarineRecipe[]): CraftPlanEvidence | null {
+/** The planner's plan for one candidate with its kind (`ready`: nothing short), or null when it is neither ready nor short of materials, or when it throws (not offered). */
+function planWithoutThrow(bot: Bot, planner: Planner, candidate: PrismarineItem, recipes: (id: number) => PrismarineRecipe[]): { plan: CraftPlanEvidence; ready: boolean } | null {
   try {
     const answer = planner(bot, [{ id: candidate.type, name: candidate.name, count: 1 }], { recipes });
-    return answer.kind === "ready" || answer.kind === "missing_materials" ? answer.plan : null;
+    if (answer.kind === "ready") return { plan: answer.plan, ready: true };
+    return answer.kind === "missing_materials" ? { plan: answer.plan, ready: false } : null;
   } catch {
     return null;
   }

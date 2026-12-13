@@ -18,7 +18,7 @@ import { ensureClaimSign, signToUse, type ClaimResult } from "./claim-sign.ts";
 import { levelZone } from "./level-zone.ts";
 import { distanceBetween, findPlayer, navigateInput } from "./positions.ts";
 import { releaseArea } from "./protect-area.ts";
-import { describeOverlaps, nearestClearSpot, noteArea, overlapsOf, SITE_SEARCH } from "./protected-areas.ts";
+import { boxesOverlap, describeOverlaps, nearestClearSpot, noteArea, overlapsOf, SITE_SEARCH } from "./protected-areas.ts";
 import { sameCell } from "./structure-audit.ts";
 
 /** An unfinished house is resumed only by a build step this close to its door; farther away a new one is started. */
@@ -55,7 +55,7 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     const areas = await context.runtime.protectedRegions();
     const blocked = overlapsOf(areas, siteBox(plan));
     if (blocked.length > 0) {
-      const yours = own ? overHousesOfHers(context, blocked, snapshot.dimension) : null;
+      const yours = own ? overHousesOfHers(context, blocked, snapshot.dimension, siteBox(plan)) : null;
       if (yours !== null) return { status: "failed", detail: `the site of ${what} (door at ${plan.site.door.x} ${plan.site.door.y} ${plan.site.door.z}) ${yours}` };
       const found = nearestClearSite(areas, style, step.size, plan.site, toward);
       const clear = found === null ? null : await groundedDoor(context.runtime, found);
@@ -110,15 +110,17 @@ async function newHouseMaterials(context: SkillContext, style: Style, step: Extr
 }
 
 /**
- * What a site says when each protected area it overlaps is hers and holds the door of a finished house of hers: that it
- * is her house there, and that `improve_house` swaps the parts of a temporary one (when it is the house that step works
- * on); no site elsewhere is offered, the
- * answer to "build another house here" being the house already standing (bench `.agent/bench/replay-l6fix.ts` `overlap
- * own-house`: 14 of 46 `build` steps after the answer against 41 of 46 with today's text). Null for any other overlap.
+ * What a site says when each protected area it overlaps is hers, holds the door of a finished house of hers, and the site
+ * overlaps that house itself (an area wider than its house, a base of radius 31, is no reason to name it): that it is
+ * her house there, and that `improve_house` swaps the parts of a temporary one (when it is the house that step works
+ * on); no site elsewhere is offered, the answer to "build another house here" being the house already standing (bench
+ * `.agent/bench/replay-l6fix.ts` `overlap own-house`: 14 of 46 `build` steps after the answer against 41 of 46 with
+ * today's text). Null for any other overlap.
  */
-function overHousesOfHers(context: SkillContext, blocked: readonly ProtectedArea[], dimension: string): string | null {
+function overHousesOfHers(context: SkillContext, blocked: readonly ProtectedArea[], dimension: string, site: { readonly min: Position; readonly max: Position }): string | null {
   const held = blocked.map((area) => context.ownHouses?.().find(({ house }) => house !== undefined && area.owner === context.self && holdsDoor(area, house.door) && (house.dimension === undefined || sameDimension(dimension, house.dimension))));
   if (held.length === 0 || held.some((place) => place === undefined)) return null;
+  if (!held.every((place) => boxesOverlap(boxOfHouse(place!.house!), site))) return null;
   // `improve_house` works on one house (`ownHouse`): its parts are named only when that house is one of those held.
   const improvable = context.ownHouse?.()?.house;
   const temporary = improvable !== undefined && held.some((place) => sameCell(place!.house!.door, improvable.door)) && temporaryRoles(improvable.materials, styleOrDefault(improvable.style), improvable.plainRoles).length > 0;
@@ -378,4 +380,9 @@ export function houseBox(cells: readonly Position[]): { readonly min: Position; 
     min: { x: Math.min(...xs) - 1, y: Math.min(...ys) - 1, z: Math.min(...zs) - 1 },
     max: { x: Math.max(...xs) + 1, y: Math.max(...ys), z: Math.max(...zs) + 1 },
   };
+}
+
+/** The protected box of a house of hers, as `build` planned it (a note's size, style, door and materials). */
+export function boxOfHouse(house: NonNullable<KnownPlace["house"]>): ReturnType<typeof houseBox> {
+  return houseBox(planHouse(styleOrDefault(house.style), house.size, { door: house.door, facing: house.facing }, house.materials, house.shapes, house.plainRoles).batches.flat());
 }

@@ -1,11 +1,10 @@
 // Making one of its own houses the home (set_home): the house it stands in, else the nearest door within reach.
 import { SET_HOME_RANGE } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
-import { planHouse, styleOrDefault } from "../building/plan.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { houseBox } from "./build-house.ts";
+import { boxOfHouse } from "./build-house.ts";
 import { distanceBetween } from "./positions.ts";
 
 export { SET_HOME_RANGE };
@@ -13,14 +12,9 @@ export { SET_HOME_RANGE };
 /** An own house with its record, as the skill reads it. */
 type OwnHouse = KnownPlace & { readonly house: NonNullable<KnownPlace["house"]> };
 
-/** The protected box of a house, as `build` planned it. */
-function boxOf({ door, facing, size, style, materials, shapes, plainRoles }: OwnHouse["house"]): ReturnType<typeof houseBox> {
-  return houseBox(planHouse(styleOrDefault(style), size, { door, facing }, materials, shapes, plainRoles).batches.flat());
-}
-
 /** Whether its protected box holds the cell under the bot's feet. */
 export function holdsFeet(place: OwnHouse, feet: Position): boolean {
-  const { min, max } = boxOf(place.house);
+  const { min, max } = boxOfHouse(place.house);
   const [x, y, z] = [feet.x, feet.y, feet.z].map(Math.floor) as [number, number, number];
   return x >= min.x && x <= max.x && y >= min.y && y <= max.y && z >= min.z && z <= max.z;
 }
@@ -73,7 +67,7 @@ export async function setHome(context: SkillContext): Promise<SkillResult> {
   if (!isHomeHouse(previous, door, dimension)) {
     // The old home becomes a place again, as improved so far (its record held the latest state; its older notes did not).
     if (previous !== null) context.remember?.({ name: previous.name, detail: `door ${previous.door.x} ${previous.door.y} ${previous.door.z} facing ${previous.facing}`, own: true, house: { ...previous.house, dimension: previous.dimension } });
-    const { min, max } = boxOf(place.house);
+    const { min, max } = boxOfHouse(place.house);
     context.setHome?.({ name: place.name, door, facing, dimension, min, max, house: { ...place.house, dimension } });
   }
   return { status: "done", detail: `this is your home now: ${place.name}, door ${door.x} ${door.y} ${door.z}` };

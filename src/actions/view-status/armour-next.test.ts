@@ -19,6 +19,15 @@ test("the first armour piece a bag gives: the cheapest short piece, the ready on
     ["2 iron_ore and 2 raw_iron: both inputs smelted, iron boots ready", { iron_ore: 2, raw_iron: 2 }, [{ slot: "feet", item: "iron_boots", table: true, missing: [], smelt: [{ item: "iron_ore", count: 2 }, { item: "raw_iron", count: 2 }] }]],
     ["1 iron_ore and 1 raw_iron: both inputs smelted, iron boots still 2 ingots short", { iron_ore: 1, raw_iron: 1 }, [{ slot: "feet", item: "iron_boots", table: true, missing: [{ item: "iron_ingot", count: 2 }], smelt: [{ item: "iron_ore", count: 1 }, { item: "raw_iron", count: 1 }] }]],
     ["4 leather and 4 raw_iron: both boots 0 short, the iron piece (the better) is offered", { leather: 4, raw_iron: 4 }, [{ slot: "feet", item: "iron_boots", table: true, missing: [], smelt: [{ item: "raw_iron", count: 4 }] }]],
+    // An ingredient an earlier craft of the same ready plan makes (iron_block to iron_ingot, rabbit_hide to leather, iron_nugget to
+    // iron_ingot) is not short: the ready piece is offered with nothing missing. Red on the old code, which counted the last step's
+    // ingredients against the bag and offered a short leather piece.
+    ["1 iron_block and a crafting table: the iron chestplate is ready (9 ingots), no table needed", { iron_block: 1, crafting_table: 1 }, [{ slot: "torso", item: "iron_chestplate", table: false, missing: [], smelt: [] }]],
+    ["40 iron_nugget and a crafting table: iron boots ready (4 ingots), no table needed", { iron_nugget: 40, crafting_table: 1 }, [{ slot: "feet", item: "iron_boots", table: false, missing: [], smelt: [] }]],
+    ["16 rabbit_hide and a crafting table: leather boots ready, no table needed", { rabbit_hide: 16, crafting_table: 1 }, [{ slot: "feet", item: "leather_boots", table: false, missing: [], smelt: [] }]],
+    ["2 iron_ingot and 18 iron_nugget: iron boots ready (4 ingots), a table needed", { iron_ingot: 2, iron_nugget: 18 }, [{ slot: "feet", item: "iron_boots", table: true, missing: [], smelt: [] }]],
+    ["1 iron_block and 2 raw_iron: the iron chestplate ready from the block, no smelt", { iron_block: 1, raw_iron: 2 }, [{ slot: "torso", item: "iron_chestplate", table: true, missing: [], smelt: [] }]],
+    ["1 iron_block and 4 leather: the iron chestplate ready, no smelt", { iron_block: 1, leather: 4 }, [{ slot: "torso", item: "iron_chestplate", table: true, missing: [], smelt: [] }]],
   ] as const;
   for (const [name, carried, expected] of rows) {
     const { bot } = createFakeBot({ carried });
