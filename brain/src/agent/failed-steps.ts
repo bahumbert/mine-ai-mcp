@@ -5,7 +5,7 @@ import { FAILED_STEP_MINUTES, MOVED_BLOCKS, type EarlierFailure, type Objective 
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
-import { itemsLostAtDeath } from "../../../src/bot-data/death-loss.ts";
+import { itemsLostAtDeath, PILE_SCAN_RADIUS } from "../../../src/bot-data/death-loss.ts";
 import { distanceBetween } from "../skills/positions.ts";
 import { respawnPile } from "./situation-options.ts";
 import { bedtimeActive, coordinates } from "./situations.ts";
@@ -33,8 +33,15 @@ interface PileTrip {
   readonly items: number | null;
   readonly carried: string;
   readonly from: Position;
+  /** The death times (`observedAt`) the trip's start showed: a death shown later, and not here, is one the trip caused. */
+  readonly known: ReadonlySet<string>;
   end: PileTripEnd;
   at: number;
+}
+
+/** The death times a snapshot shows: its last death and the recent ones. */
+function deathTimesOf(snapshot: BotSnapshot): string[] {
+  return [...(snapshot.lastDeath === null || snapshot.lastDeath === undefined ? [] : [snapshot.lastDeath]), ...(snapshot.recentDeaths ?? [])].map((death) => death.observedAt);
 }
 
 /** The pile a recovery trip from `snapshot` goes to (the one the respawn menu offers), or null when there is none. */
@@ -46,22 +53,23 @@ export class FailedSteps {
   /** Steps that failed lately, whatever the objective, newest last: shown to the work tier, which refuses a second repeat. */
   private readonly failedSteps: { readonly objective: Objective; readonly step: string; readonly key: string; readonly detail: string; readonly at: number; readonly failures: readonly Failure[]; readonly carried: string | null; readonly position: Position | null }[] = [];
 
-  /** The pile trips of the last {@link FAILED_STEP_MINUTES} minutes that ended without the things back, one per pile, newest last. */
+  /** The pile trips of the last {@link FAILED_STEP_MINUTES} minutes that ended without the things back, one per trip, newest last, at most 8. */
   private pileTrips: PileTrip[] = [];
   /** The trip whose step is running: its end is recorded when the step ends. */
   private openTrip: PileTrip | null = null;
 
   /**
-   * A trip to the pile `snapshot` shows begins: on record at once as `cut short` (replacing an earlier trip to the same
-   * pile, which was allowed because the bag or the place had changed). Nothing is recorded when no pile is known.
+   * A trip to the pile `snapshot` shows begins: on record at once as `cut short`, appended to the earlier records (none is
+   * replaced: an earlier trip to the same pile may be the one whose death a later trip must still find). Nothing is
+   * recorded when no pile is known.
    */
   beginPileTrip(snapshot: BotSnapshot): void {
     this.openTrip = null;
     const pile = pileOf(snapshot);
     if (pile === null) return;
     const lost = itemsLostAtDeath(pile.carried, snapshot.inventory);
-    const trip: PileTrip = { pile, items: lost === null ? null : lost.reduce((sum, [, count]) => sum + count, 0), carried: carriedOf(snapshot), from: snapshot.position, end: "cut short", at: monotonicNow() };
-    this.pileTrips = [...this.pileTrips.filter((earlier) => !this.samePile(earlier, pile)), trip].slice(-FAILED_STEP_MEMORY);
+    const trip: PileTrip = { pile, items: lost === null ? null : lost.reduce((sum, [, count]) => sum + count, 0), carried: carriedOf(snapshot), from: snapshot.position, known: new Set(deathTimesOf(snapshot)), end: "cut short", at: monotonicNow() };
+    this.pileTrips = [...this.pileTrips, trip].slice(-FAILED_STEP_MEMORY);
     this.openTrip = trip;
   }
 
@@ -99,15 +107,34 @@ export class FailedSteps {
   }
 
   /** The trip to `pile` begun from the same place (within {@link MOVED_BLOCKS}) with the same things carried, still remembered. */
-  private triedFrom(pile: Pick<LastDeath, "observedAt" | "dimension">, snapshot: BotSnapshot): PileTrip | null {
+  private triedFrom(pile: Pick<LastDeath, "observedAt" | "dimension" | "position">, snapshot: BotSnapshot): PileTrip | null {
     const now = monotonicNow();
     const carried = carriedOf(snapshot);
-    return this.pileTrips.find((trip) => this.samePile(trip, pile) && now - trip.at <= FAILED_STEP_MINUTES * 60_000
+    return this.pileTrips.find((trip) => this.samePile(trip, pile, snapshot) && now - trip.at <= FAILED_STEP_MINUTES * 60_000
       && trip.carried === carried && distanceBetween(trip.from, snapshot.position) < MOVED_BLOCKS) ?? null;
   }
 
-  private samePile(trip: PileTrip, pile: Pick<LastDeath, "observedAt" | "dimension">): boolean {
-    return trip.pile.observedAt === pile.observedAt && sameDimension(trip.pile.dimension, pile.dimension);
+  /**
+   * Whether `pile` is the pile of `trip`: the same death, or a death that a trip of this bot caused (A3): a trip death
+   * within {@link PILE_SCAN_RADIUS} of the trip's pile, in its dimension. A death at that place with no trip running is
+   * a first trip to new items.
+   */
+  private samePile(trip: PileTrip, pile: Pick<LastDeath, "observedAt" | "dimension" | "position">, snapshot: BotSnapshot): boolean {
+    if (!sameDimension(trip.pile.dimension, pile.dimension)) return false;
+    if (trip.pile.observedAt === pile.observedAt) return true;
+    return distanceBetween(trip.pile.position, pile.position) <= PILE_SCAN_RADIUS
+      && this.pileTrips.some((other) => this.tripDeath(other, snapshot) === pile.observedAt);
+  }
+
+  /**
+   * The death `trip` caused, as the `observedAt` a snapshot shows: the oldest death of `snapshot` the trip's start did
+   * not know, when the trip ended "died"; null otherwise. A death the start knew is an older one; one after the trip's
+   * own death is a later one, and is not this trip's.
+   */
+  private tripDeath(trip: PileTrip, snapshot: BotSnapshot): string | null {
+    if (trip.end !== "died") return null;
+    const unknown = deathTimesOf(snapshot).filter((observedAt) => !trip.known.has(observedAt));
+    return unknown.length === 0 ? null : unknown.reduce((oldest, observedAt) => (observedAt < oldest ? observedAt : oldest));
   }
 
   /**

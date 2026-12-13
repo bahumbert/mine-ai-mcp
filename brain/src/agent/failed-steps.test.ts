@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
+import type { LastDeath } from "../last-death.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { FailedSteps } from "./failed-steps.ts";
+import { OSKAR_DEATHS, OSKAR_TRIPS, type OskarTrip } from "./fixtures/pile-trips-r57b-oskar.ts";
 
 const DAY_TICK = 6000;
 const BEDTIME_TICK = 12_542;
@@ -48,7 +50,7 @@ for (const [name, windows, now, count, changed] of rows) {
 const PILE = { dimension: "overworld", position: { x: 50, y: 64, z: 0 }, observedAt: "2026-12-12T10:00:00Z", minutesAgo: 1, cause: null, worldTicksAgo: null, carried: [{ item: "stone", count: 4 }] as { item: string; count: number }[] | null };
 const UNREACHABLE = "[RECOVERY_SITE_UNREACHABLE] No route to the death site.";
 /** The respawn state a trip starts from: at `at`, carrying `inventory`, `pile` the one to recover (nothing of it is back). */
-function atPile(inventory: BotSnapshot["inventory"] = [], at: Position = HERE, pile: typeof PILE = PILE): BotSnapshot {
+function atPile(inventory: BotSnapshot["inventory"] = [], at: Position = HERE, pile: LastDeath = PILE): BotSnapshot {
   return { ...snapshotAt(DAY_TICK), position: at, inventory, lastDeath: pile, recentDeaths: [pile] };
 }
 const REFUSED = (end: string, minutes = 1) => `[RECOVERY_TRY_REPEATED] You tried this pile, 4 items at 50 64 0, from here with the same things carried; it ended "${end}" ${minutes} min ago. It is tried again when what you carry or where you stand changes.`;
@@ -56,6 +58,15 @@ const REFUSED = (end: string, minutes = 1) => `[RECOVERY_TRY_REPEATED] You tried
 function tried(failed: FailedSteps, from: BotSnapshot, end: SkillResult, died = false): void {
   failed.beginPileTrip(from);
   failed.endPileTrip(end, died);
+}
+/** The state an Oskar trip started from (the bag is empty). */
+function oskarStart(trip: OskarTrip): BotSnapshot {
+  return { ...snapshotAt(DAY_TICK), position: trip.from, inventory: [], lastDeath: trip.lastDeath, recentDeaths: [...trip.recentDeaths] };
+}
+/** Replays one Oskar trip as `recoverItems` does after its refusal check: begun, then ended (a death or a set-aside stop). */
+function replayOskar(failed: FailedSteps, trip: OskarTrip): void {
+  failed.beginPileTrip(oskarStart(trip));
+  failed.endPileTrip({ status: "stopped" }, trip.end === "died");
 }
 
 test("pile trips: a second try after RECOVERY_SITE_UNREACHABLE from the same place with the same bag is refused with the text", () => {
@@ -108,11 +119,49 @@ test("pile trips: every other end (items not seen, done, hostile contact, stoppe
   }
 });
 
-test("pile trips: a later trip that ends another way lifts the refusal of the earlier one", () => {
+test("pile trips: a trip from a new start that is then stopped leaves the fatal record of the first start", () => {
   const failed = new FailedSteps();
-  tried(failed, atPile(), { status: "failed", detail: UNREACHABLE });
-  tried(failed, atPile([{ name: "iron_sword", count: 1 }]), { status: "failed", detail: "[DEATH_ITEMS_NOT_SEEN] none" });
-  assert.equal(failed.pileTripRefusal(atPile()), null);
+  tried(failed, atPile(), { status: "stopped" }, true);
+  tried(failed, atPile([], { x: 20, y: 64, z: 0 }), { status: "stopped" });
+  assert.equal(failed.pileTripRefusal(atPile()), REFUSED("died"));
+});
+
+test("pile trips: r57b Oskar replayed: the first trip goes, the second from the same respawn spot is refused, the respawn menu hides that offer", () => {
+  const failed = new FailedSteps();
+  const first = oskarStart(OSKAR_TRIPS.A);
+  assert.equal(failed.pileTripRefusal(first), null, "the first trip to lost items always goes");
+  replayOskar(failed, OSKAR_TRIPS.A);
+  const second = oskarStart(OSKAR_TRIPS.B);
+  assert.match(failed.pileTripRefusal(second) ?? "", /^\[RECOVERY_TRY_REPEATED\] You tried this pile, 341 items at -2309 69 -1674, from here with the same things carried; it ended "died" 1 min ago\./u);
+  assert.equal(failed.pileTried(OSKAR_DEATHS.D2, second), true);
+});
+
+test("pile trips: a trip death 16 blocks from the pile joins it, 16.1 and 17 do not", () => {
+  const failed = new FailedSteps();
+  tried(failed, atPile(), { status: "stopped" }, true);
+  // The trip's death at `x` on the pile's line (PILE is at x 50): the newest death the next snapshot shows.
+  const deathAt = (x: number): LastDeath => ({ ...PILE, observedAt: "2026-12-12T10:05:00Z", position: { x, y: 64, z: 0 }, carried: [{ item: "stone", count: 4 }] });
+  const afterDeath = (x: number): BotSnapshot => ({ ...atPile([], HERE, deathAt(x)), recentDeaths: [deathAt(x), PILE] });
+  assert.match(failed.pileTripRefusal(afterDeath(66)) ?? "", /RECOVERY_TRY_REPEATED/u, "16.0 blocks: joined");
+  assert.equal(failed.pileTripRefusal(afterDeath(66.1)), null, "16.1 blocks: not joined");
+});
+
+test("pile trips: an unrelated later death at a fatal place is a first trip to new items", () => {
+  const failed = new FailedSteps();
+  tried(failed, atPile(), { status: "stopped" }, true);
+  const trip1Death = { ...PILE, observedAt: "2026-12-12T10:20:00Z", carried: [{ item: "stone", count: 4 }] };
+  const trip2Death = { ...PILE, observedAt: "2026-12-12T11:00:00Z", carried: [{ item: "stone", count: 4 }] };
+  const later = { ...atPile([], HERE, trip2Death), recentDeaths: [trip2Death, trip1Death, PILE] };
+  assert.equal(failed.pileTripRefusal(later), null, "a death after the trip's own death, at the same place, is not a trip death");
+  assert.equal(failed.pileTried(trip2Death, later), false);
+});
+
+test("pile trips: a trip death in another dimension never joins", () => {
+  const failed = new FailedSteps();
+  tried(failed, atPile(), { status: "stopped" }, true);
+  const nether = { ...PILE, dimension: "the_nether", observedAt: "2026-12-12T10:20:00Z", carried: [{ item: "stone", count: 4 }] };
+  const after = { ...atPile([], HERE, nether), recentDeaths: [nether, PILE] };
+  assert.equal(failed.pileTripRefusal(after), null);
 });
 
 test("pile trips: a different pile is tried", () => {
@@ -147,7 +196,8 @@ test("pile trips: the memory is 30 minutes long: its minutes are shown, then it 
 
 test("pile trips: at most 8 piles are kept, the oldest goes first", () => {
   const failed = new FailedSteps();
-  const piles = Array.from({ length: 9 }, (_, index) => ({ ...PILE, observedAt: `2026-12-12T10:${String(index).padStart(2, "0")}:00Z` }));
+  // 20 blocks apart: no two piles join, so the count of 8 is the only limit tested.
+  const piles = Array.from({ length: 9 }, (_, index) => ({ ...PILE, observedAt: `2026-12-12T10:${String(index).padStart(2, "0")}:00Z`, position: { x: 50 + 20 * index, y: 64, z: 0 } }));
   for (const pile of piles) tried(failed, atPile([], HERE, pile), { status: "failed", detail: UNREACHABLE });
   assert.equal(failed.pileTried(piles[0]!, atPile([], HERE, piles[0])), false, "the 1st of 9 is forgotten");
   assert.equal(failed.pileTried(piles[1]!, atPile([], HERE, piles[1])), true, "the 2nd of 9 is kept");
