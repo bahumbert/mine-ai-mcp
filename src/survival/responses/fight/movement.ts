@@ -113,15 +113,18 @@ export class FightMovement {
         if ((await this.scene.footingRecovery.recover(this.scene.signal, this.protectFooting)) === "failed")
           throw new Error("Footing recovery could not establish a safe landing.");
         const loadout = this.weapons.currentLoadout();
+        // A weapon put back restarts the swing cooldown through the held-item observer; a recovery that changed
+        // nothing on the weapon leaves it running. An unconditional restart here, after every knockback, locked a bot
+        // on a narrow support at 0 blows when the mob's hits came faster than recovery + cooldown (plan
+        // 2026-12-13-l6fix-fight-health Task 7b).
         await this.weapons.equip(loadout);
-        if (loadout.kind === "melee") this.weapons.readiness.restart();
       } finally {
         this.weapons.itemUse.invalidateShield();
         this.footing.start();
       }
-      // Recovery can interrupt an awaited shield or weapon cooldown. Resume
-      // that wait with a ready guard, rather than leaving it down until the
-      // caller eventually returns to the outer combat loop.
+      // Recovery can interrupt an awaited shield (the weapon cooldown keeps running). Resume the guard
+      // with the shield up, rather than leaving it down until the caller
+      // eventually returns to the outer combat loop.
       const loadout = this.weapons.currentLoadout();
       if (loadout.kind === "melee" && loadout.shield) await this.weapons.itemUse.raiseShield();
     });
