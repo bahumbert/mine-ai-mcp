@@ -109,6 +109,13 @@ test("other sources stay inside the 300 cut", async () => {
   assert.ok(cut(detail, FAILURE_DETAIL_CHARS[1]!).includes("other sources: mooshroom"), detail);
 });
 
+test("an explored biome at the bot's own herd radius leads without coordinates", () => {
+  const whereabouts = (distance: number) => describeWhereabouts({ ...sheep, explored: { biome: "plains", x: 12, z: -40, distance } });
+  assert.equal(whereabouts(0), "explored plains within 16 blocks of you; none loaded, spawns in plains, meadow");
+  assert.equal(whereabouts(16), "explored plains within 16 blocks of you; none loaded, spawns in plains, meadow");
+  assert.equal(whereabouts(17), "nearest explored plains at 12 -40, 17 blocks away; none loaded, spawns in plains, meadow");
+});
+
 test("three or fewer spawn biomes are all named; more name three and count the rest", () => {
   const whereabouts = (biomes: string[]) => describeWhereabouts({ mob: "sheep", hostile: false, loaded: 0, spawnData: true, biomes, elsewhere: [], explored: null });
   assert.equal(whereabouts(["a_biome", "b_biome", "c_biome"]), "none loaded, spawns in a_biome, b_biome, c_biome, none explored");

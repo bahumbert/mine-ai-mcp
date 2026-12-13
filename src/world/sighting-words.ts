@@ -13,6 +13,15 @@ function describePlace(species: string, place: SightingPlace): string {
   return `${who} went out of sight ${place.minutesAgo} ${place.minutesAgo === 1 ? "minute" : "minutes"} ago at ${place.x} ${place.z}, ${place.distance} blocks from you`;
 }
 
+/** A herd's radius in blocks: a kept place this near the bot with no herd loaded is reached and empty (`mob-sightings.ts`). */
+export const HERD_RADIUS = 16;
+
+/** The lead of a mob's nearest explored biome: near the bot (at most HERD_RADIUS) no coordinates, farther where it is. */
+export function exploredLead(explored: { readonly biome: string; readonly x: number; readonly z: number; readonly distance: number }): string {
+  if (explored.distance <= HERD_RADIUS) return `explored ${explored.biome} within ${HERD_RADIUS} blocks of you; `;
+  return `nearest explored ${explored.biome} at ${explored.x} ${explored.z}, ${explored.distance} blocks away; `;
+}
+
 /** The lead of a list of places: what a go_to with x and z does with one of them (the numbers follow in each place). */
 export const SIGHTING_LEAD = "go_to X Z walks to one";
 

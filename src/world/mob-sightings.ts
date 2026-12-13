@@ -2,12 +2,11 @@
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
-import type { SightingPlace } from "./sighting-words.js";
+import { HERD_RADIUS, type SightingPlace } from "./sighting-words.js";
 
 export { SIGHTING_LEAD, describePlaces, sightingPlaceSchema } from "./sighting-words.js";
 export type { SightingPlace };
 
-const HERD_RADIUS = 16;
 const HERD_TICKS = 1200;
 const TICKS_PER_MINUTE = 1200;
 /** Owner's choice 2026-12-07 (O1 (c)): a fixed 192 blocks, horizontal, inclusive. Places farther are never kept. */

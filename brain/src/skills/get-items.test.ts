@@ -1965,7 +1965,7 @@ test("a failed hunt names other sources and their whereabouts and margins withou
       { mob: "guardian", chance: 1, hostile: true, loaded: 2, fight: { margin: 0.22, fightMargin: 1.5, estimate: "species" } },
       { mob: "dolphin", chance: 1, hostile: false, loaded: 1, fight: { margin: 1.33, fightMargin: 1.5, estimate: "species" } },
     ], expected: "guardian: 2 loaded, margin 0.22 (fight_margin 1.5), hostile; dolphin: 1 loaded, margin 1.33 (fight_margin 1.5)" },
-    { item: "beef", mob: "cow", others: [{ mob: "mooshroom", chance: 1, hostile: false, loaded: 0, biomes: ["mushroom_fields"], explored: { biome: "mushroom_fields", x: 24, z: 8, distance: 9 } }], expected: "mooshroom: nearest explored mushroom_fields at 24 8, 9 blocks away; none loaded, spawns in mushroom_fields" },
+    { item: "beef", mob: "cow", others: [{ mob: "mooshroom", chance: 1, hostile: false, loaded: 0, biomes: ["mushroom_fields"], explored: { biome: "mushroom_fields", x: 24, z: 8, distance: 9 } }], expected: "mooshroom: explored mushroom_fields within 16 blocks of you; none loaded, spawns in mushroom_fields" },
     { item: "leather", mob: "cow", others: [{ mob: "horse", chance: 1, hostile: false, loaded: 0 }], after: [{ mob: "horse", chance: 1, hostile: false, loaded: 1 }], expected: "horse: 1 loaded" },
   ];
   for (const { item, mob, others, after, expected } of cases) {

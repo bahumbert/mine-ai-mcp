@@ -164,7 +164,11 @@ test("frontier lookup chooses the nearest matching biome, resolving ties and ign
   assert.equal(nearestExploredBiome(data, "the_end", ["mushroom_fields"], { x: 15, z: 8 }), null);
   const result = await readDrops(b, request, {}, data, 1.5);
   assert.deepEqual(result.drops.items[0]!.mobs.find((source) => source.mob === "mooshroom")!.explored, { biome: "mushroom_fields", x: 24, z: 8, distance: 9 });
-  assert.match(formatViewBlockDropsResult(result), /nearest explored mushroom_fields at 24 8, 9 blocks away/u);
+  assert.match(formatViewBlockDropsResult(result), /explored mushroom_fields within 16 blocks of you/u);
+  b.entity.position = new Vec3(19, 64, 8);
+  const near = await readDrops(b, request, {}, data, 1.5);
+  assert.deepEqual(near.drops.items[0]!.mobs.find((source) => source.mob === "mooshroom")!.explored, { biome: "mushroom_fields", x: 24, z: 8, distance: 5 });
+  assert.match(formatViewBlockDropsResult(near), /mooshroom[^;]*explored mushroom_fields within 16 blocks of you; none loaded/u);
 });
 
 test("loaded counts use valid registry types, and combat text distinguishes priced, unknown and unpriced melee", async () => {

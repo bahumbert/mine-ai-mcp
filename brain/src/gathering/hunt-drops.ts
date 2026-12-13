@@ -1,5 +1,5 @@
 // Hunts one source per item and tells the model where the alternatives can be met and fought.
-import { describePlaces } from "#src/world/sighting-words.js";
+import { describePlaces, exploredLead } from "#src/world/sighting-words.js";
 import { listBiomes } from "#src/world/spawn-biome-words.js";
 import { errorCode, type MobSource } from "../runtime-client.ts";
 import { act } from "./gather-action.ts";
@@ -78,7 +78,7 @@ export function describeWhereabouts(source: MobWhereabouts): string {
   const prefix = sighting === "" ? "" : `${sighting}, `;
   if (source.biomes !== undefined && source.biomes.length > 0) {
     const explored = source.explored;
-    const lead = explored == null ? "" : `nearest explored ${explored.biome} at ${explored.x} ${explored.z}, ${explored.distance} blocks away; `;
+    const lead = explored == null ? "" : exploredLead(explored);
     return `${lead}${prefix}none loaded, spawns in ${listBiomes(source.biomes)}${explored == null ? ", none explored" : ""}`;
   }
   if (source.elsewhere !== undefined && source.elsewhere.length > 0) return `${prefix}none loaded, spawns only in ${source.elsewhere.join(", ")}`;

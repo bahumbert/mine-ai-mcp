@@ -7,6 +7,7 @@ import { assessSpecies } from "../../survival/control/combat/observation.js";
 import { isHostileSpecies } from "../../survival/perception/combat/threats.js";
 import { rankedMobSources, unknownItemAnswer, type RankedMobSource } from "../../world/mob-drops.js";
 import { describePlaces, loadedMobCount, mobSightingsOf } from "../../world/mob-sightings.js";
+import { exploredLead } from "../../world/sighting-words.js";
 import { similarNames } from "../../world/similar-names.js";
 import { listBiomes } from "../../world/spawn-biome-words.js";
 import { speciesFight } from "../hunt-mob/margin-gate.js";
@@ -151,7 +152,7 @@ function describeWhere(source: MobEntry): string {
   if (source.loaded > 0) return ` (${source.loaded} loaded)`;
   const places = describePlaces(source.mob, source.sightings ?? []);
   const explored = source.explored;
-  const nearest = source.biomes.length > 0 && explored ? `nearest explored ${explored.biome} at ${explored.x} ${explored.z}, ${explored.distance} blocks away; ` : "";
+  const nearest = source.biomes.length > 0 && explored ? exploredLead(explored) : "";
   return ` (${nearest}none loaded${places === "" ? "" : `; ${places}`}; ${describeSpawn(source)})`;
 }
 
