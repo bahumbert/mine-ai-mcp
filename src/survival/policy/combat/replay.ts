@@ -57,6 +57,8 @@ const inputs = z.object({
   a3DecisionVersion: z.union([z.literal(1), z.literal(2)]).optional(),
   // P4-26: no default, so an old capture keeps the pre-P4-26 order; absent eligibility is false.
   p426DecisionVersion: z.literal(1).optional(),
+  // Plan 2026-12-13-l6fix-fight-health: absent in older captures, whose contact defence keeps fighting below critical_health.
+  contactHealthVersion: z.literal(1).optional(),
   protectiveHideAllowed: z.boolean().optional(),
   // P4-26 part 3: absent in older captures and when no contact existed; the old order decides then.
   shelter: z.object({

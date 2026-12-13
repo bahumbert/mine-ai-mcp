@@ -78,7 +78,9 @@ export function fightResult(record: FightRecord): FightResult {
   if (record.outcome === "target_died" || record.killedTargetIds.length > 0) return "won";
   if (
     (record.response === "evade" && record.outcome === "safe_separation") ||
-    (record.response === "hide" && (record.outcome === "hidden" || record.outcome === "disengaged"))
+    (record.response === "hide" && (record.outcome === "hidden" || record.outcome === "disengaged")) ||
+    // A fight left for the reflex's hide or evade (health under critical_health) reads as fled, like the response that follows.
+    (record.response === "fight" && record.outcome === "disengaged")
   ) {
     return "fled";
   }

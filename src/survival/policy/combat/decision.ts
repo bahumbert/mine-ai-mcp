@@ -62,6 +62,11 @@ export interface CombatDecisionFacts {
    * captures, which keep the preserved order; no default upgrades them.
    */
   readonly p426DecisionVersion?: 1;
+  /**
+   * Plan 2026-12-13-l6fix-fight-health: 1 hands a contact-defence fight below `critical_health` over to the automatic
+   * hide or evade. Absent in older captures, which keep their answer (fight); only `observeCombatDecision` sets it.
+   */
+  readonly contactHealthVersion?: 1;
   /** `permitsProtectiveHide(policy)` and not in water or lava; absent means false inside version 1. */
   readonly protectiveHideAllowed?: boolean;
   /** The failure kind retained for this cell's first flight, null while unanswered; absent means null inside version 1. */
@@ -284,6 +289,15 @@ function withdraw(facts: CombatDecisionFacts, purpose: CombatPurpose, threats: r
         : "Withdrawal is prohibited or answered for this scope.");
 }
 
+/**
+ * A contact-defence fight that ends because health fell under `critical_health` and the reflex's hide or evade takes over
+ * (`contactHealthVersion` 1). `evade("unreachable")` is the answered-target answer, which keeps its recovery run.
+ */
+export function isHealthHandover(purpose: CombatPurpose, directive: HostileDirective): boolean {
+  return purpose.kind === "contact_defence" &&
+    (directive.kind === "hide" || (directive.kind === "evade" && directive.reason !== "unreachable"));
+}
+
 export function decideCombatResponse(facts: CombatDecisionFacts, purpose: CombatPurpose): HostileDirective {
   const { policy, contacts, health, answered } = facts;
   const threats = contacts.map(({ id, name, position, distance }) => ({ id, name, position, distance }));
@@ -293,6 +307,11 @@ export function decideCombatResponse(facts: CombatDecisionFacts, purpose: Combat
   if (facts.fireball && policy.melee && !answered.has("deflect"))
     return { kind: "deflect", targetId: facts.fireball.id, reason: "incoming_fireball", threats: [facts.fireball] };
   if (purpose.kind === "contact_defence" && fightAnswered(facts, purpose.targetId)) return evade("unreachable");
+  if (purpose.kind === "contact_defence" && facts.contactHealthVersion === 1 && health < policy.critical_health) {
+    // Hurt badly: the reflex's own answer when it is a hide or evade; any other answer keeps the fight (never stand still).
+    const own = decideAutomaticCombat(facts, { kind: "automatic" }, threats);
+    if (own.kind === "hide" || own.kind === "evade") return own;
+  }
   if (purpose.kind === "contact_defence")
     return policy.melee || policy.bow || (policy.shield && facts.shield)
       ? { kind: "fight", targetId: purpose.targetId, threats }

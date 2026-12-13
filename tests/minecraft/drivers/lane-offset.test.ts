@@ -143,7 +143,7 @@ const CENSUS_BOUNDARIES: Readonly<Record<string, string>> = {
   "netherrack-bank.ts": "view_blocks", "preserve-storage.ts": "use_container",
   "workshop.ts": "craft_item", "lava-pool-escape.ts": "view_status", "explore-frontier.ts": "explore_frontier",
 };
-const CHAT_BOUNDARIES = new Set(["death-is-read.ts", "zombie-at-night.ts", "unreachable-shooter-ledge.ts", "killed-mid-action.ts", "flint-from-gravel.ts"]);
+const CHAT_BOUNDARIES = new Set(["death-is-read.ts", "zombie-at-night.ts", "unreachable-shooter-ledge.ts", "killed-mid-action.ts", "flint-from-gravel.ts", "contact-fight-health.ts"]);
 const CENSUS_STOP = Symbol("stand-in has no answer");
 
 /** A step of `params.actions` (action-sequence, buried-items-stay-buried): the status it must end with, and the text its error must hold. */
@@ -522,6 +522,7 @@ for (const { file, driver, run, name } of scenarios.filter(({ driver, name, requ
  */
 const NO_COORDINATE_DRIVERS: Readonly<Record<string, string>> = {
   "collect-route-refusal.ts": "collects by selector without coordinates; the census stops before reading the physical D2 receipt",
+  "contact-fight-health.ts": "summons the zombie by chat at ~2 ~ ~ from the actor (@s) and damages @s; its only call is the policy, with no coordinate; the census stops at its first chat",
   "flint-from-gravel.ts": "collects by selector and reads this actor's server inventory; its input has no coordinates",
   "arrow-reservation.ts": "runs single-action.ts; the scenario's action input holds no x or z",
   "burning-far-from-water.ts": "teleports by chat using arenaPoint; the action reads events without coordinates",

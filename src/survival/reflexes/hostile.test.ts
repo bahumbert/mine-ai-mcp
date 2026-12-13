@@ -2126,6 +2126,63 @@ test("without withdrawal open the same shooter keeps the shield fight past 30 ti
   }
 });
 
+// New end state `handed_over` (plan 2026-12-13-l6fix-fight-health Task 2): the fight leaves its walk held and the
+// reflex's next decision (an evade here: no hide allowed) runs for the same threat.
+for (const ticksPerSecond of [20, 10]) {
+  test(`a fight handed over under critical_health settles disengaged, holds the walk, and the next tick claims the evade (${ticksPerSecond} tps)`, async () => {
+    let engaged = false;
+    let handOver: () => void = () => assert.fail("the fight is not claimed");
+    let routes = 0;
+    let finishRoute: () => void = () => assert.fail("no route is running");
+    const fixture = reflexFixture(
+      (targetId) => new Promise((resolve) => {
+        engaged = true;
+        handOver = () => resolve({ ...died(targetId), kind: "handed_over",
+          observation: "Health 7.0 is under critical_health 8: the reflex's evade takes over." });
+      }),
+      async () => {
+        routes++;
+        await new Promise<void>((resolve) => { finishRoute = resolve; });
+        return { status: "completed", elapsedMs: 0 };
+      },
+      { entities: { 7: hostile("zombie", 2) }, server: { ticksPerSecond } },
+    );
+    await fixture.controller.policy.edit({ operation: "set", expected_revision: fixture.controller.policy.snapshot().revision,
+      changes: { combat: { hide: "never" } }, lifetime: { kind: "session" }, reason: "No hide in this scene" });
+    const navigations = { count: 0 };
+    const walking = fixture.runner.run(walkRequest(fixture.navigation, navigations, "walk_test", () => fixture.tick()), {});
+    const state = watch(walking);
+    try {
+      assert.ok(await until(() => engaged), "the contact fight is claimed");
+      fixture.combat.setHealth(7);
+      handOver();
+      assert.ok(await until(() => fixture.recorded().length === 1));
+      assert.deepEqual(fixture.recorded(), ["fight -> disengaged"]);
+      assert.equal(fixture.driver.answered.snapshot().some((entry) => entry.response === "fight"), false, "no answered fight");
+      assert.equal(state.over, false, "the interrupted walk is held, not failed or resumed");
+      assert.equal(routes, 0, "nothing navigated yet");
+      fixture.tick();
+      await fixture.clock.advance(50);
+      assert.ok(await until(() => routes === 1), "the reflex's next decision claimed the evade");
+      assert.equal(fixture.observer.activeResponse(), "evade");
+      assert.equal(navigations.count, 0, "the walk waits while the evade runs");
+      assert.equal(state.over, false);
+      fixture.bot.entities[7]!.position.x = 100;
+      finishRoute();
+      assert.ok(await until(() => fixture.recorded().length === 2));
+      assert.equal(fixture.recorded()[1], "evade -> safe_separation");
+      assert.ok(await until(() => routes === 2), "the held walk resumed once the evade ended");
+      finishRoute();
+      assert.equal((await walking).result.status, "succeeded");
+    } finally {
+      finishRoute = () => {};
+      fixture.runner.cancelActive("Test completed");
+      await fixture.observer.close();
+      fixture.data.close();
+    }
+  });
+}
+
 /** A walk the fight suspends, then one of three exits during the out-of-reach count: each settles the fight once with its own outcome. */
 for (const exit of ["cancel", "death", "preemption"] as const) {
   test(`a ${exit} during the shooter fight's out-of-reach count settles it once, never resumes a cancelled walk, and leaves the body free`, async () => {

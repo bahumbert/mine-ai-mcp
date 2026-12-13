@@ -106,6 +106,9 @@ test("fightResult gives one result per rule, killed targets outrank a fled outco
     [{ response: "evade", outcome: "safe_separation", killedTargetIds: [] }, "fled"],
     [{ response: "hide", outcome: "hidden", killedTargetIds: [] }, "fled"],
     [{ response: "hide", outcome: "disengaged", killedTargetIds: [] }, "fled"],
+    // A fight handed over for health (plan 2026-12-13-l6fix-fight-health): the hide or evade after it is the other half.
+    [{ response: "fight", outcome: "disengaged", killedTargetIds: [] }, "fled"],
+    [{ response: "fight", outcome: "failed", killedTargetIds: [] }, "other"],
     [{ outcome: "target_lost", killedTargetIds: [] }, "other"],
     [{ response: "evade", outcome: "safe_separation", killedTargetIds: [7] }, "won"],
     [{ outcome: "bot_died", killedTargetIds: [7] }, "died"],

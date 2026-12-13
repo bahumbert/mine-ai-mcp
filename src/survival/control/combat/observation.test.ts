@@ -50,6 +50,15 @@ test("an answered fight for a contact is still found", () => {
   assert.equal(facts.answeredFights.get(2), entry.id);
 });
 
+test("a live observation carries the contact-health version, so a contact defence under critical_health hands over", () => {
+  const { bot } = createFakeBot({ health: 7, entities: { 2: { name: "zombie", position: new Vec3(1.5, 64, 0.5) } } });
+  const facts = observeCombatDecision(bot, { resolvedIds: new Set(), attackerIds: new Set() });
+  assert.equal(facts.contactHealthVersion, 1);
+  assert.ok(facts.contacts.some((contact) => contact.id === 2 && contact.inReach));
+  const response = decideCombatResponse(facts, { kind: "contact_defence", targetId: 2 });
+  assert.ok(response.kind === "hide" || response.kind === "evade", `a handover, got ${response.kind}`);
+});
+
 /** Retain a failed fight against an exposed zombie in sword reach. */
 function answeredContact(kind: string) {
   const fixture = createFakeBot({ entities: { 2: { name: "zombie", position: new Vec3(1.5, 64, 0.5) } } });

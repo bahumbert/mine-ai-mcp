@@ -15,6 +15,8 @@ export function fightStop(
     case "capability_blocked":
       return `[HUNT_CAPABILITY_BLOCKED] ${outcome.reason}: ${outcome.observation}`;
     case "defence_required":
+    // Unreachable today: a hunt engages "pursue" and only a "hold" contact defence hands over for health.
+    case "handed_over":
       return `[HUNT_DEFENCE_REQUIRED] ${outcome.observation}`;
     case "failed":
       return huntMobOutcomes.attackFailed(mob, outcome.observation);

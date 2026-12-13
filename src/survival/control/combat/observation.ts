@@ -156,6 +156,7 @@ export function observeCombatDecision(bot: Bot, context: HostileContext = NO_CON
     a2DecisionVersion: 3,
     a3DecisionVersion: 2,
     p426DecisionVersion: 1,
+    contactHealthVersion: 1,
     answeredEvade: context.survival ? answeredEvadeKind(bot, contextPolicy(context), context.survival) : null,
     answered,
   };

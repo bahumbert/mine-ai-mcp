@@ -67,6 +67,8 @@ export type CombatOutcome =
     })
   /** A different immediate danger must be handled before this target can be pursued. */
   | (CombatResult<"defence_required"> & { readonly observation: string })
+  /** Health fell under critical_health and the reflex's hide or evade takes over (plan 2026-12-13-l6fix-fight-health). */
+  | (CombatResult<"handed_over"> & { readonly observation: string })
   /** No route reached the target; the caller must decide, because retrying is being shot for nothing. */
   | (CombatResult<"unreachable"> & { readonly observation: string; readonly premise?: "no_confirmed_damage" | "no_melee_stance" })
   | (CombatResult<"failed"> & { readonly observation: string });

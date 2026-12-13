@@ -64,6 +64,7 @@ function responseSummary(physical: HostileResponseResult): { outcome: string; er
         case "capability_blocked":
           return { outcome: "capability_limit", error: `${result.reason}: ${result.observation}` };
         case "defence_required":
+        case "handed_over":
           return { outcome: "disengaged", error: result.observation };
         case "failed":
           return { outcome: "failed", error: result.observation };
@@ -129,6 +130,9 @@ export function responseContinuation(settlement: HostileSettlement): ResponseCon
             : physical.result.kind === "reflected";
     if (resume) return settlement.chain && settlement.chain.responses >= 2
       ? { kind: "resume", reason: settlementReason(settlement, true) } : { kind: "resume" };
+    // A fight handed over for health leaves its request waiting: the reflex's next decision is the hide or evade it named.
+    if (physical.response === "fight" && physical.result.kind === "handed_over")
+      return { kind: "hold", reason: settlementReason(settlement) };
     if (physical.response === "evade" && (physical.result.kind === "exhausted" || physical.result.kind === "reconsidered")
       || physical.response === "deflect" && physical.result.kind !== "reflected")
       return { kind: "hold", reason: settlementReason(settlement) };
@@ -159,7 +163,7 @@ export function responseFailure(settlement: HostileSettlement): AnsweredEntry["f
   switch (physical.response) {
     case "fight": {
       const result = physical.result;
-      if (["died", "contact_ended", "cancelled", "bot_died"].includes(result.kind)) return null;
+      if (["died", "contact_ended", "cancelled", "bot_died", "handed_over"].includes(result.kind)) return null;
       return {
         kind: result.kind === "unreachable" && result.premise ? result.premise : result.kind,
         why: "observation" in result ? result.observation : "The target left observation without a death.",
