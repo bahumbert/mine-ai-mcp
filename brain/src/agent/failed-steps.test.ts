@@ -53,7 +53,7 @@ const UNREACHABLE = "[RECOVERY_SITE_UNREACHABLE] No route to the death site.";
 function atPile(inventory: BotSnapshot["inventory"] = [], at: Position = HERE, pile: LastDeath = PILE): BotSnapshot {
   return { ...snapshotAt(DAY_TICK), position: at, inventory, lastDeath: pile, recentDeaths: [pile] };
 }
-const REFUSED = (end: string, minutes = 1) => `[RECOVERY_TRY_REPEATED] You tried this pile, 4 items at 50 64 0, from here with the same things carried; it ended "${end}" ${minutes} min ago. It is tried again when what you carry or where you stand changes; you died at that place 1 time, the last time.`;
+const REFUSED = (end: string, minutes = 1) => `[RECOVERY_TRY_REPEATED] You tried this pile, 4 items at 50 64 0, from here with the same things carried; it ended "${end}" ${minutes} min ago. It is tried again when what you carry or where you stand changes; you died at that place.`;
 /** One trip from `from`, begun and ended as a step record ends it (`detail`; `died` when the death watch ended the step). */
 function tried(failed: FailedSteps, from: BotSnapshot, end: SkillResult, died = false): void {
   failed.beginPileTrip(from);
@@ -145,6 +145,16 @@ test("pile trips: a trip still running when its death shows joins the pile (the 
   replayOskarRunning(failed, OSKAR_TRIPS.A);
   const second = oskarStart(OSKAR_TRIPS.B);
   assert.equal(failed.pileTried(OSKAR_DEATHS.D2, second), true, "trip A is still running: its death D2 is the one it caused");
+});
+
+test("pile trips: a death on a trip from a new start joins the first start's pile (Oskar A, C, then D)", () => {
+  // C's death (D3) is a death of a trip of this bot from a later start: D, begun from spawn, is refused by A's record.
+  const failed = new FailedSteps();
+  for (const trip of [OSKAR_TRIPS.A, OSKAR_TRIPS.C]) {
+    assert.equal(failed.pileTripRefusal(oskarStart(trip)), null);
+    replayOskar(failed, trip);
+  }
+  assert.match(failed.pileTripRefusal(oskarStart(OSKAR_TRIPS.D)) ?? "", /^\[RECOVERY_TRY_REPEATED\]/u);
 });
 
 test("pile trips: a running trip with no new death joins nothing", () => {

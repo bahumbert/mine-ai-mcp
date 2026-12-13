@@ -1,7 +1,8 @@
-// Oskar's six deaths and seven recovery trips of run r57b (run set 57, 2026-12-13), replayed by failed-steps.test.ts.
-// The data is in pile-trips-r57b-oskar.json beside this file, with its source (the r57b bot database and the run data).
-// Every death is at -2308.5 69 -1673.7 (D5 at z -1673.5), "Oskar fell from a high place", health 20. Every trip started with an empty bag.
-// The 17:12:31 attempt is the one today's guard refused (its pile D5 is the death of trip G, which the guard lifted for nothing).
+// Oskar's six deaths and the first four recovery trips (A to D) of run r57b (run set 57, 2026-12-13), replayed by
+// failed-steps.test.ts. The data is in pile-trips-r57b-oskar.json beside this file, with its source (the r57b bot database
+// and the run data). Every death is at -2308.5 69 -1673.7 (D5 at z -1673.5), "Oskar fell from a high place", health 20.
+// Every trip started with an empty bag. Trips E to G and the 17:12:31 attempt are not replayed: no test reads them.
+// D5 (17:10:01) is the death of trip F; trip G (17:10:10) began from spawn and went to D5.
 import type { LastDeath } from "../../last-death.ts";
 import type { Position } from "../../runtime-client.ts";
 import data from "./pile-trips-r57b-oskar.json" with { type: "json" };
@@ -57,14 +58,10 @@ function trip(name: TripName): OskarTrip {
   };
 }
 
-/** Every trip of Oskar's, in order (trips A to G, then the 17:12:31 attempt). The bag is empty at each start. */
+/** Oskar's first four trips, in order (A to D). The bag is empty at each start. */
 export const OSKAR_TRIPS: Readonly<Record<TripName, OskarTrip>> = {
   A: trip("A"),
   B: trip("B"),
   C: trip("C"),
   D: trip("D"),
-  E: trip("E"),
-  F: trip("F"),
-  G: trip("G"),
-  attempt1712: trip("attempt1712"),
 };

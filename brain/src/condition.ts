@@ -133,7 +133,7 @@ function deathSegment(death: NonNullable<BotSnapshot["lastDeath"]>, dimension: s
   const age = death.minutesAgo >= 120 ? `${Math.floor(death.minutesAgo / 60)} h` : `${Math.floor(death.minutesAgo)} min`;
   const { x, y, z } = death.position;
   const elsewhere = sameDimension(death.dimension, dimension) ? "" : ` in ${death.dimension}`;
-  const cause = death.cause === null ? "" : `: ${cut(oneLine(death.cause), 120)}`;
+  const cause = death.cause === null ? "" : `: ${JSON.stringify(cut(oneLine(death.cause), 120))}`;
   return `last death ${age} ago at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}${elsewhere}${cause}`;
 }
 
@@ -145,7 +145,7 @@ function deathPlacesSegment(snapshot: BotSnapshot): string | null {
     const age = newestTicksAgo === null ? "age unknown" : `newest ${decimal(newestTicksAgo / 1200)} game min ago`;
     // The depth of the place's newest death (spec D3): only below the surface; open sky and no place add nothing.
     const below = belowSurfaceText(newestDeathAt(snapshot, at)?.place, at);
-    return `${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)} (${count} deaths, ${age}${causes.length ? `: ${causes.map((cause) => JSON.stringify(cause)).join(" / ")}` : ""}, ${Math.round(distance)} blocks away${below === null ? "" : `, ${below}`})`;
+    return `${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)} (${count} deaths, ${age}${causes.length ? `: ${causes.join(" / ")}` : ""}, ${Math.round(distance)} blocks away${below === null ? "" : `, ${below}`})`;
   });
   return promptFact(`places you died lately: ${descriptions.join(", ")}`, 240);
 }

@@ -22,7 +22,9 @@ export function deathPlaces(snapshot: BotSnapshot, windowTicks = RECENT_DEATH_TI
   for (const [index, death] of (snapshot.recentDeaths ?? []).entries()) {
     if (!sameDimension(snapshot.dimension, death.dimension)) continue;
     if (death.worldTicksAgo === null ? index !== 0 || death.minutesAgo >= 20 : death.worldTicksAgo > windowTicks) continue;
-    const cause = death.cause === null ? "" : promptFact(death.cause, 60);
+    // Quoted as data: a player's item name in the cause cannot close the parenthesis a reader puts it in (spec N3).
+    const text = death.cause === null ? "" : promptFact(death.cause, 60);
+    const cause = text === "" ? "" : JSON.stringify(text);
     const existing = places.findIndex((place) => distanceBetween(place.at, death.position) <= DEATH_PLACE_RADIUS);
     if (existing < 0) {
       places.push({ at: death.position, count: 1, causes: cause ? [cause] : [], newestTicksAgo: death.worldTicksAgo, distance: distanceBetween(snapshot.position, death.position) });

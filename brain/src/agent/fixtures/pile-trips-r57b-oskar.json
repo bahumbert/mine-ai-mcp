@@ -55,10 +55,6 @@
     "A": { "at": "2026-12-13T17:00:16Z", "from": "spawn", "lastDeath": "D1", "recentDeaths": ["D1"], "end": "died" },
     "B": { "at": "2026-12-13T17:02:33Z", "from": "spawn", "lastDeath": "D2", "recentDeaths": ["D2", "D1"], "end": "stopped" },
     "C": { "at": "2026-12-13T17:03:03Z", "from": "walked", "lastDeath": "D2", "recentDeaths": ["D2", "D1"], "end": "died" },
-    "D": { "at": "2026-12-13T17:04:55Z", "from": "spawn", "lastDeath": "D3", "recentDeaths": ["D3", "D2", "D1"], "end": "stopped" },
-    "E": { "at": "2026-12-13T17:05:25Z", "from": "setAside", "lastDeath": "D3", "recentDeaths": ["D3", "D2", "D1"], "end": "died" },
-    "F": { "at": "2026-12-13T17:07:52Z", "from": "spawn", "lastDeath": "D4", "recentDeaths": ["D4", "D3", "D2", "D1"], "end": "died" },
-    "G": { "at": "2026-12-13T17:10:10Z", "from": "spawn", "lastDeath": "D5", "recentDeaths": ["D5", "D4", "D3", "D2", "D1"], "end": "died" },
-    "attempt1712": { "at": "2026-12-13T17:12:31Z", "from": "spawn", "lastDeath": "D6", "recentDeaths": ["D6", "D5", "D4", "D3", "D2", "D1"], "end": "refused" }
+    "D": { "at": "2026-12-13T17:04:55Z", "from": "spawn", "lastDeath": "D3", "recentDeaths": ["D3", "D2", "D1"], "end": "stopped" }
   }
 }

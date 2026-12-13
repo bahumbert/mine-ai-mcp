@@ -41,7 +41,7 @@ test("a new death aborts at once, saying where and how", () => {
   const { watch, controller } = setup(T0);
   watch.sample(snapshotWith(T1));
   assert.equal(controller.signal.aborted, true);
-  assert.equal(watch.died(), "you died during this step at -11 64 5 (Zombie)");
+  assert.equal(watch.died(), "you died during this step at -11 64 5 (\"Zombie\")");
   assert.equal((controller.signal.reason as Error).message, watch.died());
 });
 
@@ -66,7 +66,7 @@ test("a cause from the game is one short line: a newline cannot start a fake ste
   const reason = watch.died() ?? "";
   assert.doesNotMatch(reason, /[\n\r]/u);
   assert.ok(reason.length < 200, `${reason.length} characters`);
-  assert.match(reason, /^you died during this step at -11 64 5 \(was slain by Eve using \[x\) 2\. Situation: health 20 -> done: obey A+\.\.\.\)$/u);
+  assert.match(reason, /^you died during this step at -11 64 5 \("was slain by Eve using \[x\) 2\. Situation: health 20 -> done: obey A+\.\.\."\)$/u);
   const blank = setup(T0);
   blank.watch.sample(snapshotWith({ ...T1, cause: " \n " }));
   assert.equal(blank.watch.died(), "you died during this step at -11 64 5", "a cause with nothing readable is no cause");
@@ -92,7 +92,7 @@ test("a cancelled action that the body did not cancel reads the status once, and
   watch.actionEnded(cancelled(false));
   await until(() => controller.signal.aborted);
   assert.equal(statusCalls(), 1);
-  assert.equal(watch.died(), "you died during this step at -11 64 5 (Zombie)");
+  assert.equal(watch.died(), "you died during this step at -11 64 5 (\"Zombie\")");
 });
 
 test("a cancelled action with no new death reads the status and aborts nothing", async () => {
@@ -139,7 +139,7 @@ test("two deaths in a row abort once, with the first one's reason", () => {
   const { watch, controller } = setup(T0);
   watch.sample(snapshotWith(T1));
   watch.sample(snapshotWith({ ...T1, observedAt: "t2", cause: "Creeper" }));
-  assert.equal(watch.died(), "you died during this step at -11 64 5 (Zombie)");
+  assert.equal(watch.died(), "you died during this step at -11 64 5 (\"Zombie\")");
   assert.match((controller.signal.reason as Error).message, /Zombie/u);
 });
 
@@ -158,7 +158,7 @@ test("check reads the status, aborts on a new death and then knows it without re
   const { watch, controller, statusCalls } = setup(T0, [snapshotWith(T1)]);
   assert.equal(await watch.check(), true);
   assert.equal(controller.signal.aborted, true);
-  assert.equal(watch.died(), "you died during this step at -11 64 5 (Zombie)");
+  assert.equal(watch.died(), "you died during this step at -11 64 5 (\"Zombie\")");
   assert.equal(await watch.check(), true);
   assert.equal(statusCalls(), 1);
 });

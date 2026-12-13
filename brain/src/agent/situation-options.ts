@@ -202,7 +202,7 @@ function respawnFacts(snapshot: BotSnapshot, found: { readonly last: LastDeath; 
       facts.push(`your things are ${Math.round(distance)} blocks away, about ${(distance / HOME_WALK_BLOCKS_PER_SECOND / 60).toFixed(1)} min of walking`);
       // The pile's place, the mobs the game shows around it now and the weapon (spec D3, D5), after its distance.
       // Only a pile in this dimension gets them (spec D3: "When the respawn has a pile in this dimension").
-      const place = pilePlaceFact(pile, snapshot);
+      const place = pilePlaceFact(pile);
       if (place !== null) facts.push(place);
       const now = pileNowFact(pile);
       if (now !== null) facts.push(now);

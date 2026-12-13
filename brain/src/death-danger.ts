@@ -2,8 +2,9 @@
 // recorded at the death, the mobs the game shows now, the way home past a death place, and whether the bot is armed.
 // Facts only (rule #0): no text here decides a choice; the menu and the model's answer stay as they are.
 import { sameDimension } from "./bot-data-sql.ts";
+import { promptFact } from "./condition.ts";
 import { TICKS_PER_MINUTE } from "./agent/situations.ts";
-import { deathPlaces, DEATH_PLACE_RADIUS, type DeathPlace } from "./death-places.ts";
+import { deathPlaces, DEATH_PLACE_RADIUS, RECENT_DEATH_TICKS, type DeathPlace } from "./death-places.ts";
 import type { DeathPlaceFacts, HostileGroup, LastDeath } from "./last-death.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import { distanceBetween } from "./skills/positions.ts";
@@ -50,24 +51,25 @@ export function placeOfPile(pile: LastDeath, snapshot: BotSnapshot): DeathPlace 
 export function pileDeathsClause(pile: LastDeath, snapshot: BotSnapshot): string | null {
   const place = placeOfPile(pile, snapshot);
   if (place === null) return null;
-  const times = place.count === 1 ? "1 time" : `${place.count} times`;
-  const when = place.newestTicksAgo === null ? "the last time" : `the last ${(place.newestTicksAgo / TICKS_PER_MINUTE).toFixed(1)} game min ago`;
   const causes = place.causes.length === 0 ? "" : ` (${place.causes.join("; ")})`;
-  return `you died at that place ${times}, ${when}${causes}`;
+  // An unknown game age leaves only the newest death known: no count and no age (spec A4, review N1).
+  if (place.newestTicksAgo === null) return `you died at that place${causes}`;
+  const times = place.count === 1 ? "1 time" : `${place.count} times`;
+  return `you died at that place ${times} in the last ${RECENT_DEATH_TICKS / TICKS_PER_MINUTE} game minutes, the last ${(place.newestTicksAgo / TICKS_PER_MINUTE).toFixed(1)} game min ago${causes}`;
 }
 
 /**
  * The pile's place as the respawn prompt states it: its depth and cave, and the mobs recorded there at the death; null without a place.
- * With the `snapshot`, a death with no hostile near names the causes recorded at that place (spec A4).
+ * A death with no hostile near names the pile's own recorded cause, quoted as data (spec A4); the other deaths at that place are not its causes.
  */
-export function pilePlaceFact(pile: LastDeath, snapshot?: BotSnapshot): string | null {
+export function pilePlaceFact(pile: LastDeath): string | null {
   const place = pile.place;
   if (place === undefined) return null;
   const depth = depthText(place, pile.position);
   const cave = belowSurfaceText(place, pile.position) !== null && place.inCave === true ? ", in a cave" : "";
-  const causes = snapshot === undefined ? [] : placeOfPile(pile, snapshot)?.causes ?? [];
+  const cause = pile.cause === null ? "" : promptFact(pile.cause, 60);
   const died = place.hostiles.length === 0
-    ? `when you died there${causes.length === 0 ? "" : ` (${causes.join("; ")})`}, no hostile mob was within ${DEATH_PLACE_RADIUS} blocks`
+    ? `when you died there${cause === "" ? "" : ` (${JSON.stringify(cause)})`}, no hostile mob was within ${DEATH_PLACE_RADIUS} blocks`
     : `when you died there, hostile mobs within ${DEATH_PLACE_RADIUS} blocks: ${speciesList(place.hostiles, SPECIES_SHOWN, " blocks")}`;
   return depth === null ? died : `your things lie ${depth}${cave}; ${died}`;
 }

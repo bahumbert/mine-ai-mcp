@@ -142,7 +142,7 @@ export function coordinates(at: Position): string {
  * place are the arrival's (the raise-time ones, so a later read keeps them); the routes start from the snapshot's position.
  */
 export function deathCause(death: LastDeath, snapshot: BotSnapshot, night: boolean, homes: readonly KnownPlace[], arrival: RespawnArrival = { respawn: snapshot.respawn, position: snapshot.position }): string {
-  const cause = death.cause === null ? "" : cut(oneLine(death.cause), 120);
+  const cause = death.cause === null || oneLine(death.cause) === "" ? "" : JSON.stringify(cut(oneLine(death.cause), 120));
   const prefix = night ? `It is night (day comes in ${minutesToDay(snapshot.clock!.timeOfDay!).toFixed(1)} min). ` : "";
   const age = death.worldTicksAgo === null ? `${Number(death.minutesAgo.toFixed(1))} min` : `${(death.worldTicksAgo / TICKS_PER_MINUTE).toFixed(1)} game min`;
   const kind = arrival.respawn?.kind === "bed" ? "your bed " : arrival.respawn?.kind === "last_wake" ? "where you last woke " : arrival.respawn?.kind === "world_spawn" ? "the world spawn " : "";

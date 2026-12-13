@@ -11,14 +11,14 @@ test("groups by newest position, filters the window and dimension, and preserves
   const places = deathPlaces({ ...snapshotWith([]), position: { x: 977, y: 87, z: -8 }, recentDeaths });
   assert.equal(places.length, 2);
   assert.deepEqual(places.map((p) => p.count), [2, 1]);
-  assert.deepEqual(places[0]?.causes, ["fell", "fire"]);
+  assert.deepEqual(places[0]?.causes, ['"fell"', '"fire"']);
   const boundary = deathPlaces({ ...snapshotWith([]), recentDeaths: [death(0, 64, 0, 23999), death(40, 64, 0, 24001), { ...death(80, 64, 0, 1), dimension: "the_nether" }] });
   assert.equal(boundary.length, 1);
   for (const [age, count] of [[23999, 1], [24000, 1], [24001, 0]] as const) {
     assert.equal(deathPlaces({ ...snapshotWith([]), recentDeaths: [death(0, 64, 0, age)] }).length, count);
   }
   const causes = ["a".repeat(60), "a".repeat(60), "b".repeat(61), "third"].map((cause, index) => death(0, 64, 0, index, 3, cause));
-  assert.deepEqual(deathPlaces({ ...snapshotWith([]), recentDeaths: causes })[0]?.causes, ["a".repeat(60), `${"b".repeat(59)}…`]);
+  assert.deepEqual(deathPlaces({ ...snapshotWith([]), recentDeaths: causes })[0]?.causes, [`"${"a".repeat(60)}"`, `"${"b".repeat(59)}…"`]);
 });
 
 test("only a recent newest unknown-age death joins", () => {

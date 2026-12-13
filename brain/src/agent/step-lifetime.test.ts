@@ -145,7 +145,7 @@ const ENDINGS: readonly { how: string; step: Step; arrange: (runtime: FakeRuntim
   { how: "a death", step: GO_TO, arrange: () => {}, afterStart: async (clock, runtime) => {
     await clockUntil(clock, () => runtime.submitted.some((call) => call.tool === "navigate"));
     runtime.die("Zombie");
-  }, outcome: /^interrupted: you died during this step .*\(Zombie\)$/u },
+  }, outcome: /^interrupted: you died during this step .*\("Zombie"\)$/u },
 ];
 
 for (const ending of ENDINGS) test(`a step cleared after ${ending.how}, recorded as its outcome`, async () => {

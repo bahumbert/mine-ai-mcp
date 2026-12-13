@@ -64,7 +64,7 @@ async function readStatusUnlessAborted(status: () => Promise<BotSnapshot>, signa
  * is the usual sign; `check` reads the status before each action is sent, for a death that cancelled nothing (a reflex
  * held the body, live 2026-12-11); and a status sample is the backstop. A snapshot whose `lastDeath` differs from the
  * baseline's `observedAt` (compared as strings: a wall clock that steps cannot fire it) aborts the controller once
- * with `you died during this step at x y z (cause)`. Once the controller is aborted, by anyone, the watch does
+ * with `you died during this step at x y z ("cause")`, the cause quoted as data. Once the controller is aborted, by anyone, the watch does
  * nothing, so a stop for another reason is never relabelled a death.
  */
 export function watchDeath({ baseline, controller, status, log }: DeathWatchDeps): DeathWatch {
@@ -76,7 +76,7 @@ export function watchDeath({ baseline, controller, status, log }: DeathWatchDeps
     if (closed || baseline === undefined || controller.signal.aborted || death === null || death === undefined || death.observedAt === baseline?.observedAt) return;
     const { x, y, z } = death.position;
     const cause = death.cause === null ? "" : readable(death.cause);
-    died = `you died during this step at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}${cause === "" ? "" : ` (${cause})`}`;
+    died = `you died during this step at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}${cause === "" ? "" : ` (${JSON.stringify(cause)})`}`;
     controller.abort(new Error(died));
   };
   return {

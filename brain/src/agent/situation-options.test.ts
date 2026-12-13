@@ -434,7 +434,7 @@ test("an earlier pile of unknown game age keeps its place and names no age, with
 });
 
 /** What the hidden "go back" says: why, and what offers it again (the refusal's own rule, `failed-steps.ts` `pileTripRefusal`; review 2026-12-12 homes N1). */
-const PILE_TRIED_HIDDEN = "go back for your things: already tried from here with the same things; it is offered again when where you stand or what you carry changes; you died at that place 1 time, the last 0.7 game min ago (Anselm was slain by Zombie)";
+const PILE_TRIED_HIDDEN = "go back for your things: already tried from here with the same things; it is offered again when where you stand or what you carry changes; you died at that place 1 time in the last 20 game minutes, the last 0.7 game min ago (\"Anselm was slain by Zombie\")";
 
 test("the respawn menu hides go back only for a pile tried from here with the same things carried, and says so", () => {
   const trips = new FailedSteps();
@@ -727,10 +727,18 @@ test("an earlier pile reads its own place and its own mobs now, not the last dea
   const earlier = death({ position: { x: 40, y: 32, z: 0 }, observedAt: "2026-11-16T09:50:00Z", carried: [{ item: "stone", count: 4 }], worldTicksAgo: 24_000, place: placeAt(40, [], false), hostilesNow: null });
   const last = death({ carried: [], worldTicksAgo: 840, place: placeAt(59, [{ name: "zombie", count: 1, nearest: 2 }]), hostilesNow: [] });
   const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: last, recentDeaths: [last, earlier], combat: bareCombat }) });
-  assert.ok(fact(v, "your things lie 8 blocks below the surface (surface at y 40); when you died there (Anselm was slain by Zombie), no hostile mob was within 16 blocks"));
+  assert.ok(fact(v, "your things lie 8 blocks below the surface (surface at y 40); when you died there (\"Anselm was slain by Zombie\"), no hostile mob was within 16 blocks"));
   assert.ok(fact(v, "your things' place is not loaded now"));
   assert.equal(v.facts.some((text) => text.includes("surface at y 59")), false);
   assert.equal(v.facts.some((text) => text.includes("the game shows you no hostile mob within 16 blocks of your things now")), false);
+});
+
+test("two deaths at one pile: the pile fact names its own cause, never the other death's at that place", () => {
+  const fall = death({ position: { x: 40, y: 32, z: 0 }, cause: "Oskar fell from a high place", carried: [{ item: "stone", count: 4 }], worldTicksAgo: 840, place: placeAt(40, [], false), hostilesNow: [] });
+  const zombie = death({ position: { x: 40, y: 32, z: 0 }, observedAt: "2026-11-16T09:40:00Z", cause: "Oskar was slain by Zombie", carried: [], worldTicksAgo: 7200, place: placeAt(40, [], false), hostilesNow: null });
+  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: fall, recentDeaths: [fall, zombie], combat: bareCombat }) });
+  assert.ok(fact(v, "your things lie 8 blocks below the surface (surface at y 40); when you died there (\"Oskar fell from a high place\"), no hostile mob was within 16 blocks"));
+  assert.equal(v.facts.some((text) => text.includes("Zombie")), false, v.facts.join(" | "));
 });
 
 test("a pile in another dimension gets only its dimension fact: no place, no mobs now, no weapon", () => {

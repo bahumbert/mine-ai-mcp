@@ -39,8 +39,8 @@ for (const tool of ["collect_block", "navigate"] as const) test(`a death during 
     await clock.advance(19);
     assert.deepEqual(outcomes(), []);
     await clock.advance(1);
-    assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} (Zombie)`]);
-    assert.match(action.requests[2]?.[1]?.content ?? "", /-> interrupted: you died during this step at 0 64 0 \(Zombie\)/u);
+    assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} ("Zombie")`]);
+    assert.match(action.requests[2]?.[1]?.content ?? "", /-> interrupted: you died during this step at 0 64 0 \("Zombie"\)/u);
   } finally {
     held.release();
   }
@@ -118,7 +118,7 @@ test("a death is not a failure, and the same step runs again to its end from the
   runtime.snapshot = { ...runtime.snapshot, position: { x: 100, y: 70, z: 100 } };
   await until(() => outcomes().length === 2, 5_000);
   assert.equal(runtime.submitted.filter((call) => call.tool === "collect_block").length, 2, "the second try ran: it was not refused");
-  assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} (Zombie)`, "done: collected 16 oak_log"]);
+  assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} ("Zombie")`, "done: collected 16 oak_log"]);
   assert.doesNotMatch(action.requests[2]?.[1]?.content ?? "", /failed lately/u, "an interrupted step is not remembered as a failed one");
 });
 
@@ -174,7 +174,7 @@ test("the first abort wins: a death is not relabelled nothing-gained while the c
   clocks.monotonic(6 * 60_000);
   release();
   await until(() => outcomes().length === 1, 5_000);
-  assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} (Zombie)`]);
+  assert.deepEqual(outcomes(), [`interrupted: ${DIED_AT_ORIGIN} ("Zombie")`]);
 });
 
 test("a follow is cancelled by a death too", async (t) => {
@@ -189,7 +189,7 @@ test("a follow is cancelled by a death too", async (t) => {
   runtime.die("Zombie");
   await until(() => events.some((event) => event.kind === "step"), 5_000);
   const step = events.find((event) => event.kind === "step");
-  assert.equal(step?.kind === "step" && `${step.outcome}: ${step.detail}`, `interrupted: ${DIED_AT_ORIGIN} (Zombie)`);
+  assert.equal(step?.kind === "step" && `${step.outcome}: ${step.detail}`, `interrupted: ${DIED_AT_ORIGIN} ("Zombie")`);
 });
 
 test("an order cancels as today: interrupted with the old detail, the death watch relabels nothing", async (t) => {
