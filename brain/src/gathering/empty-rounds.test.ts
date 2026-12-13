@@ -5,7 +5,7 @@ import test from "node:test";
 import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import type { ItemCount } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
-import { collectRefusal, contextFor, describeCall, HOUSE_RECIPES, type CollectRefusalShape } from "../skills/skill-fixtures.test.ts";
+import { collectRefusal, contextFor, describeCall, GLASS_RECIPES, HOUSE_RECIPES, type CollectRefusalShape } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime } from "../testing.ts";
 import { gatherMaterials, stallReason, type GatherContext, type GatherResult } from "./gather-materials.ts";
 import { HostileInterruptions } from "./hostile-interruptions.ts";
@@ -341,6 +341,91 @@ test("an own item left unreplaced is the last refusal, and later hostile contact
   };
   const { detail } = asFailed(await gather(runtime, [{ item: "diamond", count: 30 }], [{ item: "iron_ingot", count: 3 }]));
   assert.match(detail, /after 24 rounds of gathering; last refusal: no diamond_ore within /u);
+});
+
+/**
+ * A diamond fetch whose harvest tool, an iron pickaxe, needs 3 iron ingots the bot can only smelt from raw iron
+ * (plan 2026-12-13-l6fix-armour T1: set 56 stopped 56 times at "iron_pickaxe needs 3 iron_ingot" with the raw iron carried).
+ */
+function ironToolRuntime(carriedItems: FakeRuntime["snapshot"]["inventory"]): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  // Sticks stay a leaf: the fake's planner expands every recipe to its leaves and counts no carried intermediate.
+  runtime.recipes = {
+    oak_planks: HOUSE_RECIPES.oak_planks,
+    furnace: GLASS_RECIPES.furnace,
+    iron_pickaxe: { makes: 1, needs: [{ item: "iron_ingot", count: 3 }, { item: "stick", count: 2 }] },
+  };
+  runtime.smelting = { iron_ingot: ["raw_iron"] };
+  runtime.harvestTools = { ...runtime.harvestTools, diamond_ore: ["iron_pickaxe"] };
+  runtime.dropSources = { ...runtime.dropSources, diamond: [{ block: "diamond_ore", chance: 1, planted: false }] };
+  runtime.succeedEffects.collect_block = () => runtime.addItem("diamond", 1);
+  runtime.snapshot = { ...runtime.snapshot, inventory: carriedItems };
+  return runtime;
+}
+
+/** The tools the fetch called, in order, without where a craft stood. */
+function calledTools(runtime: FakeRuntime): string[] {
+  return runtime.submitted.map(describeCall).map((call) => call.replace(/ at table$/u, ""));
+}
+
+const IRON_KIT = [{ name: "raw_iron", count: 3 }, { name: "stick", count: 2 }, { name: "crafting_table", count: 1 }];
+const DIAMOND = [{ item: "diamond", count: 1 }];
+const TOOL_INPUT_STALL = /iron_pickaxe needs 3 iron_ingot/u;
+
+test("the harvest tool's carried raw input is smelted before the tool is crafted", async () => {
+  const runtime = ironToolRuntime([...IRON_KIT, { name: "furnace", count: 1 }, { name: "coal", count: 2 }]);
+  const result = await gather(runtime, DIAMOND);
+  assert.doesNotMatch(JSON.stringify(result), TOOL_INPUT_STALL);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  const calls = calledTools(runtime);
+  assert.ok(calls.indexOf("smelt_item") >= 0, calls.join(", "));
+  assert.ok(calls.indexOf("smelt_item") < calls.indexOf("craft iron_pickaxe"), calls.join(", "));
+  const smelt = runtime.submitted.find((call) => call.tool === "smelt_item")!;
+  assert.equal(smelt.input.item_name, "raw_iron");
+  assert.equal(smelt.input.count, 3);
+  // The next round crafts the pickaxe, then the diamond ore is collected.
+  assert.deepEqual(calls.filter((call) => ["smelt_item", "craft iron_pickaxe", "collect diamond_ore"].includes(call)),
+    ["smelt_item", "craft iron_pickaxe", "collect diamond_ore"], calls.join(", "));
+});
+
+test("with no furnace, the furnace is crafted, then the smelt, then the tool, then the collect", async () => {
+  const runtime = ironToolRuntime([...IRON_KIT, { name: "cobblestone", count: 8 }, { name: "coal", count: 2 }]);
+  const result = await gather(runtime, DIAMOND);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  const calls = calledTools(runtime);
+  assert.deepEqual(calls.filter((call) => ["craft furnace", "smelt_item", "craft iron_pickaxe", "collect diamond_ore"].includes(call)),
+    ["craft furnace", "smelt_item", "craft iron_pickaxe", "collect diamond_ore"], calls.join(", "));
+});
+
+test("with logs as the only fuel, the planks come before the smelt", async () => {
+  // One log burns 1.5 items, short of the 3 ingots: `chooseFuel` takes the planks of its wood (2 logs would cover the job themselves).
+  const runtime = ironToolRuntime([...IRON_KIT, { name: "furnace", count: 1 }, { name: "oak_log", count: 1 }]);
+  const result = await gather(runtime, DIAMOND);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  const calls = calledTools(runtime);
+  assert.ok(calls.indexOf("craft oak_planks") >= 0, calls.join(", "));
+  assert.ok(calls.indexOf("craft oak_planks") < calls.indexOf("smelt_item"), calls.join(", "));
+});
+
+test("a ready tool is crafted first, as before", async () => {
+  const runtime = ironToolRuntime([...IRON_KIT, { name: "iron_ingot", count: 3 }, { name: "raw_iron", count: 2 }, { name: "furnace", count: 1 }, { name: "coal", count: 2 }]);
+  await gather(runtime, DIAMOND);
+  const calls = calledTools(runtime);
+  assert.equal(calls.indexOf("craft iron_pickaxe"), 0, calls.join(", "));
+  assert.ok(!calls.includes("smelt_item") || calls.indexOf("craft iron_pickaxe") < calls.indexOf("smelt_item"), calls.join(", "));
+});
+
+test("a waiting tool that nothing can supply ends on the tool's own stall reason", async () => {
+  // The planner calls the tool unready yet lists nothing missing (as the REASONS row "an empty need" does): no craft and no
+  // furnace job can act, so the round stalls with the tool's reason, never the "cannot work out" string (task review B1).
+  const runtime = ironToolRuntime([{ name: "iron_ingot", count: 3 }, { name: "stick", count: 2 }, { name: "crafting_table", count: 1 }]);
+  const ordinary = runtime.craftingNeeds.bind(runtime);
+  runtime.craftingNeeds = async (items, prefer) => items.length === 1 && items[0]!.item === "iron_pickaxe"
+    ? { status: "missing_materials", missing: [] } : ordinary(items, prefer);
+  const { detail } = asFailed(await gather(runtime, DIAMOND));
+  assert.match(detail, /iron_pickaxe (needs|was not ready)/u, detail);
+  assert.doesNotMatch(detail, /cannot work out how to get/u, detail);
 });
 
 const NOTHING: Round = { collect: new Map(), forItems: new Map(), recipeLeaves: new Map(), hunt: new Map(), tableFirst: false, toolFirst: null, toolFirstKind: null, replacement: null, craft: [], smelt: [] };

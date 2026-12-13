@@ -180,16 +180,22 @@ async function workRound(input: RoundInput): Promise<GatherResult | string | nul
   if (ungated.length > 0) return collectAll(context, ungated, purpose, knowledge, plan.forItems);
   if (plan.hunt.size > 0) return huntAll(context, plan.hunt, purpose, knowledge);
   if (plan.tableFirst) return craft(context, [TABLE], purpose, false, spent);
+  // A harvest tool short of an input a carried furnace job makes (raw iron for the ingots) waits: the crafts and the
+  // furnace job below make that input, and the gated collects need the tool (plan 2026-12-13-l6fix-armour T1).
+  let toolWaits = false;
   if (plan.toolFirst !== null && plan.toolFirstKind !== replacement?.kind) {
     const item = plan.toolFirst;
     const kind = plan.toolFirstKind;
-    return craftAtHome(context, [{ item, count: 1 }], purpose, site, countToolRemake(input, item, kind));
+    toolWaits = (await context.runtime.craftingNeeds([{ item, count: 1 }])).status !== "ready";
+    if (!toolWaits) return craftAtHome(context, [{ item, count: 1 }], purpose, site, countToolRemake(input, item, kind));
   }
-  if (gated.length > 0) return collectAll(context, gated, purpose, knowledge, plan.forItems);
+  if (gated.length > 0 && !toolWaits) return collectAll(context, gated, purpose, knowledge, plan.forItems);
   const ready = await readyCrafts(context.runtime, plan.craft);
   const job = plan.smelt.find((candidate) => smeltReady(candidate, inventory));
   if (ready.length > 0) return craftAtHome(context, ready, purpose, site, spent);
   if (job !== undefined) return smeltAtHome(context, job, purpose, site);
+  // Nothing supplies the waiting tool's inputs: the round stalls with the tool's own reason, as it did before.
+  if (toolWaits) return null;
   return `cannot work out how to get ${describeMaterials(missing)}: nothing left to gather, craft or smelt`;
 }
 
