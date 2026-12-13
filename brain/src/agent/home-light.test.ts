@@ -205,8 +205,8 @@ test("the craft clause when no torch is carried: ready, the missing materials, o
   using _timers = clock.install();
   for (const [answer, clause] of [
     [{ status: "ready" }, "get_items torch makes 1 from what you carry"],
-    [{ status: "missing_materials", missing: [{ item: "coal", count: 1 }] }, "1 torch take 1 coal"],
-    [{ status: "missing_materials", missing: [{ item: "coal", count: 1 }, { item: "stick", count: 2 }] }, "1 torch take 1 coal, 2 stick"],
+    [{ status: "missing_materials", missing: [{ item: "coal", count: 1 }] }, `{"skill":"get_items","items":[{"item":"torch","count":1}]} gets the 1 coal and makes them`],
+    [{ status: "missing_materials", missing: [{ item: "coal", count: 1 }, { item: "stick", count: 2 }] }, `{"skill":"get_items","items":[{"item":"torch","count":1}]} gets the 1 coal, 2 stick and makes them`],
     [{ status: "missing_materials", missing: [] }, "you carry no torch"],
     [{ status: "planner_failed" }, "you carry no torch"],
     [{ status: "uncraftable" }, "you carry no torch"],

@@ -376,7 +376,7 @@ function worstCaring() {
   // The inside light at its worst: no torch carried, the craft clause with three missing items (fillers, as the chest's).
   const light = caringNeeds({
     snapshot: goalP50().snapshot, ownHome: true, unfinished: false, ranged: null, smallHouse: [], carriedBlocks: [],
-    homeLight: { interiorUncovered: 3, areaUncovered: null, block: null, lightBlock: "torch", craft: `you carry no torch: ${[0, 1, 2].map((index) => `8 ${gearName(`stick${index}`)}`).join(", ")} missing` },
+    homeLight: { interiorUncovered: 3, areaUncovered: null, block: null, lightBlock: "torch", craft: `{"skill":"get_items","items":[{"item":"torch","count":8}]} gets the ${[0, 1, 2].map((index) => `8 ${gearName(`stick${index}`)}`).join(", ")} and makes them` },
   }, 1).find((need) => need.kind === "home_light")!;
   return { home: home.filter((need) => need.kind === "home" || need.kind === "bed"), armour, craftable, chest, light, gearName };
 }
