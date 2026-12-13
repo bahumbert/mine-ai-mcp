@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { BlockKind } from "../runtime-client.ts";
 import { STRUCTURAL_ROLES } from "./blueprint.ts";
-import { carriedDoor, checkMaterials, improvement, roleCells, rolesFromBlocks, temporaryRoles } from "./materials.ts";
+import { carriedDoor, checkMaterials, cheapHouseBlocks, improvement, roleCells, rolesFromBlocks, temporaryRoles } from "./materials.ts";
 import { STYLES } from "./styles.ts";
 
 const medieval = STYLES.get("medieval")!;
@@ -133,6 +133,39 @@ test("rolesFromBlocks names the part no block covers once the bigger parts took 
   assert.deepEqual(rolesFromBlocks(["cobblestone", "dirt"], cells, new Map([["cobblestone", 107], ["dirt", 37]]), undefined).lacking, []);
   // No block listed: the biggest part lacks and nothing is left to name.
   assert.deepEqual(rolesFromBlocks([], cells, new Map(), undefined).lacking[0], { role: "roof", count: 49, most: null });
+});
+
+/** `roleCells(medieval, "small")` has 125 structural cells in all (the test above counts them). */
+test("cheapHouseBlocks lists the shortest most-carried-first prefix of full blocks that covers the small house", () => {
+  const stacks = (...rows: [string, number][]) => rows.map(([name, count]) => ({ name, count }));
+  const kindOf = (name: string) => ({ ...kinds, sand: { ...full, falls: true } })[name];
+  // 200 of one block cover the 125 cells alone: the 60 of another are left out.
+  assert.deepEqual(cheapHouseBlocks(medieval, stacks(["dirt", 60], ["cobblestone", 200]), kindOf, 6), { blocks: ["cobblestone"], door: false, styleDoor: "oak_door" });
+  // 120 of one block fall 5 short: the second most carried joins it (the boundary is 125, as in the rolesFromBlocks test).
+  assert.deepEqual(cheapHouseBlocks(medieval, stacks(["dirt", 60], ["cobblestone", 120]), kindOf, 6), { blocks: ["cobblestone", "dirt"], door: false, styleDoor: "oak_door" });
+  assert.deepEqual(cheapHouseBlocks(medieval, stacks(["cobblestone", 125]), kindOf, 6), { blocks: ["cobblestone"], door: false, styleDoor: "oak_door" });
+  // Two stacks of one block count together.
+  assert.deepEqual(cheapHouseBlocks(medieval, stacks(["cobblestone", 64], ["cobblestone", 64]), kindOf, 6), { blocks: ["cobblestone"], door: false, styleDoor: "oak_door" });
+});
+
+test("cheapHouseBlocks names the part no block covered when the carried blocks fall short, and never lists a falling block", () => {
+  const stacks = (...rows: [string, number][]) => rows.map(([name, count]) => ({ name, count }));
+  const kindOf = (name: string) => ({ ...kinds, sand: { ...full, falls: true } })[name];
+  assert.deepEqual(cheapHouseBlocks(medieval, stacks(["cobblestone", 5]), kindOf, 6), { role: "roof", need: 49, most: { name: "cobblestone", count: 5 } });
+  assert.deepEqual(cheapHouseBlocks(medieval, stacks(["sand", 200]), kindOf, 6), { role: "roof", need: 49, most: null }, "sand falls: no full block is carried");
+  assert.deepEqual(cheapHouseBlocks(medieval, stacks(["oak_stairs", 200]), kindOf, 6), { role: "roof", need: 49, most: null }, "stairs are no full block");
+  // The list stops at `maxListed`: with three stacks of 50 and a cap of 2, 100 cells of 125 are covered at most.
+  assert.deepEqual(cheapHouseBlocks(medieval, stacks(["cobblestone", 50], ["dirt", 50], ["glass", 50]), kindOf, 2), { role: "pillar", need: 12, most: { name: "dirt", count: 7 } });
+  assert.deepEqual(cheapHouseBlocks(medieval, stacks(["cobblestone", 50], ["dirt", 50], ["glass", 50]), kindOf, 3), { blocks: ["cobblestone", "dirt", "glass"], door: false, styleDoor: "oak_door" });
+});
+
+test("cheapHouseBlocks says whether a door the hand opens is carried", () => {
+  const kindOf = (name: string) => kinds[name];
+  const bill = [{ name: "cobblestone", count: 200 }];
+  const withDoor = (door: string) => cheapHouseBlocks(medieval, [...bill, { name: door, count: 1 }], kindOf, 6);
+  assert.deepEqual(withDoor("oak_door"), { blocks: ["cobblestone"], door: true, styleDoor: "oak_door" });
+  assert.deepEqual(withDoor("copper_door"), { blocks: ["cobblestone"], door: true, styleDoor: "oak_door" }, "any door a hand opens counts, not only the style's");
+  assert.deepEqual(withDoor("iron_door"), { blocks: ["cobblestone"], door: false, styleDoor: "oak_door" }, "no hand opens an iron door");
 });
 
 test("a plain role the style shapes stays temporary until it is improved", () => {

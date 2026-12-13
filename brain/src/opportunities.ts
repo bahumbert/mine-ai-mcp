@@ -2,6 +2,7 @@ import { describeActivity, type Activity } from "./activities.ts";
 import { caringHints, type WeightedNeed } from "./caring.ts";
 import { FIRST_TOOL_FAMILIES } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
+import type { CheapHouse } from "./building/materials.ts";
 import type { KnownFarm } from "./memory.ts";
 import { describeNearTend, ripeInNearMinutes, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
@@ -29,11 +30,7 @@ export interface Shortfall {
   readonly activity: Activity;
 }
 
-/** What the home hint says about a house from carried blocks: a list that covers it, or the part it cannot cover. */
-export type CheapHouse =
-  | { readonly blocks: readonly string[]; readonly door: boolean; /** The style's own door, named when none is carried. */ readonly styleDoor: string }
-  /** The part no carried block covered when its turn came, its cells, and the block with the most left then (`count` left); null: none carried. */
-  | { readonly role: BlockRole; readonly need: number; readonly most: { readonly name: string; readonly count: number } | null };
+export type { CheapHouse } from "./building/materials.ts";
 
 export interface OpportunityFacts {
   readonly now: number;

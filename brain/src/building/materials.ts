@@ -66,6 +66,31 @@ export function rolesFromBlocks(blocks: readonly string[], cells: readonly RoleC
   return { materials, short: listed.flatMap((item) => (left.get(item)! < 0 ? [{ item, count: -left.get(item)! }] : [])), lacking };
 }
 
+/** What the home hint says about a house from carried blocks: a list that covers it, or the part it cannot cover. */
+export type CheapHouse =
+  | { readonly blocks: readonly string[]; readonly door: boolean; /** The style's own door, named when none is carried. */ readonly styleDoor: string }
+  /** The part no carried block covered when its turn came, its cells, and the block with the most left then (`count` left); null: none carried. */
+  | { readonly role: BlockRole; readonly need: number; readonly most: { readonly name: string; readonly count: number } | null };
+
+/** The cheap small house the carried full blocks build (falling blocks never), most carried first, the shortest covering prefix of at most `maxListed`; else the part no block covered. */
+export function cheapHouseBlocks(style: Style, inventory: readonly { readonly name: string; readonly count: number }[], kindOf: (name: string) => BlockKind | null | undefined, maxListed: number): CheapHouse {
+  const cells = roleCells(style, "small");
+  const carried = new Map<string, number>();
+  for (const stack of inventory) {
+    const kind = kindOf(stack.name);
+    if (kind?.fullCube === true && kind.falls !== true) carried.set(stack.name, (carried.get(stack.name) ?? 0) + stack.count);
+  }
+  const blocks = [...carried].sort((a, b) => b[1] - a[1]).map(([name]) => name);
+  const door = carriedDoor(inventory, kindOf);
+  for (let length = 1; length <= Math.min(blocks.length, maxListed); length += 1) {
+    const list = blocks.slice(0, length);
+    if (rolesFromBlocks(list, cells, carried, door).short.length === 0) return { blocks: list, door: door !== undefined, styleDoor: style.palette.door };
+  }
+  // The part the greedy fill could not cover with what the bigger parts left (the roof when no block covers it).
+  const [first] = rolesFromBlocks(blocks.slice(0, maxListed), cells, carried, door).lacking;
+  return { role: first!.role, need: first!.count, most: first!.most === null ? null : { name: first!.most.name, count: first!.most.left } };
+}
+
 /** A part of the house no listed block covered when its turn came, and the block with the most left then. */
 export interface LackingRole { readonly role: BlockRole; readonly count: number; readonly most: { readonly name: string; readonly left: number } | null }
 

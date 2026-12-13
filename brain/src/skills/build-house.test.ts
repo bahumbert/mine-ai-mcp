@@ -728,6 +728,211 @@ test("a resumed list house keeps its plain roles", async () => {
   assert.equal(building.unfinished, null);
 });
 
+/** The shipped wording of the ready step in a refusal (bench `.agent/bench/replay-l6fix.ts` arm `house ready`, 13 of 42 calls built from a list against 0 of 42). */
+const READY_LEAD = "; or now, a temporary house from the full blocks you carry: ";
+const READY_TRAIL = " (improve_house swaps in your style's blocks later)";
+const REFUSAL_TAIL = "(the rest is carried): fetch exactly the missing items with get_items, then build again";
+/** What a small medieval house still lacks with 200 cobblestone and `planks` oak planks carried (the foundation's 16 are covered). */
+const medievalMissing = (planks: number) => `42 spruce_stairs, ${planks} oak_planks, 24 oak_log, 7 spruce_slab, 3 glass_pane`;
+
+/** The game's sign recipe, as `claim-sign.test.ts` and `claim-visit.test.ts` fake it: 6 planks and a stick make 3 signs. */
+const SIGN_INPUTS = [{ name: "oak_planks", count: 6 }, { name: "stick", count: 1 }];
+const SIGN = { name: "oak_sign", count: 1, families: ["sign"] };
+
+/** A runtime carrying 200 cobblestone and `extra`; with no sign carried, one is craftable from `SIGN_INPUTS`. */
+function readyRuntime(extra: readonly { name: string; count: number; families?: string[] }[] = []): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "cobblestone", count: 200 }, ...extra] };
+  runtime.itemFamilies = { sign: ["oak_sign"] };
+  runtime.recipes = { oak_sign: { makes: 3, needs: [{ item: "oak_planks", count: 6 }, { item: "stick", count: 1 }] } };
+  // A stick is no block: the game gives it no block kind, as it gives none for flint (`notBlocks` above).
+  runtime.notBlocks = new Set(["stick"]);
+  return runtime;
+}
+
+const failedDetail = (result: Awaited<ReturnType<typeof runStep>>) => (result.status === "failed" ? result.detail : `not failed: ${JSON.stringify(result)}`);
+const OWN_SMALL = { skill: "build", structure: "house", size: "small", own: true } as const;
+const COBBLESTONE_STEP = JSON.stringify({ ...OWN_SMALL, materials: ["cobblestone"] });
+const AYLA = { self: "Ayla" };
+
+test("a refusal for a small own house names the temporary house the carried blocks build, and what it also takes", async () => {
+  const runtime = readyRuntime(SIGN_INPUTS);
+  const detail = failedDetail(await runStep(OWN_SMALL, contextFor(runtime, { style: "medieval", ...AYLA })));
+  assert.equal(detail, `missing ${medievalMissing(30)}, 1 oak_door, 1 oak_sign for a small medieval house ${REFUSAL_TAIL}${READY_LEAD}${COBBLESTONE_STEP}${READY_TRAIL}; it also takes 1 oak_door, 1 oak_sign`);
+  assert.equal(runtime.submitted.length, 0, "nothing is placed");
+  // The step's coordinates go into the ready step.
+  const at = failedDetail(await runStep({ ...OWN_SMALL, x: 5, y: 64, z: 7 }, contextFor(readyRuntime(SIGN_INPUTS), { style: "medieval", ...AYLA })));
+  assert.ok(at.endsWith(`${READY_LEAD}${JSON.stringify({ ...OWN_SMALL, materials: ["cobblestone"], x: 5, y: 64, z: 7 })}${READY_TRAIL}; it also takes 1 oak_door, 1 oak_sign`), at);
+});
+
+test("the ready step names no door or sign the persona carries, and no door when a hand door is carried whatever the style", async () => {
+  const oakDoor = { name: "oak_door", count: 1 };
+  for (const row of [
+    // A japanese persona carrying an oak door: its own spruce door is still in the bill, the clause names no door to fetch.
+    { style: "japanese", carry: [oakDoor, ...SIGN_INPUTS], takes: "; it also takes 1 oak_sign", billHas: "1 spruce_door" },
+    // The style's door and a sign carried: nothing else to fetch.
+    { style: "medieval", carry: [oakDoor, SIGN], takes: "", billHas: `${medievalMissing(36)} for` },
+    // The sign alone is carried: only the door.
+    { style: "medieval", carry: [SIGN], takes: "; it also takes 1 oak_door", billHas: `${medievalMissing(36)}, 1 oak_door for` },
+    // No sign carried and none craftable (the sign family is empty): the door only, no sign named.
+    { style: "medieval", carry: [oakDoor], takes: "", billHas: `${medievalMissing(36)} for`, noSignFamily: true },
+  ]) {
+    const runtime = readyRuntime(row.carry);
+    if (row.noSignFamily) runtime.itemFamilies = {};
+    const detail = failedDetail(await runStep(OWN_SMALL, contextFor(runtime, { style: row.style, ...AYLA })));
+    assert.ok(detail.includes(row.billHas), `${row.style}: the bill: ${detail}`);
+    assert.ok(detail.endsWith(`${READY_LEAD}${COBBLESTONE_STEP}${READY_TRAIL}${row.takes}`), `${row.style} carrying ${row.carry.map((stack) => stack.name).join(",")}: ${detail}`);
+  }
+});
+
+test("a failed read of the sign or of the block kinds never blocks the refusal: no sign is named, or today's text stands", async () => {
+  const signless = readyRuntime();
+  signless.itemFamily = async () => { throw new Error("the item registry is unreachable"); };
+  const noSign = failedDetail(await runStep(OWN_SMALL, contextFor(signless, { style: "medieval", ...AYLA })));
+  assert.equal(noSign, `missing ${medievalMissing(36)}, 1 oak_door for a small medieval house ${REFUSAL_TAIL}${READY_LEAD}${COBBLESTONE_STEP}${READY_TRAIL}; it also takes 1 oak_door`);
+  const kindless = readyRuntime(SIGN_INPUTS);
+  kindless.blockKinds = async () => { throw new Error("the block kinds are unreachable"); };
+  const today = failedDetail(await runStep(OWN_SMALL, contextFor(kindless, { style: "medieval", ...AYLA })));
+  assert.equal(today, `missing ${medievalMissing(30)}, 1 oak_door, 1 oak_sign for a small medieval house ${REFUSAL_TAIL}`);
+});
+
+test("a refusal short only of the door and the sign, of a medium house, of a requester's house, or with no covering blocks is today's text", async () => {
+  // A list step short only of the door and the sign: no ready clause.
+  const listed = failedDetail(await runStep({ ...OWN_SMALL, materials: ["cobblestone"] }, contextFor(readyRuntime(SIGN_INPUTS), { style: "medieval", ...AYLA })));
+  assert.equal(listed, `missing 1 oak_door, 1 oak_sign for a small medieval house ${REFUSAL_TAIL}`);
+  // A medium house: the bench measured the small one only.
+  const medium = failedDetail(await runStep({ ...OWN_SMALL, size: "medium" }, contextFor(readyRuntime(SIGN_INPUTS), { style: "medieval", ...AYLA })));
+  assert.ok(medium.startsWith("missing ") && !medium.includes("temporary house") && !medium.includes("it also takes"), medium);
+  // A house ordered by a player is theirs, not a temporary house of the bot's own.
+  const ordered = failedDetail(await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(readyRuntime(SIGN_INPUTS), { style: "medieval", ...AYLA, requester: "steve" })));
+  assert.ok(ordered.startsWith(`missing ${medievalMissing(30)}`) && !ordered.includes("temporary house"), ordered);
+  // The boundary of the bill: 124 of the 125 cells still refuse, 125 covers (5 take the same branch, `materials.test.ts` asserts them).
+  for (const [count, offered] of [[124, false], [125, true]] as const) {
+    const runtime = readyRuntime([SIGN]);
+    runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "cobblestone", count }, SIGN] };
+    const detail = failedDetail(await runStep(OWN_SMALL, contextFor(runtime, { style: "medieval", ...AYLA })));
+    assert.equal(detail.includes("temporary house"), offered, `${count} cobblestone: ${detail}`);
+    assert.ok(detail.startsWith("missing "), detail);
+  }
+});
+
+test("the ready step of a refusal, sent as the next build, builds the house", async () => {
+  const runtime = readyRuntime([{ name: "oak_door", count: 1 }, SIGN]);
+  const places: KnownPlace[] = [];
+  const context = contextFor(runtime, { style: "medieval", self: "Ayla", remember: (place) => places.push(place) });
+  const refusal = failedDetail(await runStep({ skill: "build", structure: "house", size: "small", own: true }, context));
+  const start = refusal.indexOf(READY_LEAD) + READY_LEAD.length;
+  const json = refusal.slice(start, refusal.indexOf(READY_TRAIL));
+  // The step as the model would send it: the JSON of the refusal, through the step schema.
+  const next = stepSchema.parse(JSON.parse(json));
+  const built = await runStep(next, context);
+  assert.equal(built.status, "done", JSON.stringify(built));
+  const blocks = builds(runtime).flatMap((call) => call.blocks);
+  assert.ok(blocks.length > 0 && blocks.every((cell) => ["cobblestone", "air", "oak_door"].includes(cell.block_name)), [...new Set(blocks.map((cell) => cell.block_name))].join(","));
+  assert.deepEqual(places.at(-1)?.house?.plainRoles, STRUCTURAL_ROLES);
+  assert.deepEqual(places.at(-1)?.house?.materials, BUILT_FROM_LIST, "every part cobblestone, the foundation being the style's own block");
+});
+
+/** Her own finished small medieval house (a style house, or a temporary one from `materials`): the note `build` remembers and the area it keeps protected, as another call finds them. */
+async function ownHouseAndArea(materials?: string[]): Promise<{ place: KnownPlace; area: ProtectedArea }> {
+  const runtime = materials === undefined ? new FakeRuntime() : listRuntime([{ name: "cobblestone", count: 140 }, { name: "oak_door", count: 1 }]);
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: materials === undefined ? SMALL_MEDIEVAL : runtime.snapshot.inventory };
+  const places: KnownPlace[] = [];
+  const built = await runStep({ skill: "build", structure: "house", size: "small", own: true, ...(materials !== undefined && { materials }) }, contextFor(runtime, { style: "medieval", self: "Ayla", remember: (next) => places.push(next) }));
+  assert.equal(built.status, "done", JSON.stringify(built));
+  return { place: places[0]!, area: { ...runtime.areas[0]!, regionId: 12, owner: "Ayla" } };
+}
+
+/** The same site asked again where the bot stands (so the new house overlaps `areas`), with `places` as the own houses it knows. */
+async function askOverArea(areas: ProtectedArea[], places: KnownPlace[], step: Extract<Parameters<typeof runStep>[0], { skill: "build" }> = { skill: "build", structure: "house", size: "small", own: true }, extra: Partial<SkillContext> = {}) {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
+  runtime.areas = [...areas];
+  const result = await runStep(step, contextFor(runtime, { style: "medieval", self: "Ayla", ownHouses: () => places, ...extra }));
+  assert.deepEqual(runtime.submitted, [], "nothing protected, nothing dug");
+  assert.deepEqual(runtime.areas, areas, "the areas stay as they were");
+  return failedDetail(result);
+}
+
+const siteOf = (door: { x: number; y: number; z: number }) => `the site of a small medieval house (door at ${door.x} ${door.y} ${door.z}) overlaps protected area #12 'small medieval house'`;
+
+test("a new house over the area of her own finished house says it is her house, with no site to build at", async () => {
+  const style = await ownHouseAndArea();
+  const door = style.place.house!.door;
+  assert.equal(await askOverArea([style.area], [style.place]), `${siteOf(door)} (yours: the house you built there)`);
+  // Its temporary parts are named when improve_house is the step that works on this house.
+  const temporary = await ownHouseAndArea(["cobblestone"]);
+  const answer = `${siteOf(temporary.place.house!.door)} (yours: the house you built there)`;
+  assert.equal(await askOverArea([temporary.area], [temporary.place], undefined, { ownHouse: () => temporary.place }), `${answer}; improve_house swaps its temporary parts`);
+  // Another temporary house of hers is the one improve_house would work on: its parts are not this house's, and no ownHouse names none.
+  const elsewhere = { ...temporary.place, house: { ...temporary.place.house!, door: { ...temporary.place.house!.door, x: temporary.place.house!.door.x + 80 } } };
+  assert.equal(await askOverArea([temporary.area], [temporary.place, elsewhere], undefined, { ownHouse: () => elsewhere }), answer);
+  assert.equal(await askOverArea([temporary.area], [temporary.place]), answer);
+  // A house with no dimension in its note (an older one) still counts.
+  const undated = { ...style.place, house: { ...style.place.house!, dimension: undefined } };
+  assert.equal(await askOverArea([style.area], [undated]), `${siteOf(door)} (yours: the house you built there)`);
+});
+
+test("two areas of hers over the site, each holding a house of hers, are both named, and improve_house only for its house", async () => {
+  const style = await ownHouseAndArea();
+  const temporary = await ownHouseAndArea(["cobblestone"]);
+  const door = style.place.house!.door;
+  // The second area starts one block past the first door and holds the temporary house's door, two blocks from it.
+  const second = { ...style.area, regionId: 13, label: "second house", min: { ...style.area.min, x: door.x + 1 } };
+  const other = { ...temporary.place, house: { ...temporary.place.house!, door: { ...door, x: door.x + 2 } } };
+  const named = `the site of a small medieval house (door at ${door.x} ${door.y} ${door.z}) overlaps protected areas #12 'small medieval house' (yours: the house you built there), #13 'second house' (yours: the house you built there)`;
+  assert.equal(await askOverArea([style.area, second], [style.place, other], undefined, { ownHouse: () => other }), `${named}; improve_house swaps its temporary parts`);
+  assert.equal(await askOverArea([style.area, second], [style.place, other], undefined, { ownHouse: () => null }), named);
+});
+
+test("the door counts as held on the edge of her area's box and not one block outside", async () => {
+  const { place, area } = await ownHouseAndArea();
+  const door = place.house!.door;
+  const held = `${siteOf(door)} (yours: the house you built there)`;
+  for (const [edge, inside] of [
+    [{ min: { ...area.min, x: door.x } }, true], [{ min: { ...area.min, x: door.x + 1 } }, false],
+    [{ max: { ...area.max, x: door.x } }, true], [{ max: { ...area.max, x: door.x - 1 } }, false],
+    [{ min: { ...area.min, y: door.y } }, true], [{ min: { ...area.min, y: door.y + 1 } }, false],
+    [{ min: { ...area.min, z: door.z } }, true], [{ max: { ...area.max, z: door.z - 1 } }, false],
+  ] as const) {
+    const detail = await askOverArea([{ ...area, ...edge }], [place]);
+    assert.equal(detail === held, inside, `${JSON.stringify(edge)}: ${detail}`);
+  }
+});
+
+test("the answer on her own house is today's text for every other overlap", async () => {
+  const { place, area } = await ownHouseAndArea();
+  const today = (detail: string, owned: string) => detail.startsWith(`${siteOf(place.house!.door)} (${owned}); the nearest site clear of them has its door `) && !detail.includes("the house you built there");
+  // An own area with no house of hers known in it.
+  assert.ok(today(await askOverArea([area], []), "yours: leveling would dig it up"));
+  // The house's door outside the area, or in another dimension.
+  const far = { ...place, house: { ...place.house!, door: { ...place.house!.door, x: place.house!.door.x + 40 } } };
+  assert.ok(today(await askOverArea([area], [far]), "yours: leveling would dig it up"));
+  const nether = { ...place, house: { ...place.house!, dimension: "minecraft:the_nether" } };
+  assert.ok(today(await askOverArea([area], [nether]), "yours: leveling would dig it up"));
+  // Another player's area over the same door.
+  assert.ok(today(await askOverArea([{ ...area, owner: "Tom" }], [place]), "owned by Tom"));
+  // Her house's area and another one over the same site.
+  const both = await askOverArea([area, { ...area, regionId: 13, label: "Tom's garden", owner: "Tom" }], [place]);
+  assert.ok(both.includes("#12 'small medieval house' (yours: leveling would dig it up), #13 'Tom's garden' (owned by Tom)") && both.includes("; the nearest site clear of them"), both);
+  // A house asked by a player is not her house to keep.
+  assert.ok(today(await askOverArea([area], [place], { skill: "build", structure: "house", size: "small" }, { requester: "steve" }), "yours: leveling would dig it up"));
+});
+
+test("after the answer on her own house, a build clear of its area is not refused for overlap", async () => {
+  const { place, area } = await ownHouseAndArea();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL };
+  runtime.areas = [area];
+  runtime.walkOnNavigate = true;
+  const context = contextFor(runtime, { style: "medieval", self: "Ayla", ownHouses: () => [place] });
+  const refused = await runStep({ skill: "build", structure: "house", size: "small", own: true }, context);
+  assert.match(refused.status === "failed" ? refused.detail : "", /the house you built there/u);
+  const door = place.house!.door;
+  const there = await runStep({ skill: "build", structure: "house", size: "small", own: true, x: door.x + 30, y: 64, z: door.z }, context);
+  assert.equal(there.status, "done", JSON.stringify(there));
+});
+
 /** What a context wired like the agent's knows about the home: the record, the own houses learned, what was set. */
 function homeContext(runtime: FakeRuntime, known: KnownPlace[] = [], extra: Partial<SkillContext> = {}) {
   const state: { home: HomeRecord | null; set: HomeRecord[] } = { home: null, set: [] };

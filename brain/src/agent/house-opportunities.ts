@@ -3,7 +3,7 @@ import type { Activity } from "../activities.ts";
 import { MAX_LISTED_BLOCKS } from "../actions.ts";
 import { shortfall } from "../building/blueprint.ts";
 import { HomeSurvey, type HomeSite } from "../building/site-survey.ts";
-import { carriedDoor, improvement, roleCells, rolesFromBlocks, temporaryRoles } from "../building/materials.ts";
+import { cheapHouseBlocks, improvement, roleCells, temporaryRoles } from "../building/materials.ts";
 import { chooseSite, planHouse, styleOrDefault } from "../building/plan.ts";
 import { bedSources, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
 import { bedNeedFires, prefersRanged, rangedNeedFires, type BedSources, type ChestFacts, type CraftOffer } from "../caring-finders.ts";
@@ -111,23 +111,8 @@ export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapsho
  * `rolesFromBlocks` covers. When none covers: the biggest structural part, its cells and the most carried full block.
  */
 async function cheapHouseFacts(source: OpportunitySource, snapshot: BotSnapshot): Promise<NonNullable<OpportunityFacts["cheapHouse"]>> {
-  const style = styleOrDefault(source.style);
-  const cells = roleCells(style, "small");
   const kinds = await source.facts.kindsOf(snapshot.inventory.map((stack) => stack.name));
-  const carried = new Map<string, number>();
-  for (const stack of snapshot.inventory) {
-    const kind = kinds.get(stack.name);
-    if (kind?.fullCube === true && kind.falls !== true) carried.set(stack.name, (carried.get(stack.name) ?? 0) + stack.count);
-  }
-  const blocks = [...carried].sort((a, b) => b[1] - a[1]).map(([name]) => name);
-  const door = carriedDoor(snapshot.inventory, (name) => kinds.get(name));
-  for (let length = 1; length <= Math.min(blocks.length, MAX_LISTED_BLOCKS); length += 1) {
-    const list = blocks.slice(0, length);
-    if (rolesFromBlocks(list, cells, carried, door).short.length === 0) return { blocks: list, door: door !== undefined, styleDoor: style.palette.door };
-  }
-  // The part the greedy fill could not cover with what the bigger parts left (the roof when no block covers it).
-  const [first] = rolesFromBlocks(blocks.slice(0, MAX_LISTED_BLOCKS), cells, carried, door).lacking;
-  return { role: first!.role, need: first!.count, most: first!.most === null ? null : { name: first!.most.name, count: first!.most.left } };
+  return cheapHouseBlocks(styleOrDefault(source.style), snapshot.inventory, (name) => kinds.get(name), MAX_LISTED_BLOCKS);
 }
 
 /** The most carried blocks that fill a whole cell (what `build` may use for a wall, floor or roof), at most five. */
