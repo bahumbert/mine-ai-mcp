@@ -620,9 +620,12 @@ test("status keeps the upgrade's ready, table and missing and the mob kind; an o
   assert.equal(old.mobs[0]?.kind, undefined);
 });
 
-test("status keeps the first armour piece of a bot with no armour and an older runtime leaves it unset", async () => {
+test("status keeps the first armour piece and its smelt list, and an older runtime leaves it unset", async () => {
   const armourNext = [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 4 }] }];
   assert.deepEqual((await McpBotRuntime.over(statusClient({ armourNext })).status()).armourNext, armourNext);
+  // The smelt list of a ready piece (raw iron to smelt first) parses as sent.
+  const smelting = [{ slot: "feet", item: "iron_boots", table: true, missing: [], smelt: [{ item: "raw_iron", count: 4 }] }];
+  assert.deepEqual((await McpBotRuntime.over(statusClient({ armourNext: smelting })).status()).armourNext, smelting);
   assert.equal("armourNext" in await McpBotRuntime.over(statusClient({})).status(), false);
   await assert.rejects(McpBotRuntime.over(statusClient({ armourNext: [{ slot: "hand", item: "leather_boots", table: true, missing: [] }] })).status());
 });

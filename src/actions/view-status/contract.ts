@@ -207,9 +207,17 @@ export const liveSituationSchema = z.strictObject({
     .array(z.strictObject({ item: z.string(), count: z.number().int().positive(), slot: z.enum(["head", "torso", "legs", "feet"]) }))
     .describe("Armour pieces in the main inventory and hotbar (not worn), summed per item, each with the slot it is for."),
   armourNext: z
-    .array(z.strictObject({ slot: z.enum(["head", "torso", "legs", "feet"]), item: z.string(), table: z.boolean(), missing: z.array(z.strictObject({ item: z.string(), count: z.number().int() })) }))
+    .array(
+      z.strictObject({
+        slot: z.enum(["head", "torso", "legs", "feet"]),
+        item: z.string(),
+        table: z.boolean(),
+        missing: z.array(z.strictObject({ item: z.string(), count: z.number().int() })),
+        smelt: z.array(z.strictObject({ item: z.string(), count: z.number().int() })),
+      }),
+    )
     .optional()
-    .describe("Only when an armour slot is empty and no piece for an empty slot is ready now: the first armour piece an empty slot could make (fewest units short, a tie to the lower tier), its own recipe step's ingredients the bag lacks, and whether a table is needed; absent otherwise. A bot wearing some pieces still gets it; the brain's prompt shows it only with no armour worn."),
+    .describe("Only when an armour slot is empty: the first armour piece an empty slot could make, offered also when a piece is ready; missing is what its own recipe step's ingredients still lack after the carried furnace inputs in smelt (empty when the piece is ready, or ready once smelt is smelted); fewest units short, among pieces with none short the best, a tie among short ones to the lower tier; whether a table is needed. A bot wearing some pieces still gets it; the brain's prompt shows it only with no armour worn."),
   light: z
     .strictObject({
       sky: z.number().int().nullable().describe("Sky light at the feet cell (15 under open sky by day); null where the client holds no light data."),

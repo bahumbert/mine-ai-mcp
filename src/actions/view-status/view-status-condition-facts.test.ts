@@ -154,9 +154,9 @@ test("view_status exposes the next tool upgrade through its contract", (t) => {
   assert.deepEqual(viewStatusResultSchema.parse({ status: "succeeded", situation }).situation.toolUpgrade, situation.toolUpgrade);
 });
 
-test("no armour worn: the first piece an empty slot could make and what it lacks; absent once a piece is ready", () => {
+test("no armour worn: the first piece an empty slot could make and what it lacks; a ready piece is offered with nothing missing", () => {
   const { bot } = createFakeBot({ carried: { leather: 3 } });
-  assert.deepEqual(observeConditionFacts(bot).armourNext, [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 1 }] }]);
+  assert.deepEqual(observeConditionFacts(bot).armourNext, [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 1 }], smelt: [] }]);
   const ready = createFakeBot({ carried: { leather: 4, crafting_table: 1 } }).bot;
-  assert.equal("armourNext" in observeConditionFacts(ready), false);
+  assert.deepEqual(observeConditionFacts(ready).armourNext, [{ slot: "feet", item: "leather_boots", table: false, missing: [], smelt: [] }]);
 });

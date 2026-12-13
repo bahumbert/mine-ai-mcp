@@ -56,12 +56,18 @@ export function decimal(value: number): string {
   return String(Number(value.toFixed(1)));
 }
 
-/** The first armour piece a bot with no armour could make: what the bag lacks for it, and the table when one is needed. */
+/**
+ * The first armour piece a bot with no armour could make: what the bag still lacks for it after the carried raw items it
+ * smelts (`smelt`, absent from an older runtime), and the table when one is needed.
+ */
 function firstArmourText(next: NonNullable<BotSnapshot["armourNext"]>): string | null {
   const piece = next[0];
   if (piece === undefined) return null;
+  const table = piece.table ? " (needs a crafting table)" : "";
+  const smelt = (piece.smelt ?? []).map(({ item, count }) => `${count} ${item}`).join(" and ");
+  if (piece.missing.length === 0) return `first armour piece: ${piece.item}, ${smelt === "" ? "ready from what you carry" : `ready once your ${smelt} are smelted`}${table}`;
   const lacks = piece.missing.map(({ item, count }) => `${count} more ${item}`).join(" and ");
-  return `first armour piece: ${piece.item}, ${lacks}${piece.table ? " (needs a crafting table)" : ""}`;
+  return `first armour piece: ${piece.item}, ${lacks}${smelt === "" ? "" : ` after smelting your ${smelt}`}${table}`;
 }
 
 /** Worn slots and carried pieces are separate facts; best carried gear does not say what is worn. */

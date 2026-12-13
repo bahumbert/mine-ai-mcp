@@ -4,31 +4,26 @@ import { createFakeBot, itemOf } from "../../test-support/fake-bot/index.js";
 import { planCraftingFromInventory } from "../../utils/craft-plan.js";
 import { armourNext } from "./armour-next.js";
 
-const armourOut = (bot: ReturnType<typeof createFakeBot>["bot"]) => armourNext(bot).map(({ slot, item, table, missing }) => ({ slot, item, table, missing }));
+const armourOut = (bot: ReturnType<typeof createFakeBot>["bot"]) => armourNext(bot).map(({ slot, item, table, missing, smelt }) => ({ slot, item, table, missing, smelt }));
 
-test("empty bag: the cheapest leather piece, the count read from the registry recipe, a table needed", () => {
-  const { bot } = createFakeBot({ carried: {} });
-  assert.deepEqual(armourOut(bot), [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 4 }] }]);
-});
-
-test("3 leather carried: the piece that is 1 leather short", () => {
-  const { bot } = createFakeBot({ carried: { leather: 3 } });
-  assert.deepEqual(armourOut(bot), [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 1 }] }]);
-});
-
-test("3 leather and a crafting table carried: the same piece, no table needed (table false)", () => {
-  const { bot } = createFakeBot({ carried: { leather: 3, crafting_table: 1 } });
-  assert.deepEqual(armourOut(bot), [{ slot: "feet", item: "leather_boots", table: false, missing: [{ item: "leather", count: 1 }] }]);
-});
-
-test("2 iron ingots carried and no leather: the iron piece 2 short", () => {
-  const { bot } = createFakeBot({ carried: { iron_ingot: 2 } });
-  assert.deepEqual(armourOut(bot), [{ slot: "feet", item: "iron_boots", table: true, missing: [{ item: "iron_ingot", count: 2 }] }]);
-});
-
-test("a ready piece: empty", () => {
-  const { bot } = createFakeBot({ carried: { leather: 4, crafting_table: 1 } });
-  assert.deepEqual(armourNext(bot), []);
+// One row per bag: what is carried, and the one piece offered. Two furnace inputs for one ingredient (iron_ore, then raw_iron) cover it in turn.
+test("the first armour piece a bag gives: the cheapest short piece, the ready one, what is smelted first", () => {
+  const rows = [
+    ["empty bag: the cheapest leather piece, the count read from the registry recipe, a table needed", {}, [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 4 }], smelt: [] }]],
+    ["3 leather carried: the piece that is 1 leather short", { leather: 3 }, [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 1 }], smelt: [] }]],
+    ["3 leather and a crafting table carried: the same piece, no table needed (table false)", { leather: 3, crafting_table: 1 }, [{ slot: "feet", item: "leather_boots", table: false, missing: [{ item: "leather", count: 1 }], smelt: [] }]],
+    ["2 iron ingots carried and no leather: the iron piece 2 short", { iron_ingot: 2 }, [{ slot: "feet", item: "iron_boots", table: true, missing: [{ item: "iron_ingot", count: 2 }], smelt: [] }]],
+    ["a ready piece is offered with nothing missing", { iron_ingot: 4 }, [{ slot: "feet", item: "iron_boots", table: true, missing: [], smelt: [] }]],
+    ["5 raw_iron: iron boots ready once smelted, the 4 raw iron its recipe uses in smelt", { raw_iron: 5 }, [{ slot: "feet", item: "iron_boots", table: true, missing: [], smelt: [{ item: "raw_iron", count: 4 }] }]],
+    ["3 raw_iron: iron boots 1 short after smelting 3", { raw_iron: 3 }, [{ slot: "feet", item: "iron_boots", table: true, missing: [{ item: "iron_ingot", count: 1 }], smelt: [{ item: "raw_iron", count: 3 }] }]],
+    ["2 iron_ore and 2 raw_iron: both inputs smelted, iron boots ready", { iron_ore: 2, raw_iron: 2 }, [{ slot: "feet", item: "iron_boots", table: true, missing: [], smelt: [{ item: "iron_ore", count: 2 }, { item: "raw_iron", count: 2 }] }]],
+    ["1 iron_ore and 1 raw_iron: both inputs smelted, iron boots still 2 ingots short", { iron_ore: 1, raw_iron: 1 }, [{ slot: "feet", item: "iron_boots", table: true, missing: [{ item: "iron_ingot", count: 2 }], smelt: [{ item: "iron_ore", count: 1 }, { item: "raw_iron", count: 1 }] }]],
+    ["4 leather and 4 raw_iron: both boots 0 short, the iron piece (the better) is offered", { leather: 4, raw_iron: 4 }, [{ slot: "feet", item: "iron_boots", table: true, missing: [], smelt: [{ item: "raw_iron", count: 4 }] }]],
+  ] as const;
+  for (const [name, carried, expected] of rows) {
+    const { bot } = createFakeBot({ carried });
+    assert.deepEqual(armourOut(bot), expected, name);
+  }
 });
 
 test("every slot worn: empty", () => {
@@ -49,7 +44,7 @@ test("any piece worn: the empty answer and no craft plan is asked; none worn: th
     assert.deepEqual(asked(slots), { answer: [], calls: 0 }, `${name} worn`);
   }
   const none = asked({});
-  assert.deepEqual(none.answer.map(({ slot, item, table, missing }) => ({ slot, item, table, missing })), [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 1 }] }]);
+  assert.deepEqual(none.answer.map(({ slot, item, table, missing, smelt }) => ({ slot, item, table, missing, smelt })), [{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 1 }], smelt: [] }]);
   assert.ok(none.calls > 0, "none worn: the planner is asked");
   // A piece put on after the answer was memoised ends the answer on the next read (the early return sits before the memo).
   const { bot } = createFakeBot({ carried: { leather: 3 } });
@@ -70,9 +65,10 @@ test("the memo key follows the inventory", () => {
   bot.inventory.updateSlot(9, itemOf(bot.registry, "leather", 3));
   armourNext(bot, planner);
   assert.ok(calls > 0, "a changed stack recomputes");
+  const before = armourNext(bot, planner);
   calls = 0;
   bot.inventory.updateSlot(9, itemOf(bot.registry, "leather", 4));
-  assert.deepEqual(armourNext(bot, planner), [], "four leather: the boots are ready now, so nothing is short");
+  assert.notDeepEqual(armourNext(bot, planner), before, "a changed stack changes the answer");
   assert.ok(calls > 0, "the new count recomputes");
 });
 

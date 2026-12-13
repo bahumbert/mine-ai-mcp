@@ -88,6 +88,24 @@ test("no armour worn: the first piece an empty slot could make, what it lacks an
   assert.equal(conditionLine(snapshot({ armour: { worn: wornHelmet, carried: [] }, armourNext }), []), conditionLine(snapshot({ armour: { worn: wornHelmet, carried: [] } }), []));
 });
 
+test("no armour worn, the piece smelt: ready from what you carry, ready once the raw iron is smelted, or short after smelting", () => {
+  const bare = { armour: { worn, carried: [] } };
+  const text = (armourNext: unknown) => conditionLine(snapshot({ ...bare, armourNext: armourNext as BotSnapshot["armourNext"] }), []);
+  const ready = text([{ slot: "feet", item: "iron_boots", table: false, missing: [], smelt: [] }]);
+  assert.ok(ready.includes("armour: none worn; first armour piece: iron_boots, ready from what you carry; "), ready);
+  const readyTable = text([{ slot: "feet", item: "iron_boots", table: true, missing: [], smelt: [] }]);
+  assert.ok(readyTable.includes("first armour piece: iron_boots, ready from what you carry (needs a crafting table); "), readyTable);
+  const smelted = text([{ slot: "feet", item: "iron_boots", table: false, missing: [], smelt: [{ item: "raw_iron", count: 4 }] }]);
+  assert.ok(smelted.includes("first armour piece: iron_boots, ready once your 4 raw_iron are smelted; "), smelted);
+  const severalInputs = text([{ slot: "feet", item: "iron_boots", table: false, missing: [], smelt: [{ item: "raw_iron", count: 2 }, { item: "iron_ore", count: 2 }] }]);
+  assert.ok(severalInputs.includes("first armour piece: iron_boots, ready once your 2 raw_iron and 2 iron_ore are smelted; "), severalInputs);
+  const short = text([{ slot: "feet", item: "iron_boots", table: false, missing: [{ item: "iron_ingot", count: 1 }], smelt: [{ item: "raw_iron", count: 3 }] }]);
+  assert.ok(short.includes("first armour piece: iron_boots, 1 more iron_ingot after smelting your 3 raw_iron; "), short);
+  // An older runtime sends no smelt field: today's wording.
+  const older = text([{ slot: "feet", item: "leather_boots", table: true, missing: [{ item: "leather", count: 4 }] }]);
+  assert.ok(older.includes("first armour piece: leather_boots, 4 more leather (needs a crafting table); "), older);
+});
+
 test("better carried armour and off-hand gear are marked, while old readouts stay unchanged", () => {
   const facts = { armour: { worn, carried: [{ item: "iron_chestplate", count: 1 }] }, combat: { melee: null, bow: null, arrows: 0, shield: null } };
   const old = conditionLine(snapshot(facts), []);
