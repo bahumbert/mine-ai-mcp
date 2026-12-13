@@ -12,7 +12,7 @@ import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type 
 import { distanceBetween } from "../skills/positions.ts";
 import { hasBed } from "./bed-availability.ts";
 import type { LastDeath } from "../last-death.ts";
-import { noWeaponFact, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
+import { noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
 import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
@@ -202,7 +202,7 @@ function respawnFacts(snapshot: BotSnapshot, found: { readonly last: LastDeath; 
       facts.push(`your things are ${Math.round(distance)} blocks away, about ${(distance / HOME_WALK_BLOCKS_PER_SECOND / 60).toFixed(1)} min of walking`);
       // The pile's place, the mobs the game shows around it now and the weapon (spec D3, D5), after its distance.
       // Only a pile in this dimension gets them (spec D3: "When the respawn has a pile in this dimension").
-      const place = pilePlaceFact(pile);
+      const place = pilePlaceFact(pile, snapshot);
       if (place !== null) facts.push(place);
       const now = pileNowFact(pile);
       if (now !== null) facts.push(now);
@@ -292,8 +292,10 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   }
   const found = info.kind === "respawn" ? respawnPile(snapshot) : null;
   if (found?.pile != null && has("recover_items") && sameDimension(found.pile.dimension, snapshot.dimension)) {
-    if (input.pileTried?.(found.pile, snapshot) === true) hide(RECOVER_FORM, "go back for your things", "already tried from here with the same things; it is offered again when where you stand or what you carry changes");
-    else result.push({ label: "go back for your things", form: RECOVER_FORM });
+    if (input.pileTried?.(found.pile, snapshot) === true) {
+      const deaths = pileDeathsClause(found.pile, snapshot);
+      hide(RECOVER_FORM, "go back for your things", `already tried from here with the same things; it is offered again when where you stand or what you carry changes${deaths === null ? "" : `; ${deaths}`}`);
+    } else result.push({ label: "go back for your things", form: RECOVER_FORM });
   } else if (found !== null && found.pile === null) {
     hide(RECOVER_FORM, "go back for your things", nothingLostReason(found.last, snapshot.inventory) === "checked" ? "already looked for" : "you lost nothing");
   }

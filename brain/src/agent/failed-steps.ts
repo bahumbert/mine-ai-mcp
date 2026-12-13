@@ -1,5 +1,6 @@
 // The steps that failed lately for any objective, kept for the work tier, which refuses a second repeat.
 import { sameDimension } from "../bot-data-sql.ts";
+import { pileDeathsClause } from "../death-danger.ts";
 import type { LastDeath } from "../last-death.ts";
 import { FAILED_STEP_MINUTES, MOVED_BLOCKS, type EarlierFailure, type Objective } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
@@ -94,11 +95,13 @@ export class FailedSteps {
   /** Why a trip from `snapshot` is refused (the text the step fails with), or null: the pile was not tried from here with these things. */
   pileTripRefusal(snapshot: BotSnapshot): string | null {
     const pile = pileOf(snapshot);
-    const trip = pile === null ? null : this.triedFrom(pile, snapshot);
+    if (pile === null) return null;
+    const trip = this.triedFrom(pile, snapshot);
     if (trip === null) return null;
     const minutes = Math.max(1, Math.round((monotonicNow() - trip.at) / 60_000));
     const what = trip.items === null ? "your things" : `${trip.items} items`;
-    return `[RECOVERY_TRY_REPEATED] You tried this pile, ${what} at ${coordinates(trip.pile.position)}, from here with the same things carried; it ended "${trip.end}" ${minutes} min ago. It is tried again when what you carry or where you stand changes.`;
+    const deaths = pileDeathsClause(pile, snapshot);
+    return `[RECOVERY_TRY_REPEATED] You tried this pile, ${what} at ${coordinates(trip.pile.position)}, from here with the same things carried; it ended "${trip.end}" ${minutes} min ago. It is tried again when what you carry or where you stand changes${deaths === null ? "" : `; ${deaths}`}.`;
   }
 
   /** Whether the respawn menu should hide the trip to `pile` from `snapshot` (the same answer as {@link pileTripRefusal}). */
@@ -128,11 +131,12 @@ export class FailedSteps {
 
   /**
    * The death `trip` caused, as the `observedAt` a snapshot shows: the oldest death of `snapshot` the trip's start did
-   * not know, when the trip ended "died"; null otherwise. A death the start knew is an older one; one after the trip's
-   * own death is a later one, and is not this trip's.
+   * not know, when the trip ended "died" or is still running (the respawn menu is raised before the step's end is
+   * recorded); null otherwise. A death the start knew is an older one; one after the trip's own death is a later one,
+   * and is not this trip's.
    */
   private tripDeath(trip: PileTrip, snapshot: BotSnapshot): string | null {
-    if (trip.end !== "died") return null;
+    if (trip.end !== "died" && trip !== this.openTrip) return null;
     const unknown = deathTimesOf(snapshot).filter((observedAt) => !trip.known.has(observedAt));
     return unknown.length === 0 ? null : unknown.reduce((oldest, observedAt) => (observedAt < oldest ? observedAt : oldest));
   }

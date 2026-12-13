@@ -53,7 +53,7 @@ const UNREACHABLE = "[RECOVERY_SITE_UNREACHABLE] No route to the death site.";
 function atPile(inventory: BotSnapshot["inventory"] = [], at: Position = HERE, pile: LastDeath = PILE): BotSnapshot {
   return { ...snapshotAt(DAY_TICK), position: at, inventory, lastDeath: pile, recentDeaths: [pile] };
 }
-const REFUSED = (end: string, minutes = 1) => `[RECOVERY_TRY_REPEATED] You tried this pile, 4 items at 50 64 0, from here with the same things carried; it ended "${end}" ${minutes} min ago. It is tried again when what you carry or where you stand changes.`;
+const REFUSED = (end: string, minutes = 1) => `[RECOVERY_TRY_REPEATED] You tried this pile, 4 items at 50 64 0, from here with the same things carried; it ended "${end}" ${minutes} min ago. It is tried again when what you carry or where you stand changes; you died at that place 1 time, the last time.`;
 /** One trip from `from`, begun and ended as a step record ends it (`detail`; `died` when the death watch ended the step). */
 function tried(failed: FailedSteps, from: BotSnapshot, end: SkillResult, died = false): void {
   failed.beginPileTrip(from);
@@ -67,6 +67,10 @@ function oskarStart(trip: OskarTrip): BotSnapshot {
 function replayOskar(failed: FailedSteps, trip: OskarTrip): void {
   failed.beginPileTrip(oskarStart(trip));
   failed.endPileTrip({ status: "stopped" }, trip.end === "died");
+}
+/** Begins an Oskar trip and leaves it running: its step has not ended when the next snapshot shows the death it caused. */
+function replayOskarRunning(failed: FailedSteps, trip: OskarTrip): void {
+  failed.beginPileTrip(oskarStart(trip));
 }
 
 test("pile trips: a second try after RECOVERY_SITE_UNREACHABLE from the same place with the same bag is refused with the text", () => {
@@ -134,6 +138,20 @@ test("pile trips: r57b Oskar replayed: the first trip goes, the second from the 
   const second = oskarStart(OSKAR_TRIPS.B);
   assert.match(failed.pileTripRefusal(second) ?? "", /^\[RECOVERY_TRY_REPEATED\] You tried this pile, 341 items at -2309 69 -1674, from here with the same things carried; it ended "died" 1 min ago\./u);
   assert.equal(failed.pileTried(OSKAR_DEATHS.D2, second), true);
+});
+
+test("pile trips: a trip still running when its death shows joins the pile (the respawn menu is raised before the step ends)", () => {
+  const failed = new FailedSteps();
+  replayOskarRunning(failed, OSKAR_TRIPS.A);
+  const second = oskarStart(OSKAR_TRIPS.B);
+  assert.equal(failed.pileTried(OSKAR_DEATHS.D2, second), true, "trip A is still running: its death D2 is the one it caused");
+});
+
+test("pile trips: a running trip with no new death joins nothing", () => {
+  const failed = new FailedSteps();
+  failed.beginPileTrip(atPile());
+  const nearby = { ...PILE, observedAt: "2026-12-12T10:40:00Z", position: { x: 55, y: 64, z: 0 } };
+  assert.equal(failed.pileTried(nearby, atPile()), false, "no death since the trip's start: nothing to join");
 });
 
 test("pile trips: a trip death 16 blocks from the pile joins it, 16.1 and 17 do not", () => {

@@ -1,7 +1,8 @@
 // The respawn facts and the death-place depth read from a death's recorded place and the mobs now (spec D3-D5).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { depthText, noWeaponFact, pileNowFact, pilePlaceFact, speciesList, wayHomeFact } from "./death-danger.ts";
+import { OSKAR_DEATHS } from "./agent/fixtures/pile-trips-r57b-oskar.ts";
+import { depthText, noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, speciesList, wayHomeFact } from "./death-danger.ts";
 import type { LastDeath } from "./last-death.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
@@ -63,4 +64,32 @@ test("wayHomeFact: a death place within 16 blocks of the straight way home with 
   assert.equal(wayHomeFact(way(16.1, [{ name: "drowned", count: 1, nearest: 3 }]), home), null);
   assert.equal(wayHomeFact(way(16, []), home), null);
   assert.equal(wayHomeFact(way(16, undefined), home), null);
+});
+
+test("pilePlaceFact: a death with no hostile near names the recorded causes of the deaths at that place", () => {
+  const d6 = { ...OSKAR_DEATHS.D6, place: place(68, [], false) };
+  assert.equal(pilePlaceFact(d6, snapshot({ recentDeaths: [OSKAR_DEATHS.D6] })), "your things lie under the open sky; when you died there (Oskar fell from a high place), no hostile mob was within 16 blocks");
+  const zombie = { ...OSKAR_DEATHS.D6, cause: "Zombie", worldTicksAgo: 1200 };
+  const older = { ...OSKAR_DEATHS.D5, worldTicksAgo: 6000 };
+  assert.equal(pilePlaceFact(d6, snapshot({ recentDeaths: [zombie, older] })), "your things lie under the open sky; when you died there (Zombie; Oskar fell from a high place), no hostile mob was within 16 blocks");
+});
+
+test("pileDeathsClause: the nearest place within 16 blocks, its count, the game minutes and the causes; no place, no clause", () => {
+  const at = (x: number, facts: Partial<LastDeath>): LastDeath => ({ ...pile({ position: { x, y: 64, z: 0 }, worldTicksAgo: 1200 }), ...facts });
+  const here = pile({ position: { x: 0, y: 64, z: 0 } });
+  const near = at(8, { cause: "Zombie", observedAt: "2026-12-11T10:01:00Z" });
+  const nearSecond = at(8.5, { cause: "Skeleton", worldTicksAgo: 6000, observedAt: "2026-12-11T09:50:00Z" });
+  const far = at(-12, { cause: "Creeper", worldTicksAgo: 100, observedAt: "2026-12-11T10:02:00Z" });
+  assert.equal(pileDeathsClause(here, snapshot({ recentDeaths: [near, nearSecond, far] })), "you died at that place 2 times, the last 1.0 game min ago (Zombie; Skeleton)");
+  assert.equal(pileDeathsClause(here, snapshot({ recentDeaths: [at(8, { cause: null, worldTicksAgo: null })] })), "you died at that place 1 time, the last time");
+  assert.equal(pileDeathsClause(here, snapshot({ recentDeaths: [at(30, { cause: "Zombie" })] })), null);
+  assert.equal(pileDeathsClause(here, snapshot({})), null);
+});
+
+test("pileDeathsClause: two places the same distance from the pile, the newest death's place wins", () => {
+  const newer = pile({ position: { x: 6, y: 64, z: 6 }, worldTicksAgo: 1200, cause: "Zombie", observedAt: "2026-12-11T10:01:00Z" });
+  const older = pile({ position: { x: -6, y: 64, z: -6 }, worldTicksAgo: 6000, cause: "Skeleton", observedAt: "2026-12-11T09:50:00Z" });
+  const here = pile({ position: { x: 0, y: 64, z: 0 } });
+  // recentDeaths is newest first (deathPlaces' contract): the first of the equal distances is the newest.
+  assert.equal(pileDeathsClause(here, snapshot({ recentDeaths: [newer, older] })), "you died at that place 1 time, the last 1.0 game min ago (Zombie)");
 });

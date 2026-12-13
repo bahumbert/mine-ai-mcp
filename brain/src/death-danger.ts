@@ -2,7 +2,8 @@
 // recorded at the death, the mobs the game shows now, the way home past a death place, and whether the bot is armed.
 // Facts only (rule #0): no text here decides a choice; the menu and the model's answer stay as they are.
 import { sameDimension } from "./bot-data-sql.ts";
-import { deathPlaces, DEATH_PLACE_RADIUS } from "./death-places.ts";
+import { TICKS_PER_MINUTE } from "./agent/situations.ts";
+import { deathPlaces, DEATH_PLACE_RADIUS, type DeathPlace } from "./death-places.ts";
 import type { DeathPlaceFacts, HostileGroup, LastDeath } from "./last-death.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import { distanceBetween } from "./skills/positions.ts";
@@ -35,14 +36,38 @@ export function speciesList(groups: readonly HostileGroup[], max: number, suffix
     .join(", ");
 }
 
-/** The pile's place as the respawn prompt states it: its depth and cave, and the mobs recorded there at the death; null without a place. */
-export function pilePlaceFact(pile: LastDeath): string | null {
+/** The death place (`deathPlaces`) a pile lies at: the nearest within {@link DEATH_PLACE_RADIUS} in its dimension, the newest on a tie; null when none. */
+export function placeOfPile(pile: LastDeath, snapshot: BotSnapshot): DeathPlace | null {
+  if (!sameDimension(pile.dimension, snapshot.dimension)) return null;
+  const near = deathPlaces(snapshot).filter((place) => distanceBetween(place.at, pile.position) <= DEATH_PLACE_RADIUS);
+  return near.reduce<DeathPlace | null>((best, place) => (best === null || distanceBetween(place.at, pile.position) < distanceBetween(best.at, pile.position) ? place : best), null);
+}
+
+/**
+ * What the deaths at a pile's place say (spec A4): `you died at that place 6 times, the last 0.2 game min ago (Oskar fell
+ * from a high place)`; the age is `the last time` when the game age is unknown; no parenthesis without a cause. Null without a place.
+ */
+export function pileDeathsClause(pile: LastDeath, snapshot: BotSnapshot): string | null {
+  const place = placeOfPile(pile, snapshot);
+  if (place === null) return null;
+  const times = place.count === 1 ? "1 time" : `${place.count} times`;
+  const when = place.newestTicksAgo === null ? "the last time" : `the last ${(place.newestTicksAgo / TICKS_PER_MINUTE).toFixed(1)} game min ago`;
+  const causes = place.causes.length === 0 ? "" : ` (${place.causes.join("; ")})`;
+  return `you died at that place ${times}, ${when}${causes}`;
+}
+
+/**
+ * The pile's place as the respawn prompt states it: its depth and cave, and the mobs recorded there at the death; null without a place.
+ * With the `snapshot`, a death with no hostile near names the causes recorded at that place (spec A4).
+ */
+export function pilePlaceFact(pile: LastDeath, snapshot?: BotSnapshot): string | null {
   const place = pile.place;
   if (place === undefined) return null;
   const depth = depthText(place, pile.position);
   const cave = belowSurfaceText(place, pile.position) !== null && place.inCave === true ? ", in a cave" : "";
+  const causes = snapshot === undefined ? [] : placeOfPile(pile, snapshot)?.causes ?? [];
   const died = place.hostiles.length === 0
-    ? `when you died there, no hostile mob was within ${DEATH_PLACE_RADIUS} blocks`
+    ? `when you died there${causes.length === 0 ? "" : ` (${causes.join("; ")})`}, no hostile mob was within ${DEATH_PLACE_RADIUS} blocks`
     : `when you died there, hostile mobs within ${DEATH_PLACE_RADIUS} blocks: ${speciesList(place.hostiles, SPECIES_SHOWN, " blocks")}`;
   return depth === null ? died : `your things lie ${depth}${cave}; ${died}`;
 }
