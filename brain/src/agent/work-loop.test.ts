@@ -617,7 +617,8 @@ test("a bare-handed bot can draw caring and journals its needs", async () => {
   assert.ok(own.caring?.some((need) => need.kind === "weapon" && need.shown));
   assert.ok(own.caring?.some((need) => need.kind === "home" && need.shown));
   assert.ok(!own.caring?.some((need) => need.kind === "tools"));
-  assert.match(planner.requests[0]?.[1]?.content ?? "", /- \(caring\) you have no house of your own yet/u);
+  // The bed text leads the shared house line (bed-first, plan 2026-12-13-l6fix-home-texts Task 3): the home text follows it.
+  assert.match(planner.requests[0]?.[1]?.content ?? "", /- \(caring\) you carry no bed[^\n]*; you have no house of your own yet/u);
   assert.match(planner.requests[0]?.[1]?.content ?? "", /- \(caring\) no weapon/u);
   } finally { await stop(); }
 });
@@ -672,7 +673,7 @@ test("the objective journal keeps finite, rounded and hidden caring needs", asyn
     const own = events.find((event) => event.kind === "objective" && event.event === "own");
     assert.ok(own?.kind === "objective" && own.caring && own.caring.length > 0);
     assert.ok(own.caring.every((need) => Number.isFinite(need.weighted)));
-    if (weight === 3.14159) assert.deepEqual(own.caring, [{ kind: "home", weighted: 2.36, shown: true }, { kind: "bed", weighted: 2.36, shown: true }, { kind: "weapon", weighted: 2.2, shown: true }, { kind: "food", weighted: 1.1, shown: true }]);
+    if (weight === 3.14159) assert.deepEqual(own.caring, [{ kind: "bed", weighted: 2.36, shown: true }, { kind: "home", weighted: 2.36, shown: true }, { kind: "weapon", weighted: 2.2, shown: true }, { kind: "food", weighted: 1.1, shown: true }]);
     // Food (starving-free but hungry, 1.1) takes the second non-house place after the weapon; home and bed take none.
     } finally { await stop(); }
   }

@@ -93,19 +93,19 @@ test("tiny valid neutral multiplier keeps weights finite and urgency ordering in
   const needs = caringNeeds(facts(snapshot), weight);
   assert.ok(needs.every((need) => Number.isFinite(need.weighted)));
   // home and bed are house kinds: they take no place of the cap, so weapon shows as the second need after armour.
-  assert.deepEqual(needs.filter((need) => need.shown).map((need) => need.kind), ["armour_unworn", "home", "bed", "weapon"]);
+  assert.deepEqual(needs.filter((need) => need.shown).map((need) => need.kind), ["armour_unworn", "bed", "home", "weapon"]);
 });
 
 test("spawn basics respect threshold and tastes even when not shown", () => {
   const base = facts();
   const neutral = caringNeeds(base, 1);
-  assert.deepEqual(neutral.filter((n) => n.shown).map((n) => n.kind), ["home", "bed", "weapon"]);
+  assert.deepEqual(neutral.filter((n) => n.shown).map((n) => n.kind), ["bed", "home", "weapon"]);
   const text = (needs: typeof neutral, kind: string) => needs.find((need) => need.kind === kind)!.text;
-  assert.deepEqual(caringHints(neutral).map((hint) => hint.text), [`${text(neutral, "home")}; ${text(neutral, "bed")}`, text(neutral, "weapon")]);
+  assert.deepEqual(caringHints(neutral).map((hint) => hint.text), [`${text(neutral, "bed")}; ${text(neutral, "home")}`, text(neutral, "weapon")]);
   assert.deepEqual(basicsMissing(neutral), ["a weapon"]);
   const hungry = caringNeeds({ ...base, snapshot: { ...base.snapshot, food: 12 } }, 1);
   // Food (hungry) takes the second place after the weapon; home and bed take no place.
-  assert.deepEqual(hungry.filter((n) => n.shown).map((n) => n.kind), ["home", "bed", "weapon", "food"]);
+  assert.deepEqual(hungry.filter((n) => n.shown).map((n) => n.kind), ["bed", "home", "weapon", "food"]);
   assert.deepEqual(basicsMissing(hungry), ["a weapon", "food"]);
   const hated = caringNeeds({ ...base, snapshot: { ...base.snapshot, clock: { phase: "night", minutesUntilChange: 8 } } }, 0.3);
   assert.equal(hated.find((n) => n.kind === "weapon")?.shown, true);
@@ -113,10 +113,10 @@ test("spawn basics respect threshold and tastes even when not shown", () => {
   assert.deepEqual(basicsMissing(hated), ["a weapon"]);
   const loved = caringNeeds(base, 2);
   // home and bed take no place of the cap, so food (0.7) shows as the second non-house need after the weapon.
-  assert.deepEqual(loved.filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["home", 1.5], ["bed", 1.5], ["weapon", 1.4], ["food", 0.7]]);
+  assert.deepEqual(loved.filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["bed", 1.5], ["home", 1.5], ["weapon", 1.4], ["food", 0.7]]);
   const night = caringNeeds({ ...base, snapshot: { ...base.snapshot, clock: { phase: "night", minutesUntilChange: 8 } } }, 1);
-  assert.deepEqual(night.filter((n) => n.shown).map((n) => n.kind), ["weapon", "home", "bed"]);
-  assert.deepEqual(caringHints(night).map((hint) => hint.text), [text(night, "weapon"), `${text(night, "home")}; ${text(night, "bed")}`]);
+  assert.deepEqual(night.filter((n) => n.shown).map((n) => n.kind), ["weapon", "bed", "home"]);
+  assert.deepEqual(caringHints(night).map((hint) => hint.text), [text(night, "weapon"), `${text(night, "bed")}; ${text(night, "home")}`]);
   for (const [ownHome, expected] of [[false, ["weapon"]], [true, ["weapon", "tools"]]] as const) {
     assert.deepEqual(caringNeeds({ ...base, ownHome }, 1).filter((n) => n.kind === "weapon" || n.kind === "tools").map((n) => n.kind), expected);
   }
@@ -133,8 +133,8 @@ test("starving food precedes the night weapon while daytime ties retain finder o
     assert.deepEqual(basicsMissing(needs), ["food", "a weapon"]);
     if (weight >= 1) {
       // At weight 1 and 2 the shown needs are food, weapon and the house line (home and bed), and the hints follow that order.
-      assert.deepEqual(needs.filter((n) => n.shown).map((n) => n.kind), ["food", "weapon", "home", "bed"]);
-      assert.deepEqual(caringHints(needs).map((hint) => hint.text), [needs.find((n) => n.kind === "food")!.text, needs.find((n) => n.kind === "weapon")!.text, `${needs.find((n) => n.kind === "home")!.text}; ${needs.find((n) => n.kind === "bed")!.text}`]);
+      assert.deepEqual(needs.filter((n) => n.shown).map((n) => n.kind), ["food", "weapon", "bed", "home"]);
+      assert.deepEqual(caringHints(needs).map((hint) => hint.text), [needs.find((n) => n.kind === "food")!.text, needs.find((n) => n.kind === "weapon")!.text, `${needs.find((n) => n.kind === "bed")!.text}; ${needs.find((n) => n.kind === "home")!.text}`]);
     }
     assert.ok(needs.filter((n) => n.kind === "armour_unworn").every((n) => !n.shown));
     const fed = caringNeeds({ ...base, snapshot: { ...night, food: 20 } }, weight);
@@ -153,17 +153,21 @@ test("starving food precedes the night weapon while daytime ties retain finder o
   assert.ok(!basicsMissing(hatedDay).includes("a weapon"));
 });
 
-test("home and bed share one line", () => {
+test("bed and home share one line, the bed text first", () => {
   const needs = caringNeeds(facts(equipped()), 2);
-  assert.deepEqual(needs.filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["home", 1.5], ["bed", 1.5]]);
+  assert.deepEqual(needs.filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["bed", 1.5], ["home", 1.5]]);
   assert.deepEqual(caringHints(needs).map((hint) => hint.text), [needs.filter((n) => n.shown).map((n) => n.text).join("; ")]);
+  // The bed text leads the shared line (bed-first, plan 2026-12-13-l6fix-home-texts Task 3); the home text follows it.
+  const [line] = caringHints(needs).map((hint) => hint.text);
+  assert.ok(line?.startsWith("you carry no bed"), line);
+  assert.ok(line!.indexOf("you carry no bed") < line!.indexOf("; you have no house of your own yet"), line);
   assert.deepEqual(basicsMissing(needs), []);
   const base = facts();
   const night = { ...base.snapshot, clock: { phase: "night" as const, minutesUntilChange: 8 } };
   const cases = [
-    [{ ...base, snapshot: { ...equipped(), food: 12, foods: [] } }, 1, ["home", "bed", "food"], [["home", "bed"], ["food"]]],
-    // At weight 1 the house line (home and bed) is shown too; it takes no place of the cap.
-    [{ ...base, snapshot: { ...night, food: 5, foods: [] } }, 1, ["food", "weapon", "home", "bed"], [["food"], ["weapon"], ["home", "bed"]]],
+    [{ ...base, snapshot: { ...equipped(), food: 12, foods: [] } }, 1, ["bed", "home", "food"], [["bed", "home"], ["food"]]],
+    // At weight 1 the house line (bed and home) is shown too; it takes no place of the cap.
+    [{ ...base, snapshot: { ...night, food: 5, foods: [] } }, 1, ["food", "weapon", "bed", "home"], [["food"], ["weapon"], ["bed", "home"]]],
     [{ ...base, ownHome: true, snapshot: equipped() }, 1, ["bed"], [["bed"]]],
     [{ ...base, snapshot: { ...night, food: 5, foods: [] } }, 0.3, ["food", "weapon"], [["food"], ["weapon"]]],
   ] as const;
@@ -177,7 +181,7 @@ test("home and bed share one line", () => {
 test("starvation outranks loved home and shows even at zero weight", () => {
   const snapshot = { ...equipped(), food: 5, foods: [{ name: "meal", count: 1, points: 8, saturation: 1 }] };
   const loved = caringNeeds(facts(snapshot), 2);
-  assert.deepEqual(loved.filter((n) => n.shown).map((n) => n.kind), ["food", "home", "bed"]);
+  assert.deepEqual(loved.filter((n) => n.shown).map((n) => n.kind), ["food", "bed", "home"]);
   const zero = caringNeeds(facts(snapshot), 0);
   assert.deepEqual(zero.filter((n) => n.shown).map((n) => n.kind), ["food"]);
   assert.deepEqual(basicsMissing(zero), ["food"]);
@@ -188,9 +192,9 @@ test("two highest needs become pressing caring hints", () => {
   const snapshot = { ...snapshotWith([{ name: "worn", count: 1, durability: { remaining: 1, maximum: 100 } }]), food: 12, clock: { phase: "night" as const, minutesUntilChange: 8 }, armour: { worn: [{ slot: "head", item: null }], carried: [{ item: "hat", count: 1, slot: "head" }] } };
   const needs = caringNeeds(facts(snapshot), 1);
   // home and bed are house kinds: shown, and they take no place of the cap, so armour_unworn is the second need.
-  assert.deepEqual(needs.filter((n) => n.shown).map((n) => n.kind), ["weapon", "armour_unworn", "home", "bed"]);
+  assert.deepEqual(needs.filter((n) => n.shown).map((n) => n.kind), ["weapon", "armour_unworn", "bed", "home"]);
   assert.deepEqual(needs.filter((n) => n.kind === "home" || n.kind === "bed").map((n) => n.shown), [true, true]);
-  assert.deepEqual(caringHints(needs).map((hint) => hint.text), [needs.find((n) => n.kind === "weapon")!.text, needs.find((n) => n.kind === "armour_unworn")!.text, `${needs.find((n) => n.kind === "home")!.text}; ${needs.find((n) => n.kind === "bed")!.text}`]);
+  assert.deepEqual(caringHints(needs).map((hint) => hint.text), [needs.find((n) => n.kind === "weapon")!.text, needs.find((n) => n.kind === "armour_unworn")!.text, `${needs.find((n) => n.kind === "bed")!.text}; ${needs.find((n) => n.kind === "home")!.text}`]);
 });
 
 test("a house kind shows at exactly 0.4 and stays hidden at 0.399", () => {
@@ -211,7 +215,7 @@ test("threshold includes equality and excludes values just below it", () => {
 
 test("a lover sees a deferred upgrade after home", () => {
   const snapshot = { ...equipped(), gearCraftable: [{ slot: "torso" as const, item: "iron_chestplate", table: false }] };
-  assert.deepEqual(caringNeeds(facts(snapshot), 2).filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["home", 1.5], ["bed", 1.5], ["gear_craftable", 0.6]]);
+  assert.deepEqual(caringNeeds(facts(snapshot), 2).filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["bed", 1.5], ["home", 1.5], ["gear_craftable", 0.6]]);
 });
 
 test("a ready upgrade before a home reaches a neutral persona's hints", () => {

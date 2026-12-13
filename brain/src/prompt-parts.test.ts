@@ -189,9 +189,9 @@ test("reachable caring combinations fit the goal room with and without a stance"
   const cases = [
     ["bed upgrade", { ...equipped, toolUpgrade }, true, 1, ["bed", "tool_upgrade"]],
     ["armour upgrade", { ...equipped, ...armour, toolUpgrade, inventory: [...equipped.inventory, { name: "bed", count: 1, families: ["bed"] }] }, true, 1, ["armour_unworn", "tool_upgrade"]],
-    ["home armour", { ...equipped, ...armour }, false, 1, ["armour_unworn", "home", "bed"]],
-    ["home gear", { ...equipped, gearCraftable: [{ slot: "head" as const, item: "iron_helmet", table: true }] }, false, 2, ["home", "bed", "gear_craftable"]],
-    ["starving home", { ...equipped, food: 5, foods: [] }, false, 1, ["food", "home", "bed"]],
+    ["home armour", { ...equipped, ...armour }, false, 1, ["armour_unworn", "bed", "home"]],
+    ["home gear", { ...equipped, gearCraftable: [{ slot: "head" as const, item: "iron_helmet", table: true }] }, false, 2, ["bed", "home", "gear_craftable"]],
+    ["starving home", { ...equipped, food: 5, foods: [] }, false, 1, ["food", "bed", "home"]],
     // The bed is a house kind: it shows beside the two places (food, armour) without taking one.
     ["starving armour", { ...equipped, ...armour, food: 5, foods: [] }, true, 1, ["food", "armour_unworn", "bed"]],
   ] as const;
