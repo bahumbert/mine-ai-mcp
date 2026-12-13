@@ -6,6 +6,7 @@ import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts
 import { fuelsOf } from "#src/world/smelting.ts";
 import { createFakeClock } from "#src/test-support/fake-bot/fake-clock.ts";
 import { runStep } from "../skills.ts";
+import { getItems } from "./get-items.ts";
 import type { CavePolicy } from "../cave-caution.ts";
 import { newKnowledge, RARE_DROP_BREAKS } from "../gathering/how-to-get.ts";
 import { huntAll } from "../gathering/hunt-drops.ts";
@@ -424,6 +425,48 @@ test("a fetch that stays dry or cannot walk back still wears gained gear", async
     assert.match(result.status === "done" ? result.detail : "", ending === "dry" ? /stayed on dry land.*; wore iron_chestplate/u : /could not walk back.*; wore iron_chestplate/u);
     assert.deepEqual(runtime.submitted.filter((call) => call.tool === "equip").map((call) => call.input), [{ items: [{ item_name: "iron_chestplate", source_slot: 12 }] }]);
   }
+});
+
+// Plan 2026-12-13-l6fix-armour T4: a chestplate crafted in a fetch that then failed is worn. The fetch asks for a chestplate and
+// one more iron ingot than the chestplate leaves: the ready craft makes the chestplate (its effect wears it in the torso slot),
+// then the round smelts raw iron, and that smelt fails with a TEMPORARY error armed by the craft's effect.
+function chestplateThenSmeltFails(): FakeRuntime {
+  const runtime = chestplateRuntime();
+  runtime.smelting = { iron_ingot: ["raw_iron"] };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [
+    { name: "iron_helmet", count: 1 }, { name: "iron_ingot", count: 8 }, { name: "raw_iron", count: 1 }, { name: "coal", count: 1 },
+    { name: "furnace", count: 1 }, { name: "crafting_table", count: 1 }, { name: "stone_pickaxe", count: 1 },
+  ] };
+  const crafted = runtime.succeedEffects.craft_item!;
+  runtime.succeedEffects.craft_item = (input) => {
+    crafted(input);
+    // A failure after the craft that the gather does not replan: a plain smelt error. (The plan's TOOL_TIER_LOST is replanned as a
+    // setback, the fetch goes on and ends done, so it cannot stand for the stop here: tested, the fetch ends done.)
+    runtime.failNext.smelt_item = { error: "[TEMPORARY] interrupted" };
+  };
+  return runtime;
+}
+const CHESTPLATE_AND_INGOT = [{ item: "iron_chestplate", count: 1 }, { item: "iron_ingot", count: 1 }];
+
+test("a fetch that crafts a chestplate and then fails wears it and stays failed", async () => {
+  const runtime = chestplateThenSmeltFails();
+  const result = await runStep({ skill: "get_items", items: CHESTPLATE_AND_INGOT }, contextFor(runtime));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(result.status === "failed" ? result.detail : "", /; wore iron_chestplate$/u);
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "equip").map((call) => call.input), [{ items: [{ item_name: "iron_chestplate", source_slot: 12 }] }]);
+  // The next action after the failed fetch: the bot eats the bread it carries and the step finishes.
+  runtime.snapshot = { ...runtime.snapshot, inventory: [...runtime.snapshot.inventory, { name: "bread", count: 1 }] };
+  assert.equal((await runStep({ skill: "eat", food: "bread" }, contextFor(runtime))).status, "done");
+});
+
+// Guard, green before and after the change: the old failed branch never wore, and a fetch with a purpose leaves wearing to its caller.
+test("a failed internal fetch with a purpose that crafted a chestplate wears nothing", async () => {
+  const runtime = chestplateThenSmeltFails();
+  const result = await getItems(contextFor(runtime), CHESTPLATE_AND_INGOT, "crafting something else");
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.doesNotMatch(result.status === "failed" ? result.detail : "", /wore/u);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "craft_item").length, 1, "the chestplate was crafted before the smelt failed");
+  assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
 });
 
 test("a house's internal fetch for a replacement tool does not wear it", async () => {

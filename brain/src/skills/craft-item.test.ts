@@ -117,6 +117,27 @@ test("a cancelled equip keeps the craft result and allows the next step", async 
   assert.equal(equips, 1);
 });
 
+// Plan 2026-12-13-l6fix-armour T4: a failed craft that gained nothing keeps its detail byte for byte, and the retry branches still read it.
+// Guard, green before and after the change (the old code never wore after a failure either way).
+test("a failed craft that gained nothing keeps its detail, and the get_items hint is added as before", async () => {
+  const runtime = shieldRuntime();
+  const error = "[CRAFT_MATERIALS_MISSING] No iron_ingot is carried.";
+  runtime.failNext.craft_item = { error };
+  const result = await runStep({ skill: "craft_item", item: "shield", count: 1 }, contextFor(runtime));
+  assert.deepEqual(result, { status: "failed", detail: `${error} craft only uses what you carry: \`get_items shield 1\` gathers the missing materials and crafts it.` });
+  assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
+});
+
+// Guard, green before and after the change: a full inventory's own detail stays, and nothing is worn.
+test("a failed craft for a full inventory with no room to make returns its own detail, and sends no equip", async () => {
+  const runtime = shieldRuntime();
+  const error = "[INVENTORY_FULL] Your inventory has no free inventory slot for 1 shield.";
+  runtime.failNext.craft_item = { error };
+  const result = await runStep({ skill: "craft_item", item: "shield", count: 1 }, contextFor(runtime));
+  assert.deepEqual(result, { status: "failed", detail: error });
+  assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
+});
+
 test("crafting that needs a table makes one from what it carries: a chest holding a crafting table in range is not taken from (only the get_items step takes)", async () => {
   const runtime = new FakeRuntime();
   runtime.recipes = { ...shieldRuntime().recipes, crafting_table: { makes: 1, needs: [{ item: "oak_planks", count: 4 }] } };

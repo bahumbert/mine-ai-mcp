@@ -6,6 +6,7 @@ import { stepKey, stepSchema, type Step } from "../actions.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
+import { wearGained } from "./single-action.ts";
 
 test("equip best sends best to the runtime", async () => {
   const runtime = new FakeRuntime();
@@ -195,4 +196,37 @@ test("go_to with y refused for water keeps its text", async () => {
   runtime.failNext.navigate = { error };
   const result = await runStep({ skill: "go_to", x: 40, y: 64, z: 12 }, contextFor(runtime));
   assert.deepEqual(result, { status: "failed", detail: error });
+});
+
+// A piece a step gained is worn after the step, failed or not (plan 2026-12-13-l6fix-armour T4); a stop sends no read and no equip.
+const chestplateGained = { slot: "torso" as const, item: "iron_chestplate", sourceSlot: 12 };
+const failedStep = { status: "failed" as const, detail: "[TOOL_TIER_LOST] stone_axe was lost; no axe remains." };
+
+// The red test: a piece gained by a failed step is worn and the failed status kept. Its tail: on the snapshot the equip leaves, a second wear sends no second equip.
+test("wearGained wears a piece gained by a failed step, keeps the failed status, and sends no second equip on the worn snapshot", async () => {
+  const runtime = new FakeRuntime();
+  const before = await runtime.status();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "iron_chestplate", count: 1 }], gearBetter: [chestplateGained] };
+  // The worn answer of `equip` (**unverified**: our unit test on the fake, src/actions/equip/equip.test.ts:158; no equip contract
+  // check under tests/minecraft/contract yet): the piece leaves the carried slots and no gearBetter entry names it.
+  runtime.succeedEffects.equip = () => { runtime.snapshot = { ...runtime.snapshot, inventory: [], gearBetter: [] }; };
+  const context = contextFor(runtime);
+  assert.deepEqual(await wearGained(context, before, failedStep), { status: "failed", detail: `${failedStep.detail}; wore iron_chestplate` });
+  assert.deepEqual(runtime.submitted.filter((call) => call.tool === "equip").map((call) => call.input), [{ items: [{ item_name: "iron_chestplate", source_slot: 12 }] }]);
+  // Guard, green before and after the change for this tail: a second wear on the worn snapshot sends no second equip.
+  const worn = await runtime.status();
+  assert.deepEqual(await wearGained(context, worn, failedStep), failedStep);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 1);
+});
+
+// Guard, green before and after the change: a stopped step is returned at once, with no read and no equip.
+test("wearGained after a stopped step sends no status read and no equip", async () => {
+  const runtime = new FakeRuntime();
+  const before = await runtime.status();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "iron_chestplate", count: 1 }], gearBetter: [chestplateGained] };
+  let reads = 0;
+  runtime.status = async () => { reads++; return runtime.snapshot; };
+  assert.deepEqual(await wearGained(contextFor(runtime), before, { status: "stopped" }), { status: "stopped" });
+  assert.equal(reads, 0);
+  assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
 });

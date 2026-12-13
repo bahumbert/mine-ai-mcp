@@ -45,11 +45,16 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   const took = taking.clauses.map((clause) => `${clause}; `).join("");
   // What was taken leads the detail and the chest left behind ends it, whatever else the step says between.
   const told = (result: SkillResult, away = ""): SkillResult => result.status === "stopped" ? result : { ...result, detail: `${took}${result.detail}${away}${note}` };
-  const finish = async (result: SkillResult) => told(purpose === undefined ? await wearGained(context, before, result) : result);
+  // A fetch for a purpose leaves wearing to its caller; a fetch for its own items wears what it gained, done or failed (plan 2026-12-13-l6fix-armour T4).
+  const wear = (result: SkillResult) => purpose === undefined ? wearGained(context, before, result) : Promise.resolve(result);
+  const finish = async (result: SkillResult) => told(await wear(result));
   // What it is all for, so a line in chat says why (live 2026-10-02: "Gather 21 dirt for getting 1 stone_shovel, 21 dirt").
   const hostileInterruptions = context.hostileInterruptions ?? new HostileInterruptions(monotonicNow);
   const gathered = await gatherMaterials({ ...context, hostileInterruptions, makeRoom: (inputs) => makeRoom(context, inputs) }, targets, purpose ?? `getting ${describeMaterials(items)}`, start, keep);
-  if (gathered.status === "failed") return told(gathered, stops.length === 0 ? "" : await howFarFrom(context, start));
+  if (gathered.status === "failed") {
+    const worn = await wear(gathered);
+    return told(worn, stops.length === 0 ? "" : await howFarFrom(context, start));
+  }
   if (gathered.status !== "done") return gathered;
   const here = (await context.runtime.status()).position;
   const detail = `got ${describeMaterials(items)}, now carrying ${describeMaterials(targets)} (${gathered.detail})`;

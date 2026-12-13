@@ -15,9 +15,12 @@ import type { BotSnapshot, ForegroundTool } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { GO_TO_RANGE } from "./positions.ts";
 
-/** Wear only newly gained gear, leaving unrelated carried gear to the model. */
+/**
+ * Wear only newly gained gear, leaving unrelated carried gear to the model. A failed step wears what it gained too: a piece
+ * crafted before the step failed is carried and is worn (plan 2026-12-13-l6fix-armour T4); only a stopped step wears nothing.
+ */
 export async function wearGained(context: SkillContext, before: BotSnapshot, result: SkillResult): Promise<SkillResult> {
-  if (result.status !== "done" || context.signal.aborted) return result;
+  if (result.status === "stopped" || context.signal.aborted) return result;
   let after: BotSnapshot;
   try {
     after = await context.runtime.status();
@@ -98,21 +101,23 @@ export async function goTo(context: SkillContext, step: Extract<Step, { skill: "
  * be read sends the trip as it was: the runtime decides, and no trip is recorded.
  */
 export async function recoverItems(context: SkillContext, why: string): Promise<SkillResult> {
+  // The status before the pickup tells which gear the pickup gained (a piece picked up is worn, even when the pickup is incomplete).
+  const before = await context.runtime.status().catch(() => null);
   if (context.pileTrips !== undefined) {
-    const here = await context.runtime.status().catch(() => null);
     if (context.signal.aborted) return { status: "stopped" };
-    if (here !== null) {
-      const refusal = context.pileTrips.pileTripRefusal(here);
+    if (before !== null) {
+      const refusal = context.pileTrips.pileTripRefusal(before);
       if (refusal !== null) return { status: "failed", detail: refusal };
-      context.pileTrips.beginPileTrip(here);
+      context.pileTrips.beginPileTrip(before);
     }
   }
   const outcome = await context.body.act("pick_up_items", { recover_death_items: true }, why, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
   const result = pickUpItemsResultSchema.safeParse(outcome.result);
-  if (outcome.status === "succeeded") return { status: "done", detail: result.success ? recoveryLine(result.data.pickup, "recovered") : "recovery completed; pickup counts were not reported" };
-  const error = outcome.error ?? `pick_up_items ${outcome.status}`;
-  return { status: "failed", detail: result.success ? `${error}; ${recoveryLine(result.data.pickup, "gained")}` : error };
+  const picked: SkillResult = outcome.status === "succeeded"
+    ? { status: "done", detail: result.success ? recoveryLine(result.data.pickup, "recovered") : "recovery completed; pickup counts were not reported" }
+    : { status: "failed", detail: `${outcome.error ?? `pick_up_items ${outcome.status}`}${result.success ? `; ${recoveryLine(result.data.pickup, "gained")}` : ""}` };
+  return before === null ? picked : wearGained(context, before, picked);
 }
 
 /** `gained` or `recovered` the confirmed items (`nothing` or `none` when none), then the observed and collected counts. */

@@ -168,8 +168,58 @@ test("recover_items with a sword carried now is tried again, and with no trip me
   trips.endPileTrip({ status: "failed", detail: UNREACHABLE }, false);
   runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "iron_sword", count: 1 }] };
   assert.equal((await runStep(RECOVER, contextFor(runtime, { pileTrips: trips }))).status, "done");
+  // An unreadable status leaves no before snapshot, so a piece the pickup gained is not worn (nothing says it was gained).
   const blind = respawned();
   blind.status = async () => { throw new Error("status unavailable"); };
+  blind.succeedNext.pick_up_items = { result: chestplateReceipt(false), effect: gainChestplate(blind) };
   assert.equal((await runStep(RECOVER, contextFor(blind, { pileTrips: trips }))).status, "done");
+  assert.equal(blind.submitted.filter((call) => call.tool === "equip").length, 0);
   assert.equal((await runStep(RECOVER, contextFor(respawned()))).status, "done");
+});
+
+// Plan 2026-12-13-l6fix-armour T4: a piece the pickup gained is worn, after a clean pickup and after a PICKUP_INCOMPLETE one.
+const INCOMPLETE = "[PICKUP_INCOMPLETE] Some observed items were not confirmed in inventory.";
+/** A pickup receipt that gained one chestplate (pick-up-items.ts evidence); `partial` leaves it unconfirmed. */
+function chestplateReceipt(partial: boolean) {
+  return pickUpItemsResultSchema.parse({
+    ...(partial ? { status: "partial", error: INCOMPLETE } : { status: "succeeded" }),
+    pickup: { item: null, center: { x: 10, y: 64, z: 20 }, radius: 16, observed: 1, collected: partial ? 0 : 1, gainedByItem: { iron_chestplate: 1 }, emptySlots: 35,
+      sightings: [{ id: 1, item: "iron_chestplate", observedCount: 1, position: { x: 10, y: 64, z: 20 }, outcome: partial ? "unreachable" : "collected", takenBy: null }],
+      recovery: { dimension: "overworld", position: { x: 10, y: 64, z: 20 }, observedAt: "2026-12-05T00:00:00.000Z", cause: null, wallAgeMs: 1_000 } },
+  });
+}
+/** The pickup's effect: the chestplate is carried, and the status names it as better than the empty torso. */
+function gainChestplate(runtime: FakeRuntime): () => void {
+  return () => {
+    runtime.addItem("iron_chestplate", 1);
+    runtime.snapshot = { ...runtime.snapshot, gearBetter: [{ slot: "torso", item: "iron_chestplate", sourceSlot: 12 }] };
+  };
+}
+
+test("recover_items wears a picked-up piece of gear after a clean pickup and after a PICKUP_INCOMPLETE one", async () => {
+  for (const partial of [false, true]) {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+    const receipt = chestplateReceipt(partial);
+    if (partial) runtime.failNext.pick_up_items = { status: "partial", error: INCOMPLETE, result: receipt, effect: gainChestplate(runtime) };
+    else runtime.succeedNext.pick_up_items = { result: receipt, effect: gainChestplate(runtime) };
+    const result = await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime));
+    assert.deepEqual(result, partial
+      ? { status: "failed", detail: `${INCOMPLETE}; gained iron_chestplate +1; observed 1, collected 0; wore iron_chestplate` }
+      : { status: "done", detail: "recovered iron_chestplate +1; observed 1, collected 1; wore iron_chestplate" }, String(partial));
+    assert.deepEqual(runtime.submitted.filter((call) => call.tool === "equip").map((call) => call.input), [{ items: [{ item_name: "iron_chestplate", source_slot: 12 }] }], String(partial));
+  }
+});
+
+// Guard, green before and after the change for the abort; the next step after it is the next-action check.
+test("recover_items aborted after its pickup wears nothing, and the next step still finishes", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+  const controller = new AbortController();
+  const gain = gainChestplate(runtime);
+  runtime.succeedNext.pick_up_items = { result: chestplateReceipt(false), effect: () => { gain(); controller.abort(); } };
+  assert.deepEqual(await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime, { signal: controller.signal })), { status: "stopped" });
+  assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
+  // The next action: the piece stays carried and unworn (the armour offer of T1-T3 owns wearing it); the next recover finishes.
+  assert.equal((await runStep(stepSchema.parse({ skill: "recover_items" }), contextFor(runtime))).status, "done");
 });
