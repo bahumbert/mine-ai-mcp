@@ -84,7 +84,7 @@ function woolOf(subject: ContractSubject, entity: Entity): number | null {
 }
 
 /** Retire a pending look on timeout or disconnect so Mineflayer cannot send the interaction later. */
-async function activateSafely(subject: ContractSubject, target: Entity): Promise<void> {
+export async function activateSafely(subject: ContractSubject, target: Entity): Promise<void> {
   const { bot } = subject;
   const lookAt = bot.lookAt;
   let cancelLook: (() => void) | undefined;

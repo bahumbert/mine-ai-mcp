@@ -98,6 +98,9 @@ import { BLOCK_OFFSET_ASSAY_CHECKS } from "./checks/block-offset-entity.ts";
 import { animalPenHolds } from "./checks/animal-pen-holds.ts";
 import { gateOpenShut } from "./checks/gate-open-shut.ts";
 import { animalShearMilk, animalSheepRegrowth } from "./checks/animal-shear-milk.ts";
+import { animalFeedLove } from "./checks/animal-feed-love.ts";
+import { animalBreedYoung } from "./checks/animal-breed-young.ts";
+import { animalRestRefuses } from "./checks/animal-rest-refuses.ts";
 import { animalYoungLoot } from "./checks/animal-young-loot.ts";
 
 type Cell = readonly [number, number, number];
@@ -166,6 +169,9 @@ export interface ContractCheck {
 export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   animalPenHolds,
   gateOpenShut,
+  animalFeedLove,
+  animalBreedYoung,
+  animalRestRefuses,
   animalYoungLoot,
   animalShearMilk,
   animalSheepRegrowth,
