@@ -85,6 +85,8 @@ export function homeLightUrgency(interiorUncovered: number, areaUncovered: numbe
   return areaUncovered > 0 ? HOME_LIGHT_URGENCY.area : 0;
 }
 const URGENCY = { toolWear: 0.6, weaponNight: 1, rangedNight: 0.9, weapon: 0.7, lowArrows: 0.5, tools: 0.5, starving: 1, hungryLowFood: 0.7, lowFood: 0.35, armourUnworn: 0.8, gearCraftable: 0.6, gearCraftableNight: 0.8, toolUpgrade: 0.55, home: 0.75, chest: 0.7 /* estimate: a home without storage, under the bed */, homeLightInside: HOME_LIGHT_URGENCY.inside, homeLightArea: HOME_LIGHT_URGENCY.area, upgradeBeforeHome: 0.3, toolUpgradeBeforeHome: CARING_SHOW_AT } as const;
+/** The armour slots of the status contract (`ARMOUR_SLOT_NAMES`, `src/actions/view-status/armour-next.ts`; the `armourNext` enum of `status-schema.ts`). */
+const ARMOUR_SLOTS: readonly string[] = ["head", "torso", "legs", "feet"];
 
 /** The weapon's night terms: night, 3 minutes or less to night, or a hostile in sight (estimates). */
 function nightDanger(snapshot: BotSnapshot): boolean {
@@ -175,14 +177,16 @@ export function smeltedPiece(snapshot: BotSnapshot): { readonly item: string; re
   return { item: piece.item, table: piece.table, smelt: piece.smelt };
 }
 
-/** Ready-to-craft gear that beats what the bot wears or holds, and the first armour piece once smelted; the hand entry is the weapon need's while that need is found. */
+/** Ready-to-craft gear that beats what the bot wears or holds, and the first armour piece once smelted; the hand entry is the weapon need's while that need is found. Before a home an armour piece shows (spec armour-and-flight D2); other gear stays at 0.3. */
 const gearCraftable: CaringFinder = (facts) => {
   const weaponNeeded = weapon(facts).length > 0;
   const items = (facts.snapshot.gearCraftable ?? []).filter((entry) => !(weaponNeeded && entry.slot === "hand"));
   const piece = smeltedPiece(facts.snapshot);
   if (!items.length && piece === null) return [];
   const list = items.map((entry) => (entry.table ? `${entry.item} (needs a crafting table)` : entry.item)).join(", ");
-  const urgency = !facts.ownHome ? URGENCY.upgradeBeforeHome : nightDanger(facts.snapshot) ? URGENCY.gearCraftableNight : URGENCY.gearCraftable;
+  const armourPiece = piece !== null || items.some((entry) => ARMOUR_SLOTS.includes(entry.slot));
+  const beforeHome = armourPiece ? CARING_SHOW_AT : URGENCY.upgradeBeforeHome;
+  const urgency = !facts.ownHome ? beforeHome : nightDanger(facts.snapshot) ? URGENCY.gearCraftableNight : URGENCY.gearCraftable;
   if (piece === null) return [{ kind: "gear_craftable", urgency, basic: false, text: `you can craft better gear from what you carry: ${list}; get_items makes them` }];
   const smelted = `your ${piece.smelt.map(({ item, count }) => `${count} ${item}`).join(" and ")} are smelted: ${piece.item}${piece.table ? " (needs a crafting table)" : ""}`;
   const text = items.length === 0

@@ -1,7 +1,8 @@
 // Tests raw caring needs before persona weighting.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts, type ChestFacts, type HomeLightFacts } from "./caring-finders.ts";
+import { CARING_SHOW_AT, FIRST_TOOL_FAMILIES, WEAPON_FAMILIES, findCaringNeeds, rangedNeedFires, type CaringFacts, type ChestFacts, type HomeLightFacts } from "./caring-finders.ts";
+import { caringNeeds } from "./caring.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import { vanillaItemFamilies } from "./testing.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
@@ -342,7 +343,37 @@ test("gearCraftable fires gear_craftable 0.6 by day, 0.8 at night", () => {
   assert.equal(need(withClock({ phase: "night", minutesUntilChange: 8 }), "gear_craftable")[0]?.urgency, 0.8);
   assert.equal(need(withClock({ phase: "day", minutesUntilChange: 8 }, [{ name: "mob", count: 1, distance: 4, hostile: true }]), "gear_craftable")[0]?.urgency, 0.8);
   assert.deepEqual(need(withClock({ phase: "day", minutesUntilChange: 8 }), "gear_craftable")[0], { kind: "gear_craftable", urgency: 0.6, basic: false, text: "you can craft better gear from what you carry: iron_chestplate; get_items makes them" });
-  for (const phase of ["day", "night"] as const) assert.equal(need({ ...withClock({ phase, minutesUntilChange: 8 }), ownHome: false }, "gear_craftable")[0]?.urgency, 0.3);
+  // Spec D2: an armour piece before a home shows at the show threshold (the torso entry is armour).
+  for (const phase of ["day", "night"] as const) assert.equal(need({ ...withClock({ phase, minutesUntilChange: 8 }), ownHome: false }, "gear_craftable")[0]?.urgency, CARING_SHOW_AT);
+});
+
+test("before a home each contract slot: an armour slot shows at CARING_SHOW_AT, hand and off-hand stay 0.3, a mixed need is armour; a smelted piece shows too", () => {
+  // The weapon need is not found (stone sword), so a hand entry stays in the hint.
+  const armed = { ...snapshotWith([]), combat: { melee: "stone_sword", bow: null, arrows: 0, shield: null } };
+  type Slot = NonNullable<BotSnapshot["gearCraftable"]>[number]["slot"];
+  const cases: [Slot[], number][] = [
+    [["head"], CARING_SHOW_AT],
+    [["torso"], CARING_SHOW_AT],
+    [["legs"], CARING_SHOW_AT],
+    [["feet"], CARING_SHOW_AT],
+    [["hand"], 0.3],
+    [["off-hand"], 0.3],
+    [["off-hand", "feet"], CARING_SHOW_AT],
+  ];
+  for (const [slots, expected] of cases) {
+    const gearCraftable = slots.map((slot) => ({ slot, item: "iron_piece", table: false }));
+    assert.equal(need(facts({ ...armed, gearCraftable }), "gear_craftable")[0]?.urgency, expected, slots.join(" + "));
+  }
+  assert.equal(need({ ...homedWith(pieceOf()), ownHome: false }, "gear_craftable")[0]?.urgency, CARING_SHOW_AT);
+});
+
+test("the cap still holds: the armour hint before a home is not shown beside two needs at 0.7", () => {
+  const gearCraftable = [{ slot: "feet" as const, item: "iron_boots", table: false }];
+  const needs = caringNeeds(facts({ ...snapshotWith([]), food: 12, gearCraftable }), 1);
+  assert.equal(needs.find((entry) => entry.kind === "gear_craftable")?.weighted, CARING_SHOW_AT);
+  assert.equal(needs.find((entry) => entry.kind === "gear_craftable")?.shown, false);
+  // The house kinds (bed, home) take no place of the cap; the two other needs at 0.7 take it.
+  assert.deepEqual(needs.filter((entry) => entry.shown).map((entry) => entry.kind).sort(), ["bed", "food", "home", "weapon"]);
 });
 
 test("the hand entry is left out of gear_craftable while the weapon need is found", () => {
@@ -371,11 +402,11 @@ const pieceOf = (over: Partial<ArmourNext[number]> = {}): ArmourNext => [{ slot:
 const homedWith = (armourNext: ArmourNext | undefined, gearCraftable?: BotSnapshot["gearCraftable"], clock?: BotSnapshot["clock"]): CaringFacts => ({ ...facts({ ...snapshotWith([]), armourNext, gearCraftable, clock }), ownHome: true });
 const gearText = (f: CaringFacts) => need(f, "gear_craftable")[0]?.text;
 
-test("a smelted piece alone is the benched text, its urgency 0.6 by day, 0.8 at night, 0.3 before a home", () => {
+test("a smelted piece alone is the benched text, its urgency 0.6 by day, 0.8 at night, CARING_SHOW_AT before a home", () => {
   assert.equal(gearText(homedWith(pieceOf())), "you can craft better gear once your 4 raw_iron are smelted: iron_boots; get_items smelts and makes it");
   assert.equal(need(homedWith(pieceOf()), "gear_craftable")[0]?.urgency, 0.6);
   assert.equal(need(homedWith(pieceOf(), undefined, { phase: "night", minutesUntilChange: 8 }), "gear_craftable")[0]?.urgency, 0.8);
-  assert.equal(need({ ...homedWith(pieceOf()), ownHome: false }, "gear_craftable")[0]?.urgency, 0.3);
+  assert.equal(need({ ...homedWith(pieceOf()), ownHome: false }, "gear_craftable")[0]?.urgency, CARING_SHOW_AT);
 });
 
 test("craftable gear and the smelted piece share one line; the table words sit on the piece", () => {

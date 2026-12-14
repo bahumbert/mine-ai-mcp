@@ -57,17 +57,16 @@ export function decimal(value: number): string {
 }
 
 /**
- * The first armour piece a bot with no armour could make: what the bag still lacks for it after the carried raw items it
- * smelts (`smelt`, absent from an older runtime), and the table when one is needed.
+ * The first armour piece a bot with no armour could make now, or once the carried raw items are smelted (`smelt`, absent
+ * from an older runtime), and the table when one is needed. A piece still short of anything names no segment (spec
+ * armour-and-flight D1: the line shows only what the bot can make).
  */
 function firstArmourText(next: NonNullable<BotSnapshot["armourNext"]>): string | null {
   const piece = next[0];
-  if (piece === undefined) return null;
+  if (piece === undefined || piece.missing.length > 0) return null;
   const table = piece.table ? " (needs a crafting table)" : "";
   const smelt = (piece.smelt ?? []).map(({ item, count }) => `${count} ${item}`).join(" and ");
-  if (piece.missing.length === 0) return `first armour piece: ${piece.item}, ${smelt === "" ? "ready from what you carry" : `ready once your ${smelt} are smelted`}${table}`;
-  const lacks = piece.missing.map(({ item, count }) => `${count} more ${item}`).join(" and ");
-  return `first armour piece: ${piece.item}, ${lacks}${smelt === "" ? "" : ` after smelting your ${smelt}`}${table}`;
+  return `first armour piece: ${piece.item}, ${smelt === "" ? "ready from what you carry" : `ready once your ${smelt} are smelted`}${table}`;
 }
 
 /** Worn slots and carried pieces are separate facts; best carried gear does not say what is worn. */

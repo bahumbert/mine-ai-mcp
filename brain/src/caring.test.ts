@@ -214,8 +214,11 @@ test("threshold includes equality and excludes values just below it", () => {
 });
 
 test("a lover sees a deferred upgrade after home", () => {
-  const snapshot = { ...equipped(), gearCraftable: [{ slot: "torso" as const, item: "iron_chestplate", table: false }] };
+  // A hand entry (not armour: spec D2 keeps it at 0.3): equipped() carries a sword, so the weapon need is not found and the entry stays.
+  const snapshot = { ...equipped(), gearCraftable: [{ slot: "hand" as const, item: "iron_sword", table: false }] };
   assert.deepEqual(caringNeeds(facts(snapshot), 2).filter((n) => n.shown).map((n) => [n.kind, n.weighted]), [["bed", 1.5], ["home", 1.5], ["gear_craftable", 0.6]]);
+  // At weight 1 the same 0.3 hint is below the threshold: the lover effect is what lifts it.
+  assert.equal(caringNeeds(facts(snapshot), 1).find((n) => n.kind === "gear_craftable")?.shown, false);
 });
 
 test("a ready upgrade before a home reaches a neutral persona's hints", () => {
@@ -272,10 +275,10 @@ test("a gained stack named in gearCraftable answers gear_craftable, an unrelated
   assert.equal(caringAnswer({ ...before, gearCraftable: undefined }, { inventory: [...before.inventory, { name: "iron_chestplate", count: 1 }] }, false, false, new Set(["iron_chestplate"])), false, "no gearCraftable entry");
 });
 
-test("a smelted piece is shown for a homed bot, hidden before a home at weight 1, and its gain answers the need", () => {
+test("a smelted piece is shown for a homed bot and before a home at weight 1 (spec D2), and its gain answers the need", () => {
   const snapshot = { ...equipped(), armourNext: [{ slot: "feet" as const, item: "iron_boots", table: false, missing: [], smelt: [{ item: "raw_iron", count: 4 }] }] };
   assert.ok(caringNeeds({ ...facts(snapshot), ownHome: true }, 1).some((n) => n.kind === "gear_craftable" && n.shown));
-  assert.ok(!caringNeeds({ ...facts(snapshot), ownHome: false }, 1).some((n) => n.kind === "gear_craftable" && n.shown));
+  assert.ok(caringNeeds({ ...facts(snapshot), ownHome: false }, 1).some((n) => n.kind === "gear_craftable" && n.shown));
   assert.equal(caringAnswer(snapshot, { inventory: [...snapshot.inventory, { name: "iron_boots", count: 1 }] }, false, true, new Set(["iron_boots"])), true, "the piece gained");
   assert.equal(caringAnswer(snapshot, { inventory: [...snapshot.inventory, { name: "stone_axe", count: 1, families: ["axe"] }] }, false, true, new Set(["stone_axe"])), false, "unrelated gain");
 });
