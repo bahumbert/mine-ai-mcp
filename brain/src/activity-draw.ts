@@ -1,5 +1,5 @@
 import type { SkillName } from "./actions.ts";
-import { ACTIVITIES, SKILL_ACTIVITIES, type Activity } from "./activities.ts";
+import { ACTIVITIES, awaitingSkill, SKILL_ACTIVITIES, type Activity } from "./activities.ts";
 import { FEELINGS, type Persona, type Preferences } from "./persona.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 import { RECENT_MINUTES } from "./time-spent.ts";
@@ -20,8 +20,8 @@ export type FeelingMultipliers = Persona["settings"]["feelingMultipliers"];
  */
 const NOT_DRAWN: ReadonlySet<Activity> = new Set(["travelling", "sheltering", "following", "pvp"]);
 
-/** Activities that can be offered for an own objective, before skill and situation checks. */
-export const DRAWABLE_ACTIVITIES: readonly Activity[] = ACTIVITIES.filter((activity) => !NOT_DRAWN.has(activity));
+/** Activities that can be offered for an own objective, before skill and situation checks (not those awaiting a skill). */
+export const DRAWABLE_ACTIVITIES: readonly Activity[] = ACTIVITIES.filter((activity) => !NOT_DRAWN.has(activity) && !awaitingSkill(activity));
 
 /**
  * The activities a character can take on now: one a skill of its own does ({@link SKILL_ACTIVITIES}), judged from what

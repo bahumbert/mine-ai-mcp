@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Step } from "./actions.ts";
-import { activityOf, activityTimes, describeActivity, gatheringActivity, parseActivity, OWN_PURPOSE, SKILL_ACTIVITIES, type ActionTime, type ActivityFacts } from "./activities.ts";
+import { activityOf, activityTimes, awaitingSkill, describeActivity, gatheringActivity, offeredActivity, parseActivity, OWN_PURPOSE, SKILL_ACTIVITIES, type ActionTime, type ActivityFacts } from "./activities.ts";
 
 // Fixture tags, so the rule is tested rather than the names: a log is whatever the game files under `logs`.
 const facts: ActivityFacts = {
@@ -90,6 +90,15 @@ test("activities read as words in the prompts", () => {
   assert.equal(describeActivity("mob_combat"), "fighting monsters");
   assert.equal(describeActivity("pvp"), "fighting players");
   assert.equal(describeActivity("farming"), "farming");
+  assert.equal(describeActivity("ranching"), "raising animals");
+});
+
+test("ranching is offered once a skill maps it: awaiting a skill until then, in the chat's purpose too", () => {
+  assert.equal(awaitingSkill("ranching"), true);
+  assert.equal(awaitingSkill("ranching", { ...SKILL_ACTIVITIES, hunt: [...SKILL_ACTIVITIES.hunt, "ranching"] }), false);
+  assert.equal(awaitingSkill("building"), false);
+  assert.equal(offeredActivity("raising animals"), null);
+  assert.equal(offeredActivity("building"), "building");
 });
 
 test("a step's walking counts travelling, its phases change the activity, and steps that are all walking keep it whole", () => {
@@ -113,6 +122,8 @@ test("a model's name for a kind of work is read as the activity, by id or as the
   assert.equal(parseActivity("mob_combat"), "mob_combat");
   assert.equal(parseActivity("fighting monsters"), "mob_combat");
   assert.equal(parseActivity("cutting wood"), "woodcutting");
+  assert.equal(parseActivity("raising animals"), "ranching");
+  assert.equal(parseActivity("ranching"), "ranching");
   assert.equal(parseActivity("Digging Out A Cellar, A Pond Or A Tunnel"), "digging");
   assert.equal(parseActivity("none"), null);
   assert.equal(parseActivity(""), null);

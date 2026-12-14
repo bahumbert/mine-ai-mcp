@@ -59,6 +59,7 @@ test("legacy preference words normalize while invalid and duplicate activities a
   assert.equal(personaSchema.safeParse({ ...base, preferences: { ...preferences, loves: "knitting" } }).success, false, "an activity of ours");
   assert.equal(personaSchema.safeParse({ ...base, preferences: { ...preferences, hates: "travelling" } }).success, false, "travelling is neutral");
   assert.deepEqual(personaSchema.parse({ ...base, preferences: { ...preferences, loves: "following" } }).preferences?.loves, ["following"]);
+  assert.deepEqual(personaSchema.parse({ ...base, preferences: { ...preferences, loves: "ranching" } }).preferences?.loves, ["ranching"], "ranching is an activity any persona may love");
   assert.equal(personaSchema.safeParse({ ...base, aptitudes: { farmer: 0.5 } }).success, false, "aptitudes are gone");
   for (const slot of ["loves", "hates"] as const) {
     assert.deepEqual(personaSchema.parse({ ...base, preferences: { ...preferences, [slot]: "caring" } }).preferences?.[slot], ["caring"]);

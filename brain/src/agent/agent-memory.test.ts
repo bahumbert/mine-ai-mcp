@@ -291,6 +291,18 @@ test("a request's purpose is the work the chat tier named; \"none\" is no purpos
   assert.ok(step?.kind === "step" && step.purpose === "mining");
 });
 
+test("work the chat tier names that no skill does yet is no purpose", async (t) => {
+  const runtime = new FakeRuntime();
+  const { agent, events, chat, action } = journaledAgent(t, runtime, { preferences: { loves: "ranching", likes: "building", dislikes: "mob_combat", hates: "mining" } });
+  chat.reply({ work: "raising animals", say: "Fine.", route: "act", request: "mine 2 stone" }, { say: "Done." });
+  action.reply({ step: { skill: "collect_block", block: "stone", count: 2 } }, { done: "2 stone" });
+  await agent.handle(say("Steve", "mine me 2 stone"));
+  await until(() => events.filter((event) => event.kind === "objective" && event.event === "finished").length === 1);
+  assert.deepEqual(events.flatMap((event) => event.kind === "objective" && event.event === "taken" ? [event.purpose] : []), [null]);
+  const step = events.find((event) => event.kind === "step");
+  assert.ok(step?.kind === "step" && step.purpose === null);
+});
+
 test("the goal call draws two activities by their chances and tells the goal tier; the journal keeps the draw", async (t) => {
   const runtime = new FakeRuntime();
   const { events, planner } = journaledAgent(t, runtime, { goal: "live well", preferences: BUILDER }, { random: () => 0 });

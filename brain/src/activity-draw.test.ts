@@ -22,8 +22,8 @@ const PREFERENCES: Preferences = preferencesSchema.parse({ loves: "building", li
 const share = (chances: readonly { activity: Activity; chance: number }[], activity: Activity) => chances.find((entry) => entry.activity === activity)!.chance;
 const noTime = () => 0;
 
-test("drawable activities exclude exactly the four never drawn, in activity order", () => {
-  assert.deepEqual(DRAWABLE_ACTIVITIES, ACTIVITIES.filter((activity) => !["travelling", "following", "pvp", "sheltering"].includes(activity)));
+test("drawable activities exclude the four never drawn and ranching until a skill does it, in activity order", () => {
+  assert.deepEqual(DRAWABLE_ACTIVITIES, ACTIVITIES.filter((activity) => !["travelling", "following", "pvp", "sheltering", "ranching"].includes(activity)));
 });
 
 /** A small deterministic random source (mulberry32), so a draw is the same for a seed. */
@@ -48,6 +48,7 @@ test("hunting needs an animal in sight and mob combat a hostile mob, both with t
   assert.ok(!availableActivities(SKILL_NAMES, snapshot([cow])).includes("mob_combat"));
   assert.ok(availableActivities(SKILL_NAMES, snapshot([zombie])).includes("mob_combat"));
   assert.ok(!availableActivities(SKILL_NAMES, snapshot([zombie])).includes("hunting"));
+  assert.ok(!availableActivities(SKILL_NAMES, snapshot([cow, zombie]), 5).includes("ranching"), "ranching awaits a skill, with every skill and both mobs in sight");
   assert.deepEqual(availableActivities(SKILL_NAMES, snapshot([cow, zombie])).filter((activity) => activity === "hunting" || activity === "mob_combat"), ["hunting", "mob_combat"]);
   const withoutHunt = SKILL_NAMES.filter((skill) => skill !== "hunt");
   assert.deepEqual(availableActivities(withoutHunt, snapshot([cow, zombie])).filter((activity) => activity === "hunting" || activity === "mob_combat"), []);

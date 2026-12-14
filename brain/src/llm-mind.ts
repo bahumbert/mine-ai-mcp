@@ -5,7 +5,7 @@ import { styleOrDefault } from "./building/plan.ts";
 import type { ChatModel, ChatTurn } from "./chat-model.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, PLACES, REFUSAL_LIFTS, ROUTES, sameWords, type ChatDecision, type ChatInput, type ChatLine, type ChosenObjective, type GoalInput, type Mind, type NarrateInput, type SignLinesInput, type Place, type StepRecord, type WorkDecision, type WorkInput } from "./mind.ts";
-import { ACTIVITIES, describeActivity, parseActivity, type Activity } from "./activities.ts";
+import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
 import { personaSkills, type Persona, type Stance } from "./persona.ts";
@@ -487,7 +487,7 @@ For each message you hear, reply with only a JSON object ${persona.preferences =
   even when it is no: you have only what "Inventory" lists (an item it does not list, you do not have; never invent
   one); a remark to all that asks nothing may get a short line or silence.
   When it is "unclear" and others are around who may answer, a short line or silence is fine.
-${persona.preferences === undefined ? "" : `- "work": first, the kind of work the message asks of you, one of ${ACTIVITIES.map(describeActivity).join(", ")}, or
+${persona.preferences === undefined ? "" : `- "work": first, the kind of work the message asks of you, one of ${ACTIVITIES.filter((activity) => !awaitingSkill(activity)).map(describeActivity).join(", ")}, or
   "none" (chat, or an errand like giving or following); mining is anything dug with a pickaxe (stone, ores). Your
   "say" shows how you feel about that work (${feelings(persona)}), in your own words: glad about what you love,
   reluctant about what you dislike or hate; and how you take it (gladly,
