@@ -1,0 +1,49 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-animal-shear-milk
+tags: [contract]
+description: Measure the packets and changes from shearing sheep and milking cows.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params:
+  check: animal-shear-milk
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock -1 -60 1 oak_fence
+  - setblock 0 -60 1 oak_fence
+  - setblock 1 -60 1 oak_fence
+  - setblock -1 -60 2 oak_fence
+  - setblock 1 -60 2 oak_fence
+  - setblock -1 -60 3 oak_fence
+  - setblock 0 -60 3 oak_fence
+  - setblock 1 -60 3 oak_fence
+entities:
+  - type: sheep
+    pos: [0.5, -60, 2.5]
+    nbt: '{Color:0b}'
+  - type: sheep
+    pos: [-2.5, -60, 1.5]
+    nbt: '{NoAI:1b,Age:-24000,Color:0b}'
+  - type: cow
+    pos: [2.5, -60, 0.5]
+    nbt: '{NoAI:1b}'
+  - type: cow
+    pos: [-2.5, -60, -0.5]
+    nbt: '{NoAI:1b,Age:-24000}'
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - { item: shears, count: 1 }
+      - { item: bucket, count: 3 }
+goal:
+  kind: all
+  # Provisional until the 20/10-tps real measurements.
+  timeout: 120
+  stillTicks: 1200
+  goals:
+    - { kind: completion, who: Actor }
