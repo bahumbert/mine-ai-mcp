@@ -8,6 +8,7 @@ import type { ArenaFrame } from "../arena/frame.ts";
 import { createMeasureReader } from "./checks/combat-data-measure.ts";
 import { CONTRACT_STORAGE, SERVER_EDIT_WALL_MS, fakeBlockActions, fakeBodyPosition, serverBlockActions, serverBodyPosition } from "./subject-position.ts";
 import { acknowledgedCommand } from "../drivers/server-commands.ts";
+import { BABY_SNBT, babyMetadata } from "./subject-mob-age.ts";
 
 export { blockArgument } from "./subject-position.ts";
 
@@ -63,8 +64,8 @@ export interface ContractSubject {
   killBot(): Promise<void>;
   /** A creeper ignited with no fuse explodes at `position`, breaking no block; resolves once the client heard the explosion. */
   explode(position: Vec3): Promise<void>;
-  /** The server summons the mob `name` at `position` (a world position) with the raw SNBT `nbt` (the fake reads none: its mobs have no AI); resolves with it once the client has it. */
-  summonMob(name: string, position: Vec3, nbt?: string): Promise<Entity>;
+  /** Summon a mob, optionally as a baby; raw SNBT and age cannot be combined. */
+  summonMob(name: string, position: Vec3, nbt?: string, options?: { readonly age: "baby" }): Promise<Entity>;
   /** Wait for a mob to collect the item; the fake delivers the measured answer. */
   mobTakesItem(mob: Entity, item: Entity, count: number): Promise<void>;
   /** The server removes a mob it summoned (`/kill`); resolves once the client no longer has it. */
@@ -118,7 +119,7 @@ function selectorOf(entity: Entity): string {
 }
 
 /** Resolve with the first `event` for which `wanted` holds, or throw after the wall bound (the command did nothing: is the bot op?). */
-function heardWithin<Args extends unknown[]>(bot: Bot, event: string, wanted: (...args: Args) => boolean, what: string): Promise<void> {
+function heardWithin<Args extends unknown[]>(bot: Bot, event: string, wanted: (...args: Args) => boolean, what: string, send?: () => void): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const listener = (...args: unknown[]) => {
       if (!wanted(...(args as Args))) return;
@@ -131,6 +132,11 @@ function heardWithin<Args extends unknown[]>(bot: Bot, event: string, wanted: (.
       reject(new Error(`${what}: not heard after ${SERVER_EDIT_WALL_MS} ms (is the bot op?)`));
     }, SERVER_EDIT_WALL_MS);
     bot.on(event as never, listener as never);
+    try { send?.(); } catch (error) {
+      clearTimeout(timer);
+      bot.off(event as never, listener as never);
+      reject(error);
+    }
   });
 }
 
@@ -278,8 +284,8 @@ function serverTicksPassed(subject: Pick<ContractSubject, "bot" | "now" | "wait"
   return holdsWhileMoving(subject, () => moved() >= ticks, () => subject.bot.time.age, stallMs);
 }
 
-/** Deliver the measured mode and inventory answers on the fake server's clock. */
-function fakeGameActions(bot: Bot, afterAnswer: <T>(run: () => T, what: string) => Promise<T>): Pick<ContractSubject, "setGameMode" | "carriedCountIs"> {
+/** Deliver the measured mode, inventory and mob answers on the fake server's clock. */
+function fakeSubjectActions(bot: Bot, entities: FakeHarness["entities"], afterAnswer: <T>(run: () => T, what: string) => Promise<T>): Pick<ContractSubject, "setGameMode" | "carriedCountIs" | "summonMob"> {
   return {
     async setGameMode(mode) {
       if (mode !== "survival" && mode !== "adventure") throw new Error(`unmeasured fake game mode: ${mode}`);
@@ -293,6 +299,10 @@ function fakeGameActions(bot: Bot, afterAnswer: <T>(run: () => T, what: string) 
       } finally { active = false; }
     },
     carriedCountIs: (name, count) => afterAnswer(() => bot.inventory.count(bot.registry.itemsByName[name]!.id, null) === count, "carriedCountIs"),
+    async summonMob(name, position, nbt, options) {
+      const metadata = babyMetadata(bot, name, nbt, options);
+      return afterAnswer(() => entities.spawn({ name, position, ...metadata }), "summonMob");
+    },
   };
 }
 
@@ -328,7 +338,7 @@ export function fakeContractSubject(harness: FakeHarness, arena: ArenaFrame): Co
     world: (local) => new Vec3(...arena.world(local)),
     wait,
     now,
-    ...fakeGameActions(bot, afterAnswer),
+    ...fakeSubjectActions(bot, entities, afterAnswer),
     serverTicks: (ticks, wallMs) => serverTicksPassed({ bot, now, wait }, ticks, wallMs),
     // Sent now and not awaited here: the check goes on, and its own waits move the clock that runs the answer.
     serverGameTime: () => new Promise<number>((resolve) => server.answer(() => resolve(server.gameTime))),
@@ -371,7 +381,6 @@ export function fakeContractSubject(harness: FakeHarness, arena: ArenaFrame): Co
     async explode(position) {
       await afterAnswer(() => combat.explode(position), "explode");
     },
-    summonMob: (name, position) => afterAnswer(() => entities.spawn({ name, position }), "summonMob"),
     async mobTakesItem(mob, item, count) {
       await afterAnswer(() => entities.takenBy(mob, item, count), "mobTakesItem");
     },
@@ -526,15 +535,15 @@ async function explodeOnServer(bot: Bot, position: Vec3, at: (cell: Vec3) => str
 function serverMobActions(bot: Bot, at: (cell: Vec3) => string): Pick<ContractSubject, "summonMob" | "removeMob" | "launchFireball" | "clearFireballs" | "shootBot" | "setEntityHealth"> {
   return {
     async setEntityHealth(entity, health) { bot.chat(`/data merge entity ${entity.uuid} {Health:${health.toFixed(1)}f}`); },
-    async summonMob(name, position, nbt) {
+    async summonMob(name, position, nbt, options) {
+      babyMetadata(bot, name, nbt, options);
       const spawned = spawnedNear(bot, name, position, `/summon ${name}`);
-      bot.chat(`/summon ${name} ${at(position)}${nbt === undefined ? "" : ` ${nbt}`}`);
+      const data = options === undefined ? nbt : BABY_SNBT;
+      bot.chat(`/summon ${name} ${at(position)}${data === undefined ? "" : ` ${data}`}`);
       return spawned;
     },
     async removeMob(mob) {
-      const gone = heardWithin(bot, "entityGone", (entity: Entity) => entity === mob, "/kill");
-      bot.chat(`/kill ${selectorOf(mob)}`);
-      await gone;
+      await heardWithin(bot, "entityGone", (entity: Entity) => entity === mob, "/kill", () => bot.chat(`/kill ${mob.uuid}`));
     },
     async launchFireball(position, motion) {
       const spawned = spawnedNear(bot, "fireball", position, "/summon fireball");

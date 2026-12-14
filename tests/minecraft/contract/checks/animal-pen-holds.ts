@@ -7,30 +7,23 @@ import type { ContractCheck } from "../checks.ts";
 import { ANSWER_WALL_MS, afterServerTicks, answerArrives } from "../server-answer.ts";
 import { holdsWhileMoving, settleWithin, type ContractSubject, type LocalPoint } from "../subject.ts";
 import { markNow, restTicksSince, tickOf } from "./server-tick-marks.ts";
+import { PEN_AXIS, PEN_CENTRE, PEN_GATE, PEN_RING, insidePenCentreLine, throughPenGate, type Point } from "./animal-pen-geometry.ts";
 
-const AXIS = [-2, -1, 0, 1, 2] as const;
-const GATE = [0, -60, -2] as const;
+const AXIS = PEN_AXIS;
+const GATE = PEN_GATE;
 const START = [0.5, -60, -4.5] as const;
-const CENTRE = [0, -60, 0] as const;
+const CENTRE = PEN_CENTRE;
 const animals = ["cow", "chicken"] as const;
-const ring = AXIS.flatMap((x) => AXIS.filter((z) => Math.abs(x) === 2 || Math.abs(z) === 2).map((z) => [x, z] as const));
+const ring = PEN_RING;
 
 function insideRing(subject: ContractSubject, position: Point): boolean {
-  const centre = subject.world(CENTRE);
-  return position.x >= centre.x - 1.5 && position.x <= centre.x + 2.5 &&
-    position.z >= centre.z - 1.5 && position.z <= centre.z + 2.5;
+  return insidePenCentreLine(subject.world(CENTRE), position);
 }
 
-type Point = { x: number; y: number; z: number };
 type Crossing = { id: number; name: string; positionsOutside: Point[]; bot: Point; gate: "open" };
 
 function throughGate(subject: ContractSubject, before: Point, after: Point): boolean {
-  const gate = subject.world(GATE);
-  const fraction = (gate.z + 0.5 - before.z) / (after.z - before.z);
-  if (!(fraction >= 0 && fraction <= 1)) return false;
-  const x = before.x + fraction * (after.x - before.x);
-  const y = before.y + fraction * (after.y - before.y);
-  return x >= gate.x && x <= gate.x + 1 && y >= gate.y && y < gate.y + 1.5;
+  return throughPenGate(subject.world(GATE), before, after);
 }
 
 function point({ x, y, z }: Point): Point {
