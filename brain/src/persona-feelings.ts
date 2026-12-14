@@ -1,3 +1,4 @@
+// The prompt texts of a persona's feelings towards activities.
 import { describeActivity, type Activity } from "./activities.ts";
 import { FEELINGS, type Persona } from "./persona.ts";
 
