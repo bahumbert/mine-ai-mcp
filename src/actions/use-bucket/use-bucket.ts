@@ -29,6 +29,7 @@ import {
 } from "../../navigation/index.js";
 import { exploreForBlocks } from "../../navigation/processes/mining/block-exploration.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
+import { anyRegionAt, describeProtectedRegion } from "../../world/protected-regions.js";
 import {
   bucketItem,
   carriedCount,
@@ -110,7 +111,7 @@ function scoopSource(
   liquid: BucketLiquid,
   item: NonNullable<ReturnType<typeof carried>>,
   useItem: typeof useItemAt,
-  options: { readonly signal?: AbortSignal; readonly lifeSaving?: true },
+  options: { readonly signal?: AbortSignal; readonly lifeSaving?: true; readonly onSent?: () => void },
 ): Promise<ItemUseResult> {
   return useItem(bot, {
     item,
@@ -122,6 +123,7 @@ function scoopSource(
       lifeSaving: true as const,
     }),
     signal: options.signal,
+    ...(options.onSent && { onSent: options.onSent }),
   });
 }
 
@@ -294,6 +296,19 @@ async function resolveBucketTarget(
     const named = namedCell(bot, request, namedTarget);
     if ("error" in named) return failed(named.error);
     sources = [named.target];
+  } else if (request.action === "fill") {
+    const checked = search.sources.map((source) => ({ source, region: anyRegionAt(bot, source) }));
+    sources = checked.filter(({ region }) => region === null).map(({ source }) => source);
+    if (sources.length === 0) {
+      const region = checked[0]!.region!;
+      return failed(
+        useBucketOutcomes.onlyProtectedSources(
+          request.liquid,
+          describeProtectedRegion(region),
+          search.explored,
+        ),
+      );
+    }
   }
   try {
     if (request.action === "fill") {
@@ -397,6 +412,12 @@ function refused(error: string): BucketRefusal {
   return { kind: "refused", error };
 }
 
+/** Name only the chosen source: an unchecked alternative may still be available. */
+function protectedSourceRefusal(bot: Bot, target: Vec3, liquid: BucketLiquid): string | null {
+  const region = anyRegionAt(bot, target);
+  return region ? useBucketOutcomes.chosenSourceProtected(liquid, describeProtectedRegion(region)) : null;
+}
+
 /** Cast the bucket at the cell this attempt resolved; the use itself, not yet confirmed. */
 async function castBucket(
   bot: Bot,
@@ -412,6 +433,19 @@ async function castBucket(
   if (request.action === "fill") {
     if (!isLiquidSource(bot, targetBlock, request.liquid)) {
       return refused(useBucketOutcomes.notASource(request.liquid, targetBlock.name));
+    }
+    if (!request.cell) {
+      const protection = protectedSourceRefusal(bot, target, request.liquid);
+      if (protection) return refused(protection);
+      let sendRefusal: string | null = null;
+      const used = await scoopSource(bot, target, request.liquid, item, dependencies.useItem, {
+        signal: context.signal,
+        onSent: () => {
+          sendRefusal = protectedSourceRefusal(bot, target, request.liquid);
+          if (sendRefusal) throw new Error(sendRefusal);
+        },
+      });
+      return sendRefusal === null ? used : refused(sendRefusal);
     }
     return scoopSource(bot, target, request.liquid, item, dependencies.useItem, { signal: context.signal });
   }

@@ -1,0 +1,45 @@
+template: ../../templates/flat-single-action.yaml
+
+name: fill-spares-protected-water
+tags: [regression]
+description: >-
+  Protect one nearby farm-water cell, then fill an empty bucket without naming a cell. The action must leave the
+  protected basin full and take water from the farther pond; before the fix it scoops the nearer protected source.
+
+reset:
+  - "fill -16 -59 -16 20 -40 16 air"
+
+geometry:
+  - fill: { block: stone, from: [-16, -60, -16], to: [20, -59, 16] }
+  - setblock: { block: water, at: [3, -59, 0] }
+  - fill: { block: water, from: [9, -59, -1], to: [11, -59, 1] }
+
+players:
+  - name: Actor
+    pos: [0.5, -58, 0.5]
+    inventory:
+      - { item: bucket, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: protect_region
+      input:
+        corner_a: { x: 2, y: -60, z: -1 }
+        corner_b: { x: 4, y: -58, z: 1 }
+        label: basin
+        reason: farm water
+    - action: use_bucket
+      input: { action: fill, liquid: water }
+      expect: succeeded
+
+goal:
+  kind: all
+  goals:
+    - { kind: blockAt, who: Actor, pos: [3, -59, 0], block: "water[level=0]" }
+    - { kind: hasItem, who: Actor, item: water_bucket, count: 1 }
+    - { kind: completion, who: Actor }

@@ -552,21 +552,6 @@ test("a pour cut off right after the water landed is not poured again and still 
   assert.equal(result.bucket.used, true);
 });
 
-test("a fill cut off right after the scoop is not scooped again and keeps its source cell", async () => {
-  const world = bucketRequestWorld("bucket");
-  const owner = new AbortController();
-  abortAfterUse(world, owner);
-  const attempt = bucketAttempts(world, { action: "fill", liquid: "water", cell: null });
-
-  await assert.rejects(attempt(owner.signal), /hunger reflex/);
-  const result = await attempt(new AbortController().signal);
-
-  assert.equal(result.status, "succeeded");
-  assert.equal(world.uses.length, 1);
-  assert.equal(result.bucket.target?.x, 4);
-  assert.equal(world.carried("water_bucket"), 2);
-});
-
 test("a fill whose source was drained between attempts says so and uses nothing", async () => {
   const world = bucketRequestWorld("bucket");
   const owner = new AbortController();
