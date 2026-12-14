@@ -153,7 +153,7 @@ For example, this is a `preferences` fragment:
 ```json
 {
   "preferences": {
-    "loves": ["farming", "ranching"],
+    "loves": ["farming", "building"],
     "likes": ["cooking"],
     "dislikes": [],
     "hates": ["mob_combat"]
