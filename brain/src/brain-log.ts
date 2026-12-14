@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Activity } from "./activities.ts";
-import type { ActivityChance } from "./activity-draw.ts";
+import type { ActivityChance, FeelingMultipliers } from "./activity-draw.ts";
 import type { ChatTurn } from "./chat-model.ts";
 import type { FinishedMade, ObjectiveEnd, Place, Route } from "./mind.ts";
 import type { Opportunity } from "./opportunities.ts";
@@ -84,6 +84,8 @@ export type BrainEvent =
     /** For its own objectives: the two activities drawn, and the chances of the likeliest five. */
     readonly drawn?: readonly Activity[];
     readonly chances?: readonly ActivityChance[];
+    readonly eligible?: readonly Activity[];
+    readonly multipliers?: FeelingMultipliers;
     readonly caring?: readonly { readonly kind: import("./caring.ts").CaringKind; readonly weighted: number; readonly shown: boolean; readonly item?: string }[];
   }
   | {

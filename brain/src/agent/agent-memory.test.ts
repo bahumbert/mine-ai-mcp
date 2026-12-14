@@ -318,6 +318,8 @@ test("the goal call draws two activities by their chances and tells the goal tie
   assert.equal(own.chances?.length, 5, "the top five");
   assert.deepEqual(own.chances?.slice(0, 2).map((entry) => entry.activity), ["building", "farming"]);
   assert.ok(own.chances?.every((entry, index, all) => index === 0 || all[index - 1]!.chance >= entry.chance));
+  assert.deepEqual(own.eligible, ["building", "farming", "terraforming", "woodcutting", "digging", "foraging", "exploring", "crafting", "cooking", "caring", "mining"]);
+  assert.deepEqual(own.multipliers, { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 });
 });
 
 test("an activity the last hour went to for is less likely, by purpose: cutting logs for a house counts against building", async (t) => {
@@ -341,12 +343,14 @@ test("an activity the last hour went to for is less likely, by purpose: cutting 
 test("only what a skill of the persona can do is drawn, and an animal in sight makes hunting available", async (t) => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, mobs: [{ name: "cow", hostile: false, count: 2, distance: 9 }] };
-  const { events, planner } = journaledAgent(t, runtime, { goal: "live well", skills: ["build", "hunt"] }, { random: () => 0 });
+  const { events, planner } = journaledAgent(t, runtime, { goal: "live well", skills: ["build", "hunt"], settings: { ...testPersona().settings, feelingMultipliers: { loves: 0, likes: 3, neutral: 4, dislikes: 0.6, hates: 0.3 } } }, { random: () => 0 });
   planner.reply({ objective: "build" }, { objective: "rest" });
   await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
   const own = events.find((event) => event.kind === "objective" && event.event === "own");
   assert.ok(own?.kind === "objective");
   assert.deepEqual(own.chances?.map((entry) => entry.activity).sort(), ["building", "hunting"]);
+  assert.deepEqual(own.eligible, ["building", "hunting"]);
+  assert.deepEqual(own.multipliers, { loves: 0, likes: 3, neutral: 4, dislikes: 0.6, hates: 0.3 });
 });
 
 test("with no house the goal tier is told what a small one takes and which full blocks she carries", async (t) => {
