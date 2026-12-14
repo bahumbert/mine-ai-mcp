@@ -43,13 +43,12 @@ export function firstPreference(level: readonly Activity[]): Activity | undefine
   return level[0];
 }
 
-/** A legacy scalar view, omitting empty feelings. */
-export function firstPreferences(preferences: Preferences | undefined): Readonly<Partial<Record<Feeling, Activity>>> | null {
+/** The journal keeps every non-empty feeling as a list. */
+export function journalPreferences(preferences: Preferences | undefined): Readonly<Partial<Record<Feeling, readonly Activity[]>>> | null {
   if (preferences === undefined) return null;
-  return Object.fromEntries(FEELINGS.flatMap((feeling) => {
-    const activity = firstPreference(preferences[feeling]);
-    return activity === undefined ? [] : [[feeling, activity]];
-  }));
+  return Object.fromEntries(FEELINGS.flatMap((feeling) =>
+    preferences[feeling].length === 0 ? [] : [[feeling, preferences[feeling]]],
+  ));
 }
 
 /** The LLM tiers of a mind (ADR-008). */

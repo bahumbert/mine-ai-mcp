@@ -134,7 +134,7 @@ export type BrainEvent =
     readonly boldness?: Boldness;
     readonly stance: string;
     readonly goal: string | null;
-    readonly preferences: Readonly<Partial<Record<"loves" | "likes" | "dislikes" | "hates", Activity>>> | null;
+    readonly preferences: Readonly<Partial<Record<"loves" | "likes" | "dislikes" | "hates", readonly Activity[]>>> | null;
   };
 
 /** The situation variant of `BrainEvent`, named for the situation host's journal fields. */
