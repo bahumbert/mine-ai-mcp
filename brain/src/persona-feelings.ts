@@ -1,6 +1,12 @@
-// Temporary scalar prompt text until the prompt tier reads full feeling lists.
-import { describeActivity } from "./activities.ts";
-import { FEELINGS, firstPreference, type Persona } from "./persona.ts";
+import { describeActivity, type Activity } from "./activities.ts";
+import { FEELINGS, type Persona } from "./persona.ts";
+
+/** Activity descriptions joined as a natural-language list. */
+function describeActivities(activities: readonly Activity[]): string {
+  const words = activities.map(describeActivity);
+  if (words.length < 2) return words[0] ?? "";
+  return `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+}
 
 /** The short feeling text used in chat. */
 export function feelings(persona: Persona): string {
@@ -8,8 +14,8 @@ export function feelings(persona: Persona): string {
   if (preferences === undefined) return "";
   const verbs = { loves: "love", likes: "like", dislikes: "dislike", hates: "hate" };
   const clauses = FEELINGS.flatMap((level) => {
-    const activity = firstPreference(preferences[level]);
-    return activity === undefined ? [] : [`${verbs[level]} ${describeActivity(activity)}`];
+    const activities = describeActivities(preferences[level]);
+    return activities === "" ? [] : [`${verbs[level]} ${activities}`];
   });
   return clauses.length === 0 ? "" : `you ${clauses.join(", ")}`;
 }
@@ -18,10 +24,9 @@ export function feelings(persona: Persona): string {
 export function describePreferences(persona: Persona): string {
   const preferences = persona.preferences;
   if (preferences === undefined) return "";
-  const [loves, likes, dislikes, hates] = FEELINGS.map((level) => firstPreference(preferences[level]))
-    .map((activity) => activity === undefined ? undefined : describeActivity(activity));
-  const positive = [loves === undefined ? undefined : `love ${loves}`, likes === undefined ? undefined : `like ${likes}`].filter((clause) => clause !== undefined).join(" and ");
-  const negative = [dislikes === undefined ? undefined : `dislike ${dislikes}`, hates === undefined ? undefined : `hate ${hates}`].filter((clause) => clause !== undefined).join(" and ");
+  const [loves, likes, dislikes, hates] = FEELINGS.map((level) => describeActivities(preferences[level]));
+  const positive = [loves ? `love ${loves}` : undefined, likes ? `like ${likes}` : undefined].filter((clause) => clause !== undefined).join(" and ");
+  const negative = [dislikes ? `dislike ${dislikes}` : undefined, hates ? `hate ${hates}` : undefined].filter((clause) => clause !== undefined).join(" and ");
   const sentence = [positive, negative].filter((clause) => clause !== "").join("; you ");
   if (sentence === "") return "";
   // "In your own words": told to be "grumbling", Vex said "grumbling but I dig" (live 2026-10-04).

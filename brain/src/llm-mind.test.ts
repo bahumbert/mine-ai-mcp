@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
-import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
+import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type WorkInput } from "./mind.ts";
 import { describeStep, stepKey } from "./actions.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "./testing.ts";
@@ -225,7 +225,16 @@ test("preferences reach the init prompt as feelings, never as a rule: her feelin
   assert.doesNotMatch(personaPrompt(testPersona()), /You love/u);
 });
 
-test("with preferences, how a request is taken is the character's call; the work tier may pick the liked way; narration may show it", async () => {
+test("work omits persona feelings while goal, chat and narration retain them", () => {
+  const persona = testPersona({ preferences: { loves: ["farming", "ranching"], likes: ["building"], dislikes: [], hates: ["mining"] } });
+  const feelings = "You love farming";
+  assert.equal(workSystemPrompt(persona, false), workSystemPrompt({ ...persona, preferences: undefined }, false));
+  assert.ok(goalSystemPrompt(persona, []).includes(feelings));
+  assert.ok(chatSystemPrompt(persona).includes(feelings));
+  assert.ok(narrateSystemPrompt(persona).includes(feelings));
+});
+
+test("with preferences, how a request is taken is the character's call and narration may show it", async () => {
   const preferences = { loves: "farming", likes: "building", dislikes: "mob_combat", hates: "mining" } as const;
   const chatPrompt = chatSystemPrompt(testPersona({ preferences }));
   assert.match(chatPrompt, /reply with only a JSON object \{"spoken_to": \[\.\.\.\], "asks": "\.\.\.", "language": "\.\.\.", "work": "\.\.\.", "say": "\.\.\.", "starts_now": true, "route": "\.\.\.", "place": "\.\.\.", "request": "\.\.\."\}/u);
@@ -238,7 +247,7 @@ test("with preferences, how a request is taken is the character's call; the work
   const { mind, action, chat } = scriptedMind();
   action.reply({ done: "nothing to do" });
   await mind.next({ persona: testPersona({ preferences }), objective: { text: "get food", requester: null, purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] }, signal);
-  assert.match(action.requests[0]?.[0]?.content ?? "", /- When there are several ways to reach the objective \(food from a farm or from hunting\), you may pick the one\n  you like\./u);
+  assert.doesNotMatch(action.requests[0]?.[0]?.content ?? "", /When there are several ways to reach the objective/u);
   chat.reply({ say: "Tilling again!" });
   await mind.narrate({ persona: testPersona({ preferences }), objective: "make a farm", outcome: "progress", detail: "tilling", history: [] }, signal);
   assert.match(chat.requests[0]?.[0]?.content ?? "", /Your feelings about the work may show in what you say\./u);

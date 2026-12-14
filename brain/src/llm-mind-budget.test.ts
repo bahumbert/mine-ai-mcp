@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
-import { chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, workSystemPrompt } from "./llm-mind.ts";
+import { chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
-import { goalParts, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, narrateWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { goalParts, narrateParts, narrateText, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
+import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, narrateWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
 
@@ -131,7 +131,7 @@ test("the chat request is the chat parts fitted into the budget", async () => {
 });
 
 /** The room a tier has after the reservations of the ledger (`reservedTokens`): what its parts must fit. */
-const room = (tier: "work" | "goal" | "chat"): number => PROMPT_BUDGET[tier] - reservedTokens(tier);
+const room = (tier: "work" | "goal" | "chat" | "narrate"): number => PROMPT_BUDGET[tier] - reservedTokens(tier);
 
 test("the worst work prompt with a stance, its refusal and eight fights fits the work room at floor", () => {
   for (const unknownLast of [false, true]) {
@@ -158,6 +158,29 @@ test("the worst goal prompt with a stance fits the goal room at floor", () => {
   assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
 });
 
+test("chat, goal and narrate worst prompts fit with every longest preference", () => {
+  const chat = chatWorst();
+  const goal = goalWorst();
+  const narrate = narrateWorst();
+  const preferences = testPersona({ preferences: preferencesWorst }).preferences;
+  const chatInput = { ...chat, persona: { ...chat.persona, preferences }, combatStance: stanceWorst() };
+  const goalInput = { ...goal, persona: { ...goal.persona, preferences }, combatStance: stanceWorst() };
+  const narrateInput = { ...narrate, persona: { ...narrate.persona, preferences } };
+  const { news, tell } = narrateText(narrateInput);
+  const cases = [
+    { tier: "chat" as const, system: chatSystemPrompt(chatInput.persona, true), parts: chatParts(chatInput, true) },
+    { tier: "goal" as const, system: goalSystemPrompt(goalInput.persona, DRAWABLE_ACTIVITIES), parts: goalParts(goalInput) },
+    { tier: "narrate" as const, system: narrateSystemPrompt(narrateInput.persona), parts: narrateParts(narrateInput, news, tell) },
+  ];
+  const sentence = "You love digging out a cellar, a pond or a tunnel and fighting monsters and like following someone and reshaping ground; you dislike fighting players and raising animals and hate cutting wood and exploring.";
+  for (const { tier, system, parts } of cases) {
+    assert.ok(system.includes(sentence), tier);
+    const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], room(tier), 3.4);
+    assert.ok(fitted.estimated <= room(tier), `${tier}: ${fitted.estimated} tokens against ${room(tier)}`);
+    console.log(`${tier} longest feelings: ${fitted.estimated}/${room(tier)}`);
+  }
+});
+
 /** Six persona stances of 24-character names, each with the four facts `stanceUsage` prints (actions.ts:184-192). */
 function sixMaximalStances() {
   return Object.fromEntries(Array.from({ length: 6 }, (_, index) => [filler(24, `own-${index}`), { engagement: "defend_only", engage_min_health: 16, critical_health: 12, recover_to_health: 20, prefer_ranged: true }]));
@@ -173,8 +196,14 @@ test("six maximal persona stances keep the work prompt within the work room at f
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
 });
 
-test("the worst respawn keeps its death-trip facts whole at the work room (plan 2026-12-11-l5-death-trips T2 step 4)", () => {
-  const input = { ...workWorst(), situation: situationWorst() };
+test("the worst work prompts with eight preferences fit and the respawn retains its death-trip facts", () => {
+  const worst = workWorst();
+  const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
+  const ordinary = { ...worst, persona, situation: undefined };
+  const ordinaryFit = fitPrompt(workSystemPrompt(persona, ordinary.ownsTemporaryHouse === true, ordinary.hasHome === true), workParts(ordinary), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.doesNotMatch(ordinaryFit.text, /- Facts: /u);
+  assert.ok(ordinaryFit.estimated <= room("work"), `${ordinaryFit.estimated} tokens against ${room("work")}`);
+  const input = { ...worst, persona, situation: situationWorst() };
   const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
   assert.match(fitted.text, /- Facts: /u);
   assert.match(fitted.text, /your things lie 6 blocks below the surface \(surface at y 59\), in a cave; when you died there, hostile mobs within 16 blocks/u);

@@ -397,11 +397,11 @@ function describeAuthority(persona: Persona): string {
 
 /**
  * The init prompt (ADR-011): who the character is, its style, its own goal, whose requests come first, and its
- * freedom to decide. Shared by every tier (same prefix helps provider prompt caching).
+ * freedom to decide. The work tier omits feelings: its objective has already been chosen.
  */
-export function personaPrompt(persona: Persona): string {
+export function personaPrompt(persona: Persona, includeFeelings = true): string {
   const traits = persona.traits.length > 0 ? `\nTraits: ${persona.traits.join(", ")}.` : "";
-  const feelings = describePreferences(persona);
+  const feelings = includeFeelings ? describePreferences(persona) : "";
   const preferences = feelings === "" ? "" : `\n${feelings}`;
   const style = persona.style === undefined ? "" : `\nYou build in the ${styleOrDefault(persona.style).id} style: ${styleOrDefault(persona.style).description}`;
   const goal = persona.goal === undefined ? "You have no goal of your own: you wait for requests." : `Your own goal, when nobody needs you: ${persona.goal}`;
@@ -511,7 +511,7 @@ function skillList(persona: Persona, improveHouse = true, hasHome = false): stri
 
 /** The work tier (ADR-011): one step at a time, with the results of the last ones in view. */
 export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean, hasHome = false): string {
-  return `${personaPrompt(persona)}
+  return `${personaPrompt(persona, false)}
 
 You work towards your current objective one step at a time: pick the next step, see what it did, then pick again.
 Skills (use only these, with this exact JSON):
@@ -525,9 +525,7 @@ Rules:
   A step that failed twice is refused ("refused now"): never send it again until ${REFUSAL_LIFTS}. When nothing works for an objective,
   give it up: giving up is better than trying again.
 ${MINECRAFT_FACTS}
-${persona.preferences === undefined ? "" : `- When there are several ways to reach the objective (food from a farm or from hunting), you may pick the one
-  you like.
-`}- Read the steps so far: never repeat a step that changed nothing (same place, same
+- Read the steps so far: never repeat a step that changed nothing (same place, same
   inventory); try another way, or give up. A drop that succeeded is not repeated: if the inventory fills again, drop
   something else or stop gathering. Skills that need a block or a mob find it themselves: do not walk around
   to look for things first.

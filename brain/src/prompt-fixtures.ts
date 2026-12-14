@@ -15,6 +15,7 @@ import { homeDetail } from "./agent/home-view.ts";
 import { findOpportunities, type Opportunity } from "./opportunities.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
+import type { PreferenceInput } from "./persona.ts";
 import type { BotSnapshot, ProtectedArea } from "./runtime-client.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
 
@@ -159,6 +160,14 @@ export function goalP50(): GoalInput {
 function bigPersona() {
   return testPersona({ goal: "build yourself a base", description: filler(1900, "persona") });
 }
+
+/** Eight of the longest activity descriptions within the persona preference limits. */
+export const preferencesWorst = {
+  loves: ["digging", "mob_combat"],
+  likes: ["following", "terraforming"],
+  dislikes: ["pvp", "ranching"],
+  hates: ["woodcutting", "exploring"],
+} as const satisfies PreferenceInput;
 
 /** Four farms through the real place and hint renderers; all six hints measure 567 chars (2026-11-09). */
 export function farmPromptFacts() {

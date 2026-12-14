@@ -116,11 +116,31 @@ test("empty feelings are allowed and all-empty preferences become none", () => {
   assert.equal(preferencesSchema.safeParse({ ...preferences, hates: ["sheltering"] }).success, false);
 });
 
-test("prompt compatibility uses the first feeling and omits empty levels", () => {
+test("prompt feelings list every activity and omit empty levels", () => {
   const persona = personaSchema.parse({ ...fixtureBase, preferences: { loves: [], likes: ["building", "farming"], dislikes: [], hates: ["mining"] } });
-  assert.match(describePreferences(persona), /You like building; you hate mining\./u);
-  assert.match(chatSystemPrompt(persona), /you like building, hate mining/u);
+  assert.match(describePreferences(persona), /You like building and farming; you hate mining\./u);
+  assert.match(chatSystemPrompt(persona), /you like building and farming, hate mining/u);
   assert.doesNotMatch(chatSystemPrompt(persona), /you love undefined/u);
+});
+
+test("prompt feelings join lists and leave empty clauses out", () => {
+  const cases = [
+    { preferences: { loves: ["farming", "ranching"], likes: ["building"], dislikes: [], hates: ["mining"] }, sentence: "You love farming and raising animals and like building; you hate mining.", short: "you love farming and raising animals, like building, hate mining" },
+    { preferences: { loves: ["farming", "ranching", "building"], likes: [], dislikes: ["mob_combat"], hates: [] }, sentence: "You love farming, raising animals and building; you dislike fighting monsters.", short: "you love farming, raising animals and building, dislike fighting monsters" },
+    { preferences: { loves: [], likes: [], dislikes: [], hates: ["mining"] }, sentence: "You hate mining.", short: "you hate mining" },
+    { preferences: { loves: [], likes: [], dislikes: [], hates: [] }, sentence: "", short: "" },
+  ];
+  for (const { preferences, sentence, short } of cases) {
+    const persona = personaSchema.parse({ ...fixtureBase, preferences });
+    const description = describePreferences(persona);
+    if (sentence === "") {
+      assert.equal(description, "");
+      assert.doesNotMatch(chatSystemPrompt(persona), /Your feelings show whenever work comes up/u);
+    } else {
+      assert.ok(description.startsWith(`${sentence} Your feelings show whenever work comes up:\n`), description);
+      assert.ok(chatSystemPrompt(persona).includes(`(${short})`));
+    }
+  }
 });
 
 test("a persona file that still carries the removed step time limit parses; the setting does nothing", () => {
