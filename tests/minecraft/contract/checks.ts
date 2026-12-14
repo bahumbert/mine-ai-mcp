@@ -96,6 +96,7 @@ import { dragonZeroHealth } from "./checks/dragon-zero-health.ts";
 import { blockOffset } from "./checks/block-offset.ts";
 import { BLOCK_OFFSET_ASSAY_CHECKS } from "./checks/block-offset-entity.ts";
 import { animalShearMilk, animalSheepRegrowth } from "./checks/animal-shear-milk.ts";
+import { animalYoungLoot } from "./checks/animal-young-loot.ts";
 
 type Cell = readonly [number, number, number];
 
@@ -161,6 +162,7 @@ export interface ContractCheck {
 }
 
 export const CONTRACT_CHECKS: readonly ContractCheck[] = [
+  animalYoungLoot,
   animalShearMilk,
   animalSheepRegrowth,
   blockOffset,
