@@ -6,11 +6,12 @@ import { biomeDimension, hasSpawnData, spawnBiomesIn, spawnDimensionsOf, spawnsI
 import { assessSpecies } from "../../survival/control/combat/observation.js";
 import { isHostileSpecies } from "../../survival/perception/combat/threats.js";
 import { rankedMobSources, unknownItemAnswer, type RankedMobSource } from "../../world/mob-drops.js";
-import { describePlaces, loadedMobCount, mobSightingsOf } from "../../world/mob-sightings.js";
+import { describePlaces, mobSightingsOf } from "../../world/mob-sightings.js";
 import { exploredLead } from "../../world/sighting-words.js";
 import { similarNames } from "../../world/similar-names.js";
 import { listBiomes } from "../../world/spawn-biome-words.js";
 import { speciesFight } from "../hunt-mob/margin-gate.js";
+import { loadedQuarryCount } from "../hunt-mob/target-selection.js";
 import { type ActionContext } from "../action.js";
 import { defineSqlAction, sqlActionSource, type SqlAction } from "../sql-action.js";
 import { exploredBiomeQuery, nearestExploredBiome } from "./explored-biome.js";
@@ -99,7 +100,10 @@ export async function viewBlockDrops(
     ...request.items.filter((item) => bot.registry.itemsByName[item] === undefined),
     ...request.blocks.filter((block) => bot.registry.blocksByName[block] === undefined),
   ];
-  const loaded = (mob: string) => loadedMobCount(bot, mob);
+  const loaded = (mob: string) => {
+    const entityType = bot.registry.entitiesByName[mob]?.id;
+    return entityType === undefined ? 0 : loadedQuarryCount(bot, entityType);
+  };
   const dimension = bot.game.dimension;
   const whereabouts = (mob: string): MobWhereabouts => ({ mob, spawnsInDimension: spawnsIn(mob, dimension, bot.version), loaded: loaded(mob) });
   const registryNames = nameUniverse(bot);

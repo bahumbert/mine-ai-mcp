@@ -34,7 +34,7 @@ import {
 } from "../../world/item-pickup.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { huntAdmissionChecks, type HuntAdmissionDependencies, type HuntRefusal } from "./margin-gate.js";
-import { fightStop, pursuitStop } from "./hunt-stops.js";
+import { fightStop, pursuitStop, withProtectedAreasAnswer } from "./hunt-stops.js";
 import { withHuntTerrain } from "./hunt-terrain.js";
 import { engageTarget, positionOf, type TargetEngagement } from "./engage-target.js";
 export { engageTarget, type TargetEngagement };
@@ -54,7 +54,7 @@ import {
   type HuntMobResult,
 } from "./contract.js";
 import { observeHuntDrops } from "./drop-accounting.js";
-import { collectionTargetSafetyTier, compareCollectionTargets } from "./target-selection.js";
+import { collectionTargetSafetyTier, compareCollectionTargets, isQuarry, protectedAnimalCount } from "./target-selection.js";
 import { closestLoadedSpawner, observationTicksOf, observationWindow, SpawnerCamp, spawnerCampGoal, waitInObservationWindow, type ObservationWindow } from "./spawner-camp.js";
 
 type Entity = Parameters<Bot["attack"]>[0];
@@ -380,7 +380,7 @@ function loadedTargets(bot: Bot, species: string, entityType: number | undefined
   const origin = bot.entity?.position;
   if (!origin || entityType === undefined) return [];
   return Object.values(bot.entities ?? {})
-    .filter((entity) => entity.id !== bot.entity.id && entity.isValid && entity.entityType === entityType)
+    .filter((entity) => entity.id !== bot.entity.id && entity.entityType === entityType && isQuarry(bot, entity))
     .map((entity) => ({
       species,
       id: entity.id,
@@ -470,14 +470,14 @@ interface HuntEngagement {
 async function fightQuarry(fight: HuntEngagement, target: Entity): Promise<TargetEngagement & { readonly waterExpired: boolean }> {
   using pursuit = fight.waterPursuit.start(target.id, "fight");
   return { ...(await fight.dependencies.engageTarget(target, fight.context,
-    () => quantityCarried(fight.bot, fight.drop, fight.observation), pursuit)), waterExpired: pursuit.expired };
+    () => quantityCarried(fight.bot, fight.drop, fight.observation) || !isQuarry(fight.bot, target), pursuit)), waterExpired: pursuit.expired };
 }
 
 /** Fight in contact range, attribute the drop and sweep; preserve combat's own stop wording. */
 async function fightAndCollect(fight: HuntEngagement, targetId: number): Promise<EngagementOutcome> {
   const { bot, request, drop, observation, dependencies, context } = fight;
   const target = bot.entities[targetId];
-  if (!target?.isValid) return { kind: "target_lost" };
+  if (!target?.isValid || !isQuarry(bot, target)) return { kind: "target_lost" };
   observation.targetsEngaged += 1;
   const dropEntityBaseline = snapshotEntityIds(bot);
   const dropInventoryBefore = observation.inventoryAfter;
@@ -650,7 +650,7 @@ class HuntCollection {
   }
 
   private available = () =>
-    Object.values(this.bot.entities).some(entity => entity.isValid && entity.entityType === this.mob?.id) ||
+    Object.values(this.bot.entities).some(entity => entity.entityType === this.mob?.id && isQuarry(this.bot, entity)) ||
     (this.drop !== undefined && settleInventory(this.bot, { name: this.request.dropName, id: this.drop.id }, this.observation));
 
   /** One physical collection run shares the request's original inventory and water allowance. */
@@ -679,7 +679,7 @@ class HuntCollection {
     const pursuit = await dependencies.pursue({
       waterPursuit,
       preflight: target => checks.leg(target)?.reason ?? null,
-      matches: entity => entity.entityType === mob.id && entity.isValid,
+      matches: entity => entity.entityType === mob.id && isQuarry(bot, entity),
       compareTargets: (left, right) => compareCollectionTargets(bot, left, right),
       isSatisfied: settled,
       contactRange: HOSTILE_CONTACT_RANGE,
@@ -768,7 +768,7 @@ class HuntCollection {
     this.handedOff = handoff.kind === "safe" && Boolean(quantityStillCarried);
     const settled: HuntAttemptResult = result.status === "succeeded" && !quantityStillCarried
       ? stoppedResult("[HUNT_INVENTORY_CHANGED] The requested net inventory gain is no longer carried after protection.", observation, "inventory_changed")
-      : { ...result, hunt: huntEvidence(observation) };
+      : { ...(this.mob ? withProtectedAreasAnswer(result, request.mobName, protectedAnimalCount(bot, this.mob.id)) : result), hunt: huntEvidence(observation) };
     if (handoff.kind === "unsafe") return {
       ...settled, handoff,
       status: settled.hunt.gained > 0 ? "partial" : "failed",

@@ -8,6 +8,7 @@ import { formatViewBlockDropsResult, parseViewBlockDropsRequest, viewBlockDrops 
 import { nearestExploredBiome } from "./explored-biome.js";
 import { createMinecraftRuntime } from "../../runtime/minecraft-runtime.js";
 import { mobSightingsOf } from "../../world/mob-sightings.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 
 async function viewBlockDrops(bot: Parameters<typeof readDrops>[0], request: Parameters<typeof readDrops>[1], context: Parameters<typeof readDrops>[2]) {
   const data = temporaryBotData();
@@ -118,6 +119,23 @@ test("mob sources are ordered by loaded, then spawning in the bot's dimension, w
   assert.equal((await mobs("overworld", ["hoglin", "hoglin"]))[0]!.loaded, 2);
   const hoglin = (await mobs("overworld")).find((source) => source.mob === "hoglin")!;
   assert.deepEqual({ hostile: hoglin.hostile, spawnsInDimension: hoglin.spawnsInDimension }, { hostile: true, spawnsInDimension: false });
+});
+
+// A cow in a pen is still loaded but no hunt takes it, so it must not rank a source first (`isQuarry`): the next get_items
+// is then told of the loaded mooshroom instead of being sent to the penned cow again.
+test("a source whose loaded animals all stand inside a protected region ranks as none loaded; a hostile one there still counts", async () => {
+  const request = parseViewBlockDropsRequest({ items: ["beef", "porkchop"] });
+  const read = async (loaded: readonly string[]) => {
+    const penned = bot("1.21.4", "overworld", loaded);
+    setProtectedRegionsProvider(penned, () => [{ regionId: 1, dimension: "overworld", owner: penned.username, label: "pen", min: { x: 3, y: 64, z: 0 }, max: { x: 3, y: 64, z: 0 } }]);
+    const { items } = (await viewBlockDrops(penned, request, {})).drops;
+    return Object.fromEntries(items.map(({ item, mobs }) => [item, mobs.map(({ mob, loaded: count }) => `${mob}:${count}`)]));
+  };
+  const beef = (await read(["cow", "mooshroom"])).beef!;
+  assert.deepEqual(beef.slice(0, 2), ["mooshroom:1", "cow:0"]);
+  const porkchop = async (loaded: readonly string[]) => (await read(loaded)).porkchop!.filter((source) => /^(pig|hoglin):/u.test(source)).sort();
+  assert.deepEqual(await porkchop(["hoglin", "pig"]), ["hoglin:1", "pig:1"], "the hoglin inside the region is hostile, so still loaded quarry");
+  assert.deepEqual(await porkchop(["pig", "hoglin"]), ["hoglin:1", "pig:0"]);
 });
 
 test("at least one item or block is asked; unknown names and versions without data are reported", async () => {

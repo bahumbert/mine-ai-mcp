@@ -78,7 +78,7 @@ const mobSourceSchema = z.strictObject({
   hostile: z.boolean(),
   /** The species spawns naturally in the bot's dimension (worldgen biome spawners). */
   spawnsInDimension: z.boolean(),
-  /** How many of that species are loaded now; sources with some loaded come first. */
+  /** How many of that species are loaded now and may be hunted (animals inside a protected region are left out); sources with some loaded come first. */
   loaded: z.number().int().nonnegative(),
   sightings: z.array(sightingPlaceSchema).optional().describe("Places where an animal of this kind went out of the client's sight (out of tracking range), newest first; only while none is loaded."),
   spawnData: z.boolean(),

@@ -47,7 +47,7 @@ export function mobSourcesOf(item: string, version: string): readonly MobSource[
 export interface RankedMobSource extends MobSource {
   /** The mob spawns naturally in some biome of the bot's dimension (false when the dimension is unknown). */
   readonly spawnsInDimension: boolean;
-  /** How many of that mob are loaded now. */
+  /** How many of that mob are loaded now and may be hunted (animals inside a protected region are not counted). */
   readonly loaded: number;
 }
 

@@ -1,12 +1,37 @@
 import type { Bot } from "mineflayer";
 import { observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 import { isSafeSupport } from "../../navigation/world/block-geometry.js";
+import { isHostileSpecies } from "../../survival/perception/combat/threats.js";
 import { targetFacts } from "../../survival/perception/combat/target.js";
 import { compareTargets } from "../../survival/policy/combat/target-utility.js";
 import { COMBAT_APPROACH_RADIUS } from "../../survival/positioning/combat/position.js";
+import { anyRegionAt } from "../../world/protected-regions.js";
 
 type Entity = Bot["entities"][number];
 type DropGround = { kind: "supported"; descent: number } | { kind: "unknown" | "hazard" };
+
+/** Whether this loaded entity may be selected as quarry now, including the latest protected-region list. */
+export function isQuarry(bot: Bot, entity: Entity): boolean {
+  return entity.isValid && !isProtectedAnimal(bot, entity);
+}
+
+function isProtectedAnimal(bot: Bot, entity: Entity): boolean {
+  const registered = bot.registry.entities[entity.entityType ?? -1];
+  return registered?.type === "animal"
+    && !isHostileSpecies(bot, registered.name)
+    && anyRegionAt(bot, entity.position.floored()) !== null;
+}
+
+export function protectedAnimalCount(bot: Bot, entityType: number): number {
+  return Object.values(bot.entities ?? {})
+    .filter((entity) => entity.isValid && entity.entityType === entityType && isProtectedAnimal(bot, entity))
+    .length;
+}
+
+/** Valid loaded entities of this type a hunt may take now: the census a source's `loaded` count must agree with. */
+export function loadedQuarryCount(bot: Bot, entityType: number): number {
+  return Object.values(bot.entities ?? {}).filter((entity) => entity.entityType === entityType && isQuarry(bot, entity)).length;
+}
 
 /** A vertical landing estimate, not a promise of loot or a successful pickup route. */
 function dropGround(bot: Bot, entity: Entity): DropGround {
