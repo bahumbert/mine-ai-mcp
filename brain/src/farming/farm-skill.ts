@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { FARM_RANGE, type Step } from "../actions.ts";
+import { sameDimension } from "../bot-data-sql.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import type { FarmState, KnownFarm } from "../memory.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
@@ -100,8 +101,10 @@ export async function farm(context: SkillContext, step: Extract<Step, { skill: "
   const snapshot = await context.runtime.status();
   const at = step.x !== undefined && step.y !== undefined && step.z !== undefined ? { x: step.x, y: step.y, z: step.z } : null;
   const centre = at ?? snapshot.position;
-  const known = await farmOnSoil(context, (context.farms ?? []).filter((candidate) => horizontal(candidate.centre, centre) <= FARM_RANGE));
+  const known = await farmOnSoil(context, (context.farms ?? []).filter((candidate) =>
+    (candidate.dimension === undefined || sameDimension(candidate.dimension, snapshot.dimension)) && horizontal(candidate.centre, centre) <= FARM_RANGE));
   if (known !== undefined) return tendKnown(context, snapshot, known, step.crop);
+  if (context.ownHouses?.().length === 0) return { status: "failed", detail: "a new farm needs a house of your own first: build one (a temporary one counts), then farm again" };
   const crop = step.crop;
   if (crop === undefined) return { status: "failed", detail: "a new farm needs a crop to plant: say which item (wheat_seeds, carrot, potato, beetroot_seeds)" };
   const toward = context.requester === undefined ? null : findPlayer(snapshot, context.requester)?.position ?? null;

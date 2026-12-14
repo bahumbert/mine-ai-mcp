@@ -3,8 +3,10 @@ import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { Body } from "../body.ts";
 import { memoryNote, recall, type KnownFarm } from "../memory.ts";
+import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
+import { ownHousesOf } from "../skills/set-home.ts";
 import { TillFacts } from "./site.ts";
 import { FakeRuntime } from "../testing.ts";
 import { firstRipeIn } from "./growth-rule.ts";
@@ -42,6 +44,44 @@ test("a new farm needs a hoe, the crop and a bucket: what is missing is named as
   assert.equal(result.status, "failed");
   assert.match(result.status === "failed" ? result.detail : "", /needs 1 wooden_hoe, 1 bucket .*get_items/u);
   assert.deepEqual(calls(runtime), []);
+});
+
+test("a new farm is refused without an own house, then made after one is known", async () => {
+  const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 24 }, { name: "water_bucket", count: 1 }]);
+  const house: KnownPlace = { name: "hut", detail: "a temporary house", own: true, house: { size: "small", style: "medieval", door: { x: 20, y: 64, z: 2 }, facing: "north", materials: { wall: "dirt", roof: "dirt" } } };
+  let places: KnownPlace[] = [];
+  const context = contextFor(runtime, { ownHouses: () => ownHousesOf(places, null) });
+  const step = { skill: "farm", crop: "wheat_seeds", size: 5 } as const;
+  const refusal = {
+    status: "failed",
+    detail: "a new farm needs a house of your own first: build one (a temporary one counts), then farm again",
+  };
+  assert.deepEqual(await runStep(step, context), refusal);
+  assert.deepEqual(await runStep({ skill: "farm", size: 5 }, context), refusal);
+  const distantFarm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 30, y: 63, z: 30 }, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 } };
+  assert.deepEqual(await runStep(step, { ...context, farms: [distantFarm] }), refusal);
+  assert.equal(runtime.submitted.some((call) => call.tool === "protect_region" || call.tool === "tend_crops"), false);
+  places = [house];
+  assert.equal((await runStep(step, context)).status, "done");
+  assert.ok(runtime.submitted.some((call) => call.tool === "tend_crops"));
+});
+
+test("only an own house or home record permits a new farm", async () => {
+  const house: NonNullable<KnownPlace["house"]> = { size: "small", style: "medieval", door: { x: 20, y: 64, z: 2 }, facing: "north", materials: { wall: "dirt" } };
+  const home: HomeRecord = { name: "home", door: house.door, facing: house.facing, dimension: "overworld", min: { x: 16, y: 62, z: 0 }, max: { x: 24, y: 69, z: 8 }, house };
+  const cases: { places: KnownPlace[]; home: HomeRecord | null; expected: "done" | "failed" }[] = [
+    { places: [], home, expected: "done" },
+    { places: [{ name: "other", detail: "someone else's", own: false, house }], home: null, expected: "failed" },
+    { places: [{ name: "shelter", detail: "dug shelter" }], home: null, expected: "failed" },
+    { places: [{ name: "unfinished", detail: "construction", own: true }], home: null, expected: "failed" },
+  ];
+  for (const row of cases) {
+    const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 24 }, { name: "water_bucket", count: 1 }]);
+    const context = contextFor(runtime, { ownHouses: () => ownHousesOf(row.places, row.home) });
+    const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, context);
+    assert.equal(result.status, row.expected, JSON.stringify(row));
+    if (row.expected === "failed") assert.deepEqual(result, { status: "failed", detail: "a new farm needs a house of your own first: build one (a temporary one counts), then farm again" });
+  }
 });
 
 test("a new farm is protected, leveled, watered from a filled bucket, tilled and planted, then remembered", async () => {
@@ -109,17 +149,31 @@ test("a new farm that cannot be finished releases its protection, so trying agai
   assert.ok(!runtime.areas.some((area) => area.label === "farm wheat_seeds"), JSON.stringify(runtime.areas));
 });
 
-test("farming near a farm she knows tends it: ripe crops harvested and replanted, nothing leveled or poured", async () => {
+test("farming near a known farm without a house dispatches a tend, not a new plot", async () => {
   const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }]);
+  runtime.tendAfter = { crops: {}, emptyFarmland: 81, dryFarmland: 81, water: 0 };
   const farms: KnownFarm[] = [{ crop: "wheat_seeds", size: 9, centre: { x: 4, y: 63, z: 6 }, madeAt: "t0", tendedAt: "t0", state: { planted: 80, ripe: 0, empty: 0 } }];
   const remembered: KnownFarm[] = [];
-  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, contextFor(runtime, { farms, ownHouses: () => [], rememberFarm: (farm) => remembered.push(farm) }));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(calls(runtime), ["tend_crops"]);
-  // No seeds carried: the harvested cells are replanted with their own seed, nothing else is planted.
   assert.deepEqual(runtime.submitted[0]!.input, { x1: 0, z1: 2, x2: 8, z2: 10, y: 63 });
   assert.deepEqual([remembered[0]!.centre, remembered[0]!.madeAt], [{ x: 4, y: 63, z: 6 }, "t0"]);
   assert.match(result.status === "done" ? result.detail : "", /tended your wheat_seeds farm around 4 63 6/u);
+});
+
+test("a farm in another dimension does not permit a new farm without a house", async () => {
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }]);
+  runtime.snapshot = { ...runtime.snapshot, dimension: "minecraft:overworld" };
+  runtime.tendAfter = { crops: {}, emptyFarmland: 9, water: 0 };
+  const known: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, dimension: "the_nether", madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 } };
+  const context = contextFor(runtime, { farms: [known], ownHouses: () => [] });
+  const step = { skill: "farm", size: 3 } as const;
+  assert.deepEqual(await runStep(step, context), { status: "failed", detail: "a new farm needs a house of your own first: build one (a temporary one counts), then farm again" });
+  assert.deepEqual(runtime.submitted, []);
+  const sameDimension = { ...known, dimension: "overworld" };
+  assert.equal((await runStep(step, { ...context, farms: [sameDimension] })).status, "done");
+  assert.deepEqual(calls(runtime), ["tend_crops"]);
 });
 
 /** A known 3x3 wheat farm and the runtime's answer to its tend, for the growth tests. */
