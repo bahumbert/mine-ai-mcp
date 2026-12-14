@@ -281,7 +281,6 @@ export const animalShearMilk: ContractCheck = {
   fixture,
   withoutRuntime: true,
   fakeTickRates: [20, 10],
-  waitsForFake: "f2 installs the animal use answers",
   async run(subject) {
     const { bot } = subject;
     const sheep = await adultSheep(subject);

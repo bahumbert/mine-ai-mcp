@@ -8,6 +8,7 @@ import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import { DEFAULT_MINECRAFT_VERSION } from "../../server/config.js";
+import { type AnimalUses, type FakeAnimalUse, installAnimalUseAnswers } from "./fake-bot-animal-use.js";
 import { type FakeBreath, attachFakeBreath } from "./fake-bot-breath.js";
 import { type FakeChatOptions, attachFakeChat } from "./fake-bot-chat.js";
 import { attachHeldShooterCommands } from "./fake-held-shooter-command.js";
@@ -57,6 +58,8 @@ export interface FakeEntitySpec {
   readonly position: Point;
   /** Entities (by name) riding it from the start, seated on the server and on the client. */
   readonly passengers?: readonly string[];
+  /** `baby: true` makes it a young animal: the baby metadata the game sends (`FakeEntities.fill`). */
+  readonly baby?: boolean;
   readonly [extra: string]: unknown;
 }
 
@@ -98,6 +101,8 @@ export interface FakeBotOptions {
   readonly signs?: FakeSignsOptions;
   /** Move the body by Mineflayer's own physics engine each tick (gravity, water, jumping); off by default. */
   readonly simulatePhysics?: boolean;
+  /** Test data: what an item does to an animal of a kind, instead of the measured shears on a sheep and bucket on a cow (`fake-bot-animal-use.ts`). */
+  readonly animalUses?: AnimalUses;
   /** Methods a test replaces (a scripted `tossStack` failure). */
   readonly overrides?: Partial<FakeBot>;
 }
@@ -115,6 +120,8 @@ export interface FakeHarness {
   readonly windows: FakeWindows;
   /** What other actors do to the bot and the creatures around her: hurt, swing, kill, health, a blast. */
   readonly combat: FakeCombat;
+  /** An item used on an animal (shears, a bucket): the server's answer, and the wool a test lets grow back. */
+  readonly animalUse: FakeAnimalUse;
   /** The server sends its `tags` packet (login, or a `/reload`); shape: contract check `server-tags`. */
   emitTags(groups: readonly FakeTagGroup[]): void;
 }
@@ -214,7 +221,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
     registry,
     _client: client,
     entity: self,
-    entities: { [BOT_ENTITY_ID]: self, ...spawnedEntities(entities.make, options.entities ?? {}) },
+    entities: { [BOT_ENTITY_ID]: self, ...spawnedEntities(entities, options.entities ?? {}) },
     players: { ...playersOf(world, entities, feet, options.players), [username]: { username, uuid: offlineUuidOf(username), ping: 0, gamemode: 0, displayName: undefined, entity: self } },
     inventory,
     blockAt: (point: Vec3) => world.blockAt(point),
@@ -238,6 +245,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   const windows = attachFakeWindows(bot, { server, world, inventory, containers: options.containers ?? {}, spawn: serverEntities.spawn });
   attachFakeUse(bot, { server, world, inventory, entities });
   attachFakeItems(bot, { server, world, inventory, spawn: serverEntities.spawn });
+  const animalUse = installAnimalUseAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { uses: options.animalUses });
   const signs = attachFakeSigns(bot, server, world, options.signs);
   attachFakePlacement(bot, { clock, server, world, inventory, windows, signs });
   const combat = attachFakeCombat(bot, { server, inventory, entities: serverEntities, swing });
@@ -251,18 +259,15 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   attachHealCommand(bot, server, combat);
   attachFakePlugins(bot, client, username);
   Object.defineProperties(bot, Object.getOwnPropertyDescriptors(options.overrides ?? {}));
-  return { bot, clock, server, world, inventory, entities: serverEntities, breath, windows, combat, emitTags: (groups) => emitFakeTags(bot, groups) };
+  return { bot, clock, server, world, inventory, entities: serverEntities, breath, windows, combat, animalUse, emitTags: (groups) => emitFakeTags(bot, groups) };
 }
 
 /** The test's entities as Prismarine entities, sized from the version's data, keyed by id. */
-function spawnedEntities(
-  make: (name: string, position: Vec3, id: number) => Entity,
-  specs: Readonly<Record<number, FakeEntitySpec>>,
-): Record<number, Entity> {
+function spawnedEntities(entities: FakeEntities, specs: Readonly<Record<number, FakeEntitySpec>>): Record<number, Entity> {
   return Object.fromEntries(
     Object.entries(specs).map(([id, { name, position, ...extra }]) => {
-      const entity = make(name, new Vec3(position.x, position.y, position.z), Number(id));
-      return [id, Object.assign(entity, withoutPassengers(extra))];
+      const entity = entities.make(name, new Vec3(position.x, position.y, position.z), Number(id));
+      return [id, entities.fill(entity, withoutPassengers(extra))];
     }),
   );
 }

@@ -146,7 +146,7 @@ export function attachFakeEntities(bot: FakeBot, parts: EntityParts): ServerEnti
     if (id !== undefined && bot.entities[id] !== undefined) throw new Error(`entity ${id} is already on the bot`);
     let newId = id ?? entities.nextId();
     while (id === undefined && bot.entities[newId] !== undefined) newId = entities.nextId();
-    const entity = Object.assign(entities.make(name, new Vec3(position.x, position.y, position.z), newId), extra);
+    const entity = entities.fill(entities.make(name, new Vec3(position.x, position.y, position.z), newId), extra);
     if (item !== undefined) {
       entity.metadata[itemSlot] = Items.toNotch(itemOf(bot.registry, item.name, item.count));
       lying.set(entity.id, { entity, name: item.name, count: item.count, pickableAtTick: server.gameTime + (pickupDelayTicks ?? DEFAULT_PICKUP_DELAY_TICKS), inFlight: false });
