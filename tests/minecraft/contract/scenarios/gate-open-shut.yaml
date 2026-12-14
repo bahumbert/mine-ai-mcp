@@ -1,0 +1,26 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-gate-open-shut
+tags: [contract]
+description: Measure fence gate updates, reach and competing uses.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params:
+  check: gate-open-shut
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+  - setblock 2 -60 0 oak_fence_gate[facing=north,open=false]
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory: []
+goal:
+  kind: all
+  timeout: 180
+  goals:
+    - kind: completion
+      who: Actor

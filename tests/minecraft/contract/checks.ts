@@ -95,6 +95,8 @@ import { worldAgePerSecond } from "./checks/world-age-per-second.ts";
 import { dragonZeroHealth } from "./checks/dragon-zero-health.ts";
 import { blockOffset } from "./checks/block-offset.ts";
 import { BLOCK_OFFSET_ASSAY_CHECKS } from "./checks/block-offset-entity.ts";
+import { animalPenHolds } from "./checks/animal-pen-holds.ts";
+import { gateOpenShut } from "./checks/gate-open-shut.ts";
 import { animalShearMilk, animalSheepRegrowth } from "./checks/animal-shear-milk.ts";
 import { animalYoungLoot } from "./checks/animal-young-loot.ts";
 
@@ -162,6 +164,8 @@ export interface ContractCheck {
 }
 
 export const CONTRACT_CHECKS: readonly ContractCheck[] = [
+  animalPenHolds,
+  gateOpenShut,
   animalYoungLoot,
   animalShearMilk,
   animalSheepRegrowth,
