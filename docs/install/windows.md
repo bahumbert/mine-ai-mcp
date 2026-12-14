@@ -145,6 +145,25 @@ place from `data-root.txt` in the program folder, or from the `MINE_AI_DATA_ROOT
 | `server\` | the local Minecraft server and its world |
 | `logs\` | logs for bug reports (`mine-ai doctor` lists the last errors) |
 
+Existing persona files can use one activity string for a feeling. When editing or creating the
+`preferences` section, use an array for every feeling, including an empty array:
+
+For example, this is a `preferences` fragment:
+
+```json
+{
+  "preferences": {
+    "loves": ["farming", "ranching"],
+    "likes": ["cooking"],
+    "dislikes": [],
+    "hates": ["mob_combat"]
+  }
+}
+```
+
+Each activity can appear at most once across the four feelings. A feeling can hold at most 3 activities, and the
+four feelings can hold at most 8 activities in all. `travelling` and `sheltering` cannot appear in any feeling.
+
 The program itself is in the program folder (`%LOCALAPPDATA%\Programs\MineAI\` by default). Updating or removing it never
 touches your data folder. Mine AI puts a small file, `mine-ai-data.txt`, in the data folder: the uninstaller deletes the
 folder only when that file is there. To change the server or the AI model later, edit `settings.json` and start Mine AI again, or run the installer again.
