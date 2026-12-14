@@ -1,4 +1,4 @@
-// The evade measurement driver and its eighteen scenes, with no server: the path metrics, the receipt reading, the run on the fake bot at 20 and 10 tps, and the fixtures' geometry.
+// The evade measurement driver and its land and water scenes, with no server: the path metrics, the receipt reading, the run on the fake bot at 20 and 10 tps, and the fixtures' geometry.
 // check-reads: tests/minecraft/scenarios/measure/evade/*.yaml
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
@@ -13,12 +13,15 @@ import { evadeReceipts, measureParams, pathMetrics, run, type PathSample } from 
 
 const directory = new URL("../scenarios/measure/evade/", import.meta.url);
 const files = readdirSync(directory).filter((file) => file.endsWith(".yaml")).sort();
+/** The four water scenes (plan 2026-12-14-armour-and-flight, B1) have their own checks; the eighteen land scenes keep theirs. */
+const waterFiles = files.filter((file) => file.startsWith("measure-evade-water-"));
+const landFiles = files.filter((file) => !waterFiles.includes(file));
 
 const sample = (n: number, x: number, mobs: [number, number, number, number][] = [], y = -60, z = 0.5): PathSample =>
-  ({ n, ms: n * 50, age: 24_000 + n, x, y, z, mobs });
+  ({ n, ms: n * 50, age: 24_000 + n, x, y, z, mobs, wet: false, dry: true });
 
 test("pathMetrics: a straight flight from the evade's start to its final position, the nearest mob over the window", () => {
-  // The bot walks east 0.4 a sample; one mob starts 6 behind and closes 0.1 a sample.
+  // The bot walks east 0.4 a sample; one mob starts 6 behind and falls back 0.1 a sample.
   const samples = Array.from({ length: 31 }, (_, i) => sample(i * 2, 0.5 + 0.4 * i, [[7, -5.5 + 0.3 * i, -60, 0.5]]));
   const found = pathMetrics(samples, { x: 0.5, y: -60, z: 0.5 }, { x: 12.5, y: -60, z: 0.5 });
   assert.ok(found);
@@ -51,6 +54,69 @@ test("pathMetrics: no start in the samples, or no positions, gives null", () => 
   assert.equal(pathMetrics([], { x: 0.5, y: -60, z: 0.5 }, { x: 5, y: -60, z: 0.5 }), null);
 });
 
+const at = (n: number, age: number, x: number, wet: boolean, dry: boolean, mobs: [number, number, number, number][] = []): PathSample =>
+  ({ n, ms: n * 50, age, x, y: -60, z: 0.5, mobs, wet, dry });
+
+test("water window: ignores dry pre-roll before the mob loads and measures landing from the wet start", () => {
+  const mob: [number, number, number, number][] = [[7, -3, -60, 0.5]];
+  const samples = [at(0, 1000, 0.5, false, true), at(2, 1020, 1.5, true, false, mob), at(4, 1040, 3.5, false, true, mob)];
+  const found = pathMetrics(samples, { x: 1.5, y: -60, z: 0.5 }, { x: 3.5, y: -60, z: 0.5 }, { elapsedTicks: 20 });
+  assert.ok(found);
+  assert.deepEqual([found.from, found.to, found.metrics.ageToDry], [1, 2, 20]);
+});
+
+test("water window: includes repeated end positions through the elapsed tick bound and one packet step", () => {
+  const mob: [number, number, number, number][] = [[7, -3, -60, 0.5]];
+  const samples = [at(0, 1000, 0.5, true, false, mob), at(2, 1020, 3.5, false, true, mob),
+    at(4, 1040, 1.5, true, false, mob), at(6, 1060, 3.5, false, true, mob), at(8, 1080, 5.5, true, false, mob)];
+  const found = pathMetrics(samples, { x: 0.5, y: -60, z: 0.5 }, { x: 3.5, y: -60, z: 0.5 }, { elapsedTicks: 40 });
+  assert.ok(found);
+  assert.deepEqual([found.from, found.to, found.metrics.samples, found.metrics.endDry], [0, 3, 4, true]);
+});
+
+test("water window: missing mob, matching start, world age or elapsed ticks is unprovable", () => {
+  const mob: [number, number, number, number][] = [[7, -3, -60, 0.5]];
+  const start = { x: 0.5, y: -60, z: 0.5 }, end = { x: 3.5, y: -60, z: 0.5 };
+  assert.equal(pathMetrics([at(0, 1000, 0.5, true, false)], start, end, { elapsedTicks: 20 }), null);
+  assert.equal(pathMetrics([at(0, 1000, 2.1, true, false, mob)], start, end, { elapsedTicks: 20 }), null);
+  assert.equal(pathMetrics([{ ...at(0, 1000, 0.5, true, false, mob), age: null }], start, end, { elapsedTicks: 20 }), null);
+  assert.equal(pathMetrics([at(0, 1000, 0.5, true, false, mob), { ...at(2, 1020, 1.5, false, true, mob), age: null }],
+    start, end, { elapsedTicks: 20 }), null);
+  assert.equal(pathMetrics([at(0, 1000, 0.5, true, false, mob)], start, end, { elapsedTicks: null }), null);
+});
+
+test("pathMetrics: a flight from water lands at the sample of age 1060 from a start at 1000: 60 ticks to dry, split reach", () => {
+  // Five sampled ticks of swimming (wet, the mob 5, 4, then 2 blocks behind), then dry ground; the mob is in reach at the sample
+  // of age 1040 (wet) and at the sample of age 1060 (dry: the landing).
+  const samples = [at(0, 1000, 0.5, true, false, [[7, -4.5, -60, 0.5]]), at(2, 1020, 1.5, true, false, [[7, -2.5, -60, 0.5]]),
+    at(4, 1040, 2.5, true, false, [[7, 0.5, -60, 0.5]]), at(6, 1060, 3.5, false, true, [[7, 1.5, -60, 0.5]]), at(8, 1080, 4.5, false, true, [])];
+  const found = pathMetrics(samples, { x: 0.5, y: -60, z: 0.5 }, { x: 4.5, y: -60, z: 0.5 });
+  assert.ok(found);
+  assert.equal(found.metrics.ageToDry, 60, "the landing sample's age less the start's");
+  assert.equal(found.metrics.clientTicksToDry, 6, "three samples of two client ticks each, from the start to the landing");
+  assert.equal(found.metrics.nearestWetMin, 2, "the nearest mob while wet: 2 blocks at the sample of age 1040");
+  assert.equal(found.metrics.inReachWet, 1, "only the wet sample of age 1040 has the mob within 2 blocks");
+  assert.equal(found.metrics.inReachDry, 1, "the dry sample of age 1060 has the mob within 2 blocks; reach counts split at the landing");
+  assert.equal(found.metrics.endDry, true);
+});
+
+test("pathMetrics: a flight that never reaches dry ground has no ticks to dry and does not end dry", () => {
+  const samples = [at(0, 1000, 0.5, true, false, [[7, -4.5, -60, 0.5]]), at(2, 1020, 1.5, true, false, [[7, -3.5, -60, 0.5]]),
+    at(4, 1040, 2.5, true, false, [[7, -2.5, -60, 0.5]])];
+  const found = pathMetrics(samples, { x: 0.5, y: -60, z: 0.5 }, { x: 2.5, y: -60, z: 0.5 });
+  assert.ok(found);
+  assert.deepEqual([found.metrics.ageToDry, found.metrics.clientTicksToDry, found.metrics.endDry, found.metrics.inReachDry], [null, null, false, 0]);
+  assert.equal(found.metrics.nearestWetMin, 5, "the mob stays 5 blocks behind while the body swims");
+});
+
+test("pathMetrics: a body dry at its start has 0 ticks to dry, and a sample without a world age gives no age ticks but still a client-tick count", () => {
+  const dryStart = pathMetrics([at(0, 1000, 0.5, false, true), at(2, 1020, 1.5, false, true)], { x: 0.5, y: -60, z: 0.5 }, { x: 1.5, y: -60, z: 0.5 });
+  assert.deepEqual([dryStart?.metrics.ageToDry, dryStart?.metrics.clientTicksToDry, dryStart?.metrics.nearestWetMin], [0, 0, null]);
+  const noAge = pathMetrics([{ ...at(0, 1000, 0.5, true, false), age: null }, { ...at(2, 1020, 1.5, false, true), age: null }],
+    { x: 0.5, y: -60, z: 0.5 }, { x: 1.5, y: -60, z: 0.5 });
+  assert.deepEqual([noAge?.metrics.ageToDry, noAge?.metrics.clientTicksToDry], [null, 2]);
+});
+
 /** A survival_outcome row as read_recent_events returns it (the shared row of `evade-flight.test.ts`). */
 const row = (source: string, outcome: Record<string, unknown>) => evadeOutcomeRow(-60, outcome, source);
 const evade = (extra: Record<string, unknown> = {}) => ({ response: "evade", outcome: "capability_limit", reason: "outmatched", healthBefore: 20, healthAfter: 14,
@@ -67,11 +133,13 @@ test("evadeReceipts reads the measured fields, skips a cancelled evade followed 
   assert.deepEqual(kept.ends, [{ id: 7, name: "zombie", distance: 11.2, firstDistance: 6.5, gained: 4.7, advancing: true, basis: null }]);
 });
 
-interface Fixture { readonly rate: number; readonly melee: boolean; readonly spawns: number[][]; readonly place?: string; readonly arena?: ArenaFrame; readonly mobSpeed?: number }
+interface Fixture { readonly rate: number; readonly melee: boolean; readonly spawns: number[][]; readonly place?: string; readonly arena?: ArenaFrame; readonly mobSpeed?: number;
+  /** The feet at the start; the default (0.5, 64, 0.5) when omitted. The path is sampled only near the receipt's start, so a path test puts the feet there. */
+  readonly position?: { x: number; y: number; z: number } }
 
-function runFixture({ rate, melee, spawns, place = "tunnel", arena, mobSpeed }: Fixture, events: unknown[]) {
+function runFixture({ rate, melee, spawns, place = "tunnel", arena, mobSpeed, position }: Fixture, events: unknown[]) {
   const clock = createFakeClock({ mode: "mocked" });
-  const harness = createFakeBot({ clock, health: 7, server: { ticksPerSecond: rate } });
+  const harness = createFakeBot({ clock, health: 7, server: { ticksPerSecond: rate }, ...(position === undefined ? {} : { position }) });
   const { bot } = harness;
   const order = Promise.withResolvers<ScenarioCall>();
   const chats: string[] = [];
@@ -185,7 +253,7 @@ test("measureParams bounds (T10): health 1 to 19, 1 to 6 spawns, a mob speed abo
   const spawn = [-2.5, -60, 0.5];
   assert.deepEqual([ok({ spawns: [] }), ok({ spawns: [spawn] }), ok({ spawns: Array(6).fill(spawn) }), ok({ spawns: Array(7).fill(spawn) })], [false, true, true, false]);
   assert.deepEqual([ok({ mobSpeed: 0 }), ok({ mobSpeed: 0.0001 }), ok({ mobSpeed: 1 }), ok({ mobSpeed: 1.01 })], [false, true, true, false]);
-  assert.deepEqual([ok({ place: "cave" }), ok({ place: "tunnel" }), ok({ mob: "Zombie" }), ok({ extra: 1 })], [false, true, false, false]);
+  assert.deepEqual([ok({ place: "cave" }), ok({ place: "tunnel" }), ok({ mob: "Zombie" }), ok({ extra: 1 }), ok({ place: "water" })], [false, true, false, false, true]);
 });
 
 test("pathMetrics match bound (T10): a sample 1.5 blocks from the evade's start counts as the start, 1.6 does not", () => {
@@ -195,7 +263,7 @@ test("pathMetrics match bound (T10): a sample 1.5 blocks from the evade's start 
 });
 
 test("run: a scene with mobSpeed summons every mob with that movement speed, and records it", async () => {
-  const f = runFixture({ rate: 20, melee: true, spawns: [[-2.5, -60, 0.5]], place: "open", mobSpeed: 0.35 }, []);
+  const f = runFixture({ rate: 20, melee: true, spawns: [[-2.5, -60, 0.5]], place: "open", mobSpeed: 0.35, position: { x: 0.5, y: -60, z: 0.5 } }, []);
   using _timers = f.clock.install();
   const pending = run(f.context);
   await f.clock.advance(3_000);
@@ -206,6 +274,27 @@ test("run: a scene with mobSpeed summons every mob with that movement speed, and
   assert.deepEqual(f.chats.filter((text) => text.startsWith("/summon")),
     ['/summon minecraft:zombie -2.5 -60 0.5 {PersistenceRequired:1b,attributes:[{id:"minecraft:movement_speed",base:0.35}]}']);
   assert.equal((JSON.parse(result.detail ?? "{}") as { mobSpeed: number | null }).mobSpeed, 0.35);
+  const path = (JSON.parse(result.detail ?? "{}") as { path: Record<string, unknown> | null }).path;
+  assert.ok(path, "the run records the path metrics");
+  assert.deepEqual(["ageToDry", "clientTicksToDry", "nearestWetMin", "inReachWet", "inReachDry", "endDry"].filter((key) => key in path),
+    ["ageToDry", "clientTicksToDry", "nearestWetMin", "inReachWet", "inReachDry", "endDry"], "the water fields reach the run detail");
+  const window = (JSON.parse(result.detail ?? "{}") as { window: unknown[][] }).window;
+  assert.ok(window.length > 0);
+  assert.deepEqual(window[0]!.slice(7), [false, true], "each recorded sample includes wet and dry");
+});
+
+test("run: water without a loaded mob reports an unprovable window, not a never-landed path", async () => {
+  const f = runFixture({ rate: 20, melee: false, spawns: [[-2.5, -60, 0.5]], place: "water", position: { x: 0.5, y: -60, z: 0.5 } }, []);
+  using _timers = f.clock.install();
+  const pending = run(f.context);
+  await f.clock.advance(3_000);
+  f.events.push(row("hostile_reflex", evade()));
+  await f.clock.advance(5_000);
+  const result = await f.clock.settle(pending, 1_000);
+  const detail = JSON.parse(result.detail ?? "{}") as { path: unknown; window: unknown; evade: { elapsedTicks: number } };
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual([detail.path, detail.window, detail.evade.elapsedTicks], [null, "unprovable", 300]);
+  f.assertNothingLeft();
 });
 
 test("run: an order that ends with no evade is not exercised and says so; it never waits past the bound", async () => {
@@ -234,26 +323,31 @@ test("run: a measured evade that ended in a death is a result, not a failure", a
 
 // ---- the ten scenes -------------------------------------------------------------------------------------------------
 
-type Cells = Set<string>;
 const key = (x: number, y: number, z: number) => `${x},${y},${z}`;
 
-/** The scene's blocks after its reset and setup `fill` commands: stone and grass are solid, air clears; below y -61 the floor is solid. */
-function worldOf(commands: readonly string[]): { solid: (x: number, y: number, z: number) => boolean } {
-  const cells: Cells = new Set();
+/** The flat world's bedrock and the scene's reset and setup `fill` commands. */
+function worldOf(commands: readonly string[]) {
+  const cells = new Map<string, string>();
   for (const command of commands) {
     const match = /^fill (-?\d+) (-?\d+) (-?\d+) (-?\d+) (-?\d+) (-?\d+) (\S+)$/u.exec(command);
     if (!match) continue;
     const [x1, y1, z1, x2, y2, z2] = match.slice(1, 7).map(Number) as [number, number, number, number, number, number];
     for (let x = Math.min(x1, x2); x <= Math.max(x1, x2); x++) for (let y = Math.min(y1, y2); y <= Math.max(y1, y2); y++)
-      for (let z = Math.min(z1, z2); z <= Math.max(z1, z2); z++) { if (match[7] === "air") cells.delete(key(x, y, z)); else cells.add(key(x, y, z)); }
+      for (let z = Math.min(z1, z2); z <= Math.max(z1, z2); z++) {
+        if (match[7] === "air" && y !== -64) cells.delete(key(x, y, z));
+        else cells.set(key(x, y, z), match[7]!);
+      }
   }
-  return { solid: (x, y, z) => cells.has(key(x, y, z)) };
+  const block = (x: number, y: number, z: number) => cells.get(key(x, y, z)) ?? (y === -64 ? "bedrock" : "air");
+  return { block, solid: (x: number, y: number, z: number) => !["air", "water"].includes(block(x, y, z)),
+    water: (x: number, y: number, z: number) => block(x, y, z) === "water",
+    waterAbove: (y: number) => [...cells].some(([position, name]) => name === "water" && Number(position.split(",")[1]) > y) };
 }
 
 test("eighteen scenes: one per place x mob count x mob speed x melee arm, named for their params", async () => {
-  assert.equal(files.length, 18);
+  assert.equal(landFiles.length, 18);
   const cells = new Set<string>();
-  for (const file of files) {
+  for (const file of landFiles) {
     const scenario = await loadScenario(new URL(file, directory).pathname);
     const [, place, count, speed, melee] = /^measure-evade-(\w+)-(\d)z(-fast|-catch)?-melee-(on|off)\.yaml$/u.exec(file)!;
     assert.equal(scenario.name, file.replace(/\.yaml$/u, ""));
@@ -276,7 +370,7 @@ test("eighteen scenes: one per place x mob count x mob speed x melee arm, named 
 });
 
 test("each scene's geometry: the actor, the mobs and every cell along the centre line to the target stand on a floor with head room, climbing at most one block", async () => {
-  for (const file of files) {
+  for (const file of landFiles) {
     const scenario = await loadScenario(new URL(file, directory).pathname);
     const world = worldOf([...(scenario.reset ?? []), ...(scenario.setup ?? [])]);
     const floor = (x: number, y: number, z: number) => world.solid(x, y - 1, z) || y - 1 <= -61;
@@ -302,3 +396,64 @@ test("each scene's geometry: the actor, the mobs and every cell along the centre
     if (params.place === "stepped") assert.equal(feet - Math.floor(actor[1]), 11, `${file}: climbs 11 blocks`);
   }
 });
+
+test("the four water scene files are present", () => {
+  assert.deepEqual(waterFiles, ["measure-evade-water-drowned-open.yaml", "measure-evade-water-drowned-shore-side.yaml",
+    "measure-evade-water-guardian-shore-side.yaml", "measure-evade-water-guardian-shore-stand.yaml"]);
+});
+
+for (const file of waterFiles) {
+  test(`${file}: starts wet or dry as intended, with submerged mob and unobstructed water and shore`, async () => {
+    const scenario = await loadScenario(new URL(file, directory).pathname);
+    const world = worldOf([...(scenario.reset ?? []), ...(scenario.setup ?? [])]);
+    const dry = (x: number, y: number, z: number) => world.solid(x, y - 1, z) && !world.water(x, y - 1, z) &&
+      world.block(x, y, z) === "air" && world.block(x, y + 1, z) === "air";
+    const pos = scenario.players[0]!.pos;
+    assert.ok(Array.isArray(pos), `${file}: the actor position is a coordinate triple`);
+    const actor: [number, number, number] = [Number(pos[0]), Number(pos[1]), Number(pos[2])];
+    const [ax, ay, az] = actor.map(Math.floor) as [number, number, number];
+    const stand = file.endsWith("-shore-stand.yaml");
+    if (stand) assert.ok(dry(ax, ay, az), `${file}: the actor starts dry`);
+    else assert.ok(world.water(ax, ay, az) && !dry(ax, ay, az), `${file}: the actor starts in water`);
+    const params = measureParams(arenaFrame({ x: 0, z: 0 })).parse(scenario.params);
+    assert.equal(scenario.name, file.replace(/\.yaml$/u, ""));
+    assert.equal(params.place, "water");
+    assert.equal(params.mob, file.includes("-drowned-") ? "drowned" : "guardian");
+    assert.equal(params.melee, false);
+    assert.equal(params.health, 7);
+    assert.equal(scenario.players[0]!.health, 7);
+    assert.deepEqual(params.target, [75, -60, 0], "the far dry shore, past the water body");
+    assert.deepEqual(scenario.goal, { kind: "all", timeout: 180, goals: [{ kind: "completion", who: "Actor" }] });
+    const distance = stand ? 6 : 4;
+    assert.equal(params.spawns.length, 1, `${file}: one mob`);
+    for (const [x, y, z] of params.spawns) {
+      assert.ok(world.water(Math.floor(x), Math.floor(y), Math.floor(z)), `${file}: the mob starts in water`);
+      assert.equal(x, actor[0] - distance, `${file}: mob ${distance} blocks behind on -x`);
+      assert.equal(z, actor[2], `${file}: mob aligned with actor on z`);
+    }
+    const [tx, ty, tz] = params.target;
+    assert.ok(dry(tx, ty, tz), `${file}: the target is dry ground across the water`);
+    for (let x = ax + 1; x <= ax + 60; x++) {
+      for (const y of [-63, -62, -61]) assert.ok(world.water(x, y, az), `${file}: water at ${x} ${y} ${az}`);
+      assert.equal(world.block(x, -64, az), "bedrock", `${file}: water on bedrock at ${x}`);
+      assert.equal(world.block(x, -60, az), "air", `${file}: air above water at ${x}`);
+    }
+    assert.equal(world.waterAbove(-61), false, `${file}: water above the shore`);
+    if (file.includes("-shore-side")) {
+      for (let z = az; z < az + 8; z++) assert.ok(world.water(ax, -61, z), `${file}: water before the shore at z ${z}`);
+      for (let z = az + 8; z < az + 28; z++) {
+        assert.ok(dry(ax, -60, z), `${file}: dry shore with headroom at z ${z}`);
+        assert.equal(world.block(ax, -61, z), "grass_block", `${file}: grass shore at z ${z}`);
+      }
+    }
+    if (stand) {
+      assert.equal(world.block(ax, -61, az), "grass_block", `${file}: grass shore edge`);
+      assert.ok(world.water(ax - 1, -61, az), `${file}: water beside the shore edge`);
+    }
+    if (file.includes("-open")) {
+      for (let x = ax - 60; x <= ax + 60; x++) for (let z = az - 60; z <= az + 60; z++) {
+        if (Math.hypot(x - ax, z - az) <= 60) assert.ok(world.water(x, -61, z), `${file}: dry cell within 60 at ${x} ${z}`);
+      }
+    }
+  });
+}

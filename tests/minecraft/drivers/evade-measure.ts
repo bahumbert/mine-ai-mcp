@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import type { ClientCompletion } from "mine-labs/client";
 import type { Bot } from "mineflayer";
 import { z } from "zod";
+import { liveBlockReader, standsOnDryGround } from "../../../src/navigation/index.ts";
+import { isInWater } from "../../../src/survival/perception/body.ts";
 import { monotonicNow } from "../../../src/utils/monotonic-clock.ts";
 import { SERVER_ANSWER_TICKS, waitForWorldAge } from "../../../src/world/world-age.ts";
 import { arenaPoint } from "../arena/params.ts";
@@ -25,9 +27,11 @@ const POLL_TICKS = 20;
 const SAMPLE_EVERY_TICKS = 2;
 /** The sample nearest the evade's start or end position must be this close to count as that moment. */
 const MATCH_BLOCKS = 1.5;
+/** World-age packets normally advance in steps of 20 ticks. */
+const AGE_PACKET_TICKS = 20;
 
 export function measureParams(arena: ArenaFrame) {
-  return z.strictObject({ mob: z.string().regex(/^[a-z_]+$/u), place: z.enum(["open", "tunnel", "stepped"]), melee: z.boolean(),
+  return z.strictObject({ mob: z.string().regex(/^[a-z_]+$/u), place: z.enum(["open", "tunnel", "stepped", "water"]), melee: z.boolean(),
     health: z.number().int().min(1).max(19), mobSpeed: z.number().positive().max(1).optional(), target: arenaPoint(arena), spawns: z.array(arenaPoint(arena)).min(1).max(6) });
 }
 
@@ -63,6 +67,10 @@ export interface PathSample {
   readonly x: number;
   readonly y: number;
   readonly z: number;
+  /** The body is in water (the client's `entity.isInWater`). */
+  readonly wet: boolean;
+  /** The body stands on dry ground at its feet (`standsOnDryGround`, read through the bot's world). */
+  readonly dry: boolean;
   /** Each loaded mob of the measured species: `[entity id, x, y, z]`. */
   readonly mobs: readonly (readonly [number, number, number, number])[];
 }
@@ -84,21 +92,61 @@ export interface PathMetrics {
   readonly nearestEnd: number | null;
   /** Samples with a mob within 2 blocks (the mob is in reach). */
   readonly inReach: number;
+  /** World-age ticks from the start to the first dry sample (the landing), or null when the body never stands dry or no age is known.
+   *  The cached age moves in steps of about 20 ticks (once a second), so this has a resolution near 20 ticks, not 1. */
+  readonly ageToDry: number | null;
+  /** Client ticks from the start to the landing (the landing's sample index times `SAMPLE_EVERY_TICKS`; a record only). */
+  readonly clientTicksToDry: number | null;
+  /** The nearest mob's distance over the samples taken while wet, or null when none was. */
+  readonly nearestWetMin: number | null;
+  /** Samples taken while wet with a mob within 2 blocks. */
+  readonly inReachWet: number;
+  /** Samples from the landing on with a mob within 2 blocks; 0 when the body never lands. */
+  readonly inReachDry: number;
+  /** The last sample stands on dry ground. */
+  readonly endDry: boolean;
 }
 
 const dist = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
+/** Select a water evade's mob-observed start and its world-age-bounded end. */
+function waterWindow(samples: readonly PathSample[], start: { x: number; y: number; z: number }, elapsedTicks: number | null | undefined) {
+  if (elapsedTicks == null || !Number.isFinite(elapsedTicks) || elapsedTicks < 0) return null;
+  const from = samples.findIndex((sample) => sample.mobs.length > 0 && dist(sample, start) <= MATCH_BLOCKS);
+  if (from < 0) return null;
+  const age = samples[from]!.age;
+  if (age == null) return null;
+  const limit = age + elapsedTicks + AGE_PACKET_TICKS;
+  let to = from;
+  for (let i = from + 1; i < samples.length; i++) {
+    const nextAge = samples[i]!.age;
+    if (nextAge == null || nextAge < age) return null;
+    if (nextAge > limit) break;
+    to = i;
+  }
+  return { from, to };
+}
+
 /**
  * The sampled path between the evade's start and final positions (the receipt's own): from the first sample within
- * `MATCH_BLOCKS` of the start to the nearest later sample to the final position. Null when the start is never sampled.
+ * `MATCH_BLOCKS` of the start to the nearest later sample to the final position. Water uses the mob and world age instead.
  */
 export function pathMetrics(samples: readonly PathSample[], start: { x: number; y: number; z: number } | undefined,
-  end: { x: number; y: number; z: number } | undefined): { readonly from: number; readonly to: number; readonly metrics: PathMetrics } | null {
-  if (!start || !end) return null;
-  const from = samples.findIndex((sample) => dist(sample, start) <= MATCH_BLOCKS);
-  if (from < 0) return null;
-  let to = from;
-  for (let i = from; i < samples.length; i++) if (dist(samples[i]!, end) < dist(samples[to]!, end)) to = i;
+  end: { x: number; y: number; z: number } | undefined, water?: { readonly elapsedTicks: number | null | undefined }):
+  { readonly from: number; readonly to: number; readonly metrics: PathMetrics } | null {
+  if (!start) return null;
+  let from: number, to: number;
+  if (water) {
+    const bounds = waterWindow(samples, start, water.elapsedTicks);
+    if (!bounds) return null;
+    ({ from, to } = bounds);
+  } else {
+    if (!end) return null;
+    from = samples.findIndex((sample) => dist(sample, start) <= MATCH_BLOCKS);
+    if (from < 0) return null;
+    to = from;
+    for (let i = from; i < samples.length; i++) if (dist(samples[i]!, end) < dist(samples[to]!, end)) to = i;
+  }
   const window = samples.slice(from, to + 1);
   let pathLength = 0;
   for (let i = 1; i < window.length; i++) pathLength += dist(window[i - 1]!, window[i]!);
@@ -108,10 +156,17 @@ export function pathMetrics(samples: readonly PathSample[], start: { x: number; 
   const nearest = (sample: PathSample) => sample.mobs.length === 0 ? null : Math.min(...sample.mobs.map(([, x, y, z]) => dist(sample, { x, y, z })));
   const nearestAll = window.map(nearest).filter((value): value is number => value !== null);
   const heights = window.map((sample) => sample.y);
+  const wetNearest = window.filter((sample) => sample.wet).map(nearest).filter((value): value is number => value !== null);
+  const reachOf = (samples: readonly PathSample[]) => samples.map(nearest).filter((value) => value !== null && value <= 2).length;
+  const landing = window.findIndex((sample) => sample.dry);
+  const landed = landing < 0 ? null : window[landing]!;
+  const ageToDry = landed?.age != null && first.age != null ? landed.age - first.age : null;
   return { from, to, metrics: { samples: window.length, spanMs: last.ms - first.ms, pathLength, displacement,
     straightness: pathLength > 0 ? displacement / pathLength : 1, rise: last.y - first.y, heightSpan: Math.max(...heights) - Math.min(...heights),
     nearestMin: nearestAll.length ? Math.min(...nearestAll) : null, nearestEnd: nearest(last),
-    inReach: nearestAll.filter((value) => value <= 2).length } };
+    inReach: nearestAll.filter((value) => value <= 2).length, ageToDry, clientTicksToDry: landed ? landing * SAMPLE_EVERY_TICKS : null,
+    nearestWetMin: wetNearest.length ? Math.min(...wetNearest) : null, inReachWet: reachOf(window.filter((sample) => sample.wet)),
+    inReachDry: landed ? reachOf(window.slice(landing)) : 0, endDry: last.dry } };
 }
 
 const round = (value: number) => Math.round(value * 10) / 10;
@@ -132,15 +187,18 @@ async function giveEffect(context: ScenarioContext, name: string, amplifier: num
 function observePath(bot: Bot, mob: string, samples: PathSample[], startedAtMs: () => number) {
   let n = 0;
   let first: number | null = null;
+  const read = liveBlockReader(bot);
   const onTick = () => {
     n++;
     if (n % SAMPLE_EVERY_TICKS !== 0) return;
     const now = startedAtMs();
     first ??= now;
     const { x, y, z } = bot.entity.position;
+    const feet = { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) };
     const mobs = Object.values(bot.entities).filter((entity) => entity.name === mob && entity.isValid && entity.position.distanceTo(bot.entity.position) < 100)
       .map((entity) => [entity.id, round(entity.position.x), round(entity.position.y), round(entity.position.z)] as const);
-    samples.push({ n, ms: Math.round(now - first), age: typeof bot.time.age === "number" ? bot.time.age : null, x: round(x), y: round(y), z: round(z), mobs });
+    samples.push({ n, ms: Math.round(now - first), age: typeof bot.time.age === "number" ? bot.time.age : null, x: round(x), y: round(y), z: round(z),
+      wet: isInWater(bot), dry: standsOnDryGround(read, feet), mobs });
   };
   bot.on("physicsTick", onTick);
   return { dispose: () => { bot.off("physicsTick", onTick); } };
@@ -186,12 +244,14 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
     const base = { mob: params.mob, place: params.place, melee: params.melee, count: params.spawns.length, healthStart,
       resistanceAmplifier: RESISTANCE_AMPLIFIER, mobSpeed: params.mobSpeed ?? null, deaths: deaths.deaths.length, orderEnded: ended, evades: all.length };
     if (!receipt) return { status: "failed", detail: JSON.stringify({ ...base, reason: "not exercised: no evade receipt" }) };
-    const found = pathMetrics(samples, receipt.startPosition, receipt.finalPosition);
+    const water = params.place === "water";
+    const found = pathMetrics(samples, receipt.startPosition, receipt.finalPosition, water ? { elapsedTicks: receipt.elapsedTicks } : undefined);
     const window = found ? samples.slice(found.from, found.to + 1) : [];
     const evade = { outcome: receipt.outcome, reason: receipt.reason, healthBefore: receipt.healthBefore, healthAfter: receipt.healthAfter,
       elapsedTicks: receipt.elapsedTicks, elapsedMs: receipt.elapsedMs, goalRefreshes: receipt.goalRefreshes, attacks: receipt.attacks,
       knocks: receipt.knocks, startPosition: receipt.startPosition, finalPosition: receipt.finalPosition, ends: receipt.ends };
-    return { status: "succeeded", detail: JSON.stringify({ ...base, evade, path: found?.metrics ?? null,
-      window: window.map((sample) => [sample.n, sample.ms, sample.age, sample.x, sample.y, sample.z, sample.mobs]) }) };
+    const metrics = found && water ? { ...found.metrics, elapsedTicks: receipt.elapsedTicks, spanTicks: window.at(-1)!.age! - window[0]!.age! } : found?.metrics ?? null;
+    return { status: "succeeded", detail: JSON.stringify({ ...base, evade, path: metrics,
+      window: water && !found ? "unprovable" : window.map((sample) => [sample.n, sample.ms, sample.age, sample.x, sample.y, sample.z, sample.mobs, sample.wet, sample.dry]) }) };
   } finally { path.dispose(); deaths.dispose(); }
 }
