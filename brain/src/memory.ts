@@ -39,9 +39,11 @@ export interface KnownFarm {
   readonly state: FarmState;
   /** The dimension it was tended in (the status's name for it); a note from before has none. */
   readonly dimension?: string;
-  /** Stages gained per minute a player was near, measured between two tends (set by the pace measure, not by the tend). */
+  /** Near-minutes from the last tend until its first cell may be ripe. */
+  readonly firstRipeIn?: number;
+  /** Historical measured pace from an older note; retained until the pace consumer is replaced. */
   readonly pace?: number;
-  /** False after a tend stopped mid-way: the next tend measures no pace from its stale reading. */
+  /** False after a tend stopped mid-way: its growth estimate is stale. */
   readonly paceFresh?: boolean;
 }
 
@@ -145,6 +147,7 @@ const memorySchema = z.discriminatedUnion("kind", [
         dry: z.number().int().min(0).optional(),
       }),
       dimension: z.string().min(1).optional(),
+      firstRipeIn: z.number().min(0).optional(),
       pace: z.number().min(0).optional(),
       paceFresh: z.boolean().optional(),
     }),

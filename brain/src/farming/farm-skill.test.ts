@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { Body } from "../body.ts";
-import type { KnownFarm } from "../memory.ts";
+import { memoryNote, recall, type KnownFarm } from "../memory.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
 import { TillFacts } from "./site.ts";
 import { FakeRuntime } from "../testing.ts";
+import { firstRipeIn } from "./growth-rule.ts";
 
 function contextFor(runtime: FakeRuntime, extra: Partial<SkillContext> = {}): SkillContext {
   return { runtime, body: new Body(runtime, () => undefined), signal: new AbortController().signal, self: "Ayla", ...extra };
@@ -129,30 +130,60 @@ function grownFarm(after: Record<string, unknown> | null): { runtime: FakeRuntim
   return { runtime, farms, remembered: [] };
 }
 
-test("a harvest tend measures pace from before, not the replanted after stage", async () => {
-  const { runtime, farms, remembered } = grownFarm({ crops: { "wheat age 0": 8 }, emptyFarmland: 0, ripeAge: { wheat: 7 } });
-  runtime.tendBefore = { "wheat age 4": 4, "wheat age 7 ripe": 2 };
-  farms[0] = { ...farms[0]!, state: { planted: 6, ripe: 0, empty: 2, stage: 1, ripeAge: 7 } };
-  const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm), nearMinutes: () => ({ near: 40, unknown: 0, since: 40 }) }));
-  assert.equal(result.status, "done");
-  assert.equal(remembered[0]?.pace, 0.1);
-  assert.equal(remembered[0]?.state.stage, 0);
-  assert.equal(remembered[0]?.paceFresh, true);
+test("the first tend of a new farm stores the watered estimate", async () => {
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 16 }, { name: "water_bucket", count: 1 }]);
+  runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 8, ripeAge: { wheat: 7 }, water: 1 };
+  const remembered: KnownFarm[] = [];
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { rememberFarm: (farm) => remembered.push(farm) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(remembered[0]?.firstRipeIn, firstRipeIn(3, true, 0, 7));
 });
 
-test("a stopped tend makes the pace reading stale; the next quiet tend keeps its pace and refreshes it", async () => {
+test("a farm whose water is gone stores the dry estimate", async () => {
+  const { runtime, farms, remembered } = grownFarm({ crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 8, ripeAge: { wheat: 7 }, water: 0 });
+  runtime.tendSkipped = { "not tillable (air)": [{ x: 4, z: 6 }] };
+  runtime.tendSkippedStatus = "failed";
+  const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.equal(remembered[0]?.firstRipeIn, firstRipeIn(3, false, 0, 7));
+});
+
+test("a tend with no stage clears the estimate", async () => {
+  const { runtime, farms, remembered } = grownFarm({ crops: {}, emptyFarmland: 8, dryFarmland: 8, ripeAge: {}, water: 0 });
+  farms[0] = { ...farms[0]!, firstRipeIn: 30 };
+  const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.ok(remembered[0], "the completed tend remembers the replacement farm");
+  assert.equal(Object.hasOwn(remembered[0]!, "firstRipeIn"), true, "the replacement explicitly clears the estimate");
+  assert.equal(remembered[0]?.firstRipeIn, undefined);
+  const newer = memoryNote({ kind: "farm", farm: remembered[0]! }).context;
+  const older = memoryNote({ kind: "farm", farm: farms[0]! }).context;
+  const recalled = recall([newer, older], { places: 0, lately: 0, farms: 4, times: 0 }).farms[0]!;
+  assert.equal(Object.hasOwn(recalled, "firstRipeIn"), false, "the newest note does not resurrect the older estimate");
+});
+
+test("a harvest tend stores the estimate from the stage after the replant", async () => {
+  const { runtime, farms, remembered } = grownFarm({ crops: { "wheat age 4": 4, "wheat age 0": 2 }, emptyFarmland: 0, ripeAge: { wheat: 7 } });
+  runtime.tendBefore = { "wheat age 4": 4, "wheat age 7 ripe": 2 };
+  farms[0] = { ...farms[0]!, state: { planted: 6, ripe: 0, empty: 2, stage: 1, ripeAge: 7 } };
+  const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
+  assert.equal(result.status, "done");
+  assert.equal(remembered[0]?.firstRipeIn, firstRipeIn(3, true, 8 / 3, 7));
+  assert.equal(remembered[0]?.state.stage, 8 / 3);
+});
+
+test("a stopped tend makes the estimate stale; the next tend stores a new one", async () => {
   const { runtime, farms, remembered } = grownFarm({ crops: { "wheat age 2": 8 }, emptyFarmland: 0, ripeAge: { wheat: 7 } });
-  farms[0] = { ...farms[0]!, pace: 0.12, state: { ...farms[0]!.state, stage: 1, ripeAge: 7 } };
+  farms[0] = { ...farms[0]!, firstRipeIn: 30, state: { ...farms[0]!.state, stage: 1, ripeAge: 7 } };
   const controller = new AbortController();
   runtime.succeedEffects.tend_crops = () => controller.abort();
-  const context = contextFor(runtime, { farms, signal: controller.signal, rememberFarm: (farm) => remembered.push(farm), nearMinutes: () => ({ near: 40, unknown: 0, since: 40 }) });
+  const context = contextFor(runtime, { farms, signal: controller.signal, rememberFarm: (farm) => remembered.push(farm) });
   assert.deepEqual(await runStep({ skill: "farm", size: 3 }, context), { status: "stopped" });
   assert.deepEqual(remembered[0], { ...farms[0]!, paceFresh: false });
   runtime.succeedEffects.tend_crops = undefined;
-  runtime.tendBefore = { "wheat age 5": 8 };
   const next = await runStep({ skill: "farm", size: 3 }, { ...context, farms: [remembered[0]!], signal: new AbortController().signal });
   assert.equal(next.status, "done");
-  assert.equal(remembered[1]?.pace, 0.12);
+  assert.equal(remembered[1]?.firstRipeIn, firstRipeIn(3, true, 2, 7));
   assert.equal(remembered[1]?.paceFresh, true);
 });
 

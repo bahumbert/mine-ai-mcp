@@ -10,7 +10,8 @@ import { levelZone } from "../skills/level-zone.ts";
 import { findPlayer, navigateInput } from "../skills/positions.ts";
 import { releaseArea } from "../skills/protect-area.ts";
 import { describeOverlaps, nearestClearSpot, noteArea, overlapsOf, SITE_SEARCH } from "../skills/protected-areas.ts";
-import { cropStage, describeStage, nextPace } from "./growth.ts";
+import { cropStage, describeStage } from "./growth.ts";
+import { firstRipeIn, isWatered } from "./growth-rule.ts";
 import { farmBox, farmPlot, plotBehind, type FarmPlot, type FarmSize } from "./plot.ts";
 import { chooseSite, farmStandsOnSoil, type TillFacts } from "./site.ts";
 
@@ -27,11 +28,10 @@ const tendedSchema = z.object({
       crops: z.record(z.string(), z.number()),
       emptyFarmland: z.number(),
       dryFarmland: z.number().optional(),
+      water: z.number().optional(),
       /** The age at which each crop block standing is ripe. */
       ripeAge: z.record(z.string(), z.number()).optional(),
     }),
-    /** The plot as the tend found it, before it harvested (the pace measure reads it). */
-    before: z.object({ crops: z.record(z.string(), z.number()) }).optional(),
     harvested: z.number().optional(),
     planted: z.number().optional(),
     skipped: z.record(z.string(), z.array(z.unknown())).optional(),
@@ -266,7 +266,6 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
   const input = { x1: plot.min.x, z1: plot.min.z, x2: plot.max.x, z2: plot.max.z, y: plot.water.y, ...(plant !== null && { plant }) };
   // Resolved before the tend: the farm's own crop block is what its stage is the mean age of.
   const cropBlock = await plantedBlock(context.runtime, crop);
-  const near = made.previous === undefined ? null : context.nearMinutes?.(made.previous) ?? null;
   const outcome = await context.body.act("tend_crops", input, `Farm my ${crop} plot.`, { signal: context.signal });
   if (context.signal.aborted || outcome.status === "cancelled") {
     if (made.previous !== undefined) context.rememberFarm?.({ ...made.previous, paceFresh: false });
@@ -278,8 +277,6 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
   const left = skippedCells(tended?.skipped);
   const crops = Object.entries(after?.crops ?? {});
   const growth = after === undefined || cropBlock === null ? null : cropStage(after.crops, after.ripeAge?.[cropBlock], cropBlock);
-  const before = tended?.before === undefined || cropBlock === null ? null : cropStage(tended.before.crops, after?.ripeAge?.[cropBlock] ?? made.previous?.state.ripeAge, cropBlock);
-  const pace = nextPace(made.previous, before?.stage ?? null, near);
   const state: FarmState = {
     planted: crops.reduce((sum, [, count]) => sum + count, 0),
     ripe: crops.filter(([key]) => key.endsWith(" ripe")).reduce((sum, [, count]) => sum + count, 0),
@@ -289,7 +286,8 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
   };
   const snapshot = await context.runtime.status();
   if (after !== undefined) {
-    context.rememberFarm?.({ crop, size: plot.size, centre: plot.water, madeAt: made.madeAt, tendedAt: new Date().toISOString(), state, dimension: snapshot.dimension, ...(pace !== undefined && { pace }), paceFresh: true });
+    const ripe = growth === null ? undefined : firstRipeIn(plot.size, isWatered(after), growth.stage, growth.ripeAge);
+    context.rememberFarm?.({ crop, size: plot.size, centre: plot.water, madeAt: made.madeAt, tendedAt: new Date().toISOString(), state, dimension: snapshot.dimension, firstRipeIn: ripe, paceFresh: true });
   }
   // Why farmland stays empty, as the step that fixes it (live 2026-10-03: told only "4 farmland empty", the model
   // tended the farm three more times).

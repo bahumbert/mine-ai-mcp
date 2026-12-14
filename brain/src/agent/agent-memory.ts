@@ -402,7 +402,6 @@ export class AgentMemory {
     this.options.log(`farm: ${farm.crop} ${farm.size}x${farm.size} around ${farm.centre.x} ${farm.centre.y} ${farm.centre.z} (${farm.state.planted} planted)`);
     const index = this.farms.findIndex((known) => known.centre.x === farm.centre.x && known.centre.y === farm.centre.y && known.centre.z === farm.centre.z);
     const previous = this.farms[index];
-    if (previous !== undefined && farm.pace === undefined && previous.pace !== undefined) farm = { ...farm, pace: previous.pace };
     if (previous !== undefined && farm.paceFresh === undefined && previous.paceFresh !== undefined) farm = { ...farm, paceFresh: previous.paceFresh };
     if (index >= 0) this.farms.splice(index, 1);
     this.farms.push(farm);

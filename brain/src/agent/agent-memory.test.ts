@@ -70,21 +70,22 @@ test("farm near time counts sampled intervals and leaves gaps and dimensions far
   }
 });
 
-test("a tend restarts the tally, a restart and missing dimension give unknown, and trimmed tallies are dropped", async () => {
+test("a stage-less tend keeps no old estimate, restarts the tally and leaves missing time unknown", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const runtime = new FakeRuntime();
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
-  const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", pace: 0.1, state: { planted: 8, ripe: 0, empty: 0 } };
+  const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", pace: 0.1, firstRipeIn: 30, state: { planted: 8, ripe: 0, empty: 0 } };
   memory.learnFarm(farm);
   memory.notePosition({ x: 8, y: 64, z: 8 }, "overworld", 0);
   await clockTo(clock, 60_000);
   memory.notePosition({ x: 8, y: 64, z: 8 }, "overworld", 60_000);
   assert.equal(memory.nearMinutes(farm)?.near, 1);
-  const tended = { ...farm, pace: undefined, tendedAt: "t1" };
+  const tended = { ...farm, pace: undefined, firstRipeIn: undefined, tendedAt: "t1" };
   memory.learnFarm(tended);
   assert.deepEqual(memory.nearMinutes(memory.farms[0]!), { near: 0, unknown: 0, since: 0 });
-  assert.equal(memory.farms[0]?.pace, 0.1, "replacement keeps the measured pace");
+  assert.equal(memory.farms[0]?.pace, undefined, "replacement keeps no measured pace");
+  assert.equal(memory.farms[0]?.firstRipeIn, undefined, "replacement keeps no first-ripe estimate");
   await clockTo(clock, 210_000);
   assert.deepEqual(memory.nearMinutes(memory.farms[0]!), { near: 0, unknown: 2.5, since: 2.5 }, "a long unsampled tail is unknown");
   const old = memory.farms[0]!;
@@ -105,7 +106,7 @@ test("a cancelled tend keeps all 25 near-minutes and the next reading continues 
   using _timers = clock.install();
   const runtime = new FakeRuntime();
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
-  const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", pace: 0.1, paceFresh: true, state: { planted: 8, ripe: 0, empty: 0, stage: 3, ripeAge: 7 } };
+  const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", firstRipeIn: 30, paceFresh: true, state: { planted: 8, ripe: 0, empty: 0, stage: 3, ripeAge: 7 } };
   memory.learnFarm(farm);
   for (let minute = 0; minute <= 25; minute += 1) {
     await clockTo(clock, minute * 60_000);

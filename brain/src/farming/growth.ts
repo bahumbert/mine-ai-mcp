@@ -13,13 +13,6 @@ export interface Near {
   readonly since: number;
 }
 
-/** Measures growth before harvesting against the previous after-reading; incomplete intervals keep the old pace. */
-export function nextPace(previous: KnownFarm | undefined, beforeStage: number | null, near: Near | null): number | undefined {
-  const stage = previous?.state.stage;
-  if (previous?.paceFresh === false || stage === undefined || beforeStage === null || near === null || near.unknown > 0 || near.near < 1 || beforeStage < stage) return previous?.pace;
-  return (beforeStage - stage) / near.near;
-}
-
 /** Remaining near-minutes at the measured pace; a zero pace gives no finite ripe estimate. */
 export function ripeInNearMinutes(farm: KnownFarm, near: Near | null): number | null {
   const { stage, ripeAge } = farm.state;

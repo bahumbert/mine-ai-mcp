@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as growth from "./growth.ts";
 import type { KnownFarm } from "../memory.ts";
-const { cropStage, describeStage, nextPace, ripeInNearMinutes, describeGrowthSince } = growth;
+const { cropStage, describeStage, ripeInNearMinutes, describeGrowthSince } = growth;
 
 // Keys are `tend_crops` evidence: `<block> age <n>`, ` ripe` appended when ripe (src/actions/tend-crops/contract.ts).
 
@@ -33,20 +33,6 @@ test("describeStage wording", () => {
 });
 
 const growing: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0, stage: 2, ripeAge: 7 }, pace: 0.12 };
-
-test("pace per near-minute uses only a fresh nondecreasing reading with a known near-minute", () => {
-  const previous = { ...growing, state: { ...growing.state, stage: 0 } };
-  for (const [name, farm, stage, near, want] of [
-    ["pace per near-minute", previous, 2, { near: 20, unknown: 0, since: 20 }, 0.1],
-    ["any unknown time measures no pace", previous, 2, { near: 20, unknown: 3, since: 23 }, 0.12],
-    ["under a near-minute measures no pace", previous, 2, { near: 0.5, unknown: 0, since: 1 }, 0.12],
-    ["a stage drop measures no pace", growing, 1, { near: 20, unknown: 0, since: 20 }, 0.12],
-    ["a stale reading measures no pace", { ...previous, paceFresh: false }, 2, { near: 20, unknown: 0, since: 20 }, 0.12],
-    ["an empty before measures no pace", previous, null, { near: 20, unknown: 0, since: 20 }, 0.12],
-    ["a restart measures no pace", previous, 2, null, 0.12],
-    ["no previous tend measures no pace", undefined, 2, { near: 20, unknown: 0, since: 20 }, undefined],
-  ] as const) assert.equal(nextPace(farm, stage, near), want, name);
-});
 
 test("ripe in near-minutes needs a positive measured pace and a known stage and near time", () => {
   const farm = { ...growing, state: { ...growing.state, stage: 3 }, pace: 0.1 };
