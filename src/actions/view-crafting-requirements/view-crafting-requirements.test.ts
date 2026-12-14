@@ -149,6 +149,19 @@ test("avoid passes through the requirements request and keeps carried materials 
   for (const avoid of [[""], "cobblestone"]) assert.throws(() => parseViewCraftingRequirementsRequest({ ...input, avoid }));
 });
 
+test("the action plans wheat from a seen hay bale", async () => {
+  const recipes = [craftingRecipe("hay_block", 1, { wheat: 9 }, true), craftingRecipe("wheat", 9, { hay_block: 1 })];
+  const seen = (item: string) => ({ count: item === "hay_block" ? 3 : 0, nearest: null });
+  const ask = (provider?: typeof seen) =>
+    viewCraftingRequirements(craftingBot({}, true, recipes).bot, { items: [{ itemName: "wheat", count: 9 }] }, {}, provider);
+  const planned = await ask(seen);
+  assert.equal(planned.status, "succeeded");
+  assert.equal(planned.requirements.plan?.status, "missing_materials");
+  assert.deepEqual(planned.requirements.plan?.missingMaterials, [{ item: "hay_block", count: 1 }]);
+  assert.deepEqual(planned.requirements.plan?.steps.map((step) => step.item), ["wheat"]);
+  assert.equal((await ask()).status, "failed", "with no seen provider a hay bale is not known: the loop stays");
+});
+
 test("an unknown item that is a mob is answered with what the mob drops; other unknown names with closest ids", async () => {
   const { bot } = craftingBot({}, false);
   const result = await viewCraftingRequirements(bot, { items: [{ itemName: "cow", count: 1 }, { itemName: "sticks", count: 1 }] }, {});

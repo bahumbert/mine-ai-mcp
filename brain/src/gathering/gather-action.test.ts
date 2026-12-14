@@ -21,6 +21,38 @@ function gatheringRuntime(): FakeRuntime {
   return runtime;
 }
 
+// The runtime plans wheat from a seen hay bale (craft-plan.ts, spec D5); the brain's `get_items` is unchanged and gathers a missing leaf like any other.
+function hayRuntime(): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  // The brain adds a crafting table to every craft batch (the fake does not tell which recipes need none), so one is carried.
+  runtime.recipes = { ...HOUSE_RECIPES, wheat: { makes: 9, needs: [{ item: "hay_block", count: 1 }] } };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "crafting_table", count: 1 }] };
+  runtime.dropSources = { ...runtime.dropSources, hay_block: [{ block: "hay_block", chance: 1, planted: false }] };
+  return runtime;
+}
+
+test("get_items wheat with a hay bale seen collects it and crafts", async () => {
+  const runtime = hayRuntime();
+  const result = await runStep({ skill: "get_items", items: [{ item: "wheat", count: 9 }] }, contextFor(runtime));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /collected 1 hay_block/u);
+  assert.match(result.status === "done" ? result.detail : "", /crafted 9 wheat/u);
+  assert.deepEqual(runtime.submitted.map(describeCall), ["collect hay_block", "craft wheat at table"]);
+  assert.equal((await runtime.status()).inventory.find(({ name }) => name === "wheat")?.count, 9);
+});
+
+test("the bale gone fails like any block", async () => {
+  const runtime = hayRuntime();
+  runtime.failNext.collect_block = { error: "[NO_TARGET_IN_RANGE] no hay_block found within range" };
+  const result = await runStep({ skill: "get_items", items: [{ item: "wheat", count: 9 }] }, contextFor(runtime));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.ok(runtime.submitted.some((call) => describeCall(call) === "collect hay_block"), "the bale was tried");
+  assert.match(JSON.stringify(result), /hay_block/u);
+  assert.equal(runtime.submitted.filter(({ tool }) => tool === "craft_item").length, 0, "no craft was attempted");
+  assert.equal((await runtime.status()).inventory.some(({ name }) => name === "wheat"), false);
+});
+
 for (const lossCount of [1, 3]) test(lossCount === 1 ? "a pickaxe tier lost on the walk home is made before the next stone" : "three losses on a successful walk home stop before another remake", async () => {
   const runtime = gatheringRuntime();
   const toolsLost = new Set<string>();

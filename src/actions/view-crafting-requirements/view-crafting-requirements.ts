@@ -3,6 +3,7 @@ import type { Vec3 } from "vec3";
 import { SEEN_MOVED, type SeenSource } from "../../runtime/frontier.js";
 import { planCraftingFromInventory, type CraftTarget } from "../../utils/craft-plan.js";
 import { unknownItemAnswer } from "../../world/mob-drops.js";
+import { sourcesOf } from "../../world/block-drops.js";
 import { ownColumnReady, waitForOwnColumn } from "../../world/chunks.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { markdownCodeBlock } from "../markdown.js";
@@ -60,7 +61,16 @@ export async function viewCraftingRequirements(
 
   await waitForColumn?.(context);
   context.signal?.throwIfAborted();
-  const preparation = planCraftingFromInventory(bot, targets, { prefer: request.prefer, avoid: request.avoid, ...(seen && { seen }) });
+  const preparation = planCraftingFromInventory(bot, targets, {
+    prefer: request.prefer,
+    avoid: request.avoid,
+    ...(seen && { seen }),
+    cropOnly: (item) => {
+      const sources = sourcesOf(item, bot.version);
+      return sources.some((source) => source.planted) && !sources.some((source) => !source.planted);
+    },
+    gatheredAsItself: (item) => sourcesOf(item, bot.version).some((source) => !source.planted && source.block === item),
+  });
   if (preparation.kind === "planner_failed") {
     return {
       status: "failed",
