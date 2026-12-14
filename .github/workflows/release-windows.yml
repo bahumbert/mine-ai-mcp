@@ -1,7 +1,7 @@
-# Release of the Windows setup (MineAI-Setup-<version>.exe), signed by SignPath Foundation.
+# Release of the Windows setup (MineAI-Setup-<version>.exe), unsigned on purpose for now (owner 2026-12-14).
 #
 # Triggers:
-#   - a push of a tag `pre-alpha-X.Y.Z`: the full release (build, sign, draft release);
+#   - a push of a tag `pre-alpha-X.Y.Z`: the full release (build, draft release; `sign` is skipped for now);
 #   - `workflow_dispatch` on a branch: a build-only dry run (job `build`, the unsigned setup uploaded as an artifact;
 #     `sign` and `release` run on a tag only). `workflow_dispatch` on a tag (`gh workflow run release-windows.yml --ref
 #     <tag>`) runs the workflow file as it is at that tag.
@@ -9,9 +9,9 @@
 # Jobs, each with the least permissions it needs:
 #   build   (contents: read)   checks the tag, builds the setup with the public personas of packaging/personas, uploads
 #                              it as `unsigned-setup`. Holds no secret and no write token.
-#   sign    (environment release)  sends that artifact to SignPath, waits for the owner's approval in SignPath (up to
-#                              4 hours), checks the signer with signtool, uploads `signed-setup`. It runs only once the
-#                              SIGNPATH_* repository variables exist; until then `release` publishes an unsigned draft.
+#   sign    (environment release)  not used for now: skipped while the SIGNPATH_* repository variables do not exist, and
+#                              `release` then makes an unsigned draft. Kept ready: it sends the artifact to SignPath, waits
+#                              for the owner's approval there (up to 4 hours), checks the signer, uploads `signed-setup`.
 #   release (contents: write)  makes the checksum and the notes and creates a DRAFT release. It runs no dependency code.
 # The owner publishes the draft by hand. Specification: .agent/specs/2026-11-07-installer-code-signing.md (D2).
 name: Release Windows setup
@@ -92,7 +92,7 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 10
         run: bun install --frozen-lockfile
-      # No --sign-command: SignPath signs the finished setup in job `sign`.
+      # No --sign-command: the setup is unsigned for now; job `sign` is where a signature would be added.
       - name: Build the setup
         timeout-minutes: 60
         env:
@@ -187,7 +187,7 @@ jobs:
             signature_note="The setup is signed with a certificate from SignPath Foundation (free code signing provided by [SignPath.io](https://signpath.io))."
           else
             signature="unsigned"
-            signature_note="This build is not signed yet."
+            signature_note="The setup is unsigned on purpose for now, so Windows warns you when you open it."
           fi
           {
             echo "tag: $GITHUB_REF_NAME"

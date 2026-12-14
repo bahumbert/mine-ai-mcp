@@ -111,7 +111,7 @@ physics or heartbeats; startup retains its existing transient-lock allowance.
 ## How to make a first tool call
 
 Start the host as shown above, then register its HTTP endpoint with your MCP
-client using the [client setup instructions](../../README.md#connect-an-mcp-client).
+client using the [client setup instructions](clients.md).
 Every tool call requires a `rationale` explaining why it advances the goal. For
 example, call `view_status` with:
 
@@ -212,6 +212,7 @@ LIMIT 20
 
 Read these pages for each part of the system:
 
+- [Connect an MCP client](clients.md): Claude Code, VS Code and Cursor, and the timeouts long actions need.
 - [Concepts](concepts.md): Architecture layers, foreground locking, action kinds, and lifecycle.
 - [Tools](tools.md): Every published tool grouped by job, with arguments and verification evidence.
 - [Bot data](bot-data.md): The SQLite schema, query rules, data dictionary, and storage modes.

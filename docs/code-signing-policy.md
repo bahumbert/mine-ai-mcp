@@ -1,18 +1,21 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+**The Windows setup is unsigned, on purpose for now.** A certificate Windows trusts costs money every year, and we
+have not found a free one for this project. If that changes, this page and the release notes will say so.
 
-## What is signed
+## What that means for you
 
-The Windows setup, `MineAI-Setup-<version>.exe`. It is built by `.github/workflows/release-windows.yml` from a
-`pre-alpha-X.Y.Z` tag of this repository, on a GitHub-hosted runner. Each signing is approved by hand before the
-certificate is used. Windows shows the publisher "SignPath Foundation". The setup is signed once the SignPath Foundation
-project is accepted; until then the setup is unsigned and its release notes say so.
+- Windows warns you when you open the setup, and shows no verified publisher. What you see and what to do:
+  [the Windows guide](install/windows.md#the-windows-warning).
+- The setup, `MineAI-Setup-<version>.exe`, is built in the open: `.github/workflows/release-windows.yml` builds it on a
+  GitHub-hosted runner from a `pre-alpha-X.Y.Z` tag of this repository.
+- Each release holds the setup's SHA-256 checksum (`.sha256`) and a `release.txt` with the tag, the commit and the build's
+  link. A checksum shows that your download is the released file; it does not replace a signature.
 
-## What is not signed by us
+## Files inside
 
-- `bun.exe` (Oven's Bun), shipped as its publisher signed it.
-- The uninstaller `unins000.exe`, which is unsigned.
+- `bun.exe` (Oven's Bun) is shipped as its publisher signed it.
+- The uninstaller `unins000.exe` is unsigned.
 
 ## Components
 
@@ -28,7 +31,7 @@ fetches it, and no release contains it.
 ## Team roles
 
 - Committers and reviewers: [bahumbert](https://github.com/bahumbert).
-- Approvers: [bahumbert](https://github.com/bahumbert).
+- Releases are published by hand by [bahumbert](https://github.com/bahumbert).
 
 ## Privacy
 
