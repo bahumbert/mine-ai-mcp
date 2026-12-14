@@ -263,6 +263,10 @@ export function situationWorst(combatStance?: CombatStanceView): NonNullable<Wor
   const species = Array.from({ length: 4 }, (_, index) => ({ name: `hostile_mob_${index}`.padEnd(30, "x"), count: 4 - index, nearest: 3 + index }));
   const crowded = crowdedSnapshotAndAreas().snapshot;
   const recentDeaths = (crowded.recentDeaths ?? []).map((death) => (death.position.x === 40 ? { ...death, place: { inCave: true, surfaceY: 59, hostiles: species }, hostilesNow: species } : death));
+  recentDeaths.push(...Array.from({ length: 12 }, (_, index) => ({
+    dimension: "overworld", position: { x: -300, y: 59, z: -13 }, observedAt: `2026-11-07T09:59:${String(index).padStart(2, "0")}Z`,
+    minutesAgo: 1, worldTicksAgo: 2000 + index, carried: null, cause: null,
+  })));
   // No melee and no arrows: the weapon fact (spec D3) at its full length; the bow and shield ids keep their 30 characters.
   const lastDeath: LastDeath = { dimension: "overworld", position: { x: -645, y: 53, z: -27 }, observedAt: "2026-11-07T10:00:00Z", minutesAgo: 1, cause: filler(120, "death"), worldTicksAgo: null, carried: null, place: { inCave: true, surfaceY: 59, hostiles: species }, hostilesNow: species };
   const snapshot: BotSnapshot = { ...crowded, recentDeaths, lastDeath, combat: { melee: null, bow: item30(1), arrows: 0, shield: item30(2), exposure: 1 } };

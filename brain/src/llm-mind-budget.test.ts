@@ -178,7 +178,8 @@ test("the worst respawn keeps its death-trip facts whole at the work room (plan 
   const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
   assert.match(fitted.text, /- Facts: /u);
   assert.match(fitted.text, /your things lie 6 blocks below the surface \(surface at y 59\), in a cave; when you died there, hostile mobs within 16 blocks/u);
-  assert.match(fitted.text, /the game shows you these hostile mobs within 16 blocks of your things now/u);
+  assert.match(fitted.text, /hostile mobs within 16 blocks of your things now/u);
+  assert.match(fitted.text, /14 deaths on the way in 20 game min/u);
   assert.match(fitted.text, /you carry no weapon \(bare hands, no bow with arrows\)/u);
   assert.match(fitted.text, /the game shows you these hostile mobs at the place you died on the straight way home/u);
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);

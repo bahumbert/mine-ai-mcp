@@ -393,7 +393,7 @@ test("respawn facts distinguish unknown and lost inventory", () => {
     const v = view({ info: respawnInfo, snapshot: snapshot({ inventory, lastDeath: death({ carried, worldTicksAgo: 840 }) }) });
     assert.ok(fact(v, expected), expected);
     assert.ok(fact(v, "dropped things vanish 5 game minutes after a death while their place is loaded; at most 0.7 have passed"));
-    assert.ok(fact(v, "your things are 11 blocks away, about 0.1 min of walking"));
+    assert.ok(fact(v, "your things are 11 blocks away (0.1 min walk)"));
     assert.ok(hasOption(v, "go back for your things"));
   }
 });
@@ -415,13 +415,21 @@ test("a death with no pile to go to has no pile facts and no go back; its hidden
 
 test("a respawn that carried nothing offers the newest earlier pile: its age, its items and its distance", () => {
   const earlier = death({ position: { x: 40, y: 64, z: 0 }, observedAt: "2026-11-16T09:50:00Z", carried: [{ item: "stone", count: 4 }], worldTicksAgo: 24_000 });
-  const last = death({ carried: [], worldTicksAgo: 840 });
-  const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: last, recentDeaths: [last, earlier] }) });
-  assert.ok(fact(v, "you carried nothing"));
-  assert.ok(fact(v, "at your death 20 game min ago at 40 64 0 you lost 4 items: 4 stone"));
-  assert.ok(fact(v, "dropped things vanish 5 game minutes after a death while their place is loaded; at most 20.0 have passed"));
-  assert.ok(fact(v, "your things are 40 blocks away, about 0.2 min of walking"));
-  assert.deepEqual(option(v, "go back for your things"), { label: "go back for your things", form: '{"skill":"recover_items"}' });
+  const known = death({ position: { x: 20, y: 64, z: 0 }, worldTicksAgo: 900, carried: [] });
+  for (const [age, position, extra, clause] of [
+    [840, { x: 10, y: 64, z: -4 }, [], "1 death on the way in 20 game min"],
+    [null, { x: 10, y: 64, z: -4 }, [], "1 death on the way"],
+    [null, { x: 10, y: 64, z: -4 }, [known], "2 deaths on the way"],
+    [null, { x: 10, y: 64, z: 40 }, [known], "1 death on the way in 20 game min"],
+  ] as const) {
+    const last = death({ carried: [], worldTicksAgo: age, minutesAgo: 19, position });
+    const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: last, recentDeaths: [last, ...extra, earlier] }) });
+    assert.ok(fact(v, "you carried nothing"));
+    assert.ok(fact(v, "at your death 20 game min ago at 40 64 0 you lost 4 items: 4 stone"));
+    assert.ok(fact(v, "dropped things vanish 5 game minutes after a death while their place is loaded; at most 20.0 have passed"));
+    assert.ok(fact(v, `your things are 40 blocks away (0.2 min walk); ${clause}`), clause);
+    assert.deepEqual(option(v, "go back for your things"), { label: "go back for your things", form: '{"skill":"recover_items"}' });
+  }
 });
 
 test("an earlier pile of unknown game age keeps its place and names no age, with recorded or unrecorded items", () => {
@@ -440,10 +448,11 @@ const PILE_TRIED_HIDDEN = "go back for your things: already tried from here with
 
 test("the respawn menu hides go back only for a pile tried from here with the same things carried, and says so", () => {
   const trips = new FailedSteps();
-  const lost = death({ carried: [{ item: "stone", count: 4 }], worldTicksAgo: 840 });
-  const here = snapshot({ inventory: [], lastDeath: lost, recentDeaths: [lost] });
+  const lost = death({ position: { x: 100, y: 64, z: 0 }, carried: [{ item: "stone", count: 4 }], worldTicksAgo: 840 });
+  const here = snapshot({ inventory: [], lastDeath: lost, recentDeaths: [lost, ...[40, 70].map((x) => death({ position: { x, y: 64, z: 0 }, worldTicksAgo: 900 }))] });
   const menu = (now: BotSnapshot) => view({ info: respawnInfo, snapshot: now, pileTried: (pile, at) => trips.pileTried(pile, at) });
   assert.ok(hasOption(menu(here), "go back for your things"), "first trip: offered");
+  assert.ok(fact(menu(here), "your things are 100 blocks away (0.5 min walk); 2 deaths on the way in 20 game min"));
   trips.beginPileTrip(here);
   trips.endPileTrip({ status: "failed", detail: "[RECOVERY_SITE_UNREACHABLE] No route to the death site." }, false);
   const hidden = menu(here);
@@ -731,9 +740,9 @@ test("respawn facts name the pile's danger after the distance fact, in order", (
   const v = view({ info: respawnInfo, snapshot: snapshot({ inventory: [], lastDeath: last, recentDeaths: [last], combat: bareCombat }) });
   const at = v.facts.findIndex((text) => text.startsWith("your things are "));
   assert.deepEqual(v.facts.slice(at, at + 4), [
-    "your things are 34 blocks away, about 0.2 min of walking",
+    "your things are 34 blocks away (0.2 min walk)",
     "your things lie 27 blocks below the surface (surface at y 59), in a cave; when you died there, hostile mobs within 16 blocks: zombie x2 (3.0 blocks)",
-    "the game shows you these hostile mobs within 16 blocks of your things now: zombie (5.0 blocks from them)",
+    "hostile mobs within 16 blocks of your things now: zombie (5.0 blocks from them)",
     "you carry no weapon (bare hands, no bow with arrows)",
   ]);
 });

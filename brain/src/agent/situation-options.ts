@@ -12,7 +12,8 @@ import { BEDTIME_START_TICK, TICKS_PER_MINUTE, bedtimeActive, coordinates, type 
 import { distanceBetween } from "../skills/positions.ts";
 import { hasBed } from "./bed-availability.ts";
 import type { LastDeath } from "../last-death.ts";
-import { noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
+import { deathsOnTheWay, noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
+import { RECENT_DEATH_TICKS } from "../death-places.ts";
 import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
@@ -203,7 +204,11 @@ function respawnFacts(snapshot: BotSnapshot, found: { readonly last: LastDeath; 
     if (!sameDimension(pile.dimension, snapshot.dimension)) facts.push(`your things are in ${pile.dimension}`);
     else {
       const distance = distanceBetween(snapshot.position, pile.position);
-      facts.push(`your things are ${Math.round(distance)} blocks away, about ${(distance / HOME_WALK_BLOCKS_PER_SECOND / 60).toFixed(1)} min of walking`);
+      const onWay = deathsOnTheWay(snapshot, pile);
+      const newest = snapshot.recentDeaths?.[0];
+      const unknownOnWay = newest?.worldTicksAgo === null && deathsOnTheWay({ ...snapshot, recentDeaths: [newest] }, pile) > 0;
+      const window = unknownOnWay ? "" : ` in ${RECENT_DEATH_TICKS / TICKS_PER_MINUTE} game min`;
+      facts.push(`your things are ${Math.round(distance)} blocks away (${(distance / HOME_WALK_BLOCKS_PER_SECOND / 60).toFixed(1)} min walk)${onWay === 0 ? "" : `; ${onWay} ${onWay === 1 ? "death" : "deaths"} on the way${window}`}`);
       // The pile's place, the mobs the game shows around it now and the weapon (spec D3, D5), after its distance.
       // Only a pile in this dimension gets them (spec D3: "When the respawn has a pile in this dimension").
       const place = pilePlaceFact(pile);
