@@ -863,7 +863,8 @@ export class NavigationRun {
     return new RouteExecutor({
       context: this.context,
       passages: this.#passages,
-      allowDoors: this.#policy.allowDoors, allowSprinting: this.#policy.allowSprinting,
+      allowDoors: this.#policy.allowDoors,
+      allowSprinting: this.#policy.allowSprinting,
       hurtingDropNow: this.request.policy.hurtingDropNow,
       hurtingDropLanded: receipt => this.#noteHurtingLanding(receipt),
       ...(this.request.supportedWalkGuard && { supportedWalkGuard: this.request.supportedWalkGuard }),
@@ -877,8 +878,7 @@ export class NavigationRun {
         } else if (operation.kind === "place") {
           this.#counters.placements += 1;
           this.request.onPlacement?.({ position: operation.placement.position, stateId: operation.placement.stateId });
-        }
-        else this.#counters.activations += 1;
+        } else this.#counters.activations += 1;
       },
       stepCompleted: (step, arrival) => this.#onStepCompleted(goal, plan, step, arrival),
     });

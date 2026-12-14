@@ -1,12 +1,7 @@
 import { huntCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
 import { type NavigationResult, type NavigationRuntime } from "../../navigation/index.js";
-import {
-  hunt,
-  type EngagementOutcome,
-  type HuntRequest,
-  type HuntResult,
-} from "../../navigation/processes/hunting/hunt-process.js";
+import { hunt, type EngagementOutcome, type HuntRequest, type HuntResult } from "../../navigation/processes/hunting/hunt-process.js";
 import { WaterPursuitAllowance } from "../../navigation/processes/hunting/water-pursuit.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import type { ObserveRequest } from "../../session/request.js";
@@ -54,7 +49,8 @@ import {
   type HuntMobResult,
 } from "./contract.js";
 import { observeHuntDrops } from "./drop-accounting.js";
-import { collectionTargetSafetyTier, compareCollectionTargets, isQuarry, protectedAnimalCount } from "./target-selection.js";
+import { collectionTargetSafetyTier, compareCollectionTargets } from "./target-selection.js";
+import { isProtectedAnimal, isQuarry, protectedAnimalCount } from "../../world/protected-animals.js";
 import { closestLoadedSpawner, observationTicksOf, observationWindow, SpawnerCamp, spawnerCampGoal, waitInObservationWindow, type ObservationWindow } from "./spawner-camp.js";
 
 type Entity = Parameters<Bot["attack"]>[0];
@@ -470,7 +466,7 @@ interface HuntEngagement {
 async function fightQuarry(fight: HuntEngagement, target: Entity): Promise<TargetEngagement & { readonly waterExpired: boolean }> {
   using pursuit = fight.waterPursuit.start(target.id, "fight");
   return { ...(await fight.dependencies.engageTarget(target, fight.context,
-    () => quantityCarried(fight.bot, fight.drop, fight.observation) || !isQuarry(fight.bot, target), pursuit)), waterExpired: pursuit.expired };
+    () => quantityCarried(fight.bot, fight.drop, fight.observation) || isProtectedAnimal(fight.bot, target), pursuit)), waterExpired: pursuit.expired };
 }
 
 /** Fight in contact range, attribute the drop and sweep; preserve combat's own stop wording. */

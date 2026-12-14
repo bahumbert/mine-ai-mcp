@@ -4,6 +4,7 @@ import { Vec3 } from "vec3";
 import { createFakeBot, type FakeHarness } from "../test-support/fake-bot/index.js";
 import { listenersAddedSince } from "../test-support/fake-bot/listener-counts.js";
 import { createMobSightings, describePlaces, mobSightingsOf } from "./mob-sightings.js";
+import { setProtectedRegionsProvider } from "./protected-regions.js";
 
 // Frame: the bot's feet stay at (0.5, 64, 0.5). Mobs sit at x + 0.5 so every distance is a whole number of blocks
 // (x 16.5 is 16 blocks from the bot). Distances are horizontal and measured on floored block positions, as the places are stored.
@@ -300,5 +301,56 @@ test("a place 192 blocks off horizontally and 40 blocks up is kept and shown at 
   const places = sightings.places("sheep", h.bot.time.age);
   assert.deepEqual(placeXs(places), [192]);
   assert.equal(places[0]?.distance, 192);
+  sightings.dispose();
+});
+
+// A pen: a protected region x 125..135 (z -5..5) around the cows below. The review's script of 2026-12-14 (S1): two penned
+// cows 130 blocks off leave tracking and the bot walks there; the pen must leave no place to walk to, away or there.
+function writePenAround(h: FakeHarness, minX = 125, maxX = 135): void {
+  setProtectedRegionsProvider(h.bot, () => [{ regionId: 1, dimension: h.bot.game.dimension, owner: h.bot.username, label: "pen", min: { x: minX, y: 60, z: -5 }, max: { x: maxX, y: 70, z: 5 } }]);
+}
+
+test("penned animals that leave tracking leave no place, away or once the bot is there", () => {
+  const h = createFakeBot(); const sightings = createMobSightings(h.bot);
+  writePenAround(h);
+  departAt(h, "cow", 130.5); departAt(h, "cow", 131.5);
+  assert.deepEqual(sightings.places("cow", h.bot.time.age), [], "away: the herd left tracking from inside the region");
+  moveBot(h, 128.5);
+  loadAt(h, "cow", 130.5); loadAt(h, "cow", 131.5);
+  moveBot(h, 128.5);
+  assert.deepEqual(sightings.places("cow", h.bot.time.age), [], "there: the penned cows load again");
+  sightings.dispose();
+});
+
+test("a cow outside the region beside penned ones is still recorded, and the penned ones are not in its count", () => {
+  const h = createFakeBot(); const sightings = createMobSightings(h.bot);
+  writePenAround(h);
+  loadAt(h, "cow", 130.5); loadAt(h, "cow", 131.5);
+  departAt(h, "cow", 120.5);
+  const places = sightings.places("cow", h.bot.time.age);
+  assert.deepEqual(placeXs(places), [120]);
+  assert.equal(places[0]!.count, 1, "the penned cows within the herd radius are no part of the herd");
+  sightings.dispose();
+});
+
+test("a place kept before its region was written is dropped once reached with only protected cows there", () => {
+  const h = createFakeBot(); const sightings = createMobSightings(h.bot);
+  departAt(h, "cow", 130.5); departAt(h, "cow", 131.5);
+  assert.deepEqual(placeXs(sightings.places("cow", h.bot.time.age)), [131], "no region yet: the herd is remembered");
+  writePenAround(h);
+  loadAt(h, "cow", 130.5); loadAt(h, "cow", 131.5);
+  moveBot(h, 128.5);
+  assert.deepEqual(sightings.places("cow", h.bot.time.age), [], "reached: only protected cows stand there");
+  sightings.dispose();
+});
+
+// The other side of the region's edge (T10): green on the old code too; it keeps the new rule from dropping a place whose cow is no pen's.
+test("a place stays while a cow that is no protected animal still stands within the herd radius of it", () => {
+  const h = createFakeBot(); const sightings = createMobSightings(h.bot);
+  departAt(h, "cow", 130.5);
+  writePenAround(h, 125, 129);
+  loadAt(h, "cow", 130.5);
+  moveBot(h, 128.5);
+  assert.deepEqual(placeXs(sightings.places("cow", h.bot.time.age)), [130], "the loaded cow stands one block outside the region");
   sightings.dispose();
 });

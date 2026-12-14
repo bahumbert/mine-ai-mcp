@@ -38,11 +38,6 @@ export type PersonaPreferences = Readonly<Record<Feeling, readonly Activity[]>>;
 export type Preferences = PersonaPreferences;
 export type PreferenceInput = Readonly<Record<Feeling, Activity | readonly Activity[]>>;
 
-/** The scalar compatibility view used until the prompt and journal readers support lists. */
-export function firstPreference(level: readonly Activity[]): Activity | undefined {
-  return level[0];
-}
-
 /** The journal keeps every non-empty feeling as a list. */
 export function journalPreferences(preferences: Preferences | undefined): Readonly<Partial<Record<Feeling, readonly Activity[]>>> | null {
   if (preferences === undefined) return null;

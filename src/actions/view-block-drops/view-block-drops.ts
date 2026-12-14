@@ -11,7 +11,7 @@ import { exploredLead } from "../../world/sighting-words.js";
 import { similarNames } from "../../world/similar-names.js";
 import { listBiomes } from "../../world/spawn-biome-words.js";
 import { speciesFight } from "../hunt-mob/margin-gate.js";
-import { loadedQuarryCount } from "../hunt-mob/target-selection.js";
+import { loadedQuarryCount } from "../../world/protected-animals.js";
 import { type ActionContext } from "../action.js";
 import { defineSqlAction, sqlActionSource, type SqlAction } from "../sql-action.js";
 import { exploredBiomeQuery, nearestExploredBiome } from "./explored-biome.js";

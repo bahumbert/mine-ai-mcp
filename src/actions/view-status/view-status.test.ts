@@ -15,6 +15,7 @@ import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
 import { recordEvent } from "../../bot-data/event-log.js";
 import { createMobSightings } from "../../world/mob-sightings.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 
 test("status exposes recent death ages and preserves unknown old records", (t) => {
   const { bot } = createFakeBot();
@@ -153,6 +154,24 @@ test("sightings lists the mob species with places and none loaded, never a dropp
     const empty = observeLiveSituation(createFakeBot().bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
     assert.equal("sightings" in empty, false);
     assert.doesNotMatch(formatViewStatusResult({ status: "succeeded", situation: empty }), /Out of sight/u);
+  } finally { sightings.dispose(); }
+});
+
+// The hunt takes no penned animal (`isQuarry`), so a species whose only loaded animals stand in a protected region has none to
+// hunt here: its kept place stays on the status as the lead (review 2026-12-14 S1).
+test("sightings keeps a place while the only loaded animals of the species are protected, and hides it once a quarry is loaded", (t) => {
+  const h = createFakeBot();
+  const sightings = createMobSightings(h.bot);
+  const cow = h.bot.registry.entitiesByName.cow!.id;
+  const out = h.entities.spawn({ name: "cow", entityType: cow, position: new Vec3(100.5, 64, 0) });
+  h.entities.remove(out.id);
+  setProtectedRegionsProvider(h.bot, () => [{ regionId: 1, dimension: h.bot.game.dimension, owner: h.bot.username, label: "pen", min: { x: 4, y: 60, z: -2 }, max: { x: 6, y: 70, z: 2 } }]);
+  h.entities.spawn({ name: "cow", entityType: cow, position: new Vec3(5.5, 64, 0) });
+  try {
+    const species = () => observeLiveSituation(h.bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity).sightings?.map((entry) => entry.species);
+    assert.deepEqual(species(), ["cow"], "the penned cow is no quarry");
+    h.entities.spawn({ name: "cow", entityType: cow, position: new Vec3(8.5, 64, 0) });
+    assert.equal(species(), undefined, "a cow outside the region is quarry");
   } finally { sightings.dispose(); }
 });
 

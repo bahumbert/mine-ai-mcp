@@ -222,6 +222,30 @@ test("a cow that walks into a protected region during the fight ends the engagem
   assert.match(result.error, /\(1 more inside protected areas\)/);
 });
 
+// Review 2026-12-14 W3: combat reads the end predicate at the top of its loop, after a tactic in which the quarry died and was
+// removed. A removed quarry is no protected animal, so the predicate must stay false and combat report the kill, not `target_lost`.
+// The predicate is the proof: the real loop (`run.ts:93`) is not run here (**unverified** live, `facts/hunting.md`).
+test("the fight's end predicate stays false for a quarry that died and was removed within one tactic", async () => {
+  const inventory = { count: 0 };
+  const cow = mob(7, minecraftData("1.21.4").entitiesByName.cow!.id, "cow", 2);
+  const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
+  const stops: boolean[] = [];
+  await huntMob(bot, huntOf("cow", "beef"), {},
+    {
+      ...dependencies(bot, inventory, []),
+      engageTarget: async (target, _context, stop) => {
+        stops.push(stop!());
+        bot.emit("entityDead", target);
+        delete bot.entities[target.id];
+        target.isValid = false;
+        stops.push(stop!());
+        inventory.count = 1;
+        return died(1, 2);
+      },
+    });
+  assert.deepEqual(stops, [false, false], "the end predicate never reads a removed quarry as the end of the fight");
+});
+
 test("a hunt delegates health recovery to combat and preserves its terminal evidence", async () => {
   const { bot, combat: scene } = engagementHarness([mob(7, 1, "blaze", 2, "Hostile mobs")]);
   const target = bot.entities[7]!;
