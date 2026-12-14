@@ -64,22 +64,44 @@ test("nothing to do when everything is in order", () => {
 
 test("a farm tended a while ago, or left with ripe crops, could be harvested; one tended just now not yet", () => {
   assert.deepEqual(texts(settled({ farms: [farm()] })), ["(farming) your wheat_seeds farm around 10 63 -5, 11 blocks away, was tended 40 min ago (0 ripe then)"]);
-  assert.deepEqual(texts(settled({ farms: [farm({ tendedAt: minutesAgo(5), state: { planted: 70, ripe: 10, empty: 0 } })] })), ["(farming) your wheat_seeds farm around 10 63 -5, 11 blocks away, was tended 5 min ago (10 ripe then)"]);
+  assert.deepEqual(texts(settled({ farms: [farm({ tendedAt: minutesAgo(5), state: { planted: 70, ripe: 10, empty: 0 } })] })), ["(farming) your wheat_seeds farm 11 blocks away was tended 5 min ago (10 ripe then)"]);
   assert.deepEqual(texts(settled({ farms: [farm({ tendedAt: minutesAgo(5) })] })), []);
 });
 
-test("a farm with a pace shows once it can be ripe; without pace it keeps the 20-minute fallback", () => {
-  const known = farm({ centre: { x: 40, y: 63, z: 0 }, tendedAt: minutesAgo(30), pace: 1, state: { planted: 8, ripe: 0, empty: 0, stage: 2, ripeAge: 7 } });
-  const facts = settled({ farms: [known], nearMinutes: () => ({ near: 6, unknown: 0, since: 30 }) });
-  assert.deepEqual(texts(facts), ["(farming) your wheat_seeds farm 40 blocks away: ripe by now at seen pace (stage 2.0/7; tend 30 min ago; near 6 min)"]);
-  assert.deepEqual(texts({ ...facts, nearMinutes: () => ({ near: 4, unknown: 0, since: 30 }) }), []);
-  assert.deepEqual(texts({ ...facts, nearMinutes: () => null }), [], "a restart cannot estimate ripe from elapsed wall time");
-  assert.deepEqual(texts({ ...facts, farms: [{ ...known, pace: undefined }] }), ["(farming) your wheat_seeds farm 40 blocks away was tended 30 min ago (0 ripe then; stage 2.0 of 7; no pace known yet)"]);
-  assert.deepEqual(texts({ ...facts, farms: [{ ...known, pace: undefined, tendedAt: minutesAgo(19) }] }), []);
-  assert.ok(texts({ ...facts, farms: [{ ...known, tendedAt: minutesAgo(1), state: { ...known.state, ripe: 2 } }], nearMinutes: () => null })[0]?.includes("2 ripe then"));
-  const ripe = texts({ ...facts, farms: [{ ...known, pace: 0.1, state: { ...known.state, ripe: 2 } }] })[0]!;
-  assert.ok(ripe.includes("near 6 min"));
-  assert.ok(!ripe.includes("near time unknown"), "a known near tally must not be called unknown");
+test("the first-ripe reminder uses unrounded sampled near time", () => {
+  const known = farm({ centre: { x: 40, y: 63, z: 0 }, tendedAt: minutesAgo(30), firstRipeIn: 30, paceFresh: true, state: { planted: 8, ripe: 0, empty: 0, stage: 2, ripeAge: 7 } });
+  const facts = settled({ farms: [known], nearMinutes: () => ({ near: 30, unknown: 0, since: 30 }) });
+  const due = "(farming) your wheat_seeds farm 40 blocks away: first crops should be ripe by now (stage 2.0/7; tend 30 min ago)";
+  for (const [variant, expected] of [
+    [facts, [due]],
+    [{ ...facts, nearMinutes: () => ({ near: 29.99, unknown: 0.01, since: 30 }) }, []],
+    [{ ...facts, nearMinutes: () => ({ near: 30.01, unknown: 0, since: 31 }) }, [due]],
+    [{ ...facts, farms: [{ ...known, tendedAt: minutesAgo(25) }], nearMinutes: () => ({ near: 10, unknown: 15, since: 25 }) }, []],
+    [{ ...facts, farms: [{ ...known, firstRipeIn: 0 }], nearMinutes: () => ({ near: 0, unknown: 0, since: 0 }) }, [due]],
+  ] as const) assert.deepEqual(texts(variant), expected);
+});
+
+test("stopped, old or unknown estimates fall back after 20 minutes without pace text", () => {
+  const known = farm({ centre: { x: 40, y: 63, z: 0 }, tendedAt: minutesAgo(25), firstRipeIn: 30, state: { planted: 8, ripe: 0, empty: 0, stage: 2, ripeAge: 7 } });
+  const facts = settled({ farms: [known], nearMinutes: () => ({ near: 30, unknown: 0, since: 30 }) });
+  const fallback = "(farming) your wheat_seeds farm 40 blocks away was tended 25 min ago (0 ripe then; stage 2.0/7)";
+  for (const variant of [
+    { ...facts, farms: [{ ...known, paceFresh: false }] },
+    { ...facts, farms: [{ ...known, firstRipeIn: undefined }] },
+    { ...facts, nearMinutes: () => null },
+  ]) {
+    assert.deepEqual(texts(variant), [fallback]);
+    assert.deepEqual(texts({ ...variant, farms: [{ ...variant.farms[0]!, tendedAt: minutesAgo(19) }] }), []);
+  }
+  assert.deepEqual(texts({ ...facts, farms: [{ ...known, paceFresh: false, tendedAt: minutesAgo(20) }] }), [fallback.replace("25 min", "20 min")]);
+});
+
+test("observed ripe crops keep their line without near time, even with a due estimate", () => {
+  const known = farm({ centre: { x: 40, y: 63, z: 0 }, tendedAt: minutesAgo(30), firstRipeIn: 30, state: { planted: 8, ripe: 2, empty: 0, stage: 2, ripeAge: 7 } });
+  const facts = settled({ farms: [known], nearMinutes: () => ({ near: 30, unknown: 0, since: 30 }) });
+  const line = "(farming) your wheat_seeds farm 40 blocks away was tended 30 min ago (2 ripe then; stage 2.0/7)";
+  assert.deepEqual(texts(facts), [line]);
+  assert.deepEqual(texts({ ...facts, nearMinutes: () => null }), [line]);
 });
 
 test("empty farmland with no crop item carried is a farming opportunity (the seeds are for the farm)", () => {
@@ -93,6 +115,7 @@ test("no farm yet says what a new one takes and which of the hoe and the bucket 
   const ready = settled({ farms: [] });
   const inventory = [...ready.snapshot.inventory, { name: "stone_hoe", count: 1 }, { name: "water_bucket", count: 1 }];
   assert.match(texts({ ...ready, snapshot: { ...ready.snapshot, inventory } })[0]!, /seeds to plant \(wheat_seeds come from breaking grass\); get_items/u);
+  assert.deepEqual(texts(settled({ farms: [], ownHome: false })), []);
 });
 
 test("caring lines come first, then the drawn activity's lines, at most six", () => {

@@ -4,7 +4,7 @@ import { FIRST_TOOL_FAMILIES } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
 import type { CheapHouse } from "./building/materials.ts";
 import type { KnownFarm } from "./memory.ts";
-import { describeNearTend, ripeInNearMinutes, type Near } from "./farming/growth.ts";
+import { describeTend, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
 import type { UnfinishedHouse } from "./skills.ts";
@@ -62,7 +62,7 @@ export interface OpportunityFacts {
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
 export const MAX_OPPORTUNITIES = HINTS.lines;
-/** Fallback while no pace is measured (spec 2026-11-07-p4-08b-crops, open choice 3); measured r35 growth: reports/2026-11-08-p4-08b-crop-growth.md. */
+/** Fallback while no estimate is usable (spec 2026-11-07-p4-08b-crops, open choice 3). */
 const FARM_RECHECK_MINUTES = 20;
 
 function minutesSince(iso: string, now: number): number {
@@ -76,24 +76,24 @@ function where(farm: KnownFarm, facts: OpportunityFacts): string {
   return `your ${farm.crop} farm around ${farm.centre.x} ${farm.centre.y} ${farm.centre.z}, ${away} blocks away,`;
 }
 
-/** Farms with ripe crops observed, a ripe estimate from near time, or the no-pace fallback. */
+/** Farms with ripe crops observed, a due estimate, or no usable estimate after the fallback interval. */
 function farmsToHarvest(facts: OpportunityFacts): Opportunity[] {
   return facts.farms.flatMap((farm) => farmToHarvest(farm, facts));
 }
 
-/** One farm worth checking, using its observed ripe cells or measured growth; no pace keeps the old fallback. */
+/** One farm worth checking, using observed ripe cells or a fresh first-ripe estimate. */
 function farmToHarvest(farm: KnownFarm, facts: OpportunityFacts): Opportunity[] {
   const minutes = minutesSince(farm.tendedAt, facts.now);
   const near = facts.nearMinutes?.(farm) ?? null;
-  const remaining = ripeInNearMinutes(farm, near);
-  const estimatedRipe = remaining !== null && remaining <= 0;
-  if (farm.state.ripe === 0 && !estimatedRipe && (farm.pace !== undefined || minutes < FARM_RECHECK_MINUTES)) return [];
+  const usable = farm.firstRipeIn !== undefined && farm.paceFresh !== false && near !== null;
+  const estimatedRipe = usable && near.near >= farm.firstRipeIn;
+  if (farm.state.ripe === 0 && !estimatedRipe && (usable || minutes < FARM_RECHECK_MINUTES)) return [];
   const distance = Math.round(Math.hypot(farm.centre.x - facts.snapshot.position.x, farm.centre.z - facts.snapshot.position.z));
   const shortWhere = `your ${farm.crop} farm ${distance} blocks away`;
-  if (estimatedRipe) return [{ activities: ["farming"], text: `${shortWhere}: ripe by now at seen pace (${describeNearTend(farm, minutes, near)})` }];
-  if (farm.pace !== undefined) return [{ activities: ["farming"], text: `${shortWhere} was tended ${minutes} min ago (${farm.state.ripe} ripe then; ${describeNearTend(farm, minutes, near)})` }];
+  if (farm.state.ripe === 0 && estimatedRipe) return [{ activities: ["farming"], text: `${shortWhere}: first crops should be ripe by now (${describeTend(farm, minutes)})` }];
   const { stage, ripeAge } = farm.state;
-  if (stage !== undefined && ripeAge !== undefined) return [{ activities: ["farming"], text: `${shortWhere} was tended ${minutes} min ago (${farm.state.ripe} ripe then; stage ${stage.toFixed(1)} of ${ripeAge}; no pace known yet)` }];
+  const stagePart = stage !== undefined && ripeAge !== undefined ? `; stage ${stage.toFixed(1)}/${ripeAge}` : "";
+  if (farm.state.ripe > 0 || stagePart !== "") return [{ activities: ["farming"], text: `${shortWhere} was tended ${minutes} min ago (${farm.state.ripe} ripe then${stagePart})` }];
   return [{ activities: ["farming"], text: `${where(farm, facts)} was tended ${minutes} min ago (${farm.state.ripe} ripe then)` }];
 }
 
@@ -111,7 +111,7 @@ function farmsToSow(facts: OpportunityFacts): Opportunity[] {
  * was refused, and some never tried one.
  */
 function noFarm(facts: OpportunityFacts): Opportunity[] {
-  if (facts.farms.length > 0) return [];
+  if (!facts.ownHome || facts.farms.length > 0) return [];
   const inventory = facts.snapshot.inventory;
   const missing = [
     ...(inventory.some((stack) => stack.name.endsWith("_hoe")) ? [] : ["no hoe"]),

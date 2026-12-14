@@ -6,7 +6,9 @@ import { Body, INSTANT_TYPING } from "../body.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { memoryNote, recall, type KnownFarm } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
+import { findOpportunities } from "../opportunities.ts";
 import type { KnownContainer, Position } from "../runtime-client.ts";
+import { runStep } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { say, agentFor, journaledAgent, clockedAgentFor, clockUntil } from "./agent-fixtures.test.ts";
@@ -75,16 +77,15 @@ test("a stage-less tend keeps no old estimate, restarts the tally and leaves mis
   using _timers = clock.install();
   const runtime = new FakeRuntime();
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
-  const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", pace: 0.1, firstRipeIn: 30, state: { planted: 8, ripe: 0, empty: 0 } };
+  const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", firstRipeIn: 30, state: { planted: 8, ripe: 0, empty: 0 } };
   memory.learnFarm(farm);
   memory.notePosition({ x: 8, y: 64, z: 8 }, "overworld", 0);
   await clockTo(clock, 60_000);
   memory.notePosition({ x: 8, y: 64, z: 8 }, "overworld", 60_000);
   assert.equal(memory.nearMinutes(farm)?.near, 1);
-  const tended = { ...farm, pace: undefined, firstRipeIn: undefined, tendedAt: "t1" };
+  const tended = { ...farm, firstRipeIn: undefined, tendedAt: "t1" };
   memory.learnFarm(tended);
   assert.deepEqual(memory.nearMinutes(memory.farms[0]!), { near: 0, unknown: 0, since: 0 });
-  assert.equal(memory.farms[0]?.pace, undefined, "replacement keeps no measured pace");
   assert.equal(memory.farms[0]?.firstRipeIn, undefined, "replacement keeps no first-ripe estimate");
   await clockTo(clock, 210_000);
   assert.deepEqual(memory.nearMinutes(memory.farms[0]!), { near: 0, unknown: 2.5, since: 2.5 }, "a long unsampled tail is unknown");
@@ -136,6 +137,40 @@ test("a tend cannot reuse a position read before a long gap as a fresh near base
   assert.deepEqual(memory.nearMinutes(farm), { near: 0, unknown: 1, since: 1 });
 });
 
+test("a tend after the reminder removes it and restarts the sampled tally", async () => {
+  const clock = createFakeClock({ mode: "mocked", startMs: 1_000_000 });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "wooden_hoe", count: 1 }] };
+  runtime.dropSources = { wheat_seeds: [{ block: "wheat", chance: 0.5, planted: true, seed: "wheat_seeds" }] };
+  runtime.tendBefore = { "wheat age 4": 6, "wheat age 7 ripe": 2 };
+  runtime.tendAfter = { crops: { "wheat age 4": 6, "wheat age 0": 2 }, emptyFarmland: 0, dryFarmland: 0, ripeAge: { wheat: 7 }, water: 1 };
+  const body = new Body(runtime, () => undefined, INSTANT_TYPING);
+  const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, body);
+  const at = new Date().toISOString();
+  memory.learnFarm({ crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: at, tendedAt: at, dimension: runtime.snapshot.dimension, firstRipeIn: 30, state: { planted: 8, ripe: 0, empty: 0, stage: 2, ripeAge: 7 } });
+  memory.notePosition(runtime.snapshot.position, runtime.snapshot.dimension, clock.now());
+  for (let minute = 1; minute <= 30; minute++) {
+    await clock.advance(60_000, 60_000);
+    memory.notePosition(runtime.snapshot.position, runtime.snapshot.dimension, clock.now());
+  }
+  const hints = () => findOpportunities({
+    now: Date.now(), snapshot: runtime.snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm),
+    unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null,
+  });
+  assert.match(hints()[0]?.text ?? "", /first crops should be ripe by now/u);
+  const detail = memory.knownPlaces()[0]!.detail;
+  assert.ok(detail.endsWith("; stage 2.0/7; tend 30 min ago"), detail);
+  assert.doesNotMatch(detail, /pace|near|~/u);
+  const result = await clock.settle(runStep({ skill: "farm", size: 3 }, {
+    runtime, body, signal: new AbortController().signal, farms: memory.farms, rememberFarm: (farm) => memory.learnFarm(farm),
+  }), 1_000);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.ok(runtime.submitted.some((call) => call.tool === "tend_crops"));
+  assert.deepEqual(memory.nearMinutes(memory.farms[0]!), { near: 0, unknown: 0, since: 0 });
+  assert.deepEqual(hints(), []);
+});
+
 test("a house the agent built becomes a known place, with its roof, for what comes next", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
@@ -164,7 +199,7 @@ test("a house the agent built becomes a known place, with its roof, for what com
   } finally { await stop(); }
 });
 
-test("recalled farms keep old wording or show their stage, dry farmland and unknown near time", async (t) => {
+test("recalled farms keep old wording or show their stage and dry farmland without near time", async (t) => {
   for (const growth of [{}, { stage: 3, ripeAge: 7, dry: 2 }]) {
     const runtime = new FakeRuntime();
     runtime.notes = [memoryNote({ kind: "farm", farm: { crop: "wheat_seeds", size: 9, centre: { x: 4, y: 63, z: 6 }, madeAt: "2026-10-02T20:00:00.000Z", tendedAt: "2026-10-02T20:00:00.000Z", state: { planted: 80, ripe: 0, empty: 0, ...growth } } })];
@@ -175,7 +210,7 @@ test("recalled farms keep old wording or show their stage, dry farmland and unkn
     if (growth.stage === undefined) {
       assert.match(prompt, /your wheat_seeds farm \(9x9 around 4 63 6; 80 planted, 0 ripe, 0 empty when you last tended it, [^)]* ago; farming it again harvests what is ripe and replants it\)/u);
     } else {
-      assert.match(prompt, /your wheat_seeds farm \(9x9 around 4 63 6; 80 planted\/0 ripe\/0 empty; stage 3\.0\/7; tend \d+ min ago; near time unknown/u);
+      assert.match(prompt, /your wheat_seeds farm \(9x9 around 4 63 6; 80 planted\/0 ripe\/0 empty; stage 3\.0\/7; tend \d+ min ago; 2 dry farmland/u);
       assert.match(prompt, /2 dry farmland \(grows slower; water within 4 blocks hydrates it\)/u);
     }
   }
@@ -227,7 +262,7 @@ test("the goal tier sees what could use doing and how the last hour went, time r
   // A house's materials are for building; each says the work get_items would do for it: logs are cut, stairs crafted.
   assert.match(request, /- \(building\) a house of your own needs [^\n]*20 more oak_log \(cutting wood\)/u);
   assert.match(request, /- \(building\) a house of your own needs [^\n]*spruce_stairs[^\n]*\(crafting\)/u);
-  assert.match(request, /- \(farming\) you have no farm yet/u);
+  assert.doesNotMatch(request, /- \(farming\) you have no farm yet/u);
 });
 
 test("each finished step counts towards its activity, for the next goal call", async (t) => {

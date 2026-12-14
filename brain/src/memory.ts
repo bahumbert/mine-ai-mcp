@@ -41,8 +41,6 @@ export interface KnownFarm {
   readonly dimension?: string;
   /** Near-minutes from the last tend until its first cell may be ripe. */
   readonly firstRipeIn?: number;
-  /** Historical measured pace from an older note; retained until the pace consumer is replaced. */
-  readonly pace?: number;
   /** False after a tend stopped mid-way: its growth estimate is stale. */
   readonly paceFresh?: boolean;
 }
@@ -148,7 +146,6 @@ const memorySchema = z.discriminatedUnion("kind", [
       }),
       dimension: z.string().min(1).optional(),
       firstRipeIn: z.number().min(0).optional(),
-      pace: z.number().min(0).optional(),
       paceFresh: z.boolean().optional(),
     }),
   }),

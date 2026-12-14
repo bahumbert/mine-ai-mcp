@@ -165,7 +165,7 @@ test("estimateTokens rounds up", () => {
 test("four farm hints fit the hint budget with a house and bed still shown", () => {
   const { places, opportunities } = farmPromptFacts();
   assert.equal(places.length, 4);
-  assert.ok(places.every((place) => place.detail.includes("stage 2.0/7") && place.detail.includes("near")));
+  assert.ok(places.every((place) => place.detail.includes("stage 2.0/7") && !place.detail.includes("near")));
   assert.ok(places.every((place) => place.detail.includes("2 dry farmland")));
   assert.equal(places.filter((place) => place.detail.includes("water within 4 blocks hydrates it")).length, 1, "one general explanation covers all dry farm counts");
   assert.equal(opportunities.filter((hint) => hint.activities.includes("farming")).length, 4);

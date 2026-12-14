@@ -13,30 +13,11 @@ export interface Near {
   readonly since: number;
 }
 
-/** Remaining near-minutes at the measured pace; a zero pace gives no finite ripe estimate. */
-export function ripeInNearMinutes(farm: KnownFarm, near: Near | null): number | null {
-  const { stage, ripeAge } = farm.state;
-  if (farm.pace === undefined || farm.pace <= 0 || stage === undefined || ripeAge === undefined || near === null) return null;
-  return (ripeAge - stage) / farm.pace - near.near;
-}
-
-/** The observed stage at the tend and the time sampled near it, shared by the hint and known place. */
-export function describeNearTend(farm: KnownFarm, minutesSince: number, near: Near | null): string {
+/** The observed stage and time of the last tend, shared by the hint and known place. */
+export function describeTend(farm: KnownFarm, minutesSince: number): string {
   const { stage, ripeAge } = farm.state;
   const growth = stage === undefined || ripeAge === undefined ? "" : `stage ${stage.toFixed(1)}/${ripeAge}; `;
-  const time = near === null ? "near time unknown" : `near ${Math.round(near.near)} min${near.unknown > 0 ? ` (${Math.round(near.unknown)} min unknown)` : ""}`;
-  return `${growth}tend ${minutesSince} min ago; ${time}`;
-}
-
-/** Growth since a tend, qualified by the pace actually seen rather than a promised growth rate. */
-export function describeGrowthSince(farm: KnownFarm, minutesSince: number, near: Near | null): string {
-  const observed = describeNearTend(farm, minutesSince, near);
-  if (near === null) return observed;
-  if (farm.pace === 0) return `${observed}; seen pace 0; ripe time unknown`;
-  const remaining = ripeInNearMinutes(farm, near);
-  if (remaining === null) return `${observed}; pace unknown`;
-  if (remaining <= 0) return `${observed}; seen pace: ripe now`;
-  return `${observed}; seen pace ${(farm.pace! * 10).toFixed(1)} stages/10 near-min; ripe in ~${Math.round(remaining)} more near-min`;
+  return `${growth}tend ${minutesSince} min ago`;
 }
 
 /**

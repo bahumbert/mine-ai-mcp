@@ -1,7 +1,7 @@
 // What the agent knows and keeps across restarts: known places, farms, protected areas, its own outcomes, activity time, the unfinished house.
 import type { AgentOptions } from "../agent.ts";
 import type { Body } from "../body.ts";
-import { describeGrowthSince, describeStage, GROWTH_REACH, READING_GAP_MS, type Near } from "../farming/growth.ts";
+import { describeTend, describeStage, GROWTH_REACH, READING_GAP_MS, type Near } from "../farming/growth.ts";
 import { temporaryRoles } from "../building/materials.ts";
 import { styleOrDefault } from "../building/plan.ts";
 import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
@@ -99,15 +99,15 @@ function isNearFarm(farm: KnownFarm, reading: FarmReading): boolean {
   return farm.dimension === reading.dimension && Math.hypot(reading.position.x - x, reading.position.z - z) <= GROWTH_REACH;
 }
 
-/** A known farm's observed state, growth since its tend and the action that harvests and replants it. */
-function farmPlace(farm: KnownFarm, near: Near | null, at: number, explainDry: boolean): KnownPlace {
+/** A known farm's observed state at its last tend and, for old notes, how to tend it again. */
+function farmPlace(farm: KnownFarm, at: number, explainDry: boolean): KnownPlace {
   const growth = describeStage(farm.state);
   const since = Math.max(0, Math.round((at - Date.parse(farm.tendedAt)) / 60_000));
   const dry = (farm.state.dry ?? 0) > 0 ? `; ${farm.state.dry} dry farmland${explainDry ? " (grows slower; water within 4 blocks hydrates it)" : ""}` : "";
   const counts = `${farm.state.planted} planted, ${farm.state.ripe} ripe, ${farm.state.empty} empty`;
   const detail = farm.state.stage === undefined
     ? `${counts}${growth === "" ? "" : `, ${growth}`} when you last tended it, ${minutesAgo(farm.tendedAt)}`
-    : `${farm.state.planted} planted/${farm.state.ripe} ripe/${farm.state.empty} empty; ${describeGrowthSince(farm, since, near)}${dry}`;
+    : `${farm.state.planted} planted/${farm.state.ripe} ripe/${farm.state.empty} empty; ${describeTend(farm, since)}${dry}`;
   // Modern farms omit the repeated action guide: the work tier's farm skill already states it (master 2026-11-09).
   const action = farm.state.stage === undefined ? "; farming it again harvests what is ripe and replants it" : "";
   return {
@@ -162,7 +162,7 @@ export class AgentMemory {
     // their choice).
     // One general hydration explanation covers every farm; keep each farm's own dry count.
     const dryFarm = this.farms.find((farm) => farm.state.stage !== undefined && (farm.state.dry ?? 0) > 0);
-    const farms = this.farms.map((farm) => farmPlace(farm, this.nearMinutes(farm), Date.now(), farm === dryFarm));
+    const farms = this.farms.map((farm) => farmPlace(farm, Date.now(), farm === dryFarm));
     // The home record's house is listed once, as the home, even when a newer place is the same house or eight newer
     // places have pushed its own note out of the list.
     const record = this.home;

@@ -63,6 +63,8 @@ test("farm note keeps stage, dry, dimension and firstRipeIn", () => {
   const { note, context } = memoryNote({ kind: "farm", farm: grown });
   assert.equal(note, "My wheat_seeds farm, 9x9 around 10 63 -5: 24 planted, 0 ripe, 0 empty, at stage 3.0 of 7, 2 dry farmland (grows slower; water within 4 blocks hydrates it) when I last tended it (2026-10-02T20:00:00.000Z).");
   assert.deepEqual(recall([context], LIMITS).farms, [grown]);
+  const old = `brain memory: farm ${JSON.stringify({ kind: "farm", farm: { ...farm(), pace: 0.12 } })}`;
+  assert.deepEqual(recall([old], LIMITS).farms, [farm()]);
 });
 
 test("a farm note with an invalid stage or firstRipeIn is skipped, as any note that does not parse", () => {

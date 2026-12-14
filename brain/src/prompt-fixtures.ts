@@ -169,7 +169,7 @@ export const preferencesWorst = {
   hates: ["woodcutting", "exploring"],
 } as const satisfies PreferenceInput;
 
-/** Four farms through the real place and hint renderers; all six hints measure 567 chars (2026-11-09). */
+/** Four farms through the real place and hint renderers, alongside a house and bed. */
 export function farmPromptFacts() {
   const runtime = new FakeRuntime();
   const log = () => undefined;
@@ -178,10 +178,10 @@ export function farmPromptFacts() {
   for (let index = 0; index < 4; index++) memory.learnFarm({
     crop: "wheat_seeds", size: 9, centre: { x: index * 30, y: 63, z: -20 }, madeAt: now,
     tendedAt: new Date(Date.parse(now) - 30 * 60_000).toISOString(), dimension: runtime.snapshot.dimension,
-    state: { planted: 80, ripe: 0, empty: 0, stage: 2, ripeAge: 7, dry: 2 }, pace: 1,
+    state: { planted: 80, ripe: 0, empty: 0, stage: 2, ripeAge: 7, dry: 2 }, firstRipeIn: 30,
   });
-  // A fixture's known 6 near-minutes of 30; production samples are covered by agent-memory.test.ts.
-  const nearMinutes = () => ({ near: 6, unknown: 0, since: 30 });
+  // Production near-time samples are covered by agent-memory.test.ts.
+  const nearMinutes = () => ({ near: 30, unknown: 0, since: 30 });
   memory.nearMinutes = nearMinutes;
   const facts = {
     now: Date.parse(now), snapshot: { ...runtime.snapshot, inventory: ["iron_sword", "iron_pickaxe", "iron_axe"].map((name) => ({ name, count: 1 })), foods: [{ name: "bread", count: 8, points: 5, saturation: 6 }] },
