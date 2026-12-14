@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import type { HouseSize } from "../building/house.ts";
+import { choosePenSite, penReadBox } from "../building/pen-site.ts";
 import { planHouse, styleOrDefault } from "../building/plan.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockKind, CarriedStack, Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillResult } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { houseBox } from "./build-house.ts";
-import { lightSpacing, roomBox, roomCells } from "./light-plan.ts";
+import { areaBoxes, boxCells, lightSpacing, roomBox, roomCells, zoneSpots } from "./light-plan.ts";
 import { readZone } from "./light-zone.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
@@ -61,6 +62,23 @@ const detailOf = (result: SkillResult) => (result.status === "stopped" ? "" : re
 const builds = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "build_structure").map((call) => call.input as { blocks: { x: number; y: number; z: number; block_name: string }[]; remove_wrong_blocks: boolean });
 const cellsOf = (runtime: FakeRuntime) => builds(runtime).flatMap((call) => call.blocks.map(({ x, y, z }) => at(x, y, z)));
 const lightOf = (result: SkillResult) => (result as { light?: { zone: string; block: string; placed: Position[]; left: number } }).light;
+
+test("the area lights an own pen region beside the home", async () => {
+  const runtime = new FakeRuntime();
+  runtime.groundTop = 0;
+  for (let x = 14; x <= 18; x++) for (let z = -8; z <= -4; z++) runtime.world.set(keyOf(at(x, 63, z)), "grass_block");
+  runtime.world.set(keyOf(at(16, 63, -3)), "grass_block");
+  const survey = penReadBox(SMALL, 3);
+  const selected = choosePenSite(SMALL, 3, await runtime.blocksIn(survey.min, survey.max), []);
+  assert.ok("plan" in selected);
+  const pen = own(1, selected.plan.box.min, selected.plan.box.max, "pen");
+  const boxes = areaBoxes(SMALL, [pen], "Xena");
+  const read = await runtime.blocksIn(at(14, 62, -8), at(18, 65, -4));
+  const spots = zoneSpots(read, boxCells(boxes), SMALL, "area", []);
+  for (let x = 15; x <= 17; x++) for (let z = -7; z <= -5; z++) {
+    assert.ok(spots.some((spot) => keyOf(spot) === keyOf(at(x, 64, z))));
+  }
+});
 
 test("refusals before any read: no home, a home in another dimension, a door 49 blocks away (48 is accepted), a block not carried or too weak", async () => {
   const none = rig([carry("torch", 5)], { home: null });

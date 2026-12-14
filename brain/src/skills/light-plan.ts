@@ -79,6 +79,22 @@ function gapOf(a: { readonly min: number; readonly max: number }, b: { readonly 
   return Math.max(0, a.min - b.max, b.min - a.max);
 }
 
+/** Whether a box is near enough on each horizontal axis to join the home's light area. */
+export function isNearHomeArea(home: HomeRecord, box: LightBox): boolean {
+  return gapOf({ min: box.min.x, max: box.max.x }, { min: home.min.x, max: home.max.x }) <= HOME_AREA_REACH
+    && gapOf({ min: box.min.z, max: box.max.z }, { min: home.min.z, max: home.max.z }) <= HOME_AREA_REACH;
+}
+
+/** The clip applied to every box in the home's light area. */
+export function homeAreaClip(home: HomeRecord): LightBox {
+  const { door } = home;
+  const half = MAX_ZONE_SIDE / 2;
+  return {
+    min: { x: door.x - half, y: door.y - HOME_AREA_HEIGHT, z: door.z - half },
+    max: { x: door.x + half - 1, y: door.y + HOME_AREA_HEIGHT, z: door.z + half - 1 },
+  };
+}
+
 /**
  * The boxes of the home's area: its box grown by {@link HOME_AREA_RING} on x and z, plus every protected area of `self`
  * (a leveling margin never) within {@link HOME_AREA_REACH} blocks of the home box on x and on z. Each is cut to
@@ -86,20 +102,12 @@ function gapOf(a: { readonly min: number; readonly max: number }, b: { readonly 
  * (door - 24 .. door + 23: an even width has no middle cell), and one cut to nothing is dropped. The ring comes first.
  */
 export function areaBoxes(home: HomeRecord, areas: readonly ProtectedArea[], self: string): LightBox[] {
-  const { door } = home;
-  const reach = HOME_AREA_REACH;
-  const half = MAX_ZONE_SIDE / 2;
-  const limit: LightBox = {
-    min: { x: door.x - half, y: door.y - HOME_AREA_HEIGHT, z: door.z - half },
-    max: { x: door.x + half - 1, y: door.y + HOME_AREA_HEIGHT, z: door.z + half - 1 },
-  };
+  const limit = homeAreaClip(home);
   const ring: LightBox = {
     min: { x: home.min.x - HOME_AREA_RING, y: home.min.y, z: home.min.z - HOME_AREA_RING },
     max: { x: home.max.x + HOME_AREA_RING, y: home.max.y, z: home.max.z + HOME_AREA_RING },
   };
-  const near = areas.filter((area) => area.owner === self && !area.label.startsWith(LEVELING_LABEL)
-    && gapOf({ min: area.min.x, max: area.max.x }, { min: home.min.x, max: home.max.x }) <= reach
-    && gapOf({ min: area.min.z, max: area.max.z }, { min: home.min.z, max: home.max.z }) <= reach);
+  const near = areas.filter((area) => area.owner === self && !area.label.startsWith(LEVELING_LABEL) && isNearHomeArea(home, area));
   return [ring, ...near].map((box) => cutTo(box, limit)).filter((box): box is LightBox => box !== null);
 }
 
