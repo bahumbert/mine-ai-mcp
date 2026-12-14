@@ -54,6 +54,7 @@ interface Input {
   readonly bedShelter?: boolean;
   readonly chosen?: string;
   readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
+  readonly recovering?: boolean;
 }
 function view(input: Input = {}) {
   const now = input.snapshot ?? snapshot();
@@ -68,6 +69,7 @@ function view(input: Input = {}) {
     ...(input.bedShelter === undefined ? {} : { bedShelter: input.bedShelter }),
     ...(input.chosen === undefined ? {} : { chosen: input.chosen }),
     ...(input.pileTried === undefined ? {} : { pileTried: input.pileTried }),
+    ...(input.recovering === undefined ? {} : { recovering: input.recovering }),
   });
 }
 const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";
@@ -450,6 +452,19 @@ test("the respawn menu hides go back only for a pile tried from here with the sa
   assert.deepEqual(hidden.withheld, [{ form: '{"skill":"recover_items"}', text: PILE_TRIED_HIDDEN }]);
   // The same-bag, same-place and other-pile rules are asserted in failed-steps.test.ts.
   assert.ok(hasOption(view({ info: respawnInfo, snapshot: here }), "go back for your things"), "no trip memory given: offered as before");
+});
+
+// Set 58 (T8 point 2): a running trip with no death since its start is offered, and a fact says it runs; a trip that killed the bot is hidden, with no such fact.
+test("a respawn menu offers go back while its trip runs and says that carry on keeps it running; a trip that killed the bot is hidden and says nothing of running", () => {
+  const lost = death({ carried: [{ item: "stone", count: 4 }], worldTicksAgo: 840 });
+  const here = snapshot({ inventory: [], lastDeath: lost, recentDeaths: [lost] });
+  const running = view({ info: respawnInfo, snapshot: here, recovering: true, pileTried: () => false });
+  assert.ok(hasOption(running, "go back for your things"));
+  assert.ok(fact(running, "recover_items is running, on its way to your things; carry on keeps it."));
+  assert.equal(fact(view({ info: respawnInfo, snapshot: here, pileTried: () => false }), "recover_items is running"), false, "not running: no fact");
+  const killed = view({ info: respawnInfo, snapshot: here, recovering: true, pileTried: () => true });
+  assert.equal(hasOption(killed, "go back for your things"), false);
+  assert.equal(fact(killed, "recover_items is running"), false, "a trip that killed the bot is not on its way");
 });
 
 test("an earlier pile is offered at 800 blocks from the bot and not at 801", () => {

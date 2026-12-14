@@ -22,8 +22,8 @@ interface Failure { readonly at: number; readonly bedtime: boolean | null }
 const SITE_UNREACHABLE = "RECOVERY_SITE_UNREACHABLE";
 /**
  * How a pile trip ended, as the refusal text names it: no route, a death on the way, or `cut short` while the step is
- * still unwinding. A death raises the respawn menu before the step's record is written, so a trip counts from its
- * start as one that went wrong, and its end only lifts it (`endPileTrip`).
+ * still unwinding. A trip is on record from its start as `cut short`, and a running one counts as tried only once a death
+ * shows that it caused (`FailedSteps.onItsWay`); its end then lifts it (`endPileTrip`) or keeps it (no route, a death).
  */
 type PileTripEnd = typeof SITE_UNREACHABLE | "died" | "cut short";
 
@@ -109,12 +109,20 @@ export class FailedSteps {
     return this.triedFrom(pile, snapshot) !== null;
   }
 
-  /** The trip to `pile` begun from the same place (within {@link MOVED_BLOCKS}) with the same things carried, still remembered. */
+  /**
+   * The trip to `pile` begun from the same place (within {@link MOVED_BLOCKS}) with the same things carried, still remembered.
+   * A trip still running with no death since its start is not one: it is on its way, so it is not tried.
+   */
   private triedFrom(pile: Pick<LastDeath, "observedAt" | "dimension" | "position">, snapshot: BotSnapshot): PileTrip | null {
     const now = monotonicNow();
     const carried = carriedOf(snapshot);
     return this.pileTrips.find((trip) => this.samePile(trip, pile, snapshot) && now - trip.at <= FAILED_STEP_MINUTES * 60_000
-      && trip.carried === carried && distanceBetween(trip.from, snapshot.position) < MOVED_BLOCKS) ?? null;
+      && trip.carried === carried && distanceBetween(trip.from, snapshot.position) < MOVED_BLOCKS && !this.onItsWay(trip, snapshot)) ?? null;
+  }
+
+  /** The running trip that has caused no death yet (the respawn menu is raised before its step ends): it is on its way, not tried. */
+  private onItsWay(trip: PileTrip, snapshot: BotSnapshot): boolean {
+    return trip === this.openTrip && this.tripDeath(trip, snapshot) === null;
   }
 
   /**

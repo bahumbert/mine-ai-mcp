@@ -87,10 +87,21 @@ test("pile trips: after a death on the trip, an empty bag at the same respawn po
   assert.equal(failed.pileTried(PILE, atPile()), true);
 });
 
-test("pile trips: a trip not yet ended counts as failed, so a respawn menu built before the step record is written hides the offer", () => {
+test("pile trips: a trip still running with no death since its start is not tried: the respawn menu offers it and the refusal does not name it", () => {
+  // Set 58 (r58f Theo, r58g Rosa, r58h Mira): the work call starts recover_items 0.3 to 1.7 s before the respawn question.
   const failed = new FailedSteps();
   failed.beginPileTrip(atPile());
-  assert.equal(failed.pileTried(PILE, atPile()), true);
+  assert.equal(failed.pileTried(PILE, atPile()), false, "the running trip is the one the menu offers, not a tried one");
+  assert.equal(failed.pileTripRefusal(atPile()), null);
+});
+
+test("pile trips: a running trip that has just killed the bot is tried (the respawn menu is raised before the step ends)", () => {
+  const failed = new FailedSteps();
+  failed.beginPileTrip(atPile());
+  const death: LastDeath = { ...PILE, observedAt: "2026-12-12T10:05:00Z" };
+  const after = { ...atPile([], HERE, death), recentDeaths: [death, PILE] };
+  assert.equal(failed.pileTried(death, after), true, "its death is the one the trip caused");
+  assert.match(failed.pileTripRefusal(after) ?? "", /^\[RECOVERY_TRY_REPEATED\] You tried this pile, 4 items at 50 64 0, from here/u);
 });
 
 test("pile trips: the same pile with a sword carried now, or from 20 blocks away, is tried", () => {

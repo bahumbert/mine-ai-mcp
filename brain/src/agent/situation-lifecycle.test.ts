@@ -194,7 +194,8 @@ test("later respawn call past five wall minutes keeps go back (no wall cut, spec
 });
 
 // Plan 2026-12-11-l5-death-trips-a2 Task 4: the agent's trip memory reaches the respawn menu through the situation host.
-for (const [name, ended] of [["a trip still cut short (the death came before the step record)", false], ["a trip that ended in a death", true]] as const) test(`the respawn menu of the agent hides go back for a pile already tried from here: ${name}`, async () => {
+// Set 58 (r58f, r58g, r58h): a trip still running with no death since its start is offered, not hidden; a trip that ended in a death is hidden.
+for (const [name, ended, offered] of [["a trip still running, no death since its start (the work call started it before the respawn question)", false, true], ["a trip that ended in a death", true, false]] as const) test(`the respawn menu of the agent hides go back for a pile already tried from here, and offers a running trip: ${name}`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const h = setup(clock);
@@ -207,8 +208,68 @@ for (const [name, ended] of [["a trip still cut short (the death came before the
     if (ended) trips.endPileTrip({ status: "stopped" }, true);
     await h.sample({});
     await reaches(clock, () => h.action.requests.length >= 1);
-    assert.doesNotMatch(h.action.requests[0]?.at(-1)?.content ?? "", /go back for your things: \{"skill":"recover_items"\}/u);
-    assert.ok(h.situations().some((entry) => entry.event === "raised" && entry.situation === "respawn" && entry.hidden?.includes("go back for your things: already tried from here with the same things; it is offered again when where you stand or what you carry changes")));
+    const menu = h.situations().find((entry) => entry.event === "raised" && entry.situation === "respawn");
+    if (offered) {
+      assert.match(h.action.requests[0]?.at(-1)?.content ?? "", /go back for your things: \{"skill":"recover_items"\}/u);
+      assert.ok(menu?.options?.includes("go back for your things"));
+    } else {
+      assert.doesNotMatch(h.action.requests[0]?.at(-1)?.content ?? "", /go back for your things: \{"skill":"recover_items"\}/u);
+      assert.ok(menu?.hidden?.includes("go back for your things: already tried from here with the same things; it is offered again when where you stand or what you carry changes"));
+    }
+  } finally { await h.stop(); }
+});
+
+// Set 58 (T8 point 3): the respawn answer `go back for your things` while the trip runs keeps the running step (neither stopped nor begun again).
+test("a respawn answer that picks go back while its trip runs keeps the running step: not stopped, no second pick", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const RECOVER = { step: { skill: "recover_items" as const } };
+  h.action.reply(RECOVER, RECOVER);
+  h.runtime.durations.pick_up_items = 100_000;
+  const death = { dimension: "overworld", position: { x: 10, y: 64, z: 0 }, observedAt: "2026-11-16T10:00:00Z", minutesAgo: 1, cause: "Zombie", worldTicksAgo: 840, carried: [{ item: "stone", count: 4 }] };
+  h.runtime.snapshot = { ...h.runtime.snapshot, lastDeath: death, recentDeaths: [death] };
+  const work = ordinary(h);
+  try {
+    await h.start();
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "pick_up_items"));
+    const running = work.running!;
+    const step = running.step;
+    h.agent["situations"].raise({ kind: "respawn", cause: "respawn", raisedAt: 0 }, h.runtime.snapshot);
+    await reaches(clock, () => h.action.requests.length >= 2);
+    await clock.settle(h.agent["situations"].settled(), 20_000);
+    assert.match(h.action.requests[1]?.at(-1)?.content ?? "", /recover_items is running, on its way to your things; carry on keeps it\./u);
+    assert.ok(h.situations().some((entry) => entry.event === "decided" && entry.situation === "respawn" && entry.choiceForm === '{"skill":"recover_items"}'));
+    assert.equal(work.running?.step, step, "the running step is the same step");
+    assert.equal(running.controller.signal.aborted, false, "the running step is not stopped");
+    assert.deepEqual(h.runtime.cancelled, []);
+    assert.equal(h.runtime.submitted.filter((call) => call.tool === "pick_up_items").length, 1, "no second pick is begun");
+  } finally { await h.stop(); }
+});
+
+// Set 58 (T8 review item 2): the kept step is run to its end, as any step is: no stale respawn is left and the work call after it goes on.
+test("a kept recover_items step ends as any step does: the respawn menu is over and the work call after it goes on without its fact", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const h = setup(clock);
+  const RECOVER = { step: { skill: "recover_items" as const } };
+  h.action.reply(RECOVER, CARRY);
+  h.runtime.durations.pick_up_items = 200;
+  const death = { dimension: "overworld", position: { x: 10, y: 64, z: 0 }, observedAt: "2026-11-16T10:00:00Z", minutesAgo: 1, cause: "Zombie", worldTicksAgo: 840, carried: [{ item: "stone", count: 4 }] };
+  h.runtime.snapshot = { ...h.runtime.snapshot, lastDeath: death, recentDeaths: [death] };
+  const work = ordinary(h);
+  try {
+    await h.start();
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "pick_up_items"));
+    h.agent["situations"].raise({ kind: "respawn", cause: "respawn", raisedAt: 0 }, h.runtime.snapshot);
+    await reaches(clock, () => h.action.requests.length >= 2);
+    await clock.settle(h.agent["situations"].settled(), 20_000);
+    await reaches(clock, () => work.steps.some((step) => step.outcome === "done"));
+    assert.equal(h.runtime.submitted.filter((call) => call.tool === "pick_up_items").length, 1, "the kept step is the only pick");
+    assert.equal(work.steps.length, 1, "the kept step is the only step record: it ran to its end once");
+    assert.deepEqual(h.runtime.cancelled, [], "the kept step ends by itself, not stopped");
+    assert.equal(h.stack.some((entry) => entry.situation?.info.kind === "respawn"), false, "no respawn is left on the stack");
+    assert.ok(h.action.requests.slice(2).every((turns) => !/recover_items is running/u.test(turns.at(-1)?.content ?? "")), "no work call after the step carries the running fact");
   } finally { await h.stop(); }
 });
 

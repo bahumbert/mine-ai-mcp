@@ -356,7 +356,12 @@ export class SituationDecisions implements SituationHost {
       this.tell(pending, "the work changed");
       return;
     }
-    this.decided(pending, describeStep(answer.step), chosenOfferedForm(pending.input.situation!.view.options.map(({ form }) => form), answer.step));
+    const offered = pending.input.situation!.view.options.map(({ form }) => form);
+    this.decided(pending, describeStep(answer.step), chosenOfferedForm(offered, answer.step));
+    // A pick of go back while its trip runs keeps that step: it is neither stopped nor begun again (its walk would be lost).
+    // Not when an older choice waits (the pick replaces it) or the step is already stopping (it must not be kept).
+    const running = topWork(this.host.stack)?.running;
+    if (running?.step.skill === "recover_items" && answer.step.skill === "recover_items" && !running.controller.signal.aborted && this.waitingChoice() === undefined) return;
     const older = this.waitingChoice();
     const situation = pushSituation(this.host.stack, { info: pending.info, order: pending.order, told: pending.told }, pending.input.objective.text, answer);
     const stopped = this.stopped;
@@ -543,7 +548,7 @@ export class SituationDecisions implements SituationHost {
   }
 
   private view(info: SituationInfo, snapshot: BotSnapshot, running: Work | undefined, ordinary: Work | undefined, pushed: boolean, combatStance: CombatStanceView | undefined, chosen?: string) {
-    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: snapshot.clock?.timeOfDay ?? null, combatStance, sheltering: running?.running?.step.skill === "dig_shelter" || inBedShelterPhase(running?.running), bedShelter: inBedShelterPhase(running?.running), ...(chosen === undefined ? {} : { chosen }), ...(this.host.pileTried === undefined ? {} : { pileTried: this.host.pileTried }), ...this.eventEvidence(info, snapshot) });
+    return situationView({ info, snapshot, places: this.host.places(), objective: running?.objective ?? null, ordinary: ordinary?.objective ?? null, boldness: this.persona.boldness, skills: personaSkills(this.persona), pushed, deaths: this.watch.deaths(), night: this.watch.nightActive(), timeOfDay: snapshot.clock?.timeOfDay ?? null, combatStance, sheltering: running?.running?.step.skill === "dig_shelter" || inBedShelterPhase(running?.running), bedShelter: inBedShelterPhase(running?.running), recovering: running?.running?.step.skill === "recover_items",...(chosen === undefined ? {} : { chosen }), ...(this.host.pileTried === undefined ? {} : { pileTried: this.host.pileTried }), ...this.eventEvidence(info, snapshot) });
   }
 
   /** The event owns one draw, including skipped events; fresh menu facts never reroll it. */

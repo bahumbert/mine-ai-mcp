@@ -147,18 +147,18 @@ test("recover_items for a pile tried from here with the same things carried fail
   assert.deepEqual(runtime.submitted, []);
 });
 
-test("recover_items for a first trip puts the trip on record before the action runs", async () => {
+test("recover_items for a first trip: while the action runs the pile is not tried (the trip is on record, a death joins it in failed-steps.test.ts)", async () => {
   const runtime = respawned();
   const trips = new FailedSteps();
-  let onRecordWhenActing: boolean | null = null;
+  let triedWhileRunning: boolean | null = null;
   const submit = runtime.submit.bind(runtime);
   runtime.submit = async (...args) => {
-    if (args[0] === "pick_up_items") onRecordWhenActing = trips.pileTried(PILE, runtime.snapshot);
+    if (args[0] === "pick_up_items") triedWhileRunning = trips.pileTried(PILE, runtime.snapshot);
     return await submit(...args);
   };
   runtime.failNext.pick_up_items = { error: UNREACHABLE };
   assert.equal((await runStep(RECOVER, contextFor(runtime, { pileTrips: trips }))).status, "failed");
-  assert.equal(onRecordWhenActing, true);
+  assert.equal(triedWhileRunning, false);
 });
 
 test("recover_items with a sword carried now is tried again, and with no trip memory or an unreadable status it runs as before", async () => {

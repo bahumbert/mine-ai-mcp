@@ -83,6 +83,8 @@ export interface SituationViewInput {
   readonly sheltering?: boolean;
   /** The shelter is a `sleep` step's (not a dig's): the shelter phase of the sleep step. */
   readonly bedShelter?: boolean;
+  /** The running step is `recover_items` (its trip to the pile is on its way): the menu says so when it offers go back. */
+  readonly recovering?: boolean;
   /** The step an earlier event chose that has not started: option 1 lets it run. */
   readonly chosen?: string;
   /** Whether a trip to this pile was already tried from here with the same things carried (`FailedSteps.pileTried`); absent: never. */
@@ -107,6 +109,8 @@ const RECOVER_FORM = step({ skill: "recover_items" });
 const BED_DIG_REASON = "sleep digs a shelter for your carried bed";
 /** The facts of a shelter a `sleep` step dug: a choice that is not yet started would end it, so the fact is not shown with one. */
 const SLEEP_SHELTER_FACT = "sleep is running in its shelter; carry on keeps it.";
+/** The trip to the pile runs (its death, if any, is not shown yet): the menu's go back is that trip, and a pick of it keeps it (`apply`). */
+const RECOVER_RUNNING_FACT = "recover_items is running, on its way to your things; carry on keeps it.";
 /** The facts of a running dig. It names the dig as a choice only where the menu lists it: a hidden one is refused when picked. */
 const digShelterFact = (digListed: boolean): string => `dig_shelter is running; any step you choose${digListed ? ", dig_shelter included," : ""} first ends this shelter and climbs out; carry on keeps this shelter as it is. sleep with a carried bed digs its own shelter when no protected region is here.`;
 
@@ -313,6 +317,7 @@ export function situationView(input: SituationViewInput): SituationView {
   const facts = [
     ...(info.kind === "bedtime" && input.sheltering && !input.bedShelter ? [digShelterFact(menu.options.some(({ form }) => form === SHELTER_FORM))] : []),
     ...(input.bedShelter === true && input.chosen === undefined ? [SLEEP_SHELTER_FACT] : []),
+    ...(input.recovering === true && menu.options.some(({ form }) => form === RECOVER_FORM) ? [RECOVER_RUNNING_FACT] : []),
     ...homeFacts(input.places, snapshot),
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
     ...(found === null ? [] : respawnFacts(snapshot, found)),
