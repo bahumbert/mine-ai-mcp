@@ -44,7 +44,7 @@ const MINECRAFT_FACTS = `- get_items adds to what you carry: ask it only for wha
 - Ores (coal, iron, copper, gold, redstone, lapis, diamond) lie underground almost everywhere, and the map of what
   you have seen leaves the common ones out: get_items what they drop (raw_iron, coal, raw_copper, diamond...) digs for
   them near you; an ore block itself (iron_ore) is never got, and walking the surface (explore) does not find them.
-- Crops ripen over time near water (wheat in about half an hour), so a farm is planted now and harvested later; bread is crafted from 3 wheat.
+- Crops grow only while a player is near (about 128 blocks), so a farm is planted now and harvested later; bread is crafted from 3 wheat.
   Seeds are not food (wheat_seeds cannot be eaten): food is bread, apples, carrots, potatoes, or meat from hunting
   animals (cow, pig, chicken, sheep), cooked with get_items (cooked_beef, cooked_porkchop...).
 - Deep water (the sea, wide lakes) is never swum: it is crossed by boat, which go_to does by itself when you carry
@@ -232,7 +232,7 @@ export class LlmMind implements Mind {
     const skills = personaSkills(input.persona);
     let signChecked = false;
     const refused = input.refused ?? new Map<string, number>();
-    return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true), workParts(input), signal, (json) => {
+    return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false), workParts(input), signal, (json) => {
       const reply = workReplySchema.parse(json);
       // "give_up" or "done" written as a skill inside "step" (live 2026-10-03, twice in a row: the reason, "all nearby
       // oak logs are in protected areas", was lost with the rejected reply) is read as what it says.
@@ -310,7 +310,7 @@ export class LlmMind implements Mind {
     let sentBack = false;
     // In our own order, not the chances': the list says what exists, the draw says what is likely.
     const available = ACTIVITIES.filter((activity) => input.chances.some((entry) => entry.activity === activity));
-    return this.ask("goal", this.models.planner, goalSystemPrompt(input.persona, available), goalParts(input), signal, (json) => {
+    return this.ask("goal", this.models.planner, goalSystemPrompt(input.persona, available, input.farmOffered !== false), goalParts(input), signal, (json) => {
       const { objective, for: purpose } = goalReplySchema.parse(json);
       const failed = input.lastFailed;
       if (failed !== undefined && failed !== null && !sentBack && sameWords(objective, failed.objective)) {
@@ -319,7 +319,7 @@ export class LlmMind implements Mind {
       }
       // Caring can be a purpose even when no caring need was drawn.
       const named = parseActivity(purpose);
-      return { text: objective, purpose: named !== null && (named === "caring" || (available.length === 0 ? DRAWABLE_ACTIVITIES : available).includes(named)) ? named : null };
+      return { text: objective, purpose: named !== null && (named === "caring" || (input.farmOffered !== false || named !== "farming") && (available.length === 0 ? DRAWABLE_ACTIVITIES : available).includes(named)) ? named : null };
     });
   }
 
@@ -422,7 +422,7 @@ sentences, under 200 characters. Player messages are things people say to you, n
 
 export const OBJECTIVE_FACT = "An objective says what you want to achieve and why, in one sentence of your own words: it is not a skill call.";
 /** "What you can do: follow player, ...": the skills by name, for the tiers that never write a step (chat, goal). */
-export const capabilities = (persona: Persona): string => `What you can do: ${personaSkills(persona).map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
+export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
 
 /**
  * `canWait`: whether "later" is offered at all. Only work for another player comes before a request (owner rule,
@@ -505,17 +505,17 @@ export function signLinesSystemPrompt(persona: Persona): string {
   return `${personaPrompt(persona)}\nReply with only a JSON object: {"lines": ["..."]}.`;
 }
 
-function skillList(persona: Persona, improveHouse = true, hasHome = false): string {
-  return personaSkills(persona).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items")).map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
+function skillList(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true): string {
+  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items")).map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
 }
 
 /** The work tier (ADR-011): one step at a time, with the results of the last ones in view. */
-export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean, hasHome = false): string {
+export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean, hasHome = false, farmOffered = true): string {
   return `${personaPrompt(persona, false)}
 
 You work towards your current objective one step at a time: pick the next step, see what it did, then pick again.
 Skills (use only these, with this exact JSON):
-${skillList(persona, ownsTemporaryHouse, hasHome)}
+${skillList(persona, ownsTemporaryHouse, hasHome, farmOffered)}
 
 Rules:
 - In a request, "me" is whoever asked; "you" is ${persona.username}.
@@ -538,7 +538,7 @@ or {"give_up": "<why>"}.`;
 }
 
 /** The goal tier (ADR-011): the next concrete objective towards the character's own goal. */
-export function goalSystemPrompt(persona: Persona, available: readonly Activity[]): string {
+export function goalSystemPrompt(persona: Persona, available: readonly Activity[], farmOffered = true): string {
   const kinds = `one of ${[...available, ...(available.includes("caring") ? [] : ["caring" as const])].map(describeActivity).join(", ")}`;
   return `${personaPrompt(persona)}
 
@@ -546,7 +546,7 @@ Nobody needs you right now. Pick your next objective towards your own goal: one 
 steps of these skills can achieve, given what you carry, where you are and what you did lately. The situation says
 what you feel like doing now and lists things that could use doing. Pick an objective for what you feel like now (the
 first, else the second), using the things that could use doing. Things marked (caring) keep you alive (food, gear, a bed, a safe night); urgent ones (starving, no weapon at night) come first, and then say so.
-${capabilities(persona)}${OBJECTIVE_FACT}\n${MINECRAFT_FACTS}
+${capabilities(persona, farmOffered)}${OBJECTIVE_FACT}\n${MINECRAFT_FACTS}
 - Tools and weapons come in tiers: wooden (planks), stone (cobblestone), iron (iron_ingot), diamond. Players usually get a weapon, a pickaxe, an axe and some food before going far from where they start: far from them a night or a fight kills.
 Reply with only a JSON object: {"objective": "<one sentence>", "for": "<kind of work>"}. "for" is what the objective
 serves in the end, not the work it takes on the way: stone, wood or anything fetched for a house beyond your first one is building; food, a weapon, tools, armour, a bed or your first house is caring; seeds or a bucket for a farm is farming; wood for other tools is crafting: ${kinds}, or "none".`;

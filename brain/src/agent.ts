@@ -122,7 +122,7 @@ export class Agent {
       note: async (name) => { this.memory.noteCombatStance(name); }, fights: () => summariseFights(options.runtime.recentFights(), (revision) => this.stanceKeeper.stanceAt(revision)),
     }, options.persona.settings.combatStance);
     this.narration = new AgentNarration({ options, stack: this.stack, history: this.history, runSignal: () => this.runSignal, speak: (line, whisperTo) => this.speak(line, undefined, undefined, whisperTo) });
-    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), areas: () => this.memory.areas, runSignal: () => this.runSignal, wake: () => this.wake?.(), stopWorkCall: (reason) => this.workCalls.stop(reason), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot) });
+    this.situations = new SituationDecisions({ options, stack: this.stack, places: () => this.memory.knownPlaces(), farmOffered: () => this.memory.farmOffered(), areas: () => this.memory.areas, runSignal: () => this.runSignal, wake: () => this.wake?.(), stopWorkCall: (reason) => this.workCalls.stop(reason), journal: (event) => options.journal?.(event), narrate: (work, line) => { void this.narration.narrate(work.objective.text, "event", line, work.whisperTo); }, combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot), pileTried: (pile, snapshot) => this.failedSteps.pileTried(pile, snapshot) });
     this.guards = new StepGuards({
       options,
       pollMs: options.pollMs ?? DEFAULT_POLL_MS,
@@ -441,7 +441,7 @@ export class Agent {
     const call = this.workCalls.begin();
     try {
       const paused = this.stack.slice(0, -1).map((below) => below.objective);
-      const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: this.memory.stay.view(), made: madeSoFar(work, monotonicNow()), combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.houseToImprove() !== null, hasHome: this.memory.home !== null, refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, AbortSignal.any([this.runSignal, call.signal]));
+      const decision = await mind.next({ persona, objective: work.objective, snapshot, stay: this.memory.stay.view(), made: madeSoFar(work, monotonicNow()), combatStance: snapshot.combatStance, places: this.memory.knownPlaces(), areas: [...this.memory.areas], steps: [...work.steps], paused, earlierFailures: this.failedSteps.earlier(snapshot), ownsTemporaryHouse: this.memory.houseToImprove() !== null, hasHome: this.memory.home !== null, farmOffered: this.memory.farmOffered(), refused: validation.refused, sentBackSteps: validation.sentBackSteps, situation: await this.situations.laterInput(work, snapshot) }, AbortSignal.any([this.runSignal, call.signal]));
       await this.situations.settled();
       if (this.runSignal.aborted || this.stack.at(-1) !== work) return null;
       validation.commit();

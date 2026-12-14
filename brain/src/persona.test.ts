@@ -9,6 +9,12 @@ import { STYLES } from "./building/styles.ts";
 import { chatSystemPrompt, describePreferences } from "./llm-mind.ts";
 import { loadPersona, personaSchema, personaSkills, preferencesSchema } from "./persona.ts";
 
+test("personaSkills leaves out farm only when it is not offered", () => {
+  const persona = personaSchema.parse({ id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" });
+  assert.ok(personaSkills(persona).includes("farm"));
+  assert.deepEqual(personaSkills(persona, false), personaSkills(persona).filter((skill) => skill !== "farm"));
+});
+
 /** The characters are not shipped with the code (`personas/`): checked only where they are present. */
 const PERSONAS = new URL("../../personas/", import.meta.url);
 const PERSONAS_DIR = fileURLToPath(PERSONAS);

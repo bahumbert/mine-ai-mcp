@@ -181,7 +181,8 @@ export async function loadPersona(path: string): Promise<Persona> {
 }
 
 /** The skills a character may use: its own list or the whole catalog; one who may build may also improve its house. */
-export function personaSkills(persona: Pick<Persona, "skills">): readonly SkillName[] {
+export function personaSkills(persona: Pick<Persona, "skills">, farmOffered = true): readonly SkillName[] {
   const skills = persona.skills ?? SKILL_NAMES;
-  return skills.includes("build") && !skills.includes("improve_house") ? [...skills, "improve_house"] : skills;
+  const withImprovement = skills.includes("build") && !skills.includes("improve_house") ? [...skills, "improve_house" as const] : skills;
+  return farmOffered ? withImprovement : withImprovement.filter((skill) => skill !== "farm");
 }

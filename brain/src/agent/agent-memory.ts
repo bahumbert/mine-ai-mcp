@@ -10,7 +10,7 @@ import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
 import { RESUME_RANGE } from "../skills/build-house.ts";
-import { isHomeHouse } from "../skills/set-home.ts";
+import { isHomeHouse, ownHousesOf } from "../skills/set-home.ts";
 import { lastOfPlay, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
 import { StayWatch } from "./stay.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
@@ -369,6 +369,11 @@ export class AgentMemory {
   /** Whether it has any own house, the home record or a learned own place. */
   hasOwnHome(): boolean {
     return this.home !== null || this.places.some((place) => place.own === true);
+  }
+
+  /** Existing farms can be tended; a new one needs an own house. */
+  farmOffered(): boolean {
+    return ownHousesOf(this.places, this.home).length > 0 || this.farms.length > 0;
   }
 
   /**

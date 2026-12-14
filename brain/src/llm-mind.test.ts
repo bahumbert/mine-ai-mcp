@@ -9,6 +9,15 @@ import { FakeRuntime, scriptedMind, testPersona } from "./testing.ts";
 
 const signal = new AbortController().signal;
 
+test("the work prompt has no farm line while farming is not offered", () => {
+  const persona = testPersona();
+  const offered = workSystemPrompt(persona, false, false, true);
+  const hidden = workSystemPrompt(persona, false, false, false);
+  assert.match(offered, /"skill":"farm"/u);
+  assert.doesNotMatch(hidden, /"skill":"farm"/u);
+  assert.equal(hidden, offered.split("\n").filter((line) => !line.includes('"skill":"farm"')).join("\n"));
+});
+
 test("work instructions credit successful steps even when the last failed", () => {
   const sentence = '"Since this objective began" says what changed in what you carry and which steps succeeded: when the steps that succeeded did what the objective asks, answer done with what they did, even if the last step failed.';
   assert.equal(workSystemPrompt(testPersona(), false).split(sentence).length - 1, 1);
@@ -253,11 +262,16 @@ test("with preferences, how a request is taken is the character's call and narra
   assert.match(chat.requests[0]?.[0]?.content ?? "", /Your feelings about the work may show in what you say\./u);
 });
 
-test("the work tier knows crops ripen over time near water and bread is made from wheat", async () => {
+test("the work tier knows crops grow near a player and bread is made from wheat", async () => {
   const { mind, action } = scriptedMind();
   action.reply({ done: "ok" });
   await mind.next({ persona: testPersona(), objective: { text: "make bread", requester: "Tom", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] }, new AbortController().signal);
-  assert.match(action.requests[0]?.[0]?.content ?? "", /Crops ripen over time near water[^\n]*bread is crafted from 3 wheat/u);
+  const line = "- Crops grow only while a player is near (about 128 blocks), so a farm is planted now and harvested later; bread is crafted from 3 wheat.";
+  assert.ok(line.length <= 142);
+  for (const prompt of [action.requests[0]?.[0]?.content ?? "", goalSystemPrompt(testPersona(), [])]) {
+    assert.ok(prompt.includes(line));
+    assert.doesNotMatch(prompt, /half an hour/u);
+  }
   // Live 2026-10-03: "give Tom 1 bread" ended "done (gave Tom 1 bread)" right after crafting it; no give step ran.
   assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /When the last result shows the objective reached, answer done now\. Send a step that just succeeded again only if the objective needs it done once more\. Done needs the steps so far to have done every part of it/u);
 });
@@ -786,6 +800,11 @@ test("an empty goal draw does not accept unavailable purposes", async () => {
     const { planner, mind } = scriptedMind();
     planner.reply({ objective: "An idea", for: purpose });
     assert.equal((await mind.chooseObjective(goalInput(), signal)).purpose, null);
+  }
+  for (const [purpose, farmOffered, expected] of [["farming", false, null], ["farming", true, "farming"], ["mining", false, "mining"], ["caring", false, "caring"]] as const) {
+    const { planner, mind } = scriptedMind();
+    planner.reply({ objective: "An idea", for: purpose });
+    assert.equal((await mind.chooseObjective(goalInput({ farmOffered }), signal)).purpose, expected);
   }
 });
 

@@ -28,6 +28,7 @@ export interface DecisionsHost {
   readonly options: AgentOptions;
   readonly stack: Work[];
   places(): readonly KnownPlace[];
+  farmOffered(): boolean;
   /** The protected areas the shelter search keeps out of (the same the dig flow reads). */
   areas(): readonly ProtectedArea[];
   runSignal(): AbortSignal;
@@ -188,7 +189,7 @@ export class SituationDecisions implements SituationHost {
     const label = runningStep === null ? null : describeStep(runningStep.step);
     const input: WorkInput = {
       persona: this.persona, objective: { text: objectiveText(info), requester: null, purpose: null }, snapshot,
-      places: this.host.places(), areas: [], steps: [], paused: this.host.stack.map((work) => work.objective),
+      places: this.host.places(), areas: [], steps: [], paused: this.host.stack.map((work) => work.objective), farmOffered: this.host.farmOffered(),
       situation: { info, view, objective: running?.objective ?? null, running: label, deciding: true }, combatStance,
     };
     this.queue.push({ generation: ++this.generation, observedAtRaise: this.latest, info, running, runningStep, ordinary, order, input, offered: view, controller: new AbortController(), told: false });
@@ -267,6 +268,7 @@ export class SituationDecisions implements SituationHost {
         const view = pending.input.situation!.view;
         if (view.noGround !== undefined && this.oneOption(pending.info, view)) { this.skipped(pending.info, view); return; }
         this.host.journal({ kind: "situation", event: "requested", situation: pending.info.kind, text: pending.info.cause, ...this.journalEvidence(pending.info, view), ...(view.hidden.length > 0 ? { hidden: view.hidden } : {}) });
+        pending.input = { ...pending.input, farmOffered: this.host.farmOffered() };
         const answer = await this.host.options.mind.next(pending.input, signal);
         if (!this.isCurrent(pending) || signal.aborted) return;
         if (!this.refuseWithheld(pending, answer)) { await this.apply(pending, answer); return; }

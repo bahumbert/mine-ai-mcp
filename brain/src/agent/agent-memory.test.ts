@@ -11,7 +11,7 @@ import type { KnownContainer, Position } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
-import { say, agentFor, journaledAgent, clockedAgentFor, clockUntil } from "./agent-fixtures.test.ts";
+import { say, agentFor, journaledAgent, clockedAgentFor, clockedJournaledAgent, clockUntil } from "./agent-fixtures.test.ts";
 
 /** Moves the installed clock on to `ms` of monotonic time (the clock only goes forward: a case that starts again makes its own clock). */
 async function clockTo(clock: FakeClock, ms: number): Promise<void> {
@@ -341,11 +341,13 @@ test("work the chat tier names that no skill does yet is no purpose", async (t) 
 
 test("the goal call draws two activities by their chances and tells the goal tier; the journal keeps the draw", async (t) => {
   const runtime = new FakeRuntime();
+  runtime.notes = [memoryNote({ kind: "home", home: homeA })];
   const { events, planner } = journaledAgent(t, runtime, { goal: "live well", preferences: BUILDER }, { random: () => 0 });
   planner.reply({ objective: "build a house", for: "building" }, { objective: "rest" });
   await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
   assert.match(planner.requests[0]?.[1]?.content ?? "", /Right now you feel most like building, or else farming\./u);
   assert.match(planner.requests[0]?.[0]?.content ?? "", /one of building, reshaping ground, farming, mining, cutting wood, digging out a cellar, a pond or a tunnel, foraging, exploring, crafting, cooking/u);
+  assert.match(planner.requests[0]?.[0]?.content ?? "", /What you can do: [^\n]*\bfarm\b/u);
   const own = events.find((event) => event.kind === "objective" && event.event === "own");
   assert.ok(own?.kind === "objective");
   assert.deepEqual(own.drawn, ["building", "farming"]);
@@ -360,7 +362,7 @@ test("the goal call draws two activities by their chances and tells the goal tie
 test("an activity the last hour went to for is less likely, by purpose: cutting logs for a house counts against building", async (t) => {
   const runtime = new FakeRuntime();
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
-  runtime.notes = [memoryNote({ kind: "activity_time", time: { activity: "woodcutting", purpose: "building", ended: minutesAgo(5), minutes: 30 } })];
+  runtime.notes = [memoryNote({ kind: "home", home: homeA }), memoryNote({ kind: "activity_time", time: { activity: "woodcutting", purpose: "building", ended: minutesAgo(5), minutes: 30 } })];
   const { events, planner } = journaledAgent(t, runtime, { goal: "live well", preferences: BUILDER }, { random: () => 0 });
   planner.reply({ objective: "tend my farm", for: "farming" }, { objective: "rest" });
   await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
@@ -423,6 +425,117 @@ const DOOR_B = { x: 20, y: 64, z: 2 };
 const homeA: HomeRecord = { name: "the small medieval house you built", door: DOOR_A, facing: "north", dimension: "overworld", min: { x: -3, y: 63, z: -1 }, max: { x: 3, y: 70, z: 5 }, house: { ...MEDIEVAL, door: DOOR_A, materials: { wall: "dirt" }, dimension: "overworld" } };
 const placeA: KnownPlace = { name: homeA.name, detail: "door 0 64 2 facing north", own: true, house: homeA.house };
 const placeB: KnownPlace = { name: "the small medieval house you built for Steve", detail: "door 20 64 2 facing north", own: true, house: { ...MEDIEVAL, door: DOOR_B, materials: {}, dimension: "overworld" } };
+
+test("a farm is offered with a house or a known farm, not with neither", () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  assert.equal(memory.farmOffered(), false);
+  memory.places.push({ ...placeA, own: false }, { name: "shelter", detail: "hole", own: true });
+  assert.equal(memory.farmOffered(), false);
+  memory.places.push(placeA);
+  assert.equal(memory.farmOffered(), true);
+  memory.places.length = 0;
+  memory.home = homeA;
+  assert.equal(memory.farmOffered(), true);
+  memory.home = null;
+  memory.farms.push({ crop: "wheat_seeds", size: 3, centre: { x: 0, y: 63, z: 0 }, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 0, empty: 0 } });
+  assert.equal(memory.farmOffered(), true);
+});
+
+test("a bot with no house and no farm gets no farming draw or farm capability", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { events, planner, stop } = clockedJournaledAgent(clock, runtime, { goal: "live well", preferences: BUILDER }, { random: () => 0 });
+  planner.reply({ objective: "rest a while" });
+  try {
+    await clockUntil(clock, () => events.some((event) => event.kind === "objective" && event.event === "own"));
+    const system = planner.requests[0]?.[0]?.content;
+    const request = planner.requests[0]?.[1]?.content;
+    assert.ok(system);
+    assert.ok(request);
+    assert.doesNotMatch(system, /What you can do: [^\n]*\bfarm\b/u);
+    assert.doesNotMatch(request, /then farm/u);
+    const own = events.find((event) => event.kind === "objective" && event.event === "own");
+    assert.ok(own?.kind === "objective");
+    assert.ok(own.eligible && !own.eligible.includes("farming"));
+    assert.ok(own.drawn && !own.drawn.includes("farming"));
+  } finally { await stop(); }
+});
+
+test("an event's first work prompt has no farm line without a house", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { agent, action, stop } = clockedAgentFor(clock, runtime);
+  const decisions = agent["situations"];
+  action.reply({ done: "carry on" });
+  try {
+    decisions.raise({ kind: "low_health", cause: "low health", raisedAt: 0, health: 4 }, { ...runtime.snapshot, health: 4 });
+    await clock.settle(decisions.settled(), 10_000);
+    const system = action.requests[0]?.[0]?.content;
+    assert.ok(system);
+    assert.doesNotMatch(system, /"skill":"farm"/u);
+  } finally { decisions.stopFor(null); await stop(); }
+});
+
+test("queued event work reads the current farm offer", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { agent, action, mind, stop } = clockedAgentFor(clock, runtime);
+  const decisions = agent["situations"];
+  const next = mind.next.bind(mind);
+  let release!: () => void;
+  let first = false;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  mind.next = async (input, signal) => {
+    if (input.situation?.info.kind === "low_health") {
+      first = true;
+      await held;
+      return { kind: "done", summary: "carry on" };
+    }
+    return next(input, signal);
+  };
+  action.reply({ done: "carry on" });
+  try {
+    decisions.raise({ kind: "low_health", cause: "low health", raisedAt: 0, health: 4 }, { ...runtime.snapshot, health: 4 });
+    await clockUntil(clock, () => first);
+    decisions.raise({ kind: "respawn", cause: "respawn", raisedAt: 0 }, runtime.snapshot);
+    agent["memory"].places.push(placeA);
+    release();
+    await clock.settle(decisions.settled(), 10_000);
+    const system = action.requests[0]?.[0]?.content;
+    assert.ok(system);
+    assert.match(system, /"skill":"farm"/u);
+  } finally { release(); decisions.stopFor(null); await stop(); }
+});
+
+test("hidden farm refuses an explicit step, then a completed own house offers it on the next work call", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.blockTags = { ...runtime.blockTags, air: ["air"] };
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: SMALL_MEDIEVAL_HOUSE, players: [{ username: "Steve", position: { x: 8, y: 64, z: 1 } }] };
+  const { agent, chat, action, mind, stop } = clockedAgentFor(clock, runtime);
+  mind.signLines = async () => [];
+  chat.reply({ say: "Working.", route: "act", request: "build yourself a house" }, { say: "Done." });
+  action.reply({ step: { skill: "farm" } }, { step: { skill: "build", structure: "house", size: "small", own: true } }, { done: "finished" });
+  try {
+    await clock.settle(agent.handle(say("Steve", "build yourself a house")), 10_000);
+    await clockUntil(clock, () => runtime.said.length === 2);
+    const first = action.requests[0]?.[0]?.content;
+    const next = action.requests[2]?.[0]?.content;
+    assert.ok(first);
+    assert.ok(next);
+    assert.doesNotMatch(first, /"skill":"farm"/u);
+    assert.match(action.requests[1]?.at(-1)?.content ?? "", /a new farm needs a house of your own first: build one \(a temporary one counts\), then farm again/u);
+    assert.match(next, /"skill":"farm"/u);
+    assert.ok(agent["memory"].farmOffered());
+  } finally { await stop(); }
+});
+
 const homeEntry = (home: HomeRecord): KnownPlace => ({ name: `your home: ${home.name}`, detail: `door ${home.door.x} ${home.door.y} ${home.door.z} facing ${home.facing}`, own: true, home: true, house: home.house });
 const memoryWith = (runtime = new FakeRuntime()) => new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
 
