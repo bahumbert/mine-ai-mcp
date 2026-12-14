@@ -20,6 +20,7 @@ import { attachFakeFindBlocks } from "./fake-bot-find-blocks.js";
 import { type FakeEntities, attachFakeItems, createFakeEntities } from "./fake-bot-items.js";
 import { attachFakeLavaFlow } from "./fake-bot-lava-flow.js";
 import { attachFakePhysics } from "./fake-bot-physics.js";
+import { installGateAnswers } from "./fake-bot-gates.js";
 import { type PlaceBlockWithOptions, attachFakePlacement } from "./fake-bot-placement.js";
 import { type FakeSignsOptions, attachFakeSigns } from "./fake-bot-signs.js";
 import { attachFakePlugins, offlineUuidOf } from "./fake-bot-plugins.js";
@@ -99,6 +100,8 @@ export interface FakeBotOptions {
   readonly chat?: FakeChatOptions;
   /** Control the fake sign editor's answer. */
   readonly signs?: FakeSignsOptions;
+  /** The server never answers a use on a fence gate (`fake-bot-gates.ts`); only a test of the missing answer sets it, the fake answers by default. */
+  readonly suppressGateAnswer?: boolean;
   /** Move the body by Mineflayer's own physics engine each tick (gravity, water, jumping); off by default. */
   readonly simulatePhysics?: boolean;
   /** Test data: what an item does to an animal of a kind, instead of the measured shears on a sheep and bucket on a cow (`fake-bot-animal-use.ts`). */
@@ -230,7 +233,11 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   });
   world.getBlockStateId(feet); // the first read checks every named cell against the dimension's heights, now the bot's `game` exists
   world.forwardTo(bot);
-  server.onTimePacket(() => bot.emit("time"));
+  // The raw `update_time` packet first (the age and day time the server sends, as `time.js` reads them), then the decoded `time` event.
+  server.onTimePacket(() => {
+    client.emit("update_time", { age: server.age, time: server.dayTime });
+    bot.emit("time");
+  });
   // The server's position packet, as the protocol hands it to Mineflayer's handler (`physics.js`).
   server.onPosition(({ x, y, z }) => client.emit("position", { x, y, z, yaw: 0, pitch: 0, flags: {}, teleportId: 0 }));
   attachFakePhysics(bot, clock, options.simulatePhysics);
@@ -248,6 +255,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   const animalUse = installAnimalUseAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { uses: options.animalUses });
   const signs = attachFakeSigns(bot, server, world, options.signs);
   attachFakePlacement(bot, { clock, server, world, inventory, windows, signs });
+  installGateAnswers(bot, { server, world, suppressed: options.suppressGateAnswer });
   const combat = attachFakeCombat(bot, { server, inventory, entities: serverEntities, swing });
   attachFakeLavaFlow({ server, world });
   attachFakeFire(bot, server, combat.burn);

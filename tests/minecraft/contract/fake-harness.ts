@@ -21,9 +21,10 @@ function isYoungNbt(nbt: string | undefined): boolean {
 
 /**
  * The fixture's world on the fake: the cells, stacks and feet as given, moved into the lane, the floor at the fake's default ground; `server` sets how the fake server behaves (it starts with the fixture's day time, weather and tick rate,
- * and seats a rider as the game does: the position first); every server answer takes `lagMs` of clock; `simulatePhysics` makes her body move by Mineflayer's physics (the fall between the seat and the list).
+ * and seats a rider as the game does: the position first); every server answer takes `lagMs` of clock; `simulatePhysics` makes her body move by Mineflayer's physics (the fall between the seat and the list);
+ * `noGateAnswer` leaves a use on a fence gate unanswered, for a test that scripts the answer itself or tests its absence (`FakeBotOptions.suppressGateAnswer`).
  */
-export function fakeHarnessFor(fixture: ContractFixture, frame: ArenaFrame, server: Omit<FakeServerOptions, "lagMs"> = {}, lagMs = 0, simulatePhysics = false, groundY?: number) {
+export function fakeHarnessFor(fixture: ContractFixture, frame: ArenaFrame, server: Omit<FakeServerOptions, "lagMs"> = {}, lagMs = 0, simulatePhysics = false, groundY?: number, noGateAnswer = false) {
   const point = (local: readonly [number, number, number]) => new Vec3(...frame.world(local));
   const entities: Record<number, FakeEntitySpec> = {};
   (fixture.entities ?? []).forEach(({ name, position, passengers, nbt }, index) => {
@@ -42,6 +43,7 @@ export function fakeHarnessFor(fixture: ContractFixture, frame: ArenaFrame, serv
     entities,
     lagMs,
     simulatePhysics,
+    suppressGateAnswer: noGateAnswer,
     ...(groundY === undefined ? {} : { groundY }),
     server: {
       timeOfDay: fixture.timeOfDay,

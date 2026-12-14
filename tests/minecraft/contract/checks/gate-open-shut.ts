@@ -228,7 +228,6 @@ export const gateOpenShut: ContractCheck = {
   name: "gate-open-shut",
   withoutRuntime: true,
   fakeTickRates: [20, 10],
-  waitsForFake: "a4 installs the measured gate fake and raw age packets",
   fixture: { cells: { "2,-60,0": CLOSED_GATE }, carried: {}, position: NEAR },
   async run(subject) {
     const observer = observeGate(subject);

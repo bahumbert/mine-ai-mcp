@@ -3,12 +3,17 @@ import { test, expect } from "bun:test";
 import { Vec3 } from "vec3";
 import { listenerCounts } from "../../../../src/test-support/fake-bot/index.ts";
 import { arenaFrame, ZERO_ARENA } from "../../arena/frame.ts";
-import { fakeHarnessFor } from "../fake-harness.ts";
+import { fakeHarnessFor as sharedFakeHarnessFor } from "../fake-harness.ts";
 import { fakeContractSubject } from "../subject.ts";
 import { animalPenHolds } from "./animal-pen-holds.ts";
 import { gateOpenShut } from "./gate-open-shut.ts";
 
 const frame = arenaFrame(ZERO_ARENA);
+
+/** Every probe here scripts what the gate does (or that nothing answers), so the shared fake's own gate answer is off. */
+function fakeHarnessFor(fixture: Parameters<typeof sharedFakeHarnessFor>[0], arena: typeof frame, server: Parameters<typeof sharedFakeHarnessFor>[2] = {}, lagMs = 0, simulatePhysics = false, groundY?: number) {
+  return sharedFakeHarnessFor(fixture, arena, server, lagMs, simulatePhysics, groundY, true);
+}
 
 for (const ticksPerSecond of [20, 10]) {
   for (const [axis, position, escaped] of [
@@ -263,6 +268,9 @@ for (const ticksPerSecond of [20, 10]) {
     const { bot, clock, world } = harness;
     const subject = fakeContractSubject(harness, frame), cell = subject.world([2, -60, 0]);
     const write = bot._client.write;
+    const emit = bot._client.emit;
+    // The fake sends the raw age packet at each time packet: this probe drops it, the packet a server never sent.
+    bot._client.emit = (event: string | symbol, ...args: unknown[]) => event === "update_time" ? false : emit.call(bot._client, event, ...args);
     bot._client.write = (...args: Parameters<typeof write>) => {
       if (args[0] === "block_place") clock.after(50, () =>
         world.setCell(cell, { name: "oak_fence_gate", properties: { facing: "north", open: true } }));
@@ -276,7 +284,6 @@ for (const ticksPerSecond of [20, 10]) {
     const { bot, clock, world } = harness;
     const subject = fakeContractSubject(harness, frame), cell = subject.world([2, -60, 0]);
     const write = bot._client.write;
-    bot.on("time", () => { bot._client.emit("update_time", { age: bot.time.age }); });
     bot._client.on("block_change", (packet: { type: number }) =>
       world.setCell(cell, { name: "oak_fence_gate", properties: { facing: "north", open: packet.type === 1 } }));
     bot._client.write = (...args: Parameters<typeof write>) => {
