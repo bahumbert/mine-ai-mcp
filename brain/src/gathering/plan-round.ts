@@ -318,6 +318,40 @@ async function addSmeltJobs(tally: RoundTally, inventory: Stacks, missing: reado
 }
 
 /**
+ * The intermediates of a recipe tree that a passive mob gives (`gatherFrom` gives a mob), hunted for the missing part of
+ * them. For each intermediate `R` (not asked for) that some edge makes and that lacks an ingredient, `R` is hunted
+ * `ceil(R_edge × missing_leaf / leaf_total)` times: `R_edge` is what all the edges take of `R` less what is carried, and
+ * `leaf_total` is how much of the leaf the edges making `R` take in all (the planner gives one edge per application).
+ * `covered` says how much of each leaf that hunt stands for, so the gathering skips it (spec armour-and-flight D3: a
+ * piece's leather from the cow in sight, not 16 rabbit hides).
+ */
+async function huntedIntermediates(needs: CraftingNeeds, batch: readonly ItemCount[], inventory: Stacks, runtime: BotRuntime, knowledge: Knowledge): Promise<{ hunt: Map<string, { mob: string; count: number }>; covered: Map<string, number> }> {
+  const hunt = new Map<string, { mob: string; count: number }>();
+  const covered = new Map<string, number>();
+  const edges = needs.recipes ?? [];
+  const asked = new Set(batch.map(({ item }) => item));
+  const missing = new Map(needs.missing.map(({ item, count }) => [item, count] as const));
+  for (const result of new Set(edges.map((edge) => edge.result))) {
+    if (asked.has(result)) continue;
+    // The ingredient the edges making `result` lack most of; `leafTotal` is how many of it those edges take.
+    const made = edges.filter((edge) => edge.result === result).flatMap((edge) => edge.ingredients);
+    const lacking = made.filter(({ item }) => (missing.get(item) ?? 0) > 0).sort((a, b) => (missing.get(b.item) ?? 0) - (missing.get(a.item) ?? 0))[0];
+    if (lacking === undefined) continue;
+    const leafTotal = made.filter(({ item }) => item === lacking.item).reduce((sum, { count }) => sum + count, 0);
+    const eaten = edges.flatMap((edge) => edge.ingredients).filter(({ item }) => item === result).reduce((sum, { count }) => sum + count, 0);
+    const resultEdge = eaten - carried(inventory, result);
+    if (resultEdge <= 0) continue;
+    const from = await gatherFrom(runtime, result, knowledge);
+    if (from === null || !("mob" in from)) continue;
+    const missingLeaf = missing.get(lacking.item) ?? 0;
+    const count = Math.ceil((resultEdge * missingLeaf) / leafTotal);
+    hunt.set(result, { mob: from.mob, count });
+    covered.set(lacking.item, (covered.get(lacking.item) ?? 0) + Math.min(missingLeaf, Math.floor((count * leafTotal) / resultEdge)));
+  }
+  return { hunt, covered };
+}
+
+/**
  * Works out the leaves of the crafts and of the harvest `tools` still to make again, as the crafts have grown: furnace
  * jobs for what a furnace makes, collects and hunts for the rest. Null when done (or when there is nothing to craft),
  * else why the crafts cannot be worked out.
@@ -339,16 +373,21 @@ async function addCraftLeaves(tally: RoundTally, inventory: Stacks, tools: reado
     return `current crafting plan still needs ${describeMaterials(exhausted)}; no usable alternative recipe was found: explore for its source, use another material, or choose another task`;
   }
   const consumers = immediateConsumers(needs.recipes ?? [], tally.exactItems);
+  const { hunt, covered } = await huntedIntermediates(needs, batch, inventory, runtime, knowledge);
+  for (const [item, { mob, count }] of hunt) tally.huntedLeaves.set(item, { mob, count: (tally.huntedLeaves.get(item)?.count ?? 0) + count });
   const blockConsumers = new Map<string, Set<string | null>>();
   for (const leaf of needs.missing) {
+    // What a hunt of an intermediate stands for is not gathered again.
+    const left = leaf.count - (covered.get(leaf.item) ?? 0);
+    if (left <= 0) continue;
     // A leaf a furnace makes (glass for panes) is a furnace job; the others are gathered.
-    if ((await howToGet(runtime, leaf.item, knowledge)) === "smelt") tally.smelts.set(leaf.item, Math.max(tally.smelts.get(leaf.item) ?? 0, leaf.count));
+    if ((await howToGet(runtime, leaf.item, knowledge)) === "smelt") tally.smelts.set(leaf.item, Math.max(tally.smelts.get(leaf.item) ?? 0, left));
     else {
       const from = await gatherFrom(runtime, leaf.item, knowledge);
       if (from === null) return notDropped(runtime, leaf.item, knowledge);
-      if ("mob" in from) tally.huntedLeaves.set(leaf.item, { mob: from.mob, count: (tally.huntedLeaves.get(leaf.item)?.count ?? 0) + leaf.count });
+      if ("mob" in from) tally.huntedLeaves.set(leaf.item, { mob: from.mob, count: (tally.huntedLeaves.get(leaf.item)?.count ?? 0) + left });
       else {
-        addCollect(tally.leaves, from.block, leaf.item, leaf.count);
+        addCollect(tally.leaves, from.block, leaf.item, left);
         tally.recipeLeaves.set(from.block, new Set([...(tally.recipeLeaves.get(from.block) ?? []), leaf.item]));
         blockConsumers.set(from.block, new Set([...(blockConsumers.get(from.block) ?? []), ...(consumers.get(leaf.item) ?? [null])]));
       }
