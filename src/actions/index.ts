@@ -56,6 +56,7 @@ import { createShootDragonAction } from "./shoot-dragon/index.js";
 import { createSmeltItemAction } from "./smelt-item/index.js";
 import { createUseBucketAction } from "./use-bucket/index.js";
 import { createUseContainerAction } from "./use-container/index.js";
+import { createUseOnAnimalsAction } from "./use-on-animals/index.js";
 import { createViewBlocksAction } from "./view-blocks/index.js";
 import { createViewCraftingRequirementsAction } from "./view-crafting-requirements/index.js";
 import { createViewItemFamilyAction } from "./view-item-family/index.js";
@@ -146,6 +147,7 @@ export function createActions(
     createSmeltItemAction(bot, navigation),
     createUseBucketAction(bot, navigation),
     createUseContainerAction(bot, navigation, botData),
+    createUseOnAnimalsAction(bot, navigation),
     createViewBlocksAction(bot),
     createViewCraftingRequirementsAction(bot, seen),
     createViewItemFamilyAction(bot),
@@ -200,6 +202,7 @@ export * from "./smelt-item/index.js";
 export * from "./sql-action.js";
 export * from "./use-bucket/index.js";
 export * from "./use-container/index.js";
+export * from "./use-on-animals/index.js";
 export * from "./view-blocks/index.js";
 export * from "./view-crafting-requirements/index.js";
 export * from "./view-item-family/index.js";

@@ -96,7 +96,7 @@ async function waitForExchangeEnd(bot: Bot, piglinId: number, context: ActionCon
  * by the acknowledgement budget, so a stopped body neither holds a cancel nor gets an offer reserved. False when the
  * bound ended it first; the look itself keeps running and is not awaited again.
  */
-async function aimAtPiglin(bot: Bot, point: Vec3, signal: AbortSignal | undefined): Promise<boolean> {
+export async function aimAtPiglin(bot: Bot, point: Vec3, signal: AbortSignal | undefined): Promise<boolean> {
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(), ACKNOWLEDGEMENT_MS);
   try {

@@ -4,11 +4,16 @@ import type { Entity } from "prismarine-entity";
 import { isHostileSpecies } from "../survival/perception/combat/threats.js";
 import { anyRegionAt } from "./protected-regions.js";
 
+/** Whether this registry name is a farm animal kind: registry type `animal`, and never a hostile one (a hoglin is registry `animal`). */
+export function isFarmAnimalName(bot: Bot, name: string): boolean {
+  return bot.registry.entitiesByName[name]?.type === "animal" && !isHostileSpecies(bot, name);
+}
+
 /** Whether an animal (never a hostile one: a hoglin is registry `animal`) stands inside a protected region now, by the latest region list. */
 export function isProtectedAnimal(bot: Bot, entity: Entity): boolean {
   const registered = bot.registry.entities[entity.entityType ?? -1];
-  return registered?.type === "animal"
-    && !isHostileSpecies(bot, registered.name)
+  return registered !== undefined
+    && isFarmAnimalName(bot, registered.name)
     && anyRegionAt(bot, entity.position.floored()) !== null;
 }
 

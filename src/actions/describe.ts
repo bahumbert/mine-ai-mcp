@@ -113,6 +113,7 @@ import {
 import { SLEEP, SLEEP_DESCRIPTION, sleepInputSchema } from "./sleep/contract.js";
 import { SMELT_ITEM, SMELT_ITEM_DESCRIPTION, smeltItemInputSchema } from "./smelt-item/contract.js";
 import { USE_BUCKET, USE_BUCKET_DESCRIPTION, useBucketInputSchema } from "./use-bucket/contract.js";
+import { USE_ON_ANIMALS, USE_ON_ANIMALS_DESCRIPTION, useOnAnimalsInputSchema } from "./use-on-animals/contract.js";
 import {
   USE_CONTAINER,
   USE_CONTAINER_DESCRIPTION,
@@ -207,6 +208,7 @@ export function describeActionTools(): readonly ActionToolDescription[] {
     tool(SMELT_ITEM, SMELT_ITEM_DESCRIPTION, smeltItemInputSchema),
     tool(USE_BUCKET, USE_BUCKET_DESCRIPTION, useBucketInputSchema),
     tool(USE_CONTAINER, USE_CONTAINER_DESCRIPTION, useContainerInputSchema),
+    tool(USE_ON_ANIMALS, USE_ON_ANIMALS_DESCRIPTION, useOnAnimalsInputSchema),
     tool(
       VIEW_CRAFTING_REQUIREMENTS,
       VIEW_CRAFTING_REQUIREMENTS_DESCRIPTION,

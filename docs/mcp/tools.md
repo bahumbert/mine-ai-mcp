@@ -973,6 +973,34 @@ carrying a water bucket — casting is part of mining, not of the bucket.
 Defined in
 [src/actions/use-bucket/contract.ts](../../src/actions/use-bucket/contract.ts).
 
+### `use_on_animals`
+
+Use `use_on_animals` to use one carried item on grown animals of one kind near
+the bot: shears on sheep for wool, an empty bucket on cows for milk, with no
+kill. Arguments are `animal` and `item` (registry names), `within` (an optional
+box `min`/`max` of absolute coordinates: only animals standing inside it) and
+`count` (1 to 16 animals, 4 by default). For each grown animal within 16 blocks
+of where the call started, nearest first, the bot walks to within 2 blocks,
+holds the item, aims, uses it, and waits 40 world ticks for the server's
+answer. No table says which item works on which animal: the answer is what was
+observed. The drops that spawned beside the animal are picked up; an item
+swapped for another (a bucket for a milk bucket) is a gain; wear on the item is
+`worn`. An animal that gave nothing is `unchanged` and is not tried again in
+the call. The result carries `used`, `gained` (confirmed in the inventory),
+`onGround` (dropped items still lying there, as with a full inventory),
+`unchanged`, `worn` and `unknown` (uses sent whose answer was not seen because
+the call was cancelled or the server stopped). Young animals, hostile mobs and
+animals in another player's protected region are left alone, and so are the
+animals in the bot's own regions unless `within` is the pen's inside box (a box
+lying inside one of the bot's own regions). Errors carry a code:
+`USE_NOT_AN_ANIMAL`, `USE_NOT_CARRIED`, `USE_NONE_NEAR`, `USE_SKIPPED` (animals
+were near, but each died, moved off, could not be aimed at or lost the item from
+the hand before the use), `USE_UNREACHABLE`, `USE_ITEM_GONE` (the item broke or
+left the hands; the result says what was gained so far) and `USE_NO_ANSWER`. A cancel or a reflex returns the receipt so
+far and the call is not resumed. Feeding animals is `breed_animals`, killing
+them `collect_mob_drop`. Defined in
+[src/actions/use-on-animals/contract.ts](../../src/actions/use-on-animals/contract.ts).
+
 ### `tend_crops`
 
 Use `tend_crops` to farm a rectangle of soil the way a player does. The
