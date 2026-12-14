@@ -6,14 +6,18 @@ import { horizontalControlsToward } from "../steering/local-steering.js";
 import { navigationFeet } from "../world/block-geometry.js";
 import { type BlockPosition, type Position3, blockPosition, samePosition } from "../world/world.js";
 import { WaterMovementController } from "./water-movement-controller.js";
+import { stepUpMayJump } from "./step-up-alignment.js";
 
 export type MovementExecution = Readonly<{
   /** Exact underwater feet height; omitted for existing surface/shore movement. */
   swimDepth?: number;
   swimGrounded?: boolean;
   end: "settled" | "continuous";
-  /** Live equivalent of Baritone MovementAscend.headBonkClear(). */
+  /** Live equivalent of Baritone MovementAscend.headBonkClear(); a ceiling only beside the lane is `stepUpSideCeiling`. */
   stepUpHeadBonkClear?: boolean;
+  stepUpSideCeiling?: boolean;
+  /** A step-up chained into a same-way walk, sprint or step-up keeps its speed; a cancelled one still brakes. */
+  carry?: boolean;
   /** Earlier launch required when the run-up would put feet on a damaging gap floor. */
   gapTakeoffPosition?: number;
   /** A request-local veto, run before the actuator sends a preparation look. */
@@ -258,33 +262,27 @@ class PlannedMovementController implements MovementController {
   }
 
   #stepUpControls(snapshot: MovementSnapshot): MovementControlIntent {
-    if (!this.#direction) {
-      return { ...releasedControls, jump: snapshot.position.y < this.#target.y };
-    }
+    if (!this.#direction) return { ...releasedControls, jump: snapshot.position.y < this.#target.y };
     const forwardSpeed = snapshot.velocity.x * this.#direction.x + snapshot.velocity.z * this.#direction.z;
     const remaining = this.#horizontalDistance - this.#projected(snapshot);
     const coast = Math.max(0, forwardSpeed) * COAST_TICKS;
-    // Airborne past the tread centre, strafe back over it before landing: a
-    // one-block shelf can have lava beyond. On the ground the arrival check
-    // decides, and a landing inside the cell needs no correction at all.
+    // Airborne past the tread centre, strafe back over it before landing (a one-block shelf can have lava beyond);
+    // on the ground the arrival check decides, and a landing inside the cell needs no correction.
     if (remaining < -0.08 && !snapshot.onGround) return recenterControls(snapshot, this.#target, 0.08);
-    const perpendicular = { x: -this.#direction.z, z: this.#direction.x };
-    const sideDistance = Math.abs(
-      (snapshot.position.x - this.#start.x) * perpendicular.x + (snapshot.position.z - this.#start.z) * perpendicular.z,
-    );
-    const lateralMotion = snapshot.velocity.x * perpendicular.x + snapshot.velocity.z * perpendicular.z;
-    const alignedForConstrainedJump = remaining <= 1.2 && sideDistance <= 0.2 && Math.abs(lateralMotion) <= 0.1;
+    const carry = this.execution.carry === true && !this.#cancelling;
+    const jump = snapshot.position.y < this.#target.y &&
+      stepUpMayJump(snapshot, this.#start, this.#direction, remaining, this.execution);
     return {
       ...releasedControls,
-      // The rise delays arrival after the bot has crossed the target's
-      // horizontal boundary. Spend inherited speed first instead of holding
-      // forward for that whole delay.
-      forward: remaining > Math.max(0.08, coast),
+      // A sprinting takeoff shoves the body 0.2 block forward into the tread's face before the rise clears it: sprint
+      // is held on the run-up and in the air, never on the jump tick.
+      sprint: carry && !(jump && snapshot.onGround),
+      // The rise delays arrival after the bot has crossed the target's horizontal boundary. Spend inherited speed
+      // first instead of holding forward for that whole delay, unless the next step wants the speed (carry).
+      forward: remaining > (carry ? 0.08 : Math.max(0.08, coast)),
       // Release jump once the feet reach the target height. Holding it through
       // touchdown starts a second hop before a settled final step can stop.
-      jump:
-        snapshot.position.y < this.#target.y &&
-        (this.execution.stepUpHeadBonkClear !== false || alignedForConstrainedJump),
+      jump,
     };
   }
 

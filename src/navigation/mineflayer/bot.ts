@@ -56,6 +56,7 @@ import { longestBreakDurationMs } from "./break-duration.js";
 import { reportNavigationDig } from "./dig-observer.js";
 import { breakFallHazard, breakSupportFailure, equipDigTool, putAwayHeldTool, visibleDigAim, type BreakAim } from "./dig-preparation.js";
 import { requestCellResync } from "./cell-resync.js";
+import { stepUpCeilings, type CeilingBlock } from "./step-up-ceiling.js";
 import { watchServerChange } from "./server-block-changes.js";
 import { clearFallingColumn } from "./falling-column.js";
 import { CLIMBABLES, isSwimWater, liveBlockReader, observeMineflayerBlock, type MineflayerBlock } from "./world.js";
@@ -266,26 +267,12 @@ export class MineflayerBot implements NavigationBot {
     return observeMineflayerBlock(ceiling).collisionShapes.reduce((rise, box) => Math.min(rise, box.minY), OPEN_WATER_RISE);
   }
 
-  #stepUpHeadBonkClear(step: PlannedStep): boolean {
-    const y = step.from.y + 2;
-    // A continuous diagonal approach can still overlap a corner of the
-    // previous cell. Checking only the four cardinal neighbours allowed an
-    // early jump into that corner's ceiling, then a slide off the takeoff ledge
-    // while Minecraft's jump cooldown ran. Any nearby ceiling requires the
-    // controller's existing aligned takeoff, including diagonal neighbours.
-    for (let dx = -1; dx <= 1; dx += 1) {
-      for (let dz = -1; dz <= 1; dz += 1) {
-        const block = this.bot.blockAt(new Vec3(step.from.x + dx, y, step.from.z + dz)) as {
-          readonly boundingBox?: string;
-          readonly name?: string;
-        } | null;
-        if (!block) return false;
-        if (block.boundingBox === "empty" || block.name === "water" || block.name === "ladder" || block.name === "vine")
-          continue;
-        return false;
-      }
-    }
-    return true;
+  #stepUpCeilings(step: PlannedStep): Pick<MovementExecution, "stepUpHeadBonkClear" | "stepUpSideCeiling"> {
+    const { headBonkClear, sideCeiling } = stepUpCeilings(
+      step,
+      (cell) => this.bot.blockAt(new Vec3(cell.x, cell.y, cell.z)) as CeilingBlock,
+    );
+    return { stepUpHeadBonkClear: headBonkClear, stepUpSideCeiling: sideCeiling };
   }
 
   #gapTakeoff(step: PlannedStep): Pick<MovementExecution, "gapTakeoffPosition"> {
@@ -475,7 +462,7 @@ export class MineflayerBot implements NavigationBot {
       {
         ...execution,
         ...this.#gapTakeoff(step),
-        ...(step.kind === "step_up" ? { stepUpHeadBonkClear: this.#stepUpHeadBonkClear(step) } : {}),
+        ...(step.kind === "step_up" ? this.#stepUpCeilings(step) : {}),
       },
       this.#waterRise(step),
     );

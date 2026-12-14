@@ -77,6 +77,16 @@ function canHandoffToInteraction(step: PlannedStep, next: PlannedStep | undefine
   );
 }
 
+/** A step-up keeps its sprint into a walk, sprint or step-up the same way on that needs no break or placement first. */
+export function carriesSprintToNext(step: PlannedStep, next: PlannedStep | undefined): boolean {
+  if (step.kind !== "step_up" || !next || next.hurtingDrop) return false;
+  if (next.kind !== "walk" && next.kind !== "sprint" && next.kind !== "step_up") return false;
+  if (next.operations.some((operation) => operation.kind !== "move")) return false;
+  const [dx, dz] = [step.to.x - step.from.x, step.to.z - step.from.z];
+  const [nextDx, nextDz] = [next.to.x - next.from.x, next.to.z - next.from.z];
+  return dx * nextDz === dz * nextDx && dx * nextDx + dz * nextDz > 0;
+}
+
 export class RouteExecutor {
   #state: RouteExecutionState = { kind: "starting_step" };
   #invalidated = false;
@@ -385,6 +395,7 @@ export class RouteExecutor {
        step.to.z - step.from.z !== next.to.z - next.from.z);
     const execution: MovementExecution = {
       end: next && !next.hurtingDrop && !turnsAfterDrop && !turnsInWater ? "continuous" : "settled",
+      ...(this.request.allowSprinting && carriesSprintToNext(step, next) && { carry: true }),
       ...(this.#walkRefusal && { supportedWalkGuard: (yaw) => this.#checkWalk(this.#movementSnapshot(), yaw)?.observation ?? null }),
     };
     const { bot } = this.request.context;

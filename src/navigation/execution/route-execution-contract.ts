@@ -43,6 +43,8 @@ export interface RouteExecutionRequest {
   readonly passages: OpenedPassages;
   /** The route's policy lets it open doors and gates, including one the body stands in when a step starts. */
   readonly allowDoors: boolean;
+  /** The route's policy lets it sprint: a step-up carries its sprint into the next step only then. */
+  readonly allowSprinting?: boolean;
   readonly supportedWalkGuard?: SupportedWalkGuard;
   readonly plan: RoutePlan;
   readonly stepStarted: (step: PlannedStep) => void;
