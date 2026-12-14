@@ -294,3 +294,22 @@ test("an on-foot evade that never heard a world age reports null ticks, in its r
   assert.equal(result.elapsedTicks, null);
   assert.equal((describeResponse(completeResponse(result, new AbortController().signal)) as Record<string, unknown>).elapsedTicks, null);
 });
+
+// The hostile step field prices a cell by its 3D distance to the threat, so a guardian at the surface made the surface of
+// the sea dearer than its floor and the flight swam along the floor (run58 b2, `measure-evade-water-guardian-shore-side`).
+for (const inWater of [true, false]) {
+  test(`a flight ${inWater ? "in water routes without" : "on land routes with"} the hostile step field`, async () => {
+    const fixture = reachFixture({ distance: 4 });
+    using _installed = fixture.clock.install();
+    Object.assign(fixture.bot.entity, { isInWater: inWater });
+    const fields: (null | undefined)[] = [];
+    fixture.navigation.navigate = async ({ stepField }) => {
+      fields.push(stepField);
+      fixture.bot.entities[ZOMBIE]!.position.x += 80;
+      return { status: "stopped", reason: "stopped", elapsedMs: 0 };
+    };
+    const result = await fixture.run();
+    assert.equal(result.result.kind, "separated");
+    assert.deepEqual(fields, [inWater ? null : undefined]);
+  });
+}

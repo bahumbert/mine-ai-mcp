@@ -108,7 +108,11 @@ export interface NavigateOptions {
    * `null` is the only value: a caller cannot supply a field of its own. Combat
    * walks toward the very thing the field prices, so its approach and cover
    * routes say this and are exempt by construction. Evade routes retain
-   * threat avoidance while their goal chooses the required separation.
+   * threat avoidance while their goal chooses the required separation, except
+   * a navigate call that starts with the body in water: the field's 3D falloff
+   * made a guardian at the surface push a swimmer to the sea floor. The choice is
+   * read once at the start of the call and holds for all of it, also on the
+   * dry stretch after the shore.
    */
   readonly stepField?: null;
   /**

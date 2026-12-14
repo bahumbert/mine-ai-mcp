@@ -7,6 +7,7 @@ import { PhysicsStoppedError, waitForPhysicsTicks } from "../../utils/physics-ti
 import { createTurnYield } from "../../utils/turn-yield.js";
 import type { ResponseContext } from "../control/combat/context.js";
 import { encounterBaseline, type ClockEnd, type EvadeResponseResult, type FlightEnd } from "../control/combat/response-result.js";
+import { isInWater } from "../perception/body.js";
 import type { EvadeReconsideration, ReconsiderableEvade, ReconsideredHide } from "../policy/combat/evade-reconsider-a3.js";
 import { incomingShieldProjectiles } from "../perception/combat/shield-projectiles.js";
 import { creeperEscape } from "../policy/combat/tactics.js";
@@ -69,7 +70,10 @@ async function recoverOwnedFooting(flight: Flight): Promise<string | null> {
     signal.throwIfAborted();
     if (bot.health <= 0) throw new Error("The bot died during the evade.");
     phase.throwIfAborted();
-    return outcome === "failed" ? "footing recovery failed: no supported landing was observed" : null;
+    // An impulse that ended in water landed: no support is owed to a swimmer, and the flight's own routes swim on. A failed
+    // bucket save (it records `water` evidence) stays a failure.
+    const landedInWater = isInWater(bot) && context.footingRecovery?.snapshot()?.water === undefined;
+    return outcome === "failed" && !landedInWater ? "footing recovery failed: no supported landing was observed" : null;
   } catch (cause) {
     signal.throwIfAborted();
     if (bot.health <= 0) throw cause;
@@ -174,6 +178,8 @@ async function navigateEvade(flight: Flight): Promise<{ route: Route; reached: b
         signal, stopSignal: AbortSignal.any([footing.signal, incoming.signal, reached.signal, handoff.signal, clock.signal]),
         // An evade is walked at the old prices: speed first, no dark cost.
         darkCost: false,
+        // The step field prices a cell by its 3D distance to a threat: a guardian at the surface made a swimmer take the floor.
+        ...(isInWater(bot) ? { stepField: null } : {}),
         timeoutMs: clock.remainingMs(), searchLimits: { primaryTimeoutMs: 500, failureTimeoutMs: 500, maximumRadius: 48 },
       });
     return { route, reached: reached.signal.aborted, incoming: incoming.signal.aborted, handoff: handoff.signal.aborted };
