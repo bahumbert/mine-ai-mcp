@@ -9,7 +9,7 @@ import { stancesOf, type CombatStanceView } from "./combat-stances.ts";
 import { MAX_ERROR_WAIT_MS, ModelFailures } from "./model-wait.ts";
 import { monotonicNow } from "./monotonic-clock.ts";
 import { sameWords, type ChatLine, type Mind, type Objective, type ObjectiveEnd, type WorkDecision } from "./mind.ts";
-import type { Persona } from "./persona.ts";
+import { firstPreferences, type Persona } from "./persona.ts";
 import { readStartupFights, type BotRuntime, type BotSnapshot, type PlayerMessage } from "./runtime-client.ts";
 import { summariseFights } from "./fight-record.ts";
 import { TillFacts } from "./farming/site.ts";
@@ -189,7 +189,7 @@ export class Agent {
     this.runSignal = signal;
     signal.addEventListener("abort", () => { this.situations.stopFor(null); this.wake?.(); }, { once: true });
     const { persona } = this.options;
-    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: persona.preferences ?? null, boldness: persona.boldness });
+    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: firstPreferences(persona.preferences), boldness: persona.boldness });
     // The runtime keeps chat from before this brain started; answering it now would be confusing.
     await readStartupFights(this.options.runtime, persona.username, this.options.log);
     await this.memory.recallMemory();

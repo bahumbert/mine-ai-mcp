@@ -36,6 +36,14 @@ test("a second shelter replaces the first: one hole is kept, and no place line n
 
 const BUILDER = { loves: "building", likes: "farming", dislikes: "mob_combat", hates: "mining" } as const;
 
+test("the persona journal keeps first words and omits empty feelings", (t) => {
+  const { events } = journaledAgent(t, new FakeRuntime(), {
+    preferences: { loves: ["building", "farming"], likes: [], dislikes: ["mining"], hates: [] },
+  });
+  const entry = events.find((event) => event.kind === "persona");
+  assert.deepEqual(entry?.kind === "persona" ? entry.preferences : null, { loves: "building", dislikes: "mining" });
+});
+
 test("farm near time counts sampled intervals and leaves gaps and dimensions far or unknown", async () => {
   const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: -1, y: 63, z: -1 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", state: { planted: 8, ripe: 0, empty: 0 } };
   const cases = [

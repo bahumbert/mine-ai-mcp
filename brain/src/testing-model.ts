@@ -4,9 +4,11 @@
 import { sleepMs } from "./wall-timers.ts";
 import { ModelUnavailable, type ChatModel, type ChatReply, type ChatTurn } from "./chat-model.ts";
 import { LlmMind } from "./llm-mind.ts";
-import type { Persona } from "./persona.ts";
+import { personaSchema, type Persona, type PreferenceInput } from "./persona.ts";
 
-export function testPersona(overrides: Partial<Persona> = {}): Persona {
+export type PersonaOverrides = Omit<Partial<Persona>, "preferences"> & { readonly preferences?: PreferenceInput };
+
+export function testPersona(overrides: PersonaOverrides = {}): Persona {
   return {
     id: "ayla",
     username: "Ayla",
@@ -22,6 +24,7 @@ export function testPersona(overrides: Partial<Persona> = {}): Persona {
     settings: { combatStance: "balanced", signLineChars: 15, goalCallsPerMinute: 600, maxStepsPerObjective: 40, maxSameStepInARow: 3, maxSkillFailuresInARow: 6, restAfterStopSeconds: 0, narrateEverySeconds: 3_600, chatBurstMs: 0, digStraightDown: false, feelingMultipliers: { loves: 2, likes: 1.5, neutral: 1, dislikes: 0.6, hates: 0.3 }, light: { block: "torch" } },
     models: {},
     ...overrides,
+    preferences: personaSchema.shape.preferences.parse(overrides.preferences),
   };
 }
 

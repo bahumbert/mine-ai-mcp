@@ -18,7 +18,7 @@ test("the answer vocabulary reads the named families, so each family is written 
 });
 import { snapshotWith } from "./prompt-fixtures.ts";
 import { FakeRuntime, testPersona, vanillaItemFamilies } from "./testing.ts";
-import { personaSchema, type Preferences } from "./persona.ts";
+import { personaSchema, preferencesSchema, type PreferenceInput } from "./persona.ts";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 
 test("ranged sources preserve available recipes and likely mob drops when one lookup fails", async () => {
@@ -47,9 +47,9 @@ test("an archer's bow and arrows answer the missing ranged basic, but not a mele
 });
 
 const facts = (snapshot = snapshotWith([])): CaringFacts => ({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null });
-const preferences: Preferences = { loves: "caring", likes: "farming", dislikes: "mining", hates: "building" };
+const preferences: PreferenceInput = { loves: "caring", likes: "farming", dislikes: "mining", hates: "building" };
 const defaultPersona = testPersona();
-const persona = (prefs: Preferences | undefined, multipliers = defaultPersona.settings.feelingMultipliers) => ({ preferences: prefs, settings: { ...defaultPersona.settings, feelingMultipliers: multipliers } });
+const persona = (prefs: PreferenceInput | undefined, multipliers = defaultPersona.settings.feelingMultipliers) => ({ preferences: prefs === undefined ? undefined : preferencesSchema.parse(prefs), settings: { ...defaultPersona.settings, feelingMultipliers: multipliers } });
 const equipped = () => ({ ...snapshotWith([{ name: "kit", count: 1, families: ["sword", "pickaxe", "axe"] }]), foods: [{ name: "meal", count: 4, points: 6, saturation: 1 }] });
 
 test("upgrade selection and gains respect other needs and home", () => {
@@ -73,7 +73,7 @@ test("upgrade selection and gains respect other needs and home", () => {
 
 test("feelings and multiplier overrides produce finite weights including zero neutral", () => {
   const base = defaultPersona.settings.feelingMultipliers;
-  for (const [prefs, expected] of [[preferences, 2], [{ ...preferences, loves: "building", likes: "caring", hates: "farming" }, 1.5], [{ ...preferences, loves: "building", dislikes: "caring", hates: "mining" }, 0.6], [{ ...preferences, loves: "building", hates: "caring" }, 0.3], [{ ...preferences, loves: "building", hates: "crafting" }, 1]] as const) {
+  for (const [prefs, expected] of [[preferences, 2], [{ loves: ["building", "caring"], likes: [], dislikes: [], hates: [] }, 2], [{ ...preferences, loves: "building", likes: "caring", hates: "farming" }, 1.5], [{ ...preferences, loves: "building", dislikes: "caring", hates: "mining" }, 0.6], [{ ...preferences, loves: "building", hates: "caring" }, 0.3], [{ ...preferences, loves: "building", hates: "crafting" }, 1]] as const) {
     assert.equal(caringWeight(persona(prefs)), expected);
   }
   for (const [prefs, multipliers, expected] of [

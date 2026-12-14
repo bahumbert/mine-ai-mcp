@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { SKILL_NAMES, type SkillName } from "./actions.ts";
-import { ACTIVITIES, NEUTRAL_ACTIVITIES } from "./activities.ts";
+import { ACTIVITIES, NEUTRAL_ACTIVITIES, type Activity } from "./activities.ts";
 import { BOLDNESS } from "../../src/world/risk-score.ts";
 import { findStance, normaliseStanceName, stancesOf } from "./combat-stances.ts";
 export { BOLDNESS, type Boldness } from "../../src/world/risk-score.ts";
@@ -14,20 +14,43 @@ export type Stance = (typeof STANCES)[number];
 export const FEELINGS = ["loves", "likes", "dislikes", "hates"] as const;
 export type Feeling = (typeof FEELINGS)[number];
 
-/**
- * A specialisation is what a character prefers and avoids (ADR-015, refining ADR-005): one activity it loves, one it
- * likes, one it dislikes and one it hates, all different; every other activity is neutral. The fixed shape keeps every
- * character contrasted. They act only through the prompts, never as a switch: a character still does what it hates.
- */
-export const preferencesSchema = z.strictObject({
-  loves: z.enum(ACTIVITIES),
-  likes: z.enum(ACTIVITIES),
-  dislikes: z.enum(ACTIVITIES),
-  hates: z.enum(ACTIVITIES),
-}).refine((preferences) => new Set(FEELINGS.map((feeling) => preferences[feeling])).size === FEELINGS.length, "loves, likes, dislikes and hates name four different activities")
-  .refine((preferences) => FEELINGS.every((feeling) => !NEUTRAL_ACTIVITIES.has(preferences[feeling])), "travelling and sheltering are nobody's love or hate: name another activity");
+/** A character's feelings; old single-word values are normalized to lists. */
+const preferenceLevel = z.union([z.enum(ACTIVITIES), z.array(z.enum(ACTIVITIES)).max(3)])
+  .transform((value) => typeof value === "string" ? [value] : value);
 
-export type Preferences = z.infer<typeof preferencesSchema>;
+export const preferencesSchema = z.strictObject({
+  loves: preferenceLevel,
+  likes: preferenceLevel,
+  dislikes: preferenceLevel,
+  hates: preferenceLevel,
+}).superRefine((preferences, context) => {
+  const all = FEELINGS.flatMap((feeling) => preferences[feeling]);
+  const seen = new Set<Activity>();
+  for (const activity of all) {
+    if (seen.has(activity)) context.addIssue({ code: "custom", message: `an activity stands in one feeling only: ${activity}` });
+    seen.add(activity);
+  }
+  if (all.length > 8) context.addIssue({ code: "custom", message: "at most 8 activities across the four feelings" });
+  if (all.some((activity) => NEUTRAL_ACTIVITIES.has(activity))) context.addIssue({ code: "custom", message: "travelling and sheltering are nobody's love or hate: name another activity" });
+});
+
+export type PersonaPreferences = Readonly<Record<Feeling, readonly Activity[]>>;
+export type Preferences = PersonaPreferences;
+export type PreferenceInput = Readonly<Record<Feeling, Activity | readonly Activity[]>>;
+
+/** The scalar compatibility view used until the prompt and journal readers support lists. */
+export function firstPreference(level: readonly Activity[]): Activity | undefined {
+  return level[0];
+}
+
+/** A legacy scalar view, omitting empty feelings. */
+export function firstPreferences(preferences: Preferences | undefined): Readonly<Partial<Record<Feeling, Activity>>> | null {
+  if (preferences === undefined) return null;
+  return Object.fromEntries(FEELINGS.flatMap((feeling) => {
+    const activity = firstPreference(preferences[feeling]);
+    return activity === undefined ? [] : [[feeling, activity]];
+  }));
+}
 
 /** The LLM tiers of a mind (ADR-008). */
 export const TIERS = ["chat", "action", "planner"] as const;
@@ -75,7 +98,8 @@ export const personaSchema = z.strictObject({
   boldness: z.enum(BOLDNESS).default("steady"),
   voice: z.string().trim().min(1).max(400),
   /** What it prefers and avoids doing; none: it feels the same about everything. */
-  preferences: preferencesSchema.optional(),
+  preferences: preferencesSchema.optional().transform((preferences): PersonaPreferences | undefined =>
+    preferences !== undefined && FEELINGS.some((feeling) => preferences[feeling].length > 0) ? preferences : undefined),
   style: z.string().trim().min(1).max(40).optional(),
   /** Its own combat stances (spec D1); the built-ins are always there. A stance of a built-in name replaces it. */
   combatStances: ownCombatStances.optional(),

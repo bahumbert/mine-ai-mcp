@@ -9,12 +9,14 @@ import { ACTIVITIES, describeActivity, parseActivity, type Activity } from "./ac
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
 import { personaSkills, type Persona, type Stance } from "./persona.ts";
+import { describePreferences, feelings } from "./persona-feelings.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
 import { goalParts, historyPart, narrateParts, narrateText, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
 import { extractJsonObject, signFlipped } from "./model-reply-checks.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
 import { fetchablePlace } from "./skills/explore.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
+export { describePreferences } from "./persona-feelings.ts";
 
 /** A disposition, not a rule: what the character does with a request stays its own call (Rule #0). */
 const STANCE_GUIDE: Readonly<Record<Stance, string>> = {
@@ -391,26 +393,6 @@ async function ask<T>(
 
 function describeAuthority(persona: Persona): string {
   return persona.authority.map((name) => name === "*" ? "any other player" : name === "Server" ? "Server (the world's operator)" : name).join(", then ");
-}
-
-/**
- * What the character prefers and avoids (ADR-015), as a feeling the models weigh, never a rule: "You love farming and
- * like building; you dislike fighting monsters and hate mining. ..." Empty without preferences.
- */
-/** "you love farming, like building, dislike fighting monsters, hate mining": the short form the chat tier's rules use. */
-function feelings(persona: Persona): string {
-  const preferences = persona.preferences;
-  if (preferences === undefined) return "";
-  return `you love ${describeActivity(preferences.loves)}, like ${describeActivity(preferences.likes)}, dislike ${describeActivity(preferences.dislikes)}, hate ${describeActivity(preferences.hates)}`;
-}
-
-export function describePreferences(persona: Persona): string {
-  const preferences = persona.preferences;
-  if (preferences === undefined) return "";
-  const [loves, likes, dislikes, hates] = [preferences.loves, preferences.likes, preferences.dislikes, preferences.hates].map(describeActivity);
-  // "In your own words": told to be "grumbling", Vex said "grumbling but I dig" (live 2026-10-04).
-  return `You love ${loves} and like ${likes}; you dislike ${dislikes} and hate ${hates}. Your feelings show whenever work comes up:
-glad about what you love, reluctant about what you dislike or hate, even when you do it anyway, said in your own words.`;
 }
 
 /**

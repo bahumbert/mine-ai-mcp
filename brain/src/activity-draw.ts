@@ -1,6 +1,6 @@
 import type { SkillName } from "./actions.ts";
 import { ACTIVITIES, SKILL_ACTIVITIES, type Activity } from "./activities.ts";
-import type { Persona, Preferences } from "./persona.ts";
+import { FEELINGS, type Persona, type Preferences } from "./persona.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 import { RECENT_MINUTES } from "./time-spent.ts";
 
@@ -44,11 +44,7 @@ export function availableActivities(skills: readonly SkillName[], snapshot: BotS
 /** The preference a persona has for an activity, neutral when unnamed. */
 export function feelingOf(activity: Activity, preferences: Preferences | undefined): keyof FeelingMultipliers {
   if (preferences === undefined) return "neutral";
-  if (preferences.loves === activity) return "loves";
-  if (preferences.likes === activity) return "likes";
-  if (preferences.dislikes === activity) return "dislikes";
-  if (preferences.hates === activity) return "hates";
-  return "neutral";
+  return FEELINGS.find((feeling) => preferences[feeling].includes(activity)) ?? "neutral";
 }
 
 export interface ActivityChance {
