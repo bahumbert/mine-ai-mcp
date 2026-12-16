@@ -111,6 +111,8 @@ export interface SkillContext {
   readonly toolsLost?: Set<string>;
   /** The agent's hostile-interruption memory, retained across objectives and gatherings. */
   readonly hostileInterruptions?: HostileInterruptions;
+  /** The kept places an explore already told in this objective (`<mob>:<x>:<z>`), kept for its life by the agent: a place is told once. Absent: no explore tells one. */
+  readonly toldPlaces?: Set<string>;
 }
 
 export interface UnfinishedHouse {
@@ -163,7 +165,8 @@ export interface ExploreOutcome {
 }
 
 export type SkillResult =
-  | { readonly status: "done"; readonly detail: string; readonly light?: LightOutcome; readonly explored?: ExploreOutcome }
+  /** `told`: the step answered instead of acting (an explore told a kept place and did not walk): it is no step done, no search and no miss, and the same step sent again runs (spec 2026-12-16-l6-explore-enough D5). */
+  | { readonly status: "done"; readonly detail: string; readonly light?: LightOutcome; readonly explored?: ExploreOutcome; readonly told?: true }
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
   | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome }
   /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). */

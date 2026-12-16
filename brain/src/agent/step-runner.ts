@@ -219,6 +219,7 @@ export class StepRunner {
       areas: memory.areas,
       levelSites: work.levelSites,
       toolsLost: work.toolsLost,
+      toldPlaces: work.toldPlaces,
       hostileInterruptions: this.hostileInterruptions,
       ...(requester === null && { needed: (current: BotSnapshot) => this.neededFor(current, work) }),
       phase: (activity) => {
@@ -282,17 +283,20 @@ export class StepRunner {
     }
     // A store_items that found no free cell at the home for the carried chest: kept for this home, read from the result's field (never its text).
     if (result.status === "failed" && result.noFreeCell === true) memory.keepNoFreeCell();
+    // A step that only told a place (`told`) is an answer: it is no step done, no step tried at this stay, no search and no miss.
+    const told = record.outcome === "done" && result.status === "done" && result.told === true;
+    if (told) record = { ...record, told: true };
     work.steps.push(record);
-    memory.stay.record({ ...record, objective: { text: work.objective.text, startedAt: work.start?.at ?? started },
+    if (!told) memory.stay.record({ ...record, objective: { text: work.objective.text, startedAt: work.start?.at ?? started },
       skill: decision.step.skill, inventoryUnchanged: carried !== null && carried === carriedOf(snapshot),
       life: this.lives.get(run) ?? memory.stay.life });
     observe(work, run.after, monotonicNow());
-    if (record.outcome === "done") noteDone(work, label);
+    if (record.outcome === "done" && !told) noteDone(work, label);
     work.carried.push(carried);
     const restarted = record.outcome === "failed" && record.detail.includes(BODY_RESTARTED);
     const explored = result.status === "stopped" ? undefined : result.explored;
     // A step a death or the no-gain watch ended is no search. The last hour's searches take every objective's; the misses that end an objective are an own objective's only (orders and situations keep today's rules).
-    if (explored !== undefined && record.outcome !== "interrupted" && stalled === null) {
+    if (explored !== undefined && !told && record.outcome !== "interrupted" && stalled === null) {
       memory.searches.note(explored, ms, ended);
       if (work.objective.requester === null && work.situation === null) work.misses.note(explored, ms);
     }

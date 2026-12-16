@@ -50,18 +50,13 @@ export function biomePlaceText(biome: string, way: string, place: { readonly x: 
 }
 
 /** The whereabouts of these creatures; empty when the read fails (a failed read is never an answer). */
-async function readWhereabouts(context: SkillContext, mobs: ReadonlySet<string>): Promise<Readonly<Record<string, MobWhereabouts>>> {
+export async function readWhereabouts(context: SkillContext, mobs: ReadonlySet<string>): Promise<Readonly<Record<string, MobWhereabouts>>> {
   return context.runtime.mobWhereabouts([...mobs]).catch((): Readonly<Record<string, MobWhereabouts>> => ({}));
 }
 
 /** Each creature's whereabouts as a refusal or a miss says them, every one named (a villager too), joined by `; `; "" when the read fails. */
-const noteOf = (read: Readonly<Record<string, MobWhereabouts>>): string =>
+export const whereaboutsNote = (read: Readonly<Record<string, MobWhereabouts>>): string =>
   Object.entries(read).map(([mob, source]) => `${mob}: ${describeWhereabouts(source)}`).join("; ");
-
-/** The note of a fresh read of the creatures' whereabouts. */
-export async function whereaboutsNote(context: SkillContext, mobs: ReadonlySet<string>): Promise<string> {
-  return noteOf(await readWhereabouts(context, mobs));
-}
 
 /** Whether a kept sighting is told for some creature: the miss line names a place to go to (`describeLastSeen` says kept places only while none is loaded). */
 const keepsSighting = (read: Readonly<Record<string, MobWhereabouts>>): boolean =>
@@ -122,7 +117,7 @@ export async function exploreReport(context: SkillContext, step: ExploreStep, lo
   // leads the report, so the prompt's cut keeps the note (spec D10); without one the miss stays after the walk's place.
   const missed = creatures.size > 0 && sighted === undefined;
   const read = missed ? await readWhereabouts(context, creatures) : {};
-  const missNote = noteOf(read);
+  const missNote = whereaboutsNote(read);
   const missLine = `no ${[...creatures].join(" or ")} seen on the way`;
   const leads = missed && missNote !== "" ? [missLine, missNote] : [];
   const parts = [

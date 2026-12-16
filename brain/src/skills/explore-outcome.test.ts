@@ -183,3 +183,98 @@ test("no new-here clause when a biome read fails, before the walk or after it", 
   assert.equal(after.status, "done");
   assert.doesNotMatch(textOf(after), /new here/u);
 });
+
+// A kept sighting is told before the first walk of an explore (plan 2026-12-16-l6-explore-enough Task 6, spec D5).
+const place = (x: number, z: number, distance: number, minutesAgo = 3, count = 1) => ({ x, y: 64, z, distance, minutesAgo, count });
+const whereaboutsOf = (mob: string, sightings: readonly ReturnType<typeof place>[]): MobWhereabouts =>
+  ({ mob, hostile: false, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, sightings: [...sightings] });
+const toldOf = (result: SkillResult): true | undefined => result.status === "done" ? result.told : undefined;
+const navigations = (runtime: FakeRuntime): number => runtime.submitted.filter((call) => call.tool === "navigate").length;
+const exploreTold = (runtime: FakeRuntime, told: Set<string>, word: string): Promise<SkillResult> =>
+  runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: word }), contextFor(runtime, { toldPlaces: told }));
+
+/** A fake that knows sheep and keeps these sightings of them. */
+function sheepKept(sightings: readonly ReturnType<typeof place>[]): FakeRuntime {
+  const runtime = knowing([]);
+  runtime.notBlocks = new Set(["sheep"]);
+  runtime.whereabouts = { sheep: whereaboutsOf("sheep", sightings) };
+  return runtime;
+}
+
+test("an explore for a creature with a kept sighting names the place and does not walk; sent again, it walks its own way", async () => {
+  const runtime = sheepKept([place(1158, -2335, 128)]);
+  const read = runtime.mobWhereabouts.bind(runtime);
+  let reads = 0;
+  runtime.mobWhereabouts = async (mobs) => { reads += 1; return read(mobs); };
+  const told = new Set<string>();
+  const first = await exploreTold(runtime, told, "sheep");
+  assert.equal(reads, 1, "the whereabouts are read once");
+  assert.equal(first.status, "done");
+  assert.equal(textOf(first), "not walked: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you: go_to 1158 -2335 first; this explore sent again walks its own way");
+  assert.equal(toldOf(first), true);
+  assert.equal(exploredOf(first), undefined, "an answer is no walk: it has no outcome");
+  assert.equal(navigations(runtime), 0);
+  assert.deepEqual([...told], ["sheep:1158:-2335"]);
+
+  const second = await exploreTold(runtime, told, "sheep");
+  assert.equal(toldOf(second), undefined);
+  assert.ok(navigations(runtime) > 0, "the same explore walks");
+  assert.doesNotMatch(textOf(second), /not walked/u);
+  assert.equal(exploredOf(second)?.target, "sheep");
+});
+
+test("a second, other kept place is told once more, nearest first; then the explore walks", async () => {
+  const runtime = sheepKept([place(400, 40, 300, 9), place(1158, -2335, 128)]);
+  const told = new Set<string>();
+  assert.match(textOf(await exploreTold(runtime, told, "sheep")), /at 1158 -2335, 128 blocks from you: go_to 1158 -2335 first/u);
+  assert.match(textOf(await exploreTold(runtime, told, "sheep")), /9 minutes ago at 400 40, 300 blocks from you: go_to 400 40 first/u);
+  assert.equal(navigations(runtime), 0);
+  const third = await exploreTold(runtime, told, "sheep");
+  assert.equal(toldOf(third), undefined);
+  assert.ok(navigations(runtime) > 0);
+});
+
+test("two creatures that drop the word: the nearest kept place of either is told", async () => {
+  const runtime = knowing([facts("leather", { item: true })]);
+  runtime.mobDrops = { leather: [{ mob: "cow", chance: 1, hostile: false, spawnsInDimension: true }, { mob: "horse", chance: 1, hostile: false, spawnsInDimension: true }] };
+  runtime.whereabouts = { cow: whereaboutsOf("cow", [place(300, 0, 90)]), horse: whereaboutsOf("horse", [place(-60, 10, 40, 5, 2)]) };
+  const told = new Set<string>();
+  const first = await exploreTold(runtime, told, "leather");
+  assert.equal(textOf(first), "not walked: 2 horse went out of sight 5 minutes ago at -60 10, 40 blocks from you: go_to -60 10 first; this explore sent again walks its own way");
+  assert.deepEqual([...told], ["horse:-60:10"]);
+  assert.match(textOf(await exploreTold(runtime, told, "leather")), /a cow went out of sight 3 minutes ago at 300 0, 90 blocks from you/u);
+});
+
+test("with no kept sighting, a context with no told set, a failed read or a species loaded, the explore walks as today", async () => {
+  const none = sheepKept([]);
+  assert.equal(toldOf(await exploreTold(none, new Set<string>(), "sheep")), undefined);
+  assert.ok(navigations(none) > 0);
+
+  const noSet = sheepKept([place(1158, -2335, 128)]);
+  assert.equal(toldOf(await explore(noSet, "east", "sheep")), undefined);
+  assert.ok(navigations(noSet) > 0, "a context with no told set never tells");
+
+  const failing = sheepKept([place(1158, -2335, 128)]);
+  failing.failReads = true;
+  const told = new Set<string>();
+  assert.equal(toldOf(await exploreTold(failing, told, "sheep")), undefined);
+  assert.equal(told.size, 0, "a failed read tells and keeps nothing");
+
+  const loaded = sheepKept([place(1158, -2335, 128)]);
+  loaded.whereabouts = { sheep: { ...whereaboutsOf("sheep", [place(1158, -2335, 128)]), loaded: 2 } };
+  assert.equal(toldOf(await exploreTold(loaded, new Set<string>(), "sheep")), undefined, "a species loaded in the world has no place to go to");
+});
+
+test("a creature already in sight is found, not told a kept place; a block is never told one", async () => {
+  const inSight = sheepKept([place(1158, -2335, 128)]);
+  inSight.snapshot = { ...inSight.snapshot, mobs: [{ name: "sheep", hostile: false, count: 2, distance: 9 }] };
+  const told = new Set<string>();
+  const found = await exploreTold(inSight, told, "sheep");
+  assert.match(textOf(found), /^sheep already in sight/u);
+  assert.equal(toldOf(found), undefined);
+  assert.equal(told.size, 0);
+
+  const wood = knowing([]);
+  wood.world.set("80,64,2", "oak_log");
+  assert.equal(toldOf(await exploreTold(wood, told, "oak_log")), undefined);
+});

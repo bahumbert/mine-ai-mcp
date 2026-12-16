@@ -168,6 +168,26 @@ test("the failure streak is updated before the misses decide, and a skill failur
   assert.deepEqual(both.failing, { skill: "explore", count: 6 });
 });
 
+// A step that only told a place (`told`) is an answer, not a step done: no rule counts it (plan 2026-12-16-l6-explore-enough Task 6).
+const told = (step: string): StepRecord => ({ step, outcome: "done", detail: "not walked: a sheep went out of sight 3 minutes ago at 1 2, 5 blocks from you: go_to 1 2 first", told: true });
+
+test("a told step ends nothing and leaves the failure streak and the misses as they were", () => {
+  const state = searchedState(4);
+  state.failing = { skill: "explore", count: 2 };
+  const answer = told("explore north for sheep");
+  const withTold: LoopState = { ...state, steps: [...state.steps, answer], carried: [...state.carried, "dirt:1"] };
+  assert.equal(loopVerdict(withTold, answer, "explore", LIMITS), null, "even with the misses at the limit");
+  assert.deepEqual(withTold.failing, { skill: "explore", count: 2 }, "a done answer does not reset the streak");
+});
+
+test("a told step between two walks does not count in the same step done in a row", () => {
+  const walked = done("explore north for sheep", "explored north: no sheep seen on the way");
+  const answer = told("explore north for sheep");
+  assert.equal(verdictOf(stateAfter([walked, answer, walked], ["a:1", "a:2", "a:3"]), "explore"), null);
+  const next = done("explore north for sheep", "explored north: no sheep seen on the way, other");
+  assert.match(verdictOf(stateAfter([walked, answer, walked, next], ["a:1", "a:1", "a:2", "a:3"]), "explore") ?? "", /^the same step \(explore north for sheep\) was done 3 times in a row/u);
+});
+
 test("the minutes in the verdict are rounded to the nearest, at least 1", () => {
   const minutesWords = (ms: number): string | null => {
     const misses = new Misses();

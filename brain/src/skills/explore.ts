@@ -12,7 +12,8 @@ import { carriesFamily } from "../inventory-room.ts";
 import { NEWEST_REGISTRY_VERSION as ENTITY_REGISTRY_VERSION } from "../newest-registry.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { biomePlaceText, biomesSeenNow, blockHint, creatureTail, creatureWhere, exploreReport, exploreTarget, type ExploreStep, reachedOutcome, type Walked, whereaboutsNote } from "./explore-report.ts";
+import { biomePlaceText, biomesSeenNow, blockHint, creatureTail, creatureWhere, exploreReport, exploreTarget, type ExploreStep, readWhereabouts, reachedOutcome, type Walked, whereaboutsNote } from "./explore-report.ts";
+import { toldPlaceAnswer } from "./explore-known.ts";
 import { EXPLORE_REACH, OPEN_SEA_NEAR, type BiomePlace, type FreeBlocks, inReach, nearestBiomeAt, nearestFree, onWater, openSeaWays, unseenWayList, unseenWays } from "./explore-ways.ts";
 
 export { biomePlaceText, fetchablePlace } from "./explore-report.ts";
@@ -68,12 +69,16 @@ export async function explore(context: SkillContext, step: ExploreStep, why: str
   if (loaded !== undefined) {
     return { status: "done", detail: `${loaded.name} already in sight, ${creatureWhere(start, loaded)}: ${await creatureTail(context, loaded, drop)}`, explored: reachedOutcome(step, exploreTarget(creatures, block, biome)) };
   }
+  // The creatures' whereabouts are read once: a kept sighting not told yet is answered without a walk (spec D5), else the read leads a refusal.
+  const whereabouts = creatures.size === 0 ? {} : await readWhereabouts(context, creatures);
+  const told = toldPlaceAnswer(whereabouts, context.toldPlaces);
+  if (told !== null) return told;
   // A biome within reach needs no walk; a farther one is named in a refusal made before any leg (spec D6).
   const biomeAhead = biome === undefined ? null : await nearestBiomeAt(context, biome, start);
   if (biome !== undefined && biomeAhead !== null && inReach(biomeAhead)) return { status: "done", detail: biomePlaceText(biome, describeWay(start, biomeAhead), biomeAhead, true), explored: reachedOutcome(step, biome) };
   const biomeNote = biome === undefined || biomeAhead === null ? "" : `; ${biomePlaceText(biome, describeWay(start, biomeAhead), biomeAhead, false)}`;
   // A creature's whereabouts lead a refusal made before any leg, and a miss's report (spec D7, D10).
-  const creatureNote = creatures.size === 0 ? "" : await whereaboutsNote(context, creatures);
+  const creatureNote = whereaboutsNote(whereabouts);
   // A block she already knows of is named in the result, with get_items to fetch it (live 2026-10-07: Ayla explored
   // "for spruce_log" some forty times while she knew of spruce 169 blocks away). The walk still goes: stopping it there
   // made both bots ask for the same explore again and again, each one walking nowhere (live 2026-10-07, free time).

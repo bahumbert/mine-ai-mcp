@@ -33,7 +33,9 @@ export interface LoopLimits {
  * must not spin until the step cap.
  */
 export function loopVerdict(state: LoopState, record: StepRecord, skill: string, limits: LoopLimits): LoopVerdict | null {
-  const text = sameStepVerdict(state, record, skill, limits.maxSameStepInARow);
+  // A step that only told a place is an answer: no rule counts it, and the failure streak stays as it was.
+  if (record.told === true) return null;
+  const text = sameStepVerdict(withoutTold(state), record, skill, limits.maxSameStepInARow);
   if (text !== null) return { text, ended: "loop" };
   // The failure streak is updated first, then the misses: a failed explore counts for both.
   const failing = skillFailureVerdict(state, record, skill, limits.maxSkillFailuresInARow);
@@ -41,6 +43,13 @@ export function loopVerdict(state: LoopState, record: StepRecord, skill: string,
   const search = state.misses?.worst() ?? null;
   if (search === null || search.times < limits.maxFruitlessExplores) return null;
   return { text: `explored ${search.times} times for ${search.label} in this objective, ${Math.max(1, Math.round(search.minutes))} min, and found none: reach the objective another way, or do something else`, ended: "searched" };
+}
+
+/** The state without its told steps (an answer is no step done), each step keeping the carried entry of its own. */
+function withoutTold(state: LoopState): LoopState {
+  if (state.steps.every((step) => step.told !== true)) return state;
+  const kept = state.steps.flatMap((step, index) => step.told === true ? [] : [index]);
+  return { ...state, steps: kept.map((index) => state.steps[index]!), carried: kept.map((index) => state.carried[index] ?? null) };
 }
 
 /** The rules of steps repeating: the same step, the same failure; null when none applies. */

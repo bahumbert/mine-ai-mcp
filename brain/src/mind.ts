@@ -145,6 +145,8 @@ export interface StepRecord {
   readonly step: string;
   readonly outcome: "done" | "failed" | "interrupted";
   readonly detail: string;
+  /** The step answered instead of acting (`SkillResult` `told`): no rule counts it as done. */
+  readonly told?: true;
 }
 
 /** How long a failed step is remembered, and how many failures in that time refuse it (owner, 2026-10-10: one retry). */

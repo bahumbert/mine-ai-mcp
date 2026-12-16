@@ -12,6 +12,7 @@ import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { houseBox } from "../skills/build-house.ts";
 import { TillFacts } from "../farming/site.ts";
+import { knowing } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona, vanillaItemFamilies } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
@@ -603,9 +604,11 @@ test("after a store_items ended with no free cell, the next full inventory gives
 });
 
 /** An explore step recorded with `run` over `work`; the journal events it wrote. */
-async function recordedExplore(work: Work, over: Partial<StepRun>, explored: ExploreOutcome | null = MISSED_SHEEP, status: "done" | "failed" = "done") {
+async function recordedExplore(work: Work, over: Partial<StepRun>, explored: ExploreOutcome | null = MISSED_SHEEP, status: "done" | "failed" = "done", stayed?: string[]) {
   const runtime = new FakeRuntime();
   const { runner, events } = stepRunnerFor(runtime);
+  // The steps the stay record was told of, when the test asks. A stopgap: the stay view shows nothing before its anchor is 5 minutes old (`StayWatch.view`), too long to build here.
+  if (stayed !== undefined) runner["host"].memory.stay.record = (kept) => { stayed.push(kept.step); };
   const chosen = decision({ skill: "explore", toward: "north", chunks: 4, for: "sheep" });
   const before = await runtime.status();
   const run: StepRun = { label: "explore north for sheep", result: { status, detail: "walked north, no sheep", ...(explored !== null && { explored }) }, started: monotonicNow() - 120_000, after: before, actions: [], phases: [], stalled: null, died: null, ...over };
@@ -702,4 +705,58 @@ test("another step done between two misses does not clear them", async () => {
   await recordedExplore(work, { label: "collect 1 oak_log", result: { status: "done", detail: "collected 1 oak_log" } }, null);
   await recordedExplore(work, {});
   assert.equal(work.misses.worst()?.times, 2);
+});
+
+const TOLD_PLACE = "not walked: a sheep went out of sight 3 minutes ago at 1158 -2335, 128 blocks from you: go_to 1158 -2335 first; this explore sent again walks its own way";
+
+test("a told answer is kept in the objective's steps, but is no step done, no search and no miss", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const work = ownWork();
+  // Even a result that carried an outcome (it should not) adds nothing for a told answer.
+  const answer = await recordedExplore(work, { result: { status: "done", detail: TOLD_PLACE, told: true, explored: MISSED_SHEEP } }, null);
+  assert.equal(answer.record?.told, true);
+  assert.equal(answer.record?.outcome, "done");
+  assert.equal(work.steps.at(-1)?.told, true);
+  assert.equal(work.carried.length, work.steps.length, "the carried list keeps one entry per step");
+  assert.deepEqual([work.doneSteps, work.doneLabels], [0, []]);
+  assert.equal(work.misses.worst(), null);
+  assert.deepEqual(answer.searches(), []);
+
+  // The same step with no told flag is a step done: the control that makes the lines above mean something.
+  const control = ownWork();
+  const done = await recordedExplore(control, { result: { status: "done", detail: "walked north, no sheep" } }, null);
+  assert.equal(done.record?.told, undefined);
+  assert.deepEqual([control.doneSteps, control.doneLabels], [1, ["explore north for sheep"]]);
+});
+
+test("a told answer is no step tried at this stay (its inventory never changed); the same step done is", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const stayed: string[] = [];
+  await recordedExplore(ownWork(), { result: { status: "done", detail: TOLD_PLACE, told: true } }, null, "done", stayed);
+  assert.deepEqual(stayed, []);
+  await recordedExplore(ownWork(), { result: { status: "done", detail: "walked north, no sheep" } }, null, "done", stayed);
+  assert.deepEqual(stayed, ["explore north for sheep"]);
+});
+
+test("the step runner gives the skill the objective's told places: the first explore tells a kept sighting, the second walks, a new objective tells again", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = knowing([]);
+  runtime.notBlocks = new Set(["sheep"]);
+  runtime.whereabouts = { sheep: { mob: "sheep", hostile: false, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, sightings: [{ x: 1158, y: 64, z: -2335, distance: 128, minutesAgo: 3, count: 1 }] } };
+  const { runner } = stepRunnerFor(runtime);
+  const chosen = decision({ skill: "explore", toward: "east", chunks: 2, for: "sheep" });
+  const play = async (work: Work) => clock.settle(runner.runChosenStep(work, chosen, await runtime.status()), 1_000);
+  const navigations = () => runtime.submitted.filter((call) => call.tool === "navigate").length;
+
+  const work = ownWork();
+  const first = await play(work);
+  assert.deepEqual([first.result.status, first.result.status === "done" ? first.result.told : null, navigations()], ["done", true, 0]);
+  const second = await play(work);
+  assert.equal(second.result.status === "done" ? second.result.told : null, undefined);
+  assert.ok(navigations() > 0, "sent again, the same explore walks");
+  const other = await play(ownWork());
+  assert.equal(other.result.status === "done" ? other.result.told : null, true, "a new objective keeps no told place");
 });

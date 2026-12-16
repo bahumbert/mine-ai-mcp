@@ -1008,6 +1008,19 @@ test("a step that just succeeded, sent again identically, goes back once per obj
   assert.equal((await other.mind.next(failed, signal)).kind, "step");
 });
 
+test("a step that only told a place is no step that just succeeded: the same step sent again stands, not sent back", async () => {
+  const explore = { skill: "explore", toward: "north", chunks: 2, for: "sheep" } as const;
+  const { action, mind } = scriptedMind();
+  action.reply({ thought: "Again.", step: explore });
+  const label = describeStep(explore);
+  const answer = { step: label, outcome: "done", detail: "not walked: a sheep went out of sight 3 minutes ago at 1 2, 5 blocks from you: go_to 1 2 first", told: true } as const;
+  // The same explore failed once earlier (its failure is not raised by the answer, so no refusal): it still stands.
+  const once = { step: label, key: stepKey(explore), detail: "no sheep seen", objective: "find a sheep", minutesAgo: 4, count: 1, changed: false };
+  const input = workInput("find a sheep", { steps: [{ step: label, outcome: "failed", detail: "no sheep seen" }, answer], earlierFailures: [once] });
+  assert.deepEqual(await mind.next(input, signal), { kind: "step", step: explore, thought: "Again." });
+  assert.equal(action.requests.length, 1, "no send-back");
+});
+
 test("explore for a player or for air goes back before it runs (live 2026-10-11 improve test: 'explore for player' x3, 'explore for air' x7)", async () => {
   const explore = (target: string) => ({ skill: "explore", toward: "north", chunks: 2, for: target }) as const;
   const base = workInput("find a site");
