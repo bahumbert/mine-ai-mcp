@@ -88,8 +88,10 @@ const mobSourceSchema = z.strictObject({
   fight: z.strictObject({ margin: z.number().nullable(), fightMargin: z.number(), estimate: z.literal("species") }).optional(),
 });
 
-/** A mob's whereabouts: its mob source without the drop chance (a `mobs` lookup has none). */
-const mobWhereaboutsSchema = mobSourceSchema.omit({ chance: true });
+/** A mob's whereabouts: its mob source without the drop chance (a `mobs` lookup has none), with what the mob drops. */
+const mobWhereaboutsSchema = mobSourceSchema.omit({ chance: true }).extend({
+  drops: z.array(z.strictObject({ item: z.string(), chance: z.number().positive().max(1), food: z.number().nullable() })),
+});
 
 export const blockDropsEvidenceSchema = z.strictObject({
   version: z.string(),

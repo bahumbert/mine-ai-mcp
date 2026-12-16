@@ -32,6 +32,12 @@ export function mobDropsData(version: string): MobDropsData | null {
   return nearestShipped(version, SHIPPED);
 }
 
+/** What `mob` drops for `version`, in the data's order (by item name; own keys only: `[]` for an unknown mob or no data). */
+export function dropsOfMob(mob: string, version: string): readonly MobDrop[] {
+  const mobs = mobDropsData(version)?.mobs ?? {};
+  return Object.hasOwn(mobs, mob) ? mobs[mob]! : [];
+}
+
 /** The mobs that drop `item`, likeliest first, then by name. */
 export function mobSourcesOf(item: string, version: string): readonly MobSource[] {
   const mobs = mobDropsData(version)?.mobs ?? {};
@@ -67,7 +73,7 @@ export function rankedMobSources(item: string, version: string, dimension: strin
 
 /**
  * "cow is a mob, not an item: it drops beef, leather (get_items beef hunts it)" when `name` is an entity id (what a model
- * asks for when it wants the food a cow gives), else null. Drops come from the mob loot tables, likeliest first.
+ * asks for when it wants the food a cow gives), else null. Drops come from the mob loot tables, in the data's order.
  */
 export function mobNotItemAnswer(name: string, entitiesByName: Readonly<Record<string, unknown>>, version: string): string | null {
   if (entitiesByName[name] === undefined) return null;

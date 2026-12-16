@@ -5,7 +5,7 @@ import { blockDropsData, sourcesOf } from "../../world/block-drops.js";
 import { biomeDimension, hasSpawnData, spawnBiomesIn, spawnDimensionsOf, spawnsIn } from "../../world/mob-spawns.js";
 import { assessSpecies } from "../../survival/control/combat/observation.js";
 import { isHostileSpecies } from "../../survival/perception/combat/threats.js";
-import { rankedMobSources, unknownItemAnswer, type RankedMobSource } from "../../world/mob-drops.js";
+import { dropsOfMob, rankedMobSources, unknownItemAnswer, type RankedMobSource } from "../../world/mob-drops.js";
 import { describePlaces, mobSightingsOf } from "../../world/mob-sightings.js";
 import { exploredLead } from "../../world/sighting-words.js";
 import { similarNames } from "../../world/similar-names.js";
@@ -30,6 +30,9 @@ import {
 /** Where each requested item drops from and what each requested block drops, from the data shipped for the bot's version. */
 const QUERIES = [exploredBiomeQuery] as const;
 
+/** How many of a mob's drops its text line names. */
+const MAX_NAMED_DROPS = 5;
+
 /** A mob's whereabouts: where it is found, without a drop chance. */
 type MobWhereabouts = Omit<RankedMobSource, "chance">;
 
@@ -43,6 +46,15 @@ function assessMobSource(bot: Bot, data: SqlBotData, fightMargin: number, source
     ...(source.loaded === 0 && mobSightingsOf(bot) ? { sightings: [...mobSightingsOf(bot)!.places(source.mob, bot.time.age)] } : {}),
     biomes: [...biomes], elsewhere, explored: nearestExploredBiome(data, dimension, biomes, bot.entity.position),
     ...(fight === undefined ? {} : { fight }) };
+}
+
+/** What `mob` drops for the bot's version, each with its food points from the registry (null when the item is no food). */
+function mobDrops(bot: Bot, mob: string) {
+  return dropsOfMob(mob, bot.version).map((drop) => ({
+    item: drop.item,
+    chance: drop.chance,
+    food: registered(bot.registry.foodsByName, drop.item) ? bot.registry.foodsByName[drop.item]!.foodPoints : null,
+  }));
 }
 
 /** Whether a registry table names `name` (own keys only: `constructor` is no block). */
@@ -125,7 +137,7 @@ export async function viewBlockDrops(
       .map((block) => ({ block, drops: (data?.blocks[block] ?? []).map((drop) => ({ ...drop, ...(drop.state && { state: { ...drop.state } }) })) })),
     mobs: request.mobs
       .filter((mob) => registered(bot.registry.entitiesByName, mob))
-      .map((mob) => assessMobSource(bot, botData, fightMargin, whereabouts(mob))),
+      .map((mob) => ({ ...assessMobSource(bot, botData, fightMargin, whereabouts(mob)), drops: mobDrops(bot, mob) })),
     names: request.names.map((name) => nameFacts(bot, name, registryNames)),
   };
   if (unknown.length > 0) {
@@ -142,9 +154,11 @@ function describeChance(chance: number): string {
 }
 
 type MobEntry = ViewBlockDropsResult["drops"]["mobs"][number];
+/** A mob's place and fight facts: a mob entry without its drops (an item's mob source has none). */
+type MobPlace = Omit<MobEntry, "drops">;
 
 /** Whether a mob source spawns naturally here: the spawn data gap, the biomes, the other dimensions, or none. */
-function describeSpawn(source: MobEntry): string {
+function describeSpawn(source: MobPlace): string {
   if (!source.spawnData) return "no spawn data for this version";
   if (source.biomes.length > 0) return `spawns in ${listBiomes(source.biomes)}${source.explored ? "" : ", none explored"}`;
   return source.elsewhere.length > 0 ? `spawns only in ${source.elsewhere.join(", ")}`
@@ -152,7 +166,7 @@ function describeSpawn(source: MobEntry): string {
 }
 
 /** Where a mob source can be found now: how many are loaded, else its nearest explored biome, its kept sighting places, then its spawn. */
-function describeWhere(source: MobEntry): string {
+function describeWhere(source: MobPlace): string {
   if (source.loaded > 0) return ` (${source.loaded} loaded)`;
   const places = describePlaces(source.mob, source.sightings ?? []);
   const explored = source.explored;
@@ -160,8 +174,18 @@ function describeWhere(source: MobEntry): string {
   return ` (${nearest}none loaded${places === "" ? "" : `; ${places}`}; ${describeSpawn(source)})`;
 }
 
+/** ", drops mutton, white_wool": the food drops first, at most 5 named, then "and N more"; empty when the mob drops nothing. */
+function describeMobDrops(drops: MobEntry["drops"]): string {
+  if (drops.length === 0) return "";
+  const food = drops.filter((drop) => drop.food !== null);
+  const ordered = [...food, ...drops.filter((drop) => drop.food === null)];
+  const named = ordered.slice(0, MAX_NAMED_DROPS).map((drop) => drop.item);
+  const rest = ordered.length - named.length;
+  return `, drops ${named.join(", ")}${rest > 0 ? ` and ${rest} more` : ""}`;
+}
+
 /** Describe a species estimate, including hostile attacks without a melee price. */
-function describeFight(source: MobEntry): string {
+function describeFight(source: MobPlace): string {
   if (source.fight) return source.fight.margin === null ? "; margin unknown"
     : `; margin ${source.fight.margin.toFixed(2)} (fight_margin ${source.fight.fightMargin})`;
   return source.hostile ? "; melee margin not priced" : "";
@@ -182,7 +206,7 @@ export function formatViewBlockDropsResult(result: ViewBlockDropsResult): string
       : `- ${block}: ${list.map((drop) => `${drop.item}${describeChance(drop.chance)}${drop.tool === undefined ? "" : ` with ${drop.tool}`}${drop.state === undefined ? "" : ` when ${Object.entries(drop.state).map(([key, value]) => `${key}=${value}`).join(",")}`}`).join("; ")}`);
   }
   for (const source of drops.mobs) {
-    lines.push(`- ${source.mob}${source.hostile ? " (hostile)" : ""}:${describeWhere(source)}${describeFight(source)}`);
+    lines.push(`- ${source.mob}${source.hostile ? " (hostile)" : ""}:${describeWhere(source)}${describeFight(source)}${describeMobDrops(source.drops)}`);
   }
   for (const fact of drops.names) lines.push(describeName(fact));
   return lines.join("\n");

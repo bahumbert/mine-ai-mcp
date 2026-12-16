@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { zip } from "../test-support/zip.js";
 import minecraftData from "minecraft-data";
-import { mobNotItemAnswer, mobSourcesOf, rankedMobSources, unknownItemAnswer } from "./mob-drops.js";
+import { dropsOfMob, mobNotItemAnswer, mobSourcesOf, rankedMobSources, unknownItemAnswer } from "./mob-drops.js";
 import { extractMobDrops } from "./mob-drops-extract.js";
 
 const entity = (path: string, items: readonly string[]) => ({
@@ -24,6 +24,13 @@ test("entity loot tables become each mob's drops; a variant's own table (a sheep
     cow: [{ item: "beef", chance: 1 }, { item: "leather", chance: 1 }],
     sheep: [{ item: "mutton", chance: 1 }, { item: "white_wool", chance: 1 }],
   });
+});
+
+test("dropsOfMob lists a shipped mob's drops; an unknown mob, an inherited key or a version with no data gives none", () => {
+  assert.deepEqual(dropsOfMob("cow", "1.21.4"), [{ item: "beef", chance: 1 }, { item: "leather", chance: 1 }]);
+  assert.deepEqual(dropsOfMob("no_such_mob", "1.21.4"), []);
+  assert.deepEqual(dropsOfMob("constructor", "1.21.4"), []);
+  assert.deepEqual(dropsOfMob("cow", "1.0.0"), []);
 });
 
 test("the shipped data names the mobs an item is hunted from, likeliest first", () => {

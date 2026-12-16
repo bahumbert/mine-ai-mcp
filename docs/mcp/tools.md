@@ -361,8 +361,10 @@ a boolean), how many are `loaded` now, and (when none are loaded) its kept `sigh
 places, newest first; also `hostile`, `spawnData` (whether this version ships spawn data),
 `biomes` (the biome spawner lists it is in, in this dimension), `elsewhere` (the other
 dimensions it spawns in), `explored` (the nearest explored chunk of one of those
-biomes, from the frontier) and `fight` (the species melee margin, when priced). The
-chance is left out. `names` tells, per word, whether it is a `block`, `item`,
+biomes, from the frontier) and `fight` (the species melee margin, when priced). Each
+mob also lists its `drops`, in the data's order (by item name): `item`, `chance` and `food` (the food points the
+registry gives the item, null when it is no food); the mob's text line names food first, at
+most 5, then `and N more`. The `mobs` entries have no per-item `chance`. `names` tells, per word, whether it is a `block`, `item`,
 `mob`, `creature` (a mob whose game category ends in ` mobs`),
 or `biome` of this version, with the biome's `biomeDimension` and
 `biomeCategory`; a word that is none of them lists its `closest` Minecraft

@@ -109,6 +109,23 @@ test("items also list the mobs that drop them, hostile ones marked", async () =>
   assert.match(formatViewBlockDropsResult(result), /white_wool: from white_wool; hunted from sheep/u);
 });
 
+test("a mobs lookup lists what the mob drops with each food's points; an items lookup's mob entries carry no drops", async () => {
+  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ items: ["beef"], mobs: ["sheep", "armor_stand"] }), {});
+  const sheep = result.drops.mobs.find((source) => source.mob === "sheep")!;
+  assert.deepEqual(sheep.drops.find((drop) => drop.item === "mutton"), { item: "mutton", chance: 1, food: 2 });
+  assert.deepEqual(sheep.drops.find((drop) => drop.item === "white_wool"), { item: "white_wool", chance: 1, food: null });
+  assert.deepEqual(result.drops.mobs.find((source) => source.mob === "armor_stand")!.drops, []);
+  const cow = result.drops.items[0]!.mobs.find((source) => source.mob === "cow")!;
+  assert.equal("drops" in cow, false);
+});
+
+test("the text names a mob's drops food first, at most 5, then the count of the rest", async () => {
+  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ mobs: ["sheep", "armor_stand"] }), {});
+  const text = formatViewBlockDropsResult(result).split("\n");
+  assert.match(text.find((line) => line.startsWith("- sheep:"))!, /, drops mutton, black_wool, blue_wool, brown_wool, cyan_wool and 12 more$/u);
+  assert.doesNotMatch(text.find((line) => line.startsWith("- armor_stand:"))!, /, drops/u);
+});
+
 test("mob sources are ordered by loaded, then spawning in the bot's dimension, with hostile from the hunt category", async () => {
   const request = parseViewBlockDropsRequest({ items: ["porkchop"] });
   const mobs = async (dimension: string, loaded: readonly string[] = []) =>
@@ -344,7 +361,7 @@ test("a names-only or mobs-only call succeeds on a version with no drop data", a
 test("the text gives a mob line its colon, a name its kinds, biome or closest names", async () => {
   const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ mobs: ["sheep", "experience_orb"], names: ["sheep", "plains", "village", "water_source"] }), {});
   const lines = formatViewBlockDropsResult(result).split("\n");
-  assert.ok(lines.some((line) => /^- sheep: \(none loaded; spawns in .+, none explored\)$/u.test(line)), "a mob line with its colon");
+  assert.ok(lines.some((line) => /^- sheep: \(none loaded; spawns in .+, none explored\)(, drops .+)?$/u.test(line)), "a mob line with its colon");
   assert.ok(lines.includes("- experience_orb: (none loaded; no biome spawner lists it: it may spawn only in structures)"));
   assert.ok(lines.includes("- sheep: mob, creature"), "a name's kinds");
   assert.ok(lines.some((line) => /^- plains: biome \(overworld, .+\)$/u.test(line)), "a biome with its dimension and category");

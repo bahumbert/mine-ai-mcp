@@ -29,7 +29,10 @@ export const mobSourceSchema = z.strictObject({
 export type MobSource = Readonly<z.infer<typeof mobSourceSchema>>;
 
 /** Where one mob is found (a `view_block_drops` `mobs` entry): its mob source without the drop chance. */
-export const mobWhereaboutsSchema = mobSourceSchema.omit({ chance: true });
+export const mobWhereaboutsSchema = mobSourceSchema.omit({ chance: true }).extend({
+  /** What the mob drops (`view_block_drops`; its text line names food first); unset on an older runtime. */
+  drops: z.array(z.strictObject({ item: z.string(), chance: z.number(), food: z.number().nullable() })).optional(),
+});
 
 export type MobWhereabouts = Readonly<z.infer<typeof mobWhereaboutsSchema>>;
 

@@ -13,6 +13,13 @@ test("parseMobWhereabouts keys a recorded view_block_drops result by mob and rej
   assert.throws(() => parseMobWhereabouts({ drops: { mobs: [{ mob: "sheep" }] } }));
 });
 
+test("parseMobWhereabouts takes a mobs entry with or without drops (an older runtime has none)", () => {
+  const drops = [{ item: "mutton", chance: 1, food: 2 }, { item: "white_wool", chance: 1, food: null }];
+  assert.deepEqual(parseMobWhereabouts({ drops: { items: [], blocks: [], mobs: [{ ...sheep, drops }], names: [] } }), { sheep: { ...sheep, drops } });
+  assert.deepEqual(parseMobWhereabouts({ drops: { items: [], blocks: [], mobs: [sheep], names: [] } }), { sheep });
+  assert.throws(() => parseMobWhereabouts({ drops: { mobs: [{ ...sheep, drops: [{ item: "mutton", chance: 1 }] }] } }), "a drop needs its food field");
+});
+
 test("parseNameFacts keys a recorded view_block_drops result by name and rejects a malformed one", () => {
   assert.deepEqual(parseNameFacts({ drops: { items: [], blocks: [], mobs: [], names: [plains] } }), { plains });
   assert.throws(() => parseNameFacts({ drops: { names: [{ ...plains, closest: "none" }] } }));
