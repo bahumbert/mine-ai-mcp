@@ -7,10 +7,37 @@ import type { MineResult } from "#src/navigation/processes/mining/mine-process.t
 import { createFakeBot } from "#src/test-support/fake-bot/index.ts";
 import { harvestToolsOf } from "#src/world/block-kind.ts";
 import { Body } from "../body.ts";
+import type { NameFacts } from "../gathering/mob-source.ts";
 import { type SkillContext } from "../skills.ts";
 import { neededItems } from "../inventory-room.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
+
+/**
+ * A word's facts as the runtime answers them on 1.21.4: copied from the answers measured by
+ * `src/actions/view-block-drops/view-block-drops.test.ts` ("names classifies a word by every registry" and "names gives
+ * the closest names measured on 1.21.4"). The words that test does not ask (apple, blaze_rod, white_wool, unicorn,
+ * arrow) copy the same read of the 1.21.4 registry, run once on 2026-12-07; alpine_grove is its test's added biome.
+ */
+export const facts = (name: string, kinds: Partial<NameFacts> = {}): NameFacts =>
+  ({ name, block: false, item: false, mob: false, creature: false, biome: false, biomeDimension: null, biomeCategory: null, closest: [], ...kinds });
+
+/** A walking fake at the origin that knows these words. */
+export function knowing(words: readonly NameFacts[], runtime = new FakeRuntime()): FakeRuntime {
+  runtime.walkOnNavigate = true;
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  runtime.names = Object.fromEntries(words.map((word) => [word.name, word]));
+  return runtime;
+}
+
+/** A fake whose snapshot lists these mobs once the bot stands at or past `fromX` (what loads as she walks on). */
+export class MobsLoadAt extends FakeRuntime {
+  constructor(private readonly fromX: number, private readonly mobs: BotSnapshot["mobs"]) { super(); }
+
+  override async status(): Promise<BotSnapshot> {
+    return { ...this.snapshot, mobs: this.snapshot.position.x >= this.fromX ? this.mobs : [] };
+  }
+}
 
 export function contextFor(runtime: FakeRuntime, extra: Partial<SkillContext> = {}): SkillContext {
   runtime.blockTags = { air: ["air"], ...runtime.blockTags };

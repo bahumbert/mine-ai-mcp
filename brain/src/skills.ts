@@ -145,10 +145,27 @@ export interface LightOutcome {
   readonly left: number;
 }
 
+/**
+ * What an `explore` result says as data, so no rule reads it from the text (spec 2026-12-16-l6-explore-enough D1). Set on
+ * every result of the explore report and on "already in sight" and "biome within reach"; a refusal before any leg has none.
+ */
+export interface ExploreOutcome {
+  /** What was sought: creature names sorted and joined with `|` (the mobs of a drop too), else the block, else the biome; null when it looked for nothing. */
+  readonly target: string | null;
+  /** The word the step sent (`for`); null when it sent none. */
+  readonly label: string | null;
+  /** A creature sighted, a block within reach or the biome reached. */
+  readonly found: boolean;
+  /** The walk went its whole way (it did not stop on water, a fight, a failed leg). */
+  readonly complete: boolean;
+  /** The report names a place for the target: a block place `get_items` is offered, a biome place, a kept sighting, or the place it was found. */
+  readonly known: boolean;
+}
+
 export type SkillResult =
-  | { readonly status: "done"; readonly detail: string; readonly light?: LightOutcome }
+  | { readonly status: "done"; readonly detail: string; readonly light?: LightOutcome; readonly explored?: ExploreOutcome }
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
-  | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome; readonly noFreeCell?: true }
+  | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome }
   /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). */
   | { readonly status: "stopped"; readonly light?: LightOutcome };
 

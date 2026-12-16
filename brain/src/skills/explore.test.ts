@@ -5,35 +5,18 @@ import { skillUsage, stepSchema } from "../actions.ts";
 import { biomePlaceText, fetchablePlace } from "./explore.ts";
 import { runStep } from "../skills.ts";
 import { DEFAULT_STYLE, STYLES } from "../building/styles.ts";
-import type { MobWhereabouts, NameFacts } from "../gathering/mob-source.ts";
+import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import type { BotSnapshot, ProtectedArea, SeenBlock } from "../runtime-client.ts";
 import { cut } from "../prompt-budget.ts";
 import { FAILURE_DETAIL_CHARS, STEP_DETAIL_CHARS } from "../prompt-parts.ts";
 import { FakeRuntime } from "../testing.ts";
-import { contextFor } from "./skill-fixtures.test.ts";
+import { contextFor, facts, knowing, MobsLoadAt } from "./skill-fixtures.test.ts";
 
 /** An explore result without its closing list of how far unseen land is each way. */
 const withoutWays = (detail: string) => detail.split("; unseen land from here: ")[0]!;
 
 /** What a refusal says explore can look for. */
 const LOOKS_FOR = "explore looks for a block, a creature, what a creature drops, or a biome by its Minecraft name";
-
-/**
- * A word's facts as the runtime answers them on 1.21.4: copied from the answers measured by
- * `src/actions/view-block-drops/view-block-drops.test.ts` ("names classifies a word by every registry" and "names gives
- * the closest names measured on 1.21.4"). The words that test does not ask (apple, blaze_rod, white_wool, unicorn,
- * arrow) copy the same read of the 1.21.4 registry, run once on 2026-12-07; alpine_grove is its test's added biome.
- */
-const facts = (name: string, kinds: Partial<NameFacts> = {}): NameFacts =>
-  ({ name, block: false, item: false, mob: false, creature: false, biome: false, biomeDimension: null, biomeCategory: null, closest: [], ...kinds });
-
-/** A walking fake at the origin that knows these words. */
-function knowing(words: readonly NameFacts[], runtime = new FakeRuntime()): FakeRuntime {
-  runtime.walkOnNavigate = true;
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
-  runtime.names = Object.fromEntries(words.map((word) => [word.name, word]));
-  return runtime;
-}
 
 const exploreFor = (runtime: FakeRuntime, word: string) =>
   runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: word }), contextFor(runtime));
@@ -119,15 +102,6 @@ test("explore names a wet frontier place without offering a go_to or a fetch", a
   assert.doesNotMatch(detail, /go_to there yourself/u);
   assert.doesNotMatch(detail, /go_to -?\d+ -?\d+ yourself/u);
 });
-
-/** A fake whose snapshot lists these mobs once the bot stands at or past `fromX` (what loads as she walks on). */
-class MobsLoadAt extends FakeRuntime {
-  constructor(private readonly fromX: number, private readonly mobs: BotSnapshot["mobs"]) { super(); }
-
-  override async status(): Promise<BotSnapshot> {
-    return { ...this.snapshot, mobs: this.snapshot.position.x >= this.fromX ? this.mobs : [] };
-  }
-}
 
 test("explore walks on through land she has seen to where unseen land comes into sight, and says how far it is each way", async () => {
   // Owner 2026-10-04: exploring already known areas has no point; live, Vex circled 60 blocks around the same spot.
@@ -497,7 +471,7 @@ test("explore for a drop with its mob in sight does not walk", async () => {
   const runtime = knowing([facts("porkchop", { item: true })]);
   runtime.mobDrops = porkchopSources();
   runtime.snapshot = { ...runtime.snapshot, mobs: [{ name: "pig", hostile: false, count: 1, distance: 40 }] };
-  assert.deepEqual(await exploreFor(runtime, "porkchop"), { status: "done", detail: "pig already in sight, 40 blocks away: get_items porkchop hunts it there" });
+  assert.deepEqual(await exploreFor(runtime, "porkchop"), { status: "done", detail: "pig already in sight, 40 blocks away: get_items porkchop hunts it there", explored: { target: "pig", label: "porkchop", found: true, complete: true, known: true } });
   assert.deepEqual(runtime.submitted, []);
 });
 
