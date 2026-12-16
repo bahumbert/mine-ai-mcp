@@ -27,6 +27,13 @@ test("sign line length defaults to 15", () => {
   assert.equal(personaSchema.safeParse({ ...base, settings: { signLineChars: 46 } }).success, false);
 });
 
+test("fruitless explores before an objective ends default to 4 and accept whole numbers from 1 to 50", () => {
+  const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
+  assert.equal(personaSchema.parse(base).settings.maxFruitlessExplores, 4);
+  for (const ok of [1, 50]) assert.equal(personaSchema.parse({ ...base, settings: { maxFruitlessExplores: ok } }).settings.maxFruitlessExplores, ok);
+  for (const bad of [0, 51, 2.5]) assert.equal(personaSchema.safeParse({ ...base, settings: { maxFruitlessExplores: bad } }).success, false, String(bad));
+});
+
 test("food reserve accepts whole points from 0 to 64", () => {
   const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
   for (const foodReserve of [0, 64]) assert.equal(personaSchema.safeParse({ ...base, foodReserve }).success, true);

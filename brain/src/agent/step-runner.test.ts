@@ -18,7 +18,8 @@ import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
 import { StepRunner } from "./step-runner.ts";
 import { stepRunnerFor } from "./agent-fixtures.test.ts";
-import { newWork, type StepDecision } from "./work.ts";
+import type { ExploreOutcome } from "../skills.ts";
+import { newWork, type SituationState, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 for (const throws of [false, true]) test(`a house claim uses the persona's sign model${throws ? "; its failure keeps the owner line" : ""}`, async () => {
   const clock = createFakeClock({ mode: "mocked" });
@@ -599,4 +600,80 @@ test("after a store_items ended with no free cell, the next full inventory gives
   await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
   runtime.addItem("granite", 64);
   assert.match(await full(), /keep them at home first with one store_items step/u, "after 30 minutes the carried chest is room again");
+});
+
+/** An explore step recorded with `run` over `work`; the journal events it wrote. */
+async function recordedExplore(work: Work, over: Partial<StepRun>, explored: ExploreOutcome | null = MISSED_SHEEP, status: "done" | "failed" = "done") {
+  const runtime = new FakeRuntime();
+  const { runner, events } = stepRunnerFor(runtime);
+  const chosen = decision({ skill: "explore", toward: "north", chunks: 4, for: "sheep" });
+  const before = await runtime.status();
+  const run: StepRun = { label: "explore north for sheep", result: { status, detail: "walked north, no sheep", ...(explored !== null && { explored }) }, started: monotonicNow() - 120_000, after: before, actions: [], phases: [], stalled: null, died: null, ...over };
+  const record = await runner.recordStep(work, chosen, run, before);
+  return { record, events };
+}
+const MISSED_SHEEP: ExploreOutcome = { target: "sheep", label: "sheep", found: false, complete: true, known: false };
+const ownWork = () => newWork({ text: "find food", requester: null, purpose: "caring" });
+
+test("an own objective's complete explore that found nothing is a miss with the minutes the step took, and the journal's step event carries the outcome", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const work = ownWork();
+  const { events } = await recordedExplore(work, {});
+  const worst = work.misses.worst();
+  assert.equal(worst?.target, "sheep");
+  assert.equal(worst?.times, 1);
+  assert.ok(worst !== null && worst.minutes >= 2 && worst.minutes < 2.1, `the 2 minutes of the step: ${worst?.minutes}`);
+  assert.deepEqual((events.find((event) => event.kind === "step") as { explored?: ExploreOutcome } | undefined)?.explored, MISSED_SHEEP);
+});
+
+test("a step with no explore outcome adds no explored field to the journal and no miss", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const work = ownWork();
+  const { events } = await recordedExplore(work, {}, null);
+  assert.equal(work.misses.worst(), null);
+  assert.equal(Object.hasOwn(events.find((event) => event.kind === "step")!, "explored"), false);
+});
+
+test("a failed explore (a walk cut short) is no miss, and its outcome is in the journal", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const work = ownWork();
+  const cutShort = { ...MISSED_SHEEP, complete: false };
+  const { events } = await recordedExplore(work, {}, cutShort, "failed");
+  assert.equal(work.misses.worst(), null);
+  assert.deepEqual((events.find((event) => event.kind === "step") as { explored?: ExploreOutcome } | undefined)?.explored, cutShort);
+});
+
+test("an order and a situation never count a miss, though the journal still shows the outcome", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const order = newWork({ text: "find me a sheep", requester: "Ayla", purpose: null });
+  const orderRun = await recordedExplore(order, {});
+  assert.equal(order.misses.worst(), null);
+  assert.deepEqual((orderRun.events.find((event) => event.kind === "step") as { explored?: ExploreOutcome } | undefined)?.explored, MISSED_SHEEP);
+  const situation = newWork({ text: "night", requester: null, purpose: null }, null, { info: { kind: "night", cause: "dusk", raisedAt: 0 }, order: null, told: false } satisfies SituationState);
+  await recordedExplore(situation, {});
+  assert.equal(situation.misses.worst(), null);
+});
+
+test("an interrupted or a stalled explore is no miss", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const work = ownWork();
+  await recordedExplore(work, { died: "you died during this step at 1 64 2 (\"fell\")" });
+  await recordedExplore(work, { stalled: "no gain for 60 s" });
+  await recordedExplore(work, { result: { status: "stopped" } }, null);
+  assert.equal(work.misses.worst(), null);
+});
+
+test("another step done between two misses does not clear them", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const work = ownWork();
+  await recordedExplore(work, {});
+  await recordedExplore(work, { label: "collect 1 oak_log", result: { status: "done", detail: "collected 1 oak_log" } }, null);
+  await recordedExplore(work, {});
+  assert.equal(work.misses.worst()?.times, 2);
 });

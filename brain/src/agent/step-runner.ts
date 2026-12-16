@@ -290,8 +290,11 @@ export class StepRunner {
     if (record.outcome === "done") noteDone(work, label);
     work.carried.push(carried);
     const restarted = record.outcome === "failed" && record.detail.includes(BODY_RESTARTED);
+    const explored = result.status === "stopped" ? undefined : result.explored;
+    // A miss is an own objective's only (orders and situations keep today's rules), and never of a step a death or the no-gain watch ended.
+    if (explored !== undefined && record.outcome !== "interrupted" && stalled === null && work.objective.requester === null && work.situation === null) work.misses.note(explored, ms);
     if (record.outcome === "failed" && !restarted) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position, run.after === null ? null : bedtimeActive(run.after));
-    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ms, activity, times, purpose, ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }) });
+    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ms, activity, times, purpose, ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
     this.host.journalState(null);
     if (work.steps.length > STEP_MEMORY) {
       work.steps.splice(0, work.steps.length - STEP_MEMORY);

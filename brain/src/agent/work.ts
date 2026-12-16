@@ -6,6 +6,7 @@ import type { Objective, StepRecord, WorkDecision } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
+import { Misses } from "./searches.ts";
 import type { SituationInfo } from "./situations.ts";
 
 /** A situation event on the stack (a night, a respawn, low health): what raised it and the order that was on top when it came. */
@@ -63,6 +64,8 @@ export interface Work {
    * woodcutting by the goal tier).
    */
   purpose: Activity | null;
+  /** The explores of this objective that found nothing, by target; filled for an own objective only (an order or a situation never counts one). */
+  readonly misses: Misses;
 }
 
 /** A decision to run a step. */
@@ -96,7 +99,7 @@ export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "bu
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose };
+  return { objective, start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses() };
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

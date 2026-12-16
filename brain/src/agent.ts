@@ -428,7 +428,7 @@ export class Agent {
     const record = await this.runner.recordStep(work, decision, run, snapshot);
     if (record === null) return;
     const verdict = loopVerdict(work, record, decision.step.skill, persona.settings);
-    if (verdict !== null) this.finish(work, "failed", verdict, "loop");
+    if (verdict !== null) this.finish(work, "failed", verdict.text, verdict.ended);
   }
   /**
    * The model's decision for the next step of `work`. Null when none came: an unusable reply is counted against the objective (two in a row, or too many

@@ -126,6 +126,11 @@ export const personaSchema = z.strictObject({
      * 2026-10-07: explore failed in every direction in turn for 12 minutes): it gives the objective up.
      */
     maxSkillFailuresInARow: z.number().int().min(2).max(50).default(6),
+    /**
+     * Explores for one target in one own objective that went their whole way and found nothing: at this many the objective
+     * ends as failed and the goal tier picks again (spec 2026-12-16-l6-explore-enough D2; 50 never ends one before the step cap).
+     */
+    maxFruitlessExplores: z.number().int().min(1).max(50).default(4),
     /** After a "stop", how long it rests before going back to its own goal. */
     restAfterStopSeconds: z.number().int().min(0).max(3_600).default(60),
     /** Working on an order, at most one line about what it does now every this many seconds (0: at each change). */

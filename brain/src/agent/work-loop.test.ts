@@ -10,7 +10,7 @@ import { summariseFights } from "../fight-record.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { planFollowStep } from "../skills/follow.ts";
-import { GLASS_RECIPES } from "../skills/skill-fixtures.test.ts";
+import { GLASS_RECIPES, knowing } from "../skills/skill-fixtures.test.ts";
 import type { Step } from "../actions.ts";
 import { findCaringNeeds } from "../caring.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
@@ -70,6 +70,44 @@ test("objective finish records model, refusal, step cap, loop, bad replies and d
     assert.equal(agent["stack"].at(-1)?.objective.text, "next");
     if (kind === "model") assert.ok(next?.lately.some((line) => line.includes("partly done")));
   }
+});
+
+test("an own objective whose explores for one target find nothing ends as searched, and the next objective's first explore walks", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = knowing([]);
+  runtime.notBlocks = new Set(["sheep"]);
+  const events: BrainEvent[] = [];
+  const mind = scriptedMind().mind;
+  const compass = ["north", "east", "south", "west"] as const;
+  let calls = 0;
+  mind.next = async () => ({ kind: "step", thought: "", step: { skill: "explore", toward: compass[calls++ % compass.length]!, chunks: 4, for: "sheep" } });
+  const persona = testPersona({ goal: "live well", settings: { ...testPersona().settings, goalCallsPerMinute: Number.MAX_SAFE_INTEGER, maxFruitlessExplores: 3 } });
+  const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {}, journal: (event) => events.push(event) });
+  const first = newWork({ text: "find a sheep", requester: null, purpose: "caring" });
+  agent["stack"].push(first);
+  const walks = () => runtime.submitted.filter((call) => call.tool === "navigate").length;
+  for (let i = 0; i < 2; i++) await clock.settle(agent["advance"](first), 600_000);
+  assert.ok(agent["stack"].includes(first), "two misses of three: the objective goes on");
+  assert.equal(first.misses.worst()?.times, 2);
+  await clock.settle(agent["advance"](first), 600_000);
+  assert.equal(agent["stack"].includes(first), false, "the third miss ends it");
+  const finish = events.find((event) => event.kind === "objective" && event.event === "finished");
+  assert.ok(finish && finish.kind === "objective");
+  assert.equal(finish.ended, "searched");
+  assert.match(finish.detail ?? "", /^explored 3 times for sheep in this objective, \d+ min, and found none: reach the objective another way, or do something else$/u);
+  const steps = events.filter((event) => event.kind === "step");
+  assert.equal(steps.length, 3);
+  assert.ok(steps.every((event) => event.kind === "step" && event.explored?.target === "sheep"), "each step event carries its outcome");
+  // The next action from this end state: a new objective starts with no miss and its first explore walks.
+  const before = walks();
+  const next = newWork({ text: "find a sheep again", requester: null, purpose: "caring" });
+  agent["stack"].push(next);
+  assert.equal(next.misses.worst(), null);
+  await clock.settle(agent["advance"](next), 600_000);
+  assert.ok(walks() > before, "the explore walked");
+  assert.equal(next.steps.at(-1)?.outcome, "done");
+  assert.equal(next.misses.worst()?.times, 1);
 });
 
 test("a partly finished order narrates the progress and resumes the paused objective", async () => {

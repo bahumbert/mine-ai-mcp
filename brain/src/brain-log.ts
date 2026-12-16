@@ -11,7 +11,7 @@ import type { CombatStanceEntry } from "./agent/stance-keeper.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { StepCaves } from "./cave-evidence.ts";
 import type { Boldness } from "./persona.ts";
-import type { LightOutcome } from "./skills.ts";
+import type { ExploreOutcome, LightOutcome } from "./skills.ts";
 import type { SituationCaution, SituationView } from "./agent/situation-options.ts";
 
 /**
@@ -101,6 +101,8 @@ export type BrainEvent =
     readonly caves?: StepCaves;
     /** What a `light_zone` step found after its call (spec 2026-12-11-l6-light-at-home D4); absent for any other step and for a refusal before the read. */
     readonly light?: LightOutcome;
+    /** What an `explore` step looked for and whether it found it, as data (spec 2026-12-16-l6-explore-enough D1); absent for any other step and for a refusal before the first leg. */
+    readonly explored?: ExploreOutcome;
     /** The kind of work the step was (spec 2026-10-03-specialisations-preferences); null for errands. */
     readonly activity?: Activity | null;
     /** How its time divided between activities: its walking is travelling, a phase another activity (spec 2026-10-04). */
