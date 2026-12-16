@@ -8,8 +8,17 @@ import type { Position } from "./runtime-client.ts";
 /** A tool call of the runtime: the tool, its arguments and the rationale the call log keeps; the reply is the tool's `response.data`. */
 export type ToolCall = (name: string, args: Readonly<Record<string, unknown>>, rationale: string) => Promise<unknown>;
 
+/** A food the automatic eaters may choose, as `view_block_drops` `foods` lists it: its points and the cooked form it smelts into. */
+export interface Food {
+  readonly name: string;
+  readonly points: number;
+  readonly cooksInto: { readonly name: string; readonly points: number } | null;
+}
+
 /** The reads of the world the brain asks the runtime for. */
 export interface WorldReadsRuntime {
+  /** Every food the automatic eaters may choose, best points first (`view_block_drops` `foods`); kept once read, a failed read is asked again. */
+  foods(): Promise<readonly Food[]>;
   /** Where each named mob spawns, was last seen and is loaded, keyed by mob (`view_block_drops` `mobs`); a name that is no entity is left out. */
   mobWhereabouts(mobs: readonly string[]): Promise<Readonly<Record<string, MobWhereabouts>>>;
   /** What the server's registries say each word is, keyed by word (`view_block_drops` `names`). */
@@ -38,6 +47,25 @@ export const blockDropsSchema = z.object({
     }).optional(),
   }),
 });
+
+const foodSchema = z.object({ name: z.string(), points: z.number(), cooksInto: z.object({ name: z.string(), points: z.number() }).nullable() });
+const foodsReplySchema = z.object({ result: z.object({ drops: z.object({ foods: z.array(foodSchema) }) }) });
+
+/**
+ * A reader of the foods (`view_block_drops` `foods`): asked once, its answer kept for the session; a failed or malformed read
+ * is not kept, so the next ask reads again.
+ */
+export function createFoodsReader(call: ToolCall): () => Promise<readonly Food[]> {
+  let kept: Promise<readonly Food[]> | null = null;
+  return () => {
+    if (kept === null) {
+      const read = call("view_block_drops", { foods: true }, "Work out which foods the bot may eat.").then((reply) => foodsReplySchema.parse(reply).result.drops.foods);
+      kept = read;
+      read.catch(() => { if (kept === read) kept = null; });
+    }
+    return kept;
+  };
+}
 
 const mobsReplySchema = z.object({ drops: z.object({ mobs: z.array(mobWhereaboutsSchema) }) });
 const namesReplySchema = z.object({ drops: z.object({ names: z.array(nameFactsSchema) }) });

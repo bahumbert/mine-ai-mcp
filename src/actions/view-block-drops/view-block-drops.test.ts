@@ -383,3 +383,19 @@ test("mobs and names take at most 16 names: 16 is accepted, 17 is refused, for e
     assert.throws(() => parseViewBlockDropsRequest({ [key]: words(17) }), /16/u, `${key}: 17 names`);
   }
 });
+
+test("foods alone is a valid call and lists every auto-edible food, best first; other calls carry no foods", async () => {
+  const alone = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ foods: true }), {});
+  assert.equal(alone.status, "succeeded");
+  assert.ok(alone.drops.foods!.length > 0, "foods alone lists the foods (their content is in foods.test.ts)");
+  const items = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ items: ["beef"] }), {});
+  assert.equal("foods" in items.drops, false, "a call without foods: true carries none");
+  assert.throws(() => parseViewBlockDropsRequest({ foods: false }), /Give items/u, "foods: false alone is no lookup");
+});
+
+test("the text lists the foods with their points and cooked form", async () => {
+  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ foods: true }), {});
+  const line = formatViewBlockDropsResult(result).split("\n").find((entry) => entry.startsWith("- foods"));
+  assert.ok(line?.includes("beef 3 (cooks into cooked_beef 8)"), "a food with its cooked form");
+  assert.ok(line?.includes("bread 5"), "a food that cooks into nothing");
+});

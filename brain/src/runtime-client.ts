@@ -20,7 +20,7 @@ import { blockKindSchema, type BlockKind } from "./runtime-blocks.ts";
 import { positionSchema } from "./status-schema.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 export type { MobSource } from "./gathering/mob-source.ts";
-import { blockDropsSchema, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
+import { blockDropsSchema, createFoodsReader, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
 
 export interface Position {
   readonly x: number;
@@ -592,7 +592,7 @@ export class McpBotRuntime implements BotRuntime {
     const row = sql === null ? undefined : (await this.queryBotData(sql))[0];
     return row === undefined ? null : { x: Number(row[0]), z: Number(row[1]) };
   }
-
+  readonly foods = createFoodsReader((name, args, why) => this.call(name, args, why));
   readonly mobWhereabouts = (mobs: readonly string[]) => readMobWhereabouts((name, args, why) => this.call(name, args, why), mobs);
   readonly nameFacts = (names: readonly string[]) => readNameFacts((name, args, why) => this.call(name, args, why), names);
   readonly nearestBiome = async (biome: string, from: Position) => readNearestBiome((sql) => this.queryBotData(sql), biome, from, await this.dimensionNow());

@@ -1,6 +1,7 @@
 // The runtime status fields the brain accepts, including optional fields from newer runtimes.
 import { z } from "zod";
 import { MOB_KINDS } from "#src/actions/view-status/contract.js";
+import { sightingPlaceSchema } from "#src/world/sighting-words.js";
 
 export const positionSchema = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const gearSlot = z.enum(["hand", "off-hand", "head", "torso", "legs", "feet"]);
@@ -49,6 +50,7 @@ export const viewStatusSchema = z.object({
       }).optional(),
       vehicle: z.object({ name: z.string(), id: z.number() }).nullable().optional(),
       navigation: z.object({ coverExit: z.object({ at: positionSchema, plannedAt: z.string(), reached: z.boolean() }).nullable().optional() }).optional(),
+      sightings: z.array(z.object({ species: z.string(), places: z.array(z.object(sightingPlaceSchema.shape)) })).optional(),
       tools: z.object({
         tools: z.array(z.object({ class: z.string(), item: z.string().nullable() })),
         armour: z.array(z.object({ class: z.string(), item: z.string().nullable() })),

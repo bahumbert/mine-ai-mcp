@@ -386,19 +386,19 @@ export class FakeRuntime implements BotRuntime {
   }
 
   async nameFacts(names: readonly string[]): Promise<Readonly<Record<string, NameFacts>>> {
-    if (this.failReads || names.some((name) => this.names[name] === undefined)) throw new Error("no name facts");
-    return Object.fromEntries(names.map((name) => [name, this.names[name]!]));
+    if (this.failReads || names.some((name) => this.names[name] === undefined)) throw new Error("no name facts"); return Object.fromEntries(names.map((name) => [name, this.names[name]!]));
   }
 
   async nearestBiome(biome: string, from: Position): Promise<{ readonly x: number; readonly z: number; readonly distance: number } | null> {
-    this.onBiomeRead?.(from);
-    if (this.failReads) throw new Error("no biome read");
+    this.onBiomeRead?.(from); if (this.failReads) throw new Error("no biome read");
     const places = (this.biomes[biome] ?? []).map((place) => ({ ...place, distance: Math.round(Math.hypot(place.x - from.x, place.z - from.z)) }));
     return places.sort((a, b) => a.distance - b.distance)[0] ?? null;
   }
 
   /** The biomes seen, by name: the keys of `biomes`, in name order; rejects with `failReads`. */
   async biomesSeen(): Promise<readonly string[]> { if (this.failReads) throw new Error("no biomes seen"); return Object.keys(this.biomes).sort(); }
+
+  /** The foods `foods` answers, best first; `foods` rejects with `failReads`. */ food: Awaited<ReturnType<BotRuntime["foods"]>> = []; foods = async () => { if (this.failReads) throw new Error("no foods"); return this.food; };
 
   async readSeenPlaces(block: string, from: Position, beyond: number, limit: number, _dimension?: string): Promise<KnowledgeRead<SeenBlock>> {
     const values = await this.seenPlaces(block, from, beyond, limit);

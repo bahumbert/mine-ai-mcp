@@ -15,6 +15,7 @@ import { loadedQuarryCount } from "../../world/protected-animals.js";
 import { type ActionContext } from "../action.js";
 import { defineSqlAction, sqlActionSource, type SqlAction } from "../sql-action.js";
 import { exploredBiomeQuery, nearestExploredBiome } from "./explored-biome.js";
+import { foodFacts, type FoodFact } from "./foods.js";
 import {
   parseViewBlockDropsRequest,
   VIEW_BLOCK_DROPS,
@@ -139,6 +140,7 @@ export async function viewBlockDrops(
       .filter((mob) => registered(bot.registry.entitiesByName, mob))
       .map((mob) => ({ ...assessMobSource(bot, botData, fightMargin, whereabouts(mob)), drops: mobDrops(bot, mob) })),
     names: request.names.map((name) => nameFacts(bot, name, registryNames)),
+    ...(request.foods ? { foods: foodFacts(bot) } : {}),
   };
   if (unknown.length > 0) {
     const itemOrBlockNames = [...new Set([...Object.keys(bot.registry.itemsByName), ...Object.keys(bot.registry.blocksByName)])];
@@ -209,7 +211,14 @@ export function formatViewBlockDropsResult(result: ViewBlockDropsResult): string
     lines.push(`- ${source.mob}${source.hostile ? " (hostile)" : ""}:${describeWhere(source)}${describeFight(source)}${describeMobDrops(source.drops)}`);
   }
   for (const fact of drops.names) lines.push(describeName(fact));
+  if (drops.foods) lines.push(describeFoods(drops.foods));
   return lines.join("\n");
+}
+
+/** "- foods (points, cooked form): beef 3 (cooks into cooked_beef 8), bread 5": each food the automatic eaters may choose. */
+function describeFoods(foods: readonly FoodFact[]): string {
+  const named = foods.map((food) => `${food.name} ${food.points}${food.cooksInto === null ? "" : ` (cooks into ${food.cooksInto.name} ${food.cooksInto.points})`}`);
+  return `- foods (points, cooked form): ${named.length === 0 ? "none" : named.join(", ")}`;
 }
 
 /** What the registries say a word is: "sheep: mob, creature"; "plains: biome (overworld, plains)"; a word that is none, with its closest names. */

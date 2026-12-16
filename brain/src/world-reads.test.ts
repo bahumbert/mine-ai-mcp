@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nearestBiomeSql } from "./bot-data-sql.ts";
-import { parseMobWhereabouts, parseNameFacts, readBiomesSeen, readNearestBiome } from "./world-reads.ts";
+import { createFoodsReader, parseMobWhereabouts, parseNameFacts, readBiomesSeen, readNearestBiome, type ToolCall } from "./world-reads.ts";
+import { McpBotRuntime, type ToolClient } from "./runtime-client.ts";
 
 const sheep = { mob: "sheep", hostile: false, spawnsInDimension: true, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, sightings: [] };
 const plains = { name: "plains", block: false, item: false, mob: false, creature: false, biome: true, biomeDimension: "overworld", biomeCategory: "plains", closest: [] };
@@ -55,4 +56,38 @@ test("readBiomesSeen maps the rows to biome names, and rejects an incomplete pag
   await assert.rejects(readBiomesSeen(truncated, "overworld"), /incomplete/u, "a truncated page names no biome as new");
   await assert.rejects(readBiomesSeen(complete, "over'world"), /cannot go in the SQL/u);
   assert.equal(sent.length, 1, "no query for the bad dimension");
+});
+
+const beefFood = { name: "beef", points: 3, cooksInto: { name: "cooked_beef", points: 8 } };
+const breadFood = { name: "bread", points: 5, cooksInto: null };
+const foodsReply = { result: { drops: { items: [], blocks: [], mobs: [], names: [], foods: [beefFood, breadFood] } } };
+
+test("createFoodsReader reads once and keeps a good answer; a failed or malformed read is not kept, and the next ask reads again", async () => {
+  const asked: { name: string; args: unknown }[] = [];
+  let failing = true;
+  const call: ToolCall = async (name, args) => {
+    asked.push({ name, args });
+    if (failing) throw new Error("the runtime is busy");
+    return foodsReply;
+  };
+  const foods = createFoodsReader(call);
+  await assert.rejects(foods(), /busy/u, "a failed read rejects");
+  failing = false;
+  assert.deepEqual(await foods(), [beefFood, breadFood]);
+  assert.deepEqual(await foods(), [beefFood, breadFood]);
+  assert.deepEqual(asked, [1, 2].map(() => ({ name: "view_block_drops", args: { foods: true } })), "the failed read is not kept; the good one is read once");
+  await assert.rejects(createFoodsReader(async () => ({ result: { drops: { items: [] } } }))(), "a reply without foods is a failed read");
+});
+
+test("McpBotRuntime.foods sends one view_block_drops call with foods: true", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const client: ToolClient = {
+    callTool: async (call) => {
+      sent.push(call.arguments as Record<string, unknown>);
+      return { structuredContent: { response: { format: "json", data: foodsReply } } };
+    },
+    close: async () => {},
+  };
+  assert.deepEqual(await McpBotRuntime.over(client).foods(), [beefFood, breadFood]);
+  assert.deepEqual(sent.map((args) => args.foods), [true], "one call, with foods: true");
 });

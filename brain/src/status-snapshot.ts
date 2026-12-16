@@ -115,6 +115,7 @@ export function snapshotOf(data: z.infer<typeof viewStatusSchema>): BotSnapshot 
     players: situation.nearby.players,
     ...(situation.clock === undefined ? {} : { clock: situation.clock }),
     ...(situation.navigation?.coverExit === undefined ? {} : { coverExit: situation.navigation.coverExit }),
+    ...(situation.sightings === undefined ? {} : { sightings: situation.sightings }),
     ...(situation.tools === undefined ? {} : { gear: situation.tools }),
     ...(situation.lastDeath === undefined ? {} : { lastDeath: parseLastDeath(situation.lastDeath, situation.observedAt) }),
     ...(situation.recentDeaths === undefined ? {} : { recentDeaths: parseRecentDeaths(situation.recentDeaths, situation.observedAt) }),

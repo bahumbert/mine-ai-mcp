@@ -338,7 +338,10 @@ one. Reads nothing in the world. Defined in
 
 Use `view_block_drops` to learn where an item comes from before gathering it,
 or what a block drops. The arguments are `items`, `blocks`, `mobs` and `names`,
-up to 16 names each, at least one name in all four. Success reports, per item, the blocks an
+up to 16 names each, at least one name in all four, and `foods` (`true`, alone or with the others).
+`foods` lists every food the automatic eaters may choose (the `food` family, not `avoided_food`), best
+points first: per food its `points` (the registry's food points) and `cooksInto` (the cooked form smelting
+gives, with its points; null when none). The text names each food with its points and cooked form. Success reports, per item, the blocks an
 ordinary break by hand gathers it from, each with `chance` (how often one break
 yields it, at no fortune) and `planted` (the block is a crop the item grows
 into, such as wheat for wheat seeds, listed after the wild sources), and the
