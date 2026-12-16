@@ -113,6 +113,14 @@ export interface SkillContext {
   readonly hostileInterruptions?: HostileInterruptions;
   /** The kept places an explore already told in this objective (`<mob>:<x>:<z>`), kept for its life by the agent: a place is told once. Absent: no explore tells one. */
   readonly toldPlaces?: Set<string>;
+  /**
+   * What the animals in this snapshot give that the bot lacks, by species (`GameFacts.animalUses` read at a leg's end:
+   * the runtime is asked whether the animals may be hunted). Set for an own objective only (`getsAnimalUses`): an
+   * order's or a situation's explore never stops for an animal. Absent: no stop.
+   */
+  readonly animalUses?: (snapshot: BotSnapshot) => Promise<Readonly<Record<string, string>>>;
+  /** The animal species an explore of this objective already offered (stopped for, or in sight where it started), kept for the objective's life by the agent: a species is offered once. Absent: no stop. */
+  readonly animalsOffered?: Set<string>;
 }
 
 export interface UnfinishedHouse {

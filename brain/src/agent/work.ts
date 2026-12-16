@@ -68,6 +68,17 @@ export interface Work {
   readonly misses: Misses;
   /** The kept places an explore of this objective already told (`<mob>:<x>:<z>`): each is told once, a new objective tells it again. */
   readonly toldPlaces: Set<string>;
+  /** The animal species an explore of this objective stopped for, or saw where it started: each is offered once, a new objective offers it again. */
+  readonly animalsOffered: Set<string>;
+}
+
+/**
+ * Whether the steps of this work get what the animals in sight give (`GameFacts.animalUses`: the animals line's uses and an
+ * explore's stop): an own objective only, never an order or a situation (spec 2026-12-16-l6-explore-enough D6). The one place
+ * that says it; a later plan adds the `hungry` situation here.
+ */
+export function getsAnimalUses(work: Pick<Work, "objective" | "situation">): boolean {
+  return work.objective.requester === null && work.situation === null;
 }
 
 /** A decision to run a step. */
@@ -101,7 +112,7 @@ export const ENDS: ReadonlyMap<Step["skill"], Activity> = new Map([["build", "bu
 export const DONE_LABELS_KEPT = 20;
 
 export function newWork(objective: Objective, whisperTo: string | null = null, situation: SituationState | null = null, planned: StepDecision | null = null): Work {
-  return { objective, start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set() };
+  return { objective, start: null, lastSnapshot: null, doneSteps: 0, doneLabels: [], steps: [], carried: [], taken: 0, badReplies: 0, sentBacks: 0, step: null, running: null, situation, planned, lastFact: "", spokenAt: monotonicNow(), failing: { skill: "", count: 0 }, whisperTo, refused: new Map(), sentBackSteps: new Set(), wanted: new Set(), levelSites: new Map(), toolsLost: new Set(), purpose: objective.purpose, misses: new Misses(), toldPlaces: new Set(), animalsOffered: new Set() };
 }
 
 /** Model validation is speculative until the work loop accepts its answer or error (P4-18 T8a review). */

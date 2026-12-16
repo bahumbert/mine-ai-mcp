@@ -12,7 +12,7 @@ import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { houseBox } from "../skills/build-house.ts";
 import { TillFacts } from "../farming/site.ts";
-import { knowing } from "../skills/skill-fixtures.test.ts";
+import { knowing, MobsLoadAt } from "../skills/skill-fixtures.test.ts";
 import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona, vanillaItemFamilies } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
@@ -759,4 +759,36 @@ test("the step runner gives the skill the objective's told places: the first exp
   assert.ok(navigations() > 0, "sent again, the same explore walks");
   const other = await play(ownWork());
   assert.equal(other.result.status === "done" ? other.result.told : null, true, "a new objective keeps no told place");
+});
+
+test("the step runner gives an own objective's explore the animals' uses: it stops once for sheep that give food, a new objective stops again, an order's and a situation's explore never does", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const sheep = { name: "sheep", kind: "animal" as const, hostile: false, count: 3, distance: 20, position: { x: 96, y: 64, z: -20 } };
+  const runtime = knowing([], new MobsLoadAt(96, [sheep]));
+  runtime.notBlocks = new Set(["cow"]);
+  runtime.whereabouts = { sheep: { mob: "sheep", hostile: false, loaded: 3, drops: [{ item: "mutton", chance: 1, food: 2 }] } };
+  const { runner } = stepRunnerFor(runtime);
+  const chosen = decision({ skill: "explore", toward: "east", chunks: 8, for: "cow" });
+  const play = async (work: Work) => {
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+    const run = await clock.settle(runner.runChosenStep(work, chosen, await runtime.status()), 1_000);
+    return { run, told: run.result.status === "done" ? run.result.told : null };
+  };
+
+  const work = ownWork();
+  const first = await play(work);
+  assert.equal(first.told, true);
+  assert.match(first.run.result.status === "done" ? first.run.result.detail : "", /^stopped for 3 sheep 20 blocks north, around 96 -20 \(mutton: you carry no food\): /u);
+  assert.deepEqual([...work.animalsOffered], ["sheep"]);
+  const record = await clock.settle(runner.recordStep(work, chosen, first.run, await runtime.status()), 1_000);
+  assert.equal(record?.told, true, "the stop is an answer: no step done, no search, no miss");
+  assert.equal(work.misses.worst(), null);
+  const again = await play(work);
+  assert.equal(again.told, undefined, "sent again, the same explore walks on");
+  assert.deepEqual(again.run.result.status === "stopped" ? null : again.run.result.explored, { target: "cow", label: "cow", found: false, complete: true, known: false }, "its whole way, with its outcome");
+  assert.equal((await play(ownWork())).told, true, "a new objective offers the sheep again");
+  assert.equal((await play(newWork({ text: "find me a cow", requester: "Ayla", purpose: null }))).told, undefined, "an order");
+  const night = { info: { kind: "night", cause: "dusk", raisedAt: 0 }, order: null, told: false } satisfies SituationState;
+  assert.equal((await play(newWork({ text: "night", requester: null, purpose: null }, null, night))).told, undefined, "a situation");
 });

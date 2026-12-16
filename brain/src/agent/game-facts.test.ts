@@ -7,7 +7,7 @@ import type { BotSnapshot } from "../runtime-client.ts";
 import type { NearbyMob } from "../status-snapshot.ts";
 import { FakeRuntime } from "../testing.ts";
 import { GameFacts } from "./game-facts.ts";
-import { newWork, type SituationState } from "./work.ts";
+import { getsAnimalUses, newWork, type SituationState } from "./work.ts";
 
 /** Wool can be crafted from string; beef and cod have no block or recipe source. */
 function materialRuntime(): FakeRuntime {
@@ -178,6 +178,60 @@ test("animalUses: animals that may not be hunted are not asked about every step 
   assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("cow"))), { cow: "beef: you carry no food" }, "out of view: forgotten");
   runtime.whereabouts = { sheep: sheepAnswer(3), cow: cowAnswer };
   assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), { sheep: SHEEP_LINE }, "back in view with huntable animals: read again");
+});
+
+test("animalUses: a species read before keeps its drops, but is read again when it comes into sight anew: its animals now all inside protected areas have no use", async () => {
+  const { runtime, reads } = animalRuntime();
+  const facts = new GameFacts(runtime, () => {});
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), { sheep: SHEEP_LINE });
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("cow"))), { cow: "beef: you carry no food" }, "the sheep went out of sight");
+  const before = reads.length;
+  runtime.whereabouts = { sheep: sheepAnswer(0), cow: cowAnswer };
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), {}, "back in sight, now all penned: no use though its drops are kept");
+  assert.equal(reads.length, before + 1, "one read when it came into sight");
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"), animal("cow"))), { cow: "beef: you carry no food" }, "the cow came into sight: read; the sheep stays in sight: not read again");
+  assert.deepEqual(reads.slice(before), [["sheep"], ["cow"]]);
+  runtime.whereabouts = { sheep: sheepAnswer(3), cow: cowAnswer };
+  await facts.animalUses(newWork(OWN), mobsIn());
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), { sheep: SHEEP_LINE }, "out of sight and back with huntable animals: a use again, from the kept drops");
+});
+
+test("animalUses at a leg's end: one read for every species asked, even one read before; penned animals and a failed read give no use", async () => {
+  const { runtime, reads } = animalRuntime();
+  const facts = new GameFacts(runtime, () => {});
+  const both = mobsIn(animal("sheep"), animal("cow"));
+  await facts.animalUses(newWork(OWN), both);
+  const before = reads.length;
+  assert.deepEqual(await facts.animalUses(newWork(OWN), both, undefined, "stop"), { sheep: SHEEP_LINE, cow: "beef: you carry no food" });
+  assert.equal(reads.length, before + 1, "one runtime read at a leg end");
+  assert.deepEqual([...reads.at(-1)!].sort(), ["cow", "sheep"]);
+  runtime.whereabouts = { sheep: sheepAnswer(0), cow: cowAnswer };
+  assert.deepEqual(await facts.animalUses(newWork(OWN), both, undefined, "stop"), { cow: "beef: you carry no food" }, "the sheep were penned since the prompt's read");
+  assert.equal(reads.length, before + 2);
+  runtime.failReads = true;
+  assert.deepEqual(await facts.animalUses(newWork(OWN), both, undefined, "stop"), {}, "a read that fails leaves no stop");
+});
+
+test("animalUses at a leg's end: an order, no animal and no need make no read; the prompt's species are not forgotten", async () => {
+  const { runtime, reads } = animalRuntime();
+  const facts = new GameFacts(runtime, () => {});
+  assert.deepEqual(await facts.animalUses(newWork({ ...OWN, requester: "Player1" }), mobsIn(animal("sheep")), undefined, "stop"), {});
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(), undefined, "stop"), {});
+  assert.deepEqual(await facts.animalUses(newWork(OWN), { ...mobsIn(animal("sheep")), inventory: [BED], foods: [BREAD] }, undefined, "stop"), {});
+  assert.deepEqual(reads, []);
+  await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"), animal("cow")));
+  assert.equal(reads.length, 1);
+  await facts.animalUses(newWork(OWN), mobsIn(animal("cow")), undefined, "stop");
+  assert.equal(reads.length, 2, "the leg-end read of the cow alone");
+  await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"), animal("cow")));
+  assert.equal(reads.length, 2, "a leg-end read does not make the prompt read the sheep it still sees again");
+});
+
+test("an own objective, and only an own objective, gets animal uses: the one predicate", () => {
+  const situation = { info: { kind: "night", cause: "dusk", raisedAt: 0 }, order: null, told: false } satisfies SituationState;
+  assert.equal(getsAnimalUses(newWork(OWN)), true);
+  assert.equal(getsAnimalUses(newWork({ ...OWN, requester: "Player1" })), false);
+  assert.equal(getsAnimalUses(newWork(OWN, null, situation)), false);
 });
 
 test("animalUses: the bed's ingredients are read once for a bed item, not at every step", async () => {

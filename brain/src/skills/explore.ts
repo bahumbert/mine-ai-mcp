@@ -13,7 +13,7 @@ import { NEWEST_REGISTRY_VERSION as ENTITY_REGISTRY_VERSION } from "../newest-re
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { biomePlaceText, biomesSeenNow, blockHint, creatureTail, creatureWhere, exploreReport, exploreTarget, type ExploreStep, readWhereabouts, reachedOutcome, type Walked, whereaboutsNote } from "./explore-report.ts";
-import { toldPlaceAnswer } from "./explore-known.ts";
+import { animalStop, offerSeenAnimals, toldPlaceAnswer } from "./explore-known.ts";
 import { EXPLORE_REACH, OPEN_SEA_NEAR, type BiomePlace, type FreeBlocks, inReach, nearestBiomeAt, nearestFree, onWater, openSeaWays, unseenWayList, unseenWays } from "./explore-ways.ts";
 
 export { biomePlaceText, fetchablePlace } from "./explore-report.ts";
@@ -64,6 +64,7 @@ export async function explore(context: SkillContext, step: ExploreStep, why: str
   const creatures = new Set(looking.creatures);
   const setOut = await context.runtime.status();
   const start = setOut.position;
+  offerSeenAnimals(context, setOut.mobs);
   // A creature already loaded needs no walk: it is hunted where it stands.
   const loaded = setOut.mobs.find((mob) => creatures.has(mob.name));
   if (loaded !== undefined) {
@@ -344,6 +345,9 @@ async function walkLegs(context: SkillContext, step: ExploreStep, why: string, w
         break;
       }
     }
+    // Animals met on the way that give what she lacks end the walk once per species (spec D6): the report is that answer, not a miss. A leg that failed or found its block or biome reports that first; the animals are in the next prompt's line.
+    const stopped = await animalStop(context, after, here, toolsLost);
+    if (stopped !== null) return stopped;
   }
   return { here, stop, found, sighted, toolsLost, biomeIn };
 }

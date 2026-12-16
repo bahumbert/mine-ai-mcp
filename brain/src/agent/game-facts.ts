@@ -10,16 +10,19 @@ import { obtainedBy } from "../gathering/how-to-get.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import type { Shortfall } from "../opportunities.ts";
 import type { BlockKind, BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
-import { carriedOf, type Work } from "./work.ts";
+import { carriedOf, getsAnimalUses, type Work } from "./work.ts";
 
 export class GameFacts {
   /** The game's data per block name, as the runtime reports it (null: no such block), read once. */
   private readonly blockKindCache = new Map<string, BlockKind | null>();
   readonly foods = new Set<string>();
-  /** What each animal species drops, as read for the session (a failed or all-protected read is not kept). */
+  /** What each animal species drops, as read for the session (game data: kept whatever a later read of the species says; a failed read is not kept). */
   private readonly animalDrops = new Map<string, MobDrops>();
-  /** Species whose animals the bot may not hunt (all inside protected areas) when last read: not read again until none is in sight. */
-  private readonly notHuntable = new Set<string>();
+  /**
+   * Whether the bot may hunt each species in sight, as its last read said (`loaded` over 0: not all of its animals are inside
+   * protected areas). A species leaves it when none is in sight at a prompt, so it is read again when it comes into sight anew.
+   */
+  private readonly huntable = new Map<string, boolean>();
   /** The bed recipe's mob-made ingredients, by bed item (what the brain needs of it, the item and its count, does not change). */
   private readonly beds = new Map<string, BedSources>();
 
@@ -63,32 +66,41 @@ export class GameFacts {
 
   /**
    * What each animal in sight gives that the bot lacks (spec 2026-12-16-l6-explore-enough D6), by animal, for the work prompt's
-   * animals line: `{}` for an order or a situation, with no need, no animal, or a read that fails (the line is then today's,
-   * and the read is made again next time). The drops of a species are read once for the session; a species none of whose
-   * animals the bot may hunt (`loaded` 0: all inside protected areas) has no use and is read again next time.
+   * animals line: `{}` for an order or a situation (`getsAnimalUses`), with no need, no animal, or a read that fails (the line
+   * is then today's, and the read is made again next time). The drops of a species are read once for the session; whether
+   * its animals may be hunted (`loaded` 0: all inside protected areas: no use) is read when the species comes into sight
+   * anew, and at a leg's end (`at` "stop": before an explore is stopped for it) for every species of the snapshot, in one
+   * read. A leg-end call forgets no species and answers only for those it just read.
    */
-  async animalUses(work: Pick<Work, "objective" | "situation">, snapshot: BotSnapshot, foodReserve?: number): Promise<Readonly<Record<string, string>>> {
-    if (work.objective.requester !== null || work.situation !== null) return {};
+  async animalUses(work: Pick<Work, "objective" | "situation">, snapshot: BotSnapshot, foodReserve?: number, at: "prompt" | "stop" = "prompt"): Promise<Readonly<Record<string, string>>> {
+    if (!getsAnimalUses(work)) return {};
     const species = [...new Set(animalMobs(snapshot.mobs).map((mob) => mob.name))];
-    for (const name of this.notHuntable) if (!species.includes(name)) this.notHuntable.delete(name);
+    if (at === "prompt") for (const name of this.huntable.keys()) if (!species.includes(name)) this.huntable.delete(name);
     if (species.length === 0) return {};
     const bed = bedNeedFires(snapshot) ? await this.bedOf(snapshot) : null;
     const needs = openNeeds(snapshot, bed, foodReserve);
     if (needs.food === null && needs.items.length === 0) return {};
-    const unread = species.filter((name) => !this.animalDrops.has(name) && !this.notHuntable.has(name));
-    if (unread.length > 0) {
-      const answers = await this.runtime.mobWhereabouts(unread).catch((): Readonly<Record<string, MobWhereabouts>> => ({}));
-      for (const [name, answer] of Object.entries(answers)) {
-        if (answer.drops === undefined) continue;
-        if ((answer.loaded ?? 0) > 0) this.animalDrops.set(name, answer.drops);
-        else this.notHuntable.add(name);
-      }
-    }
+    const asked = at === "stop" ? species : species.filter((name) => !this.huntable.has(name));
+    const answered = await this.readHuntable(asked);
     return Object.fromEntries(species.flatMap((name) => {
       const drops = this.animalDrops.get(name);
-      const uses = drops === undefined ? "" : usesOf(drops, needs);
+      const uses = drops === undefined || this.huntable.get(name) !== true || (at === "stop" && !answered.has(name)) ? "" : usesOf(drops, needs);
       return uses === "" ? [] : [[name, uses] as const];
     }));
+  }
+
+  /** One runtime read of these species: keeps their drops and whether they may be hunted; the names it got an answer for (a failed read gets none, and keeps nothing). */
+  private async readHuntable(species: readonly string[]): Promise<ReadonlySet<string>> {
+    const answered = new Set<string>();
+    if (species.length === 0) return answered;
+    const answers = await this.runtime.mobWhereabouts(species).catch((): Readonly<Record<string, MobWhereabouts>> => ({}));
+    for (const [name, answer] of Object.entries(answers)) {
+      if (answer.drops === undefined) continue;
+      this.animalDrops.set(name, answer.drops);
+      this.huntable.set(name, (answer.loaded ?? 0) > 0);
+      answered.add(name);
+    }
+    return answered;
   }
 
   /** The bed's recipe and its mob-made ingredients, read once per bed item (a failed read is not kept: null, read again next time). */

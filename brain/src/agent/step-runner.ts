@@ -25,7 +25,7 @@ import type { GameFacts } from "./game-facts.ts";
 import { bedtimeActive } from "./situations.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { noteDone, observe } from "./made-so-far.ts";
-import { carriedOf, ENDS, type StepDecision, type StepRun, type Work } from "./work.ts";
+import { carriedOf, ENDS, getsAnimalUses, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 /** The error the runtime client throws when the body restarted under a call (see McpBotRuntime). */
 const BODY_RESTARTED = "[BODY_RESTARTED]";
@@ -221,6 +221,7 @@ export class StepRunner {
       toolsLost: work.toolsLost,
       toldPlaces: work.toldPlaces,
       hostileInterruptions: this.hostileInterruptions,
+      ...(getsAnimalUses(work) && { animalsOffered: work.animalsOffered, animalUses: (current: BotSnapshot) => this.host.facts.animalUses(work, current, persona.foodReserve, "stop") }),
       ...(requester === null && { needed: (current: BotSnapshot) => this.neededFor(current, work) }),
       phase: (activity) => {
         gain.alive();
