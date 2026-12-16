@@ -1,0 +1,46 @@
+// What the bot lacks that an animal drops (food, a bed's wool) and the words that tell it (plan 2026-12-16-l6-explore-enough Task 8, spec D6).
+import { bedNeedFires, findCaringNeeds, type BedSources } from "./caring-finders.ts";
+import { carried } from "./gathering/stacks.ts";
+import type { MobWhereabouts } from "./gathering/mob-source.ts";
+import type { BotSnapshot } from "./runtime-client.ts";
+
+/** What a mob drops, as `view_block_drops` says it (`food`: the game's food points of the item, null when it is no food). */
+export type MobDrops = NonNullable<MobWhereabouts["drops"]>;
+
+/**
+ * What the bot lacks and an animal can give: the food words (null: food is no need) and each carried-short item with its
+ * count and what it is for. A later need (ranching) adds one entry here and in `openNeeds`.
+ */
+export interface OpenNeeds {
+  readonly food: string | null;
+  readonly items: readonly { readonly item: string; readonly missing: number; readonly forWhat: string }[];
+}
+
+/**
+ * The needs an animal could answer. Food: carried points under `foodReserve` (the caring need's own test, its default
+ * reserve when none is given). The bed: its wool and other mob-made ingredients not carried in full, while no bed is
+ * carried and no bed is the respawn point (`bedNeedFires`); `bed` null: no bed need.
+ */
+export function openNeeds(snapshot: BotSnapshot, bed: BedSources | null, foodReserve: number | undefined): OpenNeeds {
+  const caring = findCaringNeeds({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, foodReserve });
+  const points = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
+  const food = caring.some((need) => need.kind === "food") ? (snapshot.foods.length === 0 ? "you carry no food" : `you carry little food (${points} points)`) : null;
+  const items = bed === null || !bedNeedFires(snapshot) ? [] : bed.mobs.flatMap(({ item, count }) => {
+    const missing = count - carried(snapshot.inventory, item);
+    return missing > 0 ? [{ item, missing, forWhat: "a bed" }] : [];
+  });
+  return { food, items };
+}
+
+/**
+ * What one animal gives of what the bot lacks, in the animals line's words: its best food drop (most food points, then the
+ * likelier drop) with the food words, then each needed item it drops (`white_wool: 3 more for a bed`), joined by `; `.
+ * Empty when it gives none.
+ */
+export function usesOf(drops: MobDrops, needs: OpenNeeds): string {
+  const foods = drops.filter((drop) => drop.food !== null && drop.food > 0).sort((a, b) => (b.food ?? 0) - (a.food ?? 0) || b.chance - a.chance);
+  const best = needs.food === null ? undefined : foods[0];
+  const food = best === undefined ? [] : [`${best.item}: ${needs.food}`];
+  const items = needs.items.filter(({ item }) => drops.some((drop) => drop.item === item)).map(({ item, missing, forWhat }) => `${item}: ${missing} more for ${forWhat}`);
+  return [...food, ...items].join("; ");
+}

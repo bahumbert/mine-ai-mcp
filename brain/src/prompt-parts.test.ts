@@ -9,7 +9,7 @@ import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { caringHints, caringNeeds, type CaringFacts } from "./caring.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
-import { goalParts, narrateParts, narrateText, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
+import { goalParts, hasAnimalUses, narrateParts, narrateText, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
 import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
@@ -160,7 +160,7 @@ test("the worst case of every tier fits its budget with the room still reserved"
   for (const persona of [work.persona, goal.persona, chat.persona, narrate.persona]) assert.ok(personaPrompt(persona).length >= 1800);
   const cases: [MindTier, string, readonly PromptPart[]][] = [
     ["chat", chatSystemPrompt(chat.persona, true), chatParts(chat, true)],
-    ["work", workSystemPrompt(work.persona, work.ownsTemporaryHouse === true, work.hasHome === true), workParts(work)],
+    ["work", workSystemPrompt(work.persona, work.ownsTemporaryHouse === true, work.hasHome === true, true, hasAnimalUses(work)), workParts(work)],
     ["goal", goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal)],
     ["narrate", narrateSystemPrompt(narrate.persona), narrateParts(narrate, "news", "tell")],
   ];
@@ -265,6 +265,34 @@ test("the animals line shrinks at its bounds: level 1 shows 3, level 2 shows 1",
   assert.ok(animalsLine(animals(5), 1).endsWith(", and 2 more."));
   assert.equal(animalsLine(animals(1), 2), "- Animals nearby: 1 animal_1 1 blocks away.");
   assert.ok(animalsLine(animals(5), 2).endsWith(", and 4 more."));
+});
+
+const SHEEP_USE = "mutton: you carry no food; white_wool: 3 more for a bed";
+const withUses = (mobs: readonly NearbyMob[], animalUses: Readonly<Record<string, string>>): readonly PromptPart[] => workParts({ ...workWithMobs(mobs), animalUses });
+
+test("the animals line says what each animal gives that the bot lacks, animals with a use first", () => {
+  const mobs = [mob("cow", "animal", 3, 14.4), mob("sheep", "animal", 3, 14.2)];
+  assert.equal(part(withUses(mobs, { sheep: SHEEP_USE }), "animals").render(0), `- Animals nearby: 3 sheep 14 blocks away (${SHEEP_USE}), 3 cow 14 blocks away.`);
+  assert.equal(part(withUses(mobs, {}), "animals").render(0), "- Animals nearby: 3 cow 14 blocks away, 3 sheep 14 blocks away.", "no use: today's line");
+  assert.equal(animalsLine(mobs, 0), part(workParts({ ...workWithMobs(mobs), animalUses: {} }), "animals").render(0), "an empty record is no record");
+});
+
+test("the animals line keeps the use of the animals it still shows when it shrinks, the useful ones first", () => {
+  const mobs = [...animals(4), mob("sheep", "animal", 2, 30)];
+  const shown = part(withUses(mobs, { sheep: SHEEP_USE }), "animals");
+  assert.equal(shown.render(1), `- Animals nearby: 2 sheep 30 blocks away (${SHEEP_USE}), 1 animal_1 1 blocks away, 1 animal_2 2 blocks away, and 2 more.`);
+  assert.equal(shown.render(2), `- Animals nearby: 2 sheep 30 blocks away (${SHEEP_USE}), and 4 more.`);
+});
+
+test("the animals rule is the last rule of the work prompt, given only when the call has uses, and its words are the bench's", () => {
+  const rule = "- An animal nearby that gives what you lack may be hunted first, even when the objective is another one: animals move away, trees and stone stay. Then go on with the objective.\n";
+  const persona = workP50().persona;
+  const plain = workSystemPrompt(persona, false);
+  assert.ok(!plain.includes("may be hunted first"), "no uses: today's rules");
+  assert.equal(workSystemPrompt(persona, false, false, true, false), plain);
+  const ruled = workSystemPrompt(persona, false, false, true, true);
+  assert.ok(ruled.includes(`${rule}Reply with only one JSON object:`), "the rule stands right before the reply line");
+  assert.equal(ruled.replace(rule, ""), plain, "and changes nothing else");
 });
 
 test("the goal user message names no animals", () => {

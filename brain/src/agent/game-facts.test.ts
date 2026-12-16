@@ -1,9 +1,13 @@
 // Material activities track live sources while static block tags stay cached.
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { MobSource } from "../runtime-client.ts";
+import type { MobSource, MobWhereabouts } from "../gathering/mob-source.ts";
+import { snapshotWith } from "../prompt-fixtures.ts";
+import type { BotSnapshot } from "../runtime-client.ts";
+import type { NearbyMob } from "../status-snapshot.ts";
 import { FakeRuntime } from "../testing.ts";
 import { GameFacts } from "./game-facts.ts";
+import { newWork, type SituationState } from "./work.ts";
 
 /** Wool can be crafted from string; beef and cod have no block or recipe source. */
 function materialRuntime(): FakeRuntime {
@@ -91,4 +95,116 @@ test("material mappings and static block tags survive activity refreshes", async
   assert.deepEqual(await facts.tagsOf(["oak_log", "beef"]), { oak_log: ["logs", "mineable/axe"], beef: [] });
   assert.deepEqual(asked, cold);
   assert.deepEqual([...facts.foods], ["apple"]);
+});
+
+// ---- what an animal in sight gives that the bot lacks (plan 2026-12-16-l6-explore-enough Task 8) ----------------------
+
+const OWN = { text: "gather oak logs", requester: null, purpose: null } as const;
+const SHEEP_LINE = "mutton: you carry no food; white_wool: 3 more for a bed";
+const sheepAnswer = (loaded = 3): MobWhereabouts => ({ mob: "sheep", hostile: false, loaded, drops: [{ item: "white_wool", chance: 1, food: null }, { item: "mutton", chance: 1, food: 2 }] });
+const cowAnswer: MobWhereabouts = { mob: "cow", hostile: false, loaded: 2, drops: [{ item: "beef", chance: 1, food: 3 }, { item: "leather", chance: 1, food: null }] };
+const mobsIn = (...mobs: NearbyMob[]): BotSnapshot => ({ ...snapshotWith([]), bedItem: "white_bed", mobs });
+const animal = (name: string, count = 3, distance = 14): NearbyMob => ({ name, kind: "animal", hostile: false, count, distance });
+const BREAD = { name: "bread", count: 5, points: 5, saturation: 1 };
+const BED = { name: "white_bed", count: 1, families: ["bed"] };
+
+/** A runtime that knows the bed recipe and where sheep and cows are; `reads` collects the mob lists `mobWhereabouts` was asked. */
+function animalRuntime(): { runtime: FakeRuntime; reads: (readonly string[])[] } {
+  const runtime = new FakeRuntime();
+  runtime.whereabouts = { sheep: sheepAnswer(), cow: cowAnswer };
+  runtime.craftingNeeds = async () => ({ status: "ready", missing: [], recipes: [{ result: "white_bed", ingredients: [{ item: "white_wool", count: 3 }, { item: "oak_planks", count: 3 }] }] });
+  runtime.mobDrops = { white_wool: [{ mob: "sheep", chance: 1, hostile: false, loaded: 3, sightings: [] }] };
+  const reads: (readonly string[])[] = [];
+  const read = runtime.mobWhereabouts.bind(runtime);
+  runtime.mobWhereabouts = async (mobs) => { reads.push([...mobs]); return read(mobs); };
+  return { runtime, reads };
+}
+
+test("animalUses: a sheep with no food and no bed gives mutton and wool, in the line's words", async () => {
+  const { runtime } = animalRuntime();
+  const facts = new GameFacts(runtime, () => {});
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), { sheep: SHEEP_LINE });
+});
+
+test("animalUses: a bed carried leaves mutton, food over the reserve leaves wool, 2 of 3 wool says 1 more", async () => {
+  const { runtime } = animalRuntime();
+  const facts = new GameFacts(runtime, () => {});
+  assert.deepEqual(await facts.animalUses(newWork(OWN), { ...mobsIn(animal("sheep")), inventory: [BED] }), { sheep: "mutton: you carry no food" });
+  assert.deepEqual(await facts.animalUses(newWork(OWN), { ...mobsIn(animal("sheep")), foods: [BREAD] }), { sheep: "white_wool: 3 more for a bed" });
+  assert.deepEqual(await facts.animalUses(newWork(OWN), { ...mobsIn(animal("sheep")), inventory: [{ name: "white_wool", count: 2 }] }), { sheep: "mutton: you carry no food; white_wool: 1 more for a bed" });
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep")), 0), { sheep: "white_wool: 3 more for a bed" }, "the persona's reserve 0: food is no need");
+});
+
+test("animalUses: nothing lacking reads nothing; a cow with a bed need only has no use", async () => {
+  const { runtime, reads } = animalRuntime();
+  const facts = new GameFacts(runtime, () => {});
+  const lacksNothing = { ...mobsIn(animal("sheep")), inventory: [BED], foods: [BREAD] };
+  assert.deepEqual(await facts.animalUses(newWork(OWN), lacksNothing), {});
+  assert.deepEqual(reads, [], "no need, no read of the world");
+  assert.deepEqual(await facts.animalUses(newWork(OWN), { ...mobsIn(animal("cow")), foods: [BREAD] }), {}, "a fed bot with a bed need: beef fills nothing");
+});
+
+test("animalUses: a hostile mob and a non-animal are never read; animals with a use are listed first", async () => {
+  const { runtime, reads } = animalRuntime();
+  const facts = new GameFacts(runtime, () => {});
+  const mobs: NearbyMob[] = [animal("cow"), { name: "zombie", kind: "hostile", hostile: true, count: 2, distance: 5 }, { name: "villager", kind: "passive", hostile: false, count: 1, distance: 4 }, { name: "hoglin", kind: "animal", hostile: true, count: 1, distance: 8 }, animal("sheep")];
+  const uses = await facts.animalUses(newWork(OWN), mobsIn(...mobs));
+  assert.deepEqual(reads.flat().sort(), ["cow", "sheep"]);
+  assert.deepEqual(uses, { cow: "beef: you carry no food", sheep: SHEEP_LINE }, "the cow's beef fills the food need too");
+});
+
+test("animalUses: an order and a situation have no uses and cause no read", async () => {
+  const { runtime, reads } = animalRuntime();
+  const facts = new GameFacts(runtime, () => {});
+  assert.deepEqual(await facts.animalUses(newWork({ ...OWN, requester: "Player1" }), mobsIn(animal("sheep"))), {});
+  const situation = { info: { kind: "night", cause: "dusk", raisedAt: 0 }, order: null, told: false } satisfies SituationState;
+  assert.deepEqual(await facts.animalUses(newWork(OWN, null, situation), mobsIn(animal("sheep"))), {});
+  assert.deepEqual(reads, []);
+});
+
+test("animalUses: animals the bot may not hunt (loaded 0 in the answer, all inside protected areas) have no use", async () => {
+  const { runtime } = animalRuntime();
+  runtime.whereabouts = { sheep: sheepAnswer(0) };
+  const facts = new GameFacts(runtime, () => {});
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), {});
+});
+
+test("animalUses: animals that may not be hunted are not asked about every step while they stay in view, and are asked again once out of view", async () => {
+  const { runtime, reads } = animalRuntime();
+  runtime.whereabouts = { sheep: sheepAnswer(0), cow: cowAnswer };
+  const facts = new GameFacts(runtime, () => {});
+  for (let step = 0; step < 3; step++) assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), {});
+  assert.equal(reads.length, 1, "three steps in view, one read");
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("cow"))), { cow: "beef: you carry no food" }, "out of view: forgotten");
+  runtime.whereabouts = { sheep: sheepAnswer(3), cow: cowAnswer };
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), { sheep: SHEEP_LINE }, "back in view with huntable animals: read again");
+});
+
+test("animalUses: the bed's ingredients are read once for a bed item, not at every step", async () => {
+  const { runtime } = animalRuntime();
+  let sourceReads = 0;
+  const mobSources = runtime.mobSources.bind(runtime);
+  runtime.mobSources = (items) => { sourceReads++; return mobSources(items); };
+  const facts = new GameFacts(runtime, () => {});
+  for (let step = 0; step < 3; step++) assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), { sheep: SHEEP_LINE });
+  assert.equal(sourceReads, 1);
+});
+
+test("animalUses: a failed read gives today's line and is read again next time; a read answer is kept per species", async () => {
+  const { runtime, reads } = animalRuntime();
+  const facts = new GameFacts(runtime, () => {});
+  runtime.failReads = true;
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), {});
+  runtime.failReads = false;
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), { sheep: SHEEP_LINE }, "the failure was not kept");
+  const before = reads.length;
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep", 1, 30))), { sheep: SHEEP_LINE });
+  assert.equal(reads.length, before, "the drops of a species are read once for the session");
+});
+
+test("animalUses: a bed recipe that cannot be read leaves the food use", async () => {
+  const { runtime } = animalRuntime();
+  runtime.craftingNeeds = async () => { throw new Error("no recipe"); };
+  const facts = new GameFacts(runtime, () => {});
+  assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), { sheep: "mutton: you carry no food" });
 });

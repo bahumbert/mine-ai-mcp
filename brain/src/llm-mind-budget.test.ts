@@ -5,7 +5,7 @@ import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
-import { goalParts, narrateParts, narrateText, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
+import { goalParts, hasAnimalUses, narrateParts, narrateText, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
 import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, narrateWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
@@ -32,9 +32,24 @@ test("a model with no token count fits with 3.4 characters per token", async () 
   const input = workWorst();
   assert.deepEqual(await mind.next(input, signal), { kind: "done", summary: "ok" });
   const sent = action.requests[0]?.[1]?.content ?? "";
-  const expected = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, PROMPT_BUDGET.work, 3.4);
+  const expected = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input)), workParts(input), SHRINK_ORDER.work, PROMPT_BUDGET.work, 3.4);
   assert.equal(sent, expected.text);
   assert.ok(expected.shrunk.length > 0, "the worst case does shrink: the fit is not a no-op");
+});
+
+test("the work call carries the animals rule only when its animals line says what an animal gives", async () => {
+  const { action, mind } = mindOver(false);
+  action.reply(done).reply(done);
+  const { persona, objective, snapshot } = workP50();
+  const mobs = [{ name: "sheep", kind: "animal" as const, hostile: false, count: 3, distance: 14 }];
+  const input = { ...workP50(), persona, objective, snapshot: { ...snapshot, mobs } };
+  await mind.next({ ...input, animalUses: { sheep: "mutton: you carry no food" } }, signal);
+  await mind.next({ ...input, animalUses: {} }, signal);
+  const [ruled, plain] = action.requests.map((request) => ({ system: request[0]?.content ?? "", user: request[1]?.content ?? "" }));
+  assert.ok(ruled?.system.includes("may be hunted first, even when the objective is another one"), "uses: the rule");
+  assert.ok(ruled?.user.includes("3 sheep 14 blocks away (mutton: you carry no food)"), "uses: the line");
+  assert.ok(!plain?.system.includes("may be hunted first"), "no uses: today's rules");
+  assert.ok(plain?.user.includes("3 sheep 14 blocks away.") && !plain.user.includes("mutton"), "no uses: today's line");
 });
 
 test("characters per token are learnt from the model's own first replies, clamped to 2.5..4", async () => {
@@ -137,7 +152,7 @@ test("the worst work prompt with a stance, its refusal and eight fights fits the
   for (const unknownLast of [false, true]) {
     const view = stanceWorst(unknownLast);
     const input = { ...workWorst(), combatStance: view, situation: askedAgainWorst(view) };
-    const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+    const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
     assert.match(fitted.text, /combat stance /u);
     assert.ok(fitted.estimated <= room("work"), `unknown last ${unknownLast}: ${fitted.estimated} tokens against ${room("work")}`);
   }
@@ -188,7 +203,7 @@ function sixMaximalStances() {
 
 test("six maximal persona stances keep the work prompt within the work room at floor", () => {
   const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }) };
-  const system = workSystemPrompt(input.persona, true, input.hasHome === true);
+  const system = workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input));
   for (const name of Object.keys(input.persona.combatStances ?? {})) {
     assert.ok(system.includes(`${name} = pursue 16+, cover below 12, heal to 20, bow with arrows, else up close`), `${name} prints its four facts`);
   }
@@ -200,11 +215,11 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const ordinary = { ...worst, persona, situation: undefined };
-  const ordinaryFit = fitPrompt(workSystemPrompt(persona, ordinary.ownsTemporaryHouse === true, ordinary.hasHome === true), workParts(ordinary), SHRINK_ORDER.work, room("work"), 3.4);
+  const ordinaryFit = fitPrompt(workSystemPrompt(persona, ordinary.ownsTemporaryHouse === true, ordinary.hasHome === true, true, hasAnimalUses(ordinary)), workParts(ordinary), SHRINK_ORDER.work, room("work"), 3.4);
   assert.doesNotMatch(ordinaryFit.text, /- Facts: /u);
   assert.ok(ordinaryFit.estimated <= room("work"), `${ordinaryFit.estimated} tokens against ${room("work")}`);
   const input = { ...worst, persona, situation: situationWorst() };
-  const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
   assert.match(fitted.text, /- Facts: /u);
   assert.match(fitted.text, /your things lie 6 blocks below the surface \(surface at y 59\), in a cave; when you died there, hostile mobs within 16 blocks/u);
   assert.match(fitted.text, /hostile mobs within 16 blocks of your things now/u);
@@ -219,7 +234,7 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 test("the combined work case (six maximal stances, the worst stance view and its situation) fits the work room at floor", () => {
   const view = stanceWorst(true);
   const input = { ...workWorst(), persona: testPersona({ goal: "build yourself a base", description: filler(1900, "persona"), combatStances: sixMaximalStances() }), combatStance: view, situation: askedAgainWorst(view) };
-  const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  const fitted = fitPrompt(workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
   assert.match(fitted.text, /combat stance /u);
   assert.match(fitted.text, /Your last answer \{"skill":"dig_shelter","minutes":15\} was not offered/u);
   assert.match(fitted.text, /You have stayed within 16 blocks/u);

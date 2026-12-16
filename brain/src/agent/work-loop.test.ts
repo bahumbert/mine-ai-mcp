@@ -138,6 +138,29 @@ test("the last hour's searches reach the next work call, an order's included, an
   assert.deepEqual(goal?.searches?.map(({ target, label, times }) => [target, label, times]), [["sheep", "sheep", 2]]);
 });
 
+test("an own objective's work call carries what the animals in sight give, by the persona's food reserve; an order's carries none", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  /** The `animalUses` of the first work call of one objective with a sheep in sight and no food carried. */
+  const usesSeen = async (persona: ReturnType<typeof testPersona>, requester: string | null): Promise<WorkInput["animalUses"]> => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, foods: [], mobs: [{ name: "sheep", kind: "animal", hostile: false, count: 3, distance: 14 }] };
+    runtime.whereabouts = { sheep: { mob: "sheep", hostile: false, loaded: 3, drops: [{ item: "mutton", chance: 1, food: 2 }] } };
+    const mind = scriptedMind().mind;
+    const seen: WorkInput["animalUses"][] = [];
+    mind.next = async (input) => { seen.push(input.animalUses); return { kind: "done", summary: "ok" }; };
+    const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {} });
+    const work = newWork({ text: "gather dirt", requester, purpose: null });
+    agent["stack"].push(work);
+    await clock.settle(agent["advance"](work), 60_000);
+    assert.equal(seen.length, 1);
+    return seen[0];
+  };
+  assert.deepEqual(await usesSeen(testPersona(), null), { sheep: "mutton: you carry no food" }, "own objective: the sheep gives the food it lacks");
+  assert.deepEqual(await usesSeen(testPersona({ foodReserve: 0 }), null), {}, "the persona's reserve 0: no food need, no use");
+  assert.deepEqual(await usesSeen(testPersona(), "Ayla"), {}, "an order: none");
+});
+
 test("a partly finished order narrates the progress and resumes the paused objective", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

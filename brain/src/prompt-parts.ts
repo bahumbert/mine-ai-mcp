@@ -14,7 +14,7 @@ import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } 
 import { capLines, cut, HINTS, type PromptPart } from "./prompt-budget.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { BotSnapshot, ProtectedArea } from "./runtime-client.ts";
-import { describeTime } from "./time-spent.ts";
+import { describeMinutes, describeTime } from "./time-spent.ts";
 
 /**
  * The user message of the work, goal and narrate tiers (and the situation block of the chat tier) as parts with shrink
@@ -343,11 +343,24 @@ export function situationEventPart(situation: NonNullable<WorkInput["situation"]
 }
 
 /**
- * The animals in sight, right after "Currently doing" in the work Situation (the goal and chat tiers name none): all of
- * them at level 0, then the first 3, then the first one. Empty when no animal is loaded.
+ * The work rule that goes with the animals line (the choice bench's arm `rule`, `reports/2026-12-16-game-knowledge.md`): the
+ * last rule of the work prompt, given only to a call that shows an animal with a use (`hasAnimalUses`), so a bot that lacks
+ * nothing, an order and a situation read today's rules.
  */
-function animalsPart(snapshot: BotSnapshot): PromptPart {
-  const animals = animalsNearby(snapshot.mobs);
+export const ANIMAL_RULE = "- An animal nearby that gives what you lack may be hunted first, even when the objective is another one: animals move away, trees and stone stay. Then go on with the objective.\n";
+
+/** Whether the work prompt of this input tells an animal's use, so that it carries {@link ANIMAL_RULE} too. */
+export function hasAnimalUses(input: Pick<WorkInput, "animalUses">): boolean {
+  return Object.keys(input.animalUses ?? {}).length > 0;
+}
+
+/**
+ * The animals in sight, right after "Currently doing" in the work Situation (the goal and chat tiers name none): all of
+ * them at level 0, then the first 3, then the first one. Empty when no animal is loaded. An animal that gives what the bot
+ * lacks (`uses`, plan 2026-12-16-l6-explore-enough Task 8) says so and comes first, so every level keeps it before the others.
+ */
+function animalsPart(snapshot: BotSnapshot, uses: Readonly<Record<string, string>> | undefined): PromptPart {
+  const animals = animalsNearby(snapshot.mobs, uses);
   const render = (level: number): string => {
     if (animals.length === 0) return "";
     const shown = animals.slice(0, shownAt(ANIMALS_SHOWN, level));
@@ -360,7 +373,7 @@ function animalsPart(snapshot: BotSnapshot): PromptPart {
 
 /** `sheep 5 times, 11 min`, `sheep once, under a minute`: the minutes as the time line of the goal prompt words them (`describeTime`). */
 function describeSearch({ label, times, minutes }: Search): string {
-  return `${label} ${times === 1 ? "once" : `${times} times`}, ${minutes < 1 ? "under a minute" : `${Math.round(minutes)} min`}`;
+  return `${label} ${times === 1 ? "once" : `${times} times`}, ${describeMinutes(minutes)}`;
 }
 
 /** What it searched for by exploring in the last hour and did not find (D3): facts only, the model decides. Empty when none. */
@@ -380,7 +393,7 @@ export function workParts(input: WorkInput): PromptPart[] {
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
   return [
     ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester], input.combatStance),
-    animalsPart(input.snapshot),
+    animalsPart(input.snapshot, input.animalUses),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(objective.text)}`, "\n\n"),

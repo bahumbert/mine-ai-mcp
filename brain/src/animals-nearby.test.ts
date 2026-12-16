@@ -39,3 +39,22 @@ test("without a kind (an older runtime), every entry not hostile is an animal", 
     "2 sheep 0 blocks away",
   ]);
 });
+
+test("an animal's use follows its words in parentheses, and animals with a use come first, each group in snapshot order", () => {
+  assert.deepEqual(animalsNearby(loaded, { sheep: "mutton: you carry no food", pig: "porkchop: you carry no food" }), [
+    "1 pig 22 blocks away (porkchop: you carry no food)",
+    "2 sheep 0 blocks away (mutton: you carry no food)",
+    "3 cow 14 blocks away",
+  ]);
+});
+
+test("with no uses, or an empty use, the line is today's", () => {
+  assert.deepEqual(animalsNearby(loaded, {}), animalsNearby(loaded));
+  assert.deepEqual(animalsNearby(loaded, { cow: "" }), ["3 cow 14 blocks away", "1 pig 22 blocks away", "2 sheep 0 blocks away"]);
+});
+
+test("a use of a mob that is no animal here (hostile, other category) is never shown", () => {
+  const mixed: NearbyMob[] = [...loaded, { name: "hoglin", kind: "animal", hostile: true, count: 1, distance: 4 }];
+  const shown = animalsNearby(mixed, { zombie: "rotten_flesh: you carry no food", hoglin: "porkchop: you carry no food", villager: "x: y" });
+  assert.deepEqual(shown, ["3 cow 14 blocks away", "1 pig 22 blocks away", "2 sheep 0 blocks away"]);
+});

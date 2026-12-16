@@ -75,8 +75,13 @@ function minutesBy(records: readonly ActivityTime[], since: number, key: (record
   return [...totals].map(([activity, minutes]) => ({ activity, minutes })).sort((a, b) => b.minutes - a.minutes);
 }
 
+/** `25 min`, `under a minute`: the minutes as the time line of the goal prompt and the searches line word them. */
+export function describeMinutes(minutes: number): string {
+  return minutes < 1 ? "under a minute" : `${Math.round(minutes)} min`;
+}
+
 /** `farming 25 min, building 10 min, exploring under a minute`; `nothing yet` when empty. */
 export function describeTime(totals: readonly ActivityTotal[]): string {
   if (totals.length === 0) return "nothing yet";
-  return totals.map(({ activity, minutes }) => `${describeActivity(activity)} ${minutes < 1 ? "under a minute" : `${Math.round(minutes)} min`}`).join(", ");
+  return totals.map(({ activity, minutes }) => `${describeActivity(activity)} ${describeMinutes(minutes)}`).join(", ");
 }

@@ -332,6 +332,18 @@ export function searchesWorst(): Search[] {
   return Array.from({ length: 5 }, (_, index) => ({ target: `target_${index}`, label: filler(30, `word${index}`).replaceAll(" ", "_"), times: 12, minutes: 59 - index }));
 }
 
+/**
+ * What the animals line says of each of the ten worst-case animals (plan 2026-12-16-l6-explore-enough Task 8, D6): a
+ * 30-character food drop with the partly-carried food words, and for the first animal also a 30-character bed ingredient
+ * with a two-digit count (only an animal that drops a needed item names it, and a bed's mob-made ingredient is one
+ * species' wool; a later need adds its clause here and measures the budget again). The work worst case carries them
+ * though its objective is an order's (no uses in the real prompt): an upper bound.
+ */
+export function animalUsesWorst(): Record<string, string> {
+  const word = (seed: string) => filler(30, seed).replaceAll(" ", "_");
+  return Object.fromEntries(animalsWorst().map((mob, index) => [mob.name, `${word(`food${index}`)}: you carry little food (19 points)${index === 0 ? `; ${word("wool")}: 64 more for a bed` : ""}`]));
+}
+
 /** The work tier's worst case (spec D5): 10 steps and 8 failures (2 refused) of 700 characters, 4 paused, a night event. */
 export function workWorst(): WorkInput {
   const objective = "build a small house next to the river";
@@ -341,6 +353,7 @@ export function workWorst(): WorkInput {
     objective: { text: objective, requester: "Player4", purpose: null },
     ...crowd,
     snapshot: { ...crowd.snapshot, mobs: animalsWorst() },
+    animalUses: animalUsesWorst(),
     steps: [...stepRecords(9, 700), fullInventoryStep()],
     searches: searchesWorst(),
     made: {

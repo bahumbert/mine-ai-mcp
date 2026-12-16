@@ -2,15 +2,26 @@
 import type { Step } from "../actions.ts";
 import { activityOf, activityTimes, gatheringActivity, type Activity, type ActionTime, type ActivityPhase, type ActivitySpan } from "../activities.ts";
 import type { MaterialCount } from "../building/blueprint.ts";
+import { animalMobs } from "../animals-nearby.ts";
+import { openNeeds, usesOf, type MobDrops } from "../animal-uses.ts";
+import { bedNeedFires, type BedSources } from "../caring-finders.ts";
+import { bedSources } from "../caring.ts";
 import { obtainedBy } from "../gathering/how-to-get.ts";
+import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import type { Shortfall } from "../opportunities.ts";
 import type { BlockKind, BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
-import { carriedOf } from "./work.ts";
+import { carriedOf, type Work } from "./work.ts";
 
 export class GameFacts {
   /** The game's data per block name, as the runtime reports it (null: no such block), read once. */
   private readonly blockKindCache = new Map<string, BlockKind | null>();
   readonly foods = new Set<string>();
+  /** What each animal species drops, as read for the session (a failed or all-protected read is not kept). */
+  private readonly animalDrops = new Map<string, MobDrops>();
+  /** Species whose animals the bot may not hunt (all inside protected areas) when last read: not read again until none is in sight. */
+  private readonly notHuntable = new Set<string>();
+  /** The bed recipe's mob-made ingredients, by bed item (what the brain needs of it, the item and its count, does not change). */
+  private readonly beds = new Map<string, BedSources>();
 
   constructor(private readonly runtime: BotRuntime, private readonly log: (line: string) => void) {}
 
@@ -48,6 +59,46 @@ export class GameFacts {
       for (const name of unknown) this.blockKindCache.set(name, kinds[name] ?? null);
     }
     return this.blockKindCache;
+  }
+
+  /**
+   * What each animal in sight gives that the bot lacks (spec 2026-12-16-l6-explore-enough D6), by animal, for the work prompt's
+   * animals line: `{}` for an order or a situation, with no need, no animal, or a read that fails (the line is then today's,
+   * and the read is made again next time). The drops of a species are read once for the session; a species none of whose
+   * animals the bot may hunt (`loaded` 0: all inside protected areas) has no use and is read again next time.
+   */
+  async animalUses(work: Pick<Work, "objective" | "situation">, snapshot: BotSnapshot, foodReserve?: number): Promise<Readonly<Record<string, string>>> {
+    if (work.objective.requester !== null || work.situation !== null) return {};
+    const species = [...new Set(animalMobs(snapshot.mobs).map((mob) => mob.name))];
+    for (const name of this.notHuntable) if (!species.includes(name)) this.notHuntable.delete(name);
+    if (species.length === 0) return {};
+    const bed = bedNeedFires(snapshot) ? await this.bedOf(snapshot) : null;
+    const needs = openNeeds(snapshot, bed, foodReserve);
+    if (needs.food === null && needs.items.length === 0) return {};
+    const unread = species.filter((name) => !this.animalDrops.has(name) && !this.notHuntable.has(name));
+    if (unread.length > 0) {
+      const answers = await this.runtime.mobWhereabouts(unread).catch((): Readonly<Record<string, MobWhereabouts>> => ({}));
+      for (const [name, answer] of Object.entries(answers)) {
+        if (answer.drops === undefined) continue;
+        if ((answer.loaded ?? 0) > 0) this.animalDrops.set(name, answer.drops);
+        else this.notHuntable.add(name);
+      }
+    }
+    return Object.fromEntries(species.flatMap((name) => {
+      const drops = this.animalDrops.get(name);
+      const uses = drops === undefined ? "" : usesOf(drops, needs);
+      return uses === "" ? [] : [[name, uses] as const];
+    }));
+  }
+
+  /** The bed's recipe and its mob-made ingredients, read once per bed item (a failed read is not kept: null, read again next time). */
+  private async bedOf(snapshot: BotSnapshot): Promise<BedSources | null> {
+    const item = snapshot.bedItem;
+    const kept = item ? this.beds.get(item) : undefined;
+    if (kept !== undefined) return kept;
+    const bed = await bedSources(this.runtime, snapshot).catch(() => null);
+    if (bed !== null) this.beds.set(bed.item, bed);
+    return bed;
   }
 
   /** Fresh work for each material, derived once per name in this call; items no work gets are left out. */
