@@ -588,7 +588,7 @@ test("explore for a biome walks until a chunk of it is within reach", async () =
   const result = await exploreFor(runtime, "plains");
   assert.equal(result.status, "done");
   assert.equal(runtime.submitted.filter((call) => call.tool === "navigate").length, 1);
-  assert.match(detailOf(result), /; found plains: plains is within reach, \d+ blocks east, around \d+ 0: go_to \d+ 0 stands in it, then do there what you need plains for; exploring for plains again finds the same place; unseen land from here: /u);
+  assert.match(detailOf(result), /; found plains: plains is within reach, \d+ blocks east, around \d+ 0: go_to \d+ 0 stands in it, then do there what you need plains for; exploring for plains again finds the same place; new here: plains; unseen land from here: /u);
 });
 
 test("a biome known far away is named in a refusal before any leg", async () => {
@@ -631,8 +631,8 @@ test("a refusal made before any leg names a far biome also out on the water and 
 test("the end re-read names a biome scanned late: within reach, farther, or never", async () => {
   // Reads: the start is the first, the read after the one leg the second, the report's re-read the third.
   for (const { ahead, said } of [
-    { ahead: 30, said: /; found plains: plains is within reach, 30 blocks east, around \d+ 0: go_to \d+ 0 stands in it, then do there what you need plains for; exploring for plains again finds the same place; unseen land from here: /u },
-    { ahead: 100, said: /; no plains within reach; you have seen plains 100 blocks east, around \d+ 0: go_to \d+ 0; unseen land from here: /u },
+    { ahead: 30, said: /; found plains: plains is within reach, 30 blocks east, around \d+ 0: go_to \d+ 0 stands in it, then do there what you need plains for; exploring for plains again finds the same place; new here: plains; unseen land from here: /u },
+    { ahead: 100, said: /; no plains within reach; you have seen plains 100 blocks east, around \d+ 0: go_to \d+ 0; new here: plains; unseen land from here: /u },
     { ahead: undefined, said: /; no plains seen on the way; unseen land from here: /u },
   ]) {
     const runtime = knowing([PLAINS]);

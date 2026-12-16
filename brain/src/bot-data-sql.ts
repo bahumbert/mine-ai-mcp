@@ -177,5 +177,38 @@ export function nearestBiomeSql(biome: string, from: Position, dimension: string
     `WHERE b.biome = '${biome}' AND ${here} ORDER BY ${chunkDistanceSql("c.", from.x, from.z)} LIMIT 1`;
 }
 
+/** The biomes sampled in the explored chunks of `dimension`, by name in name order (one row per biome); null for a dimension that could break the literal. */
+export function biomesSeenSql(dimension: string): string | null {
+  const here = sameDimensionSql("c.dimension", dimension);
+  return here === null ? null : "SELECT DISTINCT b.biome FROM frontier_chunks c JOIN frontier_chunk_biomes b ON b.chunk_key = c.chunk_key " +
+    `WHERE ${here} ORDER BY b.biome`;
+}
+
+/**
+ * The chunk columns (x, z) a straight line from `from` to `to` crosses, `from`'s own excluded, in order: sampled every
+ * 4 blocks, so no chunk the line goes through is skipped.
+ */
+export function chunksAlong(from: { readonly x: number; readonly z: number }, to: { readonly x: number; readonly z: number }): readonly (readonly [number, number])[] {
+  const chunkOf = (x: number, z: number) => [Math.floor(x / 16), Math.floor(z / 16)] as const;
+  const [startX, startZ] = chunkOf(from.x, from.z);
+  const length = Math.hypot(to.x - from.x, to.z - from.z);
+  const chunks: (readonly [number, number])[] = [];
+  const seen = new Set<string>([`${startX},${startZ}`]);
+  for (let walked = 4; walked < length + 4; walked += 4) {
+    const t = Math.min(1, walked / Math.max(length, 1e-9));
+    const chunk = chunkOf(from.x + (to.x - from.x) * t, from.z + (to.z - from.z) * t);
+    if (seen.has(`${chunk[0]},${chunk[1]}`)) continue;
+    seen.add(`${chunk[0]},${chunk[1]}`);
+    chunks.push(chunk);
+  }
+  return chunks;
+}
+
+/** How far from `from` the first of these chunks (in order along a line) that is not `known` is; null when all are. */
+export function firstUnseen(from: { readonly x: number; readonly z: number }, chunks: readonly (readonly [number, number])[], known: ReadonlySet<string>): number | null {
+  const unseen = chunks.find(([x, z]) => !known.has(`${x},${z}`));
+  return unseen === undefined ? null : Math.round(Math.hypot(unseen[0] * 16 + 8 - from.x, unseen[1] * 16 + 8 - from.z));
+}
+
 /** Whether two dimension names are the same dimension, whichever spelling (`overworld`, `minecraft:overworld`). */
 export const sameDimension = (a: string, b: string) => a.replace(/^minecraft:/u, "") === b.replace(/^minecraft:/u, "");

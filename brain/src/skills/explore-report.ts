@@ -96,9 +96,27 @@ async function biomeLine(context: SkillContext, biome: string, here: Position, w
   return { text: `no ${biome} within reach; ${biomePlaceText(biome, way, place, false)}`, reached: false, known: true };
 }
 
-/** What explore tells after its walk: where she ended, the water crossed, what she looked for, and the unseen land left. */
-export async function exploreReport(context: SkillContext, step: ExploreStep, looked: { readonly start: Position; readonly creatures: ReadonlySet<string>; readonly drop: string | undefined; readonly block: string | undefined; readonly biome: string | undefined; readonly knownBefore: FreeBlocks | undefined }, { here, stop, found, sighted, toolsLost, biomeIn }: Walked): Promise<SkillResult> {
-  const { start, creatures, drop, block, biome, knownBefore } = looked;
+/** The biomes the runtime has seen, by name; undefined when the read fails (a failed read names no biome as new). */
+export const biomesSeenNow = (context: SkillContext): Promise<readonly string[] | undefined> =>
+  context.runtime.biomesSeen().catch((): undefined => undefined);
+
+/** How many biomes the report names as new at most (spec D7). */
+const NEW_BIOMES_MAX = 5;
+
+/**
+ * The clause of the biomes a walk saw for the first time (spec D7): `new here: a, b`, the first five in name order; "" when
+ * either read failed or none is new.
+ */
+export function newBiomesText(before: readonly string[] | undefined, after: readonly string[] | undefined): string {
+  if (before === undefined || after === undefined) return "";
+  const known = new Set(before);
+  const fresh = after.filter((biome) => !known.has(biome)).slice(0, NEW_BIOMES_MAX);
+  return fresh.length === 0 ? "" : `new here: ${fresh.join(", ")}`;
+}
+
+/** What explore tells after its walk: where she ended, the water crossed, what she looked for, the biomes new here, and the unseen land left. */
+export async function exploreReport(context: SkillContext, step: ExploreStep, looked: { readonly start: Position; readonly creatures: ReadonlySet<string>; readonly drop: string | undefined; readonly block: string | undefined; readonly biome: string | undefined; readonly knownBefore: FreeBlocks | undefined; readonly biomesBefore: readonly string[] | undefined }, { here, stop, found, sighted, toolsLost, biomeIn }: Walked): Promise<SkillResult> {
+  const { start, creatures, drop, block, biome, knownBefore, biomesBefore } = looked;
   const crossed = await context.runtime.waterAlong(start, here).catch(() => null);
   // A creature missed names where its species lives, read from where the walk ended (spec D7). With that note the miss
   // leads the report, so the prompt's cut keeps the note (spec D10); without one the miss stays after the walk's place.
@@ -132,7 +150,10 @@ export async function exploreReport(context: SkillContext, step: ExploreStep, lo
     reached = line.reached;
     known = line.known;
   }
-  parts.push(...toolsLost.map(lostToolDetail), `unseen land from here: ${await unseenWays(context, here)}`);
+  parts.push(...toolsLost.map(lostToolDetail));
+  const newHere = newBiomesText(biomesBefore, await biomesSeenNow(context));
+  if (newHere !== "") parts.push(newHere);
+  parts.push(`unseen land from here: ${await unseenWays(context, here)}`);
   const noLand = /no land within (\d+) blocks/u.exec(stop ?? "");
   if (noLand !== null) openSeaWays(context.runtime).push({ toward: step.toward, from: { x: start.x, z: start.z }, to: { x: here.x, z: here.z }, blocks: Number(noLand[1]) });
   // Done only when the walk went its whole way or found what it was for within reach: a walk that stopped says why,

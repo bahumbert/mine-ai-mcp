@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { z } from "zod";
-import { containerRow, exploredChunksSql, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, waterShareSql } from "./bot-data-sql.ts";
+import { chunksAlong, containerRow, exploredChunksSql, firstUnseen, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, waterShareSql } from "./bot-data-sql.ts";
 
 export type { KnownContainer } from "./bot-data-sql.ts";
 import { readProtectedRegions, readQueryBotData, readSeenPlaces, type KnowledgeRead, type SeenBlock } from "./runtime-query.ts";
@@ -20,7 +20,7 @@ import { blockKindSchema, type BlockKind } from "./runtime-blocks.ts";
 import { positionSchema } from "./status-schema.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 export type { MobSource } from "./gathering/mob-source.ts";
-import { blockDropsSchema, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
+import { blockDropsSchema, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
 
 export interface Position {
   readonly x: number;
@@ -174,32 +174,6 @@ export function areaKey(x: number, y: number, z: number): string {
 export interface WaterShare {
   readonly chunks: number;
   readonly share: number;
-}
-
-/**
- * The chunk columns (x, z) a straight line from `from` to `to` crosses, `from`'s own excluded, in order: sampled every
- * 4 blocks, so no chunk the line goes through is skipped.
- */
-export function chunksAlong(from: { readonly x: number; readonly z: number }, to: { readonly x: number; readonly z: number }): readonly (readonly [number, number])[] {
-  const chunkOf = (x: number, z: number) => [Math.floor(x / 16), Math.floor(z / 16)] as const;
-  const [startX, startZ] = chunkOf(from.x, from.z);
-  const length = Math.hypot(to.x - from.x, to.z - from.z);
-  const chunks: (readonly [number, number])[] = [];
-  const seen = new Set<string>([`${startX},${startZ}`]);
-  for (let walked = 4; walked < length + 4; walked += 4) {
-    const t = Math.min(1, walked / Math.max(length, 1e-9));
-    const chunk = chunkOf(from.x + (to.x - from.x) * t, from.z + (to.z - from.z) * t);
-    if (seen.has(`${chunk[0]},${chunk[1]}`)) continue;
-    seen.add(`${chunk[0]},${chunk[1]}`);
-    chunks.push(chunk);
-  }
-  return chunks;
-}
-
-/** How far from `from` the first of these chunks (in order along a line) that is not `known` is; null when all are. */
-export function firstUnseen(from: { readonly x: number; readonly z: number }, chunks: readonly (readonly [number, number])[], known: ReadonlySet<string>): number | null {
-  const unseen = chunks.find(([x, z]) => !known.has(`${x},${z}`));
-  return unseen === undefined ? null : Math.round(Math.hypot(unseen[0] * 16 + 8 - from.x, unseen[1] * 16 + 8 - from.z));
 }
 
 export interface BotRuntime extends WorldReadsRuntime {
@@ -622,6 +596,7 @@ export class McpBotRuntime implements BotRuntime {
   readonly mobWhereabouts = (mobs: readonly string[]) => readMobWhereabouts((name, args, why) => this.call(name, args, why), mobs);
   readonly nameFacts = (names: readonly string[]) => readNameFacts((name, args, why) => this.call(name, args, why), names);
   readonly nearestBiome = async (biome: string, from: Position) => readNearestBiome((sql) => this.queryBotData(sql), biome, from, await this.dimensionNow());
+  readonly biomesSeen = async () => readBiomesSeen((sql) => this.readQueryBotData(sql), await this.dimensionNow());
 
   async toolEnum(tool: string, property: string): Promise<readonly string[]> {
     if (this.toolSchemas === null) {

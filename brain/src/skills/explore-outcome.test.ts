@@ -137,3 +137,49 @@ test("an explore for nothing has no target and no label; a refusal before any le
   assert.equal(exploredOf(result), undefined);
   assert.deepEqual(runtime.submitted, []);
 });
+
+// What the report says of the biomes its walk saw for the first time (plan 2026-12-16-l6-explore-enough Task 7, spec D7).
+const textOf = (result: SkillResult): string => ("detail" in result ? result.detail : "");
+
+test("the report names the biomes the walk saw for the first time, after the walk's place and before the unseen land", async () => {
+  const runtime = knowing([]);
+  runtime.biomes = { plains: [{ x: 30, z: 0 }] };
+  runtime.succeedEffects.navigate = () => { runtime.biomes = { ...runtime.biomes, river: [{ x: 70, z: 0 }], dark_forest: [{ x: 60, z: 0 }] }; };
+  const result = await explore(runtime, "east");
+  assert.equal(result.status, "done");
+  assert.match(textOf(result), /; new here: dark_forest, river; unseen land from here: /u);
+});
+
+test("a walk that saw no biome for the first time has no new-here clause", async () => {
+  const runtime = knowing([]);
+  runtime.biomes = { plains: [{ x: 30, z: 0 }] };
+  const result = await explore(runtime, "east");
+  assert.equal(result.status, "done");
+  assert.doesNotMatch(textOf(result), /new here/u);
+});
+
+test("the new-here clause names five biomes at most, in name order", async () => {
+  const runtime = knowing([]);
+  runtime.biomes = { plains: [{ x: 30, z: 0 }] };
+  runtime.succeedEffects.navigate = () => {
+    runtime.biomes = { ...runtime.biomes, badlands: [{ x: 40, z: 0 }], birch_forest: [{ x: 41, z: 0 }], cherry_grove: [{ x: 42, z: 0 }], desert: [{ x: 43, z: 0 }], dripstone_caves: [{ x: 44, z: 0 }], flower_forest: [{ x: 45, z: 0 }] };
+  };
+  assert.match(textOf(await explore(runtime, "east")), /; new here: badlands, birch_forest, cherry_grove, desert, dripstone_caves; unseen land from here: /u);
+});
+
+test("no new-here clause when a biome read fails, before the walk or after it", async () => {
+  const bothFail = knowing([]);
+  bothFail.failReads = true;
+  bothFail.succeedEffects.navigate = () => { bothFail.biomes = { dark_forest: [{ x: 60, z: 0 }] }; };
+  const both = await explore(bothFail, "east");
+  assert.equal(both.status, "done");
+  assert.doesNotMatch(textOf(both), /new here/u);
+
+  // Read before the walk, failing after it: a read that failed names nothing new (the same walk with both reads working names dark_forest).
+  const afterFails = knowing([]);
+  afterFails.biomes = { plains: [{ x: 30, z: 0 }] };
+  afterFails.succeedEffects.navigate = () => { afterFails.failReads = true; afterFails.biomes = { plains: [{ x: 30, z: 0 }], dark_forest: [{ x: 60, z: 0 }] }; };
+  const after = await explore(afterFails, "east");
+  assert.equal(after.status, "done");
+  assert.doesNotMatch(textOf(after), /new here/u);
+});

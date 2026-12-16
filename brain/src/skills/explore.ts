@@ -12,7 +12,7 @@ import { carriesFamily } from "../inventory-room.ts";
 import { NEWEST_REGISTRY_VERSION as ENTITY_REGISTRY_VERSION } from "../newest-registry.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { biomePlaceText, blockHint, creatureTail, creatureWhere, exploreReport, exploreTarget, type ExploreStep, reachedOutcome, type Walked, whereaboutsNote } from "./explore-report.ts";
+import { biomePlaceText, biomesSeenNow, blockHint, creatureTail, creatureWhere, exploreReport, exploreTarget, type ExploreStep, reachedOutcome, type Walked, whereaboutsNote } from "./explore-report.ts";
 import { EXPLORE_REACH, OPEN_SEA_NEAR, type BiomePlace, type FreeBlocks, inReach, nearestBiomeAt, nearestFree, onWater, openSeaWays, unseenWayList, unseenWays } from "./explore-ways.ts";
 
 export { biomePlaceText, fetchablePlace } from "./explore-report.ts";
@@ -97,9 +97,11 @@ export async function explore(context: SkillContext, step: ExploreStep, why: str
   const known = Math.max(0, refused.unseen - SIGHT);
   const total = Math.min(EXPLORE_MAX_WALK, known + step.chunks * 16);
   context.progress?.(`exploring ${step.toward}${step.for === undefined ? "" : ` for ${step.for}`}`);
+  // The biomes seen before the walk, so the report names the ones it saw for the first time (spec D7).
+  const biomesBefore = await biomesSeenNow(context);
   const walked = await walkLegs(context, step, why, { ...way, total, boat, creatures, block, biome });
   if ("status" in walked) return leadingNote(walked, creatureNote);
-  return exploreReport(context, step, { start, creatures, drop, block, biome, knownBefore }, walked);
+  return exploreReport(context, step, { start, creatures, drop, block, biome, knownBefore, biomesBefore }, walked);
 }
 
 /** What an explore looks for: any of `creatures` (the mobs of `drop` when it is set), a block or a biome; all empty: nothing, it just explores. */

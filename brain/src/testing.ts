@@ -2,8 +2,8 @@ import { sleepMs } from "./wall-timers.ts";
 import type { KnowledgeRead } from "./runtime-client.ts";
 import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, Position, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading } from "./runtime-client.ts";
 import type { MobWhereabouts, NameFacts } from "./gathering/mob-source.ts";
-import { chunksAlong, firstUnseen } from "./runtime-client.ts";
-import { MOSTLY_WATER, sameDimension } from "./bot-data-sql.ts";
+import { chunksAlong, firstUnseen, MOSTLY_WATER, sameDimension } from "./bot-data-sql.ts";
+import { UNKNOWN_BOX_KIND } from "./testing-block-facts.ts";
 import { vanillaItemFamilies } from "./testing-item-families.ts";
 import type { FightRecord } from "./fight-record.ts";
 
@@ -21,9 +21,6 @@ const FAKE_NOT_SOLID = new Set(["air", "water", "lava", "short_grass", "dandelio
 
 /** The light the fake's blocks give, from game data (minecraft-data 1.21.4 `blocks.json`, `emitLight`; redstone_torch 7 and its boundingBox `empty` read there too); others give none. */
 const FAKE_EMIT_LIGHT: Readonly<Record<string, number>> = { torch: 14, wall_torch: 14, redstone_torch: 7, glowstone: 15, brown_mushroom: 1, lava: 15, fire: 15 };
-
-/** The kind of a cell a box read cannot read (an unloaded chunk): nothing known, nothing claimed; as the runtime's `UNKNOWN_BOX_KIND` (`src/actions/view-blocks/view-blocks.ts:136`). */
-const UNKNOWN_BOX_KIND: BlockKind = { tool: null, solid: false, fullCube: false, harvest: null, emitLight: 0, tags: [], known: false };
 
 /** Blocks the fake reports as falling when unsupported: sand and gravel fall, dirt and stone do not (`src/actions/view-blocks/view-blocks.test.ts` "kinds say whether a block is a full cube and whether it falls", on the runtime's own traits; contract check `tests/minecraft/contract/checks/block-classes-falling.ts`). */
 const FAKE_FALLING = new Set(["sand", "gravel"]);
@@ -399,6 +396,9 @@ export class FakeRuntime implements BotRuntime {
     const places = (this.biomes[biome] ?? []).map((place) => ({ ...place, distance: Math.round(Math.hypot(place.x - from.x, place.z - from.z)) }));
     return places.sort((a, b) => a.distance - b.distance)[0] ?? null;
   }
+
+  /** The biomes seen, by name: the keys of `biomes`, in name order; rejects with `failReads`. */
+  async biomesSeen(): Promise<readonly string[]> { if (this.failReads) throw new Error("no biomes seen"); return Object.keys(this.biomes).sort(); }
 
   async readSeenPlaces(block: string, from: Position, beyond: number, limit: number, _dimension?: string): Promise<KnowledgeRead<SeenBlock>> {
     const values = await this.seenPlaces(block, from, beyond, limit);

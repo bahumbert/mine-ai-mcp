@@ -1,7 +1,8 @@
 // Reads of the world the brain asks for: the view_block_drops replies (drop sources, where mobs are, what words are) and the nearest explored biome.
 import { z } from "zod";
 import { mobSourceSchema, mobWhereaboutsSchema, nameFactsSchema, type MobWhereabouts, type NameFacts } from "./gathering/mob-source.ts";
-import { nearestBiomeSql } from "./bot-data-sql.ts";
+import { biomesSeenSql, nearestBiomeSql } from "./bot-data-sql.ts";
+import type { KnowledgeRead } from "./runtime-query.ts";
 import type { Position } from "./runtime-client.ts";
 
 /** A tool call of the runtime: the tool, its arguments and the rationale the call log keeps; the reply is the tool's `response.data`. */
@@ -15,6 +16,8 @@ export interface WorldReadsRuntime {
   nameFacts(names: readonly string[]): Promise<Readonly<Record<string, NameFacts>>>;
   /** The middle and distance of the nearest explored chunk in the dimension she is in whose biome samples include `biome`; null when none. */
   nearestBiome(biome: string, from: Position): Promise<{ readonly x: number; readonly z: number; readonly distance: number } | null>;
+  /** The biomes sampled in the explored chunks of the dimension she is in, by name in name order; rejects when the read fails. */
+  biomesSeen(): Promise<readonly string[]>;
 }
 
 const replyEnvelopeSchema = z.object({ result: z.unknown() });
@@ -80,4 +83,16 @@ export async function readNearestBiome(
   const x = Number(row[0]);
   const z = Number(row[1]);
   return { x, z, distance: Math.round(Math.hypot(x - from.x, z - from.z)) };
+}
+
+/**
+ * The biomes sampled in the explored chunks of `dimension`, by name in name order. Rejects when the statement cannot be
+ * made or the page is incomplete (a truncated or failed read is never an answer, so it never names a biome as new).
+ */
+export async function readBiomesSeen(query: (sql: string) => Promise<KnowledgeRead<readonly (string | number | null)[]>>, dimension: string): Promise<readonly string[]> {
+  const sql = biomesSeenSql(dimension);
+  if (sql === null) throw new Error("biomes seen: the dimension cannot go in the SQL");
+  const read = await query(sql);
+  if (!read.complete) throw new Error("biomes seen: the read is incomplete");
+  return read.values.map((row) => String(row[0]));
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nearestBiomeSql } from "./bot-data-sql.ts";
-import { parseMobWhereabouts, parseNameFacts, readNearestBiome } from "./world-reads.ts";
+import { parseMobWhereabouts, parseNameFacts, readBiomesSeen, readNearestBiome } from "./world-reads.ts";
 
 const sheep = { mob: "sheep", hostile: false, spawnsInDimension: true, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, sightings: [] };
 const plains = { name: "plains", block: false, item: false, mob: false, creature: false, biome: true, biomeDimension: "overworld", biomeCategory: "plains", closest: [] };
@@ -45,4 +45,14 @@ test("readNearestBiome maps the nearest row to its middle and distance, and send
   assert.equal(await readNearestBiome(query, "mushroom'fields", here, "overworld"), null);
   assert.equal(sent.length, 1, "no query for the bad biome");
   assert.equal(await readNearestBiome(async () => [], "mushroom_fields", here, "overworld"), null, "no explored chunk holds it");
+});
+
+test("readBiomesSeen maps the rows to biome names, and rejects an incomplete page or a dimension SQL cannot hold", async () => {
+  const sent: string[] = [];
+  const complete = async (sql: string) => { sent.push(sql); return { values: [["desert"], ["plains"]], complete: true }; };
+  assert.deepEqual(await readBiomesSeen(complete, "overworld"), ["desert", "plains"]);
+  const truncated = async () => ({ values: [["desert"]], complete: false });
+  await assert.rejects(readBiomesSeen(truncated, "overworld"), /incomplete/u, "a truncated page names no biome as new");
+  await assert.rejects(readBiomesSeen(complete, "over'world"), /cannot go in the SQL/u);
+  assert.equal(sent.length, 1, "no query for the bad dimension");
 });

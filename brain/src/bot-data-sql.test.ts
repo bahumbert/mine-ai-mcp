@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chestStockSql, containerRow } from "./bot-data-sql.ts";
+import { biomesSeenSql, chestStockSql, containerRow } from "./bot-data-sql.ts";
 
 const NEAR = { x: 0, y: 64, z: 0 };
 
@@ -49,4 +49,15 @@ test("chestStockSql: both dimension spellings and no owner condition in the any 
     assert.doesNotMatch(sql, /placed_by_bot_id|observed_by_bot_id/u);
     assert.match(sql, /LIMIT 64$/u);
   }
+});
+
+test("biomesSeenSql: the biomes sampled in the explored chunks of a dimension, by name, either spelling; a bad dimension gives no statement", () => {
+  for (const dimension of ["overworld", "minecraft:overworld"]) {
+    const sql = biomesSeenSql(dimension);
+    assert.ok(sql !== null);
+    assert.match(sql, /SELECT DISTINCT b\.biome FROM frontier_chunks c JOIN frontier_chunk_biomes b ON b\.chunk_key = c\.chunk_key/u);
+    assert.match(sql, /replace\(c\.dimension, 'minecraft:', ''\) = 'overworld'/u);
+    assert.match(sql, /ORDER BY b\.biome$/u);
+  }
+  assert.equal(biomesSeenSql("over'world"), null);
 });
