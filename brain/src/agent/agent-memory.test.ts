@@ -368,13 +368,13 @@ test("an activity the last hour went to for is less likely, by purpose: cutting 
   await until(() => events.some((event) => event.kind === "objective" && event.event === "own"));
   const own = events.find((event) => event.kind === "objective" && event.event === "own");
   assert.ok(own?.kind === "objective");
-  // Building: 2 × (1 − 30/60) = 1 against farming 1.5, so farming is now the likeliest; woodcutting itself was no choice.
+  // Building: 2 × (1 − 30/60) = 1 against farming 1.5, so farming is now the likeliest.
   assert.deepEqual(own.drawn?.[0], "farming");
   const chance = (activity: string) => own.chances?.find((entry) => entry.activity === activity)?.chance ?? NaN;
   assert.ok(Math.abs(chance("building") / chance("farming") - 1 / 1.5) < 1e-9);
-  // Eleven available activities: building 1, farming 1.5, mining (hated) 0.3, eight neutral at 1 (woodcutting among them: the
-  // logs were cut for building, so they did not count against it).
-  assert.ok(Math.abs(chance("farming") - 1.5 / 10.8) < 1e-9);
+  // Eleven available activities: building 1, farming 1.5, mining (hated) 0.3, woodcutting 0.5 (its 30 min count for the
+  // work too, spec 2026-12-16-l6-explore-enough D4), seven neutral at 1: total 10.3.
+  assert.ok(Math.abs(chance("farming") - 1.5 / 10.3) < 1e-9);
 });
 
 test("only what a skill of the persona can do is drawn, and an animal in sight makes hunting available", async (t) => {

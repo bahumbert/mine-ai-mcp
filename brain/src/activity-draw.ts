@@ -54,7 +54,8 @@ export interface ActivityChance {
 
 /**
  * Each available activity's chance: its feeling's multiplier, times what is left of the last hour not yet spent for it
- * (`minutesFor`, in minutes: 15 of 60 leaves 0.75). The 1/n of the spec's formula is the same for all and cancels.
+ * (`minutesFor`, in minutes: 15 of 60 leaves 0.75; the minutes come from `minutesForDraw`, which counts a minute for its
+ * work and for its purpose). The 1/n of the spec's formula is the same for all and cancels.
  * When the whole hour went to the available activities, recency is dropped for that draw; when the multipliers are all
  * 0, every activity is equally likely. Most likely first.
  */

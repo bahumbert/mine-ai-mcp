@@ -51,11 +51,17 @@ export function minutesByActivity(records: readonly ActivityTime[], since = Numb
 }
 
 /**
- * Like {@link minutesByActivity}, but by what the time was for (spec 2026-10-09-activity-draw): the walks and gathering
- * of a house count for building. A record with no purpose counts its own activity.
+ * The minutes the goal draw sees (spec 2026-12-16-l6-explore-enough D4, amending 2026-10-09-activity-draw): a minute
+ * counts for the work done and for what it was for, once when they are the same. The walks and gathering of a house
+ * count for building as well as for their own kind. A record with no purpose counts its activity only.
  */
-export function minutesByPurpose(records: readonly ActivityTime[], since = Number.NEGATIVE_INFINITY): ActivityTotal[] {
-  return minutesBy(records, since, (record) => record.purpose ?? record.activity);
+export function minutesForDraw(records: readonly ActivityTime[]): ActivityTotal[] {
+  const totals = new Map<Activity, number>();
+  for (const record of records) {
+    const counted = record.purpose !== undefined && record.purpose !== record.activity ? [record.activity, record.purpose] : [record.activity];
+    for (const activity of counted) totals.set(activity, (totals.get(activity) ?? 0) + record.minutes);
+  }
+  return [...totals].map(([activity, minutes]) => ({ activity, minutes })).sort((a, b) => b.minutes - a.minutes);
 }
 
 function minutesBy(records: readonly ActivityTime[], since: number, key: (record: ActivityTime) => Activity): ActivityTotal[] {
