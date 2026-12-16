@@ -1978,7 +1978,7 @@ test("a failed hunt names other sources and their whereabouts and margins withou
     assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), [mob]);
     // The re-read after an `after` fixture no longer lists the hunted mob, so it has no clause of its own.
     const hunted = after === undefined ? `${mob}: none loaded, spawns in plains, none explored; ` : "";
-    assert.deepEqual(result, { status: "failed", detail: `${error} (${hunted}hunted ${mob} for ${item}; other sources: ${expected})` });
+    assert.deepEqual(result, { status: "failed", detail: `${error} (${hunted}hunted ${mob} for ${item}; other sources: ${expected})`, sourceFailure: true });
   }
 });
 
@@ -2096,7 +2096,7 @@ test("the model's hunt appends other sources after an outmatched refusal", async
   runtime.mobDrops = { cod: [{ mob: "dolphin", chance: 1, hostile: false, loaded: 1 }] };
   runtime.failNext.collect_mob_drop = { error: "[HUNT_OUTMATCHED] Refused before approaching." };
   assert.deepEqual(await runStep({ skill: "hunt", mob: "guardian", drop: "cod", count: 1 }, contextFor(runtime)), {
-    status: "failed", detail: "[HUNT_OUTMATCHED] Refused before approaching. (hunted guardian for cod; other sources: dolphin: 1 loaded)",
+    status: "failed", detail: "[HUNT_OUTMATCHED] Refused before approaching. (hunted guardian for cod; other sources: dolphin: 1 loaded)", sourceFailure: true,
   });
 });
 
@@ -2110,7 +2110,7 @@ test("an unreadable hunt assessment preserves the failure and honors cancellatio
       throw new Error("view_block_drops unavailable");
     };
     const result = await runStep({ skill: "hunt", mob: "guardian", drop: "cod", count: 1 }, contextFor(runtime, { signal: controller.signal }));
-    assert.deepEqual(result, abort ? { status: "stopped" } : { status: "failed", detail: "[HUNT_OUTMATCHED] Refused before approaching." });
+    assert.deepEqual(result, abort ? { status: "stopped" } : { status: "failed", detail: "[HUNT_OUTMATCHED] Refused before approaching.", sourceFailure: true });
     assert.deepEqual(runtime.submitted.map((call) => call.input.mob_name), ["guardian"]);
   }
 });

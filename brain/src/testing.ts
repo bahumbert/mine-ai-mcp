@@ -2,7 +2,8 @@ import { sleepMs } from "./wall-timers.ts";
 import type { KnowledgeRead } from "./runtime-client.ts";
 import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, Position, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading } from "./runtime-client.ts";
 import type { MobWhereabouts, NameFacts } from "./gathering/mob-source.ts";
-import { chunksAlong, firstUnseen, MOSTLY_WATER, sameDimension } from "./bot-data-sql.ts";
+import { chunksAlong, firstUnseen } from "./bot-data-sql.ts";
+import { nearestLandOf, seenBeyond, seenPlacesBeyond, waterShareAlong } from "./testing-places.ts";
 import { UNKNOWN_BOX_KIND } from "./testing-block-facts.ts";
 import { vanillaItemFamilies } from "./testing-item-families.ts";
 import type { FightRecord } from "./fight-record.ts";
@@ -351,8 +352,7 @@ export class FakeRuntime implements BotRuntime {
   }
 
   async waterAlong(from: Position, to: Position, _dimension?: string): Promise<WaterShare | null> {
-    const known = chunksAlong(from, to).map(([x, z]) => this.water[`${x},${z}`]).filter((share) => share !== undefined);
-    return known.length === 0 ? null : { chunks: known.length, share: known.reduce((sum, share) => sum + share, 0) / known.length };
+    return waterShareAlong(this.water, from, to);
   }
 
   /** Chunks it has explored, by "chunkX,chunkZ", beside those in `water` (others: never seen). */
@@ -363,10 +363,7 @@ export class FakeRuntime implements BotRuntime {
   }
 
   async nearestLand(from: Position): Promise<{ readonly x: number; readonly z: number } | null> {
-    const land = Object.entries(this.water).filter(([, share]) => share < MOSTLY_WATER)
-      .map(([key]) => { const [x, z] = key.split(",").map(Number) as [number, number]; return { x: x * 16 + 8, z: z * 16 + 8 }; })
-      .sort((a, b) => Math.hypot(a.x - from.x, a.z - from.z) - Math.hypot(b.x - from.x, b.z - from.z));
-    return land[0] ?? null;
+    return nearestLandOf(this.water, from);
   }
 
   /** Name facts by word; `nameFacts` rejects when any asked word is unlisted, so every test keeps the fallback path. */
@@ -386,11 +383,13 @@ export class FakeRuntime implements BotRuntime {
   }
 
   async nameFacts(names: readonly string[]): Promise<Readonly<Record<string, NameFacts>>> {
-    if (this.failReads || names.some((name) => this.names[name] === undefined)) throw new Error("no name facts"); return Object.fromEntries(names.map((name) => [name, this.names[name]!]));
+    if (this.failReads || names.some((name) => this.names[name] === undefined)) throw new Error("no name facts");
+    return Object.fromEntries(names.map((name) => [name, this.names[name]!]));
   }
 
   async nearestBiome(biome: string, from: Position): Promise<{ readonly x: number; readonly z: number; readonly distance: number } | null> {
-    this.onBiomeRead?.(from); if (this.failReads) throw new Error("no biome read");
+    this.onBiomeRead?.(from);
+    if (this.failReads) throw new Error("no biome read");
     const places = (this.biomes[biome] ?? []).map((place) => ({ ...place, distance: Math.round(Math.hypot(place.x - from.x, place.z - from.z)) }));
     return places.sort((a, b) => a.distance - b.distance)[0] ?? null;
   }
@@ -398,7 +397,14 @@ export class FakeRuntime implements BotRuntime {
   /** The biomes seen, by name: the keys of `biomes`, in name order; rejects with `failReads`. */
   async biomesSeen(): Promise<readonly string[]> { if (this.failReads) throw new Error("no biomes seen"); return Object.keys(this.biomes).sort(); }
 
-  /** The foods `foods` answers, best first; `foods` rejects with `failReads`. */ food: Awaited<ReturnType<BotRuntime["foods"]>> = []; foods = async () => { if (this.failReads) throw new Error("no foods"); return this.food; };
+  /** The foods `foods` answers, best first (a test fills it from the shipped registry: `testing-foods.ts`). */
+  food: Awaited<ReturnType<BotRuntime["foods"]>> = [];
+
+  /** `foods` rejects with `failReads`. */
+  foods = async () => {
+    if (this.failReads) throw new Error("no foods");
+    return this.food;
+  };
 
   async readSeenPlaces(block: string, from: Position, beyond: number, limit: number, _dimension?: string): Promise<KnowledgeRead<SeenBlock>> {
     const values = await this.seenPlaces(block, from, beyond, limit);
@@ -408,17 +414,11 @@ export class FakeRuntime implements BotRuntime {
   async seenPlaces(block: string, from: Position, beyond: number, limit: number): Promise<readonly SeenBlock[]> {
     const seen = this.seen[block];
     const places = [...(seen === undefined ? [] : [seen]), ...(this.alsoSeen[block] ?? [])];
-    return places.filter((place) => sameDimension(place.dimension, this.snapshot.dimension) && Math.hypot(place.x - from.x, place.z - from.z) > beyond).slice(0, limit)
-      .map((place) => {
-        const share = this.water[`${Math.floor(place.x / 16)},${Math.floor(place.z / 16)}`];
-        return { ...place, ...(share !== undefined && { waterShare: share }) };
-      });
+    return seenPlacesBeyond(places, this.water, this.snapshot.dimension, from, beyond, limit);
   }
 
   async seenAt(block: string, from: Position, beyond: number): Promise<SeenBlock | null> {
-    const seen = this.seen[block];
-    if (seen === undefined) return null;
-    return !sameDimension(seen.dimension, this.snapshot.dimension) || Math.hypot(seen.x - from.x, seen.z - from.z) > beyond ? seen : null;
+    return seenBeyond(this.seen[block], this.snapshot.dimension, from, beyond);
   }
 
   /** Names that are no block (`blockKinds` leaves them out). */

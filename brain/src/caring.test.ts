@@ -11,6 +11,8 @@ import { GameFacts } from "./agent/game-facts.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { FIRST_TOOL_FAMILIES, WEAPON_FAMILIES } from "./caring-finders.ts";
 import { RECORDED_CALLS } from "./fixtures/caring-home-light-live.test.ts";
+import { FOOD } from "./gathering/food-source.ts";
+import { stackOf } from "./testing-foods.ts";
 
 test("the answer vocabulary reads the named families, so each family is written once", () => {
   assert.deepEqual(ANSWERED_BY.weapon, WEAPON_FAMILIES);
@@ -567,4 +569,16 @@ test("the shown house kinds form one hint: bed, chest and the inside light texts
   assert.equal(caringHints(alone).length, 1);
   assert.equal(caringHints(alone)[0]?.text, alone[0]?.text);
   assert.deepEqual(caringHints(needs).map((hint) => ({ activities: hint.activities, pressing: hint.pressing })), [{ activities: ["caring"], pressing: true }]);
+});
+
+test("a get_items food that gains a food answers the food need: the word food stands for any stack of the food family, an avoided food never answers", () => {
+  const before = { ...snapshotWith([]), food: 5, foods: [] };
+  assert.ok(caringNeeds(facts(before), 1).some((need) => need.kind === "food"), "the bot carries no food");
+  const gains = (name: string, targets: readonly string[]) => caringAnswer(before, { inventory: [stackOf(name, 3)] }, false, false, new Set(targets));
+  assert.equal(gains("cooked_beef", [FOOD]), true);
+  assert.equal(gains("bread", [FOOD]), true);
+  assert.equal(gains("cooked_beef", ["cooked_beef"]), true, "a named food answers as it did");
+  assert.equal(gains("cooked_beef", ["bread"]), false, "another item named: no answer");
+  assert.equal(gains("rotten_flesh", [FOOD]), false, "an avoided food");
+  assert.equal(gains("oak_log", [FOOD]), false, "not a food");
 });

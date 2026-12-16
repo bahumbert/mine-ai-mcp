@@ -45,7 +45,7 @@ export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accept
 
 export type GatherResult =
   | { readonly status: "done"; readonly detail: string }
-  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string; readonly sealedBlock?: string; /** The collect's receipt says it was refused for want of a carried tool (`sealed.toolRefused`): make the tool, never walk farther, unless `toolOutOfReach`: the next round could not make it without this very block. */ readonly toolRefused?: true; /** The receipt's `sealed.tools`, cheapest first, only beside `toolRefused`. */ readonly sealTools?: readonly string[]; readonly toolOutOfReach?: true }
+  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string; readonly sealedBlock?: string; /** The collect's receipt says it was refused for want of a carried tool (`sealed.toolRefused`): make the tool, never walk farther, unless `toolOutOfReach`: the next round could not make it without this very block. */ readonly toolRefused?: true; /** The receipt's `sealed.tools`, cheapest first, only beside `toolRefused`. */ readonly sealTools?: readonly string[]; readonly toolOutOfReach?: true; /** The hunt's source refused (`isHuntSourceFailure`): another source of the same item may do (`get_items food` reads this field, never the text). */ readonly sourceFailure?: true }
   | { readonly status: "stopped" };
 
 export type FailedGather = Extract<GatherResult, { readonly status: "failed" }>;
@@ -540,7 +540,8 @@ function toolLossCount(knowledge: Knowledge): number {
   return [...knowledge.losses.values()].reduce((sum, count) => sum + count, 0);
 }
 
-function units(items: readonly ItemCount[]): number {
+/** How many items a list holds in all. */
+export function units(items: readonly ItemCount[]): number {
   return items.reduce((sum, { count }) => sum + count, 0);
 }
 

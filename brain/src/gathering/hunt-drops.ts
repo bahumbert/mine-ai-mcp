@@ -46,9 +46,10 @@ export function isHuntSourceFailure(detail: string): boolean {
     || code === "HUNT_DROP_NOT_GIVEN" || code === "HUNT_APPROACH_STOPPED";
 }
 
-/** Re-reads alternatives after a source refusal, allowing cancellation during the read. */
-export async function assessHuntFailure(context: Pick<GatherContext, "runtime" | "signal">, item: string, mob: string, failure: Extract<GatherResult, { status: "failed" }>): Promise<GatherResult> {
-  if (!isHuntSourceFailure(failure.detail)) return failure;
+/** Re-reads alternatives after a source refusal (flagged `sourceFailure`: the next source may do), allowing cancellation during the read. */
+export async function assessHuntFailure(context: Pick<GatherContext, "runtime" | "signal">, item: string, mob: string, refusal: Extract<GatherResult, { status: "failed" }>): Promise<GatherResult> {
+  if (!isHuntSourceFailure(refusal.detail)) return refusal;
+  const failure = { ...refusal, sourceFailure: true as const };
   const assessment = await context.runtime.mobSources([item]).catch(() => null);
   if (context.signal.aborted) return { status: "stopped" };
   if (assessment === null) return failure;

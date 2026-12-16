@@ -176,7 +176,8 @@ export type SkillResult =
   /** `told`: the step answered instead of acting (an explore told a kept place and did not walk): it is no step done, no search and no miss, and the same step sent again runs (spec 2026-12-16-l6-explore-enough D5). */
   | { readonly status: "done"; readonly detail: string; readonly light?: LightOutcome; readonly explored?: ExploreOutcome; readonly told?: true }
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
-  | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome }
+  /** `sourceFailure`: the source of what the step fetched refused (a hunt's mob, a chest that held less than asked): another source may do; `get_items food` reads this field, never the text. */
+  | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true }
   /** Aborted by the agent (a new order or "stop"); nothing to report (a `light_zone` step says what it placed). */
   | { readonly status: "stopped"; readonly light?: LightOutcome };
 

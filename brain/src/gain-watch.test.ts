@@ -6,6 +6,7 @@ import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.js";
 import { GAIN_SAMPLE_MS, watchGain } from "./gain-watch.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 import { FakeRuntime, steppedClocks, until } from "./testing.ts";
+import { stackOf } from "./testing-foods.ts";
 
 const HUNT: Step = { skill: "hunt", mob: "glow_squid", drop: "ink_sac", count: 8 };
 
@@ -116,6 +117,25 @@ for (const [name, step, start, show] of [
   await sample();
   assert.notEqual(watch.stalled(), null, "5 minutes is the limit");
   assert.match((controller.signal.reason as Error).message, /the action gave no sign of life for 5 minutes/u);
+});
+
+test("a get_items food counts the foods carried by family, so the stop text counts food and an avoided food is not one", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [stackOf("bread", 1), stackOf("rotten_flesh", 4)] };
+  const controller = new AbortController();
+  const step: Step = { skill: "get_items", items: [{ item: "food", count: 5 }] };
+  const watch = watchGain(step, runtime.snapshot, controller, { runtime, log: () => {}, minutes: 5, sampleMs: GAIN_SAMPLE_MS });
+  try {
+    runtime.snapshot = { ...runtime.snapshot, inventory: [stackOf("bread", 3), stackOf("rotten_flesh", 9)] };
+    await clock.advance(11 * GAIN_SAMPLE_MS);
+    assert.notEqual(watch.stalled(), null, "5 minutes after the last gain");
+    assert.match((controller.signal.reason as Error).message, /nothing gained in 5 minutes: 2 of 5 food so far/u);
+  } finally {
+    watch.stop();
+    timers[Symbol.dispose]();
+  }
 });
 
 test("the same silence with no abort still stalls (the control of the case above)", async (t) => {

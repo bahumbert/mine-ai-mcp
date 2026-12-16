@@ -194,14 +194,17 @@ export async function huntSources(runtime: BotRuntime, item: string): Promise<re
   return ((await runtime.mobSources([item]).catch(() => ({})))[item] ?? []).filter((source) => source.chance >= HUNT_CHANCE);
 }
 
+/** Whether the bot can fight a source: no species estimate (offered), or a priced margin that reaches the fight margin; an unpriced margin is not offered. */
+export function canFight(source: { readonly fight?: MobSource["fight"] }): boolean {
+  return source.fight === undefined || (source.fight.margin !== null && source.fight.margin >= source.fight.fightMargin);
+}
+
 /** The first local non-hostile source the bot can fight; only successful hunts enter the cache. */
 async function huntedFrom(runtime: BotRuntime, item: string, knowledge: Knowledge): Promise<MobSource | null> {
   const known = knowledge.mob.get(item);
   if (known !== undefined) return known;
   const sources = await huntSources(runtime, item);
-  return sources.find((source) => !source.hostile
-    && ((source.loaded ?? 0) > 0 || (source.biomes?.length ?? 0) > 0)
-    && (source.fight === undefined || (source.fight.margin !== null && source.fight.margin >= source.fight.fightMargin))) ?? null;
+  return sources.find((source) => !source.hostile && ((source.loaded ?? 0) > 0 || (source.biomes?.length ?? 0) > 0) && canFight(source)) ?? null;
 }
 
 /**

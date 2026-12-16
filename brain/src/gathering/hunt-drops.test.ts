@@ -26,8 +26,22 @@ test("the hunted mob's spawn places join the failure, unless it is loaded", asyn
     const runtime = new FakeRuntime();
     runtime.mobDrops = { [item]: [source] };
     const failure = { status: "failed" as const, detail: `[HUNT_TARGET_NOT_LOADED] No loaded ${mob} remained.` };
-    assert.deepEqual(await assessHuntFailure({ runtime, signal: new AbortController().signal }, item, mob, failure), { status: "failed", detail });
+    assert.deepEqual(await assessHuntFailure({ runtime, signal: new AbortController().signal }, item, mob, failure), { status: "failed", detail, sourceFailure: true });
   }
+});
+
+test("a refusal of the source is flagged as one, with or without the read of the other sources; any other failure is not", async () => {
+  const runtime = new FakeRuntime();
+  const signal = new AbortController().signal;
+  for (const code of ["HUNT_TARGET_NOT_LOADED", "HUNT_NO_SHIELD", "HUNT_OUTMATCHED", "HUNT_DROP_NOT_GIVEN", "HUNT_APPROACH_STOPPED"]) {
+    const refusal = { status: "failed" as const, detail: `[${code}] refused` };
+    assert.equal((await assessHuntFailure({ runtime, signal }, "beef", "cow", refusal) as { sourceFailure?: true }).sourceFailure, true, code);
+  }
+  runtime.mobSources = async () => { throw new Error("no mob sources"); };
+  const unread = await assessHuntFailure({ runtime, signal }, "beef", "cow", failure);
+  assert.deepEqual(unread, { ...failure, sourceFailure: true }, "a failed read of the other sources leaves the text and still flags it");
+  const attack = { status: "failed" as const, detail: "[HUNT_ATTACK_FAILED] the swing never landed" };
+  assert.deepEqual(await assessHuntFailure({ runtime, signal }, "beef", "cow", attack), attack);
 });
 
 test("with spawn biomes and a sighting, both join the failure", async () => {
@@ -54,7 +68,7 @@ test("none loaded names the hunted mob's kept places, preserving the old text wi
       { mob: "cow", chance: 1, hostile: false, loaded: 0, sightings: kept },
       { mob: "mooshroom", chance: 1, hostile: false, loaded: 0, biomes: ["mushroom_fields"] },
     ] };
-    assert.deepEqual(await assessHuntFailure({ runtime, signal: new AbortController().signal }, "beef", "cow", failure), { status: "failed", detail });
+    assert.deepEqual(await assessHuntFailure({ runtime, signal: new AbortController().signal }, "beef", "cow", failure), { status: "failed", detail, sourceFailure: true });
   }
 });
 
@@ -76,7 +90,7 @@ test("currently loaded sources take precedence over a past sighting", async () =
   const runtime = new FakeRuntime();
   runtime.mobDrops = { beef: [source] };
   assert.deepEqual(await assessHuntFailure({ runtime, signal: new AbortController().signal }, "beef", "cow", failure), {
-    status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (hunted cow for beef; no other mob drops it)",
+    status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (hunted cow for beef; no other mob drops it)", sourceFailure: true,
   });
 });
 

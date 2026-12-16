@@ -8,6 +8,12 @@ import { CHEST_FETCH_RANGE } from "./gathering/limits.ts";
 import { workSystemPrompt } from "./llm-mind.ts";
 import { testPersona } from "./testing.ts";
 
+test("the get_items line names the word food and is no longer than it was before it did (plan 2026-12-16-l6-food-first Task 2)", () => {
+  const usage = skillUsage("get_items", STYLES.get(DEFAULT_STYLE)!);
+  assert.ok(usage.includes('item "food" gets the nearest food there is'), usage);
+  assert.ok(usage.length <= 638, `${usage.length} characters, 638 before the food clause: ${usage}`);
+});
+
 test("recover_items accepts no arguments beyond the skill", () => {
   assert.deepEqual(stepSchema.parse({ skill: "recover_items" }), { skill: "recover_items" });
   for (const extra of [{ x: 1, y: 64, z: 2 }, { item: "dirt" }, { recover_death_items: true }]) {
