@@ -12,6 +12,7 @@ import type { UnfinishedHouse } from "../skills.ts";
 import { RESUME_RANGE } from "../skills/build-house.ts";
 import { isHomeHouse, ownHousesOf } from "../skills/set-home.ts";
 import { lastOfPlay, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
+import { RecentSearches } from "./searches.ts";
 import { StayWatch } from "./stay.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
 import { sameDimension } from "../bot-data-sql.ts";
@@ -139,6 +140,8 @@ export class AgentMemory {
   readonly lately: string[] = [];
   /** Each finished step's activity and time over the last hour of play, oldest first. */
   readonly times: ActivityTime[] = [];
+  /** What it explored for and did not find in the last hour, whatever the objective; in memory only: a restart forgets it. */
+  readonly searches = new RecentSearches();
   /** The areas it never digs or places blocks in (ADR-012), kept in step with the skills that change them. */
   readonly areas: ProtectedArea[] = [];
   readonly building: { unfinished: UnfinishedHouse | null } = { unfinished: null };

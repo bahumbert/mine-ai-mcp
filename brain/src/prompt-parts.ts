@@ -6,6 +6,7 @@ import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
 import { animalsNearby } from "./animals-nearby.ts";
 import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
+import type { Search } from "./agent/searches.ts";
 import { conditionLine } from "./condition.ts";
 import { describeActivity } from "./activities.ts";
 import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
@@ -38,11 +39,12 @@ const LATELY_LINE_CHARS = 300;
 const HINT_LINES_SHOWN = [HINTS.lines, 4, 2];
 const HISTORY_SHOWN = [Infinity, 6, 3];
 const ANIMALS_SHOWN = [Infinity, 3, 1];
+const SEARCHES_SHOWN = [Infinity, 2];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["steps", "made", "failures", "players", "areas", "paused", "situation-event", "animals", "stay"],
-  goal: ["lately", "players", "areas", "hints", "stay"],
+  work: ["steps", "made", "failures", "players", "areas", "paused", "situation-event", "animals", "searches", "stay"],
+  goal: ["lately", "players", "areas", "hints", "searches", "stay"],
   chat: ["players", "areas", "history"],
   narrate: ["history"],
   sign: [],
@@ -356,6 +358,22 @@ function animalsPart(snapshot: BotSnapshot): PromptPart {
   return { key: "animals", render, maxLevel: ANIMALS_SHOWN.length - 1, label, before: "\n" };
 }
 
+/** `sheep 5 times, 11 min`, `sheep once, under a minute`: the minutes as the time line of the goal prompt words them (`describeTime`). */
+function describeSearch({ label, times, minutes }: Search): string {
+  return `${label} ${times === 1 ? "once" : `${times} times`}, ${minutes < 1 ? "under a minute" : `${Math.round(minutes)} min`}`;
+}
+
+/** What it searched for by exploring in the last hour and did not find (D3): facts only, the model decides. Empty when none. */
+function searchesPart(searches: readonly Search[] | undefined): PromptPart {
+  const all = searches ?? [];
+  const render = (level: number): string => {
+    if (all.length === 0) return "";
+    return `Searched by exploring in the last hour and not found: ${all.slice(0, shownAt(SEARCHES_SHOWN, level)).map(describeSearch).join("; ")}.`;
+  };
+  const label = (level: number) => `searches: ${Math.min(all.length, shownAt(SEARCHES_SHOWN, level))} of ${all.length} targets`;
+  return { key: "searches", render, maxLevel: SEARCHES_SHOWN.length - 1, label };
+}
+
 /** The work tier's user message as parts, in the order it has always had them. */
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
@@ -369,6 +387,7 @@ export function workParts(input: WorkInput): PromptPart[] {
     pausedPart(input.paused),
     stepsPart(input.steps),
     madePart(input.made),
+    searchesPart(input.searches),
     failuresPart((input.earlierFailures ?? []).filter((failure) => failure.objective === objective.text && !failure.changed)),
     fixedPart("carried", nowCarried(input), "\n\n"),
   ];
@@ -416,6 +435,7 @@ export function goalParts(input: GoalInput): PromptPart[] {
     fixedPart("basics", !input.basics?.length ? "" : `Basics you still lack: ${input.basics.join(", ")}.`, "\n\n"),
     hintsPart(input),
     fixedPart("time", `How you spent the last hour: ${describeTime(input.time)}.`, "\n\n"),
+    searchesPart(input.searches),
     latelyPart(input.lately),
   ];
 }

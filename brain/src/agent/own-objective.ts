@@ -44,7 +44,7 @@ export async function pickOwnObjective(host: OwnObjectiveHost): Promise<boolean>
   if (host.runSignal().aborted || host.stack.length > 0 || monotonicNow() < host.restUntil()) return true;
   let chosen: Awaited<ReturnType<typeof mind.chooseObjective>>;
   try {
-    chosen = await mind.chooseObjective({ persona, snapshot, stay: host.memory.stay.view(), combatStance: snapshot.combatStance, places: host.memory.knownPlaces(), areas: [...host.memory.areas], lately: [...host.memory.lately], lastFailed: host.lastFailed(), ...prepared }, host.runSignal());
+    chosen = await mind.chooseObjective({ persona, snapshot, stay: host.memory.stay.view(), combatStance: snapshot.combatStance, places: host.memory.knownPlaces(), areas: [...host.memory.areas], lately: [...host.memory.lately], searches: host.memory.searches.view(monotonicNow()), lastFailed: host.lastFailed(), ...prepared }, host.runSignal());
   } catch (error) {
     await host.situations.settled();
     if (host.runSignal().aborted || host.stack.length > 0) return true;

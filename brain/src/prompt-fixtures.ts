@@ -12,6 +12,7 @@ import { summariseFights, type FightRecord } from "./fight-record.ts";
 import type { ChatLine, ChatInput, EarlierFailure, GoalInput, HomeRecord, KnownPlace, NarrateInput, Objective, StepRecord, WorkInput } from "./mind.ts";
 import { junkHint } from "./inventory-room.ts";
 import { homeDetail } from "./agent/home-view.ts";
+import type { Search } from "./agent/searches.ts";
 import { findOpportunities, type Opportunity } from "./opportunities.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
@@ -326,6 +327,11 @@ function fullInventoryStep(): StepRecord {
   return { step: "collect 5 stone", outcome: "failed", detail: `[INVENTORY_FULL] no free inventory slot; ${hint}` };
 }
 
+/** The searches part at its worst (D3): the five targets it shows, each with a 30-character word, twelve misses and the longest minutes (an hour fits one explore a few minutes long). */
+export function searchesWorst(): Search[] {
+  return Array.from({ length: 5 }, (_, index) => ({ target: `target_${index}`, label: filler(30, `word${index}`).replaceAll(" ", "_"), times: 12, minutes: 59 - index }));
+}
+
 /** The work tier's worst case (spec D5): 10 steps and 8 failures (2 refused) of 700 characters, 4 paused, a night event. */
 export function workWorst(): WorkInput {
   const objective = "build a small house next to the river";
@@ -336,6 +342,7 @@ export function workWorst(): WorkInput {
     ...crowd,
     snapshot: { ...crowd.snapshot, mobs: animalsWorst() },
     steps: [...stepRecords(9, 700), fullInventoryStep()],
+    searches: searchesWorst(),
     made: {
       gained: Array.from({ length: 36 }, (_, index) => ({ item: filler(20, `gained${index}`).replaceAll(" ", "_"), count: 64 })),
       used: Array.from({ length: 36 }, (_, index) => ({ item: filler(20, `used${index}`).replaceAll(" ", "_"), count: 64 })),
@@ -407,6 +414,7 @@ export function goalWorst(): GoalInput {
     persona: bigPersona(),
     ...crowdedSnapshotAndAreas(),
     lately: Array.from({ length: 5 }, (_, index) => filler(560, `lately${index + 1}`)),
+    searches: searchesWorst(),
     opportunities: [
       ...caringHints(house),
       { activities: ["caring"], pressing: true, text: armour.text },
@@ -426,6 +434,7 @@ export function goalWorstApart(): GoalInput {
     persona: bigPersona(),
     ...crowdedSnapshotAndAreas(),
     lately: Array.from({ length: 5 }, (_, index) => filler(560, `lately${index + 1}`)),
+    searches: searchesWorst(),
     opportunities: [
       ...caringHints(home),
       { activities: ["caring"], pressing: true, text: armour.text },
@@ -454,6 +463,7 @@ export function goalWorstSafety(): GoalInput {
     persona: bigPersona(),
     ...crowdedSnapshotAndAreas(),
     lately: Array.from({ length: 5 }, (_, index) => filler(560, `lately${index + 1}`)),
+    searches: searchesWorst(),
     opportunities: [...caringHints(chooseShown(needs, 1)), ...farmHints()],
     basics: ["a weapon", "tools", "food"],
     stay: stayWorst(),

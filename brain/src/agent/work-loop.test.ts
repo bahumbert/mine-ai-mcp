@@ -110,6 +110,34 @@ test("an own objective whose explores for one target find nothing ends as search
   assert.equal(next.misses.worst()?.times, 1);
 });
 
+test("the last hour's searches reach the next work call, an order's included, and the goal call of the next own objective", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = knowing([]);
+  runtime.notBlocks = new Set(["sheep"]);
+  const mind = scriptedMind().mind;
+  const compass = ["north", "east"] as const;
+  const seen: (WorkInput["searches"])[] = [];
+  mind.next = async (input) => {
+    seen.push(input.searches);
+    return { kind: "step", thought: "", step: { skill: "explore", toward: compass[(seen.length - 1) % compass.length]!, chunks: 4, for: "sheep" } };
+  };
+  const persona = testPersona({ goal: "live well", settings: { ...testPersona().settings, goalCallsPerMinute: Number.MAX_SAFE_INTEGER } });
+  const agent = new Agent({ persona, runtime, mind, otherAgents: others(), log: () => {} });
+  const order = newWork({ text: "find me a sheep", requester: "Ayla", purpose: null });
+  agent["stack"].push(order);
+  for (let i = 0; i < 2; i++) await clock.settle(agent["advance"](order), 600_000);
+  assert.deepEqual(seen[0], [], "the first call: nothing searched yet");
+  assert.deepEqual(seen[1]?.map(({ target, times }) => [target, times]), [["sheep", 1]], "the second call of an order: the first explore is in the last hour's searches");
+  assert.equal(order.misses.worst(), null, "an order's explores end nothing: its misses are not counted");
+  // The next own objective's goal call reads the same record.
+  agent["stack"].splice(0);
+  let goal: GoalInput | undefined;
+  mind.chooseObjective = async (input) => { goal = input; return { text: "next", purpose: null }; };
+  await clock.settle(pickOwnObjective(agent["ownObjective"]), 10_000);
+  assert.deepEqual(goal?.searches?.map(({ target, label, times }) => [target, label, times]), [["sheep", "sheep", 2]]);
+});
+
 test("a partly finished order narrates the progress and resumes the paused objective", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

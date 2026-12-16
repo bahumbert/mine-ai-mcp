@@ -610,7 +610,9 @@ async function recordedExplore(work: Work, over: Partial<StepRun>, explored: Exp
   const before = await runtime.status();
   const run: StepRun = { label: "explore north for sheep", result: { status, detail: "walked north, no sheep", ...(explored !== null && { explored }) }, started: monotonicNow() - 120_000, after: before, actions: [], phases: [], stalled: null, died: null, ...over };
   const record = await runner.recordStep(work, chosen, run, before);
-  return { record, events };
+  /** The last hour's searches the agent's memory holds after the step. */
+  const searches = () => runner["host"].memory.searches.view(monotonicNow());
+  return { record, events, searches };
 }
 const MISSED_SHEEP: ExploreOutcome = { target: "sheep", label: "sheep", found: false, complete: true, known: false };
 const ownWork = () => newWork({ text: "find food", requester: null, purpose: "caring" });
@@ -666,6 +668,30 @@ test("an interrupted or a stalled explore is no miss", async () => {
   await recordedExplore(work, { stalled: "no gain for 60 s" });
   await recordedExplore(work, { result: { status: "stopped" } }, null);
   assert.equal(work.misses.worst(), null);
+});
+
+test("the last hour's searches take the miss of an own objective, an order and a situation alike, with the minutes the step took", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const situation = newWork({ text: "night", requester: null, purpose: null }, null, { info: { kind: "night", cause: "dusk", raisedAt: 0 }, order: null, told: false } satisfies SituationState);
+  for (const work of [ownWork(), newWork({ text: "find me a sheep", requester: "Ayla", purpose: null }), situation]) {
+    const { searches } = await recordedExplore(work, {});
+    const [seen, ...rest] = searches();
+    assert.deepEqual(rest, [], work.objective.text);
+    assert.deepEqual([seen?.target, seen?.label, seen?.times], ["sheep", "sheep", 1], work.objective.text);
+    assert.ok(seen !== undefined && seen.minutes >= 2 && seen.minutes < 2.1, `the 2 minutes of the step: ${seen?.minutes}`);
+  }
+});
+
+test("a find, an interrupted or stalled step, a cut-short walk and a step with no outcome add no search to the last hour", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const found = { ...MISSED_SHEEP, found: true };
+  assert.deepEqual((await recordedExplore(ownWork(), {}, found)).searches(), [], "a find");
+  assert.deepEqual((await recordedExplore(ownWork(), { died: "you died during this step at 1 64 2 (\"fell\")" })).searches(), [], "died");
+  assert.deepEqual((await recordedExplore(ownWork(), { stalled: "no gain for 60 s" })).searches(), [], "stalled");
+  assert.deepEqual((await recordedExplore(ownWork(), {}, { ...MISSED_SHEEP, complete: false }, "failed")).searches(), [], "cut short");
+  assert.deepEqual((await recordedExplore(ownWork(), {}, null)).searches(), [], "no outcome");
 });
 
 test("another step done between two misses does not clear them", async () => {
