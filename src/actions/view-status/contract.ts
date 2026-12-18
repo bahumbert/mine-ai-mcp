@@ -244,7 +244,7 @@ export const liveSituationSchema = z.strictObject({
   sightings: z
     .array(z.strictObject({ species: z.string(), places: z.array(sightingPlaceSchema) }))
     .optional()
-    .describe("Mob species with kept places where one went out of the client's sight, and none of that species loaded now; newest place first; absent when there are none."),
+    .describe("Animal species (registry type animal, never a hostile one) with kept places where one went out of the client's sight, and none of that species loaded now; newest place first; absent when there are none."),
   mobility: z
     .strictObject({
       maximumDrop: z

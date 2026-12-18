@@ -157,6 +157,29 @@ test("sightings lists the mob species with places and none loaded, never a dropp
   } finally { sightings.dispose(); }
 });
 
+test("a water creature and a dolphin are kept in the memory and not listed", (t) => {
+  const h = createFakeBot();
+  const sightings = createMobSightings(h.bot);
+  const registry = h.bot.registry.entitiesByName;
+  const gone = (name: string, x: number) => {
+    const entity = h.entities.spawn({ name, entityType: registry[name]!.id, position: new Vec3(x, 64, 0) });
+    h.entities.remove(entity.id);
+  };
+  gone("cow", 100.5);
+  gone("cod", 105.5);
+  gone("dolphin", 110.5);
+  try {
+    const situation = observeLiveSituation(h.bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+    assert.deepEqual(situation.sightings, [
+      { species: "cow", places: [{ x: 100, y: 64, z: 0, distance: 100, minutesAgo: 0, count: 1 }] },
+    ]);
+    const text = formatViewStatusResult({ status: "succeeded", situation });
+    assert.match(text, /a cow went out of sight/u);
+    assert.doesNotMatch(text, /\b(cod|dolphin)\b/u);
+    assert.equal(viewStatusResultSchema.safeParse({ status: "succeeded", situation }).success, true);
+  } finally { sightings.dispose(); }
+});
+
 // The hunt takes no penned animal (`isQuarry`), so a species whose only loaded animals stand in a protected region has none to
 // hunt here: its kept place stays on the status as the lead (review 2026-12-14 S1).
 test("sightings keeps a place while the only loaded animals of the species are protected, and hides it once a quarry is loaded", (t) => {

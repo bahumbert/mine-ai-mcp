@@ -138,6 +138,25 @@ test("mob sources are ordered by loaded, then spawning in the bot's dimension, w
   assert.deepEqual({ hostile: hoglin.hostile, spawnsInDimension: hoglin.spawnsInDimension }, { hostile: true, spawnsInDimension: false });
 });
 
+test("a sibling asks the whole-mob read for a cod that went out of sight and gets its kept place", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const codType = minecraftData("1.21.4").entitiesByName.cod!.id;
+  const h = createFakeBot({ clock, server: { startAge: 1000 }, position: new Vec3(80, 64, -40), entities: {
+    2: { name: "cod", entityType: codType, position: new Vec3(150, 64, -40) },
+  } });
+  const options = { botData: { storage: { kind: "temporary" as const }, identity: { worldId: "sightings-cod", scope: { kind: "bot" as const, botId: "bot" } } } };
+  const runtime = await createMinecraftRuntime(h.bot, options);
+  try {
+    h.entities.remove(2);
+    await h.clock.advance(60_000);
+    const result = await viewBlockDrops(h.bot, parseViewBlockDropsRequest({ mobs: ["cod"] }), {});
+    const cod = result.drops.mobs[0]!;
+    assert.equal(cod.loaded, 0);
+    assert.deepEqual(cod.sightings, [{ x: 150, y: 64, z: -40, distance: 70, minutesAgo: 1, count: 1 }]);
+  } finally { await runtime.close(); }
+});
+
 // A cow in a pen is still loaded but no hunt takes it, so it must not rank a source first (`isQuarry`): the next get_items
 // is then told of the loaded mooshroom instead of being sent to the penned cow again.
 test("a source whose loaded animals all stand inside a protected region ranks as none loaded; a hostile one there still counts", async () => {
