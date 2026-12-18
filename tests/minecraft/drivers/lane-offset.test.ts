@@ -105,6 +105,7 @@ const OWN_TEST = new Set([
   "supported-staging.ts", // supported-staging.test.ts checks the framed column, crystal and staircase.
   "supported-staging-raised.ts", // supported-staging-raised.test.ts runs the actual helper, both framed requests and native-reply checks.
   "hunt-loot-terrain-policy.ts", // the lane test below checks all wall/pool coordinates and the next action.
+  "hunt-cave.ts", // hunt-cave.test.ts owns the framed input, boxes, move target and checkpoint; the stand-in answers no hunt result, so the driver's parse ends the census.
   "stance-refused-in-reach.ts", // the lane test below checks its summon coordinate.
   "requested-fight-ranged-a3.ts", // requested-fight-ranged-a3.test.ts runs the framed old-code fixture commands.
   "refused-shaft-cap-a3.ts", // refused-shaft-cap-a3.test.ts runs the driver with a receipt observer (the census gives no survival receipt).

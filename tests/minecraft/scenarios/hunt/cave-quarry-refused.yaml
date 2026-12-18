@@ -1,0 +1,64 @@
+template: ../../templates/flat-single-action.yaml
+name: cave-quarry-refused
+tags: [acceptance]
+description: >-
+  One chicken sits at the far end of a roofed pocket, 26 blocks from the bot on
+  open ground. A play-safe hunt must not walk down into the cave for it: the
+  bot's feet stay at the surface and the hunt refuses with CAVE_TARGETS_TOO_FAR.
+  Task 0 runs it on the old code with no cave setting.
+world:
+  type: flat
+  time: noon
+  difficulty: normal
+  gamerules:
+    doDaylightCycle: false
+    doMobSpawning: false
+    keepInventory: true
+    randomTickSpeed: 0
+reset:
+  - "kill @e[type=!minecraft:player]"
+  - "fill -18 -60 -8 30 -38 8 air"
+geometry:
+  # Slab top solid at y -49; walking feet at -48. Extended to x 30 so the pocket's far end is 26 blocks out.
+  - fill: { block: andesite, from: [-18, -60, -8], to: [30, -49, 8] }
+  # Roofed descending steps: the surface file's steps (surface-before-cave.yaml), the pocket lowered one block.
+  - fill: { block: air, from: [1, -49, -1], to: [1, -46, 1] }
+  - fill: { block: air, from: [2, -50, -1], to: [2, -47, 1] }
+  - fill: { block: air, from: [3, -51, -1], to: [3, -48, 1] }
+  - fill: { block: air, from: [4, -52, -1], to: [4, -49, 1] }
+  - fill: { block: air, from: [5, -53, -1], to: [5, -50, 1] }
+  - fill: { block: air, from: [6, -54, -1], to: [6, -53, 1] }
+  # Pocket air -55..-54: its floor at -56, one block below the surface file's pocket. The roof is the slab at -53 for
+  # x 7..26 (at x 6 the step's air reaches -53, so the roof there is -52). Cave cells are at y <= surface - 5 = -54
+  # (cave.ts roofLimit), so -54 is the last cave row: one block of margin.
+  - fill: { block: air, from: [6, -55, -1], to: [26, -54, 1] }
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -48, 0.5]
+    inventory:
+      - { item: iron_sword, count: 1 }
+      - { item: cooked_beef, count: 8 }
+entities:
+  # Far end of the pocket: 26 blocks from the bot, beyond R 16 of a naked bot. NoAI keeps it still.
+  - { type: chicken, pos: [26.5, -55, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b}' }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/hunt-cave.ts]
+params:
+  # Task 0: the old behaviour (no cave setting). Task 3 sets { cave_boldness: cautious } and the expectations.
+  caveInput: {}
+  checkpoint: [0, -48, 0]
+  boxes:
+    pocket: [[6, -55, -1], [26, -54, 1]]
+  responseWithinTicks: 200
+# Goal: timeout 120 is the hunt default. No stillTicks: the completion and health goals hold without one.
+# Measured at 20 tps (Task 0 red run, client.log "goal still spans"): longest 162 ticks; hunt ticks 480. 10 tps is
+# unmeasured in Task 0 (plan Task 3 proof).
+goal:
+  kind: all
+  timeout: 120
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: health, who: Actor, health: 1 }
