@@ -15,6 +15,9 @@ import type { LastDeath } from "../last-death.ts";
 import { deathsOnTheWay, noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
 import { RECENT_DEATH_TICKS } from "../death-places.ts";
 import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
+import { animalMobs } from "../animals-nearby.ts";
+import type { FoodSource } from "../gathering/food-source.ts";
+import { HUNGRY_FETCH_COUNT } from "./hunger-watch.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
 // 2026-11-17-p4-18-night-options-a4 Task 6, owner 2026-11-17 ~11:40: 15 s is too close, "one minute away at most",
@@ -90,6 +93,8 @@ export interface SituationViewInput {
   readonly chosen?: string;
   /** Whether a trip to this pile was already tried from here with the same things carried (`FailedSteps.pileTried`); absent: never. */
   readonly pileTried?: (pile: LastDeath, snapshot: BotSnapshot) => boolean;
+  /** A hungry question's food sources as last read, nearest first; absent or empty: the menu names none. */
+  readonly foods?: readonly FoodSource[];
 }
 
 /** A bed in the inventory (family `bed`): a `sleep` places it at night whatever the clock (plan 2026-12-07-l4b-shelter-bed-2). */
@@ -261,6 +266,32 @@ function mostFilling(snapshot: BotSnapshot): { readonly name: string } | null {
   return best;
 }
 
+/** A `get_items` step for the item the source names, as the model answers it. */
+const getItemsForm = (item: string, count: number): string => JSON.stringify({ skill: "get_items", items: [{ item, count }] });
+
+/**
+ * The hungry menu's food options (spec D5), after carry on: the nearest chest that holds food and the nearest animal that gives
+ * some (loaded, or a kept place), each a `get_items` of the source's own item, then a look for food in new land. Each is
+ * offered only when the persona has the skill; a read that found nothing leaves the explore alone.
+ */
+function hungryOptions(input: SituationViewInput, has: (skill: SkillName) => boolean): SituationOption[] {
+  const chest = (input.foods ?? []).find(({ kind }) => kind === "stored");
+  const living = (input.foods ?? []).find(({ kind }) => kind === "animal" || kind === "sighting");
+  const result: SituationOption[] = [];
+  if (has("get_items") && chest !== undefined) {
+    const count = Math.min(HUNGRY_FETCH_COUNT, chest.held ?? HUNGRY_FETCH_COUNT);
+    result.push({ label: `take ${count} ${chest.item} from a chest ${Math.round(chest.distance)} blocks away (it holds ${chest.held})`, form: getItemsForm(chest.item, count) });
+  }
+  if (has("get_items") && living?.mob != null) {
+    const seen = animalMobs(input.snapshot.mobs).find(({ name }) => name === living.mob);
+    const where = living.kind === "sighting" && living.at !== null ? ` at ${coordinates(living.at)}` : "";
+    const animal = living.kind === "animal" && seen !== undefined ? `${seen.count} ${living.mob}` : `${living.mob} seen lately`;
+    result.push({ label: `hunt the nearest food animal: ${animal} ${Math.round(living.distance)} blocks away${where} (${living.item})`, form: getItemsForm(living.item, HUNGRY_FETCH_COUNT) });
+  }
+  if (has("explore")) result.push({ label: "look for food in new land", form: step({ skill: "explore", toward: "<compass words>" }) });
+  return result;
+}
+
 /** Option 1: carry on (or go back to own goals, or leave a pushed event); an order's requester hears the answer. */
 function carryOnOption(input: SituationViewInput, hearing: string): SituationOption {
   const label = input.pushed ? "leave this event" : input.chosen !== undefined ? `carry on with the step chosen just before: ${input.chosen}` : input.objective === null ? "go back to your own goals" : `carry on with ${JSON.stringify(cut(oneLine(input.objective.text), 120))}`;
@@ -275,7 +306,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   const hide = (form: string, label: string, reason: string): void => { withheld.push({ form, text: `${label}: ${reason}` }); };
   const hideDig = (reason: string): void => hide(SHELTER_FORM, SHELTER_OPTION_LABEL, reason);
   const home = nearestOwnHome(places, snapshot);
-  const nightEvent = (info.kind === "bedtime" ? bedtimeActive(snapshot) : night) && info.kind !== "low_health";
+  const nightEvent = (info.kind === "bedtime" ? bedtimeActive(snapshot) : night) && info.kind !== "low_health" && info.kind !== "hungry";
   const lowHealthNight = info.kind === "low_health" && night;
   const availableHome = home !== null && has("go_to") && sameDimension(snapshot.dimension, "overworld") ? home : null;
   const distance = availableHome === null ? null : Math.round(availableHome.distance);
@@ -285,6 +316,7 @@ function options(input: SituationViewInput, hearing: string): { options: Situati
   // External legacy fixtures draw on without risk evidence; production supplies one frozen draw (risk-curve T4, 2026-11-28).
   const playSafe = info.kind !== "night" || input.caution?.playSafe !== false;
   const drawReason = input.caution === undefined ? "legacy draw-on (no risk evidence)" : `chance ${input.caution.chance}, draw ${input.caution.draw}: off`;
+  if (info.kind === "hungry") result.push(...hungryOptions(input, has));
   if (availableHome !== null) {
     if (nightEvent && !close && !playSafe) hide(goTo(availableHome.door), "go home", drawReason);
     else result.push({ label: "go home", form: goTo(availableHome.door) });
@@ -327,7 +359,7 @@ export function situationView(input: SituationViewInput): SituationView {
     ...(deaths.total > 0 ? [deathsFact(deaths)] : []),
     ...(found === null ? [] : respawnFacts(snapshot, found)),
     ...(found === null ? [] : wayFacts(snapshot, input.places)),
-    ...(night && info.kind !== "low_health" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
+    ...(night && info.kind !== "low_health" && info.kind !== "hungry" && timeOfDay !== null && timeOfDay < BEDTIME_START_TICK ? [bedsFact(timeOfDay)] : []),
   ];
   const weigh = [`boldness ${input.boldness} (cautious, steady or bold)`, gearFact(snapshot), healthFact(snapshot), foodFact(snapshot), whoseWork(input.ordinary)];
   const reflex = fightReflexOption(input);

@@ -6,6 +6,8 @@ import { caringHints, caringNeeds, chooseShown } from "./caring.ts";
 import { situationView, withoutShelter } from "./agent/situation-options.ts";
 import { describeNoSpot } from "./shelter/spot.ts";
 import { deathCause, type SituationInfo } from "./agent/situations.ts";
+import { hungerCause } from "./agent/hunger-watch.ts";
+import type { FoodSource } from "./gathering/food-source.ts";
 import type { CombatStanceView } from "./combat-stances.ts";
 import type { LastDeath } from "./last-death.ts";
 import { summariseFights, type FightRecord } from "./fight-record.ts";
@@ -286,6 +288,25 @@ export function situationWorst(combatStance?: CombatStanceView): NonNullable<Wor
     info, snapshot, places: [home], objective: order, pushed: false, skills: SKILL_NAMES, boldness: "bold", ordinary: order,
     deaths: { total: 2, atNight: 1 }, night: true, timeOfDay: 12_100, combatStance,
   });
+  return { info, view, objective: order, running: "get_items", deciding: true };
+}
+
+/**
+ * The hungry question's menu at its worst (plan 2026-12-16-l6-food-first Task 4): every option, a 30-character food and mob
+ * name, five-digit distances, held count and kept place, the longest home, and an order of 300 characters whose requester
+ * hears the answer.
+ */
+export function hungryWorst(): NonNullable<WorkInput["situation"]> {
+  const order: Objective = { text: `bring "the iron", the coal and the bread to the farm, ${filler(280, "order")}`, requester: "Requester".padEnd(16, "x"), purpose: null };
+  const home: KnownPlace = { name: filler(40, "home"), detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 99_999, y: 64, z: -99_999 }, facing: "north", materials: {} } };
+  const word = (seed: string) => filler(30, seed).replaceAll(" ", "_");
+  const snapshot: BotSnapshot = { ...crowdedSnapshotAndAreas().snapshot, food: 0 };
+  const foods: FoodSource[] = [
+    { kind: "stored", item: word("stored_food"), held: 99_999, mob: null, at: { x: 99_999, y: 64, z: 99_999 }, distance: 99_999 },
+    { kind: "sighting", item: word("meat"), held: null, mob: word("animal"), at: { x: -99_999, y: -64, z: -99_999 }, distance: 99_999 },
+  ];
+  const info: SituationInfo = { kind: "hungry", cause: hungerCause({ food: 0 }), raisedAt: 0, food: 0 };
+  const view = situationView({ info, snapshot, places: [home], objective: order, pushed: false, skills: SKILL_NAMES, boldness: "bold", ordinary: order, deaths: { total: 2, atNight: 1 }, night: false, timeOfDay: 6_000, foods });
   return { info, view, objective: order, running: "get_items", deciding: true };
 }
 

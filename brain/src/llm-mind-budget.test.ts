@@ -6,7 +6,7 @@ import { chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPr
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, narrateWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
 
@@ -239,6 +239,18 @@ test("the combined work case (six maximal stances, the worst stance view and its
   assert.match(fitted.text, /Your last answer \{"skill":"dig_shelter","minutes":15\} was not offered/u);
   assert.match(fitted.text, /You have stayed within 16 blocks/u);
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+});
+
+test("the worst hungry menu (a 30-character item, five-digit distances and places, every option, an order's carry on) fits the work room at floor and keeps every option", () => {
+  const situation = hungryWorst();
+  const input = { ...workWorst(), situation };
+  const fitted = fitPrompt(workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input)), workParts(input), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+  assert.equal(situation.view.options.length, 5, "carry on, chest, animal, new land, home");
+  for (const { form } of situation.view.options) assert.ok(fitted.text.includes(form), form);
+  assert.match(fitted.text, /You are hungry \(0\/20\) and carry no food/u);
+  const event = situationEventPart(situation);
+  for (let level = 0; level <= event.maxLevel; level++) assert.match(event.render(level), /look for food in new land/u, `level ${level}`);
 });
 
 test("the worst respawn event keeps the fight reflex option at both shrink levels it is rendered at", () => {

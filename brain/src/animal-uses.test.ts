@@ -30,6 +30,10 @@ test("food carried to the reserve is no need; the reserve is the persona's, and 
   assert.equal(openNeeds(withFood(snapshotWith([]), { name: "bread", count: 19, points: 1 }), null, undefined).food, "you carry little food (19 points)", "19 points do not");
 });
 
+test("a hungry question's need is open whatever the reserve says, in the same words", () => {
+  assert.equal(openNeeds(withFood(snapshotWith([]), { name: "bread", count: 2, points: 4 }), null, 0, true).food, "you carry little food (8 points)");
+});
+
 test("a bed carried or a respawn bed leaves no wool need; wool carried counts down", () => {
   const carried = snapshotWith([{ name: "white_bed", count: 1, families: ["bed"] }]);
   assert.deepEqual(openNeeds(carried, BED, 20).items, []);

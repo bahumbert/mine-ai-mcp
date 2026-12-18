@@ -19,12 +19,13 @@ export interface OpenNeeds {
 /**
  * The needs an animal could answer. Food: carried points under `foodReserve` (the caring need's own test, its default
  * reserve when none is given). The bed: its wool and other mob-made ingredients not carried in full, while no bed is
- * carried and no bed is the respawn point (`bedNeedFires`); `bed` null: no bed need.
+ * carried and no bed is the respawn point (`bedNeedFires`); `bed` null: no bed need. `hungry` (a hungry question's work): the food
+ * need is open whatever the reserve says.
  */
-export function openNeeds(snapshot: BotSnapshot, bed: BedSources | null, foodReserve: number | undefined): OpenNeeds {
+export function openNeeds(snapshot: BotSnapshot, bed: BedSources | null, foodReserve: number | undefined, hungry = false): OpenNeeds {
   const caring = findCaringNeeds({ snapshot, ownHome: false, unfinished: false, smallHouse: [], carriedBlocks: [], ranged: null, foodReserve });
   const points = snapshot.foods.reduce((sum, entry) => sum + entry.points * entry.count, 0);
-  const food = caring.some((need) => need.kind === "food") ? (snapshot.foods.length === 0 ? "you carry no food" : `you carry little food (${points} points)`) : null;
+  const food = hungry || caring.some((need) => need.kind === "food") ? (snapshot.foods.length === 0 ? "you carry no food" : `you carry little food (${points} points)`) : null;
   const items = bed === null || !bedNeedFires(snapshot) ? [] : bed.mobs.flatMap(({ item, count }) => {
     const missing = count - carried(snapshot.inventory, item);
     return missing > 0 ? [{ item, missing, forWhat: "a bed" }] : [];

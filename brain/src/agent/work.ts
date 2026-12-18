@@ -74,11 +74,16 @@ export interface Work {
 
 /**
  * Whether the steps of this work get what the animals in sight give (`GameFacts.animalUses`: the animals line's uses and an
- * explore's stop): an own objective only, never an order or a situation (spec 2026-12-16-l6-explore-enough D6). The one place
- * that says it; a later plan adds the `hungry` situation here.
+ * explore's stop): an own objective, or the work of a hungry question's chosen step; never an order or another situation (spec
+ * 2026-12-16-l6-explore-enough D6, 2026-12-16-l6-food-first D5). The one place that says it.
  */
 export function getsAnimalUses(work: Pick<Work, "objective" | "situation">): boolean {
-  return work.objective.requester === null && work.situation === null;
+  return work.objective.requester === null && (work.situation === null || isHungrySituation(work));
+}
+
+/** The work of a hungry question's chosen step: its food need is open by definition. */
+export function isHungrySituation(work: Pick<Work, "situation">): boolean {
+  return work.situation?.info.kind === "hungry";
 }
 
 /** A decision to run a step. */

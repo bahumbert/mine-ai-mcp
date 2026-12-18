@@ -227,11 +227,22 @@ test("animalUses at a leg's end: an order, no animal and no need make no read; t
   assert.equal(reads.length, 2, "a leg-end read does not make the prompt read the sheep it still sees again");
 });
 
-test("an own objective, and only an own objective, gets animal uses: the one predicate", () => {
-  const situation = { info: { kind: "night", cause: "dusk", raisedAt: 0 }, order: null, told: false } satisfies SituationState;
+test("an own objective and a hungry question's work, and only they, get animal uses: the one predicate", () => {
+  const situation = (kind: SituationState["info"]["kind"]) => ({ info: { kind, cause: "cause", raisedAt: 0 }, order: null, told: false }) satisfies SituationState;
   assert.equal(getsAnimalUses(newWork(OWN)), true);
   assert.equal(getsAnimalUses(newWork({ ...OWN, requester: "Player1" })), false);
-  assert.equal(getsAnimalUses(newWork(OWN, null, situation)), false);
+  assert.equal(getsAnimalUses(newWork(OWN, null, situation("night"))), false);
+  for (const kind of ["bedtime", "respawn", "low_health"] as const) assert.equal(getsAnimalUses(newWork(OWN, null, situation(kind))), false, kind);
+  assert.equal(getsAnimalUses(newWork(OWN, null, situation("hungry"))), true);
+});
+
+test("animalUses: a hungry question's work has the food need open whatever the persona's reserve says", async () => {
+  const { runtime } = animalRuntime();
+  const facts = new GameFacts(runtime, () => {});
+  const hungry = newWork(OWN, null, { info: { kind: "hungry", cause: "You are hungry (4/20) and carry no food", raisedAt: 0, food: 4 }, order: null, told: false });
+  assert.deepEqual(await facts.animalUses(newWork(OWN), { ...mobsIn(animal("cow")), foods: [BREAD] }, 0), {}, "an own objective with food over the reserve: no use");
+  assert.deepEqual(await facts.animalUses(hungry, mobsIn(animal("cow")), 0), { cow: "beef: you carry no food" }, "reserve 0: still open");
+  assert.deepEqual(await facts.animalUses(hungry, mobsIn(animal("cow")), 0, "stop"), { cow: "beef: you carry no food" }, "at a leg's end too");
 });
 
 test("animalUses: the bed's ingredients are read once for a bed item, not at every step", async () => {

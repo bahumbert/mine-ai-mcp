@@ -10,7 +10,7 @@ import { obtainedBy } from "../gathering/how-to-get.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import type { Shortfall } from "../opportunities.ts";
 import type { BlockKind, BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
-import { carriedOf, getsAnimalUses, type Work } from "./work.ts";
+import { carriedOf, getsAnimalUses, isHungrySituation, type Work } from "./work.ts";
 
 export class GameFacts {
   /** The game's data per block name, as the runtime reports it (null: no such block), read once. */
@@ -78,7 +78,7 @@ export class GameFacts {
     if (at === "prompt") for (const name of this.huntable.keys()) if (!species.includes(name)) this.huntable.delete(name);
     if (species.length === 0) return {};
     const bed = bedNeedFires(snapshot) ? await this.bedOf(snapshot) : null;
-    const needs = openNeeds(snapshot, bed, foodReserve);
+    const needs = openNeeds(snapshot, bed, foodReserve, isHungrySituation(work));
     if (needs.food === null && needs.items.length === 0) return {};
     const asked = at === "stop" ? species : species.filter((name) => !this.huntable.has(name));
     const answered = await this.readHuntable(asked);

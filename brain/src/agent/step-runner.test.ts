@@ -791,4 +791,6 @@ test("the step runner gives an own objective's explore the animals' uses: it sto
   assert.equal((await play(newWork({ text: "find me a cow", requester: "Ayla", purpose: null }))).told, undefined, "an order");
   const night = { info: { kind: "night", cause: "dusk", raisedAt: 0 }, order: null, told: false } satisfies SituationState;
   assert.equal((await play(newWork({ text: "night", requester: null, purpose: null }, null, night))).told, undefined, "a situation");
+  const hungry = { info: { kind: "hungry", cause: "You are hungry (4/20) and carry no food", raisedAt: 0, food: 4 }, order: null, told: false } satisfies SituationState;
+  assert.equal((await play(newWork({ text: "hungry", requester: null, purpose: null }, null, hungry))).told, true, "the explore a hungry question chose stops for a food animal");
 });

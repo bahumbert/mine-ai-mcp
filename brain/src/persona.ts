@@ -146,6 +146,8 @@ export const personaSchema = z.strictObject({
     shelterAtNight: z.boolean().optional(),
     /** Health below which a situation asks the model; otherwise the runtime's critical_health applies (P4-18 D1). */
     lowHealthAt: z.number().min(1).max(19).optional(),
+    /** Hunger at or under which a bot that carries no food is asked what to do (the hungry situation; 0 asks only at food 0); `HUNGRY_AT_DEFAULT` (6) when absent. */
+    hungryAt: z.number().int().min(0).max(12).optional(),
     /**
      * How strongly each feeling pulls when it picks its own objective (spec 2026-10-09-activity-draw): the chance of an
      * activity is its feeling's multiplier over the sum of them all. A character may be more or less driven by its

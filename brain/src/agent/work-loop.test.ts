@@ -971,7 +971,8 @@ test("caring errand accounting: a block gather that also gains an avoided food k
   using _timers = clock.install();
   const runtime = new FakeRuntime();
   runtime.simulateInventory = true;
-  runtime.snapshot = { ...runtime.snapshot, food: 4, foods: [], inventory: [{ name: "wooden_pickaxe", count: 1 }] };
+  // Food 7: one over the hungry bar (plan 2026-12-16-l6-food-first Task 4), so no hungry question takes the scripted replies; the caring need reads carried points.
+  runtime.snapshot = { ...runtime.snapshot, food: 7, foods: [], inventory: [{ name: "wooden_pickaxe", count: 1 }] };
   runtime.durations.collect_block = 6_000;
   // The block gather also yields rotten flesh (an avoided food): the step did not target it, so it must not answer the caring need.
   runtime.succeedEffects.collect_block = () => {
