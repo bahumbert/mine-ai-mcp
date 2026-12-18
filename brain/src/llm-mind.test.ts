@@ -272,6 +272,13 @@ test("the work tier knows crops grow near a player and bread is made from wheat"
     assert.ok(prompt.includes(line));
     assert.doesNotMatch(prompt, /half an hour/u);
   }
+});
+
+test("the work tier answers done only when its steps did the objective, and no prompt says half an hour", async () => {
+  const { mind, action } = scriptedMind();
+  action.reply({ done: "ok" });
+  await mind.next({ persona: testPersona(), objective: { text: "make bread", requester: "Tom", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] }, new AbortController().signal);
+  for (const prompt of [action.requests[0]?.[0]?.content ?? "", goalSystemPrompt(testPersona(), [])]) assert.doesNotMatch(prompt, /half an hour/u);
   // Live 2026-10-03: "give Tom 1 bread" ended "done (gave Tom 1 bread)" right after crafting it; no give step ran.
   assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /When the last result shows the objective reached, answer done now\. Send a step that just succeeded again only if the objective needs it done once more\. Done needs the steps so far to have done every part of it/u);
 });
@@ -963,6 +970,12 @@ test("the work tier is told a failed step comes back with its reason, is refused
   action.reply({ done: "ok" });
   await mind.next(workInput("anything"), signal);
   assert.match((action.requests[0]?.[0]?.content ?? "").replace(/\s+/gu, " "), /- A step that failed or was refused comes back with its reason: do what the reason says, or choose another step\. A step that failed twice is refused \("refused now"\): never send it again until what you carry changes, you are 8 or more blocks from where it failed, or bedtime starts or ends\. When nothing works for an objective, give it up: giving up is better than trying again\./u);
+});
+
+test("the work and goal tiers no longer carry the fetch-anywhere line (plan 2026-12-16-l6-food-first Task 5c: no case of the 5b bench needed it)", () => {
+  for (const prompt of [workSystemPrompt(testPersona(), false), goalSystemPrompt(testPersona(), [])]) {
+    assert.doesNotMatch(prompt, /get_items fetches from anywhere/u);
+  }
 });
 
 test("the work and goal tiers explain get_items once, cooked food included", () => {
