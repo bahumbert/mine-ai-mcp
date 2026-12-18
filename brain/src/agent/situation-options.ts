@@ -16,7 +16,7 @@ import { deathsOnTheWay, noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceF
 import { RECENT_DEATH_TICKS } from "../death-places.ts";
 import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
 import { animalMobs } from "../animals-nearby.ts";
-import type { FoodSource } from "../gathering/food-source.ts";
+import { FOOD, type FoodSource } from "../gathering/food-source.ts";
 import { HUNGRY_FETCH_COUNT } from "./hunger-watch.ts";
 
 // "Close" home: the walk home takes no longer than the walk-time budget the night score allows (plan
@@ -271,7 +271,7 @@ const getItemsForm = (item: string, count: number): string => JSON.stringify({ s
 
 /**
  * The hungry menu's food options (spec D5), after carry on: the nearest chest that holds food and the nearest animal that gives
- * some (loaded, or a kept place), each a `get_items` of the source's own item, then a look for food in new land. Each is
+ * some (loaded, or a kept place), each a `get_items` of the source's own item, except a kept place, which is asked as `food`, the only form that walks to it (`get-items.ts:210`), then a look for food in new land. Each is
  * offered only when the persona has the skill; a read that found nothing leaves the explore alone.
  */
 function hungryOptions(input: SituationViewInput, has: (skill: SkillName) => boolean): SituationOption[] {
@@ -286,7 +286,8 @@ function hungryOptions(input: SituationViewInput, has: (skill: SkillName) => boo
     const seen = animalMobs(input.snapshot.mobs).find(({ name }) => name === living.mob);
     const where = living.kind === "sighting" && living.at !== null ? ` at ${coordinates(living.at)}` : "";
     const animal = living.kind === "animal" && seen !== undefined ? `${seen.count} ${living.mob}` : `${living.mob} seen lately`;
-    result.push({ label: `hunt the nearest food animal: ${animal} ${Math.round(living.distance)} blocks away${where} (${living.item})`, form: getItemsForm(living.item, HUNGRY_FETCH_COUNT) });
+    const form = living.kind === "sighting" ? getItemsForm(FOOD, HUNGRY_FETCH_COUNT) : getItemsForm(living.item, HUNGRY_FETCH_COUNT);
+    result.push({ label: `hunt the nearest food animal: ${animal} ${Math.round(living.distance)} blocks away${where} (${living.item})`, form });
   }
   if (has("explore")) result.push({ label: "look for food in new land", form: step({ skill: "explore", toward: "<compass words>" }) });
   return result;

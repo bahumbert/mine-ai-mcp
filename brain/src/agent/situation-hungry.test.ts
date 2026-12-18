@@ -20,6 +20,7 @@ const info: SituationInfo = { kind: "hungry", cause: hungerCause({ food: 4 }), r
 const HOME: KnownPlace = { name: "Home", detail: "", own: true, house: { size: "small", style: "medieval", door: { x: 30, y: 64, z: 0 }, facing: "north", materials: {} } };
 const CHEST_FORM = '{"skill":"get_items","items":[{"item":"bread","count":5}]}';
 const EXPLORE_FORM = '{"skill":"explore","toward":"<compass words>"}';
+const FOOD_FORM = '{"skill":"get_items","items":[{"item":"food","count":5}]}';
 const ROWS = [[40, 64, 0, "chest", "bread", 12]];
 
 const stored = (held: number, distance = 40): FoodSource => ({ kind: "stored", item: "bread", held, mob: null, at: { x: distance, y: 64, z: 0 }, distance });
@@ -49,6 +50,7 @@ test("a chest that holds less than 5 is asked for what it holds; a sighting name
   assert.equal(few.options[1]!.form, '{"skill":"get_items","items":[{"item":"bread","count":3}]}');
   const kept = menu([{ kind: "sighting", item: "cooked_beef", held: null, mob: "cow", at: { x: 120.4, y: 70, z: -8.5 }, distance: 121 }], { snapshot: { mobs: [] } });
   assert.equal(kept.options[1]!.label, "hunt the nearest food animal: cow seen lately 121 blocks away at 120 70 -9 (cooked_beef)");
+  assert.equal(kept.options[1]!.form, FOOD_FORM, "a kept place is asked as food: the only form that walks to it");
   assert.deepEqual(menu([]).options.map(({ form }) => form).slice(1), [EXPLORE_FORM, '{"skill":"go_to","x":30,"y":64,"z":0}']);
   assert.deepEqual(menu(undefined).options.map(({ form }) => form).slice(1), [EXPLORE_FORM, '{"skill":"go_to","x":30,"y":64,"z":0}']);
   const without = menu([pigs(), stored(12)], { skills: SKILL_NAMES.filter((skill) => skill !== "get_items" && skill !== "explore") });
@@ -465,4 +467,18 @@ test("an order: the question is raised over it, and the requester hears the answ
     assert.match(raised()[0]!.options?.[0] ?? "", /Bob hears what you decide/u);
     assert.equal(h.chat.requests.length, 1, "the answer is narrated to the requester");
   } finally { h.agent["situations"].stopFor(null); await h.stop(); }
+});
+
+const sighting = (distance: number, species = "cow", item = "cooked_beef"): FoodSource => ({ kind: "sighting", item, held: null, mob: species, at: { x: distance, y: 64, z: 0 }, distance });
+
+test("a loaded animal keeps its named item; a kept place is asked as food, whichever comes first", () => {
+  const loaded = menu([pigs(), sighting(121)]);
+  assert.equal(loaded.options[1]!.label, "hunt the nearest food animal: 9 pig 19 blocks away (cooked_porkchop)");
+  assert.equal(loaded.options[1]!.form, '{"skill":"get_items","items":[{"item":"cooked_porkchop","count":5}]}');
+  const near = menu([sighting(30), pigs(80)], { snapshot: { mobs: [{ name: "pig", kind: "animal", hostile: false, count: 9, distance: 80, position: { x: 80, y: 64, z: 0 } }] } });
+  assert.deepEqual(near.options.map(({ label }) => label).slice(1, 3), ["hunt the nearest food animal: cow seen lately 30 blocks away at 30 64 0 (cooked_beef)", "look for food in new land"], "one living option: the pigs get none");
+  assert.equal(near.options[1]!.form, FOOD_FORM);
+  const chest = menu([stored(12), sighting(121)], { snapshot: { mobs: [] } });
+  assert.equal(chest.options[1]!.form, CHEST_FORM, "the chest keeps its named item");
+  assert.equal(chest.options[2]!.form, FOOD_FORM, "the kept place is asked as food");
 });

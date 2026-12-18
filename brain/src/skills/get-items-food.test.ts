@@ -2,10 +2,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import minecraftData from "minecraft-data";
-import { stepKey } from "../actions.ts";
+import { SKILL_NAMES, stepKey } from "../actions.ts";
 import { FailedSteps } from "../agent/failed-steps.ts";
+import { hungerCause } from "../agent/hunger-watch.ts";
+import { situationView } from "../agent/situation-options.ts";
+import type { SituationInfo } from "../agent/situations.ts";
 import { MAX_STEP_FAILURES } from "../mind.ts";
 import { FOOD_SOURCE_TRIES } from "../gathering/limits.ts";
+import { foodSources } from "../gathering/food-source.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
@@ -323,4 +327,35 @@ test("a chest whose withdraw fails is refused as a source: the next one is tried
   assert.equal(calls(runtime, "use_container").length, 1);
   assert.deepEqual(calls(runtime, "collect_mob_drop").map((input) => input.drop_name), ["porkchop"]);
   assert.match(detailOf(result), /^got 2 food \(2 cooked_porkchop\)/u);
+});
+
+/** The hungry menu of this world, read as the decision host reads it (its `foodSources`, `situationView`). */
+async function hungryMenuOf(runtime: FakeRuntime) {
+  const foods = await foodSources(runtime, runtime.snapshot, new AbortController().signal);
+  const info: SituationInfo = { kind: "hungry", cause: hungerCause({ food: 4 }), raisedAt: 0, food: 4 };
+  return situationView({ info, snapshot: runtime.snapshot, places: [], objective: null, ordinary: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", deaths: { total: 0, atNight: 0 }, night: false, timeOfDay: 6_000, foods }).options;
+}
+
+test("the hungry menu's sighting form runs", async () => {
+  const runtime = foodWorld({ hunger: 4, kept: [["cow", { x: 120, z: 30, distance: 124 }]] });
+  const option = (await hungryMenuOf(runtime)).find(({ label }) => label.startsWith("hunt the nearest food animal"));
+  assert.ok(option !== undefined, "the menu offers the kept place");
+  const result = await runStep(JSON.parse(option.form), context(runtime));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(tools(runtime).filter((tool) => tool !== "smelt_item"), ["navigate", "collect_mob_drop", "navigate"]);
+  assert.deepEqual([calls(runtime, "navigate")[0]!.x, calls(runtime, "navigate")[0]!.z, calls(runtime, "navigate")[0]!.range], [120, 30, 1]);
+  assert.equal(calls(runtime, "collect_mob_drop")[0]!.drop_name, "beef");
+  assert.ok(carried(runtime, "cooked_beef") >= 1, "the cooked form is asked: the world has no raw-food rule");
+});
+
+test("the walk to the kept place ends with the animal gone: the walk back runs, the step fails, and the next step runs", async () => {
+  const runtime = foodWorld({ hunger: 4, kept: [["cow", { x: 120, z: 30, distance: 124 }]] });
+  runtime.failures.collect_mob_drop = NOT_LOADED;
+  const option = (await hungryMenuOf(runtime)).find(({ label }) => label.startsWith("hunt the nearest food animal"));
+  assert.ok(option !== undefined, "the menu offers the kept place");
+  const result = await runStep(JSON.parse(option.form), context(runtime));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(detailOf(result), /^\[HUNT_TARGET_NOT_LOADED\]/u);
+  assert.deepEqual(calls(runtime, "navigate").map((call) => [call.x, call.z]), [[120, 30], [0, 0]], "the bot walked to the kept place, found the animal gone, and walked back to its start before the next step");
+  assert.equal((await runStep({ skill: "explore", toward: "east", chunks: 8 }, context(runtime))).status, "done", "the next step runs from the state the failure left");
 });
