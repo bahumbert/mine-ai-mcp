@@ -6,6 +6,7 @@ import { pickUpItemsResultSchema, type PickUpItemsResult } from "#src/actions/pi
 import type { Step } from "../actions.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { notNear } from "../gathering/fetch-farther.ts";
+import { HUNT_CHANCE } from "../gathering/how-to-get.ts";
 import { FETCH_RANGE } from "../gathering/limits.ts";
 import { lostToolDetail, lostTools } from "../gathering/gather-action.ts";
 import { carried } from "../gathering/stacks.ts";
@@ -13,6 +14,7 @@ import { assessHuntFailure } from "../gathering/hunt-drops.ts";
 import type { ActOutcome } from "../body.ts";
 import type { BotSnapshot, ForegroundTool } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { getItems } from "./get-items.ts";
 import { GO_TO_RANGE } from "./positions.ts";
 
 /**
@@ -186,7 +188,45 @@ function bestParts(result: unknown): string[] | null {
   return [...(worn.length === 0 ? [] : [`wore ${worn.join(", ")}`]), ...refused];
 }
 
+/**
+ * The mob's own drops decide what a hunt is for (spec 2026-12-16-l6-food-first D3): the asked item among them, or no drops read, hunts as
+ * before; a raw drop that smelts into the asked item is hunted, then cooked as `get_items` cooks; no such drop fails before any walk.
+ */
 export async function hunt(context: SkillContext, step: Extract<Step, { skill: "hunt" }>, why: string): Promise<SkillResult> {
+  const cooked = await huntForCooked(context, step, why);
+  if (cooked !== null) return cooked;
   const result = await once(context, "collect_mob_drop", { mob_name: step.mob, drop_name: step.drop, count: step.count }, why, `got ${step.count} ${step.drop} from ${step.mob}`);
   return result.status === "failed" ? await assessHuntFailure(context, step.drop, step.mob, result) : result;
+}
+
+type HuntStep = Extract<Step, { skill: "hunt" }>;
+
+/** The result of a hunt for an item the mob does not drop but its raw drop smelts into; null when the hunt goes as asked (item dropped, nothing read, no smelting known). */
+async function huntForCooked(context: SkillContext, step: HuntStep, why: string): Promise<SkillResult | null> {
+  const drops = (await context.runtime.mobWhereabouts([step.mob]).catch(() => null))?.[step.mob]?.drops;
+  if (context.signal.aborted) return { status: "stopped" };
+  if (drops === undefined || drops.length === 0 || drops.some(({ item }) => item === step.drop)) return null;
+  const smelting = await context.runtime.smeltingRecipes([step.drop]).catch(() => null);
+  if (context.signal.aborted) return { status: "stopped" };
+  if (smelting === null || smelting.status !== "known") return null;
+  const inputs = (smelting.recipes[step.drop] ?? []).flatMap((recipe) => recipe.inputs);
+  const raw = drops.find(({ item }) => inputs.includes(item));
+  if (raw === undefined) return await notItsDrop(context, step, drops.map(({ item }) => item), inputs);
+  const hunted = await once(context, "collect_mob_drop", { mob_name: step.mob, drop_name: raw.item, count: step.count }, why, `got ${step.count} ${raw.item} from ${step.mob}`);
+  if (hunted.status !== "done") return hunted.status === "failed" ? await assessHuntFailure(context, raw.item, step.mob, hunted) : hunted;
+  const made = await getItems(context, [{ item: step.drop, count: step.count }]);
+  if (made.status === "done") return { status: "done", detail: `${hunted.detail}; ${made.detail}` };
+  return made.status === "failed" ? { ...made, detail: `${step.count} ${raw.item} carried (hunted from ${step.mob}), not cooked: ${made.detail}; get_items ${step.drop} cooks what is carried` } : made;
+}
+
+/** A hunt for what the mob never drops fails before any walk: what it drops, and the mobs that give the item or its smelting inputs. */
+async function notItsDrop(context: SkillContext, step: HuntStep, dropped: readonly string[], inputs: readonly string[]): Promise<SkillResult> {
+  const asked = [step.drop, ...inputs];
+  const read = await context.runtime.mobSources(asked).catch(() => ({}) as Awaited<ReturnType<SkillContext["runtime"]["mobSources"]>>);
+  if (context.signal.aborted) return { status: "stopped" };
+  const comes = asked.flatMap((item) => {
+    const mobs = [...new Set((read[item] ?? []).filter(({ chance }) => chance >= HUNT_CHANCE).map(({ mob }) => mob))];
+    return mobs.length === 0 ? [] : [`${item} comes from ${mobs.join(", ")}`];
+  });
+  return { status: "failed", detail: `[HUNT_NOT_ITS_DROP] ${step.mob} never drops ${step.drop}: it drops ${dropped.join(", ")}${comes.length === 0 ? "" : `. ${comes.join("; ")}`}` };
 }

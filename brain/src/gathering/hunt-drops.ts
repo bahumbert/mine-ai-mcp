@@ -5,6 +5,7 @@ import { errorCode, type MobSource } from "../runtime-client.ts";
 import { act } from "./gather-action.ts";
 import type { MobWhereabouts } from "./mob-source.ts";
 import type { GatherContext, GatherResult } from "./gather-materials.ts";
+import { foodSources } from "./food-source.ts";
 import { huntSources, type Knowledge } from "./how-to-get.ts";
 
 /** Hunts each item from its mob (`collect_mob_drop`: it finds, fights and picks up), one after the other. */
@@ -46,40 +47,78 @@ export function isHuntSourceFailure(detail: string): boolean {
     || code === "HUNT_DROP_NOT_GIVEN" || code === "HUNT_APPROACH_STOPPED";
 }
 
-/** Re-reads alternatives after a source refusal (flagged `sourceFailure`: the next source may do), allowing cancellation during the read. */
-export async function assessHuntFailure(context: Pick<GatherContext, "runtime" | "signal">, item: string, mob: string, refusal: Extract<GatherResult, { status: "failed" }>): Promise<GatherResult> {
+/**
+ * Re-reads alternatives after a source refusal (flagged `sourceFailure`: the next source may do), allowing cancellation during the read.
+ * A refused hunt for a food also names the other food animals near, in place of the spawn biome lists (spec 2026-12-16-l6-food-first D4);
+ * the food loop (`foodNearText: false`) reads the sources itself for its next source and asks for none here.
+ */
+export async function assessHuntFailure(context: Pick<GatherContext, "runtime" | "signal" | "foodNearText">, item: string, mob: string, refusal: Extract<GatherResult, { status: "failed" }>): Promise<GatherResult> {
   if (!isHuntSourceFailure(refusal.detail)) return refusal;
   const failure = { ...refusal, sourceFailure: true as const };
   const assessment = await context.runtime.mobSources([item]).catch(() => null);
+  const near = context.foodNearText === false || context.signal.aborted ? null : await otherFoodNear(context.runtime, context.signal, item, mob);
   if (context.signal.aborted) return { status: "stopped" };
-  if (assessment === null) return failure;
+  const nearClause = near === null ? "" : `${near}; `;
+  if (assessment === null) return near === null ? failure : { ...failure, detail: `${failure.detail} (${near})` };
   const sources = assessment[item] ?? [];
   const hunted = sources.find((source) => source.mob === mob);
-  const places = hunted === undefined ? "" : describeHuntedPlaces(hunted);
-  const others = describeSources(sources, mob);
-  return { ...failure, detail: `${failure.detail} (${places === "" ? "" : `${mob}: ${places}; `}hunted ${mob} for ${item}; ${others === "" ? "no other mob drops it" : `other sources: ${others}`})` };
+  const places = hunted === undefined ? "" : describeHuntedPlaces(hunted, near === null);
+  const others = describeSources(sources, mob, near === null);
+  return { ...failure, detail: `${failure.detail} (${nearClause}${places === "" ? "" : `${mob}: ${places}; `}hunted ${mob} for ${item}; ${others === "" ? "no other mob drops it" : `other sources: ${others}`})` };
 }
 
-/** The hunted mob's places while none is loaded: its spawn biomes or dimensions when listed (the nearest explored biome first, then the kept sightings), else its kept sightings alone. */
-function describeHuntedPlaces(source: MobSource): string {
+/** How many other food animals a refused hunt names. */
+const FOOD_NEAR_NAMED = 2;
+
+/**
+ * `other food near: 9 pig 19 blocks away (porkchop)` for a hunt of a food (on the game's foods list, or smelting into one): the nearest
+ * food animals loaded or seen lately, other than the hunted mob. Null when the item is no food, none is near, or a read fails.
+ */
+async function otherFoodNear(runtime: GatherContext["runtime"], signal: AbortSignal, item: string, mob: string): Promise<string | null> {
+  try {
+    const foods = await runtime.foods();
+    if (signal.aborted) return null;
+    const names = foods.map(({ name }) => name);
+    const smelting = names.includes(item) ? null : await runtime.smeltingRecipes(names);
+    if (smelting !== null && !Object.values(smelting.recipes).some((made) => made.some((recipe) => recipe.inputs.includes(item)))) return null;
+    const snapshot = await runtime.status();
+    const sources = (await foodSources(runtime, snapshot, signal)).filter((source) => (source.kind === "animal" || source.kind === "sighting") && source.mob !== mob).slice(0, FOOD_NEAR_NAMED);
+    if (sources.length === 0) return null;
+    return `other food near: ${sources.map((source) => {
+      const away = `${Math.round(source.distance)} blocks away (${source.item})`;
+      const count = snapshot.mobs.find(({ name }) => name === source.mob)?.count;
+      return source.kind === "animal" ? `${count === undefined ? "" : `${count} `}${source.mob} ${away}` : `${source.mob} seen ${away}`;
+    }).join("; ")}`;
+  } catch {
+    return null;
+  }
+}
+
+/** The hunted mob's places while none is loaded: its spawn biomes or dimensions when listed (the nearest explored biome first, then the kept sightings), else its kept sightings alone. Without the biome list, only what is more than "none loaded". */
+function describeHuntedPlaces(source: MobSource, spawnsListed: boolean): string {
   if ((source.loaded ?? 0) > 0) return "";
   const spawnsKnown = (source.biomes?.length ?? 0) > 0 || (source.elsewhere?.length ?? 0) > 0;
-  return spawnsKnown ? describeWhereabouts(source) : describeLastSeen(source);
+  if (!spawnsKnown) return describeLastSeen(source);
+  const places = describeWhereabouts(source, spawnsListed);
+  const hasBiomes = (source.biomes?.length ?? 0) > 0;
+  // Without the biome list, a lead or a kept place is all there is to say: none of them leaves nothing worth the words.
+  return spawnsListed || !hasBiomes || source.explored != null || describeLastSeen(source) !== "" ? places : "";
 }
 
 /** Each alternative in the runtime's order, with its current whereabouts and species margin. */
-export function describeSources(sources: readonly MobSource[], except: string): string {
-  return sources.filter((source) => source.mob !== except).map((source) => `${source.mob}: ${describeWhereabouts(source)}${describeFight(source)}${source.hostile ? ", hostile" : ""}`).join("; ");
+export function describeSources(sources: readonly MobSource[], except: string, spawnsListed = true): string {
+  return sources.filter((source) => source.mob !== except).map((source) => `${source.mob}: ${describeWhereabouts(source, spawnsListed)}${describeFight(source)}${source.hostile ? ", hostile" : ""}`).join("; ");
 }
 
-/** Where the bot can meet this source, distinguishing absent spawn data from absent spawners. The nearest explored biome leads. */
-export function describeWhereabouts(source: MobWhereabouts): string {
+/** Where the bot can meet this source, distinguishing absent spawn data from absent spawners. The nearest explored biome leads. `spawnsListed` false leaves the list of spawn biomes out. */
+export function describeWhereabouts(source: MobWhereabouts, spawnsListed = true): string {
   if ((source.loaded ?? 0) > 0) return `${source.loaded} loaded`;
   const sighting = describeLastSeen(source);
   const prefix = sighting === "" ? "" : `${sighting}, `;
   if (source.biomes !== undefined && source.biomes.length > 0) {
     const explored = source.explored;
     const lead = explored == null ? "" : exploredLead(explored);
+    if (!spawnsListed) return `${lead}${prefix}none loaded`;
     return `${lead}${prefix}none loaded, spawns in ${listBiomes(source.biomes)}${explored == null ? ", none explored" : ""}`;
   }
   if (source.elsewhere !== undefined && source.elsewhere.length > 0) return `${prefix}none loaded, spawns only in ${source.elsewhere.join(", ")}`;

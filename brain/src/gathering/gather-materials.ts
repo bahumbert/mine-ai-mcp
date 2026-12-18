@@ -9,7 +9,7 @@ import { act, wornOutTool } from "./gather-action.ts";
 import { collectAll } from "./fetch-farther.ts";
 import { huntAll } from "./hunt-drops.ts";
 import { SAME_HOSTILE_LIMIT, type HostileInterruptions } from "./hostile-interruptions.ts";
-import { howToGet, newKnowledge, RARE_DROP_BREAKS, rareNote, type Knowledge } from "./how-to-get.ts";
+import { howToGet, huntSources, newKnowledge, RARE_DROP_BREAKS, rareNote, type Knowledge } from "./how-to-get.ts";
 import { itemsNeeding } from "./made-from.ts";
 import { planRound, readyCrafts, requiresTool, smeltNeeds, smeltReady, TABLE, type Round, type SmeltJob } from "./plan-round.ts";
 import { carried, type Stacks } from "./stacks.ts";
@@ -41,6 +41,8 @@ export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accept
   readonly wear?: Knowledge;
   /** Confirmed replacement crafts by class, counted separately from losses of carried spares. */
   readonly toolRemakes?: Map<string, number>;
+  /** False: a refused hunt names no other food near (the food loop of `get_items food` reads the food sources itself for its next source). */
+  readonly foodNearText?: false;
 }
 
 export type GatherResult =
@@ -241,7 +243,11 @@ async function gatherRounds(
     }
     const facts = { asked: new Set(state.wanted.map(({ item }) => item)), foods: new Set(foods.map(({ name }) => name)) };
     const plan = await planRound(context.runtime, missing.map((entry) => entry === filling ? { item: "bucket", count: entry.count } : entry), inventory, knowledge, facts);
-    if (typeof plan === "string") return failedWithProgress(context, state, bill, planningFailure(plan, state), knowledge);
+    if (typeof plan === "string") {
+      const mobGives = await mobGivesAny(context.runtime, missing);
+      if (context.signal.aborted) return { status: "stopped" };
+      return failedWithProgress(context, state, bill, planningFailure(plan, state, mobGives), knowledge);
+    }
     if (missing.length === 0 && plan.replacement?.tool == null) return finished(state, state.actions.length === 0 ? "had everything" : state.actions.join(", "));
 
     // Only the craft itself counts as using kept items up: dirt spent as scaffold on the walk back home
@@ -365,10 +371,26 @@ function smeltGap(job: SmeltJob, inventory: Stacks): string {
   return lacks.length === 0 ? `smelting ${job.output} was not ready when tried` : `smelting ${job.output} needs ${describeMaterials(lacks)}`;
 }
 
-/** Planning failure keeps the last source's explanation and requested-item context. */
-function planningFailure(detail: string, state: RoundState): FailedGather {
+/**
+ * Planning failure keeps the last source's explanation and requested-item context. `mobGives`: a mob is the source of what is missing
+ * (the planner found none to hunt now: it was refused, or is gone from sight), so the failure is the source's refusal (`sourceFailure`)
+ * and `get_items food` may go on to another source.
+ */
+function planningFailure(detail: string, state: RoundState, mobGives: boolean): FailedGather {
   const source = state.sourceFailure;
-  return { status: "failed", detail: source === undefined ? detail : `${detail}; ${source.detail}`, ...(source?.unavailable !== undefined && { unavailable: source.unavailable }) };
+  return { status: "failed", detail: source === undefined ? detail : `${detail}; ${source.detail}`, ...(source?.unavailable !== undefined && { unavailable: source.unavailable }), ...(mobGives && { sourceFailure: true as const }) };
+}
+
+/** Whether a mob gives any of `items`, or what smelts into one: the sources the runtime lists, whether or not one is in reach now. */
+async function mobGivesAny(runtime: BotRuntime, items: readonly ItemCount[]): Promise<boolean> {
+  for (const { item } of items) {
+    const smelting = await runtime.smeltingRecipes([item]).catch(() => null);
+    const inputs = (smelting?.recipes[item] ?? []).flatMap((recipe) => recipe.inputs);
+    for (const source of [item, ...inputs]) {
+      if ((await huntSources(runtime, source)).length > 0) return true;
+    }
+  }
+  return false;
 }
 
 /** The gathering's result when it got everything, saying which of her own items it used up. */

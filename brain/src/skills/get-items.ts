@@ -28,6 +28,8 @@ interface FetchOptions {
   readonly chestsOnly?: boolean;
   /** False: the fetch does not walk back to where it began (the food loop walks back once, after its last source). */
   readonly walksBack?: boolean;
+  /** True for a gather that is one source of the food loop: a refused hunt names no other food near (the loop reads the sources again for its next one). */
+  readonly foodLoop?: true;
 }
 
 /**
@@ -74,7 +76,7 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   const finish = async (result: SkillResult) => told(await wear(result));
   // What it is all for, so a line in chat says why (live 2026-10-02: "Gather 21 dirt for getting 1 stone_shovel, 21 dirt").
   const hostileInterruptions = context.hostileInterruptions ?? new HostileInterruptions(monotonicNow);
-  const gathered = await gatherMaterials({ ...context, hostileInterruptions, makeRoom: (inputs) => makeRoom(context, inputs) }, targets, purpose ?? `getting ${describeMaterials(items)}`, start, keep);
+  const gathered = await gatherMaterials({ ...context, hostileInterruptions, makeRoom: (inputs) => makeRoom(context, inputs), ...(options.foodLoop === true && { foodNearText: false as const }) }, targets, purpose ?? `getting ${describeMaterials(items)}`, start, keep);
   if (gathered.status === "failed") {
     const worn = await wear(gathered);
     return told(worn, stops.length === 0 ? "" : await howFarFrom(context, start));
@@ -209,7 +211,7 @@ async function fetchFrom(context: SkillContext, source: FoodSource, missing: num
     const walked = await walkToKeptPlace(context, source);
     if (walked !== null) return walked;
   }
-  return fetchItems(context, items, purpose, { walksBack: false });
+  return fetchItems(context, items, purpose, { walksBack: false, foodLoop: true });
 }
 
 /** The walk to where the species was last seen (the open floor there, as a `go_to` of its place); null when it arrived. A walk that fails refuses that source. */
