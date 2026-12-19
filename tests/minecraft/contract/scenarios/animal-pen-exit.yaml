@@ -1,0 +1,30 @@
+template: ../../templates/flat-single-action.yaml
+name: contract-animal-pen-exit
+tags: [contract]
+description: Out of a pen without the cows, and two cows brought in; arms Q1, Q2 and Q9 of plan 2026-12-14-animal-farm-capture-a2 task b1e (asserted), J and the D3 control recorded.
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/bot-contract.ts, --without-runtime]
+params:
+  check: animal-pen-exit
+reset: []
+setup:
+  - fill -6 -61 -6 6 -61 6 stone
+  - fill -6 -60 -6 6 -55 6 air
+players:
+  - name: Actor
+    pos: [0.5, -60, 0.5]
+    op: true
+    inventory:
+      - item: dirt
+        count: 1
+      - item: wheat
+        count: 1
+goal:
+  kind: all
+  timeout: 1010 # game seconds: the worst case of the whole assay is 11,231 ticks (`worstCaseTicks` of the check): 562 s at 20 tps, and 1,123 s of wall time at 10 tps, inside the wall backstop of timeout + 120 s; measured: a whole run took 321 to 325 s at 20 tps and 641 to 645 s at 10 tps (6,407 ticks; batches of plan task b1e), so the planned worst case holds with room
+  stillTicks: 1000 # twice the worst planned hold in one block, 499 ticks (`penExitHolds`, the 'in' hold of a two-cow pen), rounded up to 20; no run of the b1e batches ended on this guard (a whole run is 6,407 ticks)
+  goals:
+    - kind: completion
+      who: Actor

@@ -24,6 +24,33 @@ export function insidePenCentreLine(centre: Point, position: Point): boolean {
     position.z >= centre.z + CENTRE_LINE_MIN && position.z <= centre.z + CENTRE_LINE_MAX;
 }
 
+/** A fence cell of a pen with its gate cell as origin: `gate` marks a gate block in the doorway (plan 2026-12-14-animal-farm-capture-a2, G18). */
+export interface PenCell { readonly x: number; readonly z: number; readonly gate: boolean }
+
+/**
+ * The fence ring of a pen `half` cells each side of the gate, in the gate cell's frame (the gate cell is (0, 0), its inside z 1..2*half+1, the
+ * north wall z 0, the south wall z 2*half+2). One gate sits at (0, 0); two gates side by side at (0, 0) and (1, 0). A 3x3 ring with one gate is `penRing(1, 1)`.
+ */
+export function penRing(half: number, gates: 1 | 2): PenCell[] {
+  const south = 2 * half + 2;
+  const cells: PenCell[] = [];
+  for (let x = -half - 1; x <= half + 1; x += 1) {
+    for (let z = 0; z <= south; z += 1) {
+      const wall = Math.abs(x) === half + 1 || z === 0 || z === south;
+      if (wall) cells.push({ x, z, gate: z === 0 && (x === 0 || (gates === 2 && x === 1)) });
+    }
+  }
+  return cells;
+}
+
+/** The fence's centre line lies half a cell beyond the inside, at the middle of the ring cells. */
+const CENTRE_LINE_OUT = 0.5;
+
+/** The inside of a pen `half` cells each side of the gate, the centre line rule of `insidePenCentreLine` in the gate cell's frame: `local` is the point minus the gate cell's world corner. */
+export function insidePen(half: number, local: Point): boolean {
+  return local.x >= -half - CENTRE_LINE_OUT && local.x <= half + 1 + CENTRE_LINE_OUT && local.z >= CENTRE_LINE_OUT && local.z <= 2 * half + 2 + CENTRE_LINE_OUT;
+}
+
 /** Whether the straight step `before` -> `after` crosses the gate's centre plane inside the doorway (x within the gate cell, the body's feet within its height); never a step that stays on one side. `gate` is the world corner of the gate cell. */
 export function throughPenGate(gate: Point, before: Point, after: Point): boolean {
   return gatePlaneCrossing(gate, before, after) !== null;
