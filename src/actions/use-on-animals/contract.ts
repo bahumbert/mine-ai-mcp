@@ -3,6 +3,7 @@ import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { actionResultSchema } from "../action.js";
 import { registryNameSchema } from "../registry-name.js";
+import { nearestGrownClause, type NearestGrownAnimal } from "../../world/nearest-grown-animal.js";
 
 export const USE_ON_ANIMALS = "use_on_animals" as const;
 export const USE_ON_ANIMALS_DESCRIPTION =
@@ -96,8 +97,8 @@ export const useOnAnimalsOutcomes = {
   notAnAnimal: (animal: string) =>
     `[USE_NOT_AN_ANIMAL] ${animal} is not a farm animal kind (a registry animal that is not hostile); name the kind view_status shows near you.`,
   notCarried: (item: string) => `[USE_NOT_CARRIED] you carry no ${item}`,
-  noneNear: (animal: string, boxed: boolean) =>
-    `[USE_NONE_NEAR] no grown ${animal} within ${USE_RANGE} blocks${boxed ? " inside the box" : ""}`,
+  noneNear: (animal: string, boxed: boolean, found: NearestGrownAnimal) =>
+    `[USE_NONE_NEAR] no grown ${animal} within ${USE_RANGE} blocks${boxed ? " inside the box" : ""}${nearestGrownClause(animal, found, boxed)}`,
   allSkipped: (animal: string, reason: string) =>
     `[USE_SKIPPED] none of the ${animal} near could be used on: ${reason}; call again`,
   unreachable: (animal: string, at: { x: number; y: number; z: number }, reason: string, used: number) =>

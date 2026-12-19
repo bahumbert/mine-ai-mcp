@@ -344,9 +344,55 @@ test("no grown animal of the kind near: the text names the range, and the box wh
   using f = farm({ entities: { [YOUNG_SHEEP]: DEFAULT_ENTITIES[YOUNG_SHEEP]!, [COW]: DEFAULT_ENTITIES[COW]! } });
   const open = await f.run({ animal: "sheep", item: "shears" });
   assert.equal(open.status, "failed");
-  assert.equal(open.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks");
+  assert.equal(open.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks; none loaded");
   const boxed = await f.run({ animal: "cow", item: "shears", within: { min: { x: 20, y: 60, z: 20 }, max: { x: 24, y: 70, z: 24 } } });
-  assert.equal(boxed.error, "[USE_NONE_NEAR] no grown cow within 16 blocks inside the box");
+  assert.equal(boxed.error, "[USE_NONE_NEAR] no grown cow within 16 blocks inside the box; 1 grown cow loaded, none that this call may use");
+  assert.deepEqual(f.sent(), []);
+});
+
+test("a grown sheep 38 blocks off: the refusal names it with its distance and cell; a use from that cell (a position set, no walk run) then uses it", async () => {
+  using f = farm({ entities: { [FAR_SHEEP]: { name: "sheep", position: new Vec3(38.5, 64, 0.5) } } });
+  const refused = await f.run({ animal: "sheep", item: "shears" });
+  assert.equal(refused.status, "failed");
+  assert.equal(refused.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks; the nearest grown sheep loaded is 38 blocks away at 38 64 0");
+  assert.deepEqual(f.sent(), []);
+  // Next action (not a walk: the test moves the bot itself): from the named cell the same call now uses the sheep.
+  f.harness.bot.entity.position.set(38, 64, 0);
+  assert.equal((await f.run({ animal: "sheep", item: "shears" })).used, 1);
+  assert.deepEqual(f.sent(), [FAR_SHEEP]);
+});
+
+test("no grown sheep loaded at all, only a young one: the refusal says none is loaded", async () => {
+  using f = farm({ entities: { [YOUNG_SHEEP]: DEFAULT_ENTITIES[YOUNG_SHEEP]! } });
+  const result = await f.run({ animal: "sheep", item: "shears" });
+  assert.equal(result.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks; none loaded");
+});
+
+test("grown sheep loaded but none this call may use: the count is named, in the pen's own region and in a stranger's", async () => {
+  const region = (owner: string, minX: number, maxX: number): ProtectedRegion => ({
+    regionId: 1, dimension: "overworld", min: { x: minX, y: 60, z: -2 }, max: { x: maxX, y: 70, z: 4 }, owner, label: "pen",
+  });
+  using f = farm({ entities: { [SHEEP_A]: DEFAULT_ENTITIES[SHEEP_A]!, [SHEEP_B]: DEFAULT_ENTITIES[SHEEP_B]! } });
+  setProtectedRegionsProvider(f.harness.bot, () => [region("Alex", 2, 3), region(f.harness.bot.username, -1, 1)]);
+  const open = await f.run({ animal: "sheep", item: "shears" });
+  assert.equal(open.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks; 2 grown sheep loaded, none that this call may use");
+  assert.deepEqual(f.sent(), []);
+});
+
+test("a box given with no grown sheep in it: the count of the sheep out of the box is named as not usable", async () => {
+  using f = farm();
+  const result = await f.run({ animal: "sheep", item: "shears", within: { min: { x: 20, y: 60, z: 20 }, max: { x: 24, y: 70, z: 24 } } });
+  assert.equal(result.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks inside the box; 2 grown sheep loaded, none that this call may use");
+  assert.deepEqual(f.sent(), []);
+});
+
+test("a grown sheep inside the box beyond 16 blocks: the refusal names it as inside the box", async () => {
+  using f = farm({ entities: { [FAR_SHEEP]: { name: "sheep", position: new Vec3(21.5, 64, 22.5) } } });
+  const result = await f.run({ animal: "sheep", item: "shears", within: { min: { x: 20, y: 60, z: 20 }, max: { x: 24, y: 70, z: 24 } } });
+  assert.equal(
+    result.error,
+    "[USE_NONE_NEAR] no grown sheep within 16 blocks inside the box; the nearest grown sheep loaded inside the box is 30 blocks away at 21 64 22",
+  );
   assert.deepEqual(f.sent(), []);
 });
 
@@ -360,7 +406,7 @@ test("a sheep 16.5 blocks off is past the range", async () => {
   using f = farm({ entities: { [FAR_SHEEP]: { name: "sheep", position: new Vec3(17, 64, 0.5) } } });
   const result = await f.run({ animal: "sheep", item: "shears" });
   assert.equal(result.status, "failed");
-  assert.equal(result.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks");
+  assert.equal(result.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks; the nearest grown sheep loaded is 17 blocks away at 17 64 0");
 });
 
 test("within the box only: the sheep outside it gets no walk and no packet", async () => {
@@ -409,10 +455,10 @@ test("an animal in another player's region is never used on; one in the bot's ow
   // SHEEP_A (x 2.5) in a stranger's pen (x 2-3), SHEEP_B (x 0.5) in the bot's own (x -1 to 1).
   setProtectedRegionsProvider(f.harness.bot, () => [region("Alex", 2, 3), region(username, -1, 1)]);
   const open = await f.run({ animal: "sheep", item: "shears" });
-  assert.equal(open.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks");
+  assert.equal(open.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks; 2 grown sheep loaded, none that this call may use");
   // A box wider than the own region is not the pen's inside: the own animal stays closed, the stranger's too.
   const wider = await f.run({ animal: "sheep", item: "shears", within: { min: { x: -1, y: 63, z: -2 }, max: { x: 4, y: 66, z: 4 } } });
-  assert.equal(wider.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks inside the box");
+  assert.equal(wider.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks inside the box; 2 grown sheep loaded, none that this call may use");
   assert.deepEqual(f.sent(), []);
   const inside = await f.run({ animal: "sheep", item: "shears", within: { min: { x: 0, y: 63, z: 0 }, max: { x: 1, y: 66, z: 3 } } });
   assert.equal(inside.used, 1);

@@ -12,7 +12,7 @@ import {
   pickupObservedItem,
   snapshotEntityIds,
 } from "../../world/item-pickup.js";
-import { observeMobAge } from "../../world/mob-age.js";
+import { isGrownAnimal, nearestGrownAnimal } from "../../world/nearest-grown-animal.js";
 import { isFarmAnimalName } from "../../world/protected-animals.js";
 import { anyRegionAt, foreignRegionAt, readProtectedRegions, sameOwner, type ProtectedRegion } from "../../world/protected-regions.js";
 import { inventoryCounts } from "../collect-block/collection-facts.js";
@@ -90,9 +90,6 @@ function animalKindRefusal(bot: Bot, name: string): string | null {
   return isFarmAnimalName(bot, name) ? null : useOnAnimalsOutcomes.notAnAnimal(name);
 }
 
-const isGrownAnimal = (bot: Bot, animal: Entity | undefined): animal is Entity =>
-  animal !== undefined && animal.isValid && observeMobAge(bot, animal) === "adult";
-
 const insideBox = (position: Entity["position"], box: NonNullable<UseOnAnimalsRequest["within"]>): boolean =>
   position.x >= box.min.x && position.x < box.max.x + 1
   && position.y >= box.min.y && position.y < box.max.y + 1
@@ -109,19 +106,24 @@ function withinIsOwnRegion(bot: Bot, within: UseOnAnimalsRequest["within"]): boo
 }
 
 /**
- * The grown animals of the kind this call may use the item on, nearest first: within the range of where the call started,
- * inside `within` when given, and outside every protected region: another player's always, the bot's own (its pen) only when
- * the call's `within` is the pen's inside box (a box inside one of the bot's own regions).
+ * Whether this call may use the item on the animal here: inside `within`, outside every region (the bot's own only when
+ * `within` is the pen's inside box).
  */
+function allowedHere(run: Run, entity: Entity): boolean {
+  const { bot, request } = run;
+  const position = entity.position.floored();
+  return (request.within === undefined || insideBox(entity.position, request.within))
+    && foreignRegionAt(bot, position) === null
+    && (withinIsOwnRegion(bot, request.within) || anyRegionAt(bot, position) === null);
+}
+
+/** The grown animals of the kind this call may use the item on, nearest first (in range and allowed here). */
 function candidateAnimals(run: Run, tried: ReadonlySet<number>): Entity[] {
   const { bot, request, anchor } = run;
-  const ownRegionsOpen = withinIsOwnRegion(bot, request.within);
   return Object.values(bot.entities)
     .filter((entity) => entity.name === request.animal && !tried.has(entity.id) && isGrownAnimal(bot, entity))
     .filter((entity) => entity.position.distanceTo(anchor) <= USE_RANGE)
-    .filter((entity) => request.within === undefined || insideBox(entity.position, request.within))
-    .filter((entity) => foreignRegionAt(bot, entity.position.floored()) === null)
-    .filter((entity) => ownRegionsOpen || anyRegionAt(bot, entity.position.floored()) === null)
+    .filter((entity) => allowedHere(run, entity))
     .sort((a, b) => a.position.distanceTo(anchor) - b.position.distanceTo(anchor));
 }
 
@@ -352,9 +354,9 @@ export async function useOnAnimals(
     }
     if (tally.used === 0) {
       // Animals were near and every one was left alone: say why, never "none near" (nothing was chosen at all in that case only).
-      return stoppedResult(run, lastSkip === null
-        ? useOnAnimalsOutcomes.noneNear(request.animal, request.within !== undefined)
-        : useOnAnimalsOutcomes.allSkipped(request.animal, lastSkip));
+      if (lastSkip !== null) return stoppedResult(run, useOnAnimalsOutcomes.allSkipped(request.animal, lastSkip));
+      const found = nearestGrownAnimal(bot, request.animal, run.anchor, USE_RANGE, (entity) => allowedHere(run, entity));
+      return stoppedResult(run, useOnAnimalsOutcomes.noneNear(request.animal, request.within !== undefined, found));
     }
     return { ...receiptOf(run), status: "succeeded" };
   } catch (cause) {
