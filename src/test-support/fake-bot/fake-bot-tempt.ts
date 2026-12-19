@@ -9,11 +9,11 @@
  * (that reach is **unverified**), and a 2-wide doorway lets them through. A young chicken came for seeds exactly as a grown animal does (5 of 5), so the
  * fake does not tell ages apart. A fence ring with a gap let a cow round the end of a 5-cell wall by a path 1.18 to 1.19 times the straight one
  * (6 of 6): the fake routes round obstacles by cell centres (its path length is not measured).
+ * The open gate (facts `animal-farm.md` "The open gate"): a bot 3.0 blocks inside the gate plane got the cow in 18 of 18 at each rate (arm A),
+ * a bot 2.0 blocks from it kept the cow outside, the 2.11 stand-off, in 6 of 6 at each rate (arm B); the fake lets the animal through an open gate.
  * Not measured, so the fake's convention (each marked in the code): the food leaving the hand stops the walk at the next tick (the check only
  * bounds the delay at 19 ticks: 6 of 6 at 20 tps and 5 of 6 at 10 stopped within it, and one 10-tps trial came 3.45 blocks nearer after it); an animal with no way to the bot stands (the
- * real one may walk to the fence); fence climbing, steps up and down, jumps, water and falls (the animal keeps its height); the open gate
- * (0 of 6 crossed on the real server, cause unknown: the plan's task b3 lists "an open gate lets it in"; the check's bot stood 2.0 blocks from
- * the gate plane, inside the 2.11 stand-off, so the fake too keeps the cow outside the doorway there); the path's shape and the yaw (the look of
+ * real one may walk to the fence); fence climbing, steps up and down, jumps, water and falls (the animal keeps its height); the path's shape and the yaw (the look of
  * the move); a follower beyond range already following (it stands); the range is read on the horizontal gap (the game's may be 3D); an animal with
  * NoAI stands still for a held food (**unverified**: no recorded run holds food near a NoAI animal; the real checks `animal-feed-love` and
  * `animal-breed-young` summon NoAI animals with wheat carried, and the master's contract run settles it).
@@ -103,7 +103,7 @@ function createWalker(bot: FakeBot) {
   const read = liveBlockReader(bot);
   const walkable = new Map<string, boolean>();
   let level = 0;
-  /** The animal's body (two cells high) fits in the cell and a floor is under it. An open gate has no collision shape, so it is walkable: **(unverified)**, the real animal never crossed an open gate in b1 (0 of 6; plan b1c item 3). */
+  /** The animal's body (two cells high) fits in the cell and a floor is under it. An open gate has no collision shape, so it is walkable: the real cow entered through one 18 of 18 at each rate from 3.0 blocks inside (facts `animal-farm.md` "The open gate", arm A). */
   const cellWalkable = (x: number, z: number): boolean => {
     const key = `${x},${z}`;
     let open = walkable.get(key);

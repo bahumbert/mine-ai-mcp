@@ -2,8 +2,9 @@
  * The fake bot's answers to food held in the main hand, as contract check `animal-tempt-follow` measured them on the real 1.21.4
  * server (facts `animal-farm.md` "Tempt and follow", 2026-12-14, 6 trials at 20 tps and 6 at 10): a grown cow 6, 9 and 10 blocks away came at both rates,
  * 11 and 12 in some trials only; a follower keeps 2.11 blocks from a bot that stands with the food; its pace is 0.102 to 0.134 blocks a server tick at
- * 20 tps and 0.087 to 0.151 at 10; a young chicken came for wheat seeds; the food swapped for dirt stopped it. The open gate was never crossed on the real
- * server (0 of 6, cause unknown): the fake lets an animal through an open gate because the plan says so, and no test here claims the game does.
+ * 20 tps and 0.087 to 0.151 at 10; a young chicken came for wheat seeds; the food swapped for dirt stopped it. The open gate: a cow entered
+ * through it 18 of 18 at each rate from 3.0 blocks inside, and stood outside from 2.0 in 6 of 6 at each rate (facts `animal-farm.md` "The open gate",
+ * arms A and B).
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -163,7 +164,7 @@ test("a fence ring around the cow stops it and a closed gate stops it", async ()
   assert.equal(gapOf(closedGate, cow(closedGate)), 7, "a closed gate holds it");
 });
 
-test("an open gate lets a cow out of its ring (unverified: the real animal never crossed an open gate)", async () => {
+test("an open gate lets a cow out of its ring and it follows the bot out (facts animal-farm.md \"The open gate\", arm D)", async () => {
   const opened = field(cowAt(7), { cells: ring(7, 0, 1, { x: 6, z: 0, open: true }) });
   await hold(opened, "wheat");
   await advanceTicks(opened, 200);
@@ -172,7 +173,7 @@ test("an open gate lets a cow out of its ring (unverified: the real animal never
 
 // a pen of 3x3 inside (ring at 2 cells of z 8 to 12, the open gate in the z 8 row), the cow 4 blocks outside the gate: where the bot stands decides whether the 2.11 stand-off ends inside the doorway
 for (const [where, botZ, enters] of [["the pen's far inner cell, 3 blocks from the gate plane", 11.5, true], ["the pen's centre cell, 2 blocks from the gate plane", 10.5, false]] as const) {
-  test(`with the bot at ${where} the cow ${enters ? "enters by the doorway" : "stops outside it"} (open gate: unverified)`, async () => {
+  test(`with the bot at ${where} the cow ${enters ? "enters by the doorway" : "stops outside it"} (facts animal-farm.md "The open gate", arm ${enters ? "A" : "B"})`, async () => {
     const pen = field({ [COW_ID]: { name: "cow", position: new Vec3(0.5, 64, 4.5) } }, { position: new Vec3(0.5, 64, botZ), cells: ring(0, 10, 2, { x: 0, z: 8, open: true }) });
     const seen: Vec3[] = [];
     pen.bot.on("entityMoved", (entity) => { if (entity.id === COW_ID) seen.push(entity.position.clone()); });
