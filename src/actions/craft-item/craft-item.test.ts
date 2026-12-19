@@ -10,6 +10,16 @@ import {
   parseCraftItemRequest,
   craftItem,
 } from "./index.js";
+import { craftEvidenceSchema } from "./contract.js";
+
+test("the craft evidence takes a tableWindow with or without it, and refuses a negative count", () => {
+  const item = { item: "stone_pickaxe", requested: 2, gained: 2, usedForWorkstation: 0, inventoryBefore: 0, inventoryAfter: 2, confirmed: true };
+  const base = { items: [item], completedSteps: 2 };
+  assert.doesNotThrow(() => craftEvidenceSchema.parse(base));
+  assert.doesNotThrow(() => craftEvidenceSchema.parse({ ...base, tableWindow: { opens: 0, waitTicksMax: 0 } }));
+  assert.doesNotThrow(() => craftEvidenceSchema.parse({ ...base, tableWindow: { opens: 2, waitTicksMax: 20, timedOutAfterTicks: 400 } }));
+  assert.throws(() => craftEvidenceSchema.parse({ ...base, tableWindow: { opens: -1, waitTicksMax: 0 } }));
+});
 const navigation = {} as NavigationRuntime;
 
 test("parses, normalizes, and combines a non-empty item batch", () => {

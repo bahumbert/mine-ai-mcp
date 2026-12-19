@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import minecraftData from "minecraft-data";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
+import type { WorkstationOperations } from "../actions/temporary-workstation.js";
+import type { WorldBlock } from "../world/placement.js";
 import { CarriedCounts } from "./carried-counts.js";
 import { type FakeBotOptions, type FakeClock, createFakeBot } from "./fake-bot/index.js";
 import { registryNameOf } from "./fake-bot/item-variants.js";
@@ -43,6 +46,70 @@ const RECIPES = [
 ];
 
 export { recipe as craftingRecipe };
+
+const requireWindows = createRequire(import.meta.url);
+
+/** A real prismarine crafting-table window (type `minecraft:crafting`, the one Mineflayer's craft waits for). */
+export const craftingTableWindow = (bot: Pick<Bot, "version">) =>
+  requireWindows("prismarine-windows")(bot.version).createWindow(2, "minecraft:crafting", "Crafting", 10);
+
+/**
+ * Each native craft on a table opens its crafting-table window during the call, before the call resolves: Mineflayer's
+ * craft awaits the table open before its clicks (`mineflayer/lib/plugins/craft.js:46`, `craft-lifetime.js:89-92`). A
+ * craft with no table (the 2x2 grid) opens none.
+ */
+export function opensTableWindowDuringCraft(bot: Bot): void {
+  const originalCraft = bot.craft.bind(bot);
+  bot.craft = async (...argumentsValue) => {
+    if (argumentsValue[2]) bot.emit("windowOpen", craftingTableWindow(bot));
+    await originalCraft(...argumentsValue);
+  };
+}
+
+/** Aborts the attempt's signal right after the bot's nth craft call (counted over the whole request); one signal per entry of `crafts`. */
+export function reflexAfterCrafts(bot: Bot, crafts: readonly number[]) {
+  const controllers = crafts.map(() => new AbortController());
+  const originalCraft = bot.craft.bind(bot);
+  let calls = 0;
+  bot.craft = async (...argumentsValue) => {
+    await originalCraft(...argumentsValue);
+    calls += 1;
+    const index = crafts.indexOf(calls);
+    if (index >= 0) controllers[index]!.abort(new Error("reflex took the body"));
+  };
+  return controllers.map((controller) => ({ signal: controller.signal }));
+}
+
+/** Where a temporary table stands in `tableOperations`. */
+export const TEMPORARY_TABLE_POSITION = new Vec3(1, 64, 0);
+
+/** A temporary table that stands between attempts, with the operations a bot has for it (`calls` hears each one). */
+export function tableOperations(bot: Bot, counts: Map<number, number>, calls: string[]): WorkstationOperations {
+  const position = TEMPORARY_TABLE_POSITION;
+  const table = { name: "crafting_table", position } as WorldBlock;
+  const id = bot.registry.itemsByName.crafting_table!.id;
+  let standing = false;
+  Object.assign(bot, {
+    entity: { position: new Vec3(0.5, 64, 0.5) },
+    blockAt: () => (standing ? table : ({ name: "air", position } as WorldBlock)),
+  });
+  return {
+    place: async (_name, _signal, onPlacementSent) => {
+      calls.push("place");
+      onPlacementSent?.([position]); // the real placement calls it right before the packet
+      standing = true;
+      counts.set(id, (counts.get(id) ?? 0) - 1);
+      return { kind: "placed", block: table, position };
+    },
+    moveToOpenGround: async () => false,
+    collect: async () => {
+      calls.push("collect");
+      standing = false;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+      return { status: "succeeded" };
+    },
+  };
+}
 
 /** Where `craftingBot` stands its crafting table when one is available: next to the bot, within reach. */
 const TABLE = new Vec3(1, 64, 0);

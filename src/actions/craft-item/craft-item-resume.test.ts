@@ -4,28 +4,13 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import type { NavigationRuntime } from "../../navigation/index.js";
-import { craftingBot } from "../../test-support/crafting.js";
+import { craftingBot, opensTableWindowDuringCraft, reflexAfterCrafts, tableOperations } from "../../test-support/crafting.js";
 import { createFakeClock } from "../../test-support/fake-bot/index.js";
 import type { WorldBlock } from "../../world/placement.js";
-import type { WorkstationOperations } from "../temporary-workstation.js";
 import { beginCraftItem, type CraftItemRequest } from "./index.js";
 
 const navigation = {} as NavigationRuntime;
 const freshAttempt = () => ({ signal: new AbortController().signal });
-
-/** Aborts the attempt's signal right after the bot's nth craft call (counted over the whole request). */
-function reflexAfterCrafts(bot: ReturnType<typeof craftingBot>["bot"], crafts: readonly number[]) {
-  const controllers = crafts.map(() => new AbortController());
-  const originalCraft = bot.craft.bind(bot);
-  let calls = 0;
-  bot.craft = async (...argumentsValue) => {
-    await originalCraft(...argumentsValue);
-    calls += 1;
-    const index = crafts.indexOf(calls);
-    if (index >= 0) controllers[index]!.abort(new Error("reflex took the body"));
-  };
-  return controllers.map((controller) => ({ signal: controller.signal }));
-}
 
 const count = (counts: Map<number, number>, bot: ReturnType<typeof craftingBot>["bot"], name: string) =>
   counts.get(bot.registry.itemsByName[name]!.id) ?? 0;
@@ -122,37 +107,20 @@ test("the progress read by the runner is taken once, before the first attempt", 
   assert.equal(observed, 1);
 });
 
-/** A temporary table that stands between attempts, with the operations a bot has for it. */
-function tableOperations(
-  bot: ReturnType<typeof craftingBot>["bot"],
-  counts: Map<number, number>,
-  calls: string[],
-): WorkstationOperations {
-  const position = new Vec3(1, 64, 0);
-  const table = { name: "crafting_table", position } as WorldBlock;
-  const id = bot.registry.itemsByName.crafting_table!.id;
-  let standing = false;
-  Object.assign(bot, {
-    entity: { position: new Vec3(0.5, 64, 0.5) },
-    blockAt: () => (standing ? table : ({ name: "air", position } as WorldBlock)),
-  });
-  return {
-    place: async (_name, _signal, onPlacementSent) => {
-      calls.push("place");
-      onPlacementSent?.([position]); // the real placement calls it right before the packet
-      standing = true;
-      counts.set(id, (counts.get(id) ?? 0) - 1);
-      return { kind: "placed", block: table, position };
-    },
-    moveToOpenGround: async () => false,
-    collect: async () => {
-      calls.push("collect");
-      standing = false;
-      counts.set(id, (counts.get(id) ?? 0) + 1);
-      return { status: "succeeded" };
-    },
-  };
-}
+test("a request resumed after an abort sums the table windows of both attempts", async () => {
+  // Two stone pickaxes on a table in reach: each is one table craft with its own window; the reflex takes the body after the first.
+  const { bot, craftCalls } = craftingBot({ cobblestone: 6, stick: 4 }, true);
+  opensTableWindowDuringCraft(bot);
+  const [first] = reflexAfterCrafts(bot, [1]);
+  const run = beginCraftItem(bot, navigation, { items: [{ itemName: "stone_pickaxe", count: 2 }] }, () => {});
+
+  await assert.rejects(run(first!), /reflex took the body/);
+  const result = await run(freshAttempt());
+
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.deepEqual(craftCalls, ["stone_pickaxe", "stone_pickaxe"]);
+  assert.deepEqual(result.craft.tableWindow, { opens: 2, waitTicksMax: 0 });
+});
 
 test("a temporary table placed by an aborted attempt is reused, never placed twice, and recovered once", async () => {
   const { bot, counts, craftCalls } = craftingBot({ crafting_table: 1, oak_log: 1, cobblestone: 3 });

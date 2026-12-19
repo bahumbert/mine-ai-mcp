@@ -42,6 +42,14 @@ export const craftEvidenceSchema = z.strictObject({
   plan: craftPlanEvidenceSchema.optional(),
   /** Where a carried crafting table was put down for this batch, when one had to be. */
   craftingTablePlaced: z.strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int() }).optional(),
+  /** The crafting windows the table crafts opened, and their waits in server ticks (`TableWindowTally`); shown when a table craft opened one or timed out. */
+  tableWindow: z
+    .strictObject({
+      opens: z.number().int().nonnegative(),
+      waitTicksMax: z.number().int().nonnegative(),
+      timedOutAfterTicks: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
 });
 
 export type CraftedItemEvidence = z.output<typeof craftedItemEvidenceSchema>;

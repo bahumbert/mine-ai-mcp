@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { getEventListeners } from "node:events";
-import { craftingBot } from "../test-support/crafting.js";
-import { flush } from "../test-support/fake-bot/index.js";
+import { Vec3 } from "vec3";
+import { craftingBot, craftingTableWindow } from "../test-support/crafting.js";
+import { type FakeClock, createFakeClock, flush, listenersAddedSince } from "../test-support/fake-bot/index.js";
 import { planCraftingFromInventory } from "../utils/craft-plan.js";
-import { executeCraftPlan, newPendingNativeCrafts } from "./crafting.js";
+import { type PendingNativeCrafts, type TableWindowTally, executeCraftPlan, newPendingNativeCrafts, newTableWindowTally } from "./crafting.js";
 
 test("a full inventory refuses the first planks application before its output would be dropped", async () => {
   const { bot, craftCalls, counts } = craftingBot({ cobblestone: 35 * 64, oak_log: 2 });
@@ -210,4 +211,169 @@ for (const failure of ["Event windowOpen did not fire within timeout of 20000ms"
     const result = await running;
     assert.deepEqual([result.kind, result.completedSteps, credited], ["failed", 0, []]);
   });
+}
+
+// The table window tally (T3): each native craft on a table counts the crafting windows that open for it.
+const WINDOW_OPEN_BOUND_MS = 20_000;
+/**
+ * Native crafts on the fake clock: call `i` opens its crafting window `afterTicks[i]` server ticks after it starts
+ * (`null`: never, so the call fails at Mineflayer's 20 s `windowOpen` bound). The abort signal cuts a call short, as the lifetime does.
+ */
+function craftsOpeningAfter(bot: Bot, clock: FakeClock, ticksPerSecond: number, afterTicks: readonly (number | null)[]) {
+  let call = 0;
+  Object.assign(bot, {
+    craft: async (_recipe: unknown, _count: number, _table: unknown, options?: NativeOptions) => {
+      const ticks = afterTicks[call++];
+      if (ticks === null) {
+        await clock.sleep(WINDOW_OPEN_BOUND_MS, options?.signal);
+        throw new Error(`Event windowOpen did not fire within timeout of ${WINDOW_OPEN_BOUND_MS}ms`);
+      }
+      await clock.sleep((ticks * 1000) / ticksPerSecond, options?.signal);
+      bot.emit("windowOpen", craftingTableWindow(bot) as OpenWindow);
+    },
+  });
+}
+
+/** Three applications of planks: the table plan of the tally tests (its recipe needs no table here; the table is the argument). */
+const threeApplications = (bot: Bot) => [{ recipe: bot.recipesAll(bot.registry.itemsByName.oak_planks!.id, null, null)[0]!, applications: 3 }];
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`the window tally counts each table craft's window, its wait and no listener left, at ${ticksPerSecond} tps`, async () => {
+    const rows = [
+      { name: "windows open in the call's own tick: 3 opens, no wait", table: true, afterTicks: [0, 0, 0], expected: { opens: 3, waitTicksMax: 0 } },
+      { name: "the second window comes after one time packet: 20 ticks wait", table: true, afterTicks: [0, 20, 0], expected: { opens: 3, waitTicksMax: 20 } },
+      { name: "a plan with no table counts no window", table: false, afterTicks: [0, 0, 0], expected: { opens: 0, waitTicksMax: 0 } },
+    ] as const;
+    for (const row of rows) {
+      const clock = createFakeClock({ mode: "manual" });
+      const { bot } = craftingBot({ oak_log: 3 }, true, [], { clock, server: { ticksPerSecond } });
+      craftsOpeningAfter(bot, clock, ticksPerSecond, [...row.afterTicks]);
+      const added = listenersAddedSince(bot);
+      const tally = newTableWindowTally();
+      const table = row.table ? bot.blockAt(new Vec3(1, 64, 0))! : null;
+      const result = await clock.settle(executeCraftPlan(bot, threeApplications(bot), table, undefined, undefined, undefined, tally), 5_000);
+      assert.equal(result.kind, "completed", row.name);
+      assert.deepEqual([tally, added("windowOpen")], [row.expected, 0], row.name);
+    }
+  });
+
+  test(`a table plan whose third window never opens fails after its 20 s bound: ${(WINDOW_OPEN_BOUND_MS / 1000) * ticksPerSecond} ticks at ${ticksPerSecond} tps`, async () => {
+    const clock = createFakeClock({ mode: "manual" });
+    const { bot } = craftingBot({ oak_log: 3 }, true, [], { clock, server: { ticksPerSecond } });
+    craftsOpeningAfter(bot, clock, ticksPerSecond, [0, 0, null]);
+    const added = listenersAddedSince(bot);
+    const tally = newTableWindowTally();
+    const result = await clock.settle(executeCraftPlan(bot, threeApplications(bot), bot.blockAt(new Vec3(1, 64, 0))!, undefined, undefined, undefined, tally), 30_000);
+    assert.equal(result.kind, "failed");
+    assert.match(String((result as { cause: unknown }).cause), /windowOpen did not fire/u);
+    assert.deepEqual([tally, added("windowOpen")], [{ opens: 2, waitTicksMax: 0, timedOutAfterTicks: (WINDOW_OPEN_BOUND_MS / 1000) * ticksPerSecond }, 0]);
+  });
+
+  test(`a table window that never opens on a stopped server fails at its bound with no world age passed: timedOutAfterTicks 0 at ${ticksPerSecond} tps`, async () => {
+    const clock = createFakeClock({ mode: "manual" });
+    const { bot, harness } = craftingBot({ oak_log: 3 }, true, [], { clock, server: { ticksPerSecond } });
+    craftsOpeningAfter(bot, clock, ticksPerSecond, [0, 0, null]);
+    harness.server.stop(); // the clock runs on past the bound; the world age does not move
+    const added = listenersAddedSince(bot);
+    const tally = newTableWindowTally();
+    const result = await clock.settle(executeCraftPlan(bot, threeApplications(bot), bot.blockAt(new Vec3(1, 64, 0))!, undefined, undefined, undefined, tally), 30_000);
+    assert.equal(result.kind, "failed");
+    assert.deepEqual([tally, added("windowOpen")], [{ opens: 2, waitTicksMax: 0, timedOutAfterTicks: 0 }, 0]);
+  });
+
+  test(`a chest window that opens during a table craft is not counted as a table window at ${ticksPerSecond} tps`, async () => {
+    const clock = createFakeClock({ mode: "manual" });
+    const { bot } = craftingBot({ oak_log: 3 }, true, [], { clock, server: { ticksPerSecond } });
+    Object.assign(bot, {
+      craft: async () => {
+        bot.emit("windowOpen", chestWindow(bot));
+        bot.emit("windowOpen", craftingTableWindow(bot) as OpenWindow);
+      },
+    });
+    const tally = newTableWindowTally();
+    const result = await clock.settle(executeCraftPlan(bot, threeApplications(bot), bot.blockAt(new Vec3(1, 64, 0))!, undefined, undefined, undefined, tally), 1_000);
+    assert.equal(result.kind, "completed");
+    assert.deepEqual(tally, { opens: 3, waitTicksMax: 0 });
+  });
+
+  test(`a table craft that fails for another reason sets no timeout at ${ticksPerSecond} tps`, async () => {
+    const clock = createFakeClock({ mode: "manual" });
+    const { bot } = craftingBot({ oak_log: 3 }, true, [], { clock, server: { ticksPerSecond } });
+    Object.assign(bot, {
+      craft: async () => {
+        bot.emit("windowOpen", craftingTableWindow(bot) as OpenWindow);
+        throw new Error("A window closed while crafting waited for its table to open");
+      },
+    });
+    const tally = newTableWindowTally();
+    const result = await clock.settle(executeCraftPlan(bot, threeApplications(bot), bot.blockAt(new Vec3(1, 64, 0))!, undefined, undefined, undefined, tally), 1_000);
+    assert.equal(result.kind, "failed");
+    assert.deepEqual(tally, { opens: 1, waitTicksMax: 0 });
+  });
+
+  // An abandoned table use keeps its window's watch (Mineflayer's craft-late-table.js): the next window answers it, not the next attempt.
+  const abandonedTableAttempt = async (bot: Bot, clock: FakeClock, pending: PendingNativeCrafts, tally: TableWindowTally) => {
+    const abandon = new AbortController();
+    Object.assign(bot, {
+      craft: async () => {
+        abandon.abort();
+        throw new Error("Crafting was abandoned (cancelled or disconnected): it sends no more inventory clicks");
+      },
+    });
+    const table = bot.blockAt(new Vec3(1, 64, 0))!;
+    await clock.settle(executeCraftPlan(bot, oneApplication(bot), table, abandon.signal, undefined, pending, tally).catch(() => undefined), 1_000);
+  };
+
+  test(`a window that opens in the resumed attempt's first tick answers the abandoned use, not this one: 1 open, 20 ticks wait at ${ticksPerSecond} tps`, async () => {
+    const clock = createFakeClock({ mode: "manual" });
+    const { bot } = craftingBot({ oak_log: 3 }, true, [], { clock, server: { ticksPerSecond } });
+    const pending = newPendingNativeCrafts();
+    const tally = newTableWindowTally();
+    await abandonedTableAttempt(bot, clock, pending, tally);
+    // The resumed attempt: the abandoned use's late window opens at its start, its own window one time packet later.
+    Object.assign(bot, {
+      craft: async (_recipe: unknown, _count: number, _table: unknown, options?: NativeOptions) => {
+        bot.emit("windowOpen", craftingTableWindow(bot) as OpenWindow);
+        await clock.sleep((20 * 1000) / ticksPerSecond, options?.signal);
+        bot.emit("windowOpen", craftingTableWindow(bot) as OpenWindow);
+      },
+    });
+    const table = bot.blockAt(new Vec3(1, 64, 0))!;
+    const result = await clock.settle(executeCraftPlan(bot, oneApplication(bot), table, undefined, undefined, pending, tally), 5_000);
+    assert.equal(result.kind, "completed");
+    assert.deepEqual(tally, { opens: 1, waitTicksMax: 20 });
+  });
+
+  test(`a window 60 ticks into the resumed attempt is its own: the abandoned use's watch ends at 40 ticks, at ${ticksPerSecond} tps`, async () => {
+    const clock = createFakeClock({ mode: "manual" });
+    const { bot } = craftingBot({ oak_log: 3 }, true, [], { clock, server: { ticksPerSecond } });
+    const pending = newPendingNativeCrafts();
+    const tally = newTableWindowTally();
+    await abandonedTableAttempt(bot, clock, pending, tally);
+    Object.assign(bot, {
+      craft: async (_recipe: unknown, _count: number, _table: unknown, options?: NativeOptions) => {
+        await clock.sleep((60 * 1000) / ticksPerSecond, options?.signal);
+        bot.emit("windowOpen", craftingTableWindow(bot) as OpenWindow);
+      },
+    });
+    const table = bot.blockAt(new Vec3(1, 64, 0))!;
+    const result = await clock.settle(executeCraftPlan(bot, oneApplication(bot), table, undefined, undefined, pending, tally), 10_000);
+    assert.equal(result.kind, "completed");
+    assert.deepEqual(tally, { opens: 1, waitTicksMax: 60 });
+  });
+
+  for (const reason of abortReasons) {
+    test(`at ${ticksPerSecond} tps, after "${reason}" during a table window wait, the window listener is removed`, async () => {
+      const clock = createFakeClock({ mode: "manual" });
+      const { bot } = craftingBot({ oak_log: 3 }, true, [], { clock, server: { ticksPerSecond } });
+      craftsOpeningAfter(bot, clock, ticksPerSecond, [null, null, null]);
+      const added = listenersAddedSince(bot);
+      const attempt = new AbortController();
+      const running = executeCraftPlan(bot, threeApplications(bot), bot.blockAt(new Vec3(1, 64, 0))!, attempt.signal, undefined, undefined, newTableWindowTally());
+      await clock.advance(100);
+      attempt.abort(new Error(reason));
+      await assert.rejects(clock.settle(running, 1_000), new RegExp(reason));
+      assert.deepEqual([added("windowOpen"), clock.pendingTimers()], [0, 0]);
+    });
+  }
 }

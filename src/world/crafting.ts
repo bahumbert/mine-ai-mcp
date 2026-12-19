@@ -63,6 +63,20 @@ const UNSEEN_RESULT_SETTLE_MS = 1_500;
 
 type CraftOutput = { readonly id: number; readonly count: number };
 
+/** What the crafting windows of a request's table crafts did: each craft's opens and how long its window took (server ticks). */
+export interface TableWindowTally {
+  /** Crafting windows that opened for the table crafts. */
+  opens: number;
+  /** The longest wait from a table craft's start to its window. */
+  waitTicksMax: number;
+  /** Set when a table craft ended on the window bound: its server ticks from start to failure. */
+  timedOutAfterTicks?: number;
+}
+
+export function newTableWindowTally(): TableWindowTally {
+  return { opens: 0, waitTicksMax: 0 };
+}
+
 /**
  * The native craft calls a request's attempts abandoned, which may still prove a receipt or clean up. A raced abort
  * returns the attempt at once; the call it left behind is the server's work, so a resume waits for it before it plans.
@@ -71,10 +85,26 @@ export interface PendingNativeCrafts {
   readonly settling: Set<Promise<void>>;
   /** An abandoned 2x2 craft: its grid and cursor go back to the inventory when the executor closes window 0. */
   gridAbandoned: boolean;
+  /**
+   * World ages at which an abandoned table use was sent with no window yet. Mineflayer keeps watching such a use for its
+   * window (`craft-late-table.js`), and the next crafting window opening answers the oldest watch, so the window is not
+   * the next attempt's. Each record ends after `LATE_TABLE_AGE_TICKS`, as the watch does.
+   */
+  owedTableWindows: number[];
 }
 
+/** Mineflayer's `LATE_TABLE_AGE_TICKS` (`craft-late-table.js:6`): a table use's window is watched for two time packets. */
+const LATE_TABLE_AGE_TICKS = 40;
+
 export function newPendingNativeCrafts(): PendingNativeCrafts {
-  return { settling: new Set(), gridAbandoned: false };
+  return { settling: new Set(), gridAbandoned: false, owedTableWindows: [] };
+}
+
+/** Whether a crafting window opening at world age `age` answers an abandoned table use still watched; consumes that use. */
+function takeOwedTableWindow(pending: PendingNativeCrafts | undefined, age: number): boolean {
+  if (!pending) return false;
+  pending.owedTableWindows = pending.owedTableWindows.filter((sentAge) => age - sentAge < LATE_TABLE_AGE_TICKS);
+  return pending.owedTableWindows.shift() !== undefined;
 }
 
 /**
@@ -168,7 +198,8 @@ async function craftOnce(
 /**
  * Execute one native recipe application at a time and close the inventory afterward. `onCrafted` hears each
  * application's output the moment its native call proves it (or resolves), so a caller that is aborted later still knows
- * what it made. `pending` keeps the calls an abort leaves running, for the resume.
+ * what it made. `pending` keeps the calls an abort leaves running, for the resume. `tableWindow` counts the crafting
+ * windows that open for the applications on `craftingTable` (none when the table is null).
  */
 export async function executeCraftPlan(
   bot: Bot,
@@ -177,8 +208,20 @@ export async function executeCraftPlan(
   signal?: AbortSignal,
   onCrafted?: (output: CraftOutput) => void,
   pending?: PendingNativeCrafts,
+  tableWindow?: TableWindowTally,
 ): Promise<CraftExecution> {
   let completedSteps = 0;
+  const tally = craftingTable ? tableWindow : undefined;
+  let craftStartAge = bot.time.age;
+  // The tally's opens when the table call now running began; null between calls (an abort there owes nothing).
+  let callOpens: number | null = null;
+  const countCraftingWindow = (window: { readonly type?: unknown }) => {
+    if (!tally || typeof window.type !== "string" || !window.type.startsWith("minecraft:crafting")) return;
+    if (takeOwedTableWindow(pending, bot.time.age)) return;
+    tally.opens += 1;
+    tally.waitTicksMax = Math.max(tally.waitTicksMax, bot.time.age - craftStartAge);
+  };
+  if (tally) bot.on("windowOpen", countCraftingWindow);
   if (bot.currentWindow) bot.closeWindow(bot.currentWindow);
   bot.closeWindow(bot.inventory);
   try {
@@ -186,16 +229,23 @@ export async function executeCraftPlan(
       for (let made = 0; made < application.applications; made += 1) {
         signal?.throwIfAborted();
         requireApplicationRoom(bot, application.recipe);
+        craftStartAge = bot.time.age;
+        callOpens = tally?.opens ?? null;
         await craftOnce(bot, application.recipe, craftingTable, signal, onCrafted, pending);
+        callOpens = null;
       }
       completedSteps += 1;
     }
     signal?.throwIfAborted();
     return { kind: "completed", completedSteps };
   } catch (cause) {
+    // An abort that left a table call without its window: its use may still take a window (see `owedTableWindows`).
+    if (signal?.aborted && tally && pending && callOpens !== null && tally.opens === callOpens) pending.owedTableWindows.push(craftStartAge);
     signal?.throwIfAborted();
+    if (tally && /windowOpen did not fire/u.test(String(cause))) tally.timedOutAfterTicks = bot.time.age - craftStartAge;
     return { kind: "failed", completedSteps, cause };
   } finally {
+    if (tally) bot.off("windowOpen", countCraftingWindow);
     // Also the 2x2 grid and cursor of an abandoned craft, which the server then returns (T4b measures it).
     closePlayerWindowIfFree(bot);
   }

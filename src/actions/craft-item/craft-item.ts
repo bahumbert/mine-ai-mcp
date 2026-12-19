@@ -14,9 +14,11 @@ import type { ObserveRequest } from "../../session/request.js";
 import {
   executeCraftPlan,
   newPendingNativeCrafts,
+  newTableWindowTally,
   settlePendingNativeCrafts,
   type CraftExecution,
   type PendingNativeCrafts,
+  type TableWindowTally,
 } from "../../world/crafting.js";
 import { recipesFor } from "../../world/smelting.js";
 import { carriedCount, settledNow, settleInventoryMinimum, startOwnPlacement, type SettledInventoryCount } from "../../world/index.js";
@@ -69,6 +71,12 @@ interface CraftEvidenceInput {
   readonly completedSteps?: number;
   readonly preparation?: CraftPreparation;
   readonly craftingTablePlaced?: Position3;
+  readonly tableWindow?: TableWindowTally;
+}
+
+/** The tally is shown only when a table craft opened a window or ended on the window bound. */
+function tableWindowShown(tally: TableWindowTally | undefined): tally is TableWindowTally {
+  return tally !== undefined && (tally.opens > 0 || tally.timedOutAfterTicks !== undefined);
 }
 
 function craftEvidence({
@@ -76,9 +84,11 @@ function craftEvidence({
   completedSteps = 0,
   preparation,
   craftingTablePlaced,
+  tableWindow,
 }: CraftEvidenceInput): CraftEvidence {
   return {
     ...(craftingTablePlaced ? { craftingTablePlaced } : {}),
+    ...(tableWindowShown(tableWindow) ? { tableWindow: { ...tableWindow } } : {}),
     items: items.map(
       ({
         item,
@@ -155,10 +165,18 @@ interface CraftProgress {
   readonly crafted: Map<number, number>;
   /** Native craft calls an aborted attempt left running: the next attempt waits for them before it plans. */
   readonly pending: PendingNativeCrafts;
+  /** The crafting windows of every attempt's table crafts, summed over the request. */
+  readonly tableWindow: TableWindowTally;
 }
 
 function newCraftProgress(): CraftProgress {
-  return { baselines: new Map(), table: startTableHold(), crafted: new Map(), pending: newPendingNativeCrafts() };
+  return {
+    baselines: new Map(),
+    table: startTableHold(),
+    crafted: new Map(),
+    pending: newPendingNativeCrafts(),
+    tableWindow: newTableWindowTally(),
+  };
 }
 
 /** The recorder every craft call of the request reports to, so an aborted attempt still leaves its credit. */
@@ -261,6 +279,7 @@ function craftOutcome(
     completedSteps: execution?.completedSteps,
     preparation,
     craftingTablePlaced: placedTableAt(progress.table),
+    tableWindow: progress.tableWindow,
   });
   if (execution?.kind === "failed") {
     return failureAfterEarlierCrafts({
@@ -319,7 +338,7 @@ async function craftBatch(
   await settlePendingNativeCrafts(bot, progress.pending, context.signal);
   const { items, requestedItems, unknownItems } = resolveCraftTargets(bot, request, progress);
   if (unknownItems.length > 0) {
-    return { status: "failed", error: craftItemOutcomes.unknownItems(unknownItems), craft: craftEvidence({ items: requestedItems }) };
+    return { status: "failed", error: craftItemOutcomes.unknownItems(unknownItems), craft: craftEvidence({ items: requestedItems, tableWindow: progress.tableWindow }) };
   }
   const remaining = stillToCraft(bot, items, progress);
   if (remaining.length === 0) {
@@ -328,10 +347,10 @@ async function craftBatch(
 
   const planOptions = seen ? { seen } : {};
   const initialPlan = planCraftingFromInventory(bot, remaining, planOptions);
-  if (initialPlan.kind !== "ready") return preparationFailureResult(initialPlan, { items: requestedItems }, bot.version);
+  if (initialPlan.kind !== "ready") return preparationFailureResult(initialPlan, { items: requestedItems, tableWindow: progress.tableWindow }, bot.version);
   const station = await stationForBatch(bot, navigation, remaining, initialPlan.plan.requiresCraftingTable, progress, context, providedTable, planOptions);
   if (station.kind === "plan_failed") {
-    const failure = preparationFailureResult(station.preparation, { items: requestedItems }, bot.version);
+    const failure = preparationFailureResult(station.preparation, { items: requestedItems, tableWindow: progress.tableWindow }, bot.version);
     return {
       ...failure,
       error: `No crafting table is in reach or carried. Preparing one for this batch: ${failure.error}`,
@@ -342,7 +361,7 @@ async function craftBatch(
     return failureAfterEarlierCrafts({
       status: "failed",
       error: station.error,
-      craft: craftEvidence({ items: unsettled(), preparation: initialPlan }),
+      craft: craftEvidence({ items: unsettled(), preparation: initialPlan, tableWindow: progress.tableWindow }),
     });
   }
   // Workstation preparation can consume materials; plan the batch against what remains.
@@ -351,9 +370,10 @@ async function craftBatch(
     return preparationFailureResult(preparation, {
       craftingTablePlaced: placedTableAt(progress.table),
       items: unsettled(),
+      tableWindow: progress.tableWindow,
     }, bot.version);
   }
-  const execution = await executeCraftPlan(bot, preparation.applications, station.craftingTable, context.signal, recordCrafted(progress), progress.pending);
+  const execution = await executeCraftPlan(bot, preparation.applications, station.craftingTable, context.signal, recordCrafted(progress), progress.pending, progress.tableWindow);
   const settled = await settleCraftedGains(bot, items, progress, context.signal);
   return craftOutcome(bot, settled, execution, preparation, progress);
 }
@@ -388,7 +408,7 @@ export function beginCraftItem(
         failureAfterEarlierCrafts({
           status: "failed",
           error,
-          craft: craftEvidence({ items: resolveCraftTargets(bot, request, progress).requestedItems }),
+          craft: craftEvidence({ items: resolveCraftTargets(bot, request, progress).requestedItems, tableWindow: progress.tableWindow }),
         }),
       hold,
     );
