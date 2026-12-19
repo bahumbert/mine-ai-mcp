@@ -11,7 +11,7 @@ import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
 import type { CensusAnswer } from "./agent/pen-census.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
-import { withUseOnClause } from "./gathering/hunt-drops.ts";
+import { withUseOnClause } from "./gathering/use-on-clause.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
