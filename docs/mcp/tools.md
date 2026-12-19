@@ -743,6 +743,17 @@ following observed mining and pickup. Defined in
 Use `collect_mob_drop` to find and kill loaded mobs of one type for their drops.
 Arguments are `mob_name`, the target `drop_name`, and the requested `count`.
 
+With no `drop_name` the goal is kills: `max_kills` (1-64, required then) ends the
+hunt, `region_id` (one of the bot's own protected areas, else `HUNT_REGION_NOT_OWN`
+before anything moves) makes the quarry only the grown animals of `mob_name`
+standing inside that area, and `keep_adults` (0-64, with `region_id`) ends the
+hunt when that many grown ones or fewer stand there, counted again before each
+engagement and each attack. Loose drops are picked up and listed as gained;
+the result counts `kills` (every hunt does) and `skippedInRegions`, the animals
+of that kind inside protected areas the hunt left alone. A full inventory ends it
+with `inventory full after <k> kills`. `drop_name` and these arguments are never
+given together, and a kills hunt takes no `observe_for_ms` or `camp_spawner`.
+
 A hostile `mob_name` is refused before the pursuit takes a step unless a shield
 is carried and `combat.shield` permits raising it. Hostility is the entity
 registry's own category, so it covers the species whose narrower `type` field

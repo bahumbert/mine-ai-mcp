@@ -33,6 +33,9 @@ import { fightStop, pursuitStop, withProtectedAreasAnswer } from "./hunt-stops.j
 import { withHuntTerrain } from "./hunt-terrain.js";
 import { engageTarget, positionOf, type TargetEngagement } from "./engage-target.js";
 export { engageTarget, type TargetEngagement };
+import { beginCullHunt } from "./cull-hunt.js";
+import { formatHuntMobResult } from "./hunt-format.js";
+export { formatHuntMobResult };
 import type { HostileContext } from "../../survival/control/combat/context.js";
 import {
   huntMobAnnotations,
@@ -346,6 +349,8 @@ interface HuntObservation {
   otherDropsCollected: number;
   /** The matching mobs the client holds right now, nearest first. */
   readonly loadedTargets: () => HuntTargetSighting[];
+  /** The loaded animals of the quarry's kind inside protected areas right now: left alone, never hunted. */
+  readonly skippedInRegions: () => number;
 }
 
 function huntEvidence(observation: HuntObservation): HuntEvidence {
@@ -360,6 +365,8 @@ function huntEvidence(observation: HuntObservation): HuntEvidence {
     targetsEngaged: observation.targetsEngaged,
     retargets: observation.targetChanges.length,
     targetChanges: [...observation.targetChanges],
+    kills: observation.targetDeathsObserved,
+    skippedInRegions: observation.skippedInRegions(),
     targetDeathsObserved: observation.targetDeathsObserved,
     attacks: observation.attacks,
     combatStyles: [...observation.combatStyles],
@@ -577,6 +584,7 @@ function startHuntObservation(
     projectileGuards: 0,
     otherDropsCollected: 0,
     loadedTargets: () => loadedTargets(bot, request.mobName, mobEntityType),
+    skippedInRegions: () => (mobEntityType === undefined ? 0 : protectedAnimalCount(bot, mobEntityType)),
   };
 }
 
@@ -789,59 +797,9 @@ class HuntCollection {
 
 function beginHuntMob(bot: Bot, request: HuntMobRequest, dependencies: HuntMobDependencies, lifetime: AbortSignal,
   observe: ObserveRequest = () => {}, budgets = new Budgets()) {
+  if (request.cull) return beginCullHunt(bot, request, dependencies, lifetime, observe);
   const collection = new HuntCollection(bot, request, dependencies, lifetime, observe, budgets);
   return (context: ActionContext) => collection.run(context);
-}
-
-/** Loaded quarry beyond this many are counted, not listed; the nearest are the ones worth walking to. */
-const MAX_LISTED_TARGETS = 16;
-
-function coordinate(position: { x: number; y: number; z: number }): string {
-  const axis = (value: number) => String(Math.round(value * 10) / 10);
-  return `${axis(position.x)},${axis(position.y)},${axis(position.z)}`;
-}
-
-export function formatHuntMobResult(result: HuntMobResult): string {
-  const { hunt } = result;
-  const styles = hunt.combatStyles.length > 0 ? hunt.combatStyles.join(", ") : "none";
-  const evidence = [
-    `- Collection outcome: ${result.termination}.`,
-    `- Handoff: ${result.handoff.kind === "safe" ? `observed ${result.handoff.basis} at ${JSON.stringify(result.handoff.position)}` : `${result.handoff.kind}: ${result.handoff.reason}`}.`,
-    `Observed **${hunt.drop} ${hunt.gained}/${hunt.requested}** while intentionally hunting loaded \`${hunt.mob}\`.`,
-    ...(hunt.arrowHunt
-      ? ["- Bow policy: bow use was temporarily disabled for this arrow hunt, including defensive interruptions. The hunt restriction is released when the request ends; the survival policy's combat permissions apply again, including any existing bow prohibition."]
-      : []),
-    `- Inventory: ${hunt.inventoryBefore} → ${hunt.inventoryAfter}`,
-    `- Engagement attempts: ${hunt.targetsEngaged}; retargets: ${hunt.retargets}`,
-    ...hunt.targetChanges.map((change) => `- Target #${change.fromTargetId} → #${change.toTargetId}: ${change.reason}`),
-    `- Target deaths observed: ${hunt.targetDeathsObserved}`,
-    `- Attacks: ${hunt.attacks}; combat styles: ${styles}; ranged windups met with the shield: ${hunt.projectileGuards}`,
-    `- Other drops picked up: ${hunt.otherDropsCollected}`,
-    `- Items still lying loaded at return (not kill attribution): ${
-      hunt.drops.length === 0
-        ? "none"
-        : hunt.drops
-            .map(
-              (drop) =>
-                `#${drop.id} ${drop.item} ×${drop.observedCount} at ${coordinate(drop.position)}` +
-                ` (in ${drop.blocks.atPosition ?? "unknown"}, above ${drop.blocks.belowPosition ?? "unknown"}` +
-                `${drop.collectedByOther ? "; other collector observed" : ""}; last seen ${drop.observedAt})`,
-            )
-            .join("; ")
-    }`,
-    // Where the mobs are is the one thing a count cannot say, and it is what
-    // a model needs to walk closer and ask again.
-    `- Loaded ${hunt.mob} at return: ${
-      hunt.targets.length === 0
-        ? "none"
-        : hunt.targets
-            .slice(0, MAX_LISTED_TARGETS)
-            .map((target) => `#${target.id} at ${target.x},${target.y},${target.z} (${target.distance} blocks)`)
-            .join("; ") +
-          (hunt.targets.length > MAX_LISTED_TARGETS ? `; +${hunt.targets.length - MAX_LISTED_TARGETS} more farther away` : "")
-    }`,
-  ].join("\n");
-  return result.status === "succeeded" ? evidence : `${evidence}\n\n**Observed stop:** ${result.error}`;
 }
 
 export function createCollectMobDropAction(

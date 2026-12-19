@@ -562,6 +562,8 @@ test("hunts loaded targets until the requested inventory gain is observed", asyn
     hunt: {
       mob: "sheep",
       drop: "white_wool",
+      kills: 2,
+      skippedInRegions: 0,
       requested: 2,
       gained: 2,
       inventoryBefore: 4,
