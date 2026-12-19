@@ -1073,6 +1073,31 @@ call is not resumed. Feeding is not killing: `collect_mob_drop` does that and
 spares young animals. Defined in
 [src/actions/breed-animals/contract.ts](../../src/actions/breed-animals/contract.ts).
 
+### `lead_animals`
+
+Use `lead_animals` to lead farm animals of one kind to a cell by the food they
+eat. Arguments are `animal` (a registry name), `to` (the cell, whole numbers) and
+an optional `food` (a carried item of the kind's food tag; the first carried one
+is used when it is left out). The bot holds the food and walks to `to` in legs of
+5 blocks with sprint off. After each leg it waits until every follower is within
+3.11 blocks of it or 60 world ticks pass. Followers are the loaded animals of that
+kind within 10.05 blocks of the bot at the start, except animals inside a
+protected region. A follower that is gone, farther than 10.05 blocks after a
+wait, or has come less than 1 block nearer over two waits in a row (and is not
+within 3.11) is dropped and counted in `lost`; at the point, a follower that has not
+closed in over its last wait is counted lost too. A route to a leg's point more than
+twice its straight way is refused (`LEAD_DETOUR`): the animals cannot follow so
+far. The result carries `animal`, `food`, `followed` (still following at the end),
+`lost`, `at` (where the bot stands), and `inside` (0) and `gateOpen` (null): they
+belong to leading into a pen, which is not available yet (`gates` and `box` are
+checked but then refused with `LEAD_PEN_UNAVAILABLE`). The call ends holding the
+food, so the animals keep coming until the bot holds something else. Errors carry
+a code: `LEAD_NO_FOOD`, `LEAD_NONE_NEAR` (with the nearest cow's distance, or none
+loaded), `LEAD_ALL_LOST`, `LEAD_UNREACHABLE`, `LEAD_DETOUR` and
+`LEAD_SERVER_STALLED` (the server's world age stopped). A cancel or a reflex
+returns the receipt so far and the call is not resumed. Defined in
+[src/actions/lead-animals/contract.ts](../../src/actions/lead-animals/contract.ts).
+
 ### `tend_crops`
 
 Use `tend_crops` to farm a rectangle of soil the way a player does. The

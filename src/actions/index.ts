@@ -59,6 +59,7 @@ import { createUseContainerAction } from "./use-container/index.js";
 import { createUseGateAction } from "./use-gate/index.js";
 import { createUseOnAnimalsAction } from "./use-on-animals/index.js";
 import { createBreedAnimalsAction } from "./breed-animals/index.js";
+import { createLeadAnimalsAction } from "./lead-animals/index.js";
 import { createViewBlocksAction } from "./view-blocks/index.js";
 import { createViewCraftingRequirementsAction } from "./view-crafting-requirements/index.js";
 import { createViewItemFamilyAction } from "./view-item-family/index.js";
@@ -153,6 +154,7 @@ export function createActions(
     createUseGateAction(bot, navigation),
     createUseOnAnimalsAction(bot, navigation),
     createBreedAnimalsAction(bot, navigation),
+    createLeadAnimalsAction(bot, navigation),
     createViewBlocksAction(bot),
     createViewCraftingRequirementsAction(bot, seen),
     createViewItemFamilyAction(bot),
@@ -211,6 +213,7 @@ export * from "./use-container/index.js";
 export * from "./use-gate/index.js";
 export * from "./use-on-animals/index.js";
 export * from "./breed-animals/index.js";
+export * from "./lead-animals/index.js";
 export * from "./view-blocks/index.js";
 export * from "./view-crafting-requirements/index.js";
 export * from "./view-item-family/index.js";
