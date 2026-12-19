@@ -1,0 +1,53 @@
+template: ../../templates/flat-single-action.yaml
+name: gate-shut-with-animals
+tags: [acceptance]
+description: >-
+  The real Agent builds a size 3 pen by its home (the pen skill, asked by a scripted model), the bot opens the
+  gate from outside, a NoAI cow stands in the gate's cell and the gate is shut. Witnesses: A the ring built whole
+  and shut; B the gate read shut after the shut; C where the cow stands at least 600 server ticks later, not outside the pen.
+  Not proven: the model's own choice to ask for a pen (it is scripted); the home is a seeded record over unbuilt
+  ground, not a built house.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  - "kill @e[type=!minecraft:player]"
+  # The pen is built by the skill during the scene: this clears a ring a previous run left, at y -60.
+  - "fill -6 -60 -6 6 -60 6 air"
+
+geometry:
+  - fill: { block: grass_block, from: [-6, -61, -6], to: [6, -61, 6] }
+
+players:
+  - name: Actor
+    op: true
+    # Stands north of where the pen goes: outside its box whichever cells the skill picks.
+    pos: [0.5, -60, -5.5]
+    inventory:
+      # A size 3 pen takes 15 fences and 1 gate (pen.ts planPen, the ring minus its gate).
+      - { item: oak_fence, count: 20 }
+      - { item: oak_fence_gate, count: 1 }
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/pen-gate-shut.ts, --without-runtime]
+
+params:
+  # Arena-local cells. The house's north face holds the door; the pen goes north of the door.
+  home:
+    door: { x: 0, y: -60, z: 2 }
+    facing: north
+    min: { x: -2, y: -60, z: 2 }
+    max: { x: 2, y: -56, z: 6 }
+
+# Measured spans (runs of this scene, the bot's own waits): the pen step ends in 664 and 678 server ticks at 20 tps
+# (t00058, 4358 -> 5142 game ticks for the whole run) and 653 at 10 tps (t00062-64); the run lasts about 780 ticks at
+# 20 tps and about 735 at 10 tps. stillTicks 1360 is 2 x the longest span (678) rounded to 20: the default 520 ended a
+# run that was only waiting (t00051). timeout 80 game seconds (1600 ticks) is 2 x the longest run.
+goal:
+  kind: all
+  stillTicks: 1360
+  timeout: 80
+  goals:
+    - { kind: completion, who: Actor }

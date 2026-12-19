@@ -111,6 +111,7 @@ const OWN_TEST = new Set([
   "refused-shaft-cap-a3.ts", // refused-shaft-cap-a3.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
   "spent-ranged-flight-a3.ts", // spent-ranged-flight-a3.test.ts runs the driver with a receipt observer and checks the framed shooter and both walks (the census gives no survival receipt).
   "joined-ranged-cover-a3.ts", // joined-ranged-cover-a3.test.ts runs the driver with a receipt observer (the census gives no survival receipt).
+  "pen-gate-shut.ts", // runs the real Agent over the stand-in-less runtime (bedtime/agent.ts), so the census cannot run it; its home is arenaCell params, its gate the pen note's world cell; its lane proof is the scene at --lanes 3 (plan 2026-12-14-animal-farm-pen a11) and pen-witness.test.ts holds the pure witnesses.
   "craft-late-table.ts", // takes no coordinate: it finds its table and chest in reach (the stand-in has no crafting table).
   "craft-lifetime.ts", // a physical-only driver: it finds its table and chest in reach and parks the real native craft; its one coordinate (the start cell, craft-lifetime-reflex.ts) goes through arenaActionInput.
   "craft-lifetime-edges.ts", // a physical-only driver like craft-lifetime.ts, with no coordinate at all: its table is in reach and its zombie and kills are relative to the actor (@s).
