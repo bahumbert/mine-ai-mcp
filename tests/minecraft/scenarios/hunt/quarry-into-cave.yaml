@@ -28,8 +28,9 @@ geometry:
   - fill: { block: air, from: [3, -51, -1], to: [3, -48, 1] }
   - fill: { block: air, from: [4, -52, -1], to: [4, -49, 1] }
   - fill: { block: air, from: [5, -53, -1], to: [5, -50, 1] }
-  - fill: { block: air, from: [6, -54, -1], to: [6, -53, 1] }
-  - fill: { block: air, from: [6, -55, -1], to: [26, -54, 1] }
+  - fill: { block: air, from: [6, -54, -1], to: [6, -52, 1] }
+  - fill: { block: air, from: [7, -55, -1], to: [7, -53, 1] }
+  - fill: { block: air, from: [8, -55, -1], to: [26, -54, 1] }
 players:
   - name: Actor
     op: true
@@ -49,7 +50,7 @@ params:
   caveInput: {}
   checkpoint: [0, -48, 0]
   boxes:
-    pocket: [[6, -55, -1], [26, -54, 1]]
+    pocket: [[8, -55, -1], [26, -54, 1]]
     slab: [[9, -48, -1], [16, -48, 1]]
   # The quarry is the chicken in the slab box; the driver teleports only that chicken (not every lane's) to moveTo.
   moveFrom: slab

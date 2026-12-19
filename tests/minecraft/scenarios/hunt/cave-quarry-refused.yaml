@@ -27,11 +27,13 @@ geometry:
   - fill: { block: air, from: [3, -51, -1], to: [3, -48, 1] }
   - fill: { block: air, from: [4, -52, -1], to: [4, -49, 1] }
   - fill: { block: air, from: [5, -53, -1], to: [5, -50, 1] }
-  - fill: { block: air, from: [6, -54, -1], to: [6, -53, 1] }
-  # Pocket air -55..-54: its floor at -56, one block below the surface file's pocket. The roof is the slab at -53 for
-  # x 7..26 (at x 6 the step's air reaches -53, so the roof there is -52). Cave cells are at y <= surface - 5 = -54
-  # (cave.ts roofLimit), so -54 is the last cave row: one block of margin.
-  - fill: { block: air, from: [6, -55, -1], to: [26, -54, 1] }
+  # Transition columns: each change of level is one block, with head room at the source's head height. x 6 is air
+  # -54..-52 (floor -55, feet -54); x 7 is air -55..-53 (floor -56, feet -55; its head room reaches -53, the roof).
+  - fill: { block: air, from: [6, -54, -1], to: [6, -52, 1] }
+  - fill: { block: air, from: [7, -55, -1], to: [7, -53, 1] }
+  # Pocket air -55..-54 from x 8: its floor at -56, one block below the surface file's pocket. The roof is the slab at
+  # -53 for x 8..26. Cave cells are at y <= surface - 5 = -54 (cave.ts roofLimit), so -54 is the last cave row.
+  - fill: { block: air, from: [8, -55, -1], to: [26, -54, 1] }
 players:
   - name: Actor
     op: true
@@ -51,7 +53,7 @@ params:
   caveInput: {}
   checkpoint: [0, -48, 0]
   boxes:
-    pocket: [[6, -55, -1], [26, -54, 1]]
+    pocket: [[8, -55, -1], [26, -54, 1]]
   responseWithinTicks: 200
 # Goal: timeout 120 is the hunt default. No stillTicks: the completion and health goals hold without one.
 # Measured at 20 tps (Task 0 red run, client.log "goal still spans"): longest 162 ticks; hunt ticks 480. 10 tps is

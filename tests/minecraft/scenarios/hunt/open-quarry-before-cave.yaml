@@ -3,7 +3,7 @@ name: open-quarry-before-cave
 tags: [acceptance]
 description: >-
   Two chickens of equal visibility: one about 10 blocks down a roofed pocket
-  (inside the gear radius), one about 14 blocks off in a two-deep open-sky pit
+  (inside the gear radius), one about 14 blocks off in a one-deep open-sky pit
   behind a rim. With a numeric cave caution the open one must be hunted first,
   because the cave one is ranked 64 blocks farther. Task 0 runs it on the old
   code with no cave setting: the nearer cave chicken is taken there.
@@ -22,16 +22,17 @@ reset:
 geometry:
   # Slab top solid at y -49; walking feet at -48.
   - fill: { block: andesite, from: [-18, -60, -8], to: [30, -49, 8] }
-  # The pit: two air cells deep (-50, -49) with a floor at -51, open to the sky. Its east rim is the slab at x -12.
-  - fill: { block: air, from: [-15, -50, -1], to: [-13, -49, 1] }
+  # The pit: one air cell deep (-49) with a floor at -50, open to the sky. Its east rim is the slab at x -12.
+  - fill: { block: air, from: [-15, -49, -1], to: [-13, -49, 1] }
   # Roofed descending steps and pocket, as cave-quarry-refused.yaml (pocket air -55..-54, roof slab -53).
   - fill: { block: air, from: [1, -49, -1], to: [1, -46, 1] }
   - fill: { block: air, from: [2, -50, -1], to: [2, -47, 1] }
   - fill: { block: air, from: [3, -51, -1], to: [3, -48, 1] }
   - fill: { block: air, from: [4, -52, -1], to: [4, -49, 1] }
   - fill: { block: air, from: [5, -53, -1], to: [5, -50, 1] }
-  - fill: { block: air, from: [6, -54, -1], to: [6, -53, 1] }
-  - fill: { block: air, from: [6, -55, -1], to: [26, -54, 1] }
+  - fill: { block: air, from: [6, -54, -1], to: [6, -52, 1] }
+  - fill: { block: air, from: [7, -55, -1], to: [7, -53, 1] }
+  - fill: { block: air, from: [8, -55, -1], to: [26, -54, 1] }
 players:
   - name: Actor
     op: true
@@ -42,8 +43,9 @@ players:
 entities:
   # Pocket chicken: about 10 blocks off (cell 10), inside the gear radius of a naked bot.
   - { type: chicken, pos: [10.5, -55, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b}' }
-  # Open chicken in the pit (cell -14), 14 blocks off; its column reads open to the sky (floor -51 is its top solid).
-  - { type: chicken, pos: [-13.5, -50, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b}' }
+  # Open chicken in the pit (cell -14), 14 blocks off; its column reads open to the sky (floor -50 is its top solid).
+  # Its body stays under the rim's top face (-48).
+  - { type: chicken, pos: [-13.5, -49, 0.5], nbt: '{NoAI:1b,PersistenceRequired:1b}' }
 client:
   command: bun
   cwd: ../..
@@ -53,8 +55,8 @@ params:
   caveInput: {}
   checkpoint: [0, -48, 0]
   boxes:
-    pocket: [[6, -55, -1], [26, -54, 1]]
-    pit: [[-15, -50, -1], [-13, -49, 1]]
+    pocket: [[8, -55, -1], [26, -54, 1]]
+    pit: [[-15, -49, -1], [-13, -49, 1]]
   responseWithinTicks: 200
 # Goal: timeout 120 is the hunt default. No stillTicks: the completion and health goals hold without one.
 # Measured at 20 tps (Task 0 red run, client.log "goal still spans"): longest 162 ticks; hunt ticks 280. 10 tps is
