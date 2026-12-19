@@ -271,6 +271,20 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
 });
 
+// The search record removed (plan 2026-12-16-l6-explore-enough-a1 A4): the death-trip facts line is whole at the work
+// budget and shed one token under it (a scan in steps of 1, `prompt-budget.ts`).
+test("the death-trip facts line is whole at the work budget and shed one token under it", () => {
+  assert.equal(PROMPT_BUDGET.work, 9358);
+  const worst = workWorst();
+  const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
+  const input = { ...worst, persona, situation: situationWorst() };
+  const system = workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, true, hasAnimalUses(input), offersUseOn(input));
+  const fitAt = (tokens: number): string => fitPrompt(system, workParts(input), SHRINK_ORDER.work, tokens, 3.4).text;
+  assert.match(fitAt(PROMPT_BUDGET.work), /- Facts: /u);
+  assert.match(fitAt(PROMPT_BUDGET.work), /14 deaths on the way in 20 game min/u);
+  assert.doesNotMatch(fitAt(PROMPT_BUDGET.work - 1), /- Facts: /u);
+});
+
 // The combined case below sheds its facts line even at 9000 (measured 2026-12-11: 8801 estimated, facts line dropped):
 // it is the stance, refusal and respawn at once; the test keeps its fit, not its facts.
 test("the combined work case (six maximal stances, the worst stance view and its situation) fits the work room at floor", () => {
