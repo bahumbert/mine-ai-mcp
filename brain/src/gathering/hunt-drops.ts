@@ -1,6 +1,7 @@
 // Hunts one source per item and tells the model where the alternatives can be met and fought.
 import { describePlaces, exploredLead } from "#src/world/sighting-words.js";
 import { listBiomes } from "#src/world/spawn-biome-words.js";
+import { sameDimension } from "../bot-data-sql.ts";
 import { errorCode, type MobSource } from "../runtime-client.ts";
 import { act } from "./gather-action.ts";
 import type { MobWhereabouts } from "./mob-source.ts";
@@ -73,19 +74,34 @@ export function isHuntSourceFailure(detail: string): boolean {
  * A refused hunt for a food also names the other food animals near, in place of the spawn biome lists (spec 2026-12-16-l6-food-first D4);
  * the food loop (`foodNearText: false`) reads the sources itself for its next source and asks for none here.
  */
-export async function assessHuntFailure(context: Pick<GatherContext, "runtime" | "signal" | "foodNearText">, item: string, mob: string, refusal: Extract<GatherResult, { status: "failed" }>): Promise<GatherResult> {
+export async function assessHuntFailure(context: Pick<GatherContext, "runtime" | "signal" | "foodNearText"> & Pick<SkillContext, "pen">, item: string, mob: string, refusal: Extract<GatherResult, { status: "failed" }>): Promise<GatherResult> {
   if (!isHuntSourceFailure(refusal.detail)) return refusal;
   const failure = { ...refusal, sourceFailure: true as const };
   const assessment = await context.runtime.mobSources([item]).catch(() => null);
   const near = context.foodNearText === false || context.signal.aborted ? null : await otherFoodNear(context.runtime, context.signal, item, mob);
+  const holds = context.signal.aborted ? null : await penHolds(context, mob);
   if (context.signal.aborted) return { status: "stopped" };
-  const nearClause = near === null ? "" : `${near}; `;
-  if (assessment === null) return near === null ? failure : { ...failure, detail: `${failure.detail} (${near})` };
+  const leads = [holds, near].filter((lead) => lead !== null);
+  const nearClause = leads.map((lead) => `${lead}; `).join("");
+  if (assessment === null) return leads.length === 0 ? failure : { ...failure, detail: `${failure.detail} (${leads.join("; ")})` };
   const sources = assessment[item] ?? [];
   const hunted = sources.find((source) => source.mob === mob);
   const places = hunted === undefined ? "" : describeHuntedPlaces(hunted, near === null);
   const others = describeSources(sources, mob, near === null);
   return { ...failure, detail: `${failure.detail} (${nearClause}${places === "" ? "" : `${mob}: ${places}; `}hunted ${mob} for ${item}; ${others === "" ? "no other mob drops it" : `other sources: ${others}`})` };
+}
+
+/**
+ * `your pen holds 3 grown cow` when the hunted mob is a kind of the own pen's last census with adults in it and the pen is in the
+ * bot's dimension: a fact only, no advice (plan 2026-12-14-animal-farm-herd e6, review 2026-12-14). Null with no pen, no census, no
+ * such kind, only young, another dimension, or a status that cannot be read.
+ */
+async function penHolds(context: Pick<GatherContext, "runtime"> & Pick<SkillContext, "pen">, mob: string): Promise<string | null> {
+  const pen = context.pen?.() ?? null;
+  const grown = pen?.census?.animals.find((kind) => kind.name === mob)?.adults ?? 0;
+  if (pen === null || grown <= 0) return null;
+  const snapshot = await context.runtime.status().catch(() => null);
+  return snapshot !== null && sameDimension(snapshot.dimension, pen.dimension) ? `your pen holds ${grown} grown ${mob}` : null;
 }
 
 /** How many other food animals a refused hunt names. */

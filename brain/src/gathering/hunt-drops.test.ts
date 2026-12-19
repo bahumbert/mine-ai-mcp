@@ -1,6 +1,9 @@
 // Hunt refusals retain past sightings without treating them as currently loaded targets.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { stepSchema } from "../actions.ts";
+import { FENCED } from "../agent/pen-census-fixtures.ts";
+import type { KnownPen } from "../memory.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import { shippedFoods } from "../testing-foods.ts";
@@ -304,4 +307,71 @@ test("an abort right after the foods read ends the read of the food near before 
   const reads = countReads(runtime, ["status", "mobWhereabouts"]);
   assert.deepEqual(await assess(runtime, "beef", "cow", REFUSED_COW, controller.signal), { status: "stopped" });
   assert.deepEqual(reads, []);
+});
+
+// A refused hunt of a kind the own pen holds says so, a fact only (plan 2026-12-14-animal-farm-herd e6).
+const CENSUS = { seenAt: "t1", changedAt: "t1", gateOpen: false, gateMissing: 0, gone: 0 };
+const penHolding = (animals: readonly { name: string; adults: number; young: number }[], dimension = "minecraft:overworld"): KnownPen => ({ ...FENCED, dimension, census: { ...CENSUS, animals } });
+const PEN_OF_THREE = penHolding([{ name: "cow", adults: 3, young: 1 }]);
+const withPen = (runtime: FakeRuntime, pen: KnownPen | null, signal = new AbortController().signal) => ({ runtime, signal, pen: () => pen });
+const PIGS_NEAR_TEXT = "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (other food near: 9 pig 19 blocks away (cooked_porkchop); hunted cow for beef; no other mob drops it)";
+
+test("the answer leads with the pen", async () => {
+  const result = await assessHuntFailure(withPen(pigsNear(), PEN_OF_THREE), "beef", "cow", REFUSED_COW);
+  assert.deepEqual(result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (your pen holds 3 grown cow; other food near: 9 pig 19 blocks away (cooked_porkchop); hunted cow for beef; no other mob drops it)", sourceFailure: true });
+  const runtime = new FakeRuntime();
+  runtime.mobDrops = { beef: [cowSource] };
+  const alone = await assessHuntFailure(withPen(runtime, PEN_OF_THREE), "beef", "cow", REFUSED_COW);
+  assert.equal(detailOf(alone), "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (your pen holds 3 grown cow; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)");
+  runtime.mobSources = async () => { throw new Error("no mob sources"); };
+  assert.equal(detailOf(await assessHuntFailure(withPen(runtime, PEN_OF_THREE), "beef", "cow", REFUSED_COW)), "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (your pen holds 3 grown cow)", "the read of the sources failed: the pen is still named");
+});
+
+test("a hunt step passes its pen: the failed step's answer leads with it", async () => {
+  const runtime = pigsNear();
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
+  const result = await runStep({ skill: "hunt", mob: "cow", drop: "beef", count: 1 }, { ...withHostiles(runtime), pen: () => PEN_OF_THREE });
+  assert.ok(detailOf(result).includes("(your pen holds 3 grown cow; other food near:"), detailOf(result));
+});
+
+test("no pen: text unchanged", async () => {
+  for (const context of [{ runtime: pigsNear(), signal: new AbortController().signal }, withPen(pigsNear(), null), withPen(pigsNear(), { ...FENCED })]) {
+    assert.equal(detailOf(await assessHuntFailure(context, "beef", "cow", REFUSED_COW)), PIGS_NEAR_TEXT, "no pen, or a pen with no census");
+  }
+  const others = [penHolding([{ name: "sheep", adults: 2, young: 0 }]), penHolding([{ name: "cow", adults: 0, young: 2 }])];
+  for (const pen of others) assert.equal(detailOf(await assessHuntFailure(withPen(pigsNear(), pen), "beef", "cow", REFUSED_COW)), PIGS_NEAR_TEXT, "a pen of sheep, or of young cows only, says nothing of a cow hunt");
+});
+
+test("another dimension: no clause", async () => {
+  const runtime = pigsNear();
+  const cows = (dimension: string) => penHolding([{ name: "cow", adults: 3, young: 0 }], dimension);
+  assert.equal(detailOf(await assessHuntFailure(withPen(runtime, cows("minecraft:the_nether")), "beef", "cow", REFUSED_COW)), PIGS_NEAR_TEXT, "the pen is in the nether, the bot in the overworld");
+  assert.ok(detailOf(await assessHuntFailure(withPen(runtime, cows("overworld")), "beef", "cow", REFUSED_COW)).includes("your pen holds 3 grown cow"), "a bare dimension name is the same dimension as its minecraft: spelling");
+  runtime.snapshot = { ...runtime.snapshot, dimension: "minecraft:the_nether" };
+  assert.equal(detailOf(await assessHuntFailure(withPen(runtime, PEN_OF_THREE), "beef", "cow", REFUSED_COW)), PIGS_NEAR_TEXT, "the bot is in the nether, the pen in the overworld");
+});
+
+test("an abort during the pen's own status read stops the answer", async () => {
+  const controller = new AbortController();
+  const runtime = pigsNear();
+  const status = runtime.status.bind(runtime);
+  runtime.status = async () => { const snapshot = await status(); controller.abort(); return snapshot; };
+  assert.deepEqual(await assessHuntFailure({ ...withPen(runtime, PEN_OF_THREE, controller.signal), foodNearText: false }, "beef", "cow", REFUSED_COW), { status: "stopped" });
+});
+
+test("a get_items hunt refused leads with the pen too: the gathering's context carries it", async () => {
+  const runtime = pigsNear();
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
+  const result = await runStep({ skill: "get_items", items: [{ item: "beef", count: 1 }] }, { ...withHostiles(runtime), pen: () => PEN_OF_THREE });
+  assert.equal(result.status, "failed");
+  assert.ok(detailOf(result).includes("(your pen holds 3 grown cow; "), detailOf(result));
+});
+
+test("explore answers unchanged: a pen of cows adds nothing to an explore", async () => {
+  const answer = async (pen: KnownPen | null) => {
+    const runtime = new FakeRuntime();
+    runtime.mobDrops = { beef: [cowSource] };
+    return runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "beef" }), { ...contextFor(runtime), pen: () => pen });
+  };
+  assert.deepEqual(await answer(PEN_OF_THREE), await answer(null));
 });
