@@ -87,3 +87,13 @@ export async function createBedtimeAgent(bot: Bot, artifacts: string, signal?: A
     throw error;
   }
 }
+
+/** The first scripted answer the menu did not use: a refused pick (its form and the menu's reason), or a night with no usable answer; undefined on a night the menu took. The scene names it at its next wait. */
+export function unusedAnswer(events: readonly BrainEvent[]): { form: string; reason: string } | undefined {
+  for (const event of events) {
+    if (event.kind !== "situation") continue;
+    if (event.event === "refused") return { form: event.choiceForm ?? "(none)", reason: event.reason ?? "" };
+    if (event.event === "decided" && event.answer === "no usable answer") return { form: "(none)", reason: "no usable answer" };
+  }
+  return undefined;
+}
