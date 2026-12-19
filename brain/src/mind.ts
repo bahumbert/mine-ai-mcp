@@ -211,6 +211,11 @@ export interface WorkInput {
    */
   readonly penLine?: boolean;
   /**
+   * Some animal group near carries the runtime's `breedable` fact: only then is the breed skill line shown, and only with no
+   * situation event (`offersBreed`, plan 2026-12-14-animal-breeding Task 10).
+   */
+  readonly canBreed?: boolean;
+  /**
    * A situation event on the stack (spec 2026-11-15-p4-18-night-reflex-l2 D5): what it is, what the model reads of it, the
    * work it interrupts or sets aside, and whether this call decides (`deciding`) or a pushed situation's later call.
    */

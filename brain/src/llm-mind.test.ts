@@ -204,6 +204,16 @@ test("a skill outside the catalog, or one this character cannot use, is rejected
   await assert.rejects(mind.next(workInput("dig", { persona: walker }), signal), /you cannot use collect_block/u);
 });
 
+test("a breed step outside the persona's skills is refused, one inside them is taken (plan 2026-12-14-animal-breeding Task 10)", async () => {
+  const { action, mind } = scriptedMind();
+  const breed = { step: { skill: "breed", animal: "cow" } };
+  action.reply(breed, breed, breed);
+  await assert.rejects(mind.next(workInput("breed cows", { persona: testPersona({ skills: ["follow_player", "go_to"] }) }), signal), /you cannot use breed/u);
+  action.reply(breed);
+  const decision = await mind.next(workInput("breed cows", { persona: testPersona({ skills: ["go_to", "breed"] }) }), signal);
+  assert.deepEqual(decision, { kind: "step", step: { skill: "breed", animal: "cow" }, thought: "" });
+});
+
 test("the work request states the chosen combat stance on its condition line, with its last fights", async () => {
   const { action, mind } = scriptedMind();
   action.reply({ done: "ok" });

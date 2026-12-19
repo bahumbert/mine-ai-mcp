@@ -395,6 +395,7 @@ export function workWorst(): WorkInput {
     ownsTemporaryHouse: true,
     hasHome: true,
     penLine: true,
+    canBreed: true,
     situation: askedAgainWorst(),
     stay: stayWorst(),
   };

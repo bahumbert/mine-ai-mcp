@@ -53,6 +53,17 @@ export async function once(context: SkillContext, tool: ForegroundTool, input: R
   return resultOf(tool, outcome, doneDetail, extra);
 }
 
+/**
+ * The receipt of a done call, read with the action's own result schema (a union on `status`): null when the runtime's answer
+ * does not read as one (the step is still done: the game did answer). Shared by the skills that word a receipt (`use_on`, `breed`).
+ */
+export function receiptOf<S extends z.ZodType<{ readonly status: string }>>(schema: S, result: unknown): Omit<Extract<z.output<S>, { status: "succeeded" }>, "status"> | null {
+  const parsed = schema.safeParse({ ...(typeof result === "object" && result !== null ? result : {}), status: "succeeded" });
+  if (!parsed.success || parsed.data.status !== "succeeded") return null;
+  const { status: _status, ...receipt } = parsed.data as Extract<z.output<S>, { status: "succeeded" }>;
+  return receipt;
+}
+
 /** The step result of one settled action of a step that was not stopped, worded as {@link once} words it. */
 export function resultOf(tool: ForegroundTool, outcome: ActOutcome, doneDetail: string | ((result: unknown) => string), extra?: (result: unknown) => readonly string[]): SkillResult {
   const parts = extra?.(outcome.result) ?? [];

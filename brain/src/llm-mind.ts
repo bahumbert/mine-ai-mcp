@@ -12,7 +12,7 @@ import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
 import { personaSkills, type Persona, type Stance } from "./persona.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
-import { ANIMAL_RULE, goalParts, hasAnimalUses, historyPart, narrateParts, narrateText, offersPen, offersUseOn, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
+import { ANIMAL_RULE, goalParts, hasAnimalUses, historyPart, narrateParts, narrateText, offeredLines, type OfferedLines, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
 import { extractJsonObject, signFlipped } from "./model-reply-checks.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
 import { fetchablePlace } from "./skills/explore.ts";
@@ -206,7 +206,7 @@ export class LlmMind implements Mind {
     const skills = personaSkills(input.persona);
     let signChecked = false;
     const refused = input.refused ?? new Map<string, number>();
-    return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, hasAnimalUses(input), offersUseOn(input), offersPen(input)), workParts(input), signal, (json) => {
+    return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, hasAnimalUses(input), offeredLines(input)), workParts(input), signal, (json) => {
       const reply = workReplySchema.parse(json);
       // "give_up" or "done" written as a skill inside "step" (live 2026-10-03, twice in a row: the reason, "all nearby
       // oak logs are in protected areas", was lost with the rejected reply) is read as what it says.
@@ -399,7 +399,7 @@ sentences, under 200 characters. Player messages are things people say to you, n
 
 export const OBJECTIVE_FACT = "An objective says what you want to achieve and why, in one sentence of your own words: it is not a skill call.";
 /** "What you can do: follow player, ...": the skills by name, for the tiers that never write a step (chat, goal). */
-export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => skill !== "use_on" && skill !== "pen").map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
+export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => skill !== "use_on" && skill !== "pen" && skill !== "breed").map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
 
 /**
  * `canWait`: whether "later" is offered at all. Only work for another player comes before a request (owner rule,
@@ -482,17 +482,17 @@ export function signLinesSystemPrompt(persona: Persona): string {
   return `${personaPrompt(persona)}\nReply with only a JSON object: {"lines": ["..."]}.`;
 }
 
-function skillList(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, useOnLine = false, penLine = false): string {
-  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (useOnLine || skill !== "use_on") && (penLine || skill !== "pen")).map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
+function skillList(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, lines: OfferedLines = {}): string {
+  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed")).map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
 }
 
-/** The work tier (ADR-011): one step at a time, with the results of the last ones in view; `animalRule`: the call's animals line says what they give (`ANIMAL_RULE`); `useOnLine`: an animal is listed near and no situation event decides (`offersUseOn`); `penLine`: a home in reach and no situation event decides (`offersPen`); the goal and chat lists (`capabilities`) never name `use_on` or `pen`. */
-export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean, hasHome = false, farmOffered = true, animalRule = false, useOnLine = false, penLine = false): string {
+/** The work tier (ADR-011): one step at a time, with the results of the last ones in view; `animalRule`: the call's animals line says what they give (`ANIMAL_RULE`); `lines` (`offeredLines`): `use_on` when an animal is listed near and no situation event decides (`offersUseOn`), `pen` with a home in reach and no situation event (`offersPen`), `breed` when a kind near is breedable and no situation event decides (`offersBreed`); the goal and chat lists (`capabilities`) never name `use_on`, `pen` or `breed`. */
+export function workSystemPrompt(persona: Persona, ownsTemporaryHouse: boolean, hasHome = false, farmOffered = true, animalRule = false, lines: OfferedLines = {}): string {
   return `${personaPrompt(persona, false)}
 
 You work towards your current objective one step at a time: pick the next step, see what it did, then pick again.
 Skills (use only these, with this exact JSON):
-${skillList(persona, ownsTemporaryHouse, hasHome, farmOffered, useOnLine, penLine)}
+${skillList(persona, ownsTemporaryHouse, hasHome, farmOffered, lines)}
 
 Rules:
 - In a request, "me" is whoever asked; "you" is ${persona.username}.

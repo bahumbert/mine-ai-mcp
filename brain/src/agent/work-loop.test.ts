@@ -154,6 +154,28 @@ test("an own objective's work call carries what the animals in sight give, by th
   assert.deepEqual(await usesSeen(testPersona(), "Ayla"), {}, "an order: none");
 });
 
+test("the work call carries canBreed only when a mob group in sight carries the runtime's breedable fact (plan 2026-12-14-animal-breeding Task 10)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const cows = { name: "cow", kind: "animal" as const, hostile: false, count: 3, distance: 6 };
+  const canBreedSeen = async (mobs: BotSnapshot["mobs"]): Promise<boolean | undefined> => {
+    const runtime = new FakeRuntime();
+    runtime.snapshot = { ...runtime.snapshot, mobs };
+    const mind = scriptedMind().mind;
+    const seen: (boolean | undefined)[] = [];
+    mind.next = async (input) => { seen.push(input.canBreed); return { kind: "done", summary: "ok" }; };
+    const agent = new Agent({ persona: testPersona(), runtime, mind, otherAgents: others(), log: () => {} });
+    const work = newWork({ text: "gather dirt", requester: null, purpose: null });
+    agent["stack"].push(work);
+    await clock.settle(agent["advance"](work), 60_000);
+    assert.equal(seen.length, 1);
+    return seen[0];
+  };
+  assert.equal(await canBreedSeen([{ ...cows, breedable: { food: "wheat", carried: 2, adults: 2 } }]), true, "a breedable group: the flag");
+  assert.equal(await canBreedSeen([cows]), false, "an animal group with no fact (an older runtime, or no food carried): no flag");
+  assert.equal(await canBreedSeen([]), false, "no animal: no flag");
+});
+
 test("a partly finished order narrates the progress and resumes the paused objective", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

@@ -213,6 +213,29 @@ test("the use_on line is the plan's exact words: a fact about the call, no advic
   const usage = skillUsage("use_on", STYLES.get(DEFAULT_STYLE)!);
   assert.equal(usage, '{"skill":"use_on","animal":"<id>","item":"<id>"}  use a carried item on grown ones of that kind near you; what you get back is yours');});
 
+test("a breed step parses an animal and an optional food, refuses any other field, is a listed skill and describes itself (plan 2026-12-14-animal-breeding Task 10)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "breed", animal: "cow" }), { skill: "breed", animal: "cow" });
+  assert.deepEqual(stepSchema.parse({ skill: "breed", animal: "cow", food: "wheat" }), { skill: "breed", animal: "cow", food: "wheat" });
+  for (const bad of [{ skill: "breed" }, { skill: "breed", food: "wheat" }, { skill: "breed", animal: "Cow" }, { skill: "breed", animal: "cow", count: 2 }, { skill: "breed", animal: "cow", within: {} }]) {
+    assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
+  }
+  assert.ok((SKILL_NAMES as readonly string[]).includes("breed"));
+  assert.deepEqual(SKILL_TRAITS.breed, {});
+  assert.equal(describeStep({ skill: "breed", animal: "cow" }), "breed cow");
+  assert.equal(describeStep({ skill: "breed", animal: "cow", food: "wheat" }), "breed cow with wheat");
+});
+
+test("the breed line is the plan's exact words (its prompt placement is asserted in llm-mind-budget.test.ts)", () => {
+  assert.equal(skillUsage("breed", STYLES.get(DEFAULT_STYLE)!), '{"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes');
+});
+
+test("the farm line has no item names and no ripening clause (the room the breed line takes; plan 2026-12-14-animal-breeding Task 10)", () => {
+  const usage = skillUsage("farm", STYLES.get(DEFAULT_STYLE)!);
+  assert.ok(usage.includes("tilled and planted with the crop item;"), usage);
+  for (const gone of ["wheat_seeds", "carrot", "potato", "beetroot_seeds", "ripen"]) assert.ok(!usage.includes(gone), `${gone} is still in: ${usage}`);
+  assert.ok(usage.endsWith("harvests what is ripe and replants it"), usage);
+});
+
 test("the pen line is the plan's exact words and shows in the work prompt only with penLine (plan 2026-12-14-animal-farm-pen a8)", () => {
   const usage = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
   // Plan 2026-12-14-animal-farm-herd e5: the plan's line is 257 characters with `bring`; `bring` (capture plan b6) is not a step yet, so its word and clause wait for b6 and the line is the same one without them.
@@ -225,6 +248,6 @@ test("the pen line is the plan's exact words and shows in the work prompt only w
     [{ skill: "pen", do: "release" }, "release your pen"],
   ] as const) assert.equal(describeStep(step), told);
   const persona = testPersona();
-  assert.ok(workSystemPrompt(persona, false, false, true, false, false, true).includes(`- ${usage}`), "penLine: the line");
-  assert.ok(!workSystemPrompt(persona, false, false, true, false, false, false).includes(usage), "no penLine: no line");
+  assert.ok(workSystemPrompt(persona, false, false, true, false, { pen: true }).includes(`- ${usage}`), "penLine: the line");
+  assert.ok(!workSystemPrompt(persona, false, false, true, false, { pen: false }).includes(usage), "no penLine: no line");
 });

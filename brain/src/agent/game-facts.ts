@@ -35,6 +35,11 @@ export class GameFacts {
     return homeOutOfReach(home, status) === null;
   }
 
+  /** Whether some animal group near carries the runtime's `breedable` fact: the agent's `canBreed`, the breed skill line (plan 2026-12-14-animal-breeding Task 10). */
+  breedableNear(status: Pick<BotSnapshot, "mobs">): boolean {
+    return status.mobs.some((mob) => mob.breedable !== undefined);
+  }
+
   /**
    * The kind of work a finished step was, from game facts the runtime gives (block tags, hostile species, foods),
    * learnt once per name. Null for errands, or when the facts cannot be read (the step still happened).

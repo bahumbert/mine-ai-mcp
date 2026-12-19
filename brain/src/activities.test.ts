@@ -101,8 +101,14 @@ test("use_on is ranching: its step's activity, and the skill that makes ranching
   assert.equal(offeredActivity("raising animals"), "ranching", "in the chat's purpose too");
 });
 
-test("an activity no skill maps yet is awaiting a skill, in the chat's purpose too; ranching is one again with use_on and pen taken away", () => {
-  const withoutUseOn = { ...SKILL_ACTIVITIES, use_on: [], pen: [] };
+test("breed is ranching: its step's activity and a skill that makes ranching offered (plan 2026-12-14-animal-breeding Task 10)", () => {
+  assert.deepEqual(SKILL_ACTIVITIES.breed, ["ranching"]);
+  assert.equal(activityOf({ skill: "breed", animal: "cow" }, [], facts), "ranching");
+  assert.equal(activityOf({ skill: "breed", animal: "cow", food: "wheat" }, [], facts), "ranching");
+});
+
+test("an activity no skill maps yet is awaiting a skill, in the chat's purpose too; ranching is one again with use_on, pen and breed taken away", () => {
+  const withoutUseOn = { ...SKILL_ACTIVITIES, use_on: [], pen: [], breed: [] };
   assert.equal(awaitingSkill("ranching", withoutUseOn), true);
   assert.equal(awaitingSkill("ranching", { ...withoutUseOn, hunt: [...SKILL_ACTIVITIES.hunt, "ranching"] }), false);
   assert.equal(awaitingSkill("building"), false);

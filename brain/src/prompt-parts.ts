@@ -370,6 +370,27 @@ export function offersPen(input: Pick<WorkInput, "penLine" | "situation">): bool
 }
 
 /**
+ * Whether the work prompt of this input shows the breed skill line: a kind near is breedable (`canBreed`, set by the agent)
+ * and no situation event decides, so the respawn worst sheds it with its animal line (spec 2026-12-14-animal-farm "6").
+ * The one place that says it.
+ */
+export function offersBreed(input: Pick<WorkInput, "canBreed" | "situation">): boolean {
+  return input.canBreed === true && input.situation === undefined;
+}
+
+/** The skill lines of the animal skills the work system prompt shows: `use_on`, `pen` and `breed`, each only when its flag is true. */
+export interface OfferedLines {
+  readonly useOn?: boolean;
+  readonly pen?: boolean;
+  readonly breed?: boolean;
+}
+
+/** The three animal skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`). */
+export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "penLine" | "canBreed">): OfferedLines {
+  return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input) };
+}
+
+/**
  * The animals in sight, right after "Currently doing" in the work Situation (the goal and chat tiers name none): all of
  * them with their young and breedable clauses at level 0, all of them without those clauses at level 1, then the first 3,
  * then the first one. Empty when no animal is loaded. An animal that gives what the bot lacks (`uses`, plan

@@ -9,7 +9,7 @@ import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { caringHints, caringNeeds, type CaringFacts } from "./caring.ts";
 import type { ChatInput, GoalInput, KnownPlace, Objective, WorkInput } from "./mind.ts";
 import { HINTS, PROMPT_BUDGET, fitPrompt, reservedTokens, type PromptPart } from "./prompt-budget.ts";
-import { goalParts, hasAnimalUses, narrateParts, narrateText, offersPen, offersUseOn, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
+import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
 import { area, chatP50, chatWorst, goalP50, goalWorst, hints, narrateWorst, players, situationWorst, snapshotWith, stanceWorst, workLarge, workP50, workWorst } from "./prompt-fixtures.ts";
 import { SKILL_NAMES } from "./actions.ts";
 import { SHELTER_FORM, SHELTER_OPTION_LABEL, situationView, withoutShelter } from "./agent/situation-options.ts";
@@ -159,7 +159,7 @@ test("the worst case of every tier fits its budget with the room still reserved"
   for (const persona of [work.persona, goal.persona, chat.persona, narrate.persona]) assert.ok(personaPrompt(persona).length >= 1800);
   const cases: [MindTier, string, readonly PromptPart[]][] = [
     ["chat", chatSystemPrompt(chat.persona, true), chatParts(chat, true)],
-    ["work", workSystemPrompt(work.persona, work.ownsTemporaryHouse === true, work.hasHome === true, true, hasAnimalUses(work), offersUseOn(work), offersPen(work)), workParts(work)],
+    ["work", workSystemPrompt(work.persona, work.ownsTemporaryHouse === true, work.hasHome === true, true, hasAnimalUses(work), offeredLines(work)), workParts(work)],
     ["goal", goalSystemPrompt(goal.persona, ACTIVITIES), goalParts(goal)],
     ["narrate", narrateSystemPrompt(narrate.persona), narrateParts(narrate, "news", "tell")],
   ];

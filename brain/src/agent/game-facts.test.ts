@@ -25,6 +25,14 @@ test("homeInReach: no home, another dimension and 49 blocks out are out of reach
   assert.equal(facts.homeInReach(HOME, at(48)), true);
 });
 
+test("breedableNear: a kind is breedable near only when some mob group carries the runtime's breedable fact (what the agent passes as canBreed; plan 2026-12-14-animal-breeding Task 10)", () => {
+  const facts = new GameFacts(new FakeRuntime(), () => {});
+  const cows = { name: "cow", kind: "animal" as const, hostile: false, count: 3, distance: 6 };
+  assert.equal(facts.breedableNear({ mobs: [] }), false);
+  assert.equal(facts.breedableNear({ mobs: [cows] }), false, "an older runtime, or no food carried: no fact");
+  assert.equal(facts.breedableNear({ mobs: [cows, { ...cows, name: "pig", breedable: { food: "carrot", carried: 2, adults: 2 } }] }), true);
+});
+
 /** Wool can be crafted from string; beef and cod have no block or recipe source. */
 function materialRuntime(): FakeRuntime {
   const runtime = new FakeRuntime();
