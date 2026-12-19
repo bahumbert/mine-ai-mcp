@@ -769,6 +769,63 @@ test("within counts the box: the grown and young counts and the pair rule name i
   assert.deepEqual(f.sent(), []);
 });
 
+// Plan 2026-12-19-pf1-live-fixes Task 4: a refusal with no grown animal within 16 blocks names the nearest grown one loaded.
+const NO_PAIR_HEAD = "[BREED_NO_PAIR] 0 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred are needed";
+const NO_PAIR_BOX_HEAD = "[BREED_NO_PAIR] 0 grown and 0 young cow inside the box 3 64 -2 to 6 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred are needed";
+
+test("no grown cow within 16: the nearest grown one loaded is named by its distance and cell", async () => {
+  using f = farm({ entities: { [COW_A]: cowAt(40.5) } });
+  const result = await f.run({ animal: "cow" });
+  assert.equal(result.status, "failed");
+  assert.equal(result.error, `${NO_PAIR_HEAD}; the nearest grown cow loaded is 40 blocks away at 40 64 0`);
+  assert.deepEqual(f.sent(), []);
+  assert.equal(f.walks(), 0);
+});
+
+test("no grown cow within 16 and none loaded: the clause says none loaded", async () => {
+  using f = farm({ entities: {} });
+  const result = await f.run({ animal: "cow" });
+  assert.equal(result.error, `${NO_PAIR_HEAD}; none loaded`);
+});
+
+test("one grown cow in range with no partner: today's text, no clause", async () => {
+  using f = farm({ entities: { [COW_A]: cowAt(2.5) } });
+  const result = await f.run({ animal: "cow" });
+  assert.equal(
+    result.error,
+    "[BREED_NO_PAIR] 1 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred are needed",
+  );
+});
+
+test("within: a grown cow outside the box is counted as refused, not named", async () => {
+  using f = farm({ entities: { [COW_A]: cowAt(1.5) } });
+  const result = await f.run({ animal: "cow", within: PEN_FROM_3 });
+  assert.equal(result.error, `${NO_PAIR_BOX_HEAD}; 1 grown cow loaded, none that this call may use`);
+  assert.deepEqual(f.sent(), []);
+});
+
+test("within: a grown cow inside the box beyond 16 blocks is named as inside the box", async () => {
+  using f = farm({ entities: { [COW_A]: cowAt(40.5) } });
+  const result = await f.run({ animal: "cow", within: { min: { x: 30, y: 64, z: -2 }, max: { x: 45, y: 65, z: 2 } } });
+  assert.equal(
+    result.error,
+    "[BREED_NO_PAIR] 0 grown and 0 young cow inside the box 30 64 -2 to 45 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred are needed; the nearest grown cow loaded inside the box is 40 blocks away at 40 64 0",
+  );
+});
+
+test("the named cell: the bot moved to the named cow's cell beside a second grown cow, the next call breeds", async () => {
+  using f = farm({ entities: { [COW_A]: cowAt(40.5), [COW_B]: cowAt(41.5) } });
+  const first = await f.run({ animal: "cow" });
+  assert.match(first.error, /the nearest grown cow loaded is 40 blocks away at 40 64 0$/u);
+  f.harness.bot.entity.position.set(38.5, 64, 0.5);
+  f.stances.push(new Vec3(40.5, 64, 0.5)); // the walk to the named cell 40 64 0
+  const walksBefore = f.walks();
+  const second = await f.run({ animal: "cow" });
+  assert.equal(f.walks(), walksBefore + 1);
+  assert.equal(second.status, "succeeded", second.error);
+  assert.deepEqual(f.sent(), [COW_A, COW_B]);
+});
+
 test("within is whole cells, min at or below max: a fractional corner and an upside-down box are refused before the body", () => {
   using f = farm();
   const { bot } = f.harness;

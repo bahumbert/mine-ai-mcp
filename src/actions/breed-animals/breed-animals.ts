@@ -7,6 +7,7 @@ import { carriedFood, isFoodOf, tagsOfItemFor } from "../../world/animal-food.js
 import { carriedCount } from "../../world/inventory-count.js";
 import { snapshotEntityIds } from "../../world/item-pickup.js";
 import { observeMobAge } from "../../world/mob-age.js";
+import { nearestGrownAnimal, type NearestGrownAnimal } from "../../world/nearest-grown-animal.js";
 import { waitForServerPaced } from "../../world/server-paced.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { aimAtEntity } from "../barter/barter.js";
@@ -123,6 +124,11 @@ function receiptOf(bot: Bot, request: BreedAnimalsRequest, food: string | null, 
     youngNear: tally.youngNear,
     ...(foodHeld !== undefined && { foodHeld }),
   };
+}
+
+/** The nearest grown animal of the kind this call may use (inside `within` when it has one), at any distance, for a refusal's clause. */
+function nearestUsableGrown(bot: Bot, animal: string, within: BreedWithin | undefined): NearestGrownAnimal {
+  return nearestGrownAnimal(bot, animal, bot.entity.position, Infinity, (entity) => within === undefined || insideBox(entity.position, within));
 }
 
 /** The loaded animals of the kind as the pair pick reads them. */
@@ -414,7 +420,8 @@ export async function breedAnimals(
   tally.adultsNear = picked.adults;
   tally.youngNear = picked.young;
   if (picked.pair === null) {
-    return { ...receiptOf(bot, request, chosen.food, tally), status: "failed", error: breedAnimalsOutcomes.noPair(request.animal, picked.adults, picked.young, request.within) };
+    const nearest = picked.adults === 0 ? nearestUsableGrown(bot, request.animal, request.within) : undefined;
+    return { ...receiptOf(bot, request, chosen.food, tally), status: "failed", error: breedAnimalsOutcomes.noPair(request.animal, picked.adults, picked.young, request.within, nearest) };
   }
   using hearts = watchHearts(bot);
   const run: Run = {

@@ -2,6 +2,7 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import type { Bot } from "mineflayer";
 import { z } from "zod";
+import { nearestGrownClause, type NearestGrownAnimal } from "../../world/nearest-grown-animal.js";
 import { isFarmAnimalName } from "../../world/protected-animals.js";
 import { actionResultSchema } from "../action.js";
 import { registryNameSchema } from "../registry-name.js";
@@ -93,10 +94,12 @@ export const breedAnimalsOutcomes = {
   noFoodTag: (animal: string) => `[BREED_NO_FOOD_TAG] no item tag says what ${animal} eats; name the food with "food"`,
   noFood: (animal: string, foods: readonly string[]) => `[BREED_NO_FOOD] ${animal} eats ${foods.join(", ")}; you carry fewer than 2`,
   foodGone: (animal: string, food: string, fed: number) => `[BREED_NO_FOOD] the ${food} left your inventory before the ${animal} could be fed; fed ${fed}`,
-  noPair: (animal: string, adults: number, young: number, within?: BreedWithin) =>
-    within === undefined
+  /** `nearest` is given only when no grown one is in range: the clause then names the nearest grown one the call may use. */
+  noPair: (animal: string, adults: number, young: number, within?: BreedWithin, nearest?: NearestGrownAnimal) =>
+    (within === undefined
       ? `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} within ${BREED_RANGE} blocks; two grown ones within ${PAIR_RANGE} blocks of each other that have not just bred are needed`
-      : `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} inside the box ${whereOf(within.min)} to ${whereOf(within.max)}, within ${BREED_RANGE} blocks of you; two grown ones inside it within ${PAIR_RANGE} blocks of each other that have not just bred are needed`,
+      : `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} inside the box ${whereOf(within.min)} to ${whereOf(within.max)}, within ${BREED_RANGE} blocks of you; two grown ones inside it within ${PAIR_RANGE} blocks of each other that have not just bred are needed`)
+    + (nearest === undefined ? "" : nearestGrownClause(animal, nearest, within !== undefined)),
   unreachable: (animal: string, at: BreedPosition, reason: string, fed: number) =>
     `[BREED_UNREACHABLE] could not reach the ${animal} at ${whereOf(at)}: ${reason}; fed ${fed}`,
   notAccepted: (animal: string, food: string, at: BreedPosition, fed: number) =>
