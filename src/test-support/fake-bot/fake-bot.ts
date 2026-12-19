@@ -9,6 +9,7 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import { DEFAULT_MINECRAFT_VERSION } from "../../server/config.js";
 import { type AnimalUses, type FakeAnimalUse, installAnimalUseAnswers } from "./fake-bot-animal-use.js";
+import { type TemptOptions, installTemptAnswers } from "./fake-bot-tempt.js";
 import { type FakeBreath, attachFakeBreath } from "./fake-bot-breath.js";
 import { type FakeChatOptions, attachFakeChat } from "./fake-bot-chat.js";
 import { attachHeldShooterCommands } from "./fake-held-shooter-command.js";
@@ -106,6 +107,8 @@ export interface FakeBotOptions {
   readonly simulatePhysics?: boolean;
   /** Test data: what an item does to an animal of a kind, instead of the measured shears on a sheep and bucket on a cow (`fake-bot-animal-use.ts`). */
   readonly animalUses?: AnimalUses;
+  /** Test data: the foods by animal name that pull an animal, instead of its game tag `<animal>_food` (`fake-bot-tempt.ts`). */
+  readonly temptFoods?: TemptOptions["foods"];
   /** Methods a test replaces (a scripted `tossStack` failure). */
   readonly overrides?: Partial<FakeBot>;
 }
@@ -253,6 +256,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   attachFakeUse(bot, { server, world, inventory, entities });
   attachFakeItems(bot, { server, world, inventory, spawn: serverEntities.spawn });
   const animalUse = installAnimalUseAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { uses: options.animalUses });
+  installTemptAnswers({ bot, server }, { foods: options.temptFoods });
   const signs = attachFakeSigns(bot, server, world, options.signs);
   attachFakePlacement(bot, { clock, server, world, inventory, windows, signs });
   installGateAnswers(bot, { server, world, suppressed: options.suppressGateAnswer });

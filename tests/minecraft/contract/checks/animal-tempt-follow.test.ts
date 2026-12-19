@@ -42,7 +42,7 @@ test("the scene's stillness guard and game-time bound hold every trial's worst c
     assert.notEqual(holds[i]!.block, holds[i - 1]!.block, `${holds[i - 1]!.trial} and ${holds[i]!.trial} stand in one block`);
   }
   assert.deepEqual(animalTemptFollow.fakeTickRates, [20, 10]);
-  assert.match(animalTemptFollow.waitsForFake ?? "", /b3/);
+  assert.equal(animalTemptFollow.waitsForFake, undefined, "the measured tempt fake of task b3 answers the check");
 });
 
 // the scene's goal timeout counts game ticks, and the trial is also cut at timeout + 120 s of wall time (tests/minecraft/README.md "watchdog"): at 10 tps the worst case must fit both
@@ -76,8 +76,14 @@ for (const ticksPerSecond of [20, 10]) {
       assert.equal(physicsAtSummon, physics);
       assert.equal(result.invalid, undefined, "the fake bot's walk is the route");
       assert.ok(Math.abs(result.walked - 8) < 0.5);
-      // fake without animal AI: the cow does not move, so it never arrives (b3 rewrites this line with the fake's tempt answer)
-      assert.equal(result.catchUp.kind, "censored");
+      // the fake's cow follows the held wheat at its measured pace and stand-off: it is behind at the arrival and comes within the limit
+      assert.equal(result.invalid, undefined);
+      assert.ok(result.lagAtArrival > 3, `the cow is ${result.lagAtArrival.toFixed(1)} blocks behind at the arrival`);
+      assert.equal(result.catchUp.kind === "censored", false);
+      // measured (facts "Tempt and follow"): 21 to 25 ticks at 20 tps, 38 to 41 at 10
+      const [least, most] = ticksPerSecond === 20 ? [21, 25] : [38, 41];
+      assert.ok((result.catchUp.ticks ?? 0) >= least && (result.catchUp.ticks ?? 0) <= most, `${result.catchUp.ticks} ticks to catch up, measured ${least} to ${most}`);
+      assert.ok(result.lagAtArrival >= (ticksPerSecond === 20 ? 5.4 : 7.7) - 0.1 && result.lagAtArrival <= (ticksPerSecond === 20 ? 5.7 : 7.9) + 0.1, `${result.lagAtArrival.toFixed(2)} blocks behind at the arrival`);
       assert.equal(cowsOf(harness).length, 0);
       assert.equal(harness.bot.heldItem?.name, "dirt");
     });
@@ -148,16 +154,16 @@ for (const ticksPerSecond of [20, 10]) {
       const added = listenersAddedSince(harness.bot);
       const rigged = { subject, probes };
       const stop = await followTrials.stopTrial(rigged, { mode: "dirt", z: -2.5 });
-      assert.match(stop.problems.join(), /did not close on the food/);
+      assert.deepEqual(stop.problems, [], "the fake's cow closes on the wheat and stops at once when it is dirt");
       assertNothingLeft(harness, subject);
       const corner = await followTrials.cornerTrial(rigged);
-      assert.ok(corner.problems.length > 0, "a cow that does not move does not go round the wall");
+      assert.deepEqual(corner.problems, [], "the fake's cow goes round the end of the wall");
       assertNothingLeft(harness, subject, wallCells(subject));
       const gate = await followTrials.gateTrial(rigged);
-      assert.equal(gate.passed, false);
+      assert.equal(gate.passed, true, "the fake's cow enters by the open gate when the bot stands 3 blocks inside it");
       assertNothingLeft(harness, subject, gateCells(subject));
       const young = await followTrials.temptTrial(rigged, { name: "chicken", baby: true, food: "wheat_seeds", distance: 6, bot: [-5.5, -60, 5.5], window: 400 });
-      assert.equal(young.came, false);
+      assert.equal(young.came, true);
       assert.equal(young.invalid, undefined, "the start of the control is as asked");
       assertNothingLeft(harness, subject);
       for (const event of ["entityMoved", "physicsTick"]) assert.equal(added(event), 0, `${event} listeners were left`);

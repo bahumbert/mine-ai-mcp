@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import type { Entity } from "prismarine-entity";
 import type { ContractCheck } from "../checks.ts";
-import { afterServerTicks } from "../server-answer.ts";
-import type { ContractSubject, LocalPoint } from "../subject.ts";
+import { ANSWER_WALL_MS, afterServerTicks } from "../server-answer.ts";
+import { type ContractSubject, type LocalPoint, settleWithin } from "../subject.ts";
 import {
   AGE_STALE, NEAR, closingBy, cornerRoute, distance, gatePassage, leftFloor, legOutcome, rangeOutcome, sinceAge, stopAfterSwitch, summariseLegs, walkRoute,
   type Box, type LegResult,
@@ -42,11 +42,16 @@ const CORNER_COW: LocalPoint = [-3.5, FLOOR, -0.5];
 /** The pen of the pen checks, moved 2 blocks south so the cow 5 blocks north of its gate plane is still on the floor of the scene (cells -6..6). */
 const PEN_SHIFT_Z = 2;
 const shifted = ([x, y, z]: readonly [number, number, number]): LocalPoint => [x, y, z + PEN_SHIFT_Z];
-const GATE_BOT: LocalPoint = [0.5, FLOOR, 2.5];
+/** The far inner cell of the pen, 3.0 blocks from the gate plane: a follower keeps 2.11 from the bot (facts), so a bot at the pen's centre cell, 2.0 from the plane, keeps it outside the doorway (real 0 of 6 with the bot there; plan b1c item 3 compares the variants). */
+const GATE_BOT: LocalPoint = [0.5, FLOOR, 3.5];
 const GATE_COW: LocalPoint = [0.5, FLOOR, -4.5];
 const YOUNG_BOT: LocalPoint = [-5.5, FLOOR, 5.5];
-/** The prepared floor of the scene: an animal that leaves it is not following (it may fall or wander off the course). */
-const FLOOR_BOX: Box = { minX: -6, maxX: 7, minZ: -6, maxZ: 7 };
+/** The prepared floor of the scene, in the world's frame (the samples are world positions, the arena's cells are local): an animal that leaves it is not following (it may fall or wander off the course). */
+function floorBox(subject: ContractSubject): Box {
+  const low = subject.world([-6, FLOOR, -6]);
+  const high = subject.world([7, FLOOR, 7]);
+  return { minX: low.x, maxX: high.x, minZ: low.z, maxZ: high.z };
+}
 
 interface Rig { readonly subject: ContractSubject; readonly probes: Probes }
 type Problems = { problems: string[] };
@@ -93,7 +98,7 @@ async function temptTrial(rig: Rig, spec: { name: string; baby: boolean; food: s
         control: trace.samples.filter((sample) => sample.age < food.age), trial: trace.samples.filter((sample) => sample.age >= food.age),
       });
       // an animal that strolled off the floor is noted on its row; only the rows the plan asserts turn it into a failure (9 and 12 are discovery rows)
-      return { ...outcome, leftFloor: leftFloor(trace.samples, FLOOR_BOX), serverGapAtEnd: distance(end.bot, end.mob), serverTicks: [start.tick, food.reading.tick, end.tick], lookOnly: trace.lookOnly(), problems: [] as string[] };
+      return { ...outcome, leftFloor: leftFloor(trace.samples, floorBox(subject)), serverGapAtEnd: distance(end.bot, end.mob), serverTicks: [start.tick, food.reading.tick, end.tick], lookOnly: trace.lookOnly(), problems: [] as string[] };
     } finally { trace.stop(); }
   });
 }
@@ -112,7 +117,7 @@ async function stopTrial(rig: Rig, spec: { mode: "dirt" | "wheat"; z: number }) 
       await afterServerTicks(subject, SWITCH_WINDOW, `cow after ${spec.mode}`);
       const end = await probes.read(mob);
       const stop = stopAfterSwitch(trace.samples, switched.age, SWITCH_WINDOW + AGE_STALE);
-      const problems: string[] = [leftFloor(trace.samples, FLOOR_BOX)].filter((problem) => problem !== undefined);
+      const problems: string[] = [leftFloor(trace.samples, floorBox(subject))].filter((problem) => problem !== undefined);
       if (stop.invalid !== undefined) problems.push(`${spec.mode}: ${stop.invalid}`);
       else if (spec.mode === "dirt" && stop.shrink > 1) problems.push(`dirt: the cow came ${stop.shrink.toFixed(2)} blocks nearer after the food was gone`);
       return { mode: spec.mode, ...stop, serverTicks: [switched.reading.tick, end.tick], serverGapAtEnd: distance(end.bot, end.mob), lookOnly: trace.lookOnly(), problems };
@@ -177,7 +182,7 @@ async function cornerTrial(rig: Rig) {
         const came = await waitFor(subject, nearNow(subject, mob), LIMIT, "cow round the wall");
         const end = await probes.read(mob);
         const route = cornerRoute(sinceAge(trace.samples, food.age), box);
-        const off = leftFloor(trace.samples, FLOOR_BOX);
+        const off = leftFloor(trace.samples, floorBox(subject));
         const problems = off !== undefined ? [off] : route.invalid !== undefined ? [route.invalid] : came ? [] : [`the cow did not come within ${LIMIT} ticks round the wall`];
         return { ...route, came, foodAge: food.age, serverTicks: [food.reading.tick, end.tick], serverGapAtEnd: distance(end.bot, end.mob), lookOnly: trace.lookOnly(), problems };
       } finally { trace.stop(); }
@@ -204,7 +209,7 @@ async function gateTrial(rig: Rig) {
         await waitFor(subject, () => insidePenCentreLine(centre, mob.position), LIMIT, "cow into the pen");
         const end = await probes.read(mob);
         const gate = gatePassage(trace.samples, { gate: gateCell, centre }, food.age);
-        const off = leftFloor(trace.samples, FLOOR_BOX);
+        const off = leftFloor(trace.samples, floorBox(subject));
         const problems = off !== undefined ? [off] : gate.passed ? [] : [gate.invalid ?? `the cow did not enter by the doorway within ${LIMIT} ticks`];
         return { ...gate, insideOnServer: insidePenCentreLine(centre, end.mob), serverTicks: [food.reading.tick, end.tick], lookOnly: trace.lookOnly(), problems };
       } finally { trace.stop(); }
@@ -238,11 +243,29 @@ async function runMatrix(matrix: Matrix) {
   return { results, failures };
 }
 
+/** The server's tick count: the answer comes with time passing (on the fake the answer runs on the clock, so a bare `await` of it never settles). */
+async function serverTick(subject: ContractSubject): Promise<number> {
+  const answer = await settleWithin(subject, subject.serverGameTime(), ANSWER_WALL_MS);
+  assert.ok(answer?.value !== undefined, `the server's game time was not answered${answer?.error ? `: ${answer.error.message}` : ""}`);
+  return answer.value;
+}
+
+/** The fake's readings: the same fields the real server's command batch gives, from the fake bot's own state (the fake has no server to ask; the bot and the follower are where the client has them, the held item is its main hand). */
+function fakeProbes(subject: ContractSubject): Probes {
+  const copy = ({ x, y, z }: { x: number; y: number; z: number }) => ({ x, y, z });
+  return {
+    async read(mob, held) {
+      const tick = await serverTick(subject);
+      return { tick, bot: copy(subject.bot.entity.position), mob: copy(mob.position), held: held === undefined ? null : subject.bot.heldItem?.name === held };
+    },
+  };
+}
+
 /** The whole assay on a subject whose server readings come from `probes`. */
 export async function runFollow(subject: ContractSubject, probes: Probes): Promise<string> {
   const rig = { subject, probes };
   const startedMs = subject.now();
-  const startedTick = await subject.serverGameTime();
+  const startedTick = await serverTick(subject);
   const matrix: Matrix = [
     ...RANGES.map(({ distance: blocks, z }) => ({ name: `range ${blocks}`, run: async () => {
       const trial = await temptTrial(rig, { name: "cow", baby: false, food: "wheat", distance: blocks, bot: [RANGE_X, FLOOR, z], window: RANGE_WINDOW });
@@ -261,7 +284,7 @@ export async function runFollow(subject: ContractSubject, probes: Probes): Promi
   ];
   const { results, failures } = await runMatrix(matrix);
   const legs = Object.entries(results).filter(([name]) => name.startsWith("leg ")).map(([, leg]) => leg as LegResult);
-  const endedTick = await subject.serverGameTime();
+  const endedTick = await serverTick(subject);
   const wallSeconds = (subject.now() - startedMs) / 1000;
   const report = JSON.stringify({
     serverSpeed: { ticks: endedTick - startedTick, wallSeconds, ticksPerSecond: (endedTick - startedTick) / wallSeconds },
@@ -278,7 +301,6 @@ export const animalTemptFollow: ContractCheck = {
   withoutRuntime: true,
   fakePhysics: true,
   fakeTickRates: [20, 10],
-  waitsForFake: "animal farm capture task b3 installs the measured temptation fake",
   fixture: { cells: {}, carried: { dirt: 1, wheat: 1, wheat_seeds: 1 }, position: [0.5, FLOOR, 0.5] },
-  run: (subject) => runFollow(subject, serverProbes(subject)),
+  run: (subject) => runFollow(subject, subject.chunkPackets === "server" ? serverProbes(subject) : fakeProbes(subject)),
 };
