@@ -178,7 +178,10 @@ function lateAfterAbort(signal: AbortSignal, boundMs: number): { readonly promis
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   const promise = new Promise<"late">(resolve => {
-    onAbort = () => { timer = setTimeout(() => resolve("late"), boundMs); };
+    onAbort = () => {
+      timer = setTimeout(() => resolve("late"), boundMs);
+      timer.unref(); // a deadline only: the same reason as the wall bound in runTrialJob
+    };
     if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -230,6 +233,10 @@ async function runTrialJob(deps: TrialDeps, job: TrialJob, marks: TrialMarks): P
   const wall = new AbortController();
   const timeoutMs = trialWallBoundMs(job.scenario.goal.timeout ?? DEFAULT_GOAL_TIMEOUT_SECONDS, job.tickRate, deps.config.trialSlackMs, TRIAL_TICK_SLACK_FACTOR);
   const wallTimer = setTimeout(() => wall.abort("wall-clock bound"), timeoutMs);
+  // The bound is a deadline, never a reason to stay alive: the daemon keeps itself up (its sampler interval, drain poll and socket),
+  // and a trial that never finishes in a test left this timer ref'd, idling Bun's loop inside a later fake-clock test
+  // (plan 2026-12-14-animal-farm-pen-a3, reports/2026-12-19-pen-doorway-full-suite-analysis.md).
+  wallTimer.unref();
   const signal = AbortSignal.any([job.signal, wall.signal]);
   const late = lateAfterAbort(signal, deps.config.restoreBoundMs);
   let restore: ((log: (message: string) => void) => Promise<void>) | undefined;
