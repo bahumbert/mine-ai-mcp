@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { z } from "zod";
 import { describeStep, describeStepError, SKILL_NAMES, SKILL_TRAITS, type SkillName, skillUsage, stepSchema } from "./actions.ts";
+import { PEN_SIZES, planPen } from "./building/pen.ts";
 import { DEFAULT_STYLE, STYLES } from "./building/styles.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
 import { CHEST_FETCH_RANGE } from "./gathering/limits.ts";
@@ -253,8 +254,8 @@ test("the farm line has no item names and no ripening clause (the room the breed
 test("the pen line is the plan's exact words and shows in the work prompt only when the work call offers it (lines.pen) (plan 2026-12-14-animal-farm-pen a8)", () => {
   const usage = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
   // Plan 2026-12-19-animal-farm-pen-a4 f2: one form per `do` (the line was 255 characters, plan 2026-12-14-animal-farm-herd e5 with `bring`).
-  assert.equal(usage, '{"skill":"pen","do":"build","size":<3-9>}  build (or mend and shut) your pen by your home from fences and two gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep');
-  assert.equal(`- ${usage}`.length, 318);
+  assert.equal(usage, '{"skill":"pen","do":"build","size":<3-9>}  build (or mend and shut) your pen by your home from fences and 2 gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep');
+  assert.equal(`- ${usage}`.length, 316);
   for (const [step, told] of [
     [{ skill: "pen", do: "bring", animal: "cow" }, "pen bring cow"],
     [{ skill: "pen", do: "cull", animal: "cow", keep: 2 }, "pen cull cow keep 2"],
@@ -265,6 +266,12 @@ test("the pen line is the plan's exact words and shows in the work prompt only w
   const persona = testPersona();
   assert.ok(workSystemPrompt(persona, false, false, true, false, { pen: true }).includes(`- ${usage}`), "pen offered: the line");
   assert.ok(!workSystemPrompt(persona, false, false, true, false, { pen: false }).includes(usage), "pen not offered: no line");
+});
+
+test("the pen line names the gates a new pen takes (plan 2026-12-19-l6-review-b-fixes Task 13, s2 S2)", () => {
+  const gates = planPen({ x: 0, y: 0, z: 0 }, "north", PEN_SIZES.min).gates.length;
+  const usage = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
+  assert.ok(usage.includes(`from fences and ${gates} gates you carry;`), usage);
 });
 
 test("a refused pen step names the fields to drop or the field it needs (plan 2026-12-19-animal-farm-pen-a4 f1)", () => {

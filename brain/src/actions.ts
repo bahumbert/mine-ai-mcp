@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { BUILD_ROLES, describeMaterials } from "./building/blueprint.ts";
 import { HOUSE_SIZES, type HouseSize } from "./building/house.ts";
-import { PEN_SIZES } from "./building/pen.ts";
+import { PEN_SIZES, planPen } from "./building/pen.ts";
 import { chooseSite, planHouse } from "./building/plan.ts";
 import type { Style } from "./building/styles.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
@@ -218,6 +218,9 @@ export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; 
   hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, set_home: {}, light_zone: {}, farm: {}, use_on: {}, pen: {}, breed: {},
 };
 
+/** The gates a new pen takes: the plan's own count (plan 2026-12-19-l6-review-b-fixes Task 13), never typed here. */
+const NEW_PEN_GATES = planPen({ x: 0, y: 0, z: 0 }, "north", PEN_SIZES.min).gates.length;
+
 /**
  * One line per skill for the prompts: exact JSON shape, then what it does. The house line lists what the character's
  * own style needs, so the model can fetch it with `get_items` before building.
@@ -256,7 +259,7 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     // Shown only when a kind near is breedable and no situation event decides (`offersBreed`); it names no aim and no amount (spec 2026-12-14-animal-breeding D3).
     case "breed": return `{"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes; add "in":"pen" to feed the two inside your pen (two grown there), else the two near you`;
     // One form per `do` (plan 2026-12-19-animal-farm-pen-a4 f2; the words of plan 2026-12-14-animal-farm-pen a8, the cull of herd e5, the bring of capture b6); `release` stays out. The prompt shows it only with a home (`offersPen`); its tests pin the length.
-    case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>}  build (or mend and shut) your pen by your home from fences and two gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep`;
+    case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>}  build (or mend and shut) your pen by your home from fences and ${NEW_PEN_GATES} gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep`;
   }
 }
 
