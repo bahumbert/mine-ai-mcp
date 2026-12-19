@@ -1,6 +1,7 @@
 // Raw caring needs derived from the bot's observed condition.
 import { describePlaces } from "#src/world/sighting-words.js";
 import { animalsNearby } from "./animals-nearby.ts";
+import { sameDimension } from "./bot-data-sql.ts";
 import { sitesClause, type HomeSite } from "./building/site-survey.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
@@ -304,10 +305,12 @@ function penKindWords(census: PenCensus): { readonly shown: string; readonly mor
 /**
  * The pen's census as one hint line (plan 2026-12-14-animal-farm-herd e4): its distance from the bot, its animals, the
  * minutes since its last whole read, and the clauses for fewer animals, an open gate, gates missing and fences gone.
+ * In another dimension the head names the pen's dimension, with no distance (the gate's distance is not a walk from here).
  */
-export function penLine(pen: KnownPen, position: Position, now: number): string {
-  const away = Math.round(Math.hypot(pen.gate.x - position.x, pen.gate.z - position.z));
-  const head = `your pen ${away} blocks away`;
+export function penLine(pen: KnownPen, position: Position, now: number, dimension: string): string {
+  const head = sameDimension(pen.dimension, dimension)
+    ? `your pen ${Math.round(Math.hypot(pen.gate.x - position.x, pen.gate.z - position.z))} blocks away`
+    : `your pen is in ${pen.dimension}`;
   const census = pen.census;
   if (census === undefined) return `${head}: not seen yet`;
   const minutes = Math.max(0, Math.round((now - Date.parse(census.seenAt)) / 60_000));

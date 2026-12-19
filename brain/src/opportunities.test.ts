@@ -283,3 +283,10 @@ test("no pen line with no pen note (plan 2026-12-14-animal-farm-herd e4)", () =>
   assert.deepEqual(penTexts(null), []);
   assert.deepEqual(penTexts(undefined), []);
 });
+
+test("pen line for a pen in another dimension names it, no distance (plan 2026-12-19-l6-review-b-fixes-b Task 14)", () => {
+  const census = censusOf({ animals: [{ name: "cow", adults: 2, young: 0 }] });
+  const inNether = { ...penNote(census), dimension: "minecraft:the_nether" };
+  assert.deepEqual(penTexts(inNether), ["(ranching) your pen is in minecraft:the_nether: 2 cow; 3 min ago"]);
+  assert.deepEqual(penTexts(penNote(census)), ["(ranching) your pen 50 blocks away: 2 cow; 3 min ago"]);
+});

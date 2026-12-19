@@ -147,7 +147,7 @@ function noPen(facts: OpportunityFacts): Opportunity[] {
 function penCensus(facts: OpportunityFacts): Opportunity[] {
   const pen = facts.penNote;
   if (pen === undefined || pen === null) return [];
-  return [{ activities: ["ranching"], text: penLine(pen, facts.snapshot.position, facts.now) }];
+  return [{ activities: ["ranching"], text: penLine(pen, facts.snapshot.position, facts.now, facts.snapshot.dimension) }];
 }
 
 function unfinishedHouse(facts: OpportunityFacts): Opportunity[] {
