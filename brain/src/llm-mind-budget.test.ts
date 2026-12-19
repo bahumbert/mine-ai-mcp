@@ -95,7 +95,7 @@ test("a persona's own skill list without use_on never sees the line, and the goa
   assert.ok(!goalSystemPrompt(persona, DRAWABLE_ACTIVITIES).includes("use on"));
 });
 
-const PEN_LINE = '{"skill":"pen","do":"<build|cull>","animal":"<id>","size":<3-9>,"keep":<n>}';
+const PEN_LINE = '{"skill":"pen","do":"<build|bring|cull>","animal":"<id>","size":<3-9>,"keep":<n>}';
 
 test("the pen line is in the work call only with a home in reach and no situation event (plan 2026-12-14-animal-farm-pen a8)", async () => {
   const base = workWorst();
@@ -136,7 +136,7 @@ test("a persona whose skills leave breed out never sees the line; the chat, goal
   for (const prompt of [capabilities(persona), goalSystemPrompt(persona, DRAWABLE_ACTIVITIES), chatSystemPrompt(persona)]) assert.doesNotMatch(prompt, /"skill":"breed"|\bbreed\b/u);
 });
 
-test("the ordinary work worst with the longer pen line (cull), the use_on line and the breed line fits the work room; the respawn worst has no pen or breed line (plans 2026-12-14-animal-farm-herd e5, animal-breeding Task 10)", () => {
+test("the ordinary work worst with the longer pen line (bring and cull), the use_on line and the breed line fits the work room; the respawn worst has no pen or breed line (plans 2026-12-14-animal-farm-herd e5, animal-breeding Task 10)", () => {
   const ordinary = { ...workWorst(), situation: undefined };
   const respawn = workWorst();
   const system = (input: ReturnType<typeof workWorst>) => workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offeredLines(input));
@@ -144,7 +144,7 @@ test("the ordinary work worst with the longer pen line (cull), the use_on line a
   assert.ok(system(ordinary).includes(PEN_LINE) && system(ordinary).includes(USE_ON_LINE) && system(ordinary).includes(BREED_LINE), "the three animal lines are in the ordinary worst's system prompt (the fit shrinks the user parts, never the skill lines)");
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
   assert.ok(!system(respawn).includes(PEN_LINE) && !system(respawn).includes('"skill":"breed"'), "the respawn worst has neither the pen line nor the breed line");
-  console.log(`work worst with the cull pen line and the breed line: ${fitted.estimated}/${room("work")}`);
+  console.log(`work worst with the bring and cull pen line and the breed line: ${fitted.estimated}/${room("work")}`);
 });
 
 test("the goal worst with the pen hint still fits the goal room (plan 2026-12-14-animal-farm-pen a8)", () => {

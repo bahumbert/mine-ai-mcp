@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildStructureOutcomes } from "#src/actions/build-structure/contract.ts";
 import { cullEvidenceSchema } from "#src/actions/hunt-mob/contract.ts";
+import { leadAnimalsOutcomes } from "#src/actions/lead-animals/contract.ts";
 import { useGateOutcomes } from "#src/actions/use-gate/contract.ts";
 import { stepSchema } from "../actions.ts";
 import { PenReadRuntime, cowsRead } from "../agent/pen-census-fixtures.ts";
@@ -928,6 +929,164 @@ test("a cancel during the hunt is stopped with no census after; the next step re
   huntLeaves(rigged, { kills: 2, gains: [{ item: "beef", count: 2 }], keep: 2, asked: 2 }, cowsRead(2));
   assert.deepEqual(await rigged.run(cullStep("cow", 2), { signal: new AbortController().signal }), { status: "done", detail: "culled 2 cow, got 2 beef; 2 grown and 0 young left" });
   assert.deepEqual(calls(rigged.runtime, "collect_mob_drop").map((input) => input.max_kills), [3, 2], "the second step counted the 4 grown left, not the 5 of the first");
+});
+
+const bringStep = (animal = "cow") => stepSchema.parse({ skill: "pen", do: "bring", animal });
+
+/** What `lead_animals` settles with after leading three cows to a pen (`LeadAnimalsReceipt`, `src/actions/lead-animals/contract.ts`): two inside, one lost, the gates read shut. */
+const THREE_LED = { animal: "cow", food: "wheat", followed: 2, inside: 2, lost: 1, gateOpen: false, at: at(0, 64, -3) };
+const LEAD_TO_CENTRE = { animal: "cow", to: at(0, 64, -3), gates: PAIR.gates, box: PAIR.inside };
+/** A census a pen read would have saved while the lead ran: two cows in. */
+const CENSUS_TWO: NonNullable<KnownPen["census"]> = { seenAt: "t1", changedAt: "t1", animals: [{ name: "cow", adults: 2, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 };
+
+/** A ready two-gate pen of the bot's own with its ring standing, the bot at the home door beside it. */
+function bringing(): Rig {
+  const rigged = rig();
+  standRing(rigged.runtime, PAIR);
+  rigged.runtime.areas.push(ownRegion(7, PAIR));
+  rigged.kept.pen = pairOf("ready", 7);
+  return rigged;
+}
+
+test("the bring step takes an animal and nothing else", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "pen", do: "bring", animal: "cow" }), { skill: "pen", do: "bring", animal: "cow" });
+  for (const bad of [{ animal: undefined }, { animal: "Cow" }, { animal: "cow", size: 3 }, { animal: "cow", keep: 1 }, { animal: "cow", x: 1 }]) {
+    assert.equal(stepSchema.safeParse({ skill: "pen", do: "bring", ...bad }).success, false, JSON.stringify(bad));
+  }
+});
+
+test("bring runs lead_animals with the pen: the animal, the inside centre, both gates and the inside as the box; the answer says the counts and the gate", async () => {
+  const rigged = bringing();
+  rigged.runtime.succeedNext.lead_animals = { result: THREE_LED };
+  const result = await rigged.run(bringStep());
+  assert.deepEqual(result, { status: "done", detail: "led 2 cow to 0 64 -3 (1 lost); 2 inside your pen, the gates read shut" });
+  assert.deepEqual(calls(rigged.runtime, "lead_animals"), [LEAD_TO_CENTRE], "the exact input: no food, the runtime picks it");
+});
+
+test("a size 4 pen's centre is the cell below the middle on each axis; an old one-gate note passes its one gate", async () => {
+  const wide = planPen(at(0, 64, -1), "north", 4, 1);
+  const rigged = rig();
+  standRing(rigged.runtime, wide);
+  rigged.kept.pen = { ...noteOf(wide, "ready", 7) };
+  rigged.runtime.succeedNext.lead_animals = { result: THREE_LED };
+  await rigged.run(bringStep());
+  assert.deepEqual(calls(rigged.runtime, "lead_animals"), [{ animal: "cow", to: at(-1, 64, -4), gates: [wide.gate], box: wide.inside }]);
+});
+
+test("lastBrought is saved on the note: the animal, the counts and a time, the note kept as it is now (a census read while the call ran stays)", async () => {
+  const rigged = bringing();
+  rigged.runtime.succeedNext.lead_animals = { result: THREE_LED, effect: () => { rigged.kept.pen = { ...rigged.kept.pen!, census: CENSUS_TWO }; } };
+  await rigged.run(bringStep());
+  const saved = lastSave(rigged)!;
+  assert.deepEqual(saved.census, CENSUS_TWO, "the note the call ended with, not the one it started with");
+  assert.deepEqual({ ...saved.lastBrought, at: undefined }, { animal: "cow", inside: 2, lost: 1, at: undefined });
+  assert.ok(Number.isFinite(Date.parse(saved.lastBrought!.at)));
+  assert.equal(rigged.saves.length, 1);
+  assert.deepEqual({ ...saved, lastBrought: undefined, census: undefined }, { ...pairOf("ready", 7), lastBrought: undefined, census: undefined }, "every other field of the note is as it was");
+});
+
+test("the answer counts the followers still outside; it states the gate the receipt read: open, shut or not read; a note that cannot be saved is said", async () => {
+  const outside = bringing();
+  outside.runtime.succeedNext.lead_animals = { result: { ...THREE_LED, followed: 3 } };
+  assert.deepEqual(await outside.run(bringStep()), { status: "done", detail: "led 3 cow to 0 64 -3 (1 lost); 2 inside your pen, 1 outside, the gates read shut" });
+  const rows: { gateOpen: boolean | null; told: string }[] = [
+    { gateOpen: true, told: "a gate of your pen reads open" },
+    { gateOpen: false, told: "the gates read shut" },
+    { gateOpen: null, told: "the gates were not read" },
+  ];
+  for (const { gateOpen, told } of rows) {
+    const rigged = bringing();
+    rigged.runtime.succeedNext.lead_animals = { result: { ...THREE_LED, gateOpen } };
+    assert.deepEqual(await rigged.run(bringStep()), { status: "done", detail: `led 2 cow to 0 64 -3 (1 lost); 2 inside your pen, ${told}` });
+  }
+  const unsaved = bringing();
+  unsaved.failSave.when = () => true;
+  unsaved.runtime.succeedNext.lead_animals = { result: THREE_LED };
+  const result = await unsaved.run(bringStep());
+  assert.ok(result.status === "done" && result.detail.endsWith("; the note of your pen could not be saved"), JSON.stringify(result));
+});
+
+test("a done answer that does not read as a receipt is a done step with no counts and no note", async () => {
+  const rigged = bringing();
+  rigged.runtime.succeedNext.lead_animals = { result: { followed: "two" } };
+  assert.deepEqual(await rigged.run(bringStep()), { status: "done", detail: "led cow; the runtime gave no counts" });
+  assert.deepEqual(rigged.saves, []);
+});
+
+test("no pen, a pen of another dimension and a pen still being built are answered before anything is sent", async () => {
+  const none = bringing();
+  none.kept.pen = null;
+  assert.deepEqual(await none.run(bringStep()), { status: "failed", detail: "you have no pen: pen build first" });
+  const nether = bringing();
+  nether.kept.pen = { ...pairOf("ready", 7), dimension: "minecraft:the_nether" };
+  assert.deepEqual(await nether.run(bringStep()), { status: "failed", detail: "you have no pen: pen build first" });
+  const building = bringing();
+  building.kept.pen = pairOf("building", 7);
+  assert.deepEqual(await building.run(bringStep()), { status: "failed", detail: "your pen at 0 64 -1 is still being built: pen build finishes it" });
+  for (const rigged of [none, nether, building]) assert.deepEqual(rigged.runtime.submitted, [], "nothing submitted");
+});
+
+test("a pen 48 blocks away is in reach and one 49 away is answered with its gate, nothing sent", async () => {
+  const edge = bringing();
+  edge.runtime.snapshot = { ...edge.runtime.snapshot, position: at(48, 64, -1) };
+  edge.runtime.succeedNext.lead_animals = { result: THREE_LED };
+  assert.equal((await edge.run(bringStep())).status, "done", "48 blocks away is not too far");
+  const past = bringing();
+  past.runtime.snapshot = { ...past.runtime.snapshot, position: at(49, 64, -1) };
+  assert.deepEqual(await past.run(bringStep()), { status: "failed", detail: "your pen is 49 blocks away (gate 0 64 -1): go there first" });
+  assert.deepEqual(past.runtime.submitted, []);
+});
+
+test("a refused lead returns the runtime's text untouched and saves nothing: a pen too small, too large, no animals near", async () => {
+  // The first two are the plan's wording of b5b's refusals (-a2 "LEAD_PEN_TOO_SMALL", -a3 "LEAD_PEN_TOO_LARGE"), not in `src/` until b5b merges: its worker checks them against this fixture. The third is b4's own text.
+  for (const text of [
+    "[LEAD_PEN_TOO_SMALL] the pen's inside is 3 by 3; leading animals in and out of a pen needs at least 5 by 5 with the gate in the middle of a side (in a narrower one the way out passes the animals)",
+    "[LEAD_PEN_TOO_LARGE] the pen's inside is 9 by 9; leading animals into a pen is measured up to 5 by 5",
+    leadAnimalsOutcomes.noneNear("cow", 14.2, 0),
+  ]) {
+    const rigged = bringing();
+    rigged.runtime.failures.lead_animals = text;
+    assert.deepEqual(await rigged.run(bringStep()), { status: "failed", detail: text });
+    assert.deepEqual(rigged.saves, [], text);
+  }
+});
+
+test("a lead that ends partial or failed with a receipt (a reflex took the body, the followers all lost) is a failed step with the runtime's text and no note", async () => {
+  // `failNext` has no `cancelled` status; `partial` is the nearest the fake settles with a result (the tool ends "with what it has" under a reflex, its description).
+  for (const status of ["partial", "failed"] as const) {
+    const rigged = bringing();
+    const error = leadAnimalsOutcomes.allLost("cow", at(0, 64, -3), 2);
+    rigged.runtime.failNext.lead_animals = { error, status, result: { ...THREE_LED, status } };
+    assert.deepEqual(await rigged.run(bringStep()), { status: "failed", detail: error }, status);
+    assert.deepEqual(rigged.saves, [], status);
+  }
+});
+
+test("an older runtime without lead_animals: the client's own error reaches the caller untouched, as breed's does (the step runner makes it a failed step)", async () => {
+  const rigged = bringing();
+  rigged.runtime.throwNext.lead_animals = "[MCP_CALL_FAILED] lead_animals: Tool lead_animals not found";
+  await assert.rejects(rigged.run(bringStep()), /\[MCP_CALL_FAILED\] lead_animals: Tool lead_animals not found/u);
+  assert.deepEqual(rigged.saves, []);
+});
+
+test("a cancel during the lead is stopped: no note, and the next bring leads again from where the bot stands", async () => {
+  const rigged = bringing();
+  rigged.runtime.succeedNext.lead_animals = { result: THREE_LED, effect: () => rigged.controller.abort() };
+  assert.deepEqual(await rigged.run(bringStep()), { status: "stopped" });
+  assert.deepEqual(rigged.saves, []);
+  rigged.runtime.succeedNext.lead_animals = { result: THREE_LED };
+  assert.equal((await rigged.run(bringStep(), { signal: new AbortController().signal })).status, "done");
+  assert.equal(calls(rigged.runtime, "lead_animals").length, 2);
+});
+
+test("after a bring the next pen step works: a pen build mends from the note with lastBrought on it and keeps it", async () => {
+  const rigged = bringing();
+  rigged.runtime.succeedNext.lead_animals = { result: THREE_LED };
+  await rigged.run(bringStep());
+  rigged.runtime.world.delete(keyOf(PAIR.ring[0]!));
+  const result = await rigged.run(penStep(3));
+  assert.ok(result.status === "done" && result.detail.startsWith("pen mended: 1 fences put back"), JSON.stringify(result));
+  assert.equal(lastSave(rigged)?.lastBrought?.inside, 2, "a mend keeps what the last bring said");
 });
 
 test("a persona with its own skill list has no pen unless it lists it; without a list it has", () => {

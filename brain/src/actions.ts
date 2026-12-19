@@ -136,10 +136,12 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("breed"), animal: minecraftId, food: minecraftId.optional() }),
   // `build` asks a size (the fences it takes), `release` none: it frees the pen's region and note, the only way to a new pen (plan 2026-12-14-animal-farm-pen a6).
   // `cull` kills the grown animals of one kind beyond `keep`, the model's own number (no default, plan 2026-12-14-animal-farm-herd e5); a cull sent with no `keep` parses and the skill answers what it needs.
-  z.strictObject({ skill: z.literal("pen"), do: z.enum(["build", "release", "cull"]), size: z.number().int().min(PEN_SIZES.min).max(PEN_SIZES.max).optional(), animal: minecraftId.optional(), keep: z.number().int().min(0).max(64).optional() })
+  // `bring` leads animals of one kind near the bot into the pen (plan 2026-12-14-animal-farm-capture b6): the kind only, the pen and the food are the bot's own.
+  z.strictObject({ skill: z.literal("pen"), do: z.enum(["build", "release", "cull", "bring"]), size: z.number().int().min(PEN_SIZES.min).max(PEN_SIZES.max).optional(), animal: minecraftId.optional(), keep: z.number().int().min(0).max(64).optional() })
     .refine((step) => step.do === "build" ? step.size !== undefined && step.animal === undefined && step.keep === undefined
       : step.do === "cull" ? step.animal !== undefined && step.size === undefined
-        : step.size === undefined && step.animal === undefined && step.keep === undefined, "pen build takes a size (3-9); pen cull takes an animal and a keep (0-64); pen release takes none"),
+        : step.do === "bring" ? step.animal !== undefined && step.size === undefined && step.keep === undefined
+          : step.size === undefined && step.animal === undefined && step.keep === undefined, "pen build takes a size (3-9); pen cull takes an animal and a keep (0-64); pen bring takes an animal; pen release takes none"),
 ]);
 
 export type Step = z.infer<typeof stepSchema>;
@@ -213,8 +215,8 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     case "use_on": return `{"skill":"use_on","animal":"<id>","item":"<id>"}  use a carried item on grown ones of that kind near you; what you get back is yours`;
     // Shown only when a kind near is breedable and no situation event decides (`offersBreed`); it names no aim and no amount (spec 2026-12-14-animal-breeding D3).
     case "breed": return `{"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes`;
-    // The line of plan 2026-12-14-animal-farm-pen a8, with the cull of plan 2026-12-14-animal-farm-herd e5 (its tests pin the length; `bring` joins it with capture plan b6); the prompt shows it only with `penLine`.
-    case "pen": return `{"skill":"pen","do":"<build|cull>","animal":"<id>","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>,"keep":<n>}  your pen by your home: build (or mend and shut) it from fences and a gate you carry; cull kills its grown ones beyond keep`;
+    // The line of plan 2026-12-14-animal-farm-pen a8, with the cull of plan 2026-12-14-animal-farm-herd e5 and the bring of capture plan b6 (its tests pin the length); the prompt shows it only with `penLine`.
+    case "pen": return `{"skill":"pen","do":"<build|bring|cull>","animal":"<id>","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>,"keep":<n>}  your pen by your home: build (or mend and shut) it from fences and a gate you carry; bring leads in that kind near you, its food held; cull kills its grown ones beyond keep`;
   }
 }
 
@@ -296,7 +298,7 @@ export function describeStep(step: Step): string {
     case "set_home": return "make this house your home";
     case "light_zone": return `light your home's ${step.zone === "interior" ? "inside" : "area"}${step.block === undefined ? "" : ` with ${step.block}`}`;
     case "use_on": return `use ${step.item} on ${step.animal}`;
-    case "pen": return step.do === "release" ? "release your pen" : step.do === "cull" ? `pen cull ${step.animal}${step.keep === undefined ? "" : ` keep ${step.keep}`}` : `pen build size ${step.size}`;
+    case "pen": return step.do === "release" ? "release your pen" : step.do === "bring" ? `pen bring ${step.animal}` : step.do === "cull" ? `pen cull ${step.animal}${step.keep === undefined ? "" : ` keep ${step.keep}`}` : `pen build size ${step.size}`;
   }
 }
 

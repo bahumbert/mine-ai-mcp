@@ -127,6 +127,8 @@ export interface KnownPen {
   readonly gates?: 1 | 2;
   readonly census?: PenCensus;
   readonly previous?: PenCensus;
+  /** What the last `bring` ended with (plan 2026-12-14-animal-farm-capture b6): the kind, the followers inside, the ones lost, the wall-clock time. */
+  readonly lastBrought?: { readonly animal: string; readonly inside: number; readonly lost: number; readonly at: string };
 }
 
 /**
@@ -303,6 +305,7 @@ const memorySchema = z.discriminatedUnion("kind", [
       gates: z.union([z.literal(1), z.literal(2)]).optional(),
       census: penCensus.optional(),
       previous: penCensus.optional(),
+      lastBrought: z.object({ animal: z.string().min(1), inside: z.number().int().min(0), lost: z.number().int().min(0), at: z.string() }).optional(),
     }).nullable(),
   }),
 ]);

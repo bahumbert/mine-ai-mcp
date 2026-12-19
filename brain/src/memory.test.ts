@@ -300,6 +300,15 @@ test("the pen note round trips: the newest note of a restart is the pen, a null 
   assert.match(memoryNote({ kind: "pen", pen: PEN }).note, /size 3 pen, gate 0 64 -1.*built/u);
 });
 
+test("the last bring reads back with the note, an older note has none, and a note whose bring does not parse is skipped (plan 2026-12-14-animal-farm-capture b6)", () => {
+  const brought: KnownPen = { ...PEN, gates: 2, lastBrought: { animal: "cow", inside: 2, lost: 1, at: "2026-12-19T10:00:00.000Z" } };
+  const note = (pen: KnownPen | null) => memoryNote({ kind: "pen", pen }).context;
+  assert.deepEqual(recall([note(brought)], LIMITS).pen, brought);
+  assert.equal(recall([note(PEN)], LIMITS).pen?.lastBrought, undefined, "an older note has no lastBrought");
+  const broken = note(brought).replace('"inside":2', '"inside":-1');
+  assert.deepEqual(recall([broken, note(PEN)], LIMITS).pen, PEN, "a negative count is not a note: the newest note that parses wins");
+});
+
 test("a two-gate pen note reads back with gates 2, an old note reads gates absent, and the text says two gates (plan 2026-12-19 animal-farm-capture-a2 b0)", () => {
   const TWO: KnownPen = { ...PEN, gates: 2 };
   const note = (pen: KnownPen | null) => memoryNote({ kind: "pen", pen }).context;
