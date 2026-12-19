@@ -1,6 +1,6 @@
 // Exercise dependency stamps and the test-process guard in isolated trees.
 import { afterEach, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modulesHash } from "../tests/minecraft/shared/mirror-modules.ts";
@@ -78,7 +78,11 @@ test("preload rejects before loading tests and an override permits them", () => 
   const root = fixture();
   mkdirSync(join(root, "node_modules"));
   mkdirSync(join(root, "scripts"));
-  for (const name of ["modules-guard.ts", "modules-guard-preload.ts", "test-limit.ts", "test-clock-cleanup.ts", "test-tmpfs.ts"]) copyFileSync(join(import.meta.dir, name), join(root, "scripts", name));
+  // The preloads are read from the repository's bunfig.toml, so a preload added later is copied too.
+  const bunfig = readFileSync(join(import.meta.dir, "..", "bunfig.toml"), "utf8");
+  const preloads = [...bunfig.matchAll(/"\.\/scripts\/([^"]+)"/gu)].map((match) => match[1]!);
+  expect(preloads).toContain("test-timer-leak.ts");
+  for (const name of ["modules-guard.ts", ...preloads]) copyFileSync(join(import.meta.dir, name), join(root, "scripts", name));
   stampModules(root);
   writeFileSync(join(root, "bun.lock"), "changed\n");
   copyFileSync(join(import.meta.dir, "..", "bunfig.toml"), join(root, "bunfig.toml"));
