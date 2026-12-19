@@ -12,7 +12,7 @@ import { waitServerTicks } from "./server-ticks.ts";
 /** The unload distance comes from the real server; this trial needs its own server. */
 export const requiresServerViewDistance = true;
 
-/** Exclusive trials keep their own rate, so verify it instead of trusting the submit flag. */
+/** The scene pins its rate in setup; verify the server runs it instead of trusting the YAML. */
 async function assertTargetRate(context: ScenarioContext, rate: number) {
   let actual: number | undefined;
   const listener = (message: string) => {
