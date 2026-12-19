@@ -33,7 +33,8 @@ const BOX = { min: { x: 0, y: 64, z: 10 }, max: { x: 4, y: 64, z: 14 } };
 /** The ring of that box: x -1 or 5, or z 9 or 15. */
 const gateAt = (x: number, z: number) => ({ x, y: 64, z });
 const parse = (input: unknown) => parseLeadAnimalsRequest(createFakeBot({ carried: { wheat: 4 } }).bot, input);
-const UNAVAILABLE = /into a pen is not available yet/u;
+/** A pen that passes the admission is a request (the sequence of `lead-pen.ts` is wired since task b5b). */
+const admitted = (input: unknown) => assert.doesNotThrow(() => parse(input));
 /** With a pen, `to` is the inside's centre (plan 2026-12-14-animal-farm-capture-a3 task b5a): the walk ends inside. */
 const INSIDE = { x: 2, y: 64, z: 12 };
 
@@ -75,28 +76,26 @@ test("malformed box refused before the body", () => {
 test("a gate off the ring refused, a gate on the ring accepted up to the pen's own answer", () => {
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 11)], box: BOX }), /gate at 2 64 11 is not on the box's ring/u);
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 8)], box: BOX }), /gate at 2 64 8 is not on the box's ring/u);
-  assert.throws(() => parse({ animal: "cow", to: INSIDE, gates: [gateAt(2, 9)], box: BOX }), UNAVAILABLE);
+  admitted({ animal: "cow", to: INSIDE, gates: [gateAt(2, 9)], box: BOX });
 });
 
 test("a gate on a corner refused, the cell beside the corner accepted", () => {
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(-1, 9)], box: BOX }), /gate at -1 64 9 is on a corner of the box's ring/u);
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(5, 15)], box: BOX }), /is on a corner/u);
-  assert.throws(() => parse({ animal: "cow", to: INSIDE, gates: [gateAt(0, 9)], box: BOX }), UNAVAILABLE);
-  assert.throws(() => parse({ animal: "cow", to: INSIDE, gates: [gateAt(5, 14)], box: BOX }), UNAVAILABLE);
+  admitted({ animal: "cow", to: INSIDE, gates: [gateAt(0, 9)], box: BOX });
+  admitted({ animal: "cow", to: INSIDE, gates: [gateAt(5, 14)], box: BOX });
 });
 
 test("two gates not side by side refused: apart, on two sides, or the same cell", () => {
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(1, 9), gateAt(3, 9)], box: BOX }), /two gates must be side by side on one side/u);
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 9), gateAt(5, 12)], box: BOX }), /two gates must be side by side on one side/u);
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 9), gateAt(2, 9)], box: BOX }), /two gates must be side by side on one side/u);
-  assert.throws(() => parse({ animal: "cow", to: INSIDE, gates: [gateAt(2, 9), gateAt(3, 9)], box: BOX }), UNAVAILABLE);
+  admitted({ animal: "cow", to: INSIDE, gates: [gateAt(2, 9), gateAt(3, 9)], box: BOX });
 });
 
-test("with a pen `to` is a cell inside the box: one inside is admitted up to the pen's own answer, one outside is refused, on each edge of the box", () => {
-  assert.throws(() => parse({ animal: "cow", to: INSIDE, gates: [gateAt(2, 9)], box: BOX }), UNAVAILABLE);
-  for (const corner of [BOX.min, BOX.max, { x: 0, y: 64, z: 14 }, { x: 4, y: 64, z: 10 }]) {
-    assert.throws(() => parse({ animal: "cow", to: corner, gates: [gateAt(2, 9)], box: BOX }), UNAVAILABLE, `the box's own corner ${corner.x} ${corner.z}`);
-  }
+test("with a pen `to` is a cell inside the box: one inside is admitted, one outside is refused, on each edge of the box", () => {
+  admitted({ animal: "cow", to: INSIDE, gates: [gateAt(2, 9)], box: BOX });
+  for (const corner of [BOX.min, BOX.max, { x: 0, y: 64, z: 14 }, { x: 4, y: 64, z: 10 }]) admitted({ animal: "cow", to: corner, gates: [gateAt(2, 9)], box: BOX });
   for (const outside of [{ x: 2, y: 64, z: 8 }, { x: 5, y: 64, z: 12 }, { x: -1, y: 64, z: 12 }, { x: 2, y: 64, z: 15 }, { x: 2, y: 65, z: 12 }, TO]) {
     assert.throws(
       () => parse({ animal: "cow", to: outside, gates: [gateAt(2, 9)], box: BOX }),

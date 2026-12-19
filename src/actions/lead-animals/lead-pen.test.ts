@@ -1,46 +1,28 @@
 /**
- * The walk into a pen and its admission (plan 2026-12-14-animal-farm-capture-a3 task b5a): `penWalk` (one straight walk along one axis, in legs of `LEAD_LEG` with a
- * wait for the followers after each when the food is held), the width and lane admission (`penAdmission`), and the steps from the first gate's outside cell to the
- * lane inside (`leadIntoPenInside`: lead, open the gates, walk in, the inside wait, the corner, the lane). The input still refuses a pen until b5b, so the sequence is
- * called through the module, with the request parsed by the schema only. The fake's walk is the real physics engine (`simulatePhysics`): the bot's client ticks 20 a second
- * whatever the server rate, so at 10 tps it walks twice as far in a server tick; the cows are the fake's tempt answer (facts `animal-farm.md` "Tempt and follow").
+ * The walk into a pen and its admission (plan 2026-12-14-animal-farm-capture-a3 tasks b5a and b5b): `penWalk` (one straight walk along one axis, in legs of `LEAD_LEG` with a
+ * wait for the followers after each when the food is held), the width, size and lane admission (`penAdmission`), and the steps from the first gate's outside cell to the
+ * lane inside (`leadIntoPen`: lead, open the gates, walk in, the inside wait, the corner, the lane). The way out after the lane is in `lead-pen-leave.test.ts`. The fake's walk
+ * is the real physics engine (`simulatePhysics`): the bot's client ticks 20 a second whatever the server rate, so at 10 tps it walks twice as far in a server tick; the cows
+ * are the fake's tempt answer (facts `animal-farm.md` "Tempt and follow").
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Vec3 } from "vec3";
 import { createNavigationRuntime } from "../../navigation/index.js";
 import { ActionRunner } from "../../session/action-runner.js";
-import { type FakeCell, createFakeBot } from "../../test-support/fake-bot/index.js";
+import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { AGE_PACKET_TICKS, serverPacedWallMs } from "../../world/world-age.js";
 import { createNavigateAction } from "../navigate/navigate.js";
 import { GATE_REACH } from "../use-gate/contract.js";
 import { createLeadAnimalsAction, waitForFollowers } from "./lead-animals.js";
-import { FOLLOW_WAIT, LEAD_LEG } from "./lead-constants.js";
-import { PEN_MIN_INSIDE, leadAnimalsInputSchema, parseLeadAnimalsRequest, penAdmission, penReach } from "./contract.js";
-import { PEN_CORNER_WAIT, PEN_INSIDE_WAIT, PEN_LANE_WAIT, leadIntoPenInside } from "./lead-pen.js";
+import { FOLLOW_WAIT, LEAD_LEG, LEAD_PEN_MAX_INSIDE } from "./lead-constants.js";
+import { PEN_MIN_INSIDE, parseLeadAnimalsRequest, penAdmission, penReach } from "./contract.js";
+import { PEN_CORNER_WAIT, PEN_INSIDE_WAIT, PEN_LANE_WAIT, leadIntoPen } from "./lead-pen.js";
 import { PEN_STOP_SHORT, penWalk } from "./pen-walk.js";
-import { COW_A, COW_B, RATES, SETTLE_MS, WAIT_END_TICKS, cow, cowAt, fenceRing, here, lead } from "./lead-fixtures.test.js";
+import { COW_A, COW_B, RATES, SETTLE_MS, WAIT_END_TICKS, cowAt, fenceRing, here, lead } from "./lead-fixtures.test.js";
+import { BOX, GATES, PEN_INPUT, gateOpen, insideBox, penCells, penRequest, penYard } from "./lead-pen-fixtures.test.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 
-// ---- the pen of the scene -------------------------------------------------------------------------------------------------------------------
-
-/** A 5x5 inside (x 0..4, z 10..14) with its gates side by side in the middle of the south side (z 9): the first at x 2, the second at x 3. */
-const BOX = { min: { x: 0, y: 64, z: 10 }, max: { x: 4, y: 64, z: 14 } };
-const GATES = [{ x: 2, y: 64, z: 9 }, { x: 3, y: 64, z: 9 }];
-const CLOSED = { name: "oak_fence_gate", properties: { facing: "south", open: false, powered: false, in_wall: false } } as const;
-
-/** The pen's fences all round its ring, its two gates shut. */
-function penCells(): Record<string, FakeCell> {
-  const cells: Record<string, FakeCell> = {};
-  for (let x = -1; x <= 5; x += 1) for (const z of [9, 15]) cells[`${x},64,${z}`] = "oak_fence";
-  for (let z = 10; z <= 14; z += 1) for (const x of [-1, 5]) cells[`${x},64,${z}`] = "oak_fence";
-  for (const gate of GATES) cells[`${gate.x},64,${gate.z}`] = CLOSED;
-  return cells;
-}
-
-/** With a pen `to` is the inside's centre; the sequence leads to the first gate's outside cell and walks in from there, whatever `to` is. */
-const PEN_INPUT = { animal: "cow", to: { x: 2, y: 64, z: 12 }, gates: GATES, box: BOX };
-const penRequest = (input: Record<string, unknown> = {}) => leadAnimalsInputSchema.parse({ ...PEN_INPUT, ...input });
+// ---- the pen of the scene (lead-pen-fixtures.test.ts) ----------------------------------------------------------------------------------------
 
 /** A square pen of `size` with its gates in the middle of the south side as the pen plan puts them (the first on the middle cell, the second beside it toward the high end). */
 function squarePen(size: number) {
@@ -52,12 +34,14 @@ function squarePen(size: number) {
 
 const tooSmall = (width: number, depth: number) =>
   `[LEAD_PEN_TOO_SMALL] the pen's inside is ${width} by ${depth}; leading animals in and out of a pen needs at least ${PEN_MIN_INSIDE} by ${PEN_MIN_INSIDE} with the gate in the middle of a side (in a narrower one the way out passes the animals)`;
+const tooLarge = (width: number, depth: number) =>
+  `[LEAD_PEN_TOO_LARGE] the pen's inside is ${width} by ${depth}; leading animals into a pen is measured up to ${LEAD_PEN_MAX_INSIDE} by ${LEAD_PEN_MAX_INSIDE}`;
 
 // ---- admission ------------------------------------------------------------------------------------------------------------------------------
 
 const parsePen = (input: Record<string, unknown>) => parseLeadAnimalsRequest(createFakeBot({ carried: { wheat: 4 } }).bot, { ...PEN_INPUT, ...input });
-/** The input's own answer for a pen that passes the width and the lane: the sequence is not wired until b5b. */
-const UNAVAILABLE = /into a pen is not available yet/u;
+/** A pen that passes the width, the size and the lane is a request: the input no longer refuses it. */
+const admitted = (input: Record<string, unknown>) => assert.doesNotThrow(() => parsePen(input));
 
 test("a 3x3 pen refused before the body, with the text exact and no body action", () => {
   const box = { min: { x: 0, y: 64, z: 10 }, max: { x: 2, y: 64, z: 12 } };
@@ -67,7 +51,7 @@ test("a 3x3 pen refused before the body, with the text exact and no body action"
 });
 
 test("the inside's size is bounded on each side: 5 by 5 passes, 4 wide or 4 deep is refused with its own numbers", () => {
-  assert.throws(() => parsePen({}), UNAVAILABLE);
+  admitted({});
   assert.throws(() => parsePen({ gates: [{ x: 2, y: 64, z: 9 }, { x: 3, y: 64, z: 9 }], box: { min: { x: 0, y: 64, z: 10 }, max: { x: 3, y: 64, z: 14 } } }), { message: tooSmall(4, 5) });
   assert.throws(() => parsePen({ box: { min: { x: 0, y: 64, z: 10 }, max: { x: 4, y: 64, z: 13 } } }), { message: tooSmall(5, 4) });
 });
@@ -75,15 +59,15 @@ test("the inside's size is bounded on each side: 5 by 5 passes, 4 wide or 4 deep
 test("an off-centre gate refused: in a 9 wide box only the middle column has the lane in reach", () => {
   const box = { min: { x: 0, y: 64, z: 10 }, max: { x: 8, y: 64, z: 18 } };
   const gateAt = (x: number) => [{ x, y: 64, z: 9 }];
-  assert.throws(() => parsePen({ gates: gateAt(4), box }), UNAVAILABLE, "the middle column: the lane is 4 columns off");
+  admitted({ gates: gateAt(4), box }); // the middle column: the lane is 4 columns off
   for (const column of [1, 2, 3, 5, 6, 7]) assert.throws(() => parsePen({ gates: gateAt(column), box }), { message: tooSmall(9, 9) }, `the gate in column ${column}`);
 });
 
 test("a gate next to the corner refused when no column 2 off the first gate lies on the second gate's side; the same pair the other way round passes", () => {
   assert.throws(() => parsePen({ gates: [{ x: 3, y: 64, z: 9 }, { x: 4, y: 64, z: 9 }] }), { message: tooSmall(5, 5) }, "the lane column is 1 off the first gate");
   assert.throws(() => parsePen({ gates: [{ x: 1, y: 64, z: 9 }, { x: 0, y: 64, z: 9 }] }), { message: tooSmall(5, 5) }, "toward the low corner: 1 off");
-  assert.throws(() => parsePen({ gates: [{ x: 0, y: 64, z: 9 }, { x: 1, y: 64, z: 9 }] }), UNAVAILABLE, "the lane is the far column, 4 off the first gate and 3 off the second");
-  assert.throws(() => parsePen({ gates: [{ x: 4, y: 64, z: 9 }, { x: 3, y: 64, z: 9 }] }), UNAVAILABLE, "the lane is column 0, 4 off");
+  admitted({ gates: [{ x: 0, y: 64, z: 9 }, { x: 1, y: 64, z: 9 }] }); // the lane is the far column, 4 off the first gate and 3 off the second
+  admitted({ gates: [{ x: 4, y: 64, z: 9 }, { x: 3, y: 64, z: 9 }] }); // the lane is column 0, 4 off
 });
 
 for (const size of [5, 7, 9]) {
@@ -96,12 +80,49 @@ for (const size of [5, 7, 9]) {
   });
 }
 
-test("the reach bounds the pen: the first gate of a 9 by 9 pen is 4.27 from the lane, 11 by 11 is out of reach", () => {
+test("the first gate of a 9 by 9 pen is 4.27 from the lane, within the reach", () => {
   const nine = squarePen(9);
   const frame = (penAdmission(nine.box, nine.gates) as { frame: Parameters<typeof penReach>[0] }).frame;
   assert.ok(Math.abs(penReach(frame, nine.gates[0]!) - 4.27) < 0.01, `${penReach(frame, nine.gates[0]!)}`);
+});
+
+// ---- the size cap (task b5b) ------------------------------------------------------------------------------------------------------------------
+
+/** A pen `width` across the gates' side and `depth` along the doorway axis with its two gates in the middle column pair of the south side (the first at the middle, the second beside it). */
+function penOf(width: number, depth: number) {
+  const min = { x: 20 - Math.floor(width / 2), y: 64, z: 10 };
+  return { gates: [{ x: 20, y: 64, z: 9 }, { x: 21, y: 64, z: 9 }], box: { min, max: { x: min.x + width - 1, y: 64, z: 10 + depth - 1 } } };
+}
+
+test("the constant is the facts row's value: the largest inside kept at both rates (animal-pen-exit.md \"For lead-pen.ts\": 9)", () => {
+  assert.equal(LEAD_PEN_MAX_INSIDE, 9);
+});
+
+test("an inside of LEAD_PEN_MAX_INSIDE by LEAD_PEN_MAX_INSIDE is accepted: the input is a request, the admission a frame", () => {
+  const pen = penOf(LEAD_PEN_MAX_INSIDE, LEAD_PEN_MAX_INSIDE);
+  admitted({ ...pen, to: { x: 20, y: 64, z: 14 } });
+  assert.ok("frame" in penAdmission(pen.box, pen.gates));
+});
+
+test("one wider than LEAD_PEN_MAX_INSIDE is refused before the body, with the text exact and the numbers of the box", () => {
+  const pen = penOf(LEAD_PEN_MAX_INSIDE + 1, LEAD_PEN_MAX_INSIDE);
+  assert.throws(() => parsePen({ ...pen, to: { x: 20, y: 64, z: 14 } }), { message: tooLarge(LEAD_PEN_MAX_INSIDE + 1, LEAD_PEN_MAX_INSIDE) });
+  assert.deepEqual(penAdmission(pen.box, pen.gates), { error: tooLarge(LEAD_PEN_MAX_INSIDE + 1, LEAD_PEN_MAX_INSIDE) });
+  const action = createLeadAnimalsAction(createFakeBot({ carried: { wheat: 4 } }).bot, { navigate: () => assert.fail("the body ran") } as unknown as NavigationRuntime);
+  assert.throws(() => action.parse({ ...PEN_INPUT, ...pen, to: { x: 20, y: 64, z: 14 } }), { message: tooLarge(LEAD_PEN_MAX_INSIDE + 1, LEAD_PEN_MAX_INSIDE) });
+});
+
+test("one deeper than LEAD_PEN_MAX_INSIDE is refused before the body, with the text exact", () => {
+  const pen = penOf(LEAD_PEN_MAX_INSIDE, LEAD_PEN_MAX_INSIDE + 1);
+  assert.throws(() => parsePen({ ...pen, to: { x: 20, y: 64, z: 14 } }), { message: tooLarge(LEAD_PEN_MAX_INSIDE, LEAD_PEN_MAX_INSIDE + 1) });
+  assert.deepEqual(penAdmission(pen.box, pen.gates), { error: tooLarge(LEAD_PEN_MAX_INSIDE, LEAD_PEN_MAX_INSIDE + 1) });
+});
+
+test("the size cap comes before the reach: an 11 by 11 pen, out of reach of its lane too, is too large, not too small; a 4 wide one that is also too deep is too small", () => {
   const eleven = squarePen(11);
-  assert.deepEqual(penAdmission(eleven.box, eleven.gates), { error: tooSmall(11, 11) });
+  assert.deepEqual(penAdmission(eleven.box, eleven.gates), { error: tooLarge(11, 11) });
+  const narrow = penOf(4, LEAD_PEN_MAX_INSIDE + 1);
+  assert.deepEqual(penAdmission(narrow.box, narrow.gates), { error: tooSmall(4, LEAD_PEN_MAX_INSIDE + 1) });
 });
 
 test("the frame follows the gate's side: a gate on each of the four sides gives the doorway axis, the rows and the lane", () => {
@@ -254,15 +275,6 @@ for (const tps of RATES) {
 
 // ---- the steps into the pen -----------------------------------------------------------------------------------------------------------------
 
-/** The pen scene: the bot at the pen's south, the cows behind it, the fences and two shut gates, the real physics engine. */
-const penYard = (tps: number, extra: Record<string, unknown> = {}) => lead({ tps, simulatePhysics: true, blockUses: true, cells: penCells(), ...extra });
-
-const insideBox = (f: ReturnType<typeof lead>, id: number) => {
-  const { x, z } = cow(f, id).position;
-  return x >= BOX.min.x && x < BOX.max.x + 1 && z >= BOX.min.z && z < BOX.max.z + 1;
-};
-const gateOpen = (f: ReturnType<typeof lead>, gate: { x: number; y: number; z: number }) => f.harness.bot.blockAt(new Vec3(gate.x, gate.y, gate.z))!.getProperties().open;
-
 test("the waits are the facts row's values (animal-pen-exit.md \"For lead-pen.ts\"): inside 60, corner 40, lane 20", () => {
   assert.deepEqual([PEN_INSIDE_WAIT, PEN_CORNER_WAIT, PEN_LANE_WAIT], [60, 40, 20]);
   assert.equal(LEAD_LEG, 5);
@@ -271,62 +283,40 @@ test("the waits are the facts row's values (animal-pen-exit.md \"For lead-pen.ts
 for (const tps of RATES) {
   const rate = `at ${tps} tps`;
 
-  test(`two cows led through the open gates to the lane, the steps in order (the walk in in legs of ${LEAD_LEG}: 6 blocks to the far row is a leg of 5 and a leg of 1 with a wait between, then the corner, then the lane): the gates open, the food held, both inside, the bot on the lane cell ${rate}`, async () => {
+  test(`a stopped server during the corner wait ends on the stall bound with the receipt, which says the gates are open and what to do ${rate}`, async () => {
     using f = penYard(tps);
-    const phases: string[] = [];
-    const pending = f.runWith(leadIntoPenInside, penRequest());
-    let settled = false;
-    void pending.then(() => { settled = true; });
-    for (let step = 0; step < 6_000 && !settled; step += 1) {
-      await f.advance(1);
-      const phase = f.progress()?.checkpoint.phase;
-      if (phase !== undefined && phases.at(-1) !== phase) phases.push(phase);
-    }
-    const result = await pending;
-    assert.equal(result.status, "succeeded", JSON.stringify(result));
-    assert.deepEqual([result.followed, result.lost, result.inside, result.gateOpen, result.food], [2, 0, 2, true, "wheat"]);
-    assert.ok(insideBox(f, COW_A) && insideBox(f, COW_B), "both cows are inside the box");
-    assert.deepEqual([gateOpen(f, GATES[0]!), gateOpen(f, GATES[1]!)], [true, true]);
-    assert.equal(f.harness.bot.heldItem?.name, "wheat");
-    assert.ok(Math.abs(here(f).x - 4.5) < 0.6 && Math.abs(here(f).z - 10.5) < 0.6, `the bot stands at the lane cell: ${here(f)}`);
-    const inPen = phases.slice(phases.indexOf("opening the gates"));
-    assert.deepEqual(inPen, ["opening the gates", "walking in", "waiting in the pen", "walking in", "walking to the corner", "waiting at the corner", "walking down the lane", "waiting in the lane"]);
-  });
-
-  test(`a stopped server during the corner wait ends on the stall bound with the receipt ${rate}`, async () => {
-    using f = penYard(tps);
-    const pending = f.runWith(leadIntoPenInside, penRequest());
+    const pending = f.runWith(leadIntoPen, penRequest());
     for (let step = 0; step < 4_000 && f.progress()?.checkpoint.phase !== "waiting at the corner"; step += 1) await f.advance(1);
     assert.equal(f.progress()?.checkpoint.phase, "waiting at the corner");
     const age = f.harness.server.gameTime;
     f.harness.server.stop();
     const result = await pending;
     assert.equal(result.status, "failed");
-    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at 4 64 14; 2 following/u);
+    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at 4 64 14; 2 following; the gates read open: shut each with use_gate once you stand outside the pen$/u);
     assert.equal(f.harness.server.gameTime, age, "the world age did not move");
     assert.equal(result.food, "wheat");
   });
 
   test(`a gate that cannot open stops the call with the gate's own text, before any walk in ${rate}`, async () => {
     using f = penYard(tps, { blockUses: false, cells: { ...penCells(), "2,64,9": "oak_fence" } });
-    const result = await f.runWith(leadIntoPenInside, penRequest());
+    const result = await f.runWith(leadIntoPen, penRequest());
     assert.equal(result.status, "failed");
     assert.match(result.error, /^\[GATE_NOT_A_GATE\] the block at 2 64 9 is oak_fence, not a fence gate/u);
     assert.deepEqual([result.inside, result.gateOpen], [0, null], "no gate was read as open");
   });
 
-  test(`a walk in that a wall stops ends with the feet and what the call holds ${rate}`, async () => {
+  test(`a walk in that a wall stops ends with the feet and what the call holds, and says the gates are open ${rate}`, async () => {
     using f = penYard(tps, { cells: { ...penCells(), "2,64,12": "stone", "2,65,12": "stone" } });
-    const result = await f.runWith(leadIntoPenInside, penRequest());
+    const result = await f.runWith(leadIntoPen, penRequest());
     assert.equal(result.status, "failed");
-    assert.match(result.error, /^\[LEAD_PEN_BLOCKED\] the walk into the pen stopped at 2 64 11, short of 2 64 14; 2 following, 0 lost/u);
+    assert.equal(result.error, "[LEAD_PEN_BLOCKED] the walk into the pen stopped at 2 64 11, short of 2 64 14; 2 following, 0 lost; the gates read open: shut each with use_gate once you stand outside the pen");
     assert.equal(result.gateOpen, true, "the gates were opened before the walk");
   });
 
   test(`cancel during a leg wait in the pen: the receipt says the food is held and who is inside as read, nothing is left ${rate}`, async () => {
     using f = penYard(tps, { entities: { [COW_A]: cowAt(-1.5, 0.5), [COW_B]: cowAt(-1.5, 2.5) } });
     const cancel = new AbortController();
-    const pending = f.runWith(leadIntoPenInside, penRequest(), cancel.signal);
+    const pending = f.runWith(leadIntoPen, penRequest(), cancel.signal);
     for (let step = 0; step < 4_000 && f.progress()?.checkpoint.phase !== "waiting in the pen"; step += 1) await f.advance(1);
     assert.equal(f.progress()?.checkpoint.phase, "waiting in the pen");
     cancel.abort(new Error("cancelled in the pen"));
@@ -342,7 +332,7 @@ for (const tps of RATES) {
   test(`cancel while the gates open: the call ends cancelled, not failed, with the food held and the gates as read ${rate}`, async () => {
     using f = penYard(tps);
     const cancel = new AbortController();
-    const pending = f.runWith(leadIntoPenInside, penRequest(), cancel.signal);
+    const pending = f.runWith(leadIntoPen, penRequest(), cancel.signal);
     // The cancel comes once the first gate reads open: the second gate's use is the one it cuts.
     for (let step = 0; step < 4_000 && gateOpen(f, GATES[0]!) !== true; step += 1) await f.advance(1);
     assert.equal(f.progress()?.checkpoint.phase, "opening the gates");
@@ -354,7 +344,7 @@ for (const tps of RATES) {
     assert.equal(result.gateOpen, true, "the first gate is open: the receipt says so");
   });
 
-  test(`a lead that ends a block beside the gate's column: the walk in is lined up with the gate first and reaches the lane ${rate}`, async () => {
+  test(`a lead that ends a block beside the gate's column: the walk in is lined up with the gate first and the call goes through to the end ${rate}`, async () => {
     // The cell beside the gate is a full block here: a fence's post is 0.25 wide and the body may slide past it; the walk that is not lined up must be stopped by the pen's own wall.
     using f = penYard(tps, { cells: { ...penCells(), "1,64,9": "stone", "1,65,9": "stone" } });
     // The real lead ends within LEAD_GOAL_RANGE of the outside cell (2.5, 8.5), not on its centre: its last leg here ends 0.9 west, in front of the wall beside the gate.
@@ -370,20 +360,20 @@ for (const tps of RATES) {
       if (here(f).x < 2.3) nearestWallApproach = Math.max(nearestWallApproach, here(f).z - 8.5);
     };
     f.harness.bot.on("physicsTick", westOfTheColumn);
-    const result = await f.runWith(leadIntoPenInside, penRequest());
+    const result = await f.runWith(leadIntoPen, penRequest());
     f.harness.bot.off("physicsTick", westOfTheColumn);
     assert.deepEqual([f.legs[1]!.target.x, f.legs[1]!.target.z], [2.5, 8.5], "the scripted leg is the lead's last, to the outside cell");
     assert.ok(nearestWallApproach < 0.05, `the body advanced ${nearestWallApproach.toFixed(2)} toward the wall before it was in the gate's column`);
     assert.equal(result.status, "succeeded", JSON.stringify(result));
-    assert.ok(Math.abs(here(f).x - 4.5) < 0.6 && Math.abs(here(f).z - 10.5) < 0.6, `the bot stands at the lane cell: ${here(f)}`);
-    assert.equal(result.inside, 2);
+    assert.deepEqual([result.inside, result.gateOpen], [2, false], "both cows came in and the gates are shut behind the bot, which stands outside");
+    assert.ok(here(f).z < 9, `the bot stands outside the pen: ${here(f)}`);
   });
 
   test(`next action after that cancel: navigate out through the open gate runs to its end ${rate}`, async () => {
     using f = penYard(tps);
     await using navigation = createNavigationRuntime(f.harness.bot);
     const cancel = new AbortController();
-    const pending = f.runWith(leadIntoPenInside, penRequest(), cancel.signal);
+    const pending = f.runWith(leadIntoPen, penRequest(), cancel.signal);
     for (let step = 0; step < 4_000 && f.progress()?.checkpoint.phase !== "waiting at the corner"; step += 1) await f.advance(1);
     cancel.abort(new Error("cancelled at the corner"));
     const result = await pending;

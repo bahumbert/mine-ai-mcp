@@ -1096,10 +1096,26 @@ within 3.11) is dropped and counted in `lost`; at the point, a follower that has
 closed in over its last wait is counted lost too. A route to a leg's point more than
 twice its straight way is refused (`LEAD_DETOUR`): the animals cannot follow so
 far. The result carries `animal`, `food`, `followed` (still following at the end),
-`lost`, `at` (where the bot stands), and `inside` (0) and `gateOpen` (null): they
-belong to leading into a pen, which is not available yet (`gates` and `box` are
-checked but then refused with `LEAD_PEN_UNAVAILABLE`). The call ends holding the
-food, so the animals keep coming until the bot holds something else. Errors carry
+`lost`, `at` (where the bot stands), and `inside` and `gateOpen`: they belong to
+leading into a pen (0 and null without one). Without a pen the call ends holding the
+food, so the animals keep coming until the bot holds something else.
+
+With `gates` (one gate, or two side by side on one side of the box's ring) and `box`
+(the pen's inside, inclusive corners; both or neither) the call leads the animals into
+the pen and leaves it: to the first gate's outside cell, opens the gates, walks in along
+the doorway axis and down the lane in legs with the animals following, shuts every gate
+from the lane cell, puts the food away (a free slot, else a hotbar item that is not the
+animals' food), waits 40 world ticks, walks alone to the doorway cell, opens the first gate,
+walks out until its body is clear of the gate's cell and shuts it. `to` is then a cell
+inside the box and is not walked to. The inside is 5 by 5 up to 9 by 9 (`LEAD_PEN_TOO_SMALL`,
+`LEAD_PEN_TOO_LARGE` otherwise; sizes 6 to 8 were not measured) with the gates in the middle of
+a side. The call ends outside the shut pen with the food away; `inside` counts the followers in
+the box, `gateOpen` what the gates read. A stop inside says what the gates read:
+`LEAD_PEN_BLOCKED` (a walk stopped), `LEAD_FOOD_HELD` (no slot to put the food in: the call
+ends inside with the gates shut), `LEAD_GATE_OPEN` (the body could not step clear of the first
+gate, which stays open: shut it with `use_gate` once outside). A cancel inside the shut pen
+says so, and says when the food is still in the hand (the animals follow until it is put away).
+Errors carry
 a code: `LEAD_NO_FOOD`, `LEAD_NONE_NEAR` (with the nearest cow's distance, or none
 loaded), `LEAD_ALL_LOST`, `LEAD_UNREACHABLE`, `LEAD_DETOUR` and
 `LEAD_SERVER_STALLED` (the server's world age stopped). A cancel or a reflex

@@ -29,6 +29,8 @@ import {
   type LeadCell,
 } from "./contract.js";
 import { FOLLOW_NEAR, FOLLOW_PROGRESS, FOLLOW_STALLS, FOLLOW_WAIT, LEAD_DETOUR_FACTOR, LEAD_GOAL_RANGE, LEAD_LEG, TEMPT_RANGE } from "./lead-constants.js";
+// A cycle with `lead-pen.ts` (it uses `runLead` and the waits of this file); each side uses the other only when a call runs, never while the modules load.
+import { leadIntoPen } from "./lead-pen.js";
 
 /** How the navigation words a route its caller's admission refused: `route_refused: <the admission's text>` (`navigate.ts` `describeFailure`, `navigate.test.ts:359`). */
 const ROUTE_REFUSED_PREFIX = "route_refused: ";
@@ -112,6 +114,8 @@ export interface Follower {
 export interface PenReading {
   inside(): number;
   gateOpen(): boolean | null;
+  /** Whether the animals' food is in the main hand now (they follow while it is). */
+  foodHeld(): boolean;
 }
 
 /** What the call has done so far: the receipt it returns on every exit. `pen` is set by a call into a pen, once it has one to read. */
@@ -121,6 +125,22 @@ export interface Tally {
   phase: string;
   done: boolean;
   pen: PenReading | null;
+  /** True from the moment the bot starts shutting the gates from the lane cell until the gate for the way out is open: with every gate read shut, it stands inside its pen. */
+  insideShut: boolean;
+}
+
+/** What a stop or a cancel of a call into a pen says of the gates, or null: open (shut each once outside), or shut with the bot still inside (walking out opens a gate). */
+export function penStateText(tally: Tally): string | null {
+  const gates = tally.pen?.gateOpen() ?? null;
+  if (gates === true) return leadAnimalsOutcomes.gatesOpen;
+  if (gates !== false || !tally.insideShut) return null;
+  return tally.pen?.foodHeld() === true ? leadAnimalsOutcomes.insideShutFoodHeld : leadAnimalsOutcomes.insideShut;
+}
+
+/** The error of a stop or a cancel inside a pen, with what the gates read added when it says something. */
+export function withPenState(tally: Tally, error: string): string {
+  const state = penStateText(tally);
+  return state === null ? error : `${error}; ${state}`;
 }
 
 export const followedOf = (tally: Tally): number => tally.followers.filter((follower) => !follower.lost).length;
@@ -213,6 +233,13 @@ function dropStalledFollowers(tally: Tally): void {
   }
 }
 
+/** After the way out of a pen: a follower that is no longer loaded is counted lost (the ones that stayed are read where they stand, by the receipt). */
+export function dropGoneFollowers(bot: Bot, tally: Tally): void {
+  for (const follower of tally.followers) {
+    if (!follower.lost && liveAnimal(bot, follower.id) === null) follower.lost = true;
+  }
+}
+
 /** One leg: walk to its point, then wait for the followers and assess them. The stop, or null when the leg went on. */
 async function walkLeg(run: Run, cell: LeadCell): Promise<Stop | null> {
   const { bot, navigation, signal, tally } = run;
@@ -277,10 +304,11 @@ export async function walkLegs(run: Run): Promise<Stop | null> {
 export type LeadBody = (run: Run) => Promise<Stop | null>;
 
 /**
- * Lead the loaded animals of the kind within the tempt range to the cell. A cancel or a reflex ends the call with the receipt so far (`cancelled`); the call
- * is not resumable. It ends holding the food: the animals follow until another item is held.
+ * Lead the loaded animals of the kind within the tempt range to the cell, or, with a pen's gates and box, into the pen and out again (`lead-pen.ts`). A cancel or a reflex ends
+ * the call with the receipt so far (`cancelled`); the call is not resumable. Without a pen it ends holding the food: the animals follow until another item is held.
  */
 export async function leadAnimals(bot: Bot, navigation: NavigationRuntime, request: LeadAnimalsRequest, context: ActionContext): Promise<LeadAnimalsResult> {
+  if (request.gates !== undefined) return await leadIntoPen(bot, navigation, request, context);
   return await runLead(bot, navigation, request, context, walkLegs);
 }
 
@@ -289,7 +317,7 @@ export async function leadAnimals(bot: Bot, navigation: NavigationRuntime, reque
  * `body` does between. `body` returns the stop or null, and may set `tally.pen` so the receipt reads the followers inside and the gates.
  */
 export async function runLead(bot: Bot, navigation: NavigationRuntime, request: LeadAnimalsRequest, context: ActionContext, body: LeadBody): Promise<LeadAnimalsResult> {
-  const tally: Tally = { followers: [], leg: 0, phase: "starting", done: false, pen: null };
+  const tally: Tally = { followers: [], leg: 0, phase: "starting", done: false, pen: null, insideShut: false };
   const chosen = chooseFood(bot, request);
   if ("error" in chosen) return { ...receiptOf(bot, request, null, tally), status: "failed", error: chosen.error };
   const census = censusOf(bot, request.animal);
@@ -311,7 +339,7 @@ export async function runLead(bot: Bot, navigation: NavigationRuntime, request: 
       : { ...receiptOf(bot, request, chosen.food, tally), status: "failed", error: stopped.error };
   } catch (cause) {
     if (context.signal?.aborted) {
-      return { ...receiptOf(bot, request, chosen.food, tally), status: "cancelled", error: leadAnimalsOutcomes.cancelled(reasonOf(context.signal), followedOf(tally)) };
+      return { ...receiptOf(bot, request, chosen.food, tally), status: "cancelled", error: withPenState(tally, leadAnimalsOutcomes.cancelled(reasonOf(context.signal), followedOf(tally))) };
     }
     return { ...receiptOf(bot, request, chosen.food, tally), status: "failed", error: cause instanceof Error ? cause.message : String(cause) };
   }
@@ -320,6 +348,7 @@ export async function runLead(bot: Bot, navigation: NavigationRuntime, request: 
 /** The result as the model reads it: the done line, or the failure's text. */
 export function formatLeadAnimalsResult(result: LeadAnimalsResult): string {
   if (result.status !== "succeeded") return result.error;
+  if (result.gateOpen !== null) return leadAnimalsOutcomes.donePen(result.animal, result.inside, Math.max(0, result.followed - result.inside), result.lost, result.gateOpen);
   return leadAnimalsOutcomes.done(result.animal, result.followed, { x: Math.floor(result.at.x), y: Math.floor(result.at.y), z: Math.floor(result.at.z) }, result.lost);
 }
 

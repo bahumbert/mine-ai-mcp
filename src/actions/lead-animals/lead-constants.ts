@@ -13,6 +13,13 @@ export const FOLLOW_WAIT = 60;
 /** Blocks of a leg: what a follower walks in `FOLLOW_WAIT` ticks at the slowest measured pace, 0.087 x 60 = 5.2, rounded down. After a leg of this length at 10 tps a follower is about 5 behind, half the 10-block edge that lost cows (facts "Tempt and follow"). */
 export const LEAD_LEG = 5;
 
+/**
+ * The largest inside, in blocks a side, a bring into a pen is admitted for: the largest the pen exit check kept at both rates (facts `animal-pen-exit.md` "For
+ * `lead-pen.ts`", master's reading 2026-12-19 of plan 2026-12-14-animal-farm-capture-a4 outcome 1: arm N9, a 9 by 9 pen, 0 cows lost of 54 two-cow trials at 20 tps and 0 of 24 at
+ * 10 tps, against 1 of 36 for exit A). Sizes 6 to 8 were not measured and are admitted with it **(unverified)**; a larger pen is refused with the number in the text, never chosen in code.
+ */
+export const LEAD_PEN_MAX_INSIDE = 9;
+
 /** Blocks from the bot a grown animal still comes for the food from: 10 came in every trial at both rates, 11 and 12 in some only; plus 0.05, the fake's bound. */
 export const TEMPT_RANGE = 10.05;
 
