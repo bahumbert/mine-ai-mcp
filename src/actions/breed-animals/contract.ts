@@ -20,17 +20,28 @@ export const BREED_ANSWER_TICKS = 40;
 /** World ticks an animal stays in love after a feed: the second feed must be sent inside it (unverified past the re-feed bound of about 660 measured, facts `animals-breeding.md`). */
 export const BREED_LOVE_TICKS = 600;
 
+const coordinate = (axis: string) => z.number().int().describe(`Absolute ${axis} coordinate of a box corner.`);
+const corner = z.strictObject({ x: coordinate("X"), y: coordinate("Y"), z: coordinate("Z") });
+
 export const breedAnimalsInputSchema = z.strictObject({
   animal: registryNameSchema.describe("Animal kind, a registry name such as cow or chicken; view_status lists the animals near you."),
   food: registryNameSchema
     .optional()
     .describe("Carried item to feed, a registry name. Optional: the first carried item of the kind's food tag. Needed for a kind with no food tag."),
+  within: z
+    .strictObject({ min: corner, max: corner })
+    .optional()
+    .describe("Only animals standing inside this box (whole cells, corners included, absolute coordinates), such as the inside of your pen. Both of the pair stay inside it, the counts are of the box, and the food is put away when the call ends so the herd does not follow you out."),
 });
 export type BreedAnimalsRequest = z.output<typeof breedAnimalsInputSchema>;
+export type BreedWithin = NonNullable<BreedAnimalsRequest["within"]>;
 
-/** Parse the input and refuse, before the body is taken, a kind the game does not know, one that is no farm animal, and an item it does not know. */
+/** Parse the input and refuse, before the body is taken, a kind the game does not know, one that is no farm animal, an item it does not know and an upside-down box. */
 export function parseBreedAnimalsRequest(bot: Bot, input: unknown): BreedAnimalsRequest {
   const request = breedAnimalsInputSchema.parse(input ?? {});
+  const { within } = request;
+  if (within && (within.min.x > within.max.x || within.min.y > within.max.y || within.min.z > within.max.z))
+    throw new Error("within needs min at or below max on every axis.");
   if (!bot.registry.entitiesByName[request.animal]) throw new Error(`Unknown entity type ${request.animal}.`);
   if (!isFarmAnimalName(bot, request.animal)) throw new Error(`${request.animal} is not a farm animal kind (a registry animal that is not hostile); name the kind view_status shows near you.`);
   if (request.food !== undefined && !bot.registry.itemsByName[request.food]) throw new Error(`Unknown item ${request.food}.`);
@@ -57,6 +68,8 @@ export const breedAnimalsResultSchema = actionResultSchema({
   /** Grown and young animals of the kind within 16 blocks of the first parent after the young was seen (of the bot when none was). */
   adultsNear: z.number().int().nonnegative(),
   youngNear: z.number().int().nonnegative(),
+  /** True when the call was given `within` and could not put the food away (every hotbar slot held food of the kind): the herd still follows. Absent from an older runtime. */
+  foodHeld: z.boolean().optional(),
 });
 export type BreedAnimalsResult = z.output<typeof breedAnimalsResultSchema>;
 export type BreedAnimalsReceipt = Omit<Extract<BreedAnimalsResult, { status: "succeeded" }>, "status">;
@@ -80,8 +93,10 @@ export const breedAnimalsOutcomes = {
   noFoodTag: (animal: string) => `[BREED_NO_FOOD_TAG] no item tag says what ${animal} eats; name the food with "food"`,
   noFood: (animal: string, foods: readonly string[]) => `[BREED_NO_FOOD] ${animal} eats ${foods.join(", ")}; you carry fewer than 2`,
   foodGone: (animal: string, food: string, fed: number) => `[BREED_NO_FOOD] the ${food} left your inventory before the ${animal} could be fed; fed ${fed}`,
-  noPair: (animal: string, adults: number, young: number) =>
-    `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} within ${BREED_RANGE} blocks; two grown ones within ${PAIR_RANGE} blocks of each other that have not just bred are needed`,
+  noPair: (animal: string, adults: number, young: number, within?: BreedWithin) =>
+    within === undefined
+      ? `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} within ${BREED_RANGE} blocks; two grown ones within ${PAIR_RANGE} blocks of each other that have not just bred are needed`
+      : `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} inside the box ${whereOf(within.min)} to ${whereOf(within.max)}, within ${BREED_RANGE} blocks of you; two grown ones inside it within ${PAIR_RANGE} blocks of each other that have not just bred are needed`,
   unreachable: (animal: string, at: BreedPosition, reason: string, fed: number) =>
     `[BREED_UNREACHABLE] could not reach the ${animal} at ${whereOf(at)}: ${reason}; fed ${fed}`,
   notAccepted: (animal: string, food: string, at: BreedPosition, fed: number) =>
@@ -90,6 +105,11 @@ export const breedAnimalsOutcomes = {
   noAnswer: (animal: string, food: string, fed: number) =>
     `[BREED_NO_ANSWER] the server gave no sign of an answer to the ${food} fed to the ${animal} within ${BREED_ANSWER_TICKS} ticks; it may have taken it: look at your inventory; fed ${fed}`,
   noYoungSeen: (animal: string) => `[BREED_NO_YOUNG_SEEN] fed 2 ${animal}, no young seen near them within 30 s; they rest up to 5 min`,
-  done: (animal: string, food: string, young: BreedPosition, foodUnconfirmed: number) =>
-    `fed 2 ${animal} ${food}: a young ${animal} at ${whereOf(young)}${foodUnconfirmed > 0 ? `; food use of ${foodUnconfirmed} unconfirmed` : ""}`,
+  done: (animal: string, food: string, young: BreedPosition, foodUnconfirmed: number, foodHeld = false) =>
+    `fed 2 ${animal} ${food}: a young ${animal} at ${whereOf(young)}${foodUnconfirmed > 0 ? `; food use of ${foodUnconfirmed} unconfirmed` : ""}${foodHeld ? FOOD_STILL_HELD : ""}`,
+  outsideBox: "it is outside the box you named",
+  otherDimension: "you are in another dimension now",
 } as const;
+
+/** What a `within` call adds to its summary when no hotbar slot could take the food: the herd still follows the bot. */
+export const FOOD_STILL_HELD = "; food still held";

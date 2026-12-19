@@ -131,14 +131,15 @@ test("pair at PAIR_RANGE and one beyond", () => {
   assert.equal(pickPair(beyond, new Map(), NOW).pair, null);
 });
 
-test("box edge in and out", () => {
+test("box edge in and out: a corner is a whole cell, so anywhere in the max cell is inside and the next cell is not", () => {
   const candidates = [
-    animal(1, "adult", { x: 8, y: 0, z: 0 }), // on the max edge: in
+    animal(1, "adult", { x: 8, y: 0, z: 0 }), // on the max cell's near edge: in
     animal(2, "adult", { x: 1, y: 0, z: 0 }), // in
-    animal(3, "adult", { x: 9, y: 0, z: 0 }), // one past the max edge: out
+    animal(3, "adult", { x: 9, y: 0, z: 0 }), // one past the max cell: out
+    animal(4, "adult", { x: 8.9, y: 0, z: 0 }), // the far part of the max cell: in (out under an exact-coordinate rule)
   ];
   const within = { min: { x: 0, y: -1, z: -1 }, max: { x: 8, y: 1, z: 1 } };
   const result = pickPair(candidates, new Map(), NOW, within);
   assert.deepEqual(result.pair?.map((x) => x.id).sort(), [1, 2]);
-  assert.equal(result.adults, 2);
+  assert.equal(result.adults, 3);
 });

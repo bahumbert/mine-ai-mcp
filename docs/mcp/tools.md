@@ -1068,7 +1068,15 @@ code: `BREED_NO_FOOD_TAG`, `BREED_NO_FOOD`, `BREED_NO_PAIR` (with the grown and
 young counts near), `BREED_UNREACHABLE`, `BREED_NOT_ACCEPTED` (the animal rests,
 is in love already or does not take the food), `BREED_LOVE_ENDED`,
 `BREED_NO_ANSWER` (the server gave no sign of an answer) and
-`BREED_NO_YOUNG_SEEN`. A cancel or a reflex returns the receipt so far and the
+`BREED_NO_YOUNG_SEEN`. An optional `within` (a box of whole cells, `min` and
+`max` corners included, as `use_on_animals` takes it) limits the call to a pen:
+the pair and the counts are the box's, the pair and the bot's dimension are read
+again before each feed (an animal that left the box ends the call with
+`BREED_UNREACHABLE`), and when the call ends, whatever its end, the food leaves
+the hand (the selected slot from before the call if it holds no food, else an
+empty hotbar slot, else a hotbar item that is not food) so the herd does not
+follow the bot out. When every hotbar slot holds that food, it stays in the hand
+and the summary ends with `; food still held` (`foodHeld` in the result). A cancel or a reflex returns the receipt so far and the
 call is not resumed. Feeding is not killing: `collect_mob_drop` does that and
 spares young animals. Defined in
 [src/actions/breed-animals/contract.ts](../../src/actions/breed-animals/contract.ts).

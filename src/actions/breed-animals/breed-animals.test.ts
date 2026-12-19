@@ -740,3 +740,237 @@ test("the next action from a done breed: a hunt of a cow runs to its end and tak
   assert.equal(result.termination, "no_loaded_targets");
   assert.match(result.status === "succeeded" ? "" : result.error, /^\[HUNT_TARGET_NOT_LOADED\] Only young cow loaded \(they drop nothing\)/u);
 });
+
+// Breeding inside a pen (plan 2026-12-14-animal-breeding Task 15): `within` is the pen's inside box, whole cells, corners included.
+/** A box round the two default cows (x 2.5 and 4.5): cells 0 to 6 on x, 64 to 65 on y, -2 to 2 on z. */
+const PEN = { min: { x: 0, y: 64, z: -2 }, max: { x: 6, y: 65, z: 2 } };
+/** The same box from x 3 on: a cow at 1.5 or 2.5 stands outside it. */
+const PEN_FROM_3 = { min: { x: 3, y: 64, z: -2 }, max: { x: 6, y: 65, z: 2 } };
+const OUTSIDE_NOTE = "it is outside the box you named";
+const heldName = (f: Farm) => f.harness.bot.heldItem?.name ?? null;
+
+test("within picks the pair inside: a closer grown cow outside the box is not fed", async () => {
+  using f = farm({ entities: { [COW_C]: cowAt(1.5), [COW_A]: cowAt(4.5), [COW_B]: cowAt(6.5) } });
+  f.stances.push(new Vec3(2.5, 64, 0.5), new Vec3(5.0, 64, 0.5));
+  const result = await f.run({ animal: "cow", within: PEN_FROM_3 });
+  assert.equal(result.status, "succeeded", result.error);
+  assert.deepEqual(f.sent(), [COW_A, COW_B]);
+  assert.deepEqual(result.parents, [at(4.5), at(6.5)]);
+});
+
+test("within counts the box: the grown and young counts and the pair rule name it", async () => {
+  using f = farm({ entities: { [COW_A]: cowAt(4.5), 13: cowAt(4.5, { baby: true }), 14: cowAt(1.5), 15: cowAt(2.5) } });
+  const result = await f.run({ animal: "cow", within: PEN_FROM_3 });
+  assert.equal(result.status, "failed");
+  assert.equal(
+    result.error,
+    "[BREED_NO_PAIR] 1 grown and 1 young cow inside the box 3 64 -2 to 6 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred are needed",
+  );
+  assert.deepEqual(f.sent(), []);
+});
+
+test("within is whole cells, min at or below max: a fractional corner and an upside-down box are refused before the body", () => {
+  using f = farm();
+  const { bot } = f.harness;
+  assert.throws(() => parseBreedAnimalsRequest(bot, { animal: "cow", within: { min: { x: 0.5, y: 64, z: 0 }, max: PEN.max } }));
+  assert.throws(() => parseBreedAnimalsRequest(bot, { animal: "cow", within: { min: PEN.max, max: PEN.min } }), /within needs min at or below max/u);
+  assert.throws(() => parseBreedAnimalsRequest(bot, { animal: "cow", within: { min: PEN.min } }));
+  assert.deepEqual(parseBreedAnimalsRequest(bot, { animal: "cow", within: PEN }).within, PEN);
+  assert.equal(parseBreedAnimalsRequest(bot, { animal: "cow" }).within, undefined);
+});
+
+for (const tps of [20, 10]) {
+  test(`the food is put away after a done breed: the hand holds no wheat and the summary is the plain one at ${tps} tps`, async () => {
+    using f = farm({ tps });
+    f.stances.push(BESIDE_B);
+    const result = await f.run({ animal: "cow", within: PEN });
+    assert.equal(result.status, "succeeded", result.error);
+    assert.equal(wheatOf(f), 2);
+    assert.notEqual(heldName(f), "wheat");
+    assert.equal(result.foodHeld, false);
+    assert.equal(createBreedAnimalsAction(f.harness.bot, f.navigation).formatResult(result), "fed 2 cow wheat: a young cow at 2 64 0");
+  });
+}
+
+test("the hand goes back to the item it held before the call, when that is not the food", async () => {
+  using f = farm({ slots: { 37: { name: "iron_sword" } } });
+  f.harness.bot.setQuickBarSlot(1);
+  assert.equal(heldName(f), "iron_sword");
+  f.stances.push(BESIDE_B);
+  const result = await f.run({ animal: "cow", within: PEN });
+  assert.equal(result.status, "succeeded", result.error);
+  assert.equal(heldName(f), "iron_sword");
+});
+
+test("put away after a cancel after the first feed", async () => {
+  const stop = new AbortController();
+  let routes = 0;
+  using f = farm({
+    navigate: (_self, { signal }) => {
+      routes += 1;
+      stop.abort(new Error("reflex takeover"));
+      return routeEndingWith(signal);
+    },
+  });
+  const result = await f.run({ animal: "cow", within: PEN }, stop.signal);
+  assert.equal(routes, 1, "the call never reached the walk to the second cow");
+  assert.equal(result.status, "cancelled");
+  assert.equal(result.fed, 1);
+  assert.notEqual(heldName(f), "wheat");
+  assert.match(result.error, /^reflex takeover; fed 1$/u);
+});
+
+test("within counts the box on a done call too: grown and young cows outside it are not in the receipt", async () => {
+  using f = farm({ entities: { ...TWO_COWS, 13: cowAt(10.5), 14: cowAt(11.5, { baby: true }) } });
+  f.stances.push(BESIDE_B);
+  const inBox = await f.run({ animal: "cow", within: PEN });
+  assert.equal(inBox.status, "succeeded", inBox.error);
+  assert.deepEqual([inBox.adultsNear, inBox.youngNear], [2, 1], "the two parents and the one young born in the box");
+});
+
+test("without within a done call counts every cow within 16 blocks of the first parent, the box's or not", async () => {
+  using f = farm({ entities: { ...TWO_COWS, 13: cowAt(10.5), 14: cowAt(11.5, { baby: true }) } });
+  f.stances.push(BESIDE_B);
+  const wild = await f.run({ animal: "cow" });
+  assert.deepEqual([wild.adultsNear, wild.youngNear], [3, 2]);
+});
+
+test("a reflex that put another item in the hand keeps it: only food is put away", async () => {
+  const stop = new AbortController();
+  using f = farm({
+    slots: { 37: { name: "iron_sword" } },
+    navigate: (self, { signal }) => {
+      self.harness.bot.setQuickBarSlot(1); // the reflex's own hand
+      stop.abort(new Error("reflex takeover"));
+      return routeEndingWith(signal);
+    },
+  });
+  const result = await f.run({ animal: "cow", within: PEN }, stop.signal);
+  assert.equal(result.status, "cancelled");
+  assert.equal(heldName(f), "iron_sword");
+  assert.equal(f.harness.bot.quickBarSlot, 1);
+});
+
+test("only food in the hotbar: kept in the hand and said in the done summary", async () => {
+  using f = farm({ carried: { wheat: 64 * 9 } });
+  f.stances.push(BESIDE_B);
+  const result = await f.run({ animal: "cow", within: PEN });
+  assert.equal(result.status, "succeeded", result.error);
+  assert.equal(heldName(f), "wheat");
+  assert.equal(result.foodHeld, true);
+  assert.equal(createBreedAnimalsAction(f.harness.bot, f.navigation).formatResult(result), "fed 2 cow wheat: a young cow at 2 64 0; food still held");
+});
+
+test("only food in the hotbar: kept in the hand and said in a failure's text", async () => {
+  using f = farm({ carried: { wheat: 64 * 9 }, animalYoungAfterTicks: null });
+  f.stances.push(BESIDE_B);
+  const failed = await f.run({ animal: "cow", within: PEN });
+  assert.equal(failed.error, "[BREED_NO_YOUNG_SEEN] fed 2 cow, no young seen near them within 30 s; they rest up to 5 min; food still held");
+  assert.equal(heldName(f), "wheat");
+});
+
+test("a non-food hotbar item is taken when no hotbar slot is empty", async () => {
+  using f = farm({ carried: { wheat: 64 * 8 }, slots: { 44: { name: "iron_sword" } } });
+  f.stances.push(BESIDE_B);
+  const result = await f.run({ animal: "cow", within: PEN });
+  assert.equal(result.status, "succeeded", result.error);
+  assert.equal(heldName(f), "iron_sword");
+  assert.equal(result.foodHeld, false);
+});
+
+test("without within the food stays in the hand and nothing is said of it", async () => {
+  using f = farm();
+  f.stances.push(BESIDE_B);
+  const result = await f.run({ animal: "cow" });
+  assert.equal(heldName(f), "wheat");
+  assert.equal(createBreedAnimalsAction(f.harness.bot, f.navigation).formatResult(result), "fed 2 cow wheat: a young cow at 2 64 0");
+});
+
+test("within is read again before each feed: the second cow steps out of the box inside the look at it; no second packet", async () => {
+  using f = farm({
+    navigate: async (self) => {
+      self.harness.bot.entity.position.set(BESIDE_B.x, BESIDE_B.y, BESIDE_B.z);
+      setTimeout(() => entityOf(self, COW_B).position.set(7.5, 64, 0.5), TICK_MS_AT_20);
+      return { status: "completed", elapsedMs: 0 };
+    },
+  });
+  const result = await f.run({ animal: "cow", within: PEN });
+  assert.equal(result.error, `[BREED_UNREACHABLE] could not reach the cow at 4 64 0: ${OUTSIDE_NOTE}; fed 1`);
+  assert.equal(result.fed, 1);
+  assert.deepEqual(f.sent(), [COW_A]);
+  assert.notEqual(heldName(f), "wheat");
+});
+
+test("within is read again before the second feed for the first cow too: it left the box after its feed", async () => {
+  using f = farm();
+  let sends = 0;
+  f.harness.server.onPacket("use_entity", () => {
+    sends += 1;
+    if (sends === 1) f.harness.server.answer(() => entityOf(f, COW_A).position.set(-3.5, 64, 0.5));
+  });
+  f.stances.push(BESIDE_B);
+  const result = await f.run({ animal: "cow", within: PEN });
+  assert.equal(result.error, `[BREED_UNREACHABLE] could not reach the cow at -4 64 0: ${OUTSIDE_NOTE}; fed 1`);
+  assert.deepEqual(f.sent(), [COW_A]);
+  assert.equal(f.walks(), 0, "the check before the walk to the second cow did not refuse it");
+  assert.notEqual(heldName(f), "wheat");
+});
+
+test("within is read again after the look at the second cow for the first cow: it left the box during the aim; no second packet", async () => {
+  using f = farm({
+    navigate: async (self) => {
+      self.harness.bot.entity.position.set(BESIDE_B.x, BESIDE_B.y, BESIDE_B.z);
+      setTimeout(() => entityOf(self, COW_A).position.set(-3.5, 64, 0.5), TICK_MS_AT_20);
+      return { status: "completed", elapsedMs: 0 };
+    },
+  });
+  const result = await f.run({ animal: "cow", within: PEN });
+  assert.equal(result.error, `[BREED_UNREACHABLE] could not reach the cow at -4 64 0: ${OUTSIDE_NOTE}; fed 1`);
+  assert.equal(f.walks(), 1, "the walk to the second cow was made, so the refusal came after the look");
+  assert.deepEqual(f.sent(), [COW_A]);
+});
+
+test("within is read again before the second feed: the bot changed dimension after the first", async () => {
+  using f = farm();
+  let sends = 0;
+  f.harness.server.onPacket("use_entity", () => {
+    sends += 1;
+    if (sends === 1) f.harness.server.answer(() => void Reflect.set(f.harness.bot.game, "dimension", "minecraft:the_nether"));
+  });
+  f.stances.push(BESIDE_B);
+  const result = await f.run({ animal: "cow", within: PEN });
+  assert.equal(result.error, "[BREED_UNREACHABLE] could not reach the cow at 4 64 0: you are in another dimension now; fed 1");
+  assert.deepEqual(f.sent(), [COW_A]);
+  assert.equal(f.walks(), 0, "the check before the walk to the second cow did not refuse it");
+});
+
+test("the next action from a done breed in a pen: the bot walks out and the herd does not follow", async () => {
+  // The tempt answers are on (`animal-tempt-follow`): a cow, grown or young, walks to wheat held in the main hand, so the hand decides who follows.
+  using f = farm({
+    temptFoods: undefined,
+    entities: { [COW_A]: cowAt(2.5), [COW_B]: cowAt(5.5) },
+    navigate: async (self) => {
+      await new Promise<void>((resolve) => setTimeout(resolve, ANSWER_TICKS * TICK_MS_AT_20));
+      self.harness.bot.entity.position.set(4.0, 64, 0.5);
+      return { status: "completed", elapsedMs: 0 };
+    },
+  });
+  const result = await f.run({ animal: "cow", within: PEN });
+  assert.equal(result.status, "succeeded", result.error);
+  const herd = Object.values(f.harness.bot.entities).filter((entity) => entity.name === "cow");
+  assert.equal(herd.length, 3);
+  const before = herd.map((entity) => entity.position.clone());
+  // The way out of the gate: the bot ends 6.5 blocks further east, inside the tempt range of every cow.
+  f.harness.bot.entity.position.set(10.5, 64, 0.5);
+  await f.advance(300);
+  herd.forEach((entity, index) => assert.ok(entity.position.distanceTo(before[index]!) < 0.3, `cow #${entity.id} followed ${entity.position.distanceTo(before[index]!)} blocks`));
+  assert.equal(heldName(f), null);
+  // The next action from here: a second pair in the box is bred from the same hand, and the food leaves it again.
+  f.harness.entities.spawn({ name: "cow", position: new Vec3(1.5, 64, 1.5) });
+  f.harness.entities.spawn({ name: "cow", position: new Vec3(3.5, 64, 1.5) });
+  f.harness.bot.entity.position.set(2.5, 64, 2.5);
+  const again = await f.run({ animal: "cow", within: PEN });
+  assert.equal(again.status, "succeeded", again.error);
+  assert.equal(heldName(f), null);
+  assert.equal(wheatOf(f), 0);
+});

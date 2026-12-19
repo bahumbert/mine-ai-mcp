@@ -20,6 +20,7 @@ export interface BreedCandidate {
   readonly position: { readonly x: number; readonly y: number; readonly z: number };
 }
 
+/** A box of whole cells, corners included (the pen's inside box): an animal in any part of a corner cell is inside. */
 export interface BreedBox {
   readonly min: { readonly x: number; readonly y: number; readonly z: number };
   readonly max: { readonly x: number; readonly y: number; readonly z: number };
@@ -31,14 +32,15 @@ export interface PickedPair {
   readonly young: number;
 }
 
-function insideBox(position: BreedCandidate["position"], box: BreedBox): boolean {
+/** Whether a point stands inside the box: the same cell rule as `use_on_animals` (`within`, upper edge one cell past the max corner). */
+export function insideBox(position: BreedCandidate["position"], box: BreedBox): boolean {
   return (
     position.x >= box.min.x &&
-    position.x <= box.max.x &&
+    position.x < box.max.x + 1 &&
     position.y >= box.min.y &&
-    position.y <= box.max.y &&
+    position.y < box.max.y + 1 &&
     position.z >= box.min.z &&
-    position.z <= box.max.z
+    position.z < box.max.z + 1
   );
 }
 

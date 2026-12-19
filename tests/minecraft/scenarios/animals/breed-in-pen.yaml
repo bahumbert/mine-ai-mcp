@@ -1,0 +1,82 @@
+template: ../../templates/flat-single-action.yaml
+name: breed-in-pen
+tags: [acceptance]
+description: >-
+  A 5x5 pen (fence ring, one gate on its north side, shut) holds two grown cows that walk about (AI on); the bot stands
+  outside with 4 wheat. Steps: navigate in through the gate, breed_animals {animal: cow, within: <the pen's inside>} ->
+  done, navigate out through the gate, then a last navigate after 400 server ticks. Witnesses read on the server, each
+  latched on the one before it: A a cow without the grown tag stands in the pen (the young); B after A, the bot's selected
+  item is not wheat (the food was put away: on the code before plan 2026-12-14-animal-breeding Task 15 it stays in the
+  hand and B never latches); C after B, the bot stands outside the pen; V after C, a grown cow is missing from the pen box
+  (a herd that followed the bot out; V must stay air).
+  Not proven: that the real gate is shut again after the walk (the walk's own restore, read by the pen scenes).
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  - "kill @e[type=!minecraft:player]"
+
+setup:
+  # The pen's inside is x 0-4, z 0-4 at y -60; the ring is one cell out. The gate is in the middle of the north side.
+  - "fill -1 -60 -1 5 -60 -1 oak_fence"
+  - "fill -1 -60 5 5 -60 5 oak_fence"
+  - "fill -1 -60 0 -1 -60 4 oak_fence"
+  - "fill 5 -60 0 5 -60 4 oak_fence"
+  - "setblock 2 -60 -1 oak_fence_gate[facing=north,open=false]"
+
+entities:
+  - { type: cow, pos: [1.5, -60, 3.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_a"]}' }
+  - { type: cow, pos: [3.5, -60, 3.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_b"]}' }
+
+players:
+  - name: Actor
+    op: true
+    pos: [2.5, -60, -3.5]
+    inventory:
+      - { item: wheat, count: 4 }
+
+tick:
+  # Marker A (lapis) latches when a cow without the grown tag stands in the pen. B (gold) latches after A on the first tick the bot's
+  # selected item is not wheat (empty hand: no SelectedItem). C (redstone) latches after B when the bot stands north of the ring.
+  # V (emerald) latches after C when a grown cow is not in the pen: it must stay air. All sit in air the reset clears; the boxes keep
+  # another lane's cows out of the selectors.
+  - "execute unless block 8 -50 7 lapis_block if entity @e[type=minecraft:cow,tag=!grown,x=0,y=-61,z=0,dx=4,dy=2,dz=4] run setblock 8 -50 7 lapis_block"
+  - "execute if block 8 -50 7 lapis_block unless entity @a[name=Actor,nbt={SelectedItem:{id:\"minecraft:wheat\"}}] run setblock 8 -50 8 gold_block"
+  - "execute if block 8 -50 8 gold_block if entity @a[name=Actor,x=-3,y=-61,z=-8,dx=10,dy=3,dz=5] run setblock 8 -50 9 redstone_block"
+  - "execute if block 8 -50 9 redstone_block unless entity @e[type=minecraft:cow,tag=cow_a,x=0,y=-61,z=0,dx=4,dy=2,dz=4] run setblock 8 -50 10 emerald_block"
+  - "execute if block 8 -50 9 redstone_block unless entity @e[type=minecraft:cow,tag=cow_b,x=0,y=-61,z=0,dx=4,dy=2,dz=4] run setblock 8 -50 10 emerald_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: navigate
+      input: { x: 2, y: -60, z: 2, range: 1, scaffold: false }
+    - action: breed_animals
+      input: { animal: cow, within: { min: { x: 0, y: -60, z: 0 }, max: { x: 4, y: -59, z: 4 } } }
+    - action: navigate
+      input: { x: 2, y: -60, z: -5, range: 1, scaffold: false }
+    - action: navigate
+      input: { x: 2, y: -60, z: -5, range: 1, scaffold: false }
+      waitServerTicks: 400
+
+# Measured spans (this scene, shared daemon, plan 2026-12-14-animal-breeding Task 15): the longest span without goal progress is the
+# 400-tick wait of the last step: 391, 402 and 397 server ticks at 20 tps (3 runs) and 403, 416 and 412 at 10 tps (3 runs); a run lasts
+# 32.7 to 33.3 s of wall at 20 tps (at most 666 server ticks) and 57.1 to 58.2 s at 10 (580). stillTicks 840 is 2 x the longest span
+# (416 = 832) rounded up to 20. timeout 67 game seconds (1340 ticks) is 2 x the longest run (666 = 1332) rounded up to a second.
+# Witness V can only fire if a cow crosses the open gate behind the bot; no real animal did in the gate checks (facts `animal-farm.md`,
+# 0 of 6), so it stays a guard that the herd does not leave, not proof that the food would have drawn it out: A and B are the proof.
+goal:
+  kind: all
+  timeout: 67
+  stillTicks: 840
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: gold_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 9], block: redstone_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 10], block: air }
+    - { kind: completion, who: Actor }
