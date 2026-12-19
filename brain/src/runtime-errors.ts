@@ -1,4 +1,4 @@
-// Runtime transport errors and lost-session detection.
+// Runtime transport errors, lost-session detection and the runtime's outcome code.
 import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
@@ -16,4 +16,9 @@ export function isLostSession(error: Error): boolean {
   if (/\[RUNTIME_(?:UNRESPONSIVE|EXITED)\]|session not found|\b404\b|fetch failed|ECONNREFUSED|ECONNRESET/iu.test(error.message)) return true;
   const code = (error.cause as { code?: unknown } | undefined)?.code;
   return code === "ECONNREFUSED" || code === "ECONNRESET";
+}
+
+/** The runtime's outcome code: the bracketed prefix its errors start with, e.g. `HOSTILE_CONTACT`. */
+export function errorCode(error: string | null | undefined): string | null {
+  return /^\[([A-Z_]+)\]/u.exec(error ?? "")?.[1] ?? null;
 }

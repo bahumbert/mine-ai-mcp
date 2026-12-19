@@ -28,6 +28,7 @@ import {
  */
 import type { z } from "zod";
 import { VIEW_ITEM_FAMILY, VIEW_ITEM_FAMILY_DESCRIPTION, viewItemFamilyInputSchema } from "./view-item-family/contract.js";
+import { VIEW_ANIMALS, VIEW_ANIMALS_DESCRIPTION, viewAnimalsInputSchema } from "./view-animals/contract.js";
 import { READ_SIGNS, READ_SIGNS_DESCRIPTION, readSignsInputSchema } from "./read-signs/contract.js";
 import { PLACE_SIGN, PLACE_SIGN_DESCRIPTION, placeSignInputSchema } from "./place-sign/contract.js";
 import { submissionMetadataSchema, waitForActionInputSchema, cancelActionInputSchema,
@@ -218,6 +219,7 @@ export function describeActionTools(): readonly ActionToolDescription[] {
       { foreground: false },
     ),
     tool(VIEW_ITEM_FAMILY, VIEW_ITEM_FAMILY_DESCRIPTION, viewItemFamilyInputSchema, { foreground: false }),
+    tool(VIEW_ANIMALS, VIEW_ANIMALS_DESCRIPTION, viewAnimalsInputSchema, { foreground: false }),
     tool(READ_SIGNS, READ_SIGNS_DESCRIPTION, readSignsInputSchema, { foreground: false }),
     tool(VIEW_SMELTING_RECIPES, VIEW_SMELTING_RECIPES_DESCRIPTION, viewSmeltingRecipesInputSchema, { foreground: false }),
     tool(VIEW_BLOCK_DROPS, VIEW_BLOCK_DROPS_DESCRIPTION, viewBlockDropsInputSchema, { foreground: false }),

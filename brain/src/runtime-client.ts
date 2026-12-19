@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
-import { z } from "zod";
 import { chunksAlong, containerRow, exploredChunksSql, firstUnseen, type KnownContainer, nearestLandSql, ownContainersSql, seenAtSql, waterShareSql } from "./bot-data-sql.ts";
 
 export type { KnownContainer } from "./bot-data-sql.ts";
@@ -12,12 +11,14 @@ import type { CarriedStack } from "./carried-stack.ts";
 import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
 import { readEventPage } from "./event-page.ts";
 import { isLostSession } from "./runtime-errors.ts";
+export { errorCode } from "./runtime-errors.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
 export { readStartupFights } from "./event-page.ts";
 export type { CarriedFood, NearbyMob, RawFoodRule } from "./status-snapshot.ts";
 import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
-import { blockKindSchema, type BlockCell, type BlockKind } from "./runtime-blocks.ts";
-import { positionSchema } from "./status-schema.ts";
+import { type BlockCell, type BlockKind } from "./runtime-blocks.ts";
+import { craftingRequirementsSchema, foregroundDataSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
+export { parsePlaceSign, type AnimalGroup, type AnimalsRead, type PlaceSignOutcome, type SignReading } from "./runtime-schemas.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 export type { MobSource } from "./gathering/mob-source.ts";
 import { blockDropsSchema, createFoodsReader, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
@@ -272,103 +273,14 @@ export interface BotRuntime extends WorldReadsRuntime {
   close(): Promise<void>;
 }
 
-/** The part of a tool's JSON input schema that tells the values a property accepts. */
-const toolSchemaSchema = z.object({ properties: z.record(z.string(), z.object({ enum: z.array(z.string()).optional() })).optional() });
-
-const policyEditSchema = z.object({ result: z.object({ status: z.string() }) });
-
-const craftingRequirementsSchema = z.object({ result: z.object({
-    status: z.string(), error: z.string().optional(),
-    requirements: z.object({ plan: z.object({
-        status: z.enum(["ready", "missing_materials", "uncraftable", "planner_failed"]), missingMaterials: z.array(z.object({ item: z.string(), count: z.number() })),
-        requiredMaterials: z.array(z.object({ item: z.string() })).default([]),
-        steps: z.array(z.object({ item: z.string().optional(), ingredients: z.array(z.object({ item: z.string(), count: z.number().optional() })).optional() })).optional(),
-      }).optional() }).optional(),
-  }) });
-
-const smeltingRecipesSchema = z.object({
-  result: z.object({
-    status: z.string(),
-    smelting: z.object({
-      items: z.array(z.object({ item: z.string(), recipes: z.array(z.object({ output: z.string(), count: z.number(), inputs: z.array(z.string()) })) })),
-      fuels: z.array(z.object({ item: z.string(), itemsSmelted: z.number() })),
-    }).optional(),
-  }),
-});
-
-const viewBoxSchema = z.object({
-  result: z.object({
-    blocks: z.object({
-      box: z.object({
-        layers: z.array(z.object({ y: z.number(), rows: z.array(z.object({ z: z.number(), blocks: z.array(z.string()) })) })),
-        kinds: z.record(z.string(), blockKindSchema).default({}),
-      }).nullable(),
-      find: z.array(z.object({ listed: z.array(positionSchema.extend({ name: z.string(), situation: z.enum(["under_water", "roofed"]).optional() })) })).nullable(),
-      kinds: z.record(z.string(), blockKindSchema).optional(),
-      cells: z.array(positionSchema.extend({ name: z.string(), holds_water: z.literal(true).optional(), open: z.boolean().optional() })).default([]),
-    }).optional(),
-  }),
-});
-
 /** `view_blocks` box limits (src/actions/view-blocks/contract.ts): 9 wide, 7 high per read. */
 const BOX_HALF_WIDTH = 4;
 const BOX_HALF_HEIGHT = 3;
-
-const areaSchema = z.object({ regionId: z.number(), label: z.string(), owner: z.string(), min: positionSchema, max: positionSchema });
-const regionResultSchema = z.object({
-  result: z.object({ status: z.string(), error: z.string().optional(), region: areaSchema.nullable().optional() }),
-});
-
-const sayResultSchema = z.object({
-  result: z.object({ status: z.enum(["succeeded", "partial", "failed", "cancelled"]), error: z.string().optional() }),
-});
-
-const itemFamilySchema = z.object({ result: z.object({ members: z.array(z.string()) }) });
-
-const signLinesSchema = z.tuple([z.string(), z.string(), z.string(), z.string()]);
-const signReadingSchema = z.object({ position: positionSchema, block: z.string(), known: z.boolean(), front: signLinesSchema, back: signLinesSchema });
-export type SignReading = z.output<typeof signReadingSchema>;
-const readSignsSchema = z.object({ result: z.object({ status: z.enum(["succeeded", "partial", "failed", "cancelled"]), error: z.string().optional(), signs: z.array(signReadingSchema) }) });
-const signEvidenceSchema = z.object({ target: positionSchema, block: z.string().nullable(), facing: z.enum(["north", "south", "east", "west"]), attach: z.enum(["ground", "wall"]), lines: signLinesSchema, confirmed: z.boolean(), placed: z.boolean() });
-const placeSignSchema = z.object({ status: z.enum(["succeeded", "partial", "failed", "cancelled"]), error: z.string().optional(), sign: signEvidenceSchema.optional(), members: z.array(z.string()).optional(), existing: z.object({ block: z.string(), front: signLinesSchema.optional(), back: signLinesSchema.optional() }).optional() });
-export type PlaceSignOutcome = Omit<z.output<typeof placeSignSchema>, "error"> & { readonly error: string | null; readonly code: string | null };
-
-/** Decode the action evidence returned through the body. */
-export function parsePlaceSign(result: unknown): PlaceSignOutcome {
-  const parsed = placeSignSchema.parse(result);
-  const error = parsed.error ?? null;
-  return { ...parsed, error, code: errorCode(error) };
-}
-
-const actionOutputSchema = z.object({
-  result: z.looseObject({ status: z.enum(["succeeded", "partial", "failed", "cancelled"]), error: z.string().optional() }),
-});
-
-const foregroundDataSchema = z.discriminatedUnion("state", [
-  z.object({ state: z.literal("accepted"), actionId: z.string() }),
-  z.object({ state: z.literal("pending"), actionId: z.string() }),
-  z.object({ state: z.literal("settled"), actionId: z.string(), output: actionOutputSchema }),
-  z.object({ state: z.literal("storage_failed"), actionId: z.string(), error: z.string(), output: actionOutputSchema }),
-  z.object({
-    state: z.literal("refused"),
-    code: z.string(),
-    error: z.string(),
-    activeActionId: z.string().optional(),
-    unretrievedActionId: z.string().optional(),
-  }),
-]);
-
-const jsonReplySchema = z.object({ response: z.object({ format: z.literal("json"), data: z.unknown() }) });
 
 /** The runtime contract's longest rationale (`rationaleSchema` in src/server/mcp.ts); a longer one fails the whole call. */
 const MAX_RATIONALE = 200;
 /** Largest page `read_recent_events` accepts. */
 const EVENT_PAGE = 100;
-
-/** The runtime's outcome code: the bracketed prefix its errors start with, e.g. `HOSTILE_CONTACT`. */
-export function errorCode(error: string | null | undefined): string | null {
-  return /^\[([A-Z_]+)\]/u.exec(error ?? "")?.[1] ?? null;
-}
 
 /**
  * An output-schema validator that accepts every reply. The SDK client builds one AJV validator per listed tool's
@@ -436,6 +348,13 @@ export class McpBotRuntime implements BotRuntime {
     const { result } = readSignsSchema.parse(await this.call("read_signs", { ...at }, "Read the sign at this cell."));
     if (result.status !== "succeeded") throw new Error(result.error ?? "The sign read did not finish; move closer and read again.");
     return result.signs;
+  }
+
+  /** The farm animals in a box of cells (and their margin), grouped by name and age; a read that did not finish throws. */
+  async viewAnimals(min: Position, max: Position, margin: number): Promise<AnimalsRead> {
+    const { result } = viewAnimalsSchema.parse(await this.call("view_animals", { min: { ...min }, max: { ...max }, margin }, "Count the farm animals in this box."));
+    if (result.status !== "succeeded") throw new Error(result.error ?? "The animal read did not finish; read a smaller box and try again.");
+    return { loaded: result.loaded, groups: result.groups };
   }
 
   async setScaffoldBlocks(blocks: readonly string[], revision: string): Promise<boolean> {

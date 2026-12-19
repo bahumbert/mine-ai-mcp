@@ -307,6 +307,11 @@ Read one loaded cell with all of `x`, `y`, and `z`, or scan nearby loaded signs 
 
 Use `view_item_family` with `family` (an item family such as `sign`) to list its `members` in registry order. The result includes the requested `family` and does not change the world.
 
+### `view_animals`
+
+Use `view_animals` with `min` and `max` (cell corners, inclusive) and an optional `margin` (0-16 cells) to count the farm animals in a box. The result is `loaded` (whether every chunk column of the box and its margin is loaded, and the box's farthest corner, margin included, is within 32 blocks of the bot) and `groups`: one entry per animal name and age (`adult`, `young` or `unknown`) with `inside` (feet in the box) and `near` (feet in the margin around it). A box wider than 32 cells on a side or more than 16384 cells in volume is refused with `VIEW_ANIMALS_TOO_LARGE`; reversed corners are refused with `VIEW_ANIMALS_REVERSED`. An animal whose age flag has not arrived yet reads as `adult`. The read does not change the world. Defined in
+[src/actions/view-animals/contract.ts](../../src/actions/view-animals/contract.ts).
+
 ### `view_crafting_requirements`
 
 Use `view_crafting_requirements` to evaluate a recipe tree before

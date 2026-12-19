@@ -61,6 +61,7 @@ import { createUseOnAnimalsAction } from "./use-on-animals/index.js";
 import { createViewBlocksAction } from "./view-blocks/index.js";
 import { createViewCraftingRequirementsAction } from "./view-crafting-requirements/index.js";
 import { createViewItemFamilyAction } from "./view-item-family/index.js";
+import { createViewAnimalsAction } from "./view-animals/index.js";
 import { createViewSmeltingRecipesAction } from "./view-smelting-recipes/index.js";
 import { createViewBlockDropsAction } from "./view-block-drops/index.js";
 import { createViewFrontierAction } from "./view-frontier/index.js";
@@ -153,6 +154,7 @@ export function createActions(
     createViewBlocksAction(bot),
     createViewCraftingRequirementsAction(bot, seen),
     createViewItemFamilyAction(bot),
+    createViewAnimalsAction(bot),
     createViewSmeltingRecipesAction(bot),
     createViewBlockDropsAction(bot, botData, () => combat.policy.effective.combat.fight_margin),
     createViewFrontierAction(botData, () => snapshotBotStatus(bot)),
@@ -209,6 +211,7 @@ export * from "./use-on-animals/index.js";
 export * from "./view-blocks/index.js";
 export * from "./view-crafting-requirements/index.js";
 export * from "./view-item-family/index.js";
+export * from "./view-animals/index.js";
 export * from "./view-smelting-recipes/index.js";
 export * from "./view-block-drops/index.js";
 export * from "./tend-crops/index.js";
