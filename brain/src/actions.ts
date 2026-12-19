@@ -44,6 +44,17 @@ const COMPASS_WORDS = Object.keys(COMPASS_HEADINGS) as [keyof typeof COMPASS_HEA
 const MAX_EXPLORE_CHUNKS = 8;
 
 /**
+ * What each `pen` form takes and needs (plan 2026-12-14-animal-farm-pen a6, herd e5, capture b6). One map: the schema's
+ * refine accepts or refuses a step by it, and the refusal names the fields to remove or the field to add from it.
+ */
+const PEN_FORMS: Record<"build" | "bring" | "cull" | "release", { required: readonly ("size" | "animal" | "keep")[]; allowed: readonly ("size" | "animal" | "keep")[]; takes: string; needs: string }> = {
+  build: { required: ["size"], allowed: ["size"], takes: `size (${PEN_SIZES.min}-${PEN_SIZES.max})`, needs: `size (${PEN_SIZES.min}-${PEN_SIZES.max})` },
+  bring: { required: ["animal"], allowed: ["animal"], takes: "animal", needs: "animal" },
+  cull: { required: ["animal"], allowed: ["animal", "keep"], takes: "animal, keep", needs: "animal" },
+  release: { required: [], allowed: [], takes: "no field", needs: "" },
+};
+
+/**
  * The basic functions the models compose (ADR-008, ADR-011): one is chosen at a time, validated here and run in code
  * by `skills.ts`, so whatever anyone writes, the worst outcome is a sequence of these.
  */
@@ -138,10 +149,13 @@ export const stepSchema = z.discriminatedUnion("skill", [
   // `cull` kills the grown animals of one kind beyond `keep`, the model's own number (no default, plan 2026-12-14-animal-farm-herd e5); a cull sent with no `keep` parses and the skill answers what it needs.
   // `bring` leads animals of one kind near the bot into the pen (plan 2026-12-14-animal-farm-capture b6): the kind only, the pen and the food are the bot's own.
   z.strictObject({ skill: z.literal("pen"), do: z.enum(["build", "release", "cull", "bring"]), size: z.number().int().min(PEN_SIZES.min).max(PEN_SIZES.max).optional(), animal: minecraftId.optional(), keep: z.number().int().min(0).max(64).optional() })
-    .refine((step) => step.do === "build" ? step.size !== undefined && step.animal === undefined && step.keep === undefined
-      : step.do === "cull" ? step.animal !== undefined && step.size === undefined
-        : step.do === "bring" ? step.animal !== undefined && step.size === undefined && step.keep === undefined
-          : step.size === undefined && step.animal === undefined && step.keep === undefined, "pen build takes a size (3-9); pen cull takes an animal and a keep (0-64); pen bring takes an animal; pen release takes none"),
+    .superRefine((step, ctx) => {
+      const form = PEN_FORMS[step.do];
+      const extra = (["size", "animal", "keep"] as const).filter((field) => step[field] !== undefined && !form.allowed.includes(field));
+      const missing = form.required.filter((field) => step[field] === undefined);
+      if (extra.length > 0) ctx.addIssue({ code: "custom", message: `pen ${step.do} takes ${form.takes}${form.allowed.length > 0 ? " only" : ""}: remove ${extra.join(", ")}`, input: step });
+      else if (missing.length > 0) ctx.addIssue({ code: "custom", message: `pen ${step.do} needs ${form.needs}`, input: step });
+    }),
 ]);
 
 export type Step = z.infer<typeof stepSchema>;

@@ -252,3 +252,26 @@ test("the pen line is the plan's exact words and shows in the work prompt only w
   assert.ok(workSystemPrompt(persona, false, false, true, false, { pen: true }).includes(`- ${usage}`), "penLine: the line");
   assert.ok(!workSystemPrompt(persona, false, false, true, false, { pen: false }).includes(usage), "no penLine: no line");
 });
+
+test("a refused pen step names the fields to drop or the field it needs (plan 2026-12-19-animal-farm-pen-a4 f1)", () => {
+  const cases: readonly (readonly [Record<string, unknown>, string])[] = [
+    [{ skill: "pen", do: "build", animal: "cow", size: 3, keep: 0 }, "pen build takes size (3-9) only: remove animal, keep"],
+    [{ skill: "pen", do: "build", animal: "cow", size: 3 }, "pen build takes size (3-9) only: remove animal"],
+    [{ skill: "pen", do: "bring", animal: "cow", size: 3 }, "pen bring takes animal only: remove size"],
+    [{ skill: "pen", do: "cull", animal: "cow", size: 3 }, "pen cull takes animal, keep only: remove size"],
+    [{ skill: "pen", do: "release", animal: "cow" }, "pen release takes no field: remove animal"],
+    [{ skill: "pen", do: "build" }, "pen build needs size (3-9)"],
+  ];
+  for (const [raw, line] of cases) {
+    const parsed = stepSchema.safeParse(raw);
+    assert.equal(parsed.success, false, JSON.stringify(raw));
+    const text = describeStepError(raw, parsed.error!);
+    assert.ok(text.split("\n").some((row) => row.replace(/^✖ /u, "") === line), `${JSON.stringify(raw)} -> ${text}`);
+  }
+  const buildRefusal = describeStepError({ skill: "pen", do: "build", animal: "cow", size: 3 }, stepSchema.safeParse({ skill: "pen", do: "build", animal: "cow", size: 3 }).error!);
+  for (const other of ["cull", "bring", "release"]) assert.ok(!buildRefusal.includes(other), `${other} in: ${buildRefusal}`);
+  // The accepted forms keep their old shape (the refine's rules, now in PEN_FORMS).
+  for (const ok of [{ skill: "pen", do: "build", size: 3 }, { skill: "pen", do: "bring", animal: "cow" }, { skill: "pen", do: "cull", animal: "cow" }, { skill: "pen", do: "cull", animal: "cow", keep: 2 }, { skill: "pen", do: "release" }]) {
+    assert.equal(stepSchema.safeParse(ok).success, true, JSON.stringify(ok));
+  }
+});
