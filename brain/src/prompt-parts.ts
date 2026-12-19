@@ -3,7 +3,7 @@ import type { MindTier } from "./brain-log.ts";
 import { boatMaterials } from "./boats.ts";
 import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
 import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
-import { animalMobs, animalsNearby } from "./animals-nearby.ts";
+import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts";
 import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
@@ -37,11 +37,12 @@ const LATELY_SHOWN = [Infinity, 3, 1];
 const LATELY_LINE_CHARS = 300;
 const HINT_LINES_SHOWN = [HINTS.lines, 4, 2];
 const HISTORY_SHOWN = [Infinity, 6, 3];
-const ANIMALS_SHOWN = [Infinity, 3, 1];
+// Level 1 drops the young and breedable clauses (`animalsWithFacts`) and keeps every animal; levels 2 and 3 cut the list.
+const ANIMALS_SHOWN = [Infinity, Infinity, 3, 1];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["steps", "made", "failures", "players", "areas", "paused", "situation-event", "animals", "stay"],
+  work: ["steps", "made", "failures", "players", "areas", "paused", "animals", "situation-event", "stay"],
   goal: ["lately", "players", "areas", "hints", "stay"],
   chat: ["players", "areas", "history"],
   narrate: ["history"],
@@ -370,18 +371,23 @@ export function offersPen(input: Pick<WorkInput, "penLine" | "situation">): bool
 
 /**
  * The animals in sight, right after "Currently doing" in the work Situation (the goal and chat tiers name none): all of
- * them at level 0, then the first 3, then the first one. Empty when no animal is loaded. An animal that gives what the bot
- * lacks (`uses`, plan 2026-12-16-l6-explore-enough Task 8) says so and comes first, so every level keeps it before the others.
+ * them with their young and breedable clauses at level 0, all of them without those clauses at level 1, then the first 3,
+ * then the first one. Empty when no animal is loaded. An animal that gives what the bot lacks (`uses`, plan
+ * 2026-12-16-l6-explore-enough Task 8) says so and comes first, so every level keeps it before the others. The clauses
+ * come from the runtime's facts (`animalsWithFacts`); the shrink order sheds them before the situation event's facts line.
  */
 function animalsPart(snapshot: BotSnapshot, uses: Readonly<Record<string, string>> | undefined, learned: Readonly<Record<string, string>> | undefined): PromptPart {
-  const animals = animalsNearby(snapshot.mobs, uses, learned);
+  const withFacts = animalsWithFacts(snapshot.mobs, uses, learned);
+  const plain = animalsNearby(snapshot.mobs, uses, learned);
+  const listOf = (level: number): readonly string[] => (level === 0 ? withFacts : plain);
   const render = (level: number): string => {
+    const animals = listOf(level);
     if (animals.length === 0) return "";
     const shown = animals.slice(0, shownAt(ANIMALS_SHOWN, level));
     const left = animals.length - shown.length;
     return `- Animals nearby: ${shown.join(", ")}${left > 0 ? `, ${andMore(left)}` : ""}.`;
   };
-  const label = (level: number) => `animals: ${Math.min(animals.length, shownAt(ANIMALS_SHOWN, level))} of ${animals.length} shown`;
+  const label = (level: number) => `animals: ${Math.min(listOf(level).length, shownAt(ANIMALS_SHOWN, level))} of ${withFacts.length} shown`;
   return { key: "animals", render, maxLevel: ANIMALS_SHOWN.length - 1, label, before: "\n" };
 }
 

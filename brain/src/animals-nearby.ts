@@ -27,11 +27,39 @@ export function learnedClauses(uses: readonly AnimalUse[]): Record<string, strin
  * The loaded animals worded as the food hint and the work Situation word them: "3 cow 14 blocks away". With `uses` (what
  * each animal gives that the bot lacks, by animal), an animal with a use says it in parentheses and comes first; each group
  * keeps the snapshot order. With `learned` (what a use gave this bot before, {@link learnedClauses}), the clause comes last
- * inside the same parentheses and moves nothing. A use or clause of a mob that is no animal here is never shown.
+ * inside the same parentheses and moves nothing. A use or clause of a mob that is no animal here is never shown. The
+ * runtime's young and breedable facts are not in this line: the goal and chat hint keep their words ({@link animalsWithFacts}
+ * is the work line).
  */
 export function animalsNearby(mobs: readonly NearbyMob[], uses: Readonly<Record<string, string>> = {}, learned: Readonly<Record<string, string>> = {}): string[] {
+  return animalLines(mobs, uses, learned, noFacts);
+}
+
+const noFacts = (): string[] => [];
+
+/**
+ * {@link animalsNearby} with the facts of each animal in its parentheses, after its uses and before its learned clause: the
+ * young count (`1 young`), then the food a breedable kind eats (`eats your wheat_seeds`). A kind with no facts reads as before.
+ */
+export function animalsWithFacts(mobs: readonly NearbyMob[], uses: Readonly<Record<string, string>> = {}, learned: Readonly<Record<string, string>> = {}): string[] {
+  return animalLines(mobs, uses, learned, animalFacts);
+}
+
+/** The facts the work line says of one animal: its young count, then the food it eats when it is breedable. */
+function animalFacts(mob: NearbyMob): string[] {
+  const young = (mob.young ?? 0) > 0 ? [`${mob.young} young`] : [];
+  return [...young, ...(mob.breedable === undefined ? [] : [`eats your ${mob.breedable.food}`])];
+}
+
+/** The animal lines, animals with a use first; `facts` gives the parts that go between the use and the learned clause. */
+function animalLines(
+  mobs: readonly NearbyMob[],
+  uses: Readonly<Record<string, string>>,
+  learned: Readonly<Record<string, string>>,
+  facts: (mob: NearbyMob) => readonly string[],
+): string[] {
   const useOf = (mob: NearbyMob): string => uses[mob.name] ?? "";
-  const inParentheses = (mob: NearbyMob): string => [useOf(mob), learned[mob.name] ?? ""].filter((part) => part !== "").join("; ");
+  const inParentheses = (mob: NearbyMob): string => [useOf(mob), ...facts(mob), learned[mob.name] ?? ""].filter((part) => part !== "").join("; ");
   const words = (mob: NearbyMob): string => `${mob.count} ${mob.name} ${Math.round(mob.distance)} blocks away${inParentheses(mob) === "" ? "" : ` (${inParentheses(mob)})`}`;
   const animals = animalMobs(mobs);
   return [...animals.filter((mob) => useOf(mob) !== ""), ...animals.filter((mob) => useOf(mob) === "")].map(words);

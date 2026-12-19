@@ -128,6 +128,9 @@ test("the food need names the animals in sight, and no villager", () => {
   const hungryWith = (mobs: BotSnapshot["mobs"]) => ({ ...facts(), snapshot: { ...snapshotWith([]), food: 12, foods: [], mobs } });
   assert.equal(need(hungryWith([cow]), "food")[0]?.text, "you carry no food; your hunger is 12/20; animals in sight: 1 cow 4 blocks away");
   assert.equal(need(hungryWith([villager]), "food")[0]?.text, "you carry no food; your hunger is 12/20");
+  // The goal hint keeps its plain text: a young count and a breedable food stay out of it (spec D3, `animalsNearby`).
+  const breedingChicken = { name: "chicken", kind: "animal" as const, hostile: false, count: 3, distance: 14.2, young: 1, breedable: { food: "wheat_seeds", carried: 2, adults: 2 } };
+  assert.equal(need(hungryWith([breedingChicken]), "food")[0]?.text, "you carry no food; your hunger is 12/20; animals in sight: 3 chicken 14 blocks away");
 });
 
 test("the food need says what raw food cooks into and when the hunger reflex eats it", () => {

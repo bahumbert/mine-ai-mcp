@@ -101,7 +101,7 @@ test("made retains objective progress independently of the visible steps", () =>
   const steps = part(parts, "steps");
   steps.render(2);
   assert.equal(progress.render(0), `${head}carried now +12 oak_log, +3 cooked_beef, -2 coal compared with then; 2 steps succeeded: "get 3 cooked_beef"; "eat cooked_beef"`);
-  assert.deepEqual(SHRINK_ORDER.work, ["steps", "made", "failures", "players", "areas", "paused", "situation-event", "animals", "stay"]);
+  assert.deepEqual(SHRINK_ORDER.work, ["steps", "made", "failures", "players", "areas", "paused", "animals", "situation-event", "stay"]);
   assert.deepEqual(SHRINK_ORDER.goal, ["lately", "players", "areas", "hints", "stay"]);
   const old = unlimited(workParts({ ...workP50(), made: null }), "work").text;
   assert.equal(old, golden("work-p50").replace(`\n\n${progress.render(0)}`, ""));
@@ -258,12 +258,12 @@ test("with only a villager and a zombie in sight, no line starts with Animals", 
   assert.ok(!text.split("\n").some((line) => line.startsWith("- Animals")));
 });
 
-test("the animals line shrinks at its bounds: level 1 shows 3, level 2 shows 1", () => {
-  assert.equal(animalsLine(animals(3), 1), "- Animals nearby: 1 animal_1 1 blocks away, 1 animal_2 2 blocks away, 1 animal_3 3 blocks away.");
-  assert.ok(animalsLine(animals(4), 1).endsWith(", and 1 more."));
-  assert.ok(animalsLine(animals(5), 1).endsWith(", and 2 more."));
-  assert.equal(animalsLine(animals(1), 2), "- Animals nearby: 1 animal_1 1 blocks away.");
-  assert.ok(animalsLine(animals(5), 2).endsWith(", and 4 more."));
+test("the animals line shrinks at its bounds: level 2 shows 3, level 3 shows 1", () => {
+  assert.equal(animalsLine(animals(3), 2), "- Animals nearby: 1 animal_1 1 blocks away, 1 animal_2 2 blocks away, 1 animal_3 3 blocks away.");
+  assert.ok(animalsLine(animals(4), 2).endsWith(", and 1 more."));
+  assert.ok(animalsLine(animals(5), 2).endsWith(", and 2 more."));
+  assert.equal(animalsLine(animals(1), 3), "- Animals nearby: 1 animal_1 1 blocks away.");
+  assert.ok(animalsLine(animals(5), 3).endsWith(", and 4 more."));
 });
 
 const SHEEP_USE = "mutton: you carry no food; white_wool: 3 more for a bed";
@@ -279,8 +279,24 @@ test("the animals line says what each animal gives that the bot lacks, animals w
 test("the animals line keeps the use of the animals it still shows when it shrinks, the useful ones first", () => {
   const mobs = [...animals(4), mob("sheep", "animal", 2, 30)];
   const shown = part(withUses(mobs, { sheep: SHEEP_USE }), "animals");
-  assert.equal(shown.render(1), `- Animals nearby: 2 sheep 30 blocks away (${SHEEP_USE}), 1 animal_1 1 blocks away, 1 animal_2 2 blocks away, and 2 more.`);
-  assert.equal(shown.render(2), `- Animals nearby: 2 sheep 30 blocks away (${SHEEP_USE}), and 4 more.`);
+  assert.equal(shown.render(2), `- Animals nearby: 2 sheep 30 blocks away (${SHEEP_USE}), 1 animal_1 1 blocks away, 1 animal_2 2 blocks away, and 2 more.`);
+  assert.equal(shown.render(3), `- Animals nearby: 2 sheep 30 blocks away (${SHEEP_USE}), and 4 more.`);
+});
+
+test("the animals line shows a young count and the food a breedable kind eats, after the words of its uses", () => {
+  const chicken: NearbyMob = { name: "chicken", kind: "animal", hostile: false, count: 3, distance: 14.2, young: 1, breedable: { food: "wheat_seeds", carried: 2, adults: 2 } };
+  assert.equal(part(workParts(workWithMobs([chicken])), "animals").render(0), "- Animals nearby: 3 chicken 14 blocks away (1 young; eats your wheat_seeds).");
+  assert.equal(part(withUses([chicken], { chicken: SHEEP_USE }), "animals").render(0), `- Animals nearby: 3 chicken 14 blocks away (${SHEEP_USE}; 1 young; eats your wheat_seeds).`);
+});
+
+test("the young and breedable clauses shed first: level 1 keeps every animal without them", () => {
+  const chicken: NearbyMob = { name: "chicken", kind: "animal", hostile: false, count: 3, distance: 14.2, young: 1, breedable: { food: "wheat_seeds", carried: 2, adults: 2 } };
+  const shed = part(workParts(workWithMobs([chicken])), "animals");
+  assert.equal(shed.render(0), "- Animals nearby: 3 chicken 14 blocks away (1 young; eats your wheat_seeds).");
+  assert.equal(shed.render(1), "- Animals nearby: 3 chicken 14 blocks away.");
+  // Level 1 keeps every animal (more than 3 here: the list cut starts at level 2) and drops every clause.
+  const herd = part(workParts(workWithMobs([chicken, ...animals(4)])), "animals");
+  assert.equal(herd.render(1), "- Animals nearby: 3 chicken 14 blocks away, 1 animal_1 1 blocks away, 1 animal_2 2 blocks away, 1 animal_3 3 blocks away, 1 animal_4 4 blocks away.");
 });
 
 test("the animals rule is the last rule of the work prompt, given only when the call has uses, and its words are the bench's", () => {

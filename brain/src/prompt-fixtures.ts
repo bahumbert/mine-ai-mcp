@@ -329,10 +329,14 @@ function stayWorst(): NonNullable<WorkInput["stay"]> {
   })) };
 }
 
-/** Ten animal kinds from the game data (spec D2's worst case), with two-digit counts and distances; all passive. */
+/**
+ * Ten animal kinds from the game data (spec D2's worst case), with two-digit counts and distances; all passive. Each has 9
+ * young (plan 2026-12-14-animal-breeding Task 9) and is breedable with a 20-character food the bot carries.
+ */
 function animalsWorst(): BotSnapshot["mobs"] {
   return minecraftData("1.21.4").entitiesArray.filter((entity) => entity.type === "animal").slice(0, 10).map((entity, index) => ({
-    name: entity.name, kind: "animal" as const, hostile: false, count: 10 + index, distance: 10 + index * 8,
+    name: entity.name, kind: "animal" as const, hostile: false, count: 10 + index, distance: 10 + index * 8, young: 9,
+    breedable: { food: filler(20, `breed${index}`).replaceAll(" ", "_"), carried: 2, adults: 2 },
   }));
 }
 

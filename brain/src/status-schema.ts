@@ -1,6 +1,7 @@
 // The runtime status fields the brain accepts, including optional fields from newer runtimes.
 import { z } from "zod";
 import { MOB_KINDS } from "#src/actions/view-status/contract.js";
+import { MOB_AGES } from "#src/world/mob-age.js";
 import { sightingPlaceSchema } from "#src/world/sighting-words.js";
 
 export const positionSchema = z.object({ x: z.number(), y: z.number(), z: z.number() });
@@ -42,7 +43,14 @@ export const viewStatusSchema = z.object({
       }),
       nearby: z.object({
         players: z.array(z.object({ username: z.string(), position: positionSchema.nullable() })),
-        mobs: z.array(z.object({ name: z.string(), kind: z.enum(MOB_KINDS).optional(), hostile: z.boolean().default(false), count: z.number(), nearest: z.object({ distance: z.number(), position: positionSchema.optional() }) })).default([]),
+        mobs: z.array(z.object({
+          name: z.string(), kind: z.enum(MOB_KINDS).optional(), hostile: z.boolean().default(false), count: z.number(),
+          /** The group's observed age; unset from an older runtime. */
+          age: z.enum(MOB_AGES).optional(),
+          /** Set on a grown animal group the bot can breed now (`view_status`'s `breedable`); unset from an older runtime. */
+          breedable: z.object({ food: z.string(), carried: z.number(), adults: z.number() }).optional(),
+          nearest: z.object({ distance: z.number(), position: positionSchema.optional() }),
+        })).default([]),
       }),
       clock: z.object({
         phase: z.enum(["day", "night"]).nullable(), minutesUntilChange: z.number().nullable(),

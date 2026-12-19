@@ -66,18 +66,39 @@ export interface NearbyMob {
   readonly count: number;
   readonly distance: number;
   readonly position?: Position;
+  /** The baby animals of the species (the `baby` age group's count); unset when none is loaded or the runtime sends no age. */
+  readonly young?: number;
+  /** The runtime's `breedable` fact: the food the bot carries, its count, and the grown ones free to breed in range. */
+  readonly breedable?: { readonly food: string; readonly carried: number; readonly adults: number };
 }
 
-/** The runtime lists a species once per age group: one entry per species, counts added, the nearest distance kept. */
-function mobSpecies(groups: readonly { name: string; kind?: MobKind | undefined; hostile: boolean; count: number; nearest: { distance: number; position?: Position | undefined } }[]): NearbyMob[] {
+/** One mob group as the runtime lists it (`view_status`'s `nearby.mobs`): one per species and observed age. */
+type MobGroup = {
+  name: string; kind?: MobKind | undefined; hostile: boolean; count: number; age?: string | undefined;
+  breedable?: NearbyMob["breedable"] | undefined; nearest: { distance: number; position?: Position | undefined };
+};
+
+/**
+ * The runtime lists a species once per age group: one entry per species, counts added, the nearest distance kept. The
+ * `baby` groups' counts make `young`; `breedable` is kept from the group that has it (the grown one).
+ */
+function mobSpecies(groups: readonly MobGroup[]): NearbyMob[] {
   const species = new Map<string, NearbyMob>();
   for (const group of groups) {
     const seen = species.get(group.name);
     const nearest = { distance: group.nearest.distance, ...(group.nearest.position === undefined ? {} : { position: group.nearest.position }) };
     const kind = group.kind === undefined ? {} : { kind: group.kind };
+    const young = group.age === "baby" ? { young: group.count } : {};
+    const breedable = group.breedable === undefined ? {} : { breedable: group.breedable };
     species.set(group.name, seen === undefined
-      ? { name: group.name, ...kind, hostile: group.hostile, count: group.count, ...nearest }
-      : { ...seen, count: seen.count + group.count, ...(group.nearest.distance < seen.distance ? nearest : {}) });
+      ? { name: group.name, ...kind, hostile: group.hostile, count: group.count, ...nearest, ...young, ...breedable }
+      : {
+        ...seen,
+        count: seen.count + group.count,
+        ...(group.nearest.distance < seen.distance ? nearest : {}),
+        ...(group.age === "baby" ? { young: (seen.young ?? 0) + group.count } : {}),
+        ...breedable,
+      });
   }
   return [...species.values()].sort((a, b) => a.distance - b.distance);
 }
