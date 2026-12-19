@@ -138,14 +138,14 @@ export async function breedPair(subject: ContractSubject, animal: string, food: 
     const remaining = Math.max(0, 620 - (bot.time.age - firstHeart.age));
     let callbackCalled = false;
     if (onBirth !== undefined && remaining > 0) {
-      const result = await waitServerTicksOrStall({ bot }, remaining, () =>
+      const result = await waitServerTicksOrStall(subject, remaining, () =>
         youngSeen(watch.events, baseline, animal, firstHeart!).length > 0);
       if (result === "until") {
         const birth = youngSeen(watch.events, baseline, animal, firstHeart)[0]!;
         await onBirth(parents[0]!, birth.event, watch.events);
         callbackCalled = true;
       }
-    } else if (remaining > 0) await waitServerTicksOrStall({ bot }, remaining);
+    } else if (remaining > 0) await waitServerTicksOrStall(subject, remaining);
     const babies = youngSeen(watch.events, baseline, animal, firstHeart);
     if (onBirth !== undefined) assert.ok(callbackCalled, "no birth observed for rest trial");
     const duration = ageWindow(start, bot.time.age);
@@ -197,7 +197,7 @@ export const animalBreedYoung: ContractCheck = {
   name: "animal-breed-young",
   fixture: { ...pairFixture, carried: { wheat: 4, wheat_seeds: 4 } },
   withoutRuntime: true,
-  fakeTickRates: [],
+  fakeTickRates: [20, 10],
   async run(subject) {
     const started = subject.bot.time.age;
     const { rows, failures } = await runBreedingMatrix((animal, food, distance) => breedPair(subject, animal, food, distance));

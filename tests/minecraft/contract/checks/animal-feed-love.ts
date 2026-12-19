@@ -67,7 +67,7 @@ export async function summonAnimal(subject: ContractSubject, animal: string, pos
   bot.on("entitySpawn", onSpawn);
   try {
     bot.chat(`/summon ${animal} ${position.x} ${position.y} ${position.z} {NoAI:1b,PersistenceRequired:1b}`);
-    assert.equal(await waitServerTicksOrStall({ bot }, 60, () => spawned !== undefined), "until", `${animal} summon not observed`);
+    assert.equal(await waitServerTicksOrStall(subject, 60, () => spawned !== undefined), "until", `${animal} summon not observed`);
     return spawned!;
   } finally {
     bot.off("entitySpawn", onSpawn);
@@ -79,18 +79,21 @@ export async function removeAnimal(subject: ContractSubject, entity: Entity): Pr
   const { bot } = subject;
   assert.ok(entity.uuid, `entity ${entity.id} has no UUID`);
   bot.chat(`/kill ${entity.uuid}`);
-  assert.equal(await waitServerTicksOrStall({ bot }, 60, () => bot.entities[entity.id] === undefined), "until", `entity ${entity.id} removal not observed`);
-  assert.ok(await acknowledgedCommand({ bot }, [], `unless entity ${entity.uuid}`), `entity ${entity.id} not removed on server`);
+  assert.equal(await waitServerTicksOrStall(subject, 60, () => bot.entities[entity.id] === undefined), "until", `entity ${entity.id} removal not observed`);
+  assert.ok(await acknowledgedCommand(subject, [], `unless entity ${entity.uuid}`), `entity ${entity.id} not removed on server`);
 }
 
 /** Feed one live, in-reach animal and record the actual packet send. */
 export async function feedAnimal(subject: ContractSubject, target: Entity, food: string, events: AnimalEvent[]) {
   const { bot } = subject;
-  await subject.teleportFeet(target.position.offset(0, 0, -1.5));
+  {
+    using _still = subject.holdBodyStill();
+    await subject.teleportFeet(target.position.offset(0, 0, -1.5));
+  }
   await holdInHand(subject, food);
   const before = bot.heldItem?.count;
   assert.ok(before !== undefined && bot.heldItem?.name === food, `not holding ${food}`);
-  assert.ok(await acknowledgedCommand({ bot }, [], `as ${target.uuid} at @s if entity @a[name=${bot.username},distance=..3,gamemode=survival] if items entity ${bot.username} weapon.mainhand minecraft:${food}[count=${before}]`), "feed preconditions not confirmed on server");
+  assert.ok(await acknowledgedCommand(subject, [], `as ${target.uuid} at @s if entity @a[name=${bot.username},distance=..3,gamemode=survival] if items entity ${bot.username} weapon.mainhand minecraft:${food}[count=${before}]`), "feed preconditions not confirmed on server");
   let sent: AnimalEvent | undefined;
   const write = bot._client.write;
   bot._client.write = function (name, data) {
@@ -156,7 +159,7 @@ export const animalFeedLove: ContractCheck = {
   name: "animal-feed-love",
   fixture: animalFixture,
   withoutRuntime: true,
-  fakeTickRates: [],
+  fakeTickRates: [20, 10],
   async run(subject) {
     const start = subject.bot.time.age;
     const watch = watchAnimals(subject);
@@ -168,7 +171,7 @@ export const animalFeedLove: ContractCheck = {
         const first = await acceptedFeed(subject, target, food, watch.events);
         const firstSend = watch.events.slice(firstStart).find(event => event.kind === "feed")!;
         const remaining = Math.max(0, 660 - (subject.bot.time.age - first.age));
-        if (remaining > 0) await waitServerTicksOrStall({ bot: subject.bot }, remaining);
+        if (remaining > 0) await waitServerTicksOrStall(subject, remaining);
         const secondStart = watch.events.length;
         const second = await acceptedFeed(subject, target, food, watch.events);
         const secondSend = watch.events.slice(secondStart).find(event => event.kind === "feed")!;

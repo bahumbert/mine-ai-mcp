@@ -17,11 +17,11 @@ export const animalRestRefuses: ContractCheck = {
   name: "animal-rest-refuses",
   fixture: { ...pairFixture, carried: { wheat: 3 } },
   withoutRuntime: true,
-  fakeTickRates: [],
+  fakeTickRates: [20, 10],
   async run(subject) {
     let refed: { min: number; max: number } | undefined;
     const result = await breedPair(subject, "cow", "wheat", 2, async (parent, birth, events) => {
-      assert.ok(await acknowledgedCommand({ bot: subject.bot }, [`data merge entity ${parent.uuid} {NoAI:1b}`],
+      assert.ok(await acknowledgedCommand(subject, [`data merge entity ${parent.uuid} {NoAI:1b}`],
         `if data entity ${parent.uuid} {NoAI:1b}`), "could not freeze the parent for the refusal probe");
       const { sent, before, slot } = await feedAnimal(subject, parent, "wheat", events);
       refed = refeedWindow(birth, sent);

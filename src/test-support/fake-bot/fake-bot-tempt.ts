@@ -14,7 +14,9 @@
  * real one may walk to the fence); fence climbing, steps up and down, jumps, water and falls (the animal keeps its height); the open gate
  * (0 of 6 crossed on the real server, cause unknown: the plan's task b3 lists "an open gate lets it in"; the check's bot stood 2.0 blocks from
  * the gate plane, inside the 2.11 stand-off, so the fake too keeps the cow outside the doorway there); the path's shape and the yaw (the look of
- * the move); a follower beyond range already following (it stands); the range is read on the horizontal gap (the game's may be 3D).
+ * the move); a follower beyond range already following (it stands); the range is read on the horizontal gap (the game's may be 3D); an animal with
+ * NoAI stands still for a held food (**unverified**: no recorded run holds food near a NoAI animal; the real checks `animal-feed-love` and
+ * `animal-breed-young` summon NoAI animals with wheat carried, and the master's contract run settles it).
  * The fake stops a follower at once when the food leaves the hand, as the trials did within 19 ticks; the one 10-tps trial that came 3.45 blocks
  * nearer after the switch (cause unknown, facts `animal-farm.md`) is not reproduced: a test green on this fake does not show the real animal stops.
  * The animal's position is the server's: the fake keeps it as it is, the client hears the move to 1/4096 of a block (`entity_move_look`).
@@ -61,6 +63,8 @@ export interface TemptOptions {
 export interface TemptParts {
   readonly bot: FakeBot;
   readonly server: FakeServer;
+  /** Whether the animal has NoAI: the game's AI goals, tempt included, do not run for it, so it stands still (**unverified**, see the header). Absent: none has. */
+  readonly hasNoAI?: (entity: Entity) => boolean;
 }
 
 /** What the fake knows of one animal: where the server has it, and the client's position at the last packet. */
@@ -214,7 +218,7 @@ export function installTemptAnswers(parts: TemptParts, options: TemptOptions = {
 
   /** An animal of the bot's food, within the range of the held food (the animal may stand at the stand-off). */
   const isTempted = (entity: Entity, held: string): boolean => {
-    if (entity === bot.entity || entity.isValid === false || bot.registry.entitiesByName[entity.name ?? ""]?.type !== "animal") return false;
+    if (entity === bot.entity || entity.isValid === false || parts.hasNoAI?.(entity) === true || bot.registry.entitiesByName[entity.name ?? ""]?.type !== "animal") return false;
     const gap = Math.hypot(entity.position.x - bot.entity.position.x, entity.position.z - bot.entity.position.z);
     return gap <= TEMPT_RANGE && isFood(entity.name!, held);
   };

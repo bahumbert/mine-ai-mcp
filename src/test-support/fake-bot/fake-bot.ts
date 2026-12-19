@@ -11,6 +11,7 @@ import { DEFAULT_MINECRAFT_VERSION } from "../../server/config.js";
 import { type AnimalUses, type FakeAnimalUse, installAnimalUseAnswers } from "./fake-bot-animal-use.js";
 import { type AnimalAnswerOptions, type AnimalAnswers, installAnimalAnswers, withAnimalDrops } from "./fake-bot-animals.js";
 import { type EntityCommands, installEntityCommands } from "./fake-bot-entity-commands.js";
+import { installExecuteCommands } from "./fake-command-execute.js";
 import { type TemptOptions, installTemptAnswers } from "./fake-bot-tempt.js";
 import { type FakeBreath, attachFakeBreath } from "./fake-bot-breath.js";
 import { type FakeChatOptions, attachFakeChat } from "./fake-bot-chat.js";
@@ -270,7 +271,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   attachFakeUse(bot, { server, world, inventory, entities });
   attachFakeItems(bot, { server, world, inventory, spawn: serverEntities.spawn });
   const animalUse = installAnimalUseAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { uses: options.animalUses });
-  installTemptAnswers({ bot, server }, { foods: options.temptFoods });
+  installTemptAnswers({ bot, server, hasNoAI: (entity) => commands.noAIOf(entity) === true }, { foods: options.temptFoods });
   const animals = installAnimalAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { foods: options.animalFoods, youngAfterTicks: options.animalYoungAfterTicks });
   const signs = attachFakeSigns(bot, server, world, options.signs);
   attachFakePlacement(bot, { clock, server, world, inventory, windows, signs });
@@ -284,6 +285,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   attachFakeChat(bot, { server, options: options.chat });
   attachHeldShooterCommands(bot, server);
   const commands = installEntityCommands({ bot, server, entities: serverEntities, suppressed: options.suppressEntityCommands });
+  installExecuteCommands({ bot, server, commands, loveTicksOf: animals.loveTicksLeft });
   attachHealCommand(bot, server, combat);
   attachFakePlugins(bot, client, username);
   Object.defineProperties(bot, Object.getOwnPropertyDescriptors(options.overrides ?? {}));

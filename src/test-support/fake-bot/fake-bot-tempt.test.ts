@@ -244,6 +244,21 @@ test("a cow that was moved by the test is followed from where the client sees it
   assert.equal(h.bot.entities[id], undefined);
 });
 
+for (const ticksPerSecond of RATES) {
+  test(`a cow with NoAI stands still for the held food and walks again when its AI is back, at ${ticksPerSecond} tps`, async () => {
+    const h = field(cowAt(6), { server: { ticksPerSecond } });
+    const start = cow(h).position.clone();
+    h.bot.chat(`/data merge entity ${cow(h).uuid} {NoAI:1b}`);
+    await advanceTicks(h, 5);
+    await hold(h, "wheat");
+    await advanceTicks(h, 100);
+    assert.equal(cow(h).position.distanceTo(start), 0, "a NoAI animal does not walk to the food");
+    h.bot.chat(`/data merge entity ${cow(h).uuid} {NoAI:0b}`);
+    await advanceTicks(h, 100);
+    assert.ok(Math.abs(gapOf(h, cow(h)) - STAND_OFF) < 0.05, "with its AI back it comes to the stand-off");
+  });
+}
+
 test("it leaves no listener of the bot behind", async () => {
   const h = field(cowAt(6));
   const added = listenersAddedSince(h.bot);
