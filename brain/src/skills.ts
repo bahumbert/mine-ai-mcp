@@ -10,6 +10,7 @@ import type { AnimalUse, KnownFarm } from "./memory.ts";
 import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
+import { withUseOnClause } from "./gathering/hunt-drops.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "./runtime-client.ts";
 import { build } from "./skills/build-house.ts";
 import { craftItem } from "./skills/craft-item.ts";
@@ -112,6 +113,8 @@ export interface SkillContext {
   readonly toolsLost?: Set<string>;
   /** Told what a done `use_on` step gave (only when it gave something): the agent keeps it as a note of that animal and item. */
   readonly rememberAnimalUse?: (use: AnimalUse) => void;
+  /** What this bot's `use_on` steps gave, oldest first (its `animal_use` notes): a fetch answer for an item among the gains names the use (`withUseOnClause`). Absent: none known. */
+  readonly animalUseNotes?: () => readonly AnimalUse[];
   /** The agent's hostile-interruption memory, retained across objectives and gatherings. */
   readonly hostileInterruptions?: HostileInterruptions;
   /** The kept places an explore already told in this objective (`<mob>:<x>:<z>`), kept for its life by the agent: a place is told once. Absent: no explore tells one. */
@@ -203,13 +206,13 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "drop_item": return await dropItems(context, step, why);
       case "store_items": return await storeItems(context, step, why);
       case "craft_item": return await craftItem(context, step, why);
-      case "get_items": return await getItems(context, step.items, undefined, { fromChests: true });
+      case "get_items": return await withUseOnClause(context, step.items.map(({ item }) => item), await getItems(context, step.items, undefined, { fromChests: true }));
       case "eat": return await eat(context, step, why);
       case "equip": return await equip(context, step, why);
       case "sleep": return await sleep(context, step, why);
       case "dig_shelter": return await digShelter(context, step);
       case "combat_stance": return await combatStance(context, step.stance);
-      case "hunt": return await hunt(context, step, why);
+      case "hunt": return await withUseOnClause(context, [step.drop], await hunt(context, step, why));
       case "level_area": return await levelArea(context, step);
       case "protect_area": return await protectArea(context, step);
       case "release_area": return await releaseArea(context, step.area);

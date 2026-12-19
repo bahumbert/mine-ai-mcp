@@ -317,6 +317,18 @@ test("a done use_on step that gave wool is noted; one that gave nothing writes n
   assert.equal(notes().length, 1, "an empty use writes nothing and clears nothing");
 });
 
+test("a hunt after a noted use tells the model what the use takes, while the used item is carried (plan 2026-12-14-animal-farm-shearing f5)", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "shears", count: 1 }] };
+  runtime.succeedNext.use_on_animals = { result: { animal: "sheep", item: "shears", used: 1, gained: [{ item: "white_wool", count: 2 }], onGround: 0, unchanged: 0, worn: 1, unknown: 0 } };
+  const { planner, action } = agentFor(t, runtime, { goal: "live well" });
+  planner.reply({ objective: "get wool" }, { objective: "rest a while" });
+  action.reply({ step: { skill: "use_on", animal: "sheep", item: "shears" } }, { step: { skill: "hunt", mob: "sheep", drop: "white_wool", count: 1 } }, { done: "got wool" });
+  await until(() => planner.requests.length === 2);
+  const seen = action.requests.map((request) => request[1]?.content ?? "").join("\n");
+  assert.match(seen, /shears: use_on takes white_wool without a kill/u, "the hunt's answer carries the learned fact");
+});
+
 test("each finished step counts towards its activity, for the next goal call", async (t) => {
   const runtime = new FakeRuntime();
   const { planner, action } = agentFor(t, runtime, { goal: "live well" });
