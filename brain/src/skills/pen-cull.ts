@@ -24,9 +24,11 @@ function herdOf(census: PenCensus, animal: string): { adults: number; young: num
   return { adults: kind?.adults ?? 0, young: kind?.young ?? 0 };
 }
 
-/** The refusal a read of the pen that gave no census stands for, in the spec's words: the pen not loaded and a failed read are told the same (the failure is in the agent's log). */
+/** The refusal a read of the pen that gave no census stands for: a pen not loaded says go to its gate, a failed read says it failed and names the error. */
 function unreadText(answer: CensusAnswer): string {
-  return answer.kind === "no_pen" ? NO_PEN : "your pen is not in view now: go within 32 blocks of it";
+  if (answer.kind === "no_pen") return NO_PEN;
+  if (answer.kind === "failed") return `the animals of your pen could not be read: ${answer.error}`;
+  return "your pen is not in view now: go to its gate";
 }
 
 /** What a cull stands on once its pen is found: the kind and the number to keep, the pen's own region, a census read at once and the reader for the one after the hunt. */

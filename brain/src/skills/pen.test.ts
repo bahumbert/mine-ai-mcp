@@ -882,15 +882,21 @@ test("a hunt with no result of its own is told by the census: the grown ones few
   assert.deepEqual(await rigged.run(cullStep("cow", 3)), { status: "done", detail: `culled 2 cow, got nothing; 3 grown and 0 young left; ${GATES_SHUT}` });
 });
 
-test("no fresh census refused: an unloaded pen and a failed read stop the cull before any hunt", async () => {
+test("cull: a pen not in view says go to its gate", async () => {
   const unloaded = culling(5);
   unloaded.runtime.animalsRead = { loaded: false, groups: [] };
-  assert.deepEqual(await unloaded.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is not in view now: go within 32 blocks of it" });
-  assert.deepEqual(calls(unloaded.runtime, "collect_mob_drop"), []);
+  assert.deepEqual(await unloaded.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is not in view now: go to its gate" });
+  assert.deepEqual(calls(unloaded.runtime, "collect_mob_drop"), [], "no hunt before a fresh census");
+});
+
+test("cull: a failed read says it failed and names the error", async () => {
   const broken = culling(5);
   broken.runtime.failAnimals = "boom";
-  assert.deepEqual(await broken.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is not in view now: go within 32 blocks of it" }, "a failed read is told as the spec says, the same as not loaded");
-  assert.deepEqual(calls(broken.runtime, "collect_mob_drop"), []);
+  const answered = await broken.run(cullStep("cow", 2));
+  assert.equal(answered.status, "failed");
+  assert.ok(detailOf(answered).startsWith("the animals of your pen could not be read: "), "the failure is named");
+  assert.ok(detailOf(answered).includes("boom"), "the error is in the text");
+  assert.deepEqual(calls(broken.runtime, "collect_mob_drop"), [], "no hunt before a fresh census");
 });
 
 test("the census after the hunt not loaded or failed: the hunt's answer stands, the animals left are not claimed", async () => {
@@ -916,7 +922,7 @@ test("no pen, a pen of another dimension, a pen too far, no keep and a pen with 
   assert.deepEqual(await far.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is 60 blocks away (gate 0 64 -1): go there first" });
   const edge = culling(5);
   edge.runtime.snapshot = { ...edge.runtime.snapshot, position: at(48, 64, -1) };
-  assert.deepEqual(await edge.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is not in view now: go within 32 blocks of it" }, "48 blocks away is not too far: the read is made, and the tool's own reach says not loaded");
+  assert.deepEqual(await edge.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is not in view now: go to its gate" }, "48 blocks away is not too far: the read is made, and the tool's own reach says not loaded");
   assert.equal(edge.runtime.animalCalls.length, 1);
   const past = culling(5);
   past.runtime.snapshot = { ...past.runtime.snapshot, position: at(49, 64, -1) };
