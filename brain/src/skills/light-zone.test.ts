@@ -62,7 +62,8 @@ test("the area lights an own pen region beside the home", async () => {
   const runtime = new FakeRuntime();
   runtime.groundTop = 0;
   for (let x = 14; x <= 18; x++) for (let z = -8; z <= -4; z++) runtime.world.set(keyOf(at(x, 63, z)), "grass_block");
-  runtime.world.set(keyOf(at(16, 63, -3)), "grass_block");
+  // The gates' outside cells: a two-gate pen needs ground behind each of its gates (pen-site.ts), so the row holds both sides.
+  for (const x of [15, 16, 17]) runtime.world.set(keyOf(at(x, 63, -3)), "grass_block");
   const survey = penReadBox(SMALL, 3);
   const selected = choosePenSite(SMALL, 3, await runtime.blocksIn(survey.min, survey.max), []);
   assert.ok("plan" in selected);

@@ -12,20 +12,44 @@ function ringKeys(plan: PenPlan): Set<string> {
   return new Set(plan.ring.map((cell) => `${cell.x},${cell.z}`));
 }
 
-test("size 3 facing south: the inside, the ring, the fences and the box", () => {
-  const plan = planPen(GATE, "south", 3);
+test("size 3 facing south with one gate by request: the inside, the ring, the fences and the box", () => {
+  const plan = planPen(GATE, "south", 3, 1);
   assert.deepEqual(plan.inside, { min: { x: -1, y: 64, z: 1 }, max: { x: 1, y: 64, z: 3 } });
   assert.equal(plan.ring.length, 16);
   assert.equal(plan.fences, 15);
   assert.deepEqual(plan.box, { min: { x: -2, y: 63, z: 0 }, max: { x: 2, y: 65, z: 4 } });
   assert.deepEqual(plan.gate, GATE);
+  assert.deepEqual(plan.gates, [GATE]);
   assert.equal(plan.facing, "south");
 });
 
-test("size 9 has 40 ring cells and 39 fences", () => {
-  const plan = planPen(GATE, "north", 9);
+test("size 9 with one gate by request has 40 ring cells and 39 fences", () => {
+  const plan = planPen(GATE, "north", 9, 1);
   assert.equal(plan.ring.length, 40);
   assert.equal(plan.fences, 39);
+});
+
+test("size 3 facing south with two gates by default: the gate and the ring cell beside it, 14 fences", () => {
+  const plan = planPen(GATE, "south", 3);
+  assert.deepEqual(plan.gates, [GATE, { x: 1, y: 64, z: 0 }]);
+  assert.equal(plan.ring.length, 16);
+  assert.equal(plan.fences, 14);
+  assert.deepEqual(plan.gate, GATE);
+});
+
+test("size 4's second gate is not a corner: the cell beside the gate, one step toward the high side", () => {
+  const plan = planPen(GATE, "north", 4, 2);
+  assert.deepEqual(plan.gates, [GATE, { x: 1, y: 64, z: 0 }]);
+  const row = plan.ring.filter((cell) => cell.z === GATE.z).map((cell) => cell.x);
+  assert.deepEqual([Math.min(...row), Math.max(...row)], [-3, 2], "the row's corners are at x -3 and 2");
+  assert.ok(!plan.gates.some((gate) => gate.x === -3 || gate.x === 2), "neither gate is a corner");
+});
+
+test("size 9 with two gates: 40 ring cells and 38 fences", () => {
+  const plan = planPen(GATE, "north", 9, 2);
+  assert.equal(plan.ring.length, 40);
+  assert.equal(plan.gates.length, 2);
+  assert.equal(plan.fences, 38);
 });
 
 test("each facing puts the inside beyond the gate, and the ordered ring and box round it at the gate's height", () => {
@@ -80,12 +104,14 @@ const KINDS: Record<string, BlockKind> = {
   unloaded: KIND([], false),
 };
 
-/** A box read with every ring cell named `oak_fence` (the gate's `oak_fence_gate`), then `changes` (by `areaKey`) overriding some; `undefined` leaves a cell out of the read. */
+const keyAt = (cell: Position): string => areaKey(cell.x, cell.y, cell.z);
+
+/** A box read with every ring cell named `oak_fence` (each gate's cell `oak_fence_gate`), then `changes` (by `areaKey`) overriding some; `undefined` leaves a cell out of the read. */
 function ringArea(plan: PenPlan, changes: Record<string, string | undefined> = {}): BlockArea {
   const blocks = new Map<string, string>();
   for (const cell of plan.ring) {
-    const key = areaKey(cell.x, cell.y, cell.z);
-    const name = key === areaKey(plan.gate.x, plan.gate.y, plan.gate.z) ? "oak_fence_gate" : "oak_fence";
+    const key = keyAt(cell);
+    const name = plan.gates.some((gate) => keyAt(gate) === key) ? "oak_fence_gate" : "oak_fence";
     if (key in changes) {
       const changed = changes[key];
       if (changed !== undefined) blocks.set(key, changed);
@@ -93,39 +119,62 @@ function ringArea(plan: PenPlan, changes: Record<string, string | undefined> = {
   }
   return { blocks, kinds: KINDS };
 }
-const keyAt = (cell: Position): string => areaKey(cell.x, cell.y, cell.z);
-const PLAN = planPen(GATE, "north", 3);
+const PLAN = planPen(GATE, "north", 3, 1);
+const PAIR = planPen(GATE, "north", 3, 2);
 
 test("penState whole: no cell gone, the gate in place, its open state passed through (false, true, or null: never open by a guess)", () => {
   for (const gateOpen of [false, true, null]) {
-    assert.deepEqual(penState(ringArea(PLAN), PLAN, gateOpen), { gone: [], gateMissing: false, gateOpen, unread: [] }, `gateOpen ${gateOpen}`);
+    assert.deepEqual(penState(ringArea(PLAN), PLAN, [gateOpen]), { gone: [], gatesMissing: [], gateOpen, unread: [] }, `gateOpen ${gateOpen}`);
   }
 });
 
 test("penState two gone: the two fence cells named, the gate still in place", () => {
   const [a, b] = [PLAN.ring[1]!, PLAN.ring[5]!];
-  const state = penState(ringArea(PLAN, { [keyAt(a)]: "air", [keyAt(b)]: "air" }), PLAN, null);
+  const state = penState(ringArea(PLAN, { [keyAt(a)]: "air", [keyAt(b)]: "air" }), PLAN, [null]);
   assert.deepEqual(state.gone, [a, b]);
-  assert.equal(state.gateMissing, false);
+  assert.deepEqual(state.gatesMissing, []);
 });
 
-test("penState missing gate: the gate cell air is gateMissing, not a gone fence", () => {
-  const state = penState(ringArea(PLAN, { [keyAt(PLAN.gate)]: "air" }), PLAN, null);
-  assert.equal(state.gateMissing, true);
+test("penState missing gate: the gate cell air is in gatesMissing, not a gone fence", () => {
+  const state = penState(ringArea(PLAN, { [keyAt(PLAN.gate)]: "air" }), PLAN, [null]);
+  assert.deepEqual(state.gatesMissing, [PLAN.gate]);
   assert.deepEqual(state.gone, []);
 });
 
 test("penState stone reported: a ring cell holding stone is gone (the skill reports it, never digs it)", () => {
   const stone = PLAN.ring[3]!;
-  const state = penState(ringArea(PLAN, { [keyAt(stone)]: "stone" }), PLAN, null);
+  const state = penState(ringArea(PLAN, { [keyAt(stone)]: "stone" }), PLAN, [null]);
   assert.deepEqual(state.gone, [stone]);
 });
 
 test("penState unloaded ring read: a cell not in the box, or read unknown, is unread and never gone", () => {
   const absent = PLAN.ring[2]!;
   const unknown = PLAN.ring[7]!;
-  const state = penState(ringArea(PLAN, { [keyAt(absent)]: undefined, [keyAt(unknown)]: "unloaded" }), PLAN, null);
+  const state = penState(ringArea(PLAN, { [keyAt(absent)]: undefined, [keyAt(unknown)]: "unloaded" }), PLAN, [null]);
   assert.deepEqual(state.unread, [absent, unknown]);
   assert.deepEqual(state.gone, []);
 });
 
+test("penState one of two gates open -> gateOpen true", () => {
+  const state = penState(ringArea(PAIR), PAIR, [true, false]);
+  assert.equal(state.gateOpen, true);
+  assert.deepEqual(state.gatesMissing, []);
+});
+
+test("penState both gates shut -> gateOpen false; one unknown beside a shut one -> null", () => {
+  assert.equal(penState(ringArea(PAIR), PAIR, [false, false]).gateOpen, false);
+  assert.equal(penState(ringArea(PAIR), PAIR, [null, false]).gateOpen, null);
+});
+
+test("penState second gate missing: gatesMissing holds it, the first gate stays in place", () => {
+  const second = PAIR.gates[1]!;
+  const state = penState(ringArea(PAIR, { [keyAt(second)]: "air" }), PAIR, [false, false]);
+  assert.deepEqual(state.gatesMissing, [second]);
+  assert.deepEqual(state.gone, []);
+});
+
+test("penState both gates missing: both cells in gatesMissing", () => {
+  const state = penState(ringArea(PAIR, { [keyAt(PAIR.gates[0]!)]: "air", [keyAt(PAIR.gates[1]!)]: "air" }), PAIR, [null, null]);
+  assert.deepEqual(state.gatesMissing, PAIR.gates);
+  assert.equal(state.gateOpen, null);
+});

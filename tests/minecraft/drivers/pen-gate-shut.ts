@@ -1,6 +1,7 @@
-// The gate-shut scene: the real Agent builds a pen by its home (a scripted model asks for the pen skill), the bot opens the gate,
-// a NoAI cow stands in the gate's cell and the gate is shut. Witnesses: A the ring built whole and shut, B the gate read shut
-// after the shut, C where the cow stands at least 600 server ticks later (`pen-witness.ts`).
+// The gate-shut scene: the real Agent builds a pen with two gates side by side by its home (a scripted model asks for the pen
+// skill), the bot opens both gates, a NoAI cow stands in each gate's cell and each gate is shut on its cow. Witnesses: A the
+// ring built whole and shut, B both gates read shut after the shut, C where the cows stand at least 600 server ticks later
+// (`pen-witness.ts`), D the pen skill's own shut: both gates opened again, the pen step asked for again, both read shut.
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import type { Entity } from "prismarine-entity";
@@ -21,9 +22,9 @@ import { waitServerTicks } from "./server-ticks.ts";
 const FIRST_ASK_TICKS = 200;
 const PEN_TICKS = 2400;
 const SUMMON_TICKS = 200;
-/** The cow's time in the scene after the shut: witness C reads where it stands then. */
+/** The cows' time in the scene after the shut: witness C reads where they stand then. */
 const COW_TICKS = 600;
-/** A cow within this many blocks of the gate's centre is the scene's cow. */
+/** A cow within this many blocks of the first gate's centre is one of the scene's cows (the second gate is one block beside it). */
 const COW_NEAR = 4;
 
 type Scene = Awaited<ReturnType<typeof createBedtimeAgent>>;
@@ -62,12 +63,12 @@ function answerSpentScript(model: ScriptedModel): { extra: () => number } {
   return { extra: () => extra };
 }
 
-/** The ring cells other than the gate read `oak_fence`, the gate cell reads `oak_fence_gate` shut (witness A). */
+/** The ring cells other than the gates read `oak_fence`, each gate cell reads `oak_fence_gate` shut (witness A). */
 async function assertRingShut(scene: Scene, plan: PenPlan): Promise<void> {
   const cells = await scene.runtime.cellsAt([...plan.ring]);
   plan.ring.forEach((cell, index) => {
     const read = cells[index];
-    const isGate = cell.x === plan.gate.x && cell.y === plan.gate.y && cell.z === plan.gate.z;
+    const isGate = plan.gates.some((gate) => cell.x === gate.x && cell.y === gate.y && cell.z === gate.z);
     assert.ok(read?.loaded, `ring cell ${cell.x} ${cell.y} ${cell.z} is loaded`);
     if (isGate) assert.deepEqual([read?.name, read?.open], ["oak_fence_gate", false], "witness A: the gate cell is a shut gate");
     else assert.equal(read.name, "oak_fence", `witness A: ring cell ${cell.x} ${cell.y} ${cell.z} is a fence`);
@@ -80,6 +81,18 @@ async function gateOpen(scene: Scene, gate: Gate): Promise<boolean | undefined> 
   return cell?.open;
 }
 
+/** The server answered the shut (20 ticks on) and every gate of the pen reads shut; `witness` names the check in the failure. */
+async function assertGatesShut(scene: Scene, bot: Bot, plan: PenPlan, witness: string, signal: AbortSignal): Promise<void> {
+  const afterShut = await waitServerTicks(bot, 20, { signal });
+  assert.equal(afterShut, "moved", `the server answers the shut: ${afterShut}`);
+  for (const gate of plan.gates) assert.equal(await gateOpen(scene, gate), false, `${witness}: the gate ${gate.x} ${gate.z} reads shut after the shut`);
+}
+
+/** Kills the scene's cows around the first gate (by position, so concurrent lanes never touch each other's cows). */
+function killCows(bot: Bot, gate: Gate): void {
+  bot.chat(`/kill @e[type=minecraft:cow,x=${gate.x + 0.5},y=${gate.y},z=${gate.z + 0.5},distance=..6]`);
+}
+
 /** The cows of the world, from the bot's entity list. */
 function cowsOf(bot: Bot): Entity[] {
   return Object.values(bot.entities).filter((entity) => entity.name === "cow");
@@ -90,12 +103,15 @@ function bodyOf(entity: Entity): { x: number; y: number; z: number; width: numbe
   return { x: entity.position.x, y: entity.position.y, z: entity.position.z, width: entity.width, height: entity.height };
 }
 
-/** The cow nearest the gate's centre, when one stands within `COW_NEAR` blocks. */
-function cowNear(bot: Bot, gate: Gate): Entity | undefined {
+/** The cows standing within `COW_NEAR` blocks of the gate's centre. */
+function cowsNear(bot: Bot, gate: Gate): Entity[] {
   const centre = { x: gate.x + 0.5, z: gate.z + 0.5 };
-  return cowsOf(bot)
-    .filter((cow) => Math.hypot(cow.position.x - centre.x, cow.position.z - centre.z) <= COW_NEAR)
-    .sort((a, b) => Math.hypot(a.position.x - centre.x, a.position.z - centre.z) - Math.hypot(b.position.x - centre.x, b.position.z - centre.z))[0];
+  return cowsOf(bot).filter((cow) => Math.hypot(cow.position.x - centre.x, cow.position.z - centre.z) <= COW_NEAR);
+}
+
+/** The journal's pen steps, each with any outcome (so a failed one ends a wait at once). */
+function penSteps(scene: Scene): Scene["events"] {
+  return scene.events.filter(event => event.kind === "step" && typeof event.input === "object" && event.input !== null && Reflect.get(event.input, "skill") === "pen");
 }
 
 /** The build: the agent listens, its home is set, then a scripted model asks for the pen and the real pen skill runs, its MCP calls and all. */
@@ -119,56 +135,79 @@ async function buildPen(scene: Scene, bot: Bot, home: Home, signal: AbortSignal)
 
   // The pen step ends (with any outcome, so a failed one shows at once); it must be done, and its note gives the
   // gate, facing and size (the site is the skill's own choice).
-  const penEnded = () => scene.events.some(event => event.kind === "step" && typeof event.input === "object" && event.input !== null && Reflect.get(event.input, "skill") === "pen");
-  await waitFor(bot, "the pen step ends", PEN_TICKS, penEnded, signal);
+  await waitFor(bot, "the pen step ends", PEN_TICKS, () => penSteps(scene).length >= 1, signal);
   assert.ok(stepOf(scene.events, "pen") !== undefined, `the pen step is done: ${JSON.stringify(scene.events.filter(event => event.kind === "step"))}`);
   const buildTicks = bot.time.age - takenAt;
   const pen = scene.agent["memory"].pen;
   assert.equal(pen?.state, "ready", "the pen's note is ready after its build");
-  return { gate: pen.gate, facing: pen.facing, size: pen.size, plan: planPen(pen.gate, pen.facing, pen.size), buildTicks };
+  // A new pen is built with two gates; a note from before the change has one (`KnownPen.gates` absent).
+  return { gate: pen.gate, facing: pen.facing, size: pen.size, plan: planPen(pen.gate, pen.facing, pen.size, pen.gates ?? 1), buildTicks };
 }
 
-/** The shut on a cow: the bot walks out and opens the gate, a NoAI cow is summoned in the gate's cell, the gate is shut on it;
- * witness B reads the gate shut after the server has answered. */
-async function shutOnCow(scene: Scene, bot: Bot, built: Built, signal: AbortSignal): Promise<void> {
-  const { gate } = built;
-
-  // Outside the gate: open it. The bot's own body, as the pen skill walks out to shut it (`pen.ts` shutGate).
+/** Walks out to the cell behind the pen's first gate (the one walk the pen skill's own shut makes) and opens every gate of the pen from there. */
+async function openGatesFromOutside(scene: Scene, bot: Bot, built: Built, signal: AbortSignal): Promise<void> {
+  const [first] = built.plan.gates;
+  assert.ok(first !== undefined && built.plan.gates.length === 2, "a new pen is built with two gates");
   const [dx, dz] = FACING_VECTOR[built.facing];
-  const outside = { x: gate.x - dx, y: gate.y, z: gate.z - dz };
-  const there = await scene.agent["body"].act("navigate", navigateInput(outside, 0), "Walk out of my pen to open its gate.", { signal });
+  const outside = { x: first.x - dx, y: first.y, z: first.z - dz };
+  const there = await scene.agent["body"].act("navigate", navigateInput(outside, 0), "Walk out of my pen to open its gates.", { signal });
   assert.equal(there.status, "succeeded", `walk out of the pen: ${there.error ?? there.status}`);
-  const opened = await scene.agent["body"].act("use_gate", { ...gate, open: true }, "Open the gate of my pen.", { signal });
-  assert.equal(opened.status, "succeeded", `open the gate: ${opened.error ?? opened.status}`);
-  assert.equal(await gateOpen(scene, gate), true, "the gate reads open after use_gate open");
-
-  // The NoAI cow in the gate's cell (world coordinates: the note's gate is one).
-  bot.chat(`/summon cow ${gate.x + 0.5} ${gate.y} ${gate.z + 0.5} {NoAI:1b,Age:0}`);
-  await waitFor(bot, "the cow stands in the gate's cell", SUMMON_TICKS, () => cowsOf(bot).some((cow) => overlapsCell(bodyOf(cow), gate)), signal);
-
-  // Shut the gate with the cow in it. Witness B: the gate reads shut after the server has answered.
-  const shut = await scene.agent["body"].act("use_gate", { ...gate, open: false }, "Shut the gate of my pen.", { signal });
-  assert.equal(shut.status, "succeeded", `shut the gate on the cow: ${shut.error ?? shut.status}`);
-  const afterShut = await waitServerTicks(bot, 20, { signal });
-  assert.equal(afterShut, "moved", `the server answers the shut: ${afterShut}`);
-  assert.equal(await gateOpen(scene, gate), false, "witness B: the gate reads shut after the shut");
+  for (const gate of built.plan.gates) {
+    const opened = await scene.agent["body"].act("use_gate", { ...gate, open: true }, "Open a gate of my pen.", { signal });
+    assert.equal(opened.status, "succeeded", `open the gate ${gate.x} ${gate.z}: ${opened.error ?? opened.status}`);
+    assert.equal(await gateOpen(scene, gate), true, `the gate ${gate.x} ${gate.z} reads open after use_gate open`);
+  }
 }
 
-/** Frees the cow by position (so concurrent lanes never touch each other's cow), then lets the server run COW_TICKS. */
-async function freeCow(bot: Bot, gate: Gate, signal: AbortSignal): Promise<void> {
-  const centre = `x=${gate.x + 0.5},y=${gate.y},z=${gate.z + 0.5}`;
-  bot.chat(`/data merge entity @e[type=minecraft:cow,${centre},distance=..3,sort=nearest,limit=1] {NoAI:0b}`);
+/** The shut on cows: the bot walks out and opens both gates, a NoAI cow is summoned in each gate's cell, each gate is shut on its cow;
+ * witness B reads both gates shut after the server has answered. */
+async function shutOnCows(scene: Scene, bot: Bot, built: Built, signal: AbortSignal): Promise<void> {
+  await openGatesFromOutside(scene, bot, built, signal);
+
+  // A NoAI cow in each gate's cell (world coordinates: the note's gates are).
+  for (const gate of built.plan.gates) {
+    bot.chat(`/summon cow ${gate.x + 0.5} ${gate.y} ${gate.z + 0.5} {NoAI:1b,Age:0}`);
+    await waitFor(bot, `the cow stands in the gate's cell ${gate.x} ${gate.z}`, SUMMON_TICKS, () => cowsOf(bot).some((cow) => overlapsCell(bodyOf(cow), gate)), signal);
+  }
+
+  // Shut each gate with its cow in it. Witness B: both gates read shut after the server has answered.
+  for (const gate of built.plan.gates) {
+    const shut = await scene.agent["body"].act("use_gate", { ...gate, open: false }, "Shut a gate of my pen.", { signal });
+    assert.equal(shut.status, "succeeded", `shut the gate ${gate.x} ${gate.z} on the cow: ${shut.error ?? shut.status}`);
+  }
+  await assertGatesShut(scene, bot, built.plan, "witness B", signal);
+}
+
+/** Frees the cows by position (so concurrent lanes never touch each other's cows), then lets the server run COW_TICKS. */
+async function freeCows(bot: Bot, built: Built, signal: AbortSignal): Promise<void> {
+  for (const gate of built.plan.gates) {
+    const centre = `x=${gate.x + 0.5},y=${gate.y},z=${gate.z + 0.5}`;
+    bot.chat(`/data merge entity @e[type=minecraft:cow,${centre},distance=..3,sort=nearest,limit=1] {NoAI:0b}`);
+  }
   const settled = await waitServerTicks(bot, COW_TICKS, { signal });
-  assert.equal(settled, "moved", `the cow settles for ${COW_TICKS} ticks: ${settled}`);
+  assert.equal(settled, "moved", `the cows settle for ${COW_TICKS} ticks: ${settled}`);
 }
 
-/** Witness C's reading: the cow nearest the gate with its place against the pen, and the gate's state. Reads only; `run` asserts. */
-async function witnessCow(scene: Scene, bot: Bot, built: Built): Promise<{ cow: Entity | undefined; cowAt: CowPlace | undefined; shutAfter: boolean | undefined; cowText: string }> {
-  const cow = cowNear(bot, built.gate);
-  const cowAt = cow ? cowPlace(cow.position, built.plan) : undefined;
-  const shutAfter = await gateOpen(scene, built.gate);
-  const cowText = cow ? `cow ${cow.position.x.toFixed(2)} ${cow.position.y.toFixed(2)} ${cow.position.z.toFixed(2)} ${cowAt}` : "cow none";
-  return { cow, cowAt, shutAfter, cowText };
+/** Witness C's reading: the cows near the first gate with their places against the pen, and each gate's state. Reads only; `run` asserts. */
+async function witnessCows(scene: Scene, bot: Bot, built: Built): Promise<{ cows: number; places: CowPlace[]; shutAfter: (boolean | undefined)[]; cowText: string }> {
+  const cows = cowsNear(bot, built.gate);
+  const places = cows.map((cow) => cowPlace(cow.position, built.plan));
+  const shutAfter = await Promise.all(built.plan.gates.map((gate) => gateOpen(scene, gate)));
+  const cowText = cows.length === 0 ? "cows none" : cows.map((cow, index) => `cow ${cow.position.x.toFixed(2)} ${cow.position.y.toFixed(2)} ${cow.position.z.toFixed(2)} ${places[index]}`).join("; ");
+  return { cows: cows.length, places, shutAfter, cowText };
+}
+
+/** Witness D: the pen skill's own shut of two gates. Both gates are opened again (no cows now), the pen step is asked for again
+ * on the whole ring, and both gates read shut once it ends done: the second gate shut in game, through the real skill. */
+async function shutByPenStep(scene: Scene, bot: Bot, built: Built, signal: AbortSignal): Promise<void> {
+  await openGatesFromOutside(scene, bot, built, signal);
+  const before = penSteps(scene).length;
+  scene.action.reply({ step: { skill: "pen", do: "build", size: 3 } }, { done: "pen shut" });
+  scene.agent["take"]({ text: "shut your pen", requester: "Player", purpose: null });
+  await waitFor(bot, "the second pen step ends", PEN_TICKS, () => penSteps(scene).length > before, signal);
+  const second = penSteps(scene)[before];
+  assert.equal(second === undefined ? undefined : Reflect.get(second, "outcome"), "done", `witness D: the second pen step is done: ${JSON.stringify(second)}`);
+  await assertGatesShut(scene, bot, built.plan, "witness D", signal);
 }
 
 /** Runs the scene on the bare bot with the real Agent, its runtime and a scripted model. */
@@ -186,24 +225,26 @@ export async function run(context: ScenarioContext): Promise<ClientCompletion> {
   const scene = await createBedtimeAgent(bot, process.env.MINE_LABS_ARTIFACTS_DIR ?? tmpdir(), signal, {}, { quitBot: false });
   const spent = answerSpentScript(scene.action);
   let gate: Gate | undefined;
-  let cowAt: CowPlace | undefined;
+  let cowText = "cows none";
   try {
     const built = await buildPen(scene, bot, params.home, signal);
     gate = built.gate;
     await assertRingShut(scene, built.plan);
-    await shutOnCow(scene, bot, built, signal);
-    await freeCow(bot, built.gate, signal);
-    const witnessed = await witnessCow(scene, bot, built);
-    cowAt = witnessed.cowAt;
-    context.log?.(`pen ${built.size} ${built.facing} gate ${built.gate.x} ${built.gate.y} ${built.gate.z}; build ${built.buildTicks} ticks; ${witnessed.cowText}; gate open ${String(witnessed.shutAfter)}; extra replies ${spent.extra()}`);
-    assert.ok(witnessed.cow, "witness C: a cow stands within reach of the gate after the wait");
-    assert.equal(witnessed.shutAfter, false, `witness C: the gate still reads shut ${COW_TICKS} ticks on`);
-    assert.notEqual(cowAt, "outside", "witness C: the cow is not outside the pen");
-    return { status: "succeeded", detail: `pen built in ${built.buildTicks} ticks; gate shut on a cow, cow ${cowAt} after ${COW_TICKS} ticks` };
+    await shutOnCows(scene, bot, built, signal);
+    await freeCows(bot, built, signal);
+    const witnessed = await witnessCows(scene, bot, built);
+    cowText = witnessed.cowText;
+    context.log?.(`pen ${built.size} ${built.facing} gate ${built.gate.x} ${built.gate.y} ${built.gate.z} (${built.plan.gates.length} gates); build ${built.buildTicks} ticks; ${witnessed.cowText}; gates open ${JSON.stringify(witnessed.shutAfter)}; extra replies ${spent.extra()}`);
+    assert.equal(witnessed.cows, built.plan.gates.length, "witness C: a cow per gate stands within reach of the gates after the wait");
+    assert.deepEqual(witnessed.shutAfter, built.plan.gates.map(() => false), `witness C: both gates still read shut ${COW_TICKS} ticks on`);
+    assert.ok(witnessed.places.every((place) => place !== "outside"), `witness C: no cow is outside the pen: ${witnessed.cowText}`);
+    killCows(bot, gate);
+    await shutByPenStep(scene, bot, built, signal);
+    return { status: "succeeded", detail: `pen built in ${built.buildTicks} ticks; both gates shut on a cow each, cows ${witnessed.places.join(", ")} after ${COW_TICKS} ticks; the pen step shut both gates` };
   } catch (error) {
-    return { status: "failed", detail: `${String(error)}; gate=${JSON.stringify(gate ?? null)}; cow=${cowAt ?? "none"}; extra replies=${spent.extra()}; events=${JSON.stringify(scene.events)}; logs=${JSON.stringify(scene.logs)}` };
+    return { status: "failed", detail: `${String(error)}; gate=${JSON.stringify(gate ?? null)}; ${cowText}; extra replies=${spent.extra()}; events=${JSON.stringify(scene.events)}; logs=${JSON.stringify(scene.logs)}` };
   } finally {
-    if (gate !== undefined) bot.chat(`/kill @e[type=minecraft:cow,x=${gate.x + 0.5},y=${gate.y},z=${gate.z + 0.5},distance=..6]`);
+    if (gate !== undefined) killCows(bot, gate);
     await scene.close();
   }
 }

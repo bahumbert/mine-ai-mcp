@@ -245,3 +245,12 @@ test("the pen note round trips: the newest note of a restart is the pen, a null 
   assert.ok(recallQuery("Ayla", LIMITS).includes("brain memory: pen "));
   assert.match(memoryNote({ kind: "pen", pen: PEN }).note, /size 3 pen, gate 0 64 -1.*built/u);
 });
+
+test("a two-gate pen note reads back with gates 2, an old note reads gates absent, and the text says two gates (plan 2026-12-19 animal-farm-capture-a2 b0)", () => {
+  const TWO: KnownPen = { ...PEN, gates: 2 };
+  const note = (pen: KnownPen | null) => memoryNote({ kind: "pen", pen }).context;
+  assert.deepEqual(recall([note(TWO)], LIMITS).pen, TWO);
+  assert.equal(recall([note(PEN)], LIMITS).pen?.gates, undefined, "an old note has no gates");
+  assert.match(memoryNote({ kind: "pen", pen: TWO }).note, /size 3 pen, two gates from 0 64 -1 facing north, is built/u);
+  assert.match(memoryNote({ kind: "pen", pen: { ...TWO, state: "building" } }).note, /is being built/u);
+});

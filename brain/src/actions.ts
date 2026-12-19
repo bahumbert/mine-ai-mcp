@@ -207,7 +207,7 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     case "light_zone": return `{"skill":"light_zone","zone":"interior"}  put light blocks you carry on the floor of your home's room; "zone":"area" does the ground around your home and your areas near it; "block" picks which you carry`;
     case "use_on": return `{"skill":"use_on","animal":"<id>","item":"<id>"}  use a carried item on grown ones of that kind near you; what you get back is yours`;
     // The line of plan 2026-12-14-animal-farm-pen a8 (its tests pin the length); the prompt shows it only with `penLine`.
-    case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>}  build a fenced pen with one gate by your home from fences and a gate you carry; at your pen it mends and shuts it`;
+    case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>}  build a fenced pen with two gates by your home from fences and gates you carry; at your pen it mends and shuts it`;
   }
 }
 

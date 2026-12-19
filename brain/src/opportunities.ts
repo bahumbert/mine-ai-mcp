@@ -2,7 +2,7 @@ import { describeActivity, type Activity } from "./activities.ts";
 import { caringHints, type WeightedNeed } from "./caring.ts";
 import { FIRST_TOOL_FAMILIES } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
-import { PEN_SIZES, planPen } from "./building/pen.ts";
+import { planPen } from "./building/pen.ts";
 import type { CheapHouse } from "./building/materials.ts";
 import type { KnownFarm } from "./memory.ts";
 import { describeTend, type Near } from "./farming/growth.ts";
@@ -125,14 +125,20 @@ function noFarm(facts: OpportunityFacts): Opportunity[] {
 }
 
 /**
- * No pen, an animal near and a house of her own (plan 2026-12-14-animal-farm-pen a8): the minimum pen's fences, from the
- * pen geometry, and the one gate. Shelter alone offers nothing (the owner's house rule).
+ * The size the no-pen hint names (owner 2026-12-19, O12 (a) with (b): size 5, 22 fences and 2 fence gates; a size-3 pen
+ * is still allowed, the hint only shows one size). Plan 2026-12-19 animal-farm-capture-a2 b0.
+ */
+const PEN_HINT_SIZE = 5;
+
+/**
+ * No pen, an animal near and a house of her own (plan 2026-12-14-animal-farm-pen a8): the hint pen's fences, from the
+ * pen geometry, and its two gates. Shelter alone offers nothing (the owner's house rule).
  */
 function noPen(facts: OpportunityFacts): Opportunity[] {
   const pen = facts.pen;
   if (!facts.ownHome || pen === undefined || pen.made || !pen.animalNear || !pen.home) return [];
-  const fences = planPen({ x: 0, y: 0, z: 0 }, "north", PEN_SIZES.min).fences;
-  return [{ activities: ["ranching"], text: `you have no pen: pen size ${PEN_SIZES.min} needs ${fences} fences (the minimum) and 1 fence gate` }];
+  const plan = planPen({ x: 0, y: 0, z: 0 }, "north", PEN_HINT_SIZE);
+  return [{ activities: ["ranching"], text: `you have no pen: pen size ${PEN_HINT_SIZE} needs ${plan.fences} fences and ${plan.gates.length} fence gates` }];
 }
 
 function unfinishedHouse(facts: OpportunityFacts): Opportunity[] {

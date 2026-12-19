@@ -38,9 +38,34 @@ function addSite(runtime: FakeRuntime, plan: PenPlan): void {
   for (let x = plan.box.min.x; x <= plan.box.max.x; x++) for (let z = plan.box.min.z; z <= plan.box.max.z; z++) {
     runtime.world.set(key(at(x, 63, z)), "grass_block");
   }
+  for (const gate of plan.gates) runtime.world.set(key(outsideOf(gate, plan)), "grass_block");
+}
+
+/** The cell at the ground of a gate's outside: the one a gate is walked out of and shut from. */
+function outsideOf(gate: Position, plan: PenPlan): Position {
   const [dx, dz] = FACING_VECTOR[plan.facing];
-  const outside = at(plan.gate.x - dx, 63, plan.gate.z - dz);
-  runtime.world.set(key(outside), "grass_block");
+  return at(gate.x - dx, 63, gate.z - dz);
+}
+
+test("a site with two gates: both gates' outside cells are surveyed; a second one blocked is not chosen", async () => {
+  const plan = planPen(at(0, 64, -2), "north", 3);
+  assert.deepEqual(plan.gates, [at(0, 64, -2), at(1, 64, -2)]);
+  const runtime = onlySite(plan);
+  assert.deepEqual(expectPlan(await choose(runtime)).gates, plan.gates, "valid control");
+  runtime.world.set(key(at(1, 64, -1)), "dirt"); // the second gate's outside feet: the cell the bot stands in to shut it
+  assert.deepEqual(await choose(runtime), refusal);
+});
+
+for (const { name, cell, block } of [
+  { name: "second outside ground", cell: at(1, 63, -1), block: "air" },
+  { name: "second outside head", cell: at(1, 65, -1), block: "dirt" },
+] as const) {
+  test(`a two-gate site refuses ${name}`, async () => {
+    const runtime = onlySite(planPen(at(0, 64, -2), "north", 3));
+    assert.deepEqual(expectPlan(await choose(runtime)).gate, at(0, 64, -2), "valid control");
+    runtime.world.set(key(cell), block);
+    assert.deepEqual(await choose(runtime), refusal, name);
+  });
 }
 
 test("flat ground beside the home chooses the nearest gate facing away without a home region", async () => {

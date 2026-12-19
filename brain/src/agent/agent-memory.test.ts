@@ -778,3 +778,23 @@ test("the agent keeps the pen once its note is saved, keeps the older one when t
   await restarted.recallMemory();
   assert.deepEqual(restarted.pen, ready);
 });
+
+test("a two-gate pen is saved and read back with gates 2, and an old one-gate note reads back with gates absent (plan 2026-12-19 animal-farm-capture-a2 b0)", async () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  const pen: KnownPen = { state: "ready", box: { min: { x: -2, y: 63, z: -5 }, max: { x: 2, y: 65, z: -1 } }, gate: { x: 0, y: 64, z: -1 }, gates: 2, facing: "north", size: 3, dimension: "minecraft:overworld", madeAt: "t0", homeDoor: { x: 0, y: 64, z: 0 }, regionId: 7 };
+  assert.equal(await memory.savePen(pen), true);
+  const restarted = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  runtime.notes = [memoryNote({ kind: "pen", pen })];
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.pen, pen);
+  assert.equal(restarted.pen?.gates, 2);
+  const { gates: _gates, ...old } = pen;
+  const oldRuntime = new FakeRuntime();
+  const oldAgent = new AgentMemory({ runtime: oldRuntime, log, persona: testPersona() }, new Body(oldRuntime, log, INSTANT_TYPING));
+  oldRuntime.notes = [memoryNote({ kind: "pen", pen: old })];
+  await oldAgent.recallMemory();
+  assert.deepEqual(oldAgent.pen, old);
+  assert.equal(oldAgent.pen && "gates" in oldAgent.pen, false, "an old note has no gates key");
+});

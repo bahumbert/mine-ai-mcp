@@ -215,7 +215,7 @@ test("the use_on line is the plan's exact words: a fact about the call, no advic
 
 test("the pen line is the plan's exact words and shows in the work prompt only with penLine (plan 2026-12-14-animal-farm-pen a8)", () => {
   const usage = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
-  assert.equal(usage, '{"skill":"pen","do":"build","size":<3-9>}  build a fenced pen with one gate by your home from fences and a gate you carry; at your pen it mends and shuts it');
+  assert.equal(usage, '{"skill":"pen","do":"build","size":<3-9>}  build a fenced pen with two gates by your home from fences and gates you carry; at your pen it mends and shuts it');
   assert.equal(`- ${usage}`.length, 158);
   const persona = testPersona();
   assert.ok(workSystemPrompt(persona, false, false, true, false, false, true).includes(`- ${usage}`), "penLine: the line");

@@ -1,4 +1,4 @@
-// pen: build a fenced pen with one gate beside the home from the fences and the gate the bot carries, and free it (plan 2026-12-14-animal-farm-pen a6).
+// pen: build a fenced pen with two gates beside the home from the fences and the gates the bot carries, and free it (plan 2026-12-14-animal-farm-pen a6; two gates plan 2026-12-19 animal-farm-capture-a2 b0).
 import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { FACING_VECTOR } from "../building/blueprint.ts";
@@ -48,10 +48,10 @@ function shortBill(what: string, need: { fences: number; gates: number }, parts:
   return `${what} takes ${takes}; you carry ${fences} fences and ${gates} fence gates: fetch the miss`;
 }
 
-/** The cells a mend put back: the fences, and whether the gate was one of them (a gate-only mend has no fences). */
+/** The cells a mend put back: the fences, and how many of the gates among them (a gate-only mend has no fences). */
 interface Mended {
   readonly fences: number;
-  readonly gate: boolean;
+  readonly gates: number;
 }
 
 /** What a read of the ring found: the cells not holding their fence or gate, the ones of those holding another block, and the cells not read. */
@@ -61,11 +61,16 @@ interface RingRead {
   readonly unread: readonly Position[];
 }
 
+/** The plan of a note: one gate for a note saved before the two-gate pens (`gates` absent), else the gates it has. */
+const planOf = (pen: KnownPen): PenPlan => planPen(pen.gate, pen.facing, pen.size, pen.gates ?? 1);
+
+const isGateCell = (plan: PenPlan, cell: Position): boolean => plan.gates.some((gate) => sameCell(gate, cell));
+
 async function readRing(runtime: BotRuntime, plan: PenPlan): Promise<RingRead> {
   const area = await runtime.blocksIn(plan.box.min, plan.box.max);
   // The gate's `open` is read by `shutGate`, the one step that needs it: the ring read does not read the gate again.
-  const state = penState(area, plan, null);
-  const missing = plan.ring.filter((cell) => state.gone.some((gone) => sameCell(gone, cell)) || (state.gateMissing && sameCell(cell, plan.gate)));
+  const state = penState(area, plan, plan.gates.map(() => null));
+  const missing = plan.ring.filter((cell) => state.gone.some((gone) => sameCell(gone, cell)) || state.gatesMissing.some((gate) => sameCell(gate, cell)));
   const foreign = missing.flatMap((cell) => (isFree(area, cell) ? [] : [{ cell, name: area.blocks.get(areaKey(cell.x, cell.y, cell.z)) ?? "" }]));
   return { missing, foreign, unread: state.unread };
 }
@@ -110,7 +115,9 @@ async function sizesThatFit(runtime: BotRuntime, home: HomeRecord, regions: read
 async function newPen(context: SkillContext, home: HomeRecord, status: { dimension: string; inventory: readonly CarriedStack[] }, size: number): Promise<SkillResult> {
   const { runtime } = context;
   const parts = await carriedParts(runtime, status.inventory);
-  const bill = shortBill(`a size ${size} pen`, { fences: 4 * size + 3, gates: 1 }, parts);
+  // The counts of a new pen (two gates) do not depend on the site: any plan of this size holds them.
+  const counts = planPen(home.door, "north", size);
+  const bill = shortBill(`a size ${size} pen`, { fences: counts.fences, gates: counts.gates.length }, parts);
   if (bill !== null) return fail(bill);
   const regions = await runtime.protectedRegions();
   const reading = penReadBox(home, size);
@@ -120,7 +127,7 @@ async function newPen(context: SkillContext, home: HomeRecord, status: { dimensi
     return fail(`size ${size} does not fit here; sizes that fit: ${fits.length === 0 ? "none" : fits.join(", ")}`);
   }
   const { plan } = site;
-  const pen: KnownPen = { state: "building", box: plan.box, gate: plan.gate, facing: plan.facing, size, dimension: status.dimension, madeAt: new Date().toISOString(), homeDoor: home.door };
+  const pen: KnownPen = { state: "building", box: plan.box, gate: plan.gate, gates: 2, facing: plan.facing, size, dimension: status.dimension, madeAt: new Date().toISOString(), homeDoor: home.door };
   if (!await save(context, pen)) return fail("could not save the note of your pen: nothing was protected or built");
   return finishPen(context, pen, true);
 }
@@ -137,7 +144,7 @@ async function ensureRegion(context: SkillContext, pen: KnownPen, plan: PenPlan)
 
 /** The blocks that put the missing ring cells in: the fence in each fence cell, the gate in its cell facing into the pen. */
 function ringBlocks(plan: PenPlan, missing: readonly Position[], parts: { fence: string; gate: string }): { x: number; y: number; z: number; block_name: string; facing?: PenPlan["facing"] }[] {
-  return missing.map((cell) => sameCell(cell, plan.gate)
+  return missing.map((cell) => isGateCell(plan, cell)
     ? { ...cell, block_name: parts.gate, facing: plan.facing }
     : { ...cell, block_name: parts.fence });
 }
@@ -153,7 +160,7 @@ function foreignText(read: RingRead): string {
  * crashed in between keeps its `building` note and its region, and the next `pen` step comes here again (a resume).
  */
 async function finishPen(context: SkillContext, pen: KnownPen, fresh: boolean, mended: Mended | null = null): Promise<SkillResult> {
-  const plan = planPen(pen.gate, pen.facing, pen.size);
+  const plan = planOf(pen);
   const region = await ensureRegion(context, pen, plan);
   if ("failure" in region) {
     if (fresh) await save(context, null);
@@ -172,8 +179,8 @@ async function finishPen(context: SkillContext, pen: KnownPen, fresh: boolean, m
 /** The bill of the cells still missing, as the text of a short one; null when what the bot carries covers them. */
 async function ringBill(runtime: BotRuntime, inventory: readonly CarriedStack[], pen: KnownPen, plan: PenPlan, todo: readonly Position[]): Promise<string | null> {
   const parts = await carriedParts(runtime, inventory);
-  const gateMissing = todo.some((cell) => sameCell(cell, plan.gate));
-  return shortBill(`finishing your size ${pen.size} pen`, { fences: todo.length - (gateMissing ? 1 : 0), gates: gateMissing ? 1 : 0 }, parts);
+  const gates = todo.filter((cell) => isGateCell(plan, cell)).length;
+  return shortBill(`finishing your size ${pen.size} pen`, { fences: todo.length - gates, gates }, parts);
 }
 
 /** One `build_structure` of the missing cells, or the result that ends the step (a short bill, a cancel). */
@@ -207,7 +214,7 @@ async function settlePen(context: SkillContext, pen: KnownPen, plan: PenPlan, re
 
 /** The answer of a mend: what was put back, by its count of fences and its gate ("the gate put back" when only the gate was gone). */
 function mendedText(mended: Mended): string {
-  const put = [mended.fences > 0 ? `${mended.fences} fences` : null, mended.gate ? "the gate" : null].filter((part) => part !== null).join(" and ");
+  const put = [mended.fences > 0 ? `${mended.fences} fences` : null, mended.gates === 0 ? null : mended.gates === 1 ? "the gate" : "the gates"].filter((part) => part !== null).join(" and ");
   return `pen mended: ${put} put back`;
 }
 
@@ -219,21 +226,37 @@ async function readyPen(context: SkillContext, pen: KnownPen, regionId: number, 
 }
 
 /**
- * The pen's gate, shut from outside it when it reads open: walks to the cell behind the gate, then `use_gate`. A gate that
- * reads shut is said so; one not read (`open` absent: unknown, never open) is left as it is and not claimed shut.
+ * The pen's gates, each shut from outside it when it reads open: one walk to the cell behind the first gate (plan
+ * 2026-12-19 animal-farm-capture-a2 b0), then `use_gate` on each gate that reads open. The gates are read again after the
+ * walk: a route opens a gate it passes and does not walk back to close it out of reach (`opened-passages.ts`), so the read
+ * taken before the walk can be stale for a gate it read shut. A gate that reads shut is left as it is; one not read (`open`
+ * absent: unknown, never open) is left as it is and not claimed shut, so "gate shut" is said only when every gate of the pen
+ * reads shut after the step.
  */
 async function shutGate(context: SkillContext, pen: KnownPen, detail: string): Promise<SkillResult> {
-  const [cell] = await context.runtime.cellsAt([pen.gate]);
-  if (cell?.open === undefined) return { status: "done", detail };
-  if (cell.open === false) return { status: "done", detail: `${detail}; gate shut` };
-  const [dx, dz] = FACING_VECTOR[pen.facing];
-  const outside = { x: pen.gate.x - dx, y: pen.gate.y, z: pen.gate.z - dz };
-  const there = await context.body.act("navigate", navigateInput(outside, 0), "Walk out of my pen to shut its gate.", { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
-  if (there.status !== "succeeded") return fail(there.error ?? `walking out of your pen ${there.status}`);
-  const shut = await context.body.act("use_gate", { x: pen.gate.x, y: pen.gate.y, z: pen.gate.z, open: false }, "Shut the gate of my pen.", { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
-  return shut.status === "succeeded" ? { status: "done", detail: `${detail}; gate shut` } : fail(shut.error ?? `shutting the gate of your pen ${shut.status}`);
+  const plan = planOf(pen);
+  let cells = await context.runtime.cellsAt(plan.gates);
+  if (cells.some((cell) => cell?.open === true)) {
+    const first = plan.gates[0];
+    const [dx, dz] = FACING_VECTOR[pen.facing];
+    const outside = { x: first.x - dx, y: first.y, z: first.z - dz };
+    const there = await context.body.act("navigate", navigateInput(outside, 0), "Walk out of my pen to shut its gates.", { signal: context.signal });
+    if (context.signal.aborted) return { status: "stopped" };
+    if (there.status !== "succeeded") return fail(there.error ?? `walking out of your pen ${there.status}`);
+    cells = await context.runtime.cellsAt(plan.gates);
+  }
+  let allShut = true;
+  for (const [index, gate] of plan.gates.entries()) {
+    const open = cells[index]?.open;
+    if (open !== true) {
+      if (open !== false) allShut = false;
+      continue;
+    }
+    const shut = await context.body.act("use_gate", { x: gate.x, y: gate.y, z: gate.z, open: false }, "Shut the gate of my pen.", { signal: context.signal });
+    if (context.signal.aborted) return { status: "stopped" };
+    if (shut.status !== "succeeded") return fail(shut.error ?? `shutting the gate of your pen ${shut.status}`);
+  }
+  return allShut ? { status: "done", detail: `${detail}; gate shut` } : { status: "done", detail };
 }
 
 /**
@@ -246,7 +269,7 @@ async function mendPen(context: SkillContext, kept: KnownPen): Promise<SkillResu
   const status = await runtime.status();
   const away = Math.round(Math.hypot(status.position.x - kept.gate.x, status.position.z - kept.gate.z));
   if (away > HOME_LIGHT_RANGE) return fail(`your pen at ${cellText(kept.gate)} is ${away} blocks away: go there first`);
-  const plan = planPen(kept.gate, kept.facing, kept.size);
+  const plan = planOf(kept);
   const before = await readRing(runtime, plan);
   if (before.unread.length > 0) return fail(`the ring of your pen at ${cellText(kept.gate)} is not loaded: go there first`);
   const todo = before.missing.filter((cell) => !before.foreign.some((other) => sameCell(other.cell, cell)));
@@ -261,8 +284,8 @@ async function mendPen(context: SkillContext, kept: KnownPen): Promise<SkillResu
   }
   if (kept.state !== "building" && !await save(context, { ...kept, state: "building" })) return fail("could not save the note of your pen: nothing was put back");
   // A resumed build (a `building` note) keeps its "built" answer; only a ready pen whose ring lost cells is reported as mended.
-  const gate = todo.some((cell) => sameCell(cell, plan.gate));
-  const mended: Mended | null = kept.state === "building" ? null : { fences: todo.length - (gate ? 1 : 0), gate };
+  const gates = todo.filter((cell) => isGateCell(plan, cell)).length;
+  const mended: Mended | null = kept.state === "building" ? null : { fences: todo.length - gates, gates };
   const built = await finishPen(context, { ...kept, state: "building" }, false, mended);
   return built.status === "done" ? shutGate(context, kept, built.detail) : built;
 }
@@ -278,7 +301,7 @@ async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord,
 }
 
 /**
- * Builds a pen by the home like a player: the ring of fences and one gate from what is carried, in its own protected
+ * Builds a pen by the home like a player: the ring of fences and two gates side by side from what is carried, in its own protected
  * region, with its note kept `building` until the ring is read whole. When to build and how big are the model's choices
  * (Rule #0). A bot with no house of its own builds none (owner rule 2026-12-14); `release` frees the pen it has.
  */

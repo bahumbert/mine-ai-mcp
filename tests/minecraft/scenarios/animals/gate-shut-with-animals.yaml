@@ -2,9 +2,11 @@ template: ../../templates/flat-single-action.yaml
 name: gate-shut-with-animals
 tags: [acceptance]
 description: >-
-  The real Agent builds a size 3 pen by its home (the pen skill, asked by a scripted model), the bot opens the
-  gate from outside, a NoAI cow stands in the gate's cell and the gate is shut. Witnesses: A the ring built whole
-  and shut; B the gate read shut after the shut; C where the cow stands at least 600 server ticks later, not outside the pen.
+  The real Agent builds a size 3 pen with two gates side by side by its home (the pen skill, asked by a scripted model),
+  the bot opens both gates from outside, a NoAI cow stands in each gate's cell and each gate is shut on its cow. Witnesses:
+  A the ring built whole and shut; B both gates read shut after the shut; C where the cows stand at least 600 server ticks
+  later, not outside the pen; D both gates opened again and the pen step asked for again: both read shut after it (the second
+  gate shut in game, through the real skill).
   Not proven: the model's own choice to ask for a pen (it is scripted); the home is a seeded record over unbuilt
   ground, not a built house.
 
@@ -24,9 +26,9 @@ players:
     # Stands north of where the pen goes: outside its box whichever cells the skill picks.
     pos: [0.5, -60, -5.5]
     inventory:
-      # A size 3 pen takes 15 fences and 1 gate (pen.ts planPen, the ring minus its gate).
+      # A size 3 pen takes 14 fences and 2 gates (pen.ts planPen: the ring minus its two gates, 4 x size + 2 fences).
       - { item: oak_fence, count: 20 }
-      - { item: oak_fence_gate, count: 1 }
+      - { item: oak_fence_gate, count: 2 }
 
 client:
   command: bun
@@ -41,13 +43,15 @@ params:
     min: { x: -2, y: -60, z: 2 }
     max: { x: 2, y: -56, z: 6 }
 
-# Measured spans (runs of this scene, the bot's own waits): the pen step ends in 664 and 678 server ticks at 20 tps
-# (t00058, 4358 -> 5142 game ticks for the whole run) and 653 at 10 tps (t00062-64); the run lasts about 780 ticks at
-# 20 tps and about 735 at 10 tps. stillTicks 1360 is 2 x the longest span (678) rounded to 20: the default 520 ended a
-# run that was only waiting (t00051). timeout 80 game seconds (1600 ticks) is 2 x the longest run.
+# Measured spans (runs of this scene with two gates, both gates shut on a cow each, then the pen step shutting both again;
+# the bot's own waits; plan 2026-12-14-animal-farm-capture-a2 Task b0): the longest span without goal progress is 743, 737,
+# 727 and 737 server ticks at 20 tps (4 runs) and 717, 700 and 712 at 10 tps (3 runs); a run lasts 883 to 897 ticks at 20 tps
+# and 781 to 797 at 10 (the pen step ends in 140 ticks at 20 tps, 60 to 80 at 10). stillTicks 1500 is 2 x the longest span
+# (743 = 1486) rounded up to 20: the default 520 ended a run that was only waiting (t00051). timeout 90 game seconds (1800
+# ticks) is 2 x the longest run (897 = 1794) rounded up to a second.
 goal:
   kind: all
-  stillTicks: 1360
-  timeout: 80
+  stillTicks: 1500
+  timeout: 90
   goals:
     - { kind: completion, who: Actor }

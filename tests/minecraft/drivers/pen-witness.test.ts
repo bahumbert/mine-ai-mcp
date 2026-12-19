@@ -48,7 +48,9 @@ const PLACE_EDGES: readonly { readonly name: string; readonly column: number; re
   { name: "max x edge, on the edge", column: max.x, row: max.z, place: "inside" },
   { name: "max x edge, one cell past it", column: max.x + 1, row: max.z, place: "outside" },
   { name: "min z edge, one cell past it", column: min.x, row: min.z - 1, place: "outside" },
-  { name: "max z edge, one cell past it", column: max.x, row: max.z + 1, place: "outside" },
+  // The gates sit in the south ring row beside the pen's east column (the second gate is at max.x), so the cell one past
+  // the south edge at min.x is a fence, not a gate.
+  { name: "max z edge, one cell past it, a fence beside the gates", column: min.x, row: max.z + 1, place: "outside" },
 ];
 
 for (const row of PLACE_EDGES) {
@@ -59,6 +61,12 @@ for (const row of PLACE_EDGES) {
 
 test("cowPlace: in the gate cell", () => {
   assert.equal(cowPlace({ x: GATE.x + 0.5, z: GATE.z + 0.5 }, plan), "in the gate cell");
+});
+
+test("cowPlace: in the second gate cell of a two-gate pen (plan 2026-12-19 animal-farm-capture-a2 b0)", () => {
+  const second = plan.gates[1]!;
+  assert.deepEqual([second.x - GATE.x, second.z - GATE.z].map(Math.abs).sort(), [0, 1], "the second gate is the cell beside the first");
+  assert.equal(cowPlace({ x: second.x + 0.5, z: second.z + 0.5 }, plan), "in the gate cell");
 });
 
 test("cowPlace: outside", () => {

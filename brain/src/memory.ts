@@ -83,6 +83,8 @@ export interface KnownPen {
   readonly madeAt: string;
   readonly homeDoor: Position;
   readonly regionId?: number;
+  /** The gates of the pen: 2 for a pen built since the two-gate change, absent for an older note (one gate). */
+  readonly gates?: 1 | 2;
 }
 
 export type Memory =
@@ -217,6 +219,7 @@ const memorySchema = z.discriminatedUnion("kind", [
       madeAt: z.string(),
       homeDoor: position,
       regionId: z.number().int().optional(),
+      gates: z.union([z.literal(1), z.literal(2)]).optional(),
     }).nullable(),
   }),
 ]);
@@ -268,7 +271,7 @@ function describe(memory: Memory): string {
       const { pen } = memory;
       return pen === null
         ? "I have no pen any more."
-        : `My size ${pen.size} pen, gate ${pen.gate.x} ${pen.gate.y} ${pen.gate.z} facing ${pen.facing}, is ${pen.state === "ready" ? "built" : "being built"} (${pen.madeAt}).`;
+        : `My size ${pen.size} pen, ${pen.gates === 2 ? "two gates from" : "gate"} ${pen.gate.x} ${pen.gate.y} ${pen.gate.z} facing ${pen.facing}, is ${pen.state === "ready" ? "built" : "being built"} (${pen.madeAt}).`;
     }
   }
 }

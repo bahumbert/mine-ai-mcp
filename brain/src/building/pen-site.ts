@@ -36,7 +36,7 @@ function hasGround(area: BlockArea, cell: Position): boolean {
     && kind.fluid !== true && kind.tags?.includes("leaves") !== true;
 }
 
-/** Every footprint column is flat and free; the ring and entrance also have headroom. */
+/** Every footprint column is flat and free; the ring cells and the outside of each gate also have headroom. */
 function isFlatSite(area: BlockArea, plan: PenPlan): boolean {
   const ring = new Set(plan.ring.map(({ x, y, z }) => areaKey(x, y, z)));
   for (let x = plan.box.min.x; x <= plan.box.max.x; x++) {
@@ -47,8 +47,10 @@ function isFlatSite(area: BlockArea, plan: PenPlan): boolean {
     }
   }
   const [dx, dz] = FACING_VECTOR[plan.facing];
-  const outside = { x: plan.gate.x - dx, y: plan.gate.y, z: plan.gate.z - dz };
-  return hasGround(area, outside) && isFree(area, outside) && isFree(area, { ...outside, y: outside.y + 1 });
+  return plan.gates.every((gate) => {
+    const outside = { x: gate.x - dx, y: gate.y, z: gate.z - dz };
+    return hasGround(area, outside) && isFree(area, outside) && isFree(area, { ...outside, y: outside.y + 1 });
+  });
 }
 
 /** A candidate points away from the face of the home on which its gate stands. */

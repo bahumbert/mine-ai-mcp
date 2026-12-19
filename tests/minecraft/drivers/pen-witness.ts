@@ -22,12 +22,12 @@ export function overlapsCell(body: Body, cell: Cell): boolean {
     y + body.height > cell.y && y < cell.y + 1.5;
 }
 
-/** Where an animal's centre stands against the pen: the gate's cell, the inside of the pen, or neither. */
-export function cowPlace(cow: { readonly x: number; readonly z: number }, plan: Pick<PenPlan, "gate" | "inside">): CowPlace {
+/** Where an animal's centre stands against the pen: a gate's cell (either of a two-gate pen), the inside of the pen, or neither. */
+export function cowPlace(cow: { readonly x: number; readonly z: number }, plan: Pick<PenPlan, "gates" | "inside">): CowPlace {
   const { min, max } = plan.inside;
   const column = Math.floor(cow.x);
   const row = Math.floor(cow.z);
-  if (column === plan.gate.x && row === plan.gate.z) return "in the gate cell";
+  if (plan.gates.some((gate) => column === gate.x && row === gate.z)) return "in the gate cell";
   if (column >= min.x && column <= max.x && row >= min.z && row <= max.z) return "inside";
   return "outside";
 }

@@ -210,7 +210,7 @@ const NO_PEN = "you have no pen";
 
 test("no pen says the minimum pen's fences when she has a house of her own and an animal is near (plan 2026-12-14-animal-farm-pen a8)", () => {
   const found = texts(settled({ pen: { made: false, animalNear: true, home: true } })).filter((line) => line.includes(NO_PEN));
-  assert.deepEqual(found, ["(ranching) you have no pen: pen size 3 needs 15 fences (the minimum) and 1 fence gate"]);
+  assert.deepEqual(found, ["(ranching) you have no pen: pen size 5 needs 22 fences and 2 fence gates"]);
 });
 
 test("no pen offers nothing once a pen is made, with no animal near, with no home record, or with no pen fact (plan 2026-12-14-animal-farm-pen a8)", () => {
