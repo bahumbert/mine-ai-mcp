@@ -17,8 +17,14 @@ export const STAND_OFF_BAND = 0.15;
 const TEMPTED_BY = 1;
 /** Whether a measured start gap is the requested one (retaken otherwise, plan b1c item 4). */
 export const startGapOk = (gapBlocks: number, requested: number): boolean => Math.abs(gapBlocks - requested) <= START_GAP_TOLERANCE;
-/** A follower has to have closed by this much before the food leaves the hand, or the stop is not a stop of a following. */
-const CLOSING_MIN = 0.3;
+/** A follower has to have closed by this much before the food leaves the hand, or the stop is not a stop of a following: 1 block (plan b1d's "1-block limit"; the b1c closing was 0.3, too loose to tell a stroll from a following). */
+const CLOSING_MIN = 1;
+/**
+ * The control strolls' 90th percentile of how much nearer a food-gone cow came, at 10 tps (facts `animal-farm.md`, "Tempt and follow": 1.26; 5.03 at 20 tps). A dirt row
+ * nearer than this and stopped in the band was following. **Open (unverified):** the rule is rate-blind (no rate reaches `stopProblems`), so at 20 tps it uses the 10-tps
+ * value; and the shrink is measured from the switch (about 4.5 blocks out) while the control's nearerBy is from its 6.0 start, so the two are not one quantity.
+ */
+export const STROLL_NEARER_P90 = 1.26;
 /** A position change that brings the follower this much nearer is directed at the bot, a smaller one is a wobble. */
 const DIRECTED_STEP = 0.05;
 /** A step of the follower this long between two position packets is no walking (a teleport or a missed run of packets). */
@@ -166,7 +172,9 @@ export function afterFoodReading(stop: StopOutcome): { readonly inBand: boolean;
  * against the control that never saw food, never a problem (plan b1c item 5; the first assay asserted a shrink of 1 and failed on a stroll).
  */
 export function stopProblems(mode: string, stop: StopOutcome, off: string | undefined, foodInHand: boolean): string[] {
-  return [...(off === undefined || !foodInHand ? [] : [off]), ...(stop.invalid === undefined ? [] : [`${mode}: ${stop.invalid}`])];
+  const following = mode === "dirt" && !foodInHand && stop.shrink > STROLL_NEARER_P90 && afterFoodReading(stop).inBand
+    ? [`${mode}: the food-gone cow came ${stop.shrink.toFixed(2)} nearer and stopped at the stand-off: it is following, not strolling`] : [];
+  return [...(off === undefined || !foodInHand ? [] : [off]), ...(stop.invalid === undefined ? [] : [`${mode}: ${stop.invalid}`]), ...following];
 }
 
 export interface StrollOutcome { readonly startGap: number; readonly closest: number; readonly nearerBy: number }

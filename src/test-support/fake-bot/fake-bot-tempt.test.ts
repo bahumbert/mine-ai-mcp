@@ -1,8 +1,8 @@
 /**
  * The fake bot's answers to food held in the main hand, as contract check `animal-tempt-follow` measured them on the real 1.21.4
- * server (facts `animal-farm.md` "Tempt and follow", 2026-12-14, 3 runs at 20 tps and 3 at 10): a grown cow 6 and 9 blocks away came, one at 12
- * never did; a follower keeps 2.11 blocks from a bot that stands with the food; its pace is 0.102 to 0.130 blocks a server tick at 20 tps and
- * 0.087 to 0.152 at 10; a young chicken came for wheat seeds; the food swapped for dirt stopped it. The open gate was never crossed on the real
+ * server (facts `animal-farm.md` "Tempt and follow", 2026-12-14, 6 trials at 20 tps and 6 at 10): a grown cow 6, 9 and 10 blocks away came at both rates,
+ * 11 and 12 in some trials only; a follower keeps 2.11 blocks from a bot that stands with the food; its pace is 0.102 to 0.134 blocks a server tick at
+ * 20 tps and 0.087 to 0.151 at 10; a young chicken came for wheat seeds; the food swapped for dirt stopped it. The open gate was never crossed on the real
  * server (0 of 6, cause unknown): the fake lets an animal through an open gate because the plan says so, and no test here claims the game does.
  */
 import assert from "node:assert/strict";
@@ -17,14 +17,14 @@ const SECOND_COW_ID = 21;
 const RATES = [20, 10] as const;
 /** The facts' stand-off from a bot standing with the food (60 of 60 readings: 2.11). */
 const STAND_OFF = 2.11;
-/** The facts' pace in blocks a server tick: the narrowest span of both rates is 0.102 to 0.130, the widest 0.087 to 0.152. */
+/** The facts' pace in blocks a server tick: the widest span of both rates, 0.087 (10 tps) to 0.151 (10 tps); 20 tps is 0.102 to 0.134 inside it. */
 const PACE_MIN = 0.087;
-const PACE_MAX = 0.152;
-/** The largest start gap that came (a valid "range 9" row of the real run: 9.027 blocks, came) and the nearest that never did (12 blocks, 0 of 5); between them is unverified, and the fake's bound sits just past the first. */
-const CAME_AT = 9.027;
-const JUST_PAST_CAME = 9.1;
+const PACE_MAX = 0.151;
+/** The largest start gap that came in every trial at both rates (facts `animal-farm.md` "Tempt and follow": 10 blocks, 6 of 6 each rate); 11 and 12 came in some trials only (1 to 3 of 6), so the fake's bound sits just past 10. */
+const CAME_AT = 10;
+const JUST_PAST_CAME = 10.1;
 const NEVER_CAME_AT = 12;
-/** Four of 6 trials stopped within this many ticks of the food leaving the hand (two came nearer, cause unknown: the fake does not reproduce them). */
+/** The facts' stop bound: 6 of 6 at 20 tps and 5 of 6 at 10 stopped within this many ticks of the food leaving the hand (one 10-tps trial came 3.45 nearer: not reproduced). */
 const STOP_WITHIN_TICKS = 19;
 const BOT_FEET = new Vec3(0.5, 64, 0.5);
 
@@ -102,18 +102,20 @@ for (const ticksPerSecond of RATES) {
   });
 }
 
-test("at the largest start gap that came the cow comes, just past it and at the gap that never came it stays", async () => {
-  const h = field({
-    ...cowAt(CAME_AT),
-    [SECOND_COW_ID]: { name: "cow", position: new Vec3(BOT_FEET.x, 64, BOT_FEET.z + JUST_PAST_CAME) },
-    22: { name: "cow", position: new Vec3(BOT_FEET.x, 64, BOT_FEET.z - NEVER_CAME_AT) },
+for (const ticksPerSecond of RATES) {
+  test(`at the largest start gap that came in every trial the cow comes, just past it stays, at ${ticksPerSecond} tps`, async () => {
+    const h = field({
+      ...cowAt(CAME_AT),
+      [SECOND_COW_ID]: { name: "cow", position: new Vec3(BOT_FEET.x, 64, BOT_FEET.z + JUST_PAST_CAME) },
+      22: { name: "cow", position: new Vec3(BOT_FEET.x, 64, BOT_FEET.z - NEVER_CAME_AT) },
+    }, { server: { ticksPerSecond } });
+    await hold(h, "wheat");
+    await advanceTicks(h, 200);
+    assert.ok(gapOf(h, cow(h)) < 3, `the cow at ${CAME_AT} blocks came`);
+    assert.equal(gapOf(h, cow(h, SECOND_COW_ID)), JUST_PAST_CAME, `the cow at ${JUST_PAST_CAME} blocks stays: the fake's bound is just past the largest gap every trial came from`);
+    assert.equal(gapOf(h, cow(h, 22)), NEVER_CAME_AT, `the cow at ${NEVER_CAME_AT} blocks stays: 11 and 12 blocks came in some trials only`);
   });
-  await hold(h, "wheat");
-  await advanceTicks(h, 200);
-  assert.ok(gapOf(h, cow(h)) < 3, `the cow at ${CAME_AT} blocks came`);
-  assert.equal(gapOf(h, cow(h, SECOND_COW_ID)), JUST_PAST_CAME, `the cow at ${JUST_PAST_CAME} blocks stays: the fake's bound is just past the largest measured gap`);
-  assert.equal(gapOf(h, cow(h, 22)), NEVER_CAME_AT, `the cow at ${NEVER_CAME_AT} blocks never moved`);
-});
+}
 
 test("a food that is not the kind's stays: a cow does not come for seeds, and a named food replaces the tag", async () => {
   const h = field(cowAt(6), { temptFoods: { cow: ["dirt"] } });
@@ -179,6 +181,38 @@ for (const [where, botZ, enters] of [["the pen's far inner cell, 3 blocks from t
     assert.ok(Math.abs(gapOf(pen, cow(pen)) - STAND_OFF) < 0.05, "it keeps the stand-off");
     assert.equal(cow(pen).position.z > 8.5, enters, `the cow stands at z ${cow(pen).position.z.toFixed(2)}, the gate plane is at z 8.5`);
     assert.ok(seen.every(({ x, z }) => z < 8 || z > 9 || (x > 0 && x < 1)), "it crossed the fence row only inside the doorway");
+  });
+}
+
+/** A 5x5 pen (ring at 2 cells of z 8 to 12, the bot inside at 10.5) whose z 8 row is open at the x cells given: 1 cell is a 1-wide doorway, 2 a 2-wide one. */
+function doorwayPen(openXs: readonly number[]) {
+  const cells = ring(0, 10, 2);
+  for (const x of openXs) cells[`${x},64,8`] = { name: "oak_fence_gate", properties: { facing: "west", open: true } };
+  return cells;
+}
+/** Two grown cows 1.5 blocks apart side by side, 6 blocks outside the pen's doorway row, and the bot inside it. */
+const PAIR_START = { [COW_ID]: { name: "cow", position: new Vec3(0.5, 64, 4.5) }, [SECOND_COW_ID]: { name: "cow", position: new Vec3(2.0, 64, 4.5) } };
+const INSIDE_POSITION = new Vec3(0.5, 64, 10.5);
+
+for (const ticksPerSecond of RATES) {
+  test(`two cows side by side stop outside a 1-wide open doorway, one cow alone comes in, at ${ticksPerSecond} tps`, async () => {
+    const pair = field(PAIR_START, { position: INSIDE_POSITION, cells: doorwayPen([0]), server: { ticksPerSecond } });
+    await hold(pair, "wheat");
+    await advanceTicks(pair, 300);
+    assert.ok(cow(pair).position.z < 8, `the first cow stands at z ${cow(pair).position.z.toFixed(2)}, outside the gate cell (z 8 to 9)`);
+    assert.ok(cow(pair, SECOND_COW_ID).position.z < 8, `the second cow stands at z ${cow(pair, SECOND_COW_ID).position.z.toFixed(2)}, outside the gate cell`);
+    const alone = field({ [COW_ID]: PAIR_START[COW_ID] }, { position: INSIDE_POSITION, cells: doorwayPen([0]), server: { ticksPerSecond } });
+    await hold(alone, "wheat");
+    await advanceTicks(alone, 300);
+    assert.ok(cow(alone).position.z > 8, "one cow alone comes through the same doorway: the stop is the pair's");
+  });
+
+  test(`two cows side by side pass a 2-wide open doorway at ${ticksPerSecond} tps`, async () => {
+    const pair = field(PAIR_START, { position: INSIDE_POSITION, cells: doorwayPen([0, 1]), server: { ticksPerSecond } });
+    await hold(pair, "wheat");
+    await advanceTicks(pair, 300);
+    assert.ok(cow(pair).position.z > 8, `the first cow came in: it stands at z ${cow(pair).position.z.toFixed(2)}`);
+    assert.ok(cow(pair, SECOND_COW_ID).position.z > 8, `the second cow came in: it stands at z ${cow(pair, SECOND_COW_ID).position.z.toFixed(2)}`);
   });
 }
 

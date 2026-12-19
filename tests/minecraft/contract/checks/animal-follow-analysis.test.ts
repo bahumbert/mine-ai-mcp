@@ -259,6 +259,9 @@ const stopCases: { name: string; mode: string; stop: ReturnType<typeof stopAfter
   { name: "a cow that keeps its food and leaves the floor is not following", mode: "wheat", stop: stopped, off: offFloor, foodInHand: true, problems: [offFloor] },
   { name: "a food-gone cow off the floor, dirt", mode: "dirt", stop: stopped, off: offFloor, foodInHand: false, problems: [] },
   { name: "a food-gone cow off the floor, settled", mode: "settled", stop: stopped, off: offFloor, foodInHand: false, problems: [] },
+  // plan b1d: a dirt row that came nearer than the control strolls (p90 1.26 at 10 tps) and stopped at the stand-off was following
+  { name: "a food-gone cow that came nearer than the strolls and stopped in the band is following", mode: "dirt", stop: stopAfterSwitch([...closing, sample(70, 2.2, 0)], 60, 100), off: undefined, foodInHand: false, problems: /dirt: the food-gone cow came 2\.30 nearer .* it is following/ },
+  { name: "a stroll of 1.21 nearer that stopped in the band is no problem", mode: "dirt", stop: stopAfterSwitch([sample(0, 6, 0), sample(60, 3.4, 0), sample(70, 2.19, 0)], 60, 100), off: undefined, foodInHand: false, problems: [] },
 ];
 for (const { name, mode, stop, off, foodInHand, problems } of stopCases) {
   test(`stop problems: ${name}`, () => {
@@ -335,16 +338,19 @@ const bounds: { limit: string; inside: () => unknown; outside: () => unknown }[]
     outside: () => legOutcome({ ...legInput, arrival: reading(137, [3.99, 0.5], [2, 0.5]), near: null, route: goodRoute }).invalid !== undefined },
   { limit: "JUMP 3", inside: () => gatePassage([sample(100, 0.5, -6.5), sample(120, 0.5, -3.51)], pen, 90).invalid === undefined,
     outside: () => /moved 3\.0/.test(gatePassage([sample(100, 0.5, -6.5), sample(120, 0.5, -3.49)], pen, 90).invalid ?? "") },
-  { limit: "CLOSING_MIN 0.3", inside: () => stopAfterSwitch([sample(0, 6, 0), sample(60, 5.69, 0)], 60, 100).invalid === undefined,
-    outside: () => stopAfterSwitch([sample(0, 6, 0), sample(60, 5.71, 0)], 60, 100).invalid !== undefined },
-  { limit: "CLOSING_LOOK_BACK 60", inside: () => stopAfterSwitch([sample(40, 6, 0), sample(100, 5.5, 0)], 100, 100).invalid === undefined,
-    outside: () => stopAfterSwitch([sample(39, 6, 0), sample(100, 5.5, 0)], 100, 100).invalid !== undefined },
+  { limit: "CLOSING_MIN 1 (plan b1d: the 1-block limit)", inside: () => stopAfterSwitch([sample(0, 6, 0), sample(60, 5, 0)], 60, 100).invalid === undefined,
+    outside: () => stopAfterSwitch([sample(0, 6, 0), sample(60, 5.01, 0)], 60, 100).invalid !== undefined },
+  { limit: "CLOSING_LOOK_BACK 60", inside: () => stopAfterSwitch([sample(40, 6, 0), sample(100, 5, 0)], 100, 100).invalid === undefined,
+    outside: () => stopAfterSwitch([sample(39, 6, 0), sample(100, 5, 0)], 100, 100).invalid !== undefined },
   { limit: "DIRECTED_STEP 0.05", inside: () => stopAfterSwitch([...closing, sample(70, 4.449, 0)], 60, 100).stopDistance === 4.449,
     outside: () => stopAfterSwitch([...closing, sample(70, 4.451, 0)], 60, 100).stopDistance === 4.5 },
   { limit: "censoring at the window less 20", inside: () => !stopAfterSwitch([...closing, sample(139, 4, 0)], 60, 100).censored, outside: () => stopAfterSwitch([...closing, sample(140, 4, 0)], 60, 100).censored },
   { limit: "pace span over the resolution", inside: () => paceWindow(1, 0, 20, 19) !== null, outside: () => paceWindow(1, 0, 19, 19) === null },
   { limit: "pace span over two readings", inside: () => legOutcome({ ...legInput, arrival: reading(105, [4.5, 0.5], [2, 0.5]), near: null, route: goodRoute }).cowPace !== null,
     outside: () => legOutcome({ ...legInput, arrival: reading(104, [4.5, 0.5], [2, 0.5]), near: null, route: goodRoute }).cowPace === null },
+  // plan b1d: a dirt row that came nearer than the 10-tps control's p90 (1.26) and stopped in the band is following (the margins sit 0.0001 off the limit, clear of float error)
+  { limit: "STROLL_NEARER_P90 1.26 (dirt, stopped in the band)", inside: () => stopProblems("dirt", stopAfterSwitch([sample(0, 6, 0), sample(60, 3.4599, 0), sample(70, 2.2, 0)], 60, 100), undefined, false).length === 0,
+    outside: () => stopProblems("dirt", stopAfterSwitch([sample(0, 6, 0), sample(60, 3.4601, 0), sample(70, 2.2, 0)], 60, 100), undefined, false).length === 1 },
 ];
 for (const { limit, inside, outside } of bounds) {
   test(`bound ${limit}: a case on each side`, () => {

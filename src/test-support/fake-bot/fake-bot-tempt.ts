@@ -1,20 +1,22 @@
 /**
  * The server's answer to food held in the main hand, as contract check `animal-tempt-follow` measured it on the real 1.21.4 server
  * (Mine Labs 2026-12-14, 3 runs at 20 tps and 3 at 10; facts `animal-farm.md` "Tempt and follow"): a grown animal whose food the bot holds
- * walks toward it, and keeps 2.11 blocks from it (60 of 60 readings). Each server tick it moves PACE blocks (0.102 to 0.130 at 20 tps, 0.087
- * to 0.152 at 10; the fake takes 0.125, in that span, which gives the 21 to 25 and 38 to 41 ticks the catch-up took) and the client hears
- * the move as the game's position packet. A cow 6 and 9 blocks away came, one at 12 never did (0 of 5), so the fake's range is 9, the largest
- * measured (the limit between 9 and 12 is **unverified**). A young chicken came for seeds exactly as a grown animal does (5 of 5), so the
+ * walks toward it, and keeps 2.11 blocks from it (60 of 60 readings). Each server tick it moves PACE blocks (0.102 to 0.134 at 20 tps, 0.087
+ * to 0.151 at 10; the fake takes 0.125, in that span, which gives the 21 to 25 and 38 to 41 ticks the catch-up took) and the client hears
+ * the move as the game's position packet. A cow 6, 9 and 10 blocks away came in every trial at both rates, 11 and 12 in 1 to 3 of 6, so the
+ * fake's range is 10.05, just past the largest that always came (the limit between 10 and 11 is **unverified**). Two cows stopped outside a 1-wide
+ * open doorway (b1c E, b1e J: 12 of 12); the fake holds an animal entering it while another tempted one stands on its side within 2 blocks
+ * (that reach is **unverified**), and a 2-wide doorway lets them through. A young chicken came for seeds exactly as a grown animal does (5 of 5), so the
  * fake does not tell ages apart. A fence ring with a gap let a cow round the end of a 5-cell wall by a path 1.18 to 1.19 times the straight one
  * (6 of 6): the fake routes round obstacles by cell centres (its path length is not measured).
  * Not measured, so the fake's convention (each marked in the code): the food leaving the hand stops the walk at the next tick (the check only
- * bounds the delay at 19 ticks, and 2 of 6 trials came 1.13 and 3.00 blocks nearer after it); an animal with no way to the bot stands (the
+ * bounds the delay at 19 ticks: 6 of 6 at 20 tps and 5 of 6 at 10 stopped within it, and one 10-tps trial came 3.45 blocks nearer after it); an animal with no way to the bot stands (the
  * real one may walk to the fence); fence climbing, steps up and down, jumps, water and falls (the animal keeps its height); the open gate
  * (0 of 6 crossed on the real server, cause unknown: the plan's task b3 lists "an open gate lets it in"; the check's bot stood 2.0 blocks from
  * the gate plane, inside the 2.11 stand-off, so the fake too keeps the cow outside the doorway there); the path's shape and the yaw (the look of
  * the move); a follower beyond range already following (it stands); the range is read on the horizontal gap (the game's may be 3D).
- * The fake stops a follower at once when the food leaves the hand, as 4 of 6 trials did within 19 ticks; the 2 that came 1.13 and 3.00 blocks
- * nearer (cause unknown, plan b1c item 5) are not reproduced: a test green on this fake does not show the real animal stops.
+ * The fake stops a follower at once when the food leaves the hand, as the trials did within 19 ticks; the one 10-tps trial that came 3.45 blocks
+ * nearer after the switch (cause unknown, facts `animal-farm.md`) is not reproduced: a test green on this fake does not show the real animal stops.
  * The animal's position is the server's: the fake keeps it as it is, the client hears the move to 1/4096 of a block (`entity_move_look`).
  */
 import { createRequire } from "node:module";
@@ -31,12 +33,14 @@ import type { FakeServer } from "./fake-server.js";
 const require = createRequire(import.meta.url);
 const { toNotchianYaw, fromNotchianYawByte } = require("mineflayer/lib/conversions") as { toNotchianYaw(yaw: number): number; fromNotchianYawByte(byte: number): number };
 
-/** Just past the largest start gap that came (a valid "range 9" row of the real run started at 9.027 blocks and came; 12 blocks: 0 of 5). **(unverified)** between 9.03 and 12, the fake's bound is a guess there. */
-const TEMPT_RANGE = 9.05;
+/** Just past the largest start gap that came in every trial at both rates (facts `animal-farm.md` "Tempt and follow": 10 blocks, 6 of 6 each rate; 11 and 12 came in 1 to 3 of 6). **(unverified)** between 10 and 11 the fake's bound is a guess there. */
+const TEMPT_RANGE = 10.05;
+/** A tempted animal on the entering animal's side of a 1-wide doorway, within this many blocks of its centre, holds the animal at it (facts `animal-farm.md` "The open gate" arm E: two cows stopped outside, 12 of 12; `animal-pen-exit.md` "Out of the pen" arm J: inside 0 of 12 at 10 tps). The reach is **unverified**: the real pair's spacing at the doorway was not measured. */
+const PAIR_REACH = 2;
 /** The distance a follower keeps from a bot standing with the food (facts: 2.11 blocks, 60 of 60). */
 const STAND_OFF = 2.11;
 /**
- * Blocks a server tick on a walk behind the bot: the upper part of the 20-tps span 0.102 to 0.130 (10 tps: 0.087 to 0.152). The span is a displacement over
+ * Blocks a server tick on a walk behind the bot: inside the measured spans (20 tps 0.102 to 0.134, 10 tps 0.087 to 0.151). The span is a displacement over
  * a walk that starts and stops, so the steady pace is above its middle: the catch-up facts fit 0.125 (21 to 25 ticks after a lag of 5.4 to 5.7 at 20 tps, 38 to
  * 41 after 7.7 to 7.9 at 10), where the middle of the span (0.116) gave 27 and 45 and its top (0.130) gave 20 and 40.
  */
@@ -145,6 +149,15 @@ function createWalker(bot: FakeBot) {
   return {
     /** A new tick: what the world holds may have changed. */
     newTick: () => walkable.clear(),
+    /** The passage axis of a 1-wide gap at `cell` (`"z"`: walkable on both sides along z, walled along x; `"x"`: the reverse), else null. Only an open fence gate is such a gap here: a stone gap is not measured. */
+    gapAxis(cell: Cell, y: number): "x" | "z" | null {
+      level = Math.floor(y + 1e-6);
+      const [x, z] = cell;
+      if (!cellWalkable(x, z) || !(bot.blockAt(new Vec3(x, level, z))?.name ?? "").endsWith("fence_gate")) return null;
+      if (cellWalkable(x, z - 1) && cellWalkable(x, z + 1) && !cellWalkable(x - 1, z) && !cellWalkable(x + 1, z)) return "z";
+      if (cellWalkable(x - 1, z) && cellWalkable(x + 1, z) && !cellWalkable(x, z - 1) && !cellWalkable(x, z + 1)) return "x";
+      return null;
+    },
     /** Where an animal at `from` goes next toward `to`: straight when the way is clear, else the farthest cell of its route it can see. Null: no way. */
     heading(from: Vec3, to: Vec3, half: number): Vec3 | null {
       level = Math.floor(from.y + 1e-6);
@@ -199,8 +212,36 @@ export function installTemptAnswers(parts: TemptParts, options: TemptOptions = {
     return fresh;
   };
 
+  /** An animal of the bot's food, within the range of the held food (the animal may stand at the stand-off). */
+  const isTempted = (entity: Entity, held: string): boolean => {
+    if (entity === bot.entity || entity.isValid === false || bot.registry.entitiesByName[entity.name ?? ""]?.type !== "animal") return false;
+    const gap = Math.hypot(entity.position.x - bot.entity.position.x, entity.position.z - bot.entity.position.z);
+    return gap <= TEMPT_RANGE && isFood(entity.name!, held);
+  };
+
+  /**
+   * Whether the step from `from` to `to` enters an open gate while exactly one other tempted animal stands on the entering animal's side of it, within PAIR_REACH of
+   * its centre: the pair jams outside (b1c E, b1e J: 12 of 12 stopped; a 2-wide doorway let them through). Only that pair is measured: a third animal, or a doorway
+   * that is not a gate, is not answered here (unverified), so it passes.
+   */
+  const jamsAtDoorway = (entity: Entity, from: Vec3, to: Vec3, held: string): boolean => {
+    const cell: Cell = [Math.floor(to.x), Math.floor(to.z)];
+    if (cell[0] === Math.floor(from.x) && cell[1] === Math.floor(from.z)) return false;
+    const axis = walker.gapAxis(cell, from.y);
+    if (axis === null) return false;
+    const centre = new Vec3(cell[0] + 0.5, from.y, cell[1] + 0.5);
+    const sideOf = (point: Vec3): number => Math.sign(axis === "z" ? point.z - centre.z : point.x - centre.x);
+    const entering = sideOf(from);
+    const partners = Object.values(bot.entities).filter((other) => {
+      if (other === entity || !isTempted(other, held)) return false;
+      const at = followerOf(other).server;
+      return sideOf(at) === entering && Math.hypot(at.x - centre.x, at.z - centre.z) <= PAIR_REACH;
+    });
+    return partners.length === 1;
+  };
+
   /** The animal's walk of one tick toward the bot. */
-  const walk = (entity: Entity): void => {
+  const walk = (entity: Entity, held: string): void => {
     const follower = followerOf(entity);
     const goal = walker.heading(follower.server, bot.entity.position, entity.width / 2);
     if (goal === null) return;
@@ -209,7 +250,9 @@ export function installTemptAnswers(parts: TemptParts, options: TemptOptions = {
     const direction = new Vec3((goal.x - follower.server.x) / length, 0, (goal.z - follower.server.z) / length);
     const step = Math.min(stepLength(follower.server, direction, bot.entity.position), length);
     if (step <= 0) return;
-    follower.server = follower.server.offset(direction.x * step, 0, direction.z * step);
+    const next = follower.server.offset(direction.x * step, 0, direction.z * step);
+    if (jamsAtDoorway(entity, follower.server, next, held)) return;
+    follower.server = next;
     tellMove(bot, entity, follower, direction);
   };
 
@@ -218,9 +261,9 @@ export function installTemptAnswers(parts: TemptParts, options: TemptOptions = {
     if (held === undefined) return;
     walker.newTick();
     for (const entity of Object.values(bot.entities)) {
-      if (entity === bot.entity || entity.isValid === false || bot.registry.entitiesByName[entity.name ?? ""]?.type !== "animal") continue;
+      if (!isTempted(entity, held)) continue;
       const gap = Math.hypot(entity.position.x - bot.entity.position.x, entity.position.z - bot.entity.position.z);
-      if (gap <= TEMPT_RANGE && gap > STAND_OFF && isFood(entity.name!, held)) walk(entity);
+      if (gap > STAND_OFF) walk(entity, held);
     }
   });
 }
