@@ -14,6 +14,8 @@ import { RESUME_RANGE } from "../skills/build-house.ts";
 import { isHomeHouse, ownHousesOf } from "../skills/set-home.ts";
 import { lastOfPlay, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
 import { StayWatch } from "./stay.ts";
+import { KNOWN_HERDS, restoreHerds } from "./herd-store.ts";
+import { minutesAgo } from "../minutes-ago.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
@@ -508,7 +510,7 @@ export class AgentMemory {
 
   /** What it knew before this brain started: the memories saved as notes in this world's bot data. */
   async recallMemory(): Promise<void> {
-    const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: KNOWN_FARMS, times: ACTIVITY_MEMORY, animalUses: KNOWN_ANIMAL_USES };
+    const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: KNOWN_FARMS, times: ACTIVITY_MEMORY, animalUses: KNOWN_ANIMAL_USES, herds: KNOWN_HERDS };
     try {
       const rows = await this.options.runtime.queryBotData(recallQuery(this.options.persona.username, limits));
       const recalled = recall(rows.map((row) => String(row[1] ?? "")), limits);
@@ -517,6 +519,7 @@ export class AgentMemory {
       this.lately.push(...recalled.lately);
       this.farms.push(...recalled.farms);
       for (const use of recalled.animalUses) this.keepAnimalUse(use);
+      restoreHerds(this, recalled.herds);
       for (const time of recalled.times) this.spent(time, false);
       this.building.unfinished = recalled.unfinished;
       this.savedUnfinished = JSON.stringify(recalled.unfinished);
@@ -589,11 +592,4 @@ export class AgentMemory {
     this.lately.push(line);
     if (this.lately.length > OWN_MEMORY) this.lately.splice(0, this.lately.length - OWN_MEMORY);
   }
-}
-
-/** `14 min ago` (or `just now`) from an ISO time, for the situation the models read. */
-function minutesAgo(iso: string): string {
-  const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
-  if (!Number.isFinite(minutes)) return "some time ago";
-  return minutes < 1 ? "just now" : minutes < 120 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
 }

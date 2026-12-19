@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ACTIVITIES } from "./activities.ts";
+import { sameDimension } from "./bot-data-sql.ts";
 import { BUILD_ROLES, SHAPES } from "./building/blueprint.ts";
 import { HOUSE_SIZES, type HouseSize } from "./building/house.ts";
 import { describeStage } from "./farming/growth.ts";
@@ -68,6 +69,29 @@ export interface AnimalUse {
 }
 
 /**
+ * Where the bot bred a kind of farm animal and how many stood near then (plan 2026-12-14-animal-breeding T11): a note per
+ * breed, one kept per spot ({@link sameHerdSpot}). `bredAt` is the wall-clock ISO time of the breed.
+ */
+export interface KnownHerd {
+  readonly animal: string;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly dimension: string;
+  readonly bredAt: string;
+  readonly adultsNear: number;
+  readonly youngNear: number;
+}
+
+/** Two breeds of one animal in one dimension within this many blocks are one spot (the value of `HERD_RADIUS` in `src/world/sighting-words.ts`). */
+const HERD_SPOT_BLOCKS = 16;
+
+/** Whether two herds are one spot: the same animal, the same dimension (`minecraft:overworld` = `overworld`), within {@link HERD_SPOT_BLOCKS}. */
+export function sameHerdSpot(a: KnownHerd, b: KnownHerd): boolean {
+  return a.animal === b.animal && sameDimension(a.dimension, b.dimension) && Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) <= HERD_SPOT_BLOCKS;
+}
+
+/**
  * What a whole read of the pen saw (plan 2026-12-14-animal-farm-herd e3): the animals inside it per kind (adults and
  * young; an unknown age counts in neither), the gate's `open` (null when one gate is unknown), the gate cells holding no
  * fence gate (`gateMissing`) and the ring cells holding no fence (`gone`). `seenAt` is the wall-clock time of the last
@@ -125,6 +149,8 @@ export type Memory =
   | { readonly kind: "pen"; readonly pen: KnownPen | null }
   /** What a `use_on` step gave, as observed: the newest note per (animal, item) is what the bot knows of that use. */
   | ({ readonly kind: "animal_use" } & AnimalUse)
+  /** Where it bred a kind: the newest note per spot is what the bot knows of that herd. */
+  | ({ readonly kind: "herd" } & KnownHerd)
   | { readonly kind: "own_objective"; readonly outcome: string }
   | { readonly kind: "unfinished_house"; readonly house: UnfinishedHouse | null }
   | { readonly kind: "farm"; readonly farm: KnownFarm }
@@ -153,6 +179,8 @@ export interface Recalled {
   readonly combatStance: string | null;
   /** Oldest first, one per (animal, item): the latest note wins. */
   readonly animalUses: readonly AnimalUse[];
+  /** Oldest first, one per spot ({@link sameHerdSpot}): the latest note of a spot wins. */
+  readonly herds: readonly KnownHerd[];
   /** The latest pen note's pen, or null when none was noted or the latest says it was released. */
   readonly pen: KnownPen | null;
 }
@@ -166,10 +194,12 @@ export interface RecallLimits {
   readonly times: number;
   /** Animal uses kept (each use is noted every time one gave something: read enough notes to find the newest of each); absent: none are read. */
   readonly animalUses?: number;
+  /** Herd spots kept (each breed is noted: read enough notes to find the newest of each spot); absent: none are read. */
+  readonly herds?: number;
 }
 
 const PREFIX = "brain memory";
-const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "combat_stance", "home", "animal_use", "pen"] as const; // not "shelter": the monitor reads those notes
+const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "combat_stance", "home", "animal_use", "pen", "herd"] as const; // not "shelter": the monitor reads those notes
 
 const position = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const facing = z.enum(["north", "south", "east", "west"]);
@@ -244,6 +274,17 @@ const memorySchema = z.discriminatedUnion("kind", [
     gained: z.array(z.object({ item: z.string().min(1), count: z.number().int().positive() })).min(1),
   }),
   z.object({
+    kind: z.literal("herd"),
+    animal: z.string().min(1),
+    x: z.number(),
+    y: z.number(),
+    z: z.number(),
+    dimension: z.string().min(1),
+    bredAt: z.string().refine((at) => Number.isFinite(Date.parse(at))),
+    adultsNear: z.number().int().min(0),
+    youngNear: z.number().int().min(0),
+  }),
+  z.object({
     kind: z.literal("home"),
     home: z.object({ name: z.string().min(1), door: position, facing, dimension: z.string().min(1), min: position, max: position, house: houseSchema }),
   }),
@@ -305,6 +346,7 @@ function describe(memory: Memory): string {
     case "activity_time": return `I spent ${memory.time.minutes.toFixed(1)} min ${memory.time.activity}${memory.time.purpose === undefined || memory.time.purpose === memory.time.activity ? "" : ` for ${memory.time.purpose}`} (until ${memory.time.ended}).`;
     case "combat_stance": return `I chose combat stance ${memory.name}.`;
     case "animal_use": return `I used ${memory.item} on ${memory.animal} and got ${memory.gained.map(({ count, item }) => `${count} ${item}`).join(", ")}.`;
+    case "herd": return `I bred ${memory.animal} at ${memory.x} ${memory.y} ${memory.z}, ${memory.dimension} (${memory.bredAt}).`;
     case "home": {
       const { home } = memory;
       return `My home is ${home.name}, door ${home.door.x} ${home.door.y} ${home.door.z} facing ${home.facing} in ${home.dimension}.`;
@@ -329,7 +371,7 @@ export function recallQuery(username: string, limits: RecallLimits): string {
       `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC LIMIT ${limit})`;
   };
   // A farm is noted at every tend: read enough notes to find the latest of each of the farms kept.
-  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("combat_stance", 1), latest("home", 1), latest("pen", 1), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)])].join(" UNION ALL ")} ORDER BY note_id DESC`;
+  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("combat_stance", 1), latest("home", 1), latest("pen", 1), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])].join(" UNION ALL ")} ORDER BY note_id DESC`;
 }
 
 /** Rebuilds the memory from note contexts, newest first; anything that does not parse is skipped. */
@@ -342,6 +384,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits): Recal
   let combatStance: string | undefined;
   let home: HomeRecord | undefined;
   const animalUses = new Map<string, AnimalUse>();
+  const herds: KnownHerd[] = [];
   let pen: KnownPen | null | undefined;
   for (const context of contexts) {
     const memory = parse(context);
@@ -357,12 +400,16 @@ export function recall(contexts: readonly string[], limits: RecallLimits): Recal
       if (!farms.has(key) && farms.size < limits.farms) farms.set(key, memory.farm);
     }
     if (memory.kind === "activity_time" && times.length < limits.times) times.push(memory.time);
+    if (memory.kind === "herd") {
+      const { kind: _kind, ...herd } = memory;
+      if (herds.length < (limits.herds ?? 0) && !herds.some((kept) => sameHerdSpot(kept, herd))) herds.push(herd);
+    }
     if (memory.kind === "animal_use") {
       const key = `${memory.animal} ${memory.item}`;
       if (!animalUses.has(key) && animalUses.size < (limits.animalUses ?? 0)) animalUses.set(key, { animal: memory.animal, item: memory.item, gained: memory.gained });
     }
   }
-  return { places: [...places.values()].reverse(), home: home ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, farms: [...farms.values()].reverse(), times: times.reverse(), combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), pen: pen ?? null };
+  return { places: [...places.values()].reverse(), home: home ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, farms: [...farms.values()].reverse(), times: times.reverse(), combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pen: pen ?? null };
 }
 
 function parse(context: string): Memory | null {

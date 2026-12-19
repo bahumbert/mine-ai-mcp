@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type KnownPen } from "./memory.ts";
+import { activityNotesQuery, memoryNote, recall, recallQuery, sameHerdSpot, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type KnownHerd, type KnownPen } from "./memory.ts";
 import type { HomeRecord } from "./mind.ts";
 import { temporaryBotData } from "../../src/test-support/bot-data.js";
 
@@ -89,6 +89,60 @@ test("only the latest note of each farm is kept, at most the limit, oldest first
 
 test("the recall query reads farm notes too", () => {
   assert.match(recallQuery("Ayla", LIMITS), /brain memory: farm /u);
+});
+
+const herd = (patch: Partial<KnownHerd> = {}): KnownHerd => ({ animal: "cow", x: 100, y: 64, z: 200, dimension: "overworld", bredAt: "2026-12-19T10:00:00.000Z", adultsNear: 2, youngNear: 1, ...patch });
+const HERD_LIMITS = { ...LIMITS, herds: 4 };
+
+test("a herd is remembered as a sentence for people and as data the brain reads back", () => {
+  const { note, context } = memoryNote({ kind: "herd", ...herd() });
+  assert.equal(note, "I bred cow at 100 64 200, overworld (2026-12-19T10:00:00.000Z).");
+  assert.deepEqual(recall([context], HERD_LIMITS).herds, [herd()]);
+});
+
+test("recallQuery reads herds * 8 rows, and no herd select without the limit", () => {
+  assert.match(recallQuery("Ayla", HERD_LIMITS), /brain memory: herd '[^]*LIMIT 32\)/u);
+  assert.doesNotMatch(recallQuery("Ayla", LIMITS), /brain memory: herd /u);
+  assert.deepEqual(recall([memoryNote({ kind: "herd", ...herd() }).context], LIMITS).herds, [], "no limit, no herd");
+});
+
+test("a herd note is read back when its fields are in bounds and is no note when one is not", () => {
+  const read = (patch: Partial<KnownHerd>) => recall([memoryNote({ kind: "herd", ...herd(patch) }).context], HERD_LIMITS).herds.length;
+  assert.equal(read({ youngNear: 0 }), 1, "no young seen is a herd (the usual case right after a breed)");
+  assert.equal(read({ adultsNear: 0 }), 1);
+  assert.equal(read({ youngNear: -1 }), 0);
+  assert.equal(read({ adultsNear: 1.5 }), 0);
+  assert.equal(read({ animal: "" }), 0);
+  assert.equal(read({ dimension: "" }), 0);
+  assert.equal(read({ bredAt: "last tuesday" }), 0, "a bredAt that is no date");
+  assert.deepEqual(recall([memoryNote({ kind: "combat_stance", name: "aggressive" }).context], HERD_LIMITS).herds, [], "an old database with no herd note");
+});
+
+test("recall resolves the latest note of each herd spot before the cap of four, and gives them oldest first", () => {
+  const note = (patch: Partial<KnownHerd>) => memoryNote({ kind: "herd", ...herd(patch) }).context;
+  const kept = (rows: readonly string[]) => recall(rows, HERD_LIMITS).herds.map((one) => [one.animal, one.x, one.adultsNear]);
+  // Newest first, as the query returns them. Five notes of one spot lead and a second spot has its only note after them:
+  // counting notes before spots would keep the cow only.
+  const crowded = [9, 8, 7, 6, 5].map((adultsNear) => note({ adultsNear, x: 100 + adultsNear })).concat(note({ animal: "sheep", x: 0 }));
+  assert.deepEqual(kept(crowded), [["sheep", 0, 2], ["cow", 109, 9]], "the newest note of each spot, the older spot first");
+  assert.deepEqual(kept([note({ x: 0, adultsNear: 9 }), note({ x: 0, adultsNear: 8 }), note({ x: 100 }), note({ x: 200 }), note({ x: 300 }), note({ x: 400 })]),
+    [["cow", 300, 2], ["cow", 200, 2], ["cow", 100, 2], ["cow", 0, 9]], "two notes of x 0 are one spot; the fifth spot is out");
+});
+
+test("sameHerdSpot: one animal, one dimension (minecraft: prefix aside), within 16 blocks on all three axes", () => {
+  const near = (patch: Partial<KnownHerd>) => sameHerdSpot(herd(), herd(patch));
+  assert.equal(near({ x: 116 }), true, "16 blocks");
+  assert.equal(near({ x: 117 }), false, "17 blocks");
+  assert.equal(near({ x: 84 }), true, "16 blocks the other way");
+  assert.equal(near({ y: 80 }), true, "16 up");
+  assert.equal(near({ y: 81 }), false, "17 up");
+  assert.equal(near({ z: 216 }), true);
+  assert.equal(near({ z: 217 }), false);
+  assert.equal(near({ x: 111, z: 211 }), true, "15.6 on the diagonal");
+  assert.equal(near({ x: 112, z: 212 }), false, "16.97 on the diagonal: the distance is Euclidean, not per axis");
+  assert.equal(near({ animal: "pig" }), false);
+  assert.equal(near({ dimension: "the_nether" }), false);
+  assert.equal(sameHerdSpot(herd({ dimension: "minecraft:overworld" }), herd()), true);
 });
 
 test("each step's activity time is remembered and read back oldest first, at most the limit", () => {

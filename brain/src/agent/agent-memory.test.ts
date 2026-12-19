@@ -4,13 +4,14 @@ import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
-import { memoryNote, recall, type KnownFarm, type KnownPen } from "../memory.ts";
+import { memoryNote, recall, type KnownFarm, type KnownHerd, type KnownPen } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities } from "../opportunities.ts";
 import type { KnownContainer, Position } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
+import { herdsOf, learnHerd } from "./herd-store.ts";
 import { FENCED } from "./pen-census-fixtures.ts";
 import { say, agentFor, journaledAgent, clockedAgentFor, clockedJournaledAgent, clockUntil } from "./agent-fixtures.test.ts";
 
@@ -778,6 +779,33 @@ test("the agent keeps the pen once its note is saved, keeps the older one when t
   runtime.notes = [memoryNote({ kind: "pen", pen: ready })];
   await restarted.recallMemory();
   assert.deepEqual(restarted.pen, ready);
+});
+
+const COW_HERD: KnownHerd = { animal: "cow", x: 100, y: 64, z: 200, dimension: "overworld", bredAt: "2026-12-19T10:00:00.000Z", adultsNear: 2, youngNear: 1 };
+
+test("a failed note save keeps the herd and logs (plan 2026-12-14-animal-breeding T11)", async () => {
+  const runtime = new FakeRuntime();
+  const lines: string[] = [];
+  const log = (line: string) => void lines.push(line);
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  runtime.failures.note_save = "[NOTE_FAILED] disk full";
+  learnHerd(memory, COW_HERD, log);
+  await until(() => lines.some((line) => line.startsWith("could not save a memory (")));
+  assert.deepEqual(herdsOf(memory), [COW_HERD], "the herd is kept though its note was not saved");
+  assert.ok(lines.some((line) => /could not save a memory \(.*disk full/u.test(line)), lines.join("\n"));
+});
+
+test("a restart restores the herds, oldest first, and saves nothing (plan 2026-12-14-animal-breeding T11)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.notes = [0, 100, 200].map((x) => memoryNote({ kind: "herd", ...COW_HERD, x }));
+  const restarted = memoryWith(runtime);
+  await restarted.recallMemory();
+  assert.deepEqual(herdsOf(restarted).map((herd) => herd.x), [0, 100, 200], "oldest first, as the notes were saved");
+  assert.equal(runtime.submitted.filter((call) => call.tool === "note_save").length, 0, "restoring saves no note");
+  learnHerd(restarted, { ...COW_HERD, x: 105, adultsNear: 7 }, () => undefined);
+  learnHerd(restarted, { ...COW_HERD, x: 900 }, () => undefined);
+  learnHerd(restarted, { ...COW_HERD, x: 1900 }, () => undefined);
+  assert.deepEqual(herdsOf(restarted).map((herd) => herd.x), [200, 105, 900, 1900], "after the restart a breed in a known spot replaces it and a new one pushes the oldest out");
 });
 
 test("a two-gate pen is saved and read back with gates 2, and an old one-gate note reads back with gates absent (plan 2026-12-19 animal-farm-capture-a2 b0)", async () => {
