@@ -67,6 +67,18 @@ test("a stop while the runtime feeds is a stopped step with no receipt", async (
   assert.deepEqual(await running, { status: "stopped" });
 });
 
+test("a done breed with the food still held says so", async () => {
+  const runtime = runtimeAnswering({ ...twoCowsBred, foodHeld: true });
+  const result = await runStep(breedCows, contextFor(runtime));
+  assert.ok(result.status === "done" && result.detail === "fed 2 cow wheat: a young cow at 4 64 -3; food still held", JSON.stringify(result));
+});
+
+test("a done breed with the food put away has no such clause", async () => {
+  const runtime = runtimeAnswering({ ...twoCowsBred, foodHeld: false });
+  const result = await runStep(breedCows, contextFor(runtime));
+  assert.ok(result.status === "done" && result.detail === "fed 2 cow wheat: a young cow at 4 64 -3", JSON.stringify(result));
+});
+
 // A pen of 5 by 5 whose gate is at 0 64 10, entered from the south (facing north): its inside is x -2..2, z 5..9 (`planPen`).
 const PEN_GATE = { x: 0, y: 64, z: 10 };
 const PEN_INSIDE = { min: { x: -2, y: 64, z: 5 }, max: { x: 2, y: 64, z: 9 } };

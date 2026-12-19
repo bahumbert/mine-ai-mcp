@@ -54,7 +54,7 @@ export async function breed(context: SkillContext, step: Extract<Step, { skill: 
   if (context.signal.aborted) return { status: "stopped" };
   const receipt = outcome.status === "succeeded" ? receiptOf(breedAnimalsResultSchema, outcome.result) : null;
   const doneLine = receipt !== null && receipt.young !== null && receipt.food !== null
-    ? breedAnimalsOutcomes.done(receipt.animal, receipt.food, receipt.young.position, receipt.foodUnconfirmed)
+    ? breedAnimalsOutcomes.done(receipt.animal, receipt.food, receipt.young.position, receipt.foodUnconfirmed, receipt.foodHeld === true)
     : `fed ${step.animal}`;
   const result = resultOf("breed_animals", outcome, doneLine);
   if (result.status === "stopped") return result;
