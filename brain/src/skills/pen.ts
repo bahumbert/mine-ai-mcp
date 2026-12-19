@@ -15,6 +15,7 @@ import { HOME_LIGHT_RANGE } from "./light-plan.ts";
 import { homeOutOfReach } from "./light-zone.ts";
 import { cellText, fail, planOf, sameCell, type PenStep } from "./pen-note.ts";
 import { shutGates, type ShutResult } from "./pen-gates.ts";
+import { fewerClause, gatesAfterVisit } from "./pen-visit.ts";
 import { releaseArea } from "./protect-area.ts";
 import { noteArea } from "./protected-areas.ts";
 import { receiptOf, resultOf } from "./single-action.ts";
@@ -315,6 +316,7 @@ async function penInReach(context: SkillContext): Promise<KnownPen | SkillResult
 interface Cull {
   readonly animal: string;
   readonly keep: number;
+  readonly pen: KnownPen;
   readonly regionId: number;
   readonly census: PenCensus;
   readonly read: () => Promise<CensusAnswer>;
@@ -332,7 +334,7 @@ async function cullPlace(context: SkillContext, step: PenStep): Promise<Cull | S
   if (read === undefined) return fail("your pen cannot be read here");
   const answer = await read();
   if (answer.kind !== "census") return fail(unreadText(answer));
-  return { animal: step.animal, keep: step.keep, regionId: region.regionId, census: answer.census, read };
+  return { animal: step.animal, keep: step.keep, pen: kept, regionId: region.regionId, census: answer.census, read };
 }
 
 /** What stands in the pen after a hunt, in words: the grown and young of the kind, or that they could not be counted (never a count the read did not give). */
@@ -342,22 +344,28 @@ function leftText(after: CensusAnswer, animal: string): string {
   return `${adults} grown and ${young} young left`;
 }
 
-/** The answer of a cull's hunt: its kills (its own count, else the grown ones the census lost), its loose drops, and what is left; the hunt's error leads a failed one. */
-function cullAnswer(cull: Cull, hunt: ActOutcome, after: CensusAnswer): SkillResult {
+/**
+ * The answer of a cull's hunt: its kills (its own count, else the grown ones the census lost), its loose drops, and what is left; the hunt's error leads a failed one.
+ * `gates` is the clause of the visit's gates (`gatesAfterVisit`); the animals gone past the kills are named after it (`fewerClause`).
+ */
+function cullAnswer(cull: Cull, hunt: ActOutcome, after: CensusAnswer, gates: string): SkillResult {
   const answered = huntAnswerSchema.safeParse(hunt.result ?? {});
   const kills = answered.data?.hunt?.kills ?? (after.kind === "census" ? Math.max(0, herdOf(cull.census, cull.animal).adults - herdOf(after.census, cull.animal).adults) : null);
+  const visit = `; ${gates}${fewerClause(cull.census, after, kills === null ? null : { animal: cull.animal, count: kills })}`;
   const left = leftText(after, cull.animal);
-  if (hunt.status !== "succeeded") return fail(`${hunt.error ?? `collect_mob_drop ${hunt.status}`}; ${kills === null ? "" : `${kills} killed; `}${left}`);
+  if (hunt.status !== "succeeded") return fail(`${hunt.error ?? `collect_mob_drop ${hunt.status}`}; ${kills === null ? "" : `${kills} killed; `}${left}${visit}`);
   const gains = answered.data?.hunt?.cull?.gains ?? [];
   // The hunt ends done with its kills when the inventory fills (`cull.end` `inventory_full`): the grown ones above the keep are still there, and why.
   const full = answered.data?.hunt?.cull?.end === "inventory_full" ? "; your inventory is full, which ended the hunt: make room, then cull again" : "";
-  return { status: "done", detail: `culled ${kills === null ? "" : `${kills} `}${cull.animal}, got ${gains.length === 0 ? "nothing" : gains.map((gain) => `${gain.count} ${gain.item}`).join(", ")}${full}; ${left}` };
+  return { status: "done", detail: `culled ${kills === null ? "" : `${kills} `}${cull.animal}, got ${gains.length === 0 ? "nothing" : gains.map((gain) => `${gain.count} ${gain.item}`).join(", ")}${full}; ${left}${visit}` };
 }
 
 /**
  * Kills the grown animals of one kind in the pen beyond `keep`, the model's number: a census read at once says how many
  * stand grown, then one hunt of that kind in the pen's own region (`max_kills` the surplus, at most 64, `keep_adults` the
- * floor the runtime counts again before each attack; young are never quarry). It answers from a census read after the hunt.
+ * floor the runtime counts again before each attack; young are never quarry). The hunt walks into the pen, so the step ends as a
+ * visit does (plan 2026-12-19 l6-review-b-fixes Task 2, review s2 B1): the gates are read and shut from outside, then the pen is
+ * counted again, and the answer says the gates and the animals gone past the kills.
  */
 async function cullPen(context: SkillContext, step: PenStep): Promise<SkillResult> {
   const cull = await cullPlace(context, step);
@@ -369,7 +377,9 @@ async function cullPen(context: SkillContext, step: PenStep): Promise<SkillResul
   const input = { mob_name: cull.animal, region_id: cull.regionId, max_kills: Math.min(grown - cull.keep, CULL_MAX_KILLS), keep_adults: cull.keep };
   const hunt = await context.body.act("collect_mob_drop", input, `Cull my grown ${cull.animal} in my pen down to ${cull.keep}.`, { signal: context.signal });
   if (context.signal.aborted) return { status: "stopped" };
-  return cullAnswer(cull, hunt, await cull.read());
+  const gates = await gatesAfterVisit(context, cull.pen);
+  if ("stopped" in gates) return { status: "stopped" };
+  return cullAnswer(cull, hunt, await cull.read(), gates.clause);
 }
 
 /** The cell in the middle of the pen's inside, at its floor (an even side takes the lower of its two middle cells): where `lead_animals` leads the followers to. */
