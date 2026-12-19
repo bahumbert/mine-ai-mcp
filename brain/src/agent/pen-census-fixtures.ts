@@ -1,0 +1,74 @@
+// The pen read's fake runtime and fixtures, shared by the census tests and the caring call-site tests (plan 2026-12-14-animal-farm-herd e3).
+import { planPen } from "../building/pen.ts";
+import { Body, INSTANT_TYPING } from "../body.ts";
+import type { KnownPen, PenCensus } from "../memory.ts";
+import { areaKey, type AnimalsRead, type Position } from "../runtime-client.ts";
+import { FakeRuntime, testPersona } from "../testing.ts";
+import { AgentMemory } from "./agent-memory.ts";
+
+/** The tool's reach: the farthest corner of the box and its margin must lie within it of the bot's feet (`VIEW_ANIMALS_REACH`, `src/actions/view-animals/contract.ts:12`). */
+const VIEW_ANIMALS_REACH = 32;
+
+/**
+ * A fake runtime whose animals are the test's (`animalsRead.groups`), every call counted; `failAnimals` makes the read fail.
+ * `loaded` follows the tool's own rule (`boxIsLoaded`, `src/actions/view-animals/view-animals.ts:46-52`): false when the
+ * farthest corner of the box plus margin lies over 32 from the snapshot's position, in 3D (chunks are always loaded here).
+ * STOPGAP: `view_animals` has no contract check yet (`tests/minecraft/contract/` has none), so its answer is built here from
+ * the tool's source until one measures it on the real server (`code-changes.md`; plan 2026-12-14-animal-farm-herd e3 review F3).
+ */
+export class PenReadRuntime extends FakeRuntime {
+  animalsRead: AnimalsRead = { loaded: true, groups: [] };
+  animalCalls: { readonly min: Position; readonly max: Position; readonly margin: number }[] = [];
+  failAnimals: string | null = null;
+
+  async viewAnimals(min: Position, max: Position, margin: number): Promise<AnimalsRead> {
+    this.animalCalls.push({ min, max, margin });
+    if (this.failAnimals !== null) throw new Error(this.failAnimals);
+    const feet = this.snapshot.position;
+    const farthest = (axis: "x" | "y" | "z") => Math.max(Math.abs(min[axis] - margin - feet[axis]), Math.abs(max[axis] + margin + 1 - feet[axis]));
+    const reach = farthest("x") ** 2 + farthest("y") ** 2 + farthest("z") ** 2;
+    return { ...this.animalsRead, loaded: this.animalsRead.loaded && reach <= VIEW_ANIMALS_REACH ** 2 };
+  }
+}
+
+export const PEN_GATE: Position = { x: 0, y: 64, z: -1 };
+export const PEN_PLAN = planPen(PEN_GATE, "north", 3, 1);
+export const FENCED: KnownPen = { state: "ready", box: PEN_PLAN.box, gate: PEN_GATE, facing: "north", size: 3, dimension: "minecraft:overworld", madeAt: "t0", homeDoor: { x: 0, y: 64, z: 0 }, regionId: 7 };
+
+/** A runtime whose pen ring is fences, the gate shut (open with `open`): the fake's blocks and open states, as `blocksIn` and `cellsAt` read them. */
+export function fencedRuntime(open = false): PenReadRuntime {
+  const runtime = new PenReadRuntime();
+  runtime.blockTags = { ...runtime.blockTags, oak_fence: ["fences"], oak_fence_gate: ["fence_gates"] };
+  for (const cell of PEN_PLAN.ring) runtime.world.set(areaKey(cell.x, cell.y, cell.z), "oak_fence");
+  for (const gate of PEN_PLAN.gates) {
+    runtime.world.set(areaKey(gate.x, gate.y, gate.z), "oak_fence_gate");
+    runtime.openCells.set(areaKey(gate.x, gate.y, gate.z), open);
+  }
+  return runtime;
+}
+
+/** Adult cows and young ones inside the pen, as `view_animals` reports them. */
+export function cowsRead(adults: number, young = 0): AnimalsRead {
+  const groups: AnimalsRead["groups"][number][] = [];
+  if (adults > 0) groups.push({ name: "cow", age: "adult", inside: adults, near: 0 });
+  if (young > 0) groups.push({ name: "cow", age: "young", inside: young, near: 0 });
+  return { loaded: true, groups };
+}
+
+/** The census without its wall-clock stamps, which differ between two reads of the same state. */
+export function shape(census: PenCensus | undefined): Omit<PenCensus, "seenAt" | "changedAt"> | undefined {
+  if (census === undefined) return undefined;
+  return { animals: census.animals, gateOpen: census.gateOpen, gateMissing: census.gateMissing, gone: census.gone };
+}
+
+export function penMemory(runtime: PenReadRuntime): { memory: AgentMemory; logs: string[] } {
+  const logs: string[] = [];
+  const log = (line: string): void => { logs.push(line); };
+  return { memory: new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING)), logs };
+}
+
+/** The runtime's snapshot with the bot standing at (x, z) on the pen's level; the fake's `view_animals` reach reads it. */
+export function standAt(runtime: PenReadRuntime, x: number, z: number, dimension = "minecraft:overworld") {
+  runtime.snapshot = { ...runtime.snapshot, dimension, position: { x, y: 64, z } };
+  return runtime.snapshot;
+}

@@ -68,10 +68,26 @@ export interface AnimalUse {
 }
 
 /**
+ * What a whole read of the pen saw (plan 2026-12-14-animal-farm-herd e3): the animals inside it per kind (adults and
+ * young; an unknown age counts in neither), the gate's `open` (null when one gate is unknown), the gate cells holding no
+ * fence gate (`gateMissing`) and the ring cells holding no fence (`gone`). `seenAt` is the wall-clock time of the last
+ * whole read; `changedAt` the time a count last changed (the note is saved then).
+ */
+export interface PenCensus {
+  readonly seenAt: string;
+  readonly changedAt: string;
+  readonly animals: readonly { readonly name: string; readonly adults: number; readonly young: number }[];
+  readonly gateOpen: boolean | null;
+  readonly gateMissing: number;
+  readonly gone: number;
+}
+
+/**
  * The fenced pen the character builds by its home (plan 2026-12-14-animal-farm-pen a6). The note is written `building`
  * before anything is protected or placed and `ready` once a re-read shows the whole ring with its gate, so a crash or a
  * cancel in between leaves a note the next `pen` step resumes. `regionId` is the pen's protected region (absent until
- * known); `homeDoor` the door of the home it was built for.
+ * known); `homeDoor` the door of the home it was built for. `census` is the last census (absent until one is read);
+ * `previous` the census before the last change, what {@link fewerSince} compares with.
  */
 export interface KnownPen {
   readonly state: "building" | "ready";
@@ -85,6 +101,22 @@ export interface KnownPen {
   readonly regionId?: number;
   /** The gates of the pen: 2 for a pen built since the two-gate change, absent for an older note (one gate). */
   readonly gates?: 1 | 2;
+  readonly census?: PenCensus;
+  readonly previous?: PenCensus;
+}
+
+/**
+ * Per kind, how many fewer animals the pen's census holds than the one before it (adults and young together; positive
+ * only, a kind that grew is not listed). Empty with no previous census: nothing is known to be lost.
+ */
+export function fewerSince(pen: KnownPen): { readonly name: string; readonly fewer: number }[] {
+  const previous = pen.previous;
+  if (previous === undefined) return [];
+  const now = pen.census?.animals ?? [];
+  const total = (kind: { readonly adults: number; readonly young: number }) => kind.adults + kind.young;
+  return previous.animals
+    .map((kind) => ({ name: kind.name, fewer: total(kind) - total(now.find((seen) => seen.name === kind.name) ?? { adults: 0, young: 0 }) }))
+    .filter((kind) => kind.fewer > 0);
 }
 
 export type Memory =
@@ -141,6 +173,14 @@ const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_t
 
 const position = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const facing = z.enum(["north", "south", "east", "west"]);
+const penCensus = z.object({
+  seenAt: z.string(),
+  changedAt: z.string(),
+  animals: z.array(z.object({ name: z.string().min(1), adults: z.number().int().min(0), young: z.number().int().min(0) })),
+  gateOpen: z.boolean().nullable(),
+  gateMissing: z.number().int().min(0),
+  gone: z.number().int().min(0),
+});
 const materials = z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1));
 const shapes = z.partialRecord(z.enum(BUILD_ROLES), z.partialRecord(z.enum(SHAPES), z.string().min(1)));
 const claimFields = {
@@ -220,6 +260,8 @@ const memorySchema = z.discriminatedUnion("kind", [
       homeDoor: position,
       regionId: z.number().int().optional(),
       gates: z.union([z.literal(1), z.literal(2)]).optional(),
+      census: penCensus.optional(),
+      previous: penCensus.optional(),
     }).nullable(),
   }),
 ]);

@@ -14,6 +14,7 @@ import { findOpportunities, type Opportunity, type OpportunityFacts, type Shortf
 import type { BotRuntime, BotSnapshot } from "../runtime-client.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { GameFacts } from "./game-facts.ts";
+import { refreshPen } from "./pen-census.ts";
 
 /** Carried full blocks named to the goal tier as materials a house could use. */
 const MAX_CARRIED_BLOCKS = 5;
@@ -42,6 +43,7 @@ function surveyFor(source: OpportunitySource): HomeSurvey {
 export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, foodReserve?: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
   const { memory } = source;
   await memory.refreshHome(source.runtime, snapshot, monotonicNow());
+  await refreshPen(memory, source.runtime, snapshot, monotonicNow(), source.log);
   const ownHome = memory.hasOwnHome();
   const unfinished = memory.building.unfinished;
   let houseShortfallFacts: Shortfall[] = [];

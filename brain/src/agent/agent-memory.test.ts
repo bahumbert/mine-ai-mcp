@@ -11,6 +11,7 @@ import type { KnownContainer, Position } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
+import { FENCED } from "./pen-census-fixtures.ts";
 import { say, agentFor, journaledAgent, clockedAgentFor, clockedJournaledAgent, clockUntil } from "./agent-fixtures.test.ts";
 
 /** Moves the installed clock on to `ms` of monotonic time (the clock only goes forward: a case that starts again makes its own clock). */
@@ -797,4 +798,15 @@ test("a two-gate pen is saved and read back with gates 2, and an old one-gate no
   await oldAgent.recallMemory();
   assert.deepEqual(oldAgent.pen, old);
   assert.equal(oldAgent.pen && "gates" in oldAgent.pen, false, "an old note has no gates key");
+});
+
+test("the census and the one before it read back after a restart (plan 2026-12-14-animal-farm-herd e3)", async () => {
+  const census = { seenAt: "2026-12-19T10:00:00.000Z", changedAt: "2026-12-19T09:00:00.000Z", animals: [{ name: "cow", adults: 1, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 };
+  const withCensus: KnownPen = { ...FENCED, census, previous: { ...census, animals: [{ name: "cow", adults: 3, young: 0 }] } };
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  runtime.notes = [memoryNote({ kind: "pen", pen: withCensus })];
+  const restarted = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.pen, withCensus);
 });
