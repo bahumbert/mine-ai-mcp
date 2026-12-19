@@ -2,7 +2,10 @@
 // and tells the agent what a done use gave (plan 2026-12-14-animal-farm-shearing f4).
 import assert from "node:assert/strict";
 import test from "node:test";
+import { useGateOutcomes } from "#src/actions/use-gate/contract.ts";
+import { useOnAnimalsOutcomes } from "#src/actions/use-on-animals/contract.ts";
 import { stepSchema } from "../actions.ts";
+import type { CensusAnswer } from "../agent/pen-census.ts";
 import { planPen } from "../building/pen.ts";
 import type { KnownPen } from "../memory.ts";
 import type { Position } from "../runtime-client.ts";
@@ -105,9 +108,130 @@ test("within the pen only when the bot is within 16 blocks of its gate and the l
   for (const [name, pen, position, inside] of cases) {
     const runtime = runtimeAnswering(twoSheared);
     runtime.snapshot = { ...runtime.snapshot, position };
-    await runStep(shearSheep, contextFor(runtime, { pen: () => pen }));
+    let censusReads = 0;
+    const result = await runStep(shearSheep, contextFor(runtime, { pen: () => pen, penCensus: async () => { censusReads += 1; return { kind: "not_loaded" }; } }));
     assert.deepEqual(runtime.submitted[0]?.input, inside ? { animal: "sheep", item: "shears", within: INSIDE } : { animal: "sheep", item: "shears" }, name);
+    if (inside) continue;
+    // Outside the pen's rule: no census and no gate read, no walk, and the text is the use's own.
+    assert.equal(censusReads, 0, `${name}: no census read`);
+    assert.deepEqual(runtime.cellsRead, [], `${name}: no gate read`);
+    assert.deepEqual(submittedTools(runtime), ["use_on_animals"], name);
+    assert.deepEqual(result, { status: "done", detail: SHEARED }, name);
   }
+});
+
+const PEN_GATES = planPen(PEN_GATE, "north", 5, 2).gates;
+const keyOf = ({ x, y, z }: Position): string => `${x},${y},${z}`;
+const gateInputs = (gates: readonly Position[]) => gates.map((gate) => ({ x: gate.x, y: gate.y, z: gate.z, open: false }));
+const submittedTools = (runtime: FakeRuntime) => runtime.submitted.map((call) => call.tool);
+const GATES_SHUT = "the gates of your pen read shut";
+const SHEARED = "used shears on 2 sheep: got 3 white_wool";
+/** The census the context's reader answers with: `adults` sheep inside. */
+const sheepRead = (adults: number): CensusAnswer => ({ kind: "census", census: census([{ name: "sheep", adults, young: 0 }])! });
+
+/**
+ * A `use_on` of the bot at its pen (the bot at the origin, 10 blocks from the gate, the kind counted inside) whose use leaves `open` of the pen's two gates open
+ * (a route opens a gate it passes and does not walk back to close it: facts `animal-pen-and-gate.md` "Walking in is the weak moment"). A `use_gate` that
+ * succeeds leaves the gate in the asked state. `reads` are the answers of the pen's census reader, in order: the one before the visit, then the one after.
+ */
+function usingInPen(open: readonly Position[], reads: readonly CensusAnswer[] = [sheepRead(2), sheepRead(2)], onRead: (readNumber: number) => void = () => undefined) {
+  const runtime = runtimeAnswering(twoSheared);
+  for (const gate of PEN_GATES) runtime.openCells.set(keyOf(gate), false);
+  runtime.succeedEffects.use_gate = (input) => runtime.openCells.set(keyOf(input as unknown as Position), input.open === true);
+  const armed = runtime.succeedNext.use_on_animals!;
+  runtime.succeedNext.use_on_animals = { ...armed, effect: () => { for (const gate of open) runtime.openCells.set(keyOf(gate), true); } };
+  const controller = new AbortController();
+  const told: unknown[] = [];
+  const answers = [...reads];
+  let censusReads = 0;
+  const penCensus = async (): Promise<CensusAnswer> => { censusReads += 1; onRead(censusReads); return answers.shift() ?? { kind: "not_loaded" }; };
+  return {
+    runtime, controller, told,
+    censusReads: () => censusReads,
+    openNow: () => PEN_GATES.map((gate) => runtime.openCells.get(keyOf(gate))),
+    run: () => runStep(shearSheep, contextFor(runtime, { signal: controller.signal, pen: () => penOf(TWO_SHEEP), penCensus, rememberAnimalUse: (use) => told.push(use) })),
+  };
+}
+
+test("use_on in the pen: a gate that reads open afterwards is shut", async () => {
+  const both = usingInPen(PEN_GATES);
+  assert.deepEqual(await both.run(), { status: "done", detail: `${SHEARED}; ${GATES_SHUT}` });
+  assert.deepEqual(submittedTools(both.runtime), ["use_on_animals", "navigate", "use_gate", "use_gate"]);
+  assert.deepEqual(both.runtime.submitted.filter((call) => call.tool === "navigate").map((call) => call.input), [{ x: PEN_GATES[0]!.x, y: PEN_GATES[0]!.y, z: PEN_GATES[0]!.z + 1, range: 0 }], "one walk, to the cell behind the first gate");
+  assert.deepEqual(both.runtime.submitted.filter((call) => call.tool === "use_gate").map((call) => call.input), gateInputs(PEN_GATES), "one use_gate per open gate");
+  assert.deepEqual(both.openNow(), [false, false]);
+  // Only the second gate left open: the first gate is left alone.
+  const second = usingInPen([PEN_GATES[1]!]);
+  assert.deepEqual(await second.run(), { status: "done", detail: `${SHEARED}; ${GATES_SHUT}` });
+  assert.deepEqual(second.runtime.submitted.filter((call) => call.tool === "use_gate").map((call) => call.input), gateInputs([PEN_GATES[1]!]));
+});
+
+test("use_on in the pen: every gate reads shut: no walk, no use_gate", async () => {
+  const shut = usingInPen([]);
+  assert.deepEqual(await shut.run(), { status: "done", detail: `${SHEARED}; ${GATES_SHUT}` });
+  assert.deepEqual(submittedTools(shut.runtime), ["use_on_animals"]);
+});
+
+test("use_on in the pen: a refused use_gate is named, the gains kept", async () => {
+  const rigged = usingInPen(PEN_GATES);
+  const refusal = useGateOutcomes.outOfReach(PEN_GATES[0]!, 7);
+  rigged.runtime.failNext.use_gate = { error: refusal };
+  assert.deepEqual(await rigged.run(), { status: "done", detail: `${SHEARED}; the gates of your pen could not be shut: ${refusal}` });
+  assert.deepEqual(rigged.told, [{ animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 3 }] }], "the gains are told as before");
+  assert.equal(submittedTools(rigged.runtime).filter((tool) => tool === "use_gate").length, 1, "no retry");
+  assert.deepEqual(rigged.openNow(), [true, true], "the refused gate stays open");
+});
+
+test("use_on in the pen: a failed use is still failed and the gates are shut", async () => {
+  const rigged = usingInPen(PEN_GATES);
+  const gone = useOnAnimalsOutcomes.itemGone("shears", 2, [{ item: "white_wool", count: 3 }]);
+  rigged.runtime.failNext.use_on_animals = { error: gone, result: twoSheared, effect: () => { for (const gate of PEN_GATES) rigged.runtime.openCells.set(keyOf(gate), true); } };
+  assert.deepEqual(await rigged.run(), { status: "failed", detail: `${gone}; ${GATES_SHUT}` });
+  assert.deepEqual(rigged.openNow(), [false, false]);
+});
+
+test("use_on in the pen: a stop during the count after the gates is stopped with the gates shut", async () => {
+  const rigged = usingInPen(PEN_GATES, [sheepRead(2), sheepRead(2)], (readNumber) => { if (readNumber === 2) rigged.controller.abort(); });
+  assert.deepEqual(await rigged.run(), { status: "stopped" });
+  assert.deepEqual(rigged.openNow(), [false, false], "the gates were shut before the stop landed");
+});
+
+test("use_on in the pen: a stop during the use is stopped and reads no gate", async () => {
+  const rigged = usingInPen(PEN_GATES);
+  const armed = rigged.runtime.succeedNext.use_on_animals!;
+  rigged.runtime.succeedNext.use_on_animals = { ...armed, effect: () => { armed.effect?.(); rigged.controller.abort(); } };
+  assert.deepEqual(await rigged.run(), { status: "stopped" });
+  assert.deepEqual(submittedTools(rigged.runtime), ["use_on_animals"], "no walk and no use_gate after a stop");
+  assert.deepEqual(rigged.runtime.cellsRead, [], "the gates are not read after a stop");
+  assert.equal(rigged.censusReads(), 1, "only the census before the visit");
+  assert.deepEqual(rigged.openNow(), [true, true], "the gates stay as the use left them");
+});
+
+/** A use whose second `use_gate` never comes: the first gate is shut and the signal aborts (the cancel lands between the two). */
+async function useStoppedBetweenGates() {
+  const rigged = usingInPen(PEN_GATES);
+  const shutsGate = rigged.runtime.succeedEffects.use_gate!;
+  rigged.runtime.succeedEffects.use_gate = (input) => { shutsGate(input); rigged.controller.abort(); };
+  assert.deepEqual(await rigged.run(), { status: "stopped" });
+  rigged.runtime.succeedEffects.use_gate = shutsGate;
+  return rigged;
+}
+
+test("use_on in the pen: a stop between the two use_gate calls is stopped with one gate open", async () => {
+  const rigged = await useStoppedBetweenGates();
+  assert.deepEqual(rigged.runtime.submitted.filter((call) => call.tool === "use_gate").map((call) => call.input), gateInputs([PEN_GATES[0]!]), "the second gate was not asked");
+  assert.deepEqual(rigged.openNow(), [false, true]);
+  assert.equal(rigged.censusReads(), 1, "no census after a stop: only the one before the visit");
+});
+
+test("use_on in the pen: animals gone from the pen are named, a count that could not be read is said", async () => {
+  const rows: [string, readonly CensusAnswer[], string][] = [
+    ["2 sheep before, none after", [sheepRead(2), sheepRead(0)], "; 2 sheep left your pen"],
+    ["a herd that did not fall says nothing", [sheepRead(2), sheepRead(3)], ""],
+    ["the count after was not loaded", [sheepRead(2), { kind: "not_loaded" }], "; your pen could not be counted after the visit"],
+    ["the count before failed", [{ kind: "failed", error: "view_animals failed" }, sheepRead(1)], "; your pen could not be counted before the visit"],
+  ];
+  for (const [name, reads, clause] of rows) assert.deepEqual(await usingInPen([], reads).run(), { status: "done", detail: `${SHEARED}; ${GATES_SHUT}${clause}` }, name);
 });
 
 test("another step runs to its end after a use (new end state: holding the item used)", async () => {
