@@ -9,7 +9,8 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import { DEFAULT_MINECRAFT_VERSION } from "../../server/config.js";
 import { type AnimalUses, type FakeAnimalUse, installAnimalUseAnswers } from "./fake-bot-animal-use.js";
-import { type AnimalAnswerOptions, installAnimalAnswers, withAnimalDrops } from "./fake-bot-animals.js";
+import { type AnimalAnswerOptions, type AnimalAnswers, installAnimalAnswers, withAnimalDrops } from "./fake-bot-animals.js";
+import { type EntityCommands, installEntityCommands } from "./fake-bot-entity-commands.js";
 import { type TemptOptions, installTemptAnswers } from "./fake-bot-tempt.js";
 import { type FakeBreath, attachFakeBreath } from "./fake-bot-breath.js";
 import { type FakeChatOptions, attachFakeChat } from "./fake-bot-chat.js";
@@ -104,6 +105,8 @@ export interface FakeBotOptions {
   readonly signs?: FakeSignsOptions;
   /** The server never answers a use on a fence gate (`fake-bot-gates.ts`); only a test of the missing answer sets it, the fake answers by default. */
   readonly suppressGateAnswer?: boolean;
+  /** The server never answers the entity commands (`fake-bot-entity-commands.ts`: `/summon`, `/kill`, `/tag`, NoAI); only a test of the missing answer sets it, the fake answers by default. */
+  readonly suppressEntityCommands?: boolean;
   /** Move the body by Mineflayer's own physics engine each tick (gravity, water, jumping); off by default. */
   readonly simulatePhysics?: boolean;
   /** Test data: what an item does to an animal of a kind, instead of the measured shears on a sheep and bucket on a cow (`fake-bot-animal-use.ts`). */
@@ -133,6 +136,10 @@ export interface FakeHarness {
   readonly combat: FakeCombat;
   /** An item used on an animal (shears, a bucket): the server's answer, and the wool a test lets grow back. */
   readonly animalUse: FakeAnimalUse;
+  /** The server's answers to the entity commands (`/summon`, `/kill`, `/tag`, `/data merge`): what a test reads back. */
+  readonly commands: EntityCommands;
+  /** The animals' love, breeding and the young's growth: what a test reads back (`loveTicksLeft`). */
+  readonly animals: AnimalAnswers;
   /** The server sends its `tags` packet (login, or a `/reload`); shape: contract check `server-tags`. */
   emitTags(groups: readonly FakeTagGroup[]): void;
 }
@@ -154,6 +161,7 @@ function botEntity(make: (name: string, position: Vec3, id: number) => Entity, u
     isCollidedHorizontally: false,
     isCollidedVertically: true,
     elytraFlying: false,
+    uuid: offlineUuidOf(username),
   });
 }
 
@@ -263,7 +271,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   attachFakeItems(bot, { server, world, inventory, spawn: serverEntities.spawn });
   const animalUse = installAnimalUseAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { uses: options.animalUses });
   installTemptAnswers({ bot, server }, { foods: options.temptFoods });
-  installAnimalAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { foods: options.animalFoods, youngAfterTicks: options.animalYoungAfterTicks });
+  const animals = installAnimalAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { foods: options.animalFoods, youngAfterTicks: options.animalYoungAfterTicks });
   const signs = attachFakeSigns(bot, server, world, options.signs);
   attachFakePlacement(bot, { clock, server, world, inventory, windows, signs });
   installGateAnswers(bot, { server, world, suppressed: options.suppressGateAnswer });
@@ -275,10 +283,11 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   attachFakeSleep(bot, { server, world, combat });
   attachFakeChat(bot, { server, options: options.chat });
   attachHeldShooterCommands(bot, server);
+  const commands = installEntityCommands({ bot, server, entities: serverEntities, suppressed: options.suppressEntityCommands });
   attachHealCommand(bot, server, combat);
   attachFakePlugins(bot, client, username);
   Object.defineProperties(bot, Object.getOwnPropertyDescriptors(options.overrides ?? {}));
-  return { bot, clock, server, world, inventory, entities: serverEntities, breath, windows, combat, animalUse, emitTags: (groups) => emitFakeTags(bot, groups) };
+  return { bot, clock, server, world, inventory, entities: serverEntities, breath, windows, combat, animalUse, commands, animals, emitTags: (groups) => emitFakeTags(bot, groups) };
 }
 
 /** The test's entities as Prismarine entities, sized from the version's data, keyed by id. */

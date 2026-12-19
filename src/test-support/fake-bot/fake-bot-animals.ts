@@ -9,7 +9,8 @@
  * the parents' rest of 6000 ticks (facts: unverified); a young is not fed (no measurement for any kind); the pair range of 8 (the largest
  * measured; 9 is not measured); the young 177 ticks after the first feed (the midpoint of the measured 141 to 213); the young placed where the
  * first animal stands at its birth; the food taken and the hearts sent on the tick after the packet (one tick, not measured); the loot counts
- * (one of each drop; leather and feather are left out).
+ * (one of each drop; leather and feather are left out); the birth hearts (entity status 18) sent on the first parent at the young's spawn tick
+ * (which parent the game sends them on: unverified; the contract checks need one of them).
  * A test sets `youngAfterTicks` to vary the birth; the game has no such knob.
  */
 import type { Entity } from "prismarine-entity";
@@ -97,8 +98,13 @@ export function withAnimalDrops(bot: FakeBot, spawn: ServerEntities["spawn"]): S
   };
 }
 
+/** What the fake's animal answers keep, for the tests to read: the love an animal has left (0 for one never fed, or one whose love ended). */
+export interface AnimalAnswers {
+  loveTicksLeft(animal: Entity): number;
+}
+
 /** Give the animals of the fake the answers to food held out for them: hearts and a spent food, love, the young of a pair, the rest after a birth. */
-export function installAnimalAnswers(parts: AnimalAnswerParts, options: AnimalAnswerOptions = {}): void {
+export function installAnimalAnswers(parts: AnimalAnswerParts, options: AnimalAnswerOptions = {}): AnimalAnswers {
   const { bot, server, inventory, spawn } = parts;
   const youngAfter = options.youngAfterTicks === undefined ? YOUNG_AFTER_TICKS : options.youngAfterTicks;
   const states = new Map<Entity, AnimalState>();
@@ -154,6 +160,9 @@ export function installAnimalAnswers(parts: AnimalAnswerParts, options: AnimalAn
     births = births.filter((birth) => {
       if (birth.parents.some((parent) => parent.isValid === false)) return false;
       if (now < birth.due) return true;
+      // The hearts first, then the young's spawn: `animal-breed-young`'s `ownedNewborns` reads the young only after the parent's status
+      // (the order of the game is unverified here; the check's measured pass is the proof of its own order).
+      bot._client.emit("entity_status", { entityId: birth.first.id, entityStatus: HEARTS_STATUS });
       spawn({ name: birth.name, position: birth.first.position.clone(), baby: true });
       for (const parent of birth.parents) {
         const state = stateOf(parent);
@@ -170,4 +179,8 @@ export function installAnimalAnswers(parts: AnimalAnswerParts, options: AnimalAn
     const slot = inventory.hotbarStart + inventory.quickBarSlot; // the hand's slot as the packet found it
     server.answer(() => answerFeed(target, slot));
   });
+
+  return {
+    loveTicksLeft: (animal) => Math.max(0, (states.get(animal)?.loveUntil ?? 0) - server.gameTime),
+  };
 }

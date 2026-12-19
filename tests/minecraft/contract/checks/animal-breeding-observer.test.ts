@@ -225,7 +225,8 @@ for (const ticksPerSecond of [20, 10]) {
   for (const stopped of [false, true]) {
     test(`missing summon answer, stopped=${stopped}, ${ticksPerSecond} tps`, async () => {
       const frame = arenaFrame(ZERO_ARENA);
-      const harness = fakeHarnessFor(animalFixture, frame, { ticksPerSecond });
+      // The eighth argument withholds the entity commands' answers: the fake answers `/summon` by default (fake-bot-entity-commands).
+      const harness = fakeHarnessFor(animalFixture, frame, { ticksPerSecond }, 0, false, undefined, false, true);
       using _timers = harness.clock.install();
       const { bot, clock, server } = harness;
       const subject = fakeContractSubject(harness, frame);

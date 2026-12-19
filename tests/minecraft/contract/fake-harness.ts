@@ -24,7 +24,7 @@ function isYoungNbt(nbt: string | undefined): boolean {
  * and seats a rider as the game does: the position first); every server answer takes `lagMs` of clock; `simulatePhysics` makes her body move by Mineflayer's physics (the fall between the seat and the list);
  * `noGateAnswer` leaves a use on a fence gate unanswered, for a test that scripts the answer itself or tests its absence (`FakeBotOptions.suppressGateAnswer`).
  */
-export function fakeHarnessFor(fixture: ContractFixture, frame: ArenaFrame, server: Omit<FakeServerOptions, "lagMs"> = {}, lagMs = 0, simulatePhysics = false, groundY?: number, noGateAnswer = false) {
+export function fakeHarnessFor(fixture: ContractFixture, frame: ArenaFrame, server: Omit<FakeServerOptions, "lagMs"> = {}, lagMs = 0, simulatePhysics = false, groundY?: number, noGateAnswer = false, noEntityCommandAnswer = false) {
   const point = (local: readonly [number, number, number]) => new Vec3(...frame.world(local));
   const entities: Record<number, FakeEntitySpec> = {};
   (fixture.entities ?? []).forEach(({ name, position, passengers, nbt }, index) => {
@@ -44,6 +44,7 @@ export function fakeHarnessFor(fixture: ContractFixture, frame: ArenaFrame, serv
     lagMs,
     simulatePhysics,
     suppressGateAnswer: noGateAnswer,
+    suppressEntityCommands: noEntityCommandAnswer,
     ...(groundY === undefined ? {} : { groundY }),
     server: {
       timeOfDay: fixture.timeOfDay,

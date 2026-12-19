@@ -215,10 +215,12 @@ for (const rate of RATES) {
       await advanceTo(harness, firstFedAt + YOUNG_AFTER_TICKS + 10);
       const birth = harness.server.gameTime;
       const heldBefore = foodCount(harness, "wheat");
+      // The hearts of the feed and of the birth are counted before the probe; the probe itself must add none.
+      const heartsBeforeProbe = hearts.filter((id) => id === COW_ID).length;
       standBy(harness, first);
       await feed(harness, first);
       assert.ok(harness.server.gameTime - birth < 40, "the probe came too late");
-      assert.equal(hearts.filter((id) => id === COW_ID).length, 1, "a resting parent got hearts");
+      assert.equal(hearts.filter((id) => id === COW_ID).length, heartsBeforeProbe, "a resting parent got hearts");
       assert.equal(foodCount(harness, "wheat"), heldBefore, "a resting parent took the food");
     } finally {
       stop();
@@ -256,5 +258,71 @@ for (const rate of RATES) {
     harness.combat.kill(COW_ID);
     await advance(harness, 20);
     assert.equal(itemsOnGround(), before + 1, "a killed grown cow gave no beef");
+  });
+
+  test(`the birth sends hearts for the first parent at its tick, and no young sends none, at ${rate} tps`, async () => {
+    const pairOf = (): Record<number, Spec> => ({ [COW_ID]: cowAt(2.5), [SECOND_COW_ID]: cowAt(4.5) });
+    const harness = farm(rate, pairOf(), { wheat: 4 });
+    const quiet = farm(rate, pairOf(), { wheat: 4 }, { animalYoungAfterTicks: null });
+    const listened = listenHearts(harness), quietHearts = listenHearts(quiet);
+    try {
+      for (const world of [harness, quiet]) {
+        await feed(world, world.bot.entities[COW_ID]!);
+        standBy(world, world.bot.entities[SECOND_COW_ID]!);
+        await feed(world, world.bot.entities[SECOND_COW_ID]!);
+      }
+      let birthTick: number | undefined;
+      const giveUpAt = harness.server.gameTime + 1_000;
+      while (birthTick === undefined && harness.server.gameTime < giveUpAt) {
+        await advance(harness, 1);
+        if (newCows(harness, [COW_ID, SECOND_COW_ID]).length > 0) birthTick = harness.server.gameTime;
+      }
+      assert.ok(birthTick !== undefined, "a young came");
+      const atBirth = listened.hearts.filter((_, index) => listened.ticks[index] === birthTick);
+      assert.deepEqual(atBirth, [COW_ID], "one heart for the first parent at the birth");
+      await advanceTo(quiet, quiet.server.gameTime + YOUNG_AFTER_TICKS + 10);
+      assert.equal(quietHearts.hearts.length, 2, "without a young only the two feeds sent hearts");
+    } finally {
+      listened.stop();
+      quietHearts.stop();
+    }
+  });
+
+  test(`the birth hearts come before the young's spawn, at ${rate} tps`, async () => {
+    // `animal-breed-young`'s `ownedNewborns` reads the young only after the parent's status: the order is the test's point.
+    const harness = farm(rate, { [COW_ID]: cowAt(2.5), [SECOND_COW_ID]: cowAt(4.5) }, { wheat: 4 });
+    await feed(harness, harness.bot.entities[COW_ID]!);
+    standBy(harness, harness.bot.entities[SECOND_COW_ID]!);
+    await feed(harness, harness.bot.entities[SECOND_COW_ID]!);
+    const order: string[] = [];
+    harness.bot._client.on("entity_status", (packet: { entityId: number }) => {
+      if (packet.entityId === COW_ID) order.push("hearts");
+    });
+    harness.bot.on("entitySpawn", (entity: Entity) => {
+      if (entity.id !== COW_ID && entity.id !== SECOND_COW_ID) order.push("spawn");
+    });
+    const giveUpAt = harness.server.gameTime + 1_000;
+    while (!order.includes("spawn") && harness.server.gameTime < giveUpAt) await advance(harness, 1);
+    assert.deepEqual(order, ["hearts", "spawn"], "the parent's hearts come first, then the young");
+  });
+
+  test(`the love reader counts down from 600, at ${rate} tps`, async () => {
+    const harness = farm(rate, { [COW_ID]: cowAt(2.5) });
+    const cow = harness.bot.entities[COW_ID]!;
+    const { ticks, stop } = listenHearts(harness);
+    try {
+      assert.equal(harness.animals.loveTicksLeft(cow), 0, "an animal never fed is not in love");
+      await feed(harness, cow);
+      const lovedAt = ticks[0]!;
+      assert.equal(harness.animals.loveTicksLeft(cow), LOVE_TICKS - (harness.server.gameTime - lovedAt), "600 ticks from the feed, less the ticks since");
+      await advanceTo(harness, lovedAt + LOVE_TICKS - 1);
+      assert.equal(harness.animals.loveTicksLeft(cow), 1, "one tick of love is left one tick before the end");
+      await advanceTo(harness, lovedAt + LOVE_TICKS);
+      assert.equal(harness.animals.loveTicksLeft(cow), 0, "the love is over after 600 ticks");
+      await advanceTo(harness, lovedAt + LOVE_TICKS + 10);
+      assert.equal(harness.animals.loveTicksLeft(cow), 0, "the love stays over after its end, never negative");
+    } finally {
+      stop();
+    }
   });
 }
