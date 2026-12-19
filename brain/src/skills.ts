@@ -6,7 +6,7 @@ import type { Body } from "./body.ts";
 import type { CavePolicy } from "./cave-caution.ts";
 import type { HomeRecord, KnownPlace, SignLinesInput } from "./mind.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
-import type { AnimalUse, KnownFarm, KnownPen } from "./memory.ts";
+import type { AnimalUse, KnownFarm, KnownHerd, KnownPen } from "./memory.ts";
 import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
 import type { CensusAnswer } from "./agent/pen-census.ts";
@@ -103,6 +103,8 @@ export interface SkillContext {
   readonly rememberFarm?: (farm: KnownFarm) => void;
   /** Its pen as the last saved note has it, null with none (`AgentMemory.pen`). Absent: it knows of none. */
   readonly pen?: () => KnownPen | null;
+  /** The herds it bred, as the saved notes have them (`herdsOf(memory)`): a refused hunt names the nearest of the hunted kind. Absent: it knows of none. */
+  readonly herds?: () => readonly KnownHerd[];
   /** Saves the pen note (null: released) and says whether the save was seen to succeed (`AgentMemory.savePen`); the pen above changes only when it did. Absent: nothing is saved and every save counts as failed. */
   readonly rememberPen?: (pen: KnownPen | null) => Promise<boolean>;
   /** A read of its pen at once, through the agent's own pen reader (`censusNow`): what a cull counts from. Absent: the pen cannot be read. */

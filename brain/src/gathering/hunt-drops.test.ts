@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { FENCED } from "../agent/pen-census-fixtures.ts";
-import type { KnownPen } from "../memory.ts";
+import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import type { KnownHerd, KnownPen } from "../memory.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import { shippedFoods } from "../testing-foods.ts";
@@ -375,3 +376,105 @@ test("explore answers unchanged: a pen of cows adds nothing to an explore", asyn
   };
   assert.deepEqual(await answer(PEN_OF_THREE), await answer(null));
 });
+
+// A refused hunt of a kind the bot bred says where and when, a fact only (plan 2026-12-14-animal-breeding-a2 Task 11b).
+const HERD_NOW = Date.parse("2026-12-19T12:00:00.000Z");
+const bredMinutesAgo = (minutes: number): string => new Date(HERD_NOW - minutes * 60_000).toISOString();
+/** A herd of cows bred 20 blocks from the bot (at 0 0), 14 minutes before {@link HERD_NOW}. */
+const herdOf = (patch: Partial<KnownHerd> = {}): KnownHerd => ({ animal: "cow", x: 12, y: 64, z: -16, dimension: "minecraft:overworld", bredAt: bredMinutesAgo(14), adultsNear: 2, youngNear: 1, ...patch });
+const withHerds = (runtime: FakeRuntime, herds: readonly KnownHerd[], signal = new AbortController().signal) => ({ runtime, signal, herds: () => herds });
+const HERD_LEAD = "you bred cow at 12 -16, 20 blocks away, 14 min ago";
+const SOURCES_UNREAD = (lead: string) => `[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (${lead})`;
+
+/** Runs `body` with the wall clock at {@link HERD_NOW}, where a herd's age is read. */
+async function atHerdNow<T>(body: () => Promise<T>): Promise<T> {
+  const clock = createFakeClock({ mode: "mocked", startMs: HERD_NOW });
+  using _timers = clock.install();
+  return await body();
+}
+
+test("the lead shows when the source read fails", () => atHerdNow(async () => {
+  const runtime = new FakeRuntime();
+  runtime.mobSources = async () => { throw new Error("no mob sources"); };
+  assert.equal(detailOf(await assessHuntFailure(withHerds(runtime, [herdOf()]), "beef", "cow", REFUSED_COW)), SOURCES_UNREAD(HERD_LEAD));
+}));
+
+test("the lead shows when only young are loaded", () => atHerdNow(async () => {
+  const runtime = new FakeRuntime();
+  runtime.mobDrops = { beef: [{ ...cowSource, loaded: 1 }] };
+  const result = await assessHuntFailure(withHerds(runtime, [herdOf({ adultsNear: 0, youngNear: 2 })]), "beef", "cow", REFUSED_COW);
+  assert.equal(detailOf(result), `[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (${HERD_LEAD}; hunted cow for beef; no other mob drops it)`);
+}));
+
+test("no herd: text unchanged", () => atHerdNow(async () => {
+  const others = [herdOf({ animal: "sheep" })];
+  for (const context of [{ runtime: pigsNear(), signal: new AbortController().signal }, withHerds(pigsNear(), []), withHerds(pigsNear(), others)]) {
+    assert.equal(detailOf(await assessHuntFailure(context, "beef", "cow", REFUSED_COW)), PIGS_NEAR_TEXT, "no herd kept, or none of a cow");
+  }
+  const runtime = pigsNear();
+  const reads = countReads(runtime, ["status"]);
+  await assessHuntFailure({ ...withHerds(runtime, others), foodNearText: false }, "beef", "cow", REFUSED_COW);
+  assert.deepEqual(reads, [], "no herd of the hunted kind: the lead reads no status");
+}));
+
+test("another dimension's herd: text unchanged", () => atHerdNow(async () => {
+  const runtime = pigsNear();
+  assert.equal(detailOf(await assessHuntFailure(withHerds(runtime, [herdOf({ dimension: "minecraft:the_nether" })]), "beef", "cow", REFUSED_COW)), PIGS_NEAR_TEXT, "the herd is in the nether, the bot in the overworld");
+  runtime.snapshot = { ...runtime.snapshot, dimension: "minecraft:the_nether" };
+  assert.equal(detailOf(await assessHuntFailure(withHerds(runtime, [herdOf()]), "beef", "cow", REFUSED_COW)), PIGS_NEAR_TEXT, "the bot is in the nether, the herd in the overworld");
+}));
+
+test("a prefixed dimension matches", () => atHerdNow(async () => {
+  const runtime = pigsNear();
+  const bare = detailOf(await assessHuntFailure(withHerds(runtime, [herdOf({ dimension: "overworld" })]), "beef", "cow", REFUSED_COW));
+  assert.ok(bare.includes(HERD_LEAD), "a bare herd dimension, a prefixed bot dimension");
+  runtime.snapshot = { ...runtime.snapshot, dimension: "overworld" };
+  const prefixed = detailOf(await assessHuntFailure(withHerds(runtime, [herdOf({ dimension: "minecraft:overworld" })]), "beef", "cow", REFUSED_COW));
+  assert.ok(prefixed.includes(HERD_LEAD), "a prefixed herd dimension, a bare bot dimension");
+}));
+
+test("the nearest of two herds leads", () => atHerdNow(async () => {
+  const near = herdOf({ x: 30, z: 40 });
+  const far = herdOf({ x: -90, z: 120, bredAt: bredMinutesAgo(2) });
+  for (const herds of [[far, near], [near, far]]) {
+    assert.ok(detailOf(await assessHuntFailure(withHerds(pigsNear(), herds), "beef", "cow", REFUSED_COW)).includes("(you bred cow at 30 40, 50 blocks away, 14 min ago; "), "50 blocks beats 150, whatever the order");
+  }
+  // The dimension filter comes before the nearest: a nearer herd of another dimension never shadows the bot's own.
+  const nether = herdOf({ dimension: "minecraft:the_nether", x: 6, z: 8 });
+  assert.ok(detailOf(await assessHuntFailure(withHerds(pigsNear(), [nether, near]), "beef", "cow", REFUSED_COW)).includes("(you bred cow at 30 40, 50 blocks away, 14 min ago; "), "the nether herd 10 blocks away is not the bot's dimension");
+}));
+
+test("the lead comes before the pen's lead and other food near", () => atHerdNow(async () => {
+  const context = { ...withHerds(pigsNear(), [herdOf()]), pen: () => PEN_OF_THREE };
+  assert.equal(detailOf(await assessHuntFailure(context, "beef", "cow", REFUSED_COW)), `[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (${HERD_LEAD}; your pen holds 3 grown cow; other food near: 9 pig 19 blocks away (cooked_porkchop); hunted cow for beef; no other mob drops it)`);
+}));
+
+test("the age words", async () => {
+  const ages: readonly [number, string][] = [[0, "just now"], [14, "14 min ago"], [119, "119 min ago"], [150, "3 h ago"]];
+  await atHerdNow(async () => {
+    for (const [minutes, words] of ages) {
+      const runtime = new FakeRuntime();
+      runtime.mobSources = async () => { throw new Error("no mob sources"); };
+      assert.equal(detailOf(await assessHuntFailure(withHerds(runtime, [herdOf({ bredAt: bredMinutesAgo(minutes) })]), "beef", "cow", REFUSED_COW)), SOURCES_UNREAD(`you bred cow at 12 -16, 20 blocks away, ${words}`));
+    }
+  });
+});
+
+test("a cancel during the lead's status read stops the step", () => atHerdNow(async () => {
+  const controller = new AbortController();
+  const runtime = pigsNear();
+  const status = runtime.status.bind(runtime);
+  runtime.status = async () => { const snapshot = await status(); controller.abort(); return snapshot; };
+  const reads = countReads(runtime, ["status"]);
+  assert.deepEqual(await assessHuntFailure({ ...withHerds(runtime, [herdOf()], controller.signal), foodNearText: false }, "beef", "cow", REFUSED_COW), { status: "stopped" });
+  assert.deepEqual(reads, ["status"], "the lead reads the status once");
+}));
+
+test("explore answers unchanged: a herd of cows adds nothing to an explore", () => atHerdNow(async () => {
+  const answer = async (herds: readonly KnownHerd[]) => {
+    const runtime = new FakeRuntime();
+    runtime.mobDrops = { beef: [cowSource] };
+    return runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "beef" }), { ...contextFor(runtime), herds: () => herds });
+  };
+  assert.deepEqual(await answer([herdOf()]), await answer([]));
+}));

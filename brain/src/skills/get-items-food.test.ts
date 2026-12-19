@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import minecraftData from "minecraft-data";
+import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { SKILL_NAMES, stepKey } from "../actions.ts";
 import { FailedSteps } from "../agent/failed-steps.ts";
 import { hungerCause } from "../agent/hunger-watch.ts";
@@ -11,6 +12,7 @@ import { MAX_STEP_FAILURES } from "../mind.ts";
 import { FOOD_SOURCE_TRIES } from "../gathering/limits.ts";
 import { foodSources } from "../gathering/food-source.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
+import type { KnownHerd } from "../memory.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -202,6 +204,19 @@ test("an inventory full during the hunt ends the step: no other source is tried"
   assert.equal(calls(runtime, "collect_mob_drop").length, 1);
   assert.match(detailOf(result), /INVENTORY_FULL/u);
   assert.equal((result as { sourceFailure?: true }).sourceFailure, undefined);
+});
+
+test("a refused get_items hunt leads with the herd", async () => {
+  const now = Date.parse("2026-12-19T12:00:00.000Z");
+  const clock = createFakeClock({ mode: "mocked", startMs: now });
+  using _timers = clock.install();
+  const herd: KnownHerd = { animal: "cow", x: 12, y: 64, z: -16, dimension: "minecraft:overworld", bredAt: new Date(now - 14 * 60_000).toISOString(), adultsNear: 2, youngNear: 1 };
+  const runtime = foodWorld({ mobs: [["cow", 60]] });
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
+  // The plain item step, not the food step: its gathering context is `{ ...context }`, so the herds reach the hunt's refusal.
+  const result = await runStep({ skill: "get_items", items: [{ item: "beef", count: 2 }] }, { ...context(runtime), herds: () => [herd] });
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(detailOf(result), /\(you bred cow at 12 -16, 20 blocks away, 14 min ago; /u);
 });
 
 test("an abort before the second source stops the step; what the first gave stays carried", async () => {

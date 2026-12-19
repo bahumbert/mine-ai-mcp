@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { navigateOutcomes } from "#src/actions/navigate/contract.js";
+import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { stepKey, stepSchema, type Step } from "../actions.ts";
+import type { KnownHerd } from "../memory.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
@@ -229,4 +231,17 @@ test("wearGained after a stopped step sends no status read and no equip", async 
   assert.deepEqual(await wearGained(contextFor(runtime), before, { status: "stopped" }), { status: "stopped" });
   assert.equal(reads, 0);
   assert.equal(runtime.submitted.filter((call) => call.tool === "equip").length, 0);
+});
+
+// A refused hunt of a kind the bot bred leads with where and when (plan 2026-12-14-animal-breeding-a2 Task 11b).
+test("the hunt answer leads with the herd", async () => {
+  const now = Date.parse("2026-12-19T12:00:00.000Z");
+  const clock = createFakeClock({ mode: "mocked", startMs: now });
+  using _timers = clock.install();
+  const herd: KnownHerd = { animal: "cow", x: 12, y: 64, z: -16, dimension: "minecraft:overworld", bredAt: new Date(now - 14 * 60_000).toISOString(), adultsNear: 2, youngNear: 1 };
+  const runtime = new FakeRuntime();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 0, biomes: ["plains"], explored: null }] };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
+  const result = await runStep({ skill: "hunt", mob: "cow", drop: "beef", count: 1 }, contextFor(runtime, { herds: () => [herd] }));
+  assert.deepEqual(result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (you bred cow at 12 -16, 20 blocks away, 14 min ago; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
 });

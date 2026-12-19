@@ -2,6 +2,8 @@
 import { describePlaces, exploredLead } from "#src/world/sighting-words.js";
 import { listBiomes } from "#src/world/spawn-biome-words.js";
 import { sameDimension } from "../bot-data-sql.ts";
+import type { KnownHerd } from "../memory.ts";
+import { minutesAgo } from "../minutes-ago.ts";
 import { errorCode, type MobSource } from "../runtime-client.ts";
 import { act } from "./gather-action.ts";
 import type { MobWhereabouts } from "./mob-source.ts";
@@ -74,14 +76,16 @@ export function isHuntSourceFailure(detail: string): boolean {
  * A refused hunt for a food also names the other food animals near, in place of the spawn biome lists (spec 2026-12-16-l6-food-first D4);
  * the food loop (`foodNearText: false`) reads the sources itself for its next source and asks for none here.
  */
-export async function assessHuntFailure(context: Pick<GatherContext, "runtime" | "signal" | "foodNearText"> & Pick<SkillContext, "pen">, item: string, mob: string, refusal: Extract<GatherResult, { status: "failed" }>): Promise<GatherResult> {
+export async function assessHuntFailure(context: Pick<GatherContext, "runtime" | "signal" | "foodNearText"> & Pick<SkillContext, "pen" | "herds">, item: string, mob: string, refusal: Extract<GatherResult, { status: "failed" }>): Promise<GatherResult> {
   if (!isHuntSourceFailure(refusal.detail)) return refusal;
   const failure = { ...refusal, sourceFailure: true as const };
   const assessment = await context.runtime.mobSources([item]).catch(() => null);
   const near = context.foodNearText === false || context.signal.aborted ? null : await otherFoodNear(context.runtime, context.signal, item, mob);
+  // The herd's read comes before the abort check below, so a cancel during it stops the step.
+  const herd = context.signal.aborted ? null : await herdLead(context, mob);
   const holds = context.signal.aborted ? null : await penHolds(context, mob);
   if (context.signal.aborted) return { status: "stopped" };
-  const leads = [holds, near].filter((lead) => lead !== null);
+  const leads = [herd, holds, near].filter((lead) => lead !== null);
   const nearClause = leads.map((lead) => `${lead}; `).join("");
   if (assessment === null) return leads.length === 0 ? failure : { ...failure, detail: `${failure.detail} (${leads.join("; ")})` };
   const sources = assessment[item] ?? [];
@@ -89,6 +93,22 @@ export async function assessHuntFailure(context: Pick<GatherContext, "runtime" |
   const places = hunted === undefined ? "" : describeHuntedPlaces(hunted, near === null);
   const others = describeSources(sources, mob, near === null);
   return { ...failure, detail: `${failure.detail} (${nearClause}${places === "" ? "" : `${mob}: ${places}; `}hunted ${mob} for ${item}; ${others === "" ? "no other mob drops it" : `other sources: ${others}`})` };
+}
+
+/**
+ * `you bred cow at 12 -16, 20 blocks away, 14 min ago` when the bot kept a herd of the hunted mob in its dimension: the nearest one,
+ * its spot, the distance from the bot and the age of the breed (plan 2026-12-14-animal-breeding-a2 Task 11b). A fact only, no advice.
+ * Null with no herd of that mob (no status read then), another dimension, or a status that cannot be read or has no position.
+ */
+async function herdLead(context: Pick<GatherContext, "runtime"> & Pick<SkillContext, "herds">, mob: string): Promise<string | null> {
+  const herds = (context.herds?.() ?? []).filter((herd) => herd.animal === mob);
+  if (herds.length === 0) return null;
+  const snapshot = await context.runtime.status().catch(() => null);
+  const from = snapshot?.position;
+  if (snapshot === null || from === null || from === undefined) return null;
+  const away = (herd: KnownHerd): number => Math.hypot(herd.x - from.x, herd.z - from.z);
+  const nearest = herds.filter((herd) => sameDimension(snapshot.dimension, herd.dimension)).sort((a, b) => away(a) - away(b))[0];
+  return nearest === undefined ? null : `you bred ${mob} at ${nearest.x} ${nearest.z}, ${Math.round(away(nearest))} blocks away, ${minutesAgo(nearest.bredAt)}`;
 }
 
 /**

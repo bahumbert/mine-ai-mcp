@@ -20,7 +20,7 @@ import { craft, craftAtHome, craftReplacement, smeltAtHome, type Site } from "./
  * about ten (sand, logs, table, pickaxe, stone, furnace and fuel, glass, panes). */
 const MAX_ROUNDS = 24;
 
-export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accepted" | "onCollectEvidence" | "pen"> {
+export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accepted" | "onCollectEvidence" | "pen" | "herds"> {
   readonly runtime: BotRuntime;
   readonly body: Body;
   readonly signal: AbortSignal;

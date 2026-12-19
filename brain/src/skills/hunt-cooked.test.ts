@@ -1,8 +1,10 @@
 // A `hunt` step for a cooked item: the mob's raw drop is hunted and cooked, or the step fails before any walk (plan 2026-12-16-l6-food-first Task 3, spec D3).
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
+import type { KnownHerd } from "../memory.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { shippedFoods } from "../testing-foods.ts";
@@ -136,4 +138,16 @@ test("a refused hunt of the raw drop fails with the refusal as today, and nothin
   assert.equal(result.status, "failed", JSON.stringify(result));
   assert.match(detailOf(result), /^\[HUNT_TARGET_NOT_LOADED\] No loaded cow remained\./u);
   assert.deepEqual(tools(runtime).filter((tool) => tool !== "navigate"), ["collect_mob_drop"]);
+});
+
+test("a cooked hunt's refusal leads with the herd", async () => {
+  const now = Date.parse("2026-12-19T12:00:00.000Z");
+  const clock = createFakeClock({ mode: "mocked", startMs: now });
+  using _timers = clock.install();
+  const herd: KnownHerd = { animal: "cow", x: 12, y: 64, z: -16, dimension: "minecraft:overworld", bredAt: new Date(now - 14 * 60_000).toISOString(), adultsNear: 2, youngNear: 1 };
+  const runtime = huntWorld();
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
+  const result = await runStep({ skill: "hunt", mob: "cow", drop: "cooked_beef", count: 5 }, { ...context(runtime), herds: () => [herd] });
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(detailOf(result), /^\[HUNT_TARGET_NOT_LOADED\] No loaded cow remained\. \(you bred cow at 12 -16, 20 blocks away, 14 min ago; /u);
 });
