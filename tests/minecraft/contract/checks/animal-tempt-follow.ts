@@ -1,74 +1,71 @@
-// Measures what tempts an animal and how it follows on the real server, before the fake answers it (plan 2026-12-14-animal-farm-capture, task b1).
+// Measures what tempts an animal and how it follows on the real server, before the fake answers it (plan 2026-12-14-animal-farm-capture, tasks b1 and b1c).
 // Every trial owns a fresh animal. Each stop, walk, corner and passage is witnessed by the server's own readings (tick, bot feet, animal position)
 // and the client's position packets; a result the witnesses do not support is kept as invalid, never as a measurement.
+// The gate arms that look for why a cow stays outside an open gate are their own check (`animal-gate-arms.ts`); this check keeps one gate trial (arm A).
 import assert from "node:assert/strict";
 import type { Entity } from "prismarine-entity";
+import type { Vec3 } from "vec3";
 import type { ContractCheck } from "../checks.ts";
-import { ANSWER_WALL_MS, afterServerTicks } from "../server-answer.ts";
-import { type ContractSubject, type LocalPoint, settleWithin } from "../subject.ts";
+import { afterServerTicks } from "../server-answer.ts";
+import type { ContractSubject, LocalPoint } from "../subject.ts";
 import {
-  AGE_STALE, NEAR, closingBy, cornerRoute, distance, gatePassage, leftFloor, legOutcome, rangeOutcome, sinceAge, stopAfterSwitch, summariseLegs, walkRoute,
-  type Box, type LegResult,
+  AGE_STALE, NEAR, STAND_OFF, STAND_OFF_BAND, afterFoodReading, closingBy, controlStroll, cornerRoute, distance, gap, leftFloor, legOutcome, rangeOutcome, sinceAge, startGapOk,
+  stopAfterSwitch, stopProblems, summariseLegs, walkRoute, type Box, type LegResult,
 } from "./animal-follow-analysis.ts";
-import { FLOOR, intervene, serverProbes, stand, traceBot, traceMob, waitFor, withBlocks, withMob, type Probes } from "./animal-follow-scene.ts";
-import { PEN_CENTRE, PEN_GATE, PEN_RING, insidePenCentreLine } from "./animal-pen-geometry.ts";
+import {
+  CLEANUP_TICKS, FLOOR, LIMIT, SETTLE_TICKS, botBlock, fakeProbes, floorBox, intervene, runMatrix, serverProbes, serverTick, stand, traceBot, traceMob, waitFor, walkAlong, withBlocks, withMob,
+  type Problems, type Rig,
+} from "./animal-follow-scene.ts";
+import { ARMS, armTrial } from "./animal-gate-arms.ts";
 
-/** Plan task b1: a cow, chicken or catch-up must come within `LIMIT` ticks. */
-const LIMIT = 400;
 /** The follower is watched this long with no food in the hand, so a start that is no start (it walked to the bot by itself) is seen. */
 const CONTROL_TICKS = 60;
 const RANGE_WINDOW = 200;
 const SWITCH_WINDOW = 100;
 const CLOSING_WAIT = 200;
-const SETTLE_TICKS = 20;
+/** The cow of the stroll control is watched about as long as a dirt stop's cow after its food: about 40 ticks to close and `SWITCH_WINDOW` after the switch. */
+const STROLL_TICKS = 140;
 const LEG_LENGTH = 8;
-/** Server ticks one cleanup takes at most: the kill's answer, the food put away and the server quiet. */
-const CLEANUP_TICKS = 60;
-/** The bot lifts the key this far before the end of a leg: it glides on. */
-const STOP_SHORT = 0.2;
-const RANGES = [{ distance: 6, z: -4.5 }, { distance: 9, z: 0.5 }, { distance: 12, z: 4.5 }] as const;
+/** The 6-block row is asserted; the others are discovery rows (plan b1c item 4 adds 10 and 11 blocks). z differs from row to row: the bot never starts two trials in one block. */
+const RANGES = [{ distance: 6, z: -4.5 }, { distance: 9, z: 0.5 }, { distance: 10, z: -2.5 }, { distance: 11, z: 2.5 }, { distance: 12, z: 4.5 }] as const;
 const RANGE_X = -5.5;
 const LEGS = 10;
 const LEG_START: LocalPoint = [-3.5, FLOOR, 0.5];
 const LEG_END: LocalPoint = [4.5, FLOOR, 0.5];
 const WALL_Z = [-3, -2, -1, 0, 1] as const;
 const WALL_X = 0;
-const BOT_BLOCK = (point: LocalPoint) => `${Math.floor(point[0])},${Math.floor(point[2])}`;
 /** Stop trials: the bot at the west edge, the cow comes from 6 blocks east. */
 const STOP_BOT_X = -5.5;
-const STOPS = [{ mode: "dirt", z: -2.5 }, { mode: "wheat", z: 2.5 }] as const;
+type StopMode = "dirt" | "wheat" | "settled" | "control";
+const STOPS: readonly { mode: StopMode; z: number }[] = [{ mode: "dirt", z: -2.5 }, { mode: "wheat", z: 2.5 }, { mode: "settled", z: -0.5 }, { mode: "control", z: 4.5 }];
 const CORNER_BOT: LocalPoint = [4.5, FLOOR, -0.5];
 const CORNER_COW: LocalPoint = [-3.5, FLOOR, -0.5];
-/** The pen of the pen checks, moved 2 blocks south so the cow 5 blocks north of its gate plane is still on the floor of the scene (cells -6..6). */
-const PEN_SHIFT_Z = 2;
-const shifted = ([x, y, z]: readonly [number, number, number]): LocalPoint => [x, y, z + PEN_SHIFT_Z];
-/** The far inner cell of the pen, 3.0 blocks from the gate plane: a follower keeps 2.11 from the bot (facts), so a bot at the pen's centre cell, 2.0 from the plane, keeps it outside the doorway (real 0 of 6 with the bot there; plan b1c item 3 compares the variants). */
-const GATE_BOT: LocalPoint = [0.5, FLOOR, 3.5];
-const GATE_COW: LocalPoint = [0.5, FLOOR, -4.5];
 const YOUNG_BOT: LocalPoint = [-5.5, FLOOR, 5.5];
-/** The prepared floor of the scene, in the world's frame (the samples are world positions, the arena's cells are local): an animal that leaves it is not following (it may fall or wander off the course). */
-function floorBox(subject: ContractSubject): Box {
-  const low = subject.world([-6, FLOOR, -6]);
-  const high = subject.world([7, FLOOR, 7]);
-  return { minX: low.x, maxX: high.x, minZ: low.z, maxZ: high.z };
-}
-
-interface Rig { readonly subject: ContractSubject; readonly probes: Probes }
-type Problems = { problems: string[] };
+/** Server ticks one put-back of a range row's cow takes at most: the `tp` and the reading that follows it. */
+const PUT_BACK_TICKS = 20;
+/** A start gap off by more than 0.6 is retaken at most this many times (plan b1c item 4). */
+const RANGE_RETAKES = 2;
+/** The parts of a range hold, for the test that pins them. */
+export const holdParts = { CONTROL_TICKS, RANGE_WINDOW, CLEANUP_TICKS, PUT_BACK_TICKS, RANGE_RETAKES };
 
 /** How long the bot is worst-case in one block in each trial (server ticks), in the order the trials run: the scene's stillness guard counts it (`goal.stillTicks` of the scene). */
 export function plannedHolds(): { trial: string; block: string; ticks: number }[] {
   const observed = (ticks: number) => ticks + AGE_STALE;
   const holds: { trial: string; block: string; ticks: number }[] = [];
-  for (const { z } of RANGES) holds.push({ trial: "range", block: BOT_BLOCK([RANGE_X, FLOOR, z]), ticks: observed(CONTROL_TICKS) + observed(RANGE_WINDOW) + CLEANUP_TICKS });
-  for (const { z } of STOPS) holds.push({ trial: "stop", block: BOT_BLOCK([STOP_BOT_X, FLOOR, z]), ticks: observed(CLOSING_WAIT) + observed(SWITCH_WINDOW) + CLEANUP_TICKS });
-  for (let leg = 0; leg < LEGS; leg += 1) {
-    holds.push({ trial: "leg start", block: BOT_BLOCK(LEG_START), ticks: observed(SETTLE_TICKS) + CLEANUP_TICKS });
-    holds.push({ trial: "leg end", block: BOT_BLOCK(LEG_END), ticks: observed(LIMIT) + observed(SETTLE_TICKS) + CLEANUP_TICKS });
+  for (const { z } of RANGES) {
+    holds.push({ trial: "range", block: botBlock([RANGE_X, FLOOR, z]), ticks: observed(CONTROL_TICKS) + (RANGE_RETAKES + 1) * PUT_BACK_TICKS + observed(RANGE_WINDOW) + CLEANUP_TICKS });
   }
-  holds.push({ trial: "corner", block: BOT_BLOCK(CORNER_BOT), ticks: observed(LIMIT) + CLEANUP_TICKS });
-  holds.push({ trial: "gate", block: BOT_BLOCK(GATE_BOT), ticks: observed(LIMIT) + CLEANUP_TICKS });
-  holds.push({ trial: "young", block: BOT_BLOCK(YOUNG_BOT), ticks: observed(CONTROL_TICKS) + observed(LIMIT) + CLEANUP_TICKS });
+  for (const { mode, z } of STOPS) {
+    const watch = mode === "control" ? observed(STROLL_TICKS) : observed(CLOSING_WAIT) + (mode === "settled" ? observed(CLOSING_WAIT) + observed(SETTLE_TICKS) : 0) + observed(SWITCH_WINDOW);
+    holds.push({ trial: `stop ${mode}`, block: botBlock([STOP_BOT_X, FLOOR, z]), ticks: watch + CLEANUP_TICKS });
+  }
+  for (let leg = 0; leg < LEGS; leg += 1) {
+    holds.push({ trial: "leg start", block: botBlock(LEG_START), ticks: observed(SETTLE_TICKS) + CLEANUP_TICKS });
+    holds.push({ trial: "leg end", block: botBlock(LEG_END), ticks: observed(LIMIT) + observed(SETTLE_TICKS) + CLEANUP_TICKS });
+  }
+  holds.push({ trial: "corner", block: botBlock(CORNER_BOT), ticks: observed(LIMIT) + CLEANUP_TICKS });
+  holds.push({ trial: "gate", block: botBlock(ARMS.A.bot), ticks: observed(LIMIT) + observed(SETTLE_TICKS) + CLEANUP_TICKS });
+  holds.push({ trial: "young", block: botBlock(YOUNG_BOT), ticks: observed(CONTROL_TICKS) + (RANGE_RETAKES + 1) * PUT_BACK_TICKS + observed(LIMIT) + CLEANUP_TICKS });
   return holds;
 }
 
@@ -77,9 +74,24 @@ export function worstCaseTicks(): number {
   return plannedHolds().reduce((sum, hold) => sum + hold.ticks, 0) + LEGS * (LIMIT + AGE_STALE);
 }
 
-const nearNow =(subject: ContractSubject, mob: Entity) => () => mob.position.distanceTo(subject.bot.entity.position) <= NEAR;
+const nearNow = (subject: ContractSubject, mob: Entity) => () => mob.position.distanceTo(subject.bot.entity.position) <= NEAR;
 
-/** Food and distance: how a follower far from the bot reacts to the food in its hand, after a start that is read on the server and a control with none. Range and young trials. */
+/** Put the follower back at the asked start with a `tp` and read the gap: off by more than 0.6 it is put back again, at most `RANGE_RETAKES` more times. The last reading is the trial's start. */
+async function putBack(rig: Rig, mob: Entity, at: Vec3, requested: number) {
+  let retakes = 0;
+  for (;;) {
+    rig.probes.place(mob, at);
+    const start = await rig.probes.read(mob, "dirt");
+    assert.equal(start.held, true, `the server does not see dirt in the main hand: the control would run with food`);
+    if (startGapOk(distance(start.bot, start.mob), requested) || retakes >= RANGE_RETAKES) return { start, retakes };
+    retakes += 1;
+  }
+}
+
+/**
+ * Food and distance: how a follower far from the bot reacts to the food in its hand, after a control with none and a start put back and read on the server.
+ * The cow strolls in the control (3 of 6 and 4 of 6 trials of the first runs lost their start gap), so it is put back at the asked start right before the food.
+ */
 async function temptTrial(rig: Rig, spec: { name: string; baby: boolean; food: string; distance: number; bot: LocalPoint; window: number }) {
   const { subject, probes } = rig;
   await stand(subject, spec.bot);
@@ -88,23 +100,46 @@ async function temptTrial(rig: Rig, spec: { name: string; baby: boolean; food: s
     const trace = traceMob(subject, mob);
     try {
       await afterServerTicks(subject, CONTROL_TICKS, `${spec.name} with no food`);
-      const start = await probes.read(mob, "dirt");
-      assert.equal(start.held, true, `the server does not see dirt in the main hand: the control would run with food`);
+      const putBackAge = subject.bot.time.age;
+      const { start, retakes } = await putBack(rig, mob, subject.world([x + spec.distance, y, z]), spec.distance);
+      const control = trace.samples.filter((sample) => sample.age < putBackAge);
+      const startGap = distance(start.bot, start.mob);
+      const off = leftFloor(trace.samples, floorBox(subject));
+      if (!startGapOk(startGap, spec.distance)) {
+        const outcome = rangeOutcome({ requested: spec.distance, startGap, foodAge: putBackAge, control, trial: [] });
+        return { ...outcome, retakes, leftFloor: off, serverGapAtEnd: startGap, serverTicks: [start.tick], lookOnly: trace.lookOnly(), problems: [] as string[] };
+      }
       const food = await intervene(subject, probes, mob, spec.food);
       await waitFor(subject, nearNow(subject, mob), spec.window, `${spec.name} with ${spec.food}`);
       const end = await probes.read(mob);
-      const outcome = rangeOutcome({
-        requested: spec.distance, startGap: distance(start.bot, start.mob), foodAge: food.age,
-        control: trace.samples.filter((sample) => sample.age < food.age), trial: trace.samples.filter((sample) => sample.age >= food.age),
-      });
-      // an animal that strolled off the floor is noted on its row; only the rows the plan asserts turn it into a failure (9 and 12 are discovery rows)
-      return { ...outcome, leftFloor: leftFloor(trace.samples, floorBox(subject)), serverGapAtEnd: distance(end.bot, end.mob), serverTicks: [start.tick, food.reading.tick, end.tick], lookOnly: trace.lookOnly(), problems: [] as string[] };
+      const outcome = rangeOutcome({ requested: spec.distance, startGap, foodAge: food.age, control, trial: trace.samples.filter((sample) => sample.age >= food.age) });
+      // an animal that strolled off the floor is noted on its row; only the rows the plan asserts turn it into a failure (the discovery rows are not asserted)
+      return { ...outcome, retakes, leftFloor: leftFloor(trace.samples, floorBox(subject)), serverGapAtEnd: distance(end.bot, end.mob), serverTicks: [start.tick, food.reading.tick, end.tick], lookOnly: trace.lookOnly(), problems: [] as string[] };
     } finally { trace.stop(); }
   });
 }
 
-/** One stop trial: the cow closes on the bot, then the food is switched for dirt (or, as the control, kept), and its distance is read for `SWITCH_WINDOW` ticks. */
-async function stopTrial(rig: Rig, spec: { mode: "dirt" | "wheat"; z: number }) {
+/** A stop row: the stop's own fields (`StopOutcome`) with the mode, or only what the trial could say; `problems` are never about how near the cow came (`stopProblems`). */
+interface StopRow extends Problems { mode: StopMode; invalid?: string; standOffBeforeSwitch?: number; nearerBy?: number; [field: string]: unknown }
+
+/** The cow that never saw food, at the stop trials' own spot: how much nearer than its start it strolls (the control of plan b1c item 5). Recorded, never asserted. */
+async function strollTrial(rig: Rig, z: number): Promise<StopRow> {
+  const { subject, probes } = rig;
+  await stand(subject, [STOP_BOT_X, FLOOR, z]);
+  return withMob(subject, { name: "cow", at: [STOP_BOT_X + 6, FLOOR, z], baby: false }, async (mob) => {
+    const trace = traceMob(subject, mob);
+    try {
+      await intervene(subject, probes, mob, "dirt");
+      await afterServerTicks(subject, STROLL_TICKS, "cow that never saw food");
+      const end = await probes.read(mob);
+      return { mode: "control", ...controlStroll(trace.samples), leftFloor: leftFloor(trace.samples, floorBox(subject)), serverGapAtEnd: distance(end.bot, end.mob), serverTicks: [end.tick], lookOnly: trace.lookOnly(), problems: [] };
+    } finally { trace.stop(); }
+  });
+}
+
+/** One stop trial: the cow closes on the bot, then the food is switched for dirt (or, as the control, kept), and its distance is read for `SWITCH_WINDOW` ticks. `settled`: the cow first stands 20 ticks at its stand-off, then the food goes. */
+async function stopTrial(rig: Rig, spec: { mode: StopMode; z: number }): Promise<StopRow> {
+  if (spec.mode === "control") return strollTrial(rig, spec.z);
   const { subject, probes } = rig;
   await stand(subject, [STOP_BOT_X, FLOOR, spec.z]);
   return withMob(subject, { name: "cow", at: [STOP_BOT_X + 6, FLOOR, spec.z], baby: false }, async (mob) => {
@@ -113,29 +148,30 @@ async function stopTrial(rig: Rig, spec: { mode: "dirt" | "wheat"; z: number }) 
       await intervene(subject, probes, mob, "wheat");
       const closing = await waitFor(subject, () => closingBy(trace.samples, 1), CLOSING_WAIT, "cow closing on the food");
       if (!closing) return { mode: spec.mode, invalid: `the cow was not closing within ${CLOSING_WAIT} ticks`, problems: [`${spec.mode}: the cow did not close on the food`] };
-      const switched = await intervene(subject, probes, mob, spec.mode);
+      let standOffBeforeSwitch: number | undefined;
+      if (spec.mode === "settled") {
+        await waitFor(subject, () => Math.abs(gap({ age: 0, mob: mob.position, bot: subject.bot.entity.position }) - STAND_OFF) <= STAND_OFF_BAND, CLOSING_WAIT, "cow at its stand-off");
+        await afterServerTicks(subject, SETTLE_TICKS, "cow settled at its stand-off");
+        const settled = await probes.read(mob, "wheat");
+        standOffBeforeSwitch = distance(settled.bot, settled.mob);
+        if (Math.abs(standOffBeforeSwitch - STAND_OFF) > STAND_OFF_BAND) return { mode: spec.mode, standOffBeforeSwitch, invalid: `the cow was ${standOffBeforeSwitch.toFixed(2)} from the bot, not at its stand-off`, problems: [`settled: the cow was not at its stand-off before the switch`] };
+      }
+      const switched = await intervene(subject, probes, mob, spec.mode === "settled" ? "dirt" : spec.mode);
       await afterServerTicks(subject, SWITCH_WINDOW, `cow after ${spec.mode}`);
       const end = await probes.read(mob);
-      const stop = stopAfterSwitch(trace.samples, switched.age, SWITCH_WINDOW + AGE_STALE);
-      const problems: string[] = [leftFloor(trace.samples, floorBox(subject))].filter((problem) => problem !== undefined);
-      if (stop.invalid !== undefined) problems.push(`${spec.mode}: ${stop.invalid}`);
-      else if (spec.mode === "dirt" && stop.shrink > 1) problems.push(`dirt: the cow came ${stop.shrink.toFixed(2)} blocks nearer after the food was gone`);
-      return { mode: spec.mode, ...stop, serverTicks: [switched.reading.tick, end.tick], serverGapAtEnd: distance(end.bot, end.mob), lookOnly: trace.lookOnly(), problems };
+      const stop = stopAfterSwitch(trace.samples, switched.age, SWITCH_WINDOW + AGE_STALE, { closingRequired: spec.mode !== "settled" });
+      const off = leftFloor(trace.samples, floorBox(subject));
+      return {
+        mode: spec.mode, ...stop, ...afterFoodReading(stop), ...(standOffBeforeSwitch !== undefined && { standOffBeforeSwitch }), serverTicks: [switched.reading.tick, end.tick], serverGapAtEnd: distance(end.bot, end.mob),
+        leftFloor: off, lookOnly: trace.lookOnly(), problems: stopProblems(spec.mode, stop, off, spec.mode === "wheat"),
+      };
     } finally { trace.stop(); }
   });
 }
 
-/** Walk the bot along x to the point, never sprinting; the key is lifted when a tick from the end, and always lifted on the way out. */
-async function walkTo(subject: ContractSubject, target: LocalPoint): Promise<void> {
-  const { bot } = subject;
-  const destination = subject.world(target);
-  const sign = Math.sign(destination.x - bot.entity.position.x);
-  await bot.lookAt(destination, true);
-  bot.setControlState("sprint", false);
-  bot.setControlState("forward", true);
-  try {
-    assert.ok(await waitFor(subject, () => sign * (bot.entity.position.x - destination.x) >= -STOP_SHORT, LIMIT, "walking leg"), "the bot did not reach the end of the leg");
-  } finally { bot.setControlState("forward", false); }
+/** Walk the bot along x to the end of a leg, never sprinting. */
+async function walkLeg(subject: ContractSubject): Promise<void> {
+  assert.ok(await walkAlong(subject, LEG_END, "x", LIMIT), "the bot did not reach the end of the leg");
 }
 
 /** One 8-block leg: the follower starts beside the bot, the bot walks, and the server's readings say where each was at the start, the arrival and the moment the follower counted near. */
@@ -150,7 +186,7 @@ async function legTrial(rig: Rig) {
       await intervene(subject, probes, mob, "wheat");
       await afterServerTicks(subject, SETTLE_TICKS, "cow beside the bot");
       const start = await probes.read(mob);
-      await walkTo(subject, LEG_END);
+      await walkLeg(subject);
       botTrace.stop();
       const arrival = await probes.read(mob);
       const lagging = distance(arrival.bot, arrival.mob) > NEAR;
@@ -190,83 +226,18 @@ async function cornerTrial(rig: Rig) {
   });
 }
 
-/** The pen of the pen checks with its gate open: the cow comes from 5 blocks outside the gate plane to the bot inside. */
-async function gateTrial(rig: Rig) {
-  const { subject, probes } = rig;
-  const gateCell = subject.world(shifted(PEN_GATE));
-  const centre = subject.world(shifted(PEN_CENTRE));
-  const edits = PEN_RING.map(([ringX, ringZ]) => ({
-    cell: subject.world(shifted([ringX, FLOOR, ringZ])),
-    block: ringX === PEN_GATE[0] && ringZ === PEN_GATE[2] ? { name: "oak_fence_gate", properties: { facing: "north", open: true } } : "oak_fence",
-  }));
-  return withBlocks(subject, edits, async () => {
-    assert.equal(await subject.blockIs(gateCell, "oak_fence_gate", { open: true }), true, "the gate is not open on the server");
-    await stand(subject, GATE_BOT);
-    return withMob(subject, { name: "cow", at: GATE_COW, baby: false }, async (mob) => {
-      const trace = traceMob(subject, mob);
-      try {
-        const food = await intervene(subject, probes, mob, "wheat");
-        await waitFor(subject, () => insidePenCentreLine(centre, mob.position), LIMIT, "cow into the pen");
-        const end = await probes.read(mob);
-        const gate = gatePassage(trace.samples, { gate: gateCell, centre }, food.age);
-        const off = leftFloor(trace.samples, floorBox(subject));
-        const problems = off !== undefined ? [off] : gate.passed ? [] : [gate.invalid ?? `the cow did not enter by the doorway within ${LIMIT} ticks`];
-        return { ...gate, insideOnServer: insidePenCentreLine(centre, end.mob), serverTicks: [food.reading.tick, end.tick], lookOnly: trace.lookOnly(), problems };
-      } finally { trace.stop(); }
-    });
-  });
-}
+/** The pen of the pen checks with its gate open: the cow comes from 5 blocks outside the gate plane to the bot inside (arm A of the gate arms: the only gate trial this check keeps). */
+const gateTrial = (rig: Rig) => armTrial(rig, ARMS.A);
 
 /** The trials one by one, for the tests of their cleanup. */
 export const followTrials = { temptTrial, stopTrial, legTrial, cornerTrial, gateTrial };
 
-type Matrix = { name: string; run: () => Promise<Problems> }[];
-
-/** Run every trial even when one fails, so one run gives every row it can; three trials in a row that threw (a stopped server) end the run. */
-async function runMatrix(matrix: Matrix) {
-  const results: Record<string, unknown> = {};
-  const failures: string[] = [];
-  let thrown = 0;
-  for (const { name, run } of matrix) {
-    if (thrown >= 3) { failures.push(`${name}: not run after three trials threw`); continue; }
-    try {
-      const result = await run();
-      thrown = 0;
-      results[name] = result;
-      failures.push(...result.problems.map((problem) => `${name}: ${problem}`));
-    } catch (error) {
-      thrown += 1;
-      results[name] = { threw: String(error) };
-      failures.push(`${name}: threw ${error instanceof AggregateError ? error.errors.map(String).join(" | ") : String(error)}`);
-    }
-  }
-  return { results, failures };
-}
-
-/** The server's tick count: the answer comes with time passing (on the fake the answer runs on the clock, so a bare `await` of it never settles). */
-async function serverTick(subject: ContractSubject): Promise<number> {
-  const answer = await settleWithin(subject, subject.serverGameTime(), ANSWER_WALL_MS);
-  assert.ok(answer?.value !== undefined, `the server's game time was not answered${answer?.error ? `: ${answer.error.message}` : ""}`);
-  return answer.value;
-}
-
-/** The fake's readings: the same fields the real server's command batch gives, from the fake bot's own state (the fake has no server to ask; the bot and the follower are where the client has them, the held item is its main hand). */
-function fakeProbes(subject: ContractSubject): Probes {
-  const copy = ({ x, y, z }: { x: number; y: number; z: number }) => ({ x, y, z });
-  return {
-    async read(mob, held) {
-      const tick = await serverTick(subject);
-      return { tick, bot: copy(subject.bot.entity.position), mob: copy(mob.position), held: held === undefined ? null : subject.bot.heldItem?.name === held };
-    },
-  };
-}
-
 /** The whole assay on a subject whose server readings come from `probes`. */
-export async function runFollow(subject: ContractSubject, probes: Probes): Promise<string> {
+export async function runFollow(subject: ContractSubject, probes: Rig["probes"]): Promise<string> {
   const rig = { subject, probes };
   const startedMs = subject.now();
   const startedTick = await serverTick(subject);
-  const matrix: Matrix = [
+  const matrix = [
     ...RANGES.map(({ distance: blocks, z }) => ({ name: `range ${blocks}`, run: async () => {
       const trial = await temptTrial(rig, { name: "cow", baby: false, food: "wheat", distance: blocks, bot: [RANGE_X, FLOOR, z], window: RANGE_WINDOW });
       if (blocks === RANGES[0].distance && !trial.attributed) trial.problems.push(trial.invalid ?? trial.leftFloor ?? `the cow at ${blocks} blocks came no closer than ${trial.closest.toFixed(2)}`);

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PEN_CENTRE, PEN_GATE } from "./animal-pen-geometry.ts";
 import {
-  NEAR, closingBy, cornerRoute, gatePassage, leftFloor, legOutcome, longestStill, paceWindow, rangeOutcome, sinceAge, stopAfterSwitch, summarise, summariseLegs, walkRoute,
+  NEAR, STAND_OFF, STAND_OFF_BAND, afterFoodReading, closingBy, cornerRoute, controlStroll, gatePassage, gateRow, leftFloor, legOutcome, longestStill, paceWindow, rangeOutcome, sinceAge,
+  stopAfterSwitch, stopProblems, summarise, summariseLegs, walkRoute,
   type Reading, type Sample,
 } from "./animal-follow-analysis.ts";
 
@@ -179,6 +180,98 @@ test("gate: crossing beside the aperture or ending on the outer side is not a pa
   const stops = gatePassage([sample(100, 0.5, -3), sample(120, 0.5, -1.6)], pen, 90);
   assert.equal(stops.passed, false);
   assert.equal(stops.invalid, undefined);
+});
+
+// plan b1c item 2: the gate row keeps what the server saw whatever else went wrong (the first assay returned the floor problem alone and lost the end position)
+const botAt = { x: 0.5, z: 1.5 };
+const gateSample = (age: number, x: number, z: number) => sample(age, x, z, botAt);
+const floorFrom = (minZ: number) => ({ minX: -6, maxX: 7, minZ, maxZ: 7 });
+const serverEnd = (x: number, z: number): Reading => ({ tick: 900, bot: point(botAt.x, botAt.z), mob: point(x, z) });
+const row = (samples: Sample[], over: { floor?: ReturnType<typeof floorFrom>; end?: Reading } = {}) =>
+  gateRow({ samples, pen, foodAge: 90, floor: over.floor ?? floorFrom(-9), end: over.end ?? serverEnd(0.5, -3.1), limit: 400 });
+const stopsOutside = [gateSample(100, 0.5, -6.5), gateSample(140, 0.5, -4), gateSample(180, 0.5, -3.1)];
+
+test("the gate row reports the doorway miss beside a floor problem", () => {
+  const outcome = row(stopsOutside, { floor: floorFrom(-3.5) });
+  assert.match(outcome.problems.join("|"), /left the prepared floor/);
+  assert.match(outcome.problems.join("|"), /did not enter by the doorway within 400 ticks/);
+  assert.equal(outcome.outcome, "missed");
+});
+
+test("a cow that never approached is not tempted, not a miss", () => {
+  const outcome = row([gateSample(100, 0.5, -6.5), gateSample(140, 0.5, -6.4), gateSample(180, 0.5, -6.45)]);
+  assert.equal(outcome.tempted, false);
+  assert.equal(outcome.outcome, "invalid");
+  assert.match(outcome.problems.join("|"), /not tempted/);
+  assert.doesNotMatch(outcome.problems.join("|"), /doorway/);
+});
+
+test("the gate row keeps the server's end position and the closest approach to the gate plane against the gate cell", () => {
+  const outcome = row(stopsOutside, { end: serverEnd(0.61, -2.45) });
+  assert.deepEqual(outcome.endMob, point(0.61, -2.45));
+  assert.equal(outcome.insideOnServer, false);
+  // the plane is the gate cell's middle (z -1.5); the closest sample stood at z -3.1, 1.6 from it and 1.1 north of the cell
+  assert.ok(Math.abs(outcome.approach!.planeGap - 1.6) < 1e-9);
+  assert.ok(Math.abs(outcome.approach!.zInGateCell - -1.1) < 1e-9);
+  assert.ok(Math.abs(outcome.approach!.xInGateCell - 0.5) < 1e-9);
+});
+
+test("the gate row of a cow that entered has no problem and says so", () => {
+  const outcome = row([gateSample(100, 0.5, -6.5), gateSample(140, 0.5, -3.5), gateSample(160, 0.5, -1.2), gateSample(170, 0.5, 0.2)], { end: serverEnd(0.5, 0.2) });
+  assert.equal(outcome.outcome, "entered");
+  assert.deepEqual(outcome.problems, []);
+  assert.equal(outcome.insideOnServer, true);
+});
+
+test("bound TEMPTED_BY 1: closing the gap by a block is tempted, a hair less is not", () => {
+  const closedBy = (blocks: number) => row([gateSample(100, 0.5, -6.5), gateSample(140, 0.5, -6.5 + blocks)]).tempted;
+  assert.equal(closedBy(1.001), true);
+  assert.equal(closedBy(0.999), false);
+});
+
+// plan b1c item 5: a food-gone cow is told from a stroll by where it stops and by the control that never saw food
+test("after food: a cow stopping in the band round 2.11 stopped as a follower, a nearer one strolled, from either side of the band", () => {
+  const stopAt = (distanceBlocks: number) => afterFoodReading(stopAfterSwitch([...closing, sample(70, distanceBlocks, 0)], 60, 100));
+  assert.deepEqual(stopAt(STAND_OFF + STAND_OFF_BAND - 0.001), { inBand: true, nearerThanStandOff: false });
+  assert.deepEqual(stopAt(STAND_OFF + STAND_OFF_BAND + 0.001), { inBand: false, nearerThanStandOff: false });
+  assert.deepEqual(stopAt(STAND_OFF - STAND_OFF_BAND + 0.001), { inBand: true, nearerThanStandOff: false });
+  assert.deepEqual(stopAt(STAND_OFF - STAND_OFF_BAND - 0.001), { inBand: false, nearerThanStandOff: true });
+  assert.deepEqual(afterFoodReading(stopAfterSwitch([...closing, sample(100, 4, 0), sample(150, 3.6, 0), sample(158, 3.3, 0)], 60, 100)), { inBand: false, nearerThanStandOff: false }, "a censored stop has no distance");
+});
+
+test("the stroll control cow is recorded and never asserted", () => {
+  const control = controlStroll([sample(0, 6, 0), sample(40, 5.2, 0), sample(80, 4.4, 0), sample(120, 4.9, 0)]);
+  assert.ok(Math.abs(control.nearerBy - 1.6) < 1e-9);
+  assert.equal(control.startGap, 6);
+  assert.equal(controlStroll([sample(0, 6, 0), sample(40, 7, 0)]).nearerBy, 0);
+});
+
+// what a stop row calls a problem: an experiment that was no stop, and the floor only for a cow that keeps its food; a stroll nearer (and off the floor: the first real runs failed 4 of 6 on it) is a row
+const strolled = stopAfterSwitch([...closing, sample(70, 1.3, 0)], 60, 100);
+const stopped = stopAfterSwitch([...closing, sample(70, 4, 0)], 60, 100);
+const notClosing = stopAfterSwitch([sample(0, 2.8, 0), sample(60, 2.8, 0.01)], 60, 100);
+const offFloor = "the animal left the prepared floor at 9.00,0.00";
+const stopCases: { name: string; mode: string; stop: ReturnType<typeof stopAfterSwitch>; off: string | undefined; foodInHand: boolean; problems: RegExp | string[] }[] = [
+  { name: "a food-gone cow that came 3.2 nearer", mode: "dirt", stop: strolled, off: undefined, foodInHand: false, problems: [] },
+  { name: "the same at the stand-off switch", mode: "settled", stop: strolled, off: undefined, foodInHand: false, problems: [] },
+  { name: "a cow that keeps its food and came nearer", mode: "wheat", stop: strolled, off: undefined, foodInHand: true, problems: [] },
+  { name: "a follower that was no stop", mode: "dirt", stop: notClosing, off: undefined, foodInHand: false, problems: /dirt: the follower was not closing/ },
+  { name: "a cow that keeps its food and leaves the floor is not following", mode: "wheat", stop: stopped, off: offFloor, foodInHand: true, problems: [offFloor] },
+  { name: "a food-gone cow off the floor, dirt", mode: "dirt", stop: stopped, off: offFloor, foodInHand: false, problems: [] },
+  { name: "a food-gone cow off the floor, settled", mode: "settled", stop: stopped, off: offFloor, foodInHand: false, problems: [] },
+];
+for (const { name, mode, stop, off, foodInHand, problems } of stopCases) {
+  test(`stop problems: ${name}`, () => {
+    const found = stopProblems(mode, stop, off, foodInHand);
+    if (Array.isArray(problems)) assert.deepEqual(found, problems);
+    else assert.match(found.join("|"), problems);
+  });
+}
+
+test("a follower settled at its stand-off is a stop even though it was no longer closing, only when the caller says so", () => {
+  const settled = [sample(0, 2.1, 0), sample(30, 2.11, 0.01), sample(60, 2.11, 0.01), sample(70, 2.11, 0.01)];
+  assert.match(stopAfterSwitch(settled, 60, 100).invalid!, /not closing/);
+  assert.equal(stopAfterSwitch(settled, 60, 100, { closingRequired: false }).invalid, undefined);
 });
 
 test("summary: zeros, missing values and valid values stay apart", () => {

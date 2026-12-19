@@ -9,10 +9,9 @@ import { listenersAddedSince } from "../../../../src/test-support/fake-bot/liste
 import { ZERO_ARENA, arenaFrame } from "../../arena/frame.ts";
 import { fakeHarnessFor } from "../fake-harness.ts";
 import { type ContractSubject, fakeContractSubject } from "../subject.ts";
-import { longestStill } from "./animal-follow-analysis.ts";
+import { AGE_STALE, STAND_OFF, STAND_OFF_BAND, longestStill } from "./animal-follow-analysis.ts";
 import { type Probes, type ServerReading, traceMob, waitFor, withBlocks, withMob } from "./animal-follow-scene.ts";
-import { PEN_RING } from "./animal-pen-geometry.ts";
-import { animalTemptFollow, followTrials, plannedHolds, worstCaseTicks } from "./animal-tempt-follow.ts";
+import { animalTemptFollow, followTrials, holdParts, plannedHolds, worstCaseTicks } from "./animal-tempt-follow.ts";
 
 const scene = readFileSync(new URL("../scenarios/animal-tempt-follow.yaml", import.meta.url), "utf8");
 const sceneNumber = (key: string) => Number(new RegExp(`^\\s+${key}: (\\d+)`, "mu").exec(scene)?.[1]);
@@ -27,6 +26,7 @@ function rig(ticksPerSecond = 20, offset = ZERO_ARENA) {
       return { tick: harness.server.gameTime, bot: { x, y, z }, mob: { x: mob.position.x, y: mob.position.y, z: mob.position.z },
         held: held === undefined ? null : harness.bot.heldItem?.name === held };
     },
+    place(mob, at) { mob.position.set(at.x, at.y, at.z); harness.bot.emit("entityMoved", mob); },
   };
   return { harness, subject, probes };
 }
@@ -99,13 +99,63 @@ for (const ticksPerSecond of [20, 10]) {
       if (item.name === "dirt") throw new Error("cleanup equip failed");
       return equip(item as never, destination as never);
     });
-    const failing: Probes = { async read() { throw new Error("server read failed"); } };
+    const failing: Probes = { async read() { throw new Error("server read failed"); }, place() {} };
     const trial = followTrials.temptTrial({ subject, probes: failing }, { name: "cow", baby: false, food: "wheat", distance: 6, bot: [-5.5, -60, -4.5], window: 200 });
     await assert.rejects(trial, (error: unknown) => error instanceof AggregateError &&
       error.errors.map(String).some((cause) => /server read failed/.test(cause)) && error.errors.map(String).some((cause) => /cleanup equip failed/.test(cause)));
     assert.equal(cowsOf(harness).length, 0, "an animal was left");
   });
 }
+
+/** A server that reads the cow `drift` blocks east of where it is in the reading before the food (the dirt reading), for the first `times` of them: the cow strolled off its start. */
+function drifting(base: Probes, drift: number, times: number): { probes: Probes; placed: () => number } {
+  let drifted = 0;
+  let placed = 0;
+  return {
+    placed: () => placed,
+    probes: {
+      async read(mob, held) {
+        const reading = await base.read(mob, held);
+        if (held !== "dirt" || drifted >= times) return reading;
+        drifted += 1;
+        return { ...reading, mob: { ...reading.mob, x: reading.mob.x + drift } };
+      },
+      place(mob, at) { placed += 1; base.place(mob, at); },
+    },
+  };
+}
+const rangeSpec = { name: "cow", baby: false, food: "wheat", distance: 6, bot: [-5.5, -60, -4.5] as [number, number, number], window: 200 };
+
+// a start that drifted once is put back and retaken (the red case: today's row is invalid); one still off after two retakes is invalid and gets no food
+const startCases = [
+  { label: "put back or retaken", drifts: 1, retakes: 1, placed: 2, invalid: undefined, came: true },
+  { label: "invalid after two retakes", drifts: 99, retakes: 2, placed: 3, invalid: /start gap 7\.00 is not the requested 6/, came: false },
+] as const;
+for (const ticksPerSecond of [20, 10]) {
+  for (const expected of startCases) {
+    test(`a range trial whose start drifted is ${expected.label} at ${ticksPerSecond} tps`, async () => {
+      const { harness, subject, probes } = rig(ticksPerSecond);
+      using _installed = harness.clock.install();
+      const { probes: drift, placed } = drifting(probes, 1, expected.drifts);
+      const trial = await followTrials.temptTrial({ subject, probes: drift }, rangeSpec);
+      if (expected.invalid === undefined) assert.equal(trial.invalid, undefined, "the cow was put back and the start read again");
+      else assert.match(trial.invalid!, expected.invalid);
+      assert.equal(trial.retakes, expected.retakes);
+      assert.equal(placed(), expected.placed, "the first put-back, then one per retake, never a fourth");
+      assert.equal(trial.came, expected.came);
+      assert.equal(trial.attributed, expected.came);
+      assert.equal(cowsOf(harness).length, 0);
+    });
+  }
+}
+
+test("the range holds count the put-backs and the discovery rows of 10 and 11 blocks", () => {
+  const ranges = plannedHolds().filter((hold) => hold.trial === "range");
+  assert.equal(ranges.length, 5, "6, 9, 10, 11 and 12 blocks");
+  const { CONTROL_TICKS, RANGE_WINDOW, CLEANUP_TICKS, PUT_BACK_TICKS, RANGE_RETAKES } = holdParts;
+  assert.equal(RANGE_RETAKES, 2);
+  for (const hold of ranges) assert.equal(hold.ticks, CONTROL_TICKS + AGE_STALE + (RANGE_RETAKES + 1) * PUT_BACK_TICKS + RANGE_WINDOW + AGE_STALE + CLEANUP_TICKS);
+});
 
 test("a summon whose answer was lost does not leave the animal it spawned behind", async () => {
   const { harness, subject } = rig();
@@ -143,12 +193,11 @@ test("blocks placed for a trial are all taken away when a later edit or the tria
   for (const cell of cells) assert.equal(harness.bot.blockAt(cell)?.name, "air");
 });
 
-// the trials the leg and range tests do not run: each ends on the fake in its "did not come" branch (the fake's cow has no AI), and leaves nothing behind
-const gateCells = (subject: ContractSubject) => PEN_RING.map(([x, z]) => subject.world([x, -60, z + 2]));
+// the trials the leg and range tests do not run (the gate trial is arm A: `animal-gate-arms.test.ts`): each leaves nothing behind
 const wallCells = (subject: ContractSubject) => [-3, -2, -1, 0, 1].map((z) => subject.world([0, -60, z]));
 for (const ticksPerSecond of [20, 10]) {
   for (const offset of [ZERO_ARENA, { x: 1024, z: 1536 }]) {
-    test(`the stop, corner, gate and young trials end cleanly on the fake at ${ticksPerSecond} tps and ${offset.x},${offset.z}`, async () => {
+    test(`the stop, corner and young trials end cleanly on the fake at ${ticksPerSecond} tps and ${offset.x},${offset.z}`, async () => {
       const { harness, subject, probes } = rig(ticksPerSecond, offset);
       using _installed = harness.clock.install();
       const added = listenersAddedSince(harness.bot);
@@ -156,12 +205,19 @@ for (const ticksPerSecond of [20, 10]) {
       const stop = await followTrials.stopTrial(rigged, { mode: "dirt", z: -2.5 });
       assert.deepEqual(stop.problems, [], "the fake's cow closes on the wheat and stops at once when it is dirt");
       assertNothingLeft(harness, subject);
+      // plan b1c item 5: the second switch at the stand-off and the cow that never saw food are rows, never problems
+      const settled = await followTrials.stopTrial(rigged, { mode: "settled", z: -0.5 });
+      assert.deepEqual(settled.problems, []);
+      assert.ok(Math.abs(settled.standOffBeforeSwitch! - STAND_OFF) <= STAND_OFF_BAND, `settled at ${settled.standOffBeforeSwitch}`);
+      assertNothingLeft(harness, subject);
+      const control = await followTrials.stopTrial(rigged, { mode: "control", z: 4.5 });
+      assert.deepEqual(control.problems, []);
+      assert.equal(control.nearerBy, 0, "the fake's cow has no stroll");
+      assert.equal(control.mode, "control");
+      assertNothingLeft(harness, subject);
       const corner = await followTrials.cornerTrial(rigged);
       assert.deepEqual(corner.problems, [], "the fake's cow goes round the end of the wall");
       assertNothingLeft(harness, subject, wallCells(subject));
-      const gate = await followTrials.gateTrial(rigged);
-      assert.equal(gate.passed, true, "the fake's cow enters by the open gate when the bot stands 3 blocks inside it");
-      assertNothingLeft(harness, subject, gateCells(subject));
       const young = await followTrials.temptTrial(rigged, { name: "chicken", baby: true, food: "wheat_seeds", distance: 6, bot: [-5.5, -60, 5.5], window: 400 });
       assert.equal(young.came, true);
       assert.equal(young.invalid, undefined, "the start of the control is as asked");

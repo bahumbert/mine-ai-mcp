@@ -96,6 +96,7 @@ import { dragonZeroHealth } from "./checks/dragon-zero-health.ts";
 import { blockOffset } from "./checks/block-offset.ts";
 import { BLOCK_OFFSET_ASSAY_CHECKS } from "./checks/block-offset-entity.ts";
 import { animalTemptFollow } from "./checks/animal-tempt-follow.ts";
+import { animalGateArms } from "./checks/animal-gate-arms.ts";
 import { animalPenHolds } from "./checks/animal-pen-holds.ts";
 import { gateOpenShut } from "./checks/gate-open-shut.ts";
 import { animalShearMilk, animalSheepRegrowth } from "./checks/animal-shear-milk.ts";
@@ -169,6 +170,7 @@ export interface ContractCheck {
 
 export const CONTRACT_CHECKS: readonly ContractCheck[] = [
   animalTemptFollow,
+  animalGateArms,
   animalPenHolds,
   gateOpenShut,
   animalFeedLove,

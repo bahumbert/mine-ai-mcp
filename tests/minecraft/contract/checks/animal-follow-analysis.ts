@@ -10,6 +10,13 @@ export const NEAR = 3;
 export const AGE_STALE = 19;
 /** A start gap may differ from the requested one by this much (the server nudges a summoned mob a tick later). */
 const START_GAP_TOLERANCE = 0.6;
+/** The distance a tempted follower keeps from the bot, and how far a stop may differ from it and still be that stand-off (facts `animal-farm.md` "Tempt and follow": 2.11 in 60 of 60 readings; the band is plan b1c item 5's). */
+export const STAND_OFF = 2.11;
+export const STAND_OFF_BAND = 0.15;
+/** A cow that closed on the bot by this much in a gate trial was tempted (plan b1c item 2); one that did not is an invalid trial, never a gate miss. */
+const TEMPTED_BY = 1;
+/** Whether a measured start gap is the requested one (retaken otherwise, plan b1c item 4). */
+export const startGapOk = (gapBlocks: number, requested: number): boolean => Math.abs(gapBlocks - requested) <= START_GAP_TOLERANCE;
 /** A follower has to have closed by this much before the food leaves the hand, or the stop is not a stop of a following. */
 const CLOSING_MIN = 0.3;
 /** A position change that brings the follower this much nearer is directed at the bot, a smaller one is a wobble. */
@@ -93,7 +100,7 @@ export function rangeOutcome(input: { requested: number; startGap: number; contr
   const controlClosest = Math.min(startGap, closestGap(control));
   const closest = Math.min(controlClosest, closestGap(trial));
   const reached = firstWithin(trial, NEAR);
-  const invalid = Math.abs(startGap - requested) > START_GAP_TOLERANCE ? `start gap ${startGap.toFixed(2)} is not the requested ${requested}`
+  const invalid = !startGapOk(startGap, requested) ? `start gap ${startGap.toFixed(2)} is not the requested ${requested}`
     : controlClosest <= NEAR ? `the follower was within ${NEAR} before it had the food` : undefined;
   const came = reached !== undefined;
   return {
@@ -119,8 +126,11 @@ export interface StopOutcome {
 /** The follower's last 60 ticks before `switchAge` show it closing, or the experiment is no stop of a following. */
 const CLOSING_LOOK_BACK = 60;
 
-/** What the follower did after the food left the hand (`switchAge`), judged from the changes of its position only (a look packet is no sample). */
-export function stopAfterSwitch(samples: readonly Sample[], switchAge: number, windowTicks: number): StopOutcome {
+/**
+ * What the follower did after the food left the hand (`switchAge`), judged from the changes of its position only (a look packet is no sample).
+ * `closingRequired` false is for a follower that settled at its stand-off before the switch (plan b1c item 5, second switch): it is no longer closing.
+ */
+export function stopAfterSwitch(samples: readonly Sample[], switchAge: number, windowTicks: number, { closingRequired = true } = {}): StopOutcome {
   const before = samples.filter((sample) => sample.age <= switchAge);
   const after = samples.filter((sample) => sample.age > switchAge);
   const last = before.at(-1);
@@ -139,8 +149,33 @@ export function stopAfterSwitch(samples: readonly Sample[], switchAge: number, w
   return {
     distanceAtSwitch: gap(last), closingBefore, shrink: Math.max(0, gap(last) - Math.min(gap(last), ...after.map(gap))),
     delay: ageWindow(switchAge, stoppedAt.age), censored, stopDistance: censored ? null : gap(stoppedAt), laterMoves,
-    ...(closingBefore < CLOSING_MIN && { invalid: `the follower was not closing at the switch (${closingBefore.toFixed(2)} in the last ${CLOSING_LOOK_BACK} ticks)` }),
+    ...(closingRequired && closingBefore < CLOSING_MIN && { invalid: `the follower was not closing at the switch (${closingBefore.toFixed(2)} in the last ${CLOSING_LOOK_BACK} ticks)` }),
   };
+}
+
+/** Where a food-gone follower stopped against the stand-off: in its band it stopped as a follower does; nearer than the band it strolled up to the bot. A censored stop has no distance, so neither (plan b1c item 5). */
+export function afterFoodReading(stop: StopOutcome): { readonly inBand: boolean; readonly nearerThanStandOff: boolean } {
+  if (stop.stopDistance === null) return { inBand: false, nearerThanStandOff: false };
+  const off = stop.stopDistance - STAND_OFF;
+  return { inBand: Math.abs(off) <= STAND_OFF_BAND, nearerThanStandOff: off < -STAND_OFF_BAND };
+}
+
+/**
+ * The problems of one stop row: an experiment that was no stop, and the floor while the food is in the hand (a cow that keeps its food and leaves the floor is not following).
+ * How far nearer the cow came after the food was gone, and where it strolled to (4 of 6 first runs had a food-gone cow leave the 13-block floor), are rows to read
+ * against the control that never saw food, never a problem (plan b1c item 5; the first assay asserted a shrink of 1 and failed on a stroll).
+ */
+export function stopProblems(mode: string, stop: StopOutcome, off: string | undefined, foodInHand: boolean): string[] {
+  return [...(off === undefined || !foodInHand ? [] : [off]), ...(stop.invalid === undefined ? [] : [`${mode}: ${stop.invalid}`])];
+}
+
+export interface StrollOutcome { readonly startGap: number; readonly closest: number; readonly nearerBy: number }
+
+/** What a follower that never saw food did on its own: how much nearer than its first sample it came (the control of plan b1c item 5). */
+export function controlStroll(samples: readonly Sample[]): StrollOutcome {
+  const startGap = samples.length === 0 ? Number.NaN : gap(samples[0]!);
+  const closest = closestGap(samples);
+  return { startGap, closest, nearerBy: Math.max(0, startGap - closest) };
 }
 
 export interface RouteVerdict { readonly valid: boolean; readonly reasons: readonly string[]; readonly maxStep: number; readonly maxOffRoute: number }
@@ -258,6 +293,54 @@ export function gatePassage(samples: readonly Sample[], pen: { gate: Point; cent
     }
   }
   return { ...none, crossedAge };
+}
+
+export interface GateApproach {
+  /** The sample's distance from the gate's centre plane (the middle of the gate cell, across the doorway axis). */
+  readonly planeGap: number;
+  readonly x: number;
+  readonly z: number;
+  /** That sample's z and x against the gate cell's corner: z below 0 is outside the cell on the cow's side, x within 0..1 is the aperture. */
+  readonly zInGateCell: number;
+  readonly xInGateCell: number;
+}
+export interface GateRow extends GateOutcome {
+  readonly tempted: boolean;
+  readonly closestGap: number;
+  /** The server's last reading of the cow, kept whatever else went wrong. */
+  readonly endMob: Point;
+  readonly insideOnServer: boolean;
+  readonly approach: GateApproach | null;
+  readonly outcome: "entered" | "missed" | "invalid";
+  readonly problems: string[];
+}
+
+/**
+ * One gate trial as a row (plan b1c item 2): whether the cow was tempted, where the server last had it, how near the gate plane it came and where, and its
+ * problems. A cow that never closed on the bot is an invalid trial (`not tempted`), never a miss; a miss is named beside any other problem, the floor included.
+ */
+export function gateRow(input: { samples: readonly Sample[]; pen: { gate: Point; centre: Point }; foodAge: number; floor: Box; end: Reading; limit: number }): GateRow {
+  const { samples, pen, foodAge, floor, end, limit } = input;
+  const gate = gatePassage(samples, pen, foodAge);
+  const closest = closestGap(samples);
+  const tempted = samples.length > 0 && gap(samples[0]!) - closest >= TEMPTED_BY;
+  const planeZ = pen.gate.z + 0.5;
+  const nearest = samples.reduce<Sample | undefined>((best, next) => best === undefined || Math.abs(next.mob.z - planeZ) < Math.abs(best.mob.z - planeZ) ? next : best, undefined);
+  const approach = nearest === undefined ? null : {
+    planeGap: Math.abs(nearest.mob.z - planeZ), x: nearest.mob.x, z: nearest.mob.z, zInGateCell: nearest.mob.z - pen.gate.z, xInGateCell: nearest.mob.x - pen.gate.x,
+  };
+  const off = leftFloor(samples, floor);
+  const invalid = !tempted ? `not tempted: the cow came no closer than ${closest.toFixed(2)} blocks to the bot` : gate.invalid;
+  const outcome = invalid !== undefined ? "invalid" : gate.passed ? "entered" : "missed";
+  const problems = [
+    ...(off === undefined ? [] : [off]),
+    ...(invalid === undefined ? [] : [invalid]),
+    ...(outcome === "missed" ? [`the cow did not enter by the doorway within ${limit} ticks`] : []),
+  ];
+  return {
+    ...gate, ...(invalid !== undefined && { invalid }), tempted, closestGap: closest, endMob: { x: end.mob.x, y: end.mob.y, z: end.mob.z },
+    insideOnServer: insidePenCentreLine(pen.centre, end.mob), approach, outcome, problems,
+  };
 }
 
 export interface Summary {

@@ -25,8 +25,8 @@ players:
         count: 1
 goal:
   kind: all
-  timeout: 1400 # game seconds: the worst case of the whole assay is 13,746 ticks (`worstCaseTicks` of the check): 1,375 s of wall time at 10 tps, inside the wall backstop of timeout + 120 s; provisional until the master's 20/10 tps runs
-  stillTicks: 1120 # twice the worst planned hold in one block, 558 ticks (`plannedHolds`), rounded up to 20; provisional, replace with 2 x the longest measured span
+  timeout: 1600 # game seconds: the worst case of the whole assay is 15,736 ticks (`worstCaseTicks` of the check): 1,574 s of wall time at 10 tps, inside the wall backstop of timeout + 120 s; provisional until the 20/10 tps runs
+  stillTicks: 1320 # twice the worst planned hold in one block, 656 ticks (`plannedHolds`), rounded up to 20; provisional, replace with 2 x the longest measured span
   goals:
     - kind: completion
       who: Actor
