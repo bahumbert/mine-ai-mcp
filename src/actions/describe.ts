@@ -116,6 +116,7 @@ import { SMELT_ITEM, SMELT_ITEM_DESCRIPTION, smeltItemInputSchema } from "./smel
 import { USE_BUCKET, USE_BUCKET_DESCRIPTION, useBucketInputSchema } from "./use-bucket/contract.js";
 import { USE_GATE, USE_GATE_DESCRIPTION, useGateInputSchema } from "./use-gate/contract.js";
 import { USE_ON_ANIMALS, USE_ON_ANIMALS_DESCRIPTION, useOnAnimalsInputSchema } from "./use-on-animals/contract.js";
+import { BREED_ANIMALS, BREED_ANIMALS_DESCRIPTION, breedAnimalsInputSchema } from "./breed-animals/contract.js";
 import {
   USE_CONTAINER,
   USE_CONTAINER_DESCRIPTION,
@@ -212,6 +213,7 @@ export function describeActionTools(): readonly ActionToolDescription[] {
     tool(USE_CONTAINER, USE_CONTAINER_DESCRIPTION, useContainerInputSchema),
     tool(USE_GATE, USE_GATE_DESCRIPTION, useGateInputSchema),
     tool(USE_ON_ANIMALS, USE_ON_ANIMALS_DESCRIPTION, useOnAnimalsInputSchema),
+    tool(BREED_ANIMALS, BREED_ANIMALS_DESCRIPTION, breedAnimalsInputSchema),
     tool(
       VIEW_CRAFTING_REQUIREMENTS,
       VIEW_CRAFTING_REQUIREMENTS_DESCRIPTION,

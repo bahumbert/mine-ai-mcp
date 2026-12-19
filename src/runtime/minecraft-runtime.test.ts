@@ -647,6 +647,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
       "use_container",
       "use_gate",
       "use_on_animals",
+      "breed_animals",
       "view_blocks",
       "view_crafting_requirements",
       "view_item_family",

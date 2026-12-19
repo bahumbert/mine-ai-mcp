@@ -18,7 +18,7 @@ import { anyRegionAt, foreignRegionAt, readProtectedRegions, sameOwner, type Pro
 import { inventoryCounts } from "../collect-block/collection-facts.js";
 import { waitForServerPaced } from "../../world/server-paced.js";
 import { defineAction, type ActionContext } from "../action.js";
-import { aimAtPiglin } from "../barter/barter.js";
+import { aimAtEntity } from "../barter/barter.js";
 import {
   DROP_RADIUS,
   USE_ANSWER_TICKS,
@@ -156,7 +156,7 @@ async function holdAndAim(run: Run, id: number): Promise<{ readonly kind: "ready
     signal?.throwIfAborted();
     const target = bot.entities[id];
     if (!isGrownAnimal(bot, target)) return { kind: "skipped", reason: SKIP_GONE };
-    if (!(await aimAtPiglin(bot, target.position.offset(0, 1, 0), signal))) return { kind: "skipped", reason: SKIP_AIM };
+    if (!(await aimAtEntity(bot, target.position.offset(0, 1, 0), signal))) return { kind: "skipped", reason: SKIP_AIM };
     const live = bot.entities[id];
     if (!isGrownAnimal(bot, live) || live.position.distanceTo(bot.entity.position) > USE_REACH) return { kind: "skipped", reason: SKIP_GONE };
     if (bot.heldItem?.name === request.item) return { kind: "ready", animal: live };

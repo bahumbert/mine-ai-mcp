@@ -1045,6 +1045,32 @@ far and the call is not resumed. Feeding animals is `breed_animals`, killing
 them `collect_mob_drop`. Defined in
 [src/actions/use-on-animals/contract.ts](../../src/actions/use-on-animals/contract.ts).
 
+### `breed_animals`
+
+Use `breed_animals` to feed two grown animals of one kind the food the game says
+they eat, so they make a young. Arguments are `animal` (a registry name) and an
+optional `food` (a carried item: the kind's food tag items are used when it is
+left out, and a kind with no tag, such as the mooshroom, needs it). The bot picks
+the two nearest grown animals of that kind within 16 blocks that stand within 8
+blocks of each other and have not just bred, walks to within 2 blocks of each,
+holds the food, aims, feeds it, and waits 40 world ticks for the server's answer:
+hearts and one food less. Both feeds must come inside the first one's 30 seconds
+of love. It then watches until that span ends for a new baby of the kind near
+the pair; a young seen is an observation, not proof of parentage. The result
+carries `fed`, `foodUnconfirmed` (a feed whose hearts or whose food count was
+not both seen), `young` (entity id and position, null when none was seen),
+`parents` (where each was fed), `dimension`, and `adultsNear` and `youngNear`
+(within 16 blocks of the first parent). Each fed parent rests about 5 minutes
+after a young is seen and is left out of the next call's pair. Errors carry a
+code: `BREED_NO_FOOD_TAG`, `BREED_NO_FOOD`, `BREED_NO_PAIR` (with the grown and
+young counts near), `BREED_UNREACHABLE`, `BREED_NOT_ACCEPTED` (the animal rests,
+is in love already or does not take the food), `BREED_LOVE_ENDED`,
+`BREED_NO_ANSWER` (the server gave no sign of an answer) and
+`BREED_NO_YOUNG_SEEN`. A cancel or a reflex returns the receipt so far and the
+call is not resumed. Feeding is not killing: `collect_mob_drop` does that and
+spares young animals. Defined in
+[src/actions/breed-animals/contract.ts](../../src/actions/breed-animals/contract.ts).
+
 ### `tend_crops`
 
 Use `tend_crops` to farm a rectangle of soil the way a player does. The

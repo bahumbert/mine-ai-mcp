@@ -55,6 +55,7 @@ const PUBLISHED: ReadonlyArray<
   ["use_container", "resumable_task", false, true],
   ["use_gate", "task", false, false],
   ["use_on_animals", "task", false, false],
+  ["breed_animals", "task", false, false],
   ["view_blocks", "information", true, null],
   ["view_crafting_requirements", "information", true, false],
   ["view_item_family", "information", true, false],
