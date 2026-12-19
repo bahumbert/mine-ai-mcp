@@ -198,7 +198,7 @@ test("a build step whose structure is the pen skill is sent back naming it: its 
   const ok = { step: { skill: "go_to", x: 1, z: 2 } };
   const withHome = scriptedMind();
   withHome.action.reply(bad, ok);
-  await withHome.mind.next(workInput("build a pen", { penLine: true }), signal);
+  await withHome.mind.next(workInput("build a pen", { hasHome: true }), signal);
   assert.match(withHome.action.requests[1]?.at(-1)?.content ?? "", /pen is a skill: \{"skill":"pen","do":"build"/u);
   const noHome = scriptedMind();
   noHome.action.reply(bad, ok);

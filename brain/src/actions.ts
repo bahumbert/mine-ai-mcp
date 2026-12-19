@@ -255,7 +255,7 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     case "use_on": return `{"skill":"use_on","animal":"<id>","item":"<id>"}  use a carried item on grown ones of that kind near you; what you get back is yours`;
     // Shown only when a kind near is breedable and no situation event decides (`offersBreed`); it names no aim and no amount (spec 2026-12-14-animal-breeding D3).
     case "breed": return `{"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes; add "in":"pen" to feed the two inside your pen (two grown there), else the two near you`;
-    // One form per `do` (plan 2026-12-19-animal-farm-pen-a4 f2; the words of plan 2026-12-14-animal-farm-pen a8, the cull of herd e5, the bring of capture b6); `release` stays out. The prompt shows it only with `penLine`; its tests pin the length.
+    // One form per `do` (plan 2026-12-19-animal-farm-pen-a4 f2; the words of plan 2026-12-14-animal-farm-pen a8, the cull of herd e5, the bring of capture b6); `release` stays out. The prompt shows it only with a home (`offersPen`); its tests pin the length.
     case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>}  build (or mend and shut) your pen by your home from fences and two gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep`;
   }
 }

@@ -97,17 +97,17 @@ test("a persona's own skill list without use_on never sees the line, and the goa
 
 const PEN_LINE = '{"skill":"pen","do":"build","size":<3-9>}';
 
-test("the pen line is in the work call only with a home in reach and no situation event (plan 2026-12-14-animal-farm-pen a8)", async () => {
+test("the pen line is in the work call only with a home and no situation event (plan 2026-12-14-animal-farm-pen a8; the reach clause goes in plan 2026-12-19-animal-farm-pen-a4 f4)", async () => {
   const base = workWorst();
   const noEvent = { ...base, situation: undefined };
-  const [plain, event, outOfReach] = await workTexts(
-    { ...noEvent, penLine: true },
-    { ...base, penLine: true },
-    { ...noEvent, penLine: false },
+  const [plain, event, noHome] = await workTexts(
+    { ...noEvent, hasHome: true },
+    { ...base, hasHome: true },
+    { ...noEvent, hasHome: false },
   );
-  assert.ok(plain?.system.includes(PEN_LINE), "home in reach, no event: the line survives the fit");
+  assert.ok(plain?.system.includes(PEN_LINE), "home, no event: the line survives the fit");
   assert.ok(!event?.system.includes(PEN_LINE), "a situation event: no line, the respawn worst");
-  assert.ok(!outOfReach?.system.includes(PEN_LINE), "penLine false (the agent's reach check failed): no line");
+  assert.ok(!noHome?.system.includes(PEN_LINE), "no home: no line");
 });
 
 const BREED_LINE = '- {"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes; add "in":"pen" to feed the two inside your pen (two grown there), else the two near you';

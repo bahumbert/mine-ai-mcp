@@ -169,6 +169,14 @@ test("the worst case of every tier fits its budget with the room still reserved"
   }
 });
 
+test("the pen line follows the home alone: a home with no situation event offers it, no home or a situation event does not (plan 2026-12-19-animal-farm-pen-a4 f4)", () => {
+  const work = workWorst();
+  const noEvent = { ...work, situation: undefined };
+  assert.equal(offeredLines({ ...noEvent, hasHome: true }).pen, true, "a home, no event: the line");
+  assert.equal(offeredLines({ ...noEvent, hasHome: false }).pen, false, "no home: no line");
+  assert.equal(offeredLines({ ...work, hasHome: true }).pen, false, "a home with a situation event: no line");
+});
+
 test("the chest hint enters the goal prompt only when it fires", () => {
   // Plan 2026-12-11-l6-storage-stock-a1 Task 12, test 6: the line is in the goal prompt for an own home with no chest in its box, and only then.
   // A carried bed takes the bed need off, so the chest (0.7) is one of the two shown with the weapon (0.7, earlier in the order).

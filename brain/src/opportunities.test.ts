@@ -223,7 +223,7 @@ test("no pen offers nothing once a pen is made, with no animal near, with no hom
   for (const facts of cases) assert.equal(texts(facts).some((line) => line.includes(NO_PEN)), false);
 });
 
-test("shelter only: no pen line, no opportunity (plan 2026-12-14-animal-farm-pen a8; the pen-line side is game-facts' homeInReach test)", () => {
+test("shelter only: no pen line, no opportunity (plan 2026-12-14-animal-farm-pen a8; the pen-line side is prompt-parts' offersPen test)", () => {
   // The owner's house rule is ownHome (a shelter alone is not one), so the guard is pinned on its own: home true, ownHome false.
   for (const home of [false, true]) {
     const facts = settled({ ownHome: false, pen: { made: false, animalNear: true, home } });

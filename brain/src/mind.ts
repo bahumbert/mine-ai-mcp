@@ -206,11 +206,6 @@ export interface WorkInput {
   /** Whether its own house or known farm allows farming to be offered. */
   readonly farmOffered?: boolean;
   /**
-   * A home (its own house or a known one) within reach of the door: only then is the pen skill line shown, and only with no
-   * situation event (`offersPen`, plan 2026-12-14-animal-farm-pen a8).
-   */
-  readonly penLine?: boolean;
-  /**
    * Some animal group near carries the runtime's `breedable` fact: only then is the breed skill line shown, and only with no
    * situation event (`offersBreed`, plan 2026-12-14-animal-breeding Task 10).
    */

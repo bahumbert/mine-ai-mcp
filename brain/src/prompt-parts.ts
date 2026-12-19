@@ -362,11 +362,12 @@ export function offersUseOn(input: Pick<WorkInput, "snapshot" | "situation">): b
 }
 
 /**
- * Whether the work prompt of this input shows the pen skill line: a home in reach (`penLine`, set by the agent) and no
- * situation event decides (plan 2026-12-14-animal-farm-pen a8). The one place that says it.
+ * Whether the work prompt of this input shows the pen skill line: a home (`hasHome`, at any distance: the pen step answers a far
+ * home itself, plan 2026-12-19-animal-farm-pen-a4 f4) and no situation event decides (plan 2026-12-14-animal-farm-pen a8).
+ * The one place that says it.
  */
-export function offersPen(input: Pick<WorkInput, "penLine" | "situation">): boolean {
-  return input.penLine === true && input.situation === undefined;
+export function offersPen(input: Pick<WorkInput, "hasHome" | "situation">): boolean {
+  return input.hasHome === true && input.situation === undefined;
 }
 
 /**
@@ -386,7 +387,7 @@ export interface OfferedLines {
 }
 
 /** The three animal skill lines of this input's work prompt, from the one place each says it (`offersUseOn`, `offersPen`, `offersBreed`). */
-export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "penLine" | "canBreed">): OfferedLines {
+export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "hasHome" | "canBreed">): OfferedLines {
   return { useOn: offersUseOn(input), pen: offersPen(input), breed: offersBreed(input) };
 }
 

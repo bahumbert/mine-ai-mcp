@@ -250,7 +250,7 @@ test("the farm line has no item names and no ripening clause (the room the breed
   assert.ok(usage.endsWith("harvests what is ripe and replants it"), usage);
 });
 
-test("the pen line is the plan's exact words and shows in the work prompt only with penLine (plan 2026-12-14-animal-farm-pen a8)", () => {
+test("the pen line is the plan's exact words and shows in the work prompt only when the work call offers it (lines.pen) (plan 2026-12-14-animal-farm-pen a8)", () => {
   const usage = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
   // Plan 2026-12-19-animal-farm-pen-a4 f2: one form per `do` (the line was 255 characters, plan 2026-12-14-animal-farm-herd e5 with `bring`).
   assert.equal(usage, '{"skill":"pen","do":"build","size":<3-9>}  build (or mend and shut) your pen by your home from fences and two gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep');
@@ -263,8 +263,8 @@ test("the pen line is the plan's exact words and shows in the work prompt only w
     [{ skill: "pen", do: "release" }, "release your pen"],
   ] as const) assert.equal(describeStep(step), told);
   const persona = testPersona();
-  assert.ok(workSystemPrompt(persona, false, false, true, false, { pen: true }).includes(`- ${usage}`), "penLine: the line");
-  assert.ok(!workSystemPrompt(persona, false, false, true, false, { pen: false }).includes(usage), "no penLine: no line");
+  assert.ok(workSystemPrompt(persona, false, false, true, false, { pen: true }).includes(`- ${usage}`), "pen offered: the line");
+  assert.ok(!workSystemPrompt(persona, false, false, true, false, { pen: false }).includes(usage), "pen not offered: no line");
 });
 
 test("a refused pen step names the fields to drop or the field it needs (plan 2026-12-19-animal-farm-pen-a4 f1)", () => {
