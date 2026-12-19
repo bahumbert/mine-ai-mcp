@@ -355,7 +355,7 @@ export async function useOnAnimals(
     if (tally.used === 0) {
       // Animals were near and every one was left alone: say why, never "none near" (nothing was chosen at all in that case only).
       if (lastSkip !== null) return stoppedResult(run, useOnAnimalsOutcomes.allSkipped(request.animal, lastSkip));
-      const found = nearestGrownAnimal(bot, request.animal, run.anchor, USE_RANGE, (entity) => allowedHere(run, entity));
+      const found = nearestGrownAnimal(bot, request.animal, run.anchor, (entity) => allowedHere(run, entity));
       return stoppedResult(run, useOnAnimalsOutcomes.noneNear(request.animal, request.within !== undefined, found));
     }
     return { ...receiptOf(run), status: "succeeded" };

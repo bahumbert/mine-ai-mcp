@@ -18,8 +18,8 @@ export const isGrownAnimal = (bot: Bot, animal: Entity | undefined): animal is E
   animal !== undefined && animal.isValid && observeMobAge(bot, animal) === "adult";
 
 /**
- * `nearest` is null when no allowed grown animal is loaded (the nearest allowed one, at any distance); `skipped` counts the
- * grown ones within `reach` of `from` that `allowed` refused.
+ * `nearest` is null when no allowed grown animal is loaded (the nearest allowed one, at any distance); `skipped` counts every
+ * loaded grown one of the kind that `allowed` refused, at any distance.
  */
 export interface NearestGrownAnimal {
   readonly nearest: GrownAnimalSpot | null;
@@ -31,13 +31,12 @@ export function nearestGrownAnimal(
   bot: Bot,
   animal: string,
   from: Position3,
-  reach: number,
   allowed: (entity: Entity) => boolean,
 ): NearestGrownAnimal {
   const distanceFrom = (position: Position3) => Math.hypot(position.x - from.x, position.y - from.y, position.z - from.z);
   const grown = Object.values(bot.entities).filter((entity) => entity.name === animal && isGrownAnimal(bot, entity));
   const usable = grown.filter(allowed).sort((a, b) => distanceFrom(a.position) - distanceFrom(b.position));
-  const skipped = grown.filter((entity) => distanceFrom(entity.position) <= reach && !allowed(entity)).length;
+  const skipped = grown.filter((entity) => !allowed(entity)).length;
   const first = usable[0];
   if (first === undefined) return { nearest: null, skipped };
   const { x, y, z } = first.position;

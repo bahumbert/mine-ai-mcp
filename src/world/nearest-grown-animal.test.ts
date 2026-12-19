@@ -18,7 +18,7 @@ test("the nearest grown sheep is named with its distance and its cell; a lamb an
       13: { name: "cow", position: new Vec3(10.5, 64, 0.5) },
     },
   });
-  assert.deepEqual(nearestGrownAnimal(bot, "sheep", FROM, Infinity, anyEntity), {
+  assert.deepEqual(nearestGrownAnimal(bot, "sheep", FROM, anyEntity), {
     nearest: { distance: 38, at: { x: 38, y: 64, z: 0 } },
     skipped: 0,
   });
@@ -33,7 +33,7 @@ test("a filter that refuses the nearest gives the next one and counts the refusa
     },
   });
   const beyondX50 = (entity: { position: Vec3 }) => entity.position.x > 50;
-  assert.deepEqual(nearestGrownAnimal(bot, "sheep", FROM, Infinity, beyondX50), {
+  assert.deepEqual(nearestGrownAnimal(bot, "sheep", FROM, beyondX50), {
     nearest: { distance: 60, at: { x: 60, y: 64, z: 0 } },
     skipped: 1,
   });
@@ -44,7 +44,7 @@ test("no grown sheep at all: no nearest, nothing skipped", () => {
     position: FROM,
     entities: { 12: { name: "sheep", position: new Vec3(20.5, 64, 0.5), baby: true } },
   });
-  assert.deepEqual(nearestGrownAnimal(bot, "sheep", FROM, Infinity, anyEntity), { nearest: null, skipped: 0 });
+  assert.deepEqual(nearestGrownAnimal(bot, "sheep", FROM, anyEntity), { nearest: null, skipped: 0 });
 });
 
 test("a sheep that is no longer valid is never named", () => {
@@ -53,7 +53,7 @@ test("a sheep that is no longer valid is never named", () => {
     entities: { 10: { name: "sheep", position: new Vec3(5.5, 64, 0.5) } },
   });
   bot.entities[10]!.isValid = false;
-  assert.deepEqual(nearestGrownAnimal(bot, "sheep", FROM, Infinity, anyEntity), { nearest: null, skipped: 0 });
+  assert.deepEqual(nearestGrownAnimal(bot, "sheep", FROM, anyEntity), { nearest: null, skipped: 0 });
 });
 
 test("the spot is the cell of the animal: a sheep floating at y 62.6, x -3.5 is at -4 62 0", () => {
@@ -61,7 +61,7 @@ test("the spot is the cell of the animal: a sheep floating at y 62.6, x -3.5 is 
     position: FROM,
     entities: { 10: { name: "sheep", position: new Vec3(-3.5, 62.6, 0.5) } },
   });
-  const { nearest } = nearestGrownAnimal(bot, "sheep", FROM, Infinity, anyEntity);
+  const { nearest } = nearestGrownAnimal(bot, "sheep", FROM, anyEntity);
   assert.deepEqual(nearest?.at, { x: -4, y: 62, z: 0 });
 });
 
@@ -74,7 +74,7 @@ test("the clause names the nearest with its distance and cell; the box word when
   );
 });
 
-test("a refused grown sheep beyond the reach is not counted: only those within 16 blocks of the origin are", () => {
+test("every refused grown sheep is counted, at any distance: the one 3 blocks off and the one 80 blocks off", () => {
   const { bot } = createFakeBot({
     position: FROM,
     entities: {
@@ -82,7 +82,15 @@ test("a refused grown sheep beyond the reach is not counted: only those within 1
       11: { name: "sheep", position: new Vec3(80.5, 64, 0.5) },
     },
   });
-  assert.deepEqual(nearestGrownAnimal(bot, "sheep", FROM, 16, () => false), { nearest: null, skipped: 1 });
+  assert.deepEqual(nearestGrownAnimal(bot, "sheep", FROM, () => false), { nearest: null, skipped: 2 });
+});
+
+test("a refused grown sheep 50 blocks off is counted skipped", () => {
+  const { bot } = createFakeBot({
+    position: FROM,
+    entities: { 10: { name: "sheep", position: new Vec3(50.5, 64, 0.5) } },
+  });
+  assert.deepEqual(nearestGrownAnimal(bot, "sheep", FROM, () => false), { nearest: null, skipped: 1 });
 });
 
 test("the clause says how many grown ones were refused, else that none is loaded", () => {

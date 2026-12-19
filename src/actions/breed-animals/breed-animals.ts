@@ -128,7 +128,7 @@ function receiptOf(bot: Bot, request: BreedAnimalsRequest, food: string | null, 
 
 /** The nearest grown animal of the kind this call may use (inside `within` when it has one), at any distance, for a refusal's clause. */
 function nearestUsableGrown(bot: Bot, animal: string, within: BreedWithin | undefined): NearestGrownAnimal {
-  return nearestGrownAnimal(bot, animal, bot.entity.position, Infinity, (entity) => within === undefined || insideBox(entity.position, within));
+  return nearestGrownAnimal(bot, animal, bot.entity.position, (entity) => within === undefined || insideBox(entity.position, within));
 }
 
 /** The loaded animals of the kind as the pair pick reads them. */

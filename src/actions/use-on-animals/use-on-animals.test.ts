@@ -362,6 +362,16 @@ test("a grown sheep 38 blocks off: the refusal names it with its distance and ce
   assert.deepEqual(f.sent(), [FAR_SHEEP]);
 });
 
+test("a grown sheep loaded 30 blocks away outside the box is reported as none this call may use, not as none loaded", async () => {
+  using f = farm({ entities: { [FAR_SHEEP]: { name: "sheep", position: new Vec3(30.5, 64, 0.5) } } });
+  const result = await f.run({ animal: "sheep", item: "shears", within: { min: { x: 20, y: 60, z: 20 }, max: { x: 24, y: 70, z: 24 } } });
+  assert.equal(
+    result.error,
+    "[USE_NONE_NEAR] no grown sheep within 16 blocks inside the box; 1 grown sheep loaded, none that this call may use",
+  );
+  assert.deepEqual(f.sent(), []);
+});
+
 test("no grown sheep loaded at all, only a young one: the refusal says none is loaded", async () => {
   using f = farm({ entities: { [YOUNG_SHEEP]: DEFAULT_ENTITIES[YOUNG_SHEEP]! } });
   const result = await f.run({ animal: "sheep", item: "shears" });
