@@ -1,4 +1,5 @@
-// A pen's fence ring, gate and protected box: pure geometry, no world reads.
+// A pen's fence ring, gate and protected box: pure geometry; `penState` reads a block area that was already read.
+import { areaKey, type BlockArea } from "../runtime-client.ts";
 import { FACING_VECTOR, type Facing, type Position } from "./blueprint.ts";
 
 export const PEN_SIZES = { min: 3, max: 9 } as const;
@@ -58,4 +59,33 @@ export function planPen(gate: Position, facing: Facing, size: number): PenPlan {
       max: { x: inside.max.x + 1, y: gate.y + 1, z: inside.max.z + 1 },
     },
   };
+}
+
+/**
+ * What a read of a pen's ring shows: the ring cells other than the gate that do not hold a `fences` block (`gone`), whether
+ * the gate's cell holds no `fence_gates` block (`gateMissing`), the gate's `open` as the caller read it (null: unknown), and
+ * the ring cells the read does not cover (`unread`: never counted as gone).
+ */
+export interface PenState {
+  readonly gone: readonly Position[];
+  readonly gateMissing: boolean;
+  readonly gateOpen: boolean | null;
+  readonly unread: readonly Position[];
+}
+
+export function penState(area: BlockArea, plan: PenPlan, gateOpen: boolean | null): PenState {
+  const gone: Position[] = [];
+  const unread: Position[] = [];
+  let gateMissing = false;
+  for (const cell of plan.ring) {
+    const isGate = cell.x === plan.gate.x && cell.y === plan.gate.y && cell.z === plan.gate.z;
+    const name = area.blocks.get(areaKey(cell.x, cell.y, cell.z));
+    const kind = name === undefined ? undefined : area.kinds[name];
+    if (name === undefined || kind === undefined || kind.known === false) unread.push(cell);
+    else if (kind.tags?.includes(isGate ? "fence_gates" : "fences") !== true) {
+      if (isGate) gateMissing = true;
+      else gone.push(cell);
+    }
+  }
+  return { gone, gateMissing, gateOpen, unread };
 }

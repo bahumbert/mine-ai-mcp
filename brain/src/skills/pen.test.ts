@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildStructureOutcomes } from "#src/actions/build-structure/contract.ts";
+import { useGateOutcomes } from "#src/actions/use-gate/contract.ts";
 import { stepSchema } from "../actions.ts";
 import { planPen, type PenPlan } from "../building/pen.ts";
 import type { KnownPen } from "../memory.ts";
@@ -246,17 +247,6 @@ test("a building note with no region id: after protect it adopts the bot's own p
   }
 });
 
-test("a resume short of fences names what it still takes", async () => {
-  const rigged = rig([FENCES(3), GATE()]);
-  standRing(rigged.runtime, SIZE_3, (cell, index) => keyOf(cell) !== keyOf(SIZE_3.gate) && index < 8 && index !== 4);
-  rigged.kept.pen = noteOf(SIZE_3, "building", 7);
-  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
-  const result = await rigged.run(penStep(3));
-  assert.equal(result.status, "failed");
-  assert.match(detailOf(result), /^finishing your size 3 pen takes \d+ fences; you carry 3 fences and 1 fence gates: fetch the miss$/u);
-  assert.deepEqual(calls(rigged.runtime, "build_structure"), []);
-});
-
 test("a whole ring with a note still building only saves it ready: the next step after a save that failed", async () => {
   const rigged = rig();
   rigged.failSave.when = (pen) => pen?.state === "ready";
@@ -308,20 +298,6 @@ test("a cancel inside the protect leaves a building note and one region the next
   assert.equal(lastSave(rigged)?.regionId, 1);
 });
 
-test("a ring cell that holds another block is reported and left alone", async () => {
-  const rigged = rig();
-  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
-  rigged.kept.pen = noteOf(SIZE_3, "building", 7);
-  const stone = SIZE_3.ring.find((cell) => keyOf(cell) !== keyOf(SIZE_3.gate))!;
-  rigged.runtime.world.set(keyOf(stone), "stone");
-  const result = await rigged.run(penStep(3));
-  assert.equal(result.status, "failed");
-  assert.match(detailOf(result), new RegExp(`ring cell ${stone.x} ${stone.y} ${stone.z} holds stone`, "u"));
-  assert.equal(rigged.runtime.world.get(keyOf(stone)), "stone");
-  assert.ok(!builtCells(rigged.runtime).some((cell) => keyOf(cell) === keyOf(stone)));
-  assert.equal(rigged.kept.pen?.state, "building");
-});
-
 test("an unloaded ring is not guessed: the resume says to go there", async () => {
   const rigged = rig();
   rigged.runtime.areas.push(ownRegion(7, SIZE_3));
@@ -346,12 +322,157 @@ test("a pen of another dimension is answered, never replaced: release frees it, 
   assert.equal(rigged.kept.pen?.dimension, "minecraft:overworld");
 });
 
-test("a ready pen answers where it is until the mend lands", async () => {
+test("a ready pen whose ring is gone is mended: the note says building while the fences go in, then ready, in the same region", async () => {
   const rigged = rig();
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
   rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
-  const result = await rigged.run(penStep(3));
-  assert.equal(result.status, "failed");
-  assert.match(detailOf(result), /^you have a pen at 0 -1/u);
+  assert.deepEqual(await rigged.run(penStep(3)), { status: "done", detail: "pen mended: 15 fences and the gate put back" });
+  assert.deepEqual(rigged.saves.map((save) => save.pen?.state), ["building", "ready"]);
+  assert.deepEqual(calls(rigged.runtime, "protect_region"), [], "the same region, no second one");
+  assert.equal(builtCells(rigged.runtime).length, 16);
+  assert.equal(lastSave(rigged)?.regionId, 7);
+});
+
+test("a whole open ready pen only shuts its gate: no build, the note stays ready", async () => {
+  const rigged = rig();
+  standRing(rigged.runtime, SIZE_3);
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  rigged.runtime.openCells.set(keyOf(SIZE_3.gate), true);
+  assert.deepEqual(await rigged.run(penStep(3)), { status: "done", detail: "pen whole; gate shut" });
+  assert.deepEqual(calls(rigged.runtime, "build_structure"), []);
+  assert.deepEqual(rigged.saves, []);
+  assert.equal(rigged.kept.pen?.state, "ready");
+});
+
+test("a short of fences names the exact miss and builds nothing; a stone in the ring is named and never dug: from a building or a ready note, the note keeps its state", async () => {
+  const gone = SIZE_3.ring.filter((cell, index) => keyOf(cell) !== keyOf(SIZE_3.gate) && index < 8 && index !== 4);
+  const stone = SIZE_3.ring.find((cell) => keyOf(cell) !== keyOf(SIZE_3.gate) && !gone.includes(cell))!;
+  for (const state of ["building", "ready"] as const) {
+    const short = rig([FENCES(3), GATE()]);
+    standRing(short.runtime, SIZE_3, (cell) => gone.some((other) => keyOf(other) === keyOf(cell)));
+    short.runtime.areas.push(ownRegion(7, SIZE_3));
+    short.kept.pen = noteOf(SIZE_3, state, 7);
+    assert.deepEqual(await short.run(penStep(3)), { status: "failed", detail: `finishing your size 3 pen takes ${gone.length} fences; you carry 3 fences and 1 fence gates: fetch the miss` }, `${state}: short`);
+    assert.deepEqual(calls(short.runtime, "build_structure"), [], `${state}: short`);
+    assert.equal(short.kept.pen?.state, state, `${state}: short`);
+
+    const walled = rig();
+    standRing(walled.runtime, SIZE_3, (cell) => keyOf(cell) === keyOf(stone));
+    walled.runtime.world.set(keyOf(stone), "stone");
+    walled.runtime.areas.push(ownRegion(7, SIZE_3));
+    walled.kept.pen = noteOf(SIZE_3, state, 7);
+    const result = await walled.run(penStep(3));
+    assert.equal(result.status, "failed", `${state}: stone`);
+    assert.match(detailOf(result), new RegExp(`ring cell ${stone.x} ${stone.y} ${stone.z} holds stone`, "u"), `${state}: stone named by its coordinates`);
+    assert.equal(walled.runtime.world.get(keyOf(stone)), "stone", `${state}: never dug`);
+    assert.ok(!builtCells(walled.runtime).some((cell) => keyOf(cell) === keyOf(stone)), `${state}: stone not built over`);
+    assert.equal(walled.kept.pen?.state, state, `${state}: stone`);
+  }
+});
+
+test("pen again at a half pen mends it: the six gone cells are built, then the gate is shut from outside", async () => {
+  const rigged = rig();
+  const gone = SIZE_3.ring.filter((cell, index) => index < 6 && keyOf(cell) !== keyOf(SIZE_3.gate));
+  standRing(rigged.runtime, SIZE_3, (cell) => gone.some((other) => keyOf(other) === keyOf(cell)));
+  rigged.runtime.openCells.set(keyOf(SIZE_3.gate), true);
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  assert.deepEqual(await rigged.run(penStep(3)), { status: "done", detail: `pen mended: ${gone.length} fences put back; gate shut` });
+  assert.deepEqual(builtCells(rigged.runtime).map(keyOf).sort(), gone.map(keyOf).sort());
+  assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), ["build_structure", "navigate", "use_gate"]);
+  assert.deepEqual(calls(rigged.runtime, "use_gate"), [{ x: 0, y: 64, z: -1, open: false }]);
+  assert.equal(rigged.kept.pen?.state, "ready");
+});
+
+test("a refused use_gate fails the step with its text, and is not retried", async () => {
+  const rigged = rig();
+  standRing(rigged.runtime, SIZE_3);
+  rigged.runtime.openCells.set(keyOf(SIZE_3.gate), true);
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  const refusal = useGateOutcomes.outOfReach(SIZE_3.gate, 7);
+  rigged.runtime.failNext.use_gate = { error: refusal };
+  assert.deepEqual(await rigged.run(penStep(3)), { status: "failed", detail: refusal });
+  assert.equal(calls(rigged.runtime, "use_gate").length, 1, "no retry");
+});
+
+test("a closed gate on a whole ready pen is said shut, with nothing done", async () => {
+  const rigged = rig();
+  standRing(rigged.runtime, SIZE_3);
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  rigged.runtime.openCells.set(keyOf(SIZE_3.gate), false);
+  assert.deepEqual(await rigged.run(penStep(3)), { status: "done", detail: "pen whole; gate shut" });
+  assert.deepEqual(rigged.runtime.submitted, []);
+});
+
+test("a ready pen with its gate cell empty gets the gate back and nothing else", async () => {
+  const rigged = rig();
+  standRing(rigged.runtime, SIZE_3, (cell) => keyOf(cell) === keyOf(SIZE_3.gate));
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  assert.deepEqual(await rigged.run(penStep(3)), { status: "done", detail: "pen mended: the gate put back" });
+  assert.deepEqual(builtCells(rigged.runtime), [{ x: 0, y: 64, z: -1, block_name: "oak_fence_gate", facing: "north" }]);
+});
+
+test("a mend with the gate cell empty and short of fences names the fences without the gate in their count", async () => {
+  const rigged = rig([FENCES(1), GATE(1)]);
+  const gone = SIZE_3.ring.filter((cell, index) => keyOf(cell) !== keyOf(SIZE_3.gate) && index < 4);
+  standRing(rigged.runtime, SIZE_3, (cell) => keyOf(cell) === keyOf(SIZE_3.gate) || gone.some((other) => keyOf(other) === keyOf(cell)));
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  assert.deepEqual(await rigged.run(penStep(3)), { status: "failed", detail: `finishing your size 3 pen takes ${gone.length} fences and 1 fence gate; you carry 1 fences and 1 fence gates: fetch the miss` });
+  assert.deepEqual(calls(rigged.runtime, "build_structure"), []);
+  assert.equal(rigged.kept.pen?.state, "ready");
+});
+
+test("a mend is in reach at 48 blocks and refused at 49, for a ready and a building note: nothing is done when refused", async () => {
+  for (const state of ["ready", "building"] as const) {
+    const near = rig([FENCES(15), GATE()], { position: at(0, 64, 47) });
+    standRing(near.runtime, SIZE_3);
+    near.runtime.areas.push(ownRegion(7, SIZE_3));
+    near.kept.pen = noteOf(SIZE_3, state, 7);
+    assert.doesNotMatch(detailOf(await near.run(penStep(3))), /blocks away/, `${state} at 48`);
+
+    const far = rig([FENCES(15), GATE()], { position: at(0, 64, 48) });
+    standRing(far.runtime, SIZE_3);
+    far.runtime.areas.push(ownRegion(7, SIZE_3));
+    far.kept.pen = noteOf(SIZE_3, state, 7);
+    assert.deepEqual(await far.run(penStep(3)), { status: "failed", detail: "your pen at 0 64 -1 is 49 blocks away: go there first" }, `${state} at 49`);
+    assert.deepEqual(far.runtime.submitted, [], `${state} at 49`);
+    assert.deepEqual(far.saves, [], `${state} at 49`);
+  }
+});
+
+test("an abort inside the walk to the gate stops the mend: no use_gate follows", async () => {
+  const rigged = rig([FENCES(15), GATE()], { position: SIZE_3.gate });
+  standRing(rigged.runtime, SIZE_3);
+  rigged.runtime.openCells.set(keyOf(SIZE_3.gate), true);
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  rigged.runtime.succeedEffects.navigate = () => rigged.controller.abort();
+  assert.equal((await rigged.run(penStep(3))).status, "stopped");
+  assert.deepEqual(calls(rigged.runtime, "use_gate"), []);
+});
+
+test("the bot in the gate's cell steps out first: the walk to the cell behind the gate comes before use_gate", async () => {
+  const rigged = rig([FENCES(15), GATE()], { position: SIZE_3.gate });
+  standRing(rigged.runtime, SIZE_3);
+  rigged.runtime.openCells.set(keyOf(SIZE_3.gate), true);
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  assert.deepEqual(await rigged.run(penStep(3)), { status: "done", detail: "pen whole; gate shut" });
+  assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), ["navigate", "use_gate"]);
+  assert.deepEqual(calls(rigged.runtime, "navigate")[0], { x: 0, y: 64, z: 0, range: 0 }, "the cell behind the gate, facing north");
+});
+
+test("an older runtime's ring read: no open on the gate is not shut by a guess, and the whole pen is said whole", async () => {
+  const rigged = rig();
+  standRing(rigged.runtime, SIZE_3);
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  assert.deepEqual(await rigged.run(penStep(3)), { status: "done", detail: "pen whole" });
   assert.deepEqual(rigged.runtime.submitted, []);
 });
 
@@ -455,8 +576,9 @@ test("the house lost after the pen: the ready pen is still answered, a building 
   assert.deepEqual(rigged.runtime.submitted, []);
   assert.equal((await rigged.run(releaseStep, houses([], null))).status, "done");
   const mend = rig();
+  mend.runtime.areas.push(ownRegion(7, SIZE_3));
   mend.kept.pen = noteOf(SIZE_3, "ready", 7);
-  assert.match(detailOf(await mend.run(penStep(3), { ownHouses: () => [] })), /^you have a pen at 0 -1/u, "a ready pen needs no house check");
+  assert.equal(detailOf(await mend.run(penStep(3), { ownHouses: () => [] })), "pen mended: 15 fences and the gate put back", "a ready pen needs no house check");
 });
 
 test("a persona with its own skill list has no pen unless it lists it; without a list it has", () => {
