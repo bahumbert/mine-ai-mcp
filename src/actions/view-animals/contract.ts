@@ -13,8 +13,9 @@ export const VIEW_ANIMALS_REACH = 32;
 
 export const VIEW_ANIMALS_DESCRIPTION =
   "List the farm animals (not hostile) inside a box of blocks and within `margin` blocks of it, grouped by name and " +
-  "age (adult, young or unknown), with how many stand inside and how many just outside. An animal counts by the block " +
-  "its feet stand in. `loaded` is true only when every chunk of the box and its margin is loaded and the box lies within " +
+  "age (adult, young or unknown), with how many stand inside and how many just outside. An animal counts as inside when " +
+  "its position is within the box grown by half a block on x and z (a fence's centre line); otherwise as near when the " +
+  "block its feet stand in is within the margin. `loaded` is true only when every chunk of the box and its margin is loaded and the box lies within " +
   `${VIEW_ANIMALS_REACH} blocks of the bot: only then is the count the whole herd. Give min and max as inclusive corners, ` +
   `min no greater than max on any axis; each side is at most ${MAX_VIEW_ANIMALS_SIDE} blocks and the volume at most ` +
   `${MAX_VIEW_ANIMALS_SIDE} x ${MAX_VIEW_ANIMALS_SIDE} x 16. Changes nothing in the world.`;

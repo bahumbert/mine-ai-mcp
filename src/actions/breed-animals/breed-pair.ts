@@ -1,4 +1,5 @@
 // Which two grown animals a breed step feeds: the nearest eligible pair that stands within PAIR_RANGE of each other.
+import { insideFenceLine, type PenInsideBox } from "../../world/pen-inside.js";
 import type { MobAge } from "../../world/mob-age.js";
 
 /** Breeding reaches animals this far from the bot (blocks). */
@@ -20,11 +21,8 @@ export interface BreedCandidate {
   readonly position: { readonly x: number; readonly y: number; readonly z: number };
 }
 
-/** A box of whole cells, corners included (the pen's inside box): an animal in any part of a corner cell is inside. */
-export interface BreedBox {
-  readonly min: { readonly x: number; readonly y: number; readonly z: number };
-  readonly max: { readonly x: number; readonly y: number; readonly z: number };
-}
+/** A box of whole cells, corners included (the pen's inside box): the same rule as `PenInsideBox`, the box grown by half a block on x and z. */
+export type BreedBox = PenInsideBox;
 
 export interface PickedPair {
   readonly pair: readonly [BreedCandidate, BreedCandidate] | null;
@@ -32,16 +30,9 @@ export interface PickedPair {
   readonly young: number;
 }
 
-/** Whether a point stands inside the box: the same cell rule as `use_on_animals` (`within`, upper edge one cell past the max corner). */
+/** Whether a point stands inside the box: the one inside rule of `insideFenceLine` (the box grown by half a block on x and z). */
 export function insideBox(position: BreedCandidate["position"], box: BreedBox): boolean {
-  return (
-    position.x >= box.min.x &&
-    position.x < box.max.x + 1 &&
-    position.y >= box.min.y &&
-    position.y < box.max.y + 1 &&
-    position.z >= box.min.z &&
-    position.z < box.max.z + 1
-  );
+  return insideFenceLine(position, box);
 }
 
 function distanceBetween(a: BreedCandidate, b: BreedCandidate): number {

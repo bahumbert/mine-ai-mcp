@@ -29,7 +29,7 @@ export const useOnAnimalsInputSchema = z.strictObject({
   within: z
     .strictObject({ min: corner, max: corner })
     .optional()
-    .describe("Only animals standing inside this box (inclusive, absolute coordinates), such as the inside of your pen."),
+    .describe("Only animals standing inside this box (inclusive, absolute coordinates; the box is grown by half a block on x and z, a fence's centre line), such as the inside of your pen."),
   count: z
     .number()
     .int()

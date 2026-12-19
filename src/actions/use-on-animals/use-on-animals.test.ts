@@ -426,6 +426,22 @@ test("within the box only: the sheep outside it gets no walk and no packet", asy
   assert.deepEqual(f.sent(), [SHEEP_A]);
 });
 
+for (const tps of [20, 10]) {
+  test(`a sheep against the fence inside the box is used: x 1.6 is short of the cell edge at 2 but past the box's fence line (1.5) at ${tps} tps`, async () => {
+    using f = farm({ tps, entities: { [SHEEP_A]: { name: "sheep", position: new Vec3(1.6, 64, 0.5) } } });
+    const result = await f.run({ animal: "sheep", item: "shears", within: { min: { x: 2, y: 63, z: 0 }, max: { x: 3, y: 66, z: 1 } } });
+    assert.equal(result.used, 1);
+    assert.deepEqual(f.sent(), [SHEEP_A]);
+  });
+
+  test(`a sheep against the same fence from outside (x 1.4, past the fence line) is not used at ${tps} tps`, async () => {
+    using f = farm({ tps, entities: { [SHEEP_A]: { name: "sheep", position: new Vec3(1.4, 64, 0.5) } } });
+    const result = await f.run({ animal: "sheep", item: "shears", within: { min: { x: 2, y: 63, z: 0 }, max: { x: 3, y: 66, z: 1 } } });
+    assert.equal(result.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks inside the box; 1 grown sheep loaded, none that this call may use");
+    assert.deepEqual(f.sent(), []);
+  });
+}
+
 test("a route that stops sends no packet and says where and why", async () => {
   using f = farm({ entities: { [FAR_SHEEP]: DEFAULT_ENTITIES[FAR_SHEEP]! } });
   f.stances.push("stuck");

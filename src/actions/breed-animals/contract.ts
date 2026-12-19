@@ -32,7 +32,7 @@ export const breedAnimalsInputSchema = z.strictObject({
   within: z
     .strictObject({ min: corner, max: corner })
     .optional()
-    .describe("Only animals standing inside this box (whole cells, corners included, absolute coordinates), such as the inside of your pen. Both of the pair stay inside it, the counts are of the box, and the food is put away when the call ends so the herd does not follow you out."),
+    .describe("Only animals standing inside this box (the box of whole cells, corners included, grown by half a block on x and z: a fence's centre line; absolute coordinates), such as the inside of your pen. Both of the pair stay inside it, the counts are of the box, and the food is put away when the call ends so the herd does not follow you out."),
 });
 export type BreedAnimalsRequest = z.output<typeof breedAnimalsInputSchema>;
 export type BreedWithin = NonNullable<BreedAnimalsRequest["within"]>;

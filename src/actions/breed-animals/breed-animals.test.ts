@@ -744,7 +744,7 @@ test("the next action from a done breed: a hunt of a cow runs to its end and tak
 // Breeding inside a pen (plan 2026-12-14-animal-breeding Task 15): `within` is the pen's inside box, whole cells, corners included.
 /** A box round the two default cows (x 2.5 and 4.5): cells 0 to 6 on x, 64 to 65 on y, -2 to 2 on z. */
 const PEN = { min: { x: 0, y: 64, z: -2 }, max: { x: 6, y: 65, z: 2 } };
-/** The same box from x 3 on: a cow at 1.5 or 2.5 stands outside it. */
+/** The same box from x 3 on: its fence line is 2.5 (inclusive), so a cow at 1.5 or 2.0 stands outside it. */
 const PEN_FROM_3 = { min: { x: 3, y: 64, z: -2 }, max: { x: 6, y: 65, z: 2 } };
 const OUTSIDE_NOTE = "it is outside the box you named";
 const heldName = (f: Farm) => f.harness.bot.heldItem?.name ?? null;
@@ -759,7 +759,7 @@ test("within picks the pair inside: a closer grown cow outside the box is not fe
 });
 
 test("within counts the box: the grown and young counts and the pair rule name it", async () => {
-  using f = farm({ entities: { [COW_A]: cowAt(4.5), 13: cowAt(4.5, { baby: true }), 14: cowAt(1.5), 15: cowAt(2.5) } });
+  using f = farm({ entities: { [COW_A]: cowAt(4.5), 13: cowAt(4.5, { baby: true }), 14: cowAt(1.5), 15: cowAt(2.0) } });
   const result = await f.run({ animal: "cow", within: PEN_FROM_3 });
   assert.equal(result.status, "failed");
   assert.equal(
@@ -947,7 +947,7 @@ test("within is read again before each feed: the second cow steps out of the box
   using f = farm({
     navigate: async (self) => {
       self.harness.bot.entity.position.set(BESIDE_B.x, BESIDE_B.y, BESIDE_B.z);
-      setTimeout(() => entityOf(self, COW_B).position.set(7.5, 64, 0.5), TICK_MS_AT_20);
+      setTimeout(() => entityOf(self, COW_B).position.set(7.6, 64, 0.5), TICK_MS_AT_20);
       return { status: "completed", elapsedMs: 0 };
     },
   });

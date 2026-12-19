@@ -50,7 +50,7 @@ test("two cows and a young inside are counted by age", async () => {
 
 test("one outside within the margin is near, one beyond the margin is not listed", async () => {
   const { bot } = createFakeBot({ entities: herd([
-    { name: "cow", at: new Vec3(5.5, 64, 1.5) },
+    { name: "cow", at: new Vec3(5.6, 64, 1.5) },
     { name: "cow", at: new Vec3(7.5, 64, 1.5) },
   ]) });
   assert.deepEqual((await view(bot, { ...BOX, margin: 1 })).groups, [{ name: "cow", age: "adult", inside: 0, near: 1 }]);
@@ -77,26 +77,42 @@ test("margin 17 and -1 refused, margin 0 and 16 accepted", () => {
   assert.equal(parseViewAnimalsRequest({ ...BOX, margin: 16 }).margin, 16);
 });
 
-test("a margin must be loaded too: a box loaded alone is not loaded with its margin", async () => {
-  const { bot } = createFakeBot({ loadedColumns: [[0, 0]], entities: herd([]) });
+// The columns of a box at 0..4 with its fence band (one more chunk column on each side, at -1 and at 0 for the cells 0..5).
+const BAND_COLUMNS: [number, number][] = [[-1, -1], [-1, 0], [0, -1], [0, 0]];
+
+test("a margin must be loaded too: a margin that stays in loaded chunks is loaded, one that reaches the next chunk is not", async () => {
+  // The box 0..4 with margin 2 reaches cells -2..6: chunks -1 and 0, both in BAND_COLUMNS. Margin 16 (the parser's cap)
+  // reaches cell 20 on x and z: chunk 1, not loaded.
+  const { bot } = createFakeBot({ loadedColumns: BAND_COLUMNS, entities: herd([]) });
   const box = { min: { x: 0, y: 64, z: 0 }, max: { x: 4, y: 66, z: 4 } };
-  assert.equal((await view(bot, box)).loaded, true);
-  assert.equal((await view(bot, { ...box, margin: 1 })).loaded, false);
+  assert.equal((await view(bot, { ...box, margin: 2 })).loaded, true);
+  assert.equal((await view(bot, { ...box, margin: 16 })).loaded, false);
 });
 
-test("a farthest corner 31.5 blocks from the feet is within the reach, 32.5 is not", async () => {
-  // The feet stand at x 0.5: the box -31..0 has its farthest corner 31.5 away, -32..-1 has it 32.5 away.
-  const { bot } = createFakeBot({ loadedColumns: [[-2, 0], [-1, 0], [0, 0]], entities: herd([]) });
+test("the fence band is loaded too: a chicken pressed on the min fence at x -0.05 needs the column at x -1, margin 0", async () => {
+  const chicken = herd([{ name: "chicken", at: new Vec3(-0.05, 64, 2.5) }]);
+  const unloaded = createFakeBot({ loadedColumns: [[0, 0]], entities: chicken }).bot;
+  assert.equal((await view(unloaded, BOX)).loaded, false);
+  const loaded = createFakeBot({ loadedColumns: BAND_COLUMNS, entities: chicken }).bot;
+  assert.equal((await view(loaded, BOX)).loaded, true);
+});
+
+test("the farthest point of the fence band 31 blocks from the feet is within the reach, 32 is not", async () => {
+  // The feet stand at x 0.5, z 0.5. The box -30..0 has its band's far edge at x -30.5 (31 away); -31..0 at x -31.5 (32 away).
+  const columns = [-2, -1, 0].flatMap((x) => [-1, 0].map((z): [number, number] => [x, z]));
+  const { bot } = createFakeBot({ loadedColumns: columns, entities: herd([]) });
   const alongX = (minX: number, maxX: number) => ({ min: { x: minX, y: 64, z: 0 }, max: { x: maxX, y: 64, z: 0 } });
-  assert.equal((await view(bot, alongX(-31, 0))).loaded, true);
-  assert.equal((await view(bot, alongX(-32, -1))).loaded, false);
+  assert.equal((await view(bot, alongX(-30, 0))).loaded, true);
+  assert.equal((await view(bot, alongX(-31, 0))).loaded, false);
 });
 
-test("the reach is the distance in space: 22 blocks along x and z is within it, 23 is beyond", async () => {
-  const { bot } = createFakeBot({ loadedColumns: [[0, 0], [1, 0], [0, 1], [1, 1]], entities: herd([]) });
+test("the reach is the distance in space, the fence band included: 21 blocks along x and z is within it, 22 is beyond", async () => {
+  // The band's far edge is maxXZ + 1.5, 1 block past the feet's 0.5 on each axis: 2 * (maxXZ + 1)^2 + 1 is within 32^2 up to maxXZ 21.
+  const columns = [-1, 0, 1].flatMap((x) => [-1, 0, 1].map((z): [number, number] => [x, z]));
+  const { bot } = createFakeBot({ loadedColumns: columns, entities: herd([]) });
   const diagonal = (maxXZ: number) => ({ min: { x: 0, y: 64, z: 0 }, max: { x: maxXZ, y: 64, z: maxXZ } });
-  assert.equal((await view(bot, diagonal(22))).loaded, true);
-  assert.equal((await view(bot, diagonal(23))).loaded, false);
+  assert.equal((await view(bot, diagonal(21))).loaded, true);
+  assert.equal((await view(bot, diagonal(22))).loaded, false);
 });
 
 test("reversed bounds refused, not swapped", () => {
@@ -111,13 +127,30 @@ test("a side of 32 cells is accepted and 33 refused; a volume of 32 x 16 x 32 is
   assert.throws(() => parseViewAnimalsRequest({ min: { x: 0, y: 0, z: 0 }, max: { x: 31, y: 16, z: 31 } }), /VIEW_ANIMALS_TOO_LARGE/u);
 });
 
-test("an animal on the max cell is inside, one at max+1 is near with margin 1 and not listed with margin 0", async () => {
+test("an animal on the max cell is inside, one on the fence line past it (x 5.5) is inside too, one past the line (x 5.6) is near with margin 1 and not listed with margin 0", async () => {
   const { bot } = createFakeBot({ entities: herd([
     { name: "cow", at: new Vec3(4.5, 64, 4.5) },
     { name: "cow", at: new Vec3(5.5, 64, 4.5) },
+    { name: "cow", at: new Vec3(5.6, 64, 4.5) },
   ]) });
-  assert.deepEqual((await view(bot, BOX)).groups, [{ name: "cow", age: "adult", inside: 1, near: 0 }]);
-  assert.deepEqual((await view(bot, { ...BOX, margin: 1 })).groups, [{ name: "cow", age: "adult", inside: 1, near: 1 }]);
+  assert.deepEqual((await view(bot, BOX)).groups, [{ name: "cow", age: "adult", inside: 2, near: 0 }]);
+  assert.deepEqual((await view(bot, { ...BOX, margin: 1 })).groups, [{ name: "cow", age: "adult", inside: 2, near: 1 }]);
+});
+
+test("a chicken pressed on the fence from inside counts inside the pen", async () => {
+  // The box 0..2 grown by half a block: its min fence line is at x -0.5; the feet stand 0.05 past the cell line, in cell -1.
+  const { bot } = createFakeBot({ entities: herd([{ name: "chicken", at: new Vec3(-0.05, 64, 1.5) }]) });
+  assert.deepEqual((await view(bot, { min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, margin: 1 })).groups, [
+    { name: "chicken", age: "adult", inside: 1, near: 0 },
+  ]);
+});
+
+test("a chicken against the same fence from outside (x -1.05) is near", async () => {
+  // Past the fence line, in cell -2: near only when the margin reaches cell -2, so the margin is 2.
+  const { bot } = createFakeBot({ entities: herd([{ name: "chicken", at: new Vec3(-1.05, 64, 1.5) }]) });
+  assert.deepEqual((await view(bot, { min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, margin: 2 })).groups, [
+    { name: "chicken", age: "adult", inside: 0, near: 1 },
+  ]);
 });
 
 test("an animal whose age flag holds no boolean has unknown age", async () => {

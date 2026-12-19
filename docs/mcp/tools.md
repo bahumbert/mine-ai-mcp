@@ -311,7 +311,7 @@ Use `view_item_family` with `family` (an item family such as `sign`) to list its
 
 ### `view_animals`
 
-Use `view_animals` with `min` and `max` (cell corners, inclusive) and an optional `margin` (0-16 cells) to count the farm animals in a box. The result is `loaded` (whether every chunk column of the box and its margin is loaded, and the box's farthest corner, margin included, is within 32 blocks of the bot) and `groups`: one entry per animal name and age (`adult`, `young` or `unknown`) with `inside` (feet in the box) and `near` (feet in the margin around it). A box wider than 32 cells on a side or more than 16384 cells in volume is refused with `VIEW_ANIMALS_TOO_LARGE`; reversed corners are refused with `VIEW_ANIMALS_REVERSED`. An animal whose age flag has not arrived yet reads as `adult`. The read does not change the world. Defined in
+Use `view_animals` with `min` and `max` (cell corners, inclusive) and an optional `margin` (0-16 cells) to count the farm animals in a box. The result is `loaded` (whether every chunk column of the box and its margin is loaded, and the box's farthest corner, margin included, is within 32 blocks of the bot) and `groups`: one entry per animal name and age (`adult`, `young` or `unknown`) with `inside` (inside the box grown by half a block on x and z, a fence's centre line, and within its height) and `near` (feet in the margin around it). A box wider than 32 cells on a side or more than 16384 cells in volume is refused with `VIEW_ANIMALS_TOO_LARGE`; reversed corners are refused with `VIEW_ANIMALS_REVERSED`. An animal whose age flag has not arrived yet reads as `adult`. The read does not change the world. Defined in
 [src/actions/view-animals/contract.ts](../../src/actions/view-animals/contract.ts).
 
 ### `view_crafting_requirements`
@@ -1024,8 +1024,9 @@ cancelled after the send: read the gate again before using it),
 Use `use_on_animals` to use one carried item on grown animals of one kind near
 the bot: shears on sheep for wool, an empty bucket on cows for milk, with no
 kill. Arguments are `animal` and `item` (registry names), `within` (an optional
-box `min`/`max` of absolute coordinates: only animals standing inside it) and
-`count` (1 to 16 animals, 4 by default). For each grown animal within 16 blocks
+box `min`/`max` of absolute coordinates: only animals standing inside it, the
+box grown by half a block on x and z, so an animal pressed on its fence counts)
+and `count` (1 to 16 animals, 4 by default). For each grown animal within 16 blocks
 of where the call started, nearest first, the bot walks to within 2 blocks,
 holds the item, aims, uses it, and waits 40 world ticks for the server's
 answer. No table says which item works on which animal: the answer is what was
@@ -1069,7 +1070,7 @@ young counts near), `BREED_UNREACHABLE`, `BREED_NOT_ACCEPTED` (the animal rests,
 is in love already or does not take the food), `BREED_LOVE_ENDED`,
 `BREED_NO_ANSWER` (the server gave no sign of an answer) and
 `BREED_NO_YOUNG_SEEN`. An optional `within` (a box of whole cells, `min` and
-`max` corners included, as `use_on_animals` takes it) limits the call to a pen:
+`max` corners included, grown by half a block on x and z, as `use_on_animals` takes it) limits the call to a pen:
 the pair and the counts are the box's, the pair and the bot's dimension are read
 again before each feed (an animal that left the box ends the call with
 `BREED_UNREACHABLE`), and when the call ends, whatever its end, the food leaves

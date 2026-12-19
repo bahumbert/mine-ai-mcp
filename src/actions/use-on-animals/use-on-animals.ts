@@ -13,6 +13,7 @@ import {
   snapshotEntityIds,
 } from "../../world/item-pickup.js";
 import { isGrownAnimal, nearestGrownAnimal } from "../../world/nearest-grown-animal.js";
+import { insideFenceLine } from "../../world/pen-inside.js";
 import { isFarmAnimalName } from "../../world/protected-animals.js";
 import { anyRegionAt, foreignRegionAt, readProtectedRegions, sameOwner, type ProtectedRegion } from "../../world/protected-regions.js";
 import { inventoryCounts } from "../collect-block/collection-facts.js";
@@ -90,11 +91,6 @@ function animalKindRefusal(bot: Bot, name: string): string | null {
   return isFarmAnimalName(bot, name) ? null : useOnAnimalsOutcomes.notAnAnimal(name);
 }
 
-const insideBox = (position: Entity["position"], box: NonNullable<UseOnAnimalsRequest["within"]>): boolean =>
-  position.x >= box.min.x && position.x < box.max.x + 1
-  && position.y >= box.min.y && position.y < box.max.y + 1
-  && position.z >= box.min.z && position.z < box.max.z + 1;
-
 /** Whether `within` lies inside a region of the bot's own: the pen's inside box, which opens the animals of the bot's own regions. */
 function withinIsOwnRegion(bot: Bot, within: UseOnAnimalsRequest["within"]): boolean {
   if (within === undefined) return false;
@@ -112,7 +108,7 @@ function withinIsOwnRegion(bot: Bot, within: UseOnAnimalsRequest["within"]): boo
 function allowedHere(run: Run, entity: Entity): boolean {
   const { bot, request } = run;
   const position = entity.position.floored();
-  return (request.within === undefined || insideBox(entity.position, request.within))
+  return (request.within === undefined || insideFenceLine(entity.position, request.within))
     && foreignRegionAt(bot, position) === null
     && (withinIsOwnRegion(bot, request.within) || anyRegionAt(bot, position) === null);
 }
