@@ -133,6 +133,12 @@ test("the food need names the animals in sight, and no villager", () => {
   assert.equal(need(hungryWith([breedingChicken]), "food")[0]?.text, "you carry no food; your hunger is 12/20; animals in sight: 3 chicken 14 blocks away");
 });
 
+test("the food need says how many animals in sight are in water (pf1)", () => {
+  const sheep = { name: "sheep", kind: "animal" as const, hostile: false, count: 12, distance: 2, inWater: 12 };
+  const text = need({ ...facts(), snapshot: { ...snapshotWith([]), food: 12, foods: [], mobs: [sheep] } }, "food")[0]?.text;
+  assert.equal(text, "you carry no food; your hunger is 12/20; animals in sight: 12 sheep 2 blocks away (12 in water)");
+});
+
 test("the food need says what raw food cooks into and when the hunger reflex eats it", () => {
   const beef = { name: "beef", count: 3, points: 3, saturation: 1.8, cooksInto: { name: "cooked_beef", points: 8 } };
   const emergency = { allow: "emergency_only", hungerAtMost: 6, healthBelow: 10, regenerationHunger: 18 } as const;

@@ -28,8 +28,8 @@ export function learnedClauses(uses: readonly AnimalUse[]): Record<string, strin
  * each animal gives that the bot lacks, by animal), an animal with a use says it in parentheses and comes first; each group
  * keeps the snapshot order. With `learned` (what a use gave this bot before, {@link learnedClauses}), the clause comes last
  * inside the same parentheses and moves nothing. A use or clause of a mob that is no animal here is never shown. The
- * runtime's young and breedable facts are not in this line: the goal and chat hint keep their words ({@link animalsWithFacts}
- * is the work line).
+ * runtime's water count (`12 in water`, {@link waterClause}) follows the use, at every level of every line; its young and
+ * breedable facts are not in this line: the goal and chat hint keep those words ({@link animalsWithFacts} is the work line).
  */
 export function animalsNearby(mobs: readonly NearbyMob[], uses: Readonly<Record<string, string>> = {}, learned: Readonly<Record<string, string>> = {}): string[] {
   return animalLines(mobs, uses, learned, noFacts);
@@ -51,6 +51,14 @@ function animalFacts(mob: NearbyMob): string[] {
   return [...young, ...(mob.breedable === undefined ? [] : [`eats your ${mob.breedable.food}`])];
 }
 
+/**
+ * How many of the species' loaded animals have their feet in water, as the runtime counts them: `12 in water`. A fact the
+ * brain cannot read from blocks; it says nothing about what to do. Empty for none, a zero or a count not above 0.
+ */
+export function waterClause(mob: NearbyMob): string {
+  return mob.inWater !== undefined && mob.inWater > 0 ? `${mob.inWater} in water` : "";
+}
+
 /** The animal lines, animals with a use first; `facts` gives the parts that go between the use and the learned clause. */
 function animalLines(
   mobs: readonly NearbyMob[],
@@ -59,7 +67,7 @@ function animalLines(
   facts: (mob: NearbyMob) => readonly string[],
 ): string[] {
   const useOf = (mob: NearbyMob): string => uses[mob.name] ?? "";
-  const inParentheses = (mob: NearbyMob): string => [useOf(mob), ...facts(mob), learned[mob.name] ?? ""].filter((part) => part !== "").join("; ");
+  const inParentheses = (mob: NearbyMob): string => [useOf(mob), waterClause(mob), ...facts(mob), learned[mob.name] ?? ""].filter((part) => part !== "").join("; ");
   const words = (mob: NearbyMob): string => `${mob.count} ${mob.name} ${Math.round(mob.distance)} blocks away${inParentheses(mob) === "" ? "" : ` (${inParentheses(mob)})`}`;
   const animals = animalMobs(mobs);
   return [...animals.filter((mob) => useOf(mob) !== ""), ...animals.filter((mob) => useOf(mob) === "")].map(words);

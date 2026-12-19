@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { animalsNearby, learnedClauses } from "./animals-nearby.ts";
+import { animalsNearby, animalsWithFacts, learnedClauses, waterClause } from "./animals-nearby.ts";
 import type { NearbyMob } from "./status-snapshot.ts";
 
 const loaded: NearbyMob[] = [
@@ -88,4 +88,20 @@ test("the learned clause is the newest use of the kind that gave something, its 
   ];
   assert.deepEqual(learnedClauses(uses), { sheep: "iron_axe gave mutton", cow: "bucket gave milk_bucket" });
   assert.deepEqual(learnedClauses([]), {});
+});
+
+test("a group with animals in water says how many, in its parentheses: after its use, before its young count (pf1)", () => {
+  const sheep: NearbyMob = { name: "sheep", kind: "animal", hostile: false, count: 12, distance: 2, inWater: 12 };
+  assert.deepEqual(animalsNearby([sheep]), ["12 sheep 2 blocks away (12 in water)"]);
+  assert.deepEqual(animalsNearby([sheep], { sheep: "mutton: you carry no food" }), ["12 sheep 2 blocks away (mutton: you carry no food; 12 in water)"]);
+  assert.deepEqual(animalsWithFacts([{ ...sheep, young: 1 }], { sheep: "mutton: you carry no food" }), ["12 sheep 2 blocks away (mutton: you carry no food; 12 in water; 1 young)"]);
+  assert.deepEqual(animalsWithFacts([{ ...sheep, young: 1 }], {}, { sheep: "shears gave white_wool" }), ["12 sheep 2 blocks away (12 in water; 1 young; shears gave white_wool)"]);
+});
+
+test("no water count, a zero, or a negative one reads as today's text", () => {
+  const sheep: NearbyMob = { name: "sheep", kind: "animal", hostile: false, count: 12, distance: 2 };
+  assert.deepEqual(animalsNearby([{ ...sheep, inWater: 0 }]), animalsNearby([sheep]));
+  assert.deepEqual(animalsNearby([{ ...sheep, inWater: -1 }]), ["12 sheep 2 blocks away"]);
+  assert.equal(waterClause(sheep), "");
+  assert.equal(waterClause({ ...sheep, inWater: 1 }), "1 in water");
 });

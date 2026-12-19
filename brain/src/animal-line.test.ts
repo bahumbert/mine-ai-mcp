@@ -60,7 +60,22 @@ test("the parenthesis reads uses, then young and food, then what shears gave", (
   );
 });
 
-test("the goal and chat hint keeps its words: animalsNearby names no young and no food", () => {
+test("the goal and chat hint keeps its words for a group out of water: animalsNearby names no young and no food", () => {
   const snapshot = parseStatus(statusWithMobs([grownChickens, youngChicken]));
   assert.deepEqual(animalsNearby(snapshot.mobs), ["3 chicken 14 blocks away"]);
+  assert.equal(Object.hasOwn(snapshot.mobs[0] ?? {}, "inWater"), false, "a reply with no water count gives no inWater key");
+});
+
+test("a group's water count reaches the species entry: the groups' counts add, a zero adds nothing (pf1)", () => {
+  const adults = { name: "sheep", kind: "animal", hostile: false, age: "adult", count: 2, nearest: { distance: 3 }, inWater: 2 };
+  const babies = { name: "sheep", kind: "animal", hostile: false, age: "baby", count: 1, nearest: { distance: 4 }, inWater: 1 };
+  const snapshot = parseStatus(statusWithMobs([adults, babies]));
+  assert.equal(snapshot.mobs[0]?.inWater, 3);
+  assert.deepEqual(animalsWithFacts(snapshot.mobs), ["3 sheep 3 blocks away (3 in water; 1 young)"]);
+  for (const other of [0, -1]) {
+    const mixed = parseStatus(statusWithMobs([adults, { ...babies, inWater: other }]));
+    assert.equal(mixed.mobs[0]?.inWater, 2, `a group with ${other} adds nothing`);
+    const none = parseStatus(statusWithMobs([{ ...adults, inWater: other }]));
+    assert.equal(Object.hasOwn(none.mobs[0] ?? {}, "inWater"), false, `${other} alone sets no key`);
+  }
 });

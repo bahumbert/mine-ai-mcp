@@ -289,6 +289,14 @@ test("the animals line shows a young count and the food a breedable kind eats, a
   assert.equal(part(withUses([chicken], { chicken: SHEEP_USE }), "animals").render(0), `- Animals nearby: 3 chicken 14 blocks away (${SHEEP_USE}; 1 young; eats your wheat_seeds).`);
 });
 
+test("the water count stays at every level: level 1 sheds the young and food clauses, never the water, and the first animal shown keeps it at level 3 (pf1)", () => {
+  const sheep: NearbyMob = { name: "sheep", kind: "animal", hostile: false, count: 12, distance: 2, young: 1, inWater: 12, breedable: { food: "wheat", carried: 2, adults: 2 } };
+  const shown = part(workParts(workWithMobs([sheep, ...animals(4)])), "animals");
+  assert.ok(shown.render(0).startsWith("- Animals nearby: 12 sheep 2 blocks away (12 in water; 1 young; eats your wheat), "));
+  assert.ok(shown.render(1).startsWith("- Animals nearby: 12 sheep 2 blocks away (12 in water), "));
+  assert.equal(shown.render(3), "- Animals nearby: 12 sheep 2 blocks away (12 in water), and 4 more.");
+});
+
 test("the young and breedable clauses shed first: level 1 keeps every animal without them", () => {
   const chicken: NearbyMob = { name: "chicken", kind: "animal", hostile: false, count: 3, distance: 14.2, young: 1, breedable: { food: "wheat_seeds", carried: 2, adults: 2 } };
   const shed = part(workParts(workWithMobs([chicken])), "animals");

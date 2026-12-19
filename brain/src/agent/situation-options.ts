@@ -15,7 +15,7 @@ import type { LastDeath } from "../last-death.ts";
 import { deathsOnTheWay, noWeaponFact, pileDeathsClause, pileNowFact, pilePlaceFact, wayHomeFact } from "../death-danger.ts";
 import { RECENT_DEATH_TICKS } from "../death-places.ts";
 import { itemsLostAtDeath, nothingLostReason, pileToRecover } from "../../../src/bot-data/death-loss.ts";
-import { animalMobs } from "../animals-nearby.ts";
+import { animalMobs, waterClause } from "../animals-nearby.ts";
 import { FOOD, type FoodSource } from "../gathering/food-source.ts";
 import { HUNGRY_FETCH_COUNT } from "./hunger-watch.ts";
 
@@ -287,7 +287,8 @@ function hungryOptions(input: SituationViewInput, has: (skill: SkillName) => boo
     const where = living.kind === "sighting" && living.at !== null ? ` at ${coordinates(living.at)}` : "";
     const animal = living.kind === "animal" && seen !== undefined ? `${seen.count} ${living.mob}` : `${living.mob} seen lately`;
     const form = living.kind === "sighting" ? getItemsForm(FOOD, HUNGRY_FETCH_COUNT) : getItemsForm(living.item, HUNGRY_FETCH_COUNT);
-    result.push({ label: `hunt the nearest food animal: ${animal} ${Math.round(living.distance)} blocks away${where} (${living.item})`, form });
+    const parentheses = [living.item, living.kind === "animal" && seen !== undefined ? waterClause(seen) : ""].filter((part) => part !== "").join("; ");
+    result.push({ label: `hunt the nearest food animal: ${animal} ${Math.round(living.distance)} blocks away${where} (${parentheses})`, form });
   }
   if (has("explore")) result.push({ label: "look for food in new land", form: step({ skill: "explore", toward: "<compass words>" }) });
   return result;

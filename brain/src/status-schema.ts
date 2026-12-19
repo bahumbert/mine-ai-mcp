@@ -49,6 +49,8 @@ export const viewStatusSchema = z.object({
           age: z.enum(MOB_AGES).optional(),
           /** Set on a grown animal group the bot can breed now (`view_status`'s `breedable`); unset from an older runtime. */
           breedable: z.object({ food: z.string(), carried: z.number(), adults: z.number() }).optional(),
+          /** How many of the group's loaded animals have their feet in water (`view_status`'s `inWater`); unset when none, or from an older runtime. */
+          inWater: z.number().optional(),
           nearest: z.object({ distance: z.number(), position: positionSchema.optional() }),
         })).default([]),
       }),

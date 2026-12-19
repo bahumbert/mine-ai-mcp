@@ -393,7 +393,7 @@ export function offeredLines(input: Pick<WorkInput, "snapshot" | "situation" | "
 /**
  * The animals in sight, right after "Currently doing" in the work Situation (the goal and chat tiers name none): all of
  * them with their young and breedable clauses at level 0, all of them without those clauses at level 1, then the first 3,
- * then the first one. Empty when no animal is loaded. An animal that gives what the bot lacks (`uses`, plan
+ * then the first one; the water count (`12 in water`) stays at every level. Empty when no animal is loaded. An animal that gives what the bot lacks (`uses`, plan
  * 2026-12-16-l6-explore-enough Task 8) says so and comes first, so every level keeps it before the others. The clauses
  * come from the runtime's facts (`animalsWithFacts`); the shrink order sheds them before the situation event's facts line.
  */

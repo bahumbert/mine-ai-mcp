@@ -44,6 +44,12 @@ test("the hungry menu: carry on, the chest, the nearest food animal, new land, h
   assert.ok(view.weigh.some((entry) => entry.includes("no food carried")), "the Weigh line says no food is carried");
 });
 
+test("the hungry menu's food animal says how many of its group are in water, after its item (pf1)", () => {
+  const wet = menu([pigs()], { snapshot: { mobs: [{ name: "pig", kind: "animal", hostile: false, count: 9, distance: 19, position: { x: 19, y: 64, z: 0 }, inWater: 9 }] } });
+  assert.equal(wet.options[1]!.label, "hunt the nearest food animal: 9 pig 19 blocks away (cooked_porkchop; 9 in water)");
+  assert.equal(wet.options[1]!.form, '{"skill":"get_items","items":[{"item":"cooked_porkchop","count":5}]}', "the step is unchanged");
+});
+
 test("a chest that holds less than 5 is asked for what it holds; a sighting names the kept place; no source leaves carry on, new land and home", () => {
   const few = menu([stored(3)]);
   assert.equal(few.options[1]!.label, "take 3 bread from a chest 40 blocks away (it holds 3)");
