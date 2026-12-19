@@ -45,7 +45,7 @@ export function withProtectedAreasAnswer<R extends { readonly termination: strin
  * pursuit carried that reason out with the target's last position appended, so
  * it is passed through. Only the pursuit's own two verdicts are phrased here.
  */
-export function pursuitStop(request: HuntMobRequest, result: HuntResult, gained: number): string {
+export function pursuitStop(request: HuntMobRequest, result: HuntResult, gained: number, onlyYoungLoaded = false): string {
   switch (result.status) {
     case "stopped":
     case "capability_blocked":
@@ -53,6 +53,6 @@ export function pursuitStop(request: HuntMobRequest, result: HuntResult, gained:
     case "unreachable":
       return huntMobOutcomes.approachStopped(request.mobName, result.reason ?? "no route reached it");
     default:
-      return huntMobOutcomes.noLoadedTarget(request.mobName, request.dropName, gained, request.count);
+      return huntMobOutcomes.noLoadedTarget(request.mobName, request.dropName, gained, request.count, onlyYoungLoaded);
   }
 }

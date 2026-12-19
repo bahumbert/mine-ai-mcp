@@ -229,8 +229,11 @@ export const huntMobOutcomes = {
     mobAnswer !== null
       ? `[UNKNOWN_HUNT_DROP] ${mobAnswer}.`
       : `[UNKNOWN_HUNT_DROP] Minecraft has no item registry entry named ${drop}.${similar.length === 0 ? "" : ` Its closest item ids are ${similar.join(", ")}.`}`,
-  noLoadedTarget: (mob: string, drop: string, gained: number, requested: number) =>
-    `[HUNT_TARGET_NOT_LOADED] No loaded ${mob} remained after observing ${drop} ${gained}/${requested}.`,
+  /** The code and the start `No loaded` stay for `l6fix-counts.py` and the recorded benches; the young case is the only new variant. */
+  noLoadedTarget: (mob: string, drop: string, gained: number, requested: number, onlyYoungLoaded = false) =>
+    onlyYoungLoaded
+      ? `[HUNT_TARGET_NOT_LOADED] Only young ${mob} loaded (they drop nothing) after observing ${drop} ${gained}/${requested}.`
+      : `[HUNT_TARGET_NOT_LOADED] No loaded ${mob} remained after observing ${drop} ${gained}/${requested}.`,
   dropNotGiven: (mob: string, drop: string, kills: number, chance: number | null = null) =>
     `[HUNT_DROP_NOT_GIVEN] ${kills} ${mob} killed and none gave ${drop}` +
     (chance !== null && chance >= 1

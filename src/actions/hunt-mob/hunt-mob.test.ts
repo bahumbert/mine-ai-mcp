@@ -1,17 +1,13 @@
 import minecraftData from "minecraft-data";
-import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { ProtectedRegionStore } from "../../bot-data/protected-regions.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { Budgets } from "../../survival/state/budgets.js";
 import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { mobSourcesOf } from "../../world/mob-drops.js";
-import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { engagingCombat } from "../../test-support/combat.js";
-import { temporaryBotData } from "../../test-support/bot-data.js";
 import { countedTurnYield } from "../../test-support/counted-turn-yield.js";
 import { type FakeClock, type FakeServerOptions, createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { exactBlockGoal } from "../../navigation/goals/index.js";
@@ -21,34 +17,14 @@ import { huntCheckpointSchema } from "../checkpoint-schemas.js";
 import { COLLECT_MOB_DROP_DESCRIPTION, huntMobOutcomes, huntTerminationSchema, parseHuntMobRequest } from "./contract.js";
 import { createCollectMobDropAction, engageTarget, formatHuntMobResult, fruitlessKillLimit, huntMob, HUNT_FRUITLESS_KILLS, type HuntMobDependencies } from "./hunt-mob.js";
 import { SpawnerCamp } from "./spawner-camp.js";
-import { died, outcome, dependencies, fakeCombat, harnesses, huntBot, EntitySpec, mob, fakeNavigation, unseen, droppedItem } from "./hunt-mob-fixtures.test.js";
+import { died, outcome, dependencies, fakeCombat, harnesses, huntBot, huntOf, protectedStore, young, EntitySpec, mob, fakeNavigation, unseen, droppedItem } from "./hunt-mob-fixtures.test.js";
 
 /** A harness whose bot sees `targets` and nothing else of the hunt (engagement tests). */
 function engagementHarness(targets: readonly EntitySpec[]) {
   return createFakeBot({ groundY: null, entities: Object.fromEntries(targets.map((target) => [target.id, target])) });
 }
 
-/** The bot's own protected-region store, read by the hunt through the provider the runtime sets. */
-function protectedStore(bot: Bot, t: { after(fn: () => void): void }) {
-  const store = new ProtectedRegionStore(temporaryBotData({ closeAfter: t }));
-  setProtectedRegionsProvider(bot, () => store.list());
-  return {
-    store,
-    box: (min: { x: number; y: number; z: number }, max: { x: number; y: number; z: number }, label = "pen") => {
-      assert.equal(store.protect({ dimension: bot.game.dimension, min, max, owner: bot.username, label, reason: "test", createdBy: bot.username }).kind, "created");
-    },
-    /** One cell: the one the entity's feet stand in. */
-    around: (entity: { position: Vec3 }, label = "new pen") => {
-      const feet = entity.position.floored();
-      assert.equal(store.protect({ dimension: bot.game.dimension, min: feet, max: feet, owner: bot.username, label, reason: "test", createdBy: bot.username }).kind, "created");
-    },
-  };
-}
-
 const PEN = { min: { x: 1, y: 64, z: -1 }, max: { x: 3, y: 65, z: 1 } } as const;
-
-const huntOf = (mobName: string, dropName: string, { observeForMs = 0, unarmed = false } = {}) =>
-  ({ campSpawner: false, allowBelowMargin: unarmed, allowWithoutShield: unarmed, observeForMs, mobName, dropName, count: 1 });
 
 // The quarry rule: an animal whose feet stand in a protected region is no quarry; a hostile mob there still is,
 // whatever the registry's `type` says (a hoglin is `animal` there and hostile to the bot).
@@ -785,12 +761,14 @@ const WINDOW_RATES = [
 
 const SLICE_MS = 50;
 const SHEEP_ID = 7;
+const YOUNG_SHEEP_ID = 9;
 
 /** A bot at the given server rate with one sheep out of sight (`appear` brings it in), and the hunt that waits for it. */
-function observing(clock: FakeClock, ticksPerSecond: number, server: FakeServerOptions = {}) {
+function observing(clock: FakeClock, ticksPerSecond: number, server: FakeServerOptions = {}, { youngLoaded = false } = {}) {
   const inventory = { count: 0 };
   const sheepType = minecraftData("1.21.4").entitiesByName.sheep!.id;
-  const bot = huntBot([mob(SHEEP_ID, sheepType, "sheep", 3)], inventory, 20, { clock, server: { ticksPerSecond, ...server } });
+  const bot = huntBot([mob(SHEEP_ID, sheepType, "sheep", 3), ...(youngLoaded ? [young(mob(YOUNG_SHEEP_ID, sheepType, "sheep", 5))] : [])],
+    inventory, 20, { clock, server: { ticksPerSecond, ...server } });
   const quarry = unseen(bot, SHEEP_ID);
   const run = (observeForMs: number, signal?: AbortSignal) =>
     huntMob(
@@ -840,11 +818,15 @@ for (const { ticksPerSecond, msPerTick } of WINDOW_RATES) {
     assert.equal(clock.pendingGlobalTimers(), 0);
   });
 
-  test(`a window whose only sheep stands in a protected region waits as for none, ends at +60 ticks and counts it: ${60 * msPerTick} ms (${ticksPerSecond} tps)`, async (t) => {
+  // A sheep no hunt takes (inside a protected region, or a young one beside the unseen grown one) is no quarry: the window waits as for none.
+  for (const row of [
+    { name: "stands in a protected region and is counted", penned: true, youngLoaded: false, answer: /HUNT_OBSERVATION_EXHAUSTED.*\(1 more inside protected areas\)\. They are never hunted; look for sheep elsewhere\.$/u },
+    { name: "is a young one beside no grown one", penned: false, youngLoaded: true, answer: /^\[HUNT_OBSERVATION_EXHAUSTED\] No loaded quarry or requested inventory gain was observed before the requested observation window ended\.$/u },
+  ]) test(`a window whose only sheep ${row.name} waits as for none, ends at +60 ticks: ${60 * msPerTick} ms (${ticksPerSecond} tps)`, async (t) => {
     const clock = createFakeClock({ mode: "mocked" });
     using _installed = clock.install();
-    const f = observing(clock, ticksPerSecond);
-    f.pen(t);
+    const f = observing(clock, ticksPerSecond, {}, { youngLoaded: row.youngLoaded });
+    if (row.penned) f.pen(t);
     const added = listenersAddedSince(f.bot);
     const pending = f.run(2_000);
     const over = { yet: false };
@@ -855,10 +837,23 @@ for (const { ticksPerSecond, msPerTick } of WINDOW_RATES) {
     assert.ok(endedAt >= 60 * msPerTick && endedAt <= 60 * msPerTick + SLICE_MS, `ended at ${endedAt} ms`);
     const result = await pending;
     assert.equal(result.termination, "observation_exhausted");
-    assert.match(result.status === "succeeded" ? "" : result.error, /HUNT_OBSERVATION_EXHAUSTED.*\(1 more inside protected areas\)\. They are never hunted; look for sheep elsewhere\.$/u);
-    assert.equal(f.bot.entities[SHEEP_ID]?.isValid, true, "the penned sheep was never engaged");
+    assert.match(result.status === "succeeded" ? "" : result.error, row.answer);
+    assert.equal(result.hunt.targetsEngaged, 0, "no sheep was engaged");
     assert.equal(added("time"), 0);
     assert.equal(clock.pendingGlobalTimers(), 0);
+  });
+
+  test(`a grown sheep arriving 20 ticks into a window that holds a young one wakes it and is hunted (${ticksPerSecond} tps)`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _installed = clock.install();
+    const f = observing(clock, ticksPerSecond, {}, { youngLoaded: true });
+    const pending = f.run(2_000);
+    await clock.advance(20 * msPerTick + SLICE_MS);
+    f.appear();
+    const result = await clock.settle(pending, 10_000, SLICE_MS);
+    assert.equal(result.termination, "quantity_collected");
+    assert.equal(result.status, "succeeded");
+    assert.deepEqual(result.hunt.targets.map(({ id }) => id), [SHEEP_ID], "the census lists the grown sheep only");
   });
 
   test(`a sheep whose region is removed 20 ticks into the window is hunted at once (${ticksPerSecond} tps)`, async (t) => {

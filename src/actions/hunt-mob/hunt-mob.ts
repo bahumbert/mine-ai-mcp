@@ -50,7 +50,7 @@ import {
 } from "./contract.js";
 import { observeHuntDrops } from "./drop-accounting.js";
 import { collectionTargetSafetyTier, compareCollectionTargets } from "./target-selection.js";
-import { isProtectedAnimal, isQuarry, protectedAnimalCount } from "../../world/protected-animals.js";
+import { isHuntQuarry, isProtectedAnimal, protectedAnimalCount, youngQuarryCount } from "../../world/protected-animals.js";
 import { closestLoadedSpawner, observationTicksOf, observationWindow, SpawnerCamp, spawnerCampGoal, waitInObservationWindow, type ObservationWindow } from "./spawner-camp.js";
 
 type Entity = Parameters<Bot["attack"]>[0];
@@ -376,7 +376,7 @@ function loadedTargets(bot: Bot, species: string, entityType: number | undefined
   const origin = bot.entity?.position;
   if (!origin || entityType === undefined) return [];
   return Object.values(bot.entities ?? {})
-    .filter((entity) => entity.id !== bot.entity.id && entity.entityType === entityType && isQuarry(bot, entity))
+    .filter((entity) => entity.id !== bot.entity.id && entity.entityType === entityType && isHuntQuarry(bot, entity))
     .map((entity) => ({
       species,
       id: entity.id,
@@ -473,7 +473,7 @@ async function fightQuarry(fight: HuntEngagement, target: Entity): Promise<Targe
 async function fightAndCollect(fight: HuntEngagement, targetId: number): Promise<EngagementOutcome> {
   const { bot, request, drop, observation, dependencies, context } = fight;
   const target = bot.entities[targetId];
-  if (!target?.isValid || !isQuarry(bot, target)) return { kind: "target_lost" };
+  if (!target?.isValid || !isHuntQuarry(bot, target)) return { kind: "target_lost" };
   observation.targetsEngaged += 1;
   const dropEntityBaseline = snapshotEntityIds(bot);
   const dropInventoryBefore = observation.inventoryAfter;
@@ -646,7 +646,7 @@ class HuntCollection {
   }
 
   private available = () =>
-    Object.values(this.bot.entities).some(entity => entity.entityType === this.mob?.id && isQuarry(this.bot, entity)) ||
+    Object.values(this.bot.entities).some(entity => entity.entityType === this.mob?.id && isHuntQuarry(this.bot, entity)) ||
     (this.drop !== undefined && settleInventory(this.bot, { name: this.request.dropName, id: this.drop.id }, this.observation));
 
   /** One physical collection run shares the request's original inventory and water allowance. */
@@ -675,7 +675,7 @@ class HuntCollection {
     const pursuit = await dependencies.pursue({
       waterPursuit,
       preflight: target => checks.leg(target)?.reason ?? null,
-      matches: entity => entity.entityType === mob.id && isQuarry(bot, entity),
+      matches: entity => entity.entityType === mob.id && isHuntQuarry(bot, entity),
       compareTargets: (left, right) => compareCollectionTargets(bot, left, right),
       isSatisfied: settled,
       contactRange: HOSTILE_CONTACT_RANGE,
@@ -695,7 +695,7 @@ class HuntCollection {
     if (pursuit.status === "no_targets") observation.stopReason = "no_loaded_targets";
     if (pursuit.status === "unreachable") observation.stopReason = "targets_unreachable";
     if (pursuit.status === "capability_blocked") observation.stopReason = "capability_blocked";
-    return stoppedResult(pursuitStop(request, pursuit, evidence.gained), observation);
+    return stoppedResult(pursuitStop(request, pursuit, evidence.gained, youngQuarryCount(bot, mob.id) > 0), observation);
   }
 
   private recordTargetChange({ previous, selected, reason }: Parameters<NonNullable<HuntRequest["onTargetChanged"]>>[0]): void {

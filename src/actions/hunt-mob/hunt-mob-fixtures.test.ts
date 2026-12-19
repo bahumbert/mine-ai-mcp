@@ -2,9 +2,12 @@
 import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
 import { Vec3 } from "vec3";
+import { ProtectedRegionStore } from "../../bot-data/protected-regions.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { type HuntTarget } from "../../navigation/processes/hunting/hunt-process.js";
 import type { CombatOutcome } from "../../survival/index.js";
+import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { temporaryBotData } from "../../test-support/bot-data.js";
 import { carriedCountField } from "../../test-support/carried-counts.js";
 import { engagingCombat } from "../../test-support/combat.js";
 import { type FakeClock, type FakeEntitySpec, type FakeHarness, type FakeServerOptions, createFakeBot, itemOf } from "../../test-support/fake-bot/index.js";
@@ -17,6 +20,30 @@ export type EntitySpec = FakeEntitySpec & { readonly id: number; readonly positi
 
 export function mob(id: number, entityType: number, name: string, x: number, kind = "Passive mobs"): EntitySpec {
   return { id, entityType, name, kind, position: new Vec3(x, 64, 0) };
+}
+
+/** The same mob as a young one: the baby metadata the game sends (`FakeEntitySpec.baby`). */
+export const young = (spec: EntitySpec): EntitySpec => ({ ...spec, baby: true });
+
+/** The request of a hunt for `count` 1 of `dropName` from `mobName`; `unarmed` accepts a fight with no margin or shield. */
+export const huntOf = (mobName: string, dropName: string, { observeForMs = 0, unarmed = false } = {}) =>
+  ({ campSpawner: false, allowBelowMargin: unarmed, allowWithoutShield: unarmed, observeForMs, mobName, dropName, count: 1 });
+
+/** The bot's own protected-region store, read by the hunt through the provider the runtime sets. */
+export function protectedStore(bot: Bot, t: { after(fn: () => void): void }) {
+  const store = new ProtectedRegionStore(temporaryBotData({ closeAfter: t }));
+  setProtectedRegionsProvider(bot, () => store.list());
+  return {
+    store,
+    box: (min: { x: number; y: number; z: number }, max: { x: number; y: number; z: number }, label = "pen") => {
+      assert.equal(store.protect({ dimension: bot.game.dimension, min, max, owner: bot.username, label, reason: "test", createdBy: bot.username }).kind, "created");
+    },
+    /** One cell: the one the entity's feet stand in. */
+    around: (entity: { position: Vec3 }, label = "new pen") => {
+      const feet = entity.position.floored();
+      assert.equal(store.protect({ dimension: bot.game.dimension, min: feet, max: feet, owner: bot.username, label, reason: "test", createdBy: bot.username }).kind, "created");
+    },
+  };
 }
 
 /** The registry the dropped stacks are made from: the version's own, as every harness has it. */
