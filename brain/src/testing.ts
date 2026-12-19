@@ -300,6 +300,8 @@ export class FakeRuntime implements BotRuntime {
 
   /** Cells ("x,y,z") that hold water (a waterlogged block, a water plant) on a `cellsAt` read, whatever block `world` names there. */
   waterCells = new Set<string>();
+  /** Gate states ("x,y,z" -> open) a `cellsAt` read reports as the runtime does; a cell not listed has no `open` (unknown), and an unloaded cell never has one. */
+  openCells = new Map<string, boolean>();
   /** Cells ("x,y,z") in a chunk that is not loaded: a `cellsAt` read answers the name "unloaded", as the runtime does. */
   unloadedCells = new Set<string>();
   /** Every `cellsAt` read, in order (a read is not a foreground call: `submitted` does not list it). */
@@ -310,7 +312,8 @@ export class FakeRuntime implements BotRuntime {
     return positions.map(({ x, y, z }) => {
       const key = `${x},${y},${z}`;
       if (this.unloadedCells.has(key)) return { name: "unloaded", holdsWater: false, loaded: false };
-      return { name: this.world.get(key) ?? (y <= this.groundTop ? "dirt" : "air"), holdsWater: this.waterCells.has(key), loaded: true };
+      const open = this.openCells.get(key);
+      return { name: this.world.get(key) ?? (y <= this.groundTop ? "dirt" : "air"), holdsWater: this.waterCells.has(key), loaded: true, ...(open !== undefined && { open }) };
     });
   }
 

@@ -16,7 +16,7 @@ import { FightHistory, type FightRecord } from "./fight-record.ts";
 export { readStartupFights } from "./event-page.ts";
 export type { CarriedFood, NearbyMob, RawFoodRule } from "./status-snapshot.ts";
 import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
-import { blockKindSchema, type BlockKind } from "./runtime-blocks.ts";
+import { blockKindSchema, type BlockCell, type BlockKind } from "./runtime-blocks.ts";
 import { positionSchema } from "./status-schema.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 export type { MobSource } from "./gathering/mob-source.ts";
@@ -140,17 +140,10 @@ export interface SmeltingKnowledge {
   readonly fuels: Readonly<Record<string, number>>;
 }
 
-export type { BlockKind, ToolClass } from "./runtime-blocks.ts";
+export type { BlockCell, BlockKind, ToolClass } from "./runtime-blocks.ts";
 
 /** The name `view_blocks` gives a cell in a chunk that is not loaded (`src/actions/view-blocks/view-blocks.ts`). */
 const UNLOADED_CELL = "unloaded";
-
-/** One exact cell, read by `cellsAt`: what it is, whether it holds water (liquid, a water plant, a waterlogged block) and whether its chunk was loaded. */
-export interface BlockCell {
-  readonly name: string;
-  readonly holdsWater: boolean;
-  readonly loaded: boolean;
-}
 
 /** A block found by name or selector: where, and which block it is. */
 export interface FoundBlock extends Position {
@@ -312,7 +305,7 @@ const viewBoxSchema = z.object({
       }).nullable(),
       find: z.array(z.object({ listed: z.array(positionSchema.extend({ name: z.string(), situation: z.enum(["under_water", "roofed"]).optional() })) })).nullable(),
       kinds: z.record(z.string(), blockKindSchema).optional(),
-      cells: z.array(positionSchema.extend({ name: z.string(), holds_water: z.literal(true).optional() })).default([]),
+      cells: z.array(positionSchema.extend({ name: z.string(), holds_water: z.literal(true).optional(), open: z.boolean().optional() })).default([]),
     }).optional(),
   }),
 });
@@ -538,7 +531,7 @@ export class McpBotRuntime implements BotRuntime {
     const answered = new Map((read?.cells ?? []).map((cell) => [areaKey(cell.x, cell.y, cell.z), cell]));
     return positions.map(({ x, y, z }) => {
       const cell = answered.get(areaKey(x, y, z));
-      return { name: cell?.name ?? UNLOADED_CELL, holdsWater: cell?.holds_water === true, loaded: cell !== undefined && cell.name !== UNLOADED_CELL };
+      return { name: cell?.name ?? UNLOADED_CELL, holdsWater: cell?.holds_water === true, loaded: cell !== undefined && cell.name !== UNLOADED_CELL, ...(cell?.open !== undefined && { open: cell.open }) };
     });
   }
 

@@ -9,7 +9,7 @@ export const VIEW_BLOCKS_DESCRIPTION =
   "View blocks without moving. find lists, for each named block kind, the nearest ones across every loaded chunk with their distance and what is above and below. " +
   "box reads every cell of a small box around a point as one grid per layer. cells reads exact cells. " +
   "kinds gives named blocks' game data: the tool class that mines them fast, the tools without which they drop nothing, and the game's block tags they belong to (logs, crops...). " +
-  "Each reports the block name and whether it is solid, open, or liquid, and a liquid's source or flowing level; a cell read by cells or find that holds water (a water plant or a waterlogged block too) says so, and a found block under water or roofed over says so. " +
+  "Each reports the block name and whether it is solid, open, or liquid, and a liquid's source or flowing level; a cell read by cells or find that holds water (a water plant or a waterlogged block too) says so, and a found block under water or roofed over says so; a gate, door or trapdoor says open true or false (the key is absent for any other block). " +
   "Use it to locate obsidian, water, lava, ore, or chests before acting, and to see what is under and around the bot or a target.";
 
 /**
@@ -147,6 +147,11 @@ export const observedBlockSchema = z.strictObject({
    * (navigation's `cellHoldsWater`, read per cell). Absent when it does not or the cell is not loaded, so a dry answer is unchanged.
    */
   holds_water: z.literal(true).optional(),
+  /**
+   * Whether the block is open (a fence gate, a door, a trapdoor), from the block state's boolean `open`. Absent when the block has no
+   * such state, the cell is not loaded or the runtime is older: absent is unknown, never shut. Present for `false` too.
+   */
+  open: z.boolean().optional(),
 });
 
 /**

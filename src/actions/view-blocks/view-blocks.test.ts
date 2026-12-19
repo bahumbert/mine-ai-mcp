@@ -197,6 +197,33 @@ test("cells report shape, liquid level, waterlogging, and whether they hold wate
   assert.match(markdown, /- 6, 64, 1: kelp \(open, holds water\)/, "a water plant is no liquid and says so");
 });
 
+test("view_blocks cells carry open for a gate and not for stone (the key is absent for a block with no open state, an unloaded cell too)", () => {
+  const bot = fakeBot({
+    [key(1, 64, 1)]: { name: "oak_fence_gate", properties: { facing: "north", open: true, in_wall: false, powered: false } },
+    [key(2, 64, 1)]: { name: "oak_fence_gate", properties: { facing: "north", open: false, in_wall: false, powered: false } },
+    [key(3, 64, 1)]: { name: "stone" },
+    [key(40, 64, 1)]: { name: "void" },
+  });
+  const result = viewBlocks(bot, { find: null, box: null, cells: [1, 2, 3, 4, 40].map((x) => ({ x, y: 64, z: 1 })) });
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(
+    result.blocks.cells.map((cell) => [cell.name, "open" in cell ? cell.open : "absent"]),
+    [["oak_fence_gate", true], ["oak_fence_gate", false], ["stone", "absent"], ["air", "absent"], ["unloaded", "absent"]],
+    "a shut gate says open: false, never an absent key",
+  );
+  // The text is the default reply: an open gate is `solid` there too (its box is a full block in the game data), so the state needs its own word.
+  const markdown = formatViewBlocksResult(result);
+  assert.match(markdown, /- 1, 64, 1: oak_fence_gate \(solid, opened\)\n/);
+  assert.match(markdown, /- 2, 64, 1: oak_fence_gate \(solid, shut\)\n/);
+  assert.match(markdown, /- 3, 64, 1: stone \(solid\)\n/, "a block with no open state says neither");
+});
+
+test("find lists a gate's state in its words too", () => {
+  const bot = fakeBot({ [key(2, 64, 0)]: { name: "oak_fence_gate", properties: { facing: "north", open: true, in_wall: false, powered: false } } });
+  const result = viewBlocks(bot, { find: { blockNames: ["oak_fence_gate"], limit: 12 }, box: null, cells: [] });
+  assert.match(formatViewBlocksResult(result), /- oak_fence_gate at 2, 64, 0, 2 blocks away \(solid, opened\)/);
+});
+
 test("find says a block under water or roofed over so; an open one, and the water itself, have no situation key", () => {
   const bot = fakeBot({
     [key(3, 64, 0)]: { name: "oak_log" },

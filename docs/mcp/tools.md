@@ -236,7 +236,9 @@ reads exact cells. `kinds` describes named blocks from game data alone: tool cla
 which they drop nothing, and the game's block tags they belong to (`logs`, `crops`, `mineable/axe`...), extracted
 from the server jar per version (`src/world/data/block-tags/`). Every block is reported
 with its name and whether it is solid, open, or liquid, and a liquid's source or
-flowing level. Success proves the report came from the live loaded world; a
+flowing level; a gate, door or trapdoor also carries `open` (true or false; the key is
+absent for any other block, an unloaded cell or an older runtime); the text reply says `opened` or `shut` beside
+the shape (a gate is `solid` in the game data either way). Success proves the report came from the live loaded world; a
 name Minecraft has no block for fails the read. Defined in
 [src/actions/view-blocks/contract.ts](../../src/actions/view-blocks/contract.ts).
 

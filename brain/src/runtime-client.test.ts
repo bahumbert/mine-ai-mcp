@@ -335,6 +335,24 @@ test("cellsAt reads the exact cells and says per cell whether it holds water and
   assert.match(JSON.stringify(client.inputs), /"cells":\[\{"x":0,"y":61,"z":0\},\{"x":1,"y":61,"z":0\},\{"x":2,"y":61,"z":0\}\]/u);
 });
 
+test("cellsAt keeps open: a gate says open or shut; a block with no open state, a gate from an older runtime (no key) and an unloaded cell say nothing", async () => {
+  // The game's shape for a gate is `solid` open or shut (minecraft-data 1.21.4 `boundingBox`), so the fixture does not tie `shape` to `open`.
+  const cells = await McpBotRuntime.over(cellsClient([
+    { x: 0, y: 61, z: 0, name: "oak_fence_gate", shape: "solid", open: true },
+    { x: 1, y: 61, z: 0, name: "oak_fence_gate", shape: "solid", open: false },
+    { x: 2, y: 61, z: 0, name: "dirt", shape: "solid" },
+    { x: 3, y: 61, z: 0, name: "oak_fence_gate", shape: "solid" },
+    { x: 4, y: 61, z: 0, name: "unloaded", shape: "open" },
+  ])).cellsAt([0, 1, 2, 3, 4].map((x) => ({ x, y: 61, z: 0 })));
+  assert.deepEqual(cells, [
+    { name: "oak_fence_gate", holdsWater: false, loaded: true, open: true },
+    { name: "oak_fence_gate", holdsWater: false, loaded: true, open: false },
+    { name: "dirt", holdsWater: false, loaded: true },
+    { name: "oak_fence_gate", holdsWater: false, loaded: true },
+    { name: "unloaded", holdsWater: false, loaded: false },
+  ], "a shut gate keeps open: false; the others have no open key: absent is unknown, never shut");
+});
+
 test("cellsAt: a cell the runtime does not answer is not loaded", async () => {
   const cells = await McpBotRuntime.over(cellsClient([])).cellsAt([{ x: 0, y: 61, z: 0 }]);
   assert.deepEqual(cells, [{ name: "unloaded", holdsWater: false, loaded: false }]);

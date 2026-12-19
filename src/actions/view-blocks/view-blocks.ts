@@ -56,6 +56,8 @@ function observe(bot: Bot, position: Vec3): ObservedBlock {
   if (properties.waterlogged === true || properties.waterlogged === "true") observed.waterlogged = true;
   // Navigation's test for water (`cellHoldsWater` is built from it): water, a water plant or a waterlogged block; an unloaded cell returned above.
   if (holdsWater(block.name, properties)) observed.holds_water = true;
+  // A boolean only (as `use_gate` reads it): a block with no `open` state, or a string value, says nothing.
+  if (typeof properties.open === "boolean") observed.open = properties.open;
   return observed;
 }
 
@@ -209,6 +211,8 @@ function shapeWords(block: ObservedBlock): string {
   if (block.waterlogged) words.push("waterlogged");
   // A liquid and a waterlogged block already say it; a water plant (kelp, seagrass) does not.
   else if (block.holds_water && block.shape !== "liquid") words.push("holds water");
+  // Not the shape word: a gate, door or trapdoor is `solid` in the game data open or shut, so its state is its own word (absent = no such state).
+  if (block.open !== undefined) words.push(block.open ? "opened" : "shut");
   return words.join(", ");
 }
 
