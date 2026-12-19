@@ -106,7 +106,7 @@ test("the scene's stillness guard and game-time bound hold the arms' worst case,
   assert.ok(sceneNumber("stillTicks") - longestStill(holds) * 2 < 20, "stillTicks is twice the worst hold rounded up to 20, no more");
   assert.ok(sceneNumber("timeout") + 120 - worst / 10 < 20, "timeout + the 120 s backstop holds the 10 tps worst case with under 20 s to spare");
   assert.deepEqual(animalPenExit.fakeTickRates, [20, 10]);
-  assert.equal(animalPenExit.waitsForFake, "b1d", "the fake cannot yet answer two cows through the exit: b1d removes this");
+  assert.equal(animalPenExit.waitsForFake, undefined, "the fake answers the exit check: b1d added the answers, c2 removes the skip");
 });
 
 // The arena is the contract's radius 6 (`setupCommands`). The 9x9 pen's ring reaches z 10, past the arena: it stands on the flat world's ground there: at 20 tps cows stood at pen z 7 to 9 (rows `end` of the 12 Q9 trials of batch g20, plan task b1e) and none fell, so the floor is not grown.

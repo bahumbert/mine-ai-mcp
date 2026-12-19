@@ -9,11 +9,12 @@ import { ZERO_ARENA, arenaFrame } from "../../arena/frame.ts";
 import { fakeHarnessFor } from "../fake-harness.ts";
 import { fakeContractSubject } from "../subject.ts";
 import { AGE_STALE } from "./animal-follow-analysis.ts";
+import { FOLLOW_NEAR, FOLLOW_WAIT, LEAD_LEG } from "../../../../src/actions/lead-animals/lead-constants.ts";
 import { FLOOR, type Probes, type Rig, fakeProbes, stand, withBlocks, withMob } from "./animal-follow-scene.ts";
 import { penRing } from "./animal-pen-geometry.ts";
 import { PEN_EXIT_ARMS, type PenExitArm, type Tracker, animalPenExit } from "./animal-pen-exit.ts";
 import {
-  DOORWAY, EXIT_CELL, LEG_WAIT, PACE_LEG, PACE_NEAR, type Trial, bodyMeetsGate, inGateCell, leaveAlone, leaveOnArrival, legTargets, legWait, overGate, pacedWalk,
+  DOORWAY, EXIT_CELL, type Trial, bodyMeetsGate, inGateCell, leaveAlone, leaveOnArrival, legTargets, legWait, overGate, pacedWalk,
   penPoints, shutFromOutside, side,
 } from "./animal-pen-walks.ts";
 
@@ -72,7 +73,7 @@ for (const ticksPerSecond of [20, 10]) {
     assert.deepEqual(over.map(({ length }) => round6(length)), [5, 0.01]);
   });
 
-  test(`legWait ends near at 3.11: a cow at PACE_NEAR counts as near, at ${ticksPerSecond} tps`, async () => {
+  test(`legWait ends near at 3.11: a cow at FOLLOW_NEAR counts as near, at ${ticksPerSecond} tps`, async () => {
     const rig = rigOn(ticksPerSecond);
     using _installed = rig.harness.clock.install();
     await stand(rig.subject, [0.5, FLOOR, 0.5]);
@@ -82,7 +83,7 @@ for (const ticksPerSecond of [20, 10]) {
     });
   });
 
-  test(`legWait does not end near at 3.12, and ends at LEG_WAIT, not failed, at ${ticksPerSecond} tps`, async () => {
+  test(`legWait does not end near at 3.12, and ends at FOLLOW_WAIT, not failed, at ${ticksPerSecond} tps`, async () => {
     const rig = rigOn(ticksPerSecond);
     using _installed = rig.harness.clock.install();
     await stand(rig.subject, [0.5, FLOOR, 0.5]);
@@ -90,9 +91,9 @@ for (const ticksPerSecond of [20, 10]) {
       const wait = await legWait(trialOf(rig, PEN_EXIT_ARMS.N1, [mob]));
       assert.equal(wait.near, false, "a cow at 3.12 blocks is not near");
       // The cow has no AI and never moves: the wait ends on its bound, which is a result, not a failure.
-      // Exact: waitFor observes LEG_WAIT + AGE_STALE (60 + 19 = 79) server ticks past the start, and the fake's world age moves in jumps of 20 (one packet
+      // Exact: waitFor observes FOLLOW_WAIT + AGE_STALE (60 + 19 = 79) server ticks past the start, and the fake's world age moves in jumps of 20 (one packet
       // per 20 ticks), so the first packet at or past 79 is at 80. A different bound (a 60 to 99 window) would pass a wait of 99 ticks too.
-      assert.equal(wait.ticks, Math.ceil((LEG_WAIT + AGE_STALE) / 20) * 20, `${wait.ticks} ticks`);
+      assert.equal(wait.ticks, Math.ceil((FOLLOW_WAIT + AGE_STALE) / 20) * 20, `${wait.ticks} ticks`);
     });
   });
 
@@ -258,13 +259,13 @@ test("side: a cow nearer the doorway cell's centre than the bot is ahead of it, 
   assert.equal(side(centre, bot, { x: 0.5, y: FLOOR, z: -5.5 }), "behind");
 });
 
-test("the constants equal the lead-constants row: PACE_LEG 5, PACE_NEAR 3.11, LEG_WAIT 60", () => {
-  assert.equal(PACE_LEG, 5);
-  assert.equal(PACE_NEAR, 3.11);
-  assert.equal(LEG_WAIT, 60);
+test("the constants equal the lead-constants row: LEAD_LEG 5, FOLLOW_NEAR 3.11, FOLLOW_WAIT 60", () => {
+  assert.equal(LEAD_LEG, 5);
+  assert.equal(FOLLOW_NEAR, 3.11);
+  assert.equal(FOLLOW_WAIT, 60);
 });
 
-test("legTargets cuts a walk into legs of PACE_LEG from the start, the last leg the remainder, ending at the target", () => {
+test("legTargets cuts a walk into legs of LEAD_LEG from the start, the last leg the remainder, ending at the target", () => {
   const legs = legTargets([0.5, FLOOR, -2.5], [0.5, FLOOR, 9.5], "z");
   assert.deepEqual(legs.map(({ to }) => to[2]), [2.5, 7.5, 9.5]);
   assert.deepEqual(legTargets([0.5, FLOOR, -2.5], [0.5, FLOOR, 2.5], "z").map(({ to }) => to[2]), [2.5]);

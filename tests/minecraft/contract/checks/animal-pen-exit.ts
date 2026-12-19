@@ -18,10 +18,11 @@ import {
 } from "./animal-follow-scene.ts";
 import type { ContractSubject, LocalPoint } from "../subject.ts";
 import { countArms } from "./animal-gate-arms.ts";
+import { FOLLOW_WAIT } from "../../../../src/actions/lead-animals/lead-constants.ts";
 import { gatePlaneCrossing, penRing, type Point } from "./animal-pen-geometry.ts";
 import { RESTS_ON, summarizeArms } from "./animal-pen-summary.ts";
 import {
-  COME_TICKS, DOOR_WAIT, DOORWAY, EXIT_CELL, FOOD_HOLD, LANE_WAIT, LEAVE_SETTLE, LEG_TICKS, LEG_WAIT, LURE_WAIT, SHUT_SETTLE, SHUT_WAIT, WAIT_IN,
+  COME_TICKS, DOOR_WAIT, DOORWAY, EXIT_CELL, FOOD_HOLD, LANE_WAIT, LEAVE_SETTLE, LEG_TICKS, LURE_WAIT, SHUT_SETTLE, SHUT_WAIT, WAIT_IN,
   type Stops, type Trial, feetOf, gateWorld, inGateCell, insideTrial, leaveAlone, leaveOnArrival, legTargets, localOf, lureAndShut, enterPen, penPoints,
   overGate, penSideOf, round, side,
 } from "./animal-pen-walks.ts";
@@ -90,7 +91,7 @@ function walkHolds(name: string, label: string, from: LocalPoint, to: LocalPoint
   const legs = legTargets(from, to, axis);
   return legs.map((leg, index) => {
     const last = index === legs.length - 1;
-    const waits = last ? [LEG_TICKS, ...after] : [LEG_TICKS, LEG_WAIT];
+    const waits = last ? [LEG_TICKS, ...after] : [LEG_TICKS, FOLLOW_WAIT];
     return { trial: `${name} ${label} leg ${index + 1}`, block: botBlock(leg.to), ticks: stay(...waits) + (last ? extra : 0) };
   });
 }
@@ -332,7 +333,6 @@ export const animalPenExit: ContractCheck = {
   withoutRuntime: true,
   fakePhysics: true,
   fakeTickRates: [20, 10],
-  waitsForFake: "b1d",
   fixture: { cells: {}, carried: { dirt: 1, wheat: 1 }, position: [0.5, FLOOR, 0.5] },
   run: (subject) => runPenExit(subject, subject.chunkPackets === "server" ? serverProbes(subject) : fakeProbes(subject)),
 };

@@ -11,6 +11,7 @@ import { distance } from "./animal-follow-analysis.ts";
 import { type Point, insidePen } from "./animal-pen-geometry.ts";
 import type { PenExitArm, Tracker } from "./animal-pen-exit.ts";
 import { cellIntersectsBody, cellIntersectsPlayerBody } from "../../../../src/utils/geometry.ts";
+import { FOLLOW_NEAR, FOLLOW_WAIT, LEAD_LEG } from "../../../../src/actions/lead-animals/lead-constants.ts";
 
 export const DOORWAY: LocalPoint = [0.5, FLOOR, 1.5];
 export const EXIT_CELL: LocalPoint = [0.5, FLOOR, -0.6];
@@ -30,22 +31,9 @@ export const SHUT_SETTLE = 5;
 export const LEAVE_SETTLE = 40;
 /** Server ticks one walk leg may take: a `walkAlong` budget (the plan's `LEG_TICKS`). */
 export const LEG_TICKS = 60;
-/**
- * The longest leg of a paced walk, in blocks. Its value is `LEAD_LEG` of the facts row "Constants for the planned lead-animals constants module"
- * (`.agent/knowledge/facts/animal-farm.md`, "Tempt and follow"): 0.087 blocks a tick x 60 ticks, rounded down to 5.
- */
-export const PACE_LEG = 5;
-/**
- * A cow counts as near the bot within this many blocks: `FOLLOW_NEAR` of the same row, the 2.11 stand-off + 1 (the stand-off is measured, 60 of 60 readings).
- */
-export const PACE_NEAR = 3.11;
-/**
- * The most a leg's wait for the cows lasts: `FOLLOW_WAIT` of the same row, the 10 tps p90 catch-up of 41 ticks rounded up to 20.
- */
-export const LEG_WAIT = 60;
 /** A cow within this many blocks of the bot is "at the bot" before it walks in (as the probe). */
 const NEAR = 3.2;
-/** Float slack for "within PACE_NEAR": a cow placed at exactly 3.11 may measure 3.1100000000000003. */
+/** Float slack for "within FOLLOW_NEAR": a cow placed at exactly 3.11 may measure 3.1100000000000003. */
 const NEAR_EPSILON = 1e-6;
 
 export const round = (value: number) => Math.round(value * 100) / 100;
@@ -149,18 +137,18 @@ export async function useGates(trial: Trial, count: number, label: string, settl
 export interface Leg { readonly to: LocalPoint; readonly length: number }
 
 /**
- * The legs of a walk from `from` to `to` along `axis`: each `PACE_LEG` long, the last the remainder (a walk of 5 is one leg, 5.01 two, 12 is 5, 5 and 2).
+ * The legs of a walk from `from` to `to` along `axis`: each `LEAD_LEG` long, the last the remainder (a walk of 5 is one leg, 5.01 two, 12 is 5, 5 and 2).
  * The leg targets are absolute, so a leg that stops short does not move the next one's target.
  */
 export function legTargets(from: LocalPoint, to: LocalPoint, axis: "x" | "z"): Leg[] {
   const index = axis === "x" ? 0 : 2;
   const total = Math.abs(to[index] - from[index]);
-  const count = Math.max(1, Math.ceil(total / PACE_LEG - 1e-9));
+  const count = Math.max(1, Math.ceil(total / LEAD_LEG - 1e-9));
   const sign = Math.sign(to[index] - from[index]);
   const legs: Leg[] = [];
   let at = from[index];
   for (let i = 1; i <= count; i += 1) {
-    const next = i === count ? to[index] : from[index] + sign * PACE_LEG * i;
+    const next = i === count ? to[index] : from[index] + sign * LEAD_LEG * i;
     const point: LocalPoint = axis === "x" ? [next, to[1], to[2]] : [to[0], to[1], next];
     legs.push({ to: point, length: Math.abs(next - at) });
     at = next;
@@ -188,19 +176,19 @@ async function farthestGapDuring<T>(trial: Trial, run: () => Promise<T>): Promis
 }
 
 /**
- * The wait after a leg but the last: until every cow is within `PACE_NEAR` of the bot (3.11 counts as near, 3.12 does not) or `LEG_WAIT` proven ticks pass.
+ * The wait after a leg but the last: until every cow is within `FOLLOW_NEAR` of the bot (3.11 counts as near, 3.12 does not) or `FOLLOW_WAIT` proven ticks pass.
  * A wait that ends on its bound is a result, not a failure: the row says whether it ended near.
  */
 export async function legWait(trial: Trial): Promise<{ near: boolean; ticks: number }> {
   const { subject } = trial.rig;
   const start = subject.bot.time.age;
-  const near = () => trial.mobs.every((mob) => mob.position.distanceTo(subject.bot.entity.position) <= PACE_NEAR + NEAR_EPSILON);
-  const ended = await waitFor(subject, near, LEG_WAIT, `${trial.arm.name}: cows near the bot after a leg`);
+  const near = () => trial.mobs.every((mob) => mob.position.distanceTo(subject.bot.entity.position) <= FOLLOW_NEAR + NEAR_EPSILON);
+  const ended = await waitFor(subject, near, FOLLOW_WAIT, `${trial.arm.name}: cows near the bot after a leg`);
   return { near: ended, ticks: subject.bot.time.age - start };
 }
 
 /**
- * Walks the bot from its feet to `target` along `axis` in legs of at most `PACE_LEG`, each a `walkAlong` of `LEG_TICKS`, and after each leg but the last
+ * Walks the bot from its feet to `target` along `axis` in legs of at most `LEAD_LEG`, each a `walkAlong` of `LEG_TICKS`, and after each leg but the last
  * waits for the cows (`legWait`). Returns each leg's row; a leg that did not arrive is a row with `reached: false`, not a throw.
  */
 export async function pacedWalk(trial: Trial, target: LocalPoint, axis: "x" | "z"): Promise<LegRow[]> {
