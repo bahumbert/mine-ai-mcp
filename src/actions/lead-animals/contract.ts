@@ -38,8 +38,8 @@ export type LeadAnimalsRequest = z.output<typeof leadAnimalsInputSchema>;
 
 const at = ({ x, y, z }: LeadCell): string => `${x} ${y} ${z}`;
 
-/** The cells of the box's ring (one cell outside each side) that are corners, and those that are not. */
-function ringOf(box: NonNullable<LeadAnimalsRequest["box"]>, gate: LeadCell): "off" | "corner" | "side" {
+/** Where a cell sits on the box's ring (one cell outside each side): off the ring, on a corner of it, or on a side. */
+function ringPlaceOf(box: NonNullable<LeadAnimalsRequest["box"]>, gate: LeadCell): "off" | "corner" | "side" {
   const { min, max } = box;
   if (gate.y < min.y || gate.y > max.y || gate.x < min.x - 1 || gate.x > max.x + 1 || gate.z < min.z - 1 || gate.z > max.z + 1) return "off";
   const onX = gate.x === min.x - 1 || gate.x === max.x + 1;
@@ -54,7 +54,11 @@ function sideBySide(first: LeadCell, second: LeadCell): boolean {
   return (first.z === second.z && Math.abs(first.x - second.x) === 1) || (first.x === second.x && Math.abs(first.z - second.z) === 1);
 }
 
-const insideBox = (box: NonNullable<LeadAnimalsRequest["box"]>, point: LeadCell): boolean =>
+/** The floor cell of a position: the block the position stands in. */
+export const cellOf = (point: { readonly x: number; readonly y: number; readonly z: number }): LeadCell => ({ x: Math.floor(point.x), y: Math.floor(point.y), z: Math.floor(point.z) });
+
+/** Whether a cell lies inside a pen's box (its corners inclusive). */
+export const insideLeadBox = (box: NonNullable<LeadAnimalsRequest["box"]>, point: LeadCell): boolean =>
   point.x >= box.min.x && point.x <= box.max.x && point.y >= box.min.y && point.y <= box.max.y && point.z >= box.min.z && point.z <= box.max.z;
 
 type PenBox = NonNullable<LeadAnimalsRequest["box"]>;
@@ -133,14 +137,14 @@ function checkPen(request: LeadAnimalsRequest): void {
   if (gates === undefined || box === undefined) return;
   if (box.min.x > box.max.x || box.min.y > box.max.y || box.min.z > box.max.z) throw new Error(`[LEAD_BAD_PEN] box min ${at(box.min)} exceeds its max ${at(box.max)} on an axis`);
   for (const gate of gates) {
-    const place = ringOf(box, gate);
+    const place = ringPlaceOf(box, gate);
     if (place === "off") throw new Error(`[LEAD_BAD_PEN] the gate at ${at(gate)} is not on the box's ring (the cells one outside each side of the box)`);
     if (place === "corner") throw new Error(`[LEAD_BAD_PEN] the gate at ${at(gate)} is on a corner of the box's ring: a gate stands on a side`);
   }
   if (gates.length === 2 && !sideBySide(gates[0]!, gates[1]!)) {
     throw new Error(`[LEAD_BAD_PEN] two gates must be side by side on one side of the box's ring; ${at(gates[0]!)} and ${at(gates[1]!)} are not`);
   }
-  if (!insideBox(box, to)) throw new Error(`[LEAD_BAD_PEN] to ${at(to)} is outside the box: with a pen the walk ends inside it, lead them to a cell inside the box`);
+  if (!insideLeadBox(box, to)) throw new Error(`[LEAD_BAD_PEN] to ${at(to)} is outside the box: with a pen the walk ends inside it, lead them to a cell inside the box`);
   const admitted = penAdmission(box, gates);
   if ("error" in admitted) throw new Error(admitted.error);
 }

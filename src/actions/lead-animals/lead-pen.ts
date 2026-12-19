@@ -15,7 +15,7 @@ import { waitForServerPaced } from "../../world/server-paced.js";
 import { AGE_PACKET_TICKS, serverPacedWallMs } from "../../world/world-age.js";
 import type { ActionContext } from "../action.js";
 import { useGate } from "../use-gate/index.js";
-import { leadAnimalsOutcomes, penAdmission, penCell, type LeadAnimalsRequest, type LeadAnimalsResult, type LeadCell, type PenFrame } from "./contract.js";
+import { cellOf, insideLeadBox, leadAnimalsOutcomes, penAdmission, penCell, type LeadAnimalsRequest, type LeadAnimalsResult, type LeadCell, type PenFrame } from "./contract.js";
 import { dropGoneFollowers, followedOf, holdFood, liveAnimal, lostOf, runLead, waitAndAssess, walkLegs, whereOf, withPenState, type PenReading, type Run, type Stop } from "./lead-animals.js";
 import { PEN_LEG_TICKS, penWalk, type PenWalkEnd } from "./pen-walk.js";
 
@@ -37,10 +37,6 @@ const PEN_EXIT_PAST = 0.6;
 /** Blocks further out a second walk aims at when the body still meets the gate cell after the first (plan -a4 task b5b: 0.5 further, then shut once). */
 const PEN_STEP_MORE = 0.5;
 
-const cellOf = (point: { readonly x: number; readonly y: number; readonly z: number }): LeadCell => ({ x: Math.floor(point.x), y: Math.floor(point.y), z: Math.floor(point.z) });
-const withinBox = (box: PenFrame["box"], cell: LeadCell): boolean =>
-  cell.x >= box.min.x && cell.x <= box.max.x && cell.y >= box.min.y && cell.y <= box.max.y && cell.z >= box.min.z && cell.z <= box.max.z;
-
 /** The walk's target at a row along the doorway axis and a column across it (the look and the stop read x and z). */
 function pointAt(frame: PenFrame, row: number, column: number): { readonly x: number; readonly z: number } {
   const { x, z } = penCell(frame, row, column);
@@ -56,7 +52,7 @@ function penReading(bot: Bot, run: Run, frame: PenFrame): PenReading {
   return {
     inside: () => run.tally.followers.filter(({ id }) => {
       const animal = liveAnimal(bot, id);
-      return animal !== null && withinBox(frame.box, cellOf(animal.position));
+      return animal !== null && insideLeadBox(frame.box, cellOf(animal.position));
     }).length,
     gateOpen: () => {
       const states = frame.gates.map(gateOpen);
@@ -123,7 +119,7 @@ async function standStill(run: Run, ticks: number, phase: string, until?: () => 
 function allInside(run: Run, frame: PenFrame): boolean {
   return run.tally.followers.every(({ id, lost }) => {
     const animal = liveAnimal(run.bot, id);
-    return lost || animal === null || withinBox(frame.box, cellOf(animal.position));
+    return lost || animal === null || insideLeadBox(frame.box, cellOf(animal.position));
   });
 }
 

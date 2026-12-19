@@ -17,6 +17,7 @@ import { defineAction, type ActionContext } from "../action.js";
 import {
   LEAD_ANIMALS,
   LEAD_ANIMALS_DESCRIPTION,
+  cellOf,
   leadAnimalsAnnotations,
   leadAnimalsCheckpointSchema,
   leadAnimalsInputSchema,
@@ -145,7 +146,7 @@ export function withPenState(tally: Tally, error: string): string {
 
 export const followedOf = (tally: Tally): number => tally.followers.filter((follower) => !follower.lost).length;
 export const lostOf = (tally: Tally): number => tally.followers.filter((follower) => follower.lost).length;
-export const whereOf = (bot: Bot): LeadCell => ({ x: Math.floor(bot.entity.position.x), y: Math.floor(bot.entity.position.y), z: Math.floor(bot.entity.position.z) });
+export const whereOf = (bot: Bot): LeadCell => cellOf(bot.entity.position);
 
 function receiptOf(bot: Bot, request: LeadAnimalsRequest, food: string | null, tally: Tally): LeadAnimalsReceipt {
   const { x, y, z } = bot.entity.position;
