@@ -1,0 +1,67 @@
+template: ../../templates/flat-single-action.yaml
+
+name: breed-pair
+tags: [acceptance]
+description: >-
+  Flat grass. Two grown cows (AI on, as in breed-in-pen: a NoAI animal cannot breed) stand 5 and 8 blocks from the bot,
+  which holds 4 wheat. Steps: breed_animals {animal: cow} -> done; the same call at once -> failed with BREED_NO_PAIR (the
+  two parents rest after their feed). Witnesses read on the server, each latched on the one before it: A a cow without
+  the grown tag stands near the pair (the young); B after A both grown cows still stand in the box; C after B the bot's
+  wheat stack is exactly 2 (two feeds of one wheat each from the 4 given). All three stay latched.
+  Not proven: the pair pick across a herd of more than two cows (scene `breed-in-pen` and the breed unit tests cover the box).
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "kill @e[type=!minecraft:player]"
+  - "fill -16 -59 -16 20 -40 16 air"
+
+entities:
+  # Grown cows: no Age tag (age 0 is grown). AI stays on so the pair can breed; the witnesses' boxes are wide enough for the walk.
+  - { type: cow, pos: [5.5, -60, 0.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_a"]}' }
+  - { type: cow, pos: [8.5, -60, 0.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_b"]}' }
+
+players:
+  - name: Actor
+    op: true
+    pos: [0.5, -60, 0.5]
+    inventory:
+      - { item: wheat, count: 4 }
+
+tick:
+  # Marker A (lapis) latches when a cow without the grown tag stands in the box (x -2 to 16, z -8 to 8, the selectors' dx and dz
+  # add one cell). Marker B (gold) latches after A on the first tick both grown cows stand in that box. Marker C (redstone)
+  # latches after B on the first tick the bot holds a wheat stack of exactly 2: the 1.21.4 item key is `count` (an int), not
+  # the old `Count`. All sit in air the reset clears; the boxes keep another lane's cows out of the selectors.
+  - "execute unless block 8 -50 7 lapis_block if entity @e[type=minecraft:cow,tag=!grown,x=-2,y=-61,z=-8,dx=18,dy=3,dz=16] run setblock 8 -50 7 lapis_block"
+  - "execute if block 8 -50 7 lapis_block unless block 8 -50 8 gold_block if entity @e[type=minecraft:cow,tag=cow_a,x=-2,y=-61,z=-8,dx=18,dy=3,dz=16] if entity @e[type=minecraft:cow,tag=cow_b,x=-2,y=-61,z=-8,dx=18,dy=3,dz=16] run setblock 8 -50 8 gold_block"
+  - "execute if block 8 -50 8 gold_block unless block 8 -50 9 redstone_block if entity @a[name=Actor,nbt={Inventory:[{id:\"minecraft:wheat\",count:2}]}] run setblock 8 -50 9 redstone_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: breed_animals
+      input: { animal: cow }
+    - action: breed_animals
+      input: { animal: cow }
+      expect: failed
+      errorContains: ["[BREED_NO_PAIR]"]
+
+# Measured 2026-12-19 on the shared daemon, 15 runs at 20 tps and 15 at 10 (30 of 30 pass; red on the code before `breed_animals`:
+# "registers no 'breed_animals' action"). From the first goal sample to the goal met: 86 to 96 server ticks at 20 tps, 78 to 81
+# at 10, and one of 117 at 10 that is the goal read again 40 ticks after completion (progress at 808, met at 849), not breeding
+# pace. Longest span without goal progress: 56 ticks at 20 tps, 61 at 10, under the default 520-tick still guard, so no
+# stillTicks. timeout 12 game seconds (240 ticks, counted from the first goal sample) is 2 x the longest run (117 = 234) rounded
+# up to a second; it is shorter than the action's own 600-tick young wait, so a no-young failure ends as a goal timeout.
+goal:
+  kind: all
+  timeout: 12
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: gold_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 9], block: redstone_block }
+    - { kind: completion, who: Actor }
