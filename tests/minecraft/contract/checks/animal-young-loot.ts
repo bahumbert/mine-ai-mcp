@@ -82,7 +82,7 @@ async function lootTrial(subject: ContractSubject, trial: AnimalTrial, young: bo
     assert.deepEqual(certain, [], `young ${name} dropped an item within ${RESPONSE_TICKS} ticks: ${JSON.stringify(readings)}`);
     assert.deepEqual(ambiguous, [], `young ${name} item timing is ambiguous at ${RESPONSE_TICKS} ticks: ${JSON.stringify(readings)}`);
   } else {
-    const isLoot = ({ name: item }: { name?: string }) => loot.some(candidate => candidate === item);
+    const isLoot = ({ name: item }: { name?: string }) => (loot as readonly string[]).includes(item ?? "");
     assert.ok(certain.some(isLoot), `grown ${name} yielded no identified loot certainly within ${RESPONSE_TICKS} ticks; ambiguous ${JSON.stringify(ambiguous)}; all ${JSON.stringify(readings)}`);
   }
   return `${name} ${expectedAge}: death ${deathTick}, drops ${JSON.stringify(readings)}`;
@@ -92,7 +92,7 @@ export const animalYoungLoot: ContractCheck = {
   name: "animal-young-loot",
   fixture: { cells: {}, carried: { iron_sword: 1 }, position: [0.5, -60, 0.5] },
   withoutRuntime: true,
-  fakeTickRates: [],
+  fakeTickRates: [20, 10],
   async run(subject) {
     assert.equal(subject.bot.heldItem?.name, "iron_sword", "the bot holds the sword");
     const readings: string[] = [];

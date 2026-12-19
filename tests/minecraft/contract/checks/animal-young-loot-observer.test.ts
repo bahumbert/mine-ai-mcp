@@ -53,6 +53,7 @@ async function observeFault(ticksPerSecond: number, fault: Fault): Promise<strin
   if (fault === "wrong-killer") bot.attack = mob => combat.kill(mob.id);
   const onDeath = (mob: Entity) => {
     if (mob !== current) return;
+    Reflect.set(mob, "drops", []); // the fake's measured loot would add to the fault's own drops: the injected trace is the only loot
     if (fault === "stop-query") { server.stop(); return; }
     if (fault === "stop-after") { after(3, () => server.stop()); return; }
     if (young) {

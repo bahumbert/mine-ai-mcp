@@ -9,6 +9,7 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import { DEFAULT_MINECRAFT_VERSION } from "../../server/config.js";
 import { type AnimalUses, type FakeAnimalUse, installAnimalUseAnswers } from "./fake-bot-animal-use.js";
+import { type AnimalAnswerOptions, installAnimalAnswers, withAnimalDrops } from "./fake-bot-animals.js";
 import { type TemptOptions, installTemptAnswers } from "./fake-bot-tempt.js";
 import { type FakeBreath, attachFakeBreath } from "./fake-bot-breath.js";
 import { type FakeChatOptions, attachFakeChat } from "./fake-bot-chat.js";
@@ -109,6 +110,10 @@ export interface FakeBotOptions {
   readonly animalUses?: AnimalUses;
   /** Test data: the foods by animal name that pull an animal, instead of its game tag `<animal>_food` (`fake-bot-tempt.ts`). */
   readonly temptFoods?: TemptOptions["foods"];
+  /** Test data: the foods by animal name that feed an animal and breed it, instead of its game tag `<animal>_food` (`fake-bot-animals.ts`). */
+  readonly animalFoods?: AnimalAnswerOptions["foods"];
+  /** Fault injection (`fake-bot-animals.ts`): ticks from a pair's first feed to its young, or null for no young. */
+  readonly animalYoungAfterTicks?: AnimalAnswerOptions["youngAfterTicks"];
   /** Methods a test replaces (a scripted `tossStack` failure). */
   readonly overrides?: Partial<FakeBot>;
 }
@@ -246,6 +251,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   attachFakePhysics(bot, clock, options.simulatePhysics);
   attachFakeDigging(bot, clock, world);
   const serverEntities = attachFakeEntities(bot, { server, inventory, entities });
+  serverEntities.spawn = withAnimalDrops(bot, serverEntities.spawn);
   attachServerDigging(bot, server, world, serverEntities.spawn);
   attachFakeVehicle(bot, { server, seatPositionLeadTicks: options.server?.seatPositionLeadTicks ?? 0 });
   attachFakeArmour(bot, { server, inventory });
@@ -257,6 +263,7 @@ export function createFakeBot(options: FakeBotOptions = {}): FakeHarness {
   attachFakeItems(bot, { server, world, inventory, spawn: serverEntities.spawn });
   const animalUse = installAnimalUseAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { uses: options.animalUses });
   installTemptAnswers({ bot, server }, { foods: options.temptFoods });
+  installAnimalAnswers({ bot, server, inventory, spawn: serverEntities.spawn }, { foods: options.animalFoods, youngAfterTicks: options.animalYoungAfterTicks });
   const signs = attachFakeSigns(bot, server, world, options.signs);
   attachFakePlacement(bot, { clock, server, world, inventory, windows, signs });
   installGateAnswers(bot, { server, world, suppressed: options.suppressGateAnswer });

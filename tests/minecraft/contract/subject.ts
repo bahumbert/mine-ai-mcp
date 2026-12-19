@@ -8,7 +8,7 @@ import type { ArenaFrame } from "../arena/frame.ts";
 import { createMeasureReader } from "./checks/combat-data-measure.ts";
 import { CONTRACT_STORAGE, SERVER_EDIT_WALL_MS, fakeBlockActions, fakeBodyPosition, serverBlockActions, serverBodyPosition } from "./subject-position.ts";
 import { acknowledgedCommand } from "../drivers/server-commands.ts";
-import { BABY_SNBT, babyMetadata } from "./subject-mob-age.ts";
+import { BABY_SNBT, babyMetadata, fakeSummon } from "./subject-mob-age.ts";
 
 export { blockArgument } from "./subject-position.ts";
 
@@ -285,7 +285,7 @@ function serverTicksPassed(subject: Pick<ContractSubject, "bot" | "now" | "wait"
 }
 
 /** Deliver the measured mode, inventory and mob answers on the fake server's clock. */
-function fakeSubjectActions(bot: Bot, entities: FakeHarness["entities"], afterAnswer: <T>(run: () => T, what: string) => Promise<T>): Pick<ContractSubject, "setGameMode" | "carriedCountIs" | "summonMob"> {
+function fakeSubjectActions(bot: Bot, entities: FakeHarness["entities"], combat: FakeHarness["combat"], afterAnswer: <T>(run: () => T, what: string) => Promise<T>): Pick<ContractSubject, "setGameMode" | "carriedCountIs" | "summonMob"> {
   return {
     async setGameMode(mode) {
       if (mode !== "survival" && mode !== "adventure") throw new Error(`unmeasured fake game mode: ${mode}`);
@@ -300,8 +300,11 @@ function fakeSubjectActions(bot: Bot, entities: FakeHarness["entities"], afterAn
     },
     carriedCountIs: (name, count) => afterAnswer(() => bot.inventory.count(bot.registry.itemsByName[name]!.id, null) === count, "carriedCountIs"),
     async summonMob(name, position, nbt, options) {
-      const metadata = babyMetadata(bot, name, nbt, options);
-      return afterAnswer(() => entities.spawn({ name, position, ...metadata }), "summonMob");
+      const summoned = fakeSummon(bot, name, nbt, options);
+      return afterAnswer(() => {
+        const mob = entities.spawn({ name, position, ...summoned.spawn });
+        if (summoned.health !== undefined) combat.updateEntityHealth(mob.id, summoned.health); return mob;
+      }, "summonMob");
     },
   };
 }
@@ -338,7 +341,7 @@ export function fakeContractSubject(harness: FakeHarness, arena: ArenaFrame): Co
     world: (local) => new Vec3(...arena.world(local)),
     wait,
     now,
-    ...fakeSubjectActions(bot, entities, afterAnswer),
+    ...fakeSubjectActions(bot, entities, combat, afterAnswer),
     serverTicks: (ticks, wallMs) => serverTicksPassed({ bot, now, wait }, ticks, wallMs),
     // Sent now and not awaited here: the check goes on, and its own waits move the clock that runs the answer.
     serverGameTime: () => new Promise<number>((resolve) => server.answer(() => resolve(server.gameTime))),
