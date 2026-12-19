@@ -49,7 +49,7 @@ params:
     - action: breed_animals
       input: { animal: cow }
       expect: failed
-      errorContains: ["[BREED_NO_PAIR]"]
+      errorContains: ["[BREED_NO_PAIR] 2 grown and 1 young cow within 16 blocks"]
 
 # Measured 2026-12-19 on the shared daemon, 15 runs at 20 tps and 15 at 10 (30 of 30 pass; red on the code before `breed_animals`:
 # "registers no 'breed_animals' action"). From the first goal sample to the goal met: 86 to 96 server ticks at 20 tps, 78 to 81
