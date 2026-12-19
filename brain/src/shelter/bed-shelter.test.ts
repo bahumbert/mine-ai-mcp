@@ -52,6 +52,18 @@ for (const [name, walkFails, words] of [
   });
 }
 
+test("the plain fallback reached at dawn stays done: no room for a bed, no night here, not refused", async () => {
+  const r = rig();
+  slabFloors(r);
+  // The night is still on at the first check, then the day comes before the plain fallback runs.
+  let checks = 0;
+  const result = await run({ ...r.context, dayCame: async () => { checks += 1; return checks > 1; } }, () => false);
+  assert.equal(result.status, "done", detailOf(result));
+  assert.ok(detailOf(result).startsWith("no room for a bed beside a hole here: tried a plain shelter; no night here"), detailOf(result));
+  assert.doesNotMatch(detailOf(result), /SHELTER_NO_NIGHT/u);
+  assert.deepEqual(r.calls("sleep"), []);
+});
+
 for (const [name, status, words, shown] of [
   ["BED_NO_SAFE_ZONE from inside the pocket", "failed", "[BED_NO_SAFE_ZONE] refused here", { bed: false }],
   ["BED_PLACEMENT_FAILED", "failed", "[BED_PLACEMENT_FAILED] no footprint", { bed: false }],

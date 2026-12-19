@@ -9,7 +9,7 @@ import { SERVER_CLOCK_STOPPED_MS } from "../../../src/world/world-age.ts";
 import type { ShelterHole } from "../shelter/resume.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
-import { shelterRuntime } from "./dig-shelter.test.ts";
+import { shelterRuntime } from "./dig-shelter-fixture.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 /** The runtime's refusal outside every safe zone (spec 2026-12-07-l4b-shelter-bed D2; part 2 sends it). */

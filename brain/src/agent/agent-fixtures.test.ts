@@ -67,11 +67,11 @@ export function journaledAgent(t: { after(fn: () => Promise<void>): void }, runt
 }
 
 /** Drive the agent until its observable state changes. */
-export async function clockUntil(clock: FakeClock, condition: () => boolean): Promise<void> {
+export async function clockUntil(clock: FakeClock, condition: () => boolean, maxMs = 10_000): Promise<void> {
   if (condition()) return;
   let cancel = () => {};
   try {
-    await clock.settle(new Promise<void>((resolve) => { cancel = clock.every(() => { if (condition()) resolve(); }, 5); }), 10_000);
+    await clock.settle(new Promise<void>((resolve) => { cancel = clock.every(() => { if (condition()) resolve(); }, 5); }), maxMs);
   } finally { cancel(); }
 }
 

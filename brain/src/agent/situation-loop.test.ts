@@ -12,7 +12,7 @@ import type { KnownPlace, WorkDecision, WorkInput } from "../mind.ts";
 import type { SituationKind } from "./situations.ts";
 import { createFakeServer } from "../../../src/test-support/fake-bot/fake-server.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
-import { shelterRuntime } from "../skills/dig-shelter.test.ts";
+import { shelterRuntime } from "../skills/dig-shelter-fixture.test.ts";
 
 for (const tps of [20, 10]) for (const [start, later, offered] of [[11_900, 13_000, true], [14_000, 23_500, false]] as const) test(`${tps} tps: a waiting low-health decision is asked with the night's menu at the request (${start})`, async () => {
   const clock = createFakeClock({ mode: "mocked" });

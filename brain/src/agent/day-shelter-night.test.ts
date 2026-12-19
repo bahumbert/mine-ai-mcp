@@ -6,7 +6,7 @@ import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.t
 import { createFakeServer } from "../../../src/test-support/fake-bot/fake-server.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
 import { scriptedMind } from "../testing.ts";
-import { shelterRuntime } from "../skills/dig-shelter.test.ts";
+import { shelterRuntime } from "../skills/dig-shelter-fixture.test.ts";
 import { HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 
 for (const tps of [20, 10]) for (const byDay of [true, false]) {

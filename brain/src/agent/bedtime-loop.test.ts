@@ -10,7 +10,7 @@ import { sleepOutcomes } from "../../../src/actions/sleep/contract.ts";
 import { scriptedMind } from "../testing.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { WorkInput, WorkDecision } from "../mind.ts";
-import { shelterRuntime } from "../skills/dig-shelter.test.ts";
+import { shelterRuntime } from "../skills/dig-shelter-fixture.test.ts";
 import { HOME, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 import { newWork } from "./work.ts";
 import { describeStep } from "../actions.ts";
