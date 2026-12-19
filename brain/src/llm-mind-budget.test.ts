@@ -6,7 +6,7 @@ import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, n
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offersPen, offersUseOn, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
@@ -117,6 +117,20 @@ test("the goal worst with the pen hint still fits the goal room (plan 2026-12-14
   const input = { ...goal, opportunities: [...goal.opportunities, ...pen] };
   const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);
   assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+});
+
+test("the goal worst with the longest pen line fits the goal room (plan 2026-12-14-animal-farm-herd e4)", () => {
+  const worst = goalWorst();
+  // The real finder caps the goal prompt at six hints (MAX_OPPORTUNITIES) and puts a drawn activity's hint before the others:
+  // the caring hints, then the pen line (ranching drawn), then two farm hints.
+  const goal = { ...worst, opportunities: [...worst.opportunities.slice(0, 3), ...penWorst(), ...worst.opportunities.slice(3, 5)] };
+  assert.ok(goal.opportunities.length <= 6, `${goal.opportunities.length} hints`);
+  const pen = goal.opportunities.filter((hint) => hint.activities.includes("ranching"));
+  assert.equal(pen.length, 1, "the pen line is in the worst goal prompt");
+  assert.match(pen[0]?.text ?? "", /^your pen \d{3} blocks away: .*; 3 min ago; 1 fewer .*; gate open; 2 gates missing; 3 fences gone$/u);
+  const fitted = fitPrompt(goalSystemPrompt(goal.persona, DRAWABLE_ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+  assert.match(fitted.text, /your pen \d{3} blocks away/u, "the fitted goal prompt keeps the pen line");
 });
 
 test("characters per token are learnt from the model's own first replies, clamped to 2.5..4", async () => {

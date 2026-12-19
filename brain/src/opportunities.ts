@@ -1,10 +1,10 @@
 import { describeActivity, type Activity } from "./activities.ts";
 import { caringHints, type WeightedNeed } from "./caring.ts";
-import { FIRST_TOOL_FAMILIES } from "./caring-finders.ts";
+import { FIRST_TOOL_FAMILIES, penLine } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
 import { planPen } from "./building/pen.ts";
 import type { CheapHouse } from "./building/materials.ts";
-import type { KnownFarm } from "./memory.ts";
+import type { KnownFarm, KnownPen } from "./memory.ts";
 import { describeTend, type Near } from "./farming/growth.ts";
 import { HINTS } from "./prompt-budget.ts";
 import type { BotSnapshot, Position } from "./runtime-client.ts";
@@ -61,6 +61,8 @@ export interface OpportunityFacts {
   } | null;
   /** Whether she has a pen made, whether an animal is listed near, and whether she has a home record (the pen skill needs it); absent for a caller that does not look it up. */
   readonly pen?: { readonly made: boolean; readonly animalNear: boolean; readonly home: boolean };
+  /** Her pen note with its last census (plan 2026-12-14-animal-farm-herd e4): null or absent, no pen line. */
+  readonly penNote?: KnownPen | null;
 }
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
@@ -141,6 +143,13 @@ function noPen(facts: OpportunityFacts): Opportunity[] {
   return [{ activities: ["ranching"], text: `you have no pen: pen size ${PEN_HINT_SIZE} needs ${plan.fences} fences and ${plan.gates.length} fence gates` }];
 }
 
+/** Her pen and its last census, read from her note (plan 2026-12-14-animal-farm-herd e4): none before a census is taken. */
+function penCensus(facts: OpportunityFacts): Opportunity[] {
+  const pen = facts.penNote;
+  if (pen === undefined || pen === null) return [];
+  return [{ activities: ["ranching"], text: penLine(pen, facts.snapshot.position, facts.now) }];
+}
+
 function unfinishedHouse(facts: OpportunityFacts): Opportunity[] {
   const house = facts.unfinished;
   if (house === null) return [];
@@ -205,7 +214,7 @@ function gear(facts: OpportunityFacts): Opportunity[] {
  * "no farm yet" never reached the prompt behind the house and bed lines (run 11, 2026-10-14).
  */
 export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
-  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen].flatMap((finder) => finder(facts));
+  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen, penCensus].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
   return [...caringHints(caring), ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }

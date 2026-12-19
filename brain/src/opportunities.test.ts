@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { KnownFarm } from "./memory.ts";
+import type { KnownFarm, KnownPen, PenCensus } from "./memory.ts";
 import { describeOpportunities, findOpportunities, type OpportunityFacts } from "./opportunities.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 import { caringNeeds, chooseShown, type WeightedNeed } from "./caring.ts";
@@ -229,4 +229,57 @@ test("shelter only: no pen line, no opportunity (plan 2026-12-14-animal-farm-pen
     const facts = settled({ ownHome: false, pen: { made: false, animalNear: true, home } });
     assert.equal(texts(facts).some((line) => line.includes(NO_PEN)), false, `home ${home}`);
   }
+});
+
+/** A pen whose gate is 50 blocks from the settled bot (30 east, 40 south), with the census given. */
+const PEN_GATE = { x: 30, y: 64, z: 40 };
+const penNote = (census: KnownPen["census"], previous?: KnownPen["previous"]): KnownPen => ({
+  state: "ready", box: { min: { x: 25, y: 64, z: 35 }, max: { x: 35, y: 67, z: 45 } }, gate: PEN_GATE, facing: "north", size: 5,
+  dimension: "minecraft:overworld", madeAt: minutesAgo(300), homeDoor: { x: 0, y: 64, z: 2 }, census, ...(previous && { previous }),
+});
+const censusOf = (overrides: Partial<PenCensus> = {}): PenCensus => ({ seenAt: minutesAgo(3), changedAt: minutesAgo(3), animals: [], gateOpen: null, gateMissing: 0, gone: 0, ...overrides });
+const penTexts = (penNoteFact: KnownPen | null | undefined) => texts(settled({ penNote: penNoteFact })).filter((line) => line.includes("your pen"));
+
+test("pen line with two kinds and young: adults in the count, the young in brackets, most animals first (plan 2026-12-14-animal-farm-herd e4)", () => {
+  const census = censusOf({ animals: [{ name: "sheep", adults: 1, young: 0 }, { name: "cow", adults: 2, young: 1 }] });
+  assert.deepEqual(penTexts(penNote(census)), ["(ranching) your pen 50 blocks away: 2 cow (1 young), 1 sheep; 3 min ago"]);
+});
+
+test("pen line with fewer, gate open and fences gone (plan 2026-12-14-animal-farm-herd e4)", () => {
+  const previous = censusOf({ animals: [{ name: "cow", adults: 3, young: 0 }] });
+  const census = censusOf({ animals: [{ name: "cow", adults: 2, young: 0 }], gateOpen: true, gone: 2 });
+  assert.deepEqual(penTexts(penNote(census, previous)), ["(ranching) your pen 50 blocks away: 2 cow; 3 min ago; 1 fewer cow; gate open; 2 fences gone"]);
+});
+
+test("pen line with a kind of unchanged count: no fewer clause for it (plan 2026-12-14-animal-farm-herd e4)", () => {
+  const previous = censusOf({ animals: [{ name: "cow", adults: 3, young: 0 }, { name: "sheep", adults: 2, young: 0 }] });
+  const census = censusOf({ animals: [{ name: "cow", adults: 2, young: 0 }, { name: "sheep", adults: 2, young: 0 }] });
+  assert.deepEqual(penTexts(penNote(census, previous)), ["(ranching) your pen 50 blocks away: 2 cow, 2 sheep; 3 min ago; 1 fewer cow"]);
+});
+
+test("pen line with gates missing: one or two, and no clause for none (plan 2026-12-14-animal-farm-herd e4)", () => {
+  const cow = [{ name: "cow", adults: 1, young: 0 }];
+  assert.deepEqual(penTexts(penNote(censusOf({ animals: cow, gateMissing: 1 }))), ["(ranching) your pen 50 blocks away: 1 cow; 3 min ago; 1 gates missing"]);
+  assert.deepEqual(penTexts(penNote(censusOf({ animals: cow, gateMissing: 2 }))), ["(ranching) your pen 50 blocks away: 1 cow; 3 min ago; 2 gates missing"]);
+  assert.deepEqual(penTexts(penNote(censusOf({ animals: cow, gateMissing: 0 }))), ["(ranching) your pen 50 blocks away: 1 cow; 3 min ago"]);
+});
+
+test("pen line for an empty pen and for one not seen yet (plan 2026-12-14-animal-farm-herd e4)", () => {
+  assert.deepEqual(penTexts(penNote(censusOf())), ["(ranching) your pen 50 blocks away: empty, 3 min ago"]);
+  assert.deepEqual(penTexts(penNote(undefined)), ["(ranching) your pen 50 blocks away: not seen yet"]);
+});
+
+test("pen line names four kinds with no more clause (plan 2026-12-14-animal-farm-herd e4)", () => {
+  const animals = ["cow", "sheep", "pig", "hen"].map((name, index) => ({ name, adults: 4 - index, young: 0 }));
+  assert.deepEqual(penTexts(penNote(censusOf({ animals }))), ["(ranching) your pen 50 blocks away: 4 cow, 3 sheep, 2 pig, 1 hen; 3 min ago"]);
+});
+
+test("pen line counts the kinds past four and names no more than four (plan 2026-12-14-animal-farm-herd e4)", () => {
+  const animals = ["cow", "sheep", "pig", "hen", "goat"].map((name, index) => ({ name, adults: 5 - index, young: 0 }));
+  assert.deepEqual(penTexts(penNote(censusOf({ animals }))), ["(ranching) your pen 50 blocks away: 5 cow, 4 sheep, 3 pig, 2 hen, 1 more kinds; 3 min ago"]);
+});
+
+test("no pen line with no pen note (plan 2026-12-14-animal-farm-herd e4)", () => {
+  assert.deepEqual(penTexts(null), []);
+  assert.deepEqual(penTexts(undefined), []);
 });

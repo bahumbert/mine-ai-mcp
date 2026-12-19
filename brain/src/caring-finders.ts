@@ -5,8 +5,9 @@ import { sitesClause, type HomeSite } from "./building/site-survey.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
 import { STORAGE_FAMILY, carriesFamily } from "./inventory-room.ts";
+import { fewerSince, type KnownPen, type PenCensus } from "./memory.ts";
 import type { OpportunityFacts } from "./opportunities.ts";
-import type { BotSnapshot, ItemCount } from "./runtime-client.ts";
+import type { BotSnapshot, ItemCount, Position } from "./runtime-client.ts";
 import { cookableFoods } from "./status-snapshot.ts";
 
 export type CaringKind = "tool_wear" | "weapon" | "ranged" | "tools" | "food" | "armour_unworn" | "gear_craftable" | "tool_upgrade" | "home" | "bed" | "chest" | "home_light";
@@ -288,6 +289,36 @@ const toolUpgrade: CaringFinder = ({ snapshot, ownHome }) => {
   const urgency = ownHome ? URGENCY.toolUpgrade : URGENCY.toolUpgradeBeforeHome;
   return [{ kind: "tool_upgrade", urgency, basic: false, item: upgrade.next, text: `${tierText}${ready}${missing}` }];
 };
+
+/** The pen line's kinds named at most; the rest are counted (`, <j> more kinds`). */
+const PEN_KINDS_SHOWN = 4;
+
+/** The kinds inside, most animals first (name for a tie), with their adults and young; `more` counts the kinds past the shown. */
+function penKindWords(census: PenCensus): { readonly shown: string; readonly more: number } {
+  const kinds = census.animals.filter((kind) => kind.adults + kind.young > 0)
+    .sort((a, b) => (b.adults + b.young) - (a.adults + a.young) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const words = kinds.slice(0, PEN_KINDS_SHOWN).map((kind) => `${kind.adults} ${kind.name}${kind.young > 0 ? ` (${kind.young} young)` : ""}`);
+  return { shown: words.join(", "), more: kinds.length - PEN_KINDS_SHOWN };
+}
+
+/**
+ * The pen's census as one hint line (plan 2026-12-14-animal-farm-herd e4): its distance from the bot, its animals, the
+ * minutes since its last whole read, and the clauses for fewer animals, an open gate, gates missing and fences gone.
+ */
+export function penLine(pen: KnownPen, position: Position, now: number): string {
+  const away = Math.round(Math.hypot(pen.gate.x - position.x, pen.gate.z - position.z));
+  const head = `your pen ${away} blocks away`;
+  const census = pen.census;
+  if (census === undefined) return `${head}: not seen yet`;
+  const minutes = Math.max(0, Math.round((now - Date.parse(census.seenAt)) / 60_000));
+  const { shown, more } = penKindWords(census);
+  const stamp = shown === "" ? `empty, ${minutes} min ago` : `${shown}${more > 0 ? `, ${more} more kinds` : ""}; ${minutes} min ago`;
+  const fewer = fewerSince(pen).map((kind) => `; ${kind.fewer} fewer ${kind.name}`).join("");
+  const gate = census.gateOpen === true ? "; gate open" : "";
+  const gates = census.gateMissing > 0 ? `; ${census.gateMissing} gates missing` : "";
+  const fences = census.gone > 0 ? `; ${census.gone} fences gone` : "";
+  return `${head}: ${stamp}${fewer}${gate}${gates}${fences}`;
+}
 
 /** Finders in tie-break order. The bed comes before the home: where they tie, the bed text leads the shared house line (bench arm `bed-first`, plan 2026-12-13-l6fix-home-texts Task 2). */
 export const CARING_FINDERS: readonly CaringFinder[] = [wornTools, weapon, ranged, tools, food, armour, gearCraftable, toolUpgrade, bed, home, chest, homeLight];

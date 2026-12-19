@@ -17,6 +17,7 @@ import { homeDetail } from "./agent/home-view.ts";
 import { findOpportunities, type Opportunity } from "./opportunities.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { Body, INSTANT_TYPING } from "./body.ts";
+import type { KnownPen } from "./memory.ts";
 import type { PreferenceInput } from "./persona.ts";
 import type { BotSnapshot, ProtectedArea } from "./runtime-client.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
@@ -442,6 +443,22 @@ function worstCaring() {
 
 /** Four drawn activity hints of 230 characters each. */
 const farmHints = () => Array.from({ length: 4 }, (_, index) => ({ activities: ["farming" as const], text: filler(230, `farm${index}`) }));
+
+/**
+ * The pen line at its longest (plan 2026-12-14-animal-farm-herd e4): four kinds of 20-character names, adults and young,
+ * the gate open, two gates and three fences missing, a previous census with fewer of each kind, and a gate 424 blocks off
+ * on the diagonal (300 on each axis: three digits of distance). Found by the real finder, so the fixture is the line the goal prompt gets.
+ */
+export function penWorst(): Opportunity[] {
+  const snapshot = goalP50().snapshot;
+  const { x, y, z } = snapshot.position;
+  const near = { x: x + 300, y, z: z + 300 };
+  const animals = Array.from({ length: 4 }, (_, index) => ({ name: filler(20, `kind${index}`), adults: 5 - index, young: index }));
+  const census = { seenAt: "2026-12-19T10:00:00.000Z", changedAt: "2026-12-19T10:00:00.000Z", animals, gateOpen: true, gateMissing: 2, gone: 3 };
+  const previous = { ...census, animals: animals.map((kind) => ({ ...kind, adults: kind.adults + 1 })) };
+  const pen: KnownPen = { state: "ready", box: { min: near, max: near }, gate: near, facing: "north", size: 5, dimension: "overworld", madeAt: census.seenAt, homeDoor: near, gates: 2, census, previous };
+  return findOpportunities({ now: Date.parse(census.seenAt) + 3 * 60_000, snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, penNote: pen }, [], []).filter((hint) => hint.activities.includes("ranching"));
+}
 
 /** The goal prompt at its worst: the house line (bed, chest and inside light) as one hint, the armour and craftable hints, four drawn hints. */
 export function goalWorst(): GoalInput {
