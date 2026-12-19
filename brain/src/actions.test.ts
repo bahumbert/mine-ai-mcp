@@ -238,9 +238,9 @@ test("the farm line has no item names and no ripening clause (the room the breed
 
 test("the pen line is the plan's exact words and shows in the work prompt only with penLine (plan 2026-12-14-animal-farm-pen a8)", () => {
   const usage = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
-  // Plan 2026-12-14-animal-farm-herd e5: the line is 257 characters with `bring` (capture plan b6 adds it).
-  assert.equal(usage, '{"skill":"pen","do":"<build|bring|cull>","animal":"<id>","size":<3-9>,"keep":<n>}  your pen by your home: build (or mend and shut) it from fences and a gate you carry; bring leads in that kind near you, its food held; cull kills its grown ones beyond keep');
-  assert.equal(`- ${usage}`.length, 257);
+  // Plan 2026-12-19-animal-farm-pen-a4 f2: one form per `do` (the line was 255 characters, plan 2026-12-14-animal-farm-herd e5 with `bring`).
+  assert.equal(usage, '{"skill":"pen","do":"build","size":<3-9>}  build (or mend and shut) your pen by your home from fences and two gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep');
+  assert.equal(`- ${usage}`.length, 318);
   for (const [step, told] of [
     [{ skill: "pen", do: "bring", animal: "cow" }, "pen bring cow"],
     [{ skill: "pen", do: "cull", animal: "cow", keep: 2 }, "pen cull cow keep 2"],

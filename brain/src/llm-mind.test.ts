@@ -1270,5 +1270,5 @@ test("the chat and goal lists never name the pen skill: its line is the work tie
   for (const prompt of [capabilities(persona), goalSystemPrompt(persona, []), chatSystemPrompt(persona)]) {
     assert.doesNotMatch(prompt, /"skill":"pen"|\bpen\b/u);
   }
-  assert.match(skillUsage("pen", styleOrDefault(persona.style)), /^\{"skill":"pen","do":"<build\|bring\|cull>","animal":"<id>","size":<3-9>,"keep":<n>\}/u);
+  assert.match(skillUsage("pen", styleOrDefault(persona.style)), /^\{"skill":"pen","do":"build","size":<3-9>\}  build \(or mend and shut\) your pen by your home/u);
 });

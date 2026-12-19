@@ -95,7 +95,7 @@ test("a persona's own skill list without use_on never sees the line, and the goa
   assert.ok(!goalSystemPrompt(persona, DRAWABLE_ACTIVITIES).includes("use on"));
 });
 
-const PEN_LINE = '{"skill":"pen","do":"<build|bring|cull>","animal":"<id>","size":<3-9>,"keep":<n>}';
+const PEN_LINE = '{"skill":"pen","do":"build","size":<3-9>}';
 
 test("the pen line is in the work call only with a home in reach and no situation event (plan 2026-12-14-animal-farm-pen a8)", async () => {
   const base = workWorst();
@@ -143,8 +143,9 @@ test("the ordinary work worst with the longer pen line (bring and cull), the use
   const fitted = fitPrompt(system(ordinary), workParts(ordinary), SHRINK_ORDER.work, room("work"), 3.4);
   assert.ok(system(ordinary).includes(PEN_LINE) && system(ordinary).includes(USE_ON_LINE) && system(ordinary).includes(BREED_LINE), "the three animal lines are in the ordinary worst's system prompt (the fit shrinks the user parts, never the skill lines)");
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+  assert.ok(fitted.text.includes("- Animals nearby:") && fitted.text.includes("- Places you know:"), "the fitted ordinary worst keeps the animals part and the places part (plan 2026-12-19-animal-farm-pen-a4 f2, review N4)");
   assert.ok(!system(respawn).includes(PEN_LINE) && !system(respawn).includes('"skill":"breed"'), "the respawn worst has neither the pen line nor the breed line");
-  console.log(`work worst with the bring and cull pen line and the breed line: ${fitted.estimated}/${room("work")}`);
+  console.log(`work worst with the one-form-per-do pen line and the breed line: ${fitted.estimated}/${room("work")}`);
 });
 
 test("the goal worst with the pen hint still fits the goal room (plan 2026-12-14-animal-farm-pen a8)", () => {
