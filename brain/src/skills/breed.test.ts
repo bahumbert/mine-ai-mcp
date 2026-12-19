@@ -3,6 +3,7 @@
 // is the runtime action's, Task 5), so no next-action test here: FakeRuntime has no hand, such a test could not go red.
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { CensusAnswer } from "../agent/pen-census.ts";
 import { stepSchema } from "../actions.ts";
 import { planPen } from "../building/pen.ts";
 import type { KnownPen } from "../memory.ts";
@@ -69,8 +70,12 @@ test("a stop while the runtime feeds is a stopped step with no receipt", async (
 // A pen of 5 by 5 whose gate is at 0 64 10, entered from the south (facing north): its inside is x -2..2, z 5..9 (`planPen`).
 const PEN_GATE = { x: 0, y: 64, z: 10 };
 const PEN_INSIDE = { min: { x: -2, y: 64, z: 5 }, max: { x: 2, y: 64, z: 9 } };
+/** The bot 16 blocks from the gate, horizontally: the edge of the range, inside it. */
+const NEAR_PEN = { x: 0, y: 64, z: 26 };
+const NOT_USED = '; "in":"pen" not used: ';
+const breedInPen = stepSchema.parse({ skill: "breed", animal: "cow", in: "pen" });
 
-/** A ready pen note whose last census holds these animals. */
+/** A ready pen note whose last (saved) census holds these animals. */
 function penHolding(animals: readonly { readonly name: string; readonly adults: number; readonly young: number }[]): KnownPen {
   const plan = planPen(PEN_GATE, "north", 5);
   return {
@@ -80,6 +85,13 @@ function penHolding(animals: readonly { readonly name: string; readonly adults: 
   };
 }
 
+/** A fresh read of the pen that names these animals: a whole census answer (`penCensus`). */
+function freshRead(animals: readonly { readonly name: string; readonly adults: number; readonly young: number }[]): CensusAnswer {
+  return { kind: "census", census: { seenAt: "2026-12-19T10:06:00.000Z", changedAt: "2026-12-19T10:06:00.000Z", animals, gateOpen: false, gateMissing: 0, gone: 0 } };
+}
+
+const COW_PAIR = [{ name: "cow", adults: 2, young: 0 }];
+
 /** The runtime standing at this spot in the overworld, answering a breed with two cows bred. */
 function runtimeStandingAt(position: { readonly x: number; readonly y: number; readonly z: number }): FakeRuntime {
   const runtime = runtimeAnswering(twoCowsBred);
@@ -87,44 +99,99 @@ function runtimeStandingAt(position: { readonly x: number; readonly y: number; r
   return runtime;
 }
 
-test("near its pen the breed passes within", async () => {
-  // 16 blocks from the gate, horizontally: the edge of the range, inside it.
-  const runtime = runtimeStandingAt({ x: 0, y: 64, z: 26 });
-  const result = await runStep(breedCows, contextFor(runtime, { pen: () => penHolding([{ name: "cow", adults: 2, young: 0 }]) }));
+test("the pen's read names two grown cows inside, the step says in the pen: the pen's inside box is sent", async () => {
+  const runtime = runtimeStandingAt(NEAR_PEN);
+  const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding([]), penCensus: async () => freshRead(COW_PAIR) }));
   assert.equal(result.status, "done");
   assert.deepEqual(runtime.submitted.map((call) => [call.tool, call.input]), [["breed_animals", { animal: "cow", within: PEN_INSIDE }]]);
 });
 
-// Breeds that pass no `within`: a bot spot (in the overworld unless `dimension` says), and the pen it may stand near (none
-// when absent). Each row is one case of the rule: the range (17 blocks), no note, a kind the census does not hold, another
-// dimension whose coordinates overlap the pen's, a note with no census yet, and a census that lists the kind with 0 of it.
-const noCensusPen = ((): KnownPen => { const { census: _unread, ...pen } = penHolding([]); return pen; })();
-const NO_WITHIN_CASES: readonly {
-  readonly name: string;
-  readonly position: { readonly x: number; readonly y: number; readonly z: number };
-  readonly dimension?: string;
-  readonly pen?: KnownPen;
-}[] = [
-  { name: "far from the pen no within", position: { x: 0, y: 64, z: 27 }, pen: penHolding([{ name: "cow", adults: 2, young: 0 }]) },
-  { name: "no pen no within", position: { x: 0, y: 64, z: 26 } },
-  { name: "a pen whose census holds no animal of the kind no within", position: { x: 0, y: 64, z: 26 }, pen: penHolding([{ name: "sheep", adults: 2, young: 0 }]) },
-  { name: "another dimension no within: the pen's coordinates overlap the bot's, its dimension does not", position: { x: 0, y: 64, z: 26 }, dimension: "minecraft:the_nether", pen: penHolding([{ name: "cow", adults: 2, young: 0 }]) },
-  { name: "a pen note with no census yet no within", position: { x: 0, y: 64, z: 26 }, pen: noCensusPen },
-  { name: "a pen whose census lists the kind with 0 grown and 0 young no within", position: { x: 0, y: 64, z: 26 }, pen: penHolding([{ name: "cow", adults: 0, young: 0 }]) },
-];
+test("the same pen and read with no in: the wild form (no within), and the pen is not read at all", async () => {
+  const runtime = runtimeStandingAt(NEAR_PEN);
+  let reads = 0;
+  await runStep(breedCows, contextFor(runtime, { pen: () => penHolding(COW_PAIR), penCensus: async () => { reads += 1; return freshRead(COW_PAIR); } }));
+  assert.deepEqual(runtime.submitted.map((call) => [call.tool, call.input]), [["breed_animals", { animal: "cow" }]]);
+  assert.equal(reads, 0, "no in: no pen read");
+});
 
-for (const row of NO_WITHIN_CASES) {
-  test(row.name, async () => {
-    const runtime = runtimeStandingAt(row.position);
-    if (row.dimension !== undefined) runtime.snapshot = { ...runtime.snapshot, dimension: row.dimension };
-    const pen = row.pen;
-    await runStep(breedCows, contextFor(runtime, pen === undefined ? {} : { pen: () => pen }));
-    assert.deepEqual(runtime.submitted.map((call) => [call.tool, call.input]), [["breed_animals", { animal: "cow" }]]);
-  });
-}
+test("a pair inside and a wild pair outside: in the pen sends the pen's box, no in sends none", async () => {
+  const inside = runtimeStandingAt(NEAR_PEN);
+  await runStep(breedInPen, contextFor(inside, { pen: () => penHolding([]), penCensus: async () => freshRead(COW_PAIR) }));
+  assert.deepEqual(inside.submitted.map((call) => call.input), [{ animal: "cow", within: PEN_INSIDE }]);
+  const wild = runtimeStandingAt(NEAR_PEN);
+  await runStep(breedCows, contextFor(wild, { pen: () => penHolding(COW_PAIR), penCensus: async () => freshRead(COW_PAIR) }));
+  assert.deepEqual(wild.submitted.map((call) => call.input), [{ animal: "cow" }]);
+});
 
-test("a pen holding only young of the kind passes within", async () => {
-  const runtime = runtimeStandingAt({ x: 0, y: 64, z: 26 });
-  await runStep(breedCows, contextFor(runtime, { pen: () => penHolding([{ name: "cow", adults: 0, young: 1 }]) }));
-  assert.deepEqual(runtime.submitted.map((call) => [call.tool, call.input]), [["breed_animals", { animal: "cow", within: PEN_INSIDE }]]);
+test("an old saved census naming two adults, a fresh read naming none: wild form, said in the detail", async () => {
+  const runtime = runtimeStandingAt(NEAR_PEN);
+  const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding(COW_PAIR), penCensus: async () => freshRead([]) }));
+  assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen holds 0 grown cow: two are needed`), JSON.stringify(result));
+});
+
+test("a fresh read naming two adults with a saved census naming none: the pen's box is sent (the mirror of the stale case)", async () => {
+  const runtime = runtimeStandingAt(NEAR_PEN);
+  await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding([]), penCensus: async () => freshRead(COW_PAIR) }));
+  assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow", within: PEN_INSIDE }]);
+});
+
+test("census not loaded: wild form, said in the detail", async () => {
+  const runtime = runtimeStandingAt(NEAR_PEN);
+  const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding(COW_PAIR), penCensus: async () => ({ kind: "not_loaded" }) }));
+  assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen is not in view now`), JSON.stringify(result));
+});
+
+test("the read of the pen failed: wild form, said in the detail", async () => {
+  const runtime = runtimeStandingAt(NEAR_PEN);
+  const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding(COW_PAIR), penCensus: async () => ({ kind: "failed", error: "view_animals timed out" }) }));
+  assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}the read of your pen failed`), JSON.stringify(result));
+});
+
+test("a lone grown cow in the pen: wild form (the pen box needs two grown), said in the detail", async () => {
+  const runtime = runtimeStandingAt(NEAR_PEN);
+  const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding([{ name: "cow", adults: 1, young: 0 }]), penCensus: async () => freshRead([{ name: "cow", adults: 1, young: 0 }]) }));
+  assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen holds 1 grown cow: two are needed`), JSON.stringify(result));
+});
+
+test("only young cows in the pen: wild form (young do not make the pair), said in the detail", async () => {
+  const runtime = runtimeStandingAt(NEAR_PEN);
+  const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding([{ name: "cow", adults: 0, young: 2 }]), penCensus: async () => freshRead([{ name: "cow", adults: 0, young: 2 }]) }));
+  assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen holds 0 grown cow: two are needed`), JSON.stringify(result));
+});
+
+test("in the pen with no pen: wild form, said in the detail", async () => {
+  const runtime = runtimeStandingAt(NEAR_PEN);
+  const result = await runStep(breedInPen, contextFor(runtime));
+  assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}you have no pen`), JSON.stringify(result));
+});
+
+test("in the pen with the bot in another dimension: wild form, said in the detail", async () => {
+  const runtime = runtimeStandingAt(NEAR_PEN);
+  runtime.snapshot = { ...runtime.snapshot, dimension: "minecraft:the_nether" };
+  const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding(COW_PAIR), penCensus: async () => freshRead(COW_PAIR) }));
+  assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen is in overworld`), JSON.stringify(result));
+});
+
+test("in the pen with the bot 17 blocks from the gate: wild form, said in the detail", async () => {
+  const runtime = runtimeStandingAt({ x: 0, y: 64, z: 27 });
+  const result = await runStep(breedInPen, contextFor(runtime, { pen: () => penHolding(COW_PAIR), penCensus: async () => freshRead(COW_PAIR) }));
+  assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
+  assert.ok(result.status === "done" && result.detail.endsWith(`${NOT_USED}your pen is 17 blocks away`), JSON.stringify(result));
+});
+
+// Breeds with no `in` never read the pen, so no pen box is sent whatever the pen holds: the bot spot is the only input.
+// Each row is one spot and pen with a fresh read of the pen's own census (no in: the rule is not reached, so none is sent).
+test("a breed with no in never sends a pen box, whatever the pen holds", async () => {
+  for (const pen of [penHolding(COW_PAIR), penHolding([]), undefined]) {
+    const runtime = runtimeStandingAt(NEAR_PEN);
+    await runStep(breedCows, contextFor(runtime, pen === undefined ? {} : { pen: () => pen, penCensus: async () => freshRead(COW_PAIR) }));
+    assert.deepEqual(runtime.submitted.map((call) => call.input), [{ animal: "cow" }]);
+  }
 });

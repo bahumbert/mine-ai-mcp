@@ -1,16 +1,11 @@
 // use_on: use a carried item on the grown animals of a kind (`use_on_animals`), say what the game gave back and tell the agent what it learned (plan 2026-12-14-animal-farm-shearing f4).
 import { useOnAnimalsOutcomes, useOnAnimalsResultSchema, type UseOnAnimalsReceipt } from "#src/actions/use-on-animals/contract.js";
-import { sameDimension } from "../bot-data-sql.ts";
-import { planPen } from "../building/pen.ts";
 import type { Step } from "../actions.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
-import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
+import { penInsideNear, type PenBox } from "./pen-box.ts";
 import { fewerClause, gatesAfterVisit, visitBefore } from "./pen-visit.ts";
 import { receiptOf, resultOf } from "./single-action.ts";
-
-/** How near the bot stands to its pen's gate for `use_on` to work the pen's own animals (the spec's 16 blocks, on x and z). */
-const PEN_REACH = 16;
 
 /** Whether the pen's last census counts grown or young animals of the kind inside it. */
 function countedInside(pen: KnownPen, animal: string): boolean {
@@ -18,17 +13,13 @@ function countedInside(pen: KnownPen, animal: string): boolean {
 }
 
 /**
- * The pen and its inside box, when the bot is within {@link PEN_REACH} of its gate and the last census counts the kind inside:
+ * The pen and its inside box, when the bot is near its gate ({@link penInsideNear}) and the last census counts the kind inside:
  * `use_on_animals` then reaches the animals of its own pen (a protected region it otherwise leaves alone), and the step
  * reads and shuts the pen's gates after it. Null otherwise.
  */
-async function insideOwnPen(context: SkillContext, animal: string): Promise<{ readonly pen: KnownPen; readonly box: { readonly min: Position; readonly max: Position } } | null> {
-  const pen = context.pen?.() ?? null;
-  if (pen === null || !countedInside(pen, animal)) return null;
-  const status = await context.runtime.status();
-  if (!sameDimension(pen.dimension, status.dimension)) return null;
-  const away = Math.hypot(status.position.x - pen.gate.x, status.position.z - pen.gate.z);
-  return away <= PEN_REACH ? { pen, box: planPen(pen.gate, pen.facing, pen.size, pen.gates ?? 1).inside } : null;
+async function insideOwnPen(context: SkillContext, animal: string): Promise<{ readonly pen: KnownPen; readonly box: PenBox } | null> {
+  const near = await penInsideNear(context);
+  return "box" in near && countedInside(near.pen, animal) ? near : null;
 }
 
 /**

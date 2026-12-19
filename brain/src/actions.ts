@@ -144,7 +144,7 @@ export const stepSchema = z.discriminatedUnion("skill", [
   // No count, no box: the runtime's own limits (4 animals, 16 blocks) apply; a pen's box joins with the pen (plan 2026-12-14-animal-farm-shearing f4 review).
   z.strictObject({ skill: z.literal("use_on"), animal: minecraftId, item: minecraftId }),
   // No count, no box, no pen: the runtime picks the pair and the food from the game's tags; `food` names one for a kind with no tag (plan 2026-12-14-animal-breeding Task 10).
-  z.strictObject({ skill: z.literal("breed"), animal: minecraftId, food: minecraftId.optional() }),
+  z.strictObject({ skill: z.literal("breed"), animal: minecraftId, food: minecraftId.optional(), in: z.literal("pen").optional() }),
   // `build` asks a size (the fences it takes), `release` none: it frees the pen's region and note, the only way to a new pen (plan 2026-12-14-animal-farm-pen a6).
   // `cull` kills the grown animals of one kind beyond `keep`, the model's own number (no default, plan 2026-12-14-animal-farm-herd e5); a cull sent with no `keep` parses and the skill answers what it needs.
   // `bring` leads animals of one kind near the bot into the pen (plan 2026-12-14-animal-farm-capture b6): the kind only, the pen and the food are the bot's own.
@@ -254,7 +254,7 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     case "light_zone": return `{"skill":"light_zone","zone":"interior"}  put light blocks you carry on the floor of your home's room; "zone":"area" does the ground around your home and your areas near it; "block" picks which you carry`;
     case "use_on": return `{"skill":"use_on","animal":"<id>","item":"<id>"}  use a carried item on grown ones of that kind near you; what you get back is yours`;
     // Shown only when a kind near is breedable and no situation event decides (`offersBreed`); it names no aim and no amount (spec 2026-12-14-animal-breeding D3).
-    case "breed": return `{"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes`;
+    case "breed": return `{"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes; add "in":"pen" to feed the two inside your pen (two grown there), else the two near you`;
     // One form per `do` (plan 2026-12-19-animal-farm-pen-a4 f2; the words of plan 2026-12-14-animal-farm-pen a8, the cull of herd e5, the bring of capture b6); `release` stays out. The prompt shows it only with `penLine`; its tests pin the length.
     case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>}  build (or mend and shut) your pen by your home from fences and two gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep`;
   }
@@ -331,7 +331,7 @@ export function describeStep(step: Step): string {
     case "level_area": return `level ${step.markers !== undefined ? `the zone between the ${step.markers} markers` : step.around !== undefined ? `${step.radius} blocks around ${step.around}` : `${step.x1} ${step.z1} to ${step.x2} ${step.z2}`}${step.y === undefined ? "" : ` at y ${step.y}`}${step.fill === undefined ? "" : `, filled with ${step.fill}`}`;
     case "protect_area": return `protect ${step.label} (${step.radius} blocks around ${step.player ?? `${step.x} ${step.y} ${step.z}`})`;
     case "release_area": return `release area #${step.area}`;
-    case "breed": return step.food === undefined ? `breed ${step.animal}` : `breed ${step.animal} with ${step.food}`;
+    case "breed": return `breed ${step.animal}${step.food === undefined ? "" : ` with ${step.food}`}${step.in === "pen" ? " in the pen" : ""}`;
     case "farm": return `farm ${step.crop ?? "the crop it has"} (${step.size}x${step.size})${step.x === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}`;
     case "build": return `build a ${step.size} ${step.structure}${step.x === undefined || step.y === undefined || step.z === undefined ? "" : ` at ${step.x} ${step.y} ${step.z}`}${describeMaterialChoice(step.materials)}${step.own === true ? " for yourself" : ""}`;
     case "improve_house": return `improve your house${step.roles === undefined ? "" : ` (${step.roles.join(", ")})`}`;

@@ -226,8 +226,21 @@ test("a breed step parses an animal and an optional food, refuses any other fiel
   assert.equal(describeStep({ skill: "breed", animal: "cow", food: "wheat" }), "breed cow with wheat");
 });
 
+test("a breed step takes in:\"pen\" (the pen's own animals), refuses any other place, and describes it (plan 2026-12-19-l6-review-b-fixes Task 10, s1 F1)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "breed", animal: "cow", in: "pen" }), { skill: "breed", animal: "cow", in: "pen" });
+  assert.deepEqual(stepSchema.parse({ skill: "breed", animal: "cow", food: "wheat", in: "pen" }), { skill: "breed", animal: "cow", food: "wheat", in: "pen" });
+  for (const bad of [{ skill: "breed", animal: "cow", in: "wall" }, { skill: "breed", animal: "cow", in: "" }, { skill: "breed", animal: "cow", in: null }]) {
+    assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
+  }
+  assert.equal(describeStep({ skill: "breed", animal: "cow", in: "pen" }), "breed cow in the pen");
+  assert.equal(describeStep({ skill: "breed", animal: "cow", food: "wheat", in: "pen" }), "breed cow with wheat in the pen");
+});
+
 test("the breed line is the plan's exact words (its prompt placement is asserted in llm-mind-budget.test.ts)", () => {
-  assert.equal(skillUsage("breed", STYLES.get(DEFAULT_STYLE)!), '{"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes');
+  assert.equal(
+    skillUsage("breed", STYLES.get(DEFAULT_STYLE)!),
+    '{"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes; add "in":"pen" to feed the two inside your pen (two grown there), else the two near you',
+  );
 });
 
 test("the farm line has no item names and no ripening clause (the room the breed line takes; plan 2026-12-14-animal-breeding Task 10)", () => {

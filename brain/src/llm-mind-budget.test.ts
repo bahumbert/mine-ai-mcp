@@ -110,7 +110,7 @@ test("the pen line is in the work call only with a home in reach and no situatio
   assert.ok(!outOfReach?.system.includes(PEN_LINE), "penLine false (the agent's reach check failed): no line");
 });
 
-const BREED_LINE = '- {"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes';
+const BREED_LINE = '- {"skill":"breed","animal":"<id>"}  feed two grown ones of that kind their food: a baby comes; add "in":"pen" to feed the two inside your pen (two grown there), else the two near you';
 
 test("breed listed only when breedable: the line is in the work call with canBreed and no situation event (plan 2026-12-14-animal-breeding Task 10)", async () => {
   const base = workWorst();
@@ -122,7 +122,7 @@ test("breed listed only when breedable: the line is in the work call with canBre
     { ...noEvent, canBreed: undefined },
   );
   assert.ok(plain?.system.includes(BREED_LINE), "a breedable kind, no event: the line survives the fit");
-  assert.equal(BREED_LINE.length, 94, "the spec's 95 characters count the line break after the dash line");
+  assert.equal(BREED_LINE.length, 183, "the breed line with its in:\"pen\" clause (plan 2026-12-19-l6-review-b-fixes Task 10): 183 characters");
   assert.ok(!notBreedable?.system.includes('"skill":"breed"'), "canBreed false: no line");
   assert.ok(!unset?.system.includes('"skill":"breed"'), "canBreed unset (an input that never says it): no line");
   assert.ok(!event?.system.includes('"skill":"breed"'), "no breed line in a situation prompt: the respawn worst sheds it");
