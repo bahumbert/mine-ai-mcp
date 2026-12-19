@@ -18,7 +18,7 @@ for (const kind of ["work", "refused work", "repeated work", "goal"] as const) f
   const work = goal ? null : ordinary(h, kind === "work" ? null : "Bob");
   const key = stepKey(FETCH.step);
   const label = describeStep(FETCH.step);
-  if (refused) for (let i = 0; i < 2; i++) h.agent["failedSteps"].remember(work!.objective, label, key, "blocked", "", h.runtime.snapshot.position, { bedtime: null });
+  if (refused) for (let i = 0; i < 2; i++) h.agent["failedSteps"].remember(work!.objective, label, key, "blocked", "", h.runtime.snapshot.position, { inWindow: null });
   if (repeated) {
     work!.steps.push({ step: label, outcome: "done", detail: "collected 2 oak_log" });
     work!.carried.push("");

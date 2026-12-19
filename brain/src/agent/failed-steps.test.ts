@@ -8,7 +8,7 @@ import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { SkillResult } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { stepKey } from "../actions.ts";
-import { FailedSteps } from "./failed-steps.ts";
+import { FailedSteps, failureWindowOf } from "./failed-steps.ts";
 import { OSKAR_DEATHS, OSKAR_TRIPS, type OskarTrip } from "./fixtures/pile-trips-r57b-oskar.ts";
 
 const DAY_TICK = 6000;
@@ -40,7 +40,7 @@ const rows: [string, (boolean | null)[], BotSnapshot, number, boolean][] = [
 for (const [name, windows, now, count, changed] of rows) {
   test(`failure windows: ${name}`, () => {
     const failed = new FailedSteps();
-    for (const window of windows) failed.remember(objective, "sleep", "sleep-key", "refused", null, HERE, { bedtime: window });
+    for (const window of windows) failed.remember(objective, "sleep", "sleep-key", "refused", null, HERE, { inWindow: window });
     const [entry] = failed.earlier(now);
     assert.equal(entry?.count, count);
     assert.equal(entry?.changed, changed);
@@ -265,9 +265,9 @@ const DIG_KEY = stepKey({ skill: "dig_shelter" });
 const CRAFT_KEY = stepKey({ skill: "craft_item", item: "stone_pickaxe", count: 1 });
 const DIG_STEP = "dig in and wait for the day";
 
-/** One failure of the step `key`, recorded in the window the test passes (`bedtime`, and `nightRule` as the step-runner sets it). */
+/** One failure of the step `key`, recorded in the window the test passes (`inWindow`, and `nightRule` as the step-runner sets it). */
 function failAt(failed: FailedSteps, key: string, window: boolean, nightRule: boolean): void {
-  failed.remember(objective, DIG_STEP, key, "refused", null, HERE, { bedtime: window, nightRule });
+  failed.remember(objective, DIG_STEP, key, "refused", null, HERE, { inWindow: window, nightRule });
 }
 
 test("a night-answering step's window is the shelter night", async () => {
@@ -298,9 +298,22 @@ test("a night-answering step's window boundaries: 11 999 / 12 000 and 12 541 / 1
   const bedtime = failed.earlier(snapshotAt(12_542))[0];
   assert.deepEqual([bedtime?.count, bedtime?.changed], [0, true]);
   // No reset at 12 542: a failure of the shelter night, recorded at 12 541, is still counted at 12 542 and not changed.
-  failed.remember(objective, DIG_STEP, DIG_KEY, "refused", null, HERE, { bedtime: true, nightRule: true });
+  failed.remember(objective, DIG_STEP, DIG_KEY, "refused", null, HERE, { inWindow: true, nightRule: true });
   const noReset = failed.earlier(snapshotAt(12_542))[0];
   assert.deepEqual([noReset?.count, noReset?.changed], [1, false]);
+});
+
+test("failureWindowOf: no snapshot is an unknown window, for both kinds of step", () => {
+  assert.equal(failureWindowOf(null, false), null);
+  assert.equal(failureWindowOf(null, true), null);
+});
+
+test("failureWindowOf: a night-answering step is in the shelter night from tick 12 000", () => {
+  assert.deepEqual([11_999, 12_000, 12_542].map((tick) => failureWindowOf(snapshotAt(tick), true)), [false, true, true]);
+});
+
+test("failureWindowOf: other steps are in the bed window from 12 542", () => {
+  assert.deepEqual([12_000, 12_541, 12_542].map((tick) => failureWindowOf(snapshotAt(tick), false)), [false, false, true]);
 });
 
 test("other steps keep the bed window: 12 100 and 12 541 are no change, 12 542 is", async () => {

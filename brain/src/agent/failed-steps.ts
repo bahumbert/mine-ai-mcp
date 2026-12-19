@@ -15,14 +15,23 @@ import { carriedOf } from "./work.ts";
 /** How many failed steps are kept (live 2026-10-10). */
 const FAILED_STEP_MEMORY = 8;
 
-/** One failure: when it happened, and in which bed window (null: the clock was unknown). */
-interface Failure { readonly at: number; readonly bedtime: boolean | null }
+/** One failure: when it happened, and in which window (null: the clock was unknown). */
+interface Failure { readonly at: number; readonly inWindow: boolean | null }
 
 /**
- * The window a failure is recorded in: `bedtime` (null: unknown), and `nightRule` for a step whose skill answers the night,
+ * The window a failure is recorded in: `inWindow` (null: unknown), and `nightRule` for a step whose skill answers the night,
  * which counts the shelter night instead of the bed window.
  */
-export interface FailureWindow { readonly bedtime: boolean | null; readonly nightRule?: boolean }
+export interface FailureWindow { readonly inWindow: boolean | null; readonly nightRule?: boolean }
+
+/**
+ * Whether `snapshot` is in the window a step's failures count in: the shelter night for a `nightRule` step, else the bed
+ * window (`bedtimeActive`). Null when there is no snapshot (the window is unknown).
+ */
+export function failureWindowOf(snapshot: BotSnapshot | null, nightRule: boolean): boolean | null {
+  if (snapshot === null) return null;
+  return nightRule ? shelterNightOf(snapshot) : bedtimeActive(snapshot);
+}
 
 /** The error code of a pile trip whose walk found no route (`src/actions/pick-up-items/pick-up-items.ts`, `approach`). */
 const SITE_UNREACHABLE = "RECOVERY_SITE_UNREACHABLE";
@@ -157,17 +166,17 @@ export class FailedSteps {
 
   /**
    * A failed step, kept {@link FAILED_STEP_MINUTES} minutes (the latest of each step, with when it failed; at most {@link FAILED_STEP_MEMORY}).
-   * `window`: the window it failed in (`bedtime` null: unknown; the bed window, or the shelter night when `nightRule`, a step
+   * `window`: the window it failed in (`inWindow` null: unknown; the bed window, or the shelter night when `nightRule`, a step
    * whose skill answers the night). A failure in the other window starts a fresh count.
    */
   remember(objective: Objective, step: string, key: string, detail: string, carried: string | null, position: Position | null, window: FailureWindow): void {
     const now = monotonicNow();
-    const { bedtime } = window;
+    const { inWindow } = window;
     const nightRule = window.nightRule === true;
     const before = this.failedSteps.find((failure) => failure.key === key)?.failures ?? [];
     const kept = this.failedSteps.filter((failure) => failure.key !== key);
-    const sameWindow = before.filter((failure) => failure.bedtime === null || bedtime === null || failure.bedtime === bedtime);
-    kept.push({ objective, step, key, detail, at: now, failures: [...sameWindow.filter((failure) => now - failure.at <= FAILED_STEP_MINUTES * 60_000), { at: now, bedtime }], carried, position, nightRule });
+    const sameWindow = before.filter((failure) => failure.inWindow === null || inWindow === null || failure.inWindow === inWindow);
+    kept.push({ objective, step, key, detail, at: now, failures: [...sameWindow.filter((failure) => now - failure.at <= FAILED_STEP_MINUTES * 60_000), { at: now, inWindow }], carried, position, nightRule });
     this.failedSteps.splice(0, this.failedSteps.length, ...kept.slice(-FAILED_STEP_MEMORY));
   }
 
@@ -180,17 +189,15 @@ export class FailedSteps {
   earlier(snapshot: BotSnapshot): EarlierFailure[] {
     const carried = carriedOf(snapshot);
     const now = monotonicNow();
-    const bedtime = bedtimeActive(snapshot);
-    const night = shelterNightOf(snapshot);
     return this.failedSteps
       .filter((failure) => now - failure.at <= FAILED_STEP_MINUTES * 60_000)
       .reverse()
       .map(({ step, key, detail, objective, at, failures, carried: after, position, nightRule }) => {
-        const window = nightRule ? night : bedtime;
-        const lastWindow = failures.at(-1)?.bedtime ?? null;
+        const window = failureWindowOf(snapshot, nightRule);
+        const lastWindow = failures.at(-1)?.inWindow ?? null;
         return {
           step, key, detail, objective: objective.text, minutesAgo: Math.max(1, Math.round((now - at) / 60_000)),
-          count: failures.filter((failed) => now - failed.at <= FAILED_STEP_MINUTES * 60_000 && (failed.bedtime === null || failed.bedtime === window)).length,
+          count: failures.filter((failed) => now - failed.at <= FAILED_STEP_MINUTES * 60_000 && (failed.inWindow === null || failed.inWindow === window)).length,
           changed: (after !== null && after !== carried) || (position !== null && snapshot.position !== null && Math.hypot(position.x - snapshot.position.x, position.y - snapshot.position.y, position.z - snapshot.position.z) >= MOVED_BLOCKS)
             || (lastWindow !== null && lastWindow !== window),
         };
