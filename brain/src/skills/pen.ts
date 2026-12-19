@@ -1,31 +1,24 @@
-// pen: build a fenced pen with two gates beside the home from the fences and the gates the bot carries, and free it (plan 2026-12-14-animal-farm-pen a6; two gates plan 2026-12-19 animal-farm-capture-a2 b0).
-import { z } from "zod";
-import { leadAnimalsOutcomes, leadAnimalsResultSchema, type LeadAnimalsReceipt } from "#src/actions/lead-animals/contract.js";
-import { PEN_READ_RANGE, type CensusAnswer } from "../agent/pen-census.ts";
+// pen: build a fenced pen with two gates beside the home from the fences and the gates the bot carries, and free it (plan 2026-12-14-animal-farm-pen a6; two gates plan 2026-12-19 animal-farm-capture-a2 b0). The cull and the bring are in pen-cull.ts and pen-bring.ts.
 import { sameDimension } from "../bot-data-sql.ts";
-import type { ActOutcome } from "../body.ts";
 import { PEN_SIZES, penState, planPen, type PenPlan } from "../building/pen.ts";
 import { choosePenSite, isFree, penReadBox } from "../building/pen-site.ts";
 import type { HomeRecord } from "../mind.ts";
-import type { KnownPen, PenCensus } from "../memory.ts";
+import type { KnownPen } from "../memory.ts";
 import { areaKey, type BotRuntime, type CarriedStack, type Position, type ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { carried } from "../gathering/stacks.ts";
 import { HOME_LIGHT_RANGE } from "./light-plan.ts";
 import { homeOutOfReach } from "./light-zone.ts";
-import { cellText, fail, planOf, sameCell, type PenStep } from "./pen-note.ts";
+import { PEN_LABEL, cellText, fail, planOf, regionOf, save, sameCell, type PenStep } from "./pen-note.ts";
+import { bringPen } from "./pen-bring.ts";
+import { cullPen } from "./pen-cull.ts";
 import { shutGates, type ShutResult } from "./pen-gates.ts";
-import { fewerClause, gatesAfterVisit } from "./pen-visit.ts";
 import { releaseArea } from "./protect-area.ts";
 import { noteArea } from "./protected-areas.ts";
-import { receiptOf, resultOf } from "./single-action.ts";
 
-/** The label of the region a pen protects: the monitor and the herd stage find the pen's region by its note, this word tells a person what it is. */
-export const PEN_LABEL = "pen";
+export { PEN_LABEL };
 const PEN_REASON = "Keep digging out of my animal pen.";
 const NO_HOUSE = "you have no house; a pen is built by a house";
-/** The most kills one hunt takes: the tool's own bound (`max_kills` 1-64, `src/actions/hunt-mob/contract.ts`); a surplus above it is a second cull. */
-const CULL_MAX_KILLS = 64;
 
 /** The fences and the gate it carries: the member of each game tag it carries the most of (a pen is one kind of fence). */
 interface PenParts {
@@ -73,21 +66,6 @@ async function readRing(runtime: BotRuntime, plan: PenPlan): Promise<RingRead> {
   const missing = plan.ring.filter((cell) => state.gone.some((gone) => sameCell(gone, cell)) || state.gatesMissing.some((gate) => sameCell(gate, cell)));
   const foreign = missing.flatMap((cell) => (isFree(area, cell) ? [] : [{ cell, name: area.blocks.get(areaKey(cell.x, cell.y, cell.z)) ?? "" }]));
   return { missing, foreign, unread: state.unread };
-}
-
-/** The note a `pen` step keeps: false when the save was not seen to succeed. */
-async function save(context: SkillContext, pen: KnownPen | null): Promise<boolean> {
-  return context.rememberPen === undefined ? false : await context.rememberPen(pen);
-}
-
-/**
- * The pen's own region among the protected ones: one of the bot's on the pen's box, the one with the note's id, else
- * (a crash before the id was noted) the one labelled `pen`. An id alone is never enough: region ids are handed out again
- * after a delete, so a stale one may name another region, and `release` would free what it protects.
- */
-function regionOf(regions: readonly ProtectedArea[], pen: KnownPen, self: string | undefined): ProtectedArea | undefined {
-  const onBox = regions.filter((region) => region.owner === self && sameCell(region.min, pen.box.min) && sameCell(region.max, pen.box.max));
-  return onBox.find((region) => region.regionId === pen.regionId) ?? onBox.find((region) => region.label === PEN_LABEL);
 }
 
 /** Frees the pen's region and drops its note; the fences stay where they are. The only way to a new pen. */
@@ -279,146 +257,6 @@ async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord,
     return fail(`your pen at ${cellText(kept.gate)} is ${away} blocks from your home; pen do:"release" frees it`);
   }
   return mendPen(context, kept);
-}
-
-const NO_PEN = "you have no pen: pen build first";
-
-/** What a cull's hunt reports of itself (`HuntMobResult.hunt`): the kills it counted and the loose drops it picked up; anything else it said is not read. */
-const huntAnswerSchema = z.object({
-  hunt: z.object({
-    kills: z.number().int().nonnegative().optional(),
-    cull: z.object({ gains: z.array(z.object({ item: z.string(), count: z.number() })).optional(), end: z.string().nullable().optional() }).optional(),
-  }).optional(),
-});
-
-/** The grown and the young of one kind in a census; a kind not in it has none of either. */
-function herdOf(census: PenCensus, animal: string): { adults: number; young: number } {
-  const kind = census.animals.find((entry) => entry.name === animal);
-  return { adults: kind?.adults ?? 0, young: kind?.young ?? 0 };
-}
-
-/** The refusal a read of the pen that gave no census stands for, in the spec's words: the pen not loaded and a failed read are told the same (the failure is in the agent's log). */
-function unreadText(answer: CensusAnswer): string {
-  return answer.kind === "no_pen" ? NO_PEN : "your pen is not in view now: go within 32 blocks of it";
-}
-
-/** The pen note when the pen is in the bot's dimension and its gate within the pen's read range, else the refusal that tells the bot to build or go there (the cull and the bring ask the pen first). */
-async function penInReach(context: SkillContext): Promise<KnownPen | SkillResult> {
-  const kept = context.pen?.() ?? null;
-  const status = await context.runtime.status();
-  if (kept === null || !sameDimension(kept.dimension, status.dimension)) return fail(NO_PEN);
-  const away = Math.hypot(status.position.x - kept.gate.x, status.position.z - kept.gate.z);
-  if (away > PEN_READ_RANGE) return fail(`your pen is ${Math.round(away)} blocks away (gate ${cellText(kept.gate)}): go there first`);
-  return kept;
-}
-
-/** What a cull stands on once its pen is found: the kind and the number to keep, the pen's own region, a census read at once and the reader for the one after the hunt. */
-interface Cull {
-  readonly animal: string;
-  readonly keep: number;
-  readonly pen: KnownPen;
-  readonly regionId: number;
-  readonly census: PenCensus;
-  readonly read: () => Promise<CensusAnswer>;
-}
-
-/** The pen a cull is made in, or the refusal when the pen is not there, too far, has no region of its own or cannot be read; `keep` is asked after the pen, as `bring` asks its pen first. */
-async function cullPlace(context: SkillContext, step: PenStep): Promise<Cull | SkillResult> {
-  const kept = await penInReach(context);
-  if ("status" in kept) return kept;
-  if (step.animal === undefined) return fail('cull needs "animal": which kind to cull');
-  if (step.keep === undefined) return fail(`cull needs "keep": how many grown ${step.animal} to leave`);
-  const region = regionOf(await context.runtime.protectedRegions(), kept, context.self);
-  if (region === undefined) return fail("your pen has no protected region of its own: pen build mends it first");
-  const read = context.penCensus;
-  if (read === undefined) return fail("your pen cannot be read here");
-  const answer = await read();
-  if (answer.kind !== "census") return fail(unreadText(answer));
-  return { animal: step.animal, keep: step.keep, pen: kept, regionId: region.regionId, census: answer.census, read };
-}
-
-/** What stands in the pen after a hunt, in words: the grown and young of the kind, or that they could not be counted (never a count the read did not give). */
-function leftText(after: CensusAnswer, animal: string): string {
-  if (after.kind !== "census") return "the animals left could not be counted";
-  const { adults, young } = herdOf(after.census, animal);
-  return `${adults} grown and ${young} young left`;
-}
-
-/**
- * The answer of a cull's hunt: its kills (its own count, else the grown ones the census lost), its loose drops, and what is left; the hunt's error leads a failed one.
- * `gates` is the clause of the visit's gates (`gatesAfterVisit`); the animals gone past the kills are named after it (`fewerClause`).
- */
-function cullAnswer(cull: Cull, hunt: ActOutcome, after: CensusAnswer, gates: string): SkillResult {
-  const answered = huntAnswerSchema.safeParse(hunt.result ?? {});
-  const kills = answered.data?.hunt?.kills ?? (after.kind === "census" ? Math.max(0, herdOf(cull.census, cull.animal).adults - herdOf(after.census, cull.animal).adults) : null);
-  const visit = `; ${gates}${fewerClause(cull.census, after, kills === null ? null : { animal: cull.animal, count: kills })}`;
-  const left = leftText(after, cull.animal);
-  if (hunt.status !== "succeeded") return fail(`${hunt.error ?? `collect_mob_drop ${hunt.status}`}; ${kills === null ? "" : `${kills} killed; `}${left}${visit}`);
-  const gains = answered.data?.hunt?.cull?.gains ?? [];
-  // The hunt ends done with its kills when the inventory fills (`cull.end` `inventory_full`): the grown ones above the keep are still there, and why.
-  const full = answered.data?.hunt?.cull?.end === "inventory_full" ? "; your inventory is full, which ended the hunt: make room, then cull again" : "";
-  return { status: "done", detail: `culled ${kills === null ? "" : `${kills} `}${cull.animal}, got ${gains.length === 0 ? "nothing" : gains.map((gain) => `${gain.count} ${gain.item}`).join(", ")}${full}; ${left}${visit}` };
-}
-
-/**
- * Kills the grown animals of one kind in the pen beyond `keep`, the model's number: a census read at once says how many
- * stand grown, then one hunt of that kind in the pen's own region (`max_kills` the surplus, at most 64, `keep_adults` the
- * floor the runtime counts again before each attack; young are never quarry). The hunt walks into the pen, so the step ends as a
- * visit does (plan 2026-12-19 l6-review-b-fixes Task 2, review s2 B1): the gates are read and shut from outside, then the pen is
- * counted again, and the answer says the gates and the animals gone past the kills.
- */
-async function cullPen(context: SkillContext, step: PenStep): Promise<SkillResult> {
-  const cull = await cullPlace(context, step);
-  if ("status" in cull) return cull;
-  if (context.signal.aborted) return { status: "stopped" };
-  const grown = herdOf(cull.census, cull.animal).adults;
-  if (grown - cull.keep <= 0) return { status: "done", detail: `you have ${grown} grown ${cull.animal} in your pen; keep ${cull.keep} leaves none to cull` };
-  context.progress?.(`culling my ${cull.animal} in the pen down to ${cull.keep}`);
-  const input = { mob_name: cull.animal, region_id: cull.regionId, max_kills: Math.min(grown - cull.keep, CULL_MAX_KILLS), keep_adults: cull.keep };
-  const hunt = await context.body.act("collect_mob_drop", input, `Cull my grown ${cull.animal} in my pen down to ${cull.keep}.`, { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
-  const gates = await gatesAfterVisit(context, cull.pen);
-  if ("stopped" in gates) return { status: "stopped" };
-  return cullAnswer(cull, hunt, await cull.read(), gates.clause);
-}
-
-/** The cell in the middle of the pen's inside, at its floor (an even side takes the lower of its two middle cells): where `lead_animals` leads the followers to. */
-function insideCentre({ inside }: PenPlan): Position {
-  return { x: Math.floor((inside.min.x + inside.max.x) / 2), y: inside.min.y, z: Math.floor((inside.min.z + inside.max.z) / 2) };
-}
-
-/** What a bring ended with, as facts: the runtime's own done line, the followers inside and outside the pen, and what the gates read at the end. */
-function broughtText(receipt: LeadAnimalsReceipt): string {
-  const outside = Math.max(0, receipt.followed - receipt.inside);
-  const gates = receipt.gateOpen === true ? "a gate of your pen reads open" : receipt.gateOpen === false ? "the gates read shut" : "the gates were not read";
-  const where = { x: Math.floor(receipt.at.x), y: Math.floor(receipt.at.y), z: Math.floor(receipt.at.z) };
-  return `${leadAnimalsOutcomes.done(receipt.animal, receipt.followed, where, receipt.lost)}; ${receipt.inside} inside your pen${outside > 0 ? `, ${outside} outside` : ""}, ${gates}`;
-}
-
-/**
- * Leads the animals of one kind near the bot into its pen (`lead_animals`, plan 2026-12-14-animal-farm-capture b6): the
- * pen's inside centre, its gates and its inside as the box. The runtime's refusals (a pen too small or too large, none near,
- * no food) pass through as the step's failure text. A done call keeps its counts on the note as `lastBrought`: the note as it
- * stands after the call (a census read meanwhile stays), never the one the step started with.
- */
-async function bringPen(context: SkillContext, step: PenStep): Promise<SkillResult> {
-  const kept = await penInReach(context);
-  if ("status" in kept) return kept;
-  if (step.animal === undefined) return fail('bring needs "animal": which kind to lead into your pen');
-  if (kept.state !== "ready") return fail(`your pen at ${cellText(kept.gate)} is still being built: pen build finishes it`);
-  if (context.signal.aborted) return { status: "stopped" };
-  const plan = planOf(kept);
-  context.progress?.(`leading my ${step.animal} into the pen`);
-  const outcome = await context.body.act("lead_animals", { animal: step.animal, to: insideCentre(plan), gates: plan.gates, box: plan.inside }, `Lead the ${step.animal} near me into my pen.`, { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
-  if (outcome.status !== "succeeded") return resultOf("lead_animals", outcome, "");
-  const receipt = receiptOf(leadAnimalsResultSchema, outcome.result);
-  if (receipt === null) return { status: "done", detail: `led ${step.animal}; the runtime gave no counts` };
-  const detail = broughtText(receipt);
-  const now = context.pen?.() ?? null;
-  if (now === null) return { status: "done", detail };
-  const brought = { animal: step.animal, inside: receipt.inside, lost: receipt.lost, at: new Date().toISOString() };
-  return { status: "done", detail: await save(context, { ...now, lastBrought: brought }) ? detail : `${detail}; the note of your pen could not be saved` };
 }
 
 /**
