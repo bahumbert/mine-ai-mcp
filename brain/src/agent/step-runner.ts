@@ -21,6 +21,7 @@ import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
+import { censusNow } from "./pen-census.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { bedtimeActive, shelterNightOf } from "./situations.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
@@ -215,6 +216,7 @@ export class StepRunner {
       rememberFarm: (farm) => memory.learnFarm(farm),
       pen: () => memory.pen,
       rememberPen: (kept) => memory.savePen(kept),
+      penCensus: () => censusNow(memory, runtime, options.log),
       rememberAnimalUse: (use) => memory.learnAnimalUse(use),
       animalUseNotes: () => memory.animalUses,
       rememberShelter: (hole) => memory.rememberShelter(hole),

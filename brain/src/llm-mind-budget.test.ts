@@ -95,7 +95,7 @@ test("a persona's own skill list without use_on never sees the line, and the goa
   assert.ok(!goalSystemPrompt(persona, DRAWABLE_ACTIVITIES).includes("use on"));
 });
 
-const PEN_LINE = '{"skill":"pen","do":"build","size":<3-9>}';
+const PEN_LINE = '{"skill":"pen","do":"<build|cull>","animal":"<id>","size":<3-9>,"keep":<n>}';
 
 test("the pen line is in the work call only with a home in reach and no situation event (plan 2026-12-14-animal-farm-pen a8)", async () => {
   const base = workWorst();
@@ -108,6 +108,17 @@ test("the pen line is in the work call only with a home in reach and no situatio
   assert.ok(plain?.system.includes(PEN_LINE), "home in reach, no event: the line survives the fit");
   assert.ok(!event?.system.includes(PEN_LINE), "a situation event: no line, the respawn worst");
   assert.ok(!outOfReach?.system.includes(PEN_LINE), "penLine false (the agent's reach check failed): no line");
+});
+
+test("the ordinary work worst with the longer pen line (cull) and the use_on line fits the work room; the respawn worst has no pen line (plan 2026-12-14-animal-farm-herd e5)", () => {
+  const ordinary = { ...workWorst(), situation: undefined };
+  const respawn = workWorst();
+  const system = (input: ReturnType<typeof workWorst>) => workSystemPrompt(input.persona, true, input.hasHome === true, true, hasAnimalUses(input), offersUseOn(input), offersPen(input));
+  const fitted = fitPrompt(system(ordinary), workParts(ordinary), SHRINK_ORDER.work, room("work"), 3.4);
+  assert.ok(system(ordinary).includes(PEN_LINE) && system(ordinary).includes(USE_ON_LINE), "both animal lines are in the ordinary worst's system prompt (the fit shrinks the user parts, never the skill lines)");
+  assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
+  assert.ok(!system(respawn).includes(PEN_LINE), "the respawn worst has none");
+  console.log(`work worst with the cull pen line: ${fitted.estimated}/${room("work")}`);
 });
 
 test("the goal worst with the pen hint still fits the goal room (plan 2026-12-14-animal-farm-pen a8)", () => {

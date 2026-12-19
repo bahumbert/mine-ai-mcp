@@ -2,15 +2,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildStructureOutcomes } from "#src/actions/build-structure/contract.ts";
+import { cullEvidenceSchema } from "#src/actions/hunt-mob/contract.ts";
 import { useGateOutcomes } from "#src/actions/use-gate/contract.ts";
 import { stepSchema } from "../actions.ts";
+import { PenReadRuntime, cowsRead } from "../agent/pen-census-fixtures.ts";
+import { censusNow } from "../agent/pen-census.ts";
 import { planPen, type PenPlan } from "../building/pen.ts";
 import type { KnownPen } from "../memory.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { personaSkills } from "../persona.ts";
-import type { CarriedStack, Position, ProtectedArea } from "../runtime-client.ts";
+import type { AnimalsRead, CarriedStack, Position, ProtectedArea } from "../runtime-client.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
-import { FakeRuntime } from "../testing.ts";
+import type { FakeRuntime } from "../testing.ts";
 import { PEN_LABEL } from "./pen.ts";
 import { ownHousesOf } from "./set-home.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
@@ -32,19 +35,19 @@ const releaseStep = stepSchema.parse({ skill: "pen", do: "release" });
 const detailOf = (result: SkillResult): string => (result.status === "stopped" ? "" : result.detail);
 
 interface Rig {
-  readonly runtime: FakeRuntime;
+  readonly runtime: PenReadRuntime;
   readonly controller: AbortController;
   /** The pen note as the agent keeps it now (what the skill's `pen` reads). */
   readonly kept: { pen: KnownPen | null };
   /** Every save the skill asked for, with the foreground tools submitted when it asked. */
   readonly saves: { readonly pen: KnownPen | null; readonly after: readonly string[] }[];
   readonly failSave: { when: ((pen: KnownPen | null) => boolean) | null };
-  run(step: ReturnType<typeof penStep> | typeof releaseStep, extra?: Partial<SkillContext>): Promise<SkillResult>;
+  run(step: ReturnType<typeof penStep>, extra?: Partial<SkillContext>): Promise<SkillResult>;
 }
 
 /** A bot beside HOME on flat ground carrying `inventory`; a build puts each block into the fake world and takes it from the inventory, as the game does. */
 function rig(inventory: CarriedStack[] = [FENCES(15), GATE(2)], options: { home?: HomeRecord | null; position?: Position; pen?: KnownPen | null } = {}): Rig {
-  const runtime = new FakeRuntime();
+  const runtime = new PenReadRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: options.position ?? at(0, 64, 0), inventory };
   runtime.blockTags = { ...runtime.blockTags, oak_fence: ["fences"], spruce_fence: ["fences"], oak_fence_gate: ["fence_gates"], spruce_fence_gate: ["fence_gates"] };
   runtime.placesBuiltBlocks();
@@ -59,9 +62,12 @@ function rig(inventory: CarriedStack[] = [FENCES(15), GATE(2)], options: { home?
     kept.pen = pen;
     return true;
   };
+  // The agent's memory as the census reader sees it: the note read and written through the same `kept` and `rememberPen` the skill uses.
+  const holder = { get pen() { return kept.pen; }, set pen(value: KnownPen | null) { kept.pen = value; }, savePen: rememberPen };
+  const penCensus = () => censusNow(holder, runtime, () => undefined);
   return {
     runtime, controller, kept, saves, failSave,
-    run: (step, extra = {}) => runStep(step, contextFor(runtime, { self: "self", signal: controller.signal, home: () => home, pen: () => kept.pen, rememberPen, ...extra })),
+    run: (step, extra = {}) => runStep(step, contextFor(runtime, { self: "self", signal: controller.signal, home: () => home, pen: () => kept.pen, rememberPen, penCensus, ...extra })),
   };
 }
 
@@ -744,6 +750,184 @@ test("an old one-gate note mends with one gate: its second gate cell gets a fenc
   rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
   assert.deepEqual(await rigged.run(penStep(3)), { status: "done", detail: "pen mended: 15 fences and the gate put back" });
   assert.deepEqual(builtCells(rigged.runtime).filter((cell) => keyOf(cell) === keyOf(PAIR.gates[1]!)), [{ ...PAIR.gates[1]!, block_name: "oak_fence" }]);
+});
+
+const cullStep = (animal: string, keep?: number) => stepSchema.parse({ skill: "pen", do: "cull", animal, ...(keep !== undefined && { keep }) });
+
+/** A ready two-gate pen of the bot's own, its ring standing, with `adults` grown cows and `young` young inside, the bot at its gate. */
+function culling(adults: number, young = 0): Rig {
+  const rigged = rig();
+  standRing(rigged.runtime, PAIR);
+  rigged.runtime.areas.push(ownRegion(7, PAIR));
+  rigged.kept.pen = pairOf("ready", 7);
+  rigged.runtime.animalsRead = cowsRead(adults, young);
+  return rigged;
+}
+
+/**
+ * The hunt's answer as the runtime gives it (`HuntMobResult.hunt`, its `cull` built by the runtime's own `cullEvidenceSchema`,
+ * `src/actions/hunt-mob/contract.ts`): the call's `asked` kills and `keep`, the kills made, the end (a done hunt ends on one
+ * of the three words, a failed one on none) and the gains; the animals it leaves are what the next read shows.
+ */
+function huntLeaves(rigged: Rig, hunt: { kills: number; gains: readonly { item: string; count: number }[]; keep: number; asked: number; end?: "max_kills" | "keep_adults" | "inventory_full" }, left: AnimalsRead, status: "succeeded" | "failed" = "succeeded", error = ""): void {
+  const grownLeft = left.groups.filter((group) => group.name === "cow" && group.age === "adult").reduce((sum, group) => sum + group.inside, 0);
+  const cull = cullEvidenceSchema.parse({ maxKills: hunt.asked, regionId: 7, keepAdults: hunt.keep, end: status === "succeeded" ? hunt.end ?? "max_kills" : null, grownLeft, gains: hunt.gains });
+  const result = { status, hunt: { mob: "cow", kills: hunt.kills, cull } };
+  const effect = () => { rigged.runtime.animalsRead = left; };
+  if (status === "succeeded") rigged.runtime.succeedNext.collect_mob_drop = { result, effect };
+  else rigged.runtime.failNext.collect_mob_drop = { error, result, effect };
+}
+
+test("the cull step takes an animal and a keep of 0 to 64; build and release take neither", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "pen", do: "cull", animal: "cow", keep: 2 }), { skill: "pen", do: "cull", animal: "cow", keep: 2 });
+  assert.deepEqual(stepSchema.parse({ skill: "pen", do: "cull", animal: "cow", keep: 0 }), { skill: "pen", do: "cull", animal: "cow", keep: 0 });
+  assert.deepEqual(stepSchema.parse({ skill: "pen", do: "cull", animal: "cow", keep: 64 }), { skill: "pen", do: "cull", animal: "cow", keep: 64 });
+  assert.equal(stepSchema.safeParse({ skill: "pen", do: "cull", animal: "cow" }).success, true, "no keep parses: the step answers it, the number is the model's");
+  for (const bad of [{ keep: 65 }, { keep: -1 }, { keep: 2.5 }, { animal: undefined, keep: 2 }, { animal: "Cow", keep: 2 }, { animal: "minecraft:cow", keep: 2 }, { keep: 2, size: 3 }]) {
+    assert.equal(stepSchema.safeParse({ skill: "pen", do: "cull", animal: "cow", ...bad }).success, false, JSON.stringify(bad));
+  }
+  for (const bad of [{ do: "build", size: 3, animal: "cow" }, { do: "build", size: 3, keep: 1 }, { do: "release", animal: "cow" }, { do: "release", keep: 1 }]) {
+    assert.equal(stepSchema.safeParse({ skill: "pen", ...bad }).success, false, JSON.stringify(bad));
+  }
+});
+
+test("cull 5 keep 2 kills 3: one hunt of the kind in the pen's own region, no drop, the answer from a fresh census", async () => {
+  const rigged = culling(5, 1);
+  huntLeaves(rigged, { kills: 3, gains: [{ item: "beef", count: 5 }, { item: "leather", count: 2 }], keep: 2, asked: 3 }, cowsRead(2, 1));
+  const result = await rigged.run(cullStep("cow", 2));
+  assert.deepEqual(result, { status: "done", detail: "culled 3 cow, got 5 beef, 2 leather; 2 grown and 1 young left" });
+  assert.deepEqual(calls(rigged.runtime, "collect_mob_drop"), [{ mob_name: "cow", region_id: 7, max_kills: 3, keep_adults: 2 }], "the exact input: no drop_name, no count, no within");
+});
+
+test("keep 0 culls all grown: every grown one is the kill bound and the floor is 0", async () => {
+  const rigged = culling(4, 2);
+  huntLeaves(rigged, { kills: 4, gains: [{ item: "beef", count: 4 }], keep: 0, asked: 4 }, cowsRead(0, 2));
+  assert.deepEqual(await rigged.run(cullStep("cow", 0)), { status: "done", detail: "culled 4 cow, got 4 beef; 0 grown and 2 young left" });
+  assert.deepEqual(calls(rigged.runtime, "collect_mob_drop"), [{ mob_name: "cow", region_id: 7, max_kills: 4, keep_adults: 0 }]);
+});
+
+test("nothing to cull is answered and nothing is hunted: a keep at or above the grown count, only young, or grown ones of another kind (young are left)", async () => {
+  const sheep: AnimalsRead = { loaded: true, groups: [{ name: "sheep", age: "adult", inside: 4, near: 0 }] };
+  const cases: { adults: number; young: number; keep: number; read?: AnimalsRead }[] = [
+    { adults: 2, young: 1, keep: 2 }, { adults: 2, young: 1, keep: 3 }, { adults: 2, young: 1, keep: 64 },
+    { adults: 0, young: 3, keep: 0 }, { adults: 0, young: 0, keep: 0, read: sheep },
+  ];
+  for (const { adults, young, keep, read } of cases) {
+    const rigged = culling(adults, young);
+    if (read !== undefined) rigged.runtime.animalsRead = read;
+    assert.deepEqual(await rigged.run(cullStep("cow", keep)), { status: "done", detail: `you have ${adults} grown cow in your pen; keep ${keep} leaves none to cull` }, JSON.stringify({ adults, young, keep, other: read !== undefined }));
+    assert.deepEqual(calls(rigged.runtime, "collect_mob_drop"), [], "no hunt");
+  }
+});
+
+test("one grown above keep is one kill", async () => {
+  const one = culling(2, 1);
+  huntLeaves(one, { kills: 1, gains: [], keep: 1, asked: 1 }, cowsRead(1, 1));
+  assert.deepEqual(await one.run(cullStep("cow", 1)), { status: "done", detail: "culled 1 cow, got nothing; 1 grown and 1 young left" });
+  assert.deepEqual(calls(one.runtime, "collect_mob_drop"), [{ mob_name: "cow", region_id: 7, max_kills: 1, keep_adults: 1 }], "2 grown, keep 1: one kill");
+});
+
+test("more than 64 to cull: one hunt of 64 kills, the census after says what stands", async () => {
+  const rigged = culling(70);
+  huntLeaves(rigged, { kills: 64, gains: [{ item: "beef", count: 64 }], keep: 0, asked: 64 }, cowsRead(6));
+  assert.deepEqual(await rigged.run(cullStep("cow", 0)), { status: "done", detail: "culled 64 cow, got 64 beef; 6 grown and 0 young left" });
+  assert.deepEqual(calls(rigged.runtime, "collect_mob_drop"), [{ mob_name: "cow", region_id: 7, max_kills: 64, keep_adults: 0 }]);
+  const exact = culling(64);
+  huntLeaves(exact, { kills: 64, gains: [], keep: 0, asked: 64 }, cowsRead(0));
+  await exact.run(cullStep("cow", 0));
+  assert.deepEqual(calls(exact.runtime, "collect_mob_drop").map((input) => input.max_kills), [64], "exactly 64 to cull: the bound is 64, the tool's own limit");
+});
+
+test("a failed hunt returns its text and the census after", async () => {
+  const rigged = culling(5, 1);
+  huntLeaves(rigged, { kills: 1, gains: [{ item: "beef", count: 2 }], keep: 2, asked: 3 }, cowsRead(4, 1), "failed", "[HUNT_STOPPED] a zombie attacked");
+  assert.deepEqual(await rigged.run(cullStep("cow", 2)), { status: "failed", detail: "[HUNT_STOPPED] a zombie attacked; 1 killed; 4 grown and 1 young left" });
+});
+
+test("the hunt's kills and gains in the answer: a hunt ended by a full inventory says so, the kills it made are what it says", async () => {
+  const rigged = culling(6);
+  huntLeaves(rigged, { kills: 2, gains: [{ item: "beef", count: 2 }], keep: 1, asked: 5, end: "inventory_full" }, cowsRead(4));
+  assert.deepEqual(await rigged.run(cullStep("cow", 1)), { status: "done", detail: "culled 2 cow, got 2 beef; your inventory is full, which ended the hunt: make room, then cull again; 4 grown and 0 young left" });
+  assert.deepEqual(calls(rigged.runtime, "collect_mob_drop").map((input) => input.max_kills), [5], "the bound asked was 5");
+});
+
+test("a hunt with no result of its own is told by the census: the grown ones fewer than before", async () => {
+  const rigged = culling(5);
+  rigged.runtime.succeedNext.collect_mob_drop = { result: {}, effect: () => { rigged.runtime.animalsRead = cowsRead(3); } };
+  assert.deepEqual(await rigged.run(cullStep("cow", 3)), { status: "done", detail: "culled 2 cow, got nothing; 3 grown and 0 young left" });
+});
+
+test("no fresh census refused: an unloaded pen and a failed read stop the cull before any hunt", async () => {
+  const unloaded = culling(5);
+  unloaded.runtime.animalsRead = { loaded: false, groups: [] };
+  assert.deepEqual(await unloaded.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is not in view now: go within 32 blocks of it" });
+  assert.deepEqual(calls(unloaded.runtime, "collect_mob_drop"), []);
+  const broken = culling(5);
+  broken.runtime.failAnimals = "boom";
+  assert.deepEqual(await broken.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is not in view now: go within 32 blocks of it" }, "a failed read is told as the spec says, the same as not loaded");
+  assert.deepEqual(calls(broken.runtime, "collect_mob_drop"), []);
+});
+
+test("the census after the hunt not loaded or failed: the hunt's answer stands, the animals left are not claimed", async () => {
+  const rigged = culling(5);
+  huntLeaves(rigged, { kills: 3, gains: [{ item: "beef", count: 3 }], keep: 2, asked: 3 }, { loaded: false, groups: [] });
+  assert.deepEqual(await rigged.run(cullStep("cow", 2)), { status: "done", detail: "culled 3 cow, got 3 beef; the animals left could not be counted" });
+});
+
+test("no pen, a pen of another dimension, a pen too far, no keep and a pen with no region of its own are answered before any read of the pen", async () => {
+  const noKeep = culling(5);
+  assert.deepEqual(await noKeep.run(cullStep("cow")), { status: "failed", detail: 'cull needs "keep": how many grown cow to leave' });
+  assert.deepEqual(noKeep.runtime.submitted, [], "nothing submitted");
+  const none = culling(5);
+  none.kept.pen = null;
+  assert.deepEqual(await none.run(cullStep("cow")), { status: "failed", detail: "you have no pen: pen build first" });
+  const nether = culling(5);
+  nether.kept.pen = { ...pairOf("ready", 7), dimension: "minecraft:the_nether" };
+  assert.deepEqual(await nether.run(cullStep("cow", 2)), { status: "failed", detail: "you have no pen: pen build first" });
+  const far = culling(5);
+  far.runtime.snapshot = { ...far.runtime.snapshot, position: at(60, 64, -1) };
+  assert.deepEqual(await far.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is 60 blocks away (gate 0 64 -1): go there first" });
+  const edge = culling(5);
+  edge.runtime.snapshot = { ...edge.runtime.snapshot, position: at(48, 64, -1) };
+  assert.deepEqual(await edge.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is not in view now: go within 32 blocks of it" }, "48 blocks away is not too far: the read is made, and the tool's own reach says not loaded");
+  assert.equal(edge.runtime.animalCalls.length, 1);
+  const past = culling(5);
+  past.runtime.snapshot = { ...past.runtime.snapshot, position: at(49, 64, -1) };
+  assert.deepEqual(await past.run(cullStep("cow", 2)), { status: "failed", detail: "your pen is 49 blocks away (gate 0 64 -1): go there first" });
+  assert.equal(past.runtime.animalCalls.length, 0, "49 blocks: no read");
+  const regionless = culling(5);
+  regionless.runtime.areas.length = 0;
+  assert.deepEqual(await regionless.run(cullStep("cow", 2)), { status: "failed", detail: "your pen has no protected region of its own: pen build mends it first" });
+  for (const rigged of [noKeep, none, nether, far, regionless]) {
+    assert.deepEqual(calls(rigged.runtime, "collect_mob_drop"), []);
+    assert.equal(rigged.runtime.animalCalls.length, 0, "no census read");
+  }
+});
+
+test("a cancel while the pen is read is stopped: no hunt, and no 'nothing to cull' answer for a step the user cancelled", async () => {
+  for (const keep of [2, 9]) {
+    const rigged = culling(5);
+    const read = rigged.runtime.viewAnimals.bind(rigged.runtime);
+    rigged.runtime.viewAnimals = async (min, max, margin) => {
+      const answer = await read(min, max, margin);
+      rigged.controller.abort();
+      return answer;
+    };
+    assert.deepEqual(await rigged.run(cullStep("cow", keep)), { status: "stopped" }, `keep ${keep}`);
+    assert.deepEqual(calls(rigged.runtime, "collect_mob_drop"), [], `keep ${keep}: nothing is hunted after the cancel`);
+  }
+});
+
+test("a cancel during the hunt is stopped with no census after; the next step reads the pen afresh and finishes", async () => {
+  const rigged = culling(5);
+  huntLeaves(rigged, { kills: 1, gains: [], keep: 2, asked: 3 }, cowsRead(4));
+  const first = rigged.runtime.succeedNext.collect_mob_drop!;
+  rigged.runtime.succeedNext.collect_mob_drop = { ...first, effect: () => { first.effect?.(); rigged.controller.abort(); } };
+  assert.deepEqual(await rigged.run(cullStep("cow", 2)), { status: "stopped" });
+  assert.equal(rigged.runtime.animalCalls.length, 1, "only the census before the hunt");
+  huntLeaves(rigged, { kills: 2, gains: [{ item: "beef", count: 2 }], keep: 2, asked: 2 }, cowsRead(2));
+  assert.deepEqual(await rigged.run(cullStep("cow", 2), { signal: new AbortController().signal }), { status: "done", detail: "culled 2 cow, got 2 beef; 2 grown and 0 young left" });
+  assert.deepEqual(calls(rigged.runtime, "collect_mob_drop").map((input) => input.max_kills), [3, 2], "the second step counted the 4 grown left, not the 5 of the first");
 });
 
 test("a persona with its own skill list has no pen unless it lists it; without a list it has", () => {

@@ -215,8 +215,15 @@ test("the use_on line is the plan's exact words: a fact about the call, no advic
 
 test("the pen line is the plan's exact words and shows in the work prompt only with penLine (plan 2026-12-14-animal-farm-pen a8)", () => {
   const usage = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
-  assert.equal(usage, '{"skill":"pen","do":"build","size":<3-9>}  build a fenced pen with two gates by your home from fences and gates you carry; at your pen it mends and shuts it');
-  assert.equal(`- ${usage}`.length, 158);
+  // Plan 2026-12-14-animal-farm-herd e5: the plan's line is 257 characters with `bring`; `bring` (capture plan b6) is not a step yet, so its word and clause wait for b6 and the line is the same one without them.
+  assert.equal(usage, '{"skill":"pen","do":"<build|cull>","animal":"<id>","size":<3-9>,"keep":<n>}  your pen by your home: build (or mend and shut) it from fences and a gate you carry; cull kills its grown ones beyond keep');
+  assert.equal(`- ${usage}`.length, 201);
+  for (const [step, told] of [
+    [{ skill: "pen", do: "cull", animal: "cow", keep: 2 }, "pen cull cow keep 2"],
+    [{ skill: "pen", do: "cull", animal: "cow" }, "pen cull cow"],
+    [{ skill: "pen", do: "build", size: 5 }, "pen build size 5"],
+    [{ skill: "pen", do: "release" }, "release your pen"],
+  ] as const) assert.equal(describeStep(step), told);
   const persona = testPersona();
   assert.ok(workSystemPrompt(persona, false, false, true, false, false, true).includes(`- ${usage}`), "penLine: the line");
   assert.ok(!workSystemPrompt(persona, false, false, true, false, false, false).includes(usage), "no penLine: no line");

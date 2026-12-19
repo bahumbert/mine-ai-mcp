@@ -9,6 +9,7 @@ import type { ClaimResult } from "./skills/claim-sign.ts";
 import type { AnimalUse, KnownFarm, KnownPen } from "./memory.ts";
 import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
+import type { CensusAnswer } from "./agent/pen-census.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
 import { withUseOnClause } from "./gathering/hunt-drops.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "./runtime-client.ts";
@@ -102,6 +103,8 @@ export interface SkillContext {
   readonly pen?: () => KnownPen | null;
   /** Saves the pen note (null: released) and says whether the save was seen to succeed (`AgentMemory.savePen`); the pen above changes only when it did. Absent: nothing is saved and every save counts as failed. */
   readonly rememberPen?: (pen: KnownPen | null) => Promise<boolean>;
+  /** A read of its pen at once, through the agent's own pen reader (`censusNow`): what a cull counts from. Absent: the pen cannot be read. */
+  readonly penCensus?: () => Promise<CensusAnswer>;
   /** Told about the hole after its roof step, so the memory and monitor keep the newest shelter. */
   readonly rememberShelter?: (hole: ShelterHole) => void;
   /** The block names a till failed on, shared by every character: a farm site never has them as soil. */

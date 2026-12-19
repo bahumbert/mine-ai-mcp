@@ -27,7 +27,7 @@ export type CensusAnswer =
 /** How often the pen is read before a goal call while the bot is near its gate. */
 const PEN_READ_MS = 30_000;
 /** How far from the gate the pen is read, horizontally (the spec's 48 blocks; the tool counts a box loaded only within its own 32). */
-const PEN_READ_RANGE = 48;
+export const PEN_READ_RANGE = 48;
 /** The margin of the animal read around the pen's inside box: the margin must be loaded too for a read to count as loaded. */
 const PEN_READ_MARGIN = 4;
 

@@ -1,11 +1,14 @@
 // pen: build a fenced pen with two gates beside the home from the fences and the gates the bot carries, and free it (plan 2026-12-14-animal-farm-pen a6; two gates plan 2026-12-19 animal-farm-capture-a2 b0).
+import { z } from "zod";
 import type { Step } from "../actions.ts";
+import { PEN_READ_RANGE, type CensusAnswer } from "../agent/pen-census.ts";
 import { sameDimension } from "../bot-data-sql.ts";
+import type { ActOutcome } from "../body.ts";
 import { FACING_VECTOR } from "../building/blueprint.ts";
 import { PEN_SIZES, penState, planPen, type PenPlan } from "../building/pen.ts";
 import { choosePenSite, isFree, penReadBox } from "../building/pen-site.ts";
 import type { HomeRecord } from "../mind.ts";
-import type { KnownPen } from "../memory.ts";
+import type { KnownPen, PenCensus } from "../memory.ts";
 import { areaKey, type BotRuntime, type CarriedStack, type Position, type ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { carried } from "../gathering/stacks.ts";
@@ -19,6 +22,8 @@ import { noteArea } from "./protected-areas.ts";
 export const PEN_LABEL = "pen";
 const PEN_REASON = "Keep digging out of my animal pen.";
 const NO_HOUSE = "you have no house; a pen is built by a house";
+/** The most kills one hunt takes: the tool's own bound (`max_kills` 1-64, `src/actions/hunt-mob/contract.ts`); a surplus above it is a second cull. */
+const CULL_MAX_KILLS = 64;
 
 const fail = (detail: string): SkillResult => ({ status: "failed", detail });
 const cellText = ({ x, y, z }: Position): string => `${x} ${y} ${z}`;
@@ -300,13 +305,100 @@ async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord,
   return mendPen(context, kept);
 }
 
+const NO_PEN = "you have no pen: pen build first";
+type PenStep = Extract<Step, { skill: "pen" }>;
+
+/** What a cull's hunt reports of itself (`HuntMobResult.hunt`): the kills it counted and the loose drops it picked up; anything else it said is not read. */
+const huntAnswerSchema = z.object({
+  hunt: z.object({
+    kills: z.number().int().nonnegative().optional(),
+    cull: z.object({ gains: z.array(z.object({ item: z.string(), count: z.number() })).optional(), end: z.string().nullable().optional() }).optional(),
+  }).optional(),
+});
+
+/** The grown and the young of one kind in a census; a kind not in it has none of either. */
+function herdOf(census: PenCensus, animal: string): { adults: number; young: number } {
+  const kind = census.animals.find((entry) => entry.name === animal);
+  return { adults: kind?.adults ?? 0, young: kind?.young ?? 0 };
+}
+
+/** The refusal a read of the pen that gave no census stands for, in the spec's words: the pen not loaded and a failed read are told the same (the failure is in the agent's log). */
+function unreadText(answer: CensusAnswer): string {
+  return answer.kind === "no_pen" ? NO_PEN : "your pen is not in view now: go within 32 blocks of it";
+}
+
+/** What a cull stands on once its pen is found: the kind and the number to keep, the pen's own region, a census read at once and the reader for the one after the hunt. */
+interface Cull {
+  readonly animal: string;
+  readonly keep: number;
+  readonly regionId: number;
+  readonly census: PenCensus;
+  readonly read: () => Promise<CensusAnswer>;
+}
+
+/** The pen a cull is made in, or the refusal when the pen is not there, too far, has no region of its own or cannot be read; `keep` is asked after the pen, as `bring` asks its pen first. */
+async function cullPlace(context: SkillContext, step: PenStep): Promise<Cull | SkillResult> {
+  const kept = context.pen?.() ?? null;
+  const status = await context.runtime.status();
+  if (kept === null || !sameDimension(kept.dimension, status.dimension)) return fail(NO_PEN);
+  const away = Math.hypot(status.position.x - kept.gate.x, status.position.z - kept.gate.z);
+  if (away > PEN_READ_RANGE) return fail(`your pen is ${Math.round(away)} blocks away (gate ${cellText(kept.gate)}): go there first`);
+  if (step.animal === undefined) return fail('cull needs "animal": which kind to cull');
+  if (step.keep === undefined) return fail(`cull needs "keep": how many grown ${step.animal} to leave`);
+  const region = regionOf(await context.runtime.protectedRegions(), kept, context.self);
+  if (region === undefined) return fail("your pen has no protected region of its own: pen build mends it first");
+  const read = context.penCensus;
+  if (read === undefined) return fail("your pen cannot be read here");
+  const answer = await read();
+  if (answer.kind !== "census") return fail(unreadText(answer));
+  return { animal: step.animal, keep: step.keep, regionId: region.regionId, census: answer.census, read };
+}
+
+/** What stands in the pen after a hunt, in words: the grown and young of the kind, or that they could not be counted (never a count the read did not give). */
+function leftText(after: CensusAnswer, animal: string): string {
+  if (after.kind !== "census") return "the animals left could not be counted";
+  const { adults, young } = herdOf(after.census, animal);
+  return `${adults} grown and ${young} young left`;
+}
+
+/** The answer of a cull's hunt: its kills (its own count, else the grown ones the census lost), its loose drops, and what is left; the hunt's error leads a failed one. */
+function cullAnswer(cull: Cull, hunt: ActOutcome, after: CensusAnswer): SkillResult {
+  const answered = huntAnswerSchema.safeParse(hunt.result ?? {});
+  const kills = answered.data?.hunt?.kills ?? (after.kind === "census" ? Math.max(0, herdOf(cull.census, cull.animal).adults - herdOf(after.census, cull.animal).adults) : null);
+  const left = leftText(after, cull.animal);
+  if (hunt.status !== "succeeded") return fail(`${hunt.error ?? `collect_mob_drop ${hunt.status}`}; ${kills === null ? "" : `${kills} killed; `}${left}`);
+  const gains = answered.data?.hunt?.cull?.gains ?? [];
+  // The hunt ends done with its kills when the inventory fills (`cull.end` `inventory_full`): the grown ones above the keep are still there, and why.
+  const full = answered.data?.hunt?.cull?.end === "inventory_full" ? "; your inventory is full, which ended the hunt: make room, then cull again" : "";
+  return { status: "done", detail: `culled ${kills === null ? "" : `${kills} `}${cull.animal}, got ${gains.length === 0 ? "nothing" : gains.map((gain) => `${gain.count} ${gain.item}`).join(", ")}${full}; ${left}` };
+}
+
+/**
+ * Kills the grown animals of one kind in the pen beyond `keep`, the model's number: a census read at once says how many
+ * stand grown, then one hunt of that kind in the pen's own region (`max_kills` the surplus, at most 64, `keep_adults` the
+ * floor the runtime counts again before each attack; young are never quarry). It answers from a census read after the hunt.
+ */
+async function cullPen(context: SkillContext, step: PenStep): Promise<SkillResult> {
+  const cull = await cullPlace(context, step);
+  if ("status" in cull) return cull;
+  if (context.signal.aborted) return { status: "stopped" };
+  const grown = herdOf(cull.census, cull.animal).adults;
+  if (grown - cull.keep <= 0) return { status: "done", detail: `you have ${grown} grown ${cull.animal} in your pen; keep ${cull.keep} leaves none to cull` };
+  context.progress?.(`culling my ${cull.animal} in the pen down to ${cull.keep}`);
+  const input = { mob_name: cull.animal, region_id: cull.regionId, max_kills: Math.min(grown - cull.keep, CULL_MAX_KILLS), keep_adults: cull.keep };
+  const hunt = await context.body.act("collect_mob_drop", input, `Cull my grown ${cull.animal} in my pen down to ${cull.keep}.`, { signal: context.signal });
+  if (context.signal.aborted) return { status: "stopped" };
+  return cullAnswer(cull, hunt, await cull.read());
+}
+
 /**
  * Builds a pen by the home like a player: the ring of fences and two gates side by side from what is carried, in its own protected
  * region, with its note kept `building` until the ring is read whole. When to build and how big are the model's choices
  * (Rule #0). A bot with no house of its own builds none (owner rule 2026-12-14); `release` frees the pen it has.
  */
-export async function pen(context: SkillContext, step: Extract<Step, { skill: "pen" }>): Promise<SkillResult> {
+export async function pen(context: SkillContext, step: PenStep): Promise<SkillResult> {
   if (step.do === "release") return releasePen(context);
+  if (step.do === "cull") return cullPen(context, step);
   if (step.size === undefined) return fail(`pen build takes a size, ${PEN_SIZES.min} to ${PEN_SIZES.max}`);
   const kept = context.pen?.() ?? null;
   // The owner rule comes first, before any other text: a new pen and a building one need a house of its own; a ready pen is answered whatever the house.
