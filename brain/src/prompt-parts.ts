@@ -361,6 +361,14 @@ export function offersUseOn(input: Pick<WorkInput, "snapshot" | "situation">): b
 }
 
 /**
+ * Whether the work prompt of this input shows the pen skill line: a home in reach (`penLine`, set by the agent) and no
+ * situation event decides (plan 2026-12-14-animal-farm-pen a8). The one place that says it.
+ */
+export function offersPen(input: Pick<WorkInput, "penLine" | "situation">): boolean {
+  return input.penLine === true && input.situation === undefined;
+}
+
+/**
  * The animals in sight, right after "Currently doing" in the work Situation (the goal and chat tiers name none): all of
  * them at level 0, then the first 3, then the first one. Empty when no animal is loaded. An animal that gives what the bot
  * lacks (`uses`, plan 2026-12-16-l6-explore-enough Task 8) says so and comes first, so every level keeps it before the others.

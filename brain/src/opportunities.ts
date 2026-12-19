@@ -2,6 +2,7 @@ import { describeActivity, type Activity } from "./activities.ts";
 import { caringHints, type WeightedNeed } from "./caring.ts";
 import { FIRST_TOOL_FAMILIES } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
+import { PEN_SIZES, planPen } from "./building/pen.ts";
 import type { CheapHouse } from "./building/materials.ts";
 import type { KnownFarm } from "./memory.ts";
 import { describeTend, type Near } from "./farming/growth.ts";
@@ -58,6 +59,8 @@ export interface OpportunityFacts {
     readonly roles: readonly { readonly role: BlockRole; readonly block: string; readonly style: string }[];
     readonly shortfall: readonly Shortfall[];
   } | null;
+  /** Whether she has a pen made, whether an animal is listed near, and whether she has a home record (the pen skill needs it); absent for a caller that does not look it up. */
+  readonly pen?: { readonly made: boolean; readonly animalNear: boolean; readonly home: boolean };
 }
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
@@ -119,6 +122,17 @@ function noFarm(facts: OpportunityFacts): Opportunity[] {
   ];
   const carried = missing.length === 0 ? "" : `; you carry ${missing.join(", ")}`;
   return [{ activities: ["farming"], text: `you have no farm yet: a new one takes a hoe, a bucket for its water and seeds to plant (wheat_seeds come from breaking grass)${carried}; get_items fetches what is missing, then farm` }];
+}
+
+/**
+ * No pen, an animal near and a house of her own (plan 2026-12-14-animal-farm-pen a8): the minimum pen's fences, from the
+ * pen geometry, and the one gate. Shelter alone offers nothing (the owner's house rule).
+ */
+function noPen(facts: OpportunityFacts): Opportunity[] {
+  const pen = facts.pen;
+  if (!facts.ownHome || pen === undefined || pen.made || !pen.animalNear || !pen.home) return [];
+  const fences = planPen({ x: 0, y: 0, z: 0 }, "north", PEN_SIZES.min).fences;
+  return [{ activities: ["ranching"], text: `you have no pen: pen size ${PEN_SIZES.min} needs ${fences} fences (the minimum) and 1 fence gate` }];
 }
 
 function unfinishedHouse(facts: OpportunityFacts): Opportunity[] {
@@ -185,7 +199,7 @@ function gear(facts: OpportunityFacts): Opportunity[] {
  * "no farm yet" never reached the prompt behind the house and bed lines (run 11, 2026-10-14).
  */
 export function findOpportunities(facts: OpportunityFacts, drawn: readonly Activity[] = [], caring: readonly WeightedNeed[] = []): Opportunity[] {
-  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm].flatMap((finder) => finder(facts));
+  const rest = [farmsToHarvest, unfinishedHouse, farmsToSow, houseShortfall, temporaryHouse, noFarm, noPen].flatMap((finder) => finder(facts));
   if (!caring.some((need) => ["weapon", "ranged", "tools"].includes(need.kind))) rest.push(...gear(facts));
   return [...caringHints(caring), ...drawnFirst(rest, drawn)].slice(0, MAX_OPPORTUNITIES);
 }

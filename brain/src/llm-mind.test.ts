@@ -1232,9 +1232,9 @@ test("chat-tier content checks have the send-back budget too, not the format bud
   }
 });
 
-test("no prompt lists the pen skill yet: its line waits for the penLine of plan 2026-12-14-animal-farm-pen task a8", () => {
+test("the chat and goal lists never name the pen skill: its line is the work tier's alone (plan 2026-12-14-animal-farm-pen a8)", () => {
   const persona = testPersona();
-  for (const prompt of [workSystemPrompt(persona, true, true, true, true, true), capabilities(persona)]) {
+  for (const prompt of [capabilities(persona), goalSystemPrompt(persona, []), chatSystemPrompt(persona)]) {
     assert.doesNotMatch(prompt, /"skill":"pen"|\bpen\b/u);
   }
   assert.match(skillUsage("pen", styleOrDefault(persona.style)), /^\{"skill":"pen","do":"build","size":<3-9>\}/u);

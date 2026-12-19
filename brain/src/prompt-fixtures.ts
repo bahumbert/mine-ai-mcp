@@ -389,6 +389,7 @@ export function workWorst(): WorkInput {
     earlierFailures: failures(8, 2, 700, objective),
     ownsTemporaryHouse: true,
     hasHome: true,
+    penLine: true,
     situation: askedAgainWorst(),
     stay: stayWorst(),
   };

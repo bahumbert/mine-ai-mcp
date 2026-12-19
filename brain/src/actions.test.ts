@@ -212,3 +212,12 @@ test("use_on takes an animal and an item, refuses any other field, is a listed s
 test("the use_on line is the plan's exact words: a fact about the call, no advice", () => {
   const usage = skillUsage("use_on", STYLES.get(DEFAULT_STYLE)!);
   assert.equal(usage, '{"skill":"use_on","animal":"<id>","item":"<id>"}  use a carried item on grown ones of that kind near you; what you get back is yours');});
+
+test("the pen line is the plan's exact words and shows in the work prompt only with penLine (plan 2026-12-14-animal-farm-pen a8)", () => {
+  const usage = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
+  assert.equal(usage, '{"skill":"pen","do":"build","size":<3-9>}  build a fenced pen with one gate by your home from fences and a gate you carry; at your pen it mends and shuts it');
+  assert.equal(`- ${usage}`.length, 158);
+  const persona = testPersona();
+  assert.ok(workSystemPrompt(persona, false, false, true, false, false, true).includes(`- ${usage}`), "penLine: the line");
+  assert.ok(!workSystemPrompt(persona, false, false, true, false, false, false).includes(usage), "no penLine: no line");
+});

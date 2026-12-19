@@ -2,12 +2,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { MobSource, MobWhereabouts } from "../gathering/mob-source.ts";
+import type { HomeRecord } from "../mind.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { NearbyMob } from "../status-snapshot.ts";
 import { FakeRuntime } from "../testing.ts";
 import { GameFacts } from "./game-facts.ts";
 import { getsAnimalUses, newWork, type SituationState } from "./work.ts";
+
+const DOOR = { x: 0, y: 64, z: 0 };
+const HOME: HomeRecord = {
+  name: "your home", door: DOOR, facing: "north", dimension: "overworld", min: { x: -1, y: 63, z: 1 }, max: { x: 1, y: 66, z: 3 },
+  house: { size: "small", style: "medieval", door: DOOR, facing: "north", materials: {} },
+};
+
+test("homeInReach: no home, another dimension and 49 blocks out are out of reach; 48 blocks out is in (plan 2026-12-14-animal-farm-pen a8)", () => {
+  const facts = new GameFacts(new FakeRuntime(), () => {});
+  const at = (x: number, dimension = "minecraft:overworld") => ({ position: { x, y: 64, z: 0 }, dimension });
+  assert.equal(facts.homeInReach(null, at(0)), false);
+  assert.equal(facts.homeInReach(HOME, at(0, "minecraft:the_nether")), false);
+  assert.equal(facts.homeInReach(HOME, at(49)), false);
+  assert.equal(facts.homeInReach(HOME, at(48)), true);
+});
 
 /** Wool can be crafted from string; beef and cod have no block or recipe source. */
 function materialRuntime(): FakeRuntime {

@@ -8,8 +8,10 @@ import { bedNeedFires, type BedSources } from "../caring-finders.ts";
 import { bedSources } from "../caring.ts";
 import { obtainedBy } from "../gathering/how-to-get.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
+import type { HomeRecord } from "../mind.ts";
 import type { Shortfall } from "../opportunities.ts";
 import type { BlockKind, BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
+import { homeOutOfReach } from "../skills/light-zone.ts";
 import { carriedOf, getsAnimalUses, isHungrySituation, type Work } from "./work.ts";
 
 export class GameFacts {
@@ -27,6 +29,11 @@ export class GameFacts {
   private readonly beds = new Map<string, BedSources>();
 
   constructor(private readonly runtime: BotRuntime, private readonly log: (line: string) => void) {}
+
+  /** Whether the home is within reach of its door in this dimension (the pen skill line, plan 2026-12-14-animal-farm-pen a8). */
+  homeInReach(home: HomeRecord | null, status: Pick<BotSnapshot, "position" | "dimension">): boolean {
+    return homeOutOfReach(home, status) === null;
+  }
 
   /**
    * The kind of work a finished step was, from game facts the runtime gives (block tags, hostile species, foods),

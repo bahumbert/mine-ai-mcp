@@ -1,6 +1,7 @@
 // The things a character could do now, with the facts about a house of its own that the goal tier needs to choose among them.
 import type { Activity } from "../activities.ts";
 import { MAX_LISTED_BLOCKS } from "../actions.ts";
+import { animalMobs } from "../animals-nearby.ts";
 import { shortfall } from "../building/blueprint.ts";
 import { HomeSurvey, type HomeSite } from "../building/site-survey.ts";
 import { cheapHouseBlocks, improvement, roleCells, temporaryRoles } from "../building/materials.ts";
@@ -102,7 +103,7 @@ type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carr
 /** Reuse the house and caring facts gathered before the activity draw. */
 export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts }): Opportunity[] {
   const { memory } = source;
-  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, ownHome: memory.hasOwnHome(), ...caring.houseFacts }, drawn, caring.needs);
+  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, ownHome: memory.hasOwnHome(), pen: { made: memory.pen !== null, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, ...caring.houseFacts }, drawn, caring.needs);
 }
 
 /**

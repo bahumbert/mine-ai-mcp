@@ -206,6 +206,11 @@ export interface WorkInput {
   /** Whether its own house or known farm allows farming to be offered. */
   readonly farmOffered?: boolean;
   /**
+   * A home (its own house or a known one) within reach of the door: only then is the pen skill line shown, and only with no
+   * situation event (`offersPen`, plan 2026-12-14-animal-farm-pen a8).
+   */
+  readonly penLine?: boolean;
+  /**
    * A situation event on the stack (spec 2026-11-15-p4-18-night-reflex-l2 D5): what it is, what the model reads of it, the
    * work it interrupts or sets aside, and whether this call decides (`deciding`) or a pushed situation's later call.
    */
