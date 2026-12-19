@@ -70,6 +70,12 @@ if (process.env.REGRESSION_LAUNCH_CONTROL === "1") {
   }
   });
 
+  /**
+   * A driver is "private-input" when it names a residual input, or reads the artifacts directory with no `??` or `||` default right after it (a default means the driver runs without it).
+   * Two neighbouring cases, measured by the reviewer: a default that throws (`DIR ?? (() => { throw ... })()`) is a required input written as a default and is NOT picked (a known under-pick; no driver does it);
+   * the bracket form `process.env["MINE_LABS_ARTIFACTS_DIR"] ?? x` and `DIR! ?? x` ARE still picked (a known harmless over-pick: picked, then the test asserts it).
+   */
+  const PRIVATE_INPUT = /MINE_AI_RESIDUAL_|MINE_LABS_ARTIFACTS_DIR(?!\s*(?:\?\?|\|\|))/u;
   /** Catalog scenes (`scenarios/`, recursive) whose client driver reads a private input, found from the files, never typed. */
   async function privateInputScenes(): Promise<string[]> {
     const root = "tests/minecraft/scenarios";
@@ -78,7 +84,7 @@ if (process.env.REGRESSION_LAUNCH_CONTROL === "1") {
       const file = path.join(root, entry), { client } = await loadScenario(file);
       // A client with a single argument has no driver file of its own to read.
       if (client.args[1] === undefined) continue;
-      if (/MINE_AI_RESIDUAL_|MINE_LABS_ARTIFACTS_DIR/u.test(readFileSync(path.resolve("tests/minecraft", client.args[1]), "utf8"))) picked.push(file);
+      if (PRIVATE_INPUT.test(readFileSync(path.resolve("tests/minecraft", client.args[1]), "utf8"))) picked.push(file);
     }
     return picked;
   }
@@ -100,5 +106,19 @@ if (process.env.REGRESSION_LAUNCH_CONTROL === "1") {
         assert.doesNotMatch(answer.detail ?? "", /requires/u, file);
       } finally { await child.stop("launch control complete"); }
     }
+  });
+
+  test("a defaulted read of the artifacts directory is no private input", () => {
+    for (const defaulted of [
+      "process.env.MINE_LABS_ARTIFACTS_DIR ?? tmpdir()",
+      "process.env.MINE_LABS_ARTIFACTS_DIR || \"x\"",
+      "process.env.MINE_LABS_ARTIFACTS_DIR??x",
+      "process.env.MINE_LABS_ARTIFACTS_DIR\n  ?? x",
+    ]) assert.equal(PRIVATE_INPUT.test(defaulted), false, defaulted);
+    for (const bare of [
+      "process.env.MINE_LABS_ARTIFACTS_DIR!",
+      "const artifacts = process.env.MINE_LABS_ARTIFACTS_DIR, d = 1",
+      "process.env.MINE_AI_RESIDUAL_INPUT",
+    ]) assert.equal(PRIVATE_INPUT.test(bare), true, bare);
   });
 }
