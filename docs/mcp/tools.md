@@ -978,6 +978,27 @@ carrying a water bucket — casting is part of mining, not of the bucket.
 Defined in
 [src/actions/use-bucket/contract.ts](../../src/actions/use-bucket/contract.ts).
 
+### `use_gate`
+
+Use `use_gate` to open or shut one fence gate (any block of the game's
+`fence_gates` tag) at the cell `x`, `y`, `z`; `open` is the state to leave it
+in. The gate must be loaded and within 4.5 blocks of the bot's eyes (the
+distance to the cell's middle). A gate already in the asked state is left alone
+and nothing is sent. Otherwise the bot looks at it, reads the cell once more,
+sends one use and waits up to 40 world ticks for the server's block update at
+that cell (any update counts: another player's toggle too). A use toggles; it
+never asks for a state, so the call never sends a second one. The result is
+`open` (the state read after the update, `null` when unknown), `changed` (the
+update showed a different state than before) and `position`. A gate is shut
+whatever animal stands in its cell (the server does it); only the bot's own
+body in the cell stops it shutting. Errors carry a code: `GATE_NOT_A_GATE`,
+`GATE_NOT_LOADED`, `GATE_OUT_OF_REACH`, `GATE_DOORWAY_OCCUPIED`,
+`GATE_STATE_UNKNOWN` (the use was sent and no update came, or the call was
+cancelled after the send: read the gate again before using it),
+`GATE_STATE_DIFFERS` (an update came and the gate is not in the asked state) and
+`GATE_FAILED`. To walk to a gate first, use `navigate`. Defined in
+[src/actions/use-gate/contract.ts](../../src/actions/use-gate/contract.ts).
+
 ### `use_on_animals`
 
 Use `use_on_animals` to use one carried item on grown animals of one kind near

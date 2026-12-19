@@ -53,6 +53,7 @@ const PUBLISHED: ReadonlyArray<
   ["smelt_item", "resumable_task", false, true],
   ["use_bucket", "resumable_task", false, true],
   ["use_container", "resumable_task", false, true],
+  ["use_gate", "task", false, false],
   ["use_on_animals", "task", false, false],
   ["view_blocks", "information", true, null],
   ["view_crafting_requirements", "information", true, false],
