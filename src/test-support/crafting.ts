@@ -66,16 +66,27 @@ export function opensTableWindowDuringCraft(bot: Bot): void {
   };
 }
 
-/** Aborts the attempt's signal right after the bot's nth craft call (counted over the whole request); one signal per entry of `crafts`. */
+/**
+ * Aborts the attempt's signal right after the bot's nth crafted application (counted over the whole request, whatever
+ * the native calls' counts); one signal per entry of `crafts`. A native call the nth application falls inside makes
+ * the applications up to it, sends their receipts, then ends abandoned, as a call cut by the abort does.
+ */
 export function reflexAfterCrafts(bot: Bot, crafts: readonly number[]) {
   const controllers = crafts.map(() => new AbortController());
   const originalCraft = bot.craft.bind(bot);
-  let calls = 0;
-  bot.craft = async (...argumentsValue) => {
-    await originalCraft(...argumentsValue);
-    calls += 1;
-    const index = crafts.indexOf(calls);
-    if (index >= 0) controllers[index]!.abort(new Error("reflex took the body"));
+  let made = 0;
+  bot.craft = async (recipe, count, table, options) => {
+    const wanted = count ?? 1;
+    const cutAt = Math.min(...crafts.filter((reached) => reached > made && reached <= made + wanted), Number.POSITIVE_INFINITY);
+    const cutSize = Math.min(cutAt - made, wanted);
+    await originalCraft(recipe, cutSize, table, options);
+    made += cutSize;
+    if (cutAt === Number.POSITIVE_INFINITY) return;
+    controllers[crafts.indexOf(cutAt)]!.abort(new Error("reflex took the body"));
+    if (cutSize < wanted) {
+      for (let receipt = 0; receipt < cutSize; receipt += 1) options?.onCrafted?.(recipe.result);
+      throw new Error("Crafting was abandoned (cancelled or disconnected): it sends no more inventory clicks");
+    }
   };
   return controllers.map((controller) => ({ signal: controller.signal }));
 }

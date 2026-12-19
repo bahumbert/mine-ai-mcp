@@ -14,11 +14,24 @@ type ItemLoader = (registry: Bot["registry"]) => typeof Item;
 // A literal `require`, not `createRequire(import.meta.url)`: the setup's bundle follows it (a createRequire resolves at run time from a folder with no node_modules).
 const loadItem = require("prismarine-item") as ItemLoader;
 
-/** Native craft stores each application's output before starting the next one. */
-function requireApplicationRoom(bot: Bot, recipe: CraftApplication["recipe"]): void {
-  const Item = loadItem(bot.registry);
+/** A copy of the carried stacks and empty slots that applications are stepped on, one at a time. */
+interface CarriedRoom {
+  readonly stacks: { readonly item: Item; count: number }[];
+  emptySlots: number;
+}
+
+function copyCarriedRoom(bot: Bot): CarriedRoom {
   const stacks = bot.inventory.items().map((item) => ({ item, count: item.count }));
-  let emptySlots = bot.inventory.inventoryEnd - bot.inventory.inventoryStart - stacks.length;
+  return { stacks, emptySlots: bot.inventory.inventoryEnd - bot.inventory.inventoryStart - stacks.length };
+}
+
+/**
+ * Native craft stores each application's output before starting the next one. Steps one application on `room`: its
+ * ingredients leave, its outputs are stored. Returns the refusal text when an output has no room (`room` is then spent).
+ */
+function stepApplicationRoom(bot: Bot, room: CarriedRoom, recipe: CraftApplication["recipe"]): string | null {
+  const Item = loadItem(bot.registry);
+  const { stacks } = room;
   for (const ingredient of recipe.delta) {
     if (ingredient.count >= 0) continue;
     let remaining = -ingredient.count;
@@ -32,7 +45,7 @@ function requireApplicationRoom(bot: Bot, recipe: CraftApplication["recipe"]): v
       if (consumed === 0) continue;
       stack.count -= consumed;
       remaining -= consumed;
-      if (stack.count === 0) emptySlots += 1;
+      if (stack.count === 0) room.emptySlots += 1;
       if (remaining === 0) break;
     }
   }
@@ -47,18 +60,34 @@ function requireApplicationRoom(bot: Bot, recipe: CraftApplication["recipe"]): v
       remaining -= stored;
     }
     const neededSlots = Math.ceil(remaining / item.stackSize);
-    if (neededSlots > emptySlots) {
+    if (neededSlots > room.emptySlots) {
       // Minecraft may permit a different click sequence; this executor stores
       // every native application separately and must not let putAway toss it.
-      throw new Error(
-        `This crafting execution needs inventory room to store ${output.count} ${item.name} before the next recipe application.`,
-      );
+      return `This crafting execution needs inventory room to store ${output.count} ${item.name} before the next recipe application.`;
     }
-    emptySlots -= neededSlots;
+    room.emptySlots -= neededSlots;
+    // The slots just filled take the next application's output too.
+    for (; remaining > 0; remaining -= item.stackSize) stacks.push({ item, count: Math.min(remaining, item.stackSize) });
   }
+  return null;
 }
 
-/** Time for the slot updates that follow an unreadable whole-inventory packet (see `craftOnce`). */
+/**
+ * The largest number of applications, up to `wanted`, whose outputs the carried slots can store one after the other
+ * (the room rule of `stepApplicationRoom`, stepped on a copy). None fitting throws the first application's refusal.
+ */
+function applicationsThatFit(bot: Bot, recipe: CraftApplication["recipe"], wanted: number): number {
+  const room = copyCarriedRoom(bot);
+  for (let fits = 0; fits < wanted; fits += 1) {
+    const refusal = stepApplicationRoom(bot, room, recipe);
+    if (refusal === null) continue;
+    if (fits === 0) throw new Error(refusal);
+    return fits;
+  }
+  return wanted;
+}
+
+/** Time for the slot updates that follow an unreadable whole-inventory packet (see `craftChunk`). */
 const UNSEEN_RESULT_SETTLE_MS = 1_500;
 
 type CraftOutput = { readonly id: number; readonly count: number };
@@ -146,14 +175,17 @@ function closePlayerWindowIfFree(bot: Bot): void {
 }
 
 /**
- * One native application. On a server whose whole-inventory packet this client cannot read (modded items, NeoForge,
- * live 2026-10-07), the crafting result can arrive inside it and Mineflayer reports "Server did not update crafting
- * result" for a craft the server did: the 2x2 window is closed (the grid goes back to the inventory), and once the slot
- * updates have come, a result in the inventory counts as crafted.
+ * One native call of `count` applications of one recipe (a table opens once per call, not once per application). On a
+ * server whose whole-inventory packet this client cannot read (modded items, NeoForge, live 2026-10-07), the crafting
+ * result can arrive inside it and Mineflayer reports "Server did not update crafting result" for a craft the server did:
+ * the 2x2 window is closed (the grid goes back to the inventory), and once the slot updates have come, the results in
+ * the inventory count as crafted. Any other failure part-way (round trips off: no receipt) credits the applications
+ * before the failing one from the same gain, never the failing one itself.
  */
-async function craftOnce(
+async function craftChunk(
   bot: Bot,
   recipe: CraftApplication["recipe"],
+  count: number,
   craftingTable: NonNullable<Parameters<Bot["craft"]>[2]> | null,
   signal?: AbortSignal,
   onCrafted?: (output: CraftOutput) => void,
@@ -161,18 +193,16 @@ async function craftOnce(
 ): Promise<void> {
   const output = recipe.result as CraftOutput;
   const before = bot.inventory.count(output.id, null);
-  // A craft the race below gave up on (a death, a reflex) is still the server's: it is credited by its own receipt (the
-  // native call proved the take and its storage) or, with none, the moment its own call resolves, abort or not, so a
-  // resume never crafts it twice. One flag for both; registered before the race, it runs before the abort unwinds.
-  let credited = false;
-  const credit = () => {
-    if (credited) return;
-    credited = true;
-    onCrafted?.(output);
+  // A craft the race below gave up on (a death, a reflex) is still the server's: each application is credited by its own
+  // receipt (the native call proved its take and storage) or, with none, the moment the call resolves, abort or not, so a
+  // resume never crafts it twice. One counter for both; registered before the race, it runs before the abort unwinds.
+  let credited = 0;
+  const creditUpTo = (applications: number) => {
+    for (; credited < Math.min(applications, count); credited += 1) onCrafted?.(output);
   };
   // The signal invalidates the native call synchronously on abort: it writes nothing more and closes only its own table.
-  const crafting = bot.craft(recipe, 1, craftingTable ?? undefined, { signal, onCrafted: credit });
-  void crafting.then(credit, () => undefined);
+  const crafting = bot.craft(recipe, count, craftingTable ?? undefined, { signal, onCrafted: () => creditUpTo(credited + 1) });
+  void crafting.then(() => creditUpTo(count), () => undefined);
   // Kept for the resume while the call runs (a late rejection ends here too, so none goes unhandled).
   let nativeEnded = false;
   const ended = () => {
@@ -187,19 +217,27 @@ async function craftOnce(
     // A call still running when the abort came leaves its grid and cursor to the server (the close of window 0 returns them).
     if (signal?.aborted && !nativeEnded && !craftingTable && pending) pending.gridAbandoned = true;
     signal?.throwIfAborted();
-    if (!/did not update crafting result/u.test(String(cause))) throw cause;
-    if (!craftingTable) closePlayerWindowIfFree(bot); // a table's own call closed it
+    const unseenResult = /did not update crafting result/u.test(String(cause));
+    // A table opens first in a call: one whose window never came made no application, so there is nothing to wait for.
+    const tableNeverOpened = /windowOpen did not fire/u.test(String(cause));
+    // The failing application is credited from the gain only for the unreadable packet (it may carry the last result too).
+    const creditableFromGain = unseenResult ? count : count - 1;
+    if (tableNeverOpened || (!unseenResult && creditableFromGain <= credited)) throw cause;
+    if (unseenResult && !craftingTable) closePlayerWindowIfFree(bot); // a table's own call closed it
     await sleepMs(UNSEEN_RESULT_SETTLE_MS);
-    if (bot.inventory.count(output.id, null) < before + output.count) throw cause;
+    creditUpTo(Math.min(creditableFromGain, Math.floor((bot.inventory.count(output.id, null) - before) / output.count)));
+    if (credited < count) throw cause;
   }
-  credit();
+  creditUpTo(count);
 }
 
 /**
- * Execute one native recipe application at a time and close the inventory afterward. `onCrafted` hears each
- * application's output the moment its native call proves it (or resolves), so a caller that is aborted later still knows
- * what it made. `pending` keeps the calls an abort leaves running, for the resume. `tableWindow` counts the crafting
- * windows that open for the applications on `craftingTable` (none when the table is null).
+ * Execute each plan step as native calls of as many applications as the carried slots can store (one call when all
+ * fit), and close the inventory afterward. A recipe the game marks as needing no table is crafted in the player window
+ * even when `craftingTable` is passed. `onCrafted` hears each application's output the moment its native call proves it
+ * (or resolves), so a caller that is aborted later still knows what it made. `pending` keeps the calls an abort leaves
+ * running, for the resume. `tableWindow` counts the crafting windows that open for the table calls (none when the
+ * table is null).
  */
 export async function executeCraftPlan(
   bot: Bot,
@@ -226,13 +264,16 @@ export async function executeCraftPlan(
   bot.closeWindow(bot.inventory);
   try {
     for (const application of applications) {
-      for (let made = 0; made < application.applications; made += 1) {
+      // The game's own flag: a recipe that needs no table is crafted in the player window, with or without one in reach.
+      const table = application.recipe.requiresTable ? craftingTable : null;
+      for (let left = application.applications; left > 0; ) {
         signal?.throwIfAborted();
-        requireApplicationRoom(bot, application.recipe);
+        const chunk = applicationsThatFit(bot, application.recipe, left);
         craftStartAge = bot.time.age;
-        callOpens = tally?.opens ?? null;
-        await craftOnce(bot, application.recipe, craftingTable, signal, onCrafted, pending);
+        callOpens = table ? (tally?.opens ?? null) : null;
+        await craftChunk(bot, application.recipe, chunk, table, signal, onCrafted, pending);
         callOpens = null;
+        left -= chunk;
       }
       completedSteps += 1;
     }

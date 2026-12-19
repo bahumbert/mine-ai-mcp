@@ -92,7 +92,8 @@ test("a model cancel while the reflex holds the body ends the smelt without a re
 
 test("a reflex that hands the body back resumes a craft: the same one success, no recipe twice", async () => {
   const runner = new ActionRunner();
-  const { bot, counts, craftCalls } = craftingBot({ oak_log: 2 });
+  // Sticks from one log: two plan steps (planks, then sticks), each its own native call; the reflex comes after the first.
+  const { bot, counts, craftCalls } = craftingBot({ oak_log: 1 });
   let claimed = false;
   const originalCraft = bot.craft.bind(bot);
   bot.craft = async (...argumentsValue) => {
@@ -102,12 +103,12 @@ test("a reflex that hands the body back resumes a craft: the same one success, n
     assert.equal(runner.claim("hunger_reflex", HUNGER, async () => ({ value: "ate", continuation: { kind: "resume" as const } })).kind, "claimed");
   };
 
-  const output = await runner.run(createCraftItemAction(bot, navigation), { items: [{ item_name: "oak_planks", count: 8 }] });
+  const output = await runner.run(createCraftItemAction(bot, navigation), { items: [{ item_name: "stick", count: 4 }] });
 
   assert.equal(output.result.status, "succeeded", "error" in output.result ? output.result.error : "");
   assert.deepEqual(output.interruptions, [HUNGER]);
-  assert.deepEqual(craftCalls, ["oak_planks", "oak_planks"]);
-  assert.equal(counts.get(bot.registry.itemsByName.oak_planks!.id), 8);
+  assert.deepEqual(craftCalls, ["oak_planks", "stick"]);
+  assert.equal(counts.get(bot.registry.itemsByName.stick!.id), 4);
 });
 
 test("a reflex that does not hand the body back ends the craft with the interrupted result", async () => {

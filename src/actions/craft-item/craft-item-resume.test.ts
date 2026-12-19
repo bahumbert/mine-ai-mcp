@@ -159,6 +159,32 @@ test("planks picked up between attempts are not counted as crafted: the resume c
   assert.equal(count(counts, bot, "oak_log"), 0);
 });
 
+for (const ticksPerSecond of [20, 10]) {
+  test(`a reflex after 4 of 30 applications of one native call credits 4 and the resume crafts the other 26, at ${ticksPerSecond} tps`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _installed = clock.install();
+    const { bot, counts } = craftingBot({ oak_log: 30 }, false, [], { clock, server: { ticksPerSecond } });
+    const [first] = reflexAfterCrafts(bot, [4]);
+    const nativeCounts: (number | undefined)[] = [];
+    const reflexCraft = bot.craft.bind(bot);
+    bot.craft = (recipe, applications, table, options) => {
+      nativeCounts.push(applications);
+      return reflexCraft(recipe, applications, table, options);
+    };
+    const run = beginCraftItem(bot, navigation, { items: [{ itemName: "oak_planks", count: 120 }] }, () => {});
+
+    await assert.rejects(clock.settle(run(first!), 1_000), /reflex took the body/);
+    assert.equal(count(counts, bot, "oak_planks"), 16, "4 applications of 4 planks");
+    const result = await clock.settle(run(freshAttempt()), 10_000);
+
+    assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+    assert.deepEqual(nativeCounts, [30, 26], "one native call for the step, then one for what is left");
+    assert.equal(count(counts, bot, "oak_planks"), 120);
+    assert.equal(count(counts, bot, "oak_log"), 0);
+    assert.equal(result.craft.items[0]!.gained, 120);
+  });
+}
+
 test("an abort right after a craft call resolved still credits that craft to the request", async () => {
   const { bot, counts, craftCalls } = craftingBot({ oak_log: 2 });
   const [first, second] = reflexAfterCrafts(bot, [1, 2]);

@@ -1,0 +1,30 @@
+template: ../../templates/flat-single-action.yaml
+name: craft-many-opens-carried
+tags: [regression]
+description: >-
+  A craft of 50 table applications (30 logs to planks, 20 stairs batches) on a table the bot carries and places for the
+  call. Live, crafts with 9 or more table opens ended on windowOpen did not fire (set 60, 94 of 138 calls of 31-60
+  applications; 97 of 150 failures had a temporary workstation); all 80 stairs must be made.
+world:
+  difficulty: peaceful
+geometry:
+  - fill: { block: stone, from: [-4, -60, -4], to: [8, -60, 4] }
+players:
+  - name: Actor
+    pos: [0.5, -59, 0.5]
+    inventory:
+      - { item: oak_log, count: 30 }
+      - { item: crafting_table, count: 1 }
+params:
+  action: craft_item
+  input:
+    temporary_workstation: true
+    items:
+      - { item_name: oak_stairs, count: 80 }
+goal:
+  kind: all
+  timeout: 240
+  goals:
+    - { kind: completion, who: Actor }
+    - { kind: hasItem, who: Actor, item: oak_stairs, count: 80 }
+    - { kind: hasItem, who: Actor, item: crafting_table, count: 1 }
