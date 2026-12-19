@@ -11,12 +11,15 @@ function insideCentre({ inside }: PenPlan): Position {
   return { x: Math.floor((inside.min.x + inside.max.x) / 2), y: inside.min.y, z: Math.floor((inside.min.z + inside.max.z) / 2) };
 }
 
-/** What a bring ended with, as facts: the runtime's own done line, the followers inside and outside the pen, and what the gates read at the end. */
+/**
+ * What a bring ended with, as facts: the followers inside the pen, the ones that stayed outside, the lost ones, and what the
+ * gates read at the end. No cell: the model acts on the pen, not on a coordinate. The runtime's pen line serves a read gate;
+ * a gate not read (rare) is said here, since the runtime has no form for it.
+ */
 function broughtText(receipt: LeadAnimalsReceipt): string {
   const outside = Math.max(0, receipt.followed - receipt.inside);
-  const gates = receipt.gateOpen === true ? "a gate of your pen reads open" : receipt.gateOpen === false ? "the gates read shut" : "the gates were not read";
-  const where = { x: Math.floor(receipt.at.x), y: Math.floor(receipt.at.y), z: Math.floor(receipt.at.z) };
-  return `${leadAnimalsOutcomes.done(receipt.animal, receipt.followed, where, receipt.lost)}; ${receipt.inside} inside your pen${outside > 0 ? `, ${outside} outside` : ""}, ${gates}`;
+  if (receipt.gateOpen === null) return `led ${receipt.inside} ${receipt.animal} into the pen (${receipt.lost} lost${outside > 0 ? `, ${outside} outside` : ""}); the gates were not read`;
+  return leadAnimalsOutcomes.donePen(receipt.animal, receipt.inside, outside, receipt.lost, receipt.gateOpen);
 }
 
 /**

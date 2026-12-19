@@ -1091,7 +1091,7 @@ test("bring runs lead_animals with the pen: the animal, the inside centre, both 
   const rigged = bringing();
   rigged.runtime.succeedNext.lead_animals = { result: THREE_LED };
   const result = await rigged.run(bringStep());
-  assert.deepEqual(result, { status: "done", detail: "led 2 cow to 0 64 -3 (1 lost); 2 inside your pen, the gates read shut" });
+  assert.deepEqual(result, { status: "done", detail: "led 2 cow into the pen (1 lost); the gates read shut" });
   assert.deepEqual(calls(rigged.runtime, "lead_animals"), [LEAD_TO_CENTRE], "the exact input: no food, the runtime picks it");
 });
 
@@ -1117,20 +1117,22 @@ test("lastBrought is saved on the note: the animal, the counts and a time, the n
   assert.deepEqual({ ...saved, lastBrought: undefined, census: undefined }, { ...pairOf("ready", 7), lastBrought: undefined, census: undefined }, "every other field of the note is as it was");
 });
 
-test("the answer counts the followers still outside; it states the gate the receipt read: open, shut or not read; a note that cannot be saved is said", async () => {
+test("bring: gates read open", async () => {
+  const rigged = bringing();
+  rigged.runtime.succeedNext.lead_animals = { result: { ...THREE_LED, gateOpen: true } };
+  assert.deepEqual(await rigged.run(bringStep()), { status: "done", detail: "led 2 cow into the pen (1 lost); a gate of the pen reads open: shut it with use_gate" });
+});
+
+test("bring: gates not read", async () => {
+  const rigged = bringing();
+  rigged.runtime.succeedNext.lead_animals = { result: { ...THREE_LED, gateOpen: null } };
+  assert.deepEqual(await rigged.run(bringStep()), { status: "done", detail: "led 2 cow into the pen (1 lost); the gates were not read" });
+});
+
+test("bring: the followers still outside are counted in the text; a note that cannot be saved is said", async () => {
   const outside = bringing();
   outside.runtime.succeedNext.lead_animals = { result: { ...THREE_LED, followed: 3 } };
-  assert.deepEqual(await outside.run(bringStep()), { status: "done", detail: "led 3 cow to 0 64 -3 (1 lost); 2 inside your pen, 1 outside, the gates read shut" });
-  const rows: { gateOpen: boolean | null; told: string }[] = [
-    { gateOpen: true, told: "a gate of your pen reads open" },
-    { gateOpen: false, told: "the gates read shut" },
-    { gateOpen: null, told: "the gates were not read" },
-  ];
-  for (const { gateOpen, told } of rows) {
-    const rigged = bringing();
-    rigged.runtime.succeedNext.lead_animals = { result: { ...THREE_LED, gateOpen } };
-    assert.deepEqual(await rigged.run(bringStep()), { status: "done", detail: `led 2 cow to 0 64 -3 (1 lost); 2 inside your pen, ${told}` });
-  }
+  assert.deepEqual(await outside.run(bringStep()), { status: "done", detail: "led 2 cow into the pen (1 lost, 1 outside); the gates read shut" });
   const unsaved = bringing();
   unsaved.failSave.when = () => true;
   unsaved.runtime.succeedNext.lead_animals = { result: THREE_LED };
