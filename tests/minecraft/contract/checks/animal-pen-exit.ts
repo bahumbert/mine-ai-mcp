@@ -1,22 +1,26 @@
 // The pen exit (plan 2026-12-14-animal-farm-capture-a2, task b1e): a way out of a pen that leaves two cows inside, and a way to bring two cows in.
 // Q1, Q2 and Q9 are asserted (b5 and b7 rest on them); J is a discovery arm (the probe: 0 of 20 came in); D3 is b1c's arm D, the control.
 // Each row says what the server had at each stop, so the master reads counts from the rows and not from a pass or a fail.
+// The walks and waits of a trial live in `animal-pen-walks.ts` (task c1a).
 import assert from "node:assert/strict";
 import type { Entity } from "prismarine-entity";
 import type { Vec3 } from "vec3";
 import type { FakeCell } from "../../../../src/test-support/fake-bot/index.ts";
 import type { ContractCheck } from "../checks.ts";
-import { ANSWER_WALL_MS, afterServerTicks } from "../server-answer.ts";
-import { type ContractSubject, type LocalPoint, settleWithin } from "../subject.ts";
-import { holdInHand } from "./combat-scene.ts";
 import { AGE_STALE, distance } from "./animal-follow-analysis.ts";
 import {
-  CLEANUP_TICKS, FLOOR, SETTLE_TICKS, botBlock, fakeProbes, intervene, runMatrix, serverProbes, serverTick, stand, waitFor, walkAlong, withBlocks, withMob,
+  CLEANUP_TICKS, FLOOR, SETTLE_TICKS, botBlock, fakeProbes, intervene, runMatrix, serverProbes, serverTick, stand, withBlocks, withMob,
   type Probes, type Rig, type ServerReading,
 } from "./animal-follow-scene.ts";
+import type { ContractSubject, LocalPoint } from "../subject.ts";
 import { countArms, plannedHolds as gateArmHolds, shutTrial } from "./animal-gate-arms.ts";
-import { gatePlaneCrossing, insidePen, penRing, type Point } from "./animal-pen-geometry.ts";
+import { gatePlaneCrossing, penRing, type Point } from "./animal-pen-geometry.ts";
 import { RESTS_ON, summarizeArms } from "./animal-pen-summary.ts";
+import {
+  COME_TICKS, DOOR_TICKS, DOOR_WAIT, DOORWAY, EXIT_CELL, EXIT_TICKS, FOOD_HOLD, IN_TICKS, LANE_TICKS, LANE_WAIT, LURE_TICKS, LURE_WAIT, SHUT_SETTLE,
+  SHUT_WAIT, WAIT_IN, type Stops, type Trial, feetOf, gateWorld, insideTrial, leaveAndShut, lureAndShut, enterPen, penPoints, penSideOf, round,
+  localOf,
+} from "./animal-pen-walks.ts";
 
 /** Eye height of a standing player, 1.62 blocks above the feet **(unverified: not measured on the real server)**; the reach to a block's centre is `src/actions/use-gate/contract.ts:12`, whose server limit is unverified (`knowledge/facts/animal-farm.md`). */
 export const EYE_HEIGHT = 1.62;
@@ -59,42 +63,11 @@ export function penExitSchedule(): { name: string; arm: PenExitArmName }[] {
 
 /** Every cell of the arms is the gate cell's frame: the gate at local (0, FLOOR, 0). The bot starts outside on the doorway axis, as b1c arm D. */
 const BOT_START: LocalPoint = [0.5, FLOOR, -2.5];
-const DOORWAY: LocalPoint = [0.5, FLOOR, 1.5];
-const EXIT_CELL: LocalPoint = [0.5, FLOOR, -0.6];
 const COW_AT: readonly LocalPoint[] = [[0.5, FLOOR, -5.5], [2.0, FLOOR, -5.5]];
 const OPEN_GATE: FakeCell = { name: "oak_fence_gate", properties: { facing: "north", open: true } };
 
-const COME_TICKS = 100;
-const FOOD_HOLD = 5;
-const IN_TICKS = 140;
-const WAIT_IN = 200;
-const LURE_TICKS = 60;
-const LURE_WAIT = 40;
-const LANE_TICKS = 100;
-const LANE_WAIT = 20;
-const DOOR_TICKS = 60;
-const DOOR_WAIT = 20;
-const EXIT_TICKS = 60;
-const SHUT_WAIT = 35;
-/** A gate use's own settle inside the shut-inside step. */
-const SHUT_SETTLE = 5;
-
-/** A cow within this many blocks of the bot is "at the bot" before it walks in (as the probe). */
-const NEAR = 3.2;
-
 const observed = (ticks: number) => ticks + AGE_STALE;
-const round = (value: number) => Math.round(value * 100) / 100;
 const copy = ({ x, y, z }: Point): Point => ({ x, y, z });
-const localOf = (gate: Point, point: Point): Point => ({ x: point.x - gate.x, y: point.y - gate.y, z: point.z - gate.z });
-
-/**
- * Which side of a pen a point stands on, in the gate cell's frame: the fence's centre line rule (`insidePen`) everywhere, the doorway cell too:
- * a cow there with its centre at z 0.5 or past it, behind a shut gate, is inside; one before that plane is outside (it followed the bot out).
- * One rule for the counts and the rows (a first version labelled that cell "gate" and counted a cow at z 0.82 as lost, b1e batch at 20 tps).
- */
-export function penSideOf(half: number, point: Point): "inside" | "outside" {
-  return insidePen(half, point) ? "inside" : "outside";
-}
 
 /** The eye-to-gate-centre distance of a gate use: the eye at `EYE_HEIGHT` above the feet, the gate's block centre. */
 export function reachToGate(point: Point, gate: Point): number {
@@ -134,122 +107,16 @@ export function worstCaseTicks(): number {
   return penExitHolds().reduce((sum, { ticks }) => sum + ticks, 0);
 }
 
-/** The pen's points in the gate cell's frame: the far row (where the bot walks in), the corner by the far wall, the lane's foot by the gate. */
-function penPoints(arm: PenExitArm) {
-  const far: LocalPoint = [0.5, FLOOR, 2 * arm.half + 1.5];
-  const corner: LocalPoint = [arm.half + 0.5, FLOOR, far[2]];
-  const lane: LocalPoint = [arm.half + 0.5, FLOOR, 1.5];
-  return { far, corner, lane };
-}
+/** Tracks the cows during a trial. */
+export type Tracker = ReturnType<typeof trackPen>;
 
-type Tracker = ReturnType<typeof trackPen>;
-type Stops = Record<string, { x: number; z: number }>;
-
-/** One trial's state: its rig and arm, the arm's gate cells, the cows, the tracker, and each gate use's eye-to-centre reach. */
-interface Trial {
-  readonly rig: Rig;
-  readonly arm: PenExitArm;
-  readonly gates: readonly Vec3[];
-  readonly mobs: Entity[];
-  readonly tracker: Tracker;
-  readonly reach: number[];
-}
-
-const gateWorld = (trial: Trial): Vec3 => trial.gates[0]!;
-const insideTrial = (trial: Trial, point: Point) => penSideOf(trial.arm.half, localOf(gateWorld(trial), point)) === "inside";
 const insideCount = (trial: Trial, readings: ServerReading[]) => readings.filter(({ mob }) => insideTrial(trial, mob)).length;
-const feetOf = (gate: Point, reading: ServerReading) => {
-  const local = localOf(gate, reading.bot);
-  return { x: round(local.x), z: round(local.z) };
-};
 
 function where(trial: Trial, readings: ServerReading[]) {
   return readings.map((reading) => {
     const local = localOf(gateWorld(trial), reading.mob);
     return { side: penSideOf(trial.arm.half, local), gap: round(distance(reading.bot, reading.mob)), local: [round(local.x), round(local.z)] };
   });
-}
-
-async function readAll(probes: Probes, mobs: Entity[]): Promise<ServerReading[]> {
-  const out: ServerReading[] = [];
-  for (const mob of mobs) out.push(await probes.read(mob));
-  return out;
-}
-
-async function allClosed(subject: ContractSubject, cells: readonly Vec3[]): Promise<boolean> {
-  for (const cell of cells) if (!(await subject.blockIs(cell, "oak_fence_gate", { open: false }))) return false;
-  return true;
-}
-
-/** One gate use per cell of the first `count` gates: its reach is recorded, its answer must come without error. */
-async function useGates(trial: Trial, count: number, label: string, settle: number) {
-  const { subject } = trial.rig;
-  for (const cell of trial.gates.slice(0, count)) {
-    const block = subject.bot.blockAt(cell);
-    assert.ok(block, "a gate block is not in the client's world");
-    const eye = subject.bot.entity.position.offset(0, subject.bot.entity.height * 0.9, 0);
-    trial.reach.push(round(eye.distanceTo(block.position.offset(0.5, 0.5, 0.5))));
-    const answer = await settleWithin(subject, subject.bot.activateBlock(block), ANSWER_WALL_MS);
-    assert.ok(answer !== null && !answer.error, `${label}: the gate use failed: ${answer?.error?.message ?? "not answered"}`);
-    if (settle > 0) await afterServerTicks(subject, settle, label);
-  }
-}
-
-/** The cows come to the bot outside, it walks in along the far row, and the cows are waited for inside. */
-async function enterPen(trial: Trial) {
-  const { subject } = trial.rig;
-  const { arm, mobs, tracker } = trial;
-  const came = await waitFor(subject, () => mobs.every((mob) => mob.position.distanceTo(subject.bot.entity.position) <= NEAR), COME_TICKS, `${arm.name}: cows at the bot outside`);
-  tracker.setPhase("in");
-  const walkedIn = await walkAlong(subject, penPoints(arm).far, "z", IN_TICKS);
-  const arrived = subject.bot.time.age;
-  const cowsIn = await waitFor(subject, () => mobs.every((mob) => insideTrial(trial, mob.position)), WAIT_IN, `${arm.name}: cows inside`);
-  const allInTicks = subject.bot.time.age - arrived;
-  await afterServerTicks(subject, SETTLE_TICKS, `${arm.name}: cows settle`);
-  return { came, walkedIn, cowsIn, allInTicks, afterIn: await readAll(trial.rig.probes, mobs) };
-}
-
-/** The lure: the bot walks to the corner, then down the lane, with the cows following; the gates are shut from inside. */
-async function lureAndShut(trial: Trial, stops: Stops) {
-  const { subject, probes } = trial.rig;
-  const { arm, mobs, tracker } = trial;
-  const { corner, lane } = penPoints(arm);
-  tracker.setPhase("lure");
-  const lured = await walkAlong(subject, corner, "x", LURE_TICKS);
-  await afterServerTicks(subject, LURE_WAIT, `${arm.name}: cows follow to the corner`);
-  stops.corner = feetOf(gateWorld(trial), (await readAll(probes, mobs))[0]!);
-  tracker.setPhase("lane");
-  await walkAlong(subject, lane, "z", LANE_TICKS);
-  await afterServerTicks(subject, LANE_WAIT, `${arm.name}: cows follow down the lane`);
-  stops.lane = feetOf(gateWorld(trial), (await readAll(probes, mobs))[0]!);
-  tracker.setPhase("shut inside");
-  await useGates(trial, arm.gates, "shut from inside", SHUT_SETTLE);
-  return { lured, shutInside: await allClosed(subject, trial.gates) };
-}
-
-/** The walk to the doorway, the food put away, the first gate opened, the bot out and the gate shut from outside. */
-async function leaveAndShut(trial: Trial, stops: Stops) {
-  const { subject, probes } = trial.rig;
-  const { arm, mobs, tracker } = trial;
-  tracker.setPhase("to door");
-  await walkAlong(subject, DOORWAY, "x", DOOR_TICKS);
-  await afterServerTicks(subject, DOOR_WAIT, `${arm.name}: cows behind the bot`);
-  const beforeFood = await readAll(probes, mobs);
-  stops.door = feetOf(gateWorld(trial), beforeFood[0]!);
-  tracker.setPhase("food away");
-  await holdInHand(subject, "dirt");
-  await afterServerTicks(subject, FOOD_HOLD, `${arm.name}: dirt seen`);
-  tracker.setPhase("open");
-  await useGates(trial, 1, "open to leave", 0);
-  tracker.setPhase("out");
-  await walkAlong(subject, EXIT_CELL, "z", EXIT_TICKS);
-  tracker.setPhase("shut");
-  await useGates(trial, 1, "shut from outside", 0);
-  const atShut = await readAll(probes, mobs);
-  stops.shut = feetOf(gateWorld(trial), atShut[0]!);
-  await afterServerTicks(subject, SHUT_WAIT, `${arm.name}: gate after the use`);
-  const gateShut = await allClosed(subject, trial.gates);
-  return { beforeFood, atShut, gateShut, end: await readAll(probes, mobs) };
 }
 
 /** The discovery arm J's row: the cows that came in and how many are inside before the food. */

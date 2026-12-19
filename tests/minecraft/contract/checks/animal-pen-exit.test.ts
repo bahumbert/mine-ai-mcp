@@ -11,8 +11,9 @@ import { longestStill } from "./animal-follow-analysis.ts";
 import { FLOOR, type Probes, fakeProbes } from "./animal-follow-scene.ts";
 import { penRing } from "./animal-pen-geometry.ts";
 import {
-  PEN_EXIT_ARMS, PEN_EXIT_ORDER, animalPenExit, inReach, penExitHolds, penExitSchedule, penExitTrial, penSideOf, reachToGate, worstCaseTicks,
+  PEN_EXIT_ARMS, PEN_EXIT_ORDER, animalPenExit, inReach, penExitHolds, penExitSchedule, penExitTrial, reachToGate, worstCaseTicks,
 } from "./animal-pen-exit.ts";
+import { penSideOf } from "./animal-pen-walks.ts";
 
 const scene = readFileSync(new URL("../scenarios/animal-pen-exit.yaml", import.meta.url), "utf8");
 const sceneNumber = (key: string) => Number(new RegExp(`^\\s+${key}: (\\d+)`, "mu").exec(scene)?.[1]);
