@@ -89,6 +89,14 @@ export function bedtimeActive(snapshot: BotSnapshot): boolean {
   return inOverworld(snapshot) && sameDimension(snapshot.dimension, "overworld") && time !== undefined && time >= BEDTIME_START_TICK && time <= BEDTIME_END_TICK;
 }
 
+/** Whether a snapshot is the shelter night: the game's night, or the evening from `DUSK_FROM_TICK` to bedtime (phase known). */
+export function shelterNightOf(snapshot: Pick<BotSnapshot, "clock">): boolean {
+  const clock = snapshot.clock;
+  // The runtime reports a phase only in the overworld (view-status.ts:75): no phase, no evening there (2026-11-16, F19).
+  const evening = clock?.phase != null && clock.timeOfDay !== undefined && clock.timeOfDay >= DUSK_FROM_TICK && clock.timeOfDay < BEDTIME_START_TICK;
+  return clock?.phase === "night" || evening;
+}
+
 /**
  * Missing eligibility does not consume this night's offer. A running `sleep` step is offered nothing: it is the night's
  * choice already, and its bed shelter waits for bedtime itself (spec 2026-12-07-l4b-shelter-bed D5).

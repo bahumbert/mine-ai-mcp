@@ -258,7 +258,7 @@ test("nothing known: the step fails, an explore runs after it, and the failed fo
   assert.equal((await runStep({ skill: "explore", toward: "east", chunks: 8 }, context(runtime))).status, "done", "the next step runs from the state the failure left");
   const failures = new FailedSteps();
   const objective = { text: "get food", requester: "Bob", purpose: null };
-  for (const count of [5, 2]) failures.remember(objective, "get_items food", stepKey(FOOD_STEP(count)), detailOf(failed), null, null, null);
+  for (const count of [5, 2]) failures.remember(objective, "get_items food", stepKey(FOOD_STEP(count)), detailOf(failed), null, null, { bedtime: null });
   const earlier = failures.earlier(runtime.snapshot).find((failure) => failure.key === stepKey(FOOD_STEP(9)));
   assert.ok(earlier !== undefined && earlier.count >= MAX_STEP_FAILURES && !earlier.changed, "refused as any step failed twice with nothing changed, whatever the count");
   assert.equal(failures.earlier(runtime.snapshot).some((failure) => failure.key === stepKey({ skill: "get_items", items: [{ item: "bread", count: 5 }] })), false);

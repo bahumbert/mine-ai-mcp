@@ -1,5 +1,5 @@
 // Runs the step the model chose under a no-gain watch, gives the skill what it needs, and keeps what the step did.
-import { describeStep, stepKey, targetItems } from "../actions.ts";
+import { describeStep, SKILL_TRAITS, stepKey, targetItems } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import { OWN_PURPOSE, type ActionTime, type ActivityPhase } from "../activities.ts";
 import { MEMORY_TOOLS, type Body } from "../body.ts";
@@ -22,7 +22,7 @@ import { ownHousesOf } from "../skills/set-home.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
 import type { GameFacts } from "./game-facts.ts";
-import { bedtimeActive } from "./situations.ts";
+import { bedtimeActive, shelterNightOf } from "./situations.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { noteDone, observe } from "./made-so-far.ts";
 import { carriedOf, ENDS, getsAnimalUses, type StepDecision, type StepRun, type Work } from "./work.ts";
@@ -304,7 +304,10 @@ export class StepRunner {
     if (explored !== undefined && !told && record.outcome !== "interrupted" && stalled === null) {
       if (work.objective.requester === null && work.situation === null) work.misses.note(explored, ms);
     }
-    if (record.outcome === "failed" && !restarted) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position, run.after === null ? null : bedtimeActive(run.after));
+    if (record.outcome === "failed" && !restarted) {
+      const nightRule = SKILL_TRAITS[decision.step.skill].answersNight === true;
+      this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position, { bedtime: run.after === null ? null : nightRule ? shelterNightOf(run.after) : bedtimeActive(run.after), nightRule });
+    }
     options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ms, activity, times, purpose, ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
     this.host.journalState(null);
     if (work.steps.length > STEP_MEMORY) {
