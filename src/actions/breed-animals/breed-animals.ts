@@ -11,7 +11,9 @@ import { nearestGrownAnimal, type NearestGrownAnimal } from "../../world/nearest
 import { waitForServerPaced } from "../../world/server-paced.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { aimAtEntity } from "../barter/barter.js";
-import { BREED_RANGE, BREED_REST_TICKS, PAIR_RANGE, insideBox, pickPair, type BreedCandidate } from "./breed-pair.js";
+import { insideBox, pickPair, type BreedCandidate } from "./breed-pair.js";
+import { type HeartsWatch, type Run, type Stop, type Tally, newTally, positionOf, restKeyOf, restMapOf } from "./breed-run.js";
+import { recordYoung, unsend, waitForYoung } from "./breed-young.js";
 import {
   BREED_ANIMALS,
   BREED_ANIMALS_DESCRIPTION,
@@ -40,76 +42,10 @@ const HOLD_ATTEMPTS = 2;
 /** Slots on the hotbar (`bot.inventory.hotbarStart` is the first). */
 const HOTBAR_SIZE = 9;
 
-/** Per bot: the world tick each fed parent rests until, by `restKeyOf`. Lost on restart; kept across a death. */
-const restMaps = new WeakMap<Bot, Map<string, number>>();
-
-/** The parents this bot has bred and the world tick each rests until (the rest map the pair pick and `view_status` read). */
-export function breedRestOf(bot: Bot): ReadonlyMap<string, number> {
-  return restMapOf(bot);
-}
-
-function restMapOf(bot: Bot): Map<string, number> {
-  let rest = restMaps.get(bot);
-  if (rest === undefined) restMaps.set(bot, (rest = new Map()));
-  return rest;
-}
-
-/** The rest map's key of an animal: its uuid (an entity id when the server sent none: ids are unique for a session). */
-const restKeyOf = (entity: Entity): string => entity.uuid ?? `entity:${entity.id}`;
-
-const positionOf = (entity: Entity): BreedPosition => ({ x: entity.position.x, y: entity.position.y, z: entity.position.z });
-
-const distanceBetween = (a: BreedPosition, b: BreedPosition): number => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-
-/** What a call has done so far: the receipt it returns on every exit. */
-interface Tally {
-  fed: number;
-  foodUnconfirmed: number;
-  parents: BreedPosition[];
-  /** The fed parents' entity ids and rest-map keys, in feed order. */
-  fedAnimals: { readonly id: number; readonly key: string }[];
-  /** World age of the first parent's hearts: the second feed and the young wait count 600 ticks from it. */
-  firstHeartsAge: number | null;
-  young: { readonly entityId: number; readonly position: BreedPosition } | null;
-  adultsNear: number;
-  youngNear: number;
-}
-
-/** The hearts the server sent since each id was fed, with the world age they came at. */
-interface HeartsWatch extends Disposable {
-  readonly ages: Map<number, number | null>;
-}
-
-/** The call's fixed inputs. */
-interface Run {
-  readonly bot: Bot;
-  readonly navigation: NavigationRuntime;
-  readonly request: BreedAnimalsRequest;
-  readonly signal: AbortSignal | undefined;
-  readonly tally: Tally;
-  readonly hearts: HeartsWatch;
-  readonly food: string;
-  /** The entities loaded when the first feed is sent (filled then): a young among them is never this pair's. */
-  readonly baseline: Set<number>;
-  /** The pair picked, read again before each feed when the call has `within`. */
-  readonly pair: readonly [BreedCandidate, BreedCandidate];
-  /** The dimension the call started in: a `within` box is read in it only. */
-  readonly dimension: string;
-  /** The hotbar slot selected when the call started: the hand goes back to it when it holds no food. */
-  readonly startSlot: number;
-}
-
-/** The end of a call that stops before the young: the error, whatever the receipt holds. */
-interface Stop {
-  readonly error: string;
-}
+export { breedRestOf, restKeyOf } from "./breed-run.js";
 
 const reasonOf = (signal: AbortSignal | undefined): string =>
   signal?.reason instanceof Error ? signal.reason.message : String(signal?.reason ?? "cancelled");
-
-function newTally(): Tally {
-  return { fed: 0, foodUnconfirmed: 0, parents: [], fedAnimals: [], firstHeartsAge: null, young: null, adultsNear: 0, youngNear: 0 };
-}
 
 function receiptOf(bot: Bot, request: BreedAnimalsRequest, food: string | null, tally: Tally, foodHeld?: boolean): BreedAnimalsReceipt {
   return {
@@ -316,56 +252,6 @@ async function feedOne(run: Run, id: number, last: BreedPosition): Promise<Stop 
   if (changedInAim !== null) return changedInAim;
   signal?.throwIfAborted();
   return await sendAndObserve(run, held);
-}
-
-/** A young of the kind that was not loaded before the first send, flagged baby, within the pair range of a parent. */
-function findYoung(run: Run): Entity | null {
-  const { bot, request, tally, baseline } = run;
-  // A parent that walked on is read where it stands now; one that left is read where it was fed.
-  const parents = tally.fedAnimals.map(({ id }, index) => (bot.entities[id]?.isValid ? positionOf(bot.entities[id]) : tally.parents[index]!));
-  return Object.values(bot.entities).find((entity) =>
-    entity.name === request.animal && entity.isValid && !baseline.has(entity.id) && observeMobAge(bot, entity) === "baby"
-    && parents.some((parent) => distanceBetween(parent, entity.position) <= PAIR_RANGE)) ?? null;
-}
-
-/** Take back the feed counted before a send that did not happen or was refused. */
-function unsend(tally: Tally): void {
-  tally.fed -= 1;
-  tally.parents.pop();
-  tally.fedAnimals.pop();
-}
-
-/** Grown and young animals of the kind within 16 blocks of a point (inside `within` when the call has one), as they stand now. */
-function countNear(bot: Bot, animal: string, at: BreedPosition, within?: BreedWithin): { readonly adults: number; readonly young: number } {
-  const near = Object.values(bot.entities).filter((entity) =>
-    entity.name === animal && entity.isValid && distanceBetween(at, entity.position) <= BREED_RANGE
-    && (within === undefined || insideBox(entity.position, within)));
-  return {
-    adults: near.filter((entity) => observeMobAge(bot, entity) === "adult").length,
-    young: near.filter((entity) => observeMobAge(bot, entity) === "baby").length,
-  };
-}
-
-/** A young was seen: keep it in the receipt, count the herd around the first parent, and keep both parents resting. */
-function recordYoung(run: Run, young: Entity): void {
-  const { bot, request, tally } = run;
-  tally.young = { entityId: young.id, position: positionOf(young) };
-  const near = countNear(bot, request.animal, tally.parents[0]!, request.within);
-  tally.adultsNear = near.adults;
-  tally.youngNear = near.young;
-  const age = bot.time?.age ?? null;
-  if (age === null) return;
-  const rest = restMapOf(bot);
-  for (const { key } of tally.fedAnimals) rest.set(key, age + BREED_REST_TICKS);
-}
-
-/** Wait for the young until the first parent's love span is over (world age, first hearts + 600), the server's age packets bounding it. */
-async function waitForYoung(run: Run): Promise<Entity | null> {
-  const { bot, signal, tally } = run;
-  const age = bot.time?.age ?? null;
-  const left = tally.firstHeartsAge === null || age === null ? BREED_LOVE_TICKS : Math.max(0, tally.firstHeartsAge + BREED_LOVE_TICKS - age);
-  await waitForServerPaced(bot, left, { signal, until: () => findYoung(run) !== null });
-  return findYoung(run);
 }
 
 /** The two feeds and the wait for the young: the stop, or null when a young was seen. */

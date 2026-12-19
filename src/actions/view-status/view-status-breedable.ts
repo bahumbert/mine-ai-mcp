@@ -4,7 +4,7 @@ import { carriedFood, tagsOfItemFor } from "../../world/animal-food.js";
 import { observeMobAge } from "../../world/mob-age.js";
 import type { Position3 } from "../../utils/index.js";
 import { BREED_RANGE } from "../breed-animals/breed-pair.js";
-import { breedRestOf } from "../breed-animals/breed-animals.js";
+import { breedRestOf, restKeyOf } from "../breed-animals/breed-run.js";
 import type { LiveSituation } from "./contract.js";
 
 type MobGroup = LiveSituation["nearby"]["mobs"][number];
@@ -19,8 +19,8 @@ export function withBreedable(bot: Bot, origin: Position3, group: MobGroup): Mob
 /**
  * The `breedable` fact of one animal kind: 2 or more of its food carried (the first food stack in inventory order, counted over
  * all its stacks), and 2 or more grown ones within BREED_RANGE that are not resting after a breed. The food and the rest read the
- * breed action's own sources (`breedRestOf`; `carriedFood`); the rest key is the one `breed-animals.ts` writes (its uuid, else
- * `entity:<id>`).
+ * breed action's own sources (`breedRestOf`; `carriedFood`); the rest key is the one `restKeyOf` (`breed-run.ts`) gives, which the breed
+ * action writes (its uuid, else `entity:<id>`).
  */
 function breedableOf(bot: Bot, origin: Position3, name: string): MobGroup["breedable"] {
   const stacks = bot.inventory.items().map(({ name: item, count }) => ({ name: item, count }));
@@ -30,7 +30,7 @@ function breedableOf(bot: Bot, origin: Position3, name: string): MobGroup["breed
   const now = bot.time?.age ?? 0;
   const adults = Object.values(bot.entities ?? {}).filter((entity) => {
     if (!entity?.isValid || entity.name !== name || observeMobAge(bot, entity) !== "adult") return false;
-    const restUntil = rest.get(entity.uuid ?? `entity:${entity.id}`);
+    const restUntil = rest.get(restKeyOf(entity));
     const inRange = Math.hypot(entity.position.x - origin.x, entity.position.y - origin.y, entity.position.z - origin.z) <= BREED_RANGE;
     return inRange && (restUntil === undefined || restUntil <= now);
   }).length;
