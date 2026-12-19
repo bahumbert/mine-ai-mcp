@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
-import { FENCED } from "../agent/pen-census-fixtures.ts";
+import { FENCED } from "../agent/pen-census-fixtures.test.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import type { KnownHerd, KnownPen } from "../memory.ts";
 import type { BotSnapshot } from "../runtime-client.ts";

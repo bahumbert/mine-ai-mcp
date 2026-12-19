@@ -6,7 +6,7 @@ import { Body, INSTANT_TYPING } from "./body.ts";
 import { caringFor } from "./agent/house-opportunities.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { GameFacts } from "./agent/game-facts.ts";
-import { FENCED, cowsRead, fencedRuntime, shape, type PenReadRuntime } from "./agent/pen-census-fixtures.ts";
+import { FENCED, cowsRead, fencedRuntime, shape, type PenReadRuntime } from "./agent/pen-census-fixtures.test.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
 

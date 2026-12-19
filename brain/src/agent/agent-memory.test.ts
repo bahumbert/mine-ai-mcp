@@ -12,7 +12,7 @@ import { runStep } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
-import { FENCED } from "./pen-census-fixtures.ts";
+import { FENCED } from "./pen-census-fixtures.test.ts";
 import { say, agentFor, journaledAgent, clockedAgentFor, clockedJournaledAgent, clockUntil } from "./agent-fixtures.test.ts";
 
 /** Moves the installed clock on to `ms` of monotonic time (the clock only goes forward: a case that starts again makes its own clock). */

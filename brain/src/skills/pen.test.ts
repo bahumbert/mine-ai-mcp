@@ -6,7 +6,7 @@ import { cullEvidenceSchema } from "#src/actions/hunt-mob/contract.ts";
 import { leadAnimalsOutcomes } from "#src/actions/lead-animals/contract.ts";
 import { useGateOutcomes } from "#src/actions/use-gate/contract.ts";
 import { stepSchema } from "../actions.ts";
-import { PenReadRuntime, cowsRead } from "../agent/pen-census-fixtures.ts";
+import { PenReadRuntime, cowsRead } from "../agent/pen-census-fixtures.test.ts";
 import { censusNow } from "../agent/pen-census.ts";
 import { planPen, type PenPlan } from "../building/pen.ts";
 import type { KnownPen } from "../memory.ts";

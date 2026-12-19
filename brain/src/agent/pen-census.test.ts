@@ -5,7 +5,7 @@ import { fewerSince, type KnownPen } from "../memory.ts";
 import { areaKey } from "../runtime-client.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
-import { FENCED, PEN_GATE, PEN_PLAN, cowsRead, fencedRuntime, penMemory, shape, standAt } from "./pen-census-fixtures.ts";
+import { FENCED, PEN_GATE, PEN_PLAN, cowsRead, fencedRuntime, penMemory, shape, standAt } from "./pen-census-fixtures.test.ts";
 import { censusNow, penReader, refreshPen } from "./pen-census.ts";
 
 const NOTHING = (): void => undefined;

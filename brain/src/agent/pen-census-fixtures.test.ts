@@ -1,4 +1,5 @@
 // The pen read's fake runtime and fixtures, shared by the census tests and the caring call-site tests (plan 2026-12-14-animal-farm-herd e3).
+import { VIEW_ANIMALS_REACH } from "#src/actions/view-animals/contract.js";
 import { planPen } from "../building/pen.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
@@ -6,15 +7,14 @@ import { areaKey, type AnimalsRead, type Position } from "../runtime-client.ts";
 import { FakeRuntime, testPersona } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 
-/** The tool's reach: the farthest corner of the box and its margin must lie within it of the bot's feet (`VIEW_ANIMALS_REACH`, `src/actions/view-animals/contract.ts:12`). */
-const VIEW_ANIMALS_REACH = 32;
-
 /**
  * A fake runtime whose animals are the test's (`animalsRead.groups`), every call counted; `failAnimals` makes the read fail.
  * `loaded` follows the tool's own rule (`boxIsLoaded`, `src/actions/view-animals/view-animals.ts:46-52`): false when the
  * farthest corner of the box plus margin lies over 32 from the snapshot's position, in 3D (chunks are always loaded here).
  * STOPGAP: `view_animals` has no contract check yet (`tests/minecraft/contract/` has none), so its answer is built here from
  * the tool's source until one measures it on the real server (`code-changes.md`; plan 2026-12-14-animal-farm-herd e3 review F3).
+ * The groups' `inside` counts follow the tool's rule: the box grown by half a block on x and z (a fence's centre line, both
+ * ends inclusive; `insideFenceLine`, `src/actions/view-animals/view-animals.ts`). The fake takes the counts as given, so a test sets them.
  */
 export class PenReadRuntime extends FakeRuntime {
   animalsRead: AnimalsRead = { loaded: true, groups: [] };

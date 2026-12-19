@@ -1,7 +1,7 @@
 // pen-visit: the words and reads a step that went into the pen ends on (plan 2026-12-19 l6-review-b-fixes Task 2).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PEN_PLAN, FENCED, fencedRuntime } from "../agent/pen-census-fixtures.ts";
+import { PEN_PLAN, FENCED, fencedRuntime } from "../agent/pen-census-fixtures.test.ts";
 import type { CensusAnswer } from "../agent/pen-census.ts";
 import type { PenCensus } from "../memory.ts";
 import { areaKey } from "../runtime-client.ts";
