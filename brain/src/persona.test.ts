@@ -101,11 +101,11 @@ test("the characters live differently: Ayla farms and builds", noPersonas, async
 test("D6: three personas love caring and three hate it, one slot each; the rest of each persona is kept", noPersonas, async () => {
   const load = (name: string) => loadPersona(fileURLToPath(new URL(`${name}.json`, PERSONAS)));
   assert.deepEqual((await load("anselm")).preferences, { loves: ["caring"], likes: ["crafting"], dislikes: ["mob_combat"], hates: ["exploring"] });
-  assert.deepEqual((await load("mira")).preferences, { loves: ["caring"], likes: ["farming"], dislikes: ["mining"], hates: ["mob_combat"] });
-  assert.deepEqual((await load("nora")).preferences, { loves: ["caring"], likes: ["hunting"], dislikes: ["mining"], hates: ["exploring"] });
+  assert.deepEqual((await load("mira")).preferences, { loves: ["caring"], likes: ["farming", "ranching"], dislikes: ["mining"], hates: ["mob_combat"] });
+  assert.deepEqual((await load("nora")).preferences, { loves: ["caring", "ranching"], likes: ["hunting"], dislikes: ["mining"], hates: ["exploring"] });
   assert.deepEqual((await load("vex")).preferences, { loves: ["mining"], likes: ["exploring"], dislikes: ["building"], hates: ["caring"] });
-  assert.deepEqual((await load("lena")).preferences, { loves: ["hunting"], likes: ["mob_combat"], dislikes: ["building"], hates: ["caring"] });
-  assert.deepEqual((await load("finn")).preferences, { loves: ["mining"], likes: ["crafting"], dislikes: ["woodcutting"], hates: ["caring"] });
+  assert.deepEqual((await load("lena")).preferences, { loves: ["hunting"], likes: ["mob_combat"], dislikes: ["building", "ranching"], hates: ["caring"] });
+  assert.deepEqual((await load("finn")).preferences, { loves: ["mining"], likes: ["crafting"], dislikes: ["woodcutting", "ranching"], hates: ["caring"] });
   const boldness = { anselm: "cautious", mira: "cautious", nora: "cautious", vex: "bold", lena: "bold", finn: "bold" } as const;
   for (const [name, level] of Object.entries(boldness)) assert.equal((await load(name)).boldness, level, `${name} boldness is kept`);
 });
