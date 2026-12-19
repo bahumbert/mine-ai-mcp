@@ -1,4 +1,4 @@
-// The pen exit's own behaviour on the shared fake: the reach of each gate use, the run order and bounds, the scene's numbers, and what one trial leaves behind.
+// The pen exit's own behaviour on the shared fake: the reach of each gate use, the run order and bounds, the scene's numbers, the defects a run fails on, and what one trial leaves behind.
 // The fake has no way to say whether two cows stay in a real pen (that is what the real-server batches measure), so no number of the game is asserted here.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { longestStill } from "./animal-follow-analysis.ts";
 import { FLOOR, type Probes, fakeProbes } from "./animal-follow-scene.ts";
 import { penRing } from "./animal-pen-geometry.ts";
 import {
-  PEN_EXIT_ARMS, PEN_EXIT_ORDER, animalPenExit, inReach, penExitHolds, penExitSchedule, penExitTrial, reachToGate, worstCaseTicks,
+  PEN_EXIT_ARMS, PEN_EXIT_ORDER, animalPenExit, inReach, penExitHolds, penExitSchedule, penExitTrial, problemsOf, reachToGate, worstCaseTicks,
 } from "./animal-pen-exit.ts";
 import { penSideOf } from "./animal-pen-walks.ts";
 
@@ -21,7 +21,7 @@ const sceneNumber = (key: string) => Number(new RegExp(`^\\s+${key}: (\\d+)`, "m
 const gate1 = { x: 0, y: FLOOR, z: 0 };
 const gate2 = { x: 1, y: FLOOR, z: 0 };
 
-test("every Q gate use is within reach: a 5x5 lane cell to both gates and a 9x9 lane cell to both, eye 1.62 high", () => {
+test("every gate use is within reach: a 5x5 lane cell to both gates and a 9x9 lane cell to both, eye 1.62 high", () => {
   for (const gate of [gate1, gate2]) {
     assert.ok(reachToGate({ x: 2.5, y: FLOOR, z: 1.5 }, gate) <= 4.5, `5x5 lane to ${gate.x}`);
   }
@@ -55,15 +55,20 @@ test("inside the pen is the centre line of its ring, the doorway cell too: a cow
   assert.equal(penSideOf(4, { x: 4.5, y: 0, z: 2.5 }), "inside", "the same point is inside a 9x9");
 });
 
-test("the arms run in the plan's order: Q1 three trials, Q2 three, Q9 two, J two, D3 two", () => {
+test("the arms run in the plan's order: P2 four trials, P9 two, P1 two, P1o one", () => {
   const count = (name: string) => PEN_EXIT_ORDER.filter((arm) => arm === name).length;
-  assert.deepEqual(["Q1", "Q2", "Q9", "J", "D3"].map(count), [3, 3, 2, 2, 2]);
-  assert.deepEqual(penExitSchedule().map(({ name }) => name).slice(0, 3), ["Q1#1", "Q2#1", "Q9#1"]);
-  assert.equal(PEN_EXIT_ARMS.Q1.asserted && PEN_EXIT_ARMS.Q2.asserted && PEN_EXIT_ARMS.Q9.asserted, true);
-  assert.equal(PEN_EXIT_ARMS.J.asserted, false, "J is a discovery arm");
+  assert.deepEqual(PEN_EXIT_ORDER, ["P2", "P9", "P1", "P2", "P1o", "P9", "P2", "P1", "P2"]);
+  assert.deepEqual(["P2", "P9", "P1", "P1o"].map(count), [4, 2, 2, 1]);
+  assert.deepEqual(penExitSchedule().map(({ name }) => name).slice(0, 3), ["P2#1", "P9#1", "P1#1"]);
 });
 
-test("the holds cover every arm of the schedule: Q1, Q2, Q9, J and D3 each stand somewhere", () => {
+test("the arms' shapes: P1 and P1o are one cow (P1 two gates, P1o one), P2 and P9 two cows with two gates (P2 5x5, P9 9x9)", () => {
+  assert.deepEqual([PEN_EXIT_ARMS.P1, PEN_EXIT_ARMS.P1o, PEN_EXIT_ARMS.P2, PEN_EXIT_ARMS.P9].map(({ half, gates, cows }) => [half, gates, cows]), [
+    [2, 2, 1], [2, 1, 1], [2, 2, 2], [4, 2, 2],
+  ]);
+});
+
+test("the holds cover every arm of the schedule: P1, P1o, P2 and P9 each stand somewhere", () => {
   const holds = penExitHolds().map(({ trial }) => trial);
   for (const { name } of penExitSchedule()) assert.ok(holds.some((trial) => trial.startsWith(`${name} `)), `${name} has no hold`);
 });
@@ -94,9 +99,9 @@ test("the scene's floor is the contract arena, radius 6, as setupCommands writes
   assert.match(scene, /fill -6 -60 -6 6 -55 6 air/);
 });
 
-function rig(ticksPerSecond: number) {
+function rig(ticksPerSecond: number, noGateAnswer = false) {
   const frame = arenaFrame(ZERO_ARENA);
-  const harness = fakeHarnessFor(animalPenExit.fixture, frame, { ticksPerSecond }, 0, true, -61);
+  const harness = fakeHarnessFor(animalPenExit.fixture, frame, { ticksPerSecond }, 0, true, -61, noGateAnswer);
   const subject = fakeContractSubject(harness, frame);
   const probes: Probes = fakeProbes(subject);
   return { harness, subject, probes };
@@ -113,14 +118,14 @@ function assertNothingLeft({ harness, subject }: Rig) {
 }
 
 for (const ticksPerSecond of [20, 10]) {
-  test(`a Q1 trial leaves nothing behind and its row names the cow's reading at ${ticksPerSecond} tps`, async () => {
+  test(`a P1 trial leaves nothing behind and its row names the cow's reading at ${ticksPerSecond} tps`, async () => {
     const parts = rig(ticksPerSecond);
     const { harness, subject, probes } = parts;
     using _installed = harness.clock.install();
     const added = listenersAddedSince(harness.bot);
-    const row = await penExitTrial({ subject, probes }, PEN_EXIT_ARMS.Q1);
-    assert.equal(row.arm, "Q1");
-    assert.equal(row.restsOn, "b5", "the row names the task that rests on it");
+    const row = await penExitTrial({ subject, probes }, PEN_EXIT_ARMS.P1);
+    assert.equal(row.arm, "P1");
+    assert.equal(row.restsOn, "b5b (exit A)", "the row names the task that rests on it");
     assert.equal(typeof row.ticks, "number");
     assert.ok(row.reach.length >= 1, "every gate use is recorded with its reach");
     assertNothingLeft(parts);
@@ -129,20 +134,49 @@ for (const ticksPerSecond of [20, 10]) {
   });
 }
 
-// The server stops at the first cow step, before the walk in: the wait that ends is the inside wait (the later `afterServerTicks` waits are the same helper, tested in `server-answer`).
+// The server stops when the first cow moves: the next wait that ends is the food swap's hold ("held dirt"), and its failure is the server answer's bounded stall.
 // The cows and fence cannot be taken away on a dead server (their own answers time out and are part of the failure), so the listeners and the timers are asserted gone.
-test("a trial on a server that stops at the first cow step fails naming the inside wait, and leaves no listener or timer behind", async () => {
+test("a trial on a server that stops at the first cow step fails with a bounded stall, and leaves no listener or timer behind", async () => {
   const { harness, subject, probes } = rig(20);
   using _installed = harness.clock.install();
   const added = listenersAddedSince(harness.bot);
   await subject.wait(1_500);
   harness.bot.once("entityMoved", () => harness.server.stop());
-  const failure = await penExitTrial({ subject, probes }, PEN_EXIT_ARMS.Q1).then(() => null, (error: unknown) => error);
+  const failure = await penExitTrial({ subject, probes }, PEN_EXIT_ARMS.P1).then(() => null, (error: unknown) => error);
   assert.ok(failure instanceof AggregateError, "the trial and its cleanup both fail on a dead server");
   const messages = (function flat(error: unknown): string[] { return error instanceof AggregateError ? error.errors.flatMap(flat) : [(error as Error).message]; })(failure);
-  assert.ok(messages.includes("Q1: cows inside: no change for 10000 ms"), `the failure names the wait that ended: ${[...new Set(messages)].join(" | ")}`);
+  assert.ok(messages.includes("held dirt: the world age stood still for 10000 ms before it moved 40 ticks: the server is stalled"), `the food swap's wait is the bounded stall: ${[...new Set(messages)].join(" | ")}`);
   for (const event of ["entityMoved", "physicsTick"]) assert.equal(added(event), 0, `${event} listeners were left`);
   assert.equal(harness.clock.pendingGlobalTimers(), 0, "a timer was left after the failure");
   await harness.clock.advance(60_000);
   assert.equal(harness.clock.pendingGlobalTimers(), 0, "a timer fired late after the failure");
+});
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`an unanswered gate use fails its trial, so the run fails: the first use, from inside, names the answer it did not get, at ${ticksPerSecond} tps`, async () => {
+    const parts = rig(ticksPerSecond, true);
+    const { harness, subject, probes } = parts;
+    using _installed = harness.clock.install();
+    const failure = await penExitTrial({ subject, probes }, PEN_EXIT_ARMS.P1).then(() => null, (error: unknown) => error);
+    const messages = (function flat(error: unknown): string[] { return error instanceof AggregateError ? error.errors.flatMap(flat) : [(error as Error).message]; })(failure);
+    assert.ok(messages.some((message) => /gate use failed: not answered/.test(message)), `the failure names the gate use: ${messages.join(" | ")}`);
+  });
+}
+
+// Planted fault: a problem added for `outcome !== "kept"` turns this red; the summary counts those rows as losses (animal-pen-summary.test.ts).
+test("a cow outside at the end and a gate left open are outcomes, not problems, whatever the rest of the row says", () => {
+  const feet = { far: {}, corner: {}, lane: {}, door: {}, shut: {} };
+  for (const outcome of ["kept", "cow outside", "gate open"]) assert.deepEqual(problemsOf({ outcome, reach: [1.5, 4.5], shutInside: true, feet }), [], outcome);
+});
+
+test("a gate use past GATE_REACH is a problem: 4.5 is in, 4.51 out", () => {
+  assert.deepEqual(problemsOf({ outcome: "kept", reach: [4.51], shutInside: true, feet: { far: {}, corner: {}, lane: {}, door: {}, shut: {} } }), ["gate use out of reach"]);
+});
+
+test("an inside shut that does not read shut is a problem", () => {
+  assert.deepEqual(problemsOf({ outcome: "kept", reach: [4], shutInside: false, feet: { far: {}, corner: {}, lane: {}, door: {}, shut: {} } }), ["inside shut not read shut"]);
+});
+
+test("a row without one of its stops is a problem", () => {
+  assert.deepEqual(problemsOf({ outcome: "kept", reach: [4], shutInside: true, feet: { far: {}, corner: {}, lane: {}, door: {} } }), ["missing stop shut"]);
 });

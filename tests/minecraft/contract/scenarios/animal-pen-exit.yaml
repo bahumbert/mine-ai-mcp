@@ -1,7 +1,7 @@
 template: ../../templates/flat-single-action.yaml
 name: contract-animal-pen-exit
 tags: [contract]
-description: Out of a pen without the cows, and two cows brought in; arms Q1, Q2 and Q9 of plan 2026-12-14-animal-farm-capture-a2 task b1e (asserted), J and the D3 control recorded.
+description: Out of a pen with one or two cows, the cows brought in by paced walks and left inside by exit A; arms P1, P1o, P2 and P9 of plan 2026-12-14-animal-farm-capture-a3 task c1b (asserted).
 client:
   command: bun
   cwd: ../..
@@ -23,8 +23,8 @@ players:
         count: 1
 goal:
   kind: all
-  timeout: 1010 # game seconds: the worst case of the whole assay is 11,231 ticks (`worstCaseTicks` of the check): 562 s at 20 tps, and 1,123 s of wall time at 10 tps, inside the wall backstop of timeout + 120 s; measured: a whole run took 321 to 325 s at 20 tps and 641 to 645 s at 10 tps (6,407 ticks; batches of plan task b1e), so the planned worst case holds with room
-  stillTicks: 1000 # twice the worst planned hold in one block, 499 ticks (`penExitHolds`, the 'in' hold of a two-cow pen), rounded up to 20; no run of the b1e batches ended on this guard (a whole run is 6,407 ticks)
+  timeout: 1150 # game seconds: the worst case of the whole assay is 12,605 ticks (`worstCaseTicks` of the check): 630 s at 20 tps, and 1,260.5 s of wall time at 10 tps, inside the wall backstop of timeout + 120 s (9.5 s to spare); rounded up from 1,140.5 s to 10 s. Not yet measured on the real server for this schedule (plan 2026-12-14-animal-farm-capture-a3, task c1b).
+  stillTicks: 680 # twice the longest stay in one block, 337 ticks (`longestStill` of `penExitHolds`), 674, rounded up to 20; no measured run yet for this schedule.
   goals:
     - kind: completion
       who: Actor

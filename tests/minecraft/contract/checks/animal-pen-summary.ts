@@ -1,18 +1,18 @@
-// The pen exit's per-arm summary (plan 2026-12-14-animal-farm-capture-a2 task b1e, "Rows per arm per rate"): the master reads the pass line from these counts, not from a pass or a fail.
+// The pen exit's per-arm summary (plan 2026-12-14-animal-farm-capture-a3, task c1b, from b1e): the master reads the pass line from these counts, not from a pass or a fail.
 
-/** Which task rests on each arm's rows (plan, task b1e). */
+/** Which task rests on each arm's rows (plan 2026-12-14-animal-farm-capture-a3, task c1b). */
 export const RESTS_ON: Readonly<Record<string, string>> = {
-  Q1: "b5",
-  Q2: "b5, b7",
-  Q9: "b5 (admission: the largest size that passes, O12 (c))",
-  J: "b5's one-gate text",
-  D3: "b1c's arm D, the control",
+  P1: "b5b (exit A)",
+  P1o: "b5b (exit A)",
+  P2: "b5b (exit A), b7",
+  P9: "b5b (admission: the largest size kept)",
 };
 
 export interface Range { readonly min: number; readonly max: number }
 interface Crossing { readonly dir: string; readonly phase: string }
 type Stop = { readonly x: number; readonly z: number };
-/** What a row may carry: a Q row has all of it, J has no exit stops, D3 (b1c's row) has few; a row that threw has `threw`. */
+interface Leg { readonly farthestGap: number }
+/** What a row may carry: a P row has all of it; a row that threw has `threw`, and a row without some field (a stop) leaves it out of its range. */
 interface SummaryRow {
   readonly outcome?: string;
   readonly threw?: string;
@@ -20,13 +20,20 @@ interface SummaryRow {
   readonly ticks?: number;
   readonly feet?: Readonly<Record<string, Stop>>;
   readonly crossings?: readonly Crossing[];
+  readonly legs?: Readonly<Record<string, readonly Leg[]>>;
+  /** The gap of each cow at the swap, at +20 and at +40. */
+  readonly settle?: readonly (readonly number[])[];
+  readonly openGaps?: { readonly toDoor: readonly number[]; readonly between: number | null };
 }
 
 const LOSSES = new Set(["cow outside", "gate open"]);
 const rangeOf = (values: readonly number[]): Range | null => values.length === 0 ? null : { min: Math.min(...values), max: Math.max(...values) };
-const numbers = (values: readonly (number | undefined)[]): number[] => values.filter((value): value is number => typeof value === "number");
+const numbers = (values: readonly unknown[]): number[] => values.filter((value): value is number => typeof value === "number");
 
-/** One arm's summary: trials, those kept, each loss with where the cows crossed the gate, the ranges of the all-inside ticks, the ticks and each stop. */
+/**
+ * One arm's summary: trials, those kept, each loss with where the cows crossed the gate, the ranges of the all-inside ticks, the ticks and each stop, the range of
+ * the legs' farthest gaps, of the three settle reads (swap, +20, +40) and of the gaps at the open (each cow to the doorway, and between two cows).
+ */
 function summarizeArm(trials: readonly [string, SummaryRow][], arm: string) {
   const done = trials.filter(([, row]) => row.threw === undefined);
   const outcomes: Record<string, number> = {};
@@ -47,11 +54,15 @@ function summarizeArm(trials: readonly [string, SummaryRow][], arm: string) {
     allInTicks: rangeOf(numbers(done.map(([, row]) => row.allInTicks))),
     ticks: rangeOf(numbers(done.map(([, row]) => row.ticks))),
     stops,
+    legGap: rangeOf(done.flatMap(([, row]) => Object.values(row.legs ?? {}).flatMap((legs) => legs.map((leg) => leg.farthestGap)))),
+    settleGap: [0, 1, 2].map((read) => rangeOf(done.flatMap(([, row]) => row.settle?.[read] ?? []))),
+    openToDoor: rangeOf(done.flatMap(([, row]) => row.openGaps?.toDoor ?? [])),
+    openBetween: rangeOf(numbers(done.map(([, row]) => row.openGaps?.between))),
     restsOn: RESTS_ON[arm] ?? "",
   };
 }
 
-/** The rows of a run by trial name (`Q9#2`) grouped by arm. */
+/** The rows of a run by trial name (`P9#2`) grouped by arm. */
 export function summarizeArms(results: Record<string, unknown>) {
   const byArm: Record<string, [string, SummaryRow][]> = {};
   for (const [trial, row] of Object.entries(results)) (byArm[trial.split("#")[0]!] ??= []).push([trial, row as SummaryRow]);

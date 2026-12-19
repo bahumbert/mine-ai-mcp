@@ -1,7 +1,8 @@
-// The pen exit (plan 2026-12-14-animal-farm-capture-a2, task b1e): a way out of a pen that leaves two cows inside, and a way to bring two cows in.
-// Q1, Q2 and Q9 are asserted (b5 and b7 rest on them); J is a discovery arm (the probe: 0 of 20 came in); D3 is b1c's arm D, the control.
-// Each row says what the server had at each stop, so the master reads counts from the rows and not from a pass or a fail.
-// The walks and waits of a trial live in `animal-pen-walks.ts` (task c1a).
+// The pen exit (plan 2026-12-14-animal-farm-capture-a2, task b1e; paced walks and exit A by plan 2026-12-14-animal-farm-capture-a3, task c1b): a way out of a pen that leaves
+// one or two cows inside (exit A: the food is swapped for dirt at the lane cell, the cows are read, and the bot walks out through the first gate).
+// Arms P1 (5x5, two gates, one cow), P1o (5x5, one gate, one cow), P2 (5x5, two gates, two cows) and P9 (9x9, two gates, two cows).
+// Each row says what the server had at each stop, so the master reads counts from the rows and not from a pass or a fail: a cow outside at the end is an outcome, never a failure.
+// The walks and waits of a trial live in `animal-pen-walks.ts`.
 import assert from "node:assert/strict";
 import type { Entity } from "prismarine-entity";
 import type { Vec3 } from "vec3";
@@ -13,13 +14,12 @@ import {
   type Probes, type Rig, type ServerReading,
 } from "./animal-follow-scene.ts";
 import type { ContractSubject, LocalPoint } from "../subject.ts";
-import { countArms, plannedHolds as gateArmHolds, shutTrial } from "./animal-gate-arms.ts";
+import { countArms } from "./animal-gate-arms.ts";
 import { gatePlaneCrossing, penRing, type Point } from "./animal-pen-geometry.ts";
 import { RESTS_ON, summarizeArms } from "./animal-pen-summary.ts";
 import {
-  COME_TICKS, DOOR_TICKS, DOOR_WAIT, DOORWAY, EXIT_CELL, EXIT_TICKS, FOOD_HOLD, IN_TICKS, LANE_TICKS, LANE_WAIT, LURE_TICKS, LURE_WAIT, SHUT_SETTLE,
-  SHUT_WAIT, WAIT_IN, type Stops, type Trial, feetOf, gateWorld, insideTrial, leaveAndShut, lureAndShut, enterPen, penPoints, penSideOf, round,
-  localOf,
+  COME_TICKS, DOOR_WAIT, DOORWAY, EXIT_CELL, FOOD_HOLD, LANE_WAIT, LEAVE_SETTLE, LEG_TICKS, LEG_WAIT, LURE_WAIT, SHUT_SETTLE, SHUT_WAIT, WAIT_IN,
+  type Stops, type Trial, feetOf, gateWorld, insideTrial, leaveAlone, legTargets, localOf, lureAndShut, enterPen, penPoints, penSideOf, round,
 } from "./animal-pen-walks.ts";
 
 /** Eye height of a standing player, 1.62 blocks above the feet **(unverified: not measured on the real server)**; the reach to a block's centre is `src/actions/use-gate/contract.ts:12`, whose server limit is unverified (`knowledge/facts/animal-farm.md`). */
@@ -29,30 +29,27 @@ export const GATE_REACH = 4.5;
 export const inReach = (reach: number): boolean => reach <= GATE_REACH;
 
 export interface PenExitArm {
-  readonly name: "Q1" | "Q2" | "Q9" | "J";
+  readonly name: "P1" | "P1o" | "P2" | "P9";
   /** The pen's half width: 2 is the 5x5 pen, 4 the 9x9. */
   readonly half: 2 | 4;
+  /** The pen's gates: 1 for an old pen note with no second gate (P1o), 2 otherwise. */
   readonly gates: 1 | 2;
   readonly cows: 1 | 2;
-  /** Only an asserted arm turns its row's problems into the check's failures. */
-  readonly asserted: boolean;
-  /** A discovery arm without an exit walks in and stops: J. */
-  readonly exit: boolean;
 }
 
 export const PEN_EXIT_ARMS: Readonly<Record<PenExitArm["name"], PenExitArm>> = {
-  Q1: { name: "Q1", half: 2, gates: 1, cows: 1, asserted: true, exit: true },
-  Q2: { name: "Q2", half: 2, gates: 2, cows: 2, asserted: true, exit: true },
-  Q9: { name: "Q9", half: 4, gates: 2, cows: 2, asserted: true, exit: true },
-  J: { name: "J", half: 2, gates: 1, cows: 2, asserted: false, exit: false },
+  P1: { name: "P1", half: 2, gates: 2, cows: 1 },
+  P1o: { name: "P1o", half: 2, gates: 1, cows: 1 },
+  P2: { name: "P2", half: 2, gates: 2, cows: 2 },
+  P9: { name: "P9", half: 4, gates: 2, cows: 2 },
 };
 
-export type PenExitArmName = PenExitArm["name"] | "D3";
+export type PenExitArmName = PenExitArm["name"];
 
-/** Run order: each arm three times (Q1, Q2), two times (Q9, J, D3) per run, as the plan asks. No two trials in a row start in one block. */
-export const PEN_EXIT_ORDER: readonly PenExitArmName[] = ["Q1", "Q2", "Q9", "J", "D3", "Q1", "Q2", "Q9", "J", "D3", "Q1", "Q2"];
+/** Run order (plan c1b): P2 four times, P9 and P1 twice, P1o once, per run; no two trials in a row start in one block. */
+export const PEN_EXIT_ORDER: readonly PenExitArmName[] = ["P2", "P9", "P1", "P2", "P1o", "P9", "P2", "P1", "P2"];
 
-/** The trials in order, each with its own name (`Q1#1`, `Q1#2`, ...). */
+/** The trials in order, each with its own name (`P2#1`, `P2#2`, ...). */
 export function penExitSchedule(): { name: string; arm: PenExitArmName }[] {
   const seen: Partial<Record<PenExitArmName, number>> = {};
   return PEN_EXIT_ORDER.map((arm) => {
@@ -67,6 +64,8 @@ const COW_AT: readonly LocalPoint[] = [[0.5, FLOOR, -5.5], [2.0, FLOOR, -5.5]];
 const OPEN_GATE: FakeCell = { name: "oak_fence_gate", properties: { facing: "north", open: true } };
 
 const observed = (ticks: number) => ticks + AGE_STALE;
+/** The ticks of a stay: each proven wait of it is observed with its own `AGE_STALE`. */
+const stay = (...proven: number[]) => proven.reduce((sum, ticks) => sum + observed(ticks), 0);
 const copy = ({ x, y, z }: Point): Point => ({ x, y, z });
 
 /** The eye-to-gate-centre distance of a gate use: the eye at `EYE_HEIGHT` above the feet, the gate's block centre. */
@@ -76,30 +75,36 @@ export function reachToGate(point: Point, gate: Point): number {
 
 export interface Hold { readonly trial: string; readonly block: string; readonly ticks: number }
 
-/** The holds of one Q or J trial: the bot stands in each block for the waits and walks of its phase (the walk's budget counts in the block it ends in). */
+/**
+ * The holds of one walk: each leg stands in the block it ends in, for its walk and, but the last leg, its wait; the last leg's block also keeps `after`
+ * (the waits that follow the walk, each a proven wait) and `extra` raw ticks (the cleanup after the trial).
+ */
+function walkHolds(name: string, label: string, from: LocalPoint, to: LocalPoint, axis: "x" | "z", after: number[], extra = 0): Hold[] {
+  const legs = legTargets(from, to, axis);
+  return legs.map((leg, index) => {
+    const last = index === legs.length - 1;
+    const waits = last ? [LEG_TICKS, ...after] : [LEG_TICKS, LEG_WAIT];
+    return { trial: `${name} ${label} leg ${index + 1}`, block: botBlock(leg.to), ticks: stay(...waits) + (last ? extra : 0) };
+  });
+}
+
+/** The holds of one trial: the start, then each walk (its legs) with the waits it stands for, in the order the trial runs them. */
 function penHolds(name: string, arm: PenExitArm): Hold[] {
   const { far, corner, lane } = penPoints(arm);
   const cleanup = CLEANUP_TICKS * arm.cows;
-  const hold = (label: string, at: LocalPoint, ticks: number, extra = 0): Hold => ({ trial: `${name} ${label}`, block: botBlock(at), ticks: observed(ticks) + extra });
-  if (!arm.exit) {
-    return [hold("start", BOT_START, COME_TICKS + FOOD_HOLD), hold("in", far, IN_TICKS + WAIT_IN + SETTLE_TICKS, cleanup)];
-  }
   return [
-    hold("start", BOT_START, COME_TICKS + FOOD_HOLD),
-    hold("in", far, IN_TICKS + WAIT_IN + SETTLE_TICKS),
-    hold("corner", corner, LURE_TICKS + LURE_WAIT),
-    hold("lane", lane, LANE_TICKS + LANE_WAIT + SHUT_SETTLE * arm.gates),
-    hold("door", DOORWAY, DOOR_TICKS + DOOR_WAIT + FOOD_HOLD),
-    hold("exit", EXIT_CELL, EXIT_TICKS + SHUT_WAIT, cleanup),
+    { trial: `${name} start`, block: botBlock(BOT_START), ticks: stay(COME_TICKS + FOOD_HOLD) },
+    ...walkHolds(name, "in", BOT_START, far, "z", [WAIT_IN, SETTLE_TICKS]),
+    ...walkHolds(name, "corner", far, corner, "x", [LURE_WAIT]),
+    ...walkHolds(name, "lane", corner, lane, "z", [LANE_WAIT, ...Array.from({ length: arm.gates }, () => SHUT_SETTLE), LEAVE_SETTLE]),
+    ...walkHolds(name, "door", lane, DOORWAY, "x", [DOOR_WAIT]),
+    ...walkHolds(name, "exit", DOORWAY, EXIT_CELL, "z", [SHUT_WAIT], cleanup),
   ];
 }
 
-/** Every planned hold, in the order the trials run. D3's holds are b1c's arm D (from `plannedHolds`), taken as they are. */
+/** Every planned hold, in the order the trials run. */
 export function penExitHolds(): Hold[] {
-  return penExitSchedule().flatMap(({ name, arm }) => {
-    if (arm === "D3") return gateArmHolds().filter(({ trial }) => trial.startsWith("arm D")).map(({ trial, block, ticks }) => ({ trial: `${name} ${trial}`, block, ticks }));
-    return penHolds(name, PEN_EXIT_ARMS[arm]);
-  });
+  return penExitSchedule().flatMap(({ name, arm }) => penHolds(name, PEN_EXIT_ARMS[arm]));
 }
 
 /** Server ticks the whole assay takes at worst: every planned hold in order. The scene's `goal.timeout` (game seconds) and the wall backstop `timeout + 120 s` at 10 tps must hold it. */
@@ -111,6 +116,7 @@ export function worstCaseTicks(): number {
 export type Tracker = ReturnType<typeof trackPen>;
 
 const insideCount = (trial: Trial, readings: ServerReading[]) => readings.filter(({ mob }) => insideTrial(trial, mob)).length;
+const gapsOf = (readings: ServerReading[]) => readings.map(({ bot, mob }) => round(distance(bot, mob)));
 
 function where(trial: Trial, readings: ServerReading[]) {
   return readings.map((reading) => {
@@ -119,53 +125,60 @@ function where(trial: Trial, readings: ServerReading[]) {
   });
 }
 
-/** The discovery arm J's row: the cows that came in and how many are inside before the food. */
-function discoveryRow(trial: Trial, entered: Entered, foodTick: number, stops: Stops) {
-  const inside = insideCount(trial, entered.afterIn);
+/** The stops a row must carry: a row without one of them is a defect of the check. */
+const REQUIRED_STOPS = ["far", "corner", "lane", "door", "shut"] as const;
+
+/**
+ * The defects a row is failed on (and only these): a gate use past `GATE_REACH`, an inside shut that does not read shut, and a missing stop.
+ * A cow outside at the end and a gate left open are outcomes of the row, counted in the summary, never problems.
+ */
+export function problemsOf(row: { readonly outcome: string; readonly reach: readonly number[]; readonly shutInside: boolean; readonly feet: Partial<Record<string, unknown>> }): string[] {
+  // The outcome is read by the summary, never here: a "kept", "cow outside" or "gate open" row has the same problems.
+  return [
+    ...(row.reach.every(inReach) ? [] : ["gate use out of reach"]),
+    ...(row.shutInside ? [] : ["inside shut not read shut"]),
+    ...REQUIRED_STOPS.filter((stop) => row.feet[stop] === undefined).map((stop) => `missing stop ${stop}`),
+  ];
+}
+
+/** One trial's row: each stop's feet, the legs of each walk, the three settle reads, the gaps at the open, and the defects it is failed on. */
+function exitRow(trial: Trial, entered: Entered, foodTick: number, parts: Lure & Leave & { stops: Stops }) {
+  const { arm, tracker } = trial;
+  const inside = insideCount(trial, parts.end);
+  const feet = parts.stops;
+  const outcome = !parts.gateShut ? "gate open" : inside === arm.cows ? "kept" : "cow outside";
   return {
-    arm: trial.arm.name, restsOn: RESTS_ON[trial.arm.name], outcome: `inside ${inside}`, came: entered.came, walkedIn: entered.walkedIn, cowsIn: entered.cowsIn, allInTicks: entered.allInTicks,
-    insideBeforeFood: inside, feet: stops, reach: trial.reach, afterIn: where(trial, entered.afterIn), crossings: trial.tracker.crossings, minGap: trial.tracker.minGap,
-    ticks: entered.afterIn[0]!.tick - foodTick, problems: [] as string[],
+    arm: arm.name, restsOn: RESTS_ON[arm.name], outcome,
+    came: entered.came, walkedIn: entered.walkedIn, cowsIn: entered.cowsIn, allInTicks: entered.allInTicks,
+    legs: { in: entered.walkedIn, lure: parts.lured, lane: parts.lanes },
+    lured: parts.lured, shutInside: parts.shutInside, reach: trial.reach, gateShut: parts.gateShut,
+    insideAfterIn: insideCount(trial, entered.afterIn), insideBeforeFood: insideCount(trial, parts.atDoor), insideAtEnd: inside,
+    settle: [gapsOf(parts.swap), gapsOf(parts.twenty), gapsOf(parts.forty)], openGaps: parts.openGaps,
+    feet, distancePastGateFace: round(-localOf(gateWorld(trial), parts.atShut[0]!.bot).z),
+    afterIn: where(trial, entered.afterIn), end: where(trial, parts.end), crossings: tracker.crossings, minGap: tracker.minGap,
+    ticks: parts.end[0]!.tick - foodTick, problems: problemsOf({ outcome, reach: trial.reach, shutInside: parts.shutInside, feet }),
   };
 }
 
 type Entered = Awaited<ReturnType<typeof enterPen>>;
 type Lure = Awaited<ReturnType<typeof lureAndShut>>;
-type Leave = Awaited<ReturnType<typeof leaveAndShut>>;
+type Leave = Awaited<ReturnType<typeof leaveAlone>>;
 
-/** The Q arm's row: the outcome (kept, cow outside, gate open), each stop, and the asserted problems. */
-function exitRow(trial: Trial, entered: Entered, foodTick: number, parts: Lure & Leave & { stops: Stops }) {
-  const { arm, tracker } = trial;
-  const inside = insideCount(trial, parts.end);
-  const problems = arm.asserted ? [
-    ...(parts.gateShut ? [] : ["gate open at the end"]),
-    ...(inside === arm.cows ? [] : ["cow outside at the end"]),
-    ...(trial.reach.every(inReach) ? [] : ["gate use out of reach"]),
-  ] : [];
-  return {
-    arm: arm.name, restsOn: RESTS_ON[arm.name], outcome: !parts.gateShut ? "gate open" : inside === arm.cows ? "kept" : "cow outside", came: entered.came, walkedIn: entered.walkedIn, cowsIn: entered.cowsIn, allInTicks: entered.allInTicks,
-    lured: parts.lured, shutInside: parts.shutInside, reach: trial.reach, gateShut: parts.gateShut, insideAfterIn: insideCount(trial, entered.afterIn), insideBeforeFood: insideCount(trial, parts.beforeFood), insideAtEnd: inside,
-    feet: parts.stops, distancePastGateFace: round(-localOf(gateWorld(trial), parts.atShut[0]!.bot).z),
-    afterIn: where(trial, entered.afterIn), end: where(trial, parts.end), crossings: tracker.crossings, minGap: tracker.minGap, ticks: parts.end[0]!.tick - foodTick, problems,
-  };
-}
-
-/** One trial's phases from the cows' arrival to the row: J stops once the cows are in, Q runs the whole sequence. */
+/** One trial's phases from the cows' arrival to the row: the paced walk in, the lure, the inside shut, then exit A. */
 async function runTrial(trial: Trial) {
   const { subject, probes } = trial.rig;
   const food = await intervene(subject, probes, trial.mobs[0]!, "wheat");
   const entered = await enterPen(trial);
   const stops: Stops = { far: feetOf(gateWorld(trial), entered.afterIn[0]!) };
-  if (!trial.arm.exit) return discoveryRow(trial, entered, food.reading.tick, stops);
   const lure = await lureAndShut(trial, stops);
-  const leave = await leaveAndShut(trial, stops);
+  const leave = await leaveAlone(trial, stops);
   return exitRow(trial, entered, food.reading.tick, { ...lure, ...leave, stops });
 }
 
-/** One trial's row: a Q row carries `reach`, a J row does not. */
+/** One trial's row. */
 export type PenRow = Awaited<ReturnType<typeof runTrial>>;
 
-/** The Q sequence (the probe's `doorQuick`, G17): the cows come to the bot outside, it walks in, waits for both inside, lures them to the corner and down the lane, shuts the gates from inside, walks to the doorway, puts the food away, opens the first gate, walks out and shuts it. */
+/** One trial (plan c1b): the gates and cells of the arm are laid out, the bot stands outside, and the cows are spawned, whatever happens after. */
 export async function penExitTrial(rig: Rig, arm: PenExitArm): Promise<PenRow> {
   const { subject } = rig;
   const gates = [subject.world([0, FLOOR, 0]), subject.world([1, FLOOR, 0])].slice(0, arm.gates);
@@ -234,10 +247,7 @@ export async function runPenExit(subject: ContractSubject, probes: Probes): Prom
   const rig = { subject, probes };
   const startedMs = subject.now();
   const startedTick = await serverTick(subject);
-  const matrix = penExitSchedule().map(({ name, arm }) => ({
-    name,
-    run: () => arm === "D3" ? shutTrial(rig) : penExitTrial(rig, PEN_EXIT_ARMS[arm]),
-  }));
+  const matrix = penExitSchedule().map(({ name, arm }) => ({ name, run: () => penExitTrial(rig, PEN_EXIT_ARMS[arm]) }));
   const { results, failures } = await runMatrix(matrix);
   const endedTick = await serverTick(subject);
   const wallSeconds = (subject.now() - startedMs) / 1000;
