@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { describeStep, describeStepError, skillUsage, stepKey, stepSchema } from "./actions.ts";
+import { describeStep, describeStepError, type SkillName, skillUsage, stepKey, stepSchema } from "./actions.ts";
 import { stancesOf } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import type { ChatModel, ChatTurn } from "./chat-model.ts";
@@ -206,6 +206,7 @@ export class LlmMind implements Mind {
     const skills = personaSkills(input.persona);
     let signChecked = false;
     const refused = input.refused ?? new Map<string, number>();
+    const offeredUsage = offeredSkillLines(input);
     return this.ask("work", this.models.action, workSystemPrompt(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, hasAnimalUses(input), offeredLines(input)), workParts(input), signal, (json) => {
       const reply = workReplySchema.parse(json);
       // "give_up" or "done" written as a skill inside "step" (live 2026-10-03, twice in a row: the reason, "all nearby
@@ -220,7 +221,7 @@ export class LlmMind implements Mind {
       if (bare.success) return { kind: "done", summary: bare.data.done };
       if (reply.step !== undefined && reply.step !== null) {
         const step = stepSchema.safeParse(reply.step);
-        if (!step.success) throw new Error(`step: ${describeStepError(reply.step, step.error)}`);
+        if (!step.success) throw new Error(`step: ${describeStepError(reply.step, step.error, offeredUsage)}`);
         if (!skills.includes(step.data.skill)) throw new Error(`you cannot use ${step.data.skill}: pick one of the listed skills`);
         // A sign dropped from a coordinate (live 2026-10-04: "go to 499 76 109" for a log at -499 76 109 walked Ayla
         // 750 blocks east, over the ocean): far away, yet close once a sign is turned, it goes back once.
@@ -482,8 +483,19 @@ export function signLinesSystemPrompt(persona: Persona): string {
   return `${personaPrompt(persona)}\nReply with only a JSON object: {"lines": ["..."]}.`;
 }
 
+/** The skills the work prompt offers: the one filter behind its skill lines and behind the refusals that name a skill (plan 2026-12-19-animal-farm-pen-a4 f3). */
+function offeredSkills(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, lines: OfferedLines = {}): SkillName[] {
+  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed"));
+}
+
+/** The usage line of each skill the work prompt offers, by skill name: a refused field that names one of them is told its line (`describeStepError`). */
+function offeredSkillLines(input: WorkInput): Map<string, string> {
+  const style = styleOrDefault(input.persona.style);
+  return new Map(offeredSkills(input.persona, input.ownsTemporaryHouse === true, input.hasHome === true, input.farmOffered !== false, offeredLines(input)).map((skill): [string, string] => [skill, skillUsage(skill, style, stancesOf(input.persona))]));
+}
+
 function skillList(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, lines: OfferedLines = {}): string {
-  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (lines.useOn === true || skill !== "use_on") && (lines.pen === true || skill !== "pen") && (lines.breed === true || skill !== "breed")).map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
+  return offeredSkills(persona, improveHouse, hasHome, farmOffered, lines).map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
 }
 
 /** The work tier (ADR-011): one step at a time, with the results of the last ones in view; `animalRule`: the call's animals line says what they give (`ANIMAL_RULE`); `lines` (`offeredLines`): `use_on` when an animal is listed near and no situation event decides (`offersUseOn`), `pen` with a home in reach and no situation event (`offersPen`), `breed` when a kind near is breedable and no situation event decides (`offersBreed`); the goal and chat lists (`capabilities`) never name `use_on`, `pen` or `breed`. */

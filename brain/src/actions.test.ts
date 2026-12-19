@@ -1,6 +1,7 @@
 // Cave choices on model-selected block fetching steps, with the other step arguments kept strict.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { z } from "zod";
 import { describeStep, describeStepError, SKILL_NAMES, SKILL_TRAITS, type SkillName, skillUsage, stepSchema } from "./actions.ts";
 import { DEFAULT_STYLE, STYLES } from "./building/styles.ts";
 import { BUILT_IN_STANCES } from "./combat-stances.ts";
@@ -274,4 +275,18 @@ test("a refused pen step names the fields to drop or the field it needs (plan 20
   for (const ok of [{ skill: "pen", do: "build", size: 3 }, { skill: "pen", do: "bring", animal: "cow" }, { skill: "pen", do: "cull", animal: "cow" }, { skill: "pen", do: "cull", animal: "cow", keep: 2 }, { skill: "pen", do: "release" }]) {
     assert.equal(stepSchema.safeParse(ok).success, true, JSON.stringify(ok));
   }
+});
+
+test("a refused field whose value is a skill name says that skill: its line when offered, else that it is not offered now (plan 2026-12-19-animal-farm-pen-a4 f3)", () => {
+  const penLine = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
+  const offered = new Map<string, string>([["pen", penLine]]);
+  const pen = { skill: "build", structure: "pen", size: "3" };
+  const penError = stepSchema.safeParse(pen).error!;
+  assert.match(describeStepError(pen, penError, offered), new RegExp(`pen is a skill: ${penLine.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}$`, "u"));
+  assert.match(describeStepError(pen, penError), /pen is a skill that is not offered now: pick one of the listed skills$/u);
+  // A value that is no skill name keeps the old text exactly.
+  const castle = { skill: "build", structure: "castle" };
+  const castleError = stepSchema.safeParse(castle).error!;
+  assert.equal(describeStepError(castle, castleError, offered), z.prettifyError(castleError));
+  assert.equal(describeStepError(castle, castleError), z.prettifyError(castleError));
 });

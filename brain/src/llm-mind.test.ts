@@ -193,6 +193,20 @@ test("a step with fields its skill does not have is sent back naming the fields 
   assert.match(action.requests[3]?.at(-1)?.content ?? "", /go_to_player takes only: "player"/u);
 });
 
+test("a build step whose structure is the pen skill is sent back naming it: its line with a home, else not offered now (plan 2026-12-19-animal-farm-pen-a4 f3)", async () => {
+  const bad = { step: { skill: "build", structure: "pen", size: "3" } };
+  const ok = { step: { skill: "go_to", x: 1, z: 2 } };
+  const withHome = scriptedMind();
+  withHome.action.reply(bad, ok);
+  await withHome.mind.next(workInput("build a pen", { penLine: true }), signal);
+  assert.match(withHome.action.requests[1]?.at(-1)?.content ?? "", /pen is a skill: \{"skill":"pen","do":"build"/u);
+  const noHome = scriptedMind();
+  noHome.action.reply(bad, ok);
+  await noHome.mind.next(workInput("build a pen"), signal);
+  assert.match(noHome.action.requests[1]?.at(-1)?.content ?? "", /pen is a skill that is not offered now/u);
+  assert.doesNotMatch(noHome.action.requests[1]?.at(-1)?.content ?? "", /pen is a skill: /u);
+});
+
 test("a skill outside the catalog, or one this character cannot use, is rejected after the repair round", async () => {
   const { action, mind } = scriptedMind();
   const bad = { step: { skill: "op_player", player: "Steve" } };

@@ -160,18 +160,44 @@ export const stepSchema = z.discriminatedUnion("skill", [
 
 export type Step = z.infer<typeof stepSchema>;
 
+/** The skill names of the step schema: a refused field whose value is one of them names that skill. */
+const STEP_SKILL_NAMES = new Set<string>(stepSchema.options.map((candidate) => candidate.shape.skill.value));
+
+/** The skill names the refused fields of a raw step hold (`structure: "pen"`), each once, in the order the issues come. */
+function skillNamesInRefusedFields(raw: unknown, error: z.ZodError): string[] {
+  const names = new Set<string>();
+  for (const issue of error.issues) {
+    if (issue.path.length === 0) continue;
+    let value: unknown = raw;
+    for (const key of issue.path) value = typeof value === "object" && value !== null ? (value as Record<PropertyKey, unknown>)[key] : undefined;
+    if (typeof value === "string" && STEP_SKILL_NAMES.has(value)) names.add(value);
+  }
+  return [...names];
+}
+
 /**
  * Why a step was refused, in words a model can act on: zod's text, plus, when the skill is known and the step carried
  * fields it does not have, the fields it does accept (read from its own schema, so every skill's list is current).
+ * A refused field whose value is a skill name adds that skill's usage line when the work prompt offers it
+ * (`offeredLines`: skill name to its line), else that the skill is not offered now (plan 2026-12-19-animal-farm-pen-a4 f3).
  */
-export function describeStepError(raw: unknown, error: z.ZodError): string {
+/** The fields a step skill's schema takes besides `skill`, quoted for a refusal. */
+function takenFields(shape: object): string {
+  const fields = Object.keys(shape).filter((name) => name !== "skill").map((name) => `"${name}"`);
+  return fields.length === 0 ? "no fields besides skill" : fields.join(", ");
+}
+
+export function describeStepError(raw: unknown, error: z.ZodError, offeredLines: ReadonlyMap<string, string> = new Map()): string {
   const text = z.prettifyError(error);
   const skill = typeof raw === "object" && raw !== null ? (raw as { skill?: unknown }).skill : undefined;
   const extra = error.issues.some((issue) => issue.code === "unrecognized_keys" && issue.path.length === 0);
   const option = extra ? stepSchema.options.find((candidate) => candidate.shape.skill.value === skill) : undefined;
-  if (!option) return text;
-  const fields = Object.keys(option.shape).filter((name) => name !== "skill").map((name) => `"${name}"`);
-  return `${text}\n${String(skill)} takes only: ${fields.length === 0 ? "no fields besides skill" : fields.join(", ")}`;
+  const errorText = option === undefined ? text : `${text}\n${String(skill)} takes only: ${takenFields(option.shape)}`;
+  const named = skillNamesInRefusedFields(raw, error).map((name) => {
+    const line = offeredLines.get(name);
+    return line === undefined ? `\n${name} is a skill that is not offered now: pick one of the listed skills` : `\n${name} is a skill: ${line}`;
+  });
+  return `${errorText}${named.join("")}`;
 }
 export type SkillName = Step["skill"];
 
