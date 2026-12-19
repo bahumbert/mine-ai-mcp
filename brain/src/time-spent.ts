@@ -75,7 +75,7 @@ function minutesBy(records: readonly ActivityTime[], since: number, key: (record
   return [...totals].map(([activity, minutes]) => ({ activity, minutes })).sort((a, b) => b.minutes - a.minutes);
 }
 
-/** `25 min`, `under a minute`: the minutes as the time line of the goal prompt and the searches line word them. */
+/** `25 min`, `under a minute`: the minutes as the time line of the goal prompt words them. */
 export function describeMinutes(minutes: number): string {
   return minutes < 1 ? "under a minute" : `${Math.round(minutes)} min`;
 }

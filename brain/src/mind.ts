@@ -8,7 +8,6 @@ import type { ActivityChance } from "./activity-draw.ts";
 import type { SituationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { MadeSoFar } from "./agent/made-so-far.ts";
-import type { Search } from "./agent/searches.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { Persona } from "./persona.ts";
 import type { BotSnapshot, ItemCount, PlayerMessage, Position, ProtectedArea } from "./runtime-client.ts";
@@ -183,8 +182,6 @@ export interface EarlierFailure {
 export interface WorkInput {
   readonly stay?: import("./agent/stay.ts").StayView | null;
   readonly made?: MadeSoFar | null;
-  /** What it searched for by exploring in the last hour and did not find (any objective, orders too), most minutes first; empty or absent: none. */
-  readonly searches?: readonly Search[];
   /** What each animal in sight gives that the bot lacks, by animal (an own objective's only; `animal-uses.ts`); empty or absent: nothing, the animals line and the rules are today's. */
   readonly animalUses?: Readonly<Record<string, string>>;
   /** What a use gave this bot before, by animal (`shears gave white_wool`, `learnedClauses`): shown in the animals line only beside the `use_on` line (`offersUseOn`); empty or absent: none. */
@@ -264,8 +261,6 @@ export interface GoalInput {
   readonly opportunities: readonly Opportunity[];
   /** Minutes per activity over the last hour, most first. */
   readonly time: readonly ActivityTotal[];
-  /** What it searched for by exploring in the last hour and did not find, most minutes first; empty or absent: none. */
-  readonly searches?: readonly Search[];
   /**
    * The activities drawn for this call, by their chances (spec 2026-10-09-activity-draw): what it feels like doing now,
    * the first, else the second. Empty when none is available.

@@ -17,7 +17,6 @@ import type { SituationInfo } from "./agent/situations.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 import type { NearbyMob } from "./status-snapshot.ts";
 import type { MobKind } from "#src/actions/view-status/contract.js";
-import type { Search } from "./agent/searches.ts";
 import { StayWatch } from "./agent/stay.ts";
 
 const golden = (name: string) => readFileSync(new URL(`./fixtures/prompts-before/${name}.txt`, import.meta.url), "utf8").replace(/\r?\n$/u, "");
@@ -102,8 +101,8 @@ test("made retains objective progress independently of the visible steps", () =>
   const steps = part(parts, "steps");
   steps.render(2);
   assert.equal(progress.render(0), `${head}carried now +12 oak_log, +3 cooked_beef, -2 coal compared with then; 2 steps succeeded: "get 3 cooked_beef"; "eat cooked_beef"`);
-  assert.deepEqual(SHRINK_ORDER.work, ["steps", "made", "failures", "players", "areas", "paused", "situation-event", "animals", "searches", "stay"]);
-  assert.deepEqual(SHRINK_ORDER.goal, ["lately", "players", "areas", "hints", "searches", "stay"]);
+  assert.deepEqual(SHRINK_ORDER.work, ["steps", "made", "failures", "players", "areas", "paused", "situation-event", "animals", "stay"]);
+  assert.deepEqual(SHRINK_ORDER.goal, ["lately", "players", "areas", "hints", "stay"]);
   const old = unlimited(workParts({ ...workP50(), made: null }), "work").text;
   assert.equal(old, golden("work-p50").replace(`\n\n${progress.render(0)}`, ""));
   assert.equal(part(workParts({ ...workP50(), made: { ...made, doneLabels: ["x".repeat(81)] } }), "made").render(0).endsWith(`"${"x".repeat(79)}…"`), true);
@@ -616,40 +615,13 @@ for (const deciding of [true, false]) test(`a situation objective is an event (d
 
 // ---- the last hour's searches (spec 2026-12-16-l6-explore-enough D3) -------------------------------------------------
 
-const search = (target: string, times: number, minutes: number, label = target): Search => ({ target, label, times, minutes });
-const FIVE_SEARCHES = [search("sheep", 5, 11), search("iron_ore", 2, 4), search("diamond_ore", 1, 3), search("cow", 3, 2.4), search("oak_log", 1, 0.4)];
-
-test("the searches part says what was searched by exploring and not found, 'once' for one, minutes as the time line words them", () => {
-  const work = (searches?: readonly Search[]) => part(workParts({ ...workP50(), ...(searches !== undefined && { searches }) }), "searches");
-  assert.equal(work().render(0), "", "no searches field: no part text");
-  assert.equal(work([]).render(0), "", "no search: no part text");
-  assert.equal(work([search("sheep", 1, 3.2)]).render(0), "Searched by exploring in the last hour and not found: sheep once, 3 min.");
-  assert.equal(work(FIVE_SEARCHES.slice(0, 2)).render(0), "Searched by exploring in the last hour and not found: sheep 5 times, 11 min; iron_ore 2 times, 4 min.");
-  assert.equal(work([search("sheep", 2, 0.4, "white_wool")]).render(0), "Searched by exploring in the last hour and not found: white_wool 2 times, under a minute.", "the word the step sent");
-  assert.equal(work(FIVE_SEARCHES).render(0), "Searched by exploring in the last hour and not found: sheep 5 times, 11 min; iron_ore 2 times, 4 min; diamond_ore once, 3 min; cow 3 times, 2 min; oak_log once, under a minute.");
-});
-
-test("the searches part shrinks to its first two targets and no further", () => {
-  const searches = part(workParts({ ...workP50(), searches: FIVE_SEARCHES }), "searches");
-  assert.equal(searches.maxLevel, 1);
-  assert.equal(searches.render(1), "Searched by exploring in the last hour and not found: sheep 5 times, 11 min; iron_ore 2 times, 4 min.");
-  assert.equal(searches.label?.(0), "searches: 5 of 5 targets");
-  assert.equal(searches.label?.(1), "searches: 2 of 5 targets");
-  const two = part(workParts({ ...workP50(), searches: FIVE_SEARCHES.slice(0, 2) }), "searches");
-  assert.equal(two.render(1), two.render(0), "two targets: the shrink changes nothing");
-  assert.equal(part(workParts({ ...workP50(), searches: FIVE_SEARCHES.slice(0, 1) }), "searches").render(1), "Searched by exploring in the last hour and not found: sheep 5 times, 11 min.");
-});
-
-test("both prompts carry the searches: after the steps in the work prompt, after the time line in the goal prompt", () => {
-  const sentence = "Searched by exploring in the last hour and not found: sheep once, 3 min.";
-  const searches = [search("sheep", 1, 3)];
-  const work = unlimited(workParts({ ...workP50(), searches }), "work").text;
-  assert.match(work, /Steps so far, oldest first:\n[\s\S]*\n\nSince this objective began[^\n]*\n\nSearched by exploring[^\n]*\n\nSteps that failed lately/u, "the part follows the steps and the made line");
-  assert.ok(work.includes(`\n\n${sentence}\n\n`));
-  const goal = unlimited(goalParts({ ...goalP50(), searches }), "goal").text;
-  assert.match(goal, /How you spent the last hour: [^\n]*\n\nSearched by exploring in the last hour and not found: sheep once, 3 min\.\n\nLately, oldest first:/u);
-  assert.equal(unlimited(workParts({ ...workP50(), searches: [] }), "work").text, golden("work-p50"), "no searches: the prompt of before");
-  assert.equal(unlimited(goalParts({ ...goalP50(), searches: [] }), "goal").text, golden("goal-p50"), "no searches: the prompt of before");
+test("neither prompt has a searches part: the last hour's searches are no prompt fact (owner bench 2026-12-19, plan explore-enough-a1 A3)", () => {
+  assert.equal(workParts(workP50()).some((p) => p.key === "searches"), false, "no work part of the key searches");
+  assert.equal(goalParts(goalP50()).some((p) => p.key === "searches"), false, "no goal part of the key searches");
+  assert.equal(unlimited(workParts(workWorst()), "work").text.includes("Searched by exploring"), false, "the work worst case carries no searches line");
+  assert.equal(unlimited(goalParts(goalWorst()), "goal").text.includes("Searched by exploring"), false, "the goal worst case carries no searches line");
+  assert.equal(unlimited(workParts(workP50()), "work").text, golden("work-p50"), "the work prompt of before, unchanged");
+  assert.equal(unlimited(goalParts(goalP50()), "goal").text, golden("goal-p50"), "the goal prompt of before, unchanged");
 });
 
 test("narrate news quotes the objective and the detail in every branch, so a line break stays inside the quotes", () => {
