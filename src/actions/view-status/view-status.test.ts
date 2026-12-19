@@ -10,7 +10,8 @@ import { recordFireContact } from "../../survival/perception/burn.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
 import { setNavigationPolicyProvider } from "../../survival/state/navigation-policy.js";
 import { SurvivalPolicyState } from "../../survival/state/survival-policy.js";
-import { createFakeBot, type FakeBotOptions } from "../../test-support/fake-bot/index.js";
+import { createFakeBot, type FakeBotOptions, type FakeInventoryOptions } from "../../test-support/fake-bot/index.js";
+import { breedRestOf } from "../breed-animals/breed-animals.js";
 import { Vec3 } from "vec3";
 import { CombatPerception } from "../../survival/perception/combat/observations.js";
 import { recordEvent } from "../../bot-data/event-log.js";
@@ -583,6 +584,159 @@ test("species-age groups expose a farther adult without losing the nearest baby 
   viewStatusResultSchema.parse(result);
   assert.match(formatViewStatusResult(result), /piglin \(hostile, age unknown\) x1/);
   assert.match(formatViewStatusResult(result), /piglin \(hostile, adult\) x2, nearest #2941/);
+});
+
+// `breedable` on a grown, not hostile animal group: 2 or more of its food carried and 2 or more grown ones free to breed within
+// BREED_RANGE (a parent a done breed fed rests in `breedRestOf` until its rest ends).
+const SEEDS: NonNullable<FakeInventoryOptions["slots"]> = { 36: { name: "stone_pickaxe" }, 9: { name: "wheat_seeds", count: 2 } };
+
+test("breedable names the food, its count and the grown ones in range when 2 food and 2 free adults stand", (t) => {
+  const bot = liveBot({
+    carried: SEEDS,
+    entities: {
+      201: loaded("chicken", FEET.offset(5, 0, 0)),
+      202: loaded("chicken", FEET.offset(8, 0, 0)),
+      203: loaded("chicken", FEET.offset(10, 0, 0)),
+    },
+  });
+  const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  assert.deepEqual(
+    situation.nearby.mobs.filter((mob) => mob.name === "chicken"),
+    [
+      {
+        name: "chicken",
+        kind: "animal",
+        hostile: false,
+        age: "adult",
+        count: 3,
+        nearest: { entityId: 201, distance: 5, position: { x: -4.5, y: 99, z: 18.68 } },
+        breedable: { food: "wheat_seeds", carried: 2, adults: 3 },
+      },
+    ],
+  );
+});
+
+test("breedable is absent with one food carried", (t) => {
+  const bot = liveBot({
+    carried: { 36: { name: "stone_pickaxe" }, 9: { name: "wheat_seeds", count: 1 } },
+    entities: { 201: loaded("chicken", FEET.offset(5, 0, 0)), 202: loaded("chicken", FEET.offset(8, 0, 0)) },
+  });
+  const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const chicken = situation.nearby.mobs.find((mob) => mob.name === "chicken");
+  assert.ok(chicken);
+  assert.equal(chicken.count, 2);
+  assert.equal(Object.hasOwn(chicken, "breedable"), false);
+});
+
+test("breedable is absent when only one grown one stands within BREED_RANGE: the other two are 20 blocks away", (t) => {
+  const bot = liveBot({
+    carried: SEEDS,
+    entities: {
+      201: loaded("chicken", FEET.offset(5, 0, 0)),
+      202: loaded("chicken", FEET.offset(20, 0, 0)),
+      203: loaded("chicken", FEET.offset(20, 0, 2)),
+    },
+  });
+  const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const chicken = situation.nearby.mobs.find((mob) => mob.name === "chicken");
+  assert.ok(chicken);
+  assert.equal(chicken.count, 3);
+  assert.equal(Object.hasOwn(chicken, "breedable"), false);
+});
+
+test("breedable is set on the grown group only: the young group of the same kind has none", (t) => {
+  const bot = liveBot({
+    carried: SEEDS,
+    entities: {
+      201: loaded("chicken", FEET.offset(5, 0, 0)),
+      202: loaded("chicken", FEET.offset(8, 0, 0)),
+      203: loaded("chicken", FEET.offset(6, 0, 0), { baby: true }),
+      204: loaded("chicken", FEET.offset(7, 0, 0), { baby: true }),
+      205: loaded("chicken", FEET.offset(9, 0, 0), { baby: true }),
+    },
+  });
+  const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  assert.deepEqual(
+    situation.nearby.mobs
+      .filter((mob) => mob.name === "chicken")
+      .map(({ age, count, breedable }) => ({ age, count, breedable: breedable ?? null })),
+    [
+      { age: "adult", count: 2, breedable: { food: "wheat_seeds", carried: 2, adults: 2 } },
+      { age: "baby", count: 3, breedable: null },
+    ],
+  );
+});
+
+test("breedable is never set on a hostile animal kind: a hoglin is registry animal and hostile, with its food carried", (t) => {
+  const bot = liveBot({
+    carried: { 36: { name: "stone_pickaxe" }, 9: { name: "crimson_fungus", count: 2 } },
+    entities: { 201: loaded("hoglin", FEET.offset(5, 0, 0)), 202: loaded("hoglin", FEET.offset(8, 0, 0)) },
+  });
+  const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const hoglin = situation.nearby.mobs.find((mob) => mob.name === "hoglin");
+  assert.ok(hoglin);
+  assert.deepEqual({ kind: hoglin.kind, hostile: hoglin.hostile, age: hoglin.age, count: hoglin.count }, { kind: "animal", hostile: true, age: "adult", count: 2 });
+  assert.equal(Object.hasOwn(hoglin, "breedable"), false);
+});
+
+test("breedable counts only the grown ones not resting after a breed: two rested parents leave one free", (t) => {
+  const bot = liveBot({
+    carried: SEEDS,
+    entities: {
+      201: loaded("chicken", FEET.offset(5, 0, 0)),
+      202: loaded("chicken", FEET.offset(8, 0, 0)),
+      203: loaded("chicken", FEET.offset(10, 0, 0)),
+    },
+  });
+  // The breed action keeps its parents' rest in `breedRestOf`, keyed by uuid; the fake gives entities none, so the two parents get one here.
+  Reflect.set(bot.entities[201]!, "uuid", "00000000-0000-4000-8000-0000000000c1");
+  Reflect.set(bot.entities[202]!, "uuid", "00000000-0000-4000-8000-0000000000c2");
+  const rest = breedRestOf(bot) as Map<string, number>;
+  rest.set("00000000-0000-4000-8000-0000000000c1", bot.time.age + 6000);
+  rest.set("00000000-0000-4000-8000-0000000000c2", bot.time.age + 6000);
+  const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const chicken = situation.nearby.mobs.find((mob) => mob.name === "chicken");
+  assert.ok(chicken);
+  assert.equal(chicken.count, 3);
+  assert.equal(Object.hasOwn(chicken, "breedable"), false);
+});
+
+test("breedable counts an adult at exactly BREED_RANGE (16 blocks) and not one at 17", (t) => {
+  const bot = liveBot({
+    carried: SEEDS,
+    entities: {
+      201: loaded("chicken", FEET.offset(5, 0, 0)),
+      202: loaded("chicken", FEET.offset(16, 0, 0)),
+      203: loaded("chicken", FEET.offset(17, 0, 0)),
+    },
+  });
+  const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const chicken = situation.nearby.mobs.find((mob) => mob.name === "chicken");
+  assert.ok(chicken);
+  assert.equal(chicken.count, 3);
+  assert.deepEqual(chicken.breedable, { food: "wheat_seeds", carried: 2, adults: 2 });
+});
+
+test("breedable frees a parent whose rest ends at this world age and keeps one still resting one tick later", (t) => {
+  const bot = liveBot({
+    carried: SEEDS,
+    entities: {
+      201: loaded("chicken", FEET.offset(5, 0, 0)),
+      202: loaded("chicken", FEET.offset(8, 0, 0)),
+      203: loaded("chicken", FEET.offset(10, 0, 0)),
+    },
+  });
+  // The fake gives entities no uuid: each parent gets one here, as the breed action keys its rest by uuid.
+  Reflect.set(bot.entities[201]!, "uuid", "00000000-0000-4000-8000-0000000000d1");
+  Reflect.set(bot.entities[202]!, "uuid", "00000000-0000-4000-8000-0000000000d2");
+  const rest = breedRestOf(bot) as Map<string, number>;
+  rest.set("00000000-0000-4000-8000-0000000000d1", bot.time.age);
+  rest.set("00000000-0000-4000-8000-0000000000d2", bot.time.age + 1);
+  const situation = observeLiveSituation(bot, temporaryBotData({ botId: "TestBot", closeAfter: t }), idleActivity);
+  const chicken = situation.nearby.mobs.find((mob) => mob.name === "chicken");
+  assert.ok(chicken);
+  assert.equal(chicken.count, 3);
+  assert.deepEqual(chicken.breedable, { food: "wheat_seeds", carried: 2, adults: 2 });
 });
 
 test("a carried diamond_sword reports families [sword]; item_families names shipped tags before a tags packet, the server after", (t) => {

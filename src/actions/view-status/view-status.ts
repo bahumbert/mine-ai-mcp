@@ -42,6 +42,7 @@ import {
 import { dayPhase, ticksToMinutes, ticksUntilDay, ticksUntilNight } from "../../world/index.js";
 import { isItemEntity } from "../../world/item-pickup.js";
 import { observeMobAge } from "../../world/mob-age.js";
+import { withBreedable } from "./view-status-breedable.js";
 import { observeVehicle } from "./vehicle.js";
 import { conditionFactsLine, observeConditionFacts } from "./condition-facts.js";
 import { defineAction } from "../action.js";
@@ -308,9 +309,9 @@ function observeMobs(bot: Bot, origin: Position3): LiveNearby["mobs"] {
     seen.count += 1;
     if (nearest.distance < seen.nearest.distance) seen.nearest = nearest;
   }
-  return [...groups.values()].sort(
-    (left, right) => left.nearest.distance - right.nearest.distance || left.name.localeCompare(right.name),
-  );
+  return [...groups.values()]
+    .map((group) => withBreedable(bot, origin, group))
+    .sort((left, right) => left.nearest.distance - right.nearest.distance || left.name.localeCompare(right.name));
 }
 
 function isMobKind(type: string | undefined): type is MobKind {

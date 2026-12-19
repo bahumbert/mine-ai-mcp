@@ -150,7 +150,9 @@ the `bot_status`, `bot_inventory`, and `bot_tools` tables in SQLite. Nearby enti
 players online, the hostiles the combat policy counts within sixteen blocks, every
 loaded dropped item nearest first (up to sixteen), and a summary of every loaded mob
 species with its count, whether it is in the game's hostile category (the one `collect_mob_drop` refuses without
-a shield), and the nearest one's entity ID, distance and position, at any distance. Defined in
+a shield), and the nearest one's entity ID, distance and position, at any distance. A grown, not hostile animal species
+carries `breedable` (the food item, how many the bot carries, and how many grown ones are free to breed within sixteen blocks)
+when the bot holds two or more of its food and two or more such ones stand free. Defined in
 [src/actions/view-status/contract.ts](../../src/actions/view-status/contract.ts).
 
 `situation.inCave` is a fresh observation at the bot's floored feet: `true` in a

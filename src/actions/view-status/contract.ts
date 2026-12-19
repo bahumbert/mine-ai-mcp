@@ -89,6 +89,14 @@ export const nearbyMobSchema = z.strictObject({
     distance: z.number().nonnegative(),
     position: positionSchema,
   }),
+  breedable: z
+    .strictObject({
+      food: z.string().min(1).describe("The food item the bot carries for this kind (the first of its food items it holds)."),
+      carried: z.number().int().positive().describe("How many of that food the bot carries, over all its stacks."),
+      adults: z.number().int().positive().describe("Grown ones of this kind within the breeding range that are not resting after a breed."),
+    })
+    .optional()
+    .describe("Set on a grown, not hostile animal group when the bot carries 2 or more of its food and 2 or more grown ones are free to breed within 16 blocks."),
 });
 
 export const inventoryStackSchema = z.strictObject({
