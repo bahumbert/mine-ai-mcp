@@ -1,0 +1,46 @@
+// pen-gates: shuts a pen's gates from outside it (plan 2026-12-19 l6-review-b-fixes Task 1; the walk of plan 2026-12-19 animal-farm-capture-a2 b0).
+import { FACING_VECTOR } from "../building/blueprint.ts";
+import type { KnownPen } from "../memory.ts";
+import type { SkillContext } from "../skills.ts";
+import { navigateInput } from "./positions.ts";
+import { planOf } from "./pen-note.ts";
+
+/** How the gates of a pen stood after `shutGates`: shut, not all read (one unknown, never claimed shut), stopped by the signal, or failed with the words to say. */
+export type ShutResult =
+  | { readonly kind: "shut" }
+  | { readonly kind: "unread" }
+  | { readonly kind: "stopped" }
+  | { readonly kind: "failed"; readonly text: string };
+
+/**
+ * The pen's gates, each shut from outside it when it reads open: one walk to the cell behind the first gate, then `use_gate` on each gate that
+ * reads open. The gates are read again after the walk: a route opens a gate it passes and does not walk back to close it out of reach
+ * (`opened-passages.ts`), so the read taken before the walk can be stale for a gate it read shut. A gate that reads shut is left as it is; one not
+ * read (`open` absent: unknown, never open) is left as it is and not claimed shut, so "shut" is said only when every gate of the pen reads shut
+ * after the step.
+ */
+export async function shutGates(context: SkillContext, pen: KnownPen): Promise<ShutResult> {
+  const plan = planOf(pen);
+  let cells = await context.runtime.cellsAt(plan.gates);
+  if (cells.some((cell) => cell?.open === true)) {
+    const first = plan.gates[0];
+    const [dx, dz] = FACING_VECTOR[pen.facing];
+    const outside = { x: first.x - dx, y: first.y, z: first.z - dz };
+    const there = await context.body.act("navigate", navigateInput(outside, 0), "Walk out of my pen to shut its gates.", { signal: context.signal });
+    if (context.signal.aborted) return { kind: "stopped" };
+    if (there.status !== "succeeded") return { kind: "failed", text: there.error ?? `walking out of your pen ${there.status}` };
+    cells = await context.runtime.cellsAt(plan.gates);
+  }
+  let allShut = true;
+  for (const [index, gate] of plan.gates.entries()) {
+    const open = cells[index]?.open;
+    if (open !== true) {
+      if (open !== false) allShut = false;
+      continue;
+    }
+    const shut = await context.body.act("use_gate", { x: gate.x, y: gate.y, z: gate.z, open: false }, "Shut the gate of my pen.", { signal: context.signal });
+    if (context.signal.aborted) return { kind: "stopped" };
+    if (shut.status !== "succeeded") return { kind: "failed", text: shut.error ?? `shutting the gate of your pen ${shut.status}` };
+  }
+  return allShut ? { kind: "shut" } : { kind: "unread" };
+}

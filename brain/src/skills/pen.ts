@@ -1,11 +1,9 @@
 // pen: build a fenced pen with two gates beside the home from the fences and the gates the bot carries, and free it (plan 2026-12-14-animal-farm-pen a6; two gates plan 2026-12-19 animal-farm-capture-a2 b0).
 import { z } from "zod";
 import { leadAnimalsOutcomes, leadAnimalsResultSchema, type LeadAnimalsReceipt } from "#src/actions/lead-animals/contract.js";
-import type { Step } from "../actions.ts";
 import { PEN_READ_RANGE, type CensusAnswer } from "../agent/pen-census.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import type { ActOutcome } from "../body.ts";
-import { FACING_VECTOR } from "../building/blueprint.ts";
 import { PEN_SIZES, penState, planPen, type PenPlan } from "../building/pen.ts";
 import { choosePenSite, isFree, penReadBox } from "../building/pen-site.ts";
 import type { HomeRecord } from "../mind.ts";
@@ -15,7 +13,8 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { carried } from "../gathering/stacks.ts";
 import { HOME_LIGHT_RANGE } from "./light-plan.ts";
 import { homeOutOfReach } from "./light-zone.ts";
-import { navigateInput } from "./positions.ts";
+import { cellText, fail, planOf, sameCell, type PenStep } from "./pen-note.ts";
+import { shutGates, type ShutResult } from "./pen-gates.ts";
 import { releaseArea } from "./protect-area.ts";
 import { noteArea } from "./protected-areas.ts";
 import { receiptOf, resultOf } from "./single-action.ts";
@@ -26,10 +25,6 @@ const PEN_REASON = "Keep digging out of my animal pen.";
 const NO_HOUSE = "you have no house; a pen is built by a house";
 /** The most kills one hunt takes: the tool's own bound (`max_kills` 1-64, `src/actions/hunt-mob/contract.ts`); a surplus above it is a second cull. */
 const CULL_MAX_KILLS = 64;
-
-const fail = (detail: string): SkillResult => ({ status: "failed", detail });
-const cellText = ({ x, y, z }: Position): string => `${x} ${y} ${z}`;
-const sameCell = (a: Position, b: Position): boolean => a.x === b.x && a.y === b.y && a.z === b.z;
 
 /** The fences and the gate it carries: the member of each game tag it carries the most of (a pen is one kind of fence). */
 interface PenParts {
@@ -67,9 +62,6 @@ interface RingRead {
   readonly foreign: readonly { readonly cell: Position; readonly name: string }[];
   readonly unread: readonly Position[];
 }
-
-/** The plan of a note: one gate for a note saved before the two-gate pens (`gates` absent), else the gates it has. */
-const planOf = (pen: KnownPen): PenPlan => planPen(pen.gate, pen.facing, pen.size, pen.gates ?? 1);
 
 const isGateCell = (plan: PenPlan, cell: Position): boolean => plan.gates.some((gate) => sameCell(gate, cell));
 
@@ -241,29 +233,10 @@ async function readyPen(context: SkillContext, pen: KnownPen, regionId: number, 
  * reads shut after the step.
  */
 async function shutGate(context: SkillContext, pen: KnownPen, detail: string): Promise<SkillResult> {
-  const plan = planOf(pen);
-  let cells = await context.runtime.cellsAt(plan.gates);
-  if (cells.some((cell) => cell?.open === true)) {
-    const first = plan.gates[0];
-    const [dx, dz] = FACING_VECTOR[pen.facing];
-    const outside = { x: first.x - dx, y: first.y, z: first.z - dz };
-    const there = await context.body.act("navigate", navigateInput(outside, 0), "Walk out of my pen to shut its gates.", { signal: context.signal });
-    if (context.signal.aborted) return { status: "stopped" };
-    if (there.status !== "succeeded") return fail(there.error ?? `walking out of your pen ${there.status}`);
-    cells = await context.runtime.cellsAt(plan.gates);
-  }
-  let allShut = true;
-  for (const [index, gate] of plan.gates.entries()) {
-    const open = cells[index]?.open;
-    if (open !== true) {
-      if (open !== false) allShut = false;
-      continue;
-    }
-    const shut = await context.body.act("use_gate", { x: gate.x, y: gate.y, z: gate.z, open: false }, "Shut the gate of my pen.", { signal: context.signal });
-    if (context.signal.aborted) return { status: "stopped" };
-    if (shut.status !== "succeeded") return fail(shut.error ?? `shutting the gate of your pen ${shut.status}`);
-  }
-  return allShut ? { status: "done", detail: `${detail}; gate shut` } : { status: "done", detail };
+  const shut: ShutResult = await shutGates(context, pen);
+  if (shut.kind === "stopped") return { status: "stopped" };
+  if (shut.kind === "failed") return fail(shut.text);
+  return shut.kind === "shut" ? { status: "done", detail: `${detail}; gate shut` } : { status: "done", detail };
 }
 
 /**
@@ -308,7 +281,6 @@ async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord,
 }
 
 const NO_PEN = "you have no pen: pen build first";
-type PenStep = Extract<Step, { skill: "pen" }>;
 
 /** What a cull's hunt reports of itself (`HuntMobResult.hunt`): the kills it counted and the loose drops it picked up; anything else it said is not read. */
 const huntAnswerSchema = z.object({
