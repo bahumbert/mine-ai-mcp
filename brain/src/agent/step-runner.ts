@@ -21,6 +21,7 @@ import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import type { FailedSteps } from "./failed-steps.ts";
+import { herdsOf, learnFromStep } from "./herd-store.ts";
 import { censusNow } from "./pen-census.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { bedtimeActive, shelterNightOf } from "./situations.ts";
@@ -215,6 +216,7 @@ export class StepRunner {
       nearMinutes: (farm) => memory.nearMinutes(farm),
       rememberFarm: (farm) => memory.learnFarm(farm),
       pen: () => memory.pen,
+      herds: () => herdsOf(memory),
       rememberPen: (kept) => memory.savePen(kept),
       penCensus: () => censusNow(memory, runtime, options.log),
       rememberAnimalUse: (use) => memory.learnAnimalUse(use),
@@ -293,6 +295,7 @@ export class StepRunner {
     // A step that only told a place (`told`) is an answer: it is no step done, no step tried at this stay, no search and no miss.
     const told = record.outcome === "done" && result.status === "done" && result.told === true;
     if (told) record = { ...record, told: true };
+    if (record.outcome === "done") learnFromStep(memory, result, endedAt, options.log);
     work.steps.push(record);
     if (!told) memory.stay.record({ ...record, objective: { text: work.objective.text, startedAt: work.start?.at ?? started },
       skill: decision.step.skill, inventoryUnchanged: carried !== null && carried === carriedOf(snapshot),

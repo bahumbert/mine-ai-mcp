@@ -8,6 +8,7 @@ import type { Step } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
 import { planHouse, styleOrDefault } from "../building/plan.ts";
+import { memoryNote, type KnownHerd } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { houseBox } from "../skills/build-house.ts";
@@ -17,9 +18,10 @@ import { FakeRuntime, scriptedMind, SMALL_MEDIEVAL_HOUSE, testPersona, vanillaIt
 import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
+import { herdsOf, learnHerd } from "./herd-store.ts";
 import { StepRunner } from "./step-runner.ts";
 import { stepRunnerFor } from "./agent-fixtures.test.ts";
-import type { ExploreOutcome } from "../skills.ts";
+import type { ExploreOutcome, SkillContext } from "../skills.ts";
 import { newWork, type SituationState, type StepDecision, type StepRun, type Work } from "./work.ts";
 
 for (const throws of [false, true]) test(`a house claim uses the persona's sign model${throws ? "; its failure keeps the owner line" : ""}`, async () => {
@@ -766,4 +768,96 @@ test("the step runner gives an own objective's explore the animals' uses: it sto
   assert.equal((await play(newWork({ text: "night", requester: null, purpose: null }, null, night))).told, undefined, "a situation");
   const hungry = { info: { kind: "hungry", cause: "You are hungry (4/20) and carry no food", raisedAt: 0, food: 4 }, order: null, told: false } satisfies SituationState;
   assert.equal((await play(newWork({ text: "hungry", requester: null, purpose: null }, null, hungry))).told, true, "the explore a hungry question chose stops for a food animal");
+});
+
+/** The breed's receipt (as `breed.test.ts` has it): two cows fed wheat at x 3.5 and 5.5, the young at x 4.5. */
+const breedReceipt = {
+  animal: "cow", food: "wheat", fed: 2, foodUnconfirmed: 0, young: { entityId: 41, position: { x: 4.5, y: 64, z: -2.5 } },
+  parents: [{ x: 3.5, y: 64, z: -2.5 }, { x: 5.5, y: 64, z: -2.5 }], dimension: "minecraft:overworld", adultsNear: 2, youngNear: 1,
+};
+
+/** The cow hunt the herd lead answers: no loaded cow remains, and only the cow drops beef. */
+function refusedCowHunt(runtime: FakeRuntime): void {
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 0, biomes: ["plains"], explored: null }] };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." };
+}
+
+test("the step context carries the learned herds", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { runner } = stepRunnerFor(runtime);
+  const herd: KnownHerd = { animal: "cow", x: 3, y: 64, z: -3, dimension: "minecraft:overworld", bredAt: "2026-12-19T10:00:00.000Z", adultsNear: 2, youngNear: 1 };
+  learnHerd(runner["host"].memory, herd, () => undefined);
+  const stepContext = runner["stepContext"].bind(runner);
+  let context: SkillContext | undefined;
+  runner["stepContext"] = (...args) => (context = stepContext(...args));
+  const work = newWork({ text: "gather wood", requester: null, purpose: null });
+  await clock.settle(runner.runChosenStep(work, decision({ skill: "collect_block", block: "oak_log", count: 1 }), await runtime.status()), 1_000);
+  assert.deepEqual(context?.herds?.(), [herd]);
+});
+
+test("a done breed writes its herd when recorded", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.breed_animals = { result: breedReceipt };
+  const { runner } = stepRunnerFor(runtime);
+  const work = newWork({ text: "breed the cows", requester: null, purpose: null });
+  const bred = decision({ skill: "breed", animal: "cow" });
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, bred, before), 1_000);
+  assert.equal(run.result.status, "done");
+  await clock.settle(runner.recordStep(work, bred, run, before), 1_000);
+  assert.deepEqual(herdsOf(runner["host"].memory), [{ animal: "cow", x: 3, y: 64, z: -3, dimension: "minecraft:overworld", bredAt: new Date().toISOString(), adultsNear: 2, youngNear: 1 }]);
+});
+
+test("a breed done and a death in the same step writes none", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.breed_animals = { result: breedReceipt };
+  const { runner } = stepRunnerFor(runtime);
+  const work = newWork({ text: "breed the cows", requester: null, purpose: null });
+  const bred = decision({ skill: "breed", animal: "cow" });
+  const before = await runtime.status();
+  const run = await clock.settle(runner.runChosenStep(work, bred, before), 1_000);
+  const record = await clock.settle(runner.recordStep(work, bred, { ...run, died: 'you died during this step at 0 64 0 ("fall")' }, before), 1_000);
+  assert.equal(record?.outcome, "interrupted");
+  assert.deepEqual(herdsOf(runner["host"].memory), []);
+});
+
+test("a done breed, then a refused hunt, leads with the herd", async () => {
+  const now = Date.parse("2026-12-19T12:00:00.000Z");
+  const clock = createFakeClock({ mode: "mocked", startMs: now });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.breed_animals = { result: breedReceipt };
+  refusedCowHunt(runtime);
+  const { runner } = stepRunnerFor(runtime);
+  const work = newWork({ text: "breed, then hunt", requester: null, purpose: null });
+  const bred = decision({ skill: "breed", animal: "cow" });
+  const run = await clock.settle(runner.runChosenStep(work, bred, await runtime.status()), 1_000);
+  await clock.settle(runner.recordStep(work, bred, run, await runtime.status()), 1_000);
+  const hunt = decision({ skill: "hunt", mob: "cow", drop: "beef", count: 1 });
+  const hunted = await clock.settle(runner.runChosenStep(work, hunt, await runtime.status()), 1_000);
+  assert.deepEqual(hunted.result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (you bred cow at 3 -3, 4 blocks away, just now; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
+});
+
+test("after a restart the lead's age comes from the stored time", async () => {
+  const now = Date.parse("2026-12-19T12:00:00.000Z");
+  const clock = createFakeClock({ mode: "mocked", startMs: now });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  // Bred 30 minutes before the recall: a restore that stamped its own time would read "14 min ago", not "44 min ago".
+  const herd: KnownHerd = { animal: "cow", x: 12, y: 64, z: -16, dimension: "minecraft:overworld", bredAt: new Date(now - 30 * 60_000).toISOString(), adultsNear: 2, youngNear: 1 };
+  runtime.notes = [memoryNote({ kind: "herd", ...herd })];
+  refusedCowHunt(runtime);
+  const { runner } = stepRunnerFor(runtime);
+  await runner["host"].memory.recallMemory();
+  await clock.advance(14 * 60_000);
+  const work = newWork({ text: "hunt the cow", requester: null, purpose: null });
+  const hunt = decision({ skill: "hunt", mob: "cow", drop: "beef", count: 1 });
+  const hunted = await clock.settle(runner.runChosenStep(work, hunt, await runtime.status()), 1_000);
+  assert.deepEqual(hunted.result, { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained. (you bred cow at 12 -16, 20 blocks away, 44 min ago; cow: none loaded, spawns in plains, none explored; hunted cow for beef; no other mob drops it)", sourceFailure: true });
 });
