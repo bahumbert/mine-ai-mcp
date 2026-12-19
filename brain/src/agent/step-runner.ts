@@ -298,9 +298,8 @@ export class StepRunner {
     work.carried.push(carried);
     const restarted = record.outcome === "failed" && record.detail.includes(BODY_RESTARTED);
     const explored = result.status === "stopped" ? undefined : result.explored;
-    // A step a death or the no-gain watch ended is no search. The last hour's searches take every objective's; the misses that end an objective are an own objective's only (orders and situations keep today's rules).
+    // A step a death or the no-gain watch ended is no search. The misses that end an objective are an own objective's only (orders and situations keep today's rules).
     if (explored !== undefined && !told && record.outcome !== "interrupted" && stalled === null) {
-      memory.searches.note(explored, ms, ended);
       if (work.objective.requester === null && work.situation === null) work.misses.note(explored, ms);
     }
     if (record.outcome === "failed" && !restarted) this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position, run.after === null ? null : bedtimeActive(run.after));
