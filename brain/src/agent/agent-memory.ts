@@ -141,7 +141,7 @@ export class AgentMemory {
   readonly farms: KnownFarm[] = [];
   /** What a use of an item on an animal gave, oldest first, one per (animal, item): what the animals line shows as learned (see {@link animalLearned}). */
   readonly animalUses: AnimalUse[] = [];
-  pen: KnownPen | null = null; // as the last saved note has it (savePen)
+  pen: KnownPen | null = null; // the last saved note, with the census's seenAt refreshed in memory by the pen read
   /** The hole it last dug in this run (see {@link rememberShelter}); none before the first dig-in. */
   shelter: ShelterHole | null = null;
   readonly lately: string[] = [];

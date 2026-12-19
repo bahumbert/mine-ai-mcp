@@ -271,7 +271,7 @@ export class SituationDecisions implements SituationHost {
     while (this.isCurrent(pending) && !signal.aborted) {
       try {
         await this.foods.read(pending.info, this.latest ?? pending.input.snapshot, signal, pending.yielding.signal);
-        this.refreshNight(pending);
+        this.refreshMenu(pending);
         this.refreshChosen(pending);
         await this.checkGround(pending, signal);
         if (!this.isCurrent(pending) || signal.aborted) return;
@@ -298,8 +298,8 @@ export class SituationDecisions implements SituationHost {
     }
   }
 
-  /** Rebuild queued/retried night and low-health menus without changing the captured work or draw. */
-  private refreshNight(pending: PendingDecision): void {
+  /** Rebuild queued/retried night, low-health and hungry menus without changing the captured work or draw. */
+  private refreshMenu(pending: PendingDecision): void {
     if (pending.info.kind !== "night" && pending.info.kind !== "low_health" && pending.info.kind !== "hungry") return;
     const snapshot = this.latest !== pending.observedAtRaise ? this.latest ?? pending.input.snapshot : pending.input.snapshot;
     const combatStance = this.host.combatStanceView?.(snapshot);
