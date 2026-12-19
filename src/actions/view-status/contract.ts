@@ -97,6 +97,12 @@ export const nearbyMobSchema = z.strictObject({
     })
     .optional()
     .describe("Set on a grown, not hostile animal group when the bot carries 2 or more of its food and 2 or more grown ones are free to breed within 16 blocks."),
+  inWater: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("How many of this group's loaded animals have their feet in water (the cell holds water or is waterlogged); absent when none."),
 });
 
 export const inventoryStackSchema = z.strictObject({
