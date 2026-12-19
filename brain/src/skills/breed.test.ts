@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
+import { planPen } from "../building/pen.ts";
+import type { KnownPen } from "../memory.ts";
 import { runStep } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
@@ -62,4 +64,67 @@ test("a stop while the runtime feeds is a stopped step with no receipt", async (
   const running = runStep(breedCows, contextFor(runtime, { signal: controller.signal }));
   controller.abort();
   assert.deepEqual(await running, { status: "stopped" });
+});
+
+// A pen of 5 by 5 whose gate is at 0 64 10, entered from the south (facing north): its inside is x -2..2, z 5..9 (`planPen`).
+const PEN_GATE = { x: 0, y: 64, z: 10 };
+const PEN_INSIDE = { min: { x: -2, y: 64, z: 5 }, max: { x: 2, y: 64, z: 9 } };
+
+/** A ready pen note whose last census holds these animals. */
+function penHolding(animals: readonly { readonly name: string; readonly adults: number; readonly young: number }[]): KnownPen {
+  const plan = planPen(PEN_GATE, "north", 5);
+  return {
+    state: "ready", box: plan.box, gate: PEN_GATE, facing: "north", size: 5, dimension: "overworld", madeAt: "2026-12-19T10:00:00.000Z",
+    homeDoor: PEN_GATE, gates: 2,
+    census: { seenAt: "2026-12-19T10:05:00.000Z", changedAt: "2026-12-19T10:05:00.000Z", animals, gateOpen: false, gateMissing: 0, gone: 0 },
+  };
+}
+
+/** The runtime standing at this spot in the overworld, answering a breed with two cows bred. */
+function runtimeStandingAt(position: { readonly x: number; readonly y: number; readonly z: number }): FakeRuntime {
+  const runtime = runtimeAnswering(twoCowsBred);
+  runtime.snapshot = { ...runtime.snapshot, position };
+  return runtime;
+}
+
+test("near its pen the breed passes within", async () => {
+  // 16 blocks from the gate, horizontally: the edge of the range, inside it.
+  const runtime = runtimeStandingAt({ x: 0, y: 64, z: 26 });
+  const result = await runStep(breedCows, contextFor(runtime, { pen: () => penHolding([{ name: "cow", adults: 2, young: 0 }]) }));
+  assert.equal(result.status, "done");
+  assert.deepEqual(runtime.submitted.map((call) => [call.tool, call.input]), [["breed_animals", { animal: "cow", within: PEN_INSIDE }]]);
+});
+
+// Breeds that pass no `within`: a bot spot (in the overworld unless `dimension` says), and the pen it may stand near (none
+// when absent). Each row is one case of the rule: the range (17 blocks), no note, a kind the census does not hold, another
+// dimension whose coordinates overlap the pen's, a note with no census yet, and a census that lists the kind with 0 of it.
+const noCensusPen = ((): KnownPen => { const { census: _unread, ...pen } = penHolding([]); return pen; })();
+const NO_WITHIN_CASES: readonly {
+  readonly name: string;
+  readonly position: { readonly x: number; readonly y: number; readonly z: number };
+  readonly dimension?: string;
+  readonly pen?: KnownPen;
+}[] = [
+  { name: "far from the pen no within", position: { x: 0, y: 64, z: 27 }, pen: penHolding([{ name: "cow", adults: 2, young: 0 }]) },
+  { name: "no pen no within", position: { x: 0, y: 64, z: 26 } },
+  { name: "a pen whose census holds no animal of the kind no within", position: { x: 0, y: 64, z: 26 }, pen: penHolding([{ name: "sheep", adults: 2, young: 0 }]) },
+  { name: "another dimension no within: the pen's coordinates overlap the bot's, its dimension does not", position: { x: 0, y: 64, z: 26 }, dimension: "minecraft:the_nether", pen: penHolding([{ name: "cow", adults: 2, young: 0 }]) },
+  { name: "a pen note with no census yet no within", position: { x: 0, y: 64, z: 26 }, pen: noCensusPen },
+  { name: "a pen whose census lists the kind with 0 grown and 0 young no within", position: { x: 0, y: 64, z: 26 }, pen: penHolding([{ name: "cow", adults: 0, young: 0 }]) },
+];
+
+for (const row of NO_WITHIN_CASES) {
+  test(row.name, async () => {
+    const runtime = runtimeStandingAt(row.position);
+    if (row.dimension !== undefined) runtime.snapshot = { ...runtime.snapshot, dimension: row.dimension };
+    const pen = row.pen;
+    await runStep(breedCows, contextFor(runtime, pen === undefined ? {} : { pen: () => pen }));
+    assert.deepEqual(runtime.submitted.map((call) => [call.tool, call.input]), [["breed_animals", { animal: "cow" }]]);
+  });
+}
+
+test("a pen holding only young of the kind passes within", async () => {
+  const runtime = runtimeStandingAt({ x: 0, y: 64, z: 26 });
+  await runStep(breedCows, contextFor(runtime, { pen: () => penHolding([{ name: "cow", adults: 0, young: 1 }]) }));
+  assert.deepEqual(runtime.submitted.map((call) => [call.tool, call.input]), [["breed_animals", { animal: "cow", within: PEN_INSIDE }]]);
 });
