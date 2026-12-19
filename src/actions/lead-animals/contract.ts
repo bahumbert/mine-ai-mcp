@@ -219,6 +219,8 @@ export const leadAnimalsOutcomes = {
     `[LEAD_PEN_BLOCKED] the walk along the pen's row to its gate stopped at ${at(where)}, short of ${at(target)}; ${followed} following, ${lost} lost`,
   /** A stop or a cancel with the gates read open, the bot not yet out (the pen's steps leave them open until the way out). */
   gatesOpen: "the gates read open: shut each with use_gate once you stand outside the pen",
+  /** The same with the food still in the hand: the animals follow through the open gates while it is (a stop or a cancel between the gates' opening and the food away). */
+  gatesOpenFoodHeld: "the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen",
   /** A stop or a cancel inside the pen after the inside shut and before the gate opens for the way out. */
   insideShut: "you are inside your pen with the gates shut; walking out opens a gate",
   /** The same, with the food still in the hand: the animals follow while it is (a cancel or a stop between the shut and the food away). */

@@ -132,7 +132,7 @@ export interface Tally {
 /** What a stop or a cancel of a call into a pen says of the gates, or null: open (shut each once outside), or shut with the bot still inside (walking out opens a gate). */
 export function penStateText(tally: Tally): string | null {
   const gates = tally.pen?.gateOpen() ?? null;
-  if (gates === true) return leadAnimalsOutcomes.gatesOpen;
+  if (gates === true) return tally.pen?.foodHeld() === true ? leadAnimalsOutcomes.gatesOpenFoodHeld : leadAnimalsOutcomes.gatesOpen;
   if (gates !== false || !tally.insideShut) return null;
   return tally.pen?.foodHeld() === true ? leadAnimalsOutcomes.insideShutFoodHeld : leadAnimalsOutcomes.insideShut;
 }

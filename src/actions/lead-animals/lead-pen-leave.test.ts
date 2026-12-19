@@ -27,6 +27,8 @@ const INSIDE_SHUT = "you are inside your pen with the gates shut; walking out op
 const INSIDE_SHUT_FOOD = "you are inside your pen with the gates shut and the food still in your hand, so the animals follow: put it away or equip another item, then walk out (it opens a gate)";
 /** What the call tells a model when a gate reads open and the bot has not shut it from outside yet. */
 const GATES_OPEN = "the gates read open: shut each with use_gate once you stand outside the pen";
+/** The same with the food still in the hand: the animals follow through the open gates while it is. */
+const GATES_OPEN_FOOD = "the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen";
 /**
  * What lies between the key's lift at a walk's end and the gate use sent after it, with no wait of the call's: the use's own look. Measured on the fake at both rates: 11 client
  * ticks to look at the gate from the doorway cell, 20 to turn round and look back at it from outside. A server-paced wait of any length ends at an age packet 21 or more world ticks
@@ -344,7 +346,7 @@ for (const tps of RATES) {
   /** A cancel at each phase of the way out the cases above leave out (T13): the phase, when to cancel in it, and the text the receipt must carry. */
   const cancelPhases: { phase: string; ready: (f: ReturnType<typeof lead>) => boolean; text: string; gateOpen: boolean; foodInHand: boolean }[] = [
     // The first gate shut, the second still open: the gates read open.
-    { phase: "shutting the gates", ready: (f) => gateOpen(f, GATES[0]!) === false && gateOpen(f, GATES[1]!) === true, text: GATES_OPEN, gateOpen: true, foodInHand: true },
+    { phase: "shutting the gates", ready: (f) => gateOpen(f, GATES[0]!) === false && gateOpen(f, GATES[1]!) === true, text: GATES_OPEN_FOOD, gateOpen: true, foodInHand: true },
     // Both shut, in the settle after the last: inside, every gate shut, the food still in the hand, so the animals follow.
     { phase: "shutting the gates", ready: (f) => gateOpen(f, GATES[1]!) === false, text: INSIDE_SHUT_FOOD, gateOpen: false, foodInHand: true },
     // The cancel lands while the food is being taken out of the hand (`unequip` is the call in that phase: the hook below aborts as it starts); the stack stays in its slot.
@@ -422,7 +424,7 @@ for (const tps of RATES) {
     const result = await pending;
     assert.equal(result.status, "failed", JSON.stringify(result));
     assert.match(result.error, /^\[LEAD_SERVER_STALLED\] /u);
-    assert.ok(result.error.endsWith(`; 2 following; ${GATES_OPEN}`) || result.error.endsWith(`; 2 following; ${INSIDE_SHUT_FOOD}`), result.error);
+    assert.ok(result.error.endsWith(`; 2 following; ${GATES_OPEN_FOOD}`), result.error);
     const waited = f.harness.clock.now() - stoppedAt;
     const bound = penWaitWallMs(PEN_SHUT_SETTLE);
     assert.ok(bound > serverPacedWallMs(PEN_SHUT_SETTLE) + 2_000, "the pen's wall for the short wait is the longer one");

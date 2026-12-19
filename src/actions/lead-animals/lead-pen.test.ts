@@ -18,7 +18,7 @@ import { FOLLOW_WAIT, LEAD_LEG, LEAD_PEN_MAX_INSIDE } from "./lead-constants.js"
 import { PEN_MIN_INSIDE, parseLeadAnimalsRequest, penAdmission, penReach } from "./contract.js";
 import { PEN_CORNER_WAIT, PEN_INSIDE_WAIT, PEN_LANE_WAIT, leadIntoPen } from "./lead-pen.js";
 import { PEN_STOP_SHORT, penWalk } from "./pen-walk.js";
-import { COW_A, COW_B, RATES, SETTLE_MS, WAIT_END_TICKS, cowAt, fenceRing, here, lead } from "./lead-fixtures.test.js";
+import { COW_A, COW_B, RATES, SETTLE_MS, WAIT_END_TICKS, cow, cowAt, fenceRing, here, lead } from "./lead-fixtures.test.js";
 import { BOX, GATES, PEN_INPUT, gateOpen, insideBox, penCells, penRequest, penYard } from "./lead-pen-fixtures.test.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 
@@ -292,7 +292,8 @@ for (const tps of RATES) {
     f.harness.server.stop();
     const result = await pending;
     assert.equal(result.status, "failed");
-    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at 4 64 14; 2 following; the gates read open: shut each with use_gate once you stand outside the pen$/u);
+    // The food is still in the hand here (the stop comes before the walk out), so the text is the food form of the gates-open clause.
+    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at 4 64 14; 2 following; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen$/u);
     assert.equal(f.harness.server.gameTime, age, "the world age did not move");
     assert.equal(result.food, "wheat");
   });
@@ -309,7 +310,7 @@ for (const tps of RATES) {
     using f = penYard(tps, { cells: { ...penCells(), "2,64,12": "stone", "2,65,12": "stone" } });
     const result = await f.runWith(leadIntoPen, penRequest());
     assert.equal(result.status, "failed");
-    assert.equal(result.error, "[LEAD_PEN_BLOCKED] the walk into the pen stopped at 2 64 11, short of 2 64 14; 2 following, 0 lost; the gates read open: shut each with use_gate once you stand outside the pen");
+    assert.equal(result.error, "[LEAD_PEN_BLOCKED] the walk into the pen stopped at 2 64 11, short of 2 64 14; 2 following, 0 lost; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen");
     assert.equal(result.gateOpen, true, "the gates were opened before the walk");
   });
 
@@ -369,17 +370,33 @@ for (const tps of RATES) {
     assert.ok(here(f).z < 9, `the bot stands outside the pen: ${here(f)}`);
   });
 
-  test(`next action after that cancel: navigate out through the open gate runs to its end ${rate}`, async () => {
-    using f = penYard(tps);
-    await using navigation = createNavigationRuntime(f.harness.bot);
-    const cancel = new AbortController();
-    const pending = f.runWith(leadIntoPen, penRequest(), cancel.signal);
-    for (let step = 0; step < 4_000 && f.progress()?.checkpoint.phase !== "waiting at the corner"; step += 1) await f.advance(1);
-    cancel.abort(new Error("cancelled at the corner"));
-    const result = await pending;
-    assert.equal(result.status, "cancelled");
-    const walked = await f.harness.clock.settle(new ActionRunner().run(createNavigateAction(f.harness.bot, navigation), { x: 2, y: 64, z: 6 }), 120_000);
-    assert.equal(walked.result.status, "succeeded", JSON.stringify(walked.result));
-    assert.ok(here(f).z < 8, `the bot is outside the pen: ${here(f)}`);
+  // The next action after a cancel at the corner: the food still in the hand (the animals follow through the open gate, and the walk out takes them out) or another item in the hand (the walk out ends outside the pen only).
+  test(`next action after that cancel: navigate out runs to its end, with the food still in the hand or another item in it ${rate}`, async () => {
+    for (const row of [
+      { hand: "the food", equip: false },
+      { hand: "another item", equip: true },
+    ]) {
+      using f = penYard(tps);
+      await using navigation = createNavigationRuntime(f.harness.bot);
+      const cancel = new AbortController();
+      const pending = f.runWith(leadIntoPen, penRequest(), cancel.signal);
+      for (let step = 0; step < 4_000 && f.progress()?.checkpoint.phase !== "waiting at the corner"; step += 1) await f.advance(1);
+      cancel.abort(new Error("cancelled at the corner"));
+      const result = await pending;
+      assert.equal(result.status, "cancelled", row.hand);
+      assert.match(result.error, /; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen$/u, result.error);
+      if (row.equip) {
+        // The other item goes into the hand: the animals stop following it, which the fake does by convention (not measured): only the bot's end is asserted.
+        const dirt = f.harness.bot.inventory.items().find(({ name }) => name === "dirt")!;
+        await f.harness.bot.equip(dirt, "hand");
+      }
+      const walked = await f.harness.clock.settle(new ActionRunner().run(createNavigateAction(f.harness.bot, navigation), { x: 2, y: 64, z: 6 }), 120_000);
+      assert.equal(walked.result.status, "succeeded", `${row.hand}: ${JSON.stringify(walked.result)}`);
+      assert.ok(here(f).z < 8, `${row.hand}: the bot is outside the pen: ${here(f)}`);
+      if (row.equip) continue;
+      // The followers come on after the bot's walk ends: the fake moves them a tick at a time. Count server ticks until one cow is out, bounded at 400 ticks.
+      for (let step = 0; step < 400 && [COW_A, COW_B].every((id) => insideBox(f, id)); step += 1) await f.advance(1);
+      assert.ok([COW_A, COW_B].some((id) => !insideBox(f, id)), `the walk out with the wheat in hand took at least one follower out of the pen: ${JSON.stringify([COW_A, COW_B].map((id) => cow(f, id).position))} bot ${here(f)}`);
+    }
   });
 }
