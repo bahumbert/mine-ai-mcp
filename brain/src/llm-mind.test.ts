@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
-import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
+import { capabilities, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
+import { calledNames, describeConversation } from "./chat-addressees.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type WorkInput } from "./mind.ts";
 import { describeStep, skillUsage, stepKey } from "./actions.ts";
 import { styleOrDefault } from "./building/plan.ts";
@@ -539,6 +540,28 @@ test("give_up or done written as a skill inside step is read as what it says, it
   assert.deepEqual(await mind.next(work, signal), { kind: "done", summary: "built it" });
 });
 
+// Plan 2026-12-19-day-dig-in Task 9: the carry-on option nested in "step" (bench 2026-12-19: 25 and 31 of 40 low-health answers).
+const doneWork: WorkInput = { persona: testPersona(), objective: { text: "build a house", requester: "StarOr1", purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] };
+
+test("a done written inside step is read as done with no repair call, with or without a thought", async () => {
+  for (const reply of [{ thought: "Health is low.", step: { done: "carry on" } }, { step: { done: "carry on" } }]) {
+    const { mind, action } = scriptedMind();
+    action.reply(reply);
+    assert.deepEqual(await mind.next(doneWork, signal), { kind: "done", summary: "carry on" }, JSON.stringify(reply));
+    assert.equal(action.requests.length, 1, JSON.stringify(reply));
+  }
+});
+
+test("a refused step with a done in it is repaired, then the valid step runs", async () => {
+  for (const bad of [{ skill: "go_to", x: 1, z: 2, done: "x" }, { done: 3 }, { done: "carry on", note: "x" }]) {
+    const { mind, action } = scriptedMind();
+    action.reply({ step: bad }, { step: { skill: "go_to", x: 1, z: 2 } });
+    assert.deepEqual(await mind.next(doneWork, signal), { kind: "step", step: { skill: "go_to", x: 1, z: 2 }, thought: "" }, JSON.stringify(bad));
+    assert.equal(action.requests.length, 2, JSON.stringify(bad));
+    assert.match(action.requests[1]?.at(-1)?.content ?? "", /That was not valid \(step: /u, JSON.stringify(bad));
+  }
+});
+
 /**
  * Live 2026-10-03, in a conversation with Ayla: "no stop harvesting, this is important" and "I can move away, no
  * problem" were read as spoken to StarOr1, who said them, and ignored.
@@ -736,7 +759,7 @@ test("a reply that speaks to her when the line answers someone else who just spo
 });
 
 test("no function of the chat tier reads what a player wrote beyond whether it names someone (ADR-017)", () => {
-  const source = readFileSync(new URL("./llm-mind.ts", import.meta.url), "utf8");
+  const source = ["./llm-mind.ts", "./chat-addressees.ts"].map((file) => readFileSync(new URL(file, import.meta.url), "utf8")).join("\n");
   for (const gone of ["openingName", "OPENING_WORDS", "WHERE_YOU_ARE", "finishSentBack", "requestSentBack"]) assert.ok(!source.includes(gone), gone);
   // No regex literal over the line for "me", "my", "I", "where" or "first" (the English patches this replaced).
   assert.doesNotMatch(source, /\\b\(?(?:\?:)?(?:\[Mm\]e|my|where|let me|first|finish)/u);
