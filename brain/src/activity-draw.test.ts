@@ -29,7 +29,8 @@ test("ranching needs an animal in sight and a skill that does it: not drawable w
   assert.ok(!availableActivities(SKILL_NAMES, snapshot()).includes("ranching"), "nothing in sight");
   assert.ok(!availableActivities(SKILL_NAMES, snapshot([zombie])).includes("ranching"), "a hostile mob is no animal");
   assert.ok(availableActivities(SKILL_NAMES, snapshot([cow])).includes("ranching"));
-  assert.ok(!availableActivities(SKILL_NAMES.filter((skill) => skill !== "use_on"), snapshot([cow])).includes("ranching"), "no use_on skill");
+  assert.ok(!availableActivities(SKILL_NAMES.filter((skill) => skill !== "use_on" && skill !== "pen"), snapshot([cow])).includes("ranching"), "no use_on skill and no pen skill");
+  assert.ok(availableActivities(SKILL_NAMES.filter((skill) => skill !== "use_on"), snapshot([cow])).includes("ranching"), "the pen skill is ranching too");
 });
 
 /** A small deterministic random source (mulberry32), so a draw is the same for a seed. */

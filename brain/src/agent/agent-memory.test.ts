@@ -4,7 +4,7 @@ import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
-import { memoryNote, recall, type KnownFarm } from "../memory.ts";
+import { memoryNote, recall, type KnownFarm, type KnownPen } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities } from "../opportunities.ts";
 import type { KnownContainer, Position } from "../runtime-client.ts";
@@ -755,4 +755,26 @@ test("a home record of the same house (improve_house, set_home again) keeps its 
   assert.equal(memory.knownPlaces().find((place) => place.home === true)?.detail, "door 0 64 2 facing north; temporary: wall dirt, roof oak_planks; your bed there is your respawn point; chests there: 1 (5 of 27 slots used)");
   await memory.refreshHome(runtime, runtime.snapshot, monotonicNow());
   assert.equal(runtime.containerQueries.length, 1, "the same house is not read again inside 30 s");
+});
+
+test("the agent keeps the pen once its note is saved, keeps the older one when the save fails, and has it back after a restart (plan 2026-12-14-animal-farm-pen a6)", async () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  const pen: KnownPen = { state: "building", box: { min: { x: -2, y: 63, z: -5 }, max: { x: 2, y: 65, z: -1 } }, gate: { x: 0, y: 64, z: -1 }, facing: "north", size: 3, dimension: "minecraft:overworld", madeAt: "t0", homeDoor: { x: 0, y: 64, z: 0 } };
+  const ready: KnownPen = { ...pen, state: "ready", regionId: 7 };
+  assert.equal(memory.pen, null);
+  assert.equal(await memory.savePen(pen), true);
+  assert.deepEqual(memory.pen, pen);
+  assert.deepEqual(runtime.notes.map((note) => note.context.startsWith("brain memory: pen ")), [true]);
+  runtime.failures.note_save = "[NOTE_FAILED] disk full";
+  assert.equal(await memory.savePen(ready), false);
+  assert.deepEqual(memory.pen, pen, "the unsaved pen is not kept");
+  delete runtime.failures.note_save;
+  assert.equal(await memory.savePen(null), true);
+  assert.equal(memory.pen, null);
+  const restarted = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  runtime.notes = [memoryNote({ kind: "pen", pen: ready })];
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.pen, ready);
 });

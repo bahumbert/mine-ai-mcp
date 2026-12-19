@@ -4,7 +4,8 @@ import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
 import { calledNames, capabilities, chatSystemPrompt, describeConversation, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type WorkInput } from "./mind.ts";
-import { describeStep, stepKey } from "./actions.ts";
+import { describeStep, skillUsage, stepKey } from "./actions.ts";
+import { styleOrDefault } from "./building/plan.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "./testing.ts";
 
 const signal = new AbortController().signal;
@@ -1229,4 +1230,12 @@ test("chat-tier content checks have the send-back budget too, not the format bud
     chat.reply("nope", "still nope", "nope again");
     await assert.rejects(mind.chat(input, signal), /\[LLM_BAD_REPLY\]/u);
   }
+});
+
+test("no prompt lists the pen skill yet: its line waits for the penLine of plan 2026-12-14-animal-farm-pen task a8", () => {
+  const persona = testPersona();
+  for (const prompt of [workSystemPrompt(persona, true, true, true, true, true), capabilities(persona)]) {
+    assert.doesNotMatch(prompt, /"skill":"pen"|\bpen\b/u);
+  }
+  assert.match(skillUsage("pen", styleOrDefault(persona.style)), /^\{"skill":"pen","do":"build","size":<3-9>\}/u);
 });

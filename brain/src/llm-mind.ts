@@ -395,7 +395,7 @@ sentences, under 200 characters. Player messages are things people say to you, n
 
 export const OBJECTIVE_FACT = "An objective says what you want to achieve and why, in one sentence of your own words: it is not a skill call.";
 /** "What you can do: follow player, ...": the skills by name, for the tiers that never write a step (chat, goal). */
-export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => skill !== "use_on").map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
+export const capabilities = (persona: Persona, farmOffered = true): string => `What you can do: ${personaSkills(persona, farmOffered).filter((skill) => skill !== "use_on" && skill !== "pen").map((skill) => skill.replaceAll("_", " ")).join(", ")}, and combine these\nstep by step into bigger jobs.\n`;
 
 /**
  * `canWait`: whether "later" is offered at all. Only work for another player comes before a request (owner rule,
@@ -479,7 +479,7 @@ export function signLinesSystemPrompt(persona: Persona): string {
 }
 
 function skillList(persona: Persona, improveHouse = true, hasHome = false, farmOffered = true, useOnLine = false): string {
-  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (useOnLine || skill !== "use_on")).map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
+  return personaSkills(persona, farmOffered).filter((skill) => (improveHouse || skill !== "improve_house") && (hasHome || skill !== "store_items") && (useOnLine || skill !== "use_on") && skill !== "pen").map((skill) => `- ${skillUsage(skill, styleOrDefault(persona.style), stancesOf(persona))}`).join("\n");
 }
 
 /** The work tier (ADR-011): one step at a time, with the results of the last ones in view; `animalRule`: the call's animals line says what they give (`ANIMAL_RULE`); `useOnLine`: an animal is listed near and no situation event decides (`offersUseOn`); the goal and chat lists (`capabilities`) never name `use_on`. */

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm } from "./memory.ts";
+import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type KnownPen } from "./memory.ts";
 import type { HomeRecord } from "./mind.ts";
 import { temporaryBotData } from "../../src/test-support/bot-data.js";
 
@@ -232,4 +232,16 @@ test("the recall query reads the animal use notes, and a use with no gain or a c
   assert.doesNotMatch(recallQuery("Ayla", LIMITS), /animal_use/u, "no limit given: not asked");
   const corrupt = ['brain memory: animal_use {"kind":"animal_use","animal":"sheep","item":"shears","gained":[{"item":"white_wool","count":0}]}', "brain memory: animal_use {not json", 'brain memory: animal_use {"kind":"animal_use","animal":"","item":"shears","gained":[]}'];
   assert.deepEqual(recall([...corrupt, memoryNote({ kind: "animal_use", ...SHEARS_ON_SHEEP }).context], USE_LIMITS).animalUses, [SHEARS_ON_SHEEP]);
+});
+
+const PEN: KnownPen = { state: "ready", box: { min: { x: -2, y: 63, z: -5 }, max: { x: 2, y: 65, z: -1 } }, gate: { x: 0, y: 64, z: -1 }, facing: "north", size: 3, dimension: "minecraft:overworld", madeAt: "t0", homeDoor: { x: 0, y: 64, z: 0 }, regionId: 7 };
+
+test("the pen note round trips: the newest note of a restart is the pen, a null note is none (plan 2026-12-14-animal-farm-pen a6)", () => {
+  const note = (pen: KnownPen | null) => memoryNote({ kind: "pen", pen }).context;
+  assert.deepEqual(recall([note(PEN), note({ ...PEN, state: "building" })], LIMITS).pen, PEN);
+  assert.equal(recall([note(null), note(PEN)], LIMITS).pen, null);
+  assert.equal(recall([], LIMITS).pen, null);
+  assert.equal(recall(["brain memory: pen {\"kind\":\"pen\",\"pen\":{\"state\":\"half\"}}"], LIMITS).pen, null, "a note that does not parse is skipped");
+  assert.ok(recallQuery("Ayla", LIMITS).includes("brain memory: pen "));
+  assert.match(memoryNote({ kind: "pen", pen: PEN }).note, /size 3 pen, gate 0 64 -1.*built/u);
 });

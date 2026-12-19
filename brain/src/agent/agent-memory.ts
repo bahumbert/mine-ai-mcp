@@ -6,7 +6,7 @@ import { temporaryRoles } from "../building/materials.ts";
 import { styleOrDefault } from "../building/plan.ts";
 import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
 import { learnedClauses } from "../animals-nearby.ts";
-import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type AnimalUse, type KnownFarm, type Memory, type ShelterHole } from "../memory.ts";
+import { activityNotesQuery, memoryNote, recall, recallQuery, savePenNote, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
@@ -139,6 +139,7 @@ export class AgentMemory {
   readonly farms: KnownFarm[] = [];
   /** What a use of an item on an animal gave, oldest first, one per (animal, item): what the animals line shows as learned (see {@link animalLearned}). */
   readonly animalUses: AnimalUse[] = [];
+  pen: KnownPen | null = null; // as the last saved note has it (savePen)
   /** The hole it last dug in this run (see {@link rememberShelter}); none before the first dig-in. */
   shelter: ShelterHole | null = null;
   readonly lately: string[] = [];
@@ -423,6 +424,12 @@ export class AgentMemory {
     this.memorize({ kind: "farm", farm });
   }
 
+  async savePen(pen: KnownPen | null): Promise<boolean> {
+    const saved = await savePenNote(this.body, this.options.log, pen);
+    if (saved) this.pen = pen;
+    return saved;
+  }
+
   /** A use that gave items (the skill tells only those): the newest per (animal, item) replaces the older and is saved as a note. */
   learnAnimalUse(use: AnimalUse): void {
     this.options.log(`animal use: ${use.item} on ${use.animal} gave ${use.gained.map(({ count, item }) => `${count} ${item}`).join(", ")}`);
@@ -506,7 +513,7 @@ export class AgentMemory {
       const rows = await this.options.runtime.queryBotData(recallQuery(this.options.persona.username, limits));
       const recalled = recall(rows.map((row) => String(row[1] ?? "")), limits);
       this.places.push(...recalled.places);
-      this.home = recalled.home;
+      [this.home, this.pen] = [recalled.home, recalled.pen];
       this.lately.push(...recalled.lately);
       this.farms.push(...recalled.farms);
       for (const use of recalled.animalUses) this.keepAnimalUse(use);

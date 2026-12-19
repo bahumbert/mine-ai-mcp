@@ -3,7 +3,7 @@ import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { carried } from "../gathering/stacks.ts";
 import type { HomeRecord } from "../mind.ts";
-import type { BlockArea, BotRuntime, CarriedStack, Position } from "../runtime-client.ts";
+import type { BlockArea, BotRuntime, BotSnapshot, CarriedStack, Position } from "../runtime-client.ts";
 import type { LightOutcome, SkillContext, SkillResult } from "../skills.ts";
 import { areaBoxes, boxCells, footprintOf, HOME_LIGHT_RANGE, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots, type LightBox, type LightPlan, type LightZone } from "./light-plan.ts";
 
@@ -75,6 +75,17 @@ async function reread(runtime: BotRuntime, cells: readonly Position[], block: st
 const bodyIn = (feet: Position, cell: Position): boolean => cell.x === feet.x && cell.z === feet.z && (cell.y === feet.y || cell.y === feet.y + 1);
 
 /**
+ * Why the bot cannot work at its home from where it stands, in the texts `light_zone` and `pen` share: no home, a home in
+ * another dimension, or a door farther than {@link HOME_LIGHT_RANGE}; null when it is in reach.
+ */
+export function homeOutOfReach(home: HomeRecord | null, status: Pick<BotSnapshot, "position" | "dimension">): string | null {
+  if (home === null) return "you have no home: build one or set_home first";
+  if (!sameDimension(home.dimension, status.dimension)) return `your home is in another dimension (door ${cellText(home.door)}): go there first`;
+  const away = Math.round(Math.hypot(status.position.x - home.door.x, status.position.z - home.door.z));
+  return away > HOME_LIGHT_RANGE ? `your home is ${away} blocks away (door ${cellText(home.door)}): go there first` : null;
+}
+
+/**
  * Lights a zone of the home: reads it, plans the torch grid, sends as many uncovered spots as the bot carries (nearest
  * first, never the cell it stands in) in one `build_structure` call, then reads the cells again for what was placed.
  * Resuming needs no state: the placed torches cover their points in the next read.
@@ -83,10 +94,8 @@ export async function lightZone(context: SkillContext, step: Extract<Step, { ski
   const { runtime } = context;
   const home = context.home?.() ?? null;
   const status = await runtime.status();
-  if (home === null) return { status: "failed", detail: "you have no home: build one or set_home first" };
-  if (!sameDimension(home.dimension, status.dimension)) return { status: "failed", detail: `your home is in another dimension (door ${cellText(home.door)}): go there first` };
-  const away = Math.round(Math.hypot(status.position.x - home.door.x, status.position.z - home.door.z));
-  if (away > HOME_LIGHT_RANGE) return { status: "failed", detail: `your home is ${away} blocks away (door ${cellText(home.door)}): go there first` };
+  const outOfReach = homeOutOfReach(home, status);
+  if (outOfReach !== null || home === null) return { status: "failed", detail: outOfReach ?? "" };
   const block = await chooseBlock(context, step, status.inventory);
   if ("status" in block) return block;
   const plan = await readZone(runtime, home, step.zone, context.self ?? "", block, lightSpacing(block.emitLight));

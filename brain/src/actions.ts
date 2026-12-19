@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { BUILD_ROLES, describeMaterials } from "./building/blueprint.ts";
 import { HOUSE_SIZES, type HouseSize } from "./building/house.ts";
+import { PEN_SIZES } from "./building/pen.ts";
 import { chooseSite, planHouse } from "./building/plan.ts";
 import type { Style } from "./building/styles.ts";
 import { FARM_SIZES } from "./farming/plot.ts";
@@ -131,6 +132,9 @@ export const stepSchema = z.discriminatedUnion("skill", [
   z.strictObject({ skill: z.literal("light_zone"), zone: z.enum(["interior", "area"]), block: minecraftId.optional() }),
   // No count, no box: the runtime's own limits (4 animals, 16 blocks) apply; a pen's box joins with the pen (plan 2026-12-14-animal-farm-shearing f4 review).
   z.strictObject({ skill: z.literal("use_on"), animal: minecraftId, item: minecraftId }),
+  // `build` asks a size (the fences it takes), `release` none: it frees the pen's region and note, the only way to a new pen (plan 2026-12-14-animal-farm-pen a6).
+  z.strictObject({ skill: z.literal("pen"), do: z.enum(["build", "release"]), size: z.number().int().min(PEN_SIZES.min).max(PEN_SIZES.max).optional() })
+    .refine((step) => (step.do === "build") === (step.size !== undefined), "pen build takes a size (3-9); pen release takes none"),
 ]);
 
 export type Step = z.infer<typeof stepSchema>;
@@ -156,7 +160,7 @@ export function dropEntries(step: Extract<Step, { skill: "drop_item" }>): readon
 }
 
 export const SKILL_NAMES = [
-  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "set_home", "light_zone", "farm", "use_on",
+  "follow_player", "go_to_player", "go_to", "recover_items", "explore", "collect_block", "give_item", "drop_item", "store_items", "craft_item", "get_items", "eat", "equip", "sleep", "dig_shelter", "combat_stance", "hunt", "protect_area", "release_area", "level_area", "build", "improve_house", "set_home", "light_zone", "farm", "use_on", "pen",
 ] as const satisfies readonly SkillName[];
 
 /** How a situation's answer may treat a running step, spec 2026-11-15-p4-18 D2; `endsForChoice`: a step another event's answer chose ends it (a7 Design C: a whole-night sleep). */
@@ -164,7 +168,7 @@ export const SKILL_TRAITS: Record<SkillName, { readonly finishesInPlace?: true; 
   follow_player: {}, go_to_player: {}, go_to: {}, recover_items: {}, explore: {}, collect_block: {}, give_item: {}, drop_item: {}, store_items: {}, craft_item: {}, get_items: {},
   eat: { finishesInPlace: true }, equip: { finishesInPlace: true }, sleep: { finishesInPlace: true, endsForChoice: true }, dig_shelter: { answersNight: true },
   combat_stance: { finishesInPlace: true },
-  hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, set_home: {}, light_zone: {}, farm: {}, use_on: {},
+  hunt: {}, protect_area: {}, release_area: {}, level_area: {}, build: {}, improve_house: {}, set_home: {}, light_zone: {}, farm: {}, use_on: {}, pen: {},
 };
 
 /**
@@ -202,6 +206,8 @@ export function skillUsage(skill: SkillName, style: Style, stances: readonly Com
     case "set_home": return `{"skill":"set_home"}  make the house of yours you stand in (or the nearest within ${SET_HOME_RANGE} blocks) your home: the house your situation calls home, where improve_house works first`;
     case "light_zone": return `{"skill":"light_zone","zone":"interior"}  put light blocks you carry on the floor of your home's room; "zone":"area" does the ground around your home and your areas near it; "block" picks which you carry`;
     case "use_on": return `{"skill":"use_on","animal":"<id>","item":"<id>"}  use a carried item on grown ones of that kind near you; what you get back is yours`;
+    // The line of plan 2026-12-14-animal-farm-pen a8 (its tests pin the length); the prompt shows it only with `penLine`.
+    case "pen": return `{"skill":"pen","do":"build","size":<${PEN_SIZES.min}-${PEN_SIZES.max}>}  build a fenced pen with one gate by your home from fences and a gate you carry; at your pen it mends and shuts it`;
   }
 }
 
@@ -282,6 +288,7 @@ export function describeStep(step: Step): string {
     case "set_home": return "make this house your home";
     case "light_zone": return `light your home's ${step.zone === "interior" ? "inside" : "area"}${step.block === undefined ? "" : ` with ${step.block}`}`;
     case "use_on": return `use ${step.item} on ${step.animal}`;
+    case "pen": return step.do === "release" ? "release your pen" : `pen build size ${step.size}`;
   }
 }
 

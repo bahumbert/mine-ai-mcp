@@ -101,8 +101,8 @@ test("use_on is ranching: its step's activity, and the skill that makes ranching
   assert.equal(offeredActivity("raising animals"), "ranching", "in the chat's purpose too");
 });
 
-test("an activity no skill maps yet is awaiting a skill, in the chat's purpose too; ranching is one again with use_on taken away", () => {
-  const withoutUseOn = { ...SKILL_ACTIVITIES, use_on: [] };
+test("an activity no skill maps yet is awaiting a skill, in the chat's purpose too; ranching is one again with use_on and pen taken away", () => {
+  const withoutUseOn = { ...SKILL_ACTIVITIES, use_on: [], pen: [] };
   assert.equal(awaitingSkill("ranching", withoutUseOn), true);
   assert.equal(awaitingSkill("ranching", { ...withoutUseOn, hunt: [...SKILL_ACTIVITIES.hunt, "ranching"] }), false);
   assert.equal(awaitingSkill("building"), false);
@@ -137,4 +137,10 @@ test("a model's name for a kind of work is read as the activity, by id or as the
   assert.equal(parseActivity(""), null);
   assert.equal(parseActivity("knitting"), null);
   assert.equal(parseActivity(undefined), null);
+});
+
+test("pen is ranching: its steps' activity and the skill that makes ranching offered (plan 2026-12-14-animal-farm-pen a6)", () => {
+  assert.deepEqual(SKILL_ACTIVITIES.pen, ["ranching"]);
+  assert.equal(activityOf({ skill: "pen", do: "build", size: 3 }, [], facts), "ranching");
+  assert.equal(activityOf({ skill: "pen", do: "release" }, [], facts), "ranching");
 });

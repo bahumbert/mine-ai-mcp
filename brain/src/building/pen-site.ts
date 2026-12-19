@@ -19,8 +19,8 @@ export function penReadBox(home: HomeRecord, size: number): { min: Position; max
   };
 }
 
-/** A known dry, replaceable cell. */
-function isFree(area: BlockArea, cell: Position): boolean {
+/** A known dry, replaceable cell (shared with the `pen` skill's ring read). */
+export function isFree(area: BlockArea, cell: Position): boolean {
   const name = area.blocks.get(areaKey(cell.x, cell.y, cell.z));
   if (name === undefined) return false;
   const kind = area.kinds[name];

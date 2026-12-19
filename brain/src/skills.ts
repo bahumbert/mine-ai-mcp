@@ -6,7 +6,7 @@ import type { Body } from "./body.ts";
 import type { CavePolicy } from "./cave-caution.ts";
 import type { HomeRecord, KnownPlace, SignLinesInput } from "./mind.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
-import type { AnimalUse, KnownFarm } from "./memory.ts";
+import type { AnimalUse, KnownFarm, KnownPen } from "./memory.ts";
 import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
@@ -26,6 +26,7 @@ import { improveHouse } from "./skills/improve-house.ts";
 import { levelArea } from "./skills/level-area.ts";
 import type { LightZone } from "./skills/light-plan.ts";
 import { lightZone } from "./skills/light-zone.ts";
+import { pen } from "./skills/pen.ts";
 import { useOn } from "./skills/use-on.ts";
 import type { Near } from "./farming/growth.ts";
 import { protectArea, releaseArea } from "./skills/protect-area.ts";
@@ -97,6 +98,10 @@ export interface SkillContext {
   readonly nearMinutes?: (farm: KnownFarm) => Near | null;
   /** Told about a farm made or tended, to remember it. */
   readonly rememberFarm?: (farm: KnownFarm) => void;
+  /** Its pen as the last saved note has it, null with none (`AgentMemory.pen`). Absent: it knows of none. */
+  readonly pen?: () => KnownPen | null;
+  /** Saves the pen note (null: released) and says whether the save was seen to succeed (`AgentMemory.savePen`); the pen above changes only when it did. Absent: nothing is saved and every save counts as failed. */
+  readonly rememberPen?: (pen: KnownPen | null) => Promise<boolean>;
   /** Told about the hole after its roof step, so the memory and monitor keep the newest shelter. */
   readonly rememberShelter?: (hole: ShelterHole) => void;
   /** The block names a till failed on, shared by every character: a farm site never has them as soil. */
@@ -222,6 +227,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "light_zone": return await lightZone(context, step);
       case "use_on": return await useOn(context, step, why);
       case "farm": return await farm(context, step);
+      case "pen": return await pen(context, step);
     }
   } catch (error) {
     if (context.signal.aborted) return { status: "stopped" };

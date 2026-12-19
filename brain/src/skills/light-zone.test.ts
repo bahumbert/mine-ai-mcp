@@ -40,12 +40,7 @@ interface Rig {
 function rig(inventory: CarriedStack[], options: { position?: Position; home?: HomeRecord | null; lightBlock?: string; kinds?: Record<string, Partial<BlockKind>> } = {}): Rig {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: options.position ?? at(0, 64, -5), inventory };
-  runtime.succeedEffects.build_structure = (input) => {
-    for (const block of input.blocks as { x: number; y: number; z: number; block_name: string }[]) {
-      runtime.world.set(keyOf(block), block.block_name);
-      runtime.addItem(block.block_name, -1);
-    }
-  };
+  runtime.placesBuiltBlocks();
   // Invented blocks the fake has no data for (a boundary of the light given): the box read and the lookup both answer them.
   if (options.kinds !== undefined) runtime.blockKindOverrides = options.kinds;
   const stale = { count: 0 };

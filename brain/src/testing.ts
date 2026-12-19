@@ -127,6 +127,16 @@ export class FakeRuntime implements BotRuntime {
   succeedNext: Partial<Record<ForegroundTool, { readonly result: Readonly<Record<string, unknown>>; readonly effect?: () => void }>> = {};
   /** What a tool does to the fake world when a call of it settles as succeeded (a shelter test moves the bot down on each dig). */
   succeedEffects: Partial<Record<ForegroundTool, (input: Readonly<Record<string, unknown>>) => void>> = {};
+
+  /** A succeeding `build_structure` puts each block of its request in the world and takes one from the inventory, as the game does (a failing one is `failNext` with its own effect). */
+  placesBuiltBlocks(): void {
+    this.succeedEffects.build_structure = (input) => {
+      for (const block of input.blocks as { x: number; y: number; z: number; block_name: string }[]) {
+        this.world.set(`${block.x},${block.y},${block.z}`, block.block_name);
+        this.addItem(block.block_name, -1);
+      }
+    };
+  }
   /** Recipes known to the fake crafting planner; items without one are uncraftable. */
   recipes: Readonly<Record<string, FakeRecipe>> = {};
   /** Items whose recipes the fake planner cannot plan (Minecraft: coal, iron ingots, made back from their blocks). */
