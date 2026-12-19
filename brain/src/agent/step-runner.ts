@@ -213,6 +213,7 @@ export class StepRunner {
       farms: memory.farms,
       nearMinutes: (farm) => memory.nearMinutes(farm),
       rememberFarm: (farm) => memory.learnFarm(farm),
+      rememberAnimalUse: (use) => memory.learnAnimalUse(use),
       rememberShelter: (hole) => memory.rememberShelter(hole),
       soil: this.host.soil,
       building: memory.building,

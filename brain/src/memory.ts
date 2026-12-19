@@ -58,8 +58,17 @@ export interface ShelterHole {
   readonly at: string;
 }
 
+/** What using a carried item on the grown animals of a kind gave: only the items the runtime confirmed (plan 2026-12-14-animal-farm-shearing f4). */
+export interface AnimalUse {
+  readonly animal: string;
+  readonly item: string;
+  readonly gained: readonly { readonly item: string; readonly count: number }[];
+}
+
 export type Memory =
   | { readonly kind: "place"; readonly place: KnownPlace }
+  /** What a `use_on` step gave, as observed: the newest note per (animal, item) is what the bot knows of that use. */
+  | ({ readonly kind: "animal_use" } & AnimalUse)
   | { readonly kind: "own_objective"; readonly outcome: string }
   | { readonly kind: "unfinished_house"; readonly house: UnfinishedHouse | null }
   | { readonly kind: "farm"; readonly farm: KnownFarm }
@@ -86,6 +95,8 @@ export interface Recalled {
   readonly times: readonly ActivityTime[];
   /** The latest chosen combat stance's name, or null when none was ever noted. */
   readonly combatStance: string | null;
+  /** Oldest first, one per (animal, item): the latest note wins. */
+  readonly animalUses: readonly AnimalUse[];
 }
 
 /** How many of each kind are read back; the agent keeps no more than this in its prompts anyway. */
@@ -95,10 +106,12 @@ export interface RecallLimits {
   readonly farms: number;
   /** Activity records read back: enough to cover the last hour. */
   readonly times: number;
+  /** Animal uses kept (each use is noted every time one gave something: read enough notes to find the newest of each); absent: none are read. */
+  readonly animalUses?: number;
 }
 
 const PREFIX = "brain memory";
-const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "combat_stance", "home"] as const; // not "shelter": the monitor reads those notes
+const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "combat_stance", "home", "animal_use"] as const; // not "shelter": the monitor reads those notes
 
 const position = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const facing = z.enum(["north", "south", "east", "west"]);
@@ -159,6 +172,12 @@ const memorySchema = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("combat_stance"), name: z.string().min(1) }),
   z.object({
+    kind: z.literal("animal_use"),
+    animal: z.string().min(1),
+    item: z.string().min(1),
+    gained: z.array(z.object({ item: z.string().min(1), count: z.number().int().positive() })).min(1),
+  }),
+  z.object({
     kind: z.literal("home"),
     home: z.object({ name: z.string().min(1), door: position, facing, dimension: z.string().min(1), min: position, max: position, house: houseSchema }),
   }),
@@ -187,6 +206,7 @@ function describe(memory: Memory): string {
     case "shelter": return `I dug in at ${memory.hole.x} ${memory.hole.y} ${memory.hole.z}, ${memory.hole.depth} deep, ${memory.hole.roofed ? "roofed" : "open"} (${memory.hole.at}).`;
     case "activity_time": return `I spent ${memory.time.minutes.toFixed(1)} min ${memory.time.activity}${memory.time.purpose === undefined || memory.time.purpose === memory.time.activity ? "" : ` for ${memory.time.purpose}`} (until ${memory.time.ended}).`;
     case "combat_stance": return `I chose combat stance ${memory.name}.`;
+    case "animal_use": return `I used ${memory.item} on ${memory.animal} and got ${memory.gained.map(({ count, item }) => `${count} ${item}`).join(", ")}.`;
     case "home": {
       const { home } = memory;
       return `My home is ${home.name}, door ${home.door.x} ${home.door.y} ${home.door.z} facing ${home.facing} in ${home.dimension}.`;
@@ -205,7 +225,7 @@ export function recallQuery(username: string, limits: RecallLimits): string {
       `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC LIMIT ${limit})`;
   };
   // A farm is noted at every tend: read enough notes to find the latest of each of the farms kept.
-  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("combat_stance", 1), latest("home", 1)].join(" UNION ALL ")} ORDER BY note_id DESC`;
+  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("combat_stance", 1), latest("home", 1), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)])].join(" UNION ALL ")} ORDER BY note_id DESC`;
 }
 
 /** Rebuilds the memory from note contexts, newest first; anything that does not parse is skipped. */
@@ -217,6 +237,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits): Recal
   const times: ActivityTime[] = [];
   let combatStance: string | undefined;
   let home: HomeRecord | undefined;
+  const animalUses = new Map<string, AnimalUse>();
   for (const context of contexts) {
     const memory = parse(context);
     if (memory === null) continue;
@@ -230,8 +251,12 @@ export function recall(contexts: readonly string[], limits: RecallLimits): Recal
       if (!farms.has(key) && farms.size < limits.farms) farms.set(key, memory.farm);
     }
     if (memory.kind === "activity_time" && times.length < limits.times) times.push(memory.time);
+    if (memory.kind === "animal_use") {
+      const key = `${memory.animal} ${memory.item}`;
+      if (!animalUses.has(key) && animalUses.size < (limits.animalUses ?? 0)) animalUses.set(key, { animal: memory.animal, item: memory.item, gained: memory.gained });
+    }
   }
-  return { places: [...places.values()].reverse(), home: home ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, farms: [...farms.values()].reverse(), times: times.reverse(), combatStance: combatStance ?? null };
+  return { places: [...places.values()].reverse(), home: home ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, farms: [...farms.values()].reverse(), times: times.reverse(), combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse() };
 }
 
 function parse(context: string): Memory | null {

@@ -120,6 +120,7 @@ export function activityOf(step: Step, actions: readonly ActionTime[], facts: Ac
     case "improve_house": return "building";
     case "level_area": return "terraforming";
     case "farm": return "farming";
+    case "use_on": return "ranching";
     case "hunt": return facts.hostile.has(step.mob) ? "mob_combat" : "hunting";
     case "explore": return "exploring";
     case "go_to":
@@ -162,6 +163,7 @@ export const SKILL_ACTIVITIES: Readonly<Record<SkillName, readonly Activity[]>> 
   improve_house: ["building"],
   level_area: ["terraforming"],
   farm: ["farming"],
+  use_on: ["ranching"],
   explore: ["exploring"],
   go_to: ["travelling"],
   go_to_player: ["travelling"],

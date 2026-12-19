@@ -365,6 +365,15 @@ export function animalUsesWorst(): Record<string, string> {
   return Object.fromEntries(animalsWorst().map((mob, index) => [mob.name, `${word(`food${index}`)}: you carry little food (19 points)${index === 0 ? `; ${word("wool")}: 64 more for a bed` : ""}`]));
 }
 
+/**
+ * What a use gave the bot before, for each of the ten worst-case animals (plan 2026-12-14-animal-farm-shearing f4): the clause
+ * `<item> gave <item>` with a 30-character name on each side, the longest a real id gets. Shown only beside the `use_on` line.
+ */
+export function animalLearnedWorst(): Record<string, string> {
+  const word = (seed: string) => filler(30, seed).replaceAll(" ", "_");
+  return Object.fromEntries(animalsWorst().map((mob, index) => [mob.name, `${word(`tool${index}`)} gave ${word(`drop${index}`)}`]));
+}
+
 /** The work tier's worst case (spec D5): 10 steps and 8 failures (2 refused) of 700 characters, 4 paused, a night event. */
 export function workWorst(): WorkInput {
   const objective = "build a small house next to the river";
@@ -375,6 +384,7 @@ export function workWorst(): WorkInput {
     ...crowd,
     snapshot: { ...crowd.snapshot, mobs: animalsWorst() },
     animalUses: animalUsesWorst(),
+    animalLearned: animalLearnedWorst(),
     steps: [...stepRecords(9, 700), fullInventoryStep()],
     searches: searchesWorst(),
     made: {

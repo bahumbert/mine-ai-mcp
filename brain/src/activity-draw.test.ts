@@ -22,8 +22,14 @@ const PREFERENCES: Preferences = preferencesSchema.parse({ loves: "building", li
 const share = (chances: readonly { activity: Activity; chance: number }[], activity: Activity) => chances.find((entry) => entry.activity === activity)!.chance;
 const noTime = () => 0;
 
-test("drawable activities exclude the four never drawn and ranching until a skill does it, in activity order", () => {
-  assert.deepEqual(DRAWABLE_ACTIVITIES, ACTIVITIES.filter((activity) => !["travelling", "following", "pvp", "sheltering", "ranching"].includes(activity)));
+test("drawable activities exclude the four never drawn, ranching included now that use_on does it, in activity order", () => {
+  assert.deepEqual(DRAWABLE_ACTIVITIES, ACTIVITIES.filter((activity) => !["travelling", "following", "pvp", "sheltering"].includes(activity)));});
+
+test("ranching needs an animal in sight and a skill that does it: not drawable with none near, nor with a hostile mob only (plan 2026-12-14-animal-farm-shearing f4)", () => {
+  assert.ok(!availableActivities(SKILL_NAMES, snapshot()).includes("ranching"), "nothing in sight");
+  assert.ok(!availableActivities(SKILL_NAMES, snapshot([zombie])).includes("ranching"), "a hostile mob is no animal");
+  assert.ok(availableActivities(SKILL_NAMES, snapshot([cow])).includes("ranching"));
+  assert.ok(!availableActivities(SKILL_NAMES.filter((skill) => skill !== "use_on"), snapshot([cow])).includes("ranching"), "no use_on skill");
 });
 
 /** A small deterministic random source (mulberry32), so a draw is the same for a seed. */
@@ -48,7 +54,6 @@ test("hunting needs an animal in sight and mob combat a hostile mob, both with t
   assert.ok(!availableActivities(SKILL_NAMES, snapshot([cow])).includes("mob_combat"));
   assert.ok(availableActivities(SKILL_NAMES, snapshot([zombie])).includes("mob_combat"));
   assert.ok(!availableActivities(SKILL_NAMES, snapshot([zombie])).includes("hunting"));
-  assert.ok(!availableActivities(SKILL_NAMES, snapshot([cow, zombie]), 5).includes("ranching"), "ranching awaits a skill, with every skill and both mobs in sight");
   assert.deepEqual(availableActivities(SKILL_NAMES, snapshot([cow, zombie])).filter((activity) => activity === "hunting" || activity === "mob_combat"), ["hunting", "mob_combat"]);
   const withoutHunt = SKILL_NAMES.filter((skill) => skill !== "hunt");
   assert.deepEqual(availableActivities(withoutHunt, snapshot([cow, zombie])).filter((activity) => activity === "hunting" || activity === "mob_combat"), []);
@@ -98,6 +103,7 @@ test("SKILL_ACTIVITIES covers every skill and every activityOf answer is one the
     { skill: "build", structure: "house", size: "small" },
     { skill: "level_area", radius: 5 },
     { skill: "farm", size: 9 },
+    { skill: "use_on", animal: "sheep", item: "shears" },
     { skill: "explore", toward: "north", chunks: 4 },
     { skill: "go_to", x: 1, y: 64, z: 1 },
     { skill: "follow_player", player: "Tom", distance: 3 },

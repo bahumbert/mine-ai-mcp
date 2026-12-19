@@ -198,3 +198,17 @@ test("the get_items line says it first takes from the chests the bot knows withi
 test("the store_items line says what the code does, in the spec's words", () => {
   assert.equal(skillUsage("store_items", STYLES.get(DEFAULT_STYLE)!), '{"skill":"store_items","items":[{"item":"<item id>","count":<n>}, ...]}  walk home and put items you carry into a chest there (no "count": all of that item), so they are kept, not buried; with no chest there with room, it places a chest you carry inside your home');
 });
+
+test("use_on takes an animal and an item, refuses any other field, is a listed skill and is described (plan 2026-12-14-animal-farm-shearing f4)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "use_on", animal: "sheep", item: "shears" }), { skill: "use_on", animal: "sheep", item: "shears" });
+  for (const bad of [{ skill: "use_on" }, { skill: "use_on", animal: "sheep" }, { skill: "use_on", item: "shears" }, { skill: "use_on", animal: "Sheep", item: "shears" }, { skill: "use_on", animal: "sheep", item: "shears", count: 2 }, { skill: "use_on", animal: "sheep", item: "shears", within: {} }]) {
+    assert.equal(stepSchema.safeParse(bad).success, false, JSON.stringify(bad));
+  }
+  assert.ok((SKILL_NAMES as readonly string[]).includes("use_on"));
+  assert.deepEqual(SKILL_TRAITS.use_on, {});
+  assert.equal(describeStep({ skill: "use_on", animal: "sheep", item: "shears" }), "use shears on sheep");
+});
+
+test("the use_on line is the plan's exact words: a fact about the call, no advice", () => {
+  const usage = skillUsage("use_on", STYLES.get(DEFAULT_STYLE)!);
+  assert.equal(usage, '{"skill":"use_on","animal":"<id>","item":"<id>"}  use a carried item on grown ones of that kind near you; what you get back is yours');});

@@ -5,7 +5,8 @@ import { describeTend, describeStage, GROWTH_REACH, READING_GAP_MS, type Near } 
 import { temporaryRoles } from "../building/materials.ts";
 import { styleOrDefault } from "../building/plan.ts";
 import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
-import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type KnownFarm, type Memory, type ShelterHole } from "../memory.ts";
+import { learnedClauses } from "../animals-nearby.ts";
+import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type AnimalUse, type KnownFarm, type Memory, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
@@ -28,6 +29,8 @@ const KNOWN_PLACES = 8;
 const OWN_MEMORY = 5;
 /** Farms it remembers and every tier sees. */
 const KNOWN_FARMS = 4;
+/** What uses of an item on an animal gave, kept by (animal, item): the newest of each is what it knows. */
+const KNOWN_ANIMAL_USES = 8;
 /** Activity records read back at start: more than an hour of steps. */
 const ACTIVITY_MEMORY = 200;
 /** How often activity-time notes older than the last hour of play are deleted (the hour rotates). */
@@ -135,6 +138,8 @@ export class AgentMemory {
   private readonly emitLights = new Map<string, number>();
   /** Its farms, oldest first, each as it was at its last tend. */
   readonly farms: KnownFarm[] = [];
+  /** What a use of an item on an animal gave, oldest first, one per (animal, item): what the animals line shows as learned (see {@link animalLearned}). */
+  readonly animalUses: AnimalUse[] = [];
   /** The hole it last dug in this run (see {@link rememberShelter}); none before the first dig-in. */
   shelter: ShelterHole | null = null;
   readonly lately: string[] = [];
@@ -421,6 +426,25 @@ export class AgentMemory {
     this.memorize({ kind: "farm", farm });
   }
 
+  /** A use that gave items (the skill tells only those): the newest per (animal, item) replaces the older and is saved as a note. */
+  learnAnimalUse(use: AnimalUse): void {
+    this.options.log(`animal use: ${use.item} on ${use.animal} gave ${use.gained.map(({ count, item }) => `${count} ${item}`).join(", ")}`);
+    this.keepAnimalUse(use);
+    this.memorize({ kind: "animal_use", ...use });
+  }
+
+  private keepAnimalUse(use: AnimalUse): void {
+    const index = this.animalUses.findIndex((known) => known.animal === use.animal && known.item === use.item);
+    if (index >= 0) this.animalUses.splice(index, 1);
+    this.animalUses.push(use);
+    if (this.animalUses.length > KNOWN_ANIMAL_USES) this.animalUses.splice(0, this.animalUses.length - KNOWN_ANIMAL_USES);
+  }
+
+  /** What a use gave it before, by animal, as the animals line words it (`shears gave white_wool`). */
+  animalLearned(): Record<string, string> {
+    return learnedClauses(this.animalUses);
+  }
+
   /** Credits only intervals whose endpoints were sampled, short enough, in the same dimension and within reach. */
   notePosition(position: Position, dimension: string, atMs: number, deathId?: string, health?: number): void {
     this.stay.observe(position, dimension, atMs, deathId, health);
@@ -480,7 +504,7 @@ export class AgentMemory {
 
   /** What it knew before this brain started: the memories saved as notes in this world's bot data. */
   async recallMemory(): Promise<void> {
-    const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: KNOWN_FARMS, times: ACTIVITY_MEMORY };
+    const limits = { places: KNOWN_PLACES, lately: OWN_MEMORY, farms: KNOWN_FARMS, times: ACTIVITY_MEMORY, animalUses: KNOWN_ANIMAL_USES };
     try {
       const rows = await this.options.runtime.queryBotData(recallQuery(this.options.persona.username, limits));
       const recalled = recall(rows.map((row) => String(row[1] ?? "")), limits);
@@ -488,6 +512,7 @@ export class AgentMemory {
       this.home = recalled.home;
       this.lately.push(...recalled.lately);
       this.farms.push(...recalled.farms);
+      for (const use of recalled.animalUses) this.keepAnimalUse(use);
       for (const time of recalled.times) this.spent(time, false);
       this.building.unfinished = recalled.unfinished;
       this.savedUnfinished = JSON.stringify(recalled.unfinished);

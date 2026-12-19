@@ -265,6 +265,58 @@ test("the goal tier sees what could use doing and how the last hour went, time r
   assert.doesNotMatch(request, /- \(farming\) you have no farm yet/u);
 });
 
+test("what a use gave is noted, comes back in the next run, and the newest use of a kind is its learned clause (plan 2026-12-14-animal-farm-shearing f4)", async () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  assert.deepEqual(memory.animalLearned(), {}, "nothing learned yet");
+  memory.learnAnimalUse({ animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 3 }] });
+  memory.learnAnimalUse({ animal: "cow", item: "bucket", gained: [{ item: "milk_bucket", count: 1 }] });
+  await until(() => runtime.notes.length === 2);
+  assert.ok(runtime.notes.every((note) => note.context.startsWith("brain memory: animal_use ")));
+  assert.deepEqual(memory.animalLearned(), { sheep: "shears gave white_wool", cow: "bucket gave milk_bucket" });
+  const restarted = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  await restarted.recallMemory();
+  assert.deepEqual(restarted.animalLearned(), { sheep: "shears gave white_wool", cow: "bucket gave milk_bucket" });
+  restarted.learnAnimalUse({ animal: "sheep", item: "iron_axe", gained: [{ item: "mutton", count: 1 }] });
+  assert.deepEqual(restarted.animalLearned().sheep, "iron_axe gave mutton", "the newest use of the kind");
+});
+
+test("the same item on the same animal is kept once, newest; eight uses are kept and a ninth forgets the oldest (T10)", () => {
+  const runtime = new FakeRuntime();
+  const log = () => undefined;
+  const memory = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
+  memory.learnAnimalUse({ animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 3 }] });
+  memory.learnAnimalUse({ animal: "sheep", item: "shears", gained: [{ item: "mutton", count: 1 }] });
+  assert.equal(memory.animalUses.length, 1, "one use per animal and item");
+  assert.deepEqual(memory.animalLearned(), { sheep: "shears gave mutton" });
+  const kinds = Array.from({ length: 9 }, (_, index) => `animal_${index}`);
+  for (const animal of kinds.slice(0, 7)) memory.learnAnimalUse({ animal, item: "tool", gained: [{ item: "drop", count: 1 }] });
+  assert.deepEqual(Object.keys(memory.animalLearned()).sort(), ["animal_0", "animal_1", "animal_2", "animal_3", "animal_4", "animal_5", "animal_6", "sheep"], "eight kept: all of them");
+  for (const animal of kinds.slice(7)) memory.learnAnimalUse({ animal, item: "tool", gained: [{ item: "drop", count: 1 }] });
+  assert.equal(memory.animalUses.length, 8);
+  assert.equal(memory.animalLearned().sheep, undefined, "the oldest use went first");
+  assert.equal(memory.animalLearned().animal_8, "tool gave drop", "the newest stays");
+});
+
+test("a done use_on step that gave wool is noted; one that gave nothing writes no note and keeps the older one", async (t) => {
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.use_on_animals = { result: { animal: "sheep", item: "shears", used: 1, gained: [{ item: "white_wool", count: 2 }], onGround: 0, unchanged: 0, worn: 1, unknown: 0 } };
+  const { planner, action } = agentFor(t, runtime, { goal: "live well" });
+  planner.reply({ objective: "shear the sheep" }, { objective: "rest a while" });
+  action.reply({ step: { skill: "use_on", animal: "sheep", item: "shears" } }, { done: "sheared" });
+  await until(() => planner.requests.length === 2);
+  const notes = () => runtime.notes.filter((note) => note.context.startsWith("brain memory: animal_use "));
+  await until(() => notes().length === 1);
+  assert.match(notes()[0]?.context ?? "", /"gained":\[\{"item":"white_wool","count":2\}\]/u);
+  runtime.succeedNext.use_on_animals = { result: { animal: "sheep", item: "shears", used: 1, gained: [], onGround: 0, unchanged: 1, worn: 0, unknown: 0 } };
+  action.reply({ step: { skill: "use_on", animal: "sheep", item: "shears" } }, { done: "again" });
+  planner.reply({ objective: "rest again" });
+  await until(() => runtime.submitted.filter((call) => call.tool === "use_on_animals").length === 2);
+  await until(() => planner.requests.length === 3);
+  assert.equal(notes().length, 1, "an empty use writes nothing and clears nothing");
+});
+
 test("each finished step counts towards its activity, for the next goal call", async (t) => {
   const runtime = new FakeRuntime();
   const { planner, action } = agentFor(t, runtime, { goal: "live well" });
@@ -327,16 +379,16 @@ test("a request's purpose is the work the chat tier named; \"none\" is no purpos
   assert.ok(step?.kind === "step" && step.purpose === "mining");
 });
 
-test("work the chat tier names that no skill does yet is no purpose", async (t) => {
+test("work the chat tier names that a skill does is the purpose: raising animals, now that use_on does it (plan 2026-12-14-animal-farm-shearing f4)", async (t) => {
   const runtime = new FakeRuntime();
   const { agent, events, chat, action } = journaledAgent(t, runtime, { preferences: { loves: "ranching", likes: "building", dislikes: "mob_combat", hates: "mining" } });
   chat.reply({ work: "raising animals", say: "Fine.", route: "act", request: "mine 2 stone" }, { say: "Done." });
   action.reply({ step: { skill: "collect_block", block: "stone", count: 2 } }, { done: "2 stone" });
   await agent.handle(say("Steve", "mine me 2 stone"));
   await until(() => events.filter((event) => event.kind === "objective" && event.event === "finished").length === 1);
-  assert.deepEqual(events.flatMap((event) => event.kind === "objective" && event.event === "taken" ? [event.purpose] : []), [null]);
+  assert.deepEqual(events.flatMap((event) => event.kind === "objective" && event.event === "taken" ? [event.purpose] : []), ["ranching"]);
   const step = events.find((event) => event.kind === "step");
-  assert.ok(step?.kind === "step" && step.purpose === null);
+  assert.ok(step?.kind === "step" && step.purpose === "ranching");
 });
 
 test("the goal call draws two activities by their chances and tells the goal tier; the journal keeps the draw", async (t) => {

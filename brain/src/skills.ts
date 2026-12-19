@@ -6,7 +6,7 @@ import type { Body } from "./body.ts";
 import type { CavePolicy } from "./cave-caution.ts";
 import type { HomeRecord, KnownPlace, SignLinesInput } from "./mind.ts";
 import type { ClaimResult } from "./skills/claim-sign.ts";
-import type { KnownFarm } from "./memory.ts";
+import type { AnimalUse, KnownFarm } from "./memory.ts";
 import { farm } from "./farming/farm-skill.ts";
 import type { TillFacts } from "./farming/site.ts";
 import type { HostileInterruptions } from "./gathering/hostile-interruptions.ts";
@@ -25,6 +25,7 @@ import { improveHouse } from "./skills/improve-house.ts";
 import { levelArea } from "./skills/level-area.ts";
 import type { LightZone } from "./skills/light-plan.ts";
 import { lightZone } from "./skills/light-zone.ts";
+import { useOn } from "./skills/use-on.ts";
 import type { Near } from "./farming/growth.ts";
 import { protectArea, releaseArea } from "./skills/protect-area.ts";
 import { collectBlock, eat, equip, goTo, hunt, recoverItems } from "./skills/single-action.ts";
@@ -109,6 +110,8 @@ export interface SkillContext {
   readonly levelSites?: Map<string, { readonly x: number; readonly y: number; readonly z: number }>;
   /** The tool classes whose tool broke and was not made again, kept for the objective's life by the agent: the next fetch makes the tool before it digs (N7). */
   readonly toolsLost?: Set<string>;
+  /** Told what a done `use_on` step gave (only when it gave something): the agent keeps it as a note of that animal and item. */
+  readonly rememberAnimalUse?: (use: AnimalUse) => void;
   /** The agent's hostile-interruption memory, retained across objectives and gatherings. */
   readonly hostileInterruptions?: HostileInterruptions;
   /** The kept places an explore already told in this objective (`<mob>:<x>:<z>`), kept for its life by the agent: a place is told once. Absent: no explore tells one. */
@@ -214,6 +217,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "improve_house": return await improveHouse(context, step);
       case "set_home": return await setHome(context);
       case "light_zone": return await lightZone(context, step);
+      case "use_on": return await useOn(context, step, why);
       case "farm": return await farm(context, step);
     }
   } catch (error) {

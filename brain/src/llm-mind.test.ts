@@ -252,7 +252,7 @@ test("with preferences, how a request is taken is the character's call and narra
   assert.doesNotMatch(chatSystemPrompt(testPersona()), /grudgingly|"work"/u);
   const workKinds = /one of ([^\n]*?), or/u.exec(chatSystemPrompt(testPersona({ preferences: { loves: "ranching", likes: "building", dislikes: "mob_combat", hates: "mining" } })))?.[1] ?? "";
   assert.match(workKinds, /fighting monsters/u);
-  assert.doesNotMatch(workKinds, /raising animals/u, "ranching is not offered as work before a skill does it");
+  assert.match(workKinds, /raising animals/u, "ranching is offered as work now that use_on does it (plan 2026-12-14-animal-farm-shearing f4)");
   const { mind, action, chat } = scriptedMind();
   action.reply({ done: "nothing to do" });
   await mind.next({ persona: testPersona({ preferences }), objective: { text: "get food", requester: null, purpose: null }, snapshot: new FakeRuntime().snapshot, places: [], areas: [], steps: [], paused: [] }, signal);
@@ -803,12 +803,12 @@ function goalInput(overrides: Partial<GoalInput> = {}): GoalInput {
 const chancesOf = (...activities: GoalInput["drawn"]) => activities.map((activity) => ({ activity, chance: 1 / activities.length }));
 
 test("an empty goal draw does not accept unavailable purposes", async () => {
-  for (const purpose of ["sheltering", "travelling", "following", "pvp", "raising animals"] as const) {
+  for (const purpose of ["sheltering", "travelling", "following", "pvp"] as const) {
     const { planner, mind } = scriptedMind();
     planner.reply({ objective: "An idea", for: purpose });
     assert.equal((await mind.chooseObjective(goalInput(), signal)).purpose, null);
   }
-  for (const [purpose, farmOffered, expected] of [["farming", false, null], ["farming", true, "farming"], ["mining", false, "mining"], ["caring", false, "caring"]] as const) {
+  for (const [purpose, farmOffered, expected] of [["farming", false, null], ["farming", true, "farming"], ["mining", false, "mining"], ["caring", false, "caring"], ["raising animals", true, "ranching"]] as const) {
     const { planner, mind } = scriptedMind();
     planner.reply({ objective: "An idea", for: purpose });
     assert.equal((await mind.chooseObjective(goalInput({ farmOffered }), signal)).purpose, expected);

@@ -210,3 +210,26 @@ test("a corrupt combat stance note is skipped and leaves the other memories inta
   assert.deepEqual(recalled.unfinished, house);
   assert.deepEqual(recalled.times, [time]);
 });
+
+const SHEARS_ON_SHEEP = { animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 3 }] };
+const USE_LIMITS = { ...LIMITS, animalUses: 4 };
+
+test("what a use gave is a sentence and data the brain reads back, the newest per animal and item, oldest first (plan 2026-12-14-animal-farm-shearing f4)", () => {
+  const first = memoryNote({ kind: "animal_use", ...SHEARS_ON_SHEEP });
+  assert.equal(first.note, "I used shears on sheep and got 3 white_wool.");
+  const newer = memoryNote({ kind: "animal_use", ...SHEARS_ON_SHEEP, gained: [{ item: "white_wool", count: 2 }, { item: "mutton", count: 1 }] });
+  const milk = memoryNote({ kind: "animal_use", animal: "cow", item: "bucket", gained: [{ item: "milk_bucket", count: 1 }] });
+  assert.deepEqual(recall([milk.context, newer.context, first.context], USE_LIMITS).animalUses, [
+    { animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 2 }, { item: "mutton", count: 1 }] },
+    { animal: "cow", item: "bucket", gained: [{ item: "milk_bucket", count: 1 }] },
+  ]);
+  assert.equal(recall([milk.context, newer.context, first.context], { ...USE_LIMITS, animalUses: 1 }).animalUses.length, 1, "at most the limit");
+  assert.deepEqual(recall([first.context], LIMITS).animalUses, [], "no limit given: none read");
+});
+
+test("the recall query reads the animal use notes, and a use with no gain or a corrupt one is skipped", () => {
+  assert.match(recallQuery("Ayla", USE_LIMITS), /brain memory: animal_use /u);
+  assert.doesNotMatch(recallQuery("Ayla", LIMITS), /animal_use/u, "no limit given: not asked");
+  const corrupt = ['brain memory: animal_use {"kind":"animal_use","animal":"sheep","item":"shears","gained":[{"item":"white_wool","count":0}]}', "brain memory: animal_use {not json", 'brain memory: animal_use {"kind":"animal_use","animal":"","item":"shears","gained":[]}'];
+  assert.deepEqual(recall([...corrupt, memoryNote({ kind: "animal_use", ...SHEARS_ON_SHEEP }).context], USE_LIMITS).animalUses, [SHEARS_ON_SHEEP]);
+});

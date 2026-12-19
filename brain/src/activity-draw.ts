@@ -35,7 +35,7 @@ export function availableActivities(skills: readonly SkillName[], snapshot: BotS
   return DRAWABLE_ACTIVITIES.filter((activity) => {
     if (!can.has(activity)) return false;
     if (activity === "caring") return (caringNeeds ?? 0) > 0;
-    if (activity === "hunting") return animals;
+    if (activity === "hunting" || activity === "ranching") return animals;
     if (activity === "mob_combat") return monsters;
     return true;
   });

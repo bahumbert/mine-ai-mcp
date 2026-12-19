@@ -3,7 +3,7 @@ import type { MindTier } from "./brain-log.ts";
 import { boatMaterials } from "./boats.ts";
 import { STAY_RADIUS, type StayView, type StayTry } from "./agent/stay.ts";
 import { INVENTORY_SLOTS, carriesFamily } from "./inventory-room.ts";
-import { animalsNearby } from "./animals-nearby.ts";
+import { animalMobs, animalsNearby } from "./animals-nearby.ts";
 import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import type { Search } from "./agent/searches.ts";
@@ -355,12 +355,20 @@ export function hasAnimalUses(input: Pick<WorkInput, "animalUses">): boolean {
 }
 
 /**
+ * Whether the work prompt of this input offers the `use_on` step and shows what a use gave before: an animal is listed near and
+ * no situation event decides (the animal-line rule, plan 2026-12-14-animal-farm-shearing f4). The one place that says it.
+ */
+export function offersUseOn(input: Pick<WorkInput, "snapshot" | "situation">): boolean {
+  return input.situation === undefined && animalMobs(input.snapshot.mobs).length > 0;
+}
+
+/**
  * The animals in sight, right after "Currently doing" in the work Situation (the goal and chat tiers name none): all of
  * them at level 0, then the first 3, then the first one. Empty when no animal is loaded. An animal that gives what the bot
  * lacks (`uses`, plan 2026-12-16-l6-explore-enough Task 8) says so and comes first, so every level keeps it before the others.
  */
-function animalsPart(snapshot: BotSnapshot, uses: Readonly<Record<string, string>> | undefined): PromptPart {
-  const animals = animalsNearby(snapshot.mobs, uses);
+function animalsPart(snapshot: BotSnapshot, uses: Readonly<Record<string, string>> | undefined, learned: Readonly<Record<string, string>> | undefined): PromptPart {
+  const animals = animalsNearby(snapshot.mobs, uses, learned);
   const render = (level: number): string => {
     if (animals.length === 0) return "";
     const shown = animals.slice(0, shownAt(ANIMALS_SHOWN, level));
@@ -393,7 +401,7 @@ export function workParts(input: WorkInput): PromptPart[] {
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
   return [
     ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester], input.combatStance),
-    animalsPart(input.snapshot, input.animalUses),
+    animalsPart(input.snapshot, input.animalUses, offersUseOn(input) ? input.animalLearned : undefined),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(objective.text)}`, "\n\n"),

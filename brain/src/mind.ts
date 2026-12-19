@@ -187,6 +187,8 @@ export interface WorkInput {
   readonly searches?: readonly Search[];
   /** What each animal in sight gives that the bot lacks, by animal (an own objective's only; `animal-uses.ts`); empty or absent: nothing, the animals line and the rules are today's. */
   readonly animalUses?: Readonly<Record<string, string>>;
+  /** What a use gave this bot before, by animal (`shears gave white_wool`, `learnedClauses`): shown in the animals line only beside the `use_on` line (`offersUseOn`); empty or absent: none. */
+  readonly animalLearned?: Readonly<Record<string, string>>;
   readonly combatStance?: CombatStanceView;
   readonly persona: Persona;
   readonly objective: Objective;

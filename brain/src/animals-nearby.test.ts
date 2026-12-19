@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { animalsNearby } from "./animals-nearby.ts";
+import { animalsNearby, learnedClauses } from "./animals-nearby.ts";
 import type { NearbyMob } from "./status-snapshot.ts";
 
 const loaded: NearbyMob[] = [
@@ -57,4 +57,35 @@ test("a use of a mob that is no animal here (hostile, other category) is never s
   const mixed: NearbyMob[] = [...loaded, { name: "hoglin", kind: "animal", hostile: true, count: 1, distance: 4 }];
   const shown = animalsNearby(mixed, { zombie: "rotten_flesh: you carry no food", hoglin: "porkchop: you carry no food", villager: "x: y" });
   assert.deepEqual(shown, ["3 cow 14 blocks away", "1 pig 22 blocks away", "2 sheep 0 blocks away"]);
+});
+
+test("the animals line shows the learned clause of a kind, after its uses inside the same parentheses (plan 2026-12-14-animal-farm-shearing f4)", () => {
+  const learned = { sheep: "shears gave white_wool" };
+  assert.deepEqual(animalsNearby(loaded, {}, learned), ["3 cow 14 blocks away", "1 pig 22 blocks away", "2 sheep 0 blocks away (shears gave white_wool)"]);
+  assert.deepEqual(animalsNearby(loaded, { sheep: "mutton: you carry no food" }, learned), [
+    "2 sheep 0 blocks away (mutton: you carry no food; shears gave white_wool)",
+    "3 cow 14 blocks away",
+    "1 pig 22 blocks away",
+  ]);
+});
+
+test("no clause for another kind, an empty one, or a mob that is no animal here", () => {
+  const mixed: NearbyMob[] = [...loaded, { name: "hoglin", kind: "animal", hostile: true, count: 1, distance: 4 }];
+  const shown = animalsNearby(mixed, {}, { sheep: "shears gave white_wool", cow: "", hoglin: "x gave y", villager: "x gave y" });
+  assert.deepEqual(shown, ["3 cow 14 blocks away", "1 pig 22 blocks away", "2 sheep 0 blocks away (shears gave white_wool)"]);
+});
+
+test("a learned clause alone does not move its animal first: only a use does", () => {
+  assert.deepEqual(animalsNearby(loaded, { pig: "porkchop: you carry no food" }, { sheep: "shears gave white_wool" }).map((line) => line.slice(0, 5)), ["1 pig", "3 cow", "2 she"]);
+});
+
+test("the learned clause is the newest use of the kind that gave something, its first gained item; one per kind", () => {
+  const uses = [
+    { animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 3 }] },
+    { animal: "cow", item: "bucket", gained: [{ item: "milk_bucket", count: 1 }] },
+    { animal: "sheep", item: "iron_axe", gained: [{ item: "mutton", count: 1 }, { item: "white_wool", count: 1 }] },
+    { animal: "pig", item: "stick", gained: [] },
+  ];
+  assert.deepEqual(learnedClauses(uses), { sheep: "iron_axe gave mutton", cow: "bucket gave milk_bucket" });
+  assert.deepEqual(learnedClauses([]), {});
 });
