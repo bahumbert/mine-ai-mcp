@@ -44,7 +44,7 @@ const gapTo = (bot: Bot, animal: Entity): number =>
   Math.hypot(animal.position.x - bot.entity.position.x, animal.position.y - bot.entity.position.y, animal.position.z - bot.entity.position.z);
 
 /** The animal as the bot's entity list holds it now: loaded and valid, else null. */
-const liveAnimal = (bot: Bot, id: number): Entity | null => {
+export const liveAnimal = (bot: Bot, id: number): Entity | null => {
   const animal = bot.entities[id];
   return animal?.isValid ? animal : null;
 };
@@ -102,27 +102,34 @@ function detourAdmission(goal: LeadCell): RouteAdmission {
 }
 
 /** One follower the call counts. `stalls` is the waits in a row it closed less than `FOLLOW_PROGRESS` in. */
-interface Follower {
+export interface Follower {
   readonly id: number;
   stalls: number;
   lost: boolean;
 }
 
-/** What the call has done so far: the receipt it returns on every exit. */
-interface Tally {
+/** What a call into a pen reads off the world for its receipt: the followers inside the box now, and the gates (true: any open, false: all shut, null: one unknown). */
+export interface PenReading {
+  inside(): number;
+  gateOpen(): boolean | null;
+}
+
+/** What the call has done so far: the receipt it returns on every exit. `pen` is set by a call into a pen, once it has one to read. */
+export interface Tally {
   readonly followers: Follower[];
   leg: number;
   phase: string;
   done: boolean;
+  pen: PenReading | null;
 }
 
-const followedOf = (tally: Tally): number => tally.followers.filter((follower) => !follower.lost).length;
-const lostOf = (tally: Tally): number => tally.followers.filter((follower) => follower.lost).length;
-const whereOf = (bot: Bot): LeadCell => ({ x: Math.floor(bot.entity.position.x), y: Math.floor(bot.entity.position.y), z: Math.floor(bot.entity.position.z) });
+export const followedOf = (tally: Tally): number => tally.followers.filter((follower) => !follower.lost).length;
+export const lostOf = (tally: Tally): number => tally.followers.filter((follower) => follower.lost).length;
+export const whereOf = (bot: Bot): LeadCell => ({ x: Math.floor(bot.entity.position.x), y: Math.floor(bot.entity.position.y), z: Math.floor(bot.entity.position.z) });
 
 function receiptOf(bot: Bot, request: LeadAnimalsRequest, food: string | null, tally: Tally): LeadAnimalsReceipt {
   const { x, y, z } = bot.entity.position;
-  return { animal: request.animal, food, followed: followedOf(tally), inside: 0, lost: lostOf(tally), gateOpen: null, at: { x, y, z } };
+  return { animal: request.animal, food, followed: followedOf(tally), inside: tally.pen?.inside() ?? 0, lost: lostOf(tally), gateOpen: tally.pen?.gateOpen() ?? null, at: { x, y, z } };
 }
 
 /** The loaded followers of the kind near the bot, the nearest distance of any not protected (null when none is loaded), and how many protected ones are in range. */
@@ -155,7 +162,7 @@ function chooseFood(bot: Bot, request: LeadAnimalsRequest): { readonly food: str
 }
 
 /** The call's fixed inputs. */
-interface Run {
+export interface Run {
   readonly bot: Bot;
   readonly navigation: NavigationRuntime;
   readonly request: LeadAnimalsRequest;
@@ -165,12 +172,12 @@ interface Run {
 }
 
 /** The end of a call that stops before the point: the error, whatever the receipt holds. */
-interface Stop {
+export interface Stop {
   readonly error: string;
 }
 
 /** Hold the food: put it in the main hand when it is carried and not held. The stop when none is carried any more. */
-async function holdFood(run: Run): Promise<Stop | null> {
+export async function holdFood(run: Run): Promise<Stop | null> {
   const { bot, signal, food, tally } = run;
   const stack = bot.inventory.items().find((item) => item.name === food);
   if (stack === undefined) return { error: leadAnimalsOutcomes.foodGone(food, followedOf(tally), lostOf(tally)) };
@@ -224,24 +231,32 @@ async function walkLeg(run: Run, cell: LeadCell): Promise<Stop | null> {
     if (route.routeRefused === true) return { error: route.reason.startsWith(ROUTE_REFUSED_PREFIX) ? route.reason.slice(ROUTE_REFUSED_PREFIX.length) : route.reason };
     return { error: leadAnimalsOutcomes.unreachable(cell, route.reason, followedOf(tally), lostOf(tally)) };
   }
-  const waiting = tally.followers.filter((follower) => !follower.lost);
+  const waited = await waitAndAssess(run, "waiting");
+  return waited.end === "stalled" || waited.end === "wall" ? { error: leadAnimalsOutcomes.stalled(whereOf(bot), followedOf(tally)) } : null;
+}
+
+/**
+ * The wait after a leg, on the followers the call still counts, then their assessment (`assessFollowers`: the ones gone, past the range or that closed too little are
+ * dropped). A wait the server's clock stopped in is not assessed: its end is the answer. The call's phase is `phase` for the wait's time.
+ */
+export async function waitAndAssess(run: Run, phase: string): Promise<FollowerWait> {
+  const { bot, signal, tally } = run;
   const gapsBefore = new Map<number, number>();
   const live: Entity[] = [];
-  for (const follower of waiting) {
+  for (const follower of tally.followers.filter(({ lost }) => !lost)) {
     const animal = liveAnimal(bot, follower.id);
     if (animal === null) continue;
     gapsBefore.set(follower.id, gapTo(bot, animal));
     live.push(animal);
   }
-  tally.phase = "waiting";
+  tally.phase = phase;
   const waited = await waitForFollowers(bot, live, signal);
-  if (waited.end === "stalled" || waited.end === "wall") return { error: leadAnimalsOutcomes.stalled(whereOf(bot), followedOf(tally)) };
-  assessFollowers(run, gapsBefore);
-  return null;
+  if (waited.end !== "stalled" && waited.end !== "wall") assessFollowers(run, gapsBefore);
+  return waited;
 }
 
 /** The legs from here to `to`: the stop, or null when the bot stands at it with a follower left. */
-async function walkLegs(run: Run): Promise<Stop | null> {
+export async function walkLegs(run: Run): Promise<Stop | null> {
   const { bot, request, signal, tally } = run;
   const first = bot.entity.position.distanceTo(new Vec3(request.to.x + 0.5, request.to.y, request.to.z + 0.5));
   const legs = Math.ceil(first / (LEAD_LEG - LEAD_GOAL_RANGE)) + EXTRA_LEGS;
@@ -258,12 +273,23 @@ async function walkLegs(run: Run): Promise<Stop | null> {
   return { error: leadAnimalsOutcomes.unreachable(request.to, `${legs} legs did not bring you there`, followedOf(tally), lostOf(tally)) };
 }
 
+/** What a lead does once the food is chosen and the followers counted: the stop, or null when it came to its end. */
+export type LeadBody = (run: Run) => Promise<Stop | null>;
+
 /**
  * Lead the loaded animals of the kind within the tempt range to the cell. A cancel or a reflex ends the call with the receipt so far (`cancelled`); the call
  * is not resumable. It ends holding the food: the animals follow until another item is held.
  */
 export async function leadAnimals(bot: Bot, navigation: NavigationRuntime, request: LeadAnimalsRequest, context: ActionContext): Promise<LeadAnimalsResult> {
-  const tally: Tally = { followers: [], leg: 0, phase: "starting", done: false };
+  return await runLead(bot, navigation, request, context, walkLegs);
+}
+
+/**
+ * The call every lead shares (`leadAnimals`, the pen's lead of `lead-pen.ts`): the food, the followers, the progress it reports, and the receipt on every exit, whatever
+ * `body` does between. `body` returns the stop or null, and may set `tally.pen` so the receipt reads the followers inside and the gates.
+ */
+export async function runLead(bot: Bot, navigation: NavigationRuntime, request: LeadAnimalsRequest, context: ActionContext, body: LeadBody): Promise<LeadAnimalsResult> {
+  const tally: Tally = { followers: [], leg: 0, phase: "starting", done: false, pen: null };
   const chosen = chooseFood(bot, request);
   if ("error" in chosen) return { ...receiptOf(bot, request, null, tally), status: "failed", error: chosen.error };
   const census = censusOf(bot, request.animal);
@@ -278,7 +304,7 @@ export async function leadAnimals(bot: Bot, navigation: NavigationRuntime, reque
   }));
   const run: Run = { bot, navigation, request, signal: context.signal, tally, food: chosen.food };
   try {
-    const stopped = await walkLegs(run);
+    const stopped = await body(run);
     tally.done = stopped === null;
     return stopped === null
       ? { ...receiptOf(bot, request, chosen.food, tally), status: "succeeded" }

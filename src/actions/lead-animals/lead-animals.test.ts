@@ -3,149 +3,22 @@
  * each (facts `animal-farm.md` "Tempt and follow": the follower keeps 2.11 blocks, walks 0.087 to 0.151 blocks a server tick, comes from 10 blocks,
  * stops when the food leaves the hand). The fake's tempt answer moves the cows (`fake-bot-tempt.ts`); a walk is a navigation double that moves the
  * bot along a straight line at the body's own pace of 4.317 blocks a second, which is 4.317 / tps blocks a server tick: the client ticks 20 a second
- * whatever the server rate, so at 10 tps the bot walks twice as far in a server tick as at 20. Every `lead()` checks, when its test ends, that no
- * listener of the call is left on the bot or its client and that no timer is pending (test-writing T6).
+ * whatever the server rate, so at 10 tps the bot walks twice as far in a server tick as at 20. Every `lead()` (in `lead-fixtures.test.ts`) checks, when its test
+ * ends, that no listener of the call is left on the bot or its client and that no timer is pending (test-writing T6).
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
-import { createMovements, type NavigationRuntime, type PlannedStep } from "../../navigation/index.js";
+import { type NavigationRuntime, type PlannedStep } from "../../navigation/index.js";
 import { createEquipAction } from "../equip/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { AGE_PACKET_TICKS, SERVER_CLOCK_STOPPED_MS, serverPacedWallMs } from "../../world/world-age.js";
-import { type FakeBotOptions, type FakeHarness, createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
-import { createLeadAnimalsAction, formatLeadAnimalsResult, followsAfterWait, leadAnimals, legTarget, waitForFollowers } from "./lead-animals.js";
+import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { createLeadAnimalsAction, formatLeadAnimalsResult, followsAfterWait, legTarget, waitForFollowers } from "./lead-animals.js";
 import { FOLLOW_NEAR, FOLLOW_PROGRESS, FOLLOW_WAIT, LEAD_LEG, TEMPT_RANGE } from "./lead-constants.js";
-import { leadAnimalsResultSchema, parseLeadAnimalsRequest, type LeadAnimalsResult } from "./contract.js";
+import { leadAnimalsResultSchema, parseLeadAnimalsRequest } from "./contract.js";
+import { COW_A, COW_B, COW_C, LOOK_SLACK_MS, RATES, SETTLE_MS, TO, WAIT_END_TICKS, WALK_SPEED, cow, cowAt, fenceRing, gapOf, here, lead } from "./lead-fixtures.test.js";
 
-const COW_TYPE = minecraftData("1.21.4").entitiesByName.cow!.id;
-const COW_A = 10;
-const COW_B = 11;
-const COW_C = 12;
-const HOME = new Vec3(0.5, 64, 0.5);
-const RATES = [20, 10] as const;
-/** The body's own walking pace in blocks a second (sprint off); the client ticks 20 a second whatever the server rate. */
-const WALK_SPEED = 4.317;
-/** Every call is settled within this much fake time. */
-const SETTLE_MS = 600_000;
-/** A fake-clock look takes slack past a stall bound. */
-const LOOK_SLACK_MS = 200;
-/**
- * The world age a leg wait ends at, counted from the packet age it started from: a server-paced budget of FOLLOW_WAIT ticks started on a packet's age ends at the first
- * age packet at or past that age + FOLLOW_WAIT + AGE_PACKET_TICKS (`server-paced.ts` `pacedDeadline`: the origin is the packet age, so it is never early).
- */
-const WAIT_END_TICKS = FOLLOW_WAIT + AGE_PACKET_TICKS;
-
-const cowAt = (x: number, z = 0.5, extra: Record<string, unknown> = {}) => ({ name: "cow", entityType: COW_TYPE, position: new Vec3(x, 64, z), ...extra });
-/** Two cows behind the bot at the stand-off's distance, as a lead starts after the food is shown. */
-const TWO_COWS: NonNullable<FakeBotOptions["entities"]> = { [COW_A]: cowAt(-1.5, 0.5), [COW_B]: cowAt(-1.5, 2.5) };
-
-/** A walk the double made: where it went, and what the fake held at its start. */
-interface Leg {
-  readonly target: Vec3;
-  readonly startAge: number;
-  readonly startedBeside: readonly number[];
-  /** The followers the call counted when the leg started. */
-  readonly followedAtStart: number | null;
-  /** The item in the main hand when the leg started. */
-  readonly heldAtStart: string | null;
-  readonly movements: { readonly allowSprinting: boolean; readonly allowDigging: boolean };
-  readonly admission: Parameters<NavigationRuntime["navigate"]>[0]["routeAdmission"];
-}
-
-interface Lead extends Disposable {
-  readonly harness: FakeHarness;
-  readonly navigation: NavigationRuntime;
-  readonly legs: Leg[];
-  /** Replace the walk of the nth leg (from 0): a route that stops, or one that takes no time. */
-  readonly routes: Map<number, (options: Parameters<NavigationRuntime["navigate"]>[0]) => ReturnType<NavigationRuntime["navigate"]>>;
-  /** The double's own walk, for a scripted route that goes on after its own step. */
-  walkOn(options: Parameters<NavigationRuntime["navigate"]>[0]): ReturnType<NavigationRuntime["navigate"]>;
-  /** What the running call last said of itself. */
-  progress(): { readonly checkpoint: { readonly phase: string; readonly followed: number; readonly lost: number } } | null;
-  advance(ticks: number): Promise<void>;
-  run(input: Record<string, unknown>, signal?: AbortSignal): Promise<LeadAnimalsResult & { readonly error: string }>;
-}
-
-interface LeadOptions extends FakeBotOptions {
-  readonly tps?: number;
-  /** Every walk completes at once and the bot stays where it is: a route that ends without bringing the bot nearer. */
-  readonly still?: boolean;
-}
-
-/** `using f = lead(...)`: the fake clock is installed until the test body ends, then nothing of the call may be left. */
-function lead(options: LeadOptions = {}): Lead {
-  const { tps = 20, still = false, ...botOptions } = options;
-  const clock = createFakeClock({ mode: "mocked" });
-  const installed = clock.install();
-  const harness = createFakeBot({ clock, position: HOME, carried: { wheat: 4, dirt: 2 }, entities: TWO_COWS, server: { ticksPerSecond: tps }, ...botOptions });
-  createMovements(harness.bot);
-  const addedOnBot = listenersAddedSince(harness.bot);
-  const addedOnClient = listenersAddedSince(harness.bot._client);
-  const legs: Leg[] = [];
-  const routes: Lead["routes"] = new Map();
-  const cowsGaps = (): number[] =>
-    Object.values(harness.bot.entities).filter((entity) => entity.name === "cow").map((cow) => Math.hypot(cow.position.x - harness.bot.entity.position.x, cow.position.z - harness.bot.entity.position.z));
-  const tickMs = 1_000 / tps;
-  let progress: () => { readonly checkpoint: { readonly phase: string; readonly followed: number; readonly lost: number } } | null = () => null;
-  /** The cell centre a leg's near goal of range 1 asks for, read from the goal's own revision (`near:x,y,z:1`). */
-  const targetOf = (goal: Parameters<NavigationRuntime["navigate"]>[0]["goal"]): Vec3 => {
-    const revision = (goal.resolve(undefined as never) as { revision: string }).revision;
-    const [, x, y, z] = /^near:(-?\d+),(-?\d+),(-?\d+):1$/u.exec(revision) ?? [];
-    assert.ok(x !== undefined, `a near goal of range 1, not ${revision}`);
-    return new Vec3(Number(x) + 0.5, Number(y), Number(z) + 0.5);
-  };
-  const walkOn: NavigationRuntime["navigate"] = async (walkOptions) => {
-    const target = targetOf(walkOptions.goal);
-    const policy = walkOptions.movements as unknown as Leg["movements"];
-    legs.push({ target, startAge: harness.server.gameTime, startedBeside: cowsGaps(), followedAtStart: progress()?.checkpoint.followed ?? null, heldAtStart: harness.bot.heldItem?.name ?? null, movements: { allowSprinting: policy.allowSprinting, allowDigging: policy.allowDigging }, admission: walkOptions.routeAdmission });
-    const scripted = routes.get(legs.length - 1);
-    if (scripted !== undefined) return scripted(walkOptions);
-    if (still) return { status: "completed", elapsedMs: 0 };
-    return await walkTo(walkOptions, target);
-  };
-  const walkTo = async (walkOptions: Parameters<NavigationRuntime["navigate"]>[0], target: Vec3): ReturnType<NavigationRuntime["navigate"]> => {
-    const { bot } = harness;
-    const step = WALK_SPEED / tps;
-    while (bot.entity.position.distanceTo(target) > 1e-9) {
-      walkOptions.signal?.throwIfAborted();
-      const left = target.minus(bot.entity.position);
-      const length = Math.min(step, left.norm());
-      bot.entity.position.add(left.scaled(length / left.norm()));
-      await new Promise<void>((resolve) => setTimeout(resolve, tickMs));
-    }
-    return { status: "completed", elapsedMs: 0 };
-  };
-  const navigation = { navigate: walkOn } as unknown as NavigationRuntime;
-  const self: Lead = {
-    harness, navigation, legs, routes,
-    walkOn: (walkOptions) => walkTo(walkOptions, targetOf(walkOptions.goal)),
-    progress: () => progress(),
-    [Symbol.dispose]: () => {
-      try {
-        for (const event of ["entitySpawn", "entityUpdate", "entityGone", "physicsTick", "time"]) assert.equal(addedOnBot(event), 0, `${event} listeners left`);
-        assert.equal(addedOnClient("entity_status"), 0, "entity_status listeners left");
-        assert.equal(clock.pendingGlobalTimers(), 0, "timers left");
-      } finally {
-        installed[Symbol.dispose]();
-      }
-    },
-    advance: (ticks) => clock.advance((ticks * 1_000) / tps),
-    run: async (input, signal) => {
-      const request = parseLeadAnimalsRequest(harness.bot, input);
-      const context = { signal, observeProgress: (read: unknown) => { progress = read as typeof progress; } };
-      const settled: LeadAnimalsResult = await clock.settle(leadAnimals(harness.bot, navigation, request, context as never), SETTLE_MS);
-      return { ...settled, error: "error" in settled ? settled.error : "" };
-    },
-  };
-  return self;
-}
-
-const cow = (f: Lead, id: number) => f.harness.bot.entities[id]!;
-const gapOf = (f: Lead, id: number) => Math.hypot(cow(f, id).position.x - f.harness.bot.entity.position.x, cow(f, id).position.z - f.harness.bot.entity.position.z);
-const here = (f: Lead) => f.harness.bot.entity.position;
-const TO = { x: 12, y: 64, z: 0 };
 
 test("the constants are the facts row's values (animal-farm.md, plan b1d): a changed value asks for a new measurement", () => {
   assert.equal(FOLLOW_NEAR, 3.11);
@@ -161,6 +34,8 @@ const BOX = { min: { x: 0, y: 64, z: 10 }, max: { x: 4, y: 64, z: 14 } };
 const gateAt = (x: number, z: number) => ({ x, y: 64, z });
 const parse = (input: unknown) => parseLeadAnimalsRequest(createFakeBot({ carried: { wheat: 4 } }).bot, input);
 const UNAVAILABLE = /into a pen is not available yet/u;
+/** With a pen, `to` is the inside's centre (plan 2026-12-14-animal-farm-capture-a3 task b5a): the walk ends inside. */
+const INSIDE = { x: 2, y: 64, z: 12 };
 
 test("unknown key refused before the body", () => {
   assert.throws(() => parse({ animal: "cow", to: TO, speed: 2 }), /speed/u);
@@ -200,25 +75,35 @@ test("malformed box refused before the body", () => {
 test("a gate off the ring refused, a gate on the ring accepted up to the pen's own answer", () => {
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 11)], box: BOX }), /gate at 2 64 11 is not on the box's ring/u);
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 8)], box: BOX }), /gate at 2 64 8 is not on the box's ring/u);
-  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 9)], box: BOX }), UNAVAILABLE);
+  assert.throws(() => parse({ animal: "cow", to: INSIDE, gates: [gateAt(2, 9)], box: BOX }), UNAVAILABLE);
 });
 
 test("a gate on a corner refused, the cell beside the corner accepted", () => {
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(-1, 9)], box: BOX }), /gate at -1 64 9 is on a corner of the box's ring/u);
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(5, 15)], box: BOX }), /is on a corner/u);
-  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(0, 9)], box: BOX }), UNAVAILABLE);
-  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(5, 14)], box: BOX }), UNAVAILABLE);
+  assert.throws(() => parse({ animal: "cow", to: INSIDE, gates: [gateAt(0, 9)], box: BOX }), UNAVAILABLE);
+  assert.throws(() => parse({ animal: "cow", to: INSIDE, gates: [gateAt(5, 14)], box: BOX }), UNAVAILABLE);
 });
 
 test("two gates not side by side refused: apart, on two sides, or the same cell", () => {
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(1, 9), gateAt(3, 9)], box: BOX }), /two gates must be side by side on one side/u);
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 9), gateAt(5, 12)], box: BOX }), /two gates must be side by side on one side/u);
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 9), gateAt(2, 9)], box: BOX }), /two gates must be side by side on one side/u);
-  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 9), gateAt(3, 9)], box: BOX }), UNAVAILABLE);
+  assert.throws(() => parse({ animal: "cow", to: INSIDE, gates: [gateAt(2, 9), gateAt(3, 9)], box: BOX }), UNAVAILABLE);
 });
 
-test("`to` inside the box refused", () => {
-  assert.throws(() => parse({ animal: "cow", to: { x: 2, y: 64, z: 12 }, gates: [gateAt(2, 9)], box: BOX }), /to 2 64 12 is inside the box/u);
+test("with a pen `to` is a cell inside the box: one inside is admitted up to the pen's own answer, one outside is refused, on each edge of the box", () => {
+  assert.throws(() => parse({ animal: "cow", to: INSIDE, gates: [gateAt(2, 9)], box: BOX }), UNAVAILABLE);
+  for (const corner of [BOX.min, BOX.max, { x: 0, y: 64, z: 14 }, { x: 4, y: 64, z: 10 }]) {
+    assert.throws(() => parse({ animal: "cow", to: corner, gates: [gateAt(2, 9)], box: BOX }), UNAVAILABLE, `the box's own corner ${corner.x} ${corner.z}`);
+  }
+  for (const outside of [{ x: 2, y: 64, z: 8 }, { x: 5, y: 64, z: 12 }, { x: -1, y: 64, z: 12 }, { x: 2, y: 64, z: 15 }, { x: 2, y: 65, z: 12 }, TO]) {
+    assert.throws(
+      () => parse({ animal: "cow", to: outside, gates: [gateAt(2, 9)], box: BOX }),
+      { message: `[LEAD_BAD_PEN] to ${outside.x} ${outside.y} ${outside.z} is outside the box: with a pen the walk ends inside it, lead them to a cell inside the box` },
+    );
+  }
+  assert.equal(parse({ animal: "cow", to: TO }).to.x, TO.x, "with no pen `to` is any cell");
 });
 
 // ---- the walk, its legs and its wait --------------------------------------------------------------------------------------------------------
@@ -479,15 +364,6 @@ for (const tps of RATES) {
     assert.equal(result.status, "failed");
     assert.equal(result.error, "[LEAD_UNREACHABLE] could not walk to 12 64 0: 5 legs did not bring you there; 2 following, 0 lost");
   });
-}
-
-/** The cells of a one-cell fence ring around the 1x1 cell the point is in (so the animal at the point can never leave). */
-function fenceRing(x: number, z: number): NonNullable<FakeBotOptions["cells"]> {
-  const cells: Record<string, string> = {};
-  const cx = Math.floor(x);
-  const cz = Math.floor(z);
-  for (let dx = -1; dx <= 1; dx += 1) for (let dz = -1; dz <= 1; dz += 1) if (dx !== 0 || dz !== 0) cells[`${cx + dx},64,${cz + dz}`] = "oak_fence";
-  return cells;
 }
 
 // ---- refusals and stops ---------------------------------------------------------------------------------------------------------------------

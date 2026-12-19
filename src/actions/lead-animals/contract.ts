@@ -3,9 +3,11 @@ import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import type { Bot } from "mineflayer";
 import { z } from "zod";
 import { carriedFood, foodTagOf, isFoodOf, tagsOfItemFor } from "../../world/animal-food.js";
+import { STANDING_EYE_HEIGHT } from "../../world/block-visibility.js";
 import { isFarmAnimalName } from "../../world/protected-animals.js";
 import { actionResultSchema } from "../action.js";
 import { registryNameSchema } from "../registry-name.js";
+import { GATE_REACH } from "../use-gate/contract.js";
 import { FOLLOW_NEAR, FOLLOW_WAIT, LEAD_LEG, TEMPT_RANGE } from "./lead-constants.js";
 
 export const LEAD_ANIMALS = "lead_animals" as const;
@@ -49,6 +51,78 @@ function sideBySide(first: LeadCell, second: LeadCell): boolean {
 const insideBox = (box: NonNullable<LeadAnimalsRequest["box"]>, point: LeadCell): boolean =>
   point.x >= box.min.x && point.x <= box.max.x && point.y >= box.min.y && point.y <= box.max.y && point.z >= box.min.z && point.z <= box.max.z;
 
+type PenBox = NonNullable<LeadAnimalsRequest["box"]>;
+type Axis = "x" | "z";
+
+/**
+ * The smallest inside, in blocks a side, a bring into a pen is admitted for: the owner's answer O12 (a) of plan 2026-12-14-animal-farm-capture-a2 (the 5 by 5 arms of
+ * `animal-pen-exit.md` kept at both rates; a narrower inside has no lane clear of the first gate's column, where the way out passes the animals).
+ */
+export const PEN_MIN_INSIDE = 5;
+/** Columns between the first gate's column and the lane's at least: the lane is where the bot stands clear of the animals while it shuts the gates (`animal-pen-exit.md`, arm lanes of 2, 3 and 4 columns). */
+const PEN_LANE_OFFSET_MIN = 2;
+
+/**
+ * A pen's geometry as the walk reads it: the doorway axis `along` (the gates stand on one side of the box, the walk in goes along it, `inward` +1 or -1), the rows
+ * from the gate's (`firstRow` the one next to the gates, `farRow` the last), the columns across it (`gateColumn` of the first gate, `laneColumn` the lane's) and the
+ * lane cell, the cell in the row next to the gates at the lane column, where the bot shuts the gates from. The lane is the inside's far column on the second gate's side
+ * (with one gate: on the wider side, the high one when equal), where the walk to the far corner is longest from the animals' way in.
+ */
+export interface PenFrame {
+  readonly along: Axis;
+  readonly across: Axis;
+  readonly inward: 1 | -1;
+  readonly y: number;
+  readonly box: PenBox;
+  readonly gates: readonly LeadCell[];
+  /** The cell beyond the first gate, away from the box: where the lead ends before the gates open. */
+  readonly outside: LeadCell;
+  readonly firstRow: number;
+  readonly farRow: number;
+  readonly gateColumn: number;
+  readonly laneColumn: number;
+  readonly lane: LeadCell;
+  /** Blocks of the inside across the gates' side, and along the doorway axis. */
+  readonly width: number;
+  readonly depth: number;
+}
+
+/** A cell of the pen's frame: the row along the doorway axis and the column across it, at the pen's floor. */
+export function penCell(frame: Pick<PenFrame, "along" | "across" | "y">, row: number, column: number): LeadCell {
+  return frame.along === "x" ? { x: row, y: frame.y, z: column } : { x: column, y: frame.y, z: row };
+}
+
+/** The eye's distance from the lane cell to the middle of the gate's cell (standing eye height 1.62, the reach `use_gate` measures from). */
+export function penReach(frame: PenFrame, gate: LeadCell): number {
+  const { lane } = frame;
+  return Math.hypot(gate.x - lane.x, gate.y + 0.5 - (lane.y + STANDING_EYE_HEIGHT), gate.z - lane.z);
+}
+
+/** The frame of a pen from its inside and its gates (each gate already on the box's ring and not a corner, two side by side), or the refusal text. */
+export function penAdmission(box: PenBox, gates: readonly LeadCell[]): { readonly frame: PenFrame } | { readonly error: string } {
+  const first = gates[0]!;
+  const along: Axis = first.x === box.min.x - 1 || first.x === box.max.x + 1 ? "x" : "z";
+  const across: Axis = along === "x" ? "z" : "x";
+  const inward = first[along] === box.min[along] - 1 ? 1 : -1;
+  const width = box.max[across] - box.min[across] + 1;
+  const depth = box.max[along] - box.min[along] + 1;
+  const refused = { error: leadAnimalsOutcomes.penTooSmall(width, depth) };
+  if (width < PEN_MIN_INSIDE || depth < PEN_MIN_INSIDE) return refused;
+  const towardSecond = gates.length === 2 ? Math.sign(gates[1]![across] - first[across]) : first[across] - box.min[across] > box.max[across] - first[across] ? -1 : 1;
+  const laneColumn = towardSecond > 0 ? box.max[across] : box.min[across];
+  if (Math.abs(laneColumn - first[across]) < PEN_LANE_OFFSET_MIN) return refused;
+  const firstRow = first[along] + inward;
+  const base = { along, across, y: first.y };
+  const frame: PenFrame = {
+    ...base, inward, box, gates, firstRow, laneColumn, width, depth,
+    outside: penCell(base, first[along] - inward, first[across]),
+    farRow: inward > 0 ? box.max[along] : box.min[along],
+    gateColumn: first[across],
+    lane: penCell(base, firstRow, laneColumn),
+  };
+  return gates.every((gate) => penReach(frame, gate) <= GATE_REACH) ? { frame } : refused;
+}
+
 /** The pen part of the input: both or neither, a sound box, each gate on its ring and not a corner, two gates side by side, `to` outside. Throws the refusal. */
 function checkPen(request: LeadAnimalsRequest): void {
   const { gates, box, to } = request;
@@ -63,7 +137,9 @@ function checkPen(request: LeadAnimalsRequest): void {
   if (gates.length === 2 && !sideBySide(gates[0]!, gates[1]!)) {
     throw new Error(`[LEAD_BAD_PEN] two gates must be side by side on one side of the box's ring; ${at(gates[0]!)} and ${at(gates[1]!)} are not`);
   }
-  if (insideBox(box, to)) throw new Error(`[LEAD_BAD_PEN] to ${at(to)} is inside the box: lead them to a cell outside it`);
+  if (!insideBox(box, to)) throw new Error(`[LEAD_BAD_PEN] to ${at(to)} is outside the box: with a pen the walk ends inside it, lead them to a cell inside the box`);
+  const admitted = penAdmission(box, gates);
+  if ("error" in admitted) throw new Error(admitted.error);
   throw new Error("[LEAD_PEN_UNAVAILABLE] leading animals through a gate into a pen is not available yet; lead them to a point outside the pen");
 }
 
@@ -131,6 +207,10 @@ export const leadAnimalsOutcomes = {
   unreachable: (goal: LeadCell, reason: string, followed: number, lost: number) => `[LEAD_UNREACHABLE] could not walk to ${at(goal)}: ${reason}; ${followed} following, ${lost} lost`,
   detour: (goal: LeadCell, blocks: number) => `[LEAD_DETOUR] the way to ${at(goal)} is ${blocks.toFixed(1)} blocks round; the animals cannot follow so far`,
   stalled: (where: LeadCell, followed: number) => `[LEAD_SERVER_STALLED] the server's clock stopped at ${at(where)}; ${followed} following`,
+  penTooSmall: (width: number, depth: number) =>
+    `[LEAD_PEN_TOO_SMALL] the pen's inside is ${width} by ${depth}; leading animals in and out of a pen needs at least ${PEN_MIN_INSIDE} by ${PEN_MIN_INSIDE} with the gate in the middle of a side (in a narrower one the way out passes the animals)`,
+  penBlocked: (where: LeadCell, target: LeadCell, followed: number, lost: number) =>
+    `[LEAD_PEN_BLOCKED] the walk into the pen stopped at ${at(where)}, short of ${at(target)}; ${followed} following, ${lost} lost`,
   cancelled: (reason: string, followed: number) => `${reason}; ${followed} following`,
   done: (animal: string, followed: number, where: LeadCell, lost: number) => `led ${followed} ${animal} to ${at(where)} (${lost} lost)`,
 } as const;
