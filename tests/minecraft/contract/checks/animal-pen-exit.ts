@@ -1,6 +1,9 @@
-// The pen exit (plan 2026-12-14-animal-farm-capture-a2, task b1e; paced walks and exit A by plan 2026-12-14-animal-farm-capture-a3, task c1b): a way out of a pen that leaves
-// one or two cows inside (exit A: the food is swapped for dirt at the lane cell, the cows are read, and the bot walks out through the first gate).
-// Arms P1 (5x5, two gates, one cow), P1o (5x5, one gate, one cow), P2 (5x5, two gates, two cows) and P9 (9x9, two gates, two cows).
+// The pen exit (plan 2026-12-14-animal-farm-capture-a2, task b1e; paced walks and exit A by plan 2026-12-14-animal-farm-capture-a3, task c1b; exit N, the control
+// A2, the body-clear rule and the trace by plan 2026-12-14-animal-farm-capture-a4, task d1a): a way out of a pen that leaves one or two cows inside. Exit A
+// (control): the food is swapped for dirt at the lane cell, the cows are read, the bot walks to the doorway and reads again, then walks out through the first
+// gate. Exit N: the same up to the doorway, where the bot opens on arrival with no read between.
+// Arms A2 (exit A, 5x5, two gates, two cows), N1 (5x5, two gates, one cow), N1o (5x5, one gate, one cow), N2 (5x5, two gates, two cows) and N9 (9x9, two gates,
+// two cows).
 // Each row says what the server had at each stop, so the master reads counts from the rows and not from a pass or a fail: a cow outside at the end is an outcome, never a failure.
 // The walks and waits of a trial live in `animal-pen-walks.ts`.
 import assert from "node:assert/strict";
@@ -19,7 +22,8 @@ import { gatePlaneCrossing, penRing, type Point } from "./animal-pen-geometry.ts
 import { RESTS_ON, summarizeArms } from "./animal-pen-summary.ts";
 import {
   COME_TICKS, DOOR_WAIT, DOORWAY, EXIT_CELL, FOOD_HOLD, LANE_WAIT, LEAVE_SETTLE, LEG_TICKS, LEG_WAIT, LURE_WAIT, SHUT_SETTLE, SHUT_WAIT, WAIT_IN,
-  type Stops, type Trial, feetOf, gateWorld, insideTrial, leaveAlone, legTargets, localOf, lureAndShut, enterPen, penPoints, penSideOf, round,
+  type Stops, type Trial, feetOf, gateWorld, inGateCell, insideTrial, leaveAlone, leaveOnArrival, legTargets, localOf, lureAndShut, enterPen, penPoints,
+  overGate, penSideOf, round, side,
 } from "./animal-pen-walks.ts";
 
 /** Eye height of a standing player, 1.62 blocks above the feet **(unverified: not measured on the real server)**; the reach to a block's centre is `src/actions/use-gate/contract.ts:12`, whose server limit is unverified (`knowledge/facts/animal-farm.md`). */
@@ -29,25 +33,28 @@ export const GATE_REACH = 4.5;
 export const inReach = (reach: number): boolean => reach <= GATE_REACH;
 
 export interface PenExitArm {
-  readonly name: "P1" | "P1o" | "P2" | "P9";
+  readonly name: "A2" | "N1" | "N1o" | "N2" | "N9";
   /** The pen's half width: 2 is the 5x5 pen, 4 the 9x9. */
   readonly half: 2 | 4;
-  /** The pen's gates: 1 for an old pen note with no second gate (P1o), 2 otherwise. */
+  /** The pen's gates: 1 for an old pen note with no second gate (N1o), 2 otherwise. */
   readonly gates: 1 | 2;
   readonly cows: 1 | 2;
+  /** The exit: A (the control, reads at the doorway) or N (opens on arrival, no read between the arrival and the shut send). */
+  readonly exit: "A" | "N";
 }
 
 export const PEN_EXIT_ARMS: Readonly<Record<PenExitArm["name"], PenExitArm>> = {
-  P1: { name: "P1", half: 2, gates: 2, cows: 1 },
-  P1o: { name: "P1o", half: 2, gates: 1, cows: 1 },
-  P2: { name: "P2", half: 2, gates: 2, cows: 2 },
-  P9: { name: "P9", half: 4, gates: 2, cows: 2 },
+  A2: { name: "A2", half: 2, gates: 2, cows: 2, exit: "A" },
+  N1: { name: "N1", half: 2, gates: 2, cows: 1, exit: "N" },
+  N1o: { name: "N1o", half: 2, gates: 1, cows: 1, exit: "N" },
+  N2: { name: "N2", half: 2, gates: 2, cows: 2, exit: "N" },
+  N9: { name: "N9", half: 4, gates: 2, cows: 2, exit: "N" },
 };
 
 export type PenExitArmName = PenExitArm["name"];
 
-/** Run order (plan c1b): P2 four times, P9 and P1 twice, P1o once, per run; no two trials in a row start in one block. */
-export const PEN_EXIT_ORDER: readonly PenExitArmName[] = ["P2", "P9", "P1", "P2", "P1o", "P9", "P2", "P1", "P2"];
+/** Run order (plan a4 task d1a): N2 three times, A2 and N9 twice, N1 and N1o once, per run; no two trials in a row start in one block. */
+export const PEN_EXIT_ORDER: readonly PenExitArmName[] = ["N2", "A2", "N9", "N1", "N2", "N1o", "N9", "A2", "N2"];
 
 /** The trials in order, each with its own name (`P2#1`, `P2#2`, ...). */
 export function penExitSchedule(): { name: string; arm: PenExitArmName }[] {
@@ -97,7 +104,7 @@ function penHolds(name: string, arm: PenExitArm): Hold[] {
     ...walkHolds(name, "in", BOT_START, far, "z", [WAIT_IN, SETTLE_TICKS]),
     ...walkHolds(name, "corner", far, corner, "x", [LURE_WAIT]),
     ...walkHolds(name, "lane", corner, lane, "z", [LANE_WAIT, ...Array.from({ length: arm.gates }, () => SHUT_SETTLE), LEAVE_SETTLE]),
-    ...walkHolds(name, "door", lane, DOORWAY, "x", [DOOR_WAIT]),
+    ...walkHolds(name, "door", lane, DOORWAY, "x", arm.exit === "A" ? [DOOR_WAIT] : []),
     ...walkHolds(name, "exit", DOORWAY, EXIT_CELL, "z", [SHUT_WAIT], cleanup),
   ];
 }
@@ -121,7 +128,10 @@ const gapsOf = (readings: ServerReading[]) => readings.map(({ bot, mob }) => rou
 function where(trial: Trial, readings: ServerReading[]) {
   return readings.map((reading) => {
     const local = localOf(gateWorld(trial), reading.mob);
-    return { side: penSideOf(trial.arm.half, local), gap: round(distance(reading.bot, reading.mob)), local: [round(local.x), round(local.z)] };
+    return {
+      side: penSideOf(trial.arm.half, local), gap: round(distance(reading.bot, reading.mob)), local: [round(local.x), round(local.z)],
+      inGate: inGateCell(gateWorld(trial), reading.mob),
+    };
   });
 }
 
@@ -129,49 +139,66 @@ function where(trial: Trial, readings: ServerReading[]) {
 const REQUIRED_STOPS = ["far", "corner", "lane", "door", "shut"] as const;
 
 /**
- * The defects a row is failed on (and only these): a gate use past `GATE_REACH`, an inside shut that does not read shut, and a missing stop.
- * A cow outside at the end and a gate left open are outcomes of the row, counted in the summary, never problems.
+ * The defects a row is failed on (and only these): a gate use past `GATE_REACH`, an inside shut that does not read shut, a missing stop, and a shut sent or
+ * left with the body in the gate cell (`bodyInGate`: the gate could not close on it). A cow outside at the end and a gate left open are outcomes of the row,
+ * counted in the summary, never problems.
  */
-export function problemsOf(row: { readonly outcome: string; readonly reach: readonly number[]; readonly shutInside: boolean; readonly feet: Partial<Record<string, unknown>> }): string[] {
+export function problemsOf(row: {
+  readonly outcome: string; readonly reach: readonly number[]; readonly shutInside: boolean; readonly feet: Partial<Record<string, unknown>>; readonly bodyInGate?: boolean;
+}): string[] {
   // The outcome is read by the summary, never here: a "kept", "cow outside" or "gate open" row has the same problems.
   return [
     ...(row.reach.every(inReach) ? [] : ["gate use out of reach"]),
     ...(row.shutInside ? [] : ["inside shut not read shut"]),
     ...REQUIRED_STOPS.filter((stop) => row.feet[stop] === undefined).map((stop) => `missing stop ${stop}`),
+    ...(row.bodyInGate ? ["shut with the body in the gate cell"] : []),
   ];
 }
 
-/** One trial's row: each stop's feet, the legs of each walk, the three settle reads, the gaps at the open, and the defects it is failed on. */
+/** One trial's row: each stop's feet, the legs of each walk, the settle reads, the gaps at the open (and which source gave them), the trace, and the defects. */
 function exitRow(trial: Trial, entered: Entered, foodTick: number, parts: Lure & Leave & { stops: Stops }) {
-  const { arm, tracker } = trial;
+  const { arm, tracker, rig } = trial;
   const inside = insideCount(trial, parts.end);
   const feet = parts.stops;
   const outcome = !parts.gateShut ? "gate open" : inside === arm.cows ? "kept" : "cow outside";
+  // Exit A's open reads come from the server (its door read), exit N's from the client's places at the walk's end.
+  const atOpen = parts.openSource === "server" ? parts.atDoor : parts.atOpen;
+  const bodyInGate = parts.shutSend.bodyInGate;
+  const openClientTicks = tracker.open !== null && tracker.shut !== null ? tracker.shut.tick - tracker.open.tick : null;
+  // Every server read of the exit, in order, with each cow's `held` answer (exit A's six reads, exit N's four): the proof that the food is gone.
+  const serverReads = parts.openSource === "server"
+    ? [parts.swap, parts.twenty, parts.forty, parts.atDoor, parts.atShut, parts.end]
+    : [parts.swap, parts.twenty, parts.forty, parts.atShut];
   return {
-    arm: arm.name, restsOn: RESTS_ON[arm.name], outcome,
+    held: serverReads.map((reads) => reads.map(({ held }) => held)),
+    arm: arm.name, restsOn: RESTS_ON[arm.name], exit: arm.exit, openSource: parts.openSource, outcome,
     came: entered.came, walkedIn: entered.walkedIn, cowsIn: entered.cowsIn, allInTicks: entered.allInTicks,
     legs: { in: entered.walkedIn, lure: parts.lured, lane: parts.lanes },
-    lured: parts.lured, shutInside: parts.shutInside, reach: trial.reach, gateShut: parts.gateShut,
-    insideAfterIn: insideCount(trial, entered.afterIn), insideBeforeFood: insideCount(trial, parts.atDoor), insideAtEnd: inside,
+    lured: parts.lured, shutInside: parts.shutInside, reach: trial.reach, gateShut: parts.gateShut, bodyInGate,
+    insideAfterIn: insideCount(trial, entered.afterIn), insideBeforeFood: insideCount(trial, atOpen), insideAtEnd: inside,
     settle: [gapsOf(parts.swap), gapsOf(parts.twenty), gapsOf(parts.forty)], openGaps: parts.openGaps,
+    sideAt40: parts.forty.map(({ bot, mob }) => side(rig.subject.world(DOORWAY), bot, mob)),
     feet, distancePastGateFace: round(-localOf(gateWorld(trial), parts.atShut[0]!.bot).z),
     afterIn: where(trial, entered.afterIn), end: where(trial, parts.end), crossings: tracker.crossings, minGap: tracker.minGap,
-    ticks: parts.end[0]!.tick - foodTick, problems: problemsOf({ outcome, reach: trial.reach, shutInside: parts.shutInside, feet }),
+    trace: tracker.samples, clientTicks: tracker.ticks, openClientTicks, shutSend: tracker.shut,
+    ticks: parts.end[0]!.tick - foodTick,
+    problems: problemsOf({ outcome, reach: trial.reach, shutInside: parts.shutInside, feet, bodyInGate }),
   };
 }
 
 type Entered = Awaited<ReturnType<typeof enterPen>>;
 type Lure = Awaited<ReturnType<typeof lureAndShut>>;
-type Leave = Awaited<ReturnType<typeof leaveAlone>>;
+/** Exit A's leave (the server's reads, `atDoor`) or exit N's (the client's places, `atOpen`): the row reads `openSource` to tell them apart. */
+type Leave = Awaited<ReturnType<typeof leaveAlone>> | Awaited<ReturnType<typeof leaveOnArrival>>;
 
-/** One trial's phases from the cows' arrival to the row: the paced walk in, the lure, the inside shut, then exit A. */
+/** One trial's phases from the cows' arrival to the row: the paced walk in, the lure, the inside shut, then the exit of its arm (A or N). */
 async function runTrial(trial: Trial) {
   const { subject, probes } = trial.rig;
   const food = await intervene(subject, probes, trial.mobs[0]!, "wheat");
   const entered = await enterPen(trial);
   const stops: Stops = { far: feetOf(gateWorld(trial), entered.afterIn[0]!) };
   const lure = await lureAndShut(trial, stops);
-  const leave = await leaveAlone(trial, stops);
+  const leave = trial.arm.exit === "A" ? await leaveAlone(trial, stops) : await leaveOnArrival(trial, stops);
   return exitRow(trial, entered, food.reading.tick, { ...lure, ...leave, stops });
 }
 
@@ -203,20 +230,40 @@ function withCows<T>(subject: ContractSubject, count: number, run: (mobs: Entity
   return withMob(subject, { name: "cow", at: COW_AT[mobs.length]!, baby: false }, (mob) => withCows(subject, count, run, [...mobs, mob]));
 }
 
-/** Follows the cows while a trial runs: each gate-plane crossing with its phase, and the closest bot-to-cow gap per phase. */
+/** One trace sample: the client tick (0 at the swap), the world age last seen, and the bot's and each cow's place in the gate cell's frame (2 decimals). */
+export interface TraceSample { readonly tick: number; readonly age: number; readonly bot: readonly [number, number]; readonly cows: readonly (readonly [number, number])[] }
+/** A cow at the shut send: its place, its centre's gap to the line z 0.5 (negative: before the gate plane), and whether its body overlaps the gate cell. */
+export interface ShutCow { readonly at: readonly [number, number]; readonly gapToLine: number; readonly overGate: boolean }
+
+/**
+ * Follows the cows while a trial runs: each gate-plane crossing with its phase, its client tick, its place and whether the shut was sent yet; the closest
+ * bot-to-cow gap per phase; the trace (every 5th client tick from the swap, `startTrace`); the client tick of the open send and of the shut send with the
+ * cows' places at the shut send. Client ticks are the physics ticks (20 a second at either server rate).
+ */
 function trackPen(subject: ContractSubject, mobs: Entity[], gates: readonly Vec3[]) {
-  const crossings: { cow: number; dir: "in" | "out"; phase: string }[] = [];
+  const gate = gates[0]!;
+  const crossings: { cow: number; dir: "in" | "out"; phase: string; tick: number; at: readonly [number, number]; beforeShut: boolean }[] = [];
   const minGap: Record<string, number> = {};
+  const samples: TraceSample[] = [];
   const last = mobs.map((mob) => copy(mob.position));
   let phase = "come";
+  let tracing = false;
+  let ticks = 0;
+  let open: { readonly tick: number } | null = null;
+  let shut: { readonly tick: number; readonly bot: readonly [number, number]; readonly cows: readonly ShutCow[] } | null = null;
+  const planeOf = (point: Point): [number, number] => {
+    const local = localOf(gate, point);
+    return [round(local.x), round(local.z)];
+  };
+  const sample = (): TraceSample => ({ tick: ticks, age: subject.bot.time.age, bot: planeOf(subject.bot.entity.position), cows: mobs.map((mob) => planeOf(mob.position)) });
   const onMoved = (entity: Entity) => {
     const index = mobs.indexOf(entity);
     if (index < 0) return;
     const now = copy(entity.position);
-    for (const gate of gates) {
-      const dir = gatePlaneCrossing(gate, last[index]!, now);
+    for (const each of gates) {
+      const dir = gatePlaneCrossing(each, last[index]!, now);
       if (dir !== null) {
-        crossings.push({ cow: index, dir, phase });
+        crossings.push({ cow: index, dir, phase, tick: ticks, at: planeOf(now), beforeShut: shut === null });
         break;
       }
     }
@@ -228,12 +275,32 @@ function trackPen(subject: ContractSubject, mobs: Entity[], gates: readonly Vec3
       const gap = round(Math.hypot(mob.position.x - bot.x, mob.position.z - bot.z));
       minGap[phase] = Math.min(minGap[phase] ?? 99, gap);
     }
+    if (!tracing) return;
+    ticks += 1;
+    if (ticks % 5 === 0) samples.push(sample());
   };
   subject.bot.on("entityMoved", onMoved);
   subject.bot.on("physicsTick", onTick);
   return {
     crossings,
     minGap,
+    samples,
+    /** The client ticks counted since the swap. */
+    get ticks() { return ticks; },
+    get open() { return open; },
+    get shut() { return shut; },
+    startTrace() {
+      tracing = true;
+      ticks = 0;
+      samples.push(sample());
+    },
+    opened() { open = { tick: ticks }; },
+    shutSent() {
+      shut = {
+        tick: ticks, bot: planeOf(subject.bot.entity.position),
+        cows: mobs.map((mob) => ({ at: planeOf(mob.position), gapToLine: round(localOf(gate, mob.position).z - 0.5), overGate: overGate(gate, mob) })),
+      };
+    },
     setPhase(next: string) { phase = next; },
     stop() {
       subject.bot.off("entityMoved", onMoved);

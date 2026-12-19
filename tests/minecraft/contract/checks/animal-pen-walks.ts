@@ -10,9 +10,12 @@ import { FLOOR, SETTLE_TICKS, type Probes, type Rig, type ServerReading, waitFor
 import { distance } from "./animal-follow-analysis.ts";
 import { type Point, insidePen } from "./animal-pen-geometry.ts";
 import type { PenExitArm, Tracker } from "./animal-pen-exit.ts";
+import { cellIntersectsBody, cellIntersectsPlayerBody } from "../../../../src/utils/geometry.ts";
 
 export const DOORWAY: LocalPoint = [0.5, FLOOR, 1.5];
 export const EXIT_CELL: LocalPoint = [0.5, FLOOR, -0.6];
+/** The item every server read asks about in the bot's main hand (`held`): after the swap it is dirt, so the read is false, which is the proof the food is gone. */
+export const HELD = "wheat";
 
 export const COME_TICKS = 100;
 export const FOOD_HOLD = 5;
@@ -84,16 +87,43 @@ export const feetOf = (gate: Point, reading: ServerReading) => {
   return { x: round(local.x), z: round(local.z) };
 };
 
-export async function readAll(probes: Probes, mobs: Entity[]): Promise<ServerReading[]> {
+/** One server read of every cow, each with the bot's main hand asked about `held` (`HELD` on every read of the exit). */
+export async function readAll(probes: Probes, mobs: Entity[], held?: string): Promise<ServerReading[]> {
   const out: ServerReading[] = [];
-  for (const mob of mobs) out.push(await probes.read(mob));
+  for (const mob of mobs) out.push(await probes.read(mob, held));
   return out;
+}
+
+const copy = ({ x, y, z }: Point): Point => ({ x, y, z });
+
+/** The client's readings of the bot and each cow now, in the shape of a server read (`held` null: the client has no batch to ask). */
+export function clientReadings(trial: Trial): ServerReading[] {
+  const { subject } = trial.rig;
+  return trial.mobs.map((mob) => ({ tick: subject.bot.time.age, bot: copy(subject.bot.entity.position), mob: copy(mob.position), held: null }));
 }
 
 export async function allClosed(subject: ContractSubject, cells: readonly Vec3[]): Promise<boolean> {
   for (const cell of cells) if (!(await subject.blockIs(cell, "oak_fence_gate", { open: false }))) return false;
   return true;
 }
+
+/**
+ * Whether the bot's body (0.6 wide, 1.8 high, its feet at `feet`) meets the gate cell: a gate shut with the body in its cell does not close (the body
+ * stands in the way). Feet at z -0.29 meet the gate at z 0, -0.30 do not (the body's half width is 0.3).
+ */
+export const bodyMeetsGate = (gate: Point, feet: Point): boolean => cellIntersectsPlayerBody({ x: gate.x, y: gate.y, z: gate.z }, feet);
+
+/** Whether a point lies in the gate cell: half-open, so z 0.00 and 0.99 are in, -0.01 and 1.00 are not (x and y by the same rule). */
+export const inGateCell = (gate: Point, point: Point): boolean =>
+  point.x - gate.x >= 0 && point.x - gate.x < 1 && point.y - gate.y >= 0 && point.y - gate.y < 1 && point.z - gate.z >= 0 && point.z - gate.z < 1;
+
+/** Whether a cow's body (its width and height from the entity) overlaps the gate cell. */
+export const overGate = (gate: Point, cow: { readonly position: Point; readonly width: number; readonly height: number }): boolean =>
+  cellIntersectsBody({ x: gate.x, y: gate.y, z: gate.z }, cow);
+
+/** Which side of a centre a cow stands on, against the bot: nearer the centre than the bot is ahead of it, farther is behind. */
+export const side = (centre: Point, bot: Point, mob: Point): "ahead" | "behind" =>
+  distance(mob, centre) < distance(bot, centre) ? "ahead" : "behind";
 
 /**
  * One gate use per cell of the first `count` gates: its reach is recorded, its answer must come without error, and the gate must turn over in the client's
@@ -230,35 +260,85 @@ function openGapsOf(readings: ServerReading[], point: Vec3) {
 }
 
 /**
- * Exit A (plan c1b, `leaveAlone`): at the lane cell after the inside shut, the food is swapped for dirt and the cows are read at the swap, at +20 and at +40
- * proven ticks. Then the bot walks to the doorway cell, waits 20 ticks, reads every cow (its gap to the doorway and between the two cows), opens the first
- * gate with no wait, walks out to the exit cell, shuts the gate at once, waits 35 ticks and reads.
+ * The shut from outside (both exits): the body is checked at the send, with the client's feet. A body that meets the gate cell sends no shut (the gate would
+ * not close, and the row says so); otherwise the shut is sent from the exit cell, its answer awaited as any gate use (its reach recorded).
  */
-export async function leaveAlone(trial: Trial, stops: Stops) {
+export async function shutFromOutside(trial: Trial): Promise<{ sent: boolean; bodyInGate: boolean }> {
+  const { subject } = trial.rig;
+  if (bodyMeetsGate(gateWorld(trial), subject.bot.entity.position)) return { sent: false, bodyInGate: true };
+  trial.tracker.shutSent();
+  await useGates(trial, 1, "shut from outside", 0);
+  return { sent: true, bodyInGate: false };
+}
+
+/** The swap of the food for dirt at the lane cell, and the cows read at the swap, at +20 and at +40 proven ticks (`LEAVE_SETTLE`). */
+async function swapAndSettle(trial: Trial) {
   const { subject, probes } = trial.rig;
   const { arm, mobs, tracker } = trial;
   tracker.setPhase("settle");
   await holdInHand(subject, "dirt");
-  const swap = await readAll(probes, mobs);
+  tracker.startTrace();
+  const swap = await readAll(probes, mobs, HELD);
   await afterServerTicks(subject, LEAVE_SETTLE / 2, `${arm.name}: cows after the swap, +20`);
-  const twenty = await readAll(probes, mobs);
+  const twenty = await readAll(probes, mobs, HELD);
   await afterServerTicks(subject, LEAVE_SETTLE / 2, `${arm.name}: cows after the swap, +40`);
-  const forty = await readAll(probes, mobs);
+  const forty = await readAll(probes, mobs, HELD);
+  return { swap, twenty, forty };
+}
+
+/**
+ * Exit A (plan c1b, `leaveAlone`; the shut and the reads by plan a4 task d1a): at the lane cell after the inside shut, the food is swapped for dirt and the cows
+ * are read (`swapAndSettle`). Then the bot walks to the doorway cell, waits 20 ticks, reads every cow (its gap to the doorway and between the two cows), opens
+ * the first gate with no wait, walks out to the exit cell, shuts the gate at once (`shutFromOutside`), waits 35 ticks and reads.
+ */
+export async function leaveAlone(trial: Trial, stops: Stops) {
+  const { subject, probes } = trial.rig;
+  const { mobs, tracker } = trial;
+  const { swap, twenty, forty } = await swapAndSettle(trial);
   tracker.setPhase("leave");
   await walkAlong(subject, DOORWAY, "x", LEG_TICKS);
-  await afterServerTicks(subject, DOOR_WAIT, `${arm.name}: cows behind the bot`);
-  const atDoor = await readAll(probes, mobs);
+  await afterServerTicks(subject, DOOR_WAIT, `${trial.arm.name}: cows behind the bot`);
+  const atDoor = await readAll(probes, mobs, HELD);
   stops.door = feetOf(gateWorld(trial), atDoor[0]!);
   const openGaps = openGapsOf(atDoor, subject.world(DOORWAY));
   tracker.setPhase("open");
+  tracker.opened();
   await useGates(trial, 1, "open to leave", 0);
   tracker.setPhase("out");
   await walkAlong(subject, EXIT_CELL, "z", LEG_TICKS);
   tracker.setPhase("shut");
-  await useGates(trial, 1, "shut from outside", 0);
-  const atShut = await readAll(probes, mobs);
+  const shutSend = await shutFromOutside(trial);
+  const atShut = await readAll(probes, mobs, HELD);
   stops.shut = feetOf(gateWorld(trial), atShut[0]!);
-  await afterServerTicks(subject, SHUT_WAIT, `${arm.name}: gate after the use`);
+  await afterServerTicks(subject, SHUT_WAIT, `${trial.arm.name}: gate after the use`);
   const gateShut = await allClosed(subject, trial.gates);
-  return { swap, twenty, forty, atDoor, openGaps, atShut, gateShut, end: await readAll(probes, mobs) };
+  return { openSource: "server" as const, swap, twenty, forty, atDoor, openGaps, shutSend, atShut, gateShut, end: await readAll(probes, mobs, HELD) };
+}
+
+/**
+ * Exit N (plan a4 task d1a): as exit A up to the settle reads, then the bot walks to the doorway cell with no doorway wait and no server read (a command round
+ * trip is time a cow uses). The door stop and the gaps at the open come from the client's places at the walk's end; the first gate is opened with no wait, the
+ * bot walks out to the exit cell, shuts the gate at once (`shutFromOutside`), waits 35 ticks and reads once.
+ */
+export async function leaveOnArrival(trial: Trial, stops: Stops) {
+  const { subject, probes } = trial.rig;
+  const { mobs, tracker } = trial;
+  const { swap, twenty, forty } = await swapAndSettle(trial);
+  tracker.setPhase("leave");
+  await walkAlong(subject, DOORWAY, "x", LEG_TICKS);
+  const atOpen = clientReadings(trial);
+  stops.door = feetOf(gateWorld(trial), atOpen[0]!);
+  const openGaps = openGapsOf(atOpen, subject.world(DOORWAY));
+  tracker.setPhase("open");
+  tracker.opened();
+  await useGates(trial, 1, "open to leave", 0);
+  tracker.setPhase("out");
+  await walkAlong(subject, EXIT_CELL, "z", LEG_TICKS);
+  tracker.setPhase("shut");
+  const shutSend = await shutFromOutside(trial);
+  await afterServerTicks(subject, SHUT_WAIT, `${trial.arm.name}: gate after the use`);
+  const atShut = await readAll(probes, mobs, HELD);
+  stops.shut = feetOf(gateWorld(trial), atShut[0]!);
+  const gateShut = await allClosed(subject, trial.gates);
+  return { openSource: "client" as const, swap, twenty, forty, atOpen, openGaps, shutSend, atShut, gateShut, end: atShut };
 }

@@ -1,11 +1,12 @@
-// The pen exit's per-arm summary (plan 2026-12-14-animal-farm-capture-a3, task c1b, from b1e): the master reads the pass line from these counts, not from a pass or a fail.
+// The pen exit's per-arm summary (plan 2026-12-14-animal-farm-capture-a3, task c1b, from b1e; arms renamed by plan 2026-12-14-animal-farm-capture-a4, task d1a): the master reads the pass line from these counts, not from a pass or a fail.
 
-/** Which task rests on each arm's rows (plan 2026-12-14-animal-farm-capture-a3, task c1b). */
+/** Which task rests on each arm's rows (plan 2026-12-14-animal-farm-capture-a4, task d1a). */
 export const RESTS_ON: Readonly<Record<string, string>> = {
-  P1: "b5b (exit A)",
-  P1o: "b5b (exit A)",
-  P2: "b5b (exit A), b7",
-  P9: "b5b (admission: the largest size kept)",
+  A2: "-a4 (control)",
+  N1: "b5b (exit N)",
+  N1o: "b5b (exit N)",
+  N2: "b5b (exit N), b7",
+  N9: "b5b (admission: the largest size kept)",
 };
 
 export interface Range { readonly min: number; readonly max: number }
