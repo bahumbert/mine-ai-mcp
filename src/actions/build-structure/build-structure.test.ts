@@ -3,6 +3,7 @@ import test from "node:test";
 import type { Item } from "prismarine-item";
 import { Vec3 } from "vec3";
 import { structureWorld } from "../../test-support/structure-world.js";
+import { routeDigWorld } from "../../test-support/route-dig-world.js";
 import { parseBuildStructureRequest, portalFrameCells, type StructureCell } from "./contract.js";
 import { formatBuildStructureResult, buildStructure, beginBuildStructure, createBuildStructureAction } from "./build-structure.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
@@ -235,6 +236,20 @@ test("the result says how much scaffold the routes placed, took down and left", 
   };
   const markdown = formatBuildStructureResult({ status: "succeeded", structure } as never);
   assert.match(markdown, /Scaffold: 5 placed by the routes, 4 taken down, 1 still standing \(9 67 2\)/);
+});
+
+test("refill_route_digs: the audit reports the holes the routes dug, and only when the request asks for it", async () => {
+  const asked = routeDigWorld([{ at: [9, 63, 2], stateId: 1 }]);
+  const refilling = await buildStructure(asked.bot, { cells: cells([[10, 64, 0]]), removeWrongBlocks: false, refillRouteDigs: true }, {}, asked.physics);
+  assert.equal(refilling.status, "succeeded");
+  assert.deepEqual(refilling.structure?.holes, { dug: 1, filled: 0, left: [], leftCount: 0 });
+  assert.match(formatBuildStructureResult(refilling), /- Holes the routes dug: 1, refilled 0/);
+
+  const plain = routeDigWorld([{ at: [9, 63, 2], stateId: 1 }]);
+  const notAsked = await buildStructure(plain.bot, { cells: cells([[10, 64, 0]]), removeWrongBlocks: false }, {}, plain.physics);
+  assert.equal(notAsked.status, "succeeded");
+  assert.equal("holes" in (notAsked.structure ?? {}), false, "no holes field without refill_route_digs");
+  assert.doesNotMatch(formatBuildStructureResult(notAsked), /Holes the routes dug/);
 });
 
 // Reflex continuity (spec 2026-10-18, R2): a reflex that takes the body mid-build hands it back, and the build goes on

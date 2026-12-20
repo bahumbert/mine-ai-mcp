@@ -754,8 +754,8 @@ export class NavigationRun {
     this.request.onSearchSettled?.({ searchId, kind, unharvestable: census.counts() });
   }
   /** Tell the caller a break the server confirmed, once. Every confirmed break goes through here: route steps and the pinned body's ceiling. */
-  #noteBreakConfirmed(cell: BlockPosition): void {
-    this.request.onBreakConfirmed?.({ x: cell.x, y: cell.y, z: cell.z });
+  #noteBreakConfirmed(cell: BlockPosition, stateId: number): void {
+    this.request.onBreakConfirmed?.({ x: cell.x, y: cell.y, z: cell.z }, stateId);
   }
   /**
    * Look at the body and the goal once after a search slice: the start the search assumed may have been knocked away,
@@ -874,7 +874,7 @@ export class NavigationRun {
       effectConfirmed: (operation) => {
         if (operation.kind === "break") {
           this.#counters.breaks += 1;
-          this.#noteBreakConfirmed(operation.position);
+          this.#noteBreakConfirmed(operation.position, operation.expectedStateId);
         } else if (operation.kind === "place") {
           this.#counters.placements += 1;
           this.request.onPlacement?.({ position: operation.placement.position, stateId: operation.placement.stateId });
@@ -995,7 +995,7 @@ export class NavigationRun {
     if (result.kind !== "confirmed")
       return held(result.kind === "effect_failed" ? result.observation : `whose break was ${result.kind}`);
     this.#counters.breaks += 1;
-    this.#noteBreakConfirmed(cell);
+    this.#noteBreakConfirmed(cell, dig.stateId);
     const released = await this.#awaitRelease();
     if (signal.aborted) return { kind: "outcome", outcome: this.#stopped() };
     if (!released) return held("which did not release the body");

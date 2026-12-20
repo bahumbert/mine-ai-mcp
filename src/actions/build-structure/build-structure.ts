@@ -155,7 +155,7 @@ function shortfall(bot: Bot, result: BuildResult): StructureAudit["missing"] {
     .sort((left, right) => left.block.localeCompare(right.block));
 }
 
-function audit(bot: Bot, result: BuildResult): StructureAudit {
+function audit(bot: Bot, result: BuildResult, reportHoles: boolean): StructureAudit {
   const left = new Map<LeftReason, StructureAudit["left"][number]>();
   for (const { cell, state } of result.cells) {
     const reason = leftReason(state);
@@ -189,6 +189,14 @@ function audit(bot: Bot, result: BuildResult): StructureAudit {
         removed: result.scaffold.removed,
         left: result.scaffold.left.slice(0, NAMED_CELLS_PER_REASON).map(({ x, y, z }) => ({ x, y, z })),
         leftCount: result.scaffold.left.length,
+      },
+    }),
+    ...(reportHoles && result.holes.dug > 0 && {
+      holes: {
+        dug: result.holes.dug,
+        filled: result.holes.filled,
+        left: result.holes.left.slice(0, NAMED_CELLS_PER_REASON).map(({ position: { x, y, z }, reason }) => ({ x, y, z, reason })),
+        leftCount: result.holes.left.length,
       },
     }),
   };
@@ -268,7 +276,7 @@ async function buildAttempt(run: BuildRun, context: ActionContext): Promise<Buil
     signal: context.signal,
     ...(toolLoss && request.onToolLoss !== "continue" && { stopSignal: toolLoss.signal }),
   }, false, progress);
-  const structure = audit(bot, result);
+  const structure = audit(bot, result, request.refillRouteDigs === true);
   const lost = toolLoss?.loss();
   // The goal is read before the interruption: a complete structure answers succeeded, the tool loss after it is `afterGoal`.
   if (structure.complete) return { status: "succeeded", structure, ...(lost && request.onToolLoss !== "continue" && { afterGoal: lost.reason }) };
@@ -345,6 +353,7 @@ export function formatBuildStructureResult(result: BuildStructureResult): string
         (leftCount > 0 ? `, ${leftCount} still standing (${left.map(({ x, y, z }) => `${x} ${y} ${z}`).join("; ")}${leftCount > left.length ? "; ..." : ""})` : ""),
     );
   }
+  if (structure.holes !== undefined) lines.push(`- Holes the routes dug: ${structure.holes.dug}, refilled ${structure.holes.filled}`);
   if (result.status !== "succeeded") lines.push("", `**Observed stop:** ${result.error}`);
   return lines.join("\n");
 }

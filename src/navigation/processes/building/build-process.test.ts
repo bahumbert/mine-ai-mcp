@@ -8,6 +8,7 @@ import { setCarriedCount } from "../../../test-support/carried-counts.js";
 import { createFakeClock } from "../../../test-support/fake-bot/index.js";
 import { build, BuildProgress, BuildTargeting, enclosesBot, holdsCell, keptWith, type BuildCell, type BuildRequest, type BuildResult } from "./build-process.js";
 import { observation } from "../../../test-support/navigation.js";
+import { routeDigWorld } from "../../../test-support/route-dig-world.js";
 
 const goalTestWorld = new GoalTestWorld();
 
@@ -804,6 +805,33 @@ test("scaffold that cannot be reached is reported and the build is still complet
   const result = await build(bot, { ...physics, cells: cells([[10, 64, 0]]), removeWrongBlocks: false });
   assert.equal(result.status, "complete");
   assert.deepEqual(result.scaffold, { placed: 2, removed: 1, left: [{ x: 9, y: 67, z: 2 }] });
+});
+
+// Route digs (spec 2026-12-20-holes-around-homes, T1a): a break a route confirmed outside the structure is remembered,
+// so the refill pass can put back the ground the house's own routes dug (`routeDigWorld`).
+test("route digs are remembered: a cell a route dug outside the request counts once with its first state, a request cell does not", async () => {
+  const { bot, physics } = routeDigWorld([
+    { at: [9, 63, 2], stateId: 1 },
+    { at: [9, 64, 2], stateId: 1 },
+    { at: [9, 63, 2], stateId: 5 },
+    { at: [10, 64, 0], stateId: 1 },
+  ]);
+  const progress = new BuildProgress();
+  const result = await build(bot, { ...physics, cells: cells([[10, 64, 0]]), removeWrongBlocks: false }, false, progress);
+  assert.equal(result.status, "complete");
+  assert.equal(result.holes.dug, 2);
+  assert.deepEqual([...progress.routeDigs.keys()].sort(), [packKey(9, 63, 2), packKey(9, 64, 2)].sort());
+  assert.equal(progress.routeDigs.get(packKey(9, 63, 2))?.stateId, 1, "the repeat dig keeps the first state");
+  assert.deepEqual(progress.routeDigs.get(packKey(9, 64, 2))?.position, { x: 9, y: 64, z: 2 }, "the dug cell is kept with its position");
+});
+
+test("the scaffold take-down records no dig: a break its route reports is not a route dig of the build", async () => {
+  const world = routeDigWorld([{ at: [9, 63, 2], stateId: 1 }]);
+  const progress = new BuildProgress();
+  const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0]]), removeWrongBlocks: false }, true, progress);
+  assert.equal(world.routed(), true, "the take-down's route ran and broke the cell, so the recording is what keeps it out");
+  assert.equal(result.holes.dug, 0);
+  assert.equal(progress.routeDigs.size, 0);
 });
 
 test("a refused cell carries the cause: placement, entity, policy or route", async () => {

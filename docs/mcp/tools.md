@@ -573,7 +573,8 @@ shapes, door hinges and double slabs are left to Minecraft. `keep` lists up to
 2048 more cells routes may not dig while the call works: what earlier calls of
 the same structure built (a house built part by part passes its finished parts,
 so a route to the roof never digs through a wall). The call's own correct cells
-are always kept. The action is
+are always kept. `refill_route_digs: true` adds a `holes` audit: the cells its routes dug outside its own cells, how many
+a refill put back (`filled`), and up to four of those left. The audit has no `holes` when no route dug a cell. The action is
 a thin contract over the navigation library's build process, which is
 Baritone's builder loop: it places and digs what is in reach from where the
 bot stands, lowest first, and otherwise routes under one goal of every

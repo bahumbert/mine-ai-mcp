@@ -154,7 +154,7 @@ for (const rate of [20, 10] as const) {
 
 /** Each way a run gets somewhere, applied after three searches. */
 const PROGRESS: readonly { readonly name: string; readonly make: (s: ReturnType<typeof scene>, route: Route, gain: () => void) => unknown }[] = [
-  { name: "a confirmed break", make: (_s, route) => route.options.onBreakConfirmed?.({ x: 3, y: 64, z: 3 }) },
+  { name: "a confirmed break", make: (_s, route) => route.options.onBreakConfirmed?.({ x: 3, y: 64, z: 3 }, 1) },
   { name: "an inventory gain", make: (_s, _route, gain) => gain() },
   { name: "a complete search", make: (_s, route) => route.options.onSearchSettled?.({ searchId: "run:search:complete", kind: "complete", unharvestable: new Map() }) },
   { name: "an arrival", make: (s, route) => route.options.onArrival?.({ goalRevision: "r", node: {} as never,
@@ -439,7 +439,7 @@ test("callbacks of a route that has ended change nothing", async () => {
       return { status: "stopped", reason: "test stop", elapsedMs: 0 };
     },
     (route) => {
-      first!.options.onBreakConfirmed?.({ x: 3, y: 64, z: 3 });
+      first!.options.onBreakConfirmed?.({ x: 3, y: 64, z: 3 }, 1);
       first!.charge(2);
       assert.equal(route.boundary(), null);
       assert.equal(first!.boundary(), null);

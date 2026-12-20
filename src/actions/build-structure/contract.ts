@@ -73,6 +73,10 @@ export const buildStructureInputSchema = z.strictObject({
     .max(MAX_KEEP_CELLS)
     .optional()
     .describe("Cells routes must not dig while this call works: what earlier calls of the same structure already built. The structure's own correct cells are always kept."),
+  refill_route_digs: z
+    .boolean()
+    .optional()
+    .describe("Report the cells the build's routes dug outside its cells (the holes they leave), so the caller can put them back. Off by default."),
 });
 
 export interface StructureCell {
@@ -98,6 +102,8 @@ export interface BuildStructureRequest {
   readonly onToolLoss?: "stop" | "continue";
   /** Cells routes must not dig: earlier parts of the structure. */
   readonly keep?: readonly { readonly x: number; readonly y: number; readonly z: number }[];
+  /** Report the holes the build's routes dug outside its cells (`holes` of the audit). */
+  readonly refillRouteDigs?: boolean;
 }
 
 /**
@@ -156,6 +162,7 @@ export function parseBuildStructureRequest(input: unknown): BuildStructureReques
     removeWrongBlocks: value.remove_wrong_blocks,
     onToolLoss: value.on_tool_loss,
     ...(value.keep !== undefined && value.keep.length > 0 && { keep: value.keep }),
+    refillRouteDigs: value.refill_route_digs ?? false,
   };
 }
 
@@ -217,6 +224,17 @@ export const structureAuditSchema = z.strictObject({
       placed: z.number().int().positive(),
       removed: z.number().int().nonnegative(),
       left: z.array(z.strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int() })).max(NAMED_CELLS_PER_REASON),
+      leftCount: z.number().int().nonnegative(),
+    })
+    .optional(),
+  /** Present when the request asks for it and the routes dug at least one cell outside its own: the holes, and those not refilled. */
+  holes: z
+    .strictObject({
+      dug: z.number().int().positive(),
+      filled: z.number().int().nonnegative(),
+      left: z
+        .array(z.strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int(), reason: z.string() }))
+        .max(NAMED_CELLS_PER_REASON),
       leftCount: z.number().int().nonnegative(),
     })
     .optional(),

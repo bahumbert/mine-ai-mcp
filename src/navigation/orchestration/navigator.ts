@@ -56,8 +56,8 @@ export interface NavigationRequest {
    * Synchronous, with no wait, deadline or ownership: an observation, never a decision. Omitted, nothing changes.
    */
   readonly onSearchSettled?: (search: NavigationSearchSettled) => void;
-  /** Told the cell of each break the server confirmed for this run, once, including a pinned body's ceiling break. Synchronous; omitted, nothing changes. */
-  readonly onBreakConfirmed?: (cell: BlockPosition) => void;
+  /** Told the cell and the state id it had of each break the server confirmed for this run, once, including a pinned body's ceiling break. Synchronous; omitted, nothing changes. */
+  readonly onBreakConfirmed?: (cell: BlockPosition, stateId: number) => void;
   /**
    * Starts the run as an escape: the bot's style rule against digging straight down is set aside from the first
    * search (every safety rule stays), for a caller that knows the bot is pinned. Without it, a run sets the rule aside

@@ -113,7 +113,7 @@ export async function buildParts(context: SkillContext, plan: HousePlan, what: s
     context.progress?.(auditing ? `checking every block of ${what} is right` : `building ${what}, ${part}`);
     // What earlier parts built stays: a route to this part may not dig through it (live 2026-10-01: 11 cells dug).
     const keep = [...(options.keepAlways ?? []), ...(auditing ? [] : builtBefore(plan.batches, index, lastPart))];
-    const input = { blocks, remove_wrong_blocks: true, ...(keep.length > 0 && { keep }) };
+    const input = { blocks, remove_wrong_blocks: true, refill_route_digs: true, ...(keep.length > 0 && { keep }) };
     const outcome = await context.body.act("build_structure", input, `Build ${what}, ${part}.`, { signal: context.signal });
     if (context.signal.aborted) {
       options.leave(Math.min(index, plan.batches.length - 1));

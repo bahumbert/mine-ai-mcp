@@ -60,6 +60,7 @@ import { described, faceFits, holdsCell, type BuildCell, type BuildCellState } f
 import { enclosesBot } from "./build-enclosure.js";
 import { workInReach } from "./build-in-reach.js";
 import { StepOutWatch } from "./build-step-out.js";
+import { routeDigRecorder, type RouteDig } from "./route-digs.js";
 
 export { faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 export { enclosesBot } from "./build-enclosure.js";
@@ -128,6 +129,7 @@ export interface BuildResult {
   readonly cells: readonly { readonly cell: BuildCell; readonly state: BuildCellState }[];
   /** The blocks the build's own routes placed to get about (not cells of the structure), and what became of them. */
   readonly scaffold: { readonly placed: number; readonly removed: number; readonly left: readonly BlockPosition[] };
+  readonly holes: { readonly dug: number; readonly filled: number; readonly left: readonly { readonly position: BlockPosition; readonly reason: string }[] };
 }
 
 export interface PlacedScaffold {
@@ -148,6 +150,7 @@ export class BuildProgress {
   readonly scaffold = new Map<number, PlacedScaffold>();
   /** For each cell a body refused, the blocks placed and dug when it was last looked at again (`build-body-cells.ts`). */
   readonly bodyLooks = new Map<number, number>();
+  readonly routeDigs = new Map<number, RouteDig>(); // cells a route dug outside the request, first state: `holes`
 }
 
 const keyOf = (position: BlockPosition) => packKey(position.x, position.y, position.z);
@@ -411,6 +414,7 @@ export class BuildTargeting {
       passes: this.progress.passes,
       cells: this.request.cells.map((cell) => ({ cell, state: this.stateOf(cell) })),
       scaffold: { placed: 0, removed: 0, left: [] },
+      holes: { dug: this.progress.routeDigs.size, filled: 0, left: [] },
     };
   }
 }
@@ -427,6 +431,7 @@ export async function build(
   // house shut him in): taken down once the structure is complete, those of earlier attempts included.
   const scaffold = progress.scaffold;
   const onPlacement = takingScaffoldDown ? undefined : (placed: PlacedScaffold) => void scaffold.set(keyOf(placed.position), placed);
+  const onBreakConfirmed = takingScaffoldDown ? undefined : routeDigRecorder(progress.routeDigs, request.cells);
   let idlePasses = 0;
   const stepOuts = new StepOutWatch();
 
@@ -446,7 +451,7 @@ export async function build(
     if (targeting.standingInStructure() || targeting.onlyEnclosing()) {
       const before = feetOf(bot);
       stepOuts.begin(targeting);
-      const exit = await request.route({ movements, goal: targeting.outsideGoal(), signal: request.signal, stopSignal: request.stopSignal, ...(onPlacement && { onPlacement }) });
+      const exit = await request.route({ movements, goal: targeting.outsideGoal(), signal: request.signal, stopSignal: request.stopSignal, ...(onPlacement && { onPlacement }), ...(onBreakConfirmed && { onBreakConfirmed }) });
       if (exit.status === "stopped") {
         return targeting.result("stopped", `could not step out of the structure: ${exit.reason}`);
       }
@@ -457,7 +462,7 @@ export async function build(
       continue;
     }
 
-    const pass = await workOrWalk(bot, request, targeting, movements, idlePasses, onPlacement);
+    const pass = await workOrWalk(bot, request, targeting, movements, idlePasses, onPlacement, onBreakConfirmed);
     if ("idlePasses" in pass) {
       idlePasses = pass.idlePasses;
       continue;
@@ -480,13 +485,14 @@ async function workOrWalk(
   movements: MovementPolicy,
   idlePasses: number,
   onPlacement?: (placed: PlacedScaffold) => void,
+  onBreakConfirmed?: (cell: BlockPosition, stateId: number) => void,
 ): Promise<WorkPass> {
   const progressBefore = targeting.passProgress;
   if (await workInReach(bot, request, targeting, movements, request.signal)) return { idlePasses: 0 };
   if (targeting.targets().length === 0) return { shortReason: null };
 
   const routed = targeting.identity();
-  const route = await runRoute(bot, request, targeting, movements, onPlacement);
+  const route = await runRoute(bot, request, targeting, movements, onPlacement, onBreakConfirmed);
   if (route.status === "stopped") {
     targeting.refresh();
     if (request.stopSignal?.aborted) return { shortReason: String(request.stopSignal.reason) };
@@ -512,6 +518,7 @@ async function runRoute(
   targeting: BuildTargeting,
   movements: MovementPolicy,
   onPlacement?: (placed: PlacedScaffold) => void,
+  onBreakConfirmed?: (cell: BlockPosition, stateId: number) => void,
 ): Promise<NavigationResult> {
   const goal = targeting.goal();
   const stampsRefusals = request.routeObservation !== undefined;
@@ -527,7 +534,7 @@ async function runRoute(
   };
   return request.route({
     movements: request.routeMovements?.(targeting.protectedCells) ?? movements,
-    ...(onPlacement && { onPlacement }),
+    ...(onPlacement && { onPlacement }), ...(onBreakConfirmed && { onBreakConfirmed }),
     goal: stampsRefusals ? trackedGoal : goal,
     onArrival: async ({ signal }) => {
       // An arrival that works nothing ends the route: continuing would ask the

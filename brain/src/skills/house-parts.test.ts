@@ -128,6 +128,15 @@ test("a failed light read sends the parts as today: the torch cell is listed", a
   assert.deepEqual(await sentWith({ [`${cell.x},${cell.y},${cell.z}`]: "torch" }, failing), await sentWith({}));
 });
 
+test("every house part asks its build to refill the holes its routes dug", async () => {
+  const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
+  const runtime = new FakeRuntime();
+  await buildParts(contextFor(runtime), plan, "my house", { reserved: [], leave: () => {}, again: "; resume here" });
+  const calls = runtime.submitted.filter((call) => call.tool === "build_structure");
+  assert.ok(calls.length > 0, "precondition: the house sends build_structure calls");
+  assert.deepEqual(calls.map((call) => call.input.refill_route_digs), calls.map(() => true), "each input carries refill_route_digs: true");
+});
+
 for (const liquidOrFire of ["lava", "fire"] as const) test(`${liquidOrFire} in a planned air cell is still listed and built over: a replaceable block is no light to keep`, async () => {
   const plan = planHouse(styleOrDefault("medieval"), "small", { door: { x: 0, y: 64, z: 2 }, facing: "north" });
   const cell = plan.batches.flat().find((planned) => planned.block === "air")!;

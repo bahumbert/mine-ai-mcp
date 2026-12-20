@@ -124,8 +124,8 @@ export interface NavigateOptions {
   readonly onPlacement?: (placement: { readonly position: BlockPosition; readonly stateId: number }) => void;
   /** Told once per terminal calculation of the run's searches (complete, partial or failed). Observation only; omitted, nothing changes. */
   readonly onSearchSettled?: (search: NavigationSearchSettled) => void;
-  /** Told the cell of each break the server confirmed, once. Observation only; omitted, nothing changes. */
-  readonly onBreakConfirmed?: (cell: BlockPosition) => void;
+  /** Told the cell and the state id it had of each break the server confirmed, once. Observation only; omitted, nothing changes. */
+  readonly onBreakConfirmed?: (cell: BlockPosition, stateId: number) => void;
 }
 
 /** The operation navigation exists to offer: one goal in, one settled route out. */
