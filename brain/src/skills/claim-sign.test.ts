@@ -134,6 +134,20 @@ for (const stage of ["read", "craft", "lines"]) test(`abort after the ${stage}: 
   assert.deepEqual(runtime.submitted.map(({ tool }) => tool), stage === "craft" ? ["craft_item"] : []);
 });
 
+// Plan 2026-12-20-goal-met-reads-done Task 6c: a placed and confirmed sign is the answer, whatever set the agent aside after it.
+test("a sign placed and confirmed before the abort reads placed; an abort before the answer stays stopped", async () => {
+  const placed = setup();
+  placed.runtime.succeedEffects.place_sign = () => placed.controller.abort();
+  const result = await ensureClaimSign(placed.context, CLAIM, OPTIONS);
+  assert.equal(result.status, "placed");
+  assert.equal(result.detail, "Claim sign placed: Ayla / Welcome");
+  assert.deepEqual(placed.runtime.submitted.map(({ tool }) => tool), ["place_sign"]);
+
+  const before = setup();
+  unconfirmed(before.runtime, () => before.controller.abort());
+  assert.equal((await ensureClaimSign(before.context, CLAIM, OPTIONS)).status, "stopped");
+});
+
 test("model lines fail: owner line only", async () => {
   const { runtime, context } = setup();
   context.signLines = async () => { throw new Error("model unavailable"); };

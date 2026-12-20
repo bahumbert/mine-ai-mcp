@@ -482,16 +482,57 @@ async function nextDropFinishes(runtime: FakeRuntime): Promise<void> {
   assert.equal(next.status, "done", JSON.stringify(next));
 }
 
-test("an abort stops the step in the deposit (nothing buried) and in the burial after it (the deposit happened); the next drop runs", async () => {
+// Plan 2026-12-20-goal-met-reads-done Task 6c: a deposit or a drop that answered is the step's result, whatever set the agent
+// aside after it; an abort before the answer stays stopped.
+test("an abort after the deposit answered reads the store text and buries nothing; the next drop runs", async () => {
+  const runtime = carryingBoth([CHEST_OF_COBBLESTONE]);
+  const controller = new AbortController();
+  runtime.dropOutcomes.length = 0;
+  runtime.succeedNext.use_container = { result: {}, effect: () => controller.abort() };
+  const result = await droppedStep(runtime, { signal: controller.signal });
+  assert.deepEqual(result, { status: "done", partly: true, detail: "stored 12 dirt in your chest at 6 64 0; the inventory has room again: 34 of 36 slots free; the burial of cobblestone was stopped: drop it again to bury it" });
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"]);
+  await nextDropFinishes(runtime);
+});
+
+test("a partial deposit answered before the abort reads part done and says what was not buried; the next drop runs", async () => {
+  // use_container answers `partial` when some items moved (`src/actions/use-container/`); the step says the chest got a part, never the asked counts.
+  const runtime = carryingBoth([{ ...OWN_CHEST, items: [] }]);
+  const controller = new AbortController();
+  runtime.dropOutcomes.length = 0;
+  runtime.failNext.use_container = { status: "partial", error: "[CONTAINER_PARTIAL] 5 of 12 dirt moved; the chest is full.", effect: () => controller.abort() };
+  const result = await droppedStep(runtime, { signal: controller.signal });
+  assert.deepEqual(result, { status: "done", partly: true, detail: "part of the deposit reached your chest at 6 64 0 ([CONTAINER_PARTIAL] 5 of 12 dirt moved; the chest is full.); the inventory has room again: 34 of 36 slots free; the burial of cobblestone, dirt was stopped: drop them again to bury them" });
+  assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"]);
+  await nextDropFinishes(runtime);
+});
+
+test("an abort after the burial answered reads the deposit and the burial; an abort before either answer stays stopped; the next drop runs", async () => {
+  const buried = carryingBoth([CHEST_OF_COBBLESTONE]);
+  const controller = new AbortController();
+  buried.dropOutcomes.length = 0;
+  buried.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }], effect: () => controller.abort() });
+  const result = await droppedStep(buried, { signal: controller.signal });
+  assert.equal(result.status === "done" ? result.detail : result.status, "stored 12 dirt in your chest at 6 64 0; buried 64 cobblestone; the inventory has room again: 34 of 36 slots free");
+  assert.deepEqual(buried.submitted.map((call) => call.tool), ["use_container", "drop_item"]);
+  await nextDropFinishes(buried);
+
+  const alone = carryingBoth([]);
+  const aloneController = new AbortController();
+  alone.dropOutcomes.length = 0;
+  alone.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 2 }, { item: "dirt", dropped: 12 }], effect: () => aloneController.abort() });
+  const only = await droppedStep(alone, { signal: aloneController.signal });
+  assert.equal(only.status === "done" ? only.detail : only.status, "buried 2 cobblestone, 12 dirt; the inventory has room again: 34 of 36 slots free");
+
   for (const site of ["deposit", "burial"] as const) {
-    const runtime = carryingBoth([CHEST_OF_COBBLESTONE]);
-    const controller = new AbortController();
+    const runtime = carryingBoth(site === "deposit" ? [CHEST_OF_COBBLESTONE] : []);
+    const before = new AbortController();
     runtime.dropOutcomes.length = 0;
-    if (site === "deposit") runtime.succeedNext.use_container = { result: {}, effect: () => controller.abort() };
-    else runtime.dropOutcomes.push({ status: "succeeded", error: null, dropped: [{ item: "cobblestone", dropped: 64 }], effect: () => controller.abort() });
-    const result = await droppedStep(runtime, { signal: controller.signal });
-    assert.equal(result.status, "stopped", site);
-    assert.deepEqual(runtime.submitted.map((call) => call.tool), site === "deposit" ? ["use_container"] : ["use_container", "drop_item"], site);
+    if (site === "deposit") runtime.failNext.use_container = { error: "[CONTAINER_UNREACHABLE] no path", effect: () => before.abort() };
+    else runtime.dropOutcomes.push({ status: "failed", error: "[DROP_HOLE_UNAVAILABLE] no pit", dropped: [], effect: () => before.abort() });
+    const stopped = await droppedStep(runtime, { signal: before.signal });
+    assert.equal(stopped.status, "stopped", site);
+    assert.deepEqual(runtime.submitted.map((call) => call.tool), site === "deposit" ? ["use_container"] : ["drop_item"], site);
     await nextDropFinishes(runtime);
   }
 });

@@ -85,3 +85,31 @@ test("a follow that holds beside its player polls again when the mocked clock pa
   controller.abort();
   assert.deepEqual(await following, { status: "stopped" });
 });
+
+// Plan 2026-12-20-goal-met-reads-done Task 6c: `come` (go_to_player) answers by the navigate answer, read before the stop; a partial
+// navigate is a portal tool loss (`portal-entry.ts:184`): part done, never failed.
+function comingTom(runtime: FakeRuntime, signal?: AbortSignal) {
+  runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: { x: 5, y: 64, z: 0 } }] };
+  return runStep({ skill: "go_to_player", player: "Tom" }, contextFor(runtime, signal === undefined ? {} : { signal }));
+}
+
+test("come reads the answer of its navigate before the stop: reached, part done, failed; a stop before the answer stays stopped", async () => {
+  const reached = new FakeRuntime();
+  const reachedController = new AbortController();
+  reached.succeedEffects.navigate = () => reachedController.abort();
+  assert.deepEqual(await comingTom(reached, reachedController.signal), { status: "done", detail: "reached Tom" });
+
+  const part = new FakeRuntime();
+  const partController = new AbortController();
+  part.failNext.navigate = { status: "partial", error: "[TOOL_LOST] The pickaxe broke in the portal.", effect: () => partController.abort() };
+  assert.deepEqual(await comingTom(part, partController.signal), { status: "done", partly: true, detail: "part done: [TOOL_LOST] The pickaxe broke in the portal." });
+
+  const failed = new FakeRuntime();
+  failed.failNext.navigate = { status: "failed", error: "[NO_PATH] no path" };
+  assert.deepEqual(await comingTom(failed), { status: "failed", detail: "[NO_PATH] no path" });
+
+  const before = new FakeRuntime();
+  const beforeController = new AbortController();
+  before.failNext.navigate = { status: "failed", error: "cancelled by caller", effect: () => beforeController.abort() };
+  assert.deepEqual(await comingTom(before, beforeController.signal), { status: "stopped" });
+});

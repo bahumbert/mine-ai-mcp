@@ -10,6 +10,7 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { levelZone } from "../skills/level-zone.ts";
 import { findPlayer, navigateInput } from "../skills/positions.ts";
 import { releaseArea } from "../skills/protect-area.ts";
+import { answered } from "../skills/step-outcome.ts";
 import { describeOverlaps, nearestClearSpot, noteArea, overlapsOf, SITE_SEARCH } from "../skills/protected-areas.ts";
 import { cropStage, describeStage } from "./growth.ts";
 import { firstRipeIn, isWatered } from "./growth-rule.ts";
@@ -270,7 +271,8 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
   // Resolved before the tend: the farm's own crop block is what its stage is the mean age of.
   const cropBlock = await plantedBlock(context.runtime, crop);
   const outcome = await context.body.act("tend_crops", input, `Farm my ${crop} plot.`, { signal: context.signal });
-  if (context.signal.aborted || outcome.status === "cancelled") {
+  // A tend that answered (done or part done) is the step's result even when a stop came after it (plan 2026-12-20-goal-met-reads-done Task 6c).
+  if ((context.signal.aborted || outcome.status === "cancelled") && !answered(outcome)) {
     if (made.previous !== undefined) context.rememberFarm?.({ ...made.previous, paceFresh: false });
     return { status: "stopped" };
   }
@@ -301,7 +303,7 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
   const growing = describeStage(state);
   const summary = `${state.planted} planted, ${state.ripe} ripe, ${empty}${growing === "" ? "" : `, ${growing}`}`;
   if (outcome.status === "succeeded") return { status: "done", detail: `${doneDetail}: ${summary}` };
-  if (outcome.status === "partial") return { status: "done", detail: `${doneDetail}, partly: ${summary}; ${left ?? outcome.error ?? ""}` };
+  if (outcome.status === "partial") return { status: "done", partly: true, detail: `${doneDetail}, partly: ${summary}; ${left ?? outcome.error ?? ""}` };
   // Ground of air: the plot hangs in a cave or over a pit (live 2026-10-09: Ayla, in a cave at y 10, farmed "near my
   // current position" 20 times, each "25 not tillable (air)").
   const noGround = (tended?.skipped?.["not tillable (air)"]?.length ?? 0) >= plot.size * plot.size

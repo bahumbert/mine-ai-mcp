@@ -124,9 +124,11 @@ async function writeSign(run: ClaimRun, lines: readonly string[], attach: Attach
 
 /** Map runtime refusals without guessing from message fragments. */
 function signOutcome(run: ClaimRun, outcome: ActOutcome | null, filled: boolean): ClaimResult {
-  if (outcome === null || run.context.signal.aborted || outcome.status === "cancelled") return result(run, "stopped", "Claim stopped; check the sign on the next visit.");
+  if (outcome === null) return result(run, "stopped", "Claim stopped; check the sign on the next visit.");
   const evidence = outcome.result === undefined ? undefined : parsePlaceSign(outcome.result).sign;
+  // The confirmed sign is the answer, whatever set the agent aside after it (plan 2026-12-20-goal-met-reads-done Task 6c).
   if (outcome.status === "succeeded" && evidence?.confirmed) return result(run, filled ? "filled" : "placed", `Claim sign ${filled ? "filled" : "placed"}: ${evidence.lines.filter(Boolean).join(" / ")}`);
+  if (run.context.signal.aborted || outcome.status === "cancelled") return result(run, "stopped", "Claim stopped; check the sign on the next visit.");
   if (outcome.code === "PLACE_SIGN_CELL_TAKEN") return result(run, "taken", "The claim cell is taken; keep its existing text or block.");
   if (outcome.code === "PLACE_SIGN_TEXT_UNKNOWN") return result(run, "unknown", "The sign text is unknown; read it on the next visit.");
   if (filled && (outcome.code === "PLACE_SIGN_TEXT_UNCONFIRMED" || outcome.code === "PLACE_SIGN_NO_EDITOR")) return result(run, "blank", "The sign's text is still unconfirmed; read it before trying a fill on the next visit.");

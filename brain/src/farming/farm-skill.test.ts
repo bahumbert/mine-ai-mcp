@@ -226,11 +226,29 @@ test("a harvest tend stores the estimate from the stage after the replant", asyn
   assert.equal(remembered[0]?.state.stage, 8 / 3);
 });
 
-test("a stopped tend makes the estimate stale; the next tend stores a new one", async () => {
+test("a tend answered before an abort reads done; one aborted before its answer makes the estimate stale", async () => {
+  const answered = grownFarm({ crops: { "wheat age 2": 8 }, emptyFarmland: 0, ripeAge: { wheat: 7 } });
+  const answeredController = new AbortController();
+  answered.runtime.succeedEffects.tend_crops = () => answeredController.abort();
+  const done = await runStep({ skill: "farm", size: 3 }, contextFor(answered.runtime, { farms: answered.farms, signal: answeredController.signal, rememberFarm: (farm) => answered.remembered.push(farm) }));
+  assert.equal(done.status, "done");
+  assert.equal(done.status === "done" ? done.partly : undefined, undefined);
+  assert.equal(answered.remembered[0]?.paceFresh, true, "the answered tend is remembered as fresh");
+
+  const part = grownFarm({ crops: { "wheat age 2": 8 }, emptyFarmland: 0, ripeAge: { wheat: 7 } });
+  part.runtime.tendSkipped = { "unreachable: no path": [{ x: 3, z: 3 }] };
+  part.runtime.tendSkippedStatus = "partial";
+  const partController = new AbortController();
+  part.runtime.succeedEffects.tend_crops = () => partController.abort();
+  const partly = await runStep({ skill: "farm", size: 3 }, contextFor(part.runtime, { farms: part.farms, signal: partController.signal, rememberFarm: (farm) => part.remembered.push(farm) }));
+  assert.equal(partly.status, "done");
+  assert.equal(partly.status === "done" ? partly.partly : undefined, true);
+  assert.match(partly.status === "done" ? partly.detail : "", /partly: .*; 1 cell left as they were: 1 unreachable: no path$/u);
+
   const { runtime, farms, remembered } = grownFarm({ crops: { "wheat age 2": 8 }, emptyFarmland: 0, ripeAge: { wheat: 7 } });
   farms[0] = { ...farms[0]!, firstRipeIn: 30, state: { ...farms[0]!.state, stage: 1, ripeAge: 7 } };
   const controller = new AbortController();
-  runtime.succeedEffects.tend_crops = () => controller.abort();
+  runtime.failNext.tend_crops = { error: "cancelled by caller", status: "failed", effect: () => controller.abort() };
   const context = contextFor(runtime, { farms, signal: controller.signal, rememberFarm: (farm) => remembered.push(farm) });
   assert.deepEqual(await runStep({ skill: "farm", size: 3 }, context), { status: "stopped" });
   assert.deepEqual(remembered[0], { ...farms[0]!, paceFresh: false });
