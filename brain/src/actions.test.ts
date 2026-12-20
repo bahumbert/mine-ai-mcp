@@ -249,6 +249,8 @@ test("the farm line has no item names and no ripening clause (the room the breed
   assert.ok(usage.includes("tilled and planted with the crop item;"), usage);
   for (const gone of ["wheat_seeds", "carrot", "potato", "beetroot_seeds", "ripen"]) assert.ok(!usage.includes(gone), `${gone} is still in: ${usage}`);
   assert.ok(usage.endsWith("harvests what is ripe and replants it"), usage);
+  // Plan 2026-12-20-farm-by-home Task t2: the farm line says a farm goes by your home, within the home area's reach.
+  assert.ok(usage.includes("by your home (within 16 blocks of your house): right behind you"), usage);
 });
 
 test("the pen line is the plan's exact words and shows in the work prompt only when the work call offers it (lines.pen) (plan 2026-12-14-animal-farm-pen a8)", () => {

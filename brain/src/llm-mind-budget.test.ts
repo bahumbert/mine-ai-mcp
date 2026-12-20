@@ -359,7 +359,9 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // The search record removed (plan 2026-12-16-l6-explore-enough-a1 A4): the death-trip facts line was whole at the work
 // budget and shed one token under it. The farm line's 90 characters cut (plan 2026-12-14-animal-breeding Task 10, room for
 // the breed line) moved that edge down 26 tokens to 9332 (a scan in steps of 1, `prompt-budget.ts`); the budget stays 9358.
-const DEATH_TRIP_FACTS_EDGE = 9332;
+// The farm line's "by your home (within 16 blocks of your house)" (plan 2026-12-20-farm-by-home Task t2) moved it up 14 tokens
+// to 9346 (a scan in steps of 1 from 9000); the ordinary worst's estimate went from 9248 to 9262.
+const DEATH_TRIP_FACTS_EDGE = 9346;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 9358);
   const worst = workWorst();
