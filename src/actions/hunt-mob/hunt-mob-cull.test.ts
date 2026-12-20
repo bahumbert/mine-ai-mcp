@@ -1,66 +1,19 @@
 // Plan 2026-12-14-animal-farm-herd Task e2: the cull form of the hunt (`region_id`, `max_kills`, `keep_adults`, no `drop_name`).
 // The ordinary hunt's skip of protected animals is b2a's (hunt-mob.test.ts); this file is what the cull adds: the quarry is
 // the grown animals of one own region, the goal is kills, and the floor is read before each engagement and each attack.
-import minecraftData from "minecraft-data";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Bot } from "mineflayer";
 import type { RequestEvidence } from "../../session/request.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
-import { itemOf, listenersAddedSince } from "../../test-support/fake-bot/index.js";
+import { listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { huntCheckpointSchema } from "../checkpoint-schemas.js";
 import { huntMobInputSchema, parseHuntMobRequest } from "./contract.js";
 import { createCollectMobDropAction, formatHuntMobResult, huntMob, type HuntMobDependencies } from "./hunt-mob.js";
-import { died, dependencies, fakeCombat, fakeNavigation, harnesses, huntBot, huntOf, mob, outcome, protectedStore, young, type EntitySpec } from "./hunt-mob-fixtures.test.js";
-
-const registry = minecraftData("1.21.4");
-const COW = registry.entitiesByName.cow!.id;
-/** x 1..4 are inside; the bot stands at x 0. */
-const PEN = { min: { x: 1, y: 64, z: -1 }, max: { x: 6, y: 65, z: 1 } } as const;
-
-const cows = (xs: readonly number[], firstId = 10): EntitySpec[] => xs.map((x, index) => mob(firstId + index, COW, "cow", x));
-
-/** The request `parseHuntMobRequest` builds for a cull: no drop, `count` the kill bound. */
-const cullOf = (regionId: number | undefined, maxKills: number, keepAdults?: number) => ({
-  ...huntOf("cow", ""),
-  count: maxKills,
-  cull: {
-    maxKills,
-    ...(regionId !== undefined && { regionId }),
-    ...(keepAdults !== undefined && { keepAdults }),
-  },
-});
-
-/** The bot's own pen region, `label` its name; the id the brain would send. */
-function ownPen(bot: Bot, t: { after(fn: () => void): void }, label = "pen") {
-  const pens = protectedStore(bot, t);
-  pens.box(PEN.min, PEN.max, label);
-  return { pens, id: pens.store.list()[0]!.regionId };
-}
-
-/**
- * An engagement that kills its target the way the server does (the fake's `combat.kill`: `entity_status` 3, `entityDead`, the
- * entity still listed and valid for 19 ticks of death animation, then `entityGone`; contract check `attack-hurts-and-kills`).
- */
-function killing(bot: Bot, killed: number[], after: (target: { id: number }) => void = () => {}): HuntMobDependencies["engageTarget"] {
-  return async (target) => {
-    killed.push(target.id);
-    harnesses.get(bot)!.combat.kill(target.id);
-    after(target);
-    return died(1, target.position.x);
-  };
-}
+import { COW, PEN, cows, cullOf, died, dependencies, fakeCombat, fakeNavigation, fillInventory, harnesses, huntBot, huntOf, killing, mob, outcome, ownPen, protectedStore, young } from "./hunt-mob-fixtures.test.js";
 
 /** Another actor kills this animal: the same server answer, no outcome for the bot. */
 const killedByAnother = (bot: Bot, id: number) => harnesses.get(bot)!.combat.kill(id);
-
-/** Every free slot of the main inventory and the hotbar holds a stick: no free slot is left. */
-function fillInventory(bot: Bot): void {
-  const { inventory } = harnesses.get(bot)!;
-  for (let slot = bot.inventory.inventoryStart; slot < bot.inventory.inventoryEnd; slot++) {
-    if (bot.inventory.slots[slot] == null) inventory.updateSlot(slot, itemOf(bot.registry, "stick"));
-  }
-}
 
 const moveOut = (bot: Bot, ...ids: number[]) => { for (const id of ids) bot.entities[id]!.position.x = 20; };
 

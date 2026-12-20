@@ -193,7 +193,7 @@ test("a cow that walks into a protected region during the fight ends the engagem
 
   assert.deepEqual(asked, [false, true], "combat is told to stop only once the cow stands inside the region");
   assert.equal(result.termination, "no_loaded_targets");
-  assert.equal(result.status, "partial");
+  assert.equal(result.status, "failed", "one attack and nothing carried is no part of the goal (spec D2b)");
   assert.equal(result.hunt.attacks, 1);
   assert.match(result.error, /\(1 more inside protected areas\)/);
 });
@@ -249,7 +249,7 @@ test("the hostile fight boundary does not cancel a passive quarry engagement", a
   assert.equal(result.outcome.kind, "died");
 });
 
-test("quota attainment waits for handoff and cannot report success when withdrawal is unsafe", async () => {
+test("a met quota answers succeeded after an unsafe handoff, and says so", async () => {
   const inventory = { count: 0 };
   const bot = huntBot([], inventory);
   const effects = dependencies(bot, inventory, []);
@@ -286,11 +286,12 @@ test("quota attainment waits for handoff and cannot report success when withdraw
   assert.equal(returned, false);
   release!();
   const result = await pending;
-  assert.equal(result.status, "partial");
+  assert.equal(result.status, "succeeded");
   assert.equal(result.termination, "quantity_collected");
   assert.equal(result.hunt.gained, 1);
   assert.equal(result.handoff.kind, "unsafe");
-  assert.match(result.error ?? "", /HUNT_UNSAFE_HANDOFF/);
+  assert.match(result.status === "succeeded" ? (result.afterGoal ?? "") : "", /^\[HUNT_UNSAFE_HANDOFF\] No withdrawal route/u);
+  assert.equal("error" in result, false);
 });
 
 test("a completed quantity is checked again after handoff consumes it", async () => {

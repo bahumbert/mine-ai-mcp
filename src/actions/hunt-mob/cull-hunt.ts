@@ -160,7 +160,7 @@ class CullCollection {
   }
 
   private result(termination: HuntTermination, error: string): CullAttempt {
-    return { status: this.kills > 0 || this.attacks > 0 ? "partial" : "failed", error, termination, end: null };
+    return { status: this.kills > 0 ? "partial" : "failed", error, termination, end: null };
   }
 
   private fullInventoryResult(): CullAttempt {
@@ -321,22 +321,29 @@ class CullCollection {
       ? { status: "succeeded" as const, termination: result.termination, hunt }
       // Its own region's answer names what is left there; "never hunted, look elsewhere" is the ordinary hunt's, and false in a cull.
       : { ...(this.mob && this.cull.regionId === undefined ? withProtectedAreasAnswer(result, this.request.mobName, hunt.skippedInRegions ?? 0) : result), hunt };
-    if (handoff.kind === "unsafe") return {
+    if (handoff.kind !== "unsafe") return { ...settled, handoff } as HuntMobResult;
+    // A met goal stays met: the unsafe body is told in `afterGoal`, the next action runs from it.
+    if (!("error" in settled)) return { ...settled, handoff, afterGoal: `[HUNT_UNSAFE_HANDOFF] ${handoff.reason}` };
+    return {
       ...settled, handoff,
       status: this.kills > 0 ? "partial" : "failed",
-      error: `${"error" in settled ? settled.error : `Culled ${this.kills}.`} [HUNT_UNSAFE_HANDOFF] ${handoff.reason}`,
+      error: `${settled.error} [HUNT_UNSAFE_HANDOFF] ${handoff.reason}`,
     } as HuntMobResult;
-    return { ...settled, handoff } as HuntMobResult;
   }
 
   private interrupted(signal: AbortSignal): HuntMobResult {
     const reason: unknown = signal.reason;
     const interruption = reason instanceof Error ? reason.message : String(reason);
     const phase = this.phase;
+    // The goal was met before the interruption (the kill bound, the floor, or the collection ended full): it stays met.
+    if (this.done()) return {
+      status: "succeeded", termination: this.ended === "inventory_full" ? "inventory_full" : "quantity_collected", hunt: this.evidence(this.ended ?? this.end()),
+      afterGoal: `[HUNT_HANDOFF_INTERRUPTED] ${interruption}`, handoff: { kind: "interrupted", reason: interruption },
+    };
     const message = phase.kind === "finishing" && phase.result.status !== "succeeded"
       ? `${phase.result.error} [HUNT_HANDOFF_INTERRUPTED] ${interruption}` : interruption;
     return {
-      status: this.kills > 0 || this.attacks > 0 ? "partial" : "failed",
+      status: this.kills > 0 ? "partial" : "failed",
       error: message,
       termination: phase.kind === "finishing" ? phase.result.termination : "interrupted",
       hunt: this.evidence(null),

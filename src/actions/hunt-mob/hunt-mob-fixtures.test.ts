@@ -213,6 +213,52 @@ export function dependencies(
   };
 }
 
+export const COW = itemRegistry.entitiesByName.cow!.id;
+/** A pen region: x 1..6 are inside; the bot stands at x 0. */
+export const PEN = { min: { x: 1, y: 64, z: -1 }, max: { x: 6, y: 65, z: 1 } } as const;
+
+/** Cows standing at the given x, ids from `firstId`. */
+export const cows = (xs: readonly number[], firstId = 10): EntitySpec[] => xs.map((x, index) => mob(firstId + index, COW, "cow", x));
+
+/** The request `parseHuntMobRequest` builds for a cull: no drop, `count` the kill bound. */
+export const cullOf = (regionId: number | undefined, maxKills: number, keepAdults?: number) => ({
+  ...huntOf("cow", ""),
+  count: maxKills,
+  cull: {
+    maxKills,
+    ...(regionId !== undefined && { regionId }),
+    ...(keepAdults !== undefined && { keepAdults }),
+  },
+});
+
+/** The bot's own pen region, `label` its name; the id the brain would send. */
+export function ownPen(bot: Bot, t: { after(fn: () => void): void }, label = "pen") {
+  const pens = protectedStore(bot, t);
+  pens.box(PEN.min, PEN.max, label);
+  return { pens, id: pens.store.list()[0]!.regionId };
+}
+
+/**
+ * An engagement that kills its target the way the server does (the fake's `combat.kill`: `entity_status` 3, `entityDead`, the
+ * entity still listed and valid for 19 ticks of death animation, then `entityGone`; contract check `attack-hurts-and-kills`).
+ */
+export function killing(bot: Bot, killed: number[], after: (target: { id: number }) => void = () => {}): HuntMobDependencies["engageTarget"] {
+  return async (target) => {
+    killed.push(target.id);
+    harnesses.get(bot)!.combat.kill(target.id);
+    after(target);
+    return died(1, target.position.x);
+  };
+}
+
+/** Every free slot of the main inventory and the hotbar holds a stick: no free slot is left. */
+export function fillInventory(bot: Bot): void {
+  const { inventory } = harnesses.get(bot)!;
+  for (let slot = bot.inventory.inventoryStart; slot < bot.inventory.inventoryEnd; slot++) {
+    if (bot.inventory.slots[slot] == null) inventory.updateSlot(slot, itemOf(bot.registry, "stick"));
+  }
+}
+
 export const fakeNavigation = { cancel: () => undefined } as unknown as NavigationRuntime;
 
 export const fakeCombat = engagingCombat(createFakeBot().bot, async () => outcome("target_lost", 0));
