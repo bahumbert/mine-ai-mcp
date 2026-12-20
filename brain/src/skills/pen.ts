@@ -6,7 +6,7 @@ import type { HomeRecord } from "../mind.ts";
 import type { KnownPen } from "../memory.ts";
 import { areaKey, type BotRuntime, type CarriedStack, type Position, type ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { carried } from "../gathering/stacks.ts";
+import { carriedParts as carriedPenParts, type PenParts } from "../building/pen-parts.ts";
 import { HOME_LIGHT_RANGE } from "./light-plan.ts";
 import { homeOutOfReach } from "./light-zone.ts";
 import { PEN_LABEL, cellText, fail, planOf, regionOf, save, sameCell, type PenStep } from "./pen-note.ts";
@@ -22,20 +22,9 @@ const NO_HOUSE = "you have no house; a pen is built by a house";
 /** The `pen` clause of {@link homeOutOfReach}: what the skill does at the home. */
 const PEN_WORKS = "a pen is built close to your home, never elsewhere";
 
-/** The fences and the gate it carries: the member of each game tag it carries the most of (a pen is one kind of fence). */
-interface PenParts {
-  readonly fence: CarriedStack | null;
-  readonly gate: CarriedStack | null;
-}
-
-async function carriedParts(runtime: BotRuntime, inventory: readonly CarriedStack[]): Promise<PenParts> {
-  const names = [...new Set(inventory.map((stack) => stack.name))];
-  const kinds = await runtime.blockKinds(names);
-  const most = (tag: string): CarriedStack | null => names
-    .filter((name) => kinds[name]?.tags?.includes(tag) === true)
-    .map((name) => ({ name, count: carried(inventory, name) }))
-    .sort((a, b) => b.count - a.count)[0] ?? null;
-  return { fence: most("fences"), gate: most("fence_gates") };
+/** The pen's parts the bot carries, read through the runtime's block kinds. */
+function carriedParts(runtime: BotRuntime, inventory: readonly CarriedStack[]): Promise<PenParts> {
+  return carriedPenParts((names) => runtime.blockKinds(names), inventory);
 }
 
 /** Why what it carries is short for `fences` and `gates` more cells, as the step to take; null when it carries enough. */

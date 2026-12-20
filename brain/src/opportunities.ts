@@ -2,7 +2,8 @@ import { describeActivity, type Activity } from "./activities.ts";
 import { caringHints, type WeightedNeed } from "./caring.ts";
 import { FIRST_TOOL_FAMILIES, penLine } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
-import { PEN_SIZES, planPen } from "./building/pen.ts";
+import { PEN_SIZES } from "./building/pen.ts";
+import { penBillCounts } from "./building/pen-parts.ts";
 import type { CheapHouse } from "./building/materials.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
 import { describeTend, type Near } from "./farming/growth.ts";
@@ -140,8 +141,8 @@ const PEN_HINT_SIZE = PEN_SIZES.min;
 function noPen(facts: OpportunityFacts): Opportunity[] {
   const pen = facts.pen;
   if (!facts.ownHome || pen === undefined || pen.made || !pen.animalNear || !pen.home) return [];
-  const plan = planPen({ x: 0, y: 0, z: 0 }, "north", PEN_HINT_SIZE);
-  return [{ activities: ["ranching"], text: `you have no pen: pen size ${PEN_HINT_SIZE} needs ${plan.fences} fences and ${plan.gates.length} fence gates` }];
+  const bill = penBillCounts(PEN_HINT_SIZE);
+  return [{ activities: ["ranching"], text: `you have no pen: pen size ${PEN_HINT_SIZE} needs ${bill.fences} fences and ${bill.gates} fence gates` }];
 }
 
 /** Her pen and its last census, read from her note (plan 2026-12-14-animal-farm-herd e4): none before a census is taken. */
