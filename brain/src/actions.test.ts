@@ -129,7 +129,7 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("farm").includes('"size":<3|5|7|9>}'), usage("farm"));
   assert.doesNotMatch(usage("farm"), /"size":\d/u);
   // What each size needs, from size x size - 1 cells (the middle is water), so the model picks by what it carries.
-  assert.ok(usage("farm").includes("(size 3, 5, 7 or 9, plants 8, 24, 48 or 80 of the crop item)"), usage("farm"));
+  assert.ok(usage("farm").includes("(size 3, 5, 7 or 9, plants up to 8, 24, 48 or 80 of the crop item you carry, one per cell)"), usage("farm"));
 });
 
 test("a farm step with a string size is refused", () => {
@@ -247,6 +247,8 @@ test("the breed line is the plan's exact words (its prompt placement is asserted
 test("the farm line has no item names and no ripening clause (the room the breed line takes; plan 2026-12-14-animal-breeding Task 10)", () => {
   const usage = skillUsage("farm", STYLES.get(DEFAULT_STYLE)!);
   assert.ok(usage.includes("tilled and planted with the crop item;"), usage);
+  // Plan 2026-12-20-farm-by-home-a2 Task T3: a harvest is planted from its seed, so the line asks for one or more carried, not a harvest.
+  assert.ok(usage.includes("needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket"), usage);
   for (const gone of ["wheat_seeds", "carrot", "potato", "beetroot_seeds", "ripen"]) assert.ok(!usage.includes(gone), `${gone} is still in: ${usage}`);
   assert.ok(usage.endsWith("harvests what is ripe and replants it"), usage);
   // Plan 2026-12-20-farm-by-home Task t2: the farm line says a farm goes by your home, within the home area's reach.

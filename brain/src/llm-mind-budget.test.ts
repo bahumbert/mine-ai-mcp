@@ -362,9 +362,11 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // the breed line) moved that edge down 26 tokens to 9332 (a scan in steps of 1, `prompt-budget.ts`); the budget stays 9358.
 // The farm line's "by your home (within 16 blocks of your house)" (plan 2026-12-20-farm-by-home Task t2) moved it up 14 tokens
 // to 9346 (a scan in steps of 1 from 9000); the ordinary worst's estimate went from 9248 to 9262.
-const DEATH_TRIP_FACTS_EDGE = 9346;
+// The farm line's seed clause (plan 2026-12-20-farm-by-home-a2 T3) moved the edge up 27 tokens, from 9346 to 9373 (a scan in steps of 1
+// from 9000); the work budget rose 9358 -> 9378 for it (master decision 2026-12-20).
+const DEATH_TRIP_FACTS_EDGE = 9373;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
-  assert.equal(PROMPT_BUDGET.work, 9358);
+  assert.equal(PROMPT_BUDGET.work, 9378);
   const worst = workWorst();
   const persona = { ...worst.persona, preferences: testPersona({ preferences: preferencesWorst }).preferences };
   const input = { ...worst, persona, situation: situationWorst() };
