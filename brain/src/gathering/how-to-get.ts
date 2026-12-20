@@ -141,9 +141,18 @@ export async function howToGet(runtime: BotRuntime, item: string, knowledge: Kno
   return recipes.length > 0 ? "smelt" : "gather";
 }
 
-/** Why `item` is no item id, in the runtime's words: they name the registry ids close to it ("sticks": stick). */
+/** What the brain adds to a farm animal's answer ("alive: lead_animals ..."): the pen that leads it in (`pen do:"bring"`). */
+const PEN_BRING = `; with your pen, pen do:"bring" leads them in`;
+
+/**
+ * Why `item` is no item id, in the runtime's words: they name the registry ids close to it ("sticks": stick). A farm
+ * animal the runtime says is alive with lead_animals also gets the pen's bring, before the answer's closing period.
+ */
 export async function unknownItem(runtime: BotRuntime, item: string): Promise<string> {
-  return (await runtime.craftingNeeds([{ item, count: 1 }])).error ?? `${item} is not a Minecraft item id`;
+  const answer = (await runtime.craftingNeeds([{ item, count: 1 }])).error ?? `${item} is not a Minecraft item id`;
+  if (!answer.includes(`${item} is a mob, not an item: alive: lead_animals`)) return answer;
+  const period = answer.endsWith(".") ? "." : "";
+  return `${period === "" ? answer : answer.slice(0, -1)}${PEN_BRING}${period}`;
 }
 
 /**
