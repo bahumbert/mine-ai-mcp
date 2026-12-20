@@ -189,7 +189,7 @@ export class Agent {
     this.runSignal = signal;
     signal.addEventListener("abort", () => { this.situations.stopFor(null); this.wake?.(); }, { once: true });
     const { persona } = this.options;
-    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: journalPreferences(persona.preferences), boldness: persona.boldness });
+    this.options.journal?.({ kind: "persona", name: persona.displayName, stance: persona.stance, goal: persona.goal ?? null, preferences: journalPreferences(persona.preferences), boldness: persona.boldness, chatSafety: persona.settings.chatSafety });
     // The runtime keeps chat from before this brain started; answering it now would be confusing.
     await readStartupFights(this.options.runtime, persona.username, this.options.log);
     await this.memory.recallMemory();

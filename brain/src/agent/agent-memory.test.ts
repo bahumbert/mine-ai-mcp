@@ -48,6 +48,16 @@ test("the persona journal keeps every preference and omits empty feelings", (t) 
   assert.deepEqual(entry?.kind === "persona" ? entry.preferences : null, { loves: ["building", "farming"], dislikes: ["mining"] });
 });
 
+test("the persona journal says whether family-safe chat is on", (t) => {
+  const chatSafetyOf = (settings: Partial<ReturnType<typeof testPersona>["settings"]>) => {
+    const { events } = journaledAgent(t, new FakeRuntime(), { settings: { ...testPersona().settings, ...settings } });
+    const entry = events.find((event) => event.kind === "persona");
+    return entry?.kind === "persona" ? entry.chatSafety : undefined;
+  };
+  assert.equal(chatSafetyOf({}), true);
+  assert.equal(chatSafetyOf({ chatSafety: false }), false);
+});
+
 test("farm near time counts sampled intervals and leaves gaps and dimensions far or unknown", async () => {
   const farm: KnownFarm = { crop: "wheat_seeds", size: 3, centre: { x: -1, y: 63, z: -1 }, madeAt: "t0", tendedAt: "t0", dimension: "overworld", state: { planted: 8, ripe: 0, empty: 0 } };
   const cases = [

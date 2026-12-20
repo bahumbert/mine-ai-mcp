@@ -138,6 +138,8 @@ export type BrainEvent =
     readonly kind: "persona";
     readonly name: string;
     readonly boldness?: Boldness;
+    /** Whether the persona's family-safe chat rule is on (absent in journals written before the setting). */
+    readonly chatSafety?: boolean;
     readonly stance: string;
     readonly goal: string | null;
     readonly preferences: Readonly<Partial<Record<"loves" | "likes" | "dislikes" | "hates", readonly Activity[]>>> | null;
