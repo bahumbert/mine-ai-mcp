@@ -10,7 +10,7 @@ import { personalRespawnObservation, retainRespawnKnowledge } from "../portal-en
 import { BED_WAKE_OCCUPIED_TICKS, pickupTimeoutMs } from "./bed-take-back.js";
 import { SLEEP_DESCRIPTION, type SleepResult, sleepOutcomes } from "./contract.js";
 import { ownBedAt } from "./own-beds.js";
-import { executeSleep } from "./sleep.js";
+import { executeSleep, type SleepMemory } from "./sleep.js";
 import {
   AT_HEAD, BED, DAY, FOOT, HEAD, NIGHT, RATES, REGION_TEXT, SETTLE_MS, type Facing,
   assertBrokenNotTaken, assertNotBroken, assertStayed, assertTaken, bedCells, bedPocketWorld, breakBedAtWake, carried, digStarts, freeAfter,
@@ -320,7 +320,7 @@ for (const tps of RATES) {
     });
   }
 
-  test(`a cancel during the drop wait rejects with its reason and leaves no listener or timer, at ${tps} tps`, async () => {
+  test(`a cancel during the drop wait answers succeeded with the bed left broken, and the next call finds no drop, at ${tps} tps`, async () => {
     const h = ownBedNight(tps);
     using _timers = h.clock.install();
     const assertNothingLeft = leftoverCheck(h);
@@ -335,15 +335,25 @@ for (const tps of RATES) {
       abortedAt = h.clock.now();
       controller.abort(new Error("cancel the take-back"));
     });
-    let rejectedAt = Number.NaN;
-    const execution = executeSleep(h.bot, navigation, {}, controller.signal, startOwnPlacement(), watched.operations)
-      .finally(() => { rejectedAt = h.clock.now(); });
-    await h.clock.settle(assert.rejects(execution, /cancel the take-back/), SETTLE_MS);
+    let answeredAt = Number.NaN;
+    const memory: SleepMemory = startOwnPlacement();
+    const execution = executeSleep(h.bot, navigation, {}, controller.signal, memory, watched.operations)
+      .then((answer) => { answeredAt = h.clock.now(); return answer; });
+    const result = await h.clock.settle(execution, SETTLE_MS);
+    assert.equal(result.status === "succeeded" ? result.afterGoal : undefined, sleepOutcomes.takeBack.brokenNotCarried(BED, "cancel the take-back"), JSON.stringify(result));
+    assert.equal(result.sleep?.bedTakeBack, undefined);
+    assert.equal(result.sleep?.respawnSet, false);
     // At once: the drop bound is over 2 000 ms of server time at either rate.
-    assert.ok(rejectedAt - abortedAt <= 1_000, `rejected ${rejectedAt - abortedAt} ms after the cancel`);
-    // A cancelled call has no resume: the broken bed is already neither ours nor the respawn.
+    assert.ok(answeredAt - abortedAt <= 1_000, `answered ${answeredAt - abortedAt} ms after the cancel`);
+    // The broken bed is already neither ours nor the respawn, whatever the answer says.
     assert.equal(ownBedAt(h.bot, HEAD, BED), null);
     assert.equal(personalRespawnObservation(h.bot), null);
+    // Next action from this end state: the owed take-back looks once its bound is past, and digs nothing.
+    const digsBefore = digStarts(h);
+    await h.clock.advance(10_000);
+    const next = await h.clock.settle(executeSleep(h.bot, navigation, {}, undefined, memory), SETTLE_MS);
+    assertBrokenNotTaken(h, next, /^no dropped red_bed is seen within 4 blocks of where the bed stood$/, "the next call");
+    assert.equal(digStarts(h), digsBefore, "the next call digs nothing");
     await assertNothingLeft(navigation);
   });
 

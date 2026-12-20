@@ -138,6 +138,16 @@ export const sleepOutcomes = {
     dayRetry: "To take it back, stand beside it with a free inventory slot and call sleep again by day.",
     /** The `afterGoal` of a night slept whose take-back a stop cut: the stop, then what to do about the bed. */
     notTakenBack: (stop: string) => `${stop}; the bed was not taken back. ${sleepOutcomes.takeBack.dayRetry}`,
+    /** The `afterGoal` of a night slept whose take-back a stop cut after the bed was seen broken, its item not carried. */
+    brokenNotCarried: (bedName: string, stop: string) =>
+      `${stop}; the bed was broken but its item was not picked up: pick up the ${bedName} where it stood.`,
+    /**
+     * The `afterGoal` of a night slept whose take-back a stop cut after a dig was sent, its break not yet seen. The bed is
+     * either broken there (its item to pick up where it stood) or still standing (a fresh call by day takes it back): a
+     * fresh request has no memory of this one, so the words name both, and only the standing bed is the next call's.
+     */
+    digCut: (bedName: string, stop: string) =>
+      `${stop}; the dig was cut before its break was seen, so the ${bedName} is either broken and lying where it stood (pick it up there) or still standing (stand beside it and call sleep again by day to take it back).`,
     taken: (bedName: string, position: Position3) =>
       `Bed taken back: the ${bedName} from ${position.x},${position.y},${position.z} is in your inventory again, so that place is no longer your respawn point.`,
     keptRegion: (bedName: string, position: Position3, region: string) =>

@@ -25,7 +25,7 @@ import { bedHead } from "./bed-head.js";
 import { describeBedMisses, isBedBlock, isBedItem, placeCarriedBed, type RefusedBedPlacement } from "./bed-placement.js";
 import { closePocketRoof, withRoofClosed, type RoofClose } from "./bed-roof.js";
 import { bedSiteAllowed, findUnoccupiedBed, isBedOccupied, standsInUsableSafeZone } from "./bed-site.js";
-import { answerOwedTakeBack, bedSleptIn, bedTakeBackOperations, dayTakeBackOf, stillStands, takeBackStateOf } from "./bed-take-back.js";
+import { answerNightTakeBack, answerOwedTakeBack, bedSleptIn, bedTakeBackOperations, dayTakeBackOf, stillStands, takeBackStateOf } from "./bed-take-back.js";
 import type { BedTakeBackOperations, OwedTakeBack } from "./bed-take-back.js";
 import { useDayBedWithConfirmation } from "./day-bed-use.js";
 import { formatSleepResult } from "./sleep-format.js";
@@ -383,10 +383,10 @@ async function awaitMorningAndTakeBack(
   if (woke.status !== "succeeded" || !slept) return woke;
   const state = takeBackStateOf(bot, slept);
   if (!state) return woke;
-  memory.woke = { state, before: woke.sleep, ...(bed && { bedEvidence: () => bedUseEvidence(bot, bed) }) };
+  memory.woke = { state, before: woke.sleep, slept: true, ...(bed && { bedEvidence: () => bedUseEvidence(bot, bed) }) };
   // The night was slept: a stop before the take-back is `afterGoal`, and the bed stays for the next call (spec D1: goal read first).
   if (context.signal?.aborted) return { ...woke, afterGoal: sleepOutcomes.takeBack.notTakenBack(woke.afterGoal ?? message(context.signal.reason)) };
-  return answerOwedTakeBack(bot, memory.woke, takeBack, context);
+  return answerNightTakeBack(bot, memory.woke, takeBack, context);
 }
 
 /** What the bed she reached is for at this hour: a sleep, a day use, or by day the take-back of an own unsheltered bed. */
@@ -492,7 +492,7 @@ async function sleepSteps(
   }
 
   // This request already owes a take-back: only that is left, never a use of that bed.
-  if (memory.woke) return answerOwedTakeBack(bot, memory.woke, takeBack, context);
+  if (memory.woke) return answerNightTakeBack(bot, memory.woke, takeBack, context);
 
   if (bot.isSleeping) {
     // At night a sleeper is waited for like one this call put to bed (a resumed sleep, or a reflex that gave the body back with her in bed).

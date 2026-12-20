@@ -94,7 +94,9 @@ for (const tps of RATES) {
         if (left === 1 || left === 0) h.server.resendTime();
       });
       const first = executeSleep(h.bot, navigation, {}, owner.signal, memory);
-      await h.clock.settle(assert.rejects(first, /a reflex/), SETTLE_MS);
+      // The stop lands once the break is seen and the item is not carried: the answer says so, and the record stays for the resume.
+      const cut = await h.clock.settle(first, SETTLE_MS);
+      assert.equal(cut.status === "succeeded" ? cut.afterGoal : undefined, sleepOutcomes.takeBack.brokenNotCarried(BED, "a reflex"), JSON.stringify(cut));
       // 1 000 ms spends under half of the bound at either rate; 10 000 ms spends all of it.
       await h.clock.advance(resumedAfter === "inside the drop bound" ? 1_000 : 10_000);
       // The client has heard of the ticks the reflex took.
@@ -228,7 +230,7 @@ for (const tps of RATES) {
   }
 
   for (const how of ["the run is cancelled", "the request is cancelled while a reflex holds the body"] as const) {
-    test(`when ${how} during the take-back the bed and its record stay, and the next night takes it, at ${tps} tps`, async () => {
+    test(`when ${how} during the take-back, the answer is succeeded with the dig cut, the bed and its record stay, and the next night takes it, at ${tps} tps`, async () => {
       const h = ownBedNight(tps);
       using _timers = h.clock.install();
       const assertNothingLeft = leftoverCheck(h);
@@ -239,7 +241,11 @@ for (const tps of RATES) {
       else reflex = reflexWhen(h, runner, midDig(h), () => void runner.cancelRequest(runner.request()!.id, "model cancel"));
       const output = await h.clock.settle(pending, SETTLE_MS);
       await h.clock.advance(2_000);
-      assert.equal(output.result.status, "cancelled", JSON.stringify(output.result));
+      assert.equal(output.result.status, "succeeded", JSON.stringify(output.result));
+      // A reflex's claim aborts the take-back before the request's cancel reaches it: the first stop names the answer.
+      const stop = reflex ? "a reflex" : "model cancel";
+      assert.equal(output.result.status === "succeeded" ? output.result.afterGoal : undefined, sleepOutcomes.takeBack.digCut(BED, stop), JSON.stringify(output.result));
+      assert.equal(output.result.sleep?.bedTakeBack, undefined);
       if (reflex) assert.deepEqual([reflex.gaveBack, reflex.aborted], [true, false], "the reflex is left untouched");
       assert.deepEqual(names(h, FOOT, HEAD), [BED, BED]);
       assert.equal(digStarts(h), 1, "nothing digs after the cancel");
@@ -312,8 +318,9 @@ for (const tps of RATES) {
         if (end === "is aborted") owner.abort(new Error("a reflex"));
       });
       const attempt = run({ signal: owner.signal });
-      if (end === "is aborted") await h.clock.settle(assert.rejects(attempt, /a reflex/), SETTLE_MS);
-      else await h.clock.settle(attempt, SETTLE_MS);
+      const answer = await h.clock.settle(attempt, SETTLE_MS);
+      // The abort at the dig's packet: the dig was sent and its break not seen, so the answer says the dig was cut.
+      if (end === "is aborted") assert.equal(answer.status === "succeeded" ? answer.afterGoal : undefined, sleepOutcomes.takeBack.digCut(BED, "a reflex"), JSON.stringify(answer));
       assert.deepEqual(samples, [[false, "sleeping"], [true, "taking_back_bed"]]);
       assert.equal(takingBackBed(h.bot), false, "false once the take-back settled");
     });
@@ -321,7 +328,7 @@ for (const tps of RATES) {
 
   // The cancel during the dig, the cancel while a reflex holds the body and a reflex's resume check the same in their own tests.
   for (const exit of ["a cancel on the walk back", "a cancel on the pickup walk"] as const) {
-    test(`${exit} leaves no listener or timer 60 s on, at ${tps} tps`, async () => {
+    test(`${exit} answers succeeded and leaves no listener or timer 60 s on, at ${tps} tps`, async () => {
       const h = ownBedNight(tps);
       if (exit === "a cancel on the walk back") h.bot.once("entityWake", () => { h.bot.entity.position = FAR.clone(); });
       using _timers = h.clock.install();
@@ -339,7 +346,12 @@ for (const tps of RATES) {
         });
       }
       const output = await h.clock.settle(pending, SETTLE_MS);
-      assert.equal(output.result.status, "cancelled", JSON.stringify(output.result));
+      // The walk back has not dug: nothing was taken back. The pickup walk's break was seen and its item is not carried.
+      const expected = exit === "a cancel on the walk back"
+        ? sleepOutcomes.takeBack.notTakenBack("model cancel")
+        : sleepOutcomes.takeBack.brokenNotCarried(BED, "model cancel");
+      assert.equal(output.result.status, "succeeded", JSON.stringify(output.result));
+      assert.equal(output.result.status === "succeeded" ? output.result.afterGoal : undefined, expected, JSON.stringify(output.result));
       // At once, not only later: a walk's deadline left armed would run out inside the 60 s and pass.
       await h.clock.settle(navigation.close(), 5_000);
       assert.equal(h.clock.pendingGlobalTimers(), idle, "no timer left at once");
