@@ -1,3 +1,6 @@
+// check-reads: brain/src/persona-texts/family-safe.txt
+/// <reference path="./text-import.d.ts" />
+import familySafeText from "./persona-texts/family-safe.txt" with { type: "text" };
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { SKILL_NAMES, type SkillName } from "./actions.ts";
@@ -142,6 +145,8 @@ export const personaSchema = z.strictObject({
     chatBurstMs: z.number().int().min(0).max(10_000).default(1_500),
     /** Players never dig the block under their feet: routes then descend by staircase (runtime survival policy). */
     digStraightDown: z.boolean().default(false),
+    /** The family-safe rule in the init prompt of the tiers that write for players (spec 2026-12-20-family-safe-chat D1); on when absent: a user turns it off only by writing false here. */
+    chatSafety: z.boolean().default(true),
     /** Ignored since P4-18 (spec D7), as `maxStepMinutes`; persona files that still carry it parse. */
     shelterAtNight: z.boolean().optional(),
     /** Health below which a situation asks the model; otherwise the runtime's critical_health applies (P4-18 D1). */
@@ -175,6 +180,14 @@ export const personaSchema = z.strictObject({
 );
 
 export type Persona = z.infer<typeof personaSchema>;
+
+/** The family-safe rule's text, trimmed to one line (spec 2026-12-20-family-safe-chat D2: the model reads it and decides; no word filter). */
+export const FAMILY_SAFE_RULE = familySafeText.trim();
+
+/** The rule a persona's init prompt carries: the text when `settings.chatSafety` is on, else nothing. */
+export function chatSafetyRule(persona: Pick<Persona, "settings">): string {
+  return persona.settings.chatSafety ? FAMILY_SAFE_RULE : "";
+}
 
 export async function loadPersona(path: string): Promise<Persona> {
   const parsed = personaSchema.safeParse(JSON.parse(await readFile(path, "utf8")));
