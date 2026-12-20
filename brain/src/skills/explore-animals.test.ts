@@ -4,10 +4,11 @@ import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { GameFacts } from "../agent/game-facts.ts";
 import { newWork } from "../agent/work.ts";
+import type { KnownPen } from "../memory.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import { runStep, type SkillContext, type SkillResult } from "../skills.ts";
 import type { NearbyMob } from "../status-snapshot.ts";
-import type { FakeRuntime } from "../testing.ts";
+import { FakeRuntime } from "../testing.ts";
 import { contextFor, knowing, MobsLoadAt } from "./skill-fixtures.test.ts";
 
 const OWN = { text: "gather oak logs", requester: null, purpose: null } as const;
@@ -152,4 +153,22 @@ test("next action from the stop: get_items for the wool hunts the sheep it named
   const wool = await runStep({ skill: "get_items", items: [{ item: "white_wool", count: 1 }] }, contextFor(runtime));
   assert.equal(wool.status, "done", JSON.stringify(wool));
   assert.deepEqual(runtime.submitted.filter((call) => call.tool === "collect_mob_drop").map((call) => [call.input.mob_name, call.input.drop_name]), [["sheep", "white_wool"]]);
+});
+
+/** A ready pen's note with its gate at the origin's north, as the saved note has it (no census). */
+const READY_PEN: KnownPen = { state: "ready", box: { min: { x: -2, y: 63, z: -5 }, max: { x: 2, y: 65, z: -1 } }, gate: { x: 0, y: 64, z: -1 }, facing: "north", size: 3, dimension: "overworld", madeAt: "2026-12-19T00:00:00.000Z", homeDoor: { x: 0, y: 64, z: 0 }, gates: 2 };
+
+test("explore for a living creature in sight with a ready pen names the pen's bring first; no pen or a hostile mob keeps today's text", async () => {
+  const sightedDetail = async (mob: NearbyMob, pen: KnownPen | null): Promise<string> => {
+    const runtime = new FakeRuntime();
+    runtime.notBlocks = new Set([mob.name]);
+    runtime.snapshot = { ...runtime.snapshot, mobs: [mob] };
+    const result = await runStep(stepSchema.parse({ skill: "explore", toward: "east", for: mob.name }), contextFor(runtime, { pen: () => pen }));
+    return result.status === "done" ? result.detail : "";
+  };
+  const cow = { name: "cow", hostile: false, kind: "animal", count: 1, distance: 40 } as const;
+  const zombie = { name: "zombie", hostile: true, kind: "hostile", count: 1, distance: 40 } as const;
+  assert.equal(await sightedDetail(cow, READY_PEN), 'cow already in sight, 40 blocks away: pen do:"bring" leads a living one into your pen (it within 10.05 blocks of you, you within 48 of the gate); get_items what you want from it hunts it there');
+  assert.equal(await sightedDetail(cow, null), "cow already in sight, 40 blocks away: get_items what you want from it hunts it there");
+  assert.equal(await sightedDetail(zombie, READY_PEN), "zombie already in sight, 40 blocks away: hunt zombie with a hunt step if it drops what you want (get_items does not hunt a hostile mob; a hunt step needs a carried shield)");
 });

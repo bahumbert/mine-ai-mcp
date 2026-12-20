@@ -1,11 +1,15 @@
 // What an explore says after its walk: where she ended, the water crossed, what she looked for, and the way to what she knows of it.
+import { TEMPT_RANGE } from "#src/actions/lead-animals/lead-constants.js";
 import type { Step } from "../actions.ts";
+import { PEN_READ_RANGE } from "../agent/pen-census.ts";
+import { animalMobs } from "../animals-nearby.ts";
 import { deathTail, describeWay, isWet, notOpen, skyWords, wetPlaceWords } from "../gathering/fetch-farther.ts";
 import { lostToolDetail, type lostTools } from "../gathering/gather-action.ts";
 import { obtainedBy } from "../gathering/how-to-get.ts";
 import { describeLastSeen, describeWhereabouts } from "../gathering/hunt-drops.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import type { BotSnapshot, Position } from "../runtime-client.ts";
+import type { NearbyMob } from "../status-snapshot.ts";
 import type { ExploreOutcome, SkillContext, SkillResult } from "../skills.ts";
 import { type BiomePlace, type FreeBlocks, inReach, nearestBiomeAt, nearestFree, openSeaWays, unseenWays } from "./explore-ways.ts";
 
@@ -26,17 +30,21 @@ export interface Walked {
  * What explore says after a creature it found: the way to what it drops. For the `drop` she explored for, `get_items` is
  * offered only when it would take it from this mob (it hunts no hostile or unlikely source, and may craft or smelt it
  * instead); else the `hunt` step is named. With no drop, a hostile mob is named for a hunt step: `get_items` does not
- * hunt it (spec D5).
+ * hunt it (spec D5). A living animal with a ready pen is first named for the pen's bring (`pen do:"bring"`, R7).
  */
-export async function creatureTail(context: SkillContext, mob: { readonly name: string; readonly hostile: boolean }, drop: string | undefined): Promise<string> {
+export async function creatureTail(context: SkillContext, mob: NearbyMob, drop: string | undefined): Promise<string> {
+  // A living animal with a ready pen is first named for the pen's bring (spec: the pen's own lead, R7); its limits are the lead's.
+  const bring = animalMobs([mob]).length === 1 && context.pen?.()?.state === "ready"
+    ? `pen do:"bring" leads a living one into your pen (it within ${TEMPT_RANGE} blocks of you, you within ${PEN_READ_RANGE} of the gate); `
+    : "";
   if (drop === undefined) {
     return mob.hostile
       ? `hunt ${mob.name} with a hunt step if it drops what you want (get_items does not hunt a hostile mob; a hunt step needs a carried shield)`
-      : "get_items what you want from it hunts it there";
+      : `${bring}get_items what you want from it hunts it there`;
   }
   const how = await obtainedBy(context.runtime, drop).catch(() => null);
   return how?.way === "hunt" && how.mob === mob.name
-    ? `get_items ${drop} hunts it there`
+    ? `${bring}get_items ${drop} hunts it there`
     : `a hunt step takes ${drop} from it: hunt ${mob.name} for ${drop}`;
 }
 
