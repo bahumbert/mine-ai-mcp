@@ -1,10 +1,12 @@
 // Static block facts and foods kept for the session, with fresh material activities and finished-step classifications.
 import type { Step } from "../actions.ts";
+import { BREED_RANGE } from "#src/actions/breed-animals/contract.js";
 import { activityOf, activityTimes, gatheringActivity, type Activity, type ActionTime, type ActivityPhase, type ActivitySpan } from "../activities.ts";
 import type { MaterialCount } from "../building/blueprint.ts";
 import { PEN_SIZES } from "../building/pen.ts";
+import { penBill, carriedParts, type PenBill } from "../building/pen-parts.ts";
 import { animalMobs } from "../animals-nearby.ts";
-import { openNeeds, penClause, usesOf, type MobDrops } from "../animal-uses.ts";
+import { foodFor, openNeeds, penClause, usesOf, type MobDrops } from "../animal-uses.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { bedNeedFires, type BedSources } from "../caring-finders.ts";
 import { bedSources } from "../caring.ts";
@@ -14,6 +16,7 @@ import type { KnownPen } from "../memory.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import type { Shortfall } from "../opportunities.ts";
 import type { BlockKind, BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
+import type { NearbyMob } from "../status-snapshot.ts";
 import { homeOutOfReach } from "../skills/light-zone.ts";
 import { sameCell } from "../skills/pen-note.ts";
 import { ownHousesOf } from "../skills/set-home.ts";
@@ -24,6 +27,33 @@ export interface RanchFacts {
   readonly home: HomeRecord | null;
   readonly pen: KnownPen | null;
   readonly places: readonly KnownPlace[];
+}
+
+/** A pen of the bot's home that a bring can use holds these grown of a kind: the food they breed with (`breedFood`). */
+export interface BreedFood {
+  readonly animal: string;
+  readonly adults: number;
+  readonly where: "pen" | "near";
+  readonly food: string;
+  readonly others: number;
+  readonly carried: number;
+}
+
+/** Whether a bring can lead animals into this pen from the home: ready, in the bot's dimension, built for the home's door, size 5 or more (`lead_animals` refuses 3 and 4). */
+function bringsInto(pen: KnownPen, home: HomeRecord, dimension: string): boolean {
+  return pen.state === "ready" && sameDimension(pen.dimension, dimension) && sameCell(pen.homeDoor, home.door) && pen.size >= PEN_SIZES.min;
+}
+
+/** Grown animals of a group in sight: its count less the babies. */
+function grownOf(mob: NearbyMob): number {
+  return mob.count - (mob.young ?? 0);
+}
+
+/** Horizontal distance from a position to a pen's box, 0 inside it (the breed range of a pen's animals). */
+function horizontalToBox(at: Position, box: KnownPen["box"]): number {
+  const dx = Math.max(box.min.x - at.x, 0, at.x - box.max.x);
+  const dz = Math.max(box.min.z - at.z, 0, at.z - box.max.z);
+  return Math.hypot(dx, dz);
 }
 
 export class GameFacts {
@@ -58,8 +88,8 @@ export class GameFacts {
     const pen = ranch.pen;
     const species = this.speciesInSight(snapshot, at);
     if (species.length === 0) return {};
-    const answered = await this.readHuntable(at === "stop" ? species : species.filter((name) => !this.huntable.has(name)));
-    const bringable = pen !== null && pen.state === "ready" && sameDimension(pen.dimension, snapshot.dimension) && sameCell(pen.homeDoor, home.door) && pen.size >= PEN_SIZES.min;
+    const answered = await this.readSpecies(at === "stop" ? species : species.filter((name) => !this.huntable.has(name)));
+    const bringable = pen !== null && bringsInto(pen, home, snapshot.dimension);
     return Object.fromEntries(species.flatMap((name) => {
       const eats = this.eats.get(name);
       const huntable = this.huntable.get(name) === true && (at === "prompt" || answered.has(name));
@@ -67,6 +97,47 @@ export class GameFacts {
       const clause = penClause(name, eats, snapshot.inventory, pen, bringable);
       return clause === "" ? [] : [[name, clause] as const];
     }));
+  }
+
+  /**
+   * The pen's bill for what the bot carries (plan 2026-12-20-ranching-sooner Task 3b): `null` while the home is out of reach
+   * or a pen note exists, and when the block kinds cannot be read (not kept: read again next call).
+   */
+  async penBillFor(snapshot: BotSnapshot): Promise<PenBill | null> {
+    const ranch = this.inReach(snapshot);
+    if (ranch === null || ranch.pen !== null) return null;
+    try {
+      return penBill(await carriedParts((names) => this.kindsOf(names).then(Object.fromEntries), snapshot.inventory));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The food each kind breeds with, for the work prompt's breed line (Task 3b): `[]` unless a pen a bring can use stands within
+   * reach. Candidates: a kind the pen holds 2 or more grown of (`where` "pen"); a kind in sight, not in the census, with 2 or more
+   * grown while the bot stands within `BREED_RANGE` of the pen's box (`where` "near"). A kind whose animals in sight carry the
+   * `breedable` fact is left to the breed line; a kind with no food list (or none kept, read when not kept) is left out. Most
+   * grown first, then by name; at most 2. Its read keeps no huntable answer (`penUses` and `animalUses` read that themselves).
+   */
+  async breedFood(snapshot: BotSnapshot): Promise<readonly BreedFood[]> {
+    const ranch = this.inReach(snapshot);
+    if (ranch === null || ranch.home === null || ranch.pen === null || !bringsInto(ranch.pen, ranch.home, snapshot.dimension)) return [];
+    const pen = ranch.pen;
+    const census = pen.census?.animals ?? [];
+    const sight = new Map(animalMobs(snapshot.mobs).map((mob) => [mob.name, mob] as const));
+    const nearPen = horizontalToBox(snapshot.position, pen.box) <= BREED_RANGE;
+    const candidates = [
+      ...census.filter((kind) => kind.adults >= 2).map((kind) => ({ name: kind.name, adults: kind.adults, where: "pen" as const })),
+      ...(nearPen ? [...sight.values()].filter((mob) => !census.some((kind) => kind.name === mob.name) && grownOf(mob) >= 2).map((mob) => ({ name: mob.name, adults: grownOf(mob), where: "near" as const })) : []),
+    ].filter((kind) => sight.get(kind.name)?.breedable === undefined);
+    await this.readSpecies(candidates.map((kind) => kind.name).filter((name) => !this.eats.has(name)), false);
+    const fed = candidates.flatMap((kind): BreedFood[] => {
+      const eats = this.eats.get(kind.name);
+      if (eats === undefined || eats === null || eats.length === 0) return [];
+      return [{ animal: kind.name, adults: kind.adults, where: kind.where, ...foodFor(eats, snapshot.inventory) }];
+    });
+    return fed.sort((a, b) => b.adults - a.adults || (a.animal < b.animal ? -1 : 1)).slice(0, 2);
   }
 
   /** The home and the pen when the bot stands within reach of the home's door (`homeOutOfReach`) and owns a house; else null. */
@@ -139,7 +210,7 @@ export class GameFacts {
     const needs = openNeeds(snapshot, bed, foodReserve, isHungrySituation(work));
     if (needs.food === null && needs.items.length === 0) return {};
     const asked = at === "stop" ? species : species.filter((name) => !this.huntable.has(name));
-    const answered = await this.readHuntable(asked);
+    const answered = await this.readSpecies(asked);
     return Object.fromEntries(species.flatMap((name) => {
       const drops = this.animalDrops.get(name);
       const uses = drops === undefined || this.huntable.get(name) !== true || (at === "stop" && !answered.has(name)) ? "" : usesOf(drops, needs);
@@ -147,8 +218,12 @@ export class GameFacts {
     }));
   }
 
-  /** One runtime read of these species: keeps their drops and whether they may be hunted; the names it got an answer for (a failed read gets none, and keeps nothing). */
-  private async readHuntable(species: readonly string[]): Promise<ReadonlySet<string>> {
+  /**
+   * One runtime read of these species: keeps their drops and foods, and whether they may be hunted when `keepHuntable` (the
+   * prompt's and the leg-end's reads; `breedFood` keeps no huntable answer, so a later prompt reads it when the species is in
+   * sight). The names it got an answer for (a failed read gets none, and keeps nothing).
+   */
+  private async readSpecies(species: readonly string[], keepHuntable = true): Promise<ReadonlySet<string>> {
     const answered = new Set<string>();
     if (species.length === 0) return answered;
     const answers = await this.runtime.mobWhereabouts(species).catch((): Readonly<Record<string, MobWhereabouts>> => ({}));
@@ -156,7 +231,7 @@ export class GameFacts {
       if (answer.drops === undefined) continue;
       if (answer.eats !== undefined) this.eats.set(name, answer.eats);
       this.animalDrops.set(name, answer.drops);
-      this.huntable.set(name, (answer.loaded ?? 0) > 0);
+      if (keepHuntable) this.huntable.set(name, (answer.loaded ?? 0) > 0);
       answered.add(name);
     }
     return answered;

@@ -370,3 +370,120 @@ test("penUses at a leg's end: an animal penned since the prompt's read gives no 
   runtime.failReads = true;
   assert.deepEqual(await facts.penUses(newWork(OWN), sheepAt(), "stop"), {}, "a failed stop read");
 });
+
+// ---- the pen's bill and the breed food (plan 2026-12-20-ranching-sooner Task 3b) ----------------------------------------------
+
+/** A pen census holding these kinds, as the pen's own read keeps it. */
+const CENSUS_OF = (animals: PenCensus["animals"]): PenCensus => ({ seenAt: "2026-12-20T10:00:00Z", changedAt: "2026-12-20T10:00:00Z", animals, gateOpen: false, gateMissing: 0, gone: 0 });
+/** No animal in sight, at `position` (the bot stands at the home's door by default). */
+const NOBODY_AT = (position: Position = DOOR): BotSnapshot => ({ ...mobsIn(), position, dimension: "minecraft:overworld" });
+/** `count` grown animals of one kind in sight, the bot at `position`. */
+const GROWN_AT = (position: Position, name = "sheep", count = 2): BotSnapshot => ({ ...mobsIn(animal(name, count)), position, dimension: "minecraft:overworld" });
+const WHEAT_SHEEP = { animal: "sheep", where: "pen", food: "wheat", others: 0, carried: 0 } as const;
+
+test("penBillFor and breedFood: a home 49 blocks off gives neither; a pen note gives no bill; no pen gives no breed food", async () => {
+  const far = penFacts({ ...READY, pen: null }).facts;
+  assert.equal(await far.penBillFor(NOBODY_AT({ x: 49, y: 64, z: 0 })), null, "49 blocks off: out of reach");
+  assert.deepEqual(await far.breedFood(NOBODY_AT({ x: 49, y: 64, z: 0 })), [], "49 blocks off: out of reach");
+  assert.equal(await penFacts(READY).facts.penBillFor(NOBODY_AT()), null, "a pen note exists: no bill");
+  assert.deepEqual(await far.breedFood(GROWN_AT(DOOR)), [], "no pen: nothing to breed in");
+});
+
+test("penBillFor: the fences carried are counted from the runtime's tags (22 of one fence kind: 22); the block kinds are read once for the session; a failed read gives no bill and is read again", async () => {
+  const { runtime, facts } = penFacts({ ...READY, pen: null });
+  runtime.blockTags = { oak_fence: ["fences"] };
+  const plain = runtime.blockKinds.bind(runtime);
+  const asked: (readonly string[])[] = [];
+  runtime.blockKinds = async (names) => { asked.push([...names]); return plain(names); };
+  const snapshot = { ...NOBODY_AT(), inventory: [{ name: "oak_fence", count: 22, families: [] }] };
+  const bill = await facts.penBillFor(snapshot);
+  assert.equal(bill?.carriedFences, 22);
+  assert.equal(bill?.carriedGates, 0);
+  assert.equal((await facts.penBillFor(snapshot))?.carriedFences, 22);
+  assert.deepEqual(asked, [["oak_fence"]], "one read for two bills");
+  const broken = penFacts({ ...READY, pen: null });
+  broken.runtime.blockTags = { oak_fence: ["fences"] };
+  broken.runtime.blockKinds = async () => { throw new Error("no block kinds"); };
+  assert.equal(await broken.facts.penBillFor(snapshot), null, "a failed read: no bill");
+  broken.runtime.blockKinds = plain;
+  assert.equal((await broken.facts.penBillFor(snapshot))?.carriedFences, 22, "the failure was not kept");
+});
+
+test("breedFood: a pen holding 3 grown of a kind whose food is not carried gives one pen entry, also when one is in sight", async () => {
+  const { facts } = penFacts({ ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(3) }) });
+  assert.deepEqual(await facts.breedFood(NOBODY_AT()), [{ ...WHEAT_SHEEP, adults: 3 }]);
+  assert.deepEqual(await facts.breedFood(GROWN_AT(DOOR, "sheep", 3)), [{ ...WHEAT_SHEEP, adults: 3 }], "the same kind in the census and in sight: one pen entry");
+});
+
+test("breedFood: a kind whose animals in sight carry the breedable fact is left to the breed line; no food tag or an empty food list leaves a kind out", async () => {
+  const penned = { ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(3) }) };
+  const breedable = { ...NOBODY_AT(), mobs: [{ ...animal("sheep"), breedable: { food: "wheat", carried: 2, adults: 2 } }] };
+  assert.deepEqual(await penFacts(penned).facts.breedFood(breedable), []);
+  assert.deepEqual(await penFacts(penned, eatingAnswer("sheep", null)).facts.breedFood(NOBODY_AT()), [], "eats null: the game has no food tag");
+  assert.deepEqual(await penFacts(penned, eatingAnswer("sheep", [])).facts.breedFood(NOBODY_AT()), [], "eats empty");
+});
+
+test("breedFood: a kind in sight and not in the pen, 2 grown: a near entry within BREED_RANGE (16) of the pen's box, not at 17 or 30 blocks", async () => {
+  const { facts } = penFacts(READY);
+  const near = { ...WHEAT_SHEEP, adults: 2, where: "near" };
+  assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 0, y: 64, z: -28 })), [near], "16 blocks from the box's near edge (z -12): inside");
+  assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 0, y: 64, z: -29 })), [], "17 blocks: outside");
+  assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 0, y: 64, z: -42 })), [], "30 blocks: outside");
+});
+
+test("breedFood: the food named is the first carried, the others are counted and the count carried is given", async () => {
+  const { facts } = penFacts({ ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(2) }) }, eatingAnswer("sheep", ["wheat", "carrot", "beetroot"]));
+  const carrots = { ...NOBODY_AT(), inventory: [{ name: "carrot", count: 2, families: [] }] };
+  assert.deepEqual(await facts.breedFood(carrots), [{ animal: "sheep", adults: 2, where: "pen", food: "carrot", others: 2, carried: 2 }]);
+});
+
+test("breedFood: three kinds ready to breed give two entries, the most grown first, then by name", async () => {
+  const { runtime, facts } = penFacts({ ...READY, pen: penNote({ census: CENSUS_OF([{ name: "sheep", adults: 2, young: 0 }, { name: "cow", adults: 3, young: 0 }, { name: "pig", adults: 2, young: 0 }]) }) });
+  runtime.whereabouts = { sheep: eatingAnswer("sheep", ["wheat"]), cow: eatingAnswer("cow", ["wheat"]), pig: eatingAnswer("pig", ["carrot"]) };
+  assert.deepEqual((await facts.breedFood(NOBODY_AT())).map(({ animal, adults }) => [animal, adults]), [["cow", 3], ["pig", 2]]);
+});
+
+test("breedFood reads a kind out of sight without keeping its huntable answer: the prompt that sees it again reads it", async () => {
+  const ranch = { current: { ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(3) }) } };
+  const runtime = new FakeRuntime();
+  runtime.whereabouts = { sheep: eatingAnswer("sheep", ["wheat"]) };
+  const facts = new GameFacts(runtime, () => {}, () => ranch.current);
+  await facts.penUses(newWork(OWN), NOBODY_AT());
+  assert.deepEqual((await facts.breedFood(NOBODY_AT())).map(({ animal }) => animal), ["sheep"], "the breed line reads the sheep");
+  ranch.current = { ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(0) }) };
+  runtime.whereabouts = { sheep: eatingAnswer("sheep", ["wheat"], 0) };
+  assert.deepEqual(await facts.penUses(newWork(OWN), sheepAt()), {}, "loaded 0 when it comes into sight: all penned, the read is made again");
+});
+
+test("breedFood: a pen a bring cannot use (being built, size 4, another dimension, an earlier home door) gives no breed food", async () => {
+  const census = CENSUS_OF_SHEEP(3);
+  const cases: [string, KnownPen][] = [
+    ["being built", penNote({ state: "building", census })],
+    ["size 4", penNote({ size: 4, census })],
+    ["another dimension", penNote({ dimension: "the_nether", census })],
+    ["an earlier home door", penNote({ homeDoor: { x: 30, y: 64, z: 0 }, census })],
+  ];
+  for (const [why, pen] of cases) assert.deepEqual(await penFacts({ ...READY, pen }).facts.breedFood(NOBODY_AT()), [], why);
+});
+
+test("breedFood: the census needs 2 adults (1 gives nothing), and a kind in sight needs 2 grown (young are not grown)", async () => {
+  assert.deepEqual(await penFacts({ ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(1) }) }).facts.breedFood(NOBODY_AT()), [], "1 adult");
+  assert.deepEqual(await penFacts({ ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(2) }) }).facts.breedFood(NOBODY_AT()), [{ ...WHEAT_SHEEP, adults: 2 }], "2 adults");
+  const { facts } = penFacts(READY);
+  const inRange = { x: 0, y: 64, z: -28 };
+  const sheepWith = (count: number, young: number): BotSnapshot => ({ ...mobsIn({ ...animal("sheep", count), young }), position: inRange, dimension: "minecraft:overworld" });
+  assert.deepEqual(await facts.breedFood(sheepWith(3, 1)), [{ ...WHEAT_SHEEP, adults: 2, where: "near" }], "3 in sight, 1 young: 2 grown");
+  assert.deepEqual(await facts.breedFood(sheepWith(2, 1)), [], "2 in sight, 1 young: 1 grown");
+  assert.deepEqual(await facts.breedFood(GROWN_AT(inRange, "sheep", 1)), [], "1 grown in sight");
+});
+
+test("breedFood: the near range is measured from the pen's box: 16 blocks east or south is in, 17 is out; a diagonal by its hypotenuse", async () => {
+  const { facts } = penFacts(READY);
+  const entry = { ...WHEAT_SHEEP, adults: 2, where: "near" };
+  assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 18, y: 64, z: -10 })), [entry], "16 blocks east of the box (x 2)");
+  assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 19, y: 64, z: -10 })), [], "17 blocks east");
+  assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 2, y: 64, z: 8 })), [entry], "16 blocks south of the box (z -8)");
+  assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 2, y: 64, z: 9 })), [], "17 blocks south");
+  assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 11, y: 64, z: 4 })), [entry], "9 east, 12 south: 15 by the hypotenuse");
+  assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 14, y: 64, z: 4 })), [], "12 east, 12 south: 16.97, out");
+});

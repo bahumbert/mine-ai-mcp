@@ -35,13 +35,24 @@ export function openNeeds(snapshot: BotSnapshot, bed: BedSources | null, foodRes
 }
 
 /**
+ * The food a kind is penned or bred with (plan 2026-12-20-ranching-sooner Task 3b, N1): the first food the bot carries,
+ * else the first listed; `others` counts the other foods the kind eats; `carried` is the bot's count of `food`.
+ * `eats` is not empty here: a caller with no food list does not ask.
+ */
+export function foodFor(eats: readonly string[], inventory: BotSnapshot["inventory"]): { food: string; others: number; carried: number } {
+  const food = eats.find((item) => carried(inventory, item) > 0) ?? eats[0];
+  return { food, others: eats.length - 1, carried: carried(inventory, food) };
+}
+
+/**
  * What a pen does with one kind in sight, in the animals line's words (plan 2026-12-20-ranching-sooner Task 3a): with no pen,
  * `could be penned: they follow <food>`; with a pen a bring can use (`bringable`) that holds fewer than 2 grown of the kind,
- * `your pen holds <n>: pen bring leads them in, <food> held`; else "". `<food>` is the first food carried, else the first
- * listed, then ` or <k> other foods` when the kind eats more than one.
+ * `your pen holds <n>: pen bring leads them in, <food> held`; else "". `<food>` is `foodFor`'s food, then
+ * ` or <k> other foods` when the kind eats more than one.
  */
 export function penClause(species: string, eats: readonly string[], inventory: BotSnapshot["inventory"], pen: KnownPen | null, bringable: boolean): string {
-  const food = `${eats.find((item) => carried(inventory, item) > 0) ?? eats[0]}${eats.length > 1 ? ` or ${eats.length - 1} other foods` : ""}`;
+  const { food: first, others } = foodFor(eats, inventory);
+  const food = `${first}${others > 0 ? ` or ${others} other foods` : ""}`;
   if (pen === null) return `could be penned: they follow ${food}`;
   if (!bringable) return "";
   const adults = pen.census?.animals.find((kind) => kind.name === species)?.adults ?? 0;
