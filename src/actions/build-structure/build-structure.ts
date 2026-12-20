@@ -50,7 +50,7 @@ import {
 } from "./contract.js";
 
 /** The physical side of a build, injectable so the contract can be exercised without a server. */
-export type BuildStructurePhysics = Pick<BuildRequest, "movements" | "route" | "breakInPlace" | "canSeeDig" | "place">;
+export type BuildStructurePhysics = Pick<BuildRequest, "movements" | "route" | "breakInPlace" | "canSeeDig" | "place" | "refillMovements">;
 
 /**
  * The cells of the site are asked for by the build itself: a wrong block standing in one (a crafting table set down
@@ -63,11 +63,12 @@ export function siteBreakRequest(request: Pick<BuildStructureRequest, "cells" | 
   return (_block, position) => site.has(packKey(position.x, position.y, position.z));
 }
 
-function productionPhysics(
+export function productionPhysics(
   bot: Bot,
   navigation: NavigationRuntime,
   request: BuildStructureRequest,
 ): BuildStructurePhysics {
+  const requested = [...new Set(request.cells.map((cell) => cell.blockName))];
   return {
     // What the structure is made of must not be spent building scaffold to reach it.
     movements: (protectedCells) =>
@@ -76,10 +77,18 @@ function productionPhysics(
         isRequestedBreak: siteBreakRequest(request),
         // The build is the deliberate edit of its own house: pillaring up to a roof needs scaffold inside it.
         ignoreRegionsOwnedBy: bot.username,
-        protectedScaffoldNames: [...new Set(request.cells.map((cell) => cell.blockName))].filter(
-          (name) => name !== "air",
-        ),
+        protectedScaffoldNames: requested,
       }),
+    // The refill pass digs nothing and never reopens the bot's own regions, so it cannot make a hole to fill.
+    ...(request.refillRouteDigs === true && {
+      refillMovements: (protectedCells, alsoProtected) =>
+        createMovements(bot, {
+          protectedCells,
+          allowDigging: false,
+          ownRegionsShut: true,
+          protectedScaffoldNames: [...new Set([...requested, ...alsoProtected])],
+        }),
+    }),
     route: navigation.navigate,
     breakInPlace: navigation.breakBlockInPlace,
     canSeeDig: (target, standing) => {
@@ -264,11 +273,16 @@ function requestRefusal(run: BuildRun): BuildStructureResult | null {
 /** One attempt: build what is still wrong with the request's shared progress, then settle the whole request's audit. */
 async function buildAttempt(run: BuildRun, context: ActionContext): Promise<BuildStructureResult> {
   const { bot, request, physics, progress, kept, toolLoss } = run;
+  const refill = physics.refillMovements;
   const result = await build(bot, {
     ...physics,
     // Its own correct cells, and what earlier calls of the same structure built (`keep`): a route to the roof must
     // not dig through the walls (live 2026-10-01: 11 cells of a finished house dug out).
     movements: (protectedCells) => physics.movements(kept.size === 0 ? protectedCells : keptWith(protectedCells, kept)),
+    ...(refill && {
+      refillMovements: (protectedCells, alsoProtected) =>
+        refill(kept.size === 0 ? protectedCells : keptWith(protectedCells, kept), alsoProtected),
+    }),
     route: (options) => physics.route({ ...options, ...(toolLoss && { onToolSelected: toolLoss.select }) }),
     breakInPlace: (options) => physics.breakInPlace({ ...options, ...(toolLoss && { onToolSelected: toolLoss.select }) }),
     cells: request.cells.map(toBuildCell),
@@ -353,7 +367,13 @@ export function formatBuildStructureResult(result: BuildStructureResult): string
         (leftCount > 0 ? `, ${leftCount} still standing (${left.map(({ x, y, z }) => `${x} ${y} ${z}`).join("; ")}${leftCount > left.length ? "; ..." : ""})` : ""),
     );
   }
-  if (structure.holes !== undefined) lines.push(`- Holes the routes dug: ${structure.holes.dug}, refilled ${structure.holes.filled}`);
+  if (structure.holes !== undefined) {
+    const { dug, filled, left, leftCount } = structure.holes;
+    lines.push(
+      `- Holes the routes dug: ${dug}, refilled ${filled}` +
+        (leftCount > 0 ? `, ${leftCount} left (${left.map(({ x, y, z, reason }) => `${x} ${y} ${z}: ${reason}`).join("; ")}${leftCount > left.length ? "; ..." : ""})` : ""),
+    );
+  }
   if (result.status !== "succeeded") lines.push("", `**Observed stop:** ${result.error}`);
   return lines.join("\n");
 }

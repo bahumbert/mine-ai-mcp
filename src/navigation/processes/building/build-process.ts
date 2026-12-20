@@ -61,6 +61,7 @@ import { enclosesBot } from "./build-enclosure.js";
 import { workInReach } from "./build-in-reach.js";
 import { StepOutWatch } from "./build-step-out.js";
 import { routeDigRecorder, type RouteDig } from "./route-digs.js";
+import { finishBuild, type HoleLeft } from "./build-end.js";
 
 export { faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 export { enclosesBot } from "./build-enclosure.js";
@@ -104,6 +105,8 @@ export interface BuildRequest {
   readonly movements: (protectedCells: CellKeys) => MovementPolicy;
   /** Policy for each work route. In-reach digs and the outside leg use `movements`. */
   readonly routeMovements?: (protectedCells: CellKeys) => MovementPolicy;
+  /** The policy of the refill pass that puts the route digs back (`build-end.ts`), with the names it may bridge with. */
+  readonly refillMovements?: (protectedCells: CellKeys, alsoProtected: readonly string[]) => MovementPolicy;
   /** A route refusal lasts while this observation stays equal. Without it, the refusal lasts the run. */
   readonly routeObservation?: () => string;
   readonly route: Navigate;
@@ -129,7 +132,7 @@ export interface BuildResult {
   readonly cells: readonly { readonly cell: BuildCell; readonly state: BuildCellState }[];
   /** The blocks the build's own routes placed to get about (not cells of the structure), and what became of them. */
   readonly scaffold: { readonly placed: number; readonly removed: number; readonly left: readonly BlockPosition[] };
-  readonly holes: { readonly dug: number; readonly filled: number; readonly left: readonly { readonly position: BlockPosition; readonly reason: string }[] };
+  readonly holes: { readonly dug: number; readonly filled: number; readonly left: readonly { readonly position: BlockPosition; readonly reason: HoleLeft }[] };
 }
 
 export interface PlacedScaffold {
@@ -151,9 +154,16 @@ export class BuildProgress {
   /** For each cell a body refused, the blocks placed and dug when it was last looked at again (`build-body-cells.ts`). */
   readonly bodyLooks = new Map<number, number>();
   readonly routeDigs = new Map<number, RouteDig>(); // cells a route dug outside the request, first state: `holes`
+  /** The block each route dig was refilled with, recorded when chosen (`build-end.ts`), so a resume gives it back. */
+  readonly refillGiven = new Map<number, string>();
+  #refill: BuildProgress | undefined;
+  /** The refill pass's own tally and scaffold, kept across the attempts a reflex cuts the request into. */
+  get refill(): BuildProgress {
+    return (this.#refill ??= new BuildProgress());
+  }
 }
 
-const keyOf = (position: BlockPosition) => packKey(position.x, position.y, position.z);
+export const keyOf = (position: BlockPosition) => packKey(position.x, position.y, position.z);
 
 /**
  * The cell the bot's feet are in, as navigation counts it: standing on a floor lower than a full block (farmland,
@@ -164,7 +174,7 @@ export function feetOf(bot: Bot): Vec3 {
   return asVec3(navigationFeet(bot.entity.position, bot.entity.onGround === true));
 }
 
-function boundsOf(cells: readonly BuildCell[]): { min: Vec3; max: Vec3 } {
+export function boundsOf(cells: readonly BuildCell[]): { min: Vec3; max: Vec3 } {
   const min = new Vec3(Infinity, Infinity, Infinity);
   const max = new Vec3(-Infinity, -Infinity, -Infinity);
   for (const { position } of cells) {
@@ -174,7 +184,7 @@ function boundsOf(cells: readonly BuildCell[]): { min: Vec3; max: Vec3 } {
   return { min, max };
 }
 
-function carriedCounts(bot: Bot): Map<string, number> {
+export function carriedCounts(bot: Bot): Map<string, number> {
   const counts = new Map<string, number>();
   for (const item of bot.inventory.items()) counts.set(item.name, (counts.get(item.name) ?? 0) + item.count);
   return counts;
@@ -419,19 +429,31 @@ export class BuildTargeting {
   }
 }
 
+/**
+ * `build` (the default): the loop, then what a build does last (`finishBuild`). `"scaffold"` takes the scaffold down
+ * (`true`), `"refill"` puts the route digs back with its own policy and records no digs. `false` reads `"build"`.
+ */
+export type BuildMode = "build" | "refill" | "scaffold";
+
 export async function build(
   bot: Bot,
   request: BuildRequest,
-  takingScaffoldDown = false,
+  mode: BuildMode | boolean = "build",
   progress: BuildProgress = new BuildProgress(),
 ): Promise<BuildResult> {
-  const targeting = new BuildTargeting(bot, request, takingScaffoldDown, progress);
+  const resolved: BuildMode = mode === true ? "scaffold" : mode === false ? "build" : mode;
+  const built = await buildLoop(bot, request, resolved, progress);
+  return resolved === "build" ? finishBuild(bot, request, built, progress) : built;
+}
+
+async function buildLoop(bot: Bot, request: BuildRequest, mode: BuildMode, progress: BuildProgress): Promise<BuildResult> {
+  const targeting = new BuildTargeting(bot, request, mode === "scaffold", progress);
   const movements = request.movements(targeting.protectedCells);
   // Every block the routes of this request placed (live 2026-10-11, Theo: a ring of dirt at head height round his new
   // house shut him in): taken down once the structure is complete, those of earlier attempts included.
   const scaffold = progress.scaffold;
-  const onPlacement = takingScaffoldDown ? undefined : (placed: PlacedScaffold) => void scaffold.set(keyOf(placed.position), placed);
-  const onBreakConfirmed = takingScaffoldDown ? undefined : routeDigRecorder(progress.routeDigs, request.cells);
+  const onPlacement = mode === "scaffold" ? undefined : (placed: PlacedScaffold) => void scaffold.set(keyOf(placed.position), placed);
+  const onBreakConfirmed = mode === "build" ? routeDigRecorder(progress.routeDigs, request.cells) : undefined;
   let idlePasses = 0;
   const stepOuts = new StepOutWatch();
 
@@ -443,7 +465,7 @@ export async function build(
     if (request.stopSignal?.aborted) return targeting.result("stopped", String(request.stopSignal.reason));
     targeting.progress.passes += 1;
     targeting.refresh();
-    if (targeting.wrong().length === 0) return takingScaffoldDown ? targeting.result("complete", null) : takeScaffoldDown(bot, request, targeting.result("complete", null), scaffold);
+    if (targeting.wrong().length === 0) return targeting.result("complete", null);
 
     // Standing in a cell the structure needs means every placement around it
     // would either be refused or wall the bot into a pit, so step out first;
@@ -564,36 +586,4 @@ async function runRoute(
     signal: request.signal,
     stopSignal: request.stopSignal,
   });
-}
-
-/** Whether the scaffold block placed at a cell still stands there. */
-const standsStill = (bot: Bot, placed: PlacedScaffold): boolean => bot.blockAt(asVec3(placed.position))?.stateId === placed.stateId;
-
-/**
- * Takes the scaffold down after a complete build: every block the routes placed (in any attempt) that is no cell of
- * the structure and still stands, highest first, through the build's own loop with those cells as air (the
- * structure's cells stay as they are, so they stay protected). One pass: scaffold this pass places itself, or cannot
- * reach, stays and is reported; scaffold already gone (taken down by an earlier attempt, a reflex or another bot) is
- * skipped and counts as removed. A failure here never fails the build, except an abort, which a resume runs again.
- */
-async function takeScaffoldDown(
-  bot: Bot,
-  request: BuildRequest,
-  built: BuildResult,
-  scaffold: ReadonlyMap<number, PlacedScaffold>,
-): Promise<BuildResult> {
-  if (scaffold.size === 0) return built;
-  const structure = new Set(request.cells.map((cell) => keyOf(cell.position)));
-  const temporary = [...scaffold.entries()].filter(([key]) => !structure.has(key)).map(([, placed]) => placed);
-  const standing = temporary.filter((placed) => standsStill(bot, placed)).sort((a, b) => b.position.y - a.position.y);
-  if (standing.length > 0) {
-    try {
-      await build(bot, { ...request, removeWrongBlocks: true, cells: [...request.cells, ...standing.map(({ position }) => ({ position, blockName: "air" }))] }, true);
-    } catch (error) {
-      request.signal?.throwIfAborted();
-      void error;
-    }
-  }
-  const left = standing.filter((placed) => standsStill(bot, placed)).map(({ position }) => position);
-  return { ...built, scaffold: { placed: scaffold.size, removed: temporary.length - left.length, left } };
 }

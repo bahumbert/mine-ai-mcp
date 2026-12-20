@@ -324,6 +324,13 @@ test("a protected region refuses route digging and scaffolding in it, but not wa
   assert.equal(policy.evaluateBreak(stone, inside, world).decision.kind, "penalized", "an overworld region stays in the overworld");
 });
 
+test("a refill policy with ownRegionsShut offers no own-region escape, a route policy offers one", () => {
+  const bot = createFakeBot({ username: "Ayla" }).bot;
+  setProtectedRegionsProvider(bot, () => [{ regionId: 1, dimension: "overworld", min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Ayla", label: "small medieval house" }]);
+  assert.notEqual(createMovements(bot).ownRegionEscape, undefined, "a route may reopen its own region once a search starts inside it");
+  assert.equal(createMovements(bot, { ownRegionsShut: true }).ownRegionEscape, undefined, "the refill pass never reopens it");
+});
+
 test("a sealed pit's guard cells refuse route digging but not placing or walking", () => {
   const bot = botCarrying();
   const policy = createMovements(bot);

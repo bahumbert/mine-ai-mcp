@@ -9,12 +9,9 @@ import { createFakeClock } from "../../../test-support/fake-bot/index.js";
 import { build, BuildProgress, BuildTargeting, enclosesBot, holdsCell, keptWith, type BuildCell, type BuildRequest, type BuildResult } from "./build-process.js";
 import { observation } from "../../../test-support/navigation.js";
 import { routeDigWorld } from "../../../test-support/route-dig-world.js";
+import { cells } from "../../../test-support/build-cells.js";
 
 const goalTestWorld = new GoalTestWorld();
-
-function cells(list: [number, number, number][], blockName = "cobblestone"): BuildCell[] {
-  return list.map(([x, y, z]) => ({ position: { x, y, z }, blockName }));
-}
 
 function kinds(result: BuildResult): string[] {
   return result.cells.map(({ state }) => state.kind);

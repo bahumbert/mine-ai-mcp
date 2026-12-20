@@ -45,7 +45,7 @@ export function scaffoldBlockNames(bot: Bot): readonly string[] {
 }
 
 /** Whether the item places a block a route can stand on: a full solid cube, not falling, interactive or a liquid. */
-function placesStandingCube(bot: Bot, name: string): boolean {
+export function placesStandingCube(bot: Bot, name: string): boolean {
   const block = bot.registry.blocksByName[name];
   if (!block) return false;
   const { geometry, traits } = observeMineflayerBlock(blockClass(bot).fromStateId(block.defaultState, 0));
@@ -148,6 +148,8 @@ export interface MineflayerMovementPolicyOptions {
    * Every other region refuses both.
    */
   readonly ignoreRegionsOwnedBy?: string;
+  /** No once-per-run reopening of the bot's own regions after a no-path search started inside one. */
+  readonly ownRegionsShut?: boolean;
   /** Lets routes swim deep open water (`deep-water.ts`); off by default: it is crossed by boat (`navigate`). */
   readonly allowDeepWater?: boolean;
 }
@@ -472,7 +474,7 @@ export function createMineflayerMovementPolicy(
   // Read at each check rather than when the policy is made, like the navigation policy: a region protected while a
   // long action runs applies to its next search.
   let ownRegionsOpen = false;
-  const ownRegionEscape: OwnRegionEscape | undefined = options.ignoreRegionsOwnedBy === undefined
+  const ownRegionEscape: OwnRegionEscape | undefined = options.ignoreRegionsOwnedBy === undefined && options.ownRegionsShut !== true
     ? {
         inside: (x, y, z) => readProtectedRegions(bot).some((region) =>
           sameOwner(region.owner, bot.username) && protectedRegionAt([region], bot.game.dimension, x, y, z) !== null),

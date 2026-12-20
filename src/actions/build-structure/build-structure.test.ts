@@ -5,10 +5,14 @@ import { Vec3 } from "vec3";
 import { structureWorld } from "../../test-support/structure-world.js";
 import { routeDigWorld } from "../../test-support/route-dig-world.js";
 import { parseBuildStructureRequest, portalFrameCells, type StructureCell } from "./contract.js";
-import { formatBuildStructureResult, buildStructure, beginBuildStructure, createBuildStructureAction } from "./build-structure.js";
+import { formatBuildStructureResult, buildStructure, beginBuildStructure, createBuildStructureAction, productionPhysics } from "./build-structure.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
-import { packKey } from "../../navigation/index.js";
+import { packKey, type NavigationRuntime } from "../../navigation/index.js";
+import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { flatWorld } from "../../test-support/navigation.js";
+import { blockClass, observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
+import type { BuildStructureRequest } from "./contract.js";
 
 function cells(list: [number, number, number][], blockName = "cobblestone"): StructureCell[] {
   return list.map(([x, y, z]) => ({ x, y, z, blockName }));
@@ -250,6 +254,34 @@ test("refill_route_digs: the audit reports the holes the routes dug, and only wh
   assert.equal(notAsked.status, "succeeded");
   assert.equal("holes" in (notAsked.structure ?? {}), false, "no holes field without refill_route_digs");
   assert.doesNotMatch(formatBuildStructureResult(notAsked), /Holes the routes dug/);
+});
+
+test("production refill movements: the refill pass refuses a dig and a scaffold cell in the bot's own region and never reopens it", () => {
+  const { bot } = createFakeBot({ username: "Ayla", carried: { dirt: 10 } });
+  setProtectedRegionsProvider(bot, () => [{ regionId: 1, dimension: "overworld", min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Ayla", label: "small medieval house" }]);
+  const request = { cells: cells([[10, 64, 0]]), removeWrongBlocks: false, refillRouteDigs: true } as BuildStructureRequest;
+  const physics = productionPhysics(bot, {} as NavigationRuntime, request);
+  const world = flatWorld();
+  const stone = observeMineflayerBlock(blockClass(bot).fromStateId(bot.registry.blocksByName.stone!.defaultState, 0));
+  const noCells = { has: () => false };
+
+  const refill = physics.refillMovements!(noCells, []);
+  assert.equal(refill.allowDigging, false, "the refill pass digs nothing");
+  assert.equal(refill.evaluateBreak(stone, { x: 1, y: 64, z: 1 }, world).decision.kind, "prohibited", "a refill pass digs nothing in its own region");
+  assert.equal(refill.decidePlace(1, 65, 1, world).kind, "prohibited", "nor scaffolds in it");
+  assert.equal(refill.ownRegionEscape, undefined, "and has no once-per-run reopening");
+
+  const route = physics.movements(noCells);
+  assert.equal(route.decidePlace(1, 65, 1, world).kind, "allowed", "the build's own movements still scaffold in its own region");
+  assert.equal(route.allowDigging, true, "and dig: the build's own policy takes the refill's scaffold down");
+});
+
+test("production refill movements protect the names the pass is given: a block the pass chose is not spent as scaffold", () => {
+  const { bot } = createFakeBot({ username: "Ayla", carried: { dirt: 10 } });
+  const request = { cells: cells([[10, 64, 0]], "cobblestone"), removeWrongBlocks: false, refillRouteDigs: true } as BuildStructureRequest;
+  const physics = productionPhysics(bot, {} as NavigationRuntime, request);
+  assert.equal(physics.refillMovements!({ has: () => false }, ["dirt"]).scaffold, null, "dirt is the refill's block: protected");
+  assert.notEqual(physics.refillMovements!({ has: () => false }, []).scaffold, null, "unprotected, dirt is scaffold");
 });
 
 // Reflex continuity (spec 2026-10-18, R2): a reflex that takes the body mid-build hands it back, and the build goes on

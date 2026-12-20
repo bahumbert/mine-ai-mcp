@@ -5,6 +5,7 @@ import { registryNameSchema } from "../registry-name.js";
 import { REFUSAL_CAUSES } from "../../world/placement.js";
 import { HORIZONTAL_FACINGS, type HorizontalFacing } from "../../world/facing.js";
 import { BLOCK_AXES, BLOCK_HALVES, type BlockAxis, type BlockHalf } from "../../world/block-states.js";
+import { HOLE_LEFT_REASONS } from "../../navigation/processes/building/build-end.js";
 
 export const BUILD_STRUCTURE = "build_structure" as const;
 export const BUILD_STRUCTURE_DESCRIPTION =
@@ -233,7 +234,7 @@ export const structureAuditSchema = z.strictObject({
       dug: z.number().int().positive(),
       filled: z.number().int().nonnegative(),
       left: z
-        .array(z.strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int(), reason: z.string() }))
+        .array(z.strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int(), reason: z.enum(HOLE_LEFT_REASONS) }))
         .max(NAMED_CELLS_PER_REASON),
       leftCount: z.number().int().nonnegative(),
     })

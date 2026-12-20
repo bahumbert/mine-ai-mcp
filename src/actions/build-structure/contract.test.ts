@@ -31,7 +31,7 @@ test("refill_route_digs parses to a flag, false when absent", () => {
 });
 
 test("a holes audit reports at least one dug cell; zero dug is refused", () => {
-  const holes = { dug: 1, filled: 0, left: [{ x: 9, y: 63, z: 2, reason: "a block could not be placed" }], leftCount: 1 };
+  const holes = { dug: 1, filled: 0, left: [{ x: 9, y: 63, z: 2, reason: "not_filled" }], leftCount: 1 };
   assert.equal(buildStructureResultSchema.safeParse({ status: "succeeded", structure: { ...structure, holes } }).success, true);
   assert.equal(
     buildStructureResultSchema.safeParse({ status: "succeeded", structure: { ...structure, holes: { ...holes, dug: 0 } } }).success,
