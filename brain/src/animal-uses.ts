@@ -2,6 +2,7 @@
 import { bedNeedFires, findCaringNeeds, type BedSources } from "./caring-finders.ts";
 import { carried } from "./gathering/stacks.ts";
 import type { MobWhereabouts } from "./gathering/mob-source.ts";
+import type { KnownPen } from "./memory.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 
 /** What a mob drops, as `view_block_drops` says it (`food`: the game's food points of the item, null when it is no food). */
@@ -9,7 +10,7 @@ export type MobDrops = NonNullable<MobWhereabouts["drops"]>;
 
 /**
  * What the bot lacks and an animal can give: the food words (null: food is no need) and each carried-short item with its
- * count and what it is for. A later need (ranching) adds one entry here and in `openNeeds`.
+ * count and what it is for. A later need adds one entry here and in `openNeeds`; a pen's clause is no need (`penClause`).
  */
 export interface OpenNeeds {
   readonly food: string | null;
@@ -31,6 +32,20 @@ export function openNeeds(snapshot: BotSnapshot, bed: BedSources | null, foodRes
     return missing > 0 ? [{ item, missing, forWhat: "a bed" }] : [];
   });
   return { food, items };
+}
+
+/**
+ * What a pen does with one kind in sight, in the animals line's words (plan 2026-12-20-ranching-sooner Task 3a): with no pen,
+ * `could be penned: they follow <food>`; with a pen a bring can use (`bringable`) that holds fewer than 2 grown of the kind,
+ * `your pen holds <n>: pen bring leads them in, <food> held`; else "". `<food>` is the first food carried, else the first
+ * listed, then ` or <k> other foods` when the kind eats more than one.
+ */
+export function penClause(species: string, eats: readonly string[], inventory: BotSnapshot["inventory"], pen: KnownPen | null, bringable: boolean): string {
+  const food = `${eats.find((item) => carried(inventory, item) > 0) ?? eats[0]}${eats.length > 1 ? ` or ${eats.length - 1} other foods` : ""}`;
+  if (pen === null) return `could be penned: they follow ${food}`;
+  if (!bringable) return "";
+  const adults = pen.census?.animals.find((kind) => kind.name === species)?.adults ?? 0;
+  return adults < 2 ? `your pen holds ${adults}: pen bring leads them in, ${food} held` : "";
 }
 
 /**

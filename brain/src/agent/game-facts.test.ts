@@ -2,11 +2,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { MobSource, MobWhereabouts } from "../gathering/mob-source.ts";
+import type { KnownPen, PenCensus } from "../memory.ts";
+import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { snapshotWith } from "../prompt-fixtures.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
 import type { NearbyMob } from "../status-snapshot.ts";
 import { FakeRuntime } from "../testing.ts";
-import { GameFacts } from "./game-facts.ts";
+import { GameFacts, type RanchFacts } from "./game-facts.ts";
 import { getsAnimalUses, newWork, type SituationState } from "./work.ts";
 
 test("breedableNear: a kind is breedable near only when some mob group carries the runtime's breedable fact (what the agent passes as canBreed; plan 2026-12-14-animal-breeding Task 10)", () => {
@@ -280,4 +282,91 @@ test("animalUses: a bed recipe that cannot be read leaves the food use", async (
   runtime.craftingNeeds = async () => { throw new Error("no recipe"); };
   const facts = new GameFacts(runtime, () => {});
   assert.deepEqual(await facts.animalUses(newWork(OWN), mobsIn(animal("sheep"))), { sheep: "mutton: you carry no food" });
+});
+
+// ---- what a pen would do with an animal in sight (plan 2026-12-20-ranching-sooner Task 3a) ----------------------------
+
+const DOOR = { x: 0, y: 64, z: 0 };
+const HOME_HOUSE = { size: "small", style: "medieval", door: DOOR, facing: "north", materials: {} } as const;
+const HOME_RECORD: HomeRecord = { name: "your home", door: DOOR, facing: "north", dimension: "overworld", min: { x: -4, y: 64, z: -4 }, max: { x: 4, y: 70, z: 4 }, house: HOME_HOUSE };
+const HOUSE_PLACE: KnownPlace = { name: "the small medieval house you built", detail: "door 0 64 0 facing north", own: true, house: HOME_HOUSE };
+const CENSUS_OF_SHEEP = (adults: number): PenCensus => ({ seenAt: "2026-12-20T10:00:00Z", changedAt: "2026-12-20T10:00:00Z", animals: [{ name: "sheep", adults, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 });
+const penNote = (overrides: Partial<KnownPen> = {}): KnownPen => ({ state: "ready", box: { min: { x: -2, y: 64, z: -12 }, max: { x: 2, y: 64, z: -8 } }, gate: { x: 0, y: 64, z: -8 }, facing: "north", size: 5, dimension: "overworld", madeAt: "2026-12-20T10:00:00Z", homeDoor: DOOR, ...overrides });
+/** Home, a ready size 5 pen built for that door, and a house of its own: the bot can work its pen from the home. */
+const READY: RanchFacts = { home: HOME_RECORD, pen: penNote(), places: [HOUSE_PLACE] };
+/** The answer for a species that says what it eats (`eats`: null for a mob with no food tag); drops and `loaded` as the other answers. */
+const eatingAnswer = (mob: string, eats: string[] | null, loaded = 3): MobWhereabouts => ({ mob, hostile: false, loaded, drops: [{ item: "feather", chance: 1, food: null }], eats });
+const HOLDS_NONE = "your pen holds 0: pen bring leads them in, wheat held";
+
+/** Facts for a pen test: `ranch` is what the home and the pen say, `sheep` the runtime's answer for sheep. */
+function penFacts(ranch: RanchFacts, sheep: MobWhereabouts = eatingAnswer("sheep", ["wheat"])): { runtime: FakeRuntime; facts: GameFacts } {
+  const runtime = new FakeRuntime();
+  runtime.whereabouts = { sheep };
+  return { runtime, facts: new GameFacts(runtime, () => {}, () => ranch) };
+}
+/** A snapshot with one sheep in sight, at `position` in `dimension` (the bot stands at the home's door by default). */
+const sheepAt = (position: Position = DOOR, dimension = "minecraft:overworld"): BotSnapshot => ({ ...mobsIn(animal("sheep")), position, dimension });
+const penPrompt = (facts: GameFacts, snapshot: BotSnapshot = sheepAt()) => facts.penUses(newWork(OWN), snapshot);
+
+test("penUses: no home, a home 49 blocks off, or another dimension: no pen clause; 48 blocks off is in reach", async () => {
+  assert.deepEqual(await penPrompt(penFacts({ ...READY, home: null }).facts), {}, "no home, though a house of its own is known");
+  assert.deepEqual(await penPrompt(penFacts(READY).facts, sheepAt({ x: 49, y: 64, z: 0 })), {}, "49 blocks off: out of reach");
+  assert.deepEqual(await penPrompt(penFacts(READY).facts, sheepAt({ x: 48, y: 64, z: 0 })), { sheep: HOLDS_NONE }, "48 blocks off: in reach");
+  assert.deepEqual(await penPrompt(penFacts(READY).facts, sheepAt(DOOR, "minecraft:the_nether")), {}, "another dimension");
+});
+
+test("penUses: a pen of another dimension, or built for an earlier home door, is no pen to bring into", async () => {
+  assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: penNote({ dimension: "the_nether" }) }).facts), {});
+  assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: penNote({ homeDoor: { x: 30, y: 64, z: 0 } }) }).facts), {});
+});
+
+test("penUses: a pen being built (its note `building`) gives no pen clause", async () => {
+  assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: penNote({ state: "building" }) }).facts), {});
+});
+
+test("penUses: an order and a hungry question's work have no pen clause", async () => {
+  const { facts } = penFacts({ ...READY, pen: null });
+  assert.deepEqual(await facts.penUses(newWork({ ...OWN, requester: "Player1" }), sheepAt()), {});
+  const hungry = newWork(OWN, null, { info: { kind: "hungry", cause: "You are hungry (4/20) and carry no food", raisedAt: 0, food: 4 }, order: null, told: false });
+  assert.deepEqual(await facts.penUses(hungry, sheepAt()), {});
+});
+
+test("penUses: no pen, a species that follows one food: `could be penned` names it; its food list absent: nothing", async () => {
+  assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: null }).facts), { sheep: "could be penned: they follow wheat" });
+  assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: null }, eatingAnswer("sheep", null)).facts), {}, "eats null: the game has no food tag");
+});
+
+test("penUses: the food named is the first one carried, and the others are counted", async () => {
+  const foods = ["wheat", "carrot", "beetroot"];
+  const carrot = { ...sheepAt(), inventory: [{ name: "carrot", count: 2, families: [] }] };
+  assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: null }, eatingAnswer("sheep", foods)).facts, carrot), { sheep: "could be penned: they follow carrot or 2 other foods" });
+  assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: null }, eatingAnswer("sheep", foods)).facts), { sheep: "could be penned: they follow wheat or 2 other foods" }, "none carried: the first of the list");
+});
+
+test("penUses: a ready pen that holds fewer than 2 grown of the kind says how many it holds and the food; 2 or more: nothing", async () => {
+  assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(1) }) }).facts), { sheep: "your pen holds 1: pen bring leads them in, wheat held" });
+  assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(2) }) }).facts), {});
+});
+
+test("penUses: a pen of size 4 is too small for a bring (size 5 is the smallest), a size 5 pen is not", async () => {
+  assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: penNote({ size: 4 }) }).facts), {}, "size 4: lead_animals refuses it");
+  assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: penNote({ size: 5 }) }).facts), { sheep: HOLDS_NONE });
+});
+
+test("penUses: a failed read gives no pen clause and is read again next call", async () => {
+  const { runtime, facts } = penFacts(READY);
+  runtime.failReads = true;
+  assert.deepEqual(await penPrompt(facts), {});
+  runtime.failReads = false;
+  assert.deepEqual(await penPrompt(facts), { sheep: HOLDS_NONE });
+});
+
+test("penUses at a leg's end: an animal penned since the prompt's read gives no pen clause; a failed stop read gives none", async () => {
+  const { runtime, facts } = penFacts(READY);
+  assert.deepEqual(await penPrompt(facts), { sheep: HOLDS_NONE });
+  runtime.whereabouts = { sheep: eatingAnswer("sheep", ["wheat"], 0) };
+  assert.deepEqual(await facts.penUses(newWork(OWN), sheepAt(), "stop"), {}, "loaded 0 in the stop read: all penned");
+  runtime.whereabouts = { sheep: eatingAnswer("sheep", ["wheat"]) };
+  runtime.failReads = true;
+  assert.deepEqual(await facts.penUses(newWork(OWN), sheepAt(), "stop"), {}, "a failed stop read");
 });

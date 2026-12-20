@@ -1,9 +1,10 @@
 // What a bot lacks (food, a bed's wool) and what an animal drops that fills it (plan 2026-12-16-l6-explore-enough Task 8).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { openNeeds, usesOf, type OpenNeeds } from "./animal-uses.ts";
+import { openNeeds, penClause, usesOf, type OpenNeeds } from "./animal-uses.ts";
 import type { BedSources } from "./caring-finders.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
+import type { KnownPen } from "./memory.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 
@@ -67,4 +68,33 @@ test("an animal that drops nothing the bot lacks has no use", () => {
   assert.equal(usesOf(cow, { food: null, items: [] }), "", "no need: nothing");
   assert.equal(usesOf([{ item: "leather", chance: 1, food: null }], { food: "you carry no food", items: [] }), "", "food need and no food drop: nothing");
   assert.equal(usesOf([], { food: "you carry no food", items: [{ item: "white_wool", missing: 1, forWhat: "a bed" }] }), "");
+});
+
+// ---- the pen's clause of an animal in sight (plan 2026-12-20-ranching-sooner Task 3a) ----------------------------
+
+const PEN_AT_HOME: KnownPen = { state: "ready", box: { min: { x: 0, y: 64, z: 0 }, max: { x: 4, y: 64, z: 4 } }, gate: { x: 2, y: 64, z: -1 }, facing: "north", size: 5, dimension: "overworld", madeAt: "2026-12-20T10:00:00Z", homeDoor: { x: 0, y: 64, z: 0 } };
+const penWithAdults = (name: string, adults: number): KnownPen => ({ ...PEN_AT_HOME, census: { seenAt: "2026-12-20T10:00:00Z", changedAt: "2026-12-20T10:00:00Z", animals: [{ name, adults, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 } });
+const NOTHING_CARRIED = snapshotWith([]).inventory;
+
+test("penClause: with no pen, the kind could be penned and follows its food", () => {
+  assert.equal(penClause("sheep", ["wheat"], NOTHING_CARRIED, null, false), "could be penned: they follow wheat");
+});
+
+test("penClause: the food named is the first carried, else the first listed; the other foods are counted", () => {
+  const foods = ["wheat", "carrot", "beetroot"];
+  const carrot = [{ name: "carrot", count: 1, families: [] }];
+  assert.equal(penClause("cow", foods, carrot, null, false), "could be penned: they follow carrot or 2 other foods");
+  assert.equal(penClause("cow", foods, NOTHING_CARRIED, null, false), "could be penned: they follow wheat or 2 other foods");
+  assert.equal(penClause("cow", ["wheat"], NOTHING_CARRIED, null, false), "could be penned: they follow wheat", "one food: no count");
+});
+
+test("penClause: a bringable pen says how many grown of the kind it holds (0 with no census), and nothing once it holds 2", () => {
+  assert.equal(penClause("sheep", ["wheat"], NOTHING_CARRIED, PEN_AT_HOME, true), "your pen holds 0: pen bring leads them in, wheat held");
+  assert.equal(penClause("sheep", ["wheat"], NOTHING_CARRIED, penWithAdults("sheep", 1), true), "your pen holds 1: pen bring leads them in, wheat held");
+  assert.equal(penClause("sheep", ["wheat"], NOTHING_CARRIED, penWithAdults("sheep", 2), true), "", "2 grown: nothing to add");
+  assert.equal(penClause("cow", ["wheat"], NOTHING_CARRIED, penWithAdults("sheep", 1), true), "your pen holds 0: pen bring leads them in, wheat held", "a kind not in the census counts 0");
+});
+
+test("penClause: a pen that a bring cannot use says nothing", () => {
+  assert.equal(penClause("sheep", ["wheat"], NOTHING_CARRIED, PEN_AT_HOME, false), "");
 });

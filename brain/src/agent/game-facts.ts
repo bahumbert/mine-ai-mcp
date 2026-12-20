@@ -2,15 +2,29 @@
 import type { Step } from "../actions.ts";
 import { activityOf, activityTimes, gatheringActivity, type Activity, type ActionTime, type ActivityPhase, type ActivitySpan } from "../activities.ts";
 import type { MaterialCount } from "../building/blueprint.ts";
+import { PEN_SIZES } from "../building/pen.ts";
 import { animalMobs } from "../animals-nearby.ts";
-import { openNeeds, usesOf, type MobDrops } from "../animal-uses.ts";
+import { openNeeds, penClause, usesOf, type MobDrops } from "../animal-uses.ts";
+import { sameDimension } from "../bot-data-sql.ts";
 import { bedNeedFires, type BedSources } from "../caring-finders.ts";
 import { bedSources } from "../caring.ts";
 import { obtainedBy } from "../gathering/how-to-get.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
+import type { KnownPen } from "../memory.ts";
+import type { HomeRecord, KnownPlace } from "../mind.ts";
 import type { Shortfall } from "../opportunities.ts";
 import type { BlockKind, BotRuntime, BotSnapshot, Position } from "../runtime-client.ts";
+import { homeOutOfReach } from "../skills/light-zone.ts";
+import { sameCell } from "../skills/pen-note.ts";
+import { ownHousesOf } from "../skills/set-home.ts";
 import { carriedOf, getsAnimalUses, isHungrySituation, type Work } from "./work.ts";
+
+/** What the home and the pen say about the ranch (the agent's memory, read late by a closure: the memory is built after the facts). */
+export interface RanchFacts {
+  readonly home: HomeRecord | null;
+  readonly pen: KnownPen | null;
+  readonly places: readonly KnownPlace[];
+}
 
 export class GameFacts {
   /** The game's data per block name, as the runtime reports it (null: no such block), read once. */
@@ -23,10 +37,50 @@ export class GameFacts {
    * protected areas). A species leaves it when none is in sight at a prompt, so it is read again when it comes into sight anew.
    */
   private readonly huntable = new Map<string, boolean>();
+  /** What each species eats, as its last read said (`view_block_drops` `eats`; null: the game has no food tag); kept with the drops, and an answer with none keeps nothing. */
+  private readonly eats = new Map<string, readonly string[] | null>();
   /** The bed recipe's mob-made ingredients, by bed item (what the brain needs of it, the item and its count, does not change). */
   private readonly beds = new Map<string, BedSources>();
 
-  constructor(private readonly runtime: BotRuntime, private readonly log: (line: string) => void) {}
+  constructor(private readonly runtime: BotRuntime, private readonly log: (line: string) => void, private readonly ranch: () => RanchFacts = () => ({ home: null, pen: null, places: [] })) {}
+
+  /**
+   * The pen's clause of each animal in sight (plan 2026-12-20-ranching-sooner Task 3a): `could be penned` with no pen, the
+   * count in a pen a bring can use. Only for an own objective or a hungry question's work, and only while the home is in
+   * reach: `{}` otherwise, when the pen is being built, or when the read fails. A species' food comes from its kept `eats`;
+   * its huntable answer is read as `animalUses` reads it (at a prompt: species not yet read; at a leg's end `"stop"`: all).
+   */
+  async penUses(work: Pick<Work, "objective" | "situation">, snapshot: BotSnapshot, at: "prompt" | "stop" = "prompt"): Promise<Readonly<Record<string, string>>> {
+    if (!getsAnimalUses(work) || isHungrySituation(work)) return {};
+    const ranch = this.inReach(snapshot);
+    if (ranch === null || ranch.home === null || ranch.pen?.state === "building") return {};
+    const home = ranch.home;
+    const pen = ranch.pen;
+    const species = this.speciesInSight(snapshot, at);
+    if (species.length === 0) return {};
+    const answered = await this.readHuntable(at === "stop" ? species : species.filter((name) => !this.huntable.has(name)));
+    const bringable = pen !== null && pen.state === "ready" && sameDimension(pen.dimension, snapshot.dimension) && sameCell(pen.homeDoor, home.door) && pen.size >= PEN_SIZES.min;
+    return Object.fromEntries(species.flatMap((name) => {
+      const eats = this.eats.get(name);
+      const huntable = this.huntable.get(name) === true && (at === "prompt" || answered.has(name));
+      if (!huntable || !eats || eats.length === 0) return [];
+      const clause = penClause(name, eats, snapshot.inventory, pen, bringable);
+      return clause === "" ? [] : [[name, clause] as const];
+    }));
+  }
+
+  /** The home and the pen when the bot stands within reach of the home's door (`homeOutOfReach`) and owns a house; else null. */
+  private inReach(snapshot: BotSnapshot): RanchFacts | null {
+    const ranch = this.ranch();
+    return homeOutOfReach(ranch.home, snapshot, "") === null && ownHousesOf(ranch.places, ranch.home).length > 0 ? ranch : null;
+  }
+
+  /** The species of the animals in sight; at a prompt, the species out of sight are forgotten (their huntable answer is read again when they come back). */
+  private speciesInSight(snapshot: BotSnapshot, at: "prompt" | "stop"): string[] {
+    const species = [...new Set(animalMobs(snapshot.mobs).map((mob) => mob.name))];
+    if (at === "prompt") for (const name of this.huntable.keys()) if (!species.includes(name)) this.huntable.delete(name);
+    return species;
+  }
 
   /** Whether some animal group near carries the runtime's `breedable` fact: the agent's `canBreed`, the breed skill line (plan 2026-12-14-animal-breeding Task 10). */
   breedableNear(status: Pick<BotSnapshot, "mobs">): boolean {
@@ -79,8 +133,7 @@ export class GameFacts {
    */
   async animalUses(work: Pick<Work, "objective" | "situation">, snapshot: BotSnapshot, foodReserve?: number, at: "prompt" | "stop" = "prompt"): Promise<Readonly<Record<string, string>>> {
     if (!getsAnimalUses(work)) return {};
-    const species = [...new Set(animalMobs(snapshot.mobs).map((mob) => mob.name))];
-    if (at === "prompt") for (const name of this.huntable.keys()) if (!species.includes(name)) this.huntable.delete(name);
+    const species = this.speciesInSight(snapshot, at);
     if (species.length === 0) return {};
     const bed = bedNeedFires(snapshot) ? await this.bedOf(snapshot) : null;
     const needs = openNeeds(snapshot, bed, foodReserve, isHungrySituation(work));
@@ -101,6 +154,7 @@ export class GameFacts {
     const answers = await this.runtime.mobWhereabouts(species).catch((): Readonly<Record<string, MobWhereabouts>> => ({}));
     for (const [name, answer] of Object.entries(answers)) {
       if (answer.drops === undefined) continue;
+      if (answer.eats !== undefined) this.eats.set(name, answer.eats);
       this.animalDrops.set(name, answer.drops);
       this.huntable.set(name, (answer.loaded ?? 0) > 0);
       answered.add(name);
