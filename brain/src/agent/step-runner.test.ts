@@ -236,8 +236,9 @@ for (const skill of ["collect_block", "get_items"] as const) {
       : { skill, items: [{ item: "oak_log", count: 2 }] });
     const result = caveResult([caveRun, { ...caveRun, exposure: 0.52, effectiveCaution: 0.68,
       brokeCave: 0, brokeOpen: 1, passedOverCave: 1 }], true);
-    runtime.failNext.collect_block = { status: "partial", error: result.status === "partial" ? result.error : "",
-      result, effect: () => work.step!.abort() };
+    // A `failed` answer, its body saying so: the stop came before any counted answer (a `partial` one is part done and read before the stop, plan 2026-12-20-goal-met-reads-done Task 5).
+    runtime.failNext.collect_block = { status: "failed", error: result.status === "partial" ? result.error : "",
+      result: { ...result, status: "failed" }, effect: () => work.step!.abort() };
     const before = await runtime.status();
     const run = await clock.settle(runner.runChosenStep(work, chosen, before), 1_000);
     assert.equal(run.result.status, "stopped");

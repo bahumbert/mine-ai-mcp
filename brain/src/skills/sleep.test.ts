@@ -49,6 +49,22 @@ test("sleep that woke at night is failed with the runtime's error", async () => 
   assert.deepEqual(await runStep({ skill: "sleep" }, contextFor(runtime)), { status: "failed", detail: wokeAtNight });
 });
 
+// Plan 2026-12-20-goal-met-reads-done Task 5 (i): a sleep that answered before the stop is the step's answer; a sleep partial stays failed (D2b: no counted part of a goal).
+test("a sleep that answered succeeded while the signal aborted is done with the observation, not stopped", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  runtime.succeedNext.sleep = { result: { status: "succeeded", sleep: sleepEvidence(sleepOutcomes.sleptMorning, true) }, effect: () => controller.abort() };
+  assert.deepEqual(await runStep({ skill: "sleep" }, contextFor(runtime, { signal: controller.signal })), { status: "done", detail: sleepOutcomes.sleptMorning });
+  assert.deepEqual(tools(runtime), ["sleep"]);
+});
+
+test("a sleep partial that woke at night stays failed, also when the signal aborted after its answer", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  runtime.failNext.sleep = { error: wokeAtNight, status: "partial", result: { status: "partial", error: wokeAtNight, sleep: sleepEvidence(wokeAtNight, false) }, effect: () => controller.abort() };
+  assert.deepEqual(await runStep({ skill: "sleep" }, contextFor(runtime, { signal: controller.signal })), { status: "failed", detail: wokeAtNight });
+});
+
 test("sleep with a result it cannot read keeps the old detail", async () => {
   const runtime = new FakeRuntime();
   runtime.succeedNext.sleep = { result: { status: "succeeded", nonsense: true } };

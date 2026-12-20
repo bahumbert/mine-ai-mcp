@@ -17,8 +17,11 @@ export async function craftItem(context: SkillContext, step: Extract<Step, { ski
   await walkToStation(context, "crafting_table");
   const run = async () => wearGained(context, before, await once(context, "craft_item", { items: [{ item_name: step.item, count: step.count }] }, why, `crafted ${step.count} ${step.item}`));
   const first = await run();
-  if (first.status !== "failed") return first;
+  // A craft that stopped part way (`partial`, a full inventory after earlier crafts) is read part done: its room retry runs too.
+  const unfinished = first.status === "failed" || (first.status === "done" && first.partly === true);
+  if (!unfinished) return first;
   if (FULL_INVENTORY.test(first.detail) && (await makeRoom(context, await consumedBy(context.runtime, "craft_item", { items: [{ item_name: step.item, count: step.count }] })))) return run();
+  if (first.status === "done") return first;
   if (/WORKSTATION_NOT_CARRIED/u.test(first.detail)) {
     const table = await getItems(context, [{ item: "crafting_table", count: 1 }], `crafting ${step.item}`);
     if (table.status === "stopped") return table;

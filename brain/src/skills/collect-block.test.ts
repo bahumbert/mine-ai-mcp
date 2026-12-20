@@ -51,7 +51,9 @@ test("collect details report actual substitute and partial gains while ordinary 
     if (result.status === "partial") runtime.failNext.collect_block = { status: "partial", error: result.error, result };
     else runtime.succeedNext.collect_block = { result };
     const step = await runStep({ skill: "collect_block", block: "deepslate", count: 3 }, contextFor(runtime));
-    assert.equal(step.status, partial ? "failed" : "done");
+    // Plan 2026-12-20-goal-met-reads-done Task 5: a partial collect is part done (`partly`), it read failed before.
+    assert.equal(step.status, "done");
+    assert.equal("partly" in step && step.partly === true, partial);
     if (!partial && !substitute) assert.equal(step.detail, "collected 3 deepslate");
     else {
       assert.ok(step.detail.includes(`collected ${partial ? 1 : 3} ${substitute ? "cobblestone" : "cobbled_deepslate"}`), step.detail);
@@ -85,7 +87,8 @@ test("direct collect evidence arrives once before an aborted return; a fresh cra
     const stopped = await runStep({ skill: "collect_block", block: "deepslate", count: 3 }, context);
     events.push(stopped.status);
     assert.equal(events[0], result);
-    assert.deepEqual(events, [result, "stopped"]);
+    // The collect answered before the stop, so the step reads its answer (it read stopped before, plan 2026-12-20-goal-met-reads-done Task 5).
+    assert.deepEqual(events, [result, "done"]);
     const crafted = await runStep({ skill: "craft_item", item: "stone_pickaxe", count: 1 }, { ...context, signal: new AbortController().signal });
     assert.equal(crafted.status, "done", JSON.stringify(crafted));
     assert.equal(carried(runtime.snapshot.inventory, "stone_pickaxe"), 1);

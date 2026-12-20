@@ -296,7 +296,8 @@ test("an abort during the walk to a kept place stops the step, clears the headin
   assert.equal(headings.at(-1), null);
 });
 
-test("an abort during the one walk back stops the step and keeps what the chest gave", async () => {
+// Plan 2026-12-20-goal-met-reads-done Task 5: the walk back answered before the stop, so the food got is the step's answer (it read stopped before); Task 6b words the stopped walk back.
+test("an abort during the one walk back leaves the step done and keeps what the chest gave", async () => {
   const controller = new AbortController();
   const runtime = foodWorld({ rows: [[40, 64, 0, "chest", "bread", 4]] });
   const withdraw = runtime.succeedEffects.use_container!;
@@ -304,7 +305,7 @@ test("an abort during the one walk back stops the step and keeps what the chest 
   runtime.succeedEffects.use_container = (input) => { withdraw(input); runtime.snapshot = { ...runtime.snapshot, position: { x: 40, y: 64, z: 0 } }; };
   runtime.succeedEffects.navigate = () => controller.abort();
   const { headings, context: recording } = recordingContext(runtime, controller.signal);
-  assert.deepEqual(await runStep(FOOD_STEP(2), recording), { status: "stopped" });
+  assert.deepEqual(await runStep(FOOD_STEP(2), recording), { status: "done", detail: "got 2 food (2 bread)" });
   assert.equal(calls(runtime, "navigate").length, 1, "the walk back, never sent twice");
   assert.equal(carried(runtime, "bread"), 2);
   assert.equal(headings.at(-1), null);

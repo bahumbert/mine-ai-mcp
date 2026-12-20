@@ -192,7 +192,8 @@ export interface ExploreOutcome {
 
 export type SkillResult =
   /** `told`: the step answered instead of acting (an explore told a kept place and did not walk): it is no step done, no search and no miss, and the same step sent again runs (spec 2026-12-16-l6-explore-enough D5). */
-  | { readonly status: "done"; readonly detail: string; readonly light?: LightOutcome; readonly explored?: ExploreOutcome; readonly told?: true; readonly bred?: BreedAnimalsReceipt }
+  /** `partly`: the action answered `partial`, a counted part of the goal (`stepOf`): the step is done part way, shown as such, and a stalled repeat of it fails (plan 2026-12-20-goal-met-reads-done). */
+  | { readonly status: "done"; readonly detail: string; readonly partly?: true; readonly light?: LightOutcome; readonly explored?: ExploreOutcome; readonly told?: true; readonly bred?: BreedAnimalsReceipt }
   /** `noFreeCell`: a `store_items` found no free cell at the home to put the carried chest on; the agent keeps that for this home (`AgentMemory.keepNoFreeCell`), read from this field, never from the text. */
   /** `sourceFailure`: the source of what the step fetched refused (a hunt's mob, a chest that held less than asked): another source may do; `get_items food` reads this field, never the text. */
   | { readonly status: "failed"; readonly detail: string; readonly light?: LightOutcome; readonly noFreeCell?: true; readonly explored?: ExploreOutcome; readonly sourceFailure?: true }

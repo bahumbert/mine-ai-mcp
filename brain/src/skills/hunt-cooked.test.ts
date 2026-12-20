@@ -121,14 +121,48 @@ test("a drops read that fails, lists no mob or no drops leaves the hunt as today
   assert.deepEqual(calls(noDrops, "collect_mob_drop").map((input) => input.drop_name), ["cooked_beef"]);
 });
 
-test("a hunt aborted after the raw drop was gained is stopped: the raw food stays carried", async () => {
+// Plan 2026-12-20-goal-met-reads-done Task 5 (h): the hunt answered succeeded, then the stop came: the step is done (it read stopped before), nothing is cooked after the stop.
+test("a hunt aborted after the raw drop was gained is done, not cooked: the raw food stays carried and no smelt is sent", async () => {
   const runtime = huntWorld();
   const controller = new AbortController();
   runtime.succeedEffects.collect_mob_drop = () => controller.abort();
   const result = await hunt(runtime, "cow", "cooked_beef", 5, controller.signal);
-  assert.deepEqual(result, { status: "stopped" });
+  assert.deepEqual(result, { status: "done", detail: "got 5 beef from cow; not cooked: stopped" });
   assert.deepEqual(tools(runtime), ["collect_mob_drop"]);
   assert.equal(carried(runtime, "beef"), 5);
+});
+
+test("a hunt for a cooked item stopped before the hunt answered is stopped", async () => {
+  const runtime = huntWorld();
+  const controller = new AbortController();
+  controller.abort();
+  assert.deepEqual(await hunt(runtime, "cow", "cooked_beef", 5, controller.signal), { status: "stopped" });
+  assert.deepEqual(tools(runtime), []);
+});
+
+// (e) and (f): a part-done hunt (1 of 3, the target no longer loaded) is done partly with the source leads, and is never cooked.
+const notLoaded = "[HUNT_TARGET_NOT_LOADED] No loaded cow remained.";
+const oneOfThree = () => ({ status: "partial" as const, error: notLoaded, result: { status: "partial", error: notLoaded } });
+
+// The asked drop itself, and a raw drop hunted for a cooked item (never cooked: no get_items, no smelt).
+for (const drop of ["beef", "cooked_beef"]) test(`a part-done hunt for ${drop} is done partly with the source leads appended, and cooks nothing`, async () => {
+  const runtime = huntWorld();
+  runtime.failNext.collect_mob_drop = oneOfThree();
+  const result = await hunt(runtime, "cow", drop, 3);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal("partly" in result && result.partly, true);
+  assert.match(detailOf(result), /^part done: \[HUNT_TARGET_NOT_LOADED\] No loaded cow remained\. \(.*hunted cow for beef/u);
+  assert.deepEqual(tools(runtime).filter((tool) => tool !== "navigate"), ["collect_mob_drop"]);
+});
+
+test("a part-done hunt whose source read is stopped keeps the part done answer", async () => {
+  const runtime = huntWorld();
+  const controller = new AbortController();
+  runtime.failNext.collect_mob_drop = oneOfThree();
+  const original = runtime.mobSources.bind(runtime);
+  runtime.mobSources = async (...input) => { const answer = await original(...input); controller.abort(); return answer; };
+  const result = await hunt(runtime, "cow", "beef", 3, controller.signal);
+  assert.deepEqual(result, { status: "done", partly: true, detail: `part done: ${notLoaded}` });
 });
 
 test("a refused hunt of the raw drop fails with the refusal as today, and nothing is cooked", async () => {

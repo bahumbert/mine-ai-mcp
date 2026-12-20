@@ -11,7 +11,7 @@ import { bedShelterFlow } from "../shelter/bed-shelter.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { sleepMs } from "../wall-timers.ts";
 import { shelterNight } from "./dig-shelter.ts";
-import { resultOf } from "./single-action.ts";
+import { answered, stepOf } from "./step-outcome.ts";
 
 /** How often the wait for the bed window reads the status. */
 const BED_WINDOW_POLL_MS = 1_000;
@@ -50,14 +50,17 @@ const NIGHT_DIGS_POCKET = "At night, sleep digs a pocket for your carried bed it
 
 /** The step's answer to one settled `sleep` call: the bed shelter for a night no safe zone, else the call's own words. */
 async function answerOf(context: SkillContext, outcome: ActOutcome): Promise<SkillResult> {
-  if (context.signal.aborted) return { status: "stopped" };
+  // The answer first: a sleep that answered before the stop is the step's answer (plan 2026-12-20-goal-met-reads-done Task 5).
+  if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
+  // A sleep `partial` is no counted part of a goal (the bot woke at night): it reads failed, as before (spec D2b).
+  if (outcome.status === "partial") return { status: "failed", detail: outcome.error ?? "sleep partial" };
   if (outcome.code === "BED_NO_SAFE_ZONE") {
     if (await shelterNight(context.runtime)) return await shelterWithBed(context);
     return { status: "failed", detail: `${outcome.error ?? `sleep ${outcome.status}`} ${NIGHT_DIGS_POCKET}` };
   }
   // A night call answers only once the bot is out of bed, and a day call sets the respawn point or takes the bed back: the
   // detail is what the action observed, "slept" only for an unreadable answer (report 2026-11-29-p410sc-sleep-answer-analysis).
-  return resultOf("sleep", outcome, (result) => sleepResultSchema.safeParse(result).data?.sleep?.observation ?? "slept");
+  return stepOf("sleep", outcome, (result) => sleepResultSchema.safeParse(result).data?.sleep?.observation ?? "slept");
 }
 
 /** {@link shelterNight} of a status already read, so that one look at the clock is one read. */
