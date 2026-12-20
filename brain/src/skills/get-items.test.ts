@@ -1236,10 +1236,27 @@ test("seed and flint fetches send their exact drop near and far and end with it 
     assert.equal(result.status, "done", JSON.stringify(result));
     assert.deepEqual(runtime.submitted.filter(({ tool }) => tool === "collect_block").map(({ input }) => input),
       Array.from({ length: farther ? 2 : 1 }, () => ({ block_name: block, drop: item, count, max_distance: 64, allow_same_need: false })));
-    assert.ok(progress.some((text) => text.includes(`gathering ${count} ${item} from ${block}`)));
+    // The whole line: a single item's purpose is the item itself, nothing else (T5 guard, 2026-12-20).
+    assert.ok(progress.some((text) => text === `gathering ${count} ${item} from ${block} for getting ${count} ${item}`), progress.join(" | "));
     assert.equal(runtime.snapshot.inventory.find(({ name }) => name === item)?.count, count);
     assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "gravel")?.count ?? 0, gravel);
   }
+});
+
+test("each progress line of a fetch names what is still missing in its round, not all it asked", async () => {
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { crafting_table: HOUSE_RECIPES.crafting_table, wooden_pickaxe: HOUSE_RECIPES.wooden_pickaxe };
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "oak_log", count: 4 }] };
+  // Round 1 still lacks both (its dirt and planks are gathered together); round 2 lacks only the table, then crafts it.
+  const progress: string[] = [];
+  const result = await runStep({ skill: "get_items", items: [{ item: "dirt", count: 2 }, { item: "crafting_table", count: 1 }] }, contextFor(runtime, { progress: (text) => progress.push(text) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(progress, [
+    "gathering 2 dirt for getting 2 dirt, 1 crafting_table",
+    "gathering 8 oak_planks for getting 2 dirt, 1 crafting_table",
+    "crafting 1 crafting_table for getting 1 crafting_table",
+  ]);
 });
 
 test("abort after a partial flint gain stops; the next get_items fetches only the missing flint", async () => {

@@ -109,6 +109,12 @@ export function smeltReady(job: SmeltJob, inventory: Stacks): boolean {
   return shortfall(smeltNeeds(job), inventory).length === 0;
 }
 
+/** What the furnace job's next load lacks, as {@link smeltReady} counts it. */
+export function smeltGap(job: SmeltJob, inventory: Stacks): string {
+  const lacks = shortfall(smeltNeeds(job), inventory);
+  return lacks.length === 0 ? `smelting ${job.output} was not ready when tried` : `smelting ${job.output} needs ${describeMaterials(lacks)}`;
+}
+
 /**
  * The crafts of `items` it can do right now (every material carried), in one batch: all of them, else those that can
  * each be done (the furnace and the fuel planks, not yet the panes waiting for glass) when they fit together, else the

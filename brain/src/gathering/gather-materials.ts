@@ -11,7 +11,7 @@ import { huntAll } from "./hunt-drops.ts";
 import { SAME_HOSTILE_LIMIT, type HostileInterruptions } from "./hostile-interruptions.ts";
 import { howToGet, huntSources, newKnowledge, RARE_DROP_BREAKS, rareNote, type Knowledge } from "./how-to-get.ts";
 import { itemsNeeding } from "./made-from.ts";
-import { planRound, readyCrafts, requiresTool, smeltNeeds, smeltReady, TABLE, type Round, type SmeltJob } from "./plan-round.ts";
+import { planRound, readyCrafts, requiresTool, smeltGap, smeltReady, TABLE, type Round } from "./plan-round.ts";
 import { carried, type Stacks } from "./stacks.ts";
 import { craft, craftAtHome, craftReplacement, smeltAtHome, type Site } from "./stations.ts";
 
@@ -54,6 +54,7 @@ export type FailedGather = Extract<GatherResult, { readonly status: "failed" }>;
 
 /** Told the inventory just before and just after one craft or smelt. */
 export type Spent = (before: Stacks, after: Stacks) => void;
+export type Purpose = (missing: readonly ItemCount[]) => string;
 
 /**
  * Gets every item of `bill` into the inventory the way a player would: chop and dig the raw materials, craft a
@@ -76,7 +77,7 @@ export type Spent = (before: Stacks, after: Stacks) => void;
 export async function gatherMaterials(
   context: GatherContext,
   bill: readonly ItemCount[],
-  purpose: string,
+  purpose: string | Purpose,
   home: Position,
   keep: readonly ItemCount[] = [],
 ): Promise<GatherResult> {
@@ -214,7 +215,7 @@ function countToolRemake(input: RoundInput, item: string, kind: string | null): 
 async function gatherRounds(
   context: GatherContext,
   bill: readonly ItemCount[],
-  purpose: string,
+  purpose: string | Purpose,
   home: Position,
   keep: readonly ItemCount[],
   knowledge: Knowledge,
@@ -225,6 +226,7 @@ async function gatherRounds(
     if (context.signal.aborted) return stoppedRound(context, state, knowledge);
     const { inventory, foods } = await context.runtime.status();
     const missing = shortfall(state.wanted, inventory);
+    const why = typeof purpose === "string" ? purpose : purpose(missing.length > 0 ? missing : bill);
     const mark = roundMark(inventory, state.wanted, knowledge);
     // Completing carried-stock replacements has its own bound; it never grants another material round (D5, 2026-12-05).
     if (missing.length === 0) finishing += 1;
@@ -237,7 +239,7 @@ async function gatherRounds(
     const liquids = await context.runtime.toolEnum("use_bucket", "liquid");
     const filling = missing.find((entry) => bucketLiquid(entry.item, liquids) !== null);
     if (filling !== undefined && carried(inventory, "bucket") > 0) {
-      const refused = await fillBucketRound(context, bucketLiquid(filling.item, liquids)!, state, purpose);
+      const refused = await fillBucketRound(context, bucketLiquid(filling.item, liquids)!, state, why);
       if (refused !== null) return refused;
       continue;
     }
@@ -256,7 +258,7 @@ async function gatherRounds(
       state.wanted = keepWhatCraftingUsed(state.wanted, keep, before, after);
     };
     const lossesBefore = toolLossCount(knowledge);
-    const work = await roundStep({ context, plan, inventory, missing, purpose, site, knowledge, spent });
+    const work = await roundStep({ context, plan, inventory, missing, purpose: why, site, knowledge, spent });
     const stepped = work.result;
     if (stepped === null) {
       // No action and nothing planning reads changed: the next round would plan and skip the same work (run 53).
@@ -370,12 +372,6 @@ function firstCraft({ tableFirst, replacement, toolFirst, toolFirstKind }: Round
 async function craftGap(runtime: BotRuntime, entry: ItemCount): Promise<string | null> {
   const needs = await runtime.craftingNeeds([entry]);
   return needs.status === "ready" || needs.missing.length === 0 ? null : `${entry.item} needs ${describeMaterials(needs.missing)}`;
-}
-
-/** What the furnace job's next load lacks, as {@link smeltReady} counts it. */
-function smeltGap(job: SmeltJob, inventory: Stacks): string {
-  const lacks = shortfall(smeltNeeds(job), inventory);
-  return lacks.length === 0 ? `smelting ${job.output} was not ready when tried` : `smelting ${job.output} needs ${describeMaterials(lacks)}`;
 }
 
 /**

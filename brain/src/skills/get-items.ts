@@ -76,7 +76,8 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   const finish = async (result: SkillResult) => told(await wear(result));
   // What it is all for, so a line in chat says why (live 2026-10-02: "Gather 21 dirt for getting 1 stone_shovel, 21 dirt").
   const hostileInterruptions = context.hostileInterruptions ?? new HostileInterruptions(monotonicNow);
-  const gathered = await gatherMaterials({ ...context, hostileInterruptions, makeRoom: (inputs) => makeRoom(context, inputs), ...(options.foodLoop === true && { foodNearText: false as const }) }, targets, purpose ?? `getting ${describeMaterials(items)}`, start, keep);
+  // A round's progress lines say what that round still lacks (T5: "getting 1 crafting_table", not all asked items).
+  const gathered = await gatherMaterials({ ...context, hostileInterruptions, makeRoom: (inputs) => makeRoom(context, inputs), ...(options.foodLoop === true && { foodNearText: false as const }) }, targets, purpose ?? ((missing) => `getting ${describeMaterials(missing)}`), start, keep);
   if (gathered.status === "failed") {
     const worn = await wear(gathered);
     return told(worn, stops.length === 0 ? "" : await howFarFrom(context, start));

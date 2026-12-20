@@ -128,6 +128,26 @@ test("a shovel that breaks with no digging left in the level is not made again, 
   assert.deepEqual(runtime.submitted.filter((call) => call.tool === "build_structure" || call.tool === "craft_item").map(describeCall), ["build_structure", "build_structure", "build_structure"]);
 });
 
+test("the dirt a level's holes lack is fetched with its purpose on each progress line, a string purpose kept whole", async () => {
+  const runtime = new FakeRuntime();
+  // Two grass cells dug give two dirt; three holes need three: the fill fetches the one missing (a string purpose, T5 guard).
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "wooden_shovel", count: 1 }] };
+  runtime.simulateInventory = true;
+  runtime.world.set("2,64,2", "gold_block");
+  runtime.world.set("6,64,5", "gold_block");
+  runtime.world.set("4,64,3", "grass_block");
+  runtime.world.set("4,65,3", "grass_block");
+  for (const y of [63, 62, 61]) runtime.world.set(`5,${y},4`, "air");
+  const progress: string[] = [];
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), contextFor(runtime, { areas: [], progress: (text) => progress.push(text) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  const leveling = progress.find((text) => text.startsWith("leveling "))!;
+  const what = leveling.slice("leveling ".length, leveling.indexOf(": "));
+  const fetchLines = progress.slice(progress.indexOf(leveling) + 1).filter((text) => !text.startsWith("filling the "));
+  assert.ok(fetchLines.length > 0, progress.join(" | "));
+  for (const text of fetchLines) assert.ok(text.endsWith(` for filling the holes of ${what}`), `${text} | expected the holes of ${what}`);
+});
+
 test("level_area lays a one-block floor over a hole, of the block asked for", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "cobblestone", count: 4 }, { name: "dirt", count: 9 }] };
