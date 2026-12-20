@@ -789,7 +789,7 @@ test("the fetch after a refused hunt tries the cow again and finishes the bill",
 });
 
 for (const porkchop of [3, 0]) {
-  test(`a refused cow hunt leaves the porkchop job running, ${porkchop > 0 ? "its input carried" : "its pig still to hunt"}`, async () => {
+  test(`a refused cow hunt leaves the porkchop job running, ${porkchop > 0 ? "its input carried" : "its pig hunted in the same round"}`, async () => {
     const context = carriedBeefContext(4);
     const { runtime } = context;
     runtime.smelting = { ...runtime.smelting, cooked_porkchop: ["porkchop"] };
@@ -798,11 +798,66 @@ for (const porkchop of [3, 0]) {
     runtime.failNext.collect_mob_drop = { error: NO_COW };
     const result = await fetchFood(context, ["cooked_beef", 5], ["cooked_porkchop", 3]);
     assert.equal(result.status, "failed", JSON.stringify(result));
-    assert.match(result.status === "failed" ? result.detail : "", /still missing 1 cooked_beef: \[HUNT_TARGET_NOT_LOADED\]/u);
+    // The pig is hunted in the cow's round (plan 2026-12-21-meat-asks Task 1), so its got lead heads the refusal (was: the pig hunted in a later round, the plain refusal).
+    assert.match(result.status === "failed" ? result.detail : "", porkchop > 0 ? /still missing 1 cooked_beef: \[HUNT_TARGET_NOT_LOADED\]/u : /still missing 1 cooked_beef: got 3 porkchop from pig; \[HUNT_TARGET_NOT_LOADED\]/u);
     assert.deepEqual(hunted(runtime), porkchop > 0 ? ["beef"] : ["beef", "porkchop"]);
     assert.deepEqual(smeltCalls(runtime).map(({ item_name, count }) => `${String(item_name)}:${String(count)}`).sort(), ["beef:4", "porkchop:3"]);
     assert.equal(carried(runtime.snapshot.inventory, "cooked_beef"), 4);
     assert.equal(carried(runtime.snapshot.inventory, "cooked_porkchop"), 3);
+  });
+}
+
+/** Beef and porkchop both smelt; a cow and a pig are loaded; `beef` raw beef is carried, with fuel and a furnace. */
+function beefAndPorkContext(beef: number): GatherContext & { runtime: FakeRuntime } {
+  const context = carriedBeefContext(beef);
+  context.runtime.smelting = { ...context.runtime.smelting, cooked_porkchop: ["porkchop"] };
+  context.runtime.mobDrops = { beef: COW, porkchop: [{ mob: "pig", chance: 1, hostile: false, loaded: 1 }] };
+  return context;
+}
+
+// Red on the old code (plan 2026-12-21-meat-asks Task 2): the old answer ends at the cow's refusal, the pig's raw porkchop (and any carried raw beef)
+// unsmelted: the round reads no `refused`, and raw meat got is no progress in cooked units, so no smelt_item call.
+for (const { beef, smelts, cookedBeef } of [
+  { beef: 0, smelts: ["porkchop:4"], cookedBeef: 0 },
+  { beef: 2, smelts: ["beef:2", "porkchop:4"], cookedBeef: 2 },
+] satisfies { beef: number; smelts: string[]; cookedBeef: number }[]) {
+  test(`a cow refused in a round that hunted the pig too, ${beef} raw beef carried: what is carried is smelted, then the fetch ends with the cow's refusal`, async () => {
+    const context = beefAndPorkContext(beef);
+    const { runtime } = context;
+    runtime.failNext.collect_mob_drop = { error: NO_COW };
+    const result = await fetchFood(context, ["cooked_beef", 4], ["cooked_porkchop", 4]);
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.deepEqual(hunted(runtime), ["beef", "porkchop"]);
+    assert.deepEqual(smeltCalls(runtime).map(({ item_name, count }) => `${String(item_name)}:${String(count)}`).sort(), smelts);
+    assert.equal(carried(runtime.snapshot.inventory, "cooked_beef"), cookedBeef);
+    assert.equal(carried(runtime.snapshot.inventory, "cooked_porkchop"), 4);
+    const detail = result.status === "failed" ? result.detail : "";
+    assert.match(detail, new RegExp(`still missing ${4 - cookedBeef} cooked_beef: got 4 porkchop from pig; \\[HUNT_TARGET_NOT_LOADED\\]`, "u"));
+    assert.equal(detail.match(/HUNT_TARGET_NOT_LOADED/gu)?.length, 1, detail);
+  });
+}
+
+// Red on the old code (row 1): the old match is by equal detail with a stored refusal, which a combined answer (a got lead) never equals.
+// Rows 2-3 are the bound's other sides (plan 2026-12-21-meat-asks Task 2): nothing carried to smelt keeps nothing; a refused item no furnace job uses keeps nothing.
+for (const { why, beef, porkchop, refused, kept } of [
+  { why: "a refused carried input is kept once, not a second time", beef: 2, porkchop: 4, refused: "beef", kept: true },
+  { why: "no furnace input carried: nothing is kept, the round ends the gathering", beef: 0, porkchop: 0, refused: "beef", kept: false },
+  { why: "a refused item no furnace job uses: nothing is kept", beef: 2, porkchop: 4, refused: "sand", kept: false },
+] satisfies { why: string; beef: number; porkchop: number; refused: string; kept: boolean }[]) {
+  test(`keepInputRefusal of a combined answer: ${why}`, async () => {
+    const runtime = beefAndPorkContext(beef).runtime;
+    const knowledge = newKnowledge();
+    const wanted = [{ item: "cooked_beef", count: 4 }, { item: "cooked_porkchop", count: 4 }];
+    const { inventory } = await runtime.status();
+    const plan = await planRound(runtime, wanted, inventory, knowledge);
+    assert.ok(typeof plan !== "string");
+    const step = { status: "failed", detail: `got 4 porkchop from pig; ${NO_COW}`, sourceFailure: true, refused: [refused] } as const;
+    const context = { ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) };
+    const outcome = { context, step, plan, state: { wanted, usedOwn: [], actions: [] }, bill: wanted, keep: [], missing: wanted, knowledge, lossesBefore: 0, replacementStep: undefined };
+    const now = porkchop > 0 ? [...inventory, { name: "porkchop", count: porkchop }] : inventory;
+    assert.equal(keepInputRefusal(outcome, now), kept);
+    assert.equal(knowledge.inputRefused.has(refused), kept);
+    assert.equal(keepInputRefusal(outcome, now), false);
   });
 }
 
@@ -2183,6 +2238,112 @@ test("a stop after the first of two hunts is stopped: the second hunt is not tri
   const hunts = new Map([["beef", { mob: "cow", count: 1 }], ["porkchop", { mob: "pig", count: 1 }]]);
   assert.deepEqual(await huntAll(context, hunts, "food", newKnowledge()), { status: "stopped" });
   assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_mob_drop"]);
+});
+
+// Several hunts of one ask (plan 2026-12-21-meat-asks Task 1): a source refusal does not end the round, the other items are hunted.
+const COW_REFUSED = "[HUNT_TARGET_NOT_LOADED] No loaded cow remained after observing beef 0/4.";
+const PIG_REFUSED = "[HUNT_TARGET_NOT_LOADED] No loaded pig remained after observing porkchop 0/4.";
+const SHEEP_REFUSED = "[HUNT_TARGET_NOT_LOADED] No loaded sheep remained after observing mutton 0/4.";
+const INVENTORY_FULL = "[INVENTORY_FULL] No free slot or matching stack space for the drops: inventory full after 0 kills. Make room (drop or store items), then hunt again.";
+const BEEF_AND_PORK = () => new Map([["beef", { mob: "cow", count: 4 }], ["porkchop", { mob: "pig", count: 4 }]]);
+/** A cow and a pig loaded; the beef hunt is of the cow, the porkchop hunt of the pig. */
+function meatRuntime(): FakeRuntime {
+  const runtime = new FakeRuntime();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }], porkchop: [{ mob: "pig", chance: 1, hostile: false, loaded: 1 }] };
+  return runtime;
+}
+function huntContext(runtime: FakeRuntime, signal = new AbortController().signal) {
+  return { ...contextFor(runtime, { signal }), hostileInterruptions: new HostileInterruptions(() => 0) };
+}
+/** A runtime whose next collect of a mob refuses with `error` (the fake's `failNext` is single-shot). */
+function refusing(error: string, runtime: FakeRuntime = meatRuntime()): FakeRuntime {
+  runtime.failNext.collect_mob_drop = { error };
+  return runtime;
+}
+/** The answer of one hunt alone: the refusal the same item gives in a round of several. */
+async function huntAlone(runtime: FakeRuntime, hunts: ReadonlyMap<string, { readonly mob: string; readonly count: number }>) {
+  return huntAll(huntContext(runtime), hunts, "food", newKnowledge());
+}
+
+// Red on the old code: the old loop returns at the cow refusal, so the pig is never hunted.
+test("a cow refused in a round of beef and porkchop: the pig is hunted, the answer leads with the got and names the refusal", async () => {
+  const alone = await huntAlone(refusing(COW_REFUSED), new Map([["beef", { mob: "cow", count: 4 }]]));
+  const aloneDetail = alone.status === "failed" ? alone.detail : "";
+  assert.ok(aloneDetail.startsWith(COW_REFUSED), aloneDetail);
+  const runtime = refusing(COW_REFUSED);
+  const result = await huntAll(huntContext(runtime), BEEF_AND_PORK(), "food", newKnowledge());
+  assert.deepEqual(result, { ...alone, refused: ["beef"], detail: `got 4 porkchop from pig; ${aloneDetail}` });
+  assert.deepEqual(runtime.submitted.map(({ tool, input }) => [tool, input.mob_name]), [["collect_mob_drop", "cow"], ["collect_mob_drop", "pig"]]);
+});
+
+// Red on the old code: the old loop makes one call; the second refusal is never asked for.
+test("both hunts of a round refused: the answer names both refusals in order, with no got lead", async () => {
+  const cowAlone = await huntAlone(refusing(COW_REFUSED), new Map([["beef", { mob: "cow", count: 4 }]]));
+  const pigAlone = await huntAlone(refusing(PIG_REFUSED), new Map([["porkchop", { mob: "pig", count: 4 }]]));
+  const cowDetail = cowAlone.status === "failed" ? cowAlone.detail : "";
+  const pigDetail = pigAlone.status === "failed" ? pigAlone.detail : "";
+  const runtime = meatRuntime();
+  // The cow's refusal is taken, then the pig's: the fake arms the second failure from the first one's effect.
+  runtime.failNext.collect_mob_drop = { error: COW_REFUSED, effect: () => { runtime.failNext.collect_mob_drop = { error: PIG_REFUSED }; } };
+  const result = await huntAll(huntContext(runtime), BEEF_AND_PORK(), "food", newKnowledge());
+  assert.deepEqual(result, { ...cowAlone, refused: ["beef", "porkchop"], detail: `${cowDetail}; ${pigDetail}` });
+});
+
+// Red on the old code: the old loop returns the kept refusal, so no pig is hunted.
+test("a refusal kept from an earlier round is answered at its item, and the next item is still hunted", async () => {
+  const runtime = meatRuntime();
+  const knowledge = newKnowledge();
+  knowledge.huntFailed.set("beef", { status: "failed", sourceFailure: true, detail: COW_REFUSED });
+  const result = await huntAll(huntContext(runtime), BEEF_AND_PORK(), "food", knowledge);
+  assert.deepEqual(result, { status: "failed", sourceFailure: true, refused: ["beef"], detail: `got 4 porkchop from pig; ${COW_REFUSED}` });
+  assert.deepEqual(runtime.submitted.map(({ tool, input }) => [tool, input.mob_name]), [["collect_mob_drop", "pig"]]);
+});
+
+// Red on the old code: the loop ends at the first refusal, so white_wool is never listed as refused. Here the sheep is asked once: the second item of the same mob is listed as refused without a second call.
+test("two items of one mob: the first refusal stands for the second, which is listed and not hunted", async () => {
+  const sheep = [{ mob: "sheep", chance: 1, hostile: false, loaded: 1 }];
+  const sheepRuntime = (): FakeRuntime => refusing(SHEEP_REFUSED, Object.assign(new FakeRuntime(), { mobDrops: { mutton: sheep, white_wool: sheep } }));
+  const alone = await huntAlone(sheepRuntime(), new Map([["mutton", { mob: "sheep", count: 4 }]]));
+  const runtime = sheepRuntime();
+  const result = await huntAll(huntContext(runtime), new Map([["mutton", { mob: "sheep", count: 4 }], ["white_wool", { mob: "sheep", count: 4 }]]), "food", newKnowledge());
+  assert.deepEqual(result, { ...alone, refused: ["mutton", "white_wool"] });
+  assert.deepEqual(runtime.submitted.map(({ input }) => input.drop_name), ["mutton"]);
+});
+
+// Guard: green before and after. Both hunts succeed: the done answer is the old one.
+test("two hunts that both succeed are done, listing each got in order", async () => {
+  const runtime = meatRuntime();
+  assert.deepEqual(await huntAll(huntContext(runtime), BEEF_AND_PORK(), "food", newKnowledge()), { status: "done", detail: "got 4 beef from cow, got 4 porkchop from pig" });
+});
+
+// Guard: green before and after. One item refused and nothing got: the old answer object, with no refused field (existing single-item tests).
+test("one hunt refused and no other: the answer is the old refusal object, with no refused field", async () => {
+  const runtime = meatRuntime();
+  runtime.failNext.collect_mob_drop = { error: COW_REFUSED };
+  const result = await huntAll(huntContext(runtime), new Map([["beef", { mob: "cow", count: 4 }]]), "food", newKnowledge());
+  assert.equal(result.status, "failed");
+  assert.deepEqual(Object.keys(result).sort(), ["detail", "sourceFailure", "status"]);
+  assert.ok(result.status === "failed" && result.detail.startsWith(COW_REFUSED), JSON.stringify(result));
+});
+
+// Guard: green before and after. An inventory refusal is no source refusal: it returns at once, as before.
+test("a first hunt that answers inventory full returns at once with no refused items and one call", async () => {
+  const runtime = meatRuntime();
+  runtime.failNext.collect_mob_drop = { error: INVENTORY_FULL };
+  const result = await huntAll(huntContext(runtime), BEEF_AND_PORK(), "food", newKnowledge());
+  assert.equal(result.status, "failed");
+  assert.equal("refused" in result, false, JSON.stringify(result));
+  assert.equal(runtime.submitted.length, 1);
+});
+
+// Guard: green before and after. A refused hunt then an abort inside its read is stopped, as before.
+test("a refusal followed by an abort during its read is stopped, with one hunt call", async () => {
+  const runtime = meatRuntime();
+  const controller = new AbortController();
+  runtime.mobSources = async () => { controller.abort(); return {}; };
+  runtime.failNext.collect_mob_drop = { error: COW_REFUSED };
+  assert.deepEqual(await huntAll(huntContext(runtime, controller.signal), BEEF_AND_PORK(), "food", newKnowledge()), { status: "stopped" });
+  assert.equal(runtime.submitted.length, 1);
 });
 
 test("get_items chooses only a local non-hostile source with a sufficient known margin", async () => {

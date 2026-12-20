@@ -14,7 +14,8 @@ import { FAILURE_DETAIL_CHARS, STEP_DETAIL_CHARS } from "../prompt-parts.ts";
 import { runStep } from "../skills.ts";
 import { contextFor } from "../skills/skill-fixtures.test.ts";
 import { HostileInterruptions } from "./hostile-interruptions.ts";
-import { assessHuntFailure, describeLastSeen, describeSources, describeWhereabouts } from "./hunt-drops.ts";
+import { assessHuntFailure, describeLastSeen, describeSources, describeWhereabouts, huntAll } from "./hunt-drops.ts";
+import { newKnowledge } from "./how-to-get.ts";
 
 const sightings = [{ x: 210, y: 64, z: -40, distance: 130, minutesAgo: 4, count: 3 }];
 const failure = { status: "failed", detail: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained." } as const;
@@ -120,6 +121,17 @@ test("the nearest explored biome survives the prompt cuts, with and without a ke
       assert.ok(cut(detail, FAILURE_DETAIL_CHARS[1]!).includes("and 20 more"), detail);
     }
   }
+});
+
+// Red on the old code: the old answer is the cow's refusal alone, with no got lead for the pig hunted after it.
+test("a combined refusal keeps the got lead and the refused mob inside the failure cut", async () => {
+  const runtime = new FakeRuntime();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }], porkchop: [{ mob: "pig", chance: 1, hostile: false, loaded: 1 }] };
+  runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained after observing beef 0/4." };
+  const result = await huntAll(withHostiles(runtime), new Map([["beef", { mob: "cow", count: 4 }], ["porkchop", { mob: "pig", count: 4 }]]), "food", newKnowledge());
+  const detail = result.status === "failed" ? result.detail : "";
+  assert.ok(cut(detail, FAILURE_DETAIL_CHARS[2]!).includes("got 4 porkchop from pig"), detail);
+  assert.ok(cut(detail, FAILURE_DETAIL_CHARS[2]!).includes("cow"), detail);
 });
 
 test("other sources stay inside the 300 cut", async () => {

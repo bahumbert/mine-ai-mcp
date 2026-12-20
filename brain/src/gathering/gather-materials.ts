@@ -47,7 +47,7 @@ export interface GatherContext extends Pick<SkillContext, "cavePolicy" | "accept
 
 export type GatherResult =
   | { readonly status: "done"; readonly detail: string }
-  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string; readonly sealedBlock?: string; /** The collect's receipt says it was refused for want of a carried tool (`sealed.toolRefused`): make the tool, never walk farther, unless `toolOutOfReach`: the next round could not make it without this very block. */ readonly toolRefused?: true; /** The receipt's `sealed.tools`, cheapest first, only beside `toolRefused`. */ readonly sealTools?: readonly string[]; readonly toolOutOfReach?: true; /** The hunt's source refused (`isHuntSourceFailure`): another source of the same item may do (`get_items food` reads this field, never the text). */ readonly sourceFailure?: true }
+  | { readonly status: "failed"; readonly detail: string; readonly unavailable?: string; readonly sourceExhausted?: string; readonly sealedBlock?: string; /** The collect's receipt says it was refused for want of a carried tool (`sealed.toolRefused`): make the tool, never walk farther, unless `toolOutOfReach`: the next round could not make it without this very block. */ readonly toolRefused?: true; /** The receipt's `sealed.tools`, cheapest first, only beside `toolRefused`. */ readonly sealTools?: readonly string[]; readonly toolOutOfReach?: true; /** The hunt's source refused (`isHuntSourceFailure`): another source of the same item may do (`get_items food` reads this field, never the text). */ readonly sourceFailure?: true; /** The items whose source refused in a round of several hunts, in order (`huntAll`); the detail leads with what was got. */ readonly refused?: readonly string[] }
   | { readonly status: "stopped" };
 
 export type FailedGather = Extract<GatherResult, { readonly status: "failed" }>;
@@ -499,20 +499,24 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
 /**
  * A planned furnace input's source refused while some of that input is carried: the refusal is kept for the gathering
  * and the round is a setback, so the next rounds smelt what is carried (live 2026-12-09: 4 raw beef, no cow for a
- * fifth, none cooked). Never for an input the gathering itself asks for, nor twice for one input.
+ * fifth, none cooked). Never for an input the gathering itself asks for, nor twice for one input. A round of several hunts
+ * (`step.refused`, plan 2026-12-21-meat-asks Task 2) keeps each refused input and goes on when any furnace input is carried.
  */
 export function keepInputRefusal({ step, plan, state, knowledge }: RoundOutcome, inventory: Stacks): boolean {
   if (step.status !== "failed") return false;
-  const job = plan.smelt.find(({ input }) => refusedSourceOf(input, step, plan, knowledge) && carried(inventory, input) > 0
+  const refusedJobs = plan.smelt.filter(({ input }) => refusedSourceOf(input, step, plan, knowledge)
     && !knowledge.inputRefused.has(input) && !state.wanted.some(({ item }) => item === input));
-  if (job === undefined) return false;
-  knowledge.inputRefused.set(job.input, step);
+  const kept = step.refused === undefined ? refusedJobs.filter(({ input }) => carried(inventory, input) > 0).slice(0, 1)
+    : plan.smelt.some(({ input }) => carried(inventory, input) > 0) ? refusedJobs : [];
+  if (kept.length === 0) return false;
+  for (const { input } of kept) knowledge.inputRefused.set(input, step);
   setback(state, step);
   return true;
 }
 
-/** Whether `step` is the refusal of `input`'s own source: its hunt's, or its block proved exhausted. */
+/** Whether `step` is the refusal of `input`'s own source: its hunt's (listed in `refused`, or equal to the stored one), or its block proved exhausted. */
 function refusedSourceOf(input: string, step: FailedGather, plan: Round, knowledge: Knowledge): boolean {
+  if (step.refused?.includes(input) === true) return true;
   const hunted = knowledge.huntFailed.get(input);
   if (hunted?.status === "failed" && hunted.detail === step.detail) return true;
   return step.sourceExhausted !== undefined && step.sourceExhausted === step.unavailable
