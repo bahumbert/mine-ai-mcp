@@ -630,6 +630,128 @@ test("a step out of the structure that does not move the bot ends the run instea
   assert.ok(exits <= 3, `asked to step out ${exits} times`);
 });
 
+type StructureScene = ReturnType<typeof structureWorld>;
+
+/**
+ * The route of a build moved by a script (pf5 try 3: a route in and a step out that cycle). A work route (one with
+ * `onArrival`) puts the bot where `workRoute(n)` says, n counting from 1, works there once and reports it completed
+ * whatever the work answered; `null` hands that route to the fake's own. The nth exit route (from 1) puts the bot at `exitAt(n)`. The
+ * 40th call aborts the stop signal, so code that never ends the cycle ends here, with that reason.
+ */
+function scriptedRoutes(
+  scene: StructureScene,
+  script: { exitAt: (n: number) => Vec3; workRoute: (n: number) => Vec3 | null },
+) {
+  const stop = new AbortController();
+  const counts = { calls: 0, exits: 0, works: 0 };
+  const route = async (routeRequest: Parameters<StructureScene["physics"]["route"]>[0]) => {
+    counts.calls += 1;
+    if (counts.calls === 40) stop.abort("the 40th route call: the cycle never ended");
+    if (routeRequest.onArrival === undefined) {
+      counts.exits += 1;
+      scene.bot.entity.position = script.exitAt(counts.exits);
+      return { status: "completed" as const, elapsedMs: 0 };
+    }
+    counts.works += 1;
+    const at = script.workRoute(counts.works);
+    if (at === null) return scene.physics.route(routeRequest);
+    scene.bot.entity.position = at;
+    await routeRequest.onArrival({ signal: undefined } as never);
+    return { status: "completed" as const, elapsedMs: 0 };
+  };
+  return { physics: { ...scene.physics, route }, stopSignal: stop.signal, counts };
+}
+
+/** `hollowBox()` standing but for the wall cell (1,64,0) beside the interior: placing it from inside seals the bot in. */
+function boxMissingItsSideWall() {
+  const scene = structureWorld({ feet: new Vec3(1, 64, 1) });
+  for (const [x, y, z] of hollowBox()) if (!(x === 1 && y === 64 && z === 0)) scene.put(new Vec3(x, y, z), "cobblestone");
+  const inside = new Vec3(1.5, 64, 1.5);
+  const outside = new Vec3(6.5, 64, 6.5);
+  const sealed = () => scriptedRoutes(scene, { exitAt: () => outside, workRoute: () => inside });
+  return { scene, sealed, outside, cells: cells(hollowBox()) };
+}
+
+const SEALING_STOP = "stepping out and back changed nothing: 1 cell would seal the bot in from where the route stands it";
+
+test("a route in and a step out that place nothing end the run within two cycles", async () => {
+  const sealing = boxMissingItsSideWall();
+  const scripted = sealing.sealed();
+  const sealedResult = await build(sealing.scene.bot, { ...scripted.physics, stopSignal: scripted.stopSignal, cells: sealing.cells, removeWrongBlocks: false });
+  assert.equal(sealedResult.status, "stopped");
+  assert.equal(sealedResult.reason, SEALING_STOP);
+  assert.equal(sealedResult.passes, 3);
+  assert.equal(scripted.counts.calls, 3);
+  assert.equal(
+    sealedResult.cells.find(({ cell }) => cell.position.x === 1 && cell.position.y === 64 && cell.position.z === 0)?.state.kind,
+    "placeable",
+    "audited from the outside stance, as before",
+  );
+
+  // Two cells 5 away from the bot, 10 apart: the route stands it in the first, where the second is out of reach.
+  const scene = structureWorld({ feet: new Vec3(5, 64, 0) });
+  const inCell = scriptedRoutes(scene, { exitAt: () => new Vec3(5.5, 64, 0.5), workRoute: () => new Vec3(0.5, 64, 0.5) });
+  const standing = await build(scene.bot, { ...inCell.physics, stopSignal: inCell.stopSignal, cells: cells([[0, 64, 0], [10, 64, 0]]), removeWrongBlocks: false });
+  assert.equal(standing.status, "stopped");
+  assert.equal(standing.reason, "stepping out and back changed nothing: the route stands the bot in a cell the structure needs");
+  assert.equal(standing.passes, 4);
+  assert.equal(inCell.counts.calls, 4);
+});
+
+test("a step out with work between keeps going", async () => {
+  const scene = structureWorld({ feet: new Vec3(0, 64, 0) });
+  // Pass 2's route places B, pass 3's puts the bot back in A with nothing in reach; the next step out follows work.
+  const scripted = scriptedRoutes(scene, {
+    exitAt: () => new Vec3(5.5, 64, 0.5),
+    workRoute: (n) => (n === 1 ? new Vec3(8.5, 64, 0.5) : n === 2 ? new Vec3(0.5, 64, 0.5) : null),
+  });
+  const result = await build(scene.bot, { ...scripted.physics, stopSignal: scripted.stopSignal, cells: cells([[0, 64, 0], [10, 64, 0], [20, 64, 0]]), removeWrongBlocks: false });
+  assert.equal(result.status, "complete", result.reason ?? "");
+  assert.ok(result.passes <= 6, `passes: ${result.passes}`);
+  assert.equal(result.placed, 3);
+});
+
+test("a step out that leaves the bot where it stood ends the run even after work was done between", async () => {
+  const scene = structureWorld({ feet: new Vec3(0, 64, 0) });
+  // As the test above, but the second step out does not move the feet: work since the first does not make it progress.
+  const scripted = scriptedRoutes(scene, {
+    exitAt: (n) => (n === 1 ? new Vec3(5.5, 64, 0.5) : new Vec3(0.5, 64, 0.5)),
+    workRoute: (n) => (n === 1 ? new Vec3(8.5, 64, 0.5) : n === 2 ? new Vec3(0.5, 64, 0.5) : null),
+  });
+  const result = await build(scene.bot, { ...scripted.physics, stopSignal: scripted.stopSignal, cells: cells([[0, 64, 0], [10, 64, 0], [20, 64, 0]]), removeWrongBlocks: false });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.reason, "could not step out of the structure: the way out leaves it where it stands");
+  assert.equal(result.placed, 1, "B was placed between the two step outs");
+  assert.equal(scripted.counts.exits, 2);
+});
+
+test("the next build after a no-progress stop completes from outside, or fails fast with the same reason", async () => {
+  for (const row of [
+    { name: "the default route: placed from outside", scripted: false },
+    { name: "the same route as before: stopped within two cycles", scripted: true },
+  ]) {
+    const sealing = boxMissingItsSideWall();
+    const first = sealing.sealed();
+    const stopped = await build(sealing.scene.bot, { ...first.physics, stopSignal: first.stopSignal, cells: sealing.cells, removeWrongBlocks: false });
+    assert.equal(stopped.reason, SEALING_STOP, row.name);
+    assert.deepEqual(sealing.scene.bot.entity.position.floored().toArray(), [6, 64, 6], row.name);
+
+    const again = sealing.sealed();
+    const next = row.scripted
+      ? await build(sealing.scene.bot, { ...again.physics, stopSignal: again.stopSignal, cells: sealing.cells, removeWrongBlocks: false })
+      : await build(sealing.scene.bot, { ...sealing.scene.physics, cells: sealing.cells, removeWrongBlocks: false });
+    if (row.scripted) {
+      assert.equal(next.status, "stopped", row.name);
+      assert.equal(next.reason, SEALING_STOP, row.name);
+      assert.ok(again.counts.calls <= 4, `${row.name}: ${again.counts.calls} route calls`);
+    } else {
+      assert.equal(next.status, "complete", `${row.name}: ${next.reason ?? ""}`);
+      assert.ok(next.passes <= 6, `${row.name}: passes ${next.passes}`);
+      assert.equal(sealing.scene.bot.blockAt(new Vec3(1, 64, 0))?.name, "cobblestone", row.name);
+    }
+  }
+});
+
 // Live 2026-10-11 (Theo): the routes of a house build pillared up in a ring round it with dirt and never took it down;
 // the ring shut him in. The routes now report what they place, and a complete build takes those blocks down.
 function scaffoldedWorld(scaffold: [number, number, number][], breakFails: string[] = [], reportOnly: [number, number, number][] = []) {

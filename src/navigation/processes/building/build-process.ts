@@ -59,6 +59,7 @@ import { endShortUnlessCellFreed } from "./build-body-cells.js";
 import { described, faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 import { enclosesBot } from "./build-enclosure.js";
 import { workInReach } from "./build-in-reach.js";
+import { StepOutWatch } from "./build-step-out.js";
 
 export { faceFits, holdsCell, type BuildCell, type BuildCellState } from "./build-cell.js";
 export { enclosesBot } from "./build-enclosure.js";
@@ -427,6 +428,7 @@ export async function build(
   const scaffold = progress.scaffold;
   const onPlacement = takingScaffoldDown ? undefined : (placed: PlacedScaffold) => void scaffold.set(keyOf(placed.position), placed);
   let idlePasses = 0;
+  const stepOuts = new StepOutWatch();
 
   for (;;) {
     // Each pass gives the event loop a turn: a pass whose route and work resolve at once (nothing to walk, nothing in
@@ -443,15 +445,15 @@ export async function build(
     // likewise when every remaining placement would seal the bot in.
     if (targeting.standingInStructure() || targeting.onlyEnclosing()) {
       const before = feetOf(bot);
+      stepOuts.begin(targeting);
       const exit = await request.route({ movements, goal: targeting.outsideGoal(), signal: request.signal, stopSignal: request.stopSignal, ...(onPlacement && { onPlacement }) });
       if (exit.status === "stopped") {
         return targeting.result("stopped", `could not step out of the structure: ${exit.reason}`);
       }
-      // An exit that left the bot where it was changes nothing the next pass would see.
-      idlePasses = feetOf(bot).equals(before) ? idlePasses + 1 : 0;
-      if (idlePasses >= IDLE_PASSES) {
-        return targeting.result("stopped", "could not step out of the structure: the way out leaves it where it stands");
-      }
+      // An exit that left the bot where it was, or came after nothing placed, dug or refused since the last one, changes nothing.
+      const moved = !feetOf(bot).equals(before);
+      idlePasses = stepOuts.idleAfter(targeting.passProgress, moved, idlePasses);
+      if (idlePasses >= IDLE_PASSES) return targeting.result("stopped", stepOuts.stopReason(moved));
       continue;
     }
 
