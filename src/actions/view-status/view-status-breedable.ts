@@ -3,7 +3,7 @@ import type { Bot } from "mineflayer";
 import { carriedFood, tagsOfItemFor } from "../../world/animal-food.js";
 import { observeMobAge } from "../../world/mob-age.js";
 import type { Position3 } from "../../utils/index.js";
-import { BREED_RANGE } from "../breed-animals/breed-pair.js";
+import { BREED_FOOD_MIN, BREED_RANGE } from "../breed-animals/contract.js";
 import { breedRestOf, restKeyOf } from "../breed-animals/breed-run.js";
 import type { LiveSituation } from "./contract.js";
 
@@ -25,7 +25,7 @@ export function withBreedable(bot: Bot, origin: Position3, group: MobGroup): Mob
 function breedableOf(bot: Bot, origin: Position3, name: string): MobGroup["breedable"] {
   const stacks = bot.inventory.items().map(({ name: item, count }) => ({ name: item, count }));
   const food = carriedFood(name, stacks, Object.keys(bot.registry.itemsByName), tagsOfItemFor(bot));
-  if (food.kind !== "food" || food.count < 2) return undefined;
+  if (food.kind !== "food" || food.count < BREED_FOOD_MIN) return undefined;
   const rest = breedRestOf(bot);
   const now = bot.time?.age ?? 0;
   const adults = Object.values(bot.entities ?? {}).filter((entity) => {

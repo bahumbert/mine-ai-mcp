@@ -1,6 +1,7 @@
 import type { Bot } from "mineflayer";
 import minecraftData from "minecraft-data";
 import type { SqlBotData } from "../../bot-data/index.js";
+import { foodsOfAnimal, tagsOfItemFor } from "../../world/animal-food.js";
 import { blockDropsData, sourcesOf } from "../../world/block-drops.js";
 import { biomeDimension, hasSpawnData, spawnBiomesIn, spawnDimensionsOf, spawnsIn } from "../../world/mob-spawns.js";
 import { livingWaysOf } from "../../world/protected-animals.js";
@@ -57,6 +58,12 @@ function mobDrops(bot: Bot, mob: string) {
     chance: drop.chance,
     food: registered(bot.registry.foodsByName, drop.item) ? bot.registry.foodsByName[drop.item]!.foodPoints : null,
   }));
+}
+
+/** What `mob` eats: the items of its food tag for the bot's version, null when the game has no food tag for it. */
+function mobFoods(bot: Bot, mob: string): string[] | null {
+  const foods = foodsOfAnimal(mob, Object.keys(bot.registry.itemsByName), tagsOfItemFor(bot));
+  return foods === null ? null : [...foods];
 }
 
 /** Whether a registry table names `name` (own keys only: `constructor` is no block). */
@@ -139,7 +146,7 @@ export async function viewBlockDrops(
       .map((block) => ({ block, drops: (data?.blocks[block] ?? []).map((drop) => ({ ...drop, ...(drop.state && { state: { ...drop.state } }) })) })),
     mobs: request.mobs
       .filter((mob) => registered(bot.registry.entitiesByName, mob))
-      .map((mob) => ({ ...assessMobSource(bot, botData, fightMargin, whereabouts(mob)), drops: mobDrops(bot, mob) })),
+      .map((mob) => ({ ...assessMobSource(bot, botData, fightMargin, whereabouts(mob)), drops: mobDrops(bot, mob), eats: mobFoods(bot, mob) })),
     names: request.names.map((name) => nameFacts(bot, name, registryNames)),
     ...(request.foods ? { foods: foodFacts(bot) } : {}),
   };
@@ -157,8 +164,8 @@ function describeChance(chance: number): string {
 }
 
 type MobEntry = ViewBlockDropsResult["drops"]["mobs"][number];
-/** A mob's place and fight facts: a mob entry without its drops (an item's mob source has none). */
-type MobPlace = Omit<MobEntry, "drops">;
+/** A mob's place and fight facts: a mob entry without its drops and foods (an item's mob source has neither). */
+type MobPlace = Omit<MobEntry, "drops" | "eats">;
 
 /** Whether a mob source spawns naturally here: the spawn data gap, the biomes, the other dimensions, or none. */
 function describeSpawn(source: MobPlace): string {

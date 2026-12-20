@@ -8,7 +8,7 @@ import { nameFactsSchema } from "./name-facts.js";
 
 export const VIEW_BLOCK_DROPS = "view_block_drops" as const;
 export const VIEW_BLOCK_DROPS_DESCRIPTION =
-  "List which blocks an ordinary break by hand gathers each requested item from (with how often one break yields it, wild blocks before crops someone planted) and which mobs drop it when killed (hostile ones marked), and everything each requested block drops (with the tool or block state a drop needs, such as shears, silk touch, or a crop's ripe age). mobs gives where each named mob spawns, was last seen and is loaded; names tells whether each word is a block, item, mob or biome of this version, with the closest names when it is none. Drops come from the game's own loot tables for this version; reads loaded mobs, the frontier and the bot's gear, and changes nothing.";
+  "List which blocks an ordinary break by hand gathers each requested item from (with how often one break yields it, wild blocks before crops someone planted) and which mobs drop it when killed (hostile ones marked), and everything each requested block drops (with the tool or block state a drop needs, such as shears, silk touch, or a crop's ripe age). mobs gives where each named mob spawns, was last seen and is loaded; mobs also says what each kind eats (its food tag). names tells whether each word is a block, item, mob or biome of this version, with the closest names when it is none. Drops come from the game's own loot tables for this version; reads loaded mobs, the frontier and the bot's gear, and changes nothing.";
 
 /** How many names one call looks up, per list. */
 export const MAX_DROP_NAMES = 16;
@@ -97,6 +97,7 @@ const mobSourceSchema = z.strictObject({
 /** A mob's whereabouts: its mob source without the drop chance (a `mobs` lookup has none), with what the mob drops. */
 const mobWhereaboutsSchema = mobSourceSchema.omit({ chance: true }).extend({
   drops: z.array(z.strictObject({ item: z.string(), chance: z.number().positive().max(1), food: z.number().nullable() })),
+  eats: z.array(z.string()).nullable().describe("The items of the game's food tag of this kind, in registry order: what it follows when held and eats to breed; null when the game has no food tag for it."),
 });
 
 /** A food the automatic eaters may choose: its food points and the cooked form it smelts into, null when none is worth cooking. */

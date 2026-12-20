@@ -12,6 +12,9 @@ export const BREED_ANIMALS = "breed_animals" as const;
 export const BREED_ANIMALS_DESCRIPTION =
   `Feed two grown animals of one kind near you the food the game says they eat, so they make a young. Picks the two nearest grown ones of that kind (within ${BREED_RANGE} blocks of you, within ${PAIR_RANGE} blocks of each other) that have not just bred, walks to each, holds the food and feeds it, then watches for the young for up to 30 seconds. The food is an item of the kind's food tag from your inventory; name \`food\` for a kind with no tag, or to choose one of several. Needs 2 of the food. A fed animal is in love for 30 seconds, so both feeds must come inside that span; each parent then rests about 5 minutes and takes no food. A young is seen near the pair, not proven theirs. Feeding is not killing: collect_mob_drop does that and spares young ones. Cancelled or taken over by a reflex it ends with what it has fed so far, and a new call picks the pair again.`;
 
+export { BREED_RANGE };
+/** The food a pair takes: one feed each. */
+export const BREED_FOOD_MIN = 2;
 /** Where the bot's feet may stand from an animal when the food is held out: the tempted animal keeps 2.11 blocks (contract check `animal-tempt-follow`, 60 of 60), the walk aims at 2. */
 export const BREED_REACH = 2.5;
 /** The walk to an animal ends this close (blocks), as `barter` walks to a piglin. */

@@ -368,7 +368,7 @@ nearest newer one (`dataVersion` says which). `collect_block`
 reads the same data for the item a break yields and how many breaks a request
 may take. `[UNKNOWN_DROP_NAMES]` names what Minecraft does not have;
 `[DROP_DATA_UNAVAILABLE]` means no data ships for this version or any older
-one. `mobs` gives, per mob, whether it spawns in the bot's dimension (`spawnsInDimension`,
+one. `mobs` gives, per mob, what it `eats` (the items of its food tag in registry order; null when the game has no food tag), whether it spawns in the bot's dimension (`spawnsInDimension`,
 a boolean), how many are `loaded` now, and (when none are loaded) its kept `sightings`
 places, newest first; also `hostile`, `spawnData` (whether this version ships spawn data),
 `biomes` (the biome spawner lists it is in, in this dimension), `elsewhere` (the other

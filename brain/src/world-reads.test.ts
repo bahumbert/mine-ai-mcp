@@ -3,6 +3,9 @@ import test from "node:test";
 import { nearestBiomeSql } from "./bot-data-sql.ts";
 import { createFoodsReader, parseMobWhereabouts, parseNameFacts, readBiomesSeen, readNearestBiome, type ToolCall } from "./world-reads.ts";
 import { McpBotRuntime, type ToolClient } from "./runtime-client.ts";
+import { createFakeBot } from "../../src/test-support/fake-bot/index.js";
+import { temporaryBotData } from "../../src/test-support/bot-data.js";
+import { parseViewBlockDropsRequest, viewBlockDrops } from "../../src/actions/view-block-drops/index.js";
 
 const sheep = { mob: "sheep", hostile: false, spawnsInDimension: true, loaded: 0, spawnData: true, biomes: ["plains"], elsewhere: [], explored: null, sightings: [] };
 const plains = { name: "plains", block: false, item: false, mob: false, creature: false, biome: true, biomeDimension: "overworld", biomeCategory: "plains", closest: [] };
@@ -19,6 +22,25 @@ test("parseMobWhereabouts takes a mobs entry with or without drops (an older run
   assert.deepEqual(parseMobWhereabouts({ drops: { items: [], blocks: [], mobs: [{ ...sheep, drops }], names: [] } }), { sheep: { ...sheep, drops } });
   assert.deepEqual(parseMobWhereabouts({ drops: { items: [], blocks: [], mobs: [sheep], names: [] } }), { sheep });
   assert.throws(() => parseMobWhereabouts({ drops: { mobs: [{ ...sheep, drops: [{ item: "mutton", chance: 1 }] }] } }), "a drop needs its food field");
+});
+
+test("parseMobWhereabouts takes a mobs entry's eats as a food list or null", () => {
+  const eats = ["wheat"];
+  assert.deepEqual(parseMobWhereabouts({ drops: { items: [], blocks: [], mobs: [{ ...sheep, eats }], names: [] } }), { sheep: { ...sheep, eats } });
+  assert.deepEqual(parseMobWhereabouts({ drops: { items: [], blocks: [], mobs: [{ ...sheep, eats: null }], names: [] } }), { sheep: { ...sheep, eats: null } });
+});
+
+test("parseMobWhereabouts reads the runtime's own view_block_drops mobs output: eats a food list, or null", async () => {
+  const { bot } = createFakeBot({ version: "1.21.4" });
+  const data = temporaryBotData();
+  try {
+    const result = await viewBlockDrops(bot, parseViewBlockDropsRequest({ mobs: ["sheep", "zombie"] }), {}, data, 1.5);
+    const parsed = parseMobWhereabouts(JSON.parse(JSON.stringify({ drops: result.drops })));
+    assert.deepEqual(parsed.sheep!.eats, ["wheat"]);
+    assert.equal(parsed.zombie!.eats, null);
+  } finally {
+    data.close();
+  }
 });
 
 test("parseNameFacts keys a recorded view_block_drops result by name and rejects a malformed one", () => {

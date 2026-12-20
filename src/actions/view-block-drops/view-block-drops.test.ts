@@ -126,6 +126,15 @@ test("the text names a mob's drops food first, at most 5, then the count of the 
   assert.doesNotMatch(text.find((line) => line.startsWith("- armor_stand:"))!, /, drops/u);
 });
 
+test("mobs says what each kind eats: the items of its food tag in registry order, null for a kind with no food tag", async () => {
+  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ mobs: ["sheep", "pig", "zombie"] }), {});
+  const eatsOf = (mob: string) => result.drops.mobs.find((source) => source.mob === mob)!.eats;
+  assert.deepEqual(eatsOf("sheep"), ["wheat"]);
+  // pig_food is beetroot, carrot, potato in the shipped tag; registry order puts carrot, potato, beetroot first.
+  assert.deepEqual(eatsOf("pig"), ["carrot", "potato", "beetroot"]);
+  assert.equal(eatsOf("zombie"), null);
+});
+
 test("mob sources are ordered by loaded, then spawning in the bot's dimension, with hostile from the hunt category", async () => {
   const request = parseViewBlockDropsRequest({ items: ["porkchop"] });
   const mobs = async (dimension: string, loaded: readonly string[] = []) =>

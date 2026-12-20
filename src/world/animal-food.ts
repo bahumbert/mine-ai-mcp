@@ -24,7 +24,7 @@ export function foodTagOf(animal: string, registryItems: readonly string[], tags
 }
 
 /** The items the animal's food tag holds, in registry order; null when the animal has no food tag. */
-function foodsOfAnimal(animal: string, registryItems: readonly string[], tagsOfItem: TagsOfItem): readonly string[] | null {
+export function foodsOfAnimal(animal: string, registryItems: readonly string[], tagsOfItem: TagsOfItem): readonly string[] | null {
   const tag = foodTagOf(animal, registryItems, tagsOfItem);
   return tag === null ? null : registryItems.filter((item) => tagsOfItem(item).includes(tag));
 }

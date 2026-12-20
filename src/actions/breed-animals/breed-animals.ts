@@ -18,6 +18,7 @@ import {
   BREED_ANIMALS,
   BREED_ANIMALS_DESCRIPTION,
   BREED_ANSWER_TICKS,
+  BREED_FOOD_MIN,
   BREED_LOVE_TICKS,
   BREED_REACH,
   BREED_WALK_GOAL,
@@ -88,7 +89,7 @@ function chooseFood(bot: Bot, request: BreedAnimalsRequest): { readonly food: st
   const carried = carriedFood(request.animal, stacks, registryItems, tagsOfItem, request.food);
   if (carried.kind === "no_tag") return { food: null, error: breedAnimalsOutcomes.noFoodTag(request.animal) };
   if (carried.kind === "none_carried") return { food: null, error: breedAnimalsOutcomes.noFood(request.animal, carried.foods) };
-  if (carried.count >= 2) return { food: carried.item };
+  if (carried.count >= BREED_FOOD_MIN) return { food: carried.item };
   // One item carried: the refusal names every food of the kind, not the one item.
   const foods = carriedFood(request.animal, [], registryItems, tagsOfItem, request.food);
   return { food: carried.item, error: breedAnimalsOutcomes.noFood(request.animal, foods.kind === "none_carried" ? foods.foods : [carried.item]) };
