@@ -594,3 +594,19 @@ test("resumption in another dimension settles the original expansion without ano
   assert.equal(calls, 1);
   assert.equal(frontier.listenerCount(), 0);
 });
+
+// A goal met reads done (plan 2026-12-20-goal-met-reads-done, Task 4): the requested columns were expanded, then a stop came.
+test("a resumption in another dimension after the requested column was expanded answers succeeded and names the stop", async () => {
+  let calls = 0;
+  const { frontier, bot, interrupted, dependencies } = explorerTakenOverAfterOneChunk(() => calls++);
+  const execute = beginExploreFrontier(bot, { heading: 90, chunks: 1 }, frontier, dependencies);
+  await assert.rejects(execute({ signal: interrupted.signal }));
+  bot.game.dimension = "the_nether";
+  const result = await execute({});
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.explored.expandedChunks, 1);
+  assert.match("afterGoal" in result ? String(result.afterGoal) : "", /DIMENSION/);
+  assert.equal("error" in result, false);
+  assert.equal(calls, 1);
+  assert.equal(frontier.listenerCount(), 0);
+});

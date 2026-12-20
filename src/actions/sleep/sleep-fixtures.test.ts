@@ -71,6 +71,22 @@ export function sleeper(options: FakeBotOptions = {}): FakeHarness {
 
 export const fakeNavigation = { cancel: () => undefined } as unknown as NavigationRuntime;
 
+/** Where a case stands, for its failure message: the fake clock, the world age the client knows, and its time of day. */
+export const at = (h: FakeHarness, what: string): string => `${what}: clock ${h.clock.now()} ms, world age ${h.bot.time.age}, time of day ${h.bot.time.timeOfDay}`;
+
+/** What an exit is compared with: the listeners and timers there were before the action began. */
+export function beforeAction(h: FakeHarness) {
+  return { added: listenersAddedSince(h.bot), clientAdded: listenersAddedSince(h.bot._client), timers: h.clock.pendingGlobalTimers() };
+}
+
+/** After an exit, no listener stays on the bot or its connection and no wall timer is left (T6). */
+export function leftNothing(h: FakeHarness, started: ReturnType<typeof beforeAction>, why: string): void {
+  // `bed.js` keeps its own `spawnReset` listener for as long as she is in bed (it is not ours: she leaves the bed, it goes).
+  for (const event of h.bot.eventNames()) if (event !== "spawnReset") assert.equal(started.added(String(event)), 0, `${why}: bot listeners on ${String(event)}`);
+  for (const event of h.bot._client.eventNames()) assert.equal(started.clientAdded(String(event)), 0, `${why}: client listeners on ${String(event)}`);
+  assert.equal(h.clock.pendingGlobalTimers(), started.timers, `${why}: wall timers`);
+}
+
 /** For a test whose subject is not the take-back: the bed it may take is left untouched. */
 export const noTakeBack: BedTakeBackOperations = {
   takeBack: async ({ bed: { head } }) => ({ outcome: "failed", position: { x: head.x, y: head.y, z: head.z }, detail: "not exercised in this test" }),

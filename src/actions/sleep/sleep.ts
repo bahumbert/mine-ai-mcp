@@ -2,7 +2,7 @@ import { sleepCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
 import { createMovements, nearGoal, type NavigationRuntime } from "../../navigation/index.js";
 import { raceSignal } from "../../utils/index.js";
-import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, waitForWorldAge } from "../../world/world-age.js";
+import { SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS, type WorldAgeWait, waitForWorldAge } from "../../world/world-age.js";
 import {
   awaitOwnPlacement,
   forgetPlacement,
@@ -384,6 +384,8 @@ async function awaitMorningAndTakeBack(
   const state = takeBackStateOf(bot, slept);
   if (!state) return woke;
   memory.woke = { state, before: woke.sleep, ...(bed && { bedEvidence: () => bedUseEvidence(bot, bed) }) };
+  // The night was slept: a stop before the take-back is `afterGoal`, and the bed stays for the next call (spec D1: goal read first).
+  if (context.signal?.aborted) return { ...woke, afterGoal: sleepOutcomes.takeBack.notTakenBack(woke.afterGoal ?? message(context.signal.reason)) };
   return answerOwedTakeBack(bot, memory.woke, takeBack, context);
 }
 
@@ -427,15 +429,25 @@ function wakeEvidence(bot: Bot, bed: AvailableBed | null, observation: string): 
 async function awaitWake(bot: Bot, bed: AvailableBed | null, signal?: AbortSignal): Promise<SleepResult> {
   const ageAtStart = bot.time.age ?? 0;
   const wait = { signal, wallMs: Number.POSITIVE_INFINITY, stallMs: SERVER_CLOCK_STOPPED_MS } as const;
-  let ended = await waitForWorldAge(bot, ticksUntilDay(bot.time.timeOfDay) + SERVER_ANSWER_TICKS, { ...wait, until: () => !bot.isSleeping });
-  if (!bot.isSleeping && isBedSleepTime(bot.time.timeOfDay)) {
-    ended = await waitForWorldAge(bot, SERVER_ANSWER_TICKS, { ...wait, until: () => !isBedSleepTime(bot.time.timeOfDay) });
+  let ended: WorldAgeWait | null = null;
+  try {
+    ended = await waitForWorldAge(bot, ticksUntilDay(bot.time.timeOfDay) + SERVER_ANSWER_TICKS, { ...wait, until: () => !bot.isSleeping });
+    if (!bot.isSleeping && isBedSleepTime(bot.time.timeOfDay)) {
+      ended = await waitForWorldAge(bot, SERVER_ANSWER_TICKS, { ...wait, until: () => !isBedSleepTime(bot.time.timeOfDay) });
+    }
+  } catch (cause) {
+    // A stop that lands after she is out of bed with the night over still reads the morning below (the wait throws on abort,
+    // `world-age.ts` `waitForWorldAge`); any other stop is thrown again after the read.
+    if (!signal?.aborted) throw cause;
   }
-  signal?.throwIfAborted();
 
   const timeOfDay = bot.time.timeOfDay;
   const nightOver = !isBedSleepTime(timeOfDay);
-  if (!bot.isSleeping && nightOver) return { status: "succeeded", sleep: wakeEvidence(bot, bed, sleepOutcomes.sleptMorning) };
+  if (!bot.isSleeping && nightOver) {
+    const sleep = wakeEvidence(bot, bed, sleepOutcomes.sleptMorning);
+    return signal?.aborted ? { status: "succeeded", sleep, afterGoal: message(signal.reason) } : { status: "succeeded", sleep };
+  }
+  signal?.throwIfAborted();
   const { stillInBedWhy } = sleepOutcomes;
   const error = bot.isSleeping
     ? sleepOutcomes.stillInBed(
@@ -539,7 +551,9 @@ export function beginSleep(
   return async (context) => {
     if (succeeded) return succeeded;
     const result = await executeSleep(bot, navigation, request, context.signal, memory, undefined, context);
-    if (result.status === "succeeded") succeeded = result;
+    // A night slept whose take-back a stop cut (`memory.woke`, no `bedTakeBack` answered) is not final: the resumed call finishes it.
+    const owed = memory.woke !== undefined && result.sleep?.bedTakeBack === undefined;
+    if (result.status === "succeeded" && !owed) succeeded = result;
     return result;
   };
 }

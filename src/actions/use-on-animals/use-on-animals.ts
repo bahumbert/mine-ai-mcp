@@ -357,7 +357,10 @@ export async function useOnAnimals(
     return { ...receiptOf(run), status: "succeeded" };
   } catch (cause) {
     if (context.signal?.aborted) {
-      return { ...receiptOf(run), status: "cancelled", error: useOnAnimalsOutcomes.cancelled(reasonOf(context.signal), tally.unknown) };
+      const cancelled = useOnAnimalsOutcomes.cancelled(reasonOf(context.signal), tally.unknown);
+      // The goal is read before the cancel: every asked use was answered (only a pickup was cut), so the cancel is `afterGoal`.
+      if (tally.used - tally.unknown >= request.count) return { ...receiptOf(run), status: "succeeded", afterGoal: cancelled };
+      return { ...receiptOf(run), status: "cancelled", error: cancelled };
     }
     return stoppedResult(run, cause instanceof Error ? cause.message : String(cause));
   }

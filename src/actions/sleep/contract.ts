@@ -136,6 +136,8 @@ export const sleepOutcomes = {
     dayTakeBack: "By day, a bed you placed outside every safe zone is not used but taken back where possible.",
     /** Said last by a day take-back that left the bed standing for want of a slot or a dig. */
     dayRetry: "To take it back, stand beside it with a free inventory slot and call sleep again by day.",
+    /** The `afterGoal` of a night slept whose take-back a stop cut: the stop, then what to do about the bed. */
+    notTakenBack: (stop: string) => `${stop}; the bed was not taken back. ${sleepOutcomes.takeBack.dayRetry}`,
     taken: (bedName: string, position: Position3) =>
       `Bed taken back: the ${bedName} from ${position.x},${position.y},${position.z} is in your inventory again, so that place is no longer your respawn point.`,
     keptRegion: (bedName: string, position: Position3, region: string) =>

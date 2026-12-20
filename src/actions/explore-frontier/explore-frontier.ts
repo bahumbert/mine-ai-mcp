@@ -361,9 +361,8 @@ function settleExploration(input: SettleInput): ExploreFrontierResult {
   };
   const source = sqlActionSource(EXPLORE_FRONTIER_QUERIES);
   const reached = input.request.biome ? input.enteredBiome !== null : expanded >= input.request.chunks;
-  if (reached && input.error === null) {
-    return { status: "succeeded", explored, source };
-  }
+  // The goal is read before the stop: the columns were expanded (or the biome entered), so what stopped after it is `afterGoal`.
+  if (reached) return { status: "succeeded", explored, source, ...(input.error !== null && { afterGoal: input.error }) };
   const failure =
     input.error ??
     (input.request.biome

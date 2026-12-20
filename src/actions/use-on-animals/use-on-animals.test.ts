@@ -639,11 +639,11 @@ test("an aim that never finishes is not reported as no animal near", async () =>
   assert.deepEqual(f.sent(), []);
 });
 
-test("a cancel during the pickup of an answered use keeps the receipt true: the wear and what arrived are counted", async () => {
-  const cancel = new AbortController();
-  using f = farm({
-    entities: { [SHEEP_A]: DEFAULT_ENTITIES[SHEEP_A]! },
-    // Only a pickup walk has an arrival handoff: the reflex takes the body there.
+/** A farm whose pickup walk (the only one with an arrival handoff) is where the reflex takes the body, on `cancel`. */
+function pickupCutFarm(cancel: AbortController, tps: number): Farm {
+  return farm({
+    tps,
+    entities: { [SHEEP_A]: DEFAULT_ENTITIES[SHEEP_A]!, [SHEEP_B]: DEFAULT_ENTITIES[SHEEP_B]! },
     navigate: async (options) => {
       if (options.onArrival !== undefined) {
         cancel.abort(new Error("reflex"));
@@ -652,15 +652,40 @@ test("a cancel during the pickup of an answered use keeps the receipt true: the 
       return { status: "completed", elapsedMs: 0 };
     },
   });
-  const added = listening(f);
-  const result = await f.run({ animal: "sheep", item: "shears" }, cancel.signal);
-  assert.equal(result.status, "cancelled");
-  assert.equal(result.used, 1);
-  assert.equal(result.unknown, 0, "the server's answer was seen");
-  assert.equal(result.worn, 1);
-  assert.equal(result.onGround, 2, "both wool drops still lie there");
-  assertNothingLeft(f, added);
-});
+}
+
+// A goal met reads done (plan 2026-12-20-goal-met-reads-done, Task 4): the one use asked for was answered, then the reflex cut the pickup.
+for (const tps of [20, 10]) {
+  // The one use asked for, then the two uses of which the second was never made: the goal read first tells them apart.
+  for (const [count, status] of [[1, "succeeded"], [2, "cancelled"]] as const) {
+    test(`a cancel during the pickup of the first use, ${count} asked, answers ${status}, with the wear and what arrived counted, at ${tps} tps`, async () => {
+      const cancel = new AbortController();
+      using f = pickupCutFarm(cancel, tps);
+      const added = listening(f);
+      const result = await f.run({ animal: "sheep", item: "shears", count }, cancel.signal);
+      assert.equal(result.status, status);
+      assert.match(result.status === "succeeded" ? String(result.afterGoal) : result.error, /reflex/);
+      assert.equal(result.used, 1);
+      assert.equal(result.unknown, 0, "the server's answer was seen");
+      assert.equal(result.worn, 1);
+      assert.equal(result.onGround, 2, "both wool drops still lie there");
+      assertNothingLeft(f, added);
+    });
+  }
+
+  // The boundary: the count equals the sends, but the last answer was not seen, so the goal is not met.
+  test(`a cancel while the answer to the only asked use is awaited stays cancelled with the answer unknown, at ${tps} tps`, async () => {
+    using f = farm({ tps, entities: { [SHEEP_A]: DEFAULT_ENTITIES[SHEEP_A]! } });
+    const added = listening(f);
+    const cancel = new AbortController();
+    f.harness.server.onPacket("use_entity", () => cancel.abort(new Error("reflex")));
+    const result = await f.run({ animal: "sheep", item: "shears", count: 1 }, cancel.signal);
+    assert.equal(result.status, "cancelled");
+    assert.equal(result.unknown, 1);
+    assert.match(result.error, /reflex/);
+    assertNothingLeft(f, added);
+  });
+}
 
 test("a use that throws before the packet is no sent use and no unknown answer, and says why", async () => {
   using f = farm({ entities: { [SHEEP_A]: DEFAULT_ENTITIES[SHEEP_A]! } });

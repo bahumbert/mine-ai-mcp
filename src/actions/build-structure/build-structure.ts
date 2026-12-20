@@ -270,8 +270,9 @@ async function buildAttempt(run: BuildRun, context: ActionContext): Promise<Buil
   }, false, progress);
   const structure = audit(bot, result);
   const lost = toolLoss?.loss();
+  // The goal is read before the interruption: a complete structure answers succeeded, the tool loss after it is `afterGoal`.
+  if (structure.complete) return { status: "succeeded", structure, ...(lost && request.onToolLoss !== "continue" && { afterGoal: lost.reason }) };
   if (lost && request.onToolLoss !== "continue") return { status: "partial", error: lost.reason, structure };
-  if (structure.complete) return { status: "succeeded", structure };
   const error = result.reason
     ? buildStructureOutcomes.stopped(result.reason)
     : buildStructureOutcomes.incomplete(

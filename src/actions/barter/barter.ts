@@ -220,7 +220,7 @@ export function beginBarter(
     return gained >= request.count
       ? { status: "succeeded", barter }
       : {
-          status: gained > 0 || goldOffers > 0 ? "partial" : "failed",
+          status: gained > 0 ? "partial" : "failed", // partial is a counted gain: gold offered alone is no part of the goal
           error: error ?? "Requested item quantity was not observed.",
           barter,
         };

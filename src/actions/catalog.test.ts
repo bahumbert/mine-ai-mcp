@@ -158,6 +158,14 @@ test("catalog collection randomness reaches each invocation without becoming an 
   } finally { lifetime.abort(); }
 });
 
+// A goal met reads done (plan 2026-12-20-goal-met-reads-done, Task 2c): a met count answers succeeded whatever came after it.
+test("the collect_mob_drop description says a met count completes the hunt and what came after is in afterGoal, never that a safe handoff is required", () => {
+  const description = describeActionTools().find((tool) => tool.name === "collect_mob_drop")!.description;
+  assert.match(description, /afterGoal/);
+  assert.doesNotMatch(description, /requires the requested inventory gain and an observed safe handoff/);
+  assert.doesNotMatch(description, /(?<!un)safe handoff/);
+});
+
 test("discovery agrees with execution ownership and publishes the async inputs", () => {
   const descriptions = describeActionTools();
   const expected = [...PUBLISHED, ...DEBUG_ONLY];

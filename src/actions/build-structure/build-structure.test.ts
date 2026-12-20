@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Item } from "prismarine-item";
 import { Vec3 } from "vec3";
 import { structureWorld } from "../../test-support/structure-world.js";
 import { parseBuildStructureRequest, portalFrameCells, type StructureCell } from "./contract.js";
@@ -436,4 +437,52 @@ test("a chest already standing in the plan is not recorded: the bot did not plac
 
   assert.equal(result.status, "succeeded");
   assert.deepEqual(placedContainers(data), []);
+});
+
+// A goal met reads done (plan 2026-12-20-goal-met-reads-done, Task 4): the tool tier lost after the last cell went down.
+/** The physics where the wooden pickaxe is the tool that digs the stone in the first cell, and the server takes it away after the `n`th placement. */
+function losingPickaxeAfterPlacement(world: ReturnType<typeof structureWorld>, n: number): Physics {
+  const { bot, physics } = world;
+  const pickaxe = bot.inventory.items().find((item) => item.name === "wooden_pickaxe")!;
+  world.put(new Vec3(2, 64, 0), "stone");
+  let placed = 0;
+  return {
+    ...physics,
+    breakInPlace: (options) => {
+      options.onToolSelected?.(pickaxe.type);
+      return physics.breakInPlace(options);
+    },
+    place: async (placement) => {
+      const result = await physics.place(placement);
+      placed += 1;
+      if (placed === n) {
+        (bot.inventory.updateSlot as (slot: number, item: Item | null) => void).call(bot.inventory, pickaxe.slot, null);
+        await Promise.resolve();
+      }
+      return result;
+    },
+  };
+}
+
+test("a build whose last cell went down answers succeeded when the tool was lost after it, and names the loss", async () => {
+  const world = structureWorld({ carried: { cobblestone: 8, wooden_pickaxe: 1 } });
+  const request = { cells: cells([[2, 64, 0], [3, 64, 0]]), removeWrongBlocks: true, onToolLoss: "stop" as const };
+
+  const result = await buildStructure(world.bot, request, {}, losingPickaxeAfterPlacement(world, 2));
+
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.structure?.complete, true);
+  assert.match(String((result as { afterGoal?: string }).afterGoal), /^\[TOOL_TIER_LOST\] wooden_pickaxe was lost at .*family: pickaxe; no pickaxe remains\.$/);
+  assert.equal("error" in result, false);
+});
+
+test("a build whose tool was lost with a cell still to place stays partial", async () => {
+  const world = structureWorld({ carried: { cobblestone: 8, wooden_pickaxe: 1 } });
+  const request = { cells: cells([[2, 64, 0], [3, 64, 0], [4, 64, 0]]), removeWrongBlocks: true, onToolLoss: "stop" as const };
+
+  const result = await buildStructure(world.bot, request, {}, losingPickaxeAfterPlacement(world, 2));
+
+  assert.equal(result.status, "partial");
+  assert.equal(result.structure?.complete, false);
+  assert.match((result as { error: string }).error, /^\[TOOL_TIER_LOST\] wooden_pickaxe was lost/);
 });

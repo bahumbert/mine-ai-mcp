@@ -247,7 +247,9 @@ test("a gone recipient settles an accepted exchange without inventing completion
   await turn();
   f.harness.entities.remove(PIGLIN_ID);
   const result = await clock.settle(pending, 1_000);
-  assert.equal(result.status, "partial");
+  // Offers made and nothing gained is no part of the goal: failed (plan 2026-12-20-goal-met-reads-done, Task 4).
+  assert.equal(result.status, "failed");
+  assert.equal(result.barter.gained, 0);
   assert.equal(result.barter.goldSpent, 1);
   assert.equal(f.offers(), 1);
   assert.equal(result.error, "The selected piglin disappeared before exchange completion was observed.");
@@ -285,7 +287,7 @@ test("a recipient removed before it accepts settles the offer wait at the remova
   await turn();
   f.harness.entities.remove(PIGLIN_ID);
   const result = await clock.settle(pending, 1_000);
-  assert.equal(result.status, "partial");
+  assert.equal(result.status, "failed");
   assert.equal(result.barter.goldOffers, 1);
   assert.equal(result.barter.goldSpent, 0);
   assert.match(result.error!, /acceptance was not observed/);
@@ -377,7 +379,7 @@ test("a nonreward output settles immediately and cannot exceed the one-gold budg
   f.equipment[1] = null;
   f.events.emit("entityEquip", f.target);
   const result = await pending;
-  assert.equal(result.status, "partial");
+  assert.equal(result.status, "failed");
   assert.equal(result.barter.gained, 0);
   assert.equal(result.barter.goldOffers, 1);
   assert.equal(result.barter.goldSpent, 1);
@@ -509,10 +511,25 @@ test("gold hand release without a new output does not make another offer or repo
   f.equipment[1] = null;
   f.events.emit("entityEquip", f.target);
   const result = await clock.settle(pending, 5_000);
-  assert.equal(result.status, "partial");
+  assert.equal(result.status, "failed");
   assert.equal(result.barter.goldOffers, 1);
   assert.equal(result.barter.gained, 0);
   assert.match(result.error!, /no new nearby item output/);
+});
+
+test("one of two requested items gained, then the recipient is gone: partial, with the gain", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const f = fixture(t, clock);
+  const pending = beginBarter(f.bot, f.navigation, request(), f.lifetime.signal)({});
+  await turn();
+  f.pearl.count += 1;
+  f.harness.entities.remove(PIGLIN_ID);
+  const result = await clock.settle(pending, 1_000);
+  assert.equal(result.status, "partial");
+  assert.equal(result.barter.gained, 1);
+  assert.equal(result.barter.goldOffers, 1);
+  f.lifetime.abort();
 });
 
 test("full inventory without a partial requested stack stops before offering any gold", async (t) => {
