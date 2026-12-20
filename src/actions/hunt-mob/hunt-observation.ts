@@ -1,9 +1,10 @@
 // What a collection hunt observed so far and the evidence it answers with (moved out of hunt-mob.ts: over its size limit).
 import type { Bot } from "mineflayer";
 import type { CombatStyle } from "../../survival/index.js";
-import { isHuntQuarry } from "../../world/protected-animals.js";
-import type { HuntEvidence, HuntTargetSighting, HuntTermination } from "./contract.js";
-import type { observeHuntDrops } from "./drop-accounting.js";
+import { hasItemFamily } from "../../world/item-families.js";
+import { isHuntQuarry, protectedAnimalCount } from "../../world/protected-animals.js";
+import type { HuntEvidence, HuntMobRequest, HuntTargetSighting, HuntTermination } from "./contract.js";
+import { observeHuntDrops } from "./drop-accounting.js";
 
 export interface HuntObservation {
   stopReason: HuntTermination;
@@ -53,12 +54,62 @@ export function huntEvidence(observation: HuntObservation): HuntEvidence {
   };
 }
 
+/** The hunt's evidence before its first step: nothing engaged, the drop count at the start. (moved out of `hunt-mob.ts`: over its size limit) */
+export function startHuntObservation(
+  bot: Bot,
+  request: HuntMobRequest,
+  lifetime: AbortSignal,
+  inventoryBefore: number,
+  mobEntityType: number | undefined,
+  dead: ReadonlySet<number>,
+): HuntObservation {
+  return {
+    stopReason: "execution_failed",
+    drops: observeHuntDrops(bot, request.dropName, lifetime),
+    mob: request.mobName,
+    drop: request.dropName,
+    arrowHunt: hasItemFamily(bot, request.dropName, "arrow"),
+    requested: request.count,
+    inventoryBefore,
+    inventoryAfter: inventoryBefore,
+    targetsEngaged: 0,
+    selectedTargetId: null,
+    targetChanges: [],
+    targetDeathsObserved: 0,
+    attacks: 0,
+    combatStyles: new Set(),
+    projectileGuards: 0,
+    otherDropsCollected: 0,
+    loadedTargets: () => loadedTargets(bot, request.mobName, mobEntityType, dead),
+    skippedInRegions: () => (mobEntityType === undefined ? 0 : protectedAnimalCount(bot, mobEntityType)),
+  };
+}
+
+/**
+ * The ids this bot saw die, whoever killed them (its own hunt or the hostile reflex), until `lifetime` ends; a corpse stays in `bot.entities`
+ * until the server removes it (as in `cull-hunt.ts` `dead`).
+ */
+export function watchDeaths(bot: Bot, lifetime: AbortSignal): ReadonlySet<number> {
+  const dead = new Set<number>();
+  const onDead = (entity: Bot["entities"][number]) => { dead.add(entity.id); };
+  bot.on("entityDead", onDead);
+  const release = () => bot.removeListener("entityDead", onDead);
+  if (lifetime.aborted) release();
+  else lifetime.addEventListener("abort", release, { once: true });
+  return dead;
+}
+
+/** A quarry the hunt may take now: `isHuntQuarry`, and not seen dying. */
+export function isLiveQuarry(bot: Bot, entity: Bot["entities"][number], dead: ReadonlySet<number>): boolean {
+  return !dead.has(entity.id) && isHuntQuarry(bot, entity);
+}
+
 /** The quarry census as it stands when evidence is taken, not as the pursuit once scanned it. */
-export function loadedTargets(bot: Bot, species: string, entityType: number | undefined): HuntTargetSighting[] {
+export function loadedTargets(bot: Bot, species: string, entityType: number | undefined, dead: ReadonlySet<number>): HuntTargetSighting[] {
   const origin = bot.entity?.position;
   if (!origin || entityType === undefined) return [];
   return Object.values(bot.entities ?? {})
-    .filter((entity) => entity.id !== bot.entity.id && entity.entityType === entityType && isHuntQuarry(bot, entity))
+    .filter((entity) => entity.id !== bot.entity.id && entity.entityType === entityType && isLiveQuarry(bot, entity, dead))
     .map((entity) => ({
       species,
       id: entity.id,

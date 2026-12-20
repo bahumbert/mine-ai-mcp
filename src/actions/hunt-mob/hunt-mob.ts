@@ -49,8 +49,7 @@ import {
   type HuntMobRequest,
   type HuntMobResult,
 } from "./contract.js";
-import { observeHuntDrops } from "./drop-accounting.js";
-import { huntEvidence, loadedTargets, type HuntObservation } from "./hunt-observation.js";
+import { huntEvidence, isLiveQuarry, startHuntObservation, watchDeaths, type HuntObservation } from "./hunt-observation.js";
 import { collectionTargetSafetyTier, compareCollectionTargets } from "./target-selection.js";
 import { isHuntQuarry, isProtectedAnimal, livingWaysOf, protectedAnimalCount, youngQuarryCount } from "../../world/protected-animals.js";
 import { closestLoadedSpawner, observationTicksOf, observationWindow, SpawnerCamp, spawnerCampGoal, waitInObservationWindow, type ObservationWindow } from "./spawner-camp.js";
@@ -492,36 +491,6 @@ export async function huntMob(
   }
 }
 
-/** The hunt's evidence before its first step: nothing engaged, the drop count at the start. */
-function startHuntObservation(
-  bot: Bot,
-  request: HuntMobRequest,
-  lifetime: AbortSignal,
-  inventoryBefore: number,
-  mobEntityType: number | undefined,
-): HuntObservation {
-  return {
-    stopReason: "execution_failed",
-    drops: observeHuntDrops(bot, request.dropName, lifetime),
-    mob: request.mobName,
-    drop: request.dropName,
-    arrowHunt: hasItemFamily(bot, request.dropName, "arrow"),
-    requested: request.count,
-    inventoryBefore,
-    inventoryAfter: inventoryBefore,
-    targetsEngaged: 0,
-    selectedTargetId: null,
-    targetChanges: [],
-    targetDeathsObserved: 0,
-    attacks: 0,
-    combatStyles: new Set(),
-    projectileGuards: 0,
-    otherDropsCollected: 0,
-    loadedTargets: () => loadedTargets(bot, request.mobName, mobEntityType),
-    skippedInRegions: () => (mobEntityType === undefined ? 0 : protectedAnimalCount(bot, mobEntityType)),
-  };
-}
-
 type HuntPhase = { kind: "collecting" | "observing" } | { kind: "finishing"; result: HuntAttemptResult };
 
 /** Retain collection evidence, water work and finishing across physical run interruptions. */
@@ -538,6 +507,7 @@ class HuntCollection {
   private readonly quarryController = new AbortController();
   private readonly quarryLifetime;
   private quarryDeclared = false;
+  private readonly dead;
 
   constructor(
     private readonly bot: Bot,
@@ -556,7 +526,8 @@ class HuntCollection {
       signal: lifetime,
     });
     this.camp = request.campSpawner ? dependencies.createCamp(request.observeForMs) : null;
-    this.observation = startHuntObservation(bot, request, lifetime, this.inventoryBefore, this.mob?.id);
+    this.dead = watchDeaths(bot, lifetime);
+    this.observation = startHuntObservation(bot, request, lifetime, this.inventoryBefore, this.mob?.id, this.dead);
     this.quarryLifetime = AbortSignal.any([lifetime, this.quarryController.signal]);
     observeHuntProgress(bot, request, this.observation, observe, () => ({
       phase: this.phase.kind, window: this.quarryWindow, camp: this.camp, handedOff: this.handedOff,
@@ -588,7 +559,7 @@ class HuntCollection {
   }
 
   private available = () =>
-    Object.values(this.bot.entities).some(entity => entity.entityType === this.mob?.id && isHuntQuarry(this.bot, entity)) ||
+    Object.values(this.bot.entities).some(entity => entity.entityType === this.mob?.id && isLiveQuarry(this.bot, entity, this.dead)) ||
     (this.drop !== undefined && settleInventory(this.bot, { name: this.request.dropName, id: this.drop.id }, this.observation));
 
   /** One physical collection run shares the request's original inventory and water allowance. */
@@ -617,7 +588,7 @@ class HuntCollection {
     const pursuit = await dependencies.pursue({
       waterPursuit,
       preflight: target => checks.leg(target)?.reason ?? null,
-      matches: entity => entity.entityType === mob.id && isHuntQuarry(bot, entity),
+      matches: entity => entity.entityType === mob.id && isLiveQuarry(bot, entity, this.dead),
       compareTargets: (left, right) => compareCollectionTargets(bot, left, right),
       isSatisfied: settled,
       contactRange: HOSTILE_CONTACT_RANGE,
@@ -657,6 +628,8 @@ class HuntCollection {
     const settled = () => settleInventory(bot, drop, observation);
     if (!settled()) await dependencies.gatherLoadedDrops(drop, context);
     if (settled()) return { kind: "defeated" };
+    // The reflex can kill the selected target while the drops are gathered: a corpse is priced by no leg and fought by no engagement.
+    if (this.dead.has(targetId)) return { kind: "target_lost" };
     const refusal = bot.entities[targetId] ? checks.leg(bot.entities[targetId]!) : null;
     if (refusal) return { kind: "stopped", reason: refusal.reason };
     const chance = mobSourcesOf(request.dropName, bot.version).find(source => source.mob === request.mobName)?.chance ?? null;
