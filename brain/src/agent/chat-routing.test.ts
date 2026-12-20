@@ -10,6 +10,10 @@ import { decideChat } from "./chat-routing.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { say, agentFor, others, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
 
+/** The objective rows that put an order on top (taken), typed so their text and requester read as fields. */
+const takenOrders = (events: readonly BrainEvent[]) =>
+  events.filter((event): event is Extract<BrainEvent, { kind: "objective" }> => event.kind === "objective" && event.event === "taken");
+
 /** Who each spoken line went to: a player's name for a whisper, undefined for public chat. */
 function spokenTo(runtime: FakeRuntime): unknown[] {
   return runtime.submitted.filter((call) => call.tool === "send_message").map((call) => call.input.to);
@@ -271,6 +275,41 @@ test("a reply whose speaker said something since is dropped unspoken; the newest
   assert.equal(agent.activity, "idle");
   assert.deepEqual(events.filter((event) => event.kind === "objective"), []);
   assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla build a house", true], ["Ayla no wait, stop", false]]);
+});
+
+test("a follow-up after a line to Tom, within 60 s, is read as Tom's and does not supersede Ayla's order", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { chat, events } = journaledAgent(t, runtime, {}, { otherAgents: others("Tom") });
+  const release = chat.hold();
+  chat.reply(
+    { spoken_to: ["Ayla"], say: "On it!", route: "act", request: "breed the cows in your pen" },
+    { spoken_to: ["Tom"], say: "", route: "ignore", request: "" },
+    { spoken_to: ["Tom"], say: "", route: "ignore", request: "" },
+    // Answer 4 is the chat call after the breed order's failed step: agent.ts:471 "could not work out what to do next after this"
+    // (the order is failed at once in this test: no cows in the test world (unverified)); it says nothing.
+    { spoken_to: [], say: "", route: "ignore", request: "" },
+    { spoken_to: ["Ayla"], say: "Yes, come here.", route: "act", request: "come to Steve" },
+  );
+  runtime.inbox.push(say("Steve", "Ayla, breed the cows in your pen"));
+  await clock.settle(until(() => chat.requests.length === 1), 10_000);
+  runtime.inbox.push(say("Steve", "Tom, breed the cows in your pen", false));
+  await clock.settle(until(() => runtime.inbox.length === 0), 10_000);
+  // The plan's third line comes 1 s after the line to Tom (inside its burst window, so it joins that burst).
+  await clock.advance(1_000);
+  runtime.inbox.push(say("Steve", "and feed them first", false));
+  await clock.settle(until(() => runtime.inbox.length === 0), 10_000);
+  release();
+  await clock.settle(until(() => runtime.said.length === 1), 10_000);
+  await clock.settle(until(() => takenOrders(events).length === 1), 10_000);
+  assert.deepEqual(runtime.said, ["On it!"]);
+  assert.deepEqual(takenOrders(events).map((event) => [event.text, event.requester]), [["breed the cows in your pen", "Steve"]]);
+  assert.equal(events.filter((event) => event.kind === "chat" && event.superseded).length, 0);
+  // Ayla's own next order is still handled: the newest line to her is taken on.
+  runtime.inbox.push(say("Steve", "Ayla, and then come here"));
+  await clock.settle(until(() => takenOrders(events).length === 2), 10_000);
+  assert.deepEqual(runtime.said, ["On it!", "Yes, come here."]);
 });
 
 test("a superseded stop still stops; only its line is dropped", async (t) => {

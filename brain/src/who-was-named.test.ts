@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { WhoWasNamed } from "./who-was-named.ts";
+import { WhoWasNamed, namesOnlyOthers, spokenToOthers } from "./who-was-named.ts";
+import type { PlayerMessage } from "./runtime-client.ts";
 
 const line = (username: string, message: string) => ({ username, message }) as Parameters<WhoWasNamed["note"]>[0];
 
@@ -20,4 +21,40 @@ test("a name added to the live list of other agents is known on the next line", 
   names.push("Brea");
   who.note(line("Tester", "Brea, dig"), 1_000);
   assert.deepEqual(who.note(line("Tester", "thanks"), 2_000), { name: "Brea", secondsAgo: 1 });
+});
+
+// A line spoken to other characters does not supersede (plan 2026-12-20-ranching-r1-fixes, R1).
+const chat = (username: string, message: string, addressed = false): PlayerMessage => ({ username, channel: "chat", message, addressed });
+
+test("namesOnlyOthers: a public line naming only other characters is theirs", () => {
+  assert.equal(namesOnlyOthers(chat("Steve", "Tom, go"), "Ayla", ["Tom"]), true);
+  assert.equal(namesOnlyOthers(chat("Steve", "Ayla and Tom, go"), "Ayla", ["Tom"]), false, "it names own");
+  assert.equal(namesOnlyOthers(chat("Steve", "go"), "Ayla", ["Tom"]), false, "it names nobody");
+  assert.equal(namesOnlyOthers({ ...chat("Steve", "Tom, go"), channel: "whisper" }, "Ayla", ["Tom"]), false, "a whisper is never theirs alone");
+  assert.equal(namesOnlyOthers(chat("Steve", "Tom, go", true), "Ayla", ["Tom"]), false, "addressed is never theirs alone");
+  assert.equal(namesOnlyOthers(chat("Steve", "Tomato please"), "Ayla", ["Tom"]), false, "a name is a word, not a prefix");
+  assert.equal(namesOnlyOthers(chat("Tom", "Tom here"), "Ayla", ["Tom"]), false, "a speaker's own name does not count");
+});
+
+test("spokenToOthers: a follow-up line after a line to another character belongs to that character", () => {
+  const spokenTo = spokenToOthers("Ayla", () => ["Tom"]);
+  assert.equal(spokenTo(chat("Steve", "Tom, go")), true);
+  assert.equal(spokenTo(chat("Steve", "and fast")), true, "the speaker's last naming line named Tom, within 60 s");
+});
+
+test("spokenToOthers: a line naming nobody with no naming line to another character is not theirs", () => {
+  const spokenTo = spokenToOthers("Ayla", () => ["Tom"]);
+  assert.equal(spokenTo(chat("Steve", "Ayla, go")), false);
+  assert.equal(spokenTo(chat("Steve", "and fast")), false, "its last naming line named Ayla");
+  assert.equal(spokenToOthers("Ayla", () => ["Tom"])(chat("Steve", "and fast")), false, "alone, it is not theirs");
+});
+
+test("spokenToOthers: a naming line to another character is its follow-up for exactly 60 s", () => {
+  const clock = { now: 1_000 };
+  const spokenTo = spokenToOthers("Ayla", () => ["Tom"], () => clock.now);
+  assert.equal(spokenTo(chat("Steve", "Tom, go")), true);
+  clock.now += 60_000;
+  assert.equal(spokenTo(chat("Steve", "and fast")), true, "exactly 60 s is still within the window");
+  clock.now += 1;
+  assert.equal(spokenTo(chat("Steve", "and again")), false);
 });

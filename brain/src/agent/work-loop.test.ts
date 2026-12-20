@@ -1784,6 +1784,24 @@ test("a chat line is asked again for CHAT_RETRY_MS of monotonic time, whatever t
   await handling;
 });
 
+// Plan 2026-12-20-ranching-r1-fixes R1: a line to another character while the model is down does not drop Ayla's line.
+test("a line to Ayla is asked again when Steve's line to Tom came while the model was down", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const logs: string[] = [];
+  const { chat } = agentFor(t, runtime, {}, { log: (line) => logs.push(line), otherAgents: others("Tom") });
+  // The first call and the first retry find the model down; Steve's line to Tom arrives while the wait runs, before the retry fails.
+  chat.unavailable(2);
+  chat.reply({ spoken_to: ["Ayla"], say: "Hello!", route: "talk", request: "" }, { spoken_to: ["Tom"], say: "", route: "ignore", request: "" });
+  runtime.inbox.push(say("Steve", "Ayla, hello"));
+  await clock.settle(until(() => logs.some((line) => line.startsWith("model unavailable"))), 10_000);
+  runtime.inbox.push(say("Steve", "Tom, hello", false));
+  await clock.settle(until(() => runtime.said.length === 1), 60_000);
+  assert.deepEqual(logs.filter((line) => line.includes("dropped")), [], "a line to Tom does not drop the line to Ayla");
+  assert.deepEqual(runtime.said, ["Hello!"]);
+});
+
 test("a step's journal ms is its monotonic time: a wall clock step back of 60 s in the step does not make it negative", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();

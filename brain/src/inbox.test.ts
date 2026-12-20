@@ -67,6 +67,19 @@ test("a message is superseded when its speaker spoke after it was taken, nobody 
   assert.deepEqual([inbox.next()?.message.message, inbox.next()?.message.message], ["hi", "no wait"]);
 });
 
+test("a line the caller does not supersede leaves its speaker's earlier message current", () => {
+  const clock = { now: 1_000 };
+  const inbox = new Inbox(1_500, () => clock.now, (message) => !message.message.includes("x"));
+  inbox.push(line("Tom", "build a house"));
+  clock.now += 1_500;
+  const heard = inbox.next();
+  assert.ok(heard !== null);
+  inbox.push(line("Tom", "x"));
+  assert.equal(inbox.superseded("Tom", heard.seq), false);
+  inbox.push(line("Tom", "no wait"));
+  assert.equal(inbox.superseded("Tom", heard.seq), true);
+});
+
 test("it says how long until the next message is ready", () => {
   const { clock, inbox } = inboxAt();
   assert.equal(inbox.readyIn(), null);

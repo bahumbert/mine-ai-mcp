@@ -14,7 +14,7 @@ import { readStartupFights, type BotRuntime, type BotSnapshot, type PlayerMessag
 import { summariseFights } from "./fight-record.ts";
 import { TillFacts } from "./farming/site.ts";
 import { loopVerdict } from "./step-loop-rules.ts";
-import { WhoWasNamed } from "./who-was-named.ts";
+import { WhoWasNamed, supersedesFor } from "./who-was-named.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
 import { decideChat, listensTo, type ChatRoutingHost } from "./agent/chat-routing.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
@@ -131,7 +131,7 @@ export class Agent {
       idle: (ms) => this.idle(ms),
       interrupted: () => this.stack.at(-1)?.situation != null,
     });
-    this.inbox = new Inbox(options.persona.settings.chatBurstMs);
+    this.inbox = new Inbox(options.persona.settings.chatBurstMs, monotonicNow, supersedesFor(options.persona.username, () => options.otherAgents.names()));
     this.whoWasNamed = new WhoWasNamed(options.persona.username, () => options.otherAgents.names());
     this.chatHost = {
       options,
