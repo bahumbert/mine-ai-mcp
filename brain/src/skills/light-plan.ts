@@ -98,7 +98,7 @@ export function homeAreaClip(home: HomeRecord): LightBox {
 /**
  * Whether a box is in the home's area: near the home box on x and z ({@link isNearHomeArea}), inside the clip on x and z,
  * and in its rows (the door's {@link HOME_AREA_HEIGHT} above and below). The one rule for "by the home": the pen's site
- * uses it now (spec D1, owner 2026-12-20); the farm's site is wired in the next task of plan 2026-12-20-farm-by-home.
+ * uses it now (spec D1, owner 2026-12-20), and so does the farm's site (`farm-skill.ts` `byHome`, plan 2026-12-20-farm-by-home).
  */
 export function isInHomeArea(home: HomeRecord, box: LightBox): boolean {
   const clip = homeAreaClip(home);

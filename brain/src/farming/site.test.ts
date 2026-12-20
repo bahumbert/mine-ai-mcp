@@ -37,13 +37,15 @@ function layer(runtime: FakeRuntime, y: number, block: string): void {
 const siteOf = (found: Awaited<ReturnType<typeof chooseSite>>) => ("plot" in found ? found.plot : null);
 const refusalOf = (found: Awaited<ReturnType<typeof chooseSite>>) => ("refusal" in found ? found.refusal : "");
 
-test("a fit plot costs one area read and one kind lookup, however wide the site search could be (run 13 review R5)", async () => {
-  const runtime = new CountingRuntime();
-  assert.deepEqual(siteOf(await chooseSite(runtime, asked)), asked);
-  assert.equal(runtime.areaReads.length, 1);
-  assert.equal(runtime.kindLookups.length, 1);
-  // Only the plot's own column (soil level and the sky above it), not the search radius.
-  assert.ok(runtime.areaReads[0]!.max.x - runtime.areaReads[0]!.min.x <= 4, JSON.stringify(runtime.areaReads[0]));
+test("a fit plot costs one area read and one kind lookup, however wide the site search could be, with or without the home rule (run 13 review R5; the rule does not widen the search)", async () => {
+  for (const homeArea of [undefined, { holds: () => true, refusal: RULE_REFUSAL }]) {
+    const runtime = new CountingRuntime();
+    assert.deepEqual(siteOf(await chooseSite(runtime, asked, undefined, [], homeArea)), asked);
+    assert.equal(runtime.areaReads.length, 1, JSON.stringify(runtime.areaReads));
+    assert.equal(runtime.kindLookups.length, 1);
+    // Only the plot's own column (soil level and the sky above it), not the search radius.
+    assert.ok(runtime.areaReads[0]!.max.x - runtime.areaReads[0]!.min.x <= 4, JSON.stringify(runtime.areaReads[0]));
+  }
 });
 
 test("a plot that is not fit reads the wide box once, and asks the tags of the grounds only (R5)", async () => {
