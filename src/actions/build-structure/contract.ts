@@ -1,6 +1,6 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { type ActionOutput } from "../action.js";
+import { afterGoalField, type ActionOutput } from "../action.js";
 import { registryNameSchema } from "../registry-name.js";
 import { REFUSAL_CAUSES } from "../../world/placement.js";
 import { HORIZONTAL_FACINGS, type HorizontalFacing } from "../../world/facing.js";
@@ -223,7 +223,7 @@ export const structureAuditSchema = z.strictObject({
 });
 
 export const buildStructureResultSchema = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("succeeded"), structure: structureAuditSchema }),
+  z.strictObject({ status: z.literal("succeeded"), structure: structureAuditSchema, ...afterGoalField }),
   z.strictObject({ status: z.literal("partial"), error: z.string(), structure: structureAuditSchema.nullable() }),
   z.strictObject({ status: z.literal("failed"), error: z.string(), structure: structureAuditSchema.nullable() }),
 ]);

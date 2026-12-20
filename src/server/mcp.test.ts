@@ -11,7 +11,7 @@ import { ActionRunner } from "../session/action-runner.js";
 import { createMinecraftMcpServer } from "./mcp.js";
 
 const inputSchema = z.strictObject({
-  outcome: z.enum(["succeeded", "partial", "failed"]).default("succeeded"),
+  outcome: z.enum(["succeeded", "partial", "failed", "after_goal"]).default("succeeded"),
 });
 
 const resultSchema = actionResultSchema({ value: z.number() });
@@ -28,6 +28,9 @@ function testAction<const Name extends string>(name: Name) {
     execute: async ({ outcome }) => {
       if (outcome === "failed") throw new Error("executor stopped");
       if (outcome === "partial") return { status: "partial" as const, error: "half finished", value: 1 };
+      if (outcome === "after_goal") {
+        return { status: "succeeded" as const, value: 3, afterGoal: "[HUNT_UNSAFE_HANDOFF] No withdrawal route." };
+      }
       return { status: "succeeded" as const, value: 2 };
     },
   });
@@ -272,4 +275,17 @@ test("adds unread notification awareness to both MCP response formats", async (t
   });
   assert.deepEqual(json.content, []);
   assert.deepEqual(jsonStructuredContentSchema.parse(json.structuredContent).notifications, notifications);
+});
+
+test("prints afterGoal after the status line of a succeeded answer, and only then", async (t) => {
+  const client = await connectedClient(t, { actions: [action] });
+  const answered = await client.callTool({
+    name: action.name,
+    arguments: { outcome: "after_goal", rationale: "Exercise the afterGoal line." },
+  });
+  const text = JSON.stringify(answered.content);
+  assert.match(text, /\*\*Status:\*\* succeeded/);
+  assert.match(text, /\*\*After the goal:\*\* \[HUNT_UNSAFE_HANDOFF\] No withdrawal route\./);
+  const plain = await client.callTool({ name: action.name, arguments: { rationale: "Exercise the plain answer." } });
+  assert.doesNotMatch(JSON.stringify(plain.content), /After the goal/);
 });

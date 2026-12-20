@@ -132,6 +132,9 @@ function response<Name extends string, Result extends ActionResult>(
   const sections = [
     `## \`${output.action}\``,
     `**Status:** ${result.status}  `,
+    ...(!isRuntimeFailure(result) && result.status === "succeeded" && result.afterGoal
+      ? [`**After the goal:** ${result.afterGoal}`]
+      : []),
     `**Duration:** ${output.durationMs} ms`,
     ...(output.interruptions
       ? [`**Interruptions:** ${output.interruptions.map((reason) => `\`${reason}\``).join(", ")}`]

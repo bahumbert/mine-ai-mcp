@@ -1,6 +1,6 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import type { ActionOutput } from "../action.js";
+import { afterGoalField, type ActionOutput } from "../action.js";
 import type { Position3 } from "../../utils/index.js";
 
 export const SLEEP = "sleep" as const;
@@ -56,12 +56,12 @@ export const sleepEvidenceSchema = z.strictObject({
 export type BedTakeBack = z.output<typeof bedTakeBackSchema>;
 export type SleepEvidence = z.output<typeof sleepEvidenceSchema>;
 export type SleepResult =
-  | { status: "succeeded"; sleep: SleepEvidence }
+  | { status: "succeeded"; sleep: SleepEvidence; afterGoal?: string }
   | { status: "partial"; error: string; sleep: SleepEvidence }
   | { status: "failed"; error: string; sleep?: SleepEvidence };
 
 export const sleepResultSchema = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("succeeded"), sleep: sleepEvidenceSchema }),
+  z.strictObject({ status: z.literal("succeeded"), sleep: sleepEvidenceSchema, ...afterGoalField }),
   z.strictObject({ status: z.literal("partial"), error: z.string(), sleep: sleepEvidenceSchema }),
   z.strictObject({ status: z.literal("failed"), error: z.string(), sleep: sleepEvidenceSchema.optional() }),
 ]) as z.ZodType<SleepResult, SleepResult>;

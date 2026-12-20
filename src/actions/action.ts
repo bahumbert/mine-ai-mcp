@@ -9,13 +9,21 @@ import type { Facts } from "../survival/state/answered.js";
 /** How a movement action gets the bot somewhere: by going there, or by doing work that moves it. */
 export type MovementUse = "travel" | "work";
 
+/** What a succeeded answer says came after its goal was met, when something stopped or failed after it. */
+export const afterGoalField = {
+  afterGoal: z
+    .string()
+    .optional()
+    .describe("What stopped or failed after the goal was met: an unsafe handoff, an interruption, a tool lost, a station not taken back."),
+};
+
 export type ActionResult =
-  { status: "succeeded" } | { status: "partial" | "failed" | "cancelled"; error: string };
+  { status: "succeeded"; afterGoal?: string } | { status: "partial" | "failed" | "cancelled"; error: string };
 
 /** Build an action-owned result schema around the evidence that action observes. */
 export function actionResultSchema<const Evidence extends z.ZodRawShape>(evidence: Evidence) {
   return z.discriminatedUnion("status", [
-    z.strictObject({ ...evidence, status: z.literal("succeeded") }),
+    z.strictObject({ ...evidence, ...afterGoalField, status: z.literal("succeeded") }),
     z.strictObject({ ...evidence, status: z.literal("partial"), error: z.string() }),
     z.strictObject({ ...evidence, status: z.literal("failed"), error: z.string() }),
     z.strictObject({ ...evidence, status: z.literal("cancelled"), error: z.string() }),
