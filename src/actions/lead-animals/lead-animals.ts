@@ -153,10 +153,10 @@ function receiptOf(bot: Bot, request: LeadAnimalsRequest, food: string | null, t
   return { animal: request.animal, food, followed: followedOf(tally), inside: tally.pen?.inside() ?? 0, lost: lostOf(tally), gateOpen: tally.pen?.gateOpen() ?? null, at: { x, y, z } };
 }
 
-/** The loaded followers of the kind near the bot, the nearest distance of any not protected (null when none is loaded), and how many protected ones are in range. */
-function censusOf(bot: Bot, animal: string): { readonly near: readonly Entity[]; readonly nearest: number | null; readonly protectedCount: number } {
+/** The loaded followers of the kind near the bot, the nearest of any not protected (its distance and cell; null when none is loaded), and how many protected ones are in range. */
+function censusOf(bot: Bot, animal: string): { readonly near: readonly Entity[]; readonly nearest: { readonly distance: number; readonly at: LeadCell } | null; readonly protectedCount: number } {
   const near: Entity[] = [];
-  let nearest: number | null = null;
+  let nearest: { distance: number; at: LeadCell } | null = null;
   let protectedCount = 0;
   for (const entity of Object.values(bot.entities)) {
     if (entity === bot.entity || entity.name !== animal || !entity.isValid) continue;
@@ -165,7 +165,7 @@ function censusOf(bot: Bot, animal: string): { readonly near: readonly Entity[];
       if (gap <= TEMPT_RANGE) protectedCount += 1;
       continue;
     }
-    nearest = nearest === null ? gap : Math.min(nearest, gap);
+    if (nearest === null || gap < nearest.distance) nearest = { distance: gap, at: cellOf(entity.position) };
     if (gap <= TEMPT_RANGE) near.push(entity);
   }
   return { near, nearest, protectedCount };
@@ -323,7 +323,7 @@ export async function runLead(bot: Bot, navigation: NavigationRuntime, request: 
   if ("error" in chosen) return { ...receiptOf(bot, request, null, tally), status: "failed", error: chosen.error };
   const census = censusOf(bot, request.animal);
   if (census.near.length === 0) {
-    return { ...receiptOf(bot, request, chosen.food, tally), status: "failed", error: leadAnimalsOutcomes.noneNear(request.animal, census.nearest, census.protectedCount) };
+    return { ...receiptOf(bot, request, chosen.food, tally), nearest: census.nearest?.at ?? null, status: "failed", error: leadAnimalsOutcomes.noneNear(request.animal, census.nearest, census.protectedCount) };
   }
   tally.followers.push(...census.near.map((animal): Follower => ({ id: animal.id, stalls: 0, lost: false })));
   context.observeProgress?.(() => ({

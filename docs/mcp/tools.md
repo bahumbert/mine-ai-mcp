@@ -1117,8 +1117,8 @@ ends inside with the gates shut), `LEAD_GATE_OPEN` (the body could not step clea
 gate, which stays open: shut it with `use_gate` once outside). A cancel inside the shut pen
 says so, and says when the food is still in the hand (the animals follow until it is put away).
 Errors carry
-a code: `LEAD_NO_FOOD`, `LEAD_NONE_NEAR` (with the nearest cow's distance, or none
-loaded), `LEAD_ALL_LOST`, `LEAD_UNREACHABLE`, `LEAD_DETOUR` and
+a code: `LEAD_NO_FOOD`, `LEAD_NONE_NEAR` (with the nearest cow's distance and cell, or none
+loaded; the receipt's `nearest` carries that cell), `LEAD_ALL_LOST`, `LEAD_UNREACHABLE`, `LEAD_DETOUR` and
 `LEAD_SERVER_STALLED` (the server's world age stopped). A cancel or a reflex
 returns the receipt so far and the call is not resumed. Defined in
 [src/actions/lead-animals/contract.ts](../../src/actions/lead-animals/contract.ts).

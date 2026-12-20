@@ -1,5 +1,7 @@
 // pen-bring: the pen's bring, leads the animals of one kind near the bot into the pen (plan 2026-12-14-animal-farm-capture b6; split out of pen.ts by plan 2026-12-19 l6-review-b-fixes Task 4).
+import { TEMPT_RANGE } from "#src/actions/lead-animals/lead-constants.js";
 import { leadAnimalsOutcomes, leadAnimalsResultSchema, type LeadAnimalsReceipt } from "#src/actions/lead-animals/contract.js";
+import { PEN_READ_RANGE } from "../agent/pen-census.ts";
 import type { PenPlan } from "../building/pen.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
@@ -10,6 +12,20 @@ import { cellText, fail, penInReach, planOf, save, type PenStep } from "./pen-no
 /** The cell in the middle of the pen's inside, at its floor (an even side takes the lower of its two middle cells): where `lead_animals` leads the followers to. */
 function insideCentre({ inside }: PenPlan): Position {
   return { x: Math.floor((inside.min.x + inside.max.x) / 2), y: inside.min.y, z: Math.floor((inside.min.z + inside.max.z) / 2) };
+}
+
+/**
+ * The part a none-near refusal gets from the pen: the horizontal distance from the pen's gate to the nearest loaded animal of the kind, and whether a bring from
+ * this pen reaches it. Read with the schema's `safeParse` on the failed answer (any status: `receiptOf` reads only the succeeded one); no `nearest` gives no part.
+ */
+function nearestPart(result: unknown, gate: Position): readonly string[] {
+  const parsed = leadAnimalsResultSchema.safeParse(result);
+  if (!parsed.success || !parsed.data.nearest) return [];
+  const reach = PEN_READ_RANGE + TEMPT_RANGE;
+  const { x, z } = parsed.data.nearest;
+  const blocks = Math.round(Math.hypot(x - gate.x, z - gate.z));
+  const stands = `it stands ${blocks} blocks from your pen's gate (gate ${cellText(gate)})`;
+  return [blocks <= reach ? `${stands}: a bring needs them within ${TEMPT_RANGE} blocks of you and you within ${PEN_READ_RANGE} of the gate` : `${stands}, beyond the ${Math.floor(reach)} a bring from this pen reaches`];
 }
 
 /**
@@ -25,8 +41,8 @@ function broughtText(receipt: LeadAnimalsReceipt): string {
 
 /**
  * Leads the animals of one kind near the bot into its pen (`lead_animals`, plan 2026-12-14-animal-farm-capture b6): the
- * pen's inside centre, its gates and its inside as the box. The runtime's refusals (a pen too small or too large, none near,
- * no food) pass through as the step's failure text. A done call keeps its counts on the note as `lastBrought`: the note as it
+ * pen's inside centre, its gates and its inside as the box. The runtime's refusals (a pen too small or too large, no food) pass
+ * through as the step's failure text; none near passes through with the nearest's distance from the gate when the receipt names it. A done call keeps its counts on the note as `lastBrought`: the note as it
  * stands after the call (a census read meanwhile stays), never the one the step started with.
  */
 export async function bringPen(context: SkillContext, step: PenStep): Promise<SkillResult> {
@@ -40,7 +56,7 @@ export async function bringPen(context: SkillContext, step: PenStep): Promise<Sk
   const outcome = await context.body.act("lead_animals", { animal: step.animal, to: insideCentre(plan), gates: plan.gates, box: plan.inside }, `Lead the ${step.animal} near me into my pen.`, { signal: context.signal });
   // A stop after the lead answered is read after the answer (plan 2026-12-20-goal-met-reads-done Task 6a): the animals were led, so the counts stand.
   if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
-  if (outcome.status !== "succeeded") return stepOf("lead_animals", outcome, "");
+  if (outcome.status !== "succeeded") return stepOf("lead_animals", outcome, "", outcome.error?.startsWith("[LEAD_NONE_NEAR]") ? (result) => nearestPart(result, plan.gate) : undefined);
   const receipt = receiptOf(leadAnimalsResultSchema, outcome.result);
   const after = afterGoalOf(outcome.result);
   const afterText = after === null ? "" : `; after it: ${after}`;

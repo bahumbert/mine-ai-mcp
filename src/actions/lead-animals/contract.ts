@@ -186,6 +186,8 @@ export const leadAnimalsResultSchema = actionResultSchema({
   gateOpen: z.boolean().nullable(),
   /** Where the bot stands. */
   at: positionSchema,
+  /** The cell of the nearest loaded animal of the kind when none is within the range (a none-near refusal); null otherwise. Optional: an older runtime sends none. */
+  nearest: positionSchema.nullable().optional(),
 });
 export type LeadAnimalsResult = z.output<typeof leadAnimalsResultSchema>;
 export type LeadAnimalsReceipt = Omit<Extract<LeadAnimalsResult, { status: "succeeded" }>, "status">;
@@ -207,8 +209,10 @@ export const leadAnimalsAnnotations = {
 export const leadAnimalsOutcomes = {
   noFood: (animal: string, foods: readonly string[]) => `[LEAD_NO_FOOD] you carry no food ${animal} eats (${foods.join(", ")})`,
   foodGone: (food: string, followed: number, lost: number) => `[LEAD_NO_FOOD] the ${food} left your inventory; ${followed} following, ${lost} lost`,
-  noneNear: (animal: string, nearest: number | null, protectedCount: number) =>
-    `[LEAD_NONE_NEAR] no ${animal} within ${TEMPT_RANGE} blocks; ${nearest === null ? "none loaded" : `the nearest is ${nearest.toFixed(1)} away`}${protectedCount > 0 ? ` (${protectedCount} inside protected areas)` : ""}`,
+  noneNear: (animal: string, nearest: { readonly distance: number; readonly at: LeadCell } | null, protectedCount: number) =>
+    `[LEAD_NONE_NEAR] no ${animal} within ${TEMPT_RANGE} blocks; ${
+      nearest === null ? "none loaded" : `the nearest is ${nearest.distance.toFixed(1)} away at ${at(nearest.at)}: walk within ${TEMPT_RANGE} blocks of it, then call again`
+    }${protectedCount > 0 ? ` (${protectedCount} inside protected areas)` : ""}`,
   allLost: (animal: string, where: LeadCell, lost: number) => `[LEAD_ALL_LOST] the ${animal} stopped following at ${at(where)}; ${lost} lost`,
   unreachable: (goal: LeadCell, reason: string, followed: number, lost: number) => `[LEAD_UNREACHABLE] could not walk to ${at(goal)}: ${reason}; ${followed} following, ${lost} lost`,
   detour: (goal: LeadCell, blocks: number) => `[LEAD_DETOUR] the way to ${at(goal)} is ${blocks.toFixed(1)} blocks round; the animals cannot follow so far`,

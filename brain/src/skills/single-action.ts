@@ -65,6 +65,7 @@ async function actOnce(context: SkillContext, tool: ForegroundTool, input: Recor
 /**
  * The receipt of a done call, read with the action's own result schema (a union on `status`): null when the runtime's answer
  * does not read as one (the step is still done: the game did answer). Shared by the skills that word a receipt (`use_on`, `breed`).
+ * It reads the succeeded member only: a failed call's receipt (a refusal's `nearest`, say) is read with the schema's own `safeParse`.
  */
 export function receiptOf<S extends z.ZodType<{ readonly status: string }>>(schema: S, result: unknown): Omit<Extract<z.output<S>, { status: "succeeded" }>, "status"> | null {
   const parsed = schema.safeParse({ ...(typeof result === "object" && result !== null ? result : {}), status: "succeeded" });

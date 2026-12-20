@@ -376,16 +376,17 @@ test("no food: the call ends before any walk, naming what the kind eats", async 
   assert.equal(f.legs.length, 0);
 });
 
-for (const [name, entities, tail] of [
-  ["the nearest cow's distance", { [COW_A]: cowAt(14.5) }, "the nearest is 14.0 away"],
-  ["none loaded when no cow is", {}, "none loaded"],
-  ["the gap is read in three dimensions: a cow 3 blocks off and 10 above is not near", { [COW_A]: cowAt(3.5, 0.5, { position: new Vec3(3.5, 74, 0.5) }) }, "the nearest is 10.4 away"],
+for (const [name, entities, tail, nearest] of [
+  ["the nearest cow's distance and cell", { [COW_A]: cowAt(14.5) }, `the nearest is 14.0 away at 14 64 0: walk within ${TEMPT_RANGE} blocks of it, then call again`, { x: 14, y: 64, z: 0 }],
+  ["none loaded when no cow is", {}, "none loaded", null],
+  ["the gap is read in three dimensions: a cow 3 blocks off and 10 above is not near", { [COW_A]: cowAt(3.5, 0.5, { position: new Vec3(3.5, 74, 0.5) }) }, `the nearest is 10.4 away at 3 74 0: walk within ${TEMPT_RANGE} blocks of it, then call again`, { x: 3, y: 74, z: 0 }],
 ] as const) {
-  test(`none near: the text names the range and ${name}`, async () => {
+  test(`none near: the text names the range and ${name}; the receipt names the nearest cell`, async () => {
     using f = lead({ entities });
     const result = await f.run({ animal: "cow", to: TO });
     assert.equal(result.status, "failed");
     assert.equal(result.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; ${tail}`);
+    assert.deepEqual(result.nearest, nearest);
     assert.equal(f.legs.length, 0);
   });
 }

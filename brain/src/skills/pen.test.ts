@@ -1322,6 +1322,44 @@ test("bring: the followers still outside are counted in the text; a note that ca
   assert.ok(result.status === "done" && result.detail.endsWith("; the note of your pen could not be saved"), JSON.stringify(result));
 });
 
+/** A size 5 two-gate pen (PAIR_5), its ring standing and its note saved as ready (plan 2026-12-20-ranching-r1-fixes Task R4). */
+function bringing5(): Rig {
+  const rigged = rig();
+  standRing(rigged.runtime, PAIR_5);
+  rigged.runtime.areas.push(ownRegion(7, PAIR_5));
+  rigged.kept.pen = { ...noteOf(PAIR_5, "ready", 7), gates: 2 };
+  return rigged;
+}
+
+/** The answer a refused lead settles with, as `leadAnimalsResultSchema` reads it: the receipt on a failed call, with its error and the nearest cell (null when none is loaded). */
+const refusedLead = (error: string, nearest: Position | null) => ({ status: "failed", error, animal: "cow", food: "wheat", followed: 0, inside: 0, lost: 0, gateOpen: null, at: at(0, 64, 0), nearest });
+
+test("bring refused for no animal near: the text says where the nearest is and whether a bring from this pen reaches it", async () => {
+  const cases = [
+    [at(30, 74, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 30.2, at: { x: 30, y: 74, z: -1 } }, 0), "; it stands 30 blocks from your pen's gate (gate 0 64 -1): a bring needs them within 10.05 blocks of you and you within 48 of the gate"],
+    [at(95, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 95, at: { x: 95, y: 64, z: -1 } }, 0), "; it stands 95 blocks from your pen's gate (gate 0 64 -1), beyond the 58 a bring from this pen reaches"],
+    [at(58, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 58, at: { x: 58, y: 64, z: -1 } }, 0), "; it stands 58 blocks from your pen's gate (gate 0 64 -1): a bring needs them within 10.05 blocks of you and you within 48 of the gate"],
+    [at(59, 64, -1), leadAnimalsOutcomes.noneNear("cow", { distance: 59, at: { x: 59, y: 64, z: -1 } }, 0), "; it stands 59 blocks from your pen's gate (gate 0 64 -1), beyond the 58 a bring from this pen reaches"],
+  ] as const;
+  for (const [nearest, error, clause] of cases) {
+    const rigged = bringing5();
+    rigged.runtime.failNext.lead_animals = { error, result: refusedLead(error, nearest) };
+    assert.deepEqual(await rigged.run(bringStep()), { status: "failed", detail: `${error}${clause}` }, error);
+    assert.deepEqual(rigged.saves, [], error);
+  }
+});
+
+test("bring: a refusal with no nearest, or another refusal, keeps the runtime's text", async () => {
+  const noNearest = bringing5();
+  const noneLoaded = leadAnimalsOutcomes.noneNear("cow", null, 0);
+  noNearest.runtime.failNext.lead_animals = { error: noneLoaded, result: refusedLead(noneLoaded, null) };
+  assert.deepEqual(await noNearest.run(bringStep()), { status: "failed", detail: "[LEAD_NONE_NEAR] no cow within 10.05 blocks; none loaded" });
+  const otherError = bringing5();
+  const tooLarge = "[LEAD_PEN_TOO_LARGE] the pen's inside is 9 by 9; leading animals into a pen is measured up to 5 by 5";
+  otherError.runtime.failNext.lead_animals = { error: tooLarge, result: refusedLead(tooLarge, at(30, 64, -1)) };
+  assert.deepEqual(await otherError.run(bringStep()), { status: "failed", detail: tooLarge });
+});
+
 test("a done answer that does not read as a receipt is a done step with no counts and no note", async () => {
   const rigged = bringing();
   rigged.runtime.succeedNext.lead_animals = { result: { followed: "two" } };
@@ -1358,7 +1396,7 @@ test("a refused lead returns the runtime's text untouched and saves nothing: a p
   for (const text of [
     "[LEAD_PEN_TOO_SMALL] the pen's inside is 3 by 3; leading animals in and out of a pen needs at least 5 by 5 with the gate in the middle of a side (in a narrower one the way out passes the animals)",
     "[LEAD_PEN_TOO_LARGE] the pen's inside is 9 by 9; leading animals into a pen is measured up to 5 by 5",
-    leadAnimalsOutcomes.noneNear("cow", 14.2, 0),
+    leadAnimalsOutcomes.noneNear("cow", { distance: 14.2, at: { x: 14, y: 64, z: 0 } }, 0),
   ]) {
     const rigged = bringing();
     rigged.runtime.failures.lead_animals = text;
