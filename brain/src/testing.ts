@@ -125,6 +125,12 @@ export class FakeRuntime implements BotRuntime {
   failNext: Partial<Record<ForegroundTool, { readonly error: string; readonly status?: "failed" | "partial"; readonly effect?: () => void; readonly result?: Readonly<Record<string, unknown>> }>> = {};
   /** A one-call success with structured runtime evidence; its effect supplies any world or inventory changes. */
   succeedNext: Partial<Record<ForegroundTool, { readonly result: Readonly<Record<string, unknown>>; readonly effect?: () => void }>> = {};
+  /**
+   * What a call of a tool settles as when the caller cancels it: none queued, `cancelled` (the game's answer to a bare cancel).
+   * A tool whose cancelled call keeps its goal settles `succeeded` with this result. Assumed, unverified for a bare cancel:
+   * `src/actions/hunt-mob/hunt-mob-goal-met.test.ts` shows the met-count answer for an abort with a reason only.
+   */
+  answerOnCancel: Partial<Record<ForegroundTool, { readonly result: Readonly<Record<string, unknown>> }>> = {};
   /** What a tool does to the fake world when a call of it settles as succeeded (a shelter test moves the bot down on each dig). */
   succeedEffects: Partial<Record<ForegroundTool, (input: Readonly<Record<string, unknown>>) => void>> = {};
 
@@ -674,7 +680,11 @@ export class FakeRuntime implements BotRuntime {
   private step(actionId: string): ForegroundState {
     const action = this.actions.get(actionId);
     if (action === undefined) return { state: "settled", actionId, status: "succeeded", error: null };
-    if (action.cancelled) return { state: "settled", actionId, status: "cancelled", error: "cancelled by caller" };
+    if (action.cancelled) {
+      const kept = this.answerOnCancel[action.tool];
+      if (kept !== undefined) return { state: "settled", actionId, status: "succeeded", error: null, result: kept.result };
+      return { state: "settled", actionId, status: "cancelled", error: "cancelled by caller" };
+    }
     if (action.remaining > 0) {
       action.remaining -= 1;
       return { state: "pending", actionId };

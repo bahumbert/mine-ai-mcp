@@ -318,3 +318,41 @@ for (const tps of [20, 10]) for (const kind of ["night", "low_health"] as const)
     assert.equal(clock.pendingGlobalTimers(), 0);
   }
 });
+
+// Plan 2026-12-20-goal-met-reads-done Task 8: a bedtime answer stops a running hunt at its safe point; the hunt still reads what it gained.
+const SHEEP_HUNT: WorkDecision = { kind: "step", step: { skill: "hunt", mob: "sheep", drop: "white_wool", count: 1 }, thought: "" };
+for (const taken of [false, true]) test(`a bedtime stop of a sheep hunt reads done with its gain, not interrupted${taken ? " (an order taken over meanwhile)" : ""} (plan 2026-12-20-goal-met-reads-done Task 8)`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const answer = gate(), inputs: WorkInput[] = [];
+  const mind = scriptedMind().mind;
+  let hunted = false;
+  mind.next = async (input: WorkInput): Promise<WorkDecision> => {
+    if (input.situation?.info.kind === "bedtime" && input.situation.deciding) { inputs.push(input); await answer.promise; return sleep; }
+    if (!input.situation && !hunted) { hunted = true; return SHEEP_HUNT; }
+    return carry;
+  };
+  const h = setup(clock, { mind });
+  h.runtime.snapshot = { ...h.runtime.snapshot, inventory: [...h.runtime.snapshot.inventory, { name: "arbitrary", count: 1, families: ["bed"] }] };
+  h.runtime.durations.collect_mob_drop = 100_000;
+  // (unverified) The game answers a bare caller cancel of a met hunt succeeded; `hunt-mob-goal-met.test.ts` shows the met-count answer only for an abort with a reason. Open: a contract check of a bare cancel.
+  h.runtime.answerOnCancel.collect_mob_drop = { result: {} };
+  const work = ordinary(h);
+  try {
+    await h.start();
+    await reaches(clock, () => h.runtime.submitted.some((call) => call.tool === "collect_mob_drop"));
+    // The night comes while the hunt runs: no bedtime question is queued before the hunt has started (a night or bedtime queue stops work calls).
+    h.runtime.addItem("white_wool", 1);
+    h.runtime.snapshot = { ...h.runtime.snapshot, clock: { phase: "night", timeOfDay: 13_000, minutesUntilChange: null, sleeping: false } };
+    h.agent["situations"].raise({ kind: "bedtime", cause: "bedtime", raisedAt: clock.now() }, h.runtime.snapshot);
+    await reaches(clock, () => inputs.length === 1);
+    if (taken) h.agent["take"]({ text: "walk for Alice", requester: "Alice", purpose: null });
+    answer.release();
+    await reaches(clock, () => work.steps.some((step) => step.step.startsWith("hunt sheep")));
+    const hunt = work.steps.find((step) => step.step.startsWith("hunt sheep"));
+    assert.equal(hunt?.outcome, "done", "the hunt reads done, not interrupted");
+    assert.equal(hunt?.detail, "got 1 white_wool from sheep");
+    assert.equal(work.steps.filter((step) => step.outcome === "failed").length, 0, "no failed step remembered");
+  } finally { answer.release(); await h.stop(); }
+  assert.equal(clock.pendingGlobalTimers(), 0, "no deadline left after the stop");
+});
