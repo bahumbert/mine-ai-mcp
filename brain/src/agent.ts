@@ -16,7 +16,7 @@ import { TillFacts } from "./farming/site.ts";
 import { loopVerdict } from "./step-loop-rules.ts";
 import { WhoWasNamed, supersedesFor } from "./who-was-named.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
-import { decideChat, listensTo, type ChatRoutingHost } from "./agent/chat-routing.ts";
+import { chatPenLine, decideChat, listensTo, type ChatRoutingHost } from "./agent/chat-routing.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
 import { GameFacts } from "./agent/game-facts.ts";
 import { madeSoFar, madeText, observe } from "./agent/made-so-far.ts";
@@ -143,7 +143,7 @@ export class Agent {
       orderOnTop: () => (topWork(this.stack)?.objective.requester ?? null) !== null,
       modelFailed: (error) => this.modelFailures.failed(error),
       resetModelFailures: () => this.modelFailures.reset(),
-      runSignal: () => this.runSignal,
+      runSignal: () => this.runSignal, penLine: (snapshot, signal) => chatPenLine(this.memory, options, snapshot, signal),
       combatStanceView: (snapshot) => this.stanceKeeper.view(snapshot),
     };
     this.runner = new StepRunner({

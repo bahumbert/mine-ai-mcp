@@ -156,6 +156,17 @@ test("the chat tier reads a fenced JSON reply as an answer plus a route", async 
   assert.match(chat.requests[0]?.[1]?.content ?? "", /Steve says in chat, naming you: "yo Ayla stick with me"/u);
 });
 
+test("the chat tier sees her pen's census as a line, and no line without a pen note", async () => {
+  const { chat, mind } = scriptedMind();
+  chat.reply({ say: "Two.", route: "talk" }, { say: "Two.", route: "talk" });
+  await mind.chat({ ...chatInput("how many cows in your pen?"), pen: "your pen 6 blocks away: 2 cow; 1 min ago" }, signal);
+  assert.match(chat.requests[0]?.[1]?.content ?? "", /Your pen: your pen 6 blocks away: 2 cow; 1 min ago/u);
+  await mind.chat(chatInput("how many cows in your pen?"), signal);
+  const withLine = chat.requests[0]?.[1]?.content ?? "";
+  const withoutLine = chat.requests[1]?.[1]?.content ?? "";
+  assert.equal(withLine.replace(/Your pen: your pen 6 blocks away: 2 cow; 1 min ago\n\n/u, ""), withoutLine, "without a pen note the message is the same to the letter, the line aside");
+});
+
 test("taking something on without restating it is repaired once", async () => {
   const { chat, mind } = scriptedMind();
   chat.reply({ say: "On it.", route: "act" }, { say: "On it.", route: "act", request: "collect 3 dirt" });

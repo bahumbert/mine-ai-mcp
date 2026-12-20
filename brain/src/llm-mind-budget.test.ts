@@ -284,6 +284,14 @@ test("the worst chat prompt with a stance fits the chat room at floor", () => {
   assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
 });
 
+test("the worst chat prompt with a pen line fits the chat room and keeps the line whole", () => {
+  const pen = penWorst()[0]!.text;
+  const input = { ...chatWorst(), pen };
+  const fitted = fitPrompt(chatSystemPrompt(input.persona, true), chatParts(input, true), SHRINK_ORDER.chat, room("chat"), 3.4);
+  assert.ok(fitted.text.includes(`Your pen: ${pen}`), "the pen line is not cut");
+  assert.ok(fitted.estimated <= room("chat"), `${fitted.estimated} tokens against ${room("chat")}`);
+});
+
 test("the worst goal prompt with a stance fits the goal room at floor", () => {
   const input = { ...goalWorst(), combatStance: stanceWorst() };
   const fitted = fitPrompt(goalSystemPrompt(input.persona, DRAWABLE_ACTIVITIES), goalParts(input), SHRINK_ORDER.goal, room("goal"), 3.4);

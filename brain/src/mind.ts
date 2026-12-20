@@ -105,6 +105,8 @@ export interface ChatInput {
   readonly knownNames?: readonly string[];
   /** The character the speaker's latest line naming one was for, when this line names none and that was lately (see Agent.talkedTo). */
   readonly talkedTo?: { readonly name: string; readonly secondsAgo: number };
+  /** Her pen's census as one line (`penLine`), when she has a pen note; absent otherwise. */
+  readonly pen?: string;
 }
 
 export interface ChatDecision {
