@@ -279,6 +279,7 @@ export async function pen(context: SkillContext, step: PenStep): Promise<SkillRe
   if (step.do === "cull") return cullPen(context, step);
   if (step.do === "bring") return bringPen(context, step);
   if (step.size === undefined) return fail(`pen build takes a size, ${PEN_SIZES.min} to ${PEN_SIZES.max}`);
+  if (step.size < PEN_SIZES.min || step.size > PEN_SIZES.max) return fail(`pen build takes a size, ${PEN_SIZES.min} to ${PEN_SIZES.max} (the insides a bring leads animals into)`);
   const kept = context.pen?.() ?? null;
   // The owner rule comes first, before any other text: a new pen and a building one need a house of its own; a ready pen is answered whatever the house.
   if (kept?.state !== "ready" && context.ownHouses?.().length === 0) return fail(NO_HOUSE);

@@ -5,6 +5,7 @@ import { describeOpportunities, findOpportunities, type OpportunityFacts } from 
 import type { BotSnapshot } from "./runtime-client.ts";
 import { caringNeeds, chooseShown, type WeightedNeed } from "./caring.ts";
 import { RECORDED_CALLS } from "./fixtures/caring-home-light-live.test.ts";
+import { PEN_SIZES, planPen } from "./building/pen.ts";
 
 const NOW = Date.parse("2026-10-03T12:00:00Z");
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -208,9 +209,12 @@ test("a temporary house is a home: its temporary parts and what improving it nee
 
 const NO_PEN = "you have no pen";
 
-test("no pen says the minimum pen's fences when she has a house of her own and an animal is near (plan 2026-12-14-animal-farm-pen a8)", () => {
+test("no pen says the minimum pen's fences when she has a house of her own and an animal is near (plan 2026-12-14-animal-farm-pen a8; plan a6 p2: the size is PEN_SIZES.min, its bill from planPen)", () => {
   const found = texts(settled({ pen: { made: false, animalNear: true, home: true } })).filter((line) => line.includes(NO_PEN));
-  assert.deepEqual(found, ["(ranching) you have no pen: pen size 5 needs 22 fences and 2 fence gates"]);
+  const bill = planPen({ x: 0, y: 0, z: 0 }, "north", PEN_SIZES.min);
+  assert.equal(bill.fences, 22);
+  assert.equal(bill.gates.length, 2);
+  assert.deepEqual(found,[`(ranching) you have no pen: pen size ${PEN_SIZES.min} needs ${bill.fences} fences and ${bill.gates.length} fence gates`]);
 });
 
 test("no pen offers nothing once a pen is made, with no animal near, with no home record, or with no pen fact (plan 2026-12-14-animal-farm-pen a8)", () => {

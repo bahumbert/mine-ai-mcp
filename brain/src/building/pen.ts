@@ -1,8 +1,13 @@
 // A pen's fence ring, gate and protected box: pure geometry; `penState` reads a block area that was already read.
+import { PEN_MIN_INSIDE } from "#src/actions/lead-animals/contract.js";
+import { LEAD_PEN_MAX_INSIDE } from "#src/actions/lead-animals/lead-constants.js";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
 import { FACING_VECTOR, type Facing, type Position } from "./blueprint.ts";
 
-export const PEN_SIZES = { min: 3, max: 9 } as const;
+/** The sizes offered: the smallest and largest inside a bring into a pen is admitted for (`lead_animals`); a pen built before is kept whatever its size. */
+export const PEN_SIZES = { min: PEN_MIN_INSIDE, max: LEAD_PEN_MAX_INSIDE } as const;
+/** The sizes a pen can have: 3 is the smallest ring with two gates side by side that are not corners (at size 2 the second gate lands on a corner); pens built before plan a6 are size 3 or 4 and are still mended, culled and counted. */
+export const PEN_PLAN_SIZES = { min: 3, max: PEN_SIZES.max } as const;
 
 export interface PenPlan {
   readonly inside: { readonly min: Position; readonly max: Position };
@@ -42,8 +47,8 @@ function boundsOf(cells: readonly Position[]): { min: Position; max: Position } 
  * the second is the ring cell beside the first, one step toward the side's high end (never a corner: `high + 1` is).
  */
 export function planPen(gate: Position, facing: Facing, size: number, gates: 1 | 2 = 2): PenPlan {
-  if (!Number.isInteger(size) || size < PEN_SIZES.min || size > PEN_SIZES.max) {
-    throw new Error(`[PEN_SIZE] a pen is ${PEN_SIZES.min} to ${PEN_SIZES.max} blocks a side, not ${size}.`);
+  if (!Number.isInteger(size) || size < PEN_PLAN_SIZES.min || size > PEN_PLAN_SIZES.max) {
+    throw new Error(`[PEN_SIZE] a pen is ${PEN_PLAN_SIZES.min} to ${PEN_PLAN_SIZES.max} blocks a side, not ${size}.`);
   }
   const low = -Math.floor(size / 2); // an even size puts the gate on the upper of its two middle cells
   const high = low + size - 1;

@@ -2,7 +2,7 @@ import { describeActivity, type Activity } from "./activities.ts";
 import { caringHints, type WeightedNeed } from "./caring.ts";
 import { FIRST_TOOL_FAMILIES, penLine } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
-import { planPen } from "./building/pen.ts";
+import { PEN_SIZES, planPen } from "./building/pen.ts";
 import type { CheapHouse } from "./building/materials.ts";
 import type { KnownFarm, KnownPen } from "./memory.ts";
 import { describeTend, type Near } from "./farming/growth.ts";
@@ -127,10 +127,11 @@ function noFarm(facts: OpportunityFacts): Opportunity[] {
 }
 
 /**
- * The size the no-pen hint names (owner 2026-12-19, O12 (a) with (b): size 5, 22 fences and 2 fence gates; a size-3 pen
- * is still allowed, the hint only shows one size). Plan 2026-12-19 animal-farm-capture-a2 b0.
+ * The size the no-pen hint names: the smallest size a bring can use (`PEN_SIZES.min`, the lead rule's minimum; owner 2026-12-19,
+ * O12 (a) with (b): 22 fences and 2 fence gates; the hint only shows one size). Plan 2026-12-19 animal-farm-capture-a2 b0,
+ * plan 2026-12-14 animal-farm-pen-a6 p2.
  */
-const PEN_HINT_SIZE = 5;
+const PEN_HINT_SIZE = PEN_SIZES.min;
 
 /**
  * No pen, an animal near and a house of her own (plan 2026-12-14-animal-farm-pen a8): the hint pen's fences, from the

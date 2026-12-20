@@ -2,7 +2,7 @@ template: ../../templates/flat-single-action.yaml
 name: gate-shut-with-animals
 tags: [acceptance]
 description: >-
-  The real Agent builds a size 3 pen with two gates side by side by its home (the pen skill, asked by a scripted model),
+  The real Agent builds a size 5 pen with two gates side by side by its home (the pen skill, asked by a scripted model),
   the bot opens both gates from outside, a NoAI cow stands in each gate's cell and each gate is shut on its cow. Witnesses:
   A the ring built whole and shut; B both gates read shut after the shut; C where the cows stand at least 600 server ticks
   later, not outside the pen; D both gates opened again and the pen step asked for again: both read shut after it (the second
@@ -26,8 +26,8 @@ players:
     # Stands north of where the pen goes: outside its box whichever cells the skill picks.
     pos: [0.5, -60, -5.5]
     inventory:
-      # A size 3 pen takes 14 fences and 2 gates (pen.ts planPen: the ring minus its two gates, 4 x size + 2 fences).
-      - { item: oak_fence, count: 20 }
+      # A size 5 pen takes 22 fences and 2 gates (pen.ts planPen: the ring minus its two gates, 4 x size + 2 fences).
+      - { item: oak_fence, count: 28 }
       - { item: oak_fence_gate, count: 2 }
 
 client:
@@ -43,15 +43,16 @@ params:
     min: { x: -2, y: -60, z: 2 }
     max: { x: 2, y: -56, z: 6 }
 
-# Measured spans (runs of this scene with two gates, both gates shut on a cow each, then the pen step shutting both again;
-# the bot's own waits; plan 2026-12-14-animal-farm-capture-a2 Task b0): the longest span without goal progress is 743, 737,
-# 727 and 737 server ticks at 20 tps (4 runs) and 717, 700 and 712 at 10 tps (3 runs); a run lasts 883 to 897 ticks at 20 tps
-# and 781 to 797 at 10 (the pen step ends in 140 ticks at 20 tps, 60 to 80 at 10). stillTicks 1500 is 2 x the longest span
-# (743 = 1486) rounded up to 20: the default 520 ended a run that was only waiting (t00051). timeout 90 game seconds (1800
-# ticks) is 2 x the longest run (897 = 1794) rounded up to a second.
+# Measured spans (runs of this scene with a size 5 pen, both gates shut on a cow each, then the pen step shutting both
+# again; the bot's own waits; plan 2026-12-14-animal-farm-pen-a6 Task p4; 6 runs at 20 tps, 6 at 10): the longest span
+# without goal progress is 758 server ticks at 20 tps (the spans: 755, 750, 745, 738, 758, 750) and 716 at 10 tps (703,
+# 700, 716, 686, 703, 699). A run lasts 959 to 979 ticks at 20 tps and 820 to 836 at 10 (first goal progress to the end;
+# the pen is built in 199 to 200 ticks at 20 tps, 100 to 115 at 10). stillTicks 1520 is 2 x the longest span (758 = 1516)
+# rounded up to 20: the default 520 ended a run that was only waiting (t00051). timeout 98 game seconds (1960 ticks) is
+# 2 x the longest run (979 = 1958) rounded up to a second.
 goal:
   kind: all
-  stillTicks: 1500
-  timeout: 90
+  stillTicks: 1520
+  timeout: 98
   goals:
     - { kind: completion, who: Actor }

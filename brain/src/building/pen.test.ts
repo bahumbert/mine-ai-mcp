@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PEN_MIN_INSIDE, leadAnimalsOutcomes, penAdmission } from "#src/actions/lead-animals/contract.js";
+import { LEAD_PEN_MAX_INSIDE } from "#src/actions/lead-animals/lead-constants.js";
 import type { BlockKind } from "../runtime-blocks.ts";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
 import type { Facing, Position } from "./blueprint.ts";
-import { penState, planPen, type PenPlan } from "./pen.ts";
+import { PEN_SIZES, penState, planPen, type PenPlan } from "./pen.ts";
 
 const GATE: Position = { x: 0, y: 64, z: 0 };
 const FAR_GATE: Position = { x: 10, y: 70, z: -5 };
+const FACINGS: readonly Facing[] = ["north", "south", "east", "west"];
 
 function ringKeys(plan: PenPlan): Set<string> {
   return new Set(plan.ring.map((cell) => `${cell.x},${cell.z}`));
@@ -92,6 +95,25 @@ test("the ring closes: every ring cell has two ring neighbours in the four direc
 
 test("a size outside 3 to 9, or not a whole number, throws PEN_SIZE", () => {
   for (const size of [2, 10, 3.5, Number.NaN]) assert.throws(() => planPen(GATE, "north", size), /\[PEN_SIZE\]/, `size ${size}`);
+});
+
+test("planPen still plans the sizes of the pens built before plan a6: 3 and 4 do not throw (guard: the offer starts at 5, the plan does not)", () => {
+  for (const size of [3, 4]) assert.doesNotThrow(() => planPen(GATE, "north", size), `size ${size}`);
+});
+
+test("the offered sizes are the lead rule's pen: PEN_SIZES runs from PEN_MIN_INSIDE to LEAD_PEN_MAX_INSIDE, not from numbers written here", () => {
+  assert.deepEqual(PEN_SIZES, { min: PEN_MIN_INSIDE, max: LEAD_PEN_MAX_INSIDE });
+});
+
+test("every offered size is a pen the lead rule admits in all four facings, and the size under the offer is refused by it", () => {
+  for (let size = PEN_SIZES.min; size <= PEN_SIZES.max; size++) {
+    for (const facing of FACINGS) {
+      const plan = planPen(GATE, facing, size, 2);
+      assert.ok("frame" in penAdmission(plan.inside, plan.gates), `size ${size} facing ${facing}`);
+    }
+  }
+  const under = planPen(GATE, "north", PEN_MIN_INSIDE - 1, 2);
+  assert.deepEqual(penAdmission(under.inside, under.gates), { error: leadAnimalsOutcomes.penTooSmall(PEN_MIN_INSIDE - 1, PEN_MIN_INSIDE - 1) });
 });
 
 // `penState` reads a box as `blocksIn` gives it: a name per cell, a kind per name (tags from the game; `known` false for an unloaded cell).

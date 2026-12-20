@@ -256,7 +256,7 @@ test("the farm line has no item names and no ripening clause (the room the breed
 test("the pen line is the plan's exact words and shows in the work prompt only when the work call offers it (lines.pen) (plan 2026-12-14-animal-farm-pen a8)", () => {
   const usage = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
   // Plan 2026-12-19-animal-farm-pen-a4 f2: one form per `do` (the line was 255 characters, plan 2026-12-14-animal-farm-herd e5 with `bring`).
-  assert.equal(usage, '{"skill":"pen","do":"build","size":<3-9>}  build (or mend and shut) your pen by your home from fences and 2 gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep');
+  assert.equal(usage, '{"skill":"pen","do":"build","size":<5-9>}  build (or mend and shut) your pen by your home from fences and 2 gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep');
   assert.equal(`- ${usage}`.length, 316);
   for (const [step, told] of [
     [{ skill: "pen", do: "bring", animal: "cow" }, "pen bring cow"],
@@ -278,12 +278,12 @@ test("the pen line names the gates a new pen takes (plan 2026-12-19-l6-review-b-
 
 test("a refused pen step names the fields to drop or the field it needs (plan 2026-12-19-animal-farm-pen-a4 f1)", () => {
   const cases: readonly (readonly [Record<string, unknown>, string])[] = [
-    [{ skill: "pen", do: "build", animal: "cow", size: 3, keep: 0 }, "pen build takes size (3-9) only: remove animal, keep"],
-    [{ skill: "pen", do: "build", animal: "cow", size: 3 }, "pen build takes size (3-9) only: remove animal"],
+    [{ skill: "pen", do: "build", animal: "cow", size: 3, keep: 0 }, "pen build takes size (5-9) only: remove animal, keep"],
+    [{ skill: "pen", do: "build", animal: "cow", size: 3 }, "pen build takes size (5-9) only: remove animal"],
     [{ skill: "pen", do: "bring", animal: "cow", size: 3 }, "pen bring takes animal only: remove size"],
     [{ skill: "pen", do: "cull", animal: "cow", size: 3 }, "pen cull takes animal, keep only: remove size"],
     [{ skill: "pen", do: "release", animal: "cow" }, "pen release takes no field: remove animal"],
-    [{ skill: "pen", do: "build" }, "pen build needs size (3-9)"],
+    [{ skill: "pen", do: "build" }, "pen build needs size (5-9)"],
   ];
   for (const [raw, line] of cases) {
     const parsed = stepSchema.safeParse(raw);
@@ -294,9 +294,11 @@ test("a refused pen step names the fields to drop or the field it needs (plan 20
   const buildRefusal = describeStepError({ skill: "pen", do: "build", animal: "cow", size: 3 }, stepSchema.safeParse({ skill: "pen", do: "build", animal: "cow", size: 3 }).error!);
   for (const other of ["cull", "bring", "release"]) assert.ok(!buildRefusal.includes(other), `${other} in: ${buildRefusal}`);
   // The accepted forms keep their old shape (the refine's rules, now in PEN_FORMS).
-  for (const ok of [{ skill: "pen", do: "build", size: 3 }, { skill: "pen", do: "bring", animal: "cow" }, { skill: "pen", do: "cull", animal: "cow" }, { skill: "pen", do: "cull", animal: "cow", keep: 2 }, { skill: "pen", do: "release" }]) {
+  for (const ok of [{ skill: "pen", do: "build", size: 5 }, { skill: "pen", do: "bring", animal: "cow" }, { skill: "pen", do: "cull", animal: "cow" }, { skill: "pen", do: "cull", animal: "cow", keep: 2 }, { skill: "pen", do: "release" }]) {
     assert.equal(stepSchema.safeParse(ok).success, true, JSON.stringify(ok));
   }
+  // Plan a6 p2: the offer starts at the smallest size a bring can use (5): sizes 3 and 4 hold no animal and are refused, as is 10.
+  for (const size of [3, 4, 10]) assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size }).success, false, `size ${size}`);
 });
 
 test("a refused field whose value is a skill name says that skill: its line when offered, else that it is not offered now (plan 2026-12-19-animal-farm-pen-a4 f3)", () => {

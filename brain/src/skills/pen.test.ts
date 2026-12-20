@@ -9,6 +9,7 @@ import { stepSchema } from "../actions.ts";
 import { PenReadRuntime, cowsRead } from "../agent/pen-census-fixtures.test.ts";
 import { censusNow } from "../agent/pen-census.ts";
 import { planPen, type PenPlan } from "../building/pen.ts";
+import { penReadBox } from "../building/pen-site.ts";
 import type { KnownPen } from "../memory.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { personaSkills } from "../persona.ts";
@@ -106,14 +107,24 @@ function standRing(runtime: FakeRuntime, plan: PenPlan, skip: (cell: Position, i
 
 const ownRegion = (regionId: number, plan: PenPlan, label = PEN_LABEL, owner = "self"): ProtectedArea => ({ regionId, label, owner, min: plan.box.min, max: plan.box.max });
 
-test("the pen step takes build with a size 3 to 9, or release with none", () => {
-  assert.deepEqual(stepSchema.parse({ skill: "pen", do: "build", size: 3 }), { skill: "pen", do: "build", size: 3 });
+test("the pen step takes build with a size 5 to 9, or release with none", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "pen", do: "build", size: 5 }), { skill: "pen", do: "build", size: 5 });
   assert.deepEqual(stepSchema.parse({ skill: "pen", do: "release" }), { skill: "pen", do: "release" });
-  for (const bad of [{ do: "build", size: 2 }, { do: "build", size: 10 }, { do: "build", size: 3.5 }, { do: "build" }, { do: "release", size: 3 }, { do: "mend", size: 3 }, { do: "build", size: 3, x: 1 }]) {
+  for (const bad of [{ do: "build", size: 2 }, { do: "build", size: 3 }, { do: "build", size: 4 }, { do: "build", size: 10 }, { do: "build", size: 5.5 }, { do: "build" }, { do: "release", size: 5 }, { do: "mend", size: 5 }, { do: "build", size: 5, x: 1 }]) {
     assert.equal(stepSchema.safeParse({ skill: "pen", ...bad }).success, false, JSON.stringify(bad));
   }
   assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 9 }).success, true);
-  assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 4 }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5 }).success, true);
+});
+
+test("a build step of a size outside the offer, built by hand past the schema, is refused before any read, note or region (plan a6 p2)", async () => {
+  for (const size of [4, 10]) {
+    const rigged = rig();
+    const handMade = { skill: "pen", do: "build", size } as ReturnType<typeof penStep>;
+    assert.deepEqual(await rigged.run(handMade), { status: "failed", detail: "pen build takes a size, 5 to 9 (the insides a bring leads animals into)" }, `size ${size}`);
+    assert.deepEqual(rigged.runtime.submitted, [], `size ${size}`);
+    assert.deepEqual(rigged.saves, [], `size ${size}`);
+  }
 });
 
 test("builds a size 5 pen with two gates: the note first, then protect, then the ring and its two gates, then the note ready", async () => {
@@ -282,24 +293,52 @@ test("no site: flat ground nowhere, or a foreign region over all of it, states t
   }
 });
 
-test("a size 9 refusal stays under the 160-character prompt cut; the longest form (fit list 3 to 8, 144 characters) is pinned as a literal length", async () => {
+test("a size 9 refusal stays under the 160-character prompt cut; the longest form (fit list 5 to 8, 138 characters) is pinned as a literal length", async () => {
   const foreign = rig();
   foreign.runtime.areas.push({ regionId: 5, label: "someone's field", owner: "Tom", min: at(-60, 0, -60), max: at(60, 120, 60) });
   const refused = await foreign.run(penStep(9));
   assert.equal(refused.status, "failed");
   assert.ok(refused.detail!.length <= 160, `refusal is ${refused.detail!.length} characters`);
-  const longest = `size 9 does not fit here: ${OVERLAP_CAUSE}; sizes that fit: 3, 4, 5, 6, 7, 8`;
-  assert.equal(longest.length, 144);
+  const longest = `size 9 does not fit here: ${OVERLAP_CAUSE}; sizes that fit: 5, 6, 7, 8`;
+  assert.equal(longest.length, 138);
 });
 
-test("a patch that holds size 5 only: size 6 is refused naming 3, 4 and 5, size 5 is built", async () => {
-  const rigged = rig([FENCES(30), GATE(2)]);
+/** Grass laid over the box x `minX..maxX`, z `minZ..maxZ` at the floor of SIZE_5's gate row, and under the two gates' outside cells: the ground of a patch. */
+function grassPatch(rigged: Rig, bounds: { minX: number; maxX: number; minZ: number; maxZ: number }): void {
   rigged.runtime.groundTop = 0;
-  for (let x = SIZE_5.box.min.x; x <= SIZE_5.box.max.x; x++) for (let z = SIZE_5.box.min.z; z <= SIZE_5.box.max.z; z++) rigged.runtime.world.set(keyOf(at(x, 63, z)), "grass_block");
+  for (let x = bounds.minX; x <= bounds.maxX; x++) for (let z = bounds.minZ; z <= bounds.maxZ; z++) rigged.runtime.world.set(keyOf(at(x, 63, z)), "grass_block");
   for (const gate of PAIR.gates) rigged.runtime.world.set(keyOf(at(gate.x, 63, gate.z + 1)), "grass_block");
-  assert.deepEqual(await rigged.run(penStep(6)), { status: "failed", detail: `size 6 does not fit here: ${GROUND_CAUSE}; sizes that fit: 3, 4, 5` });
+}
+
+test("a size 9 refusal on a 10 by 10 patch (the size 8 ring's ground) names the sizes that fit, 5 to 8, not 3 to 8", async () => {
+  const rigged = rig([FENCES(40), GATE(2)]);
+  grassPatch(rigged, { minX: -5, maxX: 4, minZ: -10, maxZ: -1 });
+  const refused = await rigged.run(penStep(9));
+  assert.deepEqual(refused, { status: "failed", detail: `size 9 does not fit here: ${GROUND_CAUSE}; sizes that fit: 5, 6, 7, 8` });
+  assert.deepEqual(rigged.runtime.submitted, []);
+});
+
+test("a patch that holds size 5 only: size 6 is refused naming 5, size 5 is built", async () => {
+  const rigged = rig([FENCES(30), GATE(2)]);
+  grassPatch(rigged, { minX: SIZE_5.box.min.x, maxX: SIZE_5.box.max.x, minZ: SIZE_5.box.min.z, maxZ: SIZE_5.box.max.z });
+  assert.deepEqual(await rigged.run(penStep(6)), { status: "failed", detail: `size 6 does not fit here: ${GROUND_CAUSE}; sizes that fit: 5` });
   assert.deepEqual(rigged.runtime.submitted, []);
   assert.equal((await rigged.run(penStep(5))).status, "done");
+});
+
+test("a size 5 pen reads the ground out to its own reach, past the size-3 read box (plan a6 p1 review gap: a size 5 site beyond the old box is in the read)", async () => {
+  const rigged = rig([FENCES(30), GATE(2)]);
+  const reads: { min: Position; max: Position }[] = [];
+  const blocksIn = rigged.runtime.blocksIn.bind(rigged.runtime);
+  rigged.runtime.blocksIn = async (min: Position, max: Position) => {
+    reads.push({ min, max });
+    return blocksIn(min, max);
+  };
+  assert.equal((await rigged.run(penStep(5))).status, "done");
+  const own = penReadBox(HOME, 5);
+  const beyondSizeThree = penReadBox(HOME, 3);
+  assert.ok(own.max.x > beyondSizeThree.max.x, `size 5 box ${own.max.x} does not pass the size 3 box ${beyondSizeThree.max.x}`);
+  assert.ok(reads.some((read) => read.min.x === own.min.x && read.min.z === own.min.z && read.max.x === own.max.x && read.max.z === own.max.z), `reads ${JSON.stringify(reads)}`);
 });
 
 test("a failed build gives the region back and drops the note", async () => {

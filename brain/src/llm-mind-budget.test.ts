@@ -95,7 +95,7 @@ test("a persona's own skill list without use_on never sees the line, and the goa
   assert.ok(!goalSystemPrompt(persona, DRAWABLE_ACTIVITIES).includes("use on"));
 });
 
-const PEN_LINE = '{"skill":"pen","do":"build","size":<3-9>}';
+const PEN_LINE = '{"skill":"pen","do":"build","size":<5-9>}';
 
 test("the pen line is in the work call only with a home and no situation event (plan 2026-12-14-animal-farm-pen a8; the reach clause goes in plan 2026-12-19-animal-farm-pen-a4 f4)", async () => {
   const base = workWorst();

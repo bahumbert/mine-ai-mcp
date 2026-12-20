@@ -129,7 +129,7 @@ async function buildPen(scene: Scene, bot: Bot, home: Home, signal: AbortSignal)
   };
   scene.agent["memory"].setHome(record);
   assert.ok(scene.agent["memory"].home !== null, "the home is set before the pen is asked for");
-  scene.action.reply({ step: { skill: "pen", do: "build", size: 3 } }, { done: "pen built" });
+  scene.action.reply({ step: { skill: "pen", do: "build", size: 5 } }, { done: "pen built" });
   const takenAt = bot.time.age;
   scene.agent["take"]({ text: "build a pen by your house", requester: "Player", purpose: null });
 
@@ -202,7 +202,7 @@ async function witnessCows(scene: Scene, bot: Bot, built: Built): Promise<{ cows
 async function shutByPenStep(scene: Scene, bot: Bot, built: Built, signal: AbortSignal): Promise<void> {
   await openGatesFromOutside(scene, bot, built, signal);
   const before = penSteps(scene).length;
-  scene.action.reply({ step: { skill: "pen", do: "build", size: 3 } }, { done: "pen shut" });
+  scene.action.reply({ step: { skill: "pen", do: "build", size: 5 } }, { done: "pen shut" });
   scene.agent["take"]({ text: "shut your pen", requester: "Player", purpose: null });
   await waitFor(bot, "the second pen step ends", PEN_TICKS, () => penSteps(scene).length > before, signal);
   const second = penSteps(scene)[before];
