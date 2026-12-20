@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
+import type { ChatModel } from "./chat-model.ts";
 import { capabilities, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { calledNames, describeConversation } from "./chat-addressees.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type HomeRecord, type WorkInput } from "./mind.ts";
-import { describeStep, skillUsage, stepKey } from "./actions.ts";
+import { describeStep, SKILL_NAMES, skillUsage, stepKey } from "./actions.ts";
+import { situationView } from "./agent/situation-options.ts";
+import type { SituationInfo } from "./agent/situations.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "./testing.ts";
 
@@ -1360,4 +1363,73 @@ test("the chat and goal lists never name the pen skill: its line is the work tie
     assert.doesNotMatch(prompt, /"skill":"pen"|\bpen\b/u);
   }
   assert.match(skillUsage("pen", styleOrDefault(persona.style)), /^\{"skill":"pen","do":"build","size":<5-9>\}  build \(or mend and shut\) your pen by your home/u);
+});
+
+/** A model that answers its replies in order, each with the wait the model queue would have reported for it. */
+function timedModel(name: string, replies: { readonly text: string; readonly waitMs?: number }[]): ChatModel {
+  const pending = [...replies];
+  return {
+    name,
+    complete: async () => {
+      const next = pending.shift();
+      if (next === undefined) throw new Error("no reply left");
+      return { text: next.text, promptTokens: null, contextTokens: null, ...(next.waitMs === undefined ? {} : { waitMs: next.waitMs }) };
+    },
+  };
+}
+
+test("a work call raised by a situation records its event and rounds", async () => {
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  models.action.reply("not json", { done: "slept" });
+  const info: SituationInfo = { kind: "bedtime", cause: "night has come", raisedAt: 0 };
+  const view = situationView({ info, snapshot: new FakeRuntime().snapshot, places: [], objective: null, pushed: false, skills: SKILL_NAMES, boldness: "steady", ordinary: null, deaths: { total: 0, atNight: 0 }, night: true, timeOfDay: 13_000 });
+  await mind.next(workInput("sleep", { situation: { info, view, objective: null, running: null, deciding: true } }), signal);
+  assert.equal(calls[0]?.event, "bedtime");
+  assert.deepEqual(calls[0]?.rounds, { repairs: 1, sendBacks: 0, reasons: [] });
+});
+
+test("an own-goal call answered at once has no event, rounds or waitMs", async () => {
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  models.action.reply({ done: "finished" });
+  await mind.next(workInput("work"), signal);
+  for (const key of ["event", "rounds", "waitMs"] as const) assert.equal(key in calls[0]!, false, key);
+});
+
+test("a send-back round records its reason", async () => {
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const mind = new LlmMind({ chat: models.chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const give = { skill: "give_item", player: "Steve", item: "oak_log", count: 4 } as const;
+  models.action.reply({ thought: "Again.", step: give }, { thought: "Done.", done: "gave the logs" });
+  const input = workInput("give me 4 oak logs", { steps: [{ step: describeStep(give), outcome: "done", detail: "gave 4 oak_log" }] });
+  assert.deepEqual(await mind.next(input, signal), { kind: "done", summary: "gave the logs" });
+  assert.deepEqual(calls[0]?.rounds, { repairs: 0, sendBacks: 1, reasons: ["just-succeeded"] });
+});
+
+test("a stopped call keeps its rounds", async () => {
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const controller = new AbortController();
+  const action = timedModel("action", [{ text: "not json" }]);
+  const stopping: ChatModel = { name: "action", complete: async (turns, reached) => { if (reached.aborted) throw reached.reason; const first = await action.complete(turns, reached); controller.abort(new Error("owner stop")); return first; } };
+  const mind = new LlmMind({ chat: models.chat, action: stopping, planner: models.planner }, (call) => calls.push(call));
+  await assert.rejects(mind.next(workInput("work"), controller.signal), /owner stop/u);
+  assert.equal(calls[0]?.rounds?.repairs, 1);
+  assert.match(calls[0]?.error ?? "", /owner stop/u);
+});
+
+test("a call's waitMs sums the waits of its rounds, 0 included", async () => {
+  const cases: [number[], number][] = [[[300, 200], 500], [[0], 0]];
+  for (const [waits, total] of cases) {
+    const models = scriptedMind();
+    const calls: ModelCall[] = [];
+    const action = timedModel("action", waits.map((waitMs, index) => ({ text: index < waits.length - 1 ? "not json" : "{\"done\":\"finished\"}", waitMs })));
+    const mind = new LlmMind({ chat: models.chat, action, planner: models.planner }, (call) => calls.push(call));
+    await mind.next(workInput("work"), signal);
+    assert.equal(calls[0]?.waitMs, total, `waits ${waits.join("+")}`);
+  }
 });

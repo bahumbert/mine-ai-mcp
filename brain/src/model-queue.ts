@@ -72,10 +72,20 @@ export class ModelQueue {
       complete: async (turns: readonly ChatTurn[], signal: AbortSignal): Promise<ChatReply> => {
         this.change(agentId, 1);
         try {
+          const asked = monotonicNow();
           const held = this.takeSlot(signal);
-          if (held !== null) await held;
+          let waitMs = 0;
+          if (held !== null) {
+            try {
+              await held;
+            } catch (error) {
+              throw withHeldTime(error, monotonicNow() - asked);
+            }
+            waitMs = monotonicNow() - asked;
+          }
           try {
-            return await model.complete(turns, signal);
+            const reply = await model.complete(turns, signal);
+            return this.slots === null ? reply : { ...reply, waitMs };
           } finally {
             this.giveSlotBack();
           }
@@ -225,6 +235,17 @@ export class ModelQueue {
     }
     this.writeFailed = false;
   }
+}
+
+/** A call held for a slot and then aborted rejects as before, its error told how long it was held (`waitMs`). */
+/**
+ * The rejection a held call throws: its abort reason with the time it was held. A new object per call, the reason's
+ * prototype: the reason is shared by every call on the signal, so it is never written to (a second held call would
+ * overwrite the first's time). A reason that is not an object becomes an Error with its text.
+ */
+function withHeldTime(reason: unknown, heldMs: number): unknown {
+  if (typeof reason === "object" && reason !== null) return Object.create(reason, { waitMs: { value: heldMs, enumerable: true } });
+  return Object.assign(new Error(String(reason)), { waitMs: heldMs });
 }
 
 export interface StaggerOptions {

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 import type { ChatModel, ChatReply, ChatTurn } from "./chat-model.ts";
 import { ModelQueue, startStaggered, type QueueSnapshot } from "./model-queue.ts";
 import { steppedClocks } from "./testing.ts";
@@ -330,7 +331,8 @@ test("a held call whose signal aborts leaves the line; the next one gets the slo
   assert.equal(queue.waiting(), 2);
   const reason = new Error("stopped");
   leaver.abort.abort(reason);
-  await assert.rejects(leaving, (error) => error === reason);
+  // The rejection is the abort reason seen through a per-call object that carries the wait (`withHeldTime`): same prototype, not the same object.
+  await assert.rejects(leaving, (error) => Object.getPrototypeOf(error) === reason);
   assert.equal(queue.waiting(), 1);
   assert.equal(queue.inFlight(), 2);
   assert.equal(leaver.listeners(), 0, "the aborted waiter's listener is gone");
@@ -410,4 +412,88 @@ test("agents start a gap apart in monotonic time: a wall clock step back of 5 s 
   }, { gapMs: 1_000, whenFree: null, signal, sleep: async (ms) => void slept.push(ms) });
   assert.equal(slept.length, 1);
   assert.ok(slept[0]! > 590 && slept[0]! <= 600, `slept ${slept[0]}`);
+});
+
+test("a reply that waited for a slot carries its wait", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const fake = controlled();
+  const ada = queue.track(fake.model, "ada");
+  const bo = queue.track(fake.model, "bo");
+  const first = ada.complete([], signal);
+  const second = bo.complete([], signal);
+  await clock.advance(1500);
+  fake.settle(0);
+  assert.equal((await first).waitMs, 0);
+  await clock.advance(0);
+  assert.equal(fake.calls(), 2, "bo reached the model once ada gave its slot back");
+  fake.settle(1);
+  assert.equal((await second).waitMs, 1500);
+});
+
+test("no slots, no waitMs", async () => {
+  const queue = new ModelQueue({ slots: null, file: null });
+  const fake = controlled();
+  const model = queue.track(fake.model, "ada");
+  const reply = model.complete([], signal);
+  fake.settle(0);
+  assert.equal((await reply).waitMs, undefined);
+});
+
+test("a call aborted while held carries the time held", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const fake = controlled();
+  const ada = queue.track(fake.model, "ada");
+  const bo = queue.track(fake.model, "bo");
+  const holding = ada.complete([], signal);
+  const controller = new AbortController();
+  const held = bo.complete([], controller.signal);
+  await clock.advance(700);
+  controller.abort(new Error("owner stop"));
+  const error = await held.then(() => assert.fail("a held call that aborts must reject"), (rejection: Error & { waitMs?: unknown }) => rejection);
+  assert.equal(error.waitMs, 700);
+  assert.equal(queue.waiting(), 0);
+  fake.settle(0);
+  await holding;
+});
+
+test("two calls held on one signal each carry their own wait", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const fake = controlled();
+  const ada = queue.track(fake.model, "ada");
+  const bo = queue.track(fake.model, "bo");
+  const cy = queue.track(fake.model, "cy");
+  const holding = ada.complete([], signal);
+  const controller = new AbortController();
+  const first = bo.complete([], controller.signal);
+  await clock.advance(50);
+  const second = cy.complete([], controller.signal);
+  await clock.advance(50);
+  controller.abort(new Error("owner stop"));
+  const rejected = (rejection: Error & { waitMs?: unknown }) => rejection;
+  const early = await first.then(() => assert.fail("a held call that aborts must reject"), rejected);
+  const late = await second.then(() => assert.fail("a held call that aborts must reject"), rejected);
+  assert.equal(early.waitMs, 100);
+  assert.equal(late.waitMs, 50);
+  fake.settle(0);
+  await holding;
+});
+
+test("a call aborted before it takes a slot has no wait", async () => {
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const fake = controlled();
+  const ada = queue.track(fake.model, "ada");
+  const bo = queue.track(fake.model, "bo");
+  const holding = ada.complete([], signal);
+  const controller = new AbortController();
+  controller.abort(new Error("owner stop"));
+  const error = await bo.complete([], controller.signal).then(() => assert.fail("an aborted call must reject"), (rejection: Error & { waitMs?: unknown }) => rejection);
+  assert.equal(error.waitMs, undefined);
+  fake.settle(0);
+  await holding;
 });

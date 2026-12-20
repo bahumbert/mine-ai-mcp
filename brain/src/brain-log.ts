@@ -52,6 +52,12 @@ export interface ModelCall {
   readonly budget?: PromptBudgetUse;
   /** The first turn's condition line; absent for narrate calls and older logs. */
   readonly condition?: string;
+  /** Milliseconds the call waited for a model slot, the rounds' waits summed; absent when the slots are unknown. */
+  readonly waitMs?: number;
+  /** The situation event the call decides, when a work call is raised by one; absent otherwise. */
+  readonly event?: string;
+  /** The repair and send-back rounds of the call, with each send-back's reason id, in round order; absent when there were none. */
+  readonly rounds?: { readonly repairs: number; readonly sendBacks: number; readonly reasons: readonly string[] };
   /** The decision read from the last reply, or why none could be. */
   readonly result?: unknown;
   readonly error?: string;

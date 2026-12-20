@@ -85,21 +85,21 @@ export class LlmMind implements Mind {
       const fitted = fitSignLines(lines, width);
       if (attempt === 2) return fittingSignPrefix(lines, width);
       if (fitted.lines.length <= 3 && fitted.refused.length === 0) return fitted.lines;
-      throw new SendBack(signLineProblems(lines, width, fitted).join("; "));
-    }, []);
+      throw new SendBack(signLineProblems(lines, width, fitted).join("; "), "sign-line-problems");
+    }, { badReplyFallback: [] });
   }
 
   /**
    * One call: the parts fitted to the tier's budget (cut to the model's window, estimated at its own characters per
    * token), sent as one text that every repair round repeats; the first reply teaches the calibration.
    */
-  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, badReplyFallback?: T): Promise<T> {
+  private ask<T>(tier: MindTier, model: ChatModel, system: string, parts: readonly PromptPart[], signal: AbortSignal, read: (json: unknown, attempt: number) => T, extra: { badReplyFallback?: T; event?: string } = {}): Promise<T> {
     const tokens = budgetFor(tier, this.calibration.window(model.name));
     const fitted = fitPrompt(system, parts, SHRINK_ORDER[tier], tokens, this.calibration.charsPerToken(model.name));
     const budget: PromptBudgetUse = { tokens, estimated: fitted.estimated, shrunk: fitted.shrunk, overBudget: fitted.overBudget };
     const condition = parts.find((part) => part.key === "condition")?.render(0);
     const learn = (promptTokens: number | null, contextTokens: number | null) => this.calibration.learn(model.name, system.length + fitted.text.length, promptTokens, contextTokens);
-    return ask(model, system, fitted.text, signal, read, { report: this.onCall === undefined ? undefined : (call) => this.onCall?.({ tier, ...call, budget, ...(condition === undefined ? {} : { condition }) }), learn, badReplyFallback });
+    return ask(model, system, fitted.text, signal, read, { report: this.onCall === undefined ? undefined : (call) => this.onCall?.({ tier, ...call, budget, ...(condition === undefined ? {} : { condition }), ...(extra.event === undefined ? {} : { event: extra.event }) }), learn, badReplyFallback: extra.badReplyFallback });
   }
 
   async chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision> {
@@ -154,7 +154,7 @@ export class LlmMind implements Mind {
       if (firstReading !== null && reply.route !== "ignore") return { to: firstReading, say: "", route: "ignore", request: "", ...(input.persona.preferences !== undefined && { work: "none" }) };
       if (reply.route !== "ignore" && !speaksTo(to, input.persona.username)) {
         firstReading ??= to;
-        throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, which is not you: "route" must be "ignore"`);
+        throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, which is not you: "route" must be "ignore"`, "spoken-to-not-you");
       }
       // Answering a line it reads as spoken to her by name ("everyone"/"unclear" do not count): held to the facts below.
       const answersAsHers = reply.route !== "ignore" && to.some((name) => name.toLowerCase() === input.persona.username.toLowerCase());
@@ -162,26 +162,26 @@ export class LlmMind implements Mind {
       // the misreading the facts were given against (bench 2026-10-09, French). Taking an order on is not held to it:
       // "Ayla, get wood and Vex mine stone" gives Vex an order with no comma after his name (bench: Vex 0/3 when held).
       if (answersAsHers && reply.route !== "act" && reply.route !== "later" && called.length > 0) {
-        throw new SendBack(`"spoken_to" includes you, but the message calls ${called.join(", ")} by name and names you without calling you: it speaks to ${called.join(", ")}, about you; "route" is "ignore"`);
+        throw new SendBack(`"spoken_to" includes you, but the message calls ${called.join(", ")} by name and names you without calling you: it speaks to ${called.join(", ")}, about you; "route" is "ignore"`, "named-not-called");
       }
       // The line answers someone else who just spoke to its speaker, and names nobody: a reply that speaks to her and
       // answers it ignores the fact given in the prompt (bench 2026-10-09, "ok j'arrive").
       if (answersAsHers && answering !== null) {
-        throw new SendBack(`"spoken_to" includes you, but this message names nobody and ${answering} spoke to ${message.username} just before it: it answers ${answering}, not you; "route" is "ignore"`);
+        throw new SendBack(`"spoken_to" includes you, but this message names nobody and ${answering} spoke to ${message.username} just before it: it answers ${answering}, not you; "route" is "ignore"`, "answers-other");
       }
       // Only her own name, or a list that named nobody but the speaker, means her: "everyone"/"unclear" lines stay hers
       // to let pass (the bench: held to them too, she answered every line to "Opus").
       const named = to.some((name) => name.toLowerCase() === input.persona.username.toLowerCase()) || (given.length > 0 && listeners.length === 0);
       if (reply.route === "ignore" && named) {
-        throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, which includes you: answer it ("talk", "say" may be ""), take it on, or stop; never "ignore"`);
+        throw new SendBack(`"spoken_to" is ${JSON.stringify(to)}, which includes you: answer it ("talk", "say" may be ""), take it on, or stop; never "ignore"`, "spoken-to-you-not-ignore");
       }
-      if (reply.route === "later" && !canWait) throw new SendBack(`"later" is not a route now: you work for nobody else, so a request is "act"`);
+      if (reply.route === "later" && !canWait) throw new SendBack(`"later" is not a route now: you work for nobody else, so a request is "act"`, "later-not-a-route");
       // Taken on, the order starts at once (live 2026-10-04: "Just let me finish this little project first", again,
       // though the rule says so). The model judges its own line, in the language it wrote it.
       if (reply.route === "act" && reply.starts_now === false) {
-        throw new SendBack(`"starts_now" is false, but "act" stops what you were doing and starts at once: write a "say" that starts now${canWait ? `, or use "later" if it must wait` : ""}, or answer "talk" if you cannot`);
+        throw new SendBack(`"starts_now" is false, but "act" stops what you were doing and starts at once: write a "say" that starts now${canWait ? `, or use "later" if it must wait` : ""}, or answer "talk" if you cannot`, "starts-now-false");
       }
-      if ((reply.route === "act" || reply.route === "later") && restated === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`);
+      if ((reply.route === "act" || reply.route === "later") && restated === "") throw new SendBack(`"request" is required when "route" is "${reply.route}"`, "request-required");
       const acts = reply.route === "act" || reply.route === "later";
       return {
         ...(to.length > 0 && { to }),
@@ -229,7 +229,7 @@ export class LlmMind implements Mind {
         const flipped = signChecked ? null : signFlipped(step.data, input.snapshot.position);
         if (flipped !== null) {
           signChecked = true;
-          throw new SendBack(`${flipped}: if you meant that, send the same step again`);
+          throw new SendBack(`${flipped}: if you meant that, send the same step again`, "sign-flipped");
         }
         // An area order "around you" is the bot's own area (live 2026-10-11, L7: place "you" was read right, then the
         // step named the requester): sent back once per step with where it stands.
@@ -238,7 +238,7 @@ export class LlmMind implements Mind {
         if (input.objective.place === "you" && input.objective.requester !== null && aroundRequester?.toLowerCase() === input.objective.requester.toLowerCase() && !this.resent(input).has(aroundKey)) {
           this.resent(input).add(aroundKey);
           const { x, y, z } = input.snapshot.position;
-          throw new SendBack(`the order is around you (at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}, where you stand): omit "${step.data.skill === "protect_area" ? "player" : "around"}" (or give your own name)`);
+          throw new SendBack(`the order is around you (at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}, where you stand): omit "${step.data.skill === "protect_area" ? "player" : "around"}" (or give your own name)`, "order-around-you");
         }
         // A step that failed twice lately, for any objective, is refused every time (live 2026-10-10, run 6: sent back
         // once, "craft cooked_beef" and "get 7 spruce_log" still came 18 and 22 times): one retry, then another step.
@@ -249,13 +249,13 @@ export class LlmMind implements Mind {
           const wanted = step.data.for;
           const player = input.snapshot.players.find((entry) => entry.username.toLowerCase() === wanted.toLowerCase());
           if (player !== undefined || wanted === "player") {
-            throw new SendBack(`"${player?.username ?? wanted}" is a player: go_to_player reaches a player you can see; if you cannot see them, say so or ask where they are`);
+            throw new SendBack(`"${player?.username ?? wanted}" is a player: go_to_player reaches a player you can see; if you cannot see them, say so or ask where they are`, "explore-a-player");
           }
-          if (wanted === "air") throw new SendBack("air is everywhere: to find a clear site, use the coordinates the last failure gave");
+          if (wanted === "air") throw new SendBack("air is everywhere: to find a clear site, use the coordinates the last failure gave", "explore-air");
           // A block the last explore already found known is fetched, not explored for again (live 2026-10-11 run 10: Kenji and
           // Theo, "explore for oak_log" over and over, each result naming one 2-6 blocks away). Every time, from the records only.
           const known = knownByEarlierExplore(input.steps, wanted);
-          if (known !== null) throw new SendBack(`your explore for ${wanted} found one known ${known}: get_items ${wanted} gathers it`);
+          if (known !== null) throw new SendBack(`your explore for ${wanted} found one known ${known}: get_items ${wanted} gathers it`, "explore-known");
         }
         // A step that just succeeded, sent again identically, goes back once per objective (live 2026-10-11, orders test:
         // "give 4 oak_log to Tester" done 9 times, 36 logs; the guards skip a step that gains, the inventory changed).
@@ -263,7 +263,7 @@ export class LlmMind implements Mind {
         const last = input.steps.at(-1);
         if (last !== undefined && last.outcome === "done" && last.told !== true && last.partly !== true && last.step === label && !this.resent(input).has(label)) {
           this.resent(input).add(label);
-          throw new SendBack(`"${label}" just succeeded: if the objective is reached, answer done; send it again only if the objective needs it done once more`);
+          throw new SendBack(`"${label}" just succeeded: if the objective is reached, answer done; send it again only if the objective needs it done once more`, "just-succeeded");
         }
         const earlier = input.earlierFailures?.find((failure) => failure.key === key && failure.count >= MAX_STEP_FAILURES && !failure.changed);
         if (earlier !== undefined) {
@@ -273,14 +273,14 @@ export class LlmMind implements Mind {
           if (refusals >= MAX_REFUSALS) {
             return { kind: "give_up", guard: true, reason: `"${describeStep(step.data)}" was refused ${MAX_REFUSALS} times: it failed ${earlier.count} times lately (${earlier.detail}) and nothing changed since` };
           }
-          throw new SendBack(`"${describeStep(step.data)}" failed ${earlier.count} times in the last ${FAILED_STEP_MINUTES} minutes, the last ${earlier.minutesAgo} minute${earlier.minutesAgo === 1 ? "" : "s"} ago, as "${earlier.step}" for ${JSON.stringify(earlier.objective)}: ${earlier.detail}. It is refused until ${REFUSAL_LIFTS}: choose a different step, or give this objective up`);
+          throw new SendBack(`"${describeStep(step.data)}" failed ${earlier.count} times in the last ${FAILED_STEP_MINUTES} minutes, the last ${earlier.minutesAgo} minute${earlier.minutesAgo === 1 ? "" : "s"} ago, as "${earlier.step}" for ${JSON.stringify(earlier.objective)}: ${earlier.detail}. It is refused until ${REFUSAL_LIFTS}: choose a different step, or give this objective up`, "failed-lately");
         }
         return { kind: "step", step: step.data, thought: reply.thought };
       }
       if (reply.done !== undefined) return { kind: "done", summary: reply.done };
       if (reply.give_up !== undefined) return { kind: "give_up", reason: reply.give_up };
       throw new Error(`answer with "step", "done" or "give_up"`);
-    });
+    }, { event: input.situation?.info.kind });
   }
 
   async chooseObjective(input: GoalInput, signal: AbortSignal): Promise<ChosenObjective> {
@@ -294,7 +294,7 @@ export class LlmMind implements Mind {
       const failed = input.lastFailed;
       if (failed !== undefined && failed !== null && !sentBack && sameWords(objective, failed.objective)) {
         sentBack = true;
-        throw new SendBack(`${JSON.stringify(objective)} is what you just tried, and it failed: ${failed.reason}. Pick an objective that does not run into the same problem, or, if you still want this one, say in it what you will do differently`);
+        throw new SendBack(`${JSON.stringify(objective)} is what you just tried, and it failed: ${failed.reason}. Pick an objective that does not run into the same problem, or, if you still want this one, say in it what you will do differently`, "goal-just-failed");
       }
       // Caring can be a purpose even when no caring need was drawn.
       const named = parseActivity(purpose);
@@ -315,8 +315,10 @@ export class LlmMind implements Mind {
 const REPAIR_ROUNDS = 2;
 const SEND_BACK_ROUNDS = 4;
 
-/** A content check refusing a well-formed reply: it goes back with the reason, outside the format budget. */
-class SendBack extends Error {}
+/** A content check refusing a well-formed reply: it goes back with its message, outside the format budget. `reason` is the check's stable id, kept in the call's record and never shown to the model. */
+class SendBack extends Error {
+  constructor(message: string, readonly reason: string) { super(message); }
+}
 /** `onFirstReply` hears the counts of the first reply only (a repair round's count is not a sample), whether `report` is set or not. */
 async function ask<T>(
   model: ChatModel, system: string, request: string, signal: AbortSignal, read: (json: unknown, attempt: number) => T,
@@ -329,14 +331,20 @@ async function ask<T>(
   let contextTokens: number | null = null;
   let replyTokens = 0;
   let replyTokensKnown = true;
-  const done = (outcome: { result: unknown } | { error: string }) => options.report?.({ model: model.name, ms: elapsedSince(started), turns: [...turns], replies, promptTokens, contextTokens, replyTokens: replyTokensKnown ? replyTokens : null, ...outcome });
   let problem = "";
   let formatFailures = 0;
   let sendBacks = 0;
+  const reasons: string[] = [];
+  let waitMs: number | null = null;
+  const done = (outcome: { result: unknown } | { error: string }) => options.report?.({
+    model: model.name, ms: elapsedSince(started), turns: [...turns], replies, promptTokens, contextTokens, replyTokens: replyTokensKnown ? replyTokens : null,
+    ...(waitMs === null ? {} : { waitMs }), ...(formatFailures + sendBacks === 0 ? {} : { rounds: { repairs: formatFailures, sendBacks, reasons: [...reasons] } }), ...outcome,
+  });
   for (;;) {
     let text: string;
     try {
       const reply = await model.complete(turns, signal);
+      if (typeof reply.waitMs === "number") waitMs = (waitMs ?? 0) + reply.waitMs;
       if (typeof reply.replyTokens === "number") replyTokens += reply.replyTokens;
       else replyTokensKnown = false;
       if (replies.length === 0) options.learn?.(reply.promptTokens, reply.contextTokens ?? null);
@@ -344,6 +352,9 @@ async function ask<T>(
       if (reply.promptTokens !== null) promptTokens = Math.max(promptTokens ?? 0, reply.promptTokens);
       contextTokens = reply.contextTokens ?? contextTokens;
     } catch (error) {
+      // A call held for a slot and then aborted tells how long it was held (`track`).
+      const held = typeof error === "object" && error !== null && "waitMs" in error ? error.waitMs : undefined;
+      if (typeof held === "number") waitMs = (waitMs ?? 0) + held;
       done({ error: error instanceof Error ? error.message : String(error) });
       throw error;
     }
@@ -358,7 +369,7 @@ async function ask<T>(
         return options.badReplyFallback;
       }
       problem = error instanceof z.ZodError ? z.prettifyError(error) : error instanceof Error ? error.message : String(error);
-      if (error instanceof SendBack) sendBacks += 1;
+      if (error instanceof SendBack) { sendBacks += 1; reasons.push(error.reason); }
       else formatFailures += 1;
       if (formatFailures > REPAIR_ROUNDS || sendBacks > SEND_BACK_ROUNDS) {
         const failure = `[${formatFailures > REPAIR_ROUNDS ? "LLM_BAD_REPLY" : "LLM_SENT_BACK"}] ${model.name}: ${problem}`;

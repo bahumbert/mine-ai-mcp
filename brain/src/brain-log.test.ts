@@ -43,3 +43,12 @@ test("past its size cap the log starts again, the full one kept as the previous 
   assert.equal(lines(join(dir, BRAIN_LOG_FILE)).at(-1)?.seq, 5);
 });
 
+test("a model record's wait, event and rounds round-trip through the writer", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-log-"));
+  const path = join(dir, BRAIN_LOG_FILE);
+  const log = new BrainLog(path);
+  log.write({ kind: "model", tier: "work", model: "qwen", ms: 12, turns: [], replies: ["{}"], waitMs: 1500, event: "bedtime", rounds: { repairs: 1, sendBacks: 2, reasons: ["just-succeeded", "failed-lately"] } });
+  const [record] = lines(path);
+  assert.deepEqual({ waitMs: record?.waitMs, event: record?.event, rounds: record?.rounds }, { waitMs: 1500, event: "bedtime", rounds: { repairs: 1, sendBacks: 2, reasons: ["just-succeeded", "failed-lately"] } });
+});
+

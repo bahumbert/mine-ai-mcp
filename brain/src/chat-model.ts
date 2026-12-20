@@ -14,6 +14,8 @@ export interface ChatReply {
   readonly replyTokens?: number | null;
   /** The context window the model ran with: configured, or read from Ollama; null when unknown. */
   readonly contextTokens: number | null;
+  /** Milliseconds the call waited for a model slot (`ModelQueue`); absent when the queue's slots are unknown. */
+  readonly waitMs?: number;
 }
 
 /**
