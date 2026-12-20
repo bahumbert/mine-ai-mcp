@@ -116,8 +116,11 @@ async function finishHunt(context: ScenarioContext, outcome: Outcome, held: Awai
   const detail = { ...held, status: output.result.status, gained, deaths, handoff, termination, error,
     admission: ACTION, probeId: probe.id, probeUuid: probe.uuid, ownDeath, idle: idle.ok, idleDetail: idle.ok ? undefined : idle.detail };
   const approachStopped = termination === "targets_unreachable" || (error ?? "").includes("HUNT_APPROACH_STOPPED");
-  return !held.settledBeforeRelease && ownDeath && deaths >= 1 && handoff === "safe" && !approachStopped && idle.ok &&
-    (output.result.status === "succeeded" || output.result.status === "partial") ? { status: "succeeded", detail: JSON.stringify(detail) } : failure(detail);
+  // A blaze drops 0 or 1 rod (**unverified** as a game rule; the scene's runs show both outcomes). A zero-rod kill answers
+  // `failed` (a hunt that carried nothing, spec D2b of plan 2026-12-20-goal-met-reads-done). The kill, the safe handoff
+  // and the idle body are the proof, not the status.
+  return !held.settledBeforeRelease && ownDeath && hunted.success && deaths >= 1 && handoff === "safe" && !approachStopped && idle.ok
+    ? { status: "succeeded", detail: JSON.stringify(detail) } : failure(detail);
 }
 
 /** Admit the real hunt before summoning, then prove identity, death and safe handoff. */
