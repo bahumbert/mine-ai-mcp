@@ -116,10 +116,12 @@ async function finishHunt(context: ScenarioContext, outcome: Outcome, held: Awai
   const detail = { ...held, status: output.result.status, gained, deaths, handoff, termination, error,
     admission: ACTION, probeId: probe.id, probeUuid: probe.uuid, ownDeath, idle: idle.ok, idleDetail: idle.ok ? undefined : idle.detail };
   const approachStopped = termination === "targets_unreachable" || (error ?? "").includes("HUNT_APPROACH_STOPPED");
-  // A blaze drops 0 or 1 rod (**unverified** as a game rule; the scene's runs show both outcomes). A zero-rod kill answers
-  // `failed` (a hunt that carried nothing, spec D2b of plan 2026-12-20-goal-met-reads-done). The kill, the safe handoff
-  // and the idle body are the proof, not the status.
-  return !held.settledBeforeRelease && ownDeath && hunted.success && deaths >= 1 && handoff === "safe" && !approachStopped && idle.ok
+  // A blaze drops 0 or 1 rod (**unverified** as a game rule; the scene's runs show both). One rod answers `succeeded` (`quantity_collected`), none
+  // `failed` (`observation_exhausted`, spec D2b of plan 2026-12-20-goal-met-reads-done). Who struck the kill is not the scene's subject: the hostile reflex can take the body
+  // before the hunt engages, and then the hunt's own death counter stays 0; the hold and the safe handoff are proven by the runs in which the hunt engages. `ownDeath` is
+  // the proof of the kill; any other answer (`HUNT_OUTMATCHED`, an approach stop) stays a failure.
+  const carried = output.result.status === "succeeded" ? gained >= 1 && termination === "quantity_collected" : gained === 0 && termination === "observation_exhausted";
+  return !held.settledBeforeRelease && ownDeath && hunted.success && carried && handoff === "safe" && !approachStopped && idle.ok
     ? { status: "succeeded", detail: JSON.stringify(detail) } : failure(detail);
 }
 
