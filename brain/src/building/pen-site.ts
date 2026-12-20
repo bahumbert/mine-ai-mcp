@@ -2,7 +2,7 @@
 import { isAir } from "../../../src/world/block-classification.ts";
 import type { HomeRecord } from "../mind.ts";
 import { areaKey, type BlockArea, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { HOME_AREA_REACH, isInHomeArea } from "../skills/light-plan.ts";
+import { blockingRegions, HOME_AREA_REACH, isInHomeArea } from "../skills/light-plan.ts";
 import { boxesOverlap } from "../skills/protected-areas.ts";
 import { FACING_VECTOR, type Facing } from "./blueprint.ts";
 import { planPen, type PenPlan } from "./pen.ts";
@@ -70,9 +70,10 @@ const REFUSAL_CAUSES = [
   `the ground within ${PEN_HOME_GAP} blocks of your home is not flat, dry, clear and loaded`,
 ] as const;
 
-/** Choose the nearest safe pen gate, breaking horizontal distance ties by x, z, then y. */
-export function choosePenSite(home: HomeRecord, size: number, area: BlockArea, regions: readonly ProtectedArea[]): { plan: PenPlan } | { refused: string } {
+/** Choose the nearest safe pen gate, breaking horizontal distance ties by x, z, then y. A region of `self` that holds the home box is the home's own area and blocks nothing. */
+export function choosePenSite(home: HomeRecord, size: number, area: BlockArea, regions: readonly ProtectedArea[], self: string | undefined): { plan: PenPlan } | { refused: string } {
   planPen(home.door, "north", size);
+  const blocking = blockingRegions(home, regions, self);
   const bounds = penReadBox(home, size);
   const gates: Position[] = [];
   for (let x = bounds.min.x; x <= bounds.max.x; x++) {
@@ -88,7 +89,7 @@ export function choosePenSite(home: HomeRecord, size: number, area: BlockArea, r
     if (!facesAway(home, gate, facing)) continue;
     const plan = planPen(gate, facing, size);
     if (!isInHomeArea(home, plan.box)) continue;
-    if (boxesOverlap(home, plan.box) || regions.some((region) => boxesOverlap(region, plan.box))) {
+    if (boxesOverlap(home, plan.box) || blocking.some((region) => boxesOverlap(region, plan.box))) {
       furthest = Math.max(furthest, 1);
       continue;
     }

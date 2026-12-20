@@ -10,6 +10,7 @@ import { PenReadRuntime, cowsRead } from "../agent/pen-census-fixtures.test.ts";
 import { censusNow } from "../agent/pen-census.ts";
 import { planPen, type PenPlan } from "../building/pen.ts";
 import { penReadBox } from "../building/pen-site.ts";
+import { areaBoxes } from "./light-plan.ts";
 import type { KnownPen } from "../memory.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
 import { personaSkills } from "../persona.ts";
@@ -293,14 +294,37 @@ test("no site: flat ground nowhere, or a foreign region over all of it, states t
   }
 });
 
-test("a size 9 refusal stays under the 160-character prompt cut; the longest form (fit list 5 to 8, 138 characters) is pinned as a literal length", async () => {
-  const foreign = rig();
-  foreign.runtime.areas.push({ regionId: 5, label: "someone's field", owner: "Tom", min: at(-60, 0, -60), max: at(60, 120, 60) });
-  const refused = await foreign.run(penStep(9));
+test("a size 9 refusal stays under the 160-character prompt cut: the measured refusal of a 10 by 10 patch (fit list 5 to 8) is pinned as a literal length", async () => {
+  const rigged = rig([FENCES(40), GATE(2)]);
+  grassPatch(rigged, { minX: -5, maxX: 4, minZ: -10, maxZ: -1 });
+  const refused = await rigged.run(penStep(9));
   assert.equal(refused.status, "failed");
   assert.ok(refused.detail!.length <= 160, `refusal is ${refused.detail!.length} characters`);
-  const longest = `size 9 does not fit here: ${OVERLAP_CAUSE}; sizes that fit: 5, 6, 7, 8`;
-  assert.equal(longest.length, 138);
+  assert.equal(refused.detail!.length, 26 + GROUND_CAUSE.length + "; sizes that fit: 5, 6, 7, 8".length);
+});
+
+/** An own protected cube around the home (plan 2026-12-14 animal-farm-pen-a6 Task p3): it contains the home box and covers every site within 16 blocks. */
+const OWN_CUBE: ProtectedArea = { regionId: 41, label: "protect area", owner: "self", min: at(-30, 50, -30), max: at(30, 90, 30) };
+const inside = (outer: { min: Position; max: Position }, box: { min: Position; max: Position }): boolean =>
+  outer.min.x <= box.min.x && outer.min.y <= box.min.y && outer.min.z <= box.min.z && box.max.x <= outer.max.x && box.max.y <= outer.max.y && box.max.z <= outer.max.z;
+
+test("a new pen inside the bot's own home area is built and protected; the area then holds the pen's box (own cube over the home)", async () => {
+  const rigged = rig();
+  rigged.runtime.areas.push(OWN_CUBE);
+  const result = await rigged.run(penStep(5));
+  assert.deepEqual(result, { status: "done", detail: "pen of size 5 built at gate 0 64 -1; the gates were not read" });
+  assert.deepEqual(calls(rigged.runtime, "protect_region"), [{ min: PAIR.box.min, max: PAIR.box.max, label: "pen", reason: "Keep digging out of my animal pen." }]);
+  assert.equal(lastSave(rigged)?.state, "ready");
+  const penArea = rigged.runtime.areas.find((area) => area.label === PEN_LABEL)!;
+  assert.ok(areaBoxes(HOME, [OWN_CUBE, penArea], "self").some((box) => inside(box, PAIR.box)), "the home's area holds the pen's box");
+});
+
+test("the same cube owned by another bot (Xena) still refuses the size 5 pen, with the overlap refusal and no sizes that fit", async () => {
+  const rigged = rig();
+  rigged.runtime.areas.push({ ...OWN_CUBE, owner: "Xena" });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `size 5 does not fit here: ${OVERLAP_CAUSE}; sizes that fit: none` });
+  assert.deepEqual(calls(rigged.runtime, "protect_region"), []);
+  assert.deepEqual(rigged.saves, []);
 });
 
 /** Grass laid over the box x `minX..maxX`, z `minZ..maxZ` at the floor of SIZE_5's gate row, and under the two gates' outside cells: the ground of a patch. */
@@ -312,6 +336,15 @@ function grassPatch(rigged: Rig, bounds: { minX: number; maxX: number; minZ: num
 
 test("a size 9 refusal on a 10 by 10 patch (the size 8 ring's ground) names the sizes that fit, 5 to 8, not 3 to 8", async () => {
   const rigged = rig([FENCES(40), GATE(2)]);
+  grassPatch(rigged, { minX: -5, maxX: 4, minZ: -10, maxZ: -1 });
+  const refused = await rigged.run(penStep(9));
+  assert.deepEqual(refused, { status: "failed", detail: `size 9 does not fit here: ${GROUND_CAUSE}; sizes that fit: 5, 6, 7, 8` });
+  assert.deepEqual(rigged.runtime.submitted, []);
+});
+
+test("with the own cube over the 10 by 10 patch, the size 9 refusal lists the same sizes that fit (5 to 8): the fit list reads self too", async () => {
+  const rigged = rig([FENCES(40), GATE(2)]);
+  rigged.runtime.areas.push(OWN_CUBE);
   grassPatch(rigged, { minX: -5, maxX: 4, minZ: -10, maxZ: -1 });
   const refused = await rigged.run(penStep(9));
   assert.deepEqual(refused, { status: "failed", detail: `size 9 does not fit here: ${GROUND_CAUSE}; sizes that fit: 5, 6, 7, 8` });
@@ -500,6 +533,19 @@ test("a ready pen whose ring is gone is mended: the note says building while the
   assert.deepEqual(calls(rigged.runtime, "protect_region"), [], "the same region, no second one");
   assert.equal(builtCells(rigged.runtime).length, 24);
   assert.equal(lastSave(rigged)?.regionId, 7);
+});
+
+test("a ready pen inside the own cube is mended, then released: the pen's own region (42) is the one touched, the cube (41) is never protected, freed or dropped (plan a6 p3 next action)", async () => {
+  const rigged = rig();
+  rigged.runtime.areas.push(OWN_CUBE, ownRegion(42, PAIR));
+  rigged.kept.pen = noteOf(PAIR, "ready", 42);
+  assert.equal((await rigged.run(penStep(5))).status, "done");
+  assert.deepEqual(calls(rigged.runtime, "protect_region"), [], "mend keeps the pen's region, no second one");
+  assert.equal(lastSave(rigged)?.regionId, 42);
+  assert.deepEqual(await rigged.run(releaseStep), { status: "done", detail: "released your pen at gate 0 64 -1: its fences stay where they are, and you may build another pen" });
+  assert.deepEqual(calls(rigged.runtime, "unprotect_region"), [{ region_id: 42 }]);
+  assert.equal(rigged.kept.pen, null);
+  assert.deepEqual(rigged.runtime.areas.map((area) => area.regionId), [41], "the own cube is still there and no other region is left");
 });
 
 test("a whole open ready pen only shuts its gate: no build, the note stays ready", async () => {

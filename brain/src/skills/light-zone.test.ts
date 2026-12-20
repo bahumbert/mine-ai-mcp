@@ -65,7 +65,7 @@ test("the area lights an own pen region beside the home", async () => {
   // The gates' outside cells: a two-gate pen needs ground behind each of its gates (pen-site.ts), so the row holds both sides.
   for (const x of [15, 16, 17]) runtime.world.set(keyOf(at(x, 63, -3)), "grass_block");
   const survey = penReadBox(SMALL, 3);
-  const selected = choosePenSite(SMALL, 3, await runtime.blocksIn(survey.min, survey.max), []);
+  const selected = choosePenSite(SMALL, 3, await runtime.blocksIn(survey.min, survey.max), [], undefined);
   assert.ok("plan" in selected);
   const pen = own(1, selected.plan.box.min, selected.plan.box.max, "pen");
   const boxes = areaBoxes(SMALL, [pen], "Xena");

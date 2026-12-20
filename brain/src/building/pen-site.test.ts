@@ -18,9 +18,9 @@ const home: HomeRecord = {
 // The ground stage: every candidate inside the area and clear of the regions stopped at the ground (the cause nearest a site).
 const refusal = { refused: "the ground within 16 blocks of your home is not flat, dry, clear and loaded" };
 
-async function choose(runtime: FakeRuntime, regions: readonly ProtectedArea[] = [], h = home) {
+async function choose(runtime: FakeRuntime, regions: readonly ProtectedArea[] = [], h = home, self: string | undefined = undefined) {
   const box = penReadBox(h, 3);
-  return choosePenSite(h, 3, await runtime.blocksIn(box.min, box.max), regions);
+  return choosePenSite(h, 3, await runtime.blocksIn(box.min, box.max), regions, self);
 }
 
 function expectPlan(result: ReturnType<typeof choosePenSite>): PenPlan {
@@ -215,6 +215,45 @@ test("the read box covers every checked row and the outside gate cell", () => {
 
 test("invalid pen sizes are rejected even when no gate can be enumerated", () => {
   for (const size of [2, 10, 3.5, Number.NaN]) {
-    assert.throws(() => choosePenSite(home, size, { blocks: new Map(), kinds: {} }, []), /\[PEN_SIZE\]/);
+    assert.throws(() => choosePenSite(home, size, { blocks: new Map(), kinds: {} }, [], undefined), /\[PEN_SIZE\]/);
   }
+});
+
+// Plan 2026-12-14-animal-farm-pen-a6 Task p3: an own protected area that holds the home box is the home's own area; a pen may go inside it.
+const OWN_CUBE: ProtectedArea = { regionId: 41, label: "protect area", owner: "self", min: at(-30, 50, -30), max: at(30, 90, 30) };
+const overlapRefusal = { refused: "every spot within 16 blocks of your home is covered by your home or a protected area" };
+
+test("an own area that holds the home box does not block: the nearest site is chosen inside it (p3 a)", async () => {
+  assert.deepEqual(expectPlan(await choose(new FakeRuntime())).gate, at(0, 64, -1), "control: no region");
+  assert.deepEqual(expectPlan(await choose(new FakeRuntime(), [OWN_CUBE], home, "self")).gate, at(0, 64, -1));
+});
+
+test("the same cube owned by another bot still blocks every site (p3 b)", async () => {
+  assert.deepEqual(await choose(new FakeRuntime(), [{ ...OWN_CUBE, owner: "Xena" }], home, "self"), overlapRefusal);
+});
+
+test("an own region that does not contain the home box still blocks the sites it covers (p3 c)", async () => {
+  const garden: ProtectedArea = { regionId: 42, label: "garden", owner: "self", min: at(-3, 60, -7), max: at(3, 66, -1) };
+  assert.deepEqual(expectPlan(await choose(new FakeRuntime(), [garden], home, "self")).gate, at(-3, 64, 2));
+});
+
+test("with no self the cube blocks as before (p3 d)", async () => {
+  assert.deepEqual(await choose(new FakeRuntime(), [OWN_CUBE], home, undefined), overlapRefusal);
+});
+
+// The pinned gate (1, 64, -1) is the next flat site once the fence at (-2, 64, -3) rules out the nearest one: observed by running this file (plan p3 e), the nearest site's ring holds the fence.
+test("inside the own cube a fence on the nearest site's ring rules that site out; the next flat site is chosen (p3 e)", async () => {
+  const runtime = new FakeRuntime();
+  runtime.world.set(key(at(-2, 64, -3)), "oak_fence");
+  assert.deepEqual(expectPlan(await choose(runtime, [OWN_CUBE], home, "self")).gate, at(1, 64, -1));
+});
+
+test("an own area that overlaps the home box without containing it blocks the nearest site (p3 f)", async () => {
+  const edge: ProtectedArea = { regionId: 43, label: "farm wheat_seeds", owner: "self", min: at(-3, 60, -1), max: at(3, 66, 2) };
+  assert.deepEqual(expectPlan(await choose(new FakeRuntime(), [edge], home, "self")).gate, at(0, 64, -2));
+});
+
+test("an own farm beyond the home box, over the nearest site, blocks it (p3 f, second row)", async () => {
+  const farm: ProtectedArea = { regionId: 44, label: "farm wheat_seeds", owner: "self", min: at(-3, 60, -7), max: at(3, 66, -3) };
+  assert.deepEqual(expectPlan(await choose(new FakeRuntime(), [farm], home, "self")).gate, at(-3, 64, 0));
 });

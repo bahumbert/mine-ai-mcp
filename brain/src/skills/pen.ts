@@ -84,11 +84,11 @@ async function releasePen(context: SkillContext): Promise<SkillResult> {
 }
 
 /** The sizes that fit around the home, read once over the biggest pen's box: a refusal that says which ones, not "try a smaller size". */
-async function sizesThatFit(runtime: BotRuntime, home: HomeRecord, regions: readonly ProtectedArea[]): Promise<number[]> {
+async function sizesThatFit(runtime: BotRuntime, home: HomeRecord, regions: readonly ProtectedArea[], self: string | undefined): Promise<number[]> {
   const box = penReadBox(home, PEN_SIZES.max);
   const area = await runtime.blocksIn(box.min, box.max);
   const sizes = Array.from({ length: PEN_SIZES.max - PEN_SIZES.min + 1 }, (_, index) => PEN_SIZES.min + index);
-  return sizes.filter((size) => "plan" in choosePenSite(home, size, area, regions));
+  return sizes.filter((size) => "plan" in choosePenSite(home, size, area, regions, self));
 }
 
 /** A pen not made yet: the bill, the site, then its note `building` before anything is protected or placed. */
@@ -101,9 +101,9 @@ async function newPen(context: SkillContext, home: HomeRecord, status: { dimensi
   if (bill !== null) return fail(bill);
   const regions = await runtime.protectedRegions();
   const reading = penReadBox(home, size);
-  const site = choosePenSite(home, size, await runtime.blocksIn(reading.min, reading.max), regions);
+  const site = choosePenSite(home, size, await runtime.blocksIn(reading.min, reading.max), regions, context.self);
   if ("refused" in site) {
-    const fits = await sizesThatFit(runtime, home, regions);
+    const fits = await sizesThatFit(runtime, home, regions, context.self);
     return fail(`size ${size} does not fit here: ${site.refused}; sizes that fit: ${fits.length === 0 ? "none" : fits.join(", ")}`);
   }
   const { plan } = site;
