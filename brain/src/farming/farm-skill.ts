@@ -35,6 +35,10 @@ const tendedSchema = z.object({
       ripeAge: z.record(z.string(), z.number()).optional(),
     }),
     harvested: z.number().optional(),
+    /** Items the inventory gained during the tend, less what was planted (the contract's `gained`). */
+    gained: z.record(z.string(), z.number()).optional(),
+    /** Harvest drops still on the ground, by item name (the contract's `dropsLeft`). */
+    dropsLeft: z.array(z.string()).optional(),
     planted: z.number().optional(),
     skipped: z.record(z.string(), z.array(z.unknown())).optional(),
     tilledSoil: z.record(z.string(), z.number()).optional(),
@@ -70,6 +74,26 @@ export async function plantingItem(runtime: SkillContext["runtime"], crop: strin
   const seed = planted.find((source) => source.seed !== undefined)?.seed;
   if (seed !== undefined) return { item: seed, note: `${crop} is the harvest: planted ${seed}` };
   return { failure: `${crop} grows on no crop: a farm is planted with what a crop drops whatever its age (its seed)` };
+}
+
+/**
+ * What a known farm's tend harvested, as its answer leads with it (plan 2026-12-20-ranching-r1-fixes Task R5): the
+ * count, what the harvest gave (most first), what it left on the ground. Empty for a new farm or a runtime that reports
+ * no harvest: the answer then reads as it did.
+ */
+function harvestedText(tended: z.infer<typeof tendedSchema>["tended"] | undefined, known: boolean): string {
+  if (!known || tended?.harvested === undefined) return "";
+  if (tended.harvested === 0) return "nothing was ripe; now ";
+  const got = Object.entries(tended.gained ?? {})
+    .filter(([, count]) => count > 0)
+    .sort(([nameA, countA], [nameB, countB]) => countB - countA || nameA.localeCompare(nameB))
+    .map(([item, count]) => `${count} ${item}`);
+  const left = [...new Set(tended.dropsLeft ?? [])];
+  const parts = [
+    ...(got.length > 0 ? [`got ${got.join(", ")}`] : []),
+    ...(left.length > 0 ? [`left on the ground: ${left.join(", ")}`] : []),
+  ];
+  return `harvested ${tended.harvested} ripe crops${parts.length > 0 ? ` (${parts.join("; ")})` : ""}; now `;
 }
 
 /** A done result with a note appended to its detail; other results as they are. */
@@ -302,8 +326,9 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
     : `${state.empty} farmland empty`;
   const growing = describeStage(state);
   const summary = `${state.planted} planted, ${state.ripe} ripe, ${empty}${growing === "" ? "" : `, ${growing}`}`;
-  if (outcome.status === "succeeded") return { status: "done", detail: `${doneDetail}: ${summary}` };
-  if (outcome.status === "partial") return { status: "done", partly: true, detail: `${doneDetail}, partly: ${summary}; ${left ?? outcome.error ?? ""}` };
+  const harvest = harvestedText(tended, made.previous !== undefined);
+  if (outcome.status === "succeeded") return { status: "done", detail: `${doneDetail}: ${harvest}${summary}` };
+  if (outcome.status === "partial") return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvest}${summary}; ${left ?? outcome.error ?? ""}` };
   // Ground of air: the plot hangs in a cave or over a pit (live 2026-10-09: Ayla, in a cave at y 10, farmed "near my
   // current position" 20 times, each "25 not tillable (air)").
   const noGround = (tended?.skipped?.["not tillable (air)"]?.length ?? 0) >= plot.size * plot.size

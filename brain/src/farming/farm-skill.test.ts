@@ -321,6 +321,95 @@ test("cells a tend left as they were are counted by reason, not left as a list s
   assert.match(failed.status === "failed" ? failed.detail : "", /stopped: .*; 3 cells left as they were: 2 not tillable \(cobblestone\), 1 unreachable: no path$/u);
 });
 
+/** A known wheat_seeds farm at (4, 63, 6), 3 by 3, with 8 ripe crops standing in it (the tend answers from its own rig). */
+const ripeKnownFarm: KnownFarm[] = [{ crop: "wheat_seeds", size: 3, centre: { x: 4, y: 63, z: 6 }, madeAt: "t0", tendedAt: "t0", state: { planted: 8, ripe: 8, empty: 0 } }];
+
+test("a known farm's tend leads with what it harvested and got, then the plot as it stands", async () => {
+  // Plan 2026-12-20-ranching-r1-fixes Task R5: a tend that harvested said only the plot afterwards.
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
+  runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  runtime.tendHarvest = { harvested: 8, gained: { wheat: 8, wheat_seeds: 5 }, dropsLeft: [] };
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { farms: ripeKnownFarm }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /^tended your wheat_seeds farm around 4 63 6: harvested 8 ripe crops \(got 8 wheat, 5 wheat_seeds\); now 8 planted, 0 ripe, 0 farmland empty/u);
+});
+
+test("a known farm's harvest names the drops left on the ground, each once, when nothing was picked up", async () => {
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
+  runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  runtime.tendHarvest = { harvested: 8, gained: {}, dropsLeft: ["wheat", "wheat"] };
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { farms: ripeKnownFarm }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /: harvested 8 ripe crops \(left on the ground: wheat\); now 8 planted, 0 ripe, 0 farmland empty/u);
+});
+
+test("a known farm's part-done tend says the harvest, partly, before the plot and what it left", async () => {
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
+  runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  runtime.tendHarvest = { harvested: 3, gained: { wheat: 3 }, dropsLeft: [] };
+  runtime.tendSkipped = { "unreachable: no path": [{ x: 3, z: 3 }] };
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { farms: ripeKnownFarm }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /, partly: harvested 3 ripe crops \(got 3 wheat\); now 8 planted, 0 ripe, 0 farmland empty; 1 cell left as they were: 1 unreachable: no path$/u);
+});
+
+test("a known farm's tend that harvested nothing says nothing was ripe", async () => {
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
+  runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  runtime.tendHarvest = { harvested: 0, gained: {}, dropsLeft: [] };
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { farms: ripeKnownFarm }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /^tended your wheat_seeds farm around 4 63 6: nothing was ripe; now 8 planted, 0 ripe, 0 farmland empty$/u);
+});
+
+test("a known farm's tend from a runtime that reports no harvest keeps the text it had", async () => {
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
+  runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { farms: ripeKnownFarm }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /^tended your wheat_seeds farm around 4 63 6: 8 planted, 0 ripe, 0 farmland empty$/u);
+});
+
+test("a new farm that reports a harvest keeps the old text: the harvest is named only for a known farm", async () => {
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 16 }, { name: "water_bucket", count: 1 }]);
+  runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  runtime.tendHarvest = { harvested: 8, gained: { wheat: 8 }, dropsLeft: [] };
+  const house = { name: "hut", detail: "a temporary house", own: true, house: { size: "small" as const, style: "medieval" as const, door: { x: 20, y: 64, z: 2 }, facing: "north" as const, materials: { wall: "dirt", roof: "dirt" } } };
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { ownHouses: () => ownHousesOf([house], null) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  const detail = result.status === "done" ? result.detail : "";
+  assert.match(detail, /^made a 3x3 wheat_seeds farm around \d+ 63 \d+: 8 planted, 0 ripe, 0 farmland empty$/u);
+  assert.doesNotMatch(detail, /harvested|nothing was ripe/u);
+});
+
+test("a known farm's harvest counts only what was gained above zero, and says nothing of the rest", async () => {
+  // The contract allows a negative gain (a planted seed counted back): it is not "got -2 wheat_seeds".
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
+  runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  // Boundary at zero: carrot 0 is not named, beetroot 1 is (T10).
+  runtime.tendHarvest = { harvested: 8, gained: { wheat: 8, wheat_seeds: -2, carrot: 0, beetroot: 1 }, dropsLeft: [] };
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { farms: ripeKnownFarm }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /^tended your wheat_seeds farm around 4 63 6: harvested 8 ripe crops \(got 8 wheat, 1 beetroot\); now 8 planted, 0 ripe, 0 farmland empty$/u);
+
+  // Every gain at or below zero: no "got" part, and no parentheses at all when nothing was left on the ground either.
+  const none = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
+  none.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  none.tendHarvest = { harvested: 8, gained: { wheat_seeds: -2, carrot: 0 }, dropsLeft: [] };
+  const bare = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(none, { farms: ripeKnownFarm }));
+  assert.match(bare.status === "done" ? bare.detail : "", /^tended your wheat_seeds farm around 4 63 6: harvested 8 ripe crops; now 8 planted, 0 ripe, 0 farmland empty$/u);
+});
+
+test("a known farm's harvest lists what it gained most first, then by name, and names what was left on the ground after it", async () => {
+  // Insertion order is not the expected one, and beetroot and wheat_seeds tie at 5: by name, beetroot first.
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
+  runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  runtime.tendHarvest = { harvested: 8, gained: { wheat_seeds: 5, wheat: 8, beetroot: 5 }, dropsLeft: ["carrot"] };
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { farms: ripeKnownFarm }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /: harvested 8 ripe crops \(got 8 wheat, 5 beetroot, 5 wheat_seeds; left on the ground: carrot\); now 8 planted/u);
+});
+
 test("a plot whose ground is air says it is in a cave or over a pit, and to farm under the open sky", async () => {
   // Live 2026-10-09: Ayla, in a cave at y 10, farmed there 20 times, each "25 not tillable (air)".
   const runtime = farmRuntime([{ name: "stone_hoe", count: 1 }, { name: "wheat_seeds", count: 20 }, { name: "water_bucket", count: 1 }]);

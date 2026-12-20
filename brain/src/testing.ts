@@ -615,6 +615,8 @@ export class FakeRuntime implements BotRuntime {
   tendUntillable: Readonly<Record<string, readonly { x: number; z: number }[]>> = {};
   /** How such a tend settles: partial, or failed when no cell changed. */
   tendSkippedStatus: "partial" | "failed" = "partial";
+  /** The harvest fields of a tend's report (`harvested`, `gained`, `dropsLeft`; src/actions/tend-crops/contract.ts), merged into `tended`. */
+  tendHarvest: Readonly<Record<string, unknown>> = {};
 
   private collectResult(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
     const requested = Number(input.count ?? 1);
@@ -623,9 +625,9 @@ export class FakeRuntime implements BotRuntime {
 
   private tendResult(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
     const skipped = this.tendSkipped ?? {};
-    if (this.tendAfter !== null) return { tended: { after: this.tendAfter, ...(this.tendBefore !== null && { before: { crops: this.tendBefore } }), skipped, tilledSoil: this.tendTilledSoil, untillable: this.tendUntillable } };
+    if (this.tendAfter !== null) return { tended: { after: this.tendAfter, ...(this.tendBefore !== null && { before: { crops: this.tendBefore } }), skipped, tilledSoil: this.tendTilledSoil, untillable: this.tendUntillable, ...this.tendHarvest } };
     const cells = (Math.abs(Number(input.x2) - Number(input.x1)) + 1) * (Math.abs(Number(input.z2) - Number(input.z1)) + 1) - 1;
-    return { tended: { after: { crops: { "wheat age 0": cells }, emptyFarmland: 0, dryFarmland: 0, water: 1 }, skipped, tilledSoil: this.tendTilledSoil, untillable: this.tendUntillable } };
+    return { tended: { after: { crops: { "wheat age 0": cells }, emptyFarmland: 0, dryFarmland: 0, water: 1 }, skipped, tilledSoil: this.tendTilledSoil, untillable: this.tendUntillable, ...this.tendHarvest } };
   }
 
   /** What a successful action does to the inventory (leaves only: the fake crafts in one go). */
