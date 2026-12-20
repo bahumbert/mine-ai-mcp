@@ -62,6 +62,15 @@ test("a done use that gained items tells the agent once, with exactly the confir
   assert.deepEqual(told, [{ animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 3 }] }]);
 });
 
+test("a use that met its count and then lost the item reads done, the item-gone text is what came after, and its gains are told", async () => {
+  const told: unknown[] = [];
+  const goalMet = { ...twoSheared, gained: [{ item: "white_wool", count: 2 }], afterGoal: "[USE_ITEM_GONE] the shears broke or left your hands after 2 uses; gained 2 white_wool" };
+  const result = await runStep(shearSheep, contextFor(runtimeAnswering(goalMet), { rememberAnimalUse: (use) => told.push(use) }));
+  assert.equal(result.status, "done");
+  assert.ok(result.status === "done" && result.detail.includes("after it: [USE_ITEM_GONE]"), JSON.stringify(result));
+  assert.deepEqual(told, [{ animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 2 }] }]);
+});
+
 test("whatever else the runtime answers tells the agent nothing, so an older note stays", async () => {
   const gaveWoolThenBroke = new FakeRuntime();
   gaveWoolThenBroke.failNext.use_on_animals = { error: "[USE_ITEM_GONE] the shears broke or left your hands after 1 uses; gained 2 white_wool", result: { ...twoSheared, gained: [{ item: "white_wool", count: 2 }] } };

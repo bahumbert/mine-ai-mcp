@@ -304,8 +304,18 @@ async function useOnOneAnimal(run: Run, id: number): Promise<AnimalOutcome> {
   return held.kind === "ready" ? await sendAndObserve(run, held.animal) : held;
 }
 
-/** The result of a call that ended on a stop: partial when an answered use came before it, failed when none did. */
+/**
+ * Whether every asked use was answered: the goal is met, and a stop after it is what came after the goal. The asked count, not
+ * the loop's own end (the candidates running out before the count is a succeeded call already).
+ */
+const goalMet = (run: Run): boolean => run.tally.used - run.tally.unknown >= run.request.count;
+
+/**
+ * The result of a call that ended on a stop: succeeded when the goal was met before it (the stop is `afterGoal`), partial when
+ * an answered use came before it, failed when none did.
+ */
 function stoppedResult(run: Run, error: string): UseOnAnimalsResult {
+  if (goalMet(run)) return { ...receiptOf(run), status: "succeeded", afterGoal: error };
   const answered = run.tally.used - run.tally.unknown;
   return { ...receiptOf(run), status: answered > 0 ? "partial" : "failed", error };
 }
@@ -359,7 +369,7 @@ export async function useOnAnimals(
     if (context.signal?.aborted) {
       const cancelled = useOnAnimalsOutcomes.cancelled(reasonOf(context.signal), tally.unknown);
       // The goal is read before the cancel: every asked use was answered (only a pickup was cut), so the cancel is `afterGoal`.
-      if (tally.used - tally.unknown >= request.count) return { ...receiptOf(run), status: "succeeded", afterGoal: cancelled };
+      if (goalMet(run)) return { ...receiptOf(run), status: "succeeded", afterGoal: cancelled };
       return { ...receiptOf(run), status: "cancelled", error: cancelled };
     }
     return stoppedResult(run, cause instanceof Error ? cause.message : String(cause));

@@ -141,6 +141,34 @@ function listening(f: Farm) {
   return { bot: listenersAddedSince(f.harness.bot), inventory: listenersAddedSince(f.harness.bot.inventory) };
 }
 
+/**
+ * The use number `n` and the ones after it wear the shears out: the shears leave the hand and one white wool drops beside the
+ * animal. ASSUMPTION (unmeasured): the game drops the wool at the last point of wear; the fake refuses that use
+ * (`fake-bot-animal-use.ts`), so this stub stands in until a contract check measures it. Earlier uses are the fake's own.
+ */
+function breakOnUse(f: Farm, n: number) {
+  const { bot } = f.harness;
+  const answered = bot.activateEntity;
+  let uses = 0;
+  bot.activateEntity = async (entity) => {
+    uses += 1;
+    if (uses < n) return await answered(entity);
+    await bot.lookAt(entity.position.offset(0, 1, 0), false);
+    f.harness.inventory.toss(bot.registry.itemsByName.shears!.id, 1);
+    f.harness.entities.spawn({ name: "item", position: entity.position.offset(0, 1, 0), item: { name: "white_wool", count: 1 } });
+  };
+}
+
+/**
+ * A walk that works, except the pickup walk (the one with an arrival handoff) which fails with a route error.
+ * ASSUMPTION (unmeasured): real navigation reports a failed route as `{ status: "stopped" }`, not a throw; the throw stands in for
+ * any non-abort fault of the pickup after the last answered use, and only the generic catch of the action is tested through it.
+ */
+const failingPickupWalk: NavigationRuntime["navigate"] = async (options) => {
+  if (options.onArrival !== undefined) throw new Error("route failed");
+  return { status: "completed", elapsedMs: 0 };
+};
+
 for (const tps of [20, 10]) {
   const at = `at ${tps} tps`;
 
@@ -276,18 +304,8 @@ for (const tps of [20, 10]) {
   test(`shears that break on the second use: the call stops with what the first gave ${at}`, async () => {
     using f = farm({ tps });
     const { bot } = f.harness;
-    const answered = bot.activateEntity;
-    let uses = 0;
-    // ASSUMPTION (unmeasured): at the last point of wear the game breaks the shears and still drops the wool. No contract check
-    // measures it yet and the fake refuses that use (`fake-bot-animal-use.ts`), so this stub stands in until one does; what is tested
-    // for real is that the call stops on the vanished item with what the first use gave.
-    bot.activateEntity = async (entity) => {
-      uses += 1;
-      if (uses === 1) return await answered(entity);
-      await bot.lookAt(entity.position.offset(0, 1, 0), false);
-      f.harness.inventory.toss(bot.registry.itemsByName.shears!.id, 1);
-      f.harness.entities.spawn({ name: "item", position: entity.position.offset(0, 1, 0), item: { name: "white_wool", count: 1 } });
-    };
+    // What is tested for real is that the call stops on the vanished item with what the first use gave (`breakOnUse`, ASSUMPTION).
+    breakOnUse(f, 2);
     f.stances.push(BESIDE_SHEEP_B);
     const result = await f.run({ animal: "sheep", item: "shears", count: 4 });
     assert.equal(result.status, "partial");
@@ -297,6 +315,68 @@ for (const tps of [20, 10]) {
     assert.ok(total(result, "white_wool") >= 3);
     assert.equal(carriedCount(bot, "shears"), 0);
     assert.match(createUseOnAnimalsAction(bot, f.navigation).formatResult(result), new RegExp(`\\ngained ${total(result, "white_wool")} white_wool$`));
+  });
+
+  // Goal met reads done (plan 2026-12-20-goal-met-reads-done-a2, item 5): the item gone on the last asked use is what came after the goal.
+  test(`the shears break on the last asked use: succeeded, the item-gone text is afterGoal, not partial ${at}`, async () => {
+    using f = farm({ tps });
+    const added = listening(f);
+    // ASSUMPTION (unmeasured): the use that wears the shears out to nothing still drops the wool; the same stand-in as the test above.
+    breakOnUse(f, 2);
+    f.stances.push(BESIDE_SHEEP_B);
+    const result = await f.run({ animal: "sheep", item: "shears", count: 2 });
+    assert.equal(result.status, "succeeded");
+    assert.equal(result.used, 2);
+    assert.equal(result.error, "");
+    assert.match(String(result.afterGoal), /^\[USE_ITEM_GONE\] the shears broke or left your hands after 2 uses; gained \d+ white_wool$/);
+    assert.equal(total(result, "white_wool"), carriedCount(f.harness.bot, "white_wool"));
+    assert.equal(carriedCount(f.harness.bot, "shears"), 0);
+    assert.equal(createUseOnAnimalsAction(f.harness.bot, f.navigation).formatResult(result), `used shears on 2 sheep: got ${total(result, "white_wool")} white_wool`);
+    // Next action: the same item is refused at once, before any walk or packet.
+    const sent = f.sent().length;
+    const walks = f.walks();
+    const next = await f.run({ animal: "sheep", item: "shears", count: 2 });
+    assert.equal(next.status, "failed");
+    assert.equal(next.error, "[USE_NOT_CARRIED] you carry no shears");
+    assert.equal(f.sent().length, sent);
+    assert.equal(f.walks(), walks);
+    assertNothingLeft(f, added);
+  });
+
+  test(`the shears break on the only asked use: succeeded with the same text after 1 use ${at}`, async () => {
+    using f = farm({ tps, entities: { [SHEEP_A]: DEFAULT_ENTITIES[SHEEP_A]! } });
+    breakOnUse(f, 1);
+    const result = await f.run({ animal: "sheep", item: "shears", count: 1 });
+    assert.equal(result.status, "succeeded");
+    assert.equal(result.used, 1);
+    assert.match(String(result.afterGoal), /^\[USE_ITEM_GONE\] the shears broke or left your hands after 1 uses; gained \d+ white_wool$/);
+  });
+
+  test(`the shears break on the second of three asked uses: partial, the item-gone text is the error ${at}`, async () => {
+    using f = farm({ tps });
+    breakOnUse(f, 2);
+    f.stances.push(BESIDE_SHEEP_B);
+    const result = await f.run({ animal: "sheep", item: "shears", count: 3 });
+    assert.equal(result.status, "partial");
+    assert.equal(result.used, 2);
+    assert.match(result.error, /^\[USE_ITEM_GONE\] the shears broke or left your hands after 2 uses; gained \d+ white_wool$/);
+  });
+
+  test(`a route error on the pickup after the only asked use: succeeded with the error as afterGoal ${at}`, async () => {
+    using f = farm({ tps, entities: { [SHEEP_A]: DEFAULT_ENTITIES[SHEEP_A]! }, navigate: failingPickupWalk });
+    const result = await f.run({ animal: "sheep", item: "shears", count: 1 });
+    assert.equal(result.status, "succeeded");
+    assert.equal(result.used, 1);
+    assert.equal(result.error, "");
+    assert.equal(result.afterGoal, "route failed");
+  });
+
+  test(`a route error on the pickup after one of two asked uses: partial with the route error ${at}`, async () => {
+    using f = farm({ tps, entities: { [SHEEP_A]: DEFAULT_ENTITIES[SHEEP_A]! }, navigate: failingPickupWalk });
+    const result = await f.run({ animal: "sheep", item: "shears", count: 2 });
+    assert.equal(result.status, "partial");
+    assert.equal(result.used, 1);
+    assert.equal(result.error, "route failed");
   });
 
   test(`a target that died between the aim and the send gets no packet, the next animal is used ${at}`, async () => {
