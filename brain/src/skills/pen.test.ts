@@ -34,6 +34,8 @@ const GATE = (count = 1, name = "oak_fence_gate"): CarriedStack => ({ name, coun
 const penStep = (size: number) => stepSchema.parse({ skill: "pen", do: "build", size });
 const releaseStep = stepSchema.parse({ skill: "pen", do: "release" });
 const detailOf = (result: SkillResult): string => (result.status === "stopped" ? "" : result.detail);
+/** The clause a build of another size gets on a known size-3 pen when it is `done` (`knownPen`, plan 2026-12-14 animal-farm-pen-a5 Task g4). */
+const KEPT_SIZE_CLAUSE_3 = '; your pen is size 3 and build does not change it: pen do:"release" frees it, then build another size';
 
 interface Rig {
   readonly runtime: PenReadRuntime;
@@ -240,7 +242,7 @@ test("a partial build is not ready: the region and the building note stay, and t
   assert.deepEqual(rigged.saves.map((save) => save.pen?.state), ["building"]);
 });
 
-test("crash after a partial build mends it: the next pen step (whatever size it says: the note's size counts) builds only the cells that are gone, in the same region", async () => {
+test("crash after a partial build mends it: the next pen step (whatever size it says: the note's size counts, and the answer names it) builds only the cells that are gone, in the same region", async () => {
   const rigged = rig();
   const stood = new Set<string>();
   standRing(rigged.runtime, SIZE_3, (cell, index) => { const gone = index % 3 === 0; if (!gone) stood.add(keyOf(cell)); return gone; });
@@ -249,7 +251,7 @@ test("crash after a partial build mends it: the next pen step (whatever size it 
   rigged.kept.pen = noteOf(SIZE_3, "building");
   rigged.runtime.snapshot = { ...rigged.runtime.snapshot, inventory: [FENCES(15), GATE()] };
   const result = await rigged.run(penStep(9));
-  assert.deepEqual(result, { status: "done", detail: "pen of size 3 built at gate 0 64 -1" });
+  assert.deepEqual(result, { status: "done", detail: `pen of size 3 built at gate 0 64 -1${KEPT_SIZE_CLAUSE_3}` });
   assert.deepEqual(calls(rigged.runtime, "protect_region"), [], "no second region");
   assert.deepEqual(builtCells(rigged.runtime).map(keyOf).sort(), gone.map(keyOf).sort());
   assert.equal(lastSave(rigged)?.state, "ready");
@@ -470,6 +472,27 @@ test("a mend is in reach at 48 blocks and refused at 49, for a ready and a build
   }
 });
 
+test("a build of another size on a known pen that is refused for its distance keeps the refusal, with no clause and nothing done", async () => {
+  const far = rig([FENCES(15), GATE()], { position: at(0, 64, 48) });
+  standRing(far.runtime, SIZE_3);
+  far.runtime.areas.push(ownRegion(7, SIZE_3));
+  far.kept.pen = noteOf(SIZE_3, "ready", 7);
+  assert.deepEqual(await far.run(penStep(5)), { status: "failed", detail: "your pen at 0 64 -1 is 49 blocks away: go there first" });
+  assert.deepEqual(far.runtime.submitted, []);
+  assert.deepEqual(far.saves, []);
+});
+
+test("an abort inside the mend of another size stops it: the answer is stopped, with no clause and no use_gate", async () => {
+  const rigged = rig([FENCES(15), GATE()], { position: SIZE_3.gate });
+  standRing(rigged.runtime, SIZE_3);
+  rigged.runtime.openCells.set(keyOf(SIZE_3.gate), true);
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  rigged.runtime.succeedEffects.navigate = () => rigged.controller.abort();
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "stopped" });
+  assert.deepEqual(calls(rigged.runtime, "use_gate"), []);
+});
+
 test("an abort inside the walk to the gate stops the mend: no use_gate follows", async () => {
   const rigged = rig([FENCES(15), GATE()], { position: SIZE_3.gate });
   standRing(rigged.runtime, SIZE_3);
@@ -499,6 +522,39 @@ test("an older runtime's ring read: no open on the gate is not shut by a guess, 
   rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
   assert.deepEqual(await rigged.run(penStep(3)), { status: "done", detail: "pen whole" });
   assert.deepEqual(rigged.runtime.submitted, []);
+});
+
+test("a build of another size on a ready pen says the size the pen keeps: a whole pen with its gate shut", async () => {
+  const rigged = rig([FENCES(15), GATE()], { position: SIZE_3.gate });
+  standRing(rigged.runtime, SIZE_3);
+  rigged.runtime.openCells.set(keyOf(SIZE_3.gate), true);
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole; gate shut${KEPT_SIZE_CLAUSE_3}` });
+});
+
+test("a build of the pen's own size on a ready pen keeps the old answer: no clause", async () => {
+  const rigged = rig([FENCES(15), GATE()], { position: SIZE_3.gate });
+  standRing(rigged.runtime, SIZE_3);
+  rigged.runtime.openCells.set(keyOf(SIZE_3.gate), true);
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  assert.deepEqual(await rigged.run(penStep(3)), { status: "done", detail: "pen whole; gate shut" });
+});
+
+test("a build of another size on a ready pen whose ring is gone says the size the pen keeps, after the mend", async () => {
+  const rigged = rig();
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen mended: 15 fences and the gate put back${KEPT_SIZE_CLAUSE_3}` });
+});
+
+test("a build of another size on a ready pen whose gate is unread says the size the pen keeps", async () => {
+  const rigged = rig();
+  standRing(rigged.runtime, SIZE_3);
+  rigged.runtime.areas.push(ownRegion(7, SIZE_3));
+  rigged.kept.pen = noteOf(SIZE_3, "ready", 7);
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen whole${KEPT_SIZE_CLAUSE_3}` });
 });
 
 test("a moved home is answered, with the way out", async () => {

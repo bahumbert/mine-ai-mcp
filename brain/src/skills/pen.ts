@@ -251,14 +251,20 @@ async function mendPen(context: SkillContext, kept: KnownPen): Promise<SkillResu
   return built.status === "done" ? shutGate(context, kept, built.detail) : built;
 }
 
-/** The pen the bot has a note of: answered when it is in another dimension or built for another home; a pen with a note is mended (`mendPen`), whatever its state. One pen only: a note is never replaced by a second one. */
-async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord, dimension: string): Promise<SkillResult> {
+/** The clause a build of another size gets when the known pen stands: the size the pen keeps and what changes it (`release`). */
+function keptSizeClause(keptSize: number): string {
+  return `; your pen is size ${keptSize} and build does not change it: pen do:"release" frees it, then build another size`;
+}
+
+/** The pen the bot has a note of: answered when it is in another dimension or built for another home; a pen with a note is mended (`mendPen`), whatever its state. One pen only: a note is never replaced by a second one. A `done` answer for another size names the size the pen keeps. */
+async function knownPen(context: SkillContext, kept: KnownPen, home: HomeRecord, dimension: string, size: number): Promise<SkillResult> {
   if (!sameDimension(kept.dimension, dimension)) return fail(`your pen at ${cellText(kept.gate)} is in ${kept.dimension}; pen do:"release" frees it`);
   if (!sameCell(kept.homeDoor, home.door)) {
     const away = Math.round(Math.hypot(kept.gate.x - home.door.x, kept.gate.z - home.door.z));
     return fail(`your pen at ${cellText(kept.gate)} is ${away} blocks from your home; pen do:"release" frees it`);
   }
-  return mendPen(context, kept);
+  const answer = await mendPen(context, kept);
+  return answer.status === "done" && size !== kept.size ? { ...answer, detail: `${answer.detail}${keptSizeClause(kept.size)}` } : answer;
 }
 
 /**
@@ -278,6 +284,6 @@ export async function pen(context: SkillContext, step: PenStep): Promise<SkillRe
   const status = await context.runtime.status();
   const outOfReach = homeOutOfReach(home, status, PEN_WORKS);
   if (home === null || outOfReach !== null) return fail(outOfReach ?? "");
-  if (kept !== null) return knownPen(context, kept, home, status.dimension);
+  if (kept !== null) return knownPen(context, kept, home, status.dimension, step.size);
   return newPen(context, home, status, step.size);
 }
