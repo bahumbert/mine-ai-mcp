@@ -104,7 +104,7 @@ async function newPen(context: SkillContext, home: HomeRecord, status: { dimensi
   const site = choosePenSite(home, size, await runtime.blocksIn(reading.min, reading.max), regions);
   if ("refused" in site) {
     const fits = await sizesThatFit(runtime, home, regions);
-    return fail(`size ${size} does not fit here; sizes that fit: ${fits.length === 0 ? "none" : fits.join(", ")}`);
+    return fail(`size ${size} does not fit here: ${site.refused}; sizes that fit: ${fits.length === 0 ? "none" : fits.join(", ")}`);
   }
   const { plan } = site;
   const pen: KnownPen = { state: "building", box: plan.box, gate: plan.gate, gates: 2, facing: plan.facing, size, dimension: status.dimension, madeAt: new Date().toISOString(), homeDoor: home.door };

@@ -40,6 +40,9 @@ const KEPT_SIZE_CLAUSE_3 = '; your pen is size 3 and build does not change it: p
 /** The clause a build of another size gets on a known size-4 pen (the rule of `KEPT_SIZE_CLAUSE_3`, for the size the pen keeps). */
 const KEPT_SIZE_CLAUSE_4 = '; your pen is size 4 and build does not change it: pen do:"release" frees it, then build another size';
 const SIZE_4_KEPT = planPen(at(0, 64, -1), "north", 4, 1);
+/** The refusal causes of a site (`choosePenSite`, the furthest check a candidate passed): the ground, then the overlap. */
+const GROUND_CAUSE = "the ground within 16 blocks of your home is not flat, dry, clear and loaded";
+const OVERLAP_CAUSE = "every spot within 16 blocks of your home is covered by your home or a protected area";
 
 interface Rig {
   readonly runtime: PenReadRuntime;
@@ -271,11 +274,22 @@ test("no site: flat ground nowhere, or a foreign region over all of it, states t
   noGround.runtime.groundTop = 0;
   const foreign = rig();
   foreign.runtime.areas.push({ regionId: 5, label: "someone's field", owner: "Tom", min: at(-60, 0, -60), max: at(60, 120, 60) });
-  for (const rigged of [noGround, foreign]) {
-    assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: "size 5 does not fit here; sizes that fit: none" });
+  const details = [GROUND_CAUSE, OVERLAP_CAUSE];
+  for (const [index, rigged] of [noGround, foreign].entries()) {
+    assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `size 5 does not fit here: ${details[index]}; sizes that fit: none` });
     assert.deepEqual(calls(rigged.runtime, "protect_region"), []);
     assert.deepEqual(rigged.saves, []);
   }
+});
+
+test("a size 9 refusal stays under the 160-character prompt cut; the longest form (fit list 3 to 8, 144 characters) is pinned as a literal length", async () => {
+  const foreign = rig();
+  foreign.runtime.areas.push({ regionId: 5, label: "someone's field", owner: "Tom", min: at(-60, 0, -60), max: at(60, 120, 60) });
+  const refused = await foreign.run(penStep(9));
+  assert.equal(refused.status, "failed");
+  assert.ok(refused.detail!.length <= 160, `refusal is ${refused.detail!.length} characters`);
+  const longest = `size 9 does not fit here: ${OVERLAP_CAUSE}; sizes that fit: 3, 4, 5, 6, 7, 8`;
+  assert.equal(longest.length, 144);
 });
 
 test("a patch that holds size 5 only: size 6 is refused naming 3, 4 and 5, size 5 is built", async () => {
@@ -283,7 +297,7 @@ test("a patch that holds size 5 only: size 6 is refused naming 3, 4 and 5, size 
   rigged.runtime.groundTop = 0;
   for (let x = SIZE_5.box.min.x; x <= SIZE_5.box.max.x; x++) for (let z = SIZE_5.box.min.z; z <= SIZE_5.box.max.z; z++) rigged.runtime.world.set(keyOf(at(x, 63, z)), "grass_block");
   for (const gate of PAIR.gates) rigged.runtime.world.set(keyOf(at(gate.x, 63, gate.z + 1)), "grass_block");
-  assert.deepEqual(await rigged.run(penStep(6)), { status: "failed", detail: "size 6 does not fit here; sizes that fit: 3, 4, 5" });
+  assert.deepEqual(await rigged.run(penStep(6)), { status: "failed", detail: `size 6 does not fit here: ${GROUND_CAUSE}; sizes that fit: 3, 4, 5` });
   assert.deepEqual(rigged.runtime.submitted, []);
   assert.equal((await rigged.run(penStep(5))).status, "done");
 });
@@ -692,7 +706,7 @@ test("L5: release of a size 3 pen whose old ring takes the only room: a size 5 b
   rigged.runtime.areas.push(ownRegion(7, SIZE_3_KEPT));
   rigged.kept.pen = noteOf(SIZE_3_KEPT, "ready", 7);
   assert.equal((await rigged.run(releaseStep)).status, "done");
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: "size 5 does not fit here; sizes that fit: none" });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `size 5 does not fit here: ${GROUND_CAUSE}; sizes that fit: none` });
   assert.deepEqual(calls(rigged.runtime, "protect_region"), []);
   assert.deepEqual(calls(rigged.runtime, "build_structure"), []);
   assert.equal(rigged.kept.pen, null);

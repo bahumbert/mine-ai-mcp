@@ -15,7 +15,8 @@ const home: HomeRecord = {
   min: at(-2, 63, 0), max: at(2, 68, 4),
   house: { size: "small", style: "medieval", door: at(0, 64, 0), facing: "north", materials: {} },
 };
-const refusal = { refused: "no flat dry ground for a size 3 pen within 16 blocks of your home (try a smaller size)" };
+// The ground stage: every candidate inside the area and clear of the regions stopped at the ground (the cause nearest a site).
+const refusal = { refused: "the ground within 16 blocks of your home is not flat, dry, clear and loaded" };
 
 async function choose(runtime: FakeRuntime, regions: readonly ProtectedArea[] = [], h = home) {
   const box = penReadBox(h, 3);
@@ -196,6 +197,16 @@ test("replaceable dry cells are usable but replaceable fluids are refused", asyn
   runtime.world.set(key(at(0, 64, -4)), "water");
   runtime.blockTags = { ...runtime.blockTags, water: ["replaceable"] };
   assert.deepEqual(await choose(runtime), refusal);
+});
+
+test("a refusal names the overlap cause when a protected region covers every spot inside the area", async () => {
+  const everything = [{ regionId: 1, label: "someone's field", owner: "Tom", min: at(-60, 0, -60), max: at(60, 120, 60) }];
+  assert.deepEqual(await choose(new FakeRuntime(), everything), { refused: "every spot within 16 blocks of your home is covered by your home or a protected area" });
+});
+
+test("a refusal names the area cause when no candidate lies inside the home's area", async () => {
+  const wide = { ...home, min: at(-50, 63, -50), max: at(50, 68, 50) };
+  assert.deepEqual(await choose(new FakeRuntime(), [], wide), { refused: "no spot within 16 blocks of your home lies inside its area" });
 });
 
 test("the read box covers every checked row and the outside gate cell", () => {

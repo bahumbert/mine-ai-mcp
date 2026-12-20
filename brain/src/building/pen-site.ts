@@ -63,6 +63,13 @@ function facesAway(home: HomeRecord, gate: Position, facing: Facing): boolean {
   }
 }
 
+/** The refusal's cause, by the furthest check a candidate passed: 0 the facing or the area, 1 the home or a region, 2 the ground. */
+const REFUSAL_CAUSES = [
+  `no spot within ${PEN_HOME_GAP} blocks of your home lies inside its area`,
+  `every spot within ${PEN_HOME_GAP} blocks of your home is covered by your home or a protected area`,
+  `the ground within ${PEN_HOME_GAP} blocks of your home is not flat, dry, clear and loaded`,
+] as const;
+
 /** Choose the nearest safe pen gate, breaking horizontal distance ties by x, z, then y. */
 export function choosePenSite(home: HomeRecord, size: number, area: BlockArea, regions: readonly ProtectedArea[]): { plan: PenPlan } | { refused: string } {
   planPen(home.door, "north", size);
@@ -76,11 +83,17 @@ export function choosePenSite(home: HomeRecord, size: number, area: BlockArea, r
   const distance = (gate: Position) => (gate.x - home.door.x) ** 2 + (gate.z - home.door.z) ** 2;
   gates.sort((a, b) => distance(a) - distance(b) || a.x - b.x || a.z - b.z || a.y - b.y);
   const facings: readonly Facing[] = ["north", "south", "east", "west"];
+  let furthest = 0;
   for (const gate of gates) for (const facing of facings) {
     if (!facesAway(home, gate, facing)) continue;
     const plan = planPen(gate, facing, size);
-    if (!isInHomeArea(home, plan.box) || boxesOverlap(home, plan.box) || regions.some((region) => boxesOverlap(region, plan.box))) continue;
+    if (!isInHomeArea(home, plan.box)) continue;
+    if (boxesOverlap(home, plan.box) || regions.some((region) => boxesOverlap(region, plan.box))) {
+      furthest = Math.max(furthest, 1);
+      continue;
+    }
     if (isFlatSite(area, plan)) return { plan };
+    furthest = 2;
   }
-  return { refused: `no flat dry ground for a size ${size} pen within ${PEN_HOME_GAP} blocks of your home (try a smaller size)` };
+  return { refused: REFUSAL_CAUSES[furthest]! };
 }
