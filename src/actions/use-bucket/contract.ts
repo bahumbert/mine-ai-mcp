@@ -6,7 +6,7 @@ import { actionResultSchema, type ActionOutput } from "../action.js";
 
 export const USE_BUCKET = "use_bucket" as const;
 export const USE_BUCKET_DESCRIPTION =
-  "Fill a carried bucket from a water or lava source, or pour a full bucket into one exact cell. A fill without a cell finds the nearest source the way mining finds ore: every loaded column is searched, and when nothing is loaded the bot explores outward for a bounded time before reporting that it found none. A fill without a cell leaves sources inside protected regions, the bot's own included. A fill that names a flowing cell scoops the source feeding it when one is within a few cells. Navigates into reach and verifies the bucket and the world changed. To obtain obsidian, ask collect_block for it while carrying a water bucket: the mining process pours onto lava itself.";
+  "Fill a carried bucket from a water or lava source, or pour a full bucket into one exact cell. A fill without a cell finds the nearest source the way mining finds ore: every loaded column is searched, and when nothing is loaded the bot explores outward for a bounded time before reporting that it found none. A fill without a cell leaves sources inside protected regions, the bot's own included; it also leaves a source that waters farmland (a farm's water). A fill that names a flowing cell scoops the source feeding it when one is within a few cells. Navigates into reach and verifies the bucket and the world changed. To obtain obsidian, ask collect_block for it while carrying a water bucket: the mining process pours onto lava itself.";
 
 export const bucketLiquidSchema = z.enum(LIQUIDS);
 export type BucketLiquid = LiquidName;
@@ -97,6 +97,8 @@ export const useBucketOutcomes = {
   noBucket: (name: string) => `[BUCKET_MISSING] Bot inventory holds no ${name}.`,
   onlyProtectedSources: (liquid: string, region: string, explored: boolean) =>
     `[BUCKET_SOURCE_PROTECTED] Every ${liquid} source found ${explored ? "on the way" : "loaded around you"} is inside a protected region (nearest: ${region}).`,
+  onlyFarmSources: (liquid: string, nearest: Vec3, explored: boolean) =>
+    `[BUCKET_SOURCE_FARM] Every ${liquid} source found ${explored ? "on the way" : "loaded around you"} waters farmland (a farm's water; nearest: ${nearest.x} ${nearest.y} ${nearest.z}): fill at another source, or name its cell if that farm is yours`,
   chosenSourceProtected: (liquid: string, region: string) =>
     `[BUCKET_SOURCE_PROTECTED] The ${liquid} source chosen is now inside a protected region (${region}); nothing was scooped. Fill again to look for another.`,
   noSource: (liquid: string, explored: string | null) =>

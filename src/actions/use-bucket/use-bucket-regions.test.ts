@@ -25,8 +25,18 @@ function shoreRegion(bot: Parameters<typeof setProtectedRegionsProvider>[0], cel
 }
 
 /** Put sources in a stone bank and use the shared fake server's real bucket receipt. */
-function shoreWithSources(positions: readonly Vec3[], position = SHORE) {
-  const cells = Object.fromEntries(positions.map(({ x, y, z }) => [`${x},${y},${z}`, "water"] as const));
+function shoreWithSources(
+  positions: readonly Vec3[],
+  position = SHORE,
+  farmland: readonly Vec3[] = [],
+  liquid: "water" | "lava" = "water",
+  unloaded: readonly Vec3[] = [],
+) {
+  const cells = Object.fromEntries([
+    ...positions.map(({ x, y, z }) => [`${x},${y},${z}`, liquid] as const),
+    ...farmland.map(({ x, y, z }) => [`${x},${y},${z}`, "farmland"] as const),
+    ...unloaded.map(({ x, y, z }) => [`${x},${y},${z}`, "void"] as const),
+  ]);
   const { bot, clock, server } = createFakeBot({ cells, position, carried: { bucket: 1 } });
   const dependencies: UseBucketDependencies = {
     createMovements: () => ({}) as never,
@@ -47,8 +57,8 @@ function shoreWithSources(positions: readonly Vec3[], position = SHORE) {
     bot,
     clock,
     dependencies,
-    fill: (cell: BucketCell | null = null, overrides: Partial<UseBucketDependencies> = {}) =>
-      clock.settle(useBucket(bot, { ...AUTOMATIC_FILL, cell }, {}, { ...dependencies, ...overrides }), FILL_BOUND_MS),
+    fill: (cell: BucketCell | null = null, overrides: Partial<UseBucketDependencies> = {}, liquid: "water" | "lava" = "water") =>
+      clock.settle(useBucket(bot, { action: "fill", liquid, cell }, {}, { ...dependencies, ...overrides }), FILL_BOUND_MS),
     garden: (owner = bot.username) => shoreRegion(bot, NEAR_SOURCE, { regionId: 7, label: "garden", owner }),
     arrive: (feet: Vec3) => {
       bot.entity.position.set(feet.x, feet.y, feet.z);
@@ -194,4 +204,136 @@ test("a fill cut off right after the scoop is not scooped again and keeps its so
   assert.equal(bucketUses(), 1);
   assert.deepEqual(result.bucket.target, { x: 4, y: 63, z: 0 });
   assert.equal(bot.heldItem?.name, "water_bucket");
+});
+
+/** A tilled cell beside the source: a side neighbour at the source's own y is what makes the water a farm's. */
+const FARM_BESIDE_NEAR = new Vec3(4, 63, -1);
+
+test("a fill skips a source that waters farmland and takes the farther pond", async () => {
+  const { bot, fill, arrive, bucketUses } = shoreWithSources([NEAR_SOURCE, FAR_SOURCE], SHORE, [FARM_BESIDE_NEAR]);
+
+  const result = await fill(null, { navigate: async () => arrive(new Vec3(7.5, 64, 0.5)) });
+
+  assert.equal(result.status, "succeeded", "error" in result ? result.error : "");
+  assert.deepEqual(result.bucket.target, { x: 9, y: 63, z: 0 });
+  assert.equal(bucketUses(), 1);
+  assert.equal(bot.blockAt(NEAR_SOURCE)?.name, "water");
+  assert.equal(bot.blockAt(FAR_SOURCE)?.name, "air");
+});
+
+test("a fill naming the farm's water cell still scoops it", async () => {
+  const { bot, fill, bucketUses } = shoreWithSources([NEAR_SOURCE], SHORE, [FARM_BESIDE_NEAR]);
+
+  const result = await fill(NEAR_SOURCE);
+
+  assert.equal(result.status, "succeeded", "error" in result ? result.error : "");
+  assert.deepEqual(result.bucket.target, { x: 4, y: 63, z: 0 });
+  assert.equal(bucketUses(), 1);
+  assert.equal(bot.blockAt(NEAR_SOURCE)?.name, "air");
+});
+
+test("farmland only diagonal to a source does not make it a farm's water", async () => {
+  const diagonal = new Vec3(3, 63, -1);
+  const { bot, fill, bucketUses } = shoreWithSources([NEAR_SOURCE], SHORE, [diagonal]);
+
+  const result = await fill(null);
+
+  assert.equal(result.status, "succeeded", "error" in result ? result.error : "");
+  assert.deepEqual(result.bucket.target, { x: 4, y: 63, z: 0 });
+  assert.equal(bucketUses(), 1);
+  assert.equal(bot.blockAt(NEAR_SOURCE)?.name, "air");
+});
+
+/** Each of the source's four sides, at its own y: farmland on any one of them makes the water a farm's. */
+const FARM_SIDES: readonly (readonly [string, Vec3])[] = [
+  ["east", new Vec3(5, 63, 0)],
+  ["west", new Vec3(3, 63, 0)],
+  ["south", new Vec3(4, 63, 1)],
+  ["north", new Vec3(4, 63, -1)],
+];
+
+for (const [side, farm] of FARM_SIDES) {
+  test(`farmland on the ${side} side of a source at its own y makes it a farm's water`, async () => {
+    const { fill, bucketUses } = shoreWithSources([NEAR_SOURCE], SHORE, [farm]);
+
+    const result = await fill(null);
+
+    assert.equal(result.status, "failed");
+    assert.match(result.error, /^\[BUCKET_SOURCE_FARM\] /);
+    assert.equal(bucketUses(), 0);
+  });
+}
+
+test("farmland one block above or below beside a source does not make it a farm's water", async () => {
+  const { bot, fill, bucketUses } = shoreWithSources([NEAR_SOURCE], SHORE, [new Vec3(5, 64, 0), new Vec3(5, 62, 0)]);
+
+  const result = await fill(null);
+
+  assert.equal(result.status, "succeeded", "error" in result ? result.error : "");
+  assert.deepEqual(result.bucket.target, { x: 4, y: 63, z: 0 });
+  assert.equal(bucketUses(), 1);
+  assert.equal(bot.blockAt(NEAR_SOURCE)?.name, "air");
+});
+
+test("a side neighbour that is not loaded does not make a source a farm's water", async () => {
+  const { bot, fill, bucketUses } = shoreWithSources([NEAR_SOURCE], SHORE, [], "water", [new Vec3(5, 63, 0)]);
+
+  const result = await fill(null);
+
+  assert.equal(result.status, "succeeded", "error" in result ? result.error : "");
+  assert.deepEqual(result.bucket.target, { x: 4, y: 63, z: 0 });
+  assert.equal(bucketUses(), 1);
+  assert.equal(bot.blockAt(NEAR_SOURCE)?.name, "air");
+});
+
+test("farmland beside a lava source does not make it a farm's water: the lava fill reaches the cast", async () => {
+  // The fake answers no lava bucket use (fake-bot-bucket.ts header), so the cast is stopped by a stub that counts it.
+  const { fill } = shoreWithSources([NEAR_SOURCE], SHORE, [FARM_BESIDE_NEAR], "lava");
+  let casts = 0;
+
+  await fill(
+    null,
+    {
+      useItem: async () => {
+        casts += 1;
+        throw new Error("cast reached");
+      },
+    },
+    "lava",
+  ).catch(() => {});
+
+  assert.equal(casts, 1, "a lava source beside farmland is not refused: it reaches the cast");
+});
+
+test("after the farm refusal the next automatic fill takes the farther pond", async () => {
+  const { bot, fill, arrive, bucketUses } = shoreWithSources([NEAR_SOURCE, FAR_SOURCE], SHORE, [FARM_BESIDE_NEAR]);
+  let routes = 0;
+
+  // The first search loads only the farm's water, so the refusal is the one under test.
+  const refused = await fill(null, {
+    explore: async () => ({ kind: "found", positions: [NEAR_SOURCE], explored: false }),
+    navigate: async () => {
+      routes += 1;
+      return APPROACH_COMPLETE;
+    },
+  });
+
+  assert.equal(refused.status, "failed");
+  assert.equal(
+    refused.error,
+    "[BUCKET_SOURCE_FARM] Every water source found loaded around you waters farmland (a farm's water; nearest: 4 63 0): fill at another source, or name its cell if that farm is yours",
+  );
+  assert.equal(routes, 0);
+  assert.equal(bucketUses(), 0);
+  assert.equal(bot.heldItem?.name, "bucket");
+  assert.equal(bot.blockAt(NEAR_SOURCE)?.name, "water");
+
+  const next = await fill(null, { navigate: async () => arrive(new Vec3(7.5, 64, 0.5)) });
+
+  assert.equal(next.status, "succeeded", "error" in next ? next.error : "");
+  assert.deepEqual(next.bucket.target, { x: 9, y: 63, z: 0 });
+  assert.equal(bucketUses(), 1);
+  assert.equal(bot.heldItem?.name, "water_bucket");
+  assert.equal(bot.blockAt(FAR_SOURCE)?.name, "air");
+  assert.equal(bot.blockAt(NEAR_SOURCE)?.name, "water");
 });

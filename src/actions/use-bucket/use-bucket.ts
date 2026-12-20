@@ -31,8 +31,10 @@ import { exploreForBlocks } from "../../navigation/processes/mining/block-explor
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { anyRegionAt, describeProtectedRegion } from "../../world/protected-regions.js";
 import {
+  HORIZONTAL,
   bucketItem,
   carriedCount,
+  feedsFarmland,
   isLiquidSource,
   isReplaceableForPlacement,
   observedEyeHeight,
@@ -47,6 +49,7 @@ import {
 } from "../../world/index.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
 import type { ObserveRequest } from "../../session/request.js";
+import { cellBlockOf, isTilledSoil } from "../tend-crops/farm-body.js";
 import { pourRefusal } from "./pour-guard.js";
 import {
   parseUseBucketRequest,
@@ -269,6 +272,37 @@ function namedCell(
   return feeding ? { target: feeding } : { error: useBucketOutcomes.notASource(request.liquid, block.name) };
 }
 
+/** Whether a source waters farmland: farmland beside it at its own y is a farm, and its water is the farm's upkeep. An unloaded cell counts as not farmland. */
+function sourceFeedsFarmland(bot: Bot, source: Vec3): boolean {
+  return HORIZONTAL.some((side) => {
+    const block = bot.blockAt(source.plus(side));
+    return block !== null && isTilledSoil(cellBlockOf(block, bot.registry));
+  });
+}
+
+/**
+ * The sources a cell-less fill may take: not inside a protected region (the bot's own data) and not a farm's water
+ * (another bot's farm is not in its data, so the block beside the source decides). Refused when none is left.
+ */
+function fillableSources(
+  bot: Bot,
+  liquid: BucketLiquid,
+  search: SourceSearch,
+): { readonly sources: readonly Vec3[] } | { readonly error: string } {
+  const checked = search.sources.map((source) => ({
+    source,
+    region: anyRegionAt(bot, source),
+    farm: feedsFarmland(liquid) && sourceFeedsFarmland(bot, source),
+  }));
+  const sources = checked.filter(({ region, farm }) => region === null && !farm).map(({ source }) => source);
+  if (sources.length > 0) return { sources };
+  const farmed = checked.find(({ farm }) => farm);
+  if (farmed) return { error: useBucketOutcomes.onlyFarmSources(liquid, farmed.source, search.explored) };
+  return {
+    error: useBucketOutcomes.onlyProtectedSources(liquid, describeProtectedRegion(checked[0]!.region!), search.explored),
+  };
+}
+
 type BucketTarget =
   | { readonly kind: "ready"; readonly target: Vec3; readonly explored: boolean }
   | { readonly kind: "failed"; readonly target: Vec3 | null; readonly explored: boolean; readonly error: string };
@@ -297,18 +331,9 @@ async function resolveBucketTarget(
     if ("error" in named) return failed(named.error);
     sources = [named.target];
   } else if (request.action === "fill") {
-    const checked = search.sources.map((source) => ({ source, region: anyRegionAt(bot, source) }));
-    sources = checked.filter(({ region }) => region === null).map(({ source }) => source);
-    if (sources.length === 0) {
-      const region = checked[0]!.region!;
-      return failed(
-        useBucketOutcomes.onlyProtectedSources(
-          request.liquid,
-          describeProtectedRegion(region),
-          search.explored,
-        ),
-      );
-    }
+    const fillable = fillableSources(bot, request.liquid, search);
+    if ("error" in fillable) return failed(fillable.error);
+    sources = fillable.sources;
   }
   try {
     if (request.action === "fill") {
