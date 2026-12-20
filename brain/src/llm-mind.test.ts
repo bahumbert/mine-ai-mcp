@@ -958,6 +958,23 @@ test("a step that failed once is shown and runs when sent again; failed twice, i
   assert.match(shown.action.requests[0]?.[1]?.content ?? "", /- craft 3 cooked_beef, failed 2 times, the last 4 minutes ago \(refused now: do not send it\)/u);
 });
 
+test("a refused step's skill detail is shown and sent back whole at budget level 0, and the send-back is never cut (pen run 61)", async () => {
+  // Live 2026-12-19, run 61: the pen text for a site too far from home is the whole reason; llm-mind.ts must not cut or rewrite it.
+  // The prompt's budget cut (prompt-parts.ts FAILURE_DETAIL_CHARS, levels 1-2) is not reached here.
+  const FAR = "your home is 120 blocks away (door -524 72 158): a pen is built close to your home, never elsewhere; go there and send it there";
+  const build = { skill: "pen", do: "build", size: 3 } as const;
+  const walk = { skill: "go_to", x: 1, z: 2 } as const;
+  const failure = { step: "pen build size 3", key: stepKey(build), detail: FAR, objective: "Build a pen where Tester stands", minutesAgo: 1, count: 2, changed: false };
+  const { action, mind } = scriptedMind();
+  action.reply({ thought: "Pen.", step: build }, { thought: "Walk.", step: walk });
+  assert.deepEqual(await mind.next(workInput("Build a pen where Tester stands", { earlierFailures: [failure] }), signal), { kind: "step", step: walk, thought: "Walk." });
+  assert.equal(action.requests.length, 2, "the refused step is sent back once, then the other step is accepted");
+  assert.ok((action.requests[0]?.[1]?.content ?? "").includes(`- pen build size 3, failed 2 times, the last 1 minute ago (refused now: do not send it): ${FAR}`), "the prompt shows the detail whole");
+  const sentBack = action.requests[1]?.at(-1)?.content ?? "";
+  assert.ok(sentBack.includes(`${FAR}. It is refused until`), "the send-back carries the detail whole, then the refusal");
+  assert.match(sentBack, /It is refused until what you carry changes, you are 8 or more blocks from where it failed, or bedtime starts or ends: choose a different step, or give this objective up/u);
+});
+
 test("a step that failed twice is allowed again once the inventory or the place changed since, and is no longer shown (rule 2, A1b)", async () => {
   const craft = { skill: "craft_item", item: "cooked_beef", count: 6 } as const;
   const twice = { step: "craft 3 cooked_beef", key: stepKey({ ...craft, count: 3 }), detail: "[ITEMS_NOT_CRAFTABLE] no recipe", objective: "Cook beef", minutesAgo: 4, count: 2, changed: true };
