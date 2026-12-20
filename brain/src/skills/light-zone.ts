@@ -74,15 +74,19 @@ async function reread(runtime: BotRuntime, cells: readonly Position[], block: st
 /** Whether the bot's body (feet and head) is in the cell: `build_structure` would first walk out of the whole request box. */
 const bodyIn = (feet: Position, cell: Position): boolean => cell.x === feet.x && cell.z === feet.z && (cell.y === feet.y || cell.y === feet.y + 1);
 
+/** The `light_zone` clause of {@link homeOutOfReach}: what the skill does at the home. */
+const LIGHT_ZONE_WORKS = "light_zone lights your home, never elsewhere";
+
 /**
  * Why the bot cannot work at its home from where it stands, in the texts `light_zone` and `pen` share: no home, a home in
- * another dimension, or a door farther than {@link HOME_LIGHT_RANGE}; null when it is in reach.
+ * another dimension, or a door farther than {@link HOME_LIGHT_RANGE}; null when it is in reach. `works` is the caller's one
+ * clause saying what its skill does at the home: the far texts state a fact of the skill, not a route.
  */
-export function homeOutOfReach(home: HomeRecord | null, status: Pick<BotSnapshot, "position" | "dimension">): string | null {
+export function homeOutOfReach(home: HomeRecord | null, status: Pick<BotSnapshot, "position" | "dimension">, works: string): string | null {
   if (home === null) return "you have no home: build one or set_home first";
-  if (!sameDimension(home.dimension, status.dimension)) return `your home is in another dimension (door ${cellText(home.door)}): go there first`;
+  if (!sameDimension(home.dimension, status.dimension)) return `your home is in another dimension (door ${cellText(home.door)}): ${works}; go there and send it there`;
   const away = Math.round(Math.hypot(status.position.x - home.door.x, status.position.z - home.door.z));
-  return away > HOME_LIGHT_RANGE ? `your home is ${away} blocks away (door ${cellText(home.door)}): go there first` : null;
+  return away > HOME_LIGHT_RANGE ? `your home is ${away} blocks away (door ${cellText(home.door)}): ${works}; go there and send it there` : null;
 }
 
 /**
@@ -94,7 +98,7 @@ export async function lightZone(context: SkillContext, step: Extract<Step, { ski
   const { runtime } = context;
   const home = context.home?.() ?? null;
   const status = await runtime.status();
-  const outOfReach = homeOutOfReach(home, status);
+  const outOfReach = homeOutOfReach(home, status, LIGHT_ZONE_WORKS);
   if (outOfReach !== null || home === null) return { status: "failed", detail: outOfReach ?? "" };
   const block = await chooseBlock(context, step, status.inventory);
   if ("status" in block) return block;

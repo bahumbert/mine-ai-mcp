@@ -159,8 +159,8 @@ test("two fence kinds: the larger stack is the one built with", async () => {
 test("the home's texts: none, another dimension, 49 blocks away; 48 is in reach", async () => {
   const rows: { name: string; options: { home?: HomeRecord | null; position?: Position }; dimension?: string; detail: string | null }[] = [
     { name: "no home", options: { home: null }, detail: "you have no home: build one or set_home first" },
-    { name: "49 away", options: { position: at(49, 64, 0) }, detail: "your home is 49 blocks away (door 0 64 0): go there first" },
-    { name: "another dimension", options: {}, dimension: "minecraft:the_nether", detail: "your home is in another dimension (door 0 64 0): go there first" },
+    { name: "49 away", options: { position: at(49, 64, 0) }, detail: "your home is 49 blocks away (door 0 64 0): a pen is built close to your home, never elsewhere; go there and send it there" },
+    { name: "another dimension", options: {}, dimension: "minecraft:the_nether", detail: "your home is in another dimension (door 0 64 0): a pen is built close to your home, never elsewhere; go there and send it there" },
     { name: "48 away", options: { position: at(48, 64, 0) }, detail: null },
   ];
   for (const row of rows) {

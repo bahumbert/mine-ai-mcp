@@ -19,6 +19,8 @@ import { noteArea } from "./protected-areas.ts";
 export { PEN_LABEL };
 const PEN_REASON = "Keep digging out of my animal pen.";
 const NO_HOUSE = "you have no house; a pen is built by a house";
+/** The `pen` clause of {@link homeOutOfReach}: what the skill does at the home. */
+const PEN_WORKS = "a pen is built close to your home, never elsewhere";
 
 /** The fences and the gate it carries: the member of each game tag it carries the most of (a pen is one kind of fence). */
 interface PenParts {
@@ -274,7 +276,7 @@ export async function pen(context: SkillContext, step: PenStep): Promise<SkillRe
   if (kept?.state !== "ready" && context.ownHouses?.().length === 0) return fail(NO_HOUSE);
   const home = context.home?.() ?? null;
   const status = await context.runtime.status();
-  const outOfReach = homeOutOfReach(home, status);
+  const outOfReach = homeOutOfReach(home, status, PEN_WORKS);
   if (home === null || outOfReach !== null) return fail(outOfReach ?? "");
   if (kept !== null) return knownPen(context, kept, home, status.dimension);
   return newPen(context, home, status, step.size);
