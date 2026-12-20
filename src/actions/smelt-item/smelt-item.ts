@@ -11,6 +11,7 @@ import { SMELTING_STATION } from "../../world/workstations.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { describeNavigation } from "../navigation-result.js";
 import {
+  abortReasonText,
   formatWorkstation,
   useTemporaryWorkstation,
   workstationOperations,
@@ -180,9 +181,16 @@ function progressEvidence(bot: Bot, request: SmeltItemRequest, progress: SmeltPr
   });
 }
 
-/** An early stop of an attempt: a request that already produced something ends partial, not failed. */
-function stoppedAttempt(bot: Bot, request: SmeltItemRequest, progress: SmeltProgress, error: string): SmeltItemResult {
-  return { status: progress.produced > 0 ? "partial" : "failed", error, smelt: progressEvidence(bot, request, progress) };
+/** A stop of an attempt. The count produced is the goal (owner 2026-12-20): met, the stop is the `afterGoal` of a succeeded; some of it is partial, none failed. */
+function stoppedAttempt(bot: Bot, request: SmeltItemRequest, progress: SmeltProgress, stop: string, smelt = progressEvidence(bot, request, progress)): SmeltItemResult {
+  return progress.produced >= request.count ? { status: "succeeded", smelt, afterGoal: stop } : { status: progress.produced > 0 ? "partial" : "failed", error: stop, smelt };
+}
+
+/** An abort ends an attempt: with the count already produced it answers succeeded, with a short count it throws. */
+function endOnAbort(bot: Bot, request: SmeltItemRequest, progress: SmeltProgress, signal?: AbortSignal): SmeltItemResult | null {
+  if (!signal?.aborted) return null;
+  if (progress.produced < request.count) signal.throwIfAborted();
+  return stoppedAttempt(bot, request, progress, abortReasonText(signal.reason));
 }
 
 function smeltRequestEvidence(request: SmeltItemRequest, progress: SmeltProgress): RequestEvidence {
@@ -443,7 +451,7 @@ async function settleAttempt(
       : cook.verdict === "safety_timeout"
         ? smeltItemOutcomes.safetyTimeout(produced, request.count, rawRecovered, fuelRecovered, current.cookProgress)
         : cook.executionError || smeltItemOutcomes.executionFailed("Cook completed but furnace contents were not recovered.");
-  return { status: produced > 0 ? "partial" : "failed", error: `${error}${recoveryError}`, smelt: observed };
+  return stoppedAttempt(bot, request, progress, `${error}${recoveryError}`, observed);
 }
 
 type FurnaceReady =
@@ -492,7 +500,8 @@ async function smeltAttempt(
   context: ActionContext,
   dependencies: SmeltItemDependencies,
 ): Promise<SmeltItemResult> {
-  context.signal?.throwIfAborted();
+  const cut = endOnAbort(bot, request, progress, context.signal);
+  if (cut) return cut;
   if (progress.produced >= request.count) return { status: "succeeded", smelt: progressEvidence(bot, request, progress) };
   // Input an earlier attempt left in the furnace only counts as carried once it is taken back (below).
   const early = progress.loadedAt === null ? checkSupplies(bot, request, progress) : null;
@@ -503,8 +512,7 @@ async function smeltAttempt(
   if (prepared.kind === "stopped") return prepared.result;
   const cook = await loadAndCook(bot, prepared.furnace, request, prepared.supplies, progress, context, dependencies);
   const recorded = await recordAttemptOutput(bot, request, progress, cook);
-  context.signal?.throwIfAborted();
-  return settleAttempt(bot, request, progress, cook, recorded, context);
+  return endOnAbort(bot, request, progress, context.signal) ?? settleAttempt(bot, request, progress, cook, recorded, context);
 }
 
 /**

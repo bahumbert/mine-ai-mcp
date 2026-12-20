@@ -201,26 +201,27 @@ test("unconfirmed placement cannot start crafting and recovers an observed place
  */
 const unrecoveredRows = [
   {
+    // The batch's goal was met: the station left standing is what came after it (plan 2026-12-20-goal-met-reads-done Task 3).
     name: "collect refuses while the batch succeeded",
     collectFails: true,
     operationFailed: false,
-    status: "partial",
-    error: [/WORKSTATION_NOT_RECOVERED.*inventory full/],
+    status: "succeeded",
+    text: [/^\[WORKSTATION_NOT_RECOVERED\].*inventory full/],
   },
   {
     name: "collect refuses after the batch failed",
     collectFails: true,
     operationFailed: true,
     status: "failed",
-    error: [/WORKSTATION_NOT_RECOVERED.*inventory full/, /craft failed/],
+    text: [/WORKSTATION_NOT_RECOVERED.*inventory full/, /craft failed/],
   },
   {
     // A matching item may be picked up from the ground; the block is still there.
     name: "collect claims success but the block remains",
     collectFails: false,
     operationFailed: false,
-    status: "partial",
-    error: [/Removal of the placed workstation was not observed/],
+    status: "succeeded",
+    text: [/Removal of the placed workstation was not observed/],
   },
 ] as const;
 
@@ -238,7 +239,8 @@ test("a workstation not observed gone is never reported recovered", async () => 
       f.failure,
     );
     assert.equal(result.status, row.status, row.name);
-    for (const pattern of row.error) assert.match(result.error ?? "", pattern, row.name);
+    const said = result.status === "succeeded" ? result.afterGoal : result.error;
+    for (const pattern of row.text) assert.match(said ?? "", pattern, row.name);
     assert.equal(result.workstation?.recovered, false, row.name);
   }
 });
@@ -369,7 +371,7 @@ test("a workstation broken between attempts and not carried is the usual refusal
   assert.deepEqual(hold.cells, []);
 });
 
-test("an abort during the recovery keeps the workstation for one more attempt that collects it once", async () => {
+test("an abort during the recovery of a failed batch keeps the workstation for one more attempt that collects it once", async () => {
   const f = fixture();
   placeTableForReal(f);
   const hold = startOwnPlacement();
@@ -382,7 +384,7 @@ test("an abort during the recovery keeps the workstation for one more attempt th
   };
   await assert.rejects(
     useTemporaryWorkstation(
-      f.bot, "crafting_table", { signal: controller.signal }, f.operations, async () => succeeded(), f.failure, hold,
+      f.bot, "crafting_table", { signal: controller.signal }, f.operations, async () => f.failure("craft failed"), f.failure, hold,
     ),
     /reflex during recovery/,
   );
@@ -392,6 +394,70 @@ test("an abort during the recovery keeps the workstation for one more attempt th
   );
   assert.equal(result.workstation?.recovered, true);
   assert.deepEqual(f.calls, ["place", "collect aborted", "collect"]);
+});
+
+// Plan 2026-12-20-goal-met-reads-done Task 3 (e): the batch succeeded, then the abort came; the goal was met, the abort is `afterGoal`.
+test("an abort during the recovery after a succeeded batch answers succeeded, names the station left standing, and a resume collects it", async () => {
+  const f = fixture();
+  placeTableForReal(f);
+  const hold = startOwnPlacement();
+  const controller = new AbortController();
+  const collect = f.operations.collect;
+  f.operations.collect = async () => {
+    f.calls.push("collect aborted");
+    controller.abort(new Error("reflex during recovery"));
+    throw controller.signal.reason;
+  };
+  const result = await useTemporaryWorkstation(
+    f.bot, "crafting_table", { signal: controller.signal }, f.operations, async () => succeeded(), f.failure, hold,
+  );
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.workstation?.recovered, false);
+  const said = result.status === "succeeded" ? result.afterGoal : "";
+  assert.match(said ?? "", /^reflex during recovery \[WORKSTATION_NOT_RECOVERED\] crafting_table at .*reflex during recovery/u);
+  assert.deepEqual(hold.cells, [f.position], "the station still stands and is still ours: a resume finds it");
+  // Next action from that end state: a resumed attempt reuses the station and takes it back, once.
+  f.operations.collect = collect;
+  const resumed = await useTemporaryWorkstation(f.bot, "crafting_table", {}, f.operations, async () => succeeded(), f.failure, hold);
+  assert.equal(resumed.status, "succeeded");
+  assert.equal(resumed.workstation?.recovered, true);
+  assert.deepEqual(f.calls, ["place", "collect aborted", "collect"]);
+});
+
+test("an abort that ends a succeeded batch before the pickup answers succeeded and says the station was not picked up", async () => {
+  const f = fixture();
+  const controller = new AbortController();
+  const result = await useTemporaryWorkstation(
+    f.bot, "crafting_table", { signal: controller.signal }, f.operations,
+    async () => { controller.abort(new Error("late stop")); return succeeded(); }, f.failure,
+  );
+  assert.equal(result.status, "succeeded");
+  assert.match(result.status === "succeeded" ? result.afterGoal ?? "" : "", /^late stop \[WORKSTATION_NOT_RECOVERED\] .*cut before it was picked up/u);
+  assert.deepEqual(f.calls, ["place"]);
+});
+
+test("a batch that already named the abort in its afterGoal does not say it twice, and an abort with no text still says something", async () => {
+  for (const [reason, inner, once] of [["[HUNGER] reflex took the body", "[HUNGER] reflex took the body", /^\[HUNGER\] reflex took the body \[WORKSTATION_NOT_RECOVERED\]/u], ["", "", /^The request was stopped\. \[WORKSTATION_NOT_RECOVERED\]/u]] as const) {
+    const f = fixture();
+    const controller = new AbortController();
+    const result = await useTemporaryWorkstation(
+      f.bot, "crafting_table", { signal: controller.signal }, f.operations,
+      async () => { controller.abort(new Error(reason)); return inner === "" ? succeeded() : { status: "succeeded", afterGoal: inner }; }, f.failure,
+    );
+    const said = result.status === "succeeded" ? result.afterGoal ?? "" : "";
+    assert.match(said, once, reason);
+    assert.equal(said.split(reason || "The request was stopped.").length, 2, `the cut is said once: ${said}`);
+  }
+});
+
+test("a succeeded batch that carried its own afterGoal keeps it when the station is not taken back", async () => {
+  const f = fixture();
+  f.operations.collect = async () => ({ status: "failed", error: "inventory full" });
+  const result = await useTemporaryWorkstation(
+    f.bot, "crafting_table", {}, f.operations, async () => ({ status: "succeeded", afterGoal: "[HUNGER] stopped after the last ingot" }), f.failure,
+  );
+  assert.equal(result.status, "succeeded");
+  assert.match(result.status === "succeeded" ? result.afterGoal ?? "" : "", /^\[HUNGER\] stopped after the last ingot \[WORKSTATION_NOT_RECOVERED\].*inventory full/u);
 });
 
 test("a held workstation whose chunk is not loaded is not replaced by a second one", async () => {

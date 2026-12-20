@@ -4,12 +4,14 @@ const navigation = {} as NavigationRuntime;
 import assert from "node:assert/strict";
 import test from "node:test";
 import minecraftData from "minecraft-data";
+import { Vec3 } from "vec3";
+import type { WorkstationOperations } from "../temporary-workstation.js";
 import { CarriedCounts } from "../../test-support/carried-counts.js";
 import { type FakeClock, createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { ANSWERED_ATTEMPT_MS, answeredAttemptMs, furnaceWindow, observedFurnace } from "../../test-support/furnace.js";
 import { watch } from "../../test-support/pending.js";
 import { SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
-import { beginSmeltItem, createSmeltItemAction, parseSmeltItemRequest, smeltItem, type SmeltItemDependencies } from "./index.js";
+import { beginSmeltItem, createSmeltItemAction, parseSmeltItemRequest, smeltItem, smeltItemResultSchema, type SmeltItemDependencies } from "./index.js";
 
 test("a named furnace and a temporary one are exclusive, and a temporary one must be carried", async () => {
   assert.deepEqual(
@@ -162,9 +164,11 @@ for (const stopped of [false, true]) {
     const result = await clock.settle(pending, 50);
 
     assert.equal(result.smelt.produced, 3);
-    assert.equal(result.status, stopped ? "partial" : "succeeded");
+    assert.equal(result.status, "succeeded");
     assert.equal(carriedIngots(bot), stopped ? 0 : 3);
-    if (result.status !== "succeeded") assert.match(result.error, /Player inventory did not confirm furnace output iron_ingot x3 after close/u);
+    // The three ingots were taken, so the goal is met either way; an unconfirmed inventory is what came after it.
+    if (stopped) assert.match(result.afterGoal ?? "", /Recovery:.*Player inventory did not confirm furnace output iron_ingot x3 after close/u);
+    else assert.equal(result.afterGoal, undefined);
   });
 }
 
@@ -273,6 +277,98 @@ test("reports only the raw count removed from a partially recovered furnace slot
   assert.equal(result.smelt.produced, 1);
   assert.equal(result.smelt.rawRecovered, 1);
   assert.match(result.error, /retrieved 1\/3 cooked, 1 raw, and 0 fuel/);
+});
+
+// Plan 2026-12-20-goal-met-reads-done Task 3: the ingots carried are the goal, whatever stopped the cook after the last one.
+const HUNGER_CUT = "[HUNGER] reflex took the body";
+
+/** A smelt of `count` (raw iron for `count`) whose signal aborts once the first ingot is cooked (2 s into the cook), the way a reflex takes the body. */
+function smeltCutAfterFirstIngot(clock: FakeClock, count: number, temporary?: { readonly operations: WorkstationOperations }) {
+  const fixture = observedFurnace({ clock, cookMs: 2_000, raw: count });
+  const controller = new AbortController();
+  const originalPause = fixture.dependencies.pause;
+  const dependencies: SmeltItemDependencies = {
+    ...fixture.dependencies,
+    pause: async (milliseconds, signal) => {
+      await originalPause(milliseconds, signal);
+      if (fixture.now >= 2_000) controller.abort(new Error(HUNGER_CUT));
+    },
+  };
+  const request = { itemName: "raw_iron", count, fuelItemName: "coal" } as const;
+  const run = temporary
+    ? beginSmeltItem(fixture.bot, navigation, { ...request, temporaryWorkstation: true }, dependencies, () => {}, temporary.operations)({ signal: controller.signal })
+    : smeltItem(fixture.bot, navigation, { ...request, x: 2, y: 64, z: 0 }, { signal: controller.signal }, dependencies);
+  return { fixture, run };
+}
+
+test("a stop right after the requested ingot was taken answers succeeded and says what came after", async () => {
+  const clock = mockedClock();
+  using _installed = clock.install();
+  const { fixture, run } = smeltCutAfterFirstIngot(clock, 1);
+  const result = await clock.settle(run, answeredAttemptMs(2));
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.afterGoal, HUNGER_CUT);
+  assert.equal(result.smelt.produced, 1);
+  assert.equal(carriedIngots(fixture.bot), 1);
+  assert.equal(smeltItemResultSchema.safeParse(result).success, true);
+});
+
+test("a stop after one of two requested ingots still throws, and the ingot taken stays carried for the resume", async () => {
+  const clock = mockedClock();
+  using _installed = clock.install();
+  const { fixture, run } = smeltCutAfterFirstIngot(clock, 2);
+  await assert.rejects(clock.settle(run, answeredAttemptMs(2)), /reflex took the body/);
+  assert.equal(carriedIngots(fixture.bot), 1);
+});
+
+test("a temporary furnace cut after the requested ingot says the reflex once, then that the furnace was left standing", async () => {
+  const clock = mockedClock();
+  using _installed = clock.install();
+  const furnaceCell = new Vec3(2, 64, 0);
+  let bot: Bot | undefined;
+  const operations: WorkstationOperations = {
+    place: async (_name, _signal, onPlacementSent) => {
+      onPlacementSent?.([furnaceCell]);
+      return { kind: "placed", block: bot!.blockAt(furnaceCell)!, position: furnaceCell };
+    },
+    moveToOpenGround: async () => false,
+    collect: async () => { assert.fail("an aborted request moves to no pickup"); },
+  };
+  const first = smeltCutAfterFirstIngot(clock, 1, { operations });
+  bot = first.fixture.bot;
+  const counts = new CarriedCounts(first.fixture.harness.inventory, bot.registry);
+  counts.set(bot.registry.itemsByName.furnace!.id, 1);
+  counts.set(bot.registry.itemsByName.wooden_pickaxe!.id, 1);
+  const result = await clock.settle(first.run, answeredAttemptMs(2));
+  assert.equal(result.status, "succeeded");
+  const said = result.afterGoal ?? "";
+  assert.equal(said.split(HUNGER_CUT).length, 2, `the reflex is said once: ${said}`);
+  assert.match(said, /^\[HUNGER\] reflex took the body \[WORKSTATION_NOT_RECOVERED\] furnace at /u);
+  assert.equal(result.workstation?.recovered, false);
+});
+
+// Not a measured furnace state: with every ingot in the output slot the game's cook progress reads 0 (unverified). It pins what
+// `stoppedAttempt` does with any verdict that is not "completed" once the count is produced; no real stall with the count was found.
+test("a verdict of stalled with the requested count already produced answers succeeded", async () => {
+  const clock = mockedClock();
+  using _installed = clock.install();
+  const { bot, dependencies } = smeltingBot({ clock });
+  let now = 0;
+  const stalled: SmeltItemDependencies = {
+    ...dependencies,
+    now: () => now,
+    pause: async (milliseconds) => { now += milliseconds; },
+    // The cook progress never returns to 0, so the wait ends on its stall bound, not on completion.
+    openFurnace: async (actor, block) => Object.assign(await dependencies.openFurnace(actor, block), { progress: 0.5 }),
+  };
+  const result = await clock.settle(
+    smeltItem(bot, navigation, { itemName: "raw_iron", count: 3, fuelItemName: "coal", x: 2, y: 64, z: 0 }, {}, stalled),
+    answeredAttemptMs(2),
+  );
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.smelt.produced, 3);
+  assert.match(result.afterGoal ?? "", /SMELT_STALLED/);
+  assert.equal("error" in result, false);
 });
 
 for (const stop of ["cancelled", "disconnected"] as const) {

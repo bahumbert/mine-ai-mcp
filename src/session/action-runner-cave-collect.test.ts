@@ -143,7 +143,9 @@ for (const rate of [20, 10, "stopped"] as const) {
         await clock.settle(claim.outcome, 5_000);
       }
       const result = await retrieve(f, accepted.actionId);
-      assert.equal(result.status, "partial");
+      // Two blocks broken, none of the gravel counted as gained: no part of the goal, so failed (plan 2026-12-20-goal-met-reads-done D2b).
+      assert.equal(result.status, "failed");
+      assert.equal(result.collected.gained, 0);
       assert.equal(result.collected.blocksBroken, 2);
       assert.equal(result.collected.brokenAt.length, 2);
       assert.deepEqual(budgets, [5, 4, 3]);

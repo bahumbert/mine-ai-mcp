@@ -210,16 +210,20 @@ export async function useTemporaryWorkstation<Evidence extends object>(
       if (!context.signal?.aborted) forgetPlacement(hold);
     }
   }
-  context.signal?.throwIfAborted();
+  // An abort after the work was done is not the work failing: a succeeded answer carries it (and the station left standing) as `afterGoal`.
+  if (result.status !== "succeeded") context.signal?.throwIfAborted();
   const workstation = { block: name, position: { x: position.x, y: position.y, z: position.z }, recovered };
-  if (recovered) return { ...result, workstation };
-  const error = `[WORKSTATION_NOT_RECOVERED] ${name} at ${position}: ${recoveryError}`;
-  return {
-    ...result,
-    workstation,
-    status: result.status === "succeeded" ? "partial" : result.status,
-    error: result.status === "succeeded" ? error : `${result.error} ${error}`,
-  };
+  const cut = context.signal?.aborted ? abortReasonText(context.signal.reason) : undefined;
+  if (recovered && cut === undefined) return { ...result, workstation };
+  const error = `[WORKSTATION_NOT_RECOVERED] ${name} at ${position}: ${recoveryError || "the request was cut before it was picked up."}`;
+  if (result.status !== "succeeded") return { ...result, workstation, error: `${result.error} ${error}` };
+  const said = result.afterGoal ?? "";
+  return { ...result, workstation, afterGoal: [said, cut && !said.includes(cut) ? cut : "", recovered ? "" : error].filter(Boolean).join(" ") };
+}
+
+/** The words of an abort's reason, for a result that says what came after the goal (never empty: an empty text would say nothing). */
+export function abortReasonText(reason: unknown): string {
+  return (reason instanceof Error ? reason.message : String(reason)) || "The request was stopped.";
 }
 
 export function formatWorkstation(workstation?: WorkstationEvidence): string[] {

@@ -120,6 +120,89 @@ test("cancel after one flint keeps only flint in the counted gain", async () => 
   assert.deepEqual(result.collected.gainedByItem, { flint: 1, gravel: 5 });
 });
 
+/** A mine run that carries `flint` (gravel on the side), then stops with `stop`; `abort` runs just before it returns. */
+function stopsAfterCarrying(harness: FakeHarness, flint: number, stop: MineResult, abort?: () => void): MineRun {
+  return async () => {
+    carry(harness, "gravel", 5);
+    carry(harness, "flint", flint);
+    abort?.();
+    return stop;
+  };
+}
+
+// Plan 2026-12-20-goal-met-reads-done Task 3: a count already carried answers succeeded whatever stopped the run after it.
+test("a cancel after the count was carried answers succeeded and says what came after; a short count stays cancelled", async () => {
+  for (const [count, status] of [[1, "succeeded"], [2, "cancelled"]] as const) {
+    const harness = createFakeBot();
+    const controller = new AbortController();
+    const result = await collectBlock(harness.bot, untouchedNavigation,
+      parseCollectBlockRequest({ block_name: "gravel", drop: "flint", count }), { signal: controller.signal }, undefined,
+      stopsAfterCarrying(harness, 1, { status: "stopped", broken: [], reason: null }, () => controller.abort(new Error("[HUNGER] reflex took the body"))));
+    assert.equal(result.status, status, `count ${count}`);
+    assert.equal(result.collected.gained, 1);
+    if (result.status === "succeeded") assert.equal(result.afterGoal, "[HUNGER] reflex took the body");
+    else assert.equal(result.error, "[HUNGER] reflex took the body");
+    assert.equal(collectBlockResultSchema.safeParse(result).success, true, "the answer passes its own result schema");
+  }
+});
+
+// The goal was not met (the bucket is not back), so the cancel keeps its own status: a cancelled with the goal not met stays cancelled.
+test("a cast collect whose count is met but whose bucket is not back stays cancelled when cancelled", async () => {
+  const harness = createFakeBot({ carried: { water_bucket: 1 } });
+  const controller = new AbortController();
+  const result = await collectBlock(harness.bot, untouchedNavigation,
+    parseCollectBlockRequest({ block_name: "obsidian", count: 1 }), { signal: controller.signal }, undefined,
+    async () => {
+      carry(harness, "water_bucket", 0);
+      carry(harness, "obsidian", 1);
+      controller.abort(new Error("cancelled after the cast"));
+      return { status: "stopped", broken: [], reason: null };
+    });
+  assert.equal(result.status, "cancelled");
+  assert.equal(result.error, "cancelled after the cast");
+  assert.equal(result.collected.gained, 1);
+});
+
+/** How each way the mine run can end reads once the count is carried (2 of 2) and with it short (1 of 2); `after` is what `afterGoal` must say. */
+const MINE_ENDS: ReadonlyArray<{ readonly name: string; readonly end: MineResult; readonly after: RegExp | null; readonly shortError: RegExp }> = [
+  { name: "satisfied", end: { status: "satisfied", broken: [], reason: null }, after: null, shortError: /./u },
+  { name: "a stop with its reason (a hostile contact)", end: { status: "stopped", broken: [], reason: "[HOSTILE_CONTACT] A zombie reached the bot." }, after: /^\[HOSTILE_CONTACT\] A zombie reached the bot\.$/u, shortError: /HOSTILE_CONTACT/u },
+  // A stop with no reason says nothing false: the gain WAS observed, so the text must not call the collection incomplete.
+  { name: "a stop with no reason", end: { status: "stopped", broken: [], reason: null }, after: /^The mine run ended \(stopped\) after the requested count was carried\.$/u, shortError: /COLLECTION_INCOMPLETE/u },
+  { name: "drop attempts exhausted", end: { status: "exhausted", broken: [], reason: null }, after: /^The mine run ended \(exhausted\) after the requested count was carried\.$/u, shortError: /DROP_RECOVERY_EXHAUSTED/u },
+  { name: "no targets left", end: { status: "no_targets", broken: [], reason: null }, after: /^The mine run ended \(no_targets\) after the requested count was carried\.$/u, shortError: /NO_LOADED|loaded/iu },
+];
+
+test("however the mine run ends after the count, the answer is succeeded and afterGoal is true; with the count short it is partial", async () => {
+  for (const row of MINE_ENDS) for (const flint of [2, 1]) {
+    const harness = createFakeBot();
+    const result = await collectBlock(harness.bot, untouchedNavigation,
+      parseCollectBlockRequest({ block_name: "gravel", drop: "flint", count: 2 }), {}, undefined, stopsAfterCarrying(harness, flint, row.end));
+    const label = `${row.name}, ${flint} of 2`;
+    if (flint === 2) {
+      assert.equal(result.status, "succeeded", label);
+      if (row.after === null) assert.equal("afterGoal" in result, false, label);
+      else assert.match("afterGoal" in result ? result.afterGoal ?? "" : "", row.after, label);
+      assert.doesNotMatch("afterGoal" in result ? result.afterGoal ?? "" : "", /INCOMPLETE|never recovered|Observed 0/u, label);
+    } else if (row.name !== "satisfied") {
+      assert.equal(result.status, "partial", label);
+      assert.match(result.error ?? "", row.shortError, label);
+    }
+  }
+});
+
+test("blocks broken with nothing gained answer failed, not partial: no part of the goal was done", () => {
+  const { bot } = createFakeBot();
+  const request = parseCollectBlockRequest({ block_name: "gravel", count: 2 });
+  const broken = [new Vec3(3, 63, 1), new Vec3(4, 63, 1)];
+  const result = settle(bot, request, {}, new Set(["gravel"]), new Vec3(0, 64, 0),
+    { status: "stopped", broken, reason: "[COLLECT_TEST_STOP] nothing dropped" });
+  assert.equal(result.status, "failed");
+  assert.equal(result.collected.blocksBroken, 2);
+  assert.equal(result.collected.gained, 0);
+  assert.match("error" in result ? result.error : "", /COLLECT_TEST_STOP/);
+});
+
 /** Full stacks of stone filling `stacks` inventory slots, the filler that leaves the window's other slots empty. */
 const stoneStacks = (stacks: number) => stacks * 64;
 
@@ -1246,7 +1329,8 @@ for (const rate of [20, 10, "stopped"] as const) {
     };
     const pending = collectBlock(harness.bot, untouchedNavigation, parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 }), {}, undefined, perform);
     const result = await clock.settle(pending, 400_000, 1_000);
-    assert.equal(result.status, "partial");
+    // One block broken, nothing carried: no counted gain, so no part of the goal was done (plan 2026-12-20-goal-met-reads-done D2b).
+    assert.equal(result.status, "failed");
     assert.match(result.error ?? "", /COLLECTION_STALLED/u);
     assert.deepEqual([result.collected.caves?.brokeCave, result.collected.caves?.runs.length, result.collected.lostDrops], [1, 1, 1]);
     if (rate === "stopped") assert.equal(harness.bot.time.age, age);
@@ -1341,7 +1425,7 @@ test("an already cancelled collection owns its zero-gain evidence without reachi
   assert.equal(collectBlockResultSchema.safeParse(result).success, true);
 });
 
-test("cancellation retains a met inventory target and lost drops, while an unexpected mining fault still throws", async () => {
+test("a cancel after the inventory target was met answers succeeded and keeps the lost drops, while an unexpected mining fault still throws", async () => {
   for (const rejects of [true, false]) {
     const harness = caveCollectionHarness();
     const request = parseCollectBlockRequest({ block_name: "stone", cave_caution: 1 });
@@ -1357,8 +1441,8 @@ test("cancellation retains a met inventory target and lost drops, while an unexp
       return { status: "satisfied", broken: [source], reason: null };
     };
     const result = await collectBlock(harness.bot, untouchedNavigation, request, { signal: stop.signal }, undefined, perform);
-    assert.equal(result.status, "cancelled");
-    assert.equal("error" in result ? result.error : null, "stop after pickup");
+    assert.equal(result.status, "succeeded");
+    assert.equal("afterGoal" in result ? result.afterGoal : null, "stop after pickup");
     assert.deepEqual([result.collected.gained, result.collected.lostDrops, result.collected.caves?.brokeCave], [1, 1, 1]);
     const fault = new Error("unexpected mining fault");
     await assert.rejects(collectBlock(harness.bot, untouchedNavigation, request, {}, undefined, async () => { throw fault; }), (error) => error === fault);
