@@ -65,7 +65,7 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   // What it carried stays carried: crafting the new items must not quietly use up the others (the planks for the walls).
   const keep = [...new Set(inventory.map((stack) => stack.name))].map((item) => ({ item, count: carried(inventory, item) }));
   const taking = await takeFromChests(context, stops);
-  if (taking.stopped) return { status: "stopped" };
+  if (taking.stopped) return stoppedAfterChests(context, targets, items, taking.clauses);
   if (options.chestsOnly === true) return chestsOnlyResult(context, targets, items, taking.clauses);
   const note = chestNote(await chestsLeftBehind(context, stock, targets));
   const took = taking.clauses.map((clause) => `${clause}; `).join("");
@@ -84,7 +84,7 @@ async function fetchAndReturn(context: SkillContext, before: BotSnapshot, items:
   if (gathered.status !== "done") return gathered;
   const detail = `got ${describeMaterials(items)}, now carrying ${describeMaterials(targets)} (${gathered.detail})`;
   const back = options.walksBack === false ? { kind: "near" as const } : await comeBack(context, start, stops.length > 0);
-  if (back.kind === "stopped") return { status: "stopped" };
+  if (back.kind === "stopped") return await stillCarrying(context, targets) ? finish({ status: "done", detail: `${detail}; the walk back was stopped: go_to back to where the fetch began` }) : { status: "stopped" };
   if (back.kind === "dry") return finish({ status: "done", detail: `${detail}; stayed on dry land: where the fetch started is in water` });
   // The items are carried: that is the fetch done; the next step walks where it needs to (live 2026-10-10 run 10: a failed fetch looped the explore).
   if (back.kind === "failed") return finish({ status: "done", detail: `got ${describeMaterials(items)}; could not walk back: ${back.detail}` });
@@ -131,6 +131,22 @@ async function chestsLeftBehind(context: SkillContext, stock: readonly HeldStock
   const { inventory } = await context.runtime.status();
   const short = targets.map(({ item, count }) => ({ item, count: count - carried(inventory, item) }));
   return planChestStops(short, stock, CHEST_FETCH_RANGE, 0).farther;
+}
+
+/**
+ * A stop after the chest stops (plan 2026-12-20-goal-met-reads-done Task 6b): done with what the chests gave when every target
+ * is carried; else stopped, the clauses dropped as before.
+ */
+async function stoppedAfterChests(context: SkillContext, targets: Asked, items: Asked, clauses: readonly string[]): Promise<SkillResult> {
+  if (!await stillCarrying(context, targets)) return { status: "stopped" };
+  const took = clauses.map((clause) => `${clause}; `).join("");
+  return { status: "done", detail: `${took}got ${describeMaterials(items)}, now carrying ${describeMaterials(targets)}; stopped after the chests, not walked back: go_to back to where the fetch began` };
+}
+
+/** Whether every target is carried now (a read): a stop after the goal is done only while the items are still carried, a death drops them. */
+async function stillCarrying(context: SkillContext, targets: Asked): Promise<boolean> {
+  const { inventory } = await context.runtime.status();
+  return targets.every(({ item, count }) => carried(inventory, item) >= count);
 }
 
 /**
@@ -186,10 +202,12 @@ async function fetchFood(context: SkillContext, asked: number, purpose: string |
     if (last.status === "failed" && last.sourceFailure !== true) return withFoodLead(context, start, foods, asked, last);
   }
   if (last === null) return { status: "failed", detail: "no chest you know holds food and no animal that gives some is near or was seen lately: explore for one" };
+  // Whether the count was reached before the walk back: a stop that drops the food (a death) after that goal stays stopped (plan 2026-12-20-goal-met-reads-done Task 6b).
+  const reached = units(foodsGained(start.inventory, (await context.runtime.status()).inventory, foods)) >= asked;
   const back = await comeBack(context, start.position, farWalk);
-  if (back.kind === "stopped") return { status: "stopped" };
   const gained = foodsGained(start.inventory, (await context.runtime.status()).inventory, foods);
-  const walked = back.kind === "failed" ? `; could not walk back: ${back.detail}` : "";
+  if (reached && context.signal.aborted && units(gained) < asked) return { status: "stopped" };
+  const walked = back.kind === "failed" ? `; could not walk back: ${back.detail}` : back.kind === "stopped" ? "; the walk back was stopped: go_to back to where the fetch began" : "";
   if (units(gained) >= asked) return { status: "done", detail: `got ${units(gained)} food (${describeMaterials(gained)})${walked}` };
   const spent = tried.size >= FOOD_SOURCE_TRIES ? `stopped after ${FOOD_SOURCE_TRIES} food sources: ask again for the rest` : "no other food source is known";
   const reason = last.status === "failed" ? last.detail : spent;

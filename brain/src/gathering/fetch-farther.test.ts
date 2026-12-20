@@ -1,6 +1,7 @@
 // Source exhaustion needs complete current-search evidence, never a safety stop or opaque history.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { collectBlockResultSchema } from "#src/actions/collect-block/contract.ts";
 import { botDataQueryResultSchema } from "#src/actions/query-bot-data/contract.ts";
 import { McpBotRuntime, type BotSnapshot, type SeenBlock } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
@@ -22,6 +23,31 @@ function gathering(runtime: FakeRuntime, signal = new AbortController().signal):
 async function fetch(runtime: FakeRuntime, block = "oak_log", signal?: AbortSignal) {
   return collectAll(gathering(runtime, signal), [[block, 1]], "a recipe", newKnowledge());
 }
+
+/** A succeeded collect whose stop came with it: the receipt lists its breaks, the effect puts the gain in the inventory. */
+function succeededUnderStop(item: string, gained: number, breaks: number) {
+  const controller = new AbortController();
+  const runtime = new FakeRuntime();
+  const receipt = collectBlockResultSchema.parse({ status: "succeeded", collected: { requested: breaks, gained, gainedByItem: { [item]: gained }, blocksBroken: breaks,
+    brokenAt: Array.from({ length: breaks }, (_, x) => ({ x, y: 64, z: 1, distanceFromStart: 1 })) } });
+  runtime.succeedNext.collect_block = { result: receipt, effect: () => { runtime.addItem(item, gained); controller.abort(); } };
+  return { runtime, signal: controller.signal };
+}
+
+test("a succeeded rare-drop collect under a stop counts its breaks and says the drop it gained", async () => {
+  const { runtime, signal } = succeededUnderStop("apple", 1, 10);
+  const knowledge = newKnowledge();
+  knowledge.rare.set("oak_leaves", { block: "oak_leaves", item: "apple", chance: 0.005, blocks: ["oak_leaves"], broken: 0, had: 0 });
+  const result = await collectAll(gathering(runtime, signal), [["oak_leaves", { block: "oak_leaves", drop: "apple", count: 1 }]], "a recipe", knowledge);
+  assert.deepEqual(result, { status: "done", detail: "collected 1 apple" });
+  assert.equal(knowledge.rare.get("oak_leaves")?.broken, 10, "the breaks of the answered collect are counted for the rare bound");
+});
+
+test("a succeeded block collect under a stop names the item it gained, not the block", async () => {
+  const { runtime, signal } = succeededUnderStop("cobblestone", 5, 5);
+  const result = await collectAll(gathering(runtime, signal), [["stone", 5]], "a recipe", newKnowledge());
+  assert.deepEqual(result, { status: "done", detail: "collected 5 cobblestone" });
+});
 
 /** Explicit finite query fixtures; transport metadata is tested through McpBotRuntime below. */
 function missingRuntime(count = 0): FakeRuntime {

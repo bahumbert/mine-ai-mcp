@@ -124,6 +124,40 @@ test("an abort during the withdraw is stopped, with no gathering", async () => {
   assert.deepEqual(calls(runtime, "collect_block"), []);
 });
 
+test("a withdraw that meets the count and then a stop: done with the took clause, no gathering", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
+  const controller = new AbortController();
+  const withdraw = runtime.succeedEffects.use_container!;
+  runtime.succeedEffects.use_container = (input) => {
+    withdraw(input);
+    controller.abort();
+  };
+  const result = await runStep(GET(20), contextFor(runtime, { signal: controller.signal }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(detailOf(result), /^took 20 oak_log from the chest at 10 64 0; got 20 oak_log, now carrying 20 oak_log/u);
+  assert.deepEqual(calls(runtime, "collect_block"), []);
+  assert.equal(carried(runtime, "oak_log"), 20);
+  // The next action from that end state finishes: a fresh get_items for 20 more withdraws them from the same chest, and is done.
+  const next = await runStep(GET(20), contextFor(runtime));
+  assert.equal(next.status, "done", JSON.stringify(next));
+  assert.equal(carried(runtime, "oak_log"), 40);
+});
+
+test("a withdraw that meets the count, then a death and a stop: stopped, nothing is carried", async () => {
+  const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 74]]);
+  const controller = new AbortController();
+  const withdraw = runtime.succeedEffects.use_container!;
+  runtime.succeedEffects.use_container = (input) => {
+    withdraw(input);
+    // The death drops what was taken: the goal is not carried when the stop is read.
+    runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+    controller.abort();
+  };
+  const result = await runStep(GET(20), contextFor(runtime, { signal: controller.signal }));
+  assert.deepEqual(result, { status: "stopped" });
+  assert.equal(carried(runtime, "oak_log"), 0);
+});
+
 test("an abort after the first of two stops is stopped and the second stop is not tried", async () => {
   const runtime = chestRuntime([[10, 64, 0, "chest", "oak_log", 5], [20, 64, 0, "chest", "oak_log", 5]]);
   const controller = new AbortController();

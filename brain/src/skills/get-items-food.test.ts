@@ -311,6 +311,31 @@ test("an abort during the one walk back leaves the step done and keeps what the 
   assert.equal(headings.at(-1), null);
 });
 
+// Walk back stopped after a chest gave `held` bread (plan 2026-12-20-goal-met-reads-done Task 6b (c)): all 4 got and alive reads done, and the
+// next get_items finishes with no walk; 4 got then a death (inventory cleared) reads stopped; 2 of 4 reads failed with the gain, as with no stop.
+for (const [held, death, expected] of [[4, false, "done"], [4, true, "stopped"], [2, false, "failed"]] as const) test(`a food walk back stopped after a chest gave ${held} bread, ${death ? "with a death" : "alive"}: ${expected}`, async () => {
+  const controller = new AbortController();
+  const runtime = foodWorld({ rows: [[40, 64, 0, "chest", "bread", held]] });
+  const withdraw = runtime.succeedEffects.use_container!;
+  runtime.succeedEffects.use_container = (input) => { withdraw(input); runtime.snapshot = { ...runtime.snapshot, position: { x: 40, y: 64, z: 0 } }; };
+  runtime.failNext.navigate = { status: "failed", error: "Stopped on the way back.", effect: () => {
+    if (death) runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+    controller.abort();
+  } };
+  const result = await getFood(runtime, 4, controller.signal);
+  assert.equal(result.status, expected, JSON.stringify(result));
+  if (expected === "done") assert.equal(detailOf(result), "got 4 food (4 bread); the walk back was stopped: go_to back to where the fetch began");
+  if (expected === "stopped") assert.deepEqual(result, { status: "stopped" });
+  if (expected === "failed") assert.match(detailOf(result), /^got 2 of 4 food \(2 bread\)/u);
+  assert.equal(calls(runtime, "navigate").length, 1, "the walk back was sent once, then stopped");
+  assert.equal(carried(runtime, "bread"), death ? 0 : held);
+  if (expected === "done") {
+    // The next action from that end state finishes: the bread is carried, so the same get_items walks nowhere and gets nothing.
+    assert.deepEqual(await runStep({ skill: "get_items", items: [{ item: "bread", count: 0 }] }, contextFor(runtime)), { status: "done", detail: "got 0 bread, now carrying 4 bread (had everything)" });
+    assert.equal(calls(runtime, "navigate").length, 1, "no second walk");
+  }
+});
+
 test("an abort during the read of the foods or of the sources stops the step before any action", async () => {
   const readingFoods = new AbortController();
   const first = foodWorld({ mobs: [["pig", 19]] });

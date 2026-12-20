@@ -222,7 +222,7 @@ async function gatherRounds(
   const site: Site = { home };
   const state: RoundState = { wanted: [...bill], usedOwn: [], actions: [] };
   for (let round = 0, finishing = 0; finishing < MAX_ROUNDS;) {
-    if (context.signal.aborted) return { status: "stopped" };
+    if (context.signal.aborted) return stoppedRound(context, state, knowledge);
     const { inventory, foods } = await context.runtime.status();
     const missing = shortfall(state.wanted, inventory);
     const mark = roundMark(inventory, state.wanted, knowledge);
@@ -288,6 +288,13 @@ async function gatherRounds(
   if (left.length > 0) return { status: "failed", detail: `still missing ${describeMaterials(left)} after ${MAX_ROUNDS} rounds of gathering${refusal}` };
   return knowledge.lost.size === 0 ? finished(state, state.actions.join(", "))
     : { status: "failed", detail: `could not finish replacing lost tools after ${MAX_ROUNDS} replacement rounds: check carried materials and try again` };
+}
+
+/** A stop between rounds: done when all is carried and no tool lost (plan 2026-12-20-goal-met-reads-done Task 6b). */
+async function stoppedRound(context: GatherContext, state: RoundState, knowledge: Knowledge): Promise<GatherResult> {
+  const { inventory } = await context.runtime.status();
+  return shortfall(state.wanted, inventory).length > 0 || knowledge.lost.size > 0 ? { status: "stopped" }
+    : finished(state, state.actions.length === 0 ? "had everything" : state.actions.join(", "));
 }
 
 /** What the rounds of one gathering have settled so far. */

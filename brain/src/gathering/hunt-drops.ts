@@ -31,9 +31,10 @@ export async function huntAll(context: GatherContext, hunts: ReadonlyMap<string,
       return failure;
     }
     const source = (await huntSources(context.runtime, item)).find((source) => source.mob === mob);
-    if (context.signal.aborted) return { status: "stopped" };
     if (source !== undefined) knowledge.mob.set(item, source);
     done.push(`got ${count} ${item} from ${mob}`);
+    // A hunt that succeeded answers with its stop when it was the last one; a stop before the last hunt is stopped (plan 2026-12-20-goal-met-reads-done Task 6b).
+    if (context.signal.aborted) return done.length === hunts.size ? { status: "done", detail: done.join(", ") } : { status: "stopped" };
   }
   return { status: "done", detail: done.join(", ") };
 }

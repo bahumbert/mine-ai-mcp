@@ -289,7 +289,8 @@ test("nested collect delivers its result before abort while the existing outcome
       collected: { requested: 2, gained: count, gainedByItem: { oak_log: count }, blocksBroken: count,
         brokenAt: Array.from({ length: count }, (_, x) => ({ x, y: 64, z: 1, distanceFromStart: 1 })) },
     });
-    const effect = () => controller.abort();
+    // The gain is in the inventory, as the game puts it: the goal is met before the stop.
+    const effect = () => { runtime.addItem("oak_log", count); controller.abort(); };
     if (receipt.status === "partial") runtime.failNext.collect_block = { status: "partial", error: receipt.error, result: receipt, effect };
     else runtime.succeedNext.collect_block = { result: receipt, effect };
     const events: unknown[] = [];
@@ -297,16 +298,17 @@ test("nested collect delivers its result before abort while the existing outcome
     const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 2 }] }, context);
     events.push(result.status);
     assert.equal(events[0], receipt);
-    assert.deepEqual([...events], [receipt, "stopped"]);
+    // A succeeded collect answers its goal before the stop (plan 2026-12-20-goal-met-reads-done Task 6b); a partial stays stopped.
+    assert.deepEqual([...events], [receipt, partial ? "stopped" : "done"]);
     const next = new AbortController();
     const fresh = contextFor(runtime, { signal: next.signal, onCollectEvidence: (result) => events.push(result) });
     const observed: unknown[] = [];
     const abortNext = () => next.abort();
     if (receipt.status === "partial") runtime.failNext.collect_block = { status: "partial", error: receipt.error, result: receipt, effect: abortNext };
     else runtime.succeedNext.collect_block = { result: receipt, effect: abortNext };
-    const stopped = await act(fresh, "collect_block", { block_name: "oak_log", count: 2 }, "Gather.", undefined, (outcome) => observed.push(outcome));
-    assert.deepEqual(stopped, { status: "stopped" });
-    assert.deepEqual(observed, []);
+    const stopped = await act(fresh, "collect_block", { block_name: "oak_log", count: 2 }, "Gather.", undefined, (outcome) => observed.push(outcome.result));
+    assert.deepEqual(stopped, partial ? { status: "stopped" } : null, "a succeeded collect is no stop");
+    assert.deepEqual(observed, partial ? [] : [receipt], "the observer stays silent once stopped, except for a succeeded collect: its breaks and gains count");
     assert.equal(events[2], receipt);
     assert.equal((await runStep({ skill: "eat", food: "bread" }, { ...context, signal: new AbortController().signal })).status, "done");
     assert.equal(events.length, 3, "other tools emit no collect evidence");
@@ -1063,7 +1065,9 @@ test("smeltAtHome does not return to water after gathering its input on dry grou
   assert.equal(runtime.snapshot.position.x, 30);
 });
 
-test("a cancel or death during the wet-site reads stops the fetch instead of reporting carried items", async () => {
+// A cancel during the walk back's wet-site reads after the gain: done, the walk back stopped (plan Task 6b); a death (the inventory
+// cleared) stops the fetch instead of reporting carried items.
+test("a cancel or death during the wet-site reads: a cancel after the gain is done, a death stops the fetch", async () => {
   for (const abortAt of [1, 2]) {
     const runtime = new FakeRuntime();
     const controller = new AbortController();
@@ -1080,7 +1084,8 @@ test("a cancel or death during the wet-site reads stops the fetch instead of rep
       return cellsAt(positions);
     };
     const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime, { signal: controller.signal }));
-    assert.equal(result.status, "stopped", JSON.stringify(result));
+    assert.equal(result.status, abortAt === 1 ? "done" : "stopped", JSON.stringify(result));
+    if (abortAt === 1) assert.match(JSON.stringify(result), /; the walk back was stopped: go_to back to where the fetch began"/u);
   }
 });
 
@@ -1252,6 +1257,46 @@ test("abort after a partial flint gain stops; the next get_items fetches only th
   assert.equal((await runStep({ skill: "get_items", items: [{ item: "flint", count: 2 }] }, contextFor(runtime))).status, "done");
   assert.deepEqual(runtime.submitted.filter(({ tool }) => tool === "collect_block").map(({ input }) => [input.drop, input.count]), [["flint", 4], ["flint", 2]]);
   assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "flint")?.count, 4);
+});
+
+// Goal reached, then a stop after the answer (plan 2026-12-20-goal-met-reads-done Task 6b (a), (b), (e)); the old code read any stop as stopped.
+// The collect that succeeds with a stop after it is done with no second action; the one that fails with the stop is stopped (nothing got).
+for (const outcome of ["succeeded", "failed"] as const) test(`a get_items 1 oak_log whose collect ${outcome} while the signal aborts: ${outcome === "succeeded" ? "done" : "stopped"}, no action after the stop`, async () => {
+  const controller = new AbortController();
+  const runtime = new FakeRuntime();
+  const effect = () => { if (outcome === "succeeded") runtime.addItem("oak_log", 1); controller.abort(); };
+  if (outcome === "succeeded") runtime.succeedNext.collect_block = { result: collectReceipt({ status: "succeeded", collected: {
+    requested: 1, gained: 1, gainedByItem: { oak_log: 1 }, blocksBroken: 1, brokenAt: brokenCells(1),
+  } }), effect };
+  else runtime.failNext.collect_block = { status: "failed", error: "Nothing broke.", effect };
+  const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime, { signal: controller.signal }));
+  if (outcome === "succeeded") assert.equal(result.status, "done", JSON.stringify(result));
+  else assert.deepEqual(result, { status: "stopped" });
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_block"], "no second action after the abort");
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "oak_log")?.count, outcome === "succeeded" ? 1 : undefined);
+});
+
+test("the walk back after a gather that got its oak_log is stopped: done, and the detail says the walk back was stopped", async () => {
+  const controller = new AbortController();
+  const runtime = new FakeRuntime();
+  runtime.succeedNext.collect_block = { result: collectReceipt({ status: "succeeded", collected: {
+    requested: 1, gained: 1, gainedByItem: { oak_log: 1 }, blocksBroken: 1, brokenAt: brokenCells(1),
+  } }), effect: () => {
+    runtime.addItem("oak_log", 1);
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 40, y: 64, z: 0 } };
+    controller.abort();
+  } };
+  const result = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime, { signal: controller.signal }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.detail ?? "", /^got 1 oak_log, now carrying 1 oak_log \(.*\); the walk back was stopped: go_to back to where the fetch began$/u);
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_block"], "the walk back is never sent after the stop");
+  // The next action from that end state (the bot 40 blocks from where it began) finishes: one more oak_log, then done.
+  runtime.succeedNext.collect_block = { result: collectReceipt({ status: "succeeded", collected: {
+    requested: 1, gained: 1, gainedByItem: { oak_log: 1 }, blocksBroken: 1, brokenAt: brokenCells(1),
+  } }), effect: () => runtime.addItem("oak_log", 1) };
+  const next = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(runtime));
+  assert.equal(next.status, "done", JSON.stringify(next));
+  assert.equal(runtime.submitted.filter(({ tool }) => tool === "collect_block").length, 2);
 });
 
 for (const broken of [63, 64]) test(`apple and stick from one leaves block keep separate rare counts (${broken} breaks)`, async () => {
@@ -2065,6 +2110,45 @@ test("death keeps the runtime hunt detail alone while abort during source reasse
     assert.deepEqual(result, code === "HUNT_BOT_DIED" ? { status: "failed", detail: error } : { status: "stopped" });
     assert.equal(reads, code === "HUNT_BOT_DIED" ? 0 : 1);
   }
+});
+
+// A hunt that got its drop, then a stop: done (plan 2026-12-20-goal-met-reads-done Task 6b).
+test("a hunt that got its beef before a stop is done, with no second hunt", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }] };
+  runtime.succeedNext.collect_mob_drop = { result: {}, effect: () => { runtime.addItem("beef", 1); controller.abort(); } };
+  const context = { ...contextFor(runtime, { signal: controller.signal }), hostileInterruptions: new HostileInterruptions(() => 0) };
+  assert.deepEqual(await huntAll(context, new Map([["beef", { mob: "cow", count: 1 }]]), "food", newKnowledge()), { status: "done", detail: "got 1 beef from cow" });
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_mob_drop"]);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "beef")?.count, 1);
+});
+
+test("a hunt that got its beef, then a death and a stop: get_items is stopped and the dead bot carries no beef", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }] };
+  // The drop is taken and then lost with the death: the hunt's done answer must not stand for a dead bot.
+  runtime.succeedNext.collect_mob_drop = { result: {}, effect: () => {
+    runtime.addItem("beef", 1);
+    runtime.snapshot = { ...runtime.snapshot, inventory: [] };
+    controller.abort();
+  } };
+  const result = await runStep({ skill: "get_items", items: [{ item: "beef", count: 1 }] }, contextFor(runtime, { signal: controller.signal }));
+  assert.deepEqual(result, { status: "stopped" });
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_mob_drop"]);
+  assert.equal(runtime.snapshot.inventory.find(({ name }) => name === "beef")?.count ?? 0, 0);
+});
+
+test("a stop after the first of two hunts is stopped: the second hunt is not tried and the first is not answered as done", async () => {
+  const runtime = new FakeRuntime();
+  const controller = new AbortController();
+  runtime.mobDrops = { beef: [{ mob: "cow", chance: 1, hostile: false, loaded: 1 }], porkchop: [{ mob: "pig", chance: 1, hostile: false, loaded: 1 }] };
+  runtime.succeedNext.collect_mob_drop = { result: {}, effect: () => { runtime.addItem("beef", 1); controller.abort(); } };
+  const context = { ...contextFor(runtime, { signal: controller.signal }), hostileInterruptions: new HostileInterruptions(() => 0) };
+  const hunts = new Map([["beef", { mob: "cow", count: 1 }], ["porkchop", { mob: "pig", count: 1 }]]);
+  assert.deepEqual(await huntAll(context, hunts, "food", newKnowledge()), { status: "stopped" });
+  assert.deepEqual(runtime.submitted.map(({ tool }) => tool), ["collect_mob_drop"]);
 });
 
 test("get_items chooses only a local non-hostile source with a sufficient known margin", async () => {

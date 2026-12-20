@@ -102,10 +102,11 @@ export async function takeFromChests(context: SkillContext, stops: readonly Ches
     } finally {
       context.heading?.(null);
     }
-    if (context.signal.aborted) return { clauses, stopped: true };
     const after = (await context.runtime.status()).inventory;
     const gave = stop.takes.map(({ item }) => ({ item, count: carried(after, item) - carried(before, item) })).filter(({ count }) => count > 0);
     if (gave.length > 0) clauses.push(`took ${describeMaterials(gave)} from the ${stop.blockName} at ${stop.x} ${stop.y} ${stop.z}`);
+    // The clause of what this stop gave is made before the stop returns (the caller keeps it when the targets are met).
+    if (context.signal.aborted) return { clauses, stopped: true };
   }
   return { clauses, stopped: false };
 }
