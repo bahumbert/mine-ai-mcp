@@ -28,6 +28,9 @@ export const FARM_WORKS = "a farm is made close to your home, never elsewhere";
 /** Seeds suggested when she carries none: enough to start, the farm grows from its own harvests. */
 const STARTING_SEEDS = 16;
 
+/** A cell a tend names (the runtime's `cellSchema`, src/actions/tend-crops/contract.ts). */
+const tendedCellSchema = z.object({ x: z.number(), z: z.number() });
+
 /** What `tend_crops` reports of the plot afterwards (src/actions/tend-crops/contract.ts). */
 const tendedSchema = z.object({
   tended: z.object({
@@ -46,7 +49,7 @@ const tendedSchema = z.object({
     /** Harvest drops still on the ground, by item name (the contract's `dropsLeft`). */
     dropsLeft: z.array(z.string()).optional(),
     planted: z.number().optional(),
-    skipped: z.record(z.string(), z.array(z.unknown())).optional(),
+    skipped: z.record(z.string(), z.array(tendedCellSchema)).optional(),
     tilledSoil: z.record(z.string(), z.number()).optional(),
     untillable: z.record(z.string(), z.array(z.unknown())).optional(),
   }),
@@ -295,8 +298,41 @@ async function tendKnown(context: SkillContext, snapshot: BotSnapshot, known: Kn
   const wanted = planting.item;
   // Planting is asked only with the item carried: without it the harvest still replants its own cells from the drops.
   const plant = carried(snapshot, wanted) > 0 ? wanted : null;
+  const pourNote = await pourBackWater(context, snapshot, plot, known.crop);
+  if (pourNote === "stopped") return { status: "stopped" };
   context.progress?.(`tending your ${known.crop} farm: harvesting what is ripe and replanting`);
-  return withNote(await tend(context, plot, known.crop, plant, { madeAt: known.madeAt, previous: known }, `tended your ${known.crop} farm around ${known.centre.x} ${known.centre.y} ${known.centre.z}`), planting.note);
+  const tended = await tend(context, plot, known.crop, plant, { madeAt: known.madeAt, previous: known }, `tended your ${known.crop} farm around ${known.centre.x} ${known.centre.y} ${known.centre.z}`);
+  return withNote(withPourNote(tended, pourNote), planting.note);
+}
+
+/**
+ * The water of a known farm's middle poured back from a carried water bucket, when the middle is air (its water is
+ * gone). Only a pour, never a fill: a fill takes the nearest source, which may be another farm's water (plan
+ * 2026-12-20-farm-by-home-a2 C2). Resolves to "stopped", to the note of a failed pour, or to "" when nothing was
+ * poured or the pour worked.
+ */
+async function pourBackWater(context: SkillContext, snapshot: BotSnapshot, plot: FarmPlot, crop: string): Promise<"stopped" | string> {
+  const { water } = plot;
+  if ((await context.runtime.blocksIn(water, water)).blocks.get(`${water.x},${water.y},${water.z}`) !== "air" || carried(snapshot, "water_bucket") === 0) return "";
+  context.progress?.(`tending your ${crop} farm: pouring the water back in its middle`);
+  const poured = await context.body.act("use_bucket", { action: "pour", liquid: "water", x: water.x, y: water.y, z: water.z }, `Pour the water back in the middle of your ${crop} farm.`, { signal: context.signal });
+  if (context.signal.aborted) return "stopped";
+  return poured.status === "succeeded" ? "" : `could not pour the water back: ${poured.error ?? poured.status}`;
+}
+
+/** A failed pour back is named in the tend's result; the tend itself went on, so its status stands. */
+function withPourNote(result: SkillResult, note: string): SkillResult {
+  return note === "" || result.status === "stopped" ? result : { ...result, detail: `${result.detail}; ${note}` };
+}
+
+/**
+ * A tend the runtime answered incomplete (`[TEND_INCOMPLETE]`) whose every cell left as it was, other than a growing
+ * or watered one, is at the plot's middle: the middle's water is gone, and the rest of the farm was tended.
+ */
+function onlyMiddleLeft(error: string | null | undefined, skipped: Readonly<Record<string, readonly { x: number; z: number }[]>> | undefined, middle: Position): boolean {
+  if (!error?.startsWith("[TEND_INCOMPLETE]")) return false;
+  const left = Object.entries(skipped ?? {}).filter(([reason]) => reason !== "growing" && reason !== "water").flatMap(([, cells]) => cells);
+  return left.length > 0 && left.every((cell) => cell.x === middle.x && cell.z === middle.z);
 }
 
 /**
@@ -366,6 +402,8 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
   const harvest = harvestedText(tended, made.previous !== undefined);
   if (outcome.status === "succeeded") return { status: "done", detail: `${doneDetail}: ${harvest}${summary}` };
   if (outcome.status === "partial") return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvest}${summary}; ${left ?? outcome.error ?? ""}` };
+  // The rest of the farm was tended and only its middle is dry: part done, the fix named (plan 2026-12-20-farm-by-home-a2 T4).
+  if (onlyMiddleLeft(outcome.error, tended?.skipped, plot.water)) return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvest}${summary}; its middle at ${plot.water.x} ${plot.water.y} ${plot.water.z} has no water (it is gone): farm it again carrying a water_bucket to pour it back` };
   // Ground of air: the plot hangs in a cave or over a pit (live 2026-10-09: Ayla, in a cave at y 10, farmed "near my
   // current position" 20 times, each "25 not tillable (air)").
   const noGround = (tended?.skipped?.["not tillable (air)"]?.length ?? 0) >= plot.size * plot.size

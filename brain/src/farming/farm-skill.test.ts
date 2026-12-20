@@ -196,13 +196,72 @@ test("the first tend of a new farm stores the watered estimate", async () => {
   assert.equal(remembered[0]?.firstRipeIn, firstRipeIn(3, true, 0, 7));
 });
 
-test("a farm whose water is gone stores the dry estimate", async () => {
+test("a farm whose water is gone reads part done, naming its middle, and stores the dry estimate", async () => {
   const { runtime, farms, remembered } = grownFarm({ crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 8, ripeAge: { wheat: 7 }, water: 0 });
   runtime.tendSkipped = { "not tillable (air)": [{ x: 4, z: 6 }] };
   runtime.tendSkippedStatus = "failed";
   const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
-  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(result.status === "done" ? result.partly : undefined, true);
+  assert.match(result.status === "done" ? result.detail : "", /; its middle at 4 63 6 has no water \(it is gone\): farm it again carrying a water_bucket to pour it back$/u);
   assert.equal(remembered[0]?.firstRipeIn, firstRipeIn(3, false, 0, 7));
+});
+
+/** A known 3x3 wheat farm whose middle is air (its water gone) and whose tend answers as a complete one. */
+function dryMiddleFarm(inventory: { name: string; count: number }[]): { runtime: FakeRuntime; farms: KnownFarm[]; remembered: KnownFarm[] } {
+  const farm = grownFarm({ crops: { "wheat age 2": 8 }, emptyFarmland: 0, ripeAge: { wheat: 7 }, water: 1 });
+  farm.runtime.snapshot = { ...farm.runtime.snapshot, inventory };
+  farm.runtime.world.set("4,63,6", "air");
+  return farm;
+}
+
+test("a known farm whose middle is air pours water back from a carried water bucket before its tend, and no fill", async () => {
+  const { runtime, farms, remembered } = dryMiddleFarm([{ name: "wooden_hoe", count: 1 }, { name: "water_bucket", count: 1 }]);
+  const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime), ["use_bucket pour", "tend_crops"]);
+  assert.deepEqual(runtime.submitted[0]!.input, { action: "pour", liquid: "water", x: 4, y: 63, z: 6 });
+  assert.equal(runtime.world.get("4,63,6"), "water");
+});
+
+test("a known farm whose middle is air, with only an empty bucket carried, is tended without a fill", async () => {
+  const { runtime, farms, remembered } = dryMiddleFarm([{ name: "wooden_hoe", count: 1 }, { name: "bucket", count: 1 }]);
+  const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.deepEqual(calls(runtime), ["tend_crops"]);
+});
+
+test("a failed pour back does not end the tend: the tend goes on and its result says the water was not poured back", async () => {
+  const { runtime, farms, remembered } = dryMiddleFarm([{ name: "wooden_hoe", count: 1 }, { name: "water_bucket", count: 1 }]);
+  runtime.failNext.use_bucket = { error: "no water in reach", status: "failed" };
+  const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
+  assert.deepEqual(calls(runtime), ["use_bucket pour", "tend_crops"]);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.status === "done" ? result.detail : "", /; could not pour the water back: no water in reach$/u);
+});
+
+test("an abort during the pour back stops the farm before its tend", async () => {
+  const { runtime, farms, remembered } = dryMiddleFarm([{ name: "wooden_hoe", count: 1 }, { name: "water_bucket", count: 1 }]);
+  const controller = new AbortController();
+  runtime.failNext.use_bucket = { error: "cancelled by caller", status: "failed", effect: () => controller.abort() };
+  const context = contextFor(runtime, { farms, signal: controller.signal, rememberFarm: (farm) => remembered.push(farm) });
+  assert.deepEqual(await runStep({ skill: "farm", size: 3 }, context), { status: "stopped" });
+  assert.deepEqual(calls(runtime), ["use_bucket pour"]);
+});
+
+test("a tend left with a cell that is not the middle stays failed, though the middle is dry", async () => {
+  const { runtime, farms, remembered } = grownFarm({ crops: { "wheat age 2": 8 }, emptyFarmland: 0, ripeAge: { wheat: 7 }, water: 0 });
+  runtime.tendSkipped = { "not tillable (cobblestone)": [{ x: 3, z: 6 }], "not tillable (air)": [{ x: 4, z: 6 }] };
+  runtime.tendSkippedStatus = "failed";
+  const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+});
+
+test("a tend that stalls with only its dry middle left stays failed: the part-done reading needs the tend's own incomplete answer", async () => {
+  const { runtime, farms, remembered } = grownFarm({ crops: { "wheat age 2": 8 }, emptyFarmland: 0, ripeAge: { wheat: 7 }, water: 0 });
+  runtime.failNext.tend_crops = { error: "stalled: no progress for 60 s", status: "failed", result: { tended: { after: { crops: { "wheat age 2": 8 }, emptyFarmland: 0, ripeAge: { wheat: 7 } }, skipped: { "not tillable (air)": [{ x: 4, z: 6 }] } } } };
+  const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
+  assert.equal(result.status, "failed", JSON.stringify(result));
 });
 
 test("a tend with no stage clears the estimate", async () => {
