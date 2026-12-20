@@ -56,6 +56,8 @@ const positionSchema = z.strictObject({
   z: z.number().int(),
 });
 
+const carriedBuckets = z.record(z.string(), z.number().int().nonnegative());
+
 export const bucketUseEvidenceSchema = z.strictObject({
   dimension: z.string(),
   action: z.enum(["fill", "pour"]),
@@ -68,6 +70,12 @@ export const bucketUseEvidenceSchema = z.strictObject({
   aimedAt: positionSchema.optional(),
   heldBefore: z.string().nullable(),
   heldAfter: z.string().nullable(),
+  /**
+   * What the bot carries of the buckets this use trades, by item name: the empty bucket and the liquid's full one, when
+   * the request began and now (any bucket use since the request began is in the difference, this one's or another's).
+   * A fill from a stack of empty buckets leaves the hand on an empty bucket while the full one is in another slot.
+   */
+  carried: z.strictObject({ before: carriedBuckets, after: carriedBuckets }),
   /** The solid blocks a pour made out of liquid within ten blocks of it, by name (obsidian, cobblestone, stone...). */
   formed: z.record(z.string(), z.number().int().positive()),
   used: z.boolean(),
@@ -99,6 +107,8 @@ export const useBucketOutcomes = {
     `[BUCKET_SOURCE_PROTECTED] Every ${liquid} source found ${explored ? "on the way" : "loaded around you"} is inside a protected region (nearest: ${region}).`,
   onlyFarmSources: (liquid: string, nearest: Vec3, explored: boolean) =>
     `[BUCKET_SOURCE_FARM] Every ${liquid} source found ${explored ? "on the way" : "loaded around you"} waters farmland (a farm's water; nearest: ${nearest.x} ${nearest.y} ${nearest.z}): fill at another source, or name its cell if that farm is yours`,
+  protectedOrFarmSources: (liquid: string, region: string, farm: Vec3, explored: boolean) =>
+    `[BUCKET_SOURCE_PROTECTED_OR_FARM] Every ${liquid} source found ${explored ? "on the way" : "loaded around you"} is inside a protected region (nearest: ${region}) or waters farmland (a farm's water; nearest: ${farm.x} ${farm.y} ${farm.z}): fill at another source, or name its cell if that farm or region is yours`,
   chosenSourceProtected: (liquid: string, region: string) =>
     `[BUCKET_SOURCE_PROTECTED] The ${liquid} source chosen is now inside a protected region (${region}); nothing was scooped. Fill again to look for another.`,
   noSource: (liquid: string, explored: string | null) =>

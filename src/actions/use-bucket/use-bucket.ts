@@ -33,7 +33,6 @@ import { anyRegionAt, describeProtectedRegion } from "../../world/protected-regi
 import {
   HORIZONTAL,
   bucketItem,
-  carriedCount,
   feedsFarmland,
   isLiquidSource,
   isReplaceableForPlacement,
@@ -47,6 +46,7 @@ import {
   type Formed,
   type FormationWatch,
 } from "../../world/index.js";
+import { bucketCounts, carriedByName, type BucketCounts } from "./bucket-counts.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
 import type { ObserveRequest } from "../../session/request.js";
 import { cellBlockOf, isTilledSoil } from "../tend-crops/farm-body.js";
@@ -218,6 +218,8 @@ interface BucketProgress {
   target: Vec3 | null;
   targetBefore: string | null;
   readonly heldBefore: string | null;
+  /** The bucket counts when the request began, kept across the attempts a reflex splits it into. */
+  readonly carriedBefore: BucketCounts;
   /** The cells around a pour's cell that were open before the water or lava landed. */
   watch: FormationWatch | null;
   aimedAt?: Vec3;
@@ -237,6 +239,10 @@ function evidence(bot: Bot, progress: BucketProgress): BucketUseEvidence {
     ...(progress.aimedAt && { aimedAt: coordinates(progress.aimedAt.floored()) }),
     heldBefore: progress.heldBefore,
     heldAfter: bot.heldItem?.name ?? null,
+    carried: {
+      before: carriedByName(progress.request.liquid, progress.carriedBefore),
+      after: carriedByName(progress.request.liquid, bucketCounts(bot, progress.request.liquid)),
+    },
     formed: progress.formed,
     used: progress.used,
     ...(progress.explored !== undefined && { explored: progress.explored }),
@@ -297,6 +303,10 @@ function fillableSources(
   const sources = checked.filter(({ region, farm }) => region === null && !farm).map(({ source }) => source);
   if (sources.length > 0) return { sources };
   const farmed = checked.find(({ farm }) => farm);
+  const walled = checked.find(({ region, farm }) => region !== null && !farm);
+  if (farmed && walled) {
+    return { error: useBucketOutcomes.protectedOrFarmSources(liquid, describeProtectedRegion(walled.region!), farmed.source, search.explored) };
+  }
   if (farmed) return { error: useBucketOutcomes.onlyFarmSources(liquid, farmed.source, search.explored) };
   return {
     error: useBucketOutcomes.onlyProtectedSources(liquid, describeProtectedRegion(checked[0]!.region!), search.explored),
@@ -380,15 +390,6 @@ async function aimWithCloserSteps(
     aim = aimAtTarget();
   }
   return aim ? { aim } : { error: useBucketOutcomes.noFace };
-}
-
-interface BucketCounts {
-  readonly empty: number;
-  readonly full: number;
-}
-
-function bucketCounts(bot: Bot, liquid: BucketLiquid): BucketCounts {
-  return { empty: carriedCount(bot, bucketItem(liquid, false)), full: carriedCount(bot, bucketItem(liquid, true)) };
 }
 
 /**
@@ -510,6 +511,7 @@ export function beginUseBucket(
     target: request.cell ? new Vec3(request.cell.x, request.cell.y, request.cell.z) : null,
     targetBefore: null,
     heldBefore: bot.heldItem?.name ?? null,
+    carriedBefore: before,
     watch: null,
     formed: {},
     used: false,
@@ -558,9 +560,13 @@ export function formatUseBucketResult(result: UseBucketResult): string {
     : bucket.action === "fill"
       ? `Filled the bucket with **${bucket.liquid}** from ${target}.`
       : `Poured **${bucket.liquid}** into ${target}.`;
+  const carried = Object.keys(bucket.carried.before).map(
+    (name) => `\`${name}\` ${bucket.carried.before[name]} → ${bucket.carried.after[name]}`,
+  );
   const lines = [
     summary,
     `- Hand: \`${bucket.heldBefore ?? "empty"}\` → \`${bucket.heldAfter ?? "empty"}\` in \`${bucket.dimension}\``,
+    `- Carried since the request began: ${carried.join(", ")}`,
     `- Target: \`${bucket.targetBefore ?? "unloaded"}\` → \`${bucket.targetAfter ?? "unloaded"}\``,
   ];
   if (bucket.aimedAt) lines.push(`- Aimed at: \`${bucket.aimedAt.x}, ${bucket.aimedAt.y}, ${bucket.aimedAt.z}\``);

@@ -305,6 +305,80 @@ test("farmland beside a lava source does not make it a farm's water: the lava fi
   assert.equal(casts, 1, "a lava source beside farmland is not refused: it reaches the cast");
 });
 
+/** The refusal when the dropped sources are of both kinds: each nearest is of its own kind. */
+function protectedOrFarmText(region: string, farmNearest: string, explored: boolean): string {
+  return `[BUCKET_SOURCE_PROTECTED_OR_FARM] Every water source found ${explored ? "on the way" : "loaded around you"} is inside a protected region (nearest: ${region}) or waters farmland (a farm's water; nearest: ${farmNearest}): fill at another source, or name its cell if that farm or region is yours`;
+}
+
+for (const explored of [false, true]) {
+  test(`a fill refused for a protected pond and a farm's water names the nearest of each (${explored ? "exploring" : "loaded"} sources)`, async () => {
+    const positions = [NEAR_SOURCE, FAR_SOURCE];
+    const { bot, fill, bucketUses } = shoreWithSources(positions, new Vec3(0.5, 64, 0.5), [FARM_BESIDE_NEAR]);
+    setProtectedRegionsProvider(bot, () => [shoreRegion(bot, FAR_SOURCE, { regionId: 8, label: "well", owner: "Alex" })]);
+    let routes = 0;
+    const result = await fill(null, {
+      ...(explored && { explore: async () => ({ kind: "found", positions, explored }) }),
+      navigate: async () => {
+        routes += 1;
+        return APPROACH_COMPLETE;
+      },
+    });
+
+    assert.equal(result.status, "failed");
+    assert.equal(result.error, protectedOrFarmText("protected region #8 'well' (owner Alex)", "4 63 0", explored));
+    assert.equal(routes, 0);
+    assert.equal(bucketUses(), 0);
+  });
+
+  test(`a fill refused for a farm's water and a protected pond names the nearest of each, the farm's being the farther (${explored ? "exploring" : "loaded"} sources)`, async () => {
+    const positions = [NEAR_SOURCE, FAR_SOURCE];
+    const { bot, fill, garden, bucketUses } = shoreWithSources(positions, new Vec3(0.5, 64, 0.5), [new Vec3(9, 63, -1)]);
+    setProtectedRegionsProvider(bot, () => [garden()]);
+    let routes = 0;
+    const result = await fill(null, {
+      ...(explored && { explore: async () => ({ kind: "found", positions, explored }) }),
+      navigate: async () => {
+        routes += 1;
+        return APPROACH_COMPLETE;
+      },
+    });
+
+    assert.equal(result.status, "failed");
+    assert.equal(result.error, protectedOrFarmText("protected region #7 'garden' (owner TestBot)", "9 63 0", explored));
+    assert.equal(routes, 0);
+    assert.equal(bucketUses(), 0);
+  });
+
+  test(`a source both protected and beside farmland is a farm's water, not the protected nearest (${explored ? "exploring" : "loaded"} sources)`, async () => {
+    const positions = [NEAR_SOURCE, FAR_SOURCE];
+    const { bot, fill, garden, bucketUses } = shoreWithSources(positions, new Vec3(0.5, 64, 0.5), [FARM_BESIDE_NEAR]);
+    setProtectedRegionsProvider(bot, () => [
+      garden(),
+      shoreRegion(bot, FAR_SOURCE, { regionId: 8, label: "well", owner: "Alex" }),
+    ]);
+
+    const result = await fill(null, explored ? { explore: async () => ({ kind: "found", positions, explored }) } : {});
+
+    assert.equal(result.status, "failed");
+    assert.equal(result.error, protectedOrFarmText("protected region #8 'well' (owner Alex)", "4 63 0", explored));
+    assert.equal(bucketUses(), 0);
+  });
+}
+
+test("a source both protected and beside farmland, with no other source, is refused as the farm's water alone", async () => {
+  const { bot, fill, garden, bucketUses } = shoreWithSources([NEAR_SOURCE], SHORE, [FARM_BESIDE_NEAR]);
+  setProtectedRegionsProvider(bot, () => [garden()]);
+
+  const result = await fill(null);
+
+  assert.equal(result.status, "failed");
+  assert.equal(
+    result.error,
+    "[BUCKET_SOURCE_FARM] Every water source found loaded around you waters farmland (a farm's water; nearest: 4 63 0): fill at another source, or name its cell if that farm is yours",
+  );
+  assert.equal(bucketUses(), 0);
+});
+
 test("after the farm refusal the next automatic fill takes the farther pond", async () => {
   const { bot, fill, arrive, bucketUses } = shoreWithSources([NEAR_SOURCE, FAR_SOURCE], SHORE, [FARM_BESIDE_NEAR]);
   let routes = 0;
