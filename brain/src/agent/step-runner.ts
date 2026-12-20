@@ -228,7 +228,12 @@ export class StepRunner {
       toolsLost: work.toolsLost,
       toldPlaces: work.toldPlaces,
       hostileInterruptions: this.hostileInterruptions,
-      ...(getsAnimalUses(work) && { animalsOffered: work.animalsOffered, animalUses: (current: BotSnapshot) => this.host.facts.animalUses(work, current, persona.foodReserve, "stop") }),
+      ...(getsAnimalUses(work) && {
+        animalsOffered: work.animalsOffered,
+        animalUses: (current: BotSnapshot) => this.host.facts.animalUses(work, current, persona.foodReserve, "stop"),
+        animalPen: (current: BotSnapshot) => this.host.facts.penUses(work, current, "stop"),
+        penBill: (current: BotSnapshot) => this.host.facts.penBillFor(current),
+      }),
       ...(requester === null && { needed: (current: BotSnapshot) => this.neededFor(current, work) }),
       phase: (activity) => {
         gain.alive();

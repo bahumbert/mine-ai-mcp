@@ -831,6 +831,28 @@ test("the step runner gives an own objective's explore the animals' uses: it sto
   assert.equal((await play(newWork({ text: "hungry", requester: null, purpose: null }, null, hungry))).told, true, "the explore a hungry question chose stops for a food animal");
 });
 
+test("the pen stop reaches the model through the step runner: an own objective's explore at a home with no pen gives its detail the pen's bill", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const sheep = { name: "sheep", kind: "animal" as const, hostile: false, count: 3, distance: 20, position: { x: 96, y: 64, z: -20 } };
+  const runtime = knowing([], new MobsLoadAt(96, [sheep]));
+  runtime.notBlocks = new Set(["cow"]);
+  // Sheep that give no need (wool only) and a food list a pen needs: a pen-only stop, with the home's pen bill and no pen.
+  runtime.whereabouts = { sheep: { mob: "sheep", hostile: false, loaded: 3, eats: ["wheat"], drops: [{ item: "white_wool", chance: 1, food: null }] } };
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, foods: [{ name: "bread", count: 20, points: 5, saturation: 1 }] };
+  const door = { x: 90, y: 64, z: 0 };
+  const home = { name: "your home", door, facing: "north", dimension: "overworld", min: { x: 86, y: 64, z: -4 }, max: { x: 94, y: 70, z: 4 }, house: { size: "small", style: "medieval", door, facing: "north", materials: {} } } as const;
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log, () => ({ home, pen: null, places: [] })), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const work = ownWork();
+  const chosen = decision({ skill: "explore", toward: "east", chunks: 8, for: "cow" });
+  const run = await clock.settle(runner.runChosenStep(work, chosen, await runtime.status()), 1_000);
+  assert.equal(run.result.status === "done" ? run.result.told : null, true, "the stop is an answer");
+  assert.equal(run.result.status === "done" ? run.result.detail : "", "stopped for 3 sheep 20 blocks north, around 96 -20 (could be penned: they follow wheat): a pen by your home takes 22 fences and 2 fence gates, you carry 0 and 0; this explore sent again walks on");
+});
+
 /** The breed's receipt (as `breed.test.ts` has it): two cows fed wheat at x 3.5 and 5.5, the young at x 4.5. */
 const breedReceipt = {
   animal: "cow", food: "wheat", fed: 2, foodUnconfirmed: 0, young: { entityId: 41, position: { x: 4.5, y: 64, z: -2.5 } },

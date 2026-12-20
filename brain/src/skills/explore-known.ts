@@ -32,28 +32,53 @@ export function toldPlaceAnswer(read: Readonly<Record<string, MobWhereabouts>>, 
 /** The animal species of these mobs, as an explore of this objective offers them: the game's animal category and not hostile (`animalMobs`). */
 const animalSpecies = (mobs: BotSnapshot["mobs"]): string[] => [...new Set(animalMobs(mobs).map((mob) => mob.name))];
 
-/** The animals in sight where an explore starts are offered with no stop: the model just saw them in its prompt. */
+/** The key a species' pen offer is kept under in `animalsOffered` (its uses keep the bare species name). */
+const penKey = (name: string): string => `pen:${name}`;
+
+/** The animals in sight where an explore starts are offered with no stop: the model just saw them in its prompt, uses and pen alike. */
 export function offerSeenAnimals(context: Pick<SkillContext, "animalsOffered">, mobs: BotSnapshot["mobs"]): void {
-  for (const name of animalSpecies(mobs)) context.animalsOffered?.add(name);
+  for (const name of animalSpecies(mobs)) {
+    context.animalsOffered?.add(name);
+    context.animalsOffered?.add(penKey(name));
+  }
 }
 
+const noAnswer = (): Readonly<Record<string, string>> => ({});
+
 /**
- * The answer of an explore stopped at a leg's end for animals in sight that give what the bot lacks and were not offered yet in
- * this objective (D6): each with its count, place and uses (nearest first), and that `get_items` hunts it there and the same explore
- * sent again walks on. Their species join `animalsOffered`, so each is offered once per objective. Null (the walk goes on) for
- * a context with no uses or no offered set (an order, a situation), no new animal, none with a use, or a read that fails. The tools
- * the walk lost (`toolsLost`) are told after it, as a report tells them.
+ * The answer of an explore stopped at a leg's end for animals in sight that give what the bot lacks, or that its home's pen
+ * would take (plan 2026-12-20-ranching-sooner Task 5), and were not offered yet in this objective (D6): each with its count, place
+ * and what it gives and the pen clause (nearest first). `get_items` hunts it there is told when a species has a use, the pen's bill
+ * when a pen clause is named and the home has no pen (`penBill`), and the same explore sent again walks on. A species with a use is
+ * offered under its name, a species with a pen clause under `pen:<species>`, so each is offered once per objective and kind. Null (the
+ * walk goes on) for a context with no uses or no offered set (an order, a situation), no new animal, none with a use or a pen clause,
+ * or a read that fails. The tools the walk lost (`toolsLost`) are told after it, as a report tells them.
  */
-export async function animalStop(context: Pick<SkillContext, "animalUses" | "animalsOffered">, snapshot: BotSnapshot, here: Position, toolsLost: ReturnType<typeof lostTools> = []): Promise<SkillResult | null> {
-  const { animalUses, animalsOffered } = context;
+export async function animalStop(context: Pick<SkillContext, "animalUses" | "animalPen" | "penBill" | "animalsOffered">, snapshot: BotSnapshot, here: Position, toolsLost: ReturnType<typeof lostTools> = []): Promise<SkillResult | null> {
+  const { animalUses, animalPen, penBill, animalsOffered } = context;
   if (animalUses === undefined || animalsOffered === undefined) return null;
-  const fresh = animalMobs(snapshot.mobs).filter((mob) => !animalsOffered.has(mob.name));
+  const mobs = animalMobs(snapshot.mobs);
+  const fresh = mobs.filter((mob) => !animalsOffered.has(mob.name));
   if (fresh.length === 0) return null;
-  const uses = await animalUses({ ...snapshot, mobs: fresh }).catch((): Readonly<Record<string, string>> => ({}));
-  const useful = fresh.filter((mob) => (uses[mob.name] ?? "") !== "").sort((a, b) => a.distance - b.distance);
+  const penFresh = fresh.filter((mob) => !animalsOffered.has(penKey(mob.name)));
+  const uses = await animalUses({ ...snapshot, mobs: fresh }).catch(noAnswer);
+  const pens = animalPen === undefined || penFresh.length === 0 ? {} : await animalPen({ ...snapshot, mobs: penFresh }).catch(noAnswer);
+  const useful = mobs.flatMap((mob) => {
+    const use = uses[mob.name] ?? "";
+    const pen = pens[mob.name] ?? "";
+    return use === "" && pen === "" ? [] : [{ mob, use, pen }];
+  }).sort((a, b) => a.mob.distance - b.mob.distance);
   if (useful.length === 0) return null;
-  for (const mob of useful) animalsOffered.add(mob.name);
-  const named = useful.map((mob) => `${mob.count} ${mob.name} ${creatureWhere(here, mob)} (${uses[mob.name]})`).join("; ");
+  for (const { mob, use, pen } of useful) {
+    if (use !== "") animalsOffered.add(mob.name);
+    if (pen !== "") animalsOffered.add(penKey(mob.name));
+  }
+  const named = useful.map(({ mob, use, pen }) => `${mob.count} ${mob.name} ${creatureWhere(here, mob)} (${[use, pen].filter((part) => part !== "").join("; ")})`).join("; ");
+  const hunt = useful.some(({ use }) => use !== "") ? ": get_items what you want from it hunts it there" : "";
+  // `penBill` is null when the home has a pen (`penBillFor`), so the bill sentence never follows a pen note. A pen note with a pen
+  // of the home is the bring line (`penClause`), which names the pen instead.
+  const bill = penBill !== undefined && useful.some(({ pen }) => pen !== "") ? await penBill(snapshot).catch(() => null) : null;
+  const pensBill = bill === null ? "" : `: a pen by your home takes ${bill.fences} fences and ${bill.gates} fence gates, you carry ${bill.carriedFences} and ${bill.carriedGates}`;
   const lost = toolsLost.map((loss) => `; ${lostToolDetail(loss)}`).join("");
-  return { status: "done", told: true, detail: `stopped for ${named}: get_items what you want from it hunts it there; this explore sent again walks on${lost}` };
+  return { status: "done", told: true, detail: `stopped for ${named}${hunt}${pensBill}; this explore sent again walks on${lost}` };
 }

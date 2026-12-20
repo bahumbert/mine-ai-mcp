@@ -2,6 +2,7 @@ import type { Activity } from "./activities.ts";
 import { describeStep, type Step } from "./actions.ts";
 import type { Materials, Site } from "./building/plan.ts";
 import type { BlockRole, Variants } from "./building/blueprint.ts";
+import type { PenBill } from "./building/pen-parts.ts";
 import type { Body } from "./body.ts";
 import type { CavePolicy } from "./cave-caution.ts";
 import type { HomeRecord, KnownPlace, SignLinesInput } from "./mind.ts";
@@ -137,6 +138,13 @@ export interface SkillContext {
    * order's or a situation's explore never stops for an animal. Absent: no stop.
    */
   readonly animalUses?: (snapshot: BotSnapshot) => Promise<Readonly<Record<string, string>>>;
+  /**
+   * What a pen of the home would do with the animals in this snapshot, by species (`GameFacts.penUses` read at a leg's end):
+   * `could be penned` with no pen, or the count a ready pen holds. Set with `animalUses`; absent: no pen clause.
+   */
+  readonly animalPen?: (snapshot: BotSnapshot) => Promise<Readonly<Record<string, string>>>;
+  /** The pen's bill for what the bot carries (`GameFacts.penBillFor`): the stop's pen sentence, given only with a home and no pen. Absent: no sentence. */
+  readonly penBill?: (snapshot: BotSnapshot) => Promise<PenBill | null>;
   /** The animal species an explore of this objective already offered (stopped for, or in sight where it started), kept for the objective's life by the agent: a species is offered once. Absent: no stop. */
   readonly animalsOffered?: Set<string>;
 }
