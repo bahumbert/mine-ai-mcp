@@ -72,6 +72,14 @@ test("a stop while the runtime feeds is a stopped step with no receipt", async (
   assert.deepEqual(await running, { status: "stopped" });
 });
 
+test("a stop after the runtime answered is a done step with its receipt: the young were born whatever the agent did next", async () => {
+  const runtime = runtimeAnswering(twoCowsBred);
+  const controller = new AbortController();
+  const armed = runtime.succeedNext.breed_animals!;
+  runtime.succeedNext.breed_animals = { ...armed, effect: () => controller.abort() };
+  assert.deepEqual(await runStep(breedCows, contextFor(runtime, { signal: controller.signal })), { status: "done", detail: DONE_LINE, bred: twoCowsBred });
+});
+
 test("a done breed with the food still held says so", async () => {
   const runtime = runtimeAnswering({ ...twoCowsBred, foodHeld: true });
   const result = await runStep(breedCows, contextFor(runtime));
@@ -225,7 +233,8 @@ const OWN_HOME: HomeRecord = {
 };
 const DONE_LINE = "fed 2 cow wheat: a young cow at 4 64 -3";
 const GATES_SHUT = "the gates of your pen read shut";
-const FOOD_NOT_SHUT = "the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen build shuts them";
+const PEN_NOT_CHECKED = "the pen was not checked after: stopped; pen build checks and shuts the gates";
+const FOOD_NOT_SHUT ="the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen build shuts them";
 const inputsOf = (runtime: FakeRuntime, tool: string) => runtime.submitted.filter((call) => call.tool === tool).map((call) => call.input);
 const shutInputs = PEN_PLAN.gates.map((gate) => ({ x: gate.x, y: gate.y, z: gate.z, open: false }));
 const FOOD_PUT_AWAY = { ...twoCowsBred, foodHeld: false };
@@ -368,17 +377,28 @@ test("breed without a pen box reads no gate", async () => {
   }
 });
 
+test("breed in the pen: a stop after the call answered keeps its receipt, reads no gate and says the pen was not checked", async () => {
+  const visit = visiting({ result: FOOD_PUT_AWAY });
+  const opens = visit.runtime.succeedNext.breed_animals!;
+  visit.runtime.succeedNext.breed_animals = { ...opens, effect: () => { opens.effect?.(); visit.controller.abort(); } };
+  assert.deepEqual(await visit.run(), { status: "done", detail: `${DONE_LINE}; ${PEN_NOT_CHECKED}`, bred: FOOD_PUT_AWAY });
+  assert.deepEqual(visit.runtime.submitted.map((call) => call.tool), ["breed_animals"], "no walk and no use_gate after the stop");
+  // A stopped body.act submits nothing, so `submitted` alone cannot tell a missing stop check: the gates are not read either.
+  assert.equal(gatesRead(visit.runtime), 0);
+  assert.deepEqual(PEN_PLAN.gates.map((gate) => visit.runtime.openCells.get(cellKey(gate))), [true, true], "the gates stay as the walk in left them");
+});
+
+test("breed in the pen: a stop after the call answered with the food still held says the herd would follow, as the visit does", async () => {
+  const visit = visiting({ result: FOOD_HELD });
+  const opens = visit.runtime.succeedNext.breed_animals!;
+  visit.runtime.succeedNext.breed_animals = { ...opens, effect: () => { opens.effect?.(); visit.controller.abort(); } };
+  const result = await visit.run();
+  assert.ok(result.status === "done" && result.detail === `fed 2 cow wheat: a young cow at 4 64 -3; food still held; ${FOOD_NOT_SHUT}`, JSON.stringify(result));
+  assert.deepEqual(visit.runtime.submitted.map((call) => call.tool), ["breed_animals"]);
+});
+
 test("breed in the pen: a stop leaves the gates as they are and asks nothing more", async () => {
   const rows: { at: string; arm(visit: Visit): void; asked: readonly unknown[]; gates: readonly boolean[]; gateReads: number | null }[] = [
-    {
-      at: "after the call",
-      arm: (visit) => {
-        const opens = visit.runtime.succeedNext.breed_animals!;
-        visit.runtime.succeedNext.breed_animals = { ...opens, effect: () => { opens.effect?.(); visit.controller.abort(); } };
-      },
-      // A stopped body.act submits nothing, so `submitted` alone cannot tell a missing stop check: the gates are not read either.
-      asked: [], gates: [true, true], gateReads: 0,
-    },
     {
       at: "between the two use_gate calls",
       arm: (visit) => {

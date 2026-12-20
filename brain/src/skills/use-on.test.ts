@@ -196,11 +196,21 @@ test("use_on in the pen: a stop during the count after the gates is stopped with
   assert.deepEqual(rigged.openNow(), [false, false], "the gates were shut before the stop landed");
 });
 
-test("use_on in the pen: a stop during the use is stopped and reads no gate", async () => {
+test("a stop after the use answered is a done step: the gains are told and kept whatever the agent did next", async () => {
+  const told: unknown[] = [];
+  const controller = new AbortController();
+  const runtime = runtimeAnswering(twoSheared);
+  const armed = runtime.succeedNext.use_on_animals!;
+  runtime.succeedNext.use_on_animals = { ...armed, effect: () => controller.abort() };
+  assert.deepEqual(await runStep(shearSheep, contextFor(runtime, { signal: controller.signal, rememberAnimalUse: (use) => told.push(use) })), { status: "done", detail: SHEARED });
+  assert.deepEqual(told, [{ animal: "sheep", item: "shears", gained: [{ item: "white_wool", count: 3 }] }]);
+});
+
+test("use_on in the pen: a stop after the use answered is done, reads no gate and says the pen was not checked", async () => {
   const rigged = usingInPen(PEN_GATES);
   const armed = rigged.runtime.succeedNext.use_on_animals!;
   rigged.runtime.succeedNext.use_on_animals = { ...armed, effect: () => { armed.effect?.(); rigged.controller.abort(); } };
-  assert.deepEqual(await rigged.run(), { status: "stopped" });
+  assert.deepEqual(await rigged.run(), { status: "done", detail: `${SHEARED}; the pen was not checked after: stopped; pen build checks and shuts its gates` });
   assert.deepEqual(submittedTools(rigged.runtime), ["use_on_animals"], "no walk and no use_gate after a stop");
   assert.deepEqual(rigged.runtime.cellsRead, [], "the gates are not read after a stop");
   assert.equal(rigged.censusReads(), 1, "only the census before the visit");

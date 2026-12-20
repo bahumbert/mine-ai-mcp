@@ -828,6 +828,7 @@ function culling(adults: number, young = 0): Rig {
 }
 
 const GATES_SHUT = "the gates of your pen read shut";
+const GATES_NOT_CHECKED = "the gates were not checked: stopped; pen build checks and shuts them";
 
 /**
  * The hunt leaves `gates` of the pen open, added to what `huntLeaves` armed: a route opens a gate it passes and does not walk back to close it
@@ -847,13 +848,13 @@ function huntOpensGates(rigged: Rig, gates: readonly Position[] = PAIR.gates, al
  * `src/actions/hunt-mob/contract.ts`): the call's `asked` kills and `keep`, the kills made, the end (a done hunt ends on one
  * of the three words, a failed one on none) and the gains; the animals it leaves are what the next read shows.
  */
-function huntLeaves(rigged: Rig, hunt: { kills: number; gains: readonly { item: string; count: number }[]; keep: number; asked: number; end?: "max_kills" | "keep_adults" | "inventory_full" }, left: AnimalsRead, status: "succeeded" | "failed" = "succeeded", error = ""): void {
+function huntLeaves(rigged: Rig, hunt: { kills: number; gains: readonly { item: string; count: number }[]; keep: number; asked: number; end?: "max_kills" | "keep_adults" | "inventory_full" }, left: AnimalsRead, status: "succeeded" | "partial" | "failed" = "succeeded", error = ""): void {
   const grownLeft = left.groups.filter((group) => group.name === "cow" && group.age === "adult").reduce((sum, group) => sum + group.inside, 0);
   const cull = cullEvidenceSchema.parse({ maxKills: hunt.asked, regionId: 7, keepAdults: hunt.keep, end: status === "succeeded" ? hunt.end ?? "max_kills" : null, grownLeft, gains: hunt.gains });
   const result = { status, hunt: { mob: "cow", kills: hunt.kills, cull } };
   const effect = () => { rigged.runtime.animalsRead = left; };
   if (status === "succeeded") rigged.runtime.succeedNext.collect_mob_drop = { result, effect };
-  else rigged.runtime.failNext.collect_mob_drop = { error, result, effect };
+  else rigged.runtime.failNext.collect_mob_drop = { error, result, effect, ...(status === "partial" && { status }) };
 }
 
 test("the cull step takes an animal and a keep of 0 to 64; build and release take neither", () => {
@@ -1007,12 +1008,22 @@ test("a cancel while the pen is read is stopped: no hunt, and no 'nothing to cul
   }
 });
 
-test("a cancel during the hunt is stopped with no census after; the next step reads the pen afresh and finishes", async () => {
+test("a cancel before the hunt answers is stopped: a hunt cancelled by the stop reads no answer, so no census and no gate follow", async () => {
+  const rigged = culling(5);
+  rigged.runtime.durations.collect_mob_drop = 5;
+  const running = rigged.run(cullStep("cow", 2));
+  rigged.controller.abort();
+  assert.deepEqual(await running, { status: "stopped" });
+  assert.equal(rigged.runtime.animalCalls.length, 1, "only the census before the hunt");
+  assert.deepEqual(calls(rigged.runtime, "use_gate"), []);
+});
+
+test("a stop after the hunt answered: the cull is done with its kills, no census and no gate after, and the next step reads the pen afresh and finishes", async () => {
   const rigged = culling(5);
   huntLeaves(rigged, { kills: 1, gains: [], keep: 2, asked: 3 }, cowsRead(4));
   const first = rigged.runtime.succeedNext.collect_mob_drop!;
   rigged.runtime.succeedNext.collect_mob_drop = { ...first, effect: () => { first.effect?.(); rigged.controller.abort(); } };
-  assert.deepEqual(await rigged.run(cullStep("cow", 2)), { status: "stopped" });
+  assert.deepEqual(await rigged.run(cullStep("cow", 2)), { status: "done", detail: `culled 1 cow, got nothing; the animals left were not counted; ${GATES_NOT_CHECKED}` });
   assert.equal(rigged.runtime.animalCalls.length, 1, "only the census before the hunt");
   huntLeaves(rigged, { kills: 2, gains: [{ item: "beef", count: 2 }], keep: 2, asked: 2 }, cowsRead(2));
   assert.deepEqual(await rigged.run(cullStep("cow", 2), { signal: new AbortController().signal }), { status: "done", detail: `culled 2 cow, got 2 beef; 2 grown and 0 young left; ${GATES_SHUT}` });
@@ -1075,10 +1086,32 @@ test("cull: animals past the kills are named", async () => {
   assert.deepEqual(await rigged.run(cullStep("cow", 2)), { status: "done", detail: `culled 1 cow, got nothing; 1 grown and 0 young left; ${GATES_SHUT}; 1 cow left your pen` });
 });
 
-test("cull: a stop after the hunt leaves the gates and submits no use_gate", async () => {
+test("cull: a part-done hunt (1 of 3 killed) is a done step part way: part done, its error, the kills and the pen's gates read", async () => {
+  const rigged = culling(5, 1);
+  huntLeaves(rigged, { kills: 1, gains: [{ item: "beef", count: 2 }], keep: 2, asked: 3 }, cowsRead(4, 1), "partial", "[HUNT_STOPPED] a zombie attacked");
+  assert.deepEqual(await rigged.run(cullStep("cow", 2)), { status: "done", partly: true, detail: `part done: [HUNT_STOPPED] a zombie attacked; culled 1 cow, got 2 beef; 4 grown and 1 young left; ${GATES_SHUT}` });
+});
+
+test("cull: a hunt that met its count and says what came after it: done, the afterGoal in the answer", async () => {
+  const rigged = culling(5, 1);
+  huntLeaves(rigged, { kills: 3, gains: [{ item: "beef", count: 3 }], keep: 2, asked: 3 }, cowsRead(2, 1));
+  const armed = rigged.runtime.succeedNext.collect_mob_drop!;
+  rigged.runtime.succeedNext.collect_mob_drop = { ...armed, result: { ...armed.result, afterGoal: "[HUNT_UNSAFE_HANDOFF] a zombie is near" } };
+  assert.deepEqual(await rigged.run(cullStep("cow", 2)), { status: "done", detail: `culled 3 cow, got 3 beef; after it: [HUNT_UNSAFE_HANDOFF] a zombie is near; 2 grown and 1 young left; ${GATES_SHUT}` });
+});
+
+test("cull: the last gate shut and then a stop reads shut (a stop is read before the next gate's act, never after the last)", async () => {
+  const rigged = cullLeavingGatesOpen([PAIR.gates[1]!]);
+  const shutsGate = rigged.runtime.succeedEffects.use_gate!;
+  rigged.runtime.succeedEffects.use_gate = (input) => { shutsGate(input); rigged.controller.abort(); };
+  assert.deepEqual(await rigged.run(cullStep("cow", 2)), { status: "done", detail: DETAIL_SHUT });
+  assert.deepEqual(calls(rigged.runtime, "use_gate"), gateInputs([PAIR.gates[1]!]));
+});
+
+test("cull: a stop after the hunt answered leaves the gates and submits no use_gate: the answer says the gates were not checked", async () => {
   const rigged = cullLeavingGatesOpen();
   huntOpensGates(rigged, PAIR.gates, () => rigged.controller.abort());
-  assert.deepEqual(await rigged.run(cullStep("cow", 2)), { status: "stopped" });
+  assert.deepEqual(await rigged.run(cullStep("cow", 2)), { status: "done", detail: `culled 3 cow, got 3 beef; the animals left were not counted; ${GATES_NOT_CHECKED}` });
   assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), ["collect_mob_drop"]);
   // The one read of the gates is the census before the hunt: the planted mutant (no stop check before the shut) reads them again and fails here, and a stopped body.act submits nothing, so `submitted` alone cannot tell it.
   assert.equal(gateReads(rigged.runtime), 1, "the gates are read once, by the census before the hunt, and not again after a stop");
@@ -1179,6 +1212,13 @@ test("bring: gates read open", async () => {
   assert.deepEqual(await rigged.run(bringStep()), { status: "done", detail: "led 2 cow into the pen (1 lost); a gate of the pen reads open: shut it with use_gate" });
 });
 
+// A pin, not a red: `lead_animals` answers `partial` in its schema only, no game answer shows it, and the old code read it the same way through `resultOf` (Task 5).
+test("bring: a part-done lead is a done step part way with its error", async () => {
+  const part = bringing();
+  part.runtime.failNext.lead_animals = { status: "partial", error: "[LEAD_FOLLOWERS_LOST] 2 of 3 cow followed you in", result: THREE_LED };
+  assert.deepEqual(await part.run(bringStep()), { status: "done", partly: true, detail: "part done: [LEAD_FOLLOWERS_LOST] 2 of 3 cow followed you in" });
+});
+
 test("bring: gates not read", async () => {
   const rigged = bringing();
   rigged.runtime.succeedNext.lead_animals = { result: { ...THREE_LED, gateOpen: null } };
@@ -1260,11 +1300,20 @@ test("an older runtime without lead_animals: the client's own error reaches the 
   assert.deepEqual(rigged.saves, []);
 });
 
-test("a cancel during the lead is stopped: no note, and the next bring leads again from where the bot stands", async () => {
+test("a cancel while the lead runs is stopped: no note", async () => {
+  const rigged = bringing();
+  rigged.runtime.durations.lead_animals = 5;
+  const running = rigged.run(bringStep());
+  rigged.controller.abort();
+  assert.deepEqual(await running, { status: "stopped" });
+  assert.deepEqual(rigged.saves, []);
+});
+
+test("a stop after the lead answered is done with its counts and the note saved; the next bring leads again from where the bot stands", async () => {
   const rigged = bringing();
   rigged.runtime.succeedNext.lead_animals = { result: THREE_LED, effect: () => rigged.controller.abort() };
-  assert.deepEqual(await rigged.run(bringStep()), { status: "stopped" });
-  assert.deepEqual(rigged.saves, []);
+  assert.deepEqual(await rigged.run(bringStep()), { status: "done", detail: "led 2 cow into the pen (1 lost); the gates read shut" });
+  assert.equal(rigged.saves.length, 1, "the led animals are on the note");
   rigged.runtime.succeedNext.lead_animals = { result: THREE_LED };
   assert.equal((await rigged.run(bringStep(), { signal: new AbortController().signal })).status, "done");
   assert.equal(calls(rigged.runtime, "lead_animals").length, 2);

@@ -3,7 +3,8 @@ import { leadAnimalsOutcomes, leadAnimalsResultSchema, type LeadAnimalsReceipt }
 import type { PenPlan } from "../building/pen.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { receiptOf, resultOf } from "./single-action.ts";
+import { receiptOf } from "./single-action.ts";
+import { afterGoalOf, answered, stepOf } from "./step-outcome.ts";
 import { cellText, fail, penInReach, planOf, save, type PenStep } from "./pen-note.ts";
 
 /** The cell in the middle of the pen's inside, at its floor (an even side takes the lower of its two middle cells): where `lead_animals` leads the followers to. */
@@ -37,11 +38,14 @@ export async function bringPen(context: SkillContext, step: PenStep): Promise<Sk
   const plan = planOf(kept);
   context.progress?.(`leading my ${step.animal} into the pen`);
   const outcome = await context.body.act("lead_animals", { animal: step.animal, to: insideCentre(plan), gates: plan.gates, box: plan.inside }, `Lead the ${step.animal} near me into my pen.`, { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
-  if (outcome.status !== "succeeded") return resultOf("lead_animals", outcome, "");
+  // A stop after the lead answered is read after the answer (plan 2026-12-20-goal-met-reads-done Task 6a): the animals were led, so the counts stand.
+  if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
+  if (outcome.status !== "succeeded") return stepOf("lead_animals", outcome, "");
   const receipt = receiptOf(leadAnimalsResultSchema, outcome.result);
-  if (receipt === null) return { status: "done", detail: `led ${step.animal}; the runtime gave no counts` };
-  const detail = broughtText(receipt);
+  const after = afterGoalOf(outcome.result);
+  const afterText = after === null ? "" : `; after it: ${after}`;
+  if (receipt === null) return { status: "done", detail: `led ${step.animal}; the runtime gave no counts${afterText}` };
+  const detail = `${broughtText(receipt)}${afterText}`;
   const now = context.pen?.() ?? null;
   if (now === null) return { status: "done", detail };
   const brought = { animal: step.animal, inside: receipt.inside, lost: receipt.lost, at: new Date().toISOString() };

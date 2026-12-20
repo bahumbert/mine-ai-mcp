@@ -38,9 +38,10 @@ export async function shutGates(context: SkillContext, pen: KnownPen): Promise<S
       if (open !== false) allShut = false;
       continue;
     }
-    const shut = await context.body.act("use_gate", { x: gate.x, y: gate.y, z: gate.z, open: false }, "Shut the gate of my pen.", { signal: context.signal });
+    // A stop is read before a gate's act, never after the answer of the last one: a gate shut and then a stop reads shut (plan 2026-12-20-goal-met-reads-done Task 6a).
     if (context.signal.aborted) return { kind: "stopped" };
-    if (shut.status !== "succeeded") return { kind: "failed", text: shut.error ?? `shutting the gate of your pen ${shut.status}` };
+    const shut = await context.body.act("use_gate", { x: gate.x, y: gate.y, z: gate.z, open: false }, "Shut the gate of my pen.", { signal: context.signal });
+    if (shut.status !== "succeeded") return context.signal.aborted ? { kind: "stopped" } : { kind: "failed", text: shut.error ?? `shutting the gate of your pen ${shut.status}` };
   }
   return allShut ? { kind: "shut" } : { kind: "unread" };
 }

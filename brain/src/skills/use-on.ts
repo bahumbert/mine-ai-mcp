@@ -6,6 +6,7 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { penInsideNear, type PenBox } from "./pen-box.ts";
 import { fewerClause, gatesAfterVisit, visitBefore } from "./pen-visit.ts";
 import { receiptOf, resultOf } from "./single-action.ts";
+import { answered } from "./step-outcome.ts";
 
 /** Whether the pen's last census counts grown or young animals of the kind inside it. */
 function countedInside(pen: KnownPen, animal: string): boolean {
@@ -60,11 +61,13 @@ export async function useOn(context: SkillContext, step: Extract<Step, { skill: 
   const before = own === null ? null : await visitBefore(context);
   if (context.signal.aborted) return { status: "stopped" };
   const outcome = await context.body.act("use_on_animals", { animal: step.animal, item: step.item, ...(own !== null && { within: own.box }) }, why, { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
+  // A stop after the call answered is read after the answer (plan 2026-12-20-goal-met-reads-done Task 6a): the uses were made and their gains are told; only the pen visit is not run.
+  if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
   const receipt = outcome.status === "succeeded" ? receiptOf(useOnAnimalsResultSchema, outcome.result) : null;
   if (receipt !== null && receipt.gained.length > 0) context.rememberAnimalUse?.({ animal: step.animal, item: step.item, gained: receipt.gained });
   const result = resultOf("use_on_animals", outcome, receipt === null ? `used ${step.item} on ${step.animal}` : describeReceipt(receipt));
   if (own === null || result.status === "stopped") return result; // `resultOf` answers done or failed only; its declared type also holds `stopped`, which narrows the detail below
+  if (context.signal.aborted) return { ...result, detail: `${result.detail}; the pen was not checked after: stopped; pen build checks and shuts its gates` };
   const visit = await penAfterUse(context, own.pen, before);
   return visit === null ? { status: "stopped" } : { ...result, detail: `${result.detail}${visit}` };
 }

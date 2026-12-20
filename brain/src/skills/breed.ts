@@ -1,5 +1,5 @@
 // breed: feed two grown animals of a kind (`breed_animals`) and say what the runtime saw; the receipt goes on the result for the herd note (plan 2026-12-14-animal-breeding Task 10, Task 11); `in: "pen"` picks the pair inside the pen, and says why when it cannot (plan 2026-12-19-l6-review-b-fixes Task 10, s1 F1).
-import { breedAnimalsOutcomes, breedAnimalsResultSchema } from "#src/actions/breed-animals/contract.js";
+import { breedAnimalsOutcomes, breedAnimalsResultSchema, type BreedAnimalsReceipt } from "#src/actions/breed-animals/contract.js";
 import type { Step } from "../actions.ts";
 import type { ActOutcome } from "../body.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
@@ -7,6 +7,7 @@ import type { SkillContext, SkillResult } from "../skills.ts";
 import { penInsideNear, type PenBox } from "./pen-box.ts";
 import { fewerClause, gatesAfterVisit } from "./pen-visit.ts";
 import { receiptOf, resultOf } from "./single-action.ts";
+import { answered } from "./step-outcome.ts";
 
 /**
  * What `in: "pen"` decided: `within` is the pen's box only when the bot is near the pen and a fresh census holds two grown of the kind;
@@ -55,19 +56,28 @@ export async function breed(context: SkillContext, step: Extract<Step, { skill: 
     ...(choice.within !== null && { within: choice.within }),
   };
   const outcome = await context.body.act("breed_animals", input, why, { signal: context.signal });
-  if (context.signal.aborted) return { status: "stopped" };
   const receipt = outcome.status === "succeeded" ? receiptOf(breedAnimalsResultSchema, outcome.result) : null;
   const doneLine = receipt !== null && receipt.young !== null && receipt.food !== null
     ? breedAnimalsOutcomes.done(receipt.animal, receipt.food, receipt.young.position, receipt.foodUnconfirmed, receipt.foodHeld === true)
     : `fed ${step.animal}`;
   const result = resultOf("breed_animals", outcome, doneLine);
   if (result.status === "stopped") return result;
+  // A stop after the call answered is read after the answer (plan 2026-12-20-goal-met-reads-done Task 6a): the young were born, so the step is done with its receipt and the pen visit is not run.
+  if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
+  if (choice.pen !== null && context.signal.aborted) return withPenNote(choice, stoppedBeforeVisit(outcome, result), receipt);
   const visited = choice.pen === null ? result : await visitClauses(context, choice.pen, choice.census, outcome, result);
   if (visited.status === "stopped") return visited;
+  return withPenNote(choice, visited, receipt);
+}
+
+/** The step's answer with the words of a pen `in: "pen"` could not serve, and the receipt of a done call handed on as `bred`. */
+function withPenNote(choice: PenChoice, visited: Exclude<SkillResult, { status: "stopped" }>, receipt: BreedAnimalsReceipt | null): SkillResult {
   const said = choice.unused === null ? visited : { ...visited, detail: `${visited.detail}; "in":"pen" not used: ${choice.unused}` };
   return said.status === "done" && receipt !== null ? { ...said, bred: receipt } : said;
 }
 
+/** What a breed in the pen says when a stop came once the call had answered and its food was put away: the gates and the pen were not read after it. */
+const PEN_NOT_CHECKED = "the pen was not checked after: stopped; pen build checks and shuts the gates";
 /** What a breed in the pen says when the food may still be in the bot's hand: the gates are not shut, the herd would follow. */
 const FOOD_MAY_STILL_BE_HELD = "the gates of your pen were not shut: the food may still be in your hand, so the animals would follow you out; put it away, then pen build shuts them";
 /** What a breed in the pen says when a survival reflex or a death took the body: nothing is sent to the gates now. */
@@ -87,6 +97,17 @@ function endOf(outcome: ActOutcome): "taken" | "never_entered" | "put_away" | "h
   const foodHeld = breedAnimalsResultSchema.safeParse(outcome.result).data?.foodHeld;
   if (outcome.status === "refused" || (foodHeld === undefined && outcome.code !== null && REFUSED_BEFORE_ENTRY.includes(outcome.code))) return "never_entered";
   return foodHeld === false ? "put_away" : "held";
+}
+
+/**
+ * The end of a breed that sent `within` and answered, then a stop: the visit is not run (no walk, no gate read, no census), and the answer says what
+ * that leaves, by `endOf`: food still held says the herd would follow (`FOOD_MAY_STILL_BE_HELD`), food put away says the pen was not checked, a call
+ * that never entered adds nothing.
+ */
+function stoppedBeforeVisit(outcome: ActOutcome, result: Exclude<SkillResult, { status: "stopped" }>): Exclude<SkillResult, { status: "stopped" }> {
+  const end = endOf(outcome);
+  if (end === "never_entered" || end === "taken") return result;
+  return { ...result, detail: `${result.detail}; ${end === "held" ? FOOD_MAY_STILL_BE_HELD : PEN_NOT_CHECKED}` };
 }
 
 /**
