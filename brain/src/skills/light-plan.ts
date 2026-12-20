@@ -3,7 +3,7 @@
 import { planHouse, styleOrDefault } from "../building/plan.ts";
 import type { HomeRecord } from "../mind.ts";
 import { areaKey, type BlockArea, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { LEVELING_LABEL } from "./protected-areas.ts";
+import { boxesOverlap, LEVELING_LABEL } from "./protected-areas.ts";
 
 /** The two zones a bot can light: the room inside its home, and the home's area around it. */
 export type LightZone = "interior" | "area";
@@ -93,6 +93,38 @@ export function homeAreaClip(home: HomeRecord): LightBox {
     min: { x: door.x - half, y: door.y - HOME_AREA_HEIGHT, z: door.z - half },
     max: { x: door.x + half - 1, y: door.y + HOME_AREA_HEIGHT, z: door.z + half - 1 },
   };
+}
+
+/**
+ * Whether a box is in the home's area: near the home box on x and z ({@link isNearHomeArea}), inside the clip on x and z,
+ * and in its rows (the door's {@link HOME_AREA_HEIGHT} above and below). The one rule for "by the home": the pen's site
+ * uses it now (spec D1, owner 2026-12-20); the farm's site is wired in the next task of plan 2026-12-20-farm-by-home.
+ */
+export function isInHomeArea(home: HomeRecord, box: LightBox): boolean {
+  const clip = homeAreaClip(home);
+  return isNearHomeArea(home, box)
+    && box.min.x >= clip.min.x && box.max.x <= clip.max.x
+    && box.min.z >= clip.min.z && box.max.z <= clip.max.z
+    && box.min.y >= clip.min.y && box.max.y <= clip.max.y;
+}
+
+/**
+ * Whether a protected area is the home's own area: the bot's own (`self`), containing the home box on x and on z and
+ * overlapping it. A smaller own region (a garden, a well, one corner of the box) is not, nor another owner's.
+ */
+export function isHomeOwnArea(home: HomeRecord, region: ProtectedArea, self: string | undefined): boolean {
+  return self !== undefined && region.owner === self
+    && region.min.x <= home.min.x && region.max.x >= home.max.x
+    && region.min.z <= home.min.z && region.max.z >= home.max.z
+    && boxesOverlap(region, home);
+}
+
+/**
+ * The regions that block a build by the home: all of them but the home's own area ({@link isHomeOwnArea}). With `self`
+ * undefined every region blocks (the rule before the owner's answer).
+ */
+export function blockingRegions(home: HomeRecord, regions: readonly ProtectedArea[], self: string | undefined): ProtectedArea[] {
+  return regions.filter((region) => !isHomeOwnArea(home, region, self));
 }
 
 /**

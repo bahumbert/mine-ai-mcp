@@ -29,12 +29,12 @@ export function describeOverlaps(context: SkillContext, overlapping: readonly Pr
 }
 
 /**
- * The spot nearest `origin`, at its height, whose box (`boxAt`) overlaps no protected area, within {@link SITE_SEARCH}
- * blocks; null when none. Shared by houses (their door) and farm plots (their middle).
+ * The spot nearest `origin`, at its height, whose box (`boxAt`) overlaps no protected area and that `fits` (when given)
+ * accepts, within {@link SITE_SEARCH} blocks; null when none. Shared by houses (their door) and farm plots (their middle).
  */
-export function nearestClearSpot(areas: readonly ProtectedArea[], origin: Position, boxAt: (spot: Position) => { readonly min: Position; readonly max: Position }): Position | null {
+export function nearestClearSpot(areas: readonly ProtectedArea[], origin: Position, boxAt: (spot: Position) => { readonly min: Position; readonly max: Position }, fits?: (spot: Position) => boolean): Position | null {
   for (let ring = 1; ring <= SITE_SEARCH; ring += 1) {
-    const clear = ringSpots(origin, ring).find((spot) => overlapsOf(areas, boxAt(spot)).length === 0);
+    const clear = ringSpots(origin, ring).find((spot) => fits?.(spot) !== false && overlapsOf(areas, boxAt(spot)).length === 0);
     if (clear !== undefined) return clear;
   }
   return null;

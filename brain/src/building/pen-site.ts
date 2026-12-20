@@ -2,7 +2,7 @@
 import { isAir } from "../../../src/world/block-classification.ts";
 import type { HomeRecord } from "../mind.ts";
 import { areaKey, type BlockArea, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { HOME_AREA_REACH, homeAreaClip, isNearHomeArea } from "../skills/light-plan.ts";
+import { HOME_AREA_REACH, isInHomeArea } from "../skills/light-plan.ts";
 import { boxesOverlap } from "../skills/protected-areas.ts";
 import { FACING_VECTOR, type Facing } from "./blueprint.ts";
 import { planPen, type PenPlan } from "./pen.ts";
@@ -63,14 +63,6 @@ function facesAway(home: HomeRecord, gate: Position, facing: Facing): boolean {
   }
 }
 
-/** Both box axes are in range and every footprint cell is inside the light-area clip. */
-function isWithinHomeAndLightArea(home: HomeRecord, plan: PenPlan): boolean {
-  const clip = homeAreaClip(home);
-  return isNearHomeArea(home, plan.box)
-    && plan.box.min.x >= clip.min.x && plan.box.max.x <= clip.max.x
-    && plan.box.min.z >= clip.min.z && plan.box.max.z <= clip.max.z;
-}
-
 /** Choose the nearest safe pen gate, breaking horizontal distance ties by x, z, then y. */
 export function choosePenSite(home: HomeRecord, size: number, area: BlockArea, regions: readonly ProtectedArea[]): { plan: PenPlan } | { refused: string } {
   planPen(home.door, "north", size);
@@ -87,7 +79,7 @@ export function choosePenSite(home: HomeRecord, size: number, area: BlockArea, r
   for (const gate of gates) for (const facing of facings) {
     if (!facesAway(home, gate, facing)) continue;
     const plan = planPen(gate, facing, size);
-    if (!isWithinHomeAndLightArea(home, plan) || boxesOverlap(home, plan.box) || regions.some((region) => boxesOverlap(region, plan.box))) continue;
+    if (!isInHomeArea(home, plan.box) || boxesOverlap(home, plan.box) || regions.some((region) => boxesOverlap(region, plan.box))) continue;
     if (isFlatSite(area, plan)) return { plan };
   }
   return { refused: `no flat dry ground for a size ${size} pen within ${PEN_HOME_GAP} blocks of your home (try a smaller size)` };

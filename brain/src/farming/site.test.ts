@@ -280,11 +280,13 @@ test("a leveling margin set aside by a job is not an area to avoid (as for house
   assert.deepEqual(siteOf(await chooseSite(new CountingRuntime(), asked, undefined, [leveling])), asked);
 });
 
-test("no clear plot within the radius refuses, names the area and hands it back for the farm skill", async () => {
+test("no clear plot within the radius refuses, names the area and hands it back for the farm skill, with or without the home rule (the rule's guard: a plot it holds keeps the overlap refusal)", async () => {
   const huge = area(11, "Tom", "tom's town", { x: -60, y: 0, z: -60 }, { x: 60, y: 120, z: 60 });
-  const found = await chooseSite(new CountingRuntime(), asked, undefined, [huge]);
-  assert.match(refusalOf(found), /protected area #11 'tom's town'/u);
-  assert.deepEqual("overlaps" in found ? found.overlaps : null, [huge]);
+  for (const homeArea of [undefined, { holds: () => true, refusal: RULE_REFUSAL }]) {
+    const found = await chooseSite(new CountingRuntime(), asked, undefined, [huge], homeArea);
+    assert.match(refusalOf(found), /protected area #11 'tom's town'/u);
+    assert.deepEqual("overlaps" in found ? found.overlaps : null, [huge]);
+  }
 });
 
 test("a refusal for bad ground only carries no overlaps; without areas the site is chosen as before", async () => {
@@ -295,4 +297,43 @@ test("a refusal for bad ground only carries no overlaps; without areas the site 
   assert.ok("refusal" in found);
   assert.equal("overlaps" in found ? found.overlaps : undefined, undefined);
   assert.deepEqual(siteOf(await chooseSite(new CountingRuntime(), asked, undefined, [])), asked);
+});
+
+/** The home rule's refusal, as the test names it (the farm skill's own text is not needed here). */
+const RULE_REFUSAL = "RULE: no plot by the home";
+
+test("a plot the home rule does not hold moves to the nearest plot it holds: x 10 or more, here the middle 13 blocks east", async () => {
+  const holdsEast = { holds: (candidate: { min: Position }) => candidate.min.x >= 10, refusal: RULE_REFUSAL };
+  const moved = siteOf(await chooseSite(new CountingRuntime(), asked, undefined, [], holdsEast));
+  assert.ok(moved !== null);
+  assert.equal(farmBox(moved).min.x, 10, JSON.stringify(farmBox(moved)));
+  assert.equal(moved.water.z, asked.water.z);
+});
+
+test("a plot the home rule does not hold, and no plot within 16 it holds: the rule's refusal, exactly", async () => {
+  const none = { holds: () => false, refusal: RULE_REFUSAL };
+  assert.deepEqual(await chooseSite(new CountingRuntime(), asked, undefined, [], none), { refusal: RULE_REFUSAL });
+});
+
+test("a plot the home rule does not hold, over a region, with no plot within 16 it holds: the rule's refusal, not the overlap one", async () => {
+  const huge = area(11, "Tom", "tom's town", { x: -60, y: 0, z: -60 }, { x: 60, y: 120, z: 60 });
+  const none = { holds: () => false, refusal: RULE_REFUSAL };
+  assert.deepEqual(await chooseSite(new CountingRuntime(), asked, undefined, [huge], none), { refusal: RULE_REFUSAL });
+});
+
+test("with the home rule, bad ground keeps today's ground refusal, not the rule's text (guard, owner 2026-12-20 D3)", async () => {
+  const stone = new CountingRuntime();
+  layer(stone, 63, "stone");
+  const found = await chooseSite(stone, asked, undefined, [], { holds: () => true, refusal: RULE_REFUSAL });
+  assert.match(refusalOf(found), /walk to grass or dirt under the open sky/u);
+  assert.doesNotMatch(refusalOf(found), /RULE/u);
+});
+
+test("with the home rule, a clear plot outside the home and an asked plot over a region give the overlap refusal, not that plot (S3)", async () => {
+  // The west wall covers x up to 3: every plot whose ring reaches x 3 overlaps it, and the clear plots lie east of x 3 (not held).
+  const westWall = area(13, "Tom", "west wall", { x: -60, y: 0, z: -60 }, { x: 3, y: 120, z: 60 });
+  const holdsWest = { holds: (candidate: { min: Position }) => candidate.min.x <= 0, refusal: RULE_REFUSAL };
+  const found = await chooseSite(new CountingRuntime(), asked, undefined, [westWall], holdsWest);
+  assert.match(refusalOf(found), /is clear of protected area #13 'west wall'/u);
+  assert.deepEqual("overlaps" in found ? found.overlaps : null, [westWall]);
 });

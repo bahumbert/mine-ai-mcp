@@ -7,7 +7,7 @@ import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BlockKind, Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import { houseBox } from "./build-house.ts";
-import { areaBoxes, boxCells, footprintOf, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots } from "./light-plan.ts";
+import { areaBoxes, blockingRegions, boxCells, footprintOf, isInHomeArea, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots } from "./light-plan.ts";
 
 const at = (x: number, y: number, z: number): Position => ({ x, y, z });
 const keyOf = ({ x, y, z }: Position) => `${x},${y},${z}`;
@@ -207,4 +207,40 @@ test("a grid point belongs to the zone only where a box of it stands: the gap be
 test("a spacing below one cell is a mistake of the caller, not an endless grid", () => {
   assert.throws(() => planLight([], [], 0, 14, 64, ZONE_13), /\[LIGHT_SPACING\]/u);
   assert.deepEqual(planLight(flat(0, 1), [], 1, 3, 64, [{ min: at(0, 64, 0), max: at(1, 64, 1) }]).points, 4, "spacing 1 is a cell each");
+});
+
+test("isInHomeArea: a box joins the home's area within 16 blocks on x and z, inside 24 blocks of the door each side and 6 rows of it (the pen's rule, one helper)", () => {
+  // The home box x 0..8, y 64..70, z 0..8; door 4 64 0: the clip is x -20..27, z -24..23, y 58..70.
+  const near: HomeRecord = { ...HOME, door: at(4, 64, 0), min: at(0, 64, 0), max: at(8, 70, 8), house: { ...HOUSE, door: at(4, 64, 0) } };
+  const box = (min: Position, max: Position) => ({ min, max });
+  assert.equal(isInHomeArea(near, box(at(24, 64, 2), at(26, 66, 4))), true, "a gap of 16 on x");
+  assert.equal(isInHomeArea(near, box(at(25, 64, 2), at(26, 66, 4))), false, "a gap of 17 on x");
+  assert.equal(isInHomeArea(near, box(at(20, 64, 2), at(27, 66, 4))), true, "the clip's last column, door.x + 23");
+  assert.equal(isInHomeArea(near, box(at(20, 64, 2), at(28, 66, 4))), false, "door.x + 24 is past the clip");
+  assert.equal(isInHomeArea(near, box(at(-20, 64, 2), at(0, 66, 4))), true, "the clip's first column, door.x - 24");
+  assert.equal(isInHomeArea(near, box(at(-21, 64, 2), at(0, 66, 4))), false, "door.x - 25 is past the clip");
+  assert.equal(isInHomeArea(near, box(at(2, 58, 2), at(4, 64, 4))), true, "the lowest row, door.y - 6");
+  assert.equal(isInHomeArea(near, box(at(2, 57, 2), at(4, 64, 4))), false, "one row lower");
+  assert.equal(isInHomeArea(near, box(at(2, 64, 2), at(4, 70, 4))), true, "the highest row, door.y + 6");
+  assert.equal(isInHomeArea(near, box(at(2, 64, 2), at(4, 71, 4))), false, "one row higher");
+});
+
+test("blockingRegions: the home's own region that contains the house box on x and z, or is equal to it, does not block; any other region does (owner 2026-12-20)", () => {
+  // The house box is HOME's: x -4..4, y 62..69, z -2..6. Own regions here span y 50..90 (overlapping the box) unless said.
+  const span = (minX: number, maxX: number, minZ: number, maxZ: number, owner = "self"): ProtectedArea => own(9, at(minX, 50, minZ), at(maxX, 90, maxZ), "around my home", owner);
+  const cube = span(-30, 30, -30, 30);
+  assert.deepEqual(blockingRegions(HOME, [], "self"), []);
+  assert.deepEqual(blockingRegions(HOME, [cube], "self"), [], "a cube around the house is the home's own area");
+  assert.deepEqual(blockingRegions(HOME, [own(9, HOME.min, HOME.max, "house", "self")], "self"), [], "a region equal to the house box");
+  const contains = [span(-4, 30, -30, 30), span(-30, 4, -30, 30), span(-30, 30, -2, 30), span(-30, 30, -30, 6)];
+  for (const region of contains) assert.deepEqual(blockingRegions(HOME, [region], "self"), [], `contains the house: x ${region.min.x}..${region.max.x}, z ${region.min.z}..${region.max.z}`);
+  const insideOne = [span(-3, 30, -30, 30), span(-30, 3, -30, 30), span(-30, 30, -1, 30), span(-30, 30, -30, 5)];
+  for (const region of insideOne) assert.deepEqual(blockingRegions(HOME, [region], "self"), [region], `one block inside: x ${region.min.x}..${region.max.x}, z ${region.min.z}..${region.max.z}`);
+  assert.deepEqual(blockingRegions(HOME, [span(2, 30, 4, 30)], "self").length, 1, "one corner of the house box only: it blocks");
+  assert.deepEqual(blockingRegions(HOME, [span(5, 30, -30, 30)], "self").length, 1, "one block clear of the house box: it blocks");
+  const above = own(9, at(-30, 70, -30), at(30, 90, 30), "around my home", "self");
+  assert.deepEqual(blockingRegions(HOME, [above], "self"), [above], "starts one row above the house box: it blocks");
+  assert.deepEqual(blockingRegions(HOME, [own(9, at(-30, 69, -30), at(30, 90, 30), "around my home", "self")], "self"), [], "starts on the house box's top row: it is the home's own");
+  assert.deepEqual(blockingRegions(HOME, [span(-30, 30, -30, 30, "Xena")], "self").length, 1, "another owner's cube around the house: it blocks");
+  assert.deepEqual(blockingRegions(HOME, [cube], undefined), [cube], "no self given: every region blocks");
 });

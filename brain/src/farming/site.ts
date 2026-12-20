@@ -1,4 +1,4 @@
-import type { BotRuntime, ProtectedArea } from "../runtime-client.ts";
+import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
 import { farmBox, farmPlot, type FarmPlot } from "./plot.ts";
@@ -167,19 +167,32 @@ function soilNames(area: BlockArea, plot: FarmPlot): string[] {
 export type SiteChoice = { readonly plot: FarmPlot } | { readonly refusal: string; readonly overlaps?: readonly ProtectedArea[] };
 
 /**
+ * The home's rule for a farm's site (spec D3): `holds` is whether a farm box is by the home, `refusal` the text when no
+ * plot the rule holds is on ground to farm.
+ */
+export interface HomeAreaRule {
+  readonly holds: (box: { readonly min: Position; readonly max: Position }) => boolean;
+  readonly refusal: string;
+}
+
+/**
  * Where a new farm of this size can go: the asked plot when its ground is tillable under the open sky, else the
  * nearest plot within {@link SITE_RADIUS} that is, each at its own column's ground height (a slope is not "no
  * ground"); otherwise why none is. A block name `facts` knows a till failed on is not soil. The asked plot is one small read; the wide box is read once, only when that fails.
  * A cell not loaded is unknown, never air or soil: a plot with one is not chosen.
  * A plot whose {@link farmBox} (ring included) overlaps a protected area in `areas`, anyone's, is not chosen either
  * (live 2026-10-10: a farm protected over her own house); the refusal then carries the areas the asked plot overlaps.
+ * With `homeArea` a plot is chosen only where its box is held by the home (`holds`); an asked plot that is not held
+ * moves to the nearest held one. When none is chosen, the refusal is `homeArea.refusal` if the asked plot is not held,
+ * or if it is held, overlaps nothing and a clear plot the rule does not hold was seen; otherwise the usual refusal.
  */
-export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: TillFacts, areas: readonly ProtectedArea[] = []): Promise<SiteChoice> {
+export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: TillFacts, areas: readonly ProtectedArea[] = [], homeArea?: HomeAreaRule): Promise<SiteChoice> {
+  const held = (candidate: FarmPlot) => homeArea?.holds(farmBox(candidate)) ?? true;
   const near = plotBox(plot, 0, -1, SKY_HEIGHT);
   const nearArea = await runtime.blocksIn(near.min, near.max);
   const asked = problems(plot, nearArea, await tagsOf(runtime, soilNames(nearArea, plot)), true, facts);
   const overlaps = overlapsOf(areas, farmBox(plot));
-  if (fit(asked) && overlaps.length === 0) return { plot };
+  if (fit(asked) && overlaps.length === 0 && held(plot)) return { plot };
 
   const wide = plotBox(plot, SITE_RADIUS, -SITE_RISE - 1, SITE_RISE + SKY_HEIGHT);
   const area = await runtime.blocksIn(wide.min, wide.max);
@@ -189,6 +202,8 @@ export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: Ti
   }
   const tags = await tagsOf(runtime, [...grounds.values()].flatMap((ground) => (ground === null || ground === "unknown" ? [] : [ground.block])));
   let best: { plot: FarmPlot; distance: number } | null = null;
+  // A clear, fit plot the home rule does not hold: the refusal then is the rule's, unless the asked plot overlaps an area.
+  let clearOutside = false;
   for (let dx = -SITE_RADIUS; dx <= SITE_RADIUS; dx += 1) for (let dz = -SITE_RADIUS; dz <= SITE_RADIUS; dz += 1) {
     const distance = Math.hypot(dx, dz);
     if (best !== null && distance >= best.distance) continue;
@@ -196,9 +211,12 @@ export async function chooseSite(runtime: BotRuntime, plot: FarmPlot, facts?: Ti
     const ground = grounds.get(`${x},${z}`);
     if (ground === undefined || ground === null || ground === "unknown") continue;
     const moved = farmPlot({ x, y: ground.y, z }, plot.size);
-    if (overlapsOf(areas, farmBox(moved)).length === 0 && fit(problems(moved, area, tags, true, facts))) best = { plot: moved, distance };
+    if (overlapsOf(areas, farmBox(moved)).length !== 0 || !fit(problems(moved, area, tags, true, facts))) continue;
+    if (held(moved)) best = { plot: moved, distance };
+    else clearOutside = true;
   }
   if (best !== null) return { plot: best.plot };
+  if (homeArea !== undefined && (!held(plot) || (overlaps.length === 0 && clearOutside))) return { refusal: homeArea.refusal };
   const why = [...asked.wrong, ...(asked.unknown > 0 ? [`${asked.unknown} not loaded`] : [])];
   if (overlaps.length > 0) {
     const named = overlaps.map((overlapping) => `#${overlapping.regionId} '${overlapping.label}'`).join(", ");
