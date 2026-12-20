@@ -109,7 +109,8 @@ async function newPen(context: SkillContext, home: HomeRecord, status: { dimensi
   const { plan } = site;
   const pen: KnownPen = { state: "building", box: plan.box, gate: plan.gate, gates: 2, facing: plan.facing, size, dimension: status.dimension, madeAt: new Date().toISOString(), homeDoor: home.door };
   if (!await save(context, pen)) return fail("could not save the note of your pen: nothing was protected or built");
-  return finishPen(context, pen, true);
+  const built = await finishPen(context, pen, true);
+  return built.status === "done" ? shutGate(context, { ...pen, state: "ready" }, built.detail) : built;
 }
 
 /** The pen's region: the one it has, else a new one over its box (protected before the first fence, ADR-012). */
@@ -206,8 +207,9 @@ async function readyPen(context: SkillContext, pen: KnownPen, regionId: number, 
 }
 
 /**
- * The pen's gates, each shut from outside it when it reads open: one walk to the cell behind the first gate (plan
- * 2026-12-19 animal-farm-capture-a2 b0), then `use_gate` on each gate that reads open. The gates are read again after the
+ * The pen's gates, each shut from outside it when it reads open or when the bot stands inside its box: one walk to the
+ * cell behind the first gate (plan 2026-12-19 animal-farm-capture-a2 b0), then `use_gate` on each gate that reads open.
+ * Answer: a gate not read gives `<detail>; the gates were not read`; every gate read shut gives `<detail>; gate shut`. The gates are read again after the
  * walk: a route opens a gate it passes and does not walk back to close it out of reach (`opened-passages.ts`), so the read
  * taken before the walk can be stale for a gate it read shut. A gate that reads shut is left as it is; one not read (`open`
  * absent: unknown, never open) is left as it is and not claimed shut, so "gate shut" is said only when every gate of the pen
@@ -217,7 +219,7 @@ async function shutGate(context: SkillContext, pen: KnownPen, detail: string): P
   const shut: ShutResult = await shutGates(context, pen);
   if (shut.kind === "stopped") return { status: "stopped" };
   if (shut.kind === "failed") return fail(shut.text);
-  return shut.kind === "shut" ? { status: "done", detail: `${detail}; gate shut` } : { status: "done", detail };
+  return shut.kind === "shut" ? { status: "done", detail: `${detail}; gate shut` } : { status: "done", detail: `${detail}; the gates were not read` };
 }
 
 /**
