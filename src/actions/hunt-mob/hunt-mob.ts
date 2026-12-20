@@ -52,7 +52,7 @@ import {
 import { observeHuntDrops } from "./drop-accounting.js";
 import { huntEvidence, loadedTargets, type HuntObservation } from "./hunt-observation.js";
 import { collectionTargetSafetyTier, compareCollectionTargets } from "./target-selection.js";
-import { isHuntQuarry, isProtectedAnimal, protectedAnimalCount, youngQuarryCount } from "../../world/protected-animals.js";
+import { isHuntQuarry, isProtectedAnimal, livingWaysOf, protectedAnimalCount, youngQuarryCount } from "../../world/protected-animals.js";
 import { closestLoadedSpawner, observationTicksOf, observationWindow, SpawnerCamp, spawnerCampGoal, waitInObservationWindow, type ObservationWindow } from "./spawner-camp.js";
 
 type Entity = Parameters<Bot["attack"]>[0];
@@ -596,7 +596,7 @@ class HuntCollection {
     const { bot, request, dependencies, mob, drop, observation, waterPursuit } = this;
     context.signal?.throwIfAborted();
     if (!mob) return stoppedResult(huntMobOutcomes.unknownMob(request.mobName), observation, "invalid_request");
-    if (!drop) return stoppedResult(huntMobOutcomes.unknownDrop(request.dropName, similarItemNames(bot, request.dropName), mobNotItemAnswer(request.dropName, bot.registry.entitiesByName, bot.version)), observation, "invalid_request");
+    if (!drop) return stoppedResult(huntMobOutcomes.unknownDrop(request.dropName, similarItemNames(bot, request.dropName), mobNotItemAnswer(request.dropName, bot.registry.entitiesByName, bot.version, livingWaysOf(bot))), observation, "invalid_request");
     const quarry: HuntDrop = { name: request.dropName, id: drop.id };
     const settled = () => settleInventory(bot, quarry, observation);
     if (settled()) return { status: "succeeded", hunt: huntEvidence(observation), termination: "quantity_collected" };

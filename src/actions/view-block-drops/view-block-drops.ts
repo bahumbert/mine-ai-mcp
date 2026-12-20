@@ -3,6 +3,7 @@ import minecraftData from "minecraft-data";
 import type { SqlBotData } from "../../bot-data/index.js";
 import { blockDropsData, sourcesOf } from "../../world/block-drops.js";
 import { biomeDimension, hasSpawnData, spawnBiomesIn, spawnDimensionsOf, spawnsIn } from "../../world/mob-spawns.js";
+import { livingWaysOf } from "../../world/protected-animals.js";
 import { assessSpecies } from "../../survival/control/combat/observation.js";
 import { isHostileSpecies } from "../../survival/perception/combat/threats.js";
 import { dropsOfMob, rankedMobSources, unknownItemAnswer, type RankedMobSource } from "../../world/mob-drops.js";
@@ -144,7 +145,7 @@ export async function viewBlockDrops(
   };
   if (unknown.length > 0) {
     const itemOrBlockNames = [...new Set([...Object.keys(bot.registry.itemsByName), ...Object.keys(bot.registry.blocksByName)])];
-    return { status: "failed", error: viewBlockDropsOutcomes.unknownNames(unknown.map((name) => unknownItemAnswer(name, itemOrBlockNames, bot.registry.entitiesByName, bot.version))), drops, source: sqlActionSource(QUERIES) };
+    return { status: "failed", error: viewBlockDropsOutcomes.unknownNames(unknown.map((name) => unknownItemAnswer(name, itemOrBlockNames, bot.registry.entitiesByName, bot.version, livingWaysOf(bot)))), drops, source: sqlActionSource(QUERIES) };
   }
   // Only items and blocks read the drop data: a names-only or mobs-only call succeeds on a version that ships none.
   if (data === null && (request.items.length > 0 || request.blocks.length > 0)) return { status: "failed", error: viewBlockDropsOutcomes.dataUnavailable(bot.version), drops, source: sqlActionSource(QUERIES) };

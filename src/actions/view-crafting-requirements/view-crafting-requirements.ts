@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import type { Vec3 } from "vec3";
 import { SEEN_MOVED, type SeenSource } from "../../runtime/frontier.js";
 import { planCraftingFromInventory, type CraftTarget } from "../../utils/craft-plan.js";
+import { livingWaysOf } from "../../world/protected-animals.js";
 import { unknownItemAnswer } from "../../world/mob-drops.js";
 import { sourcesOf } from "../../world/block-drops.js";
 import { ownColumnReady, waitForOwnColumn } from "../../world/chunks.js";
@@ -44,7 +45,7 @@ export async function viewCraftingRequirements(
   for (const requested of request.items) {
     const item = bot.registry.itemsByName[requested.itemName];
     if (!item) {
-      unknownItems.push(unknownItemAnswer(requested.itemName, Object.keys(bot.registry.itemsByName), bot.registry.entitiesByName, bot.version));
+      unknownItems.push(unknownItemAnswer(requested.itemName, Object.keys(bot.registry.itemsByName), bot.registry.entitiesByName, bot.version, livingWaysOf(bot)));
       continue;
     }
     targets.push({ id: item.id, name: item.name, count: requested.count });

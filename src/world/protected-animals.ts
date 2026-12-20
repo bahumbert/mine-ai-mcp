@@ -2,12 +2,27 @@
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { isHostileSpecies } from "../survival/perception/combat/threats.js";
+import { foodTagOf, tagsOfItemFor } from "./animal-food.js";
 import { observeMobAge } from "./mob-age.js";
 import { anyRegionAt } from "./protected-regions.js";
 
 /** Whether this registry name is a farm animal kind: registry type `animal`, and never a hostile one (a hoglin is registry `animal`). */
 export function isFarmAnimalName(bot: Bot, name: string): boolean {
   return bot.registry.entitiesByName[name]?.type === "animal" && !isHostileSpecies(bot, name);
+}
+
+/** How a mob can be reached alive: `use` by `use_on_animals` (a farm animal), `food` also by `lead_animals` and `breed_animals` (it has a food tag some item carries). */
+export interface LivingWays {
+  readonly use: boolean;
+  readonly food: boolean;
+}
+
+/** The living ways of a mob name for this bot (a name that is no farm animal has neither). */
+export function livingWaysOf(bot: Bot): (mob: string) => LivingWays {
+  return (mob) => {
+    const use = isFarmAnimalName(bot, mob);
+    return { use, food: use && foodTagOf(mob, Object.keys(bot.registry.itemsByName), tagsOfItemFor(bot)) !== null };
+  };
 }
 
 /** Whether an animal (never a hostile one: a hoglin is registry `animal`) stands inside a protected region now, by the latest region list. */

@@ -166,7 +166,7 @@ test("an unknown item that is a mob is answered with what the mob drops; other u
   const { bot } = craftingBot({}, false);
   const result = await viewCraftingRequirements(bot, { items: [{ itemName: "cow", count: 1 }, { itemName: "sticks", count: 1 }] }, {});
   assert.equal(result.status, "failed");
-  assert.match(result.error ?? "", /cow is a mob, not an item: it drops beef, leather \(get_items beef hunts it\), sticks \(closest: stick/u);
+  assert.match(result.error ?? "", /cow is a mob, not an item: alive: lead_animals or breed_animals with its food, use_on_animals; killed it drops beef, leather \(get_items beef hunts it\), sticks \(closest: stick/u);
 });
 
 /** A surface respawn with no column; table recipes are inspected even without a table nearby. */

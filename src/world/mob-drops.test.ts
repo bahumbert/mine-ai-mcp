@@ -4,6 +4,9 @@ import { zip } from "../test-support/zip.js";
 import minecraftData from "minecraft-data";
 import { dropsOfMob, mobNotItemAnswer, mobSourcesOf, rankedMobSources, unknownItemAnswer } from "./mob-drops.js";
 import { extractMobDrops } from "./mob-drops-extract.js";
+import { foodTagOf } from "./animal-food.js";
+import { itemTagsOf } from "./item-tags.js";
+import type { LivingWaysOf } from "./mob-drops.js";
 
 const entity = (path: string, items: readonly string[]) => ({
   [`data/minecraft/loot_table/entities/${path}.json`]: JSON.stringify({
@@ -66,12 +69,56 @@ test("no dimension known ranks by loaded, then chance, then name", () => {
 
 const registry = minecraftData("1.21.4");
 
+/** The living-way stubs of `mobNotItemAnswer`: a farm animal with its food tag, one with none, and a mob that is no farm animal. */
+const FARM_WITH_FOOD = () => ({ use: true, food: true });
+const FARM_NO_FOOD = () => ({ use: true, food: false });
+const NOT_FARM = () => ({ use: false, food: false });
+
 test("an unknown item that is a mob answers with its drops; any other unknown name gets its closest item ids", () => {
   // Live run 15: `get 1 cow` was answered `closest: cow_spawn_egg, bow, cod`.
-  assert.equal(mobNotItemAnswer("cow", registry.entitiesByName, "1.21.4"), "cow is a mob, not an item: it drops beef, leather (get_items beef hunts it)");
-  assert.equal(mobNotItemAnswer("moon_rock", registry.entitiesByName, "1.21.4"), null);
-  assert.equal(mobNotItemAnswer("allay", registry.entitiesByName, "1.21.4"), "allay is a mob, not an item");
+  assert.equal(mobNotItemAnswer("cow", registry.entitiesByName, "1.21.4", FARM_WITH_FOOD), "cow is a mob, not an item: alive: lead_animals or breed_animals with its food, use_on_animals; killed it drops beef, leather (get_items beef hunts it)");
+  assert.equal(mobNotItemAnswer("moon_rock", registry.entitiesByName, "1.21.4", FARM_WITH_FOOD), null);
+  assert.equal(mobNotItemAnswer("allay", registry.entitiesByName, "1.21.4", NOT_FARM), "allay is a mob, not an item");
   const names = Object.keys(registry.itemsByName);
-  assert.match(unknownItemAnswer("cow", names, registry.entitiesByName, "1.21.4"), /^cow is a mob, not an item: it drops beef, leather/u);
-  assert.equal(unknownItemAnswer("raw_beef", names, registry.entitiesByName, "1.21.4"), "raw_beef (closest: beef, cooked_beef)");
+  assert.match(unknownItemAnswer("cow", names, registry.entitiesByName, "1.21.4", FARM_WITH_FOOD), /^cow is a mob, not an item: alive: lead_animals/u);
+  assert.equal(unknownItemAnswer("raw_beef", names, registry.entitiesByName, "1.21.4", FARM_WITH_FOOD), "raw_beef (closest: beef, cooked_beef)");
+});
+
+test("a mob that is no farm animal keeps the old text; a farm animal the living test says is not alive-usable (cow) keeps it too", () => {
+  assert.equal(mobNotItemAnswer("zombie", registry.entitiesByName, "1.21.4", NOT_FARM), "zombie is a mob, not an item: it drops rotten_flesh, carrot, iron_ingot, potato (get_items rotten_flesh hunts it)");
+  assert.equal(mobNotItemAnswer("cow", registry.entitiesByName, "1.21.4", NOT_FARM), "cow is a mob, not an item: it drops beef, leather (get_items beef hunts it)");
+});
+
+test("a farm animal's refusal names the living way first (its food, or use_on_animals alone), then its killed drops in chance order", () => {
+  // rabbit drops rabbit (1), rabbit_hide (1), rabbit_foot (0.1): chance first, then by name. sheep: its food form, the drops
+  // start with its wool. donkey has no food tag in the data, so the use form alone.
+  const cases: readonly { mob: string; living: LivingWaysOf; answer: string | RegExp }[] = [
+    { mob: "rabbit", living: FARM_WITH_FOOD, answer: "rabbit is a mob, not an item: alive: lead_animals or breed_animals with its food, use_on_animals; killed it drops rabbit, rabbit_hide, rabbit_foot (get_items rabbit hunts it)" },
+    { mob: "sheep", living: FARM_WITH_FOOD, answer: /^sheep is a mob, not an item: alive: lead_animals or breed_animals with its food, use_on_animals; killed it drops black_wool, /u },
+    { mob: "donkey", living: FARM_NO_FOOD, answer: "donkey is a mob, not an item: alive: use_on_animals; killed it drops leather (get_items leather hunts it)" },
+  ];
+  for (const { mob, living, answer } of cases) {
+    const text = mobNotItemAnswer(mob, registry.entitiesByName, "1.21.4", living) ?? "";
+    if (typeof answer === "string") assert.equal(text, answer, mob);
+    else assert.match(text, answer, mob);
+  }
+});
+
+test("the alive clause of every farm animal with a food tag ends within 160 characters after the 61-character unknown-item prefix", () => {
+  const prefix = "[UNKNOWN_CRAFT_ITEMS] Minecraft has no registry items named: ";
+  const items = Object.keys(registry.itemsByName);
+  const tagsOfItem = (item: string) => itemTagsOf(item, "1.21.4");
+  // Farm animals only: a hostile animal (a hoglin is registry `animal`, category "Hostile mobs" as `isHostileSpecies` reads it)
+  // gets no alive clause, so it is not in this set.
+  const withFood = Object.values(registry.entitiesByName)
+    .filter((entity) => entity.type === "animal" && entity.category !== "Hostile mobs" && foodTagOf(entity.name, items, tagsOfItem) !== null)
+    .map((entity) => entity.name);
+  assert.ok(withFood.length > 0);
+  for (const name of withFood) {
+    const answer = mobNotItemAnswer(name, registry.entitiesByName, "1.21.4", FARM_WITH_FOOD) ?? "";
+    assert.notEqual(answer.indexOf("use_on_animals"), -1, `${name}: no alive clause`);
+    const clauseEnd = prefix.length + answer.indexOf("use_on_animals") + "use_on_animals".length;
+    // The bound is inclusive: the longest clause may end exactly at 160.
+    assert.ok(clauseEnd <= 160, `${name}: its alive clause ends at ${clauseEnd}`);
+  }
 });

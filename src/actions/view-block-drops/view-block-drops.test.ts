@@ -283,7 +283,7 @@ test("formatting names each whereabouts and margin form", async () => {
 test("an unknown item that is a mob is answered with its drops", async () => {
   const unknown = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ items: ["cow", "raw_beef"] }), {});
   assert.equal(unknown.status, "failed");
-  assert.match(unknown.error ?? "", /cow is a mob, not an item: it drops beef, leather \(get_items beef hunts it\), raw_beef \(closest: beef, cooked_beef\)/u);
+  assert.match(unknown.error ?? "", /cow is a mob, not an item: alive: lead_animals or breed_animals with its food, use_on_animals; killed it drops beef, leather \(get_items beef hunts it\), raw_beef \(closest: beef, cooked_beef\)/u);
 });
 
 test("mobs lists a mob's spawn biomes, nearest explored biome and loaded count", async (t) => {

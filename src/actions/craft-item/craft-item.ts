@@ -23,6 +23,7 @@ import {
 import { recipesFor } from "../../world/smelting.js";
 import { carriedCount, settledNow, settleInventoryMinimum, startOwnPlacement, type SettledInventoryCount } from "../../world/index.js";
 import type { WorldBlock } from "../../world/placement.js";
+import { livingWaysOf } from "../../world/protected-animals.js";
 import { unknownItemAnswer } from "../../world/mob-drops.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { markdownCodeBlock, unconfirmedCount } from "../markdown.js";
@@ -226,7 +227,7 @@ function resolveCraftTargets(bot: Bot, request: CraftItemRequest, progress: Craf
   for (const requested of request.items) {
     const target = bot.registry.itemsByName[requested.itemName];
     if (!target) {
-      unknownItems.push(unknownItemAnswer(requested.itemName, Object.keys(bot.registry.itemsByName), bot.registry.entitiesByName, bot.version));
+      unknownItems.push(unknownItemAnswer(requested.itemName, Object.keys(bot.registry.itemsByName), bot.registry.entitiesByName, bot.version, livingWaysOf(bot)));
       requestedItems.push({ item: requested.itemName, requested: requested.count, inventoryBefore: 0, crafted: 0 });
       continue;
     }
