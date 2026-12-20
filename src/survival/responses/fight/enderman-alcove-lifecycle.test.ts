@@ -21,6 +21,7 @@ import { knockbackFrom } from "../../../test-support/fake-bot/fake-bot-combat-ru
 import { personalRespawnObservation } from "../../../actions/portal-entry/respawn-knowledge.js";
 import { caveReader } from "../../../world/cave.js";
 import { PHYSICS_TICK_WALL_MS } from "../../../utils/physics-ticks.js";
+import { huntEvidenceSchema } from "../../../actions/hunt-mob/contract.js";
 /**
  * How far the clock runs after the runtime closed (plan 2026-12-06-survival-test-speed T3, measured with planted faults
  * at this size and at the old 120 s): a runtime left open, or its resources left undisposed, turns the same 58 cases red
@@ -224,6 +225,17 @@ async function stimulate(h: Alcove, hunt: Hunt, stage: string, exit: Exit) {
   if (exit === "impulse") { await takeOverWithImpulse(h, hunt); hunt.cancel.abort(); }
   if (exit === "reflex") await cancelUnderReflex(h, hunt);
 }
+/**
+ * A hunt that carried nothing answers `failed`, struck or not (`partial` is a counted gain: spec D2b of plan
+ * 2026-12-20-goal-met-reads-done, `hunt-mob.ts` `stoppedResult`). The evidence says which hunt this case was.
+ */
+function assertCarriedNothing(result: { status: string }, struck: boolean) {
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  const hunt = "hunt" in result ? huntEvidenceSchema.parse(result.hunt) : null;
+  assert.ok(hunt, `a hunt answer carries its evidence: ${JSON.stringify(result)}`);
+  assert.equal(hunt.gained, 0, "nothing carried");
+  assert.equal(hunt.attacks > 0, struck, `the strike count tells the stage: ${hunt.attacks} attacks`);
+}
 /** One settlement, released body and a real next `navigate` from wherever the ending left the bot. */
 async function assertEndedAndReleased(h: Alcove, hunt: Hunt, stage: string, exit: Exit, age: number) {
   const output = await h.clock.settle(hunt.running, 120_000);
@@ -233,12 +245,12 @@ async function assertEndedAndReleased(h: Alcove, hunt: Hunt, stage: string, exit
     assert.ok(interrupted, JSON.stringify(output.result));
   if (exit === "completion") assert.equal(output.result.status, "succeeded", JSON.stringify(output.result));
   if (exit === "exhaustion" && stage !== "hold") {
-    assert.equal(output.result.status, "partial", JSON.stringify(output.result));
+    assertCarriedNothing(output.result, true);
     assert.ok(h.bot.time.age - age >= 280, "unchanged 300-tick no-damage window");
   }
   if (exit === "stopped") {
-    // A hunt that never struck answers `failed`; the stopped server's wall backstop still walks the held bot home.
-    assert.equal(output.result.status, stage === "hold" ? "failed" : "partial");
+    // A hunt that carried nothing answers `failed`, struck (out, return) or not (hold); the stopped server's wall backstop still walks the held bot home.
+    assertCarriedNothing(output.result, stage !== "hold");
     assert.equal(h.bot.time.age, age);
     if (stage === "hold") assert.ok(atHome(h), `a stopped server leaves the held bot under the roof: ${h.bot.entity.position}`);
     h.server.resume();
