@@ -70,6 +70,27 @@ test("a refused explore names drowned logs without offering them as a get_items 
   assert.doesNotMatch("detail" in result ? result.detail : "", /get_items oak_log.*fetches it/u);
 });
 
+test("explore names a wheat seen only as a planted crop, and offers no get_items trip for it", async () => {
+  // Live 2026-12-20 (Ayla seq 41): the trip offered for a planted wheat was refused by get_items at once.
+  const planted = (runtime: FakeRuntime) => { runtime.dropSources = { ...runtime.dropSources, wheat: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }] }; };
+  const open = new FakeRuntime();
+  planted(open);
+  open.walkOnNavigate = true;
+  open.alsoSeen = { wheat: [{ dimension: "overworld", x: 120, z: 0, sky: "open" }] };
+  const openResult = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "wheat" }), contextFor(open));
+  assert.match(detailOf(openResult), /the nearest wheat you know of is \d+ blocks \S+, around 120 0: a planted crop, which get_items never gathers/u);
+  assert.doesNotMatch(detailOf(openResult), /get_items wheat (?:goes there|fetches it)/u);
+  assert.equal("explored" in openResult ? openResult.explored?.known : undefined, false, "a planted crop names no place get_items fetches");
+  const roofed = new FakeRuntime();
+  planted(roofed);
+  roofed.walkOnNavigate = true;
+  roofed.alsoSeen = { wheat: [{ dimension: "overworld", x: 300, z: 8, sky: "roofed" }] };
+  const roofedResult = await runStep(stepSchema.parse({ skill: "explore", toward: "east", chunks: 8, for: "wheat" }), contextFor(roofed));
+  assert.match(detailOf(roofedResult), /the nearest wheat you know of, around 300 8, was seen there only under ground or under a roof, or gone since; a planted crop, which get_items never gathers/u);
+  assert.doesNotMatch(detailOf(roofedResult), /get_items wheat/u);
+  assert.equal("explored" in roofedResult ? roofedResult.explored?.known : undefined, false);
+});
+
 test("explore states a nearest log seen only under ground or a roof, and offers the one in the open", async () => {
   const detailOf = async (places: readonly SeenBlock[], deaths: BotSnapshot["recentDeaths"] = []) => {
     const runtime = new FakeRuntime();

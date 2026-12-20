@@ -169,6 +169,8 @@ export async function exploreReport(context: SkillContext, step: ExploreStep, lo
 
 const GOES_AND_GATHERS_IT = "goes there and gathers it";
 const FETCHES_IT = "fetches it";
+/** What a crop planted from a seed is named as, in place of a get_items trip (get_items never gathers it). */
+const PLANTED_CROP = "a planted crop, which get_items never gathers";
 
 /**
  * The place `get_items` goes to for `block` in an explore result ("20 blocks east, around 30 4"), or null: the trip clause
@@ -193,15 +195,17 @@ export async function blockHintOffering(context: SkillContext, block: string, fr
   // A wet nearest is worded as wet, unless it is not open and the place in the open is offered (spec D6).
   const sealed = "sky" in nearest && notOpen(nearest);
   if ("waterShare" in nearest && isWet(nearest) && !(sealed && open !== undefined)) return { text: wetPlaceWords(block, 1, nearest), offered: false };
-  const trip = open === undefined ? "" : `${describeWay(from, open)}, around ${open.x} ${open.z}: get_items ${block} ${before ? FETCHES_IT : GOES_AND_GATHERS_IT}`;
-  const offered = open !== undefined;
+  // A crop planted from a seed is no place get_items fetches: its open place is named as a planted crop, never offered (plan 2026-12-20-farm-by-home-a2 T2).
+  const planted = (await obtainedBy(context.runtime, block).catch(() => null))?.way === "farm";
+  const trip = open === undefined ? "" : `${describeWay(from, open)}, around ${open.x} ${open.z}: ${planted ? PLANTED_CROP : `get_items ${block} ${before ? FETCHES_IT : GOES_AND_GATHERS_IT}`}`;
+  const offered = open !== undefined && !planted;
   if ("situation" in nearest && nearest.situation !== undefined) {
     const situation = nearest.situation === "under_water" ? "under water" : "roofed over";
     return { text: `the nearest ${block} you know of lies ${situation} at ${nearest.x} ${nearest.y} ${nearest.z}${open === undefined ? "" : `; the nearest in the open is ${trip}`}`, offered };
   }
   if ("sky" in nearest && notOpen(nearest)) {
     const tail = deathTail(await context.runtime.status(), nearest);
-    const ahead = open === undefined ? `; get_items ${block} goes there only after any place in the open` : `; the nearest in the open is ${trip}`;
+    const ahead = open !== undefined ? `; the nearest in the open is ${trip}` : planted ? `; ${PLANTED_CROP}` : `; get_items ${block} goes there only after any place in the open`;
     return { text: `the nearest ${block} you know of, around ${nearest.x} ${nearest.z}, was ${skyWords(nearest.sky)}${tail}${ahead}`, offered };
   }
   return { text: before ? `you already know of ${block} ${trip}` : `the nearest ${block} you know of is ${trip}`, offered };

@@ -177,7 +177,11 @@ export async function notDropped(runtime: BotRuntime, item: string, knowledge: K
   // A farm's crops are someone's work, and routes never break them: gathering would only fail at them.
   if (knowledge.cropOnly.has(item)) {
     const first = await firstOfOwnSeed(runtime, item);
-    return `${item} grows as a crop: ${first ?? "farm it (harvest a farm of yours, or make one), then use it"}`;
+    if (first !== null) return `${item} grows as a crop: ${first}`;
+    // A crop with a seed of its own is planted from it: the farm step takes the seed, never a fetch of the crop (live 2026-12-20: Ayla's wheat farm read as "get wheat").
+    const seed = ((await runtime.blockSources([item]).catch(() => ({})))[item] ?? []).find((source) => source.planted && source.seed !== undefined && source.seed !== item)?.seed;
+    if (seed === undefined) return `${item} grows as a crop: farm it (harvest a farm of yours, or make one), then use it`;
+    return `${item} grows as a crop planted from ${seed}: get_items never gathers it; a farm of it is made with the farm step ("crop":"${seed}"), which needs ${seed}, none of ${item}; or harvest a farm of yours, then use it`;
   }
   // A block that drops something else is asked for by its drop (live 2026-10-07: Vex asked for iron_ore, which drops
   // raw_iron without silk touch).

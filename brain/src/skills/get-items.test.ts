@@ -11,7 +11,7 @@ import type { CavePolicy } from "../cave-caution.ts";
 import { newKnowledge, RARE_DROP_BREAKS } from "../gathering/how-to-get.ts";
 import { huntAll } from "../gathering/hunt-drops.ts";
 import { acrossWaterWords } from "../gathering/fetch-farther.ts";
-import type { MobSource } from "../runtime-client.ts";
+import type { DropSource, MobSource } from "../runtime-client.ts";
 import { act } from "../gathering/gather-action.ts";
 import { HostileInterruptions } from "../gathering/hostile-interruptions.ts";
 import { gatherMaterials, keepInputRefusal, type GatherContext } from "../gathering/gather-materials.ts";
@@ -1356,6 +1356,23 @@ test("an item that only grows as a crop is not gathered from someone's farm: get
   assert.equal(result.status, "failed");
   assert.match(result.status === "failed" ? result.detail : "", /wheat grows as a crop: farm it/u);
   assert.deepEqual(runtime.submitted, []);
+});
+
+test("a crop planted from a seed is answered with the farm step that plants it, never a fetch of the crop, whichever planted source names the seed", async () => {
+  // Live 2026-12-20 Ayla seq 41 read her wheat farm as "get wheat". Row 2: the first planted source names no seed, the seed is found past it.
+  const rows: readonly (readonly DropSource[])[] = [
+    [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }],
+    [{ block: "wheat", chance: 1, planted: true }, { block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }],
+  ];
+  for (const sources of rows) {
+    const runtime = new FakeRuntime();
+    runtime.simulateInventory = true;
+    runtime.dropSources = { ...runtime.dropSources, wheat: sources };
+    const result = await runStep({ skill: "get_items", items: [{ item: "wheat", count: 3 }] }, contextFor(runtime));
+    assert.equal(result.status, "failed");
+    assert.equal(result.status === "failed" ? result.detail : "", 'wheat grows as a crop planted from wheat_seeds: get_items never gathers it; a farm of it is made with the farm step ("crop":"wheat_seeds"), which needs wheat_seeds, none of wheat; or harvest a farm of yours, then use it');
+    assert.deepEqual(runtime.submitted, []);
+  }
 });
 
 test("what get_items fetches is not scaffolding meanwhile; the scaffold list is put back after", async () => {
