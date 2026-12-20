@@ -4,7 +4,7 @@ import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
 import { capabilities, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { calledNames, describeConversation } from "./chat-addressees.ts";
-import { MAX_REFUSALS, type ChatInput, type GoalInput, type WorkInput } from "./mind.ts";
+import { MAX_REFUSALS, type ChatInput, type GoalInput, type HomeRecord, type WorkInput } from "./mind.ts";
 import { describeStep, skillUsage, stepKey } from "./actions.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "./testing.ts";
@@ -817,6 +817,34 @@ test("the code writes where a request happens, from the reply's place: the speak
   }
 });
 
+test("a request around the speaker's home is written with the home's box, middle and door; no home or another dimension says so", async () => {
+  // Live 2026-12-20 (R6, Ayla seq 577): "protect the area around your house" from far protected where she stood.
+  const home: HomeRecord = {
+    name: "the house", door: { x: 10, y: 64, z: -5 }, facing: "south", dimension: "overworld",
+    min: { x: 6, y: 63, z: -13 }, max: { x: 14, y: 70, z: -5 },
+    house: { size: "small", style: "medieval", door: { x: 10, y: 64, z: -5 }, facing: "south", materials: { wall: "dirt" } },
+  };
+  const { chat, mind } = scriptedMind();
+  const input = (overrides: Partial<ChatInput> = {}): ChatInput => ({ ...chatInput("Ayla, protect the area around your house"), snapshot: crowded(), ...overrides });
+  const act = { spoken_to: ["Ayla"], say: "On my way!", route: "act", request: "protect the area around your house", place: "home" };
+  chat.reply(act, act, act, act);
+  const here = await mind.chat(input({ home }), signal);
+  assert.deepEqual([here.request, here.place], ["protect the area around your house (around your home: the house from 6 63 -13 to 14 70 -5, its middle 10 66 -9, door 10 64 -5)", "home"]);
+  assert.equal((await mind.chat(input({ home: null }), signal)).request, "protect the area around your house (you have no home yet)");
+  assert.equal((await mind.chat(input(), signal)).request, "protect the area around your house (you have no home yet)", "a home not wired is no home");
+  const away = await mind.chat(input({ home, snapshot: { ...crowded(), dimension: "the_nether" } }), signal);
+  assert.equal(away.request, "protect the area around your house (your home is in another dimension: door 10 64 -5)");
+});
+
+test("the chat prompt names the home as the place of the speaker's words for the bot's own house", () => {
+  // The clause is wording W4 of plan farm-by-home-a2 T1's amendment (the master's option 2 round): the shortest clause, no example
+  // phrases. W1 and W2 (examples in the clause) made "release that area" ask "which area?" in bench runs (base 0 of 20).
+  // The old "named" wording stays whole: a space dropped there is read by the model on every chat turn.
+  const prompt = chatSystemPrompt(testPersona());
+  assert.ok(prompt.includes(`"home" = your home;`));
+  assert.ok(prompt.includes(`"home" = your home; "named" = a place or coordinates the message gives`));
+});
+
 test("\"act\" whose own line does not start now goes back; later and talk are not held to it", async () => {
   // Live 2026-10-04: "Just let me finish this little project first" with "act". The model judges its own line, in its
   // language (starts_now), instead of an English regex over it.
@@ -1230,11 +1258,11 @@ test("only this objective's failed steps are shown; another objective's still re
   assert.equal(refused.action.requests.length, 2, "refused by key although not shown");
 });
 
-test("an area order around you, given with the requester's name, goes back once; with place \"speaker\" the same step stands (A3)", async () => {
+test("an area order around you, given with the requester's name, goes back once; with place \"speaker\" or \"home\" the same step stands (A3)", async () => {
   // Live 2026-10-11, L7: the chat tier read place "you", the work tier sent protect_area for "Tester" anyway.
   const protect = { skill: "protect_area", player: "Steve", radius: 5, label: "my place" } as const;
   const level = { skill: "level_area", around: "Steve", radius: 5 } as const;
-  const around = (place: "you" | "speaker") => workInput("protect the area around you", { objective: { text: "protect the area around you", requester: "Steve", purpose: null, place } });
+  const around = (place: "you" | "speaker" | "home") => workInput("protect the area around you", { objective: { text: "protect the area around you", requester: "Steve", purpose: null, place } });
   const fixed = { skill: "protect_area", radius: 5, label: "my place" } as const;
   const sentBack = scriptedMind();
   sentBack.action.reply({ thought: "Protect.", step: protect }, { thought: "Protect.", step: fixed });
@@ -1253,6 +1281,11 @@ test("an area order around you, given with the requester's name, goes back once;
   stands.action.reply({ thought: "Protect.", step: protect });
   assert.deepEqual(await stands.mind.next(around("speaker"), signal), { kind: "step", step: protect, thought: "Protect." });
   assert.equal(stands.action.requests.length, 1);
+  // The speaker's home (plan farm-by-home-a2 T1): the order is around her house, not her own spot, so it is not sent back.
+  const home = scriptedMind();
+  home.action.reply({ thought: "Protect.", step: protect });
+  assert.deepEqual(await home.mind.next(around("home"), signal), { kind: "step", step: protect, thought: "Protect." });
+  assert.equal(home.action.requests.length, 1, "place \"home\" is not sent back");
 });
 
 test("the chat prompt gives examples for the routes and places the 2026-10-11 re-run got wrong (A6: come here, around you, where you are)", () => {

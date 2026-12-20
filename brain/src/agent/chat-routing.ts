@@ -5,7 +5,7 @@ import { ModelUnavailable } from "../chat-model.ts";
 import type { Heard, Inbox } from "../inbox.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import type { ChatDecision, ChatLine, KnownPlace } from "../mind.ts";
+import type { ChatDecision, ChatLine, HomeRecord, KnownPlace } from "../mind.ts";
 import type { BotSnapshot, PlayerMessage, ProtectedArea } from "../runtime-client.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { penLine } from "../caring-finders.ts";
@@ -46,6 +46,8 @@ export interface ChatRoutingHost {
   readonly areas: readonly ProtectedArea[];
   activity(): string;
   knownPlaces(): KnownPlace[];
+  /** The house the agent calls home (null when it has none); absent when the host does not wire one. */
+  home?(): HomeRecord | null;
   /** Whether the objective on top of the stack is an order from someone. */
   orderOnTop(): boolean;
   /** Counts one more failure of the model server in a row and returns how long to wait before asking again. */
@@ -68,7 +70,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
     try {
       const snapshot = await host.options.runtime.status();
       const pen = await host.penLine?.(snapshot, host.runSignal()).catch(() => undefined);
-      const decision = await mind.chat({ persona, message, history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), areas: [...host.areas], canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(pen !== undefined && { pen }) }, host.runSignal());
+      const decision = await mind.chat({ persona, message, history: host.history.slice(0, -1), snapshot, combatStance: host.combatStanceView?.(snapshot), activity: host.activity(), places: host.knownPlaces(), ...(host.home !== undefined && { home: host.home() }), areas: [...host.areas], canWait: host.orderOnTop(), knownNames: host.options.knownNames ?? [], ...(talkedTo !== undefined && { talkedTo }), ...(pen !== undefined && { pen }) }, host.runSignal());
       host.resetModelFailures();
       return decision;
     } catch (error) {

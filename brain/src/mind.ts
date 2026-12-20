@@ -36,8 +36,8 @@ export interface ChatLine {
 export const ROUTES = ["ignore", "talk", "stop", "act", "later"] as const;
 export type Route = (typeof ROUTES)[number];
 
-/** Where a request happens, as the chat tier read it: where the speaker stands, where she stands, a place named, or nowhere in particular. */
-export const PLACES = ["speaker", "you", "named", "none"] as const;
+/** Where a request happens, as the chat tier read it: where the speaker stands, where she stands, her own home, a place named, or nowhere in particular. */
+export const PLACES = ["speaker", "you", "home", "named", "none"] as const;
 export type Place = (typeof PLACES)[number];
 
 /**
@@ -99,6 +99,8 @@ export interface ChatInput {
   readonly activity: string;
   /** Places the agent knows, oldest first. */
   readonly places: readonly KnownPlace[];
+  /** The house the agent calls home: null when it has none, absent when the caller does not wire one (a test, the memoryless harness). */
+  readonly home?: HomeRecord | null;
   /** Areas it never digs or places blocks in (ADR-012), oldest first. */
   readonly areas: readonly ProtectedArea[];
   /** Whether a request may wait ("later"): only while it works for someone else. Default true. */

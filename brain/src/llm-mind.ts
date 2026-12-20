@@ -4,7 +4,8 @@ import { stancesOf } from "./combat-stances.ts";
 import { styleOrDefault } from "./building/plan.ts";
 import type { ChatModel, ChatTurn } from "./chat-model.ts";
 import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
-import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, PLACES, REFUSAL_LIFTS, ROUTES, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type GoalInput, type Mind, type NarrateInput, type SignLinesInput, type Place, type StepRecord, type WorkDecision, type WorkInput } from "./mind.ts";
+import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, PLACES, REFUSAL_LIFTS, ROUTES, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type GoalInput, type Mind, type NarrateInput, type SignLinesInput, type StepRecord, type WorkDecision, type WorkInput } from "./mind.ts";
+import { withPlace } from "./chat-place.ts";
 import { answeredElsewhere, calledOthers, conversationGoingOn, describeConversation, namesSomeoneElse, namesToKeep, namesWord, othersChatting, talkingWithHer } from "./chat-addressees.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
@@ -452,7 +453,7 @@ For each message you hear, reply with only a JSON object ${persona.preferences =
   first, wait or do it after something else. With "act" it is true (a false one is sent back).
 - "place": where the request happens (act and later; otherwise "none"): "speaker" = where the speaker stands now
   ("here", "come", "to me", around them), "you" = where you stand (their words for your own position, in any
-  language: "where you are", "where you stand", "around you"; the speaker's "you" is you: "build yourself a house where you are" and "protect the area around you" are "you", never "speaker"; "come here", "build me a house here", "around me" are "speaker"), "named" = a place or coordinates the message gives, "none" = nowhere in particular. Never write
+  language: "where you are", "where you stand", "around you"; the speaker's "you" is you: "build yourself a house where you are" and "protect the area around you" are "you", never "speaker"; "come here", "build me a house here", "around me" are "speaker"), "home" = your home; "named" = a place or coordinates the message gives, "none" = nowhere in particular. Never write
   coordinates for "speaker" or "you" in "request": they are added for you. When "Players online" has the speaker far
   away (no coordinates) and the request happens where they are, say in your line that you cannot see them from here.
 - "request": for act and later, what the player asks of you (only your part when the message asks several people;
@@ -556,20 +557,6 @@ function knownByEarlierExplore(steps: readonly StepRecord[], block: string): str
     return fetchablePlace(record.detail, block);
   }
   return null;
-}
-
-/**
- * A request with where it happens written by the code, not the model: where the speaker stands (or that she cannot see
- * them), or where she stands. Any other place is the request's own words.
- */
-function withPlace(request: string, place: Place | undefined, input: ChatInput): string {
-  const { x, y, z } = input.snapshot.position;
-  if (place === "you") return `${request} (at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}, where you stand)`;
-  if (place !== "speaker") return request;
-  const speaker = input.snapshot.players.find((player) => player.username.toLowerCase() === input.message.username.toLowerCase());
-  const at = speaker?.position;
-  if (at === undefined || at === null) return `${request} (where ${input.message.username} is; you cannot see them from here)`;
-  return `${request} (at ${Math.floor(at.x)} ${Math.floor(at.y)} ${Math.floor(at.z)}, where ${input.message.username} stands)`;
 }
 
 /**

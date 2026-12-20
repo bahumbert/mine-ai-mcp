@@ -139,7 +139,7 @@ export class Agent {
       inbox: this.inbox,
       areas: this.memory.areas,
       activity: () => this.activity,
-      knownPlaces: () => this.memory.knownPlaces(),
+      knownPlaces: () => this.memory.knownPlaces(), home: () => this.memory.home,
       orderOnTop: () => (topWork(this.stack)?.objective.requester ?? null) !== null,
       modelFailed: (error) => this.modelFailures.failed(error),
       resetModelFailures: () => this.modelFailures.reset(),

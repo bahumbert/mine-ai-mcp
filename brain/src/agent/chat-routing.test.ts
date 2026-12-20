@@ -5,7 +5,7 @@ import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.t
 import { Agent } from "../agent.ts";
 import { INSTANT_TYPING } from "../body.ts";
 import type { BrainEvent } from "../brain-log.ts";
-import type { ChatInput } from "../mind.ts";
+import type { ChatInput, HomeRecord } from "../mind.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import type { AnimalsRead } from "../runtime-client.ts";
 import { cowsRead, FENCED, fencedRuntime, PenReadRuntime, standAt } from "./pen-census-fixtures.test.ts";
@@ -568,6 +568,24 @@ test("a question about the pen reaches the chat tier with her pen's census as it
   await agent.handle(say("Steve", "Ayla, how many cows in your pen?"));
   await until(() => seen.length === 1);
   assert.match(seen[0]?.pen ?? "", /^your pen \d+ blocks away: 2 cow/u);
+});
+
+test("the chat tier gets the speaker's home record, and null without one", async () => {
+  const home: HomeRecord = {
+    name: "the house", door: { x: 10, y: 64, z: -5 }, facing: "south", dimension: "overworld",
+    min: { x: 6, y: 63, z: -13 }, max: { x: 14, y: 70, z: -5 },
+    house: { size: "small", style: "medieval", door: { x: 10, y: 64, z: -5 }, facing: "south", materials: { wall: "dirt" } },
+  };
+  const withHome = new FakeRuntime();
+  const first = recordingAgent(withHome);
+  first.agent["memory"].setHome(home);
+  await first.agent.handle(say("Steve", "Ayla, protect the area around your house"));
+  await until(() => first.seen.length === 1);
+  assert.deepEqual(first.seen[0]?.home, home);
+  const without = recordingAgent(new FakeRuntime());
+  await without.agent.handle(say("Steve", "Ayla, protect the area around your house"));
+  await until(() => without.seen.length === 1);
+  assert.equal(without.seen[0]?.home, null);
 });
 
 test("with no pen note the chat tier gets no pen line", async () => {
