@@ -144,6 +144,7 @@ test("the ordinary work worst with the longer pen line (bring and cull), the use
   assert.ok(system(ordinary).includes(PEN_LINE) && system(ordinary).includes(USE_ON_LINE) && system(ordinary).includes(BREED_LINE), "the three animal lines are in the ordinary worst's system prompt (the fit shrinks the user parts, never the skill lines)");
   assert.ok(fitted.estimated <= room("work"), `${fitted.estimated} tokens against ${room("work")}`);
   assert.ok(fitted.text.includes("- Animals nearby:") && fitted.text.includes("- Places you know:"), "the fitted ordinary worst keeps the animals part and the places part (plan 2026-12-19-animal-farm-pen-a4 f2, review N4)");
+  assert.ok(fitted.text.includes("- Pen:") && fitted.text.includes("- Breeding:"), "the fitted ordinary worst keeps the pen bill and a breed line (plan 2026-12-20-ranching-sooner Task 4)");
   assert.ok(!system(respawn).includes(PEN_LINE) && !system(respawn).includes('"skill":"breed"'), "the respawn worst has neither the pen line nor the breed line");
   console.log(`work worst with the one-form-per-do pen line and the breed line: ${fitted.estimated}/${room("work")}`);
 });

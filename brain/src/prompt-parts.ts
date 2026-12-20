@@ -7,6 +7,9 @@ import { animalMobs, animalsNearby, animalsWithFacts } from "./animals-nearby.ts
 import { SHELTER_OPTION_LABEL } from "./agent/situation-options.ts";
 import { carriedChange, type MadeSoFar } from "./agent/made-so-far.ts";
 import { conditionLine } from "./condition.ts";
+import type { BreedFood } from "./agent/game-facts.ts";
+import { penBillText } from "./building/pen-parts.ts";
+import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 import { describeActivity } from "./activities.ts";
 import { MAX_STEP_FAILURES, PROMPT_STEPS, type ChatLine, type EarlierFailure, type GoalInput, type KnownPlace, type NarrateInput, type Objective, type StepRecord, type WorkInput } from "./mind.ts";
 import { describeOpportunities, drawnFirst, opportunityLine, type Opportunity } from "./opportunities.ts";
@@ -42,7 +45,7 @@ const ANIMALS_SHOWN = [Infinity, Infinity, 3, 1];
 
 /** Which parts shrink first, per tier (spec D2); a part absent from its tier's list is never shrunk. */
 export const SHRINK_ORDER: Readonly<Record<MindTier, readonly string[]>> = {
-  work: ["steps", "made", "failures", "players", "areas", "paused", "animals", "situation-event", "stay"],
+  work: ["steps", "made", "failures", "players", "areas", "paused", "pen", "animals", "situation-event", "stay"],
   goal: ["lately", "players", "areas", "hints", "stay"],
   chat: ["players", "areas", "history"],
   narrate: ["history"],
@@ -413,13 +416,52 @@ function animalsPart(snapshot: BotSnapshot, uses: Readonly<Record<string, string
   return { key: "animals", render, maxLevel: ANIMALS_SHOWN.length - 1, label, before: "\n" };
 }
 
+/**
+ * The uses and the pen clauses of the animals line, one text per animal (the use first). A situation event shows no pen
+ * clause; with no pen clause at all, the uses are today's record.
+ */
+function usesWithPen(input: WorkInput): Readonly<Record<string, string>> | undefined {
+  if (input.situation !== undefined || input.animalPen === undefined) return input.animalUses;
+  const names = new Set([...Object.keys(input.animalUses ?? {}), ...Object.keys(input.animalPen)]);
+  return Object.fromEntries([...names].map((name) => [name, [input.animalUses?.[name], input.animalPen?.[name]].filter(Boolean).join("; ")] as const).filter(([, text]) => text !== ""));
+}
+
+/** One breed line: the grown of a kind the food feeds, and the pen (`in`) or near it; the food it is fetched as, and the others it eats. */
+function breedLineText(entry: BreedFood): string {
+  const others = entry.others > 0 ? ` or ${entry.others} other foods` : "";
+  const where = entry.where === "pen" ? "in your pen" : "near your pen";
+  const then = entry.where === "pen" ? `get_items ${entry.food}, then breed "in":"pen".` : `get_items ${entry.food}, then breed.`;
+  return `- Breeding: ${entry.adults} grown ${entry.animal} ${where} breed on ${entry.food}${others} (you carry ${entry.carried}; ${BREED_FOOD_MIN} feed a pair): ${then}`;
+}
+
+/** The breed lines kept at a level: all at level 0, the first at level 1. */
+const BREED_LINES_SHOWN = [Infinity, 1];
+
+/**
+ * The pen part of the work prompt (plan 2026-12-20-ranching-sooner Task 4): the pen's bill for what the bot carries, then one
+ * breed line per kind a pen of the home feeds. Only with a home and no situation event (`offersPen`); level 1 keeps the short
+ * bill and the first breed line.
+ */
+function penPart(input: WorkInput): PromptPart {
+  const breeds = input.breedFood ?? [];
+  const bill = input.penBill ?? null;
+  const render = (level: number): string => {
+    if (!offersPen(input)) return "";
+    const shown = breeds.slice(0, shownAt(BREED_LINES_SHOWN, level));
+    return [...(bill === null ? [] : [penBillText(bill, level === 0 ? 0 : 1)]), ...shown.map(breedLineText)].join("\n");
+  };
+  const label = (level: number) => `pen: ${Math.min(breeds.length, shownAt(BREED_LINES_SHOWN, level))} of ${breeds.length} breed lines shown`;
+  return { key: "pen", render, maxLevel: BREED_LINES_SHOWN.length - 1, label, before: "\n" };
+}
+
 /** The work tier's user message as parts, in the order it has always had them. */
 export function workParts(input: WorkInput): PromptPart[] {
   const { objective } = input;
   const whose = input.situation !== undefined ? "an event" : objective.requester === null ? "your own goal" : `asked by ${objective.requester}`;
   return [
     ...situationParts(input.snapshot, "working on this objective", input.places, input.areas, objective.requester === null ? [] : [objective.requester], input.combatStance),
-    animalsPart(input.snapshot, input.animalUses, offersUseOn(input) ? input.animalLearned : undefined),
+    animalsPart(input.snapshot, usesWithPen(input), offersUseOn(input) ? input.animalLearned : undefined),
+    penPart(input),
     ...(input.stay == null ? [] : [stayPart(input.stay, input.snapshot.inventory)]),
     ...(input.situation === undefined ? [] : [situationEventPart(input.situation)]),
     fixedPart("objective", `Objective (${whose}): ${JSON.stringify(objective.text)}`, "\n\n"),

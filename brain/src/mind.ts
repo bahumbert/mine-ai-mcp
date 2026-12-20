@@ -8,6 +8,8 @@ import type { ActivityChance } from "./activity-draw.ts";
 import type { SituationView } from "./agent/situation-options.ts";
 import type { SituationInfo } from "./agent/situations.ts";
 import type { MadeSoFar } from "./agent/made-so-far.ts";
+import type { BreedFood } from "./agent/game-facts.ts";
+import type { PenBill } from "./building/pen-parts.ts";
 import type { Opportunity } from "./opportunities.ts";
 import type { Persona } from "./persona.ts";
 import type { BotSnapshot, ItemCount, PlayerMessage, Position, ProtectedArea } from "./runtime-client.ts";
@@ -214,6 +216,12 @@ export interface WorkInput {
    * situation event (`offersBreed`, plan 2026-12-14-animal-breeding Task 10).
    */
   readonly canBreed?: boolean;
+  /** What a pen of the home does with each animal in sight, by animal (`GameFacts.penUses`, the pen clause); empty or absent: none. */
+  readonly animalPen?: Readonly<Record<string, string>>;
+  /** The pen's bill for what the bot carries (`GameFacts.penBillFor`); null or absent: no bill line (plan 2026-12-20-ranching-sooner Task 4). */
+  readonly penBill?: PenBill | null;
+  /** The food each kind breeds with in a pen a bring can use (`GameFacts.breedFood`); empty or absent: no breed line. */
+  readonly breedFood?: readonly BreedFood[];
   /**
    * A situation event on the stack (spec 2026-11-15-p4-18-night-reflex-l2 D5): what it is, what the model reads of it, the
    * work it interrupts or sets aside, and whether this call decides (`deciding`) or a pushed situation's later call.

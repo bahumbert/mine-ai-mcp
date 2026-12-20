@@ -18,6 +18,8 @@ import type { BotSnapshot } from "./runtime-client.ts";
 import type { NearbyMob } from "./status-snapshot.ts";
 import type { MobKind } from "#src/actions/view-status/contract.js";
 import { StayWatch } from "./agent/stay.ts";
+import type { BreedFood } from "./agent/game-facts.ts";
+import type { PenBill } from "./building/pen-parts.ts";
 
 const golden = (name: string) => readFileSync(new URL(`./fixtures/prompts-before/${name}.txt`, import.meta.url), "utf8").replace(/\r?\n$/u, "");
 const part = (parts: readonly PromptPart[], key: string): PromptPart => {
@@ -101,7 +103,7 @@ test("made retains objective progress independently of the visible steps", () =>
   const steps = part(parts, "steps");
   steps.render(2);
   assert.equal(progress.render(0), `${head}carried now +12 oak_log, +3 cooked_beef, -2 coal compared with then; 2 steps succeeded: "get 3 cooked_beef"; "eat cooked_beef"`);
-  assert.deepEqual(SHRINK_ORDER.work, ["steps", "made", "failures", "players", "areas", "paused", "animals", "situation-event", "stay"]);
+  assert.deepEqual(SHRINK_ORDER.work, ["steps", "made", "failures", "players", "areas", "paused", "pen", "animals", "situation-event", "stay"]);
   assert.deepEqual(SHRINK_ORDER.goal, ["lately", "players", "areas", "hints", "stay"]);
   const old = unlimited(workParts({ ...workP50(), made: null }), "work").text;
   assert.equal(old, golden("work-p50").replace(`\n\n${progress.render(0)}`, ""));
@@ -313,6 +315,56 @@ test("the young and breedable clauses shed first: level 1 keeps every animal wit
   // Level 1 keeps every animal (more than 3 here: the list cut starts at level 2) and drops every clause.
   const herd = part(workParts(workWithMobs([chicken, ...animals(4)])), "animals");
   assert.equal(herd.render(1), "- Animals nearby: 3 chicken 14 blocks away, 1 animal_1 1 blocks away, 1 animal_2 2 blocks away, 1 animal_3 3 blocks away, 1 animal_4 4 blocks away.");
+});
+
+// The pen part (plan 2026-12-20-ranching-sooner Task 4): the pen bill and the breed lines, shown with a home and no situation event.
+const PEN_BILL: PenBill = { size: 5, fences: 12, gates: 1, carriedFences: 0, carriedGates: 0, largest: null };
+const COW_BREED: BreedFood = { animal: "cow", adults: 2, where: "pen", food: "wheat", others: 0, carried: 0 };
+const SHEEP_BREED: BreedFood = { animal: "sheep", adults: 3, where: "near", food: "wheat", others: 5, carried: 1 };
+const withPen = (input: WorkInput): WorkInput => ({ ...input, hasHome: true, penBill: PEN_BILL, breedFood: [COW_BREED, SHEEP_BREED] });
+const penText = (input: WorkInput, level: number): string => part(workParts(input), "pen").render(level);
+const BILL_TEXT = "- Pen: you have no pen; the smallest that takes animals, size 5, takes 12 fences and 1 fence gates (each of one kind of the game's fences and fence_gates); you carry 0 fences and 0 fence gates: get_items fetches the rest, then pen build.";
+const SHORT_BILL_TEXT = "- Pen: none; size 5 takes 12 fences and 1 fence gates; you carry 0 and 0.";
+const COW_TEXT = '- Breeding: 2 grown cow in your pen breed on wheat (you carry 0; 2 feed a pair): get_items wheat, then breed "in":"pen".';
+const SHEEP_TEXT = "- Breeding: 3 grown sheep near your pen breed on wheat or 5 other foods (you carry 1; 2 feed a pair): get_items wheat, then breed.";
+
+test("the pen part shows with a home and no situation event, and never with no home or with a situation event (plan 2026-12-20-ranching-sooner Task 4)", () => {
+  assert.notEqual(penText(withPen(workP50()), 0), "", "a home, an order: the part");
+  assert.equal(penText({ ...withPen(workP50()), hasHome: false }, 0), "", "no home: no part");
+  assert.equal(penText(withPen(workWorst()), 0), "", "a situation event: no part");
+});
+
+test("the pen part's level 0 is the bill then one breed line per kind; level 1 keeps the short bill and the first breed line", () => {
+  assert.equal(penText(withPen(workP50()), 0), [BILL_TEXT, COW_TEXT, SHEEP_TEXT].join("\n"));
+  assert.equal(penText(withPen(workP50()), 1), [SHORT_BILL_TEXT, COW_TEXT].join("\n"));
+  assert.equal(part(workParts(withPen(workP50())), "pen").maxLevel, 1);
+});
+
+test("the pen part with no bill (a pen stands, or the kinds are unread) shows the breed lines only; no breed line and no bill: no part", () => {
+  assert.equal(penText({ ...withPen(workP50()), penBill: null }, 0), [COW_TEXT, SHEEP_TEXT].join("\n"), "no bill line");
+  assert.equal(penText({ ...withPen(workP50()), breedFood: [] }, 0), BILL_TEXT, "no breed line");
+  assert.equal(penText({ ...withPen(workP50()), penBill: null, breedFood: [] }, 0), "", "nothing to say");
+});
+
+test("the pen part sits after the animals part and the work shrink order sheds it right after paused", () => {
+  const keys = workParts(withPen(workP50())).map((candidate) => candidate.key);
+  assert.equal(keys[keys.indexOf("animals") + 1], "pen");
+});
+
+test("the animals line shows a pen clause after a use, the use first; a situation event keeps the clause out", () => {
+  const clause = "could be penned: they follow wheat";
+  const cows = [mob("cow", "animal", 3, 14.4)];
+  assert.equal(part(workParts({ ...workWithMobs(cows), animalPen: { cow: clause } }), "animals").render(0), `- Animals nearby: 3 cow 14 blocks away (${clause}).`);
+  const sheep = [mob("sheep", "animal", 3, 14.2)];
+  assert.equal(part(workParts({ ...workWithMobs(sheep), animalUses: { sheep: SHEEP_USE }, animalPen: { sheep: clause } }), "animals").render(0), `- Animals nearby: 3 sheep 14 blocks away (${SHEEP_USE}; ${clause}).`);
+  const event = { ...workWithMobs(cows), situation: workWorst().situation, animalPen: { cow: clause } };
+  assert.equal(part(workParts(event), "animals").render(0), "- Animals nearby: 3 cow 14 blocks away.", "a situation event: no clause");
+});
+
+test("a pen clause alone shows no animal rule: the rule follows the animal uses only", () => {
+  const penOnly = { animalUses: {}, animalPen: { cow: "could be penned: they follow wheat" } };
+  assert.equal(hasAnimalUses(penOnly), false, "a pen clause with no use: no rule");
+  assert.equal(hasAnimalUses({ animalUses: { cow: "hunt: 2 beef" } }), true, "a use: the rule");
 });
 
 test("the animals rule is the last rule of the work prompt, given only when the call has uses, and its words are the bench's", () => {
