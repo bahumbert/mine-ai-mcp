@@ -582,6 +582,33 @@ test("standing on farmland, the feet are the cell above it: filling the water ce
   assert.equal(result.placed, 1);
 });
 
+test("build: a roofed box with its door standing is finished from inside, then left through the door", async () => {
+  const feet = new Vec3(1, 64, 1);
+  const { bot, put, physics, placements } = structureWorld({ feet });
+  // The box stands but for one wall cell; its door is shut and stands in the door column (x 1, z 0).
+  for (const [x, y, z] of hollowBox()) {
+    if ((x === 1 && z === 0) || (x === 2 && y === 65 && z === 1)) continue;
+    put(new Vec3(x, y, z), "cobblestone");
+  }
+  put(new Vec3(1, 64, 0), "oak_door", { half: "lower", facing: "north", open: false });
+  put(new Vec3(1, 65, 0), "oak_door", { half: "upper", facing: "north", open: false });
+  const walls = cells(hollowBox().filter(([x, , z]) => !(x === 1 && z === 0)));
+  const request: BuildCell[] = [...walls, { position: { x: 1, y: 64, z: 0 }, blockName: "oak_door", facing: "north" }];
+  let exits = 0;
+  const counted = {
+    ...physics,
+    route: async (routeRequest: Parameters<typeof physics.route>[0]) => {
+      if (routeRequest.onArrival === undefined) exits += 1;
+      return physics.route(routeRequest);
+    },
+  };
+  const result = await build(bot, { ...counted, cells: request, removeWrongBlocks: false });
+  assert.equal(result.status, "complete", result.reason ?? "");
+  assert.deepEqual(placements, ["2,65,1"], "the one missing wall cell is placed from inside, the door standing as the way out");
+  assert.equal(exits, 0, "no step out through the door");
+  assert.deepEqual(bot.entity.position.floored().toArray(), [1, 64, 1], "the bot is still inside");
+});
+
 test("a step out of the structure that does not move the bot ends the run instead of spinning", async () => {
   const feet = new Vec3(1, 64, 1);
   const { bot, physics } = structureWorld({ feet });

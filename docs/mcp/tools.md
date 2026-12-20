@@ -580,7 +580,7 @@ bot stands, lowest first, and otherwise routes under one goal of every
 workable cell that is re-evaluated as cells are placed, with the cells already
 right protected from the route and never spent as scaffold. It never places a
 block into its own cells or one that would seal it in; standing inside a
-structure it is asked to close, it steps out first. `remove_wrong_blocks` digs
+structure it is asked to close, it steps out first. A wooden door or fence gate of the structure that stands, open or shut, counts as a way out. `remove_wrong_blocks` digs
 a cell holding the wrong block first. The result is an audit of cells placed,
 dug, and still wrong, with the wrong cells grouped by why they were left —
 holding another block, nothing to place against, block not carried, would seal
