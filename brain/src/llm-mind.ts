@@ -260,7 +260,7 @@ export class LlmMind implements Mind {
         // "give 4 oak_log to Tester" done 9 times, 36 logs; the guards skip a step that gains, the inventory changed).
         const label = describeStep(step.data);
         const last = input.steps.at(-1);
-        if (last !== undefined && last.outcome === "done" && last.told !== true && last.step === label && !this.resent(input).has(label)) {
+        if (last !== undefined && last.outcome === "done" && last.told !== true && last.partly !== true && last.step === label && !this.resent(input).has(label)) {
           this.resent(input).add(label);
           throw new SendBack(`"${label}" just succeeded: if the objective is reached, answer done; send it again only if the objective needs it done once more`);
         }

@@ -277,11 +277,11 @@ export class StepRunner {
     // Else stopped for gaining nothing (not by an order or a "stop"): it failed, and the model is told how far it got.
     let record: StepRecord = died !== null
       ? { step: label, outcome: "interrupted", detail: died }
-      : stalled !== null && result.status !== "done"
+      : stalled !== null && (result.status !== "done" || result.partly === true)
         ? { step: label, outcome: "failed", detail: stalled }
         : result.status === "stopped"
           ? { step: label, outcome: "interrupted", detail: "set aside for something more urgent, or stopped" }
-          : { step: label, outcome: result.status, detail: result.detail };
+          : { step: label, outcome: result.status, detail: result.detail, ...(result.status === "done" && result.partly === true && { partly: true as const }) };
     // A full inventory names what to drop, with whole counts, and spares what the work needs (live 2026-10-10/11).
     if (record.outcome === "failed" && room !== null && FULL_INVENTORY.test(record.detail)) {
       // The home's distance is from where the step ended (the dimension is the step's start: a step ends in another one only through a portal).
@@ -312,7 +312,7 @@ export class StepRunner {
       const nightRule = SKILL_TRAITS[decision.step.skill].answersNight === true;
       this.host.failedSteps.remember(work.objective, label, stepKey(decision.step), record.detail, carried, position, { inWindow: failureWindowOf(run.after, nightRule), nightRule });
     }
-    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ms, activity, times, purpose, ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
+    options.journal?.({ kind: "step", objective: work.objective.text, requester: work.objective.requester, step: label, input: decision.step, thought: decision.thought, outcome: record.outcome, detail: record.detail, ...(record.partly === true && { partly: true }), ms, activity, times, purpose, ...(run.caves !== undefined && { caves: run.caves }), ...(result.light !== undefined && { light: result.light }), ...(explored !== undefined && { explored }) });
     this.host.journalState(null);
     if (work.steps.length > STEP_MEMORY) {
       work.steps.splice(0, work.steps.length - STEP_MEMORY);

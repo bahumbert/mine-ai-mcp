@@ -97,6 +97,8 @@ export type BrainEvent =
     readonly thought: string;
     readonly outcome: "done" | "failed" | "interrupted";
     readonly detail: string;
+    /** A `done` step that got part of what it was asked (plan 2026-12-20-goal-met-reads-done): the monitor shows it as part done. */
+    readonly partly?: true;
     readonly ms: number;
     readonly caves?: StepCaves;
     /** What a `light_zone` step found after its call (spec 2026-12-11-l6-light-at-home D4); absent for any other step and for a refusal before the read. */

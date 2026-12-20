@@ -716,6 +716,66 @@ test("a told answer is no step tried at this stay (its inventory never changed);
   assert.deepEqual(stayed, ["explore north for sheep"]);
 });
 
+// Plan 2026-12-20-goal-met-reads-done Task 5b (a): a step done part way is a done step that says so, is no failure to remember, and shows in the journal.
+test("a part-done step is recorded done with partly, journalled with partly, and never remembered as a failure", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { runner, events } = stepRunnerFor(runtime);
+  const remembered: string[] = [];
+  runner["host"].failedSteps.remember = (_objective, label) => { remembered.push(label); };
+  const work = ownWork();
+  const chosen = decision({ skill: "explore", toward: "north", chunks: 4, for: "sheep" });
+  const before = await runtime.status();
+  const run: StepRun = { label: "explore north for sheep", result: { status: "done", partly: true, detail: "part done: x" }, started: monotonicNow() - 1_000, after: before, actions: [], phases: [], stalled: null, died: null };
+  const record = await runner.recordStep(work, chosen, run, before);
+  assert.deepEqual(record, { step: "explore north for sheep", outcome: "done", detail: "part done: x", partly: true });
+  assert.equal(work.steps.at(-1)?.partly, true);
+  assert.equal(events.find((event) => event.kind === "step" && event.step === "explore north for sheep" && event.outcome === "done" && "partly" in event && event.partly === true)?.kind, "step", "the journal row carries partly: true");
+  assert.deepEqual(remembered, []);
+  // The control: a plain done step carries no partly in its record or its row.
+  const plain = await runner.recordStep(ownWork(), chosen, { ...run, result: { status: "done", detail: "walked" } }, before);
+  assert.equal(plain?.partly, undefined);
+  assert.equal(events.filter((event) => event.kind === "step" && "partly" in event).length, 1, "only the part-done row has the field");
+});
+
+// (c): the no-gain watch stops a hunt that gained one and then nothing; the action answers what `interrupted` answers (partial, a gain): the record is the stall, failed.
+test("a part-done hunt the no-gain watch stopped is a failed step with the stall text, remembered as a failure", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  runtime.durations.collect_mob_drop = 100_000;
+  const settle = runtime["step"].bind(runtime);
+  let gained = false;
+  runtime["step"] = (actionId: string) => {
+    // The one gain, while the hunt runs (read by the watch's next sample); then nothing for the whole window.
+    if (!gained) runtime.addItem("ink_sac", 1);
+    gained = true;
+    const answer = settle(actionId);
+    return answer.state === "settled" && answer.status === "cancelled" ? { ...answer, status: "partial", error: "[HUNT_INTERRUPTED] stopped", result: { status: "partial", error: "[HUNT_INTERRUPTED] stopped" } } : answer;
+  };
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {}, noGain: { minutes: 5, sampleMs: 30_000 } };
+  const body = new Body(runtime, () => {}, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  const remembered: string[] = [];
+  const failedSteps = new FailedSteps();
+  failedSteps.remember = (_objective, label) => { remembered.push(label); };
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps, soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const work = newWork({ text: "get ink", requester: null, purpose: null });
+  const chosen = decision({ skill: "hunt", mob: "glow_squid", drop: "ink_sac", count: 8 });
+  const before = await runtime.status();
+  // The gain is read by the first sample (30 s); 5 minutes of silence after it stop the hunt (at 6 minutes of clock at the latest).
+  const run = await clock.settle(runner.runChosenStep(work, chosen, before), 7 * 60_000);
+  assert.equal(run.result.status, "done", "the hunt answered part done");
+  assert.notEqual(run.stalled, null);
+  const record = await clock.settle(runner.recordStep(work, chosen, run, before), 1_000);
+  assert.equal(record?.outcome, "failed");
+  assert.match(record?.detail ?? "", /nothing gained in 5 minutes: 1 of 8 ink_sac so far/u);
+  assert.equal(record?.partly, undefined);
+  assert.equal(remembered.length, 1, "a stalled part-done step counts as a failure of its step");
+  assert.equal(clock.pendingGlobalTimers(), 0, "the watch's sampling timer is gone with the step");
+});
+
 test("the step runner gives the skill the objective's told places: the first explore tells a kept sighting, the second walks, a new objective tells again", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
