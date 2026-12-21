@@ -85,6 +85,9 @@ function isSoil(block: string, tags: Tags, middle: boolean, facts: TillFacts | u
   return facts?.refuses(block) !== true && (tags.get(block) ?? []).includes(SOIL_TAG);
 }
 
+/** The farm's soil test, one rule for the site and the leveling of a farm (`buildLevel`, plan 2026-12-21-land-plots-w2 Task 4b-1). */
+export { isSoil };
+
 /** Whether nothing solid (and no water) stands within {@link SKY_HEIGHT} above the cell. */
 function isOpen(area: BlockArea, x: number, y: number, z: number): boolean {
   for (let up = 1; up <= SKY_HEIGHT; up += 1) {

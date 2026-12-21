@@ -73,6 +73,16 @@ export function planPen(gate: Position, facing: Facing, size: number, gates: 1 |
 }
 
 /**
+ * The pen whose middle is `middle` (the cell at the middle of its inside, task 4b-1 point 1): its gate is the cell
+ * `floor((size + 1) / 2)` blocks back from the middle, against the facing, and the pen is {@link planPen} from there.
+ */
+export function planPenAround(middle: Position, facing: Facing, size: number): PenPlan {
+  const back = Math.floor((size + 1) / 2);
+  const [dx, dz] = FACING_VECTOR[facing];
+  return planPen({ x: middle.x - dx * back, y: middle.y, z: middle.z - dz * back }, facing, size);
+}
+
+/**
  * What a read of a pen's ring shows: the ring cells other than the gates that do not hold a `fences` block (`gone`), the
  * gate cells holding no `fence_gates` block (`gatesMissing`), the gates' `open` as the caller read them in `plan.gates`
  * order (`gateOpen`: true when any reads open, false when all read shut, null when one is unknown), and the ring cells the

@@ -7,6 +7,9 @@ import type { AreaOutcome, Position, ProtectedArea } from "../runtime-client.ts"
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { noteArea } from "../skills/protected-areas.ts";
+import type { LevelOptions, Zone } from "../building/terrain.ts";
+import { farmPlot, type FarmSize } from "../farming/plot.ts";
+import { isSoil as farmSoil } from "../farming/site.ts";
 
 /** The eight sectors, clockwise from north (north is -z): the one list of side words; `PlotSide` and the step schemas take it. */
 export const PLOT_SIDES = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"] as const;
@@ -394,4 +397,43 @@ export async function releasePlot(context: SkillContext, plot: Plot): Promise<Sk
     if (index !== -1) context.areas?.splice(index, 1);
   }
   return { status: "done", detail: `released the ${plot.kind} plot #${plot.regionId} and its ${built.length} built box${built.length === 1 ? "" : "es"}` };
+}
+
+/**
+ * The one levelling call of a build on a plot, shared by the skill and the survey, so the work the model reads is the
+ * work done. farm: the field `farmPlot(water, size)` gives (no border, as `farm-skill.ts`), level = water.y + 1, options
+ * as today's farm call plus the lower rule on the water's row (amendment a2 D2; `isSoil` defaults to farmland or a block
+ * of the `dirt` tag). pen: the 13 x 13 columns centred on the middle at size 9 (the fence box of `planPenAround` plus the
+ * row outside it: `floor((size + 1) / 2) + 1` from the middle), level = middle.y, options `{ below: 1 }`.
+ */
+export function buildLevel(kind: "farm" | "pen", centre: Position, size: number, isSoil?: (name: string, tags: readonly string[]) => boolean): {
+  readonly zone: Zone;
+  readonly level: number;
+  readonly options: LevelOptions & { readonly fillWith?: string };
+} {
+  if (kind === "farm") {
+    const plot = farmPlot(centre, size as FarmSize);
+    const water = plot.water;
+    return {
+      zone: { minX: plot.min.x, maxX: plot.max.x, minZ: plot.min.z, maxZ: plot.max.z },
+      level: water.y + 1,
+      options: {
+        below: 1,
+        placedLater: new Set([`${water.x},${water.y},${water.z}`]),
+        fillWith: "dirt",
+        oneLower: { water: { x: water.x, z: water.z }, newCells: true, isSoil: isSoil ?? isFarmSoil },
+      },
+    };
+  }
+  const half = Math.floor((size + 1) / 2) + 1;
+  return {
+    zone: { minX: centre.x - half, maxX: centre.x + half, minZ: centre.z - half, maxZ: centre.z + half },
+    level: centre.y,
+    options: { below: 1 },
+  };
+}
+
+/** The farm's soil test by default: the site's rule for a cell that is not the water's (farmland, or a block a hoe tills). */
+function isFarmSoil(name: string, tags: readonly string[]): boolean {
+  return farmSoil(name, new Map([[name, tags]]), false, undefined);
 }

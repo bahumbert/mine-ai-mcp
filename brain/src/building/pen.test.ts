@@ -5,7 +5,7 @@ import { LEAD_PEN_MAX_INSIDE } from "#src/actions/lead-animals/lead-constants.js
 import type { BlockKind } from "../runtime-blocks.ts";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
 import type { Facing, Position } from "./blueprint.ts";
-import { PEN_SIZES, penState, planPen, type PenPlan } from "./pen.ts";
+import { PEN_SIZES, penState, planPen, planPenAround, type PenPlan } from "./pen.ts";
 
 const GATE: Position = { x: 0, y: 64, z: 0 };
 const FAR_GATE: Position = { x: 10, y: 70, z: -5 };
@@ -199,4 +199,18 @@ test("penState both gates missing: both cells in gatesMissing", () => {
   const state = penState(ringArea(PAIR, { [keyAt(PAIR.gates[0]!)]: "air", [keyAt(PAIR.gates[1]!)]: "air" }), PAIR, [null, null]);
   assert.deepEqual(state.gatesMissing, PAIR.gates);
   assert.equal(state.gateOpen, null);
+});
+
+test("planPenAround at size 9: the gate is 5 blocks back from the middle, and the middle is the centre of the inside", () => {
+  const middle: Position = { x: 0, y: 65, z: 0 };
+  // Facing south the gate is 5 blocks north of the middle: the inside runs z -4..4 from gate + 1 to gate + 9.
+  const plan = planPenAround(middle, "south", 9);
+  assert.deepEqual(plan.gate, { x: 0, y: 65, z: -5 });
+  assert.deepEqual(plan.inside, { min: { x: -4, y: 65, z: -4 }, max: { x: 4, y: 65, z: 4 } });
+  assert.deepEqual(plan, planPen({ x: 0, y: 65, z: -5 }, "south", 9));
+  for (const facing of FACINGS) {
+    const around = planPenAround(middle, facing, 9);
+    const centre = { x: (around.inside.min.x + around.inside.max.x) / 2, z: (around.inside.min.z + around.inside.max.z) / 2 };
+    assert.deepEqual(centre, { x: 0, z: 0 }, facing);
+  }
 });

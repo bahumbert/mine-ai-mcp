@@ -8,6 +8,7 @@ import type { SkillContext } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
 import { PLOT_CONTACT, plotBox, sharedSide, type PlotKind } from "../../../src/world/plots.ts";
 import {
+  buildLevel,
   findPlot,
   landNear,
   ownPlots,
@@ -701,4 +702,32 @@ test("a release that fails half way is finished by the next release", async () =
   assert.equal((await releasePlot(context, reserved.plot)).status, "done");
   assert.equal(areas.length, 0);
   assert.equal(runtime.areas.length, 0);
+});
+
+test("buildLevel of a farm at size 9: the water's 9 x 9 field, at the level above the water, with the water's cell placed later and the lower rule on its row", () => {
+  const built = buildLevel("farm", { x: 0, y: 64, z: 0 }, 9);
+  assert.deepEqual(built.zone, { minX: -4, maxX: 4, minZ: -4, maxZ: 4 });
+  assert.equal(built.level, 65);
+  assert.equal(built.options.below, 1);
+  assert.equal(built.options.fillWith, "dirt");
+  assert.deepEqual([...(built.options.placedLater ?? [])], ["0,64,0"]);
+  assert.deepEqual(built.options.oneLower?.water, { x: 0, z: 0 });
+  assert.equal(built.options.oneLower?.newCells, true);
+});
+
+test("buildLevel of a farm: a given soil test is the one it uses; without one, farmland or a dirt-tagged block is soil and stone is not", () => {
+  const given = buildLevel("farm", ORIGIN, 9, (name) => name === "podzol").options.oneLower?.isSoil;
+  assert.equal(given?.("podzol", []), true);
+  assert.equal(given?.("farmland", []), false);
+  const fallback = buildLevel("farm", ORIGIN, 9).options.oneLower?.isSoil;
+  assert.equal(fallback?.("farmland", []), true);
+  assert.equal(fallback?.("podzol", ["dirt"]), true);
+  assert.equal(fallback?.("stone", ["stone"]), false);
+});
+
+test("buildLevel of a pen at size 9 is centred on its middle, wherever the middle is: the 13 x 13 columns at the middle's level, with the levelling's own fill", () => {
+  const built = buildLevel("pen", { x: 10, y: 70, z: -3 }, 9);
+  assert.deepEqual(built.zone, { minX: 4, maxX: 16, minZ: -9, maxZ: 3 });
+  assert.equal(built.level, 70);
+  assert.deepEqual(built.options, { below: 1 });
 });

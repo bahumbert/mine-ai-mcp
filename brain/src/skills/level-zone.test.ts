@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { runStep } from "../skills.ts";
+import { planLevelFor } from "./level-zone.ts";
 import type { ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor, describeCall, HOUSE_RECIPES, builds, refusedBuild } from "./skill-fixtures.test.ts";
@@ -287,4 +288,39 @@ test("her own name in a step is where she stands: protecting the area around her
   const other = await runStep({ skill: "protect_area", player: "Bob", label: "camp" }, contextFor(runtime, { self: "Ayla" }));
   assert.deepEqual(other, { status: "failed", detail: "cannot see Bob to protect the area around them: Bob is not online now" });
   assert.deepEqual(runtime.areas.map((area) => area.owner), ["self"], "her own name is no other owner");
+});
+
+test("planLevelFor gives the plan level_area runs: the same cells in the same batches, on a hill, a pond and a ravine lip", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "wooden_shovel", count: 1 }, { name: "dirt", count: 40 }] };
+  runtime.world.set("0,64,0", "gold_block");
+  runtime.world.set("6,64,4", "gold_block");
+  // A hill of two dirt blocks over the level, a pond at the level and under it, a ravine lip (air at 63 and 62) at x 6.
+  runtime.world.set("2,64,2", "dirt");
+  runtime.world.set("2,65,2", "dirt");
+  runtime.world.set("4,64,1", "water");
+  runtime.world.set("4,63,1", "water");
+  for (let z = 0; z <= 4; z += 1) {
+    runtime.world.set(`6,63,${z}`, "air");
+    runtime.world.set(`6,62,${z}`, "air");
+  }
+  const zone = { minX: 0, maxX: 6, minZ: 0, maxZ: 4 };
+  // Read before the skill runs, so the world is the one it leveled.
+  // The options level_area gives its levelZone: its markers kept, one row of fill under the level.
+  const survey = await planLevelFor(runtime, zone, 64, { keep: new Set(["0,64,0", "6,64,4"]), below: 1 }, () => "dirt");
+  assert.equal(survey.floating, false);
+  const context = contextFor(runtime, { areas: [] });
+  const result = await runStep(stepSchema.parse({ skill: "level_area", markers: "gold_block" }), context);
+  assert.equal(result.status, "done");
+  assert.deepEqual(builds(runtime).flatMap((call) => call.blocks.map(({ x, y, z }) => ({ x, y, z }))), survey.plan.batches.flat().map(({ x, y, z }) => ({ x, y, z })));
+  assert.ok(result.detail.startsWith(`leveled 7x5 at y 64: dug ${survey.plan.dug}, filled ${survey.plan.filled}`), result.detail);
+});
+
+test("planLevelFor with no fill argument names the fill from the options: a hole is filled with that block", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 }, inventory: [{ name: "wooden_shovel", count: 1 }] };
+  runtime.world.set("1,63,1", "air");
+  const survey = await planLevelFor(runtime, { minX: 0, maxX: 2, minZ: 0, maxZ: 2 }, 64, { fillWith: "stone" });
+  const hole = survey.plan.batches.flat().filter((cell) => cell.x === 1 && cell.y === 63 && cell.z === 1);
+  assert.deepEqual(hole.map((cell) => cell.block), ["stone"]);
 });

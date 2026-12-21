@@ -41,25 +41,19 @@ export async function levelZone(context: SkillContext, zone: Zone, level: number
   if (margin.status === "failed") return { status: "failed", detail: `could not set the zone aside: ${margin.error}` };
   noteArea(context, margin.area);
   try {
-    return await levelInside(context, zone, level, what, options, reserved, { min, max });
+    return await levelInside(context, zone, level, what, options, reserved);
   } finally {
     await releaseArea(context, margin.area.regionId);
   }
 }
 
 /** {@link levelZone}'s work, once the zone and its margin are set aside. */
-async function levelInside(context: SkillContext, zone: Zone, level: number, what: string, options: LevelOptions & { readonly fillWith?: string }, reserved: readonly { readonly item: string; readonly count: number }[], { min, max }: ReturnType<typeof levelBox>): Promise<SkillResult> {
+async function levelInside(context: SkillContext, zone: Zone, level: number, what: string, options: LevelOptions & { readonly fillWith?: string }, reserved: readonly { readonly item: string; readonly count: number }[]): Promise<SkillResult> {
   const inventory = (await context.runtime.status()).inventory;
   const spare = spareOf(inventory, reserved);
-  const planFor = (area: LevelArea) => levelPlan(zone, level, area, fillBlockFor(cellCount(levelPlan(zone, level, area, "dirt", options).phases.fillFirst), spare, options.fillWith), options);
-  let area = await readLevelArea(context, min, max, 0);
-  let plan = planFor(area);
-  if (plan.floating) {
-    // A platform in the air: the ground to build its support column from is further down than the zone's own layers.
-    area = await readLevelArea(context, min, max, SUPPORT_REACH);
-    plan = planFor(area);
-    if (plan.floating) return { status: "failed", detail: `leveling ${what} would build a platform in the air with no solid ground within ${SUPPORT_REACH} blocks under it: choose a nearer height` };
-  }
+  // The plan and its read, as the survey counts them (`planLevelFor`): a platform in the air is read again further down.
+  const { plan, area, floating } = await planLevelFor(context.runtime, zone, level, options, (count) => fillBlockFor(count, spare, options.fillWith));
+  if (floating) return { status: "failed", detail: `leveling ${what} would build a platform in the air with no solid ground within ${SUPPORT_REACH} blocks under it: choose a nearer height` };
   if (plan.batches.length === 0) return { status: "done", detail: `${what} is already level` };
   const moved = plan.dug + plan.filled;
   // A pit is told whatever the count (run 13: a cellar dug by repeated small levels passed silently under the budget).
@@ -98,11 +92,11 @@ type Reserved = readonly { readonly item: string; readonly count: number }[];
 type Batches = readonly (readonly TerrainCell[])[];
 
 /** The zone's box read from the runtime, with the game's tags on every kind of block. */
-async function readLevelArea(context: SkillContext, min: LevelBox["min"], max: LevelBox["max"], below: number) {
+async function readLevelArea(runtime: BotRuntime, min: LevelBox["min"], max: LevelBox["max"], below: number) {
   // One column past the zone on every side: what a layer can be placed against, and the ground around it (a pit's walls).
-  const area = await context.runtime.blocksIn({ x: min.x - 1, y: min.y - below, z: min.z - 1 }, { x: max.x + 1, y: max.y, z: max.z + 1 });
+  const area = await runtime.blocksIn({ x: min.x - 1, y: min.y - below, z: min.z - 1 }, { x: max.x + 1, y: max.y, z: max.z + 1 });
   // A box read names no block tags; the game's tags tell a tree (a pit wall stops at it) from planks or a chest. A lookup that fails leaves them untagged.
-  const tagged = await context.runtime.blockKinds(Object.keys(area.kinds)).catch(() => ({}) as Awaited<ReturnType<BotRuntime["blockKinds"]>>);
+  const tagged = await runtime.blockKinds(Object.keys(area.kinds)).catch(() => ({}) as Awaited<ReturnType<BotRuntime["blockKinds"]>>);
   return { ...area, kinds: Object.fromEntries(Object.entries(area.kinds).map(([name, kind]) => [name, { ...kind, tags: tagged[name]?.tags ?? [] }])) };
 }
 
@@ -215,4 +209,22 @@ function overBudget(what: string, plan: ReturnType<typeof levelPlan>, pitNote: s
   for (const cell of plan.phases.dig.flat()) perColumn.set(`${cell.x},${cell.z}`, (perColumn.get(`${cell.x},${cell.z}`) ?? 0) + 1);
   const deepest = Math.max(0, ...perColumn.values());
   return { status: "failed", detail: `leveling ${what} means moving ${moved} blocks (${plan.dug} to dig, ${plan.filled} to fill), up to ${deepest} deep${pitNote}; at most ${budget} blocks are moved at a time: ask for a smaller area or a nearer height` };
+}
+
+/**
+ * The plan `levelZone` runs for `zone` at `level`, read the way it reads (the zone and its ring, and the re-read when the
+ * plan floats), so the survey counts the work the skill does (w2 Task 4b-1). `fillFor` names the fill from the count of
+ * the first fill; by default it is `options.fillWith`, or "" when that is unset. The first pass only counts that fill, so
+ * it names none: its cells are not kept.
+ */
+export async function planLevelFor(runtime: BotRuntime, zone: Zone, level: number, options: LevelOptions & { readonly fillWith?: string }, fillFor: (firstFill: number) => string = () => options.fillWith ?? ""): Promise<{ readonly plan: LevelPlan; readonly area: LevelArea; readonly floating: boolean }> {
+  const { min, max } = levelBox(zone, level);
+  const planWith = (area: LevelArea) => levelPlan(zone, level, area, fillFor(cellCount(levelPlan(zone, level, area, "", options).phases.fillFirst)), options);
+  let area = await readLevelArea(runtime, min, max, 0);
+  let plan = planWith(area);
+  if (!plan.floating) return { plan, area, floating: false };
+  // A platform in the air: the ground to build its support column from is further down than the zone's own layers.
+  area = await readLevelArea(runtime, min, max, SUPPORT_REACH);
+  plan = planWith(area);
+  return { plan, area, floating: plan.floating };
 }
