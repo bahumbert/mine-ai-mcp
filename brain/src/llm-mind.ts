@@ -10,7 +10,7 @@ import { answeredElsewhere, calledOthers, conversationGoingOn, describeConversat
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { elapsedSince, monotonicNow } from "./monotonic-clock.ts";
-import { chatSafetyRule, personaSkills, type Persona, type Stance } from "./persona.ts";
+import { chatSafetyRequestClause, chatSafetyRule, personaSkills, type Persona, type Stance } from "./persona.ts";
 import { describePreferences, feelings } from "./persona-feelings.ts";
 import { budgetFor, fitPrompt, ModelCalibration, type PromptPart } from "./prompt-budget.ts";
 import { ANIMAL_RULE, goalParts, hasAnimalUses, historyPart, narrateParts, narrateText, offeredLines, type OfferedLines, SHRINK_ORDER, situationParts, workParts } from "./prompt-parts.ts";
@@ -422,6 +422,7 @@ export const capabilities = (persona: Persona, farmOffered = true): string => `W
  * 2026-10-01); offered while she was on her own goal, qwen3 kept routing plain orders "later" and replying "just a sec to finish this one first" (live 2026-10-02), even with a prompt rule against it.
  */
 export function chatSystemPrompt(persona: Persona, canWait = true): string {
+  const requestSafety = chatSafetyRequestClause(persona);
   return `${personaPrompt(persona)}
 
 ${capabilities(persona)}
@@ -471,7 +472,7 @@ For each message you hear, reply with only a JSON object ${persona.preferences =
   not your own plan), in one standalone sentence keeping every username, Minecraft id, number and named place the
   player gave, word for word (e.g. "give Steve 5 oak_log", "level the zone between the gold_block markers"); it also keeps
   whom the work is for, word for word when the speaker says it ("for yourself", "your own house", "for <name>"):
-  dropping it changes who gets the result; otherwise "".
+  dropping it changes who gets the result; otherwise "".${requestSafety === "" ? "" : ` ${requestSafety}`}
 - "say": your chat line; "" to stay silent. Write it in "language", the message's language (a message in French
   gets a French line), whatever language you think in. Fit it to the route, in your own words, never claiming work is done.
   With "act" you start right away: never say you will finish something first or need a moment.${canWait ? ` Only "later" waits,

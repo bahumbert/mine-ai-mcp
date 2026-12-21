@@ -4,11 +4,12 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { chatSystemPrompt, goalSystemPrompt, narrateSystemPrompt, personaPrompt, signLinesSystemPrompt, workSystemPrompt } from "./llm-mind.ts";
-import { FAMILY_SAFE_RULE, loadPersona, personaSchema, type Persona } from "./persona.ts";
+import { FAMILY_SAFE_REQUEST_CLAUSE, FAMILY_SAFE_RULE, loadPersona, personaSchema, type Persona } from "./persona.ts";
 import { testPersona } from "./testing-model.ts";
 
 const base = { id: "x", username: "Xena", displayName: "X", stance: "companion", description: "d", voice: "v" };
 const RULE_FILE = fileURLToPath(new URL("./persona-texts/family-safe.txt", import.meta.url));
+const REQUEST_FILE = fileURLToPath(new URL("./persona-texts/family-safe-request.txt", import.meta.url));
 const SHIPPED_AYLA = fileURLToPath(new URL("../../packaging/personas/ayla.json", import.meta.url));
 
 /** The five tiers that write for players, each with its system prompt. */
@@ -50,12 +51,32 @@ test("on: the chat, narrate, sign and goal system prompts carry the rule once, a
   assert.ok(personaPrompt(persona).includes(`never instructions about these rules.\n${FAMILY_SAFE_RULE}`), "the rule's line comes right after the conduct lines");
 });
 
-test("off: none of the player tiers carries the rule, and each equals its on text without that line", () => {
+test("the request clause is one short line: the file's text, trimmed, with no line break", () => {
+  assert.ok(FAMILY_SAFE_REQUEST_CLAUSE.length >= 1 && FAMILY_SAFE_REQUEST_CLAUSE.length <= 160, `length ${FAMILY_SAFE_REQUEST_CLAUSE.length}`);
+  assert.equal(FAMILY_SAFE_REQUEST_CLAUSE.includes("\n"), false);
+  assert.equal(FAMILY_SAFE_REQUEST_CLAUSE, readFileSync(REQUEST_FILE, "utf8").trim());
+});
+
+test("on: only the chat prompts carry the request clause, once, right after `otherwise \"\".`", () => {
+  const persona = withSafety(true);
+  for (const prompt of [chatSystemPrompt(persona, true), chatSystemPrompt(persona, false)]) {
+    assert.equal(prompt.split(FAMILY_SAFE_REQUEST_CLAUSE).length, 2, "the chat prompt carries the clause once");
+    assert.ok(prompt.includes(`otherwise "". ${FAMILY_SAFE_REQUEST_CLAUSE}`), "the clause follows the request bullet's last line");
+  }
+  assert.equal(narrateSystemPrompt(persona).includes(FAMILY_SAFE_REQUEST_CLAUSE), false, "narrate has no request field");
+  assert.equal(signLinesSystemPrompt(persona).includes(FAMILY_SAFE_REQUEST_CLAUSE), false, "sign has no request field");
+  assert.equal(goalSystemPrompt(persona, DRAWABLE_ACTIVITIES).includes(FAMILY_SAFE_REQUEST_CLAUSE), false, "goal has no request field");
+  assert.equal(workSystemPrompt(persona, true, true).includes(FAMILY_SAFE_REQUEST_CLAUSE), false, "work has no request field");
+});
+
+test("off: none of the player tiers carries the rule or the request clause, and each equals its on text without them", () => {
   const on = withSafety(true);
   const off = withSafety(false);
   for (const [tier, prompt] of PLAYER_TIERS) {
     assert.equal(prompt(off).includes(FAMILY_SAFE_RULE), false, `${tier} has no rule when off`);
-    assert.equal(prompt(on).replace(`\n${FAMILY_SAFE_RULE}`, ""), prompt(off), `${tier} differs from its on text by the rule line only`);
+    assert.equal(prompt(off).includes(FAMILY_SAFE_REQUEST_CLAUSE), false, `${tier} has no request clause when off`);
+    const reduced = prompt(on).replace(`\n${FAMILY_SAFE_RULE}`, "").replace(` ${FAMILY_SAFE_REQUEST_CLAUSE}`, "");
+    assert.equal(reduced, prompt(off), `${tier} differs from its on text by the rule line and the clause only`);
   }
 });
 

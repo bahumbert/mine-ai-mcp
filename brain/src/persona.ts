@@ -1,6 +1,8 @@
 // check-reads: brain/src/persona-texts/family-safe.txt
+// check-reads: brain/src/persona-texts/family-safe-request.txt
 /// <reference path="./text-import.d.ts" />
 import familySafeText from "./persona-texts/family-safe.txt" with { type: "text" };
+import familySafeRequestText from "./persona-texts/family-safe-request.txt" with { type: "text" };
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { SKILL_NAMES, type SkillName } from "./actions.ts";
@@ -187,6 +189,14 @@ export const FAMILY_SAFE_RULE = familySafeText.trim();
 /** The rule a persona's init prompt carries: the text when `settings.chatSafety` is on, else nothing. */
 export function chatSafetyRule(persona: Pick<Persona, "settings">): string {
   return persona.settings.chatSafety ? FAMILY_SAFE_RULE : "";
+}
+
+/** The chat tier's request line: its `request` field keeps no unfit part of the player's line (plan 2026-12-20-family-safe-chat Task 1b). */
+export const FAMILY_SAFE_REQUEST_CLAUSE = familySafeRequestText.trim();
+
+/** The request clause the chat prompt carries: the text when `settings.chatSafety` is on, else nothing. */
+export function chatSafetyRequestClause(persona: Pick<Persona, "settings">): string {
+  return persona.settings.chatSafety ? FAMILY_SAFE_REQUEST_CLAUSE : "";
 }
 
 export async function loadPersona(path: string): Promise<Persona> {

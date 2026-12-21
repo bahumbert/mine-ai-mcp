@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
-import { FAMILY_SAFE_RULE } from "../../../brain/src/persona.ts";
+import { FAMILY_SAFE_REQUEST_CLAUSE, FAMILY_SAFE_RULE } from "../../../brain/src/persona.ts";
 import { loadPaperSettings } from "../install/paper-settings.ts";
 import { APP_ASSETS, bundleEntries, copyAssets, ENTRY_POINTS, minecraftDataFiles, packageApp, WORKER_ENTRY_POINTS, WORKER_FOLDER } from "./bundle.ts";
 
@@ -188,4 +188,10 @@ test("the brain bundle carries the family-safe text (spec 2026-12-20-family-safe
   assert.ok(FAMILY_SAFE_RULE.length > 0, "the rule's text is read");
   const bundled = readFileSync(join(appDir, "brain", "src", "main.js"), "utf8");
   assert.ok(bundled.includes(FAMILY_SAFE_RULE.slice(0, 40)), "the shipped brain has no family-safe text");
+});
+
+test("the brain bundle carries the request clause (plan 2026-12-20-family-safe-chat Task 1b step 6)", () => {
+  assert.ok(FAMILY_SAFE_REQUEST_CLAUSE.length > 0, "the clause's text is read");
+  const bundled = readFileSync(join(appDir, "brain", "src", "main.js"), "utf8");
+  assert.ok(bundled.includes(FAMILY_SAFE_REQUEST_CLAUSE.slice(0, 40)), "the shipped brain has no request clause");
 });
