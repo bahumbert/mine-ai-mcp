@@ -6,7 +6,7 @@ import type { KnownPen, PenCensus } from "../memory.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { fail, penInReach, regionOf, NO_PEN, type PenStep } from "./pen-note.ts";
 import { fewerClause, gatesAfterVisit } from "./pen-visit.ts";
-import { afterGoalOf, answered } from "./step-outcome.ts";
+import { afterGoalClause, answered, partDoneDetail } from "./step-outcome.ts";
 
 /** The most kills one hunt takes: the tool's own bound (`max_kills` 1-64, `src/actions/hunt-mob/contract.ts`); a surplus above it is a second cull. */
 const CULL_MAX_KILLS = 64;
@@ -82,11 +82,10 @@ function cullAnswer(cull: Cull, hunt: ActOutcome, visit: { readonly after: Censu
   const gains = report.data?.hunt?.cull?.gains ?? [];
   // The hunt ends done with its kills when the inventory fills (`cull.end` `inventory_full`): the grown ones above the keep are still there, and why.
   const full = report.data?.hunt?.cull?.end === "inventory_full" ? "; your inventory is full, which ended the hunt: make room, then cull again" : "";
-  const after = afterGoalOf(hunt.result);
   const got = gains.length === 0 ? "nothing" : gains.map((gain) => `${gain.count} ${gain.item}`).join(", ");
-  const culled = `culled ${kills === null ? "" : `${kills} `}${cull.animal}, got ${got}${full}${after === null ? "" : `; after it: ${after}`}; ${left}${visited}`;
+  const culled = `culled ${kills === null ? "" : `${kills} `}${cull.animal}, got ${got}${full}${afterGoalClause(hunt.result)}; ${left}${visited}`;
   return hunt.status === "partial"
-    ? { status: "done", partly: true, detail: `part done: ${hunt.error ?? "collect_mob_drop partial"}; ${culled}` }
+    ? { status: "done", partly: true, detail: `${partDoneDetail(hunt.error ?? "collect_mob_drop partial")}; ${culled}` }
     : { status: "done", detail: culled };
 }
 

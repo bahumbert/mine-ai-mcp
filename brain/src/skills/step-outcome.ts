@@ -14,6 +14,17 @@ export function afterGoalOf(result: ActOutcome["result"]): string | null {
   return parsed.success ? parsed.data.afterGoal : null;
 }
 
+/** The "after it:" clause of a succeeded result: `; after it: <afterGoal>`, or "" when the result says nothing after the goal. */
+export function afterGoalClause(result: ActOutcome["result"]): string {
+  const after = afterGoalOf(result);
+  return after === null ? "" : `; after it: ${after}`;
+}
+
+/** The "part done:" wording of a counted part of a goal: `part done: <detail>`. */
+export function partDoneDetail(detail: string): string {
+  return `part done: ${detail}`;
+}
+
 /** The action settled with a result the step can read: it reached its goal (`succeeded`) or a counted part of it (`partial`). */
 export function answered(outcome: ActOutcome): boolean {
   return outcome.status === "succeeded" || outcome.status === "partial";
@@ -27,10 +38,10 @@ export function answered(outcome: ActOutcome): boolean {
 export function stepOf(tool: ForegroundTool, outcome: ActOutcome, doneDetail: string | ((result: unknown) => string), extra?: (result: unknown) => readonly string[]): SkillResult {
   const parts = extra?.(outcome.result) ?? [];
   if (outcome.status === "succeeded") {
-    const after = afterGoalOf(outcome.result);
     const done = typeof doneDetail === "function" ? doneDetail(outcome.result) : doneDetail;
-    return { status: "done", detail: [done, ...parts, after === null ? null : `after it: ${after}`].filter((part) => part !== null && part !== "").join("; ") };
+    const after = afterGoalClause(outcome.result).replace(/^; /, "");
+    return { status: "done", detail: [done, ...parts, after].filter((part) => part !== "").join("; ") };
   }
-  if (outcome.status === "partial") return { status: "done", partly: true, detail: [`part done: ${outcome.error ?? `${tool} partial`}`, ...parts].join("; ") };
+  if (outcome.status === "partial") return { status: "done", partly: true, detail: [partDoneDetail(outcome.error ?? `${tool} partial`), ...parts].join("; ") };
   return { status: "failed", detail: [outcome.error ?? `${tool} ${outcome.status}`, ...parts].join("; ") };
 }

@@ -16,7 +16,7 @@ import type { BotSnapshot, ForegroundTool } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { getItems } from "./get-items.ts";
 import { GO_TO_RANGE } from "./positions.ts";
-import { answered, stepOf } from "./step-outcome.ts";
+import { answered, partDoneDetail, stepOf } from "./step-outcome.ts";
 
 /**
  * Wear only newly gained gear, leaving unrelated carried gear to the model. A failed step wears what it gained too: a piece
@@ -225,7 +225,7 @@ async function huntCall(context: SkillContext, mob: string, drop: string, count:
   if (step.status === "failed") return await assessHuntFailure(context, drop, mob, step);
   if (step.status !== "done" || step.partly !== true || outcome?.error == null || !isHuntSourceFailure(outcome.error)) return step;
   const assessed = await assessHuntFailure(context, drop, mob, { status: "failed", detail: outcome.error });
-  return assessed.status === "failed" ? { status: "done", partly: true, detail: `part done: ${assessed.detail}` } : step;
+  return assessed.status === "failed" ? { status: "done", partly: true, detail: partDoneDetail(assessed.detail) } : step;
 }
 
 /** The result of a hunt for an item the mob does not drop but its raw drop smelts into; null when the hunt goes as asked (item dropped, nothing read, no smelting known). */

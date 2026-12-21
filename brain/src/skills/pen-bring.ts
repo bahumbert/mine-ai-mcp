@@ -6,7 +6,7 @@ import type { PenPlan } from "../building/pen.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { receiptOf } from "./single-action.ts";
-import { afterGoalOf, answered, stepOf } from "./step-outcome.ts";
+import { afterGoalClause, answered, stepOf } from "./step-outcome.ts";
 import { cellText, fail, penInReach, planOf, save, type PenStep } from "./pen-note.ts";
 
 /** The cell in the middle of the pen's inside, at its floor (an even side takes the lower of its two middle cells): where `lead_animals` leads the followers to. */
@@ -64,10 +64,9 @@ export async function bringPen(context: SkillContext, step: PenStep): Promise<Sk
   if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
   if (outcome.status !== "succeeded") return stepOf("lead_animals", outcome, "", outcome.error?.startsWith("[LEAD_NONE_NEAR]") ? (result) => nearestPart(result, plan.gate) : undefined);
   const receipt = receiptOf(leadAnimalsResultSchema, outcome.result);
-  const after = afterGoalOf(outcome.result);
-  const afterText = after === null ? "" : `; after it: ${after}`;
+  const afterText = afterGoalClause(outcome.result);
   if (receipt === null) return { status: "done", detail: `led ${step.animal}; the runtime gave no counts${afterText}` };
-  // A lead that brought no animal into the pen did nothing the pen needs: failed, the note kept as it was (plan 2026-12-21-ranching-r1-fixes-a2 Task B2).
+  // A lead that brought no animal into the pen did nothing the pen needs: failed, the note kept as it was (plan 2026-12-20-ranching-r1-fixes-a2 Task B2).
   if (receipt.inside === 0) return fail(`none of the ${receipt.followed} ${receipt.animal} came into the pen (${outsideOf(receipt)} outside, ${receipt.lost} lost); ${gatesText(receipt.gateOpen)}`);
   const detail = `${broughtText(receipt)}${afterText}`;
   const now = context.pen?.() ?? null;
