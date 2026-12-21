@@ -219,12 +219,17 @@ export class BotDataConnection {
 }
 
 /**
- * Closes a connection and releases the underlying file before returning.
+ * Closes a connection and collects what would still hold the underlying file.
  *
  * Bun's `node:sqlite` leaves a closed database's outstanding statements unfinalised, so the
  * native connection — and, on Windows, the lock on the database file — survives until the
  * orphaned statement wrappers are collected. Node finalises them during `close`, so the
  * collection below only runs under Bun.
+ *
+ * Under Bun the file is not certain to be free on return: in a test process that had run many
+ * files, a closed store's connection kept its shared lock until a later collection (measured
+ * 2026-12-21, `knowledge/facts/bot-data-wal-and-commits.md`). Code that needs the file
+ * exclusively right after a close cannot count on this.
  */
 export function closeSqlDatabase(database: DatabaseSync): void {
   database.close();
