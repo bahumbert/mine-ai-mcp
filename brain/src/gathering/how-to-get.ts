@@ -1,5 +1,5 @@
 // How an item is obtained, from the runtime's game data: crafted, smelted, grown, broken from a block or hunted.
-import type { BotRuntime, MobSource, SmeltingRecipe } from "../runtime-client.ts";
+import type { BotRuntime, CraftingNeeds, MobSource, SmeltingRecipe } from "../runtime-client.ts";
 import { carried } from "./stacks.ts";
 import type { FailedGather, GatherResult } from "./gather-materials.ts";
 import { describeSources } from "./hunt-drops.ts";
@@ -100,6 +100,116 @@ export async function obtainedBy(runtime: BotRuntime, item: string): Promise<Obt
   const from = await gatherFrom(runtime, item, knowledge);
   if (from !== null) return "mob" in from ? { way: "hunt", mob: from.mob } : { way: "gather", block: from.block };
   return { way: knowledge.cropOnly.has(item) ? "farm" : "none" };
+}
+
+/** How a food is got from nothing: fetched, farmed from a crop someone plants, found only rarely, or not got at all. */
+export type FoodWay =
+  | { readonly way: "fetch" }
+  | { readonly way: "farm"; readonly crop: string; readonly seed: string; readonly seedFetch: boolean; readonly via?: string }
+  | { readonly way: "rare" }
+  | { readonly way: "none" };
+
+type FarmWay = Extract<FoodWay, { readonly way: "farm" }>;
+
+/** Craft and smelt levels `foodWay` follows before it gives up: an item one level deeper is `none`. */
+export const FOOD_WAY_DEPTH = 3;
+
+/** How `item` is got from nothing, from the game data alone: `fetch` (a wild block or a mob), `farm` (a crop someone plants) or `rare`. */
+export async function foodWay(runtime: BotRuntime, item: string): Promise<FoodWay> {
+  return foodWayAt(runtime, item, FOOD_WAY_DEPTH, new Set());
+}
+
+/**
+ * `foodWay` of one item, with the `onPath` items above it (met again on the path: `none`) and `levels` craft or smelt levels
+ * left. A craft or an own-block item reads the planner twice (`obtainedBy` keeps no answer), once for each of its two checks.
+ */
+async function foodWayAt(runtime: BotRuntime, item: string, levels: number, onPath: ReadonlySet<string>): Promise<FoodWay> {
+  if (onPath.has(item)) return { way: "none" };
+  const path = new Set([...onPath, item]);
+  // `obtainedBy`'s hunt reads drop a failed mob read (`huntSources`): this read is the one that lets a throw reach the caller.
+  await runtime.mobSources([item]);
+  const how = await obtainedBy(runtime, item);
+  switch (how.way) {
+    case "none":
+      return { way: "none" };
+    case "hunt":
+      return { way: "fetch" };
+    case "farm":
+      return farmWay(runtime, item, path);
+    case "gather":
+      // An item its own block drops is made by its recipe when it has one (a hay bale); any other block fetches it.
+      return how.block === item ? ownBlockWay(runtime, item, levels, path) : fetchOrRare(runtime, item);
+    case "craft":
+      // No level left is none, so the planner is not read for it.
+      if (levels === 0) return { way: "none" };
+      return recipeWay(runtime, item, await runtime.craftingNeeds([{ item, count: 1 }]), levels, path);
+    case "smelt": {
+      if (levels === 0) return { way: "none" };
+      // The same furnace recipes `howToGet` reads: a recipe whose inputs are all ore is no way to get the item.
+      const recipes = ((await runtime.smeltingRecipes([item])).recipes[item] ?? []).filter((recipe) => recipe.inputs.some((input) => !isOre(input)));
+      const inputs = [...new Set(recipes.flatMap((recipe) => recipe.inputs))];
+      return combine(item, await foodWaysOf(runtime, inputs, levels - 1, path), true);
+    }
+  }
+}
+
+/** The ways of several items on one path, in order. */
+async function foodWaysOf(runtime: BotRuntime, items: readonly string[], levels: number, path: ReadonlySet<string>): Promise<FoodWay[]> {
+  const ways: FoodWay[] = [];
+  for (const item of items) ways.push(await foodWayAt(runtime, item, levels, path));
+  return ways;
+}
+
+/** A crop someone plants: the seed it is planted from (its own when it is its own seed), and whether that seed is fetched. */
+async function farmWay(runtime: BotRuntime, item: string, path: ReadonlySet<string>): Promise<FoodWay> {
+  const sources = (await runtime.blockSources([item]))[item] ?? [];
+  const seed = sources.find((source) => source.planted && source.seed !== undefined)?.seed ?? item;
+  const seedFetch = seed !== item && (await foodWayAt(runtime, seed, FOOD_WAY_DEPTH, path)).way === "fetch";
+  return { way: "farm", crop: item, seed, seedFetch };
+}
+
+/** A wild block gives it: `rare` when the likeliest wild block drops it below `RARE_DROP_CHANCE`, else `fetch`. */
+async function fetchOrRare(runtime: BotRuntime, item: string): Promise<FoodWay> {
+  const chances = ((await runtime.blockSources([item]))[item] ?? []).filter((source) => !source.planted).map((source) => source.chance);
+  return chances.length > 0 && Math.max(...chances) < RARE_DROP_CHANCE ? { way: "rare" } : { way: "fetch" };
+}
+
+/** An item its own block drops: the recipe decides when the planner names ingredients for it, else a wild block fetches it. */
+async function ownBlockWay(runtime: BotRuntime, item: string, levels: number, path: ReadonlySet<string>): Promise<FoodWay> {
+  const needs = await runtime.craftingNeeds([{ item, count: 1 }]);
+  if (needs.ingredients === undefined || needs.ingredients.length === 0) return fetchOrRare(runtime, item);
+  return recipeWay(runtime, item, needs, levels, path);
+}
+
+/** The way of an item its recipe makes, from the way of each of the recipe's leaves (one level of `levels` spent). */
+async function recipeWay(runtime: BotRuntime, item: string, needs: CraftingNeeds, levels: number, path: ReadonlySet<string>): Promise<FoodWay> {
+  if (levels === 0) return { way: "none" };
+  return combine(item, await foodWaysOf(runtime, recipeLeaves(needs), levels - 1, path), false);
+}
+
+/**
+ * The items a recipe takes that no edge of the recipe makes: its `recipes` edges, else the planner's `ingredients`, else
+ * what it is missing.
+ */
+function recipeLeaves(needs: CraftingNeeds): string[] {
+  const edges = needs.recipes ?? [];
+  if (edges.length > 0) {
+    const made = new Set(edges.map((edge) => edge.result));
+    return [...new Set(edges.flatMap((edge) => edge.ingredients.map((ingredient) => ingredient.item)).filter((name) => !made.has(name)))];
+  }
+  return [...new Set(needs.ingredients?.length ? needs.ingredients : needs.missing.map((missing) => missing.item))];
+}
+
+/**
+ * The way of a made item from the ways of its parts: `fetch` when all of them are fetched (any one, for a smelt), else
+ * farmed through the first farm part; none without parts or with neither.
+ */
+function combine(item: string, ways: readonly FoodWay[], anyFetch: boolean): FoodWay {
+  if (ways.length === 0) return { way: "none" };
+  const fetched = anyFetch ? ways.some((way) => way.way === "fetch") : ways.every((way) => way.way === "fetch");
+  if (fetched) return { way: "fetch" };
+  const farm = ways.find((way): way is FarmWay => way.way === "farm");
+  return farm === undefined ? { way: "none" } : { ...farm, via: item };
 }
 
 /** Woods loaded around her, looked at for the nearest logs of any kind. */
