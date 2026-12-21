@@ -84,6 +84,8 @@ export interface NavigationEvidence {
   readonly invalidatingChanges: number;
   readonly irrelevantChanges: number;
   readonly unrestoredPassages: readonly UnrestoredPassage[];
+  /** How many doors an earlier run left open that this run closed before its first step or its own route. */
+  readonly inheritedClosed?: number;
   readonly cleanup: {
     readonly listeners: number;
     readonly controls: number;

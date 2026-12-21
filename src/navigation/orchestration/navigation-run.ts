@@ -198,7 +198,7 @@ export class NavigationRun {
     this.#planningStall = new PlanningStall(this.context.now);
     this.#arrivalRepeat = new ArrivalRepeat(this.context.now);
     this.#start = this.context.bot.observe();
-    this.#passages = new OpenedPassages(this.context.world, this.#start.dimension);
+    this.#passages = this.context.passages ?? new OpenedPassages(this.context.world, this.#start.dimension);
     this.#visitedFeet.add(blockKey(navigationFeet(this.#start.position, this.#start.stance === "supported")));
   }
   async execute(): Promise<NavigationOutcome> {
@@ -214,7 +214,7 @@ export class NavigationRun {
         : settled;
     const outcome: NavigationOutcome = {
       ...result,
-      evidence: { ...result.evidence, unrestoredPassages: pending, cleanup: this.#cleanupEvidence() },
+      evidence: { ...result.evidence, unrestoredPassages: pending, inheritedClosed: this.#passages.inheritedClosed, cleanup: this.#cleanupEvidence() },
     };
     this.#events.emit({ kind: "run_settled", outcome: outcome.kind });
     return outcome;

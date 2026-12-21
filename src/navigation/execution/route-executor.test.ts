@@ -21,7 +21,7 @@ import {
 import { watch } from "../../test-support/pending.js";
 import type { MovementPreparation } from "../bot.js";
 import type { PlannedStep } from "../movements/movement.js";
-import type { NavigationObservation, Position3 } from "../world/world.js";
+import { activationGroupAt, type NavigationObservation, type Position3 } from "../world/world.js";
 import {
   createMovementController,
   type MovementControlIntent,
@@ -31,6 +31,7 @@ import {
 import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { ExpectedMutationLedger } from "./mutations.js";
 import { OpenedPassages } from "./opened-passages.js";
+import { LeftOpenPassages } from "./left-open-passages.js";
 import { RouteExecutor, carriesSprintToNext, type RouteExecutionRequest } from "./route-executor.js";
 import { createFakeBot, createFakeClock, flush } from "../../test-support/fake-bot/index.js";
 import { NO_TICK_CANCEL_MS } from "./no-tick-cancel.js";
@@ -957,4 +958,42 @@ test("a cancelled landing brakes knockback before it carries the bot off its new
   assert.deepEqual(bot.steeringTargets, [], "a landing correction never turns the head");
   assert.equal(landingIntent?.jump, false, "do not restart the cancelled ascent");
   assert.equal(edgeIntent?.sneak, true, "air under the centre does not mean the whole body lost support");
+});
+
+test("a gate a previous run left open that this run cannot close is forgotten, and the route still walks past it", async () => {
+  const world = flatWorld();
+  const ledger = new ExpectedMutationLedger();
+  const gate = { x: 3, y: 63, z: 0 };
+  const top = { x: 3, y: 64, z: 0 };
+  for (const position of [gate, top])
+    world.load(position, {
+      stateId: 3,
+      traits: { activationGroup: "oak_door", openable: true, open: true, upperHalf: position === top },
+    });
+  const registry = new LeftOpenPassages();
+  const group = activationGroupAt(world.blockAt(gate.x, gate.y, gate.z), gate)!;
+  registry.keep([{ passage: { group, position: gate, cells: [gate, top] }, dimension: "overworld", state: "open" }]);
+  const passages = new OpenedPassages(world, "overworld", registry);
+  assert.equal(passages.hasOpened, true, "the inherited gate is owed to this run until it is closed or forgotten");
+  const bot = new FakeNavigationBot();
+  bot.startEffect = () => ({
+    issued: true,
+    completion: Promise.resolve().then(() => {
+      throw new Error("The gate would not close.");
+    }),
+    cancel: () => undefined,
+  });
+  const result = await new RouteExecutor({
+    context: { runId: "inherited-close", world, bot, ledger, signal: new AbortController().signal },
+    passages,
+    allowDoors: true,
+    plan: routePlan([walkStep("past-inherited-gate", 1, 2)]),
+    stepStarted: () => undefined,
+    phase: () => undefined,
+    effectConfirmed: () => undefined,
+    stepCompleted: () => "continue",
+  }).execute();
+  assert.equal(result.kind, "exhausted", "a close this run did not own does not fail the route");
+  assert.equal(passages.hasOpened, false, "the failed inherited gate is forgotten, so nothing owes it");
+  assert.equal(passages.inheritedClosed, 0, "a failed close is not counted as a close");
 });

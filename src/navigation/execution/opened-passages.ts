@@ -8,6 +8,7 @@ import {
   type Position3,
   type WorldView,
 } from "../world/world.js";
+import type { LeftOpenPassages } from "./left-open-passages.js";
 
 export interface OpenedPassage {
   readonly group: string;
@@ -20,17 +21,69 @@ export interface UnrestoredPassage {
   readonly observation: string;
 }
 
-/** Doors opened by one navigation run, retained across route invalidation and replanning. */
+/**
+ * Doors opened by one navigation run, retained across route invalidation and replanning. A run also
+ * inherits the gates the previous run of its navigator left open (`leftOpen`): it closes them, but owes
+ * none of them, and hands back the ones it did not close at its end.
+ */
 export class OpenedPassages {
-  readonly #opened = new Map<string, { passage: OpenedPassage; state: "opening" | "open" }>();
+  readonly #opened = new Map<string, { passage: OpenedPassage; state: "opening" | "open"; inherited: boolean }>();
+  readonly #leftOpen: LeftOpenPassages | undefined;
+  #inheritedClosed = 0;
+  #handedOff = false;
 
   constructor(
     readonly world: WorldView,
     readonly dimension: string,
-  ) {}
+    leftOpen?: LeftOpenPassages,
+  ) {
+    this.#leftOpen = leftOpen;
+    for (const { passage, state } of leftOpen?.take(dimension) ?? []) {
+      if (!this.#gone(passage)) this.#opened.set(passage.group, { passage, state, inherited: true });
+    }
+  }
 
   get hasOpened(): boolean {
     return this.#opened.size > 0;
+  }
+
+  /** Inherited gates this run closed, confirmed: the count the run's evidence reports. */
+  get inheritedClosed(): number {
+    return this.#inheritedClosed;
+  }
+
+  isInherited(passage: OpenedPassage): boolean {
+    return this.#opened.get(passage.group)?.inherited === true;
+  }
+
+  /** A run that cannot close an inherited gate (its close failed) stops owing it. */
+  forget(passage: OpenedPassage): void {
+    if (this.isInherited(passage)) this.#opened.delete(passage.group);
+  }
+
+  /**
+   * Called once when the run ends: its gates still open go back to the registry, except those whose loaded
+   * cells read closed or hold another block. After a dimension change the world is not this dimension's,
+   * so nothing is judged: the next run drops any gate that is closed when it reads it.
+   */
+  handOff(observed: NavigationObservation): void {
+    if (this.#handedOff) return;
+    this.#handedOff = true;
+    if (!this.#leftOpen) return;
+    const trusted = observed.dimension === this.dimension;
+    this.#leftOpen.keep(
+      [...this.#opened.values()]
+        .filter(({ passage }) => !(trusted && this.#gone(passage)))
+        .map(({ passage, state }) => ({ passage, dimension: this.dimension, state })),
+    );
+  }
+
+  /** Some loaded cell of the gate reads closed or holds another block: nothing of it is left to close. */
+  #gone(passage: OpenedPassage): boolean {
+    return passage.cells.some((position) => {
+      const block = this.world.blockAt(position.x, position.y, position.z);
+      return block.kind === "loaded" && (activationGroupAt(block, position) !== passage.group || !block.traits.open);
+    });
   }
 
   closedAt(position: BlockPosition): OpenedPassage | null {
@@ -46,7 +99,7 @@ export class OpenedPassages {
 
   /** Called only after the activation was issued, including an acknowledgement arriving after cancellation. */
   remember(passage: OpenedPassage | null): void {
-    if (passage) this.#opened.set(passage.group, { passage, state: "opening" });
+    if (passage) this.#opened.set(passage.group, { passage, state: "opening", inherited: false });
   }
 
   #obstruction(passage: OpenedPassage, observed: NavigationObservation): string | null {
@@ -97,7 +150,7 @@ export class OpenedPassages {
     const cell = navigationFeet(observed.position, true);
     const center = { x: cell.x + 0.5, y: observed.position.y, z: cell.z + 0.5 };
     const passages = [...this.#opened.values()].filter(
-      (entry) => entry.state === "open" && !this.#required(entry.passage, requiredCells),
+      (entry) => entry.state === "open" && !entry.inherited && !this.#required(entry.passage, requiredCells),
     );
     return passages.some(({ passage }) => this.#occupies(passage, observed.position, 0.6, 1.8)) &&
       passages.every(({ passage }) => !this.#occupies(passage, center, 0.6, 1.8))
@@ -122,8 +175,10 @@ export class OpenedPassages {
           const block = this.world.blockAt(position.x, position.y, position.z);
           return block.kind === "loaded" && activationGroupAt(block, position) === group && !block.traits.open;
         })
-      )
+      ) {
         this.#opened.delete(group);
+        if (entry.inherited) this.#inheritedClosed += 1;
+      }
     }
   }
 
@@ -145,7 +200,7 @@ export class OpenedPassages {
 
   pending(observed: NavigationObservation): readonly UnrestoredPassage[] {
     this.#refresh(observed);
-    return [...this.#opened.values()].map(({ passage, state }) => ({
+    return [...this.#opened.values()].filter((entry) => !entry.inherited).map(({ passage, state }) => ({
       position: passage.position,
       observation:
         state === "opening"

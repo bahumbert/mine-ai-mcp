@@ -91,6 +91,8 @@ export interface NavigateOptions {
    * Abort it with a string and that string is the stopped result's reason.
    */
   readonly stopSignal?: AbortSignal;
+  /** `false` leaves the doors an earlier run left open where they are, for a caller that closes them itself. Absent, the run closes them. */
+  readonly closeLeftOpen?: false;
   /** Observe the selected tool only when an owned route break is about to execute. */
   readonly onToolSelected?: (itemType: number | null) => void;
   /** Optional search qualification owned by a caller with a more volatile goal. */
@@ -182,6 +184,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
     stepField: options.stepField,
     ...(options.darkCost === false && { darkCost: false as const }),
     ...(options.escape && { escape: true }),
+    ...(options.closeLeftOpen === false && { closeLeftOpen: false as const }),
     ...(options.hurtingDropRetry !== undefined && { hurtingDropRetry: options.hurtingDropRetry }),
     signal,
     // Commit a useful partial route instead of retaining an ever-growing A*

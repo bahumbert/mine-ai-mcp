@@ -114,6 +114,17 @@ test("the search and confirmed-break observations reach the navigator when the c
   assert.equal("onBreakConfirmed" in omitted.requests[0]!, false);
 });
 
+test("closeLeftOpen false reaches the navigator when the caller asks, and is absent otherwise", async () => {
+  const asked = fakeNavigator(() => ({ kind: "completed", evidence: evidence() }));
+  await runNavigation(asked.navigator, { ...request, closeLeftOpen: false });
+  assert.equal(asked.requests[0]?.closeLeftOpen, false);
+
+  // A caller that says nothing leaves the key out: the navigator then closes the gates an earlier run left open.
+  const omitted = fakeNavigator(() => ({ kind: "completed", evidence: evidence() }));
+  await runNavigation(omitted.navigator, request);
+  assert.equal("closeLeftOpen" in omitted.requests[0]!, false);
+});
+
 test("every way a route may stop is composed into the one signal the engine takes, and only the action's is rethrown", async () => {
   // A stop signal's words survive as the reason.
   const stop = new AbortController();

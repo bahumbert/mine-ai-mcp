@@ -284,6 +284,11 @@ export class RouteExecutor {
       const operation = closing.operations[0];
       const token = { runId: this.request.context.runId, planId: this.request.plan.id, stepId: closing.id, attempt: 1 };
       const result = await this.#executeMutation(closing, token, operation);
+      // A gate an earlier run left open, which this run cannot close, is not this run's failure: forget it and walk on.
+      if (result?.kind === "failed" && this.request.passages.isInherited(passage)) {
+        this.request.passages.forget(passage);
+        continue;
+      }
       if (result?.kind === "failed") return { kind: "failed", step: closing, failure: result.failure };
       if (result?.kind === "cancelled" || result?.kind === "invalidated") return result;
     }
