@@ -1,6 +1,7 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { MAX_PROTECTED_REGIONS, MAX_REGION_SIDE } from "../../bot-data/protected-regions.js";
+import { MAX_REGION_SIDE } from "../../bot-data/protected-regions.js";
+import { MAX_LANDS, PLOT_CONTACT, plotBox, type PlotKind } from "../../world/plots.js";
 import type { BlockCorner } from "../../world/protected-regions.js";
 import { actionResultSchema } from "../action.js";
 
@@ -13,8 +14,11 @@ export const PROTECT_REGION_DESCRIPTION =
   "(navigate, collect_block, explore_frontier, collect_mob_drop, automatic survival responses) refuses to break or place " +
   "a block inside it and collect_block never takes a block inside it; walking through and opening doors stay allowed. " +
   "build_structure still works inside regions this bot owns, and refuses cells in regions someone else owns. " +
-  `Give corner_a and corner_b, or center and radius; each side is at most ${MAX_REGION_SIDE} blocks and at most ` +
-  `${MAX_PROTECTED_REGIONS} regions exist. Protecting the same box for the same owner again returns the existing region. ` +
+  `Give corner_a and corner_b, or center and radius; each side is at most ${MAX_REGION_SIDE} blocks. ` +
+  "Or give plot {kind: home, farm or pen, center}: a plot is a land's start (a home) or an extension of it (a farm or " +
+  `pen, touching a plot of your land); at most ${MAX_LANDS} lands are kept, a land being a home with its farm, pen and ` +
+  "built boxes. A built box (corners plus land: a plot's region id) must lie inside that plot. " +
+  "Protecting the same box for the same owner again returns the existing region. " +
   "Regions persist with bot data (main.protected_regions); remove one with unprotect_region. Runs beside the foreground action.";
 
 const blockSchema = z.strictObject({ x: z.number().int(), y: z.number().int(), z: z.number().int() });
@@ -30,6 +34,19 @@ export const protectRegionInputSchema = z.strictObject({
     .max(MAX_REGION_RADIUS)
     .optional()
     .describe(`Blocks from the centre to each face, 0-${MAX_REGION_RADIUS}.`),
+  plot: z
+    .strictObject({
+      kind: z.enum(["home", "farm", "pen"]).describe("home: the house; farm or pen: a plot of the same land."),
+      center: blockSchema.describe("The plot's centre block (its ground row is the row of the centre)."),
+    })
+    .optional()
+    .describe("A plot of a land; give it alone, with no corners, centre, radius or land."),
+  land: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("With corner_a and corner_b: the region id of a plot of your land that the box lies inside (a built box)."),
   owner: z
     .string()
     .trim()
@@ -48,13 +65,29 @@ export interface ProtectRegionRequest {
   readonly owner: string | null;
   readonly label: string;
   readonly reason: string;
+  /** Set for a plot: its kind and centre (its box is `min`..`max`). */
+  readonly plot?: { readonly kind: PlotKind; readonly centre: BlockCorner };
+  /** Set for a built box: the region id of the plot it lies in. */
+  readonly land?: number;
 }
 
 export function parseProtectRegionRequest(input: unknown): ProtectRegionRequest {
   const parsed = protectRegionInputSchema.parse(input);
   const cornered = parsed.corner_a !== undefined || parsed.corner_b !== undefined;
   const centred = parsed.center !== undefined || parsed.radius !== undefined;
+  if (parsed.plot !== undefined) {
+    if (cornered || centred || parsed.land !== undefined) {
+      throw new Error("protect_region with plot takes no corners, center, radius or land: the plot's box follows from its kind and center.");
+    }
+    const { kind, center } = parsed.plot;
+    const box = plotBox(kind, center);
+    return {
+      min: box.min, max: box.max, owner: parsed.owner ?? null, label: parsed.label, reason: parsed.reason,
+      plot: { kind, centre: center },
+    };
+  }
   if (cornered === centred) throw new Error("protect_region needs either corner_a and corner_b, or center and radius.");
+  if (parsed.land !== undefined && !cornered) throw new Error("protect_region takes land with corner_a and corner_b only.");
   let a: BlockCorner;
   let b: BlockCorner;
   if (cornered) {
@@ -77,6 +110,7 @@ export function parseProtectRegionRequest(input: unknown): ProtectRegionRequest 
     owner: parsed.owner ?? null,
     label: parsed.label,
     reason: parsed.reason,
+    ...(parsed.land === undefined ? {} : { land: parsed.land }),
   };
 }
 
@@ -87,6 +121,9 @@ export const protectedRegionSchema = z.strictObject({
   max: blockSchema,
   owner: z.string().min(1),
   label: z.string().min(1),
+  plot: z.strictObject({ kind: z.enum(["home", "farm", "pen"]), centre: blockSchema }).optional(),
+  /** The land's id (the region id of its first plot); null when the region is its own land. */
+  landId: z.number().int().positive().nullish(),
 });
 
 export const protectRegionResultSchema = actionResultSchema({
@@ -104,5 +141,16 @@ export const protectRegionAnnotations = {
 
 export const protectRegionOutcomes = {
   tooLarge: (side: number) => `[REGION_TOO_LARGE] A side of ${side} blocks is over the ${MAX_REGION_SIDE}-block limit.`,
-  limitReached: () => `[REGION_LIMIT_REACHED] ${MAX_PROTECTED_REGIONS} regions are already protected; unprotect one first.`,
+  landLimitReached: () => `[LAND_LIMIT_REACHED] ${MAX_LANDS} lands are already protected; unprotect one first.`,
+  /** `blocking` names the region it overlaps (`describeProtectedRegion`); `isPlot` tells a plot from a box. */
+  plotOverlap: (plotKind: PlotKind, blocking: string, isPlot: boolean, owner: string) =>
+    `[PLOT_OVERLAP] The ${plotKind} plot would overlap ${blocking}: ` +
+    (isPlot ? "choose another side or place." : `it belongs to ${owner}.`),
+  plotNotTouching: (plotKind: PlotKind) =>
+    `[PLOT_NOT_TOUCHING] A ${plotKind} plot must touch a plot of your land along at least ${PLOT_CONTACT} blocks of a side: ` +
+    "build a house first, or choose a side of your land.",
+  builtBoxOutsidePlot: (plotRegionId: number) =>
+    `[BUILT_BOX_OUTSIDE_PLOT] The box is not inside plot #${plotRegionId}: keep its x and z inside the plot, or leave land out.`,
+  landNotPlot: (regionId: number) =>
+    `[BUILT_BOX_OUTSIDE_PLOT] #${regionId} is not a plot of your land: give the region id of a home, farm or pen plot, or leave land out.`,
 } as const;

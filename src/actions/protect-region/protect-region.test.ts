@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ProtectedRegionStore } from "../../bot-data/protected-regions.js";
+import { MAX_LANDS } from "../../world/plots.js";
 import { temporaryBotData } from "../../test-support/bot-data.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { createUnprotectRegionAction, parseUnprotectRegionRequest } from "../unprotect-region/index.js";
@@ -26,6 +27,29 @@ test("a region is given by two corners or by a centre and radius, never both or 
   assert.throws(() => parseUnprotectRegionRequest({ region_id: 0 }));
 });
 
+test("a plot input computes the plot's box and names its kind and centre", () => {
+  assert.deepEqual(parseProtectRegionRequest({ plot: { kind: "home", center: { x: 0, y: 64, z: 0 } }, label: "home", reason: "mine" }), {
+    min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 74, z: 10 }, owner: null, label: "home", reason: "mine",
+    plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } },
+  });
+});
+
+test("a plot is given alone: with corners, a centre and radius, or with a land it is refused", () => {
+  const plot = { kind: "farm", center: { x: 0, y: 64, z: 0 } };
+  for (const input of [
+    { plot, corner_a: { x: 0, y: 0, z: 0 }, corner_b: { x: 1, y: 1, z: 1 }, label: "x", reason: "y" },
+    { plot, center: { x: 0, y: 0, z: 0 }, radius: 1, label: "x", reason: "y" },
+    { plot, land: 1, label: "x", reason: "y" },
+    { center: { x: 0, y: 0, z: 0 }, radius: 1, land: 1, label: "x", reason: "y" },
+    { plot: { kind: "shed", center: { x: 0, y: 0, z: 0 } }, label: "x", reason: "y" },
+  ]) {
+    assert.throws(() => parseProtectRegionRequest(input), JSON.stringify(input));
+  }
+  assert.deepEqual(parseProtectRegionRequest({ corner_a: { x: 20, y: 63, z: 0 }, corner_b: { x: 25, y: 70, z: 5 }, land: 1, label: "shed", reason: "mine" }), {
+    min: { x: 20, y: 63, z: 0 }, max: { x: 25, y: 70, z: 5 }, owner: null, label: "shed", reason: "mine", land: 1,
+  });
+});
+
 test("protecting stores the region for this bot by default, again returns it, and unprotecting removes it", async (t) => {
   const { bot } = createFakeBot({ username: "Ayla" });
   const regions = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));
@@ -38,7 +62,7 @@ test("protecting stores the region for this bot by default, again returns it, an
   protect.resultSchema.parse(first);
   assert.deepEqual(first, {
     status: "succeeded", created: true,
-    region: { regionId: 1, dimension: "overworld", min: { x: -6, y: 63, z: -3 }, max: { x: 0, y: 70, z: 3 }, owner: "Ayla", label: "small medieval house" },
+    region: { regionId: 1, dimension: "overworld", min: { x: -6, y: 63, z: -3 }, max: { x: 0, y: 70, z: 3 }, owner: "Ayla", label: "small medieval house", landId: null },
   });
   assert.equal(protect.formatResult(first), "Stored protected region #1 'small medieval house' (owner Ayla): -6,63,-3 to 0,70,3 in `overworld`.");
   const again = await protect.execute(protect.parse(input), {});
@@ -54,4 +78,47 @@ test("protecting stores the region for this bot by default, again returns it, an
     status: "failed", error: "[REGION_NOT_FOUND] There is no protected region #1.", region: null,
   });
   assert.deepEqual(regions.list(), []);
+});
+
+test("a plot refusal names what blocks it and the next step, and a built box names its plot", async (t) => {
+  const { bot } = createFakeBot({ username: "Ayla" });
+  const regions = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));
+  const protect = createProtectRegionAction(bot, regions);
+  const run = (input: unknown) => protect.execute(protect.parse(input), {});
+
+  assert.equal((await run({ plot: { kind: "home", center: { x: 0, y: 64, z: 0 } }, label: "Ayla's home", reason: "mine" })).status, "succeeded");
+  await run({ corner_a: { x: 30, y: 60, z: -1 }, corner_b: { x: 35, y: 70, z: 1 }, owner: "Tom", label: "Tom's place", reason: "he asked" });
+  assert.deepEqual(await run({ plot: { kind: "farm", center: { x: 40, y: 64, z: 0 } }, label: "farm", reason: "food" }), {
+    status: "failed", created: false, region: null,
+    error: "[PLOT_OVERLAP] The farm plot would overlap protected region #2 'Tom's place' (owner Tom): it belongs to Tom.",
+  });
+  // the same kind of refusal over the owner's own plot names no owner, and says to choose another side or place
+  assert.deepEqual(await run({ plot: { kind: "farm", center: { x: 5, y: 64, z: 0 } }, label: "farm", reason: "food" }), {
+    status: "failed", created: false, region: null,
+    error: "[PLOT_OVERLAP] The farm plot would overlap protected region #1 'Ayla's home' (owner Ayla): choose another side or place.",
+  });
+  assert.deepEqual(await run({ plot: { kind: "farm", center: { x: 60, y: 64, z: 0 } }, label: "farm", reason: "food" }), {
+    status: "failed", created: false, region: null,
+    error: "[PLOT_NOT_TOUCHING] A farm plot must touch a plot of your land along at least 4 blocks of a side: build a house first, or choose a side of your land.",
+  });
+  assert.deepEqual(await run({ corner_a: { x: 20, y: 63, z: 0 }, corner_b: { x: 25, y: 70, z: 5 }, land: 1, label: "shed", reason: "mine" }), {
+    status: "failed", created: false, region: null,
+    error: "[BUILT_BOX_OUTSIDE_PLOT] The box is not inside plot #1: keep its x and z inside the plot, or leave land out.",
+  });
+  assert.deepEqual(await run({ corner_a: { x: -2, y: 63, z: -2 }, corner_b: { x: 2, y: 70, z: 2 }, land: 99, label: "shed", reason: "mine" }), {
+    status: "failed", created: false, region: null,
+    error: "[BUILT_BOX_OUTSIDE_PLOT] #99 is not a plot of your land: give the region id of a home, farm or pen plot, or leave land out.",
+  });
+  const built = await run({ corner_a: { x: -2, y: 63, z: -2 }, corner_b: { x: 2, y: 70, z: 2 }, land: 1, label: "shed", reason: "mine" });
+  assert.equal(built.status === "succeeded" && built.region?.landId, 1);
+
+  for (let index = 0; index < MAX_LANDS - 2; index += 1) {
+    const x = 1000 + index * 100;
+    assert.equal((await regions.protect({ dimension: "overworld", min: { x, y: 60, z: 0 }, max: { x: x + 2, y: 70, z: 2 }, owner: "Ayla", label: "box", reason: "fill", createdBy: "Ayla" })).kind, "created");
+  }
+  // past the fill loop's boxes (x 1000 to 7102): a box at the same place would return the existing region
+  assert.deepEqual(await run({ corner_a: { x: 50000, y: 60, z: 0 }, corner_b: { x: 50002, y: 70, z: 2 }, label: "box", reason: "one more" }), {
+    status: "failed", created: false, region: null,
+    error: `[LAND_LIMIT_REACHED] ${MAX_LANDS} lands are already protected; unprotect one first.`,
+  });
 });

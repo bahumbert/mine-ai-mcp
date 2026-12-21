@@ -66,6 +66,11 @@ export class BotDataConnection {
         migrateEventReadState(database);
         migrateBotStatus(database);
         addColumnWhenMissing(database, "frontier_chunk_materials", "sky", "TEXT CHECK (sky IS NULL OR sky IN ('open', 'under_water', 'roofed'))");
+        addColumnWhenMissing(database, "protected_regions", "plot_kind", "TEXT CHECK (plot_kind IS NULL OR plot_kind IN ('home', 'farm', 'pen'))");
+        addColumnWhenMissing(database, "protected_regions", "centre_x", "INTEGER");
+        addColumnWhenMissing(database, "protected_regions", "centre_y", "INTEGER");
+        addColumnWhenMissing(database, "protected_regions", "centre_z", "INTEGER");
+        addColumnWhenMissing(database, "protected_regions", "land_id", "INTEGER");
         migrateActionResponses(database);
         database.exec(BOT_DATA_SCHEMA);
         installAndValidateMetadata(database, metadata);

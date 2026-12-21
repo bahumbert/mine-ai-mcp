@@ -426,12 +426,17 @@ Protect a box of blocks in the current dimension from this bot's own digging and
 scaffolding: every route refuses to break or place a block inside it, `collect_block`
 never takes a block inside it (the refusal reason names the region), and walking
 through and opening doors stay allowed. Give `corner_a` and `corner_b`, or `center`
-and `radius` (0-31); each side is at most 64 blocks and at most 64 regions exist.
-`owner` is whose build it is (a player's name; omitted, the bot's own).
+and `radius` (0-31), or a `plot`: `kind` home, farm or pen, and `center`; the plot's box
+follows from the kind. A box may name a `land` (the region id of its plot): it is built
+on that land and must lie in its plot's columns. Each side is at most 64 blocks and at
+most 64 lands exist; a built box takes no land. `owner` is whose build it is (a player's
+name; omitted, the bot's own).
 `build_structure` still works inside regions its own bot owns and refuses a request
 with cells in anyone else's (`[BUILD_PROTECTED_REGION]`). The same box for the same
 owner returns the existing region with `created: false`. Errors: `[REGION_TOO_LARGE]`,
-`[REGION_LIMIT_REACHED]`. Regions persist in `main.protected_regions`. Runs beside the
+`[LAND_LIMIT_REACHED]`, `[PLOT_OVERLAP]`, `[PLOT_NOT_TOUCHING]` (a farm or pen must touch
+a plot of its land along at least 4 blocks of a side), `[BUILT_BOX_OUTSIDE_PLOT]`.
+Regions persist in `main.protected_regions`. Runs beside the
 foreground action. Defined in
 [src/actions/protect-region/contract.ts](../../src/actions/protect-region/contract.ts).
 

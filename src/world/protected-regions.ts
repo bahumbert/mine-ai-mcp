@@ -4,6 +4,7 @@
  * per-bot provider, like the navigation policy, so every route, collect and automatic response obeys the same list.
  */
 import type { Bot } from "mineflayer";
+import type { PlotKind } from "./plots.js";
 import { isRecordedLifeSavingBlock } from "./life-saving-placements.js";
 
 export interface BlockCorner {
@@ -21,6 +22,13 @@ export interface ProtectedRegion {
   /** Whose build it is: the bot's own username or a player's name. */
   readonly owner: string;
   readonly label: string;
+  /** Set for a plot of a land (ADR-035); absent for a built box and a plain box. */
+  readonly plot?: { readonly kind: PlotKind; readonly centre: BlockCorner };
+  /**
+   * The land's id (the region_id of its first plot). Null: the row is its own land. Optional so that fixtures built
+   * before lands need no edit; the store always sets it.
+   */
+  readonly landId?: number | null;
 }
 
 const providers = new WeakMap<Bot, () => readonly ProtectedRegion[]>();

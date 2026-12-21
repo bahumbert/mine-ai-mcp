@@ -10,6 +10,7 @@ import { readOpenSections } from "../diagnostics/freeze-watch-check.js";
 import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../diagnostics/freeze-watch.js";
 import type { BotDataScope } from "./bot-data-identity.js";
 import { closeSqlDatabase, SqlBotData, sqlWrite } from "./sql-bot-data.js";
+import { ProtectedRegionStore } from "./protected-regions.js";
 import { persistentBotData } from "../test-support/bot-data.js";
 import { BotDataLockError } from "./storage-diagnostics.js";
 import { queryBotData } from "../actions/query-bot-data/query-bot-data.js";
@@ -232,6 +233,34 @@ test("an old frontier_chunk_materials table gains sky and keeps its rows", (t) =
     db.exec("INSERT INTO frontier_chunk_materials VALUES ('overworld|-2|5', 'stone', 'open')");
   });
   assert.throws(() => migrated.transaction((db) => db.exec("INSERT INTO frontier_chunk_materials VALUES ('overworld|-2|6', 'stone', 'sideways')")));
+});
+
+test("an old database gets the plot columns and keeps its rows", async (t) => {
+  const storage = persistentBotData(t);
+  const original = storage.open("plot-migration");
+  original.transaction((db) => {
+    db.exec(`DROP TABLE protected_regions;
+      CREATE TABLE protected_regions (
+        region_id INTEGER PRIMARY KEY, dimension TEXT NOT NULL, min_x INTEGER NOT NULL, min_y INTEGER NOT NULL, min_z INTEGER NOT NULL,
+        max_x INTEGER NOT NULL, max_y INTEGER NOT NULL, max_z INTEGER NOT NULL, owner TEXT NOT NULL, label TEXT NOT NULL,
+        reason TEXT NOT NULL, created_by_bot_id TEXT NOT NULL, created_at TEXT NOT NULL,
+        CHECK (min_x <= max_x AND min_y <= max_y AND min_z <= max_z)
+      ) STRICT;
+      INSERT INTO protected_regions VALUES (1, 'overworld', -6, 63, -3, 0, 70, 3, 'Ayla', 'small medieval house', 'My own house.', 'Ayla', '2026-12-01T00:00:00.000Z');`);
+  });
+  original.close();
+  const migrated = storage.open("plot-migration");
+  assert.deepEqual(migrated.read("SELECT region_id, label, plot_kind, centre_x, centre_y, centre_z, land_id FROM protected_regions"), [
+    { region_id: 1, label: "small medieval house", plot_kind: null, centre_x: null, centre_y: null, centre_z: null, land_id: null },
+  ], "the row stays with no plot and no land");
+  // The store's own reader: the migrated row has no `plot` key and a null land.
+  const store = await ProtectedRegionStore.open(migrated);
+  const [row] = store.list();
+  assert.equal(row?.landId, null, "the row is its own land");
+  assert.equal(row !== undefined && "plot" in row, false, "a row without a plot has no plot key");
+  assert.throws(() => migrated.transaction((db) => db.exec(
+    "INSERT INTO protected_regions (dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at, plot_kind) VALUES ('overworld', 0, 64, 0, 1, 64, 1, 'Ayla', 'x', 'r', 'Ayla', 't', 'mine')",
+  )), "plot_kind takes home, farm or pen only");
 });
 
 /** A freeze watch on this thread (its stall limit is far away: no record is written), disposed when the test ends. */
