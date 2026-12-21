@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
-import type { ChatModel, ChatReply, ChatTurn } from "./chat-model.ts";
+import { ModelUnavailable, type ChatModel, type ChatReply, type ChatTurn } from "./chat-model.ts";
 import { ModelQueue, startStaggered, type QueueSnapshot } from "./model-queue.ts";
 import { steppedClocks } from "./testing.ts";
 
@@ -496,4 +496,72 @@ test("a call aborted before it takes a slot has no wait", async () => {
   assert.equal(error.waitMs, undefined);
   fake.settle(0);
   await holding;
+});
+
+test("a held call aborted for any reason carries the time held, as an Error", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const aborted = new AbortController();
+  aborted.abort();
+  const noReason = aborted.signal.reason as Error;
+  const cases: [label: string, abort: (controller: AbortController) => void, message: string, name: string][] = [
+    ["no reason (a DOMException)", (controller) => controller.abort(), noReason.message, "AbortError"],
+    ["a string reason", (controller) => controller.abort("owner stop"), "owner stop", "Error"],
+    ["a plain object reason", (controller) => controller.abort({ message: "custom", name: "X" }), "custom", "X"],
+  ];
+  for (const [label, abort, message, name] of cases) {
+    const queue = new ModelQueue({ slots: 1, file: null });
+    const fake = controlled();
+    const ada = queue.track(fake.model, "ada");
+    const bo = queue.track(fake.model, "bo");
+    const holding = ada.complete([], signal);
+    const controller = new AbortController();
+    const held = bo.complete([], controller.signal);
+    await clock.advance(700);
+    abort(controller);
+    const error = await held.then(() => assert.fail(`${label}: a held call that aborts must reject`), (rejection: Error & { waitMs?: unknown }) => rejection);
+    assert.ok(error instanceof Error, label);
+    assert.equal(error.message, message, label);
+    assert.equal(error.name, name, label);
+    assert.equal(error.waitMs, 700, label);
+    assert.equal(queue.waiting(), 0, label);
+    fake.settle(0);
+    await holding;
+  }
+});
+
+test("a call that waited for a slot and then failed carries its wait and keeps its error", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const cases: [label: string, failure: Error, keeps: (error: Error) => void][] = [
+    ["an Error", new Error("model down"), (error) => assert.equal(error.message, "model down")],
+    ["a ModelUnavailable", new ModelUnavailable("[LLM_UNAVAILABLE] fake: the model server did not answer"), (error) => assert.ok(error instanceof ModelUnavailable)],
+  ];
+  for (const [label, failure, keeps] of cases) {
+    const queue = new ModelQueue({ slots: 1, file: null });
+    const fake = controlled();
+    const ada = queue.track(fake.model, "ada");
+    const bo = queue.track(fake.model, "bo");
+    const holding = ada.complete([], signal);
+    const failed = bo.complete([], signal);
+    await clock.advance(1500);
+    fake.settle(0);
+    await holding;
+    await clock.advance(0);
+    fake.settle(1, failure);
+    const error = await failed.then(() => assert.fail(`${label}: a failed call must reject`), (rejection: Error & { waitMs?: unknown }) => rejection);
+    keeps(error);
+    assert.equal(error.waitMs, 1500, label);
+  }
+});
+
+test("no slots: a failed call has no wait", async () => {
+  const queue = new ModelQueue({ slots: null, file: null });
+  const fake = controlled();
+  const ada = queue.track(fake.model, "ada");
+  const failed = ada.complete([], signal);
+  fake.settle(0, new Error("model down"));
+  const error = await failed.then(() => assert.fail("a failed call must reject"), (rejection: Error & { waitMs?: unknown }) => rejection);
+  assert.equal(error.message, "model down");
+  assert.equal(error.waitMs, undefined);
 });

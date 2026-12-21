@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ModelCall } from "./brain-log.ts";
-import type { ChatModel } from "./chat-model.ts";
+import { ModelUnavailable, type ChatModel, type ChatReply } from "./chat-model.ts";
+import { ModelQueue } from "./model-queue.ts";
+import { createFakeClock } from "../../src/test-support/fake-bot/fake-clock.ts";
 import { capabilities, chatSystemPrompt, goalSystemPrompt, LlmMind, narrateSystemPrompt, personaPrompt, workSystemPrompt } from "./llm-mind.ts";
 import { calledNames, describeConversation } from "./chat-addressees.ts";
 import { MAX_REFUSALS, type ChatInput, type GoalInput, type HomeRecord, type WorkInput } from "./mind.ts";
@@ -1432,4 +1434,84 @@ test("a call's waitMs sums the waits of its rounds, 0 included", async () => {
     await mind.next(workInput("work"), signal);
     assert.equal(calls[0]?.waitMs, total, `waits ${waits.join("+")}`);
   }
+});
+
+const ANSWER: ChatReply = { text: "{\"say\":\"ok\"}", promptTokens: null, contextTokens: null };
+const NARRATE = { persona: testPersona(), history: [], objective: "work", outcome: "done" as const, detail: "finished" };
+
+/** A chat model whose calls wait until the test answers them, in the order they reached it. */
+function awaitingChat(): { model: ChatModel; pending: ((reply: ChatReply) => void)[] } {
+  const pending: ((reply: ChatReply) => void)[] = [];
+  return { model: { name: "chat", complete: () => new Promise<ChatReply>((resolve) => pending.push(resolve)) }, pending };
+}
+
+test("a held narrate aborted with no reason is recorded with its wait and rejects as the abort", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const chat = awaitingChat();
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const mind = new LlmMind({ chat: queue.track(chat.model, "bo"), action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const holding = queue.track(chat.model, "ada").complete([], signal);
+  const controller = new AbortController();
+  const narrating = mind.narrate(NARRATE, controller.signal);
+  await clock.advance(700);
+  assert.equal(queue.waiting(), 1, "bo waits for the slot ada holds");
+  controller.abort();
+  const aborted = new AbortController();
+  aborted.abort();
+  const expected = aborted.signal.reason as Error;
+  const error = await narrating.then(() => assert.fail("an aborted narrate must reject"), (rejection: unknown) => rejection);
+  assert.ok(!(error instanceof TypeError), "the rejection is the abort, not a TypeError");
+  assert.equal(calls.length, 1, "the aborted held call has its model record");
+  assert.equal(calls[0]?.waitMs, 700);
+  assert.equal(calls[0]?.error, expected.message);
+  chat.pending[0]!(ANSWER);
+  await holding;
+});
+
+test("a round that waited for a slot and then failed records its wait, and the rethrow keeps its class", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const chat = awaitingChat();
+  const failing: ChatModel = { name: "chat", complete: async () => { throw new ModelUnavailable("[LLM_UNAVAILABLE] chat: the model server did not answer"); } };
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const mind = new LlmMind({ chat: queue.track(failing, "bo"), action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const holding = queue.track(chat.model, "ada").complete([], signal);
+  const narrating = mind.narrate(NARRATE, signal);
+  await clock.advance(1500);
+  chat.pending[0]!(ANSWER);
+  await holding;
+  const error = await narrating.then(() => assert.fail("a failed narrate must reject"), (rejection: unknown) => rejection);
+  assert.ok(error instanceof ModelUnavailable, "the rethrow is still a ModelUnavailable");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.waitMs, 1500);
+});
+
+test("a call whose second round waits for a slot and then fails sums the waits of both rounds", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const queue = new ModelQueue({ slots: 1, file: null });
+  const ada = awaitingChat();
+  const failing: ChatModel = { name: "chat", complete: async () => { throw new ModelUnavailable("[LLM_UNAVAILABLE] chat: the model server did not answer"); } };
+  const second = queue.track(failing, "bo");
+  let rounds = 0;
+  const chat: ChatModel = { name: "chat", complete: (turns, reached) => { rounds += 1; return rounds === 1 ? Promise.resolve({ ...ANSWER, text: "not json", waitMs: 300 }) : second.complete(turns, reached); } };
+  const models = scriptedMind();
+  const calls: ModelCall[] = [];
+  const mind = new LlmMind({ chat, action: models.action, planner: models.planner }, (call) => calls.push(call));
+  const holding = queue.track(ada.model, "ada").complete([], signal);
+  const narrating = mind.narrate(NARRATE, signal);
+  await clock.advance(1500);
+  assert.equal(queue.waiting(), 1, "the second round waits for the slot ada holds");
+  ada.pending[0]!(ANSWER);
+  await holding;
+  const error = await narrating.then(() => assert.fail("a failed narrate must reject"), (rejection: unknown) => rejection);
+  assert.ok(error instanceof ModelUnavailable, "the rethrow is still a ModelUnavailable");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.rounds?.repairs, 1);
+  assert.equal(calls[0]?.waitMs, 1800, "300 ms from the first round and 1500 ms held for the second");
 });

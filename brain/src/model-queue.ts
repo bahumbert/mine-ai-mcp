@@ -86,6 +86,8 @@ export class ModelQueue {
           try {
             const reply = await model.complete(turns, signal);
             return this.slots === null ? reply : { ...reply, waitMs };
+          } catch (error) {
+            throw this.slots === null ? error : withHeldTime(error, waitMs);
           } finally {
             this.giveSlotBack();
           }
@@ -237,15 +239,21 @@ export class ModelQueue {
   }
 }
 
-/** A call held for a slot and then aborted rejects as before, its error told how long it was held (`waitMs`). */
 /**
- * The rejection a held call throws: its abort reason with the time it was held. A new object per call, the reason's
- * prototype: the reason is shared by every call on the signal, so it is never written to (a second held call would
- * overwrite the first's time). A reason that is not an object becomes an Error with its text.
+ * The rejection of a call that waited for a slot (held and then aborted, or failed after its grant): its reason with the
+ * time it was held (`waitMs`). An `Error` other than a `DOMException` keeps its class and message through a derived
+ * object: a new one per call, since the reason is shared by every call on the signal and a second held call would
+ * overwrite the first's time. A `DOMException` (what `controller.abort()` and `AbortSignal.timeout` give) and any other
+ * value become an Error whose `message` and `name` are read from the real reason: a DOMException's getters refuse a
+ * derived object.
  */
 function withHeldTime(reason: unknown, heldMs: number): unknown {
-  if (typeof reason === "object" && reason !== null) return Object.create(reason, { waitMs: { value: heldMs, enumerable: true } });
-  return Object.assign(new Error(String(reason)), { waitMs: heldMs });
+  if (reason instanceof Error && !(reason instanceof DOMException)) return Object.create(reason, { waitMs: { value: heldMs, enumerable: true } });
+  const fields: { message?: unknown; name?: unknown } = typeof reason === "object" && reason !== null ? reason : {};
+  const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+  const message = text(fields.message) ?? String(reason);
+  const name = text(fields.name) ?? "Error";
+  return Object.assign(new Error(message, { cause: reason }), { name, waitMs: heldMs });
 }
 
 export interface StaggerOptions {
