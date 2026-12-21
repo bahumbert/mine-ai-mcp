@@ -40,9 +40,13 @@ const tendedSchema = z.object({
       emptyFarmland: z.number(),
       dryFarmland: z.number().optional(),
       water: z.number().optional(),
+      /** Farmland one row under the water's row (a2 D2); an older runtime reports none. */
+      lower: z.number().optional(),
       /** The age at which each crop block standing is ripe. */
       ripeAge: z.record(z.string(), z.number()).optional(),
     }),
+    /** The plot as the tend found it (kept across a reflex's resumed attempts); an older runtime reports none. */
+    before: z.object({ untilled: z.number().optional() }).optional(),
     harvested: z.number().optional(),
     /** Items the inventory gained during the tend, less what was planted (the contract's `gained`). */
     gained: z.record(z.string(), z.number()).optional(),
@@ -365,7 +369,7 @@ async function plantedBlock(runtime: SkillContext["runtime"], crop: string): Pro
 
 /** One `tend_crops` over the plot, then the farm remembered as it stands. */
 async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: string | null, made: { madeAt: string; previous?: KnownFarm }, doneDetail: string): Promise<SkillResult> {
-  const input = { x1: plot.min.x, z1: plot.min.z, x2: plot.max.x, z2: plot.max.z, y: plot.water.y, ...(plant !== null && { plant }) };
+  const input = { x1: plot.min.x, z1: plot.min.z, x2: plot.max.x, z2: plot.max.z, y: plot.water.y, water: { x: plot.water.x, z: plot.water.z }, ...(plant !== null && { plant }) };
   // Resolved before the tend: the farm's own crop block is what its stage is the mean age of.
   const cropBlock = await plantedBlock(context.runtime, crop);
   const outcome = await context.body.act("tend_crops", input, `Farm my ${crop} plot.`, { signal: context.signal });
@@ -386,6 +390,9 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
     empty: after?.emptyFarmland ?? 0,
     ...(growth !== null && growth),
     ...(after?.dryFarmland !== undefined && { dry: after.dryFarmland }),
+    ...(after?.lower !== undefined && { lower: after.lower }),
+    // Farmland lost since the last tend: only a known farm has a last tend to lose it since (a new farm's first tend has none).
+    ...(made.previous !== undefined && tended?.before?.untilled !== undefined && { lost: tended.before.untilled }),
   };
   const snapshot = await context.runtime.status();
   if (after !== undefined) {

@@ -27,6 +27,10 @@ export interface FarmState {
   readonly stage?: number;
   readonly ripeAge?: number;
   readonly dry?: number;
+  /** Farmland one row under the water's row at the last tend (`after.lower`, a2 D2); absent from an older runtime's tend. */
+  readonly lower?: number;
+  /** Soil a known farm lost to dirt since its previous tend (`before.untilled`); absent on a new farm's first tend. */
+  readonly lost?: number;
 }
 
 /** A farm the character made, as it was when she last tended it. */
@@ -274,6 +278,8 @@ const memorySchema = z.discriminatedUnion("kind", [
         stage: z.number().min(0).optional(),
         ripeAge: z.number().int().min(0).optional(),
         dry: z.number().int().min(0).optional(),
+        lower: z.number().int().min(0).optional(),
+        lost: z.number().int().min(0).optional(),
       }),
       dimension: z.string().min(1).optional(),
       firstRipeIn: z.number().min(0).optional(),

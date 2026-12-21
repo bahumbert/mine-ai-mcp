@@ -104,7 +104,7 @@ test("a new farm is protected, leveled, watered from a filled bucket, tilled and
   // collect_block refused it there).
   assert.deepEqual(runtime.submitted.find((call) => call.tool === "build_structure")!.input.blocks, [{ x: 0, y: 63, z: 4, block_name: "air" }]);
   const tend = runtime.submitted.find((call) => call.tool === "tend_crops")!.input;
-  assert.deepEqual(tend, { x1: -2, z1: 2, x2: 2, z2: 6, y: 63, plant: "wheat_seeds" });
+  assert.deepEqual(tend, { x1: -2, z1: 2, x2: 2, z2: 6, y: 63, water: { x: 0, z: 4 }, plant: "wheat_seeds" });
   const pour = runtime.submitted.find((call) => call.tool === "use_bucket" && call.input.action === "pour")!.input;
   assert.deepEqual([pour.x, pour.y, pour.z], [0, 63, 4]);
   assert.equal(remembered.length, 1);
@@ -159,7 +159,7 @@ test("farming near a known farm without a house dispatches a tend, not a new plo
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, contextFor(runtime, { farms, ownHouses: () => [], rememberFarm: (farm) => remembered.push(farm) }));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(calls(runtime), ["tend_crops"]);
-  assert.deepEqual(runtime.submitted[0]!.input, { x1: 0, z1: 2, x2: 8, z2: 10, y: 63 });
+  assert.deepEqual(runtime.submitted[0]!.input, { x1: 0, z1: 2, x2: 8, z2: 10, y: 63, water: { x: 4, z: 6 } });
   assert.deepEqual([remembered[0]!.centre, remembered[0]!.madeAt], [{ x: 4, y: 63, z: 6 }, "t0"]);
   assert.match(result.status === "done" ? result.detail : "", /tended your wheat_seeds farm around 4 63 6/u);
 });
@@ -643,7 +643,7 @@ test("a remembered farm on stone does not shadow the farm made since: the one on
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime, { farms: [stale, good] }));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(calls(runtime), ["tend_crops"]);
-  assert.deepEqual(runtime.submitted.find((call) => call.tool === "tend_crops")!.input, { x1: 3, z1: -5, x2: 7, z2: -1, y: 63, plant: "wheat_seeds" });
+  assert.deepEqual(runtime.submitted.find((call) => call.tool === "tend_crops")!.input, { x1: 3, z1: -5, x2: 7, z2: -1, y: 63, water: { x: 5, z: -3 }, plant: "wheat_seeds" });
 });
 
 test("a remembered farm in chunks that are not loaded is kept, not replaced by a new farm", async () => {
@@ -903,3 +903,24 @@ test("the second region read does not refuse a farm inside the home's own cube (
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 9 }, homeContext(runtime));
   assert.equal(result.status, "done", JSON.stringify(result));
 });
+
+// a2 F4: the note keeps the lower and lost counts a tend reports (`after.lower`, `before.untilled`).
+test("a tend reporting lower farmland saves state.lower on a new farm's note, and a new farm's first tend saves no state.lost though it found untilled cells", async () => {
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 16 }, { name: "water_bucket", count: 1 }]);
+  runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, lower: 6, dryFarmland: 0, ripeAge: { wheat: 7 }, water: 1 };
+  runtime.tendBeforeUntilled = 2;
+  const remembered: KnownFarm[] = [];
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { rememberFarm: (farm) => remembered.push(farm) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(remembered[0]?.state.lower, 6);
+  assert.equal(remembered[0]?.state.lost, undefined);
+});
+
+test("the untilled cells a known farm's tend found save state.lost, the farmland it lost since its last tend", async () => {
+  const { runtime, farms, remembered } = grownFarm({ crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, lower: 0, water: 1 });
+  runtime.tendBeforeUntilled = 2;
+  const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(remembered[0]?.state.lost, 2);
+});
+

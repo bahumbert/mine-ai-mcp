@@ -59,7 +59,7 @@ test("a farm is remembered as a sentence for people and as data the brain reads 
 });
 
 test("farm note keeps stage, dry, dimension and firstRipeIn", () => {
-  const grown = farm({ state: { planted: 24, ripe: 0, empty: 0, stage: 3, ripeAge: 7, dry: 2 }, dimension: "overworld", firstRipeIn: 0 });
+  const grown = farm({ state: { planted: 24, ripe: 0, empty: 0, stage: 3, ripeAge: 7, dry: 2, lower: 0, lost: 0 }, dimension: "overworld", firstRipeIn: 0 });
   const { note, context } = memoryNote({ kind: "farm", farm: grown });
   assert.equal(note, "My wheat_seeds farm, 9x9 around 10 63 -5: 24 planted, 0 ripe, 0 empty, at stage 3.0 of 7, 2 dry farmland (grows slower; water within 4 blocks hydrates it) when I last tended it (2026-10-02T20:00:00.000Z).");
   assert.deepEqual(recall([context], LIMITS).farms, [grown]);
@@ -70,6 +70,8 @@ test("farm note keeps stage, dry, dimension and firstRipeIn", () => {
 test("a farm note with an invalid stage or firstRipeIn is skipped, as any note that does not parse", () => {
   for (const farmOf of [
     { ...farm(), state: { planted: 1, ripe: 0, empty: 0, stage: "high" } },
+    { ...farm(), state: { planted: 1, ripe: 0, empty: 0, lower: -1 } },
+    { ...farm(), state: { planted: 1, ripe: 0, empty: 0, lost: -1 } },
     farm({ firstRipeIn: -0.1 }),
   ]) {
     const bad = `brain memory: farm ${JSON.stringify({ kind: "farm", farm: farmOf })}`;

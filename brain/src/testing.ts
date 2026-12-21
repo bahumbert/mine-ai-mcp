@@ -721,6 +721,8 @@ export class FakeRuntime implements BotRuntime {
   tendAfter: Readonly<Record<string, unknown>> | null = null;
   /** `before.crops` from T3's runtime contract; a harvest can replant the after-reading at stage zero. */
   tendBefore: Readonly<Record<string, number>> | null = null;
+  /** `before.untilled` of such a tend: the soil a hoe has yet to turn (farmland lost since the last tend); null leaves it out. */
+  tendBeforeUntilled: number | null = null;
   /** Cells `tend_crops` leaves as they were, by reason: the fake then settles it as partial ([TEND_INCOMPLETE]). */
   tendSkipped: Readonly<Record<string, readonly { x: number; z: number }[]>> | null = null;
   /** The soils `tend_crops` reports tilled, by block name and cells. */
@@ -739,7 +741,7 @@ export class FakeRuntime implements BotRuntime {
 
   private tendResult(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
     const skipped = this.tendSkipped ?? {};
-    if (this.tendAfter !== null) return { tended: { after: this.tendAfter, ...(this.tendBefore !== null && { before: { crops: this.tendBefore } }), skipped, tilledSoil: this.tendTilledSoil, untillable: this.tendUntillable, ...this.tendHarvest } };
+    if (this.tendAfter !== null) return { tended: { after: this.tendAfter, ...((this.tendBefore !== null || this.tendBeforeUntilled !== null) && { before: { crops: this.tendBefore ?? {}, ...(this.tendBeforeUntilled !== null && { untilled: this.tendBeforeUntilled }) } }), skipped, tilledSoil: this.tendTilledSoil, untillable: this.tendUntillable, ...this.tendHarvest } };
     const cells = (Math.abs(Number(input.x2) - Number(input.x1)) + 1) * (Math.abs(Number(input.z2) - Number(input.z1)) + 1) - 1;
     return { tended: { after: { crops: { "wheat age 0": cells }, emptyFarmland: 0, dryFarmland: 0, water: 1 }, skipped, tilledSoil: this.tendTilledSoil, untillable: this.tendUntillable, ...this.tendHarvest } };
   }
