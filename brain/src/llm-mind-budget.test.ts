@@ -6,7 +6,7 @@ import { capabilities, chatParts, chatSystemPrompt, goalSystemPrompt, LlmMind, n
 import { fitPrompt, PROMPT_BUDGET, reservedTokens } from "./prompt-budget.ts";
 
 import { goalParts, hasAnimalUses, narrateParts, narrateText, offeredLines, SHRINK_ORDER, situationEventPart, workParts } from "./prompt-parts.ts";
-import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
+import { askedAgainWorst, chatP50, chatWorst, filler, goalP50, goalWorst, hungryWorst, narrateWorst, penWorst, pensWorst, preferencesWorst, situationWorst, stanceWorst, workP50, workWorst } from "./prompt-fixtures.ts";
 import { findOpportunities } from "./opportunities.ts";
 import { testPersona } from "./testing-model.ts";
 import { ScriptedModel } from "./testing.ts";
@@ -170,6 +170,24 @@ test("the goal worst with the longest pen line fits the goal room (plan 2026-12-
   const fitted = fitPrompt(goalSystemPrompt(goal.persona, DRAWABLE_ACTIVITIES), goalParts(goal), SHRINK_ORDER.goal, room("goal"), 3.4);
   assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
   assert.match(fitted.text, /your pen \d{3} blocks away/u, "the fitted goal prompt keeps the pen line");
+});
+
+test("the goal prompt with the longest several-pens line fits the goal room and holds the whole line; under the worst caring hints the hint cap sheds the line whole, never cut (plan 2026-12-21-several-pens Task 2, row m)", () => {
+  const [hint] = pensWorst();
+  const line = hint?.text ?? "";
+  assert.match(line, /^your 4 pens hold .*, 1 more kinds: .* \| .* \| .* \| 1 more pen$/u, "the head, three parts, the tail");
+  assert.equal(line.split(" | ").length, 4, "three parts and the tail");
+  const alone = { ...goalP50(), opportunities: pensWorst() };
+  const fittedAlone = fitPrompt(goalSystemPrompt(alone.persona, DRAWABLE_ACTIVITIES), goalParts(alone), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fittedAlone.estimated <= room("goal"), `${fittedAlone.estimated} tokens against ${room("goal")}`);
+  assert.ok(fittedAlone.text.includes(line), "the fitted goal prompt holds the whole line");
+  // The worst goal's three pressing hints take 1 229 of the 1 600 characters of the hint cap (`HINTS`): a line of this length does not fit with them and the cap drops it whole.
+  const worst = goalWorst();
+  const crowded = { ...worst, opportunities: [...worst.opportunities.slice(0, 3), ...pensWorst(), ...worst.opportunities.slice(3, 5)] };
+  const fitted = fitPrompt(goalSystemPrompt(crowded.persona, DRAWABLE_ACTIVITIES), goalParts(crowded), SHRINK_ORDER.goal, room("goal"), 3.4);
+  assert.ok(fitted.estimated <= room("goal"), `${fitted.estimated} tokens against ${room("goal")}`);
+  assert.equal(fitted.text.includes(line), false, "the cap drops the long line whole");
+  assert.equal(fitted.text.includes("your 4 pens hold"), false, "no part of it is left");
 });
 
 test("characters per token are learnt from the model's own first replies, clamped to 2.5..4", async () => {

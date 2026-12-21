@@ -105,7 +105,8 @@ type HouseFacts = Pick<OpportunityFacts, "houseShortfall" | "smallHouse" | "carr
 /** Reuse the house and caring facts gathered before the activity draw. */
 export function opportunitiesFor(source: OpportunitySource, snapshot: BotSnapshot, drawn: readonly Activity[], caring: { readonly needs: readonly WeightedNeed[]; readonly houseFacts: HouseFacts }): Opportunity[] {
   const { memory } = source;
-  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, ownHome: memory.hasOwnHome(), pen: { made: memory.pen !== null, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNote: memory.pen, ...caring.houseFacts }, drawn, caring.needs);
+  const pens = memory.pens;
+  return findOpportunities({ now: Date.now(), snapshot, farms: memory.farms, nearMinutes: (farm) => memory.nearMinutes(farm), unfinished: memory.building.unfinished, ownHome: memory.hasOwnHome(), pen: { made: pens.length > 0, animalNear: animalMobs(snapshot.mobs).length > 0, home: memory.home !== null }, penNotes: pens, ...caring.houseFacts }, drawn, caring.needs);
 }
 
 /**

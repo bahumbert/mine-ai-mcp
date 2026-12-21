@@ -8,7 +8,7 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { ChatInput, HomeRecord } from "../mind.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import type { AnimalsRead } from "../runtime-client.ts";
-import { cowsRead, FENCED, fencedRuntime, holdQueue, penMemory, PenReadRuntime, standAt } from "./pen-census-fixtures.test.ts";
+import { cowsRead, FENCED, fencedRuntime, holdQueue, penMemory, PenReadRuntime, standAt, twoPens } from "./pen-census-fixtures.test.ts";
 import { chatPenLine, decideChat } from "./chat-routing.ts";
 import { refreshPen } from "./pen-census.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -649,7 +649,7 @@ function recordingAgent(runtime: FakeRuntime): { agent: Agent; seen: ChatInput[]
 test("a question about the pen reaches the chat tier with her pen's census as its pen line", async () => {
   const runtime = new FakeRuntime();
   const { agent, seen } = recordingAgent(runtime);
-  agent["memory"].pen = penNoteWithCows(2);
+  agent["memory"].pens = [penNoteWithCows(2)];
   await agent.handle(say("Steve", "Ayla, how many cows in your pen?"));
   await until(() => seen.length === 1);
   assert.match(seen[0]?.pen ?? "", /^your pen \d+ blocks away: 2 cow/u);
@@ -686,7 +686,7 @@ test("a pen read that succeeds saves her census on the pen note, and its line is
   runtime.animalsRead = cowsRead(2);
   standAt(runtime, 0, 0);
   const { agent } = recordingAgent(runtime);
-  agent["memory"].pen = FENCED;
+  agent["memory"].pens = [FENCED];
   const line = await chatPenLine(agent["memory"], { runtime, log: () => {} }, runtime.snapshot, new AbortController().signal);
   assert.match(line ?? "", /^your pen 1 blocks away: 2 cow; \d+ min ago$/u);
   assert.equal(agent["memory"].pen?.census?.animals[0]?.adults, 2, "the read's census is saved on the note");
@@ -697,7 +697,7 @@ test("a pen note whose line cannot be made is left out, the chat line is answere
   using _timers = clock.install();
   const runtime = new FakeRuntime();
   const { agent } = recordingAgent(runtime);
-  agent["memory"].pen = { ...FENCED, census: { ...penNoteWithCows(2).census, animals: undefined } as unknown as PenCensus } satisfies KnownPen;
+  agent["memory"].pens = [{ ...FENCED, census: { ...penNoteWithCows(2).census, animals: undefined } as unknown as PenCensus } satisfies KnownPen];
   const line = await chatPenLine(agent["memory"], { runtime, log: () => {} }, runtime.snapshot, new AbortController().signal);
   assert.equal(line, undefined, "the line cannot be made: no pen line, the chat line is still answered");
   assert.equal(clock.pendingGlobalTimers(), 0, "the 2 000 ms bound is released once the read has answered");
@@ -708,7 +708,7 @@ test("a pen read that wins the race releases the 2 000 ms bound", async () => {
   using _timers = clock.install();
   const runtime = new FakeRuntime();
   const { agent } = recordingAgent(runtime);
-  agent["memory"].pen = penNoteWithCows(2);
+  agent["memory"].pens = [penNoteWithCows(2)];
   const line = await chatPenLine(agent["memory"], { runtime, log: () => {} }, runtime.snapshot, new AbortController().signal);
   assert.match(line ?? "", /2 cow/u);
   assert.equal(clock.pendingGlobalTimers(), 0, "no bound timer is left behind by a read that answered first");
@@ -720,7 +720,7 @@ test("a stop during the pen wait ends it at once, and the chat line goes on", as
   const runtime = new PenReadRuntime();
   runtime.viewAnimals = () => new Promise<AnimalsRead>(() => undefined);
   const { agent } = recordingAgent(runtime);
-  agent["memory"].pen = penNoteWithCows(2, 45_000);
+  agent["memory"].pens = [penNoteWithCows(2, 45_000)];
   const stop = new AbortController();
   const pending = chatPenLine(agent["memory"], { runtime, log: () => {} }, runtime.snapshot, stop.signal);
   stop.abort();
@@ -750,7 +750,7 @@ test("a pen read that never answers is waited for 2 000 ms, then the chat reques
   const mind = scriptedMind().mind;
   mind.chat = async (input) => { seen.push(input); return { route: "talk", say: "Two.", request: "" }; };
   const agent = new Agent({ persona: testPersona(), runtime, mind, otherAgents: others(), log: () => {} });
-  agent["memory"].pen = penNoteWithCows(2, 45_000);
+  agent["memory"].pens = [penNoteWithCows(2, 45_000)];
   const pending = decideChat(agent["chatHost"], say("Steve", "Ayla, how many cows in your pen?"), undefined, 0, undefined);
   await clock.advance(1_999);
   assert.equal(seen.length, 0, "the chat request waits for the pen read's bound");
@@ -776,11 +776,21 @@ test("a chat line's pen read whose save would queue behind a running action stil
   assert.equal(logs.some((text) => text.startsWith("chat pen read: census ")), true, "the read won the race, not the 2 000 ms bound");
 });
 
+test("a chat line with two pens read within 2 s answers one line whose head sums both pens (plan 2026-12-21-several-pens Task 2, row k)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, memory, logs } = await twoPens(4, 2);
+  const line = await chatPenLine(memory, { runtime, log: (text) => logs.push(text) }, runtime.snapshot, new AbortController().signal);
+  assert.match(line ?? "", /^your 2 pens hold 6 cow: pen 1 blocks away: 4 cow; 0 min ago \| pen 10 blocks away: 2 cow; 0 min ago$/u);
+  assert.equal(clock.pendingGlobalTimers(), 0, "the 2 000 ms bound is released once both reads answered");
+  assert.equal(logs.filter((text) => text.startsWith("chat pen read: ")).length, 1, "one line of the log per chat read");
+});
+
 /** An agent standing `x` blocks east of its pen, with the lines its pen reads log collected (plan 2026-12-20-ranching-r1-fixes-a2 B3). */
 function penChatSetup(x: number, census: PenCensus | undefined): { runtime: PenReadRuntime; memory: AgentMemory; logs: string[]; snapshot: ReturnType<typeof standAt> } {
   const runtime = fencedRuntime();
   const { agent } = recordingAgent(runtime);
-  agent["memory"].pen = { ...FENCED, ...(census !== undefined && { census }) };
+  agent["memory"].pens = [{ ...FENCED, ...(census !== undefined && { census }) }];
   return { runtime, memory: agent["memory"], logs: [], snapshot: standAt(runtime, x, -1) };
 }
 
@@ -850,7 +860,7 @@ test("a read that ends 'failed' (the pen note changed while its animals were rea
   const { runtime, memory, logs, snapshot } = penChatSetup(5, emptyCensusSeen(13));
   let regionId = 8;
   runtime.viewAnimals = async () => {
-    memory.pen = { ...FENCED, regionId: regionId++, census: emptyCensusSeen(13) };
+    memory.pens = [{ ...FENCED, regionId: regionId++, census: emptyCensusSeen(13) }];
     return cowsRead(2);
   };
   const options = { runtime, log: (text: string) => logs.push(text) };

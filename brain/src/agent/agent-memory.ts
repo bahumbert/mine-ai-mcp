@@ -1,12 +1,12 @@
 // What the agent knows and keeps across restarts: known places, farms, protected areas, its own outcomes, activity time, the unfinished house.
 import type { AgentOptions } from "../agent.ts";
 import type { Body } from "../body.ts";
-import { describeTend, describeStage, GROWTH_REACH, READING_GAP_MS, type Near } from "../farming/growth.ts";
+import { READING_GAP_MS, type Near } from "../farming/growth.ts";
 import { temporaryRoles } from "../building/materials.ts";
 import { styleOrDefault } from "../building/plan.ts";
 import { FAILED_STEP_MINUTES, type HomeRecord, type KnownPlace } from "../mind.ts";
 import { learnedClauses } from "../animals-nearby.ts";
-import { activityNotesQuery, memoryNote, queuePenCensus, recall, recallQuery, savePenNote, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type ShelterHole } from "../memory.ts";
+import { activityNotesQuery, memoryNote, recall, recallQuery, shelterNotesQuery, staleActivityNotes, staleShelterNotes, type AnimalUse, type KnownFarm, type KnownPen, type Memory, type ShelterHole } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, KnownContainer, Position, ProtectedArea } from "../runtime-client.ts";
 import type { UnfinishedHouse } from "../skills.ts";
@@ -14,8 +14,9 @@ import { RESUME_RANGE } from "../skills/build-house.ts";
 import { isHomeHouse, ownHousesOf } from "../skills/set-home.ts";
 import { lastOfPlay, RECENT_MINUTES, type ActivityTime } from "../time-spent.ts";
 import { StayWatch } from "./stay.ts";
+import { dropPen, keepSeenPen, nearestReadyPen, saveCensusPen, withPen, writePens } from "./pen-notes.ts";
 import { KNOWN_HERDS, restoreHerds } from "./herd-store.ts";
-import { minutesAgo } from "../minutes-ago.ts";
+import { farmPlace, isNearFarm, type FarmReading } from "./farm-places.ts";
 import { homeChestRoom, homeDetail } from "./home-view.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
@@ -47,8 +48,7 @@ export const HOME_LIGHT_READ_MS = 60_000;
 /** How often the ground around the home is read for light, only while its room is lit (an estimate: a read is a few dozen box slices). */
 export const HOME_AREA_READ_MS = 300_000;
 
-/** A position reading and the per-farm intervals since its last tend; never persisted across a restart. */
-interface FarmReading { readonly position: Position; readonly dimension: string; readonly at: number }
+/** The per-farm intervals since its last tend; never persisted across a restart. */
 interface FarmNearTime { readonly started: number; reading: FarmReading | null; near: number; unknown: number }
 /** What the light read of the home found: the uncovered points of its room and of its area (null: not read yet), when each was read, and what the craft clause was worked out for. */
 interface LightRead {
@@ -97,30 +97,6 @@ function countingUnreadCells(runtime: BotRuntime): { readonly runtime: BotRuntim
   return { runtime: watching, unread: () => unread };
 }
 
-/** Growth reach is horizontal from the middle of the farm's chunk, including negative coordinates (T1 facts). */
-function isNearFarm(farm: KnownFarm, reading: FarmReading): boolean {
-  const x = Math.floor(farm.centre.x / 16) * 16 + 8;
-  const z = Math.floor(farm.centre.z / 16) * 16 + 8;
-  return farm.dimension === reading.dimension && Math.hypot(reading.position.x - x, reading.position.z - z) <= GROWTH_REACH;
-}
-
-/** A known farm's observed state at its last tend and, for old notes, how to tend it again. */
-function farmPlace(farm: KnownFarm, at: number, explainDry: boolean): KnownPlace {
-  const growth = describeStage(farm.state);
-  const since = Math.max(0, Math.round((at - Date.parse(farm.tendedAt)) / 60_000));
-  const dry = (farm.state.dry ?? 0) > 0 ? `; ${farm.state.dry} dry farmland${explainDry ? " (grows slower; water within 4 blocks hydrates it)" : ""}` : "";
-  const counts = `${farm.state.planted} planted, ${farm.state.ripe} ripe, ${farm.state.empty} empty`;
-  const detail = farm.state.stage === undefined
-    ? `${counts}${growth === "" ? "" : `, ${growth}`} when you last tended it, ${minutesAgo(farm.tendedAt)}`
-    : `${farm.state.planted} planted/${farm.state.ripe} ripe/${farm.state.empty} empty; ${describeTend(farm, since)}${dry}`;
-  // Modern farms omit the repeated action guide: the work tier's farm skill already states it (master 2026-11-09).
-  const action = farm.state.stage === undefined ? "; farming it again harvests what is ripe and replants it" : "";
-  return {
-    name: `your ${farm.crop} farm`,
-    detail: `${farm.size}x${farm.size} around ${farm.centre.x} ${farm.centre.y} ${farm.centre.z}; ${detail}${action}`,
-  };
-}
-
 /** Whether a learned place is the house of a home record (the rule of `set_home`: the same door in the same dimension, none counting as the home's). */
 function isHomePlace(place: KnownPlace, home: HomeRecord): boolean {
   return place.house !== undefined && isHomeHouse(home, place.house.door, place.house.dimension);
@@ -141,7 +117,10 @@ export class AgentMemory {
   readonly farms: KnownFarm[] = [];
   /** What a use of an item on an animal gave, oldest first, one per (animal, item): what the animals line shows as learned (see {@link animalLearned}). */
   readonly animalUses: AnimalUse[] = [];
-  pen: KnownPen | null = null; penSaves = 0; // the last saved note, with the census's seenAt refreshed in memory by the pen read; the pen notes being saved now (a count, see savePen)
+  /** The pens the character keeps, in the order they were kept: each as its last saved note has it, with the census's seenAt refreshed in memory by a pen read. */
+  pens: readonly KnownPen[] = [];
+  /** The pens notes being saved now (a count: one save at a time, see {@link writePens}). */
+  penSaves = 0;
   /** The hole it last dug in this run (see {@link rememberShelter}); none before the first dig-in. */
   shelter: ShelterHole | null = null;
   readonly lately: string[] = [];
@@ -426,14 +405,27 @@ export class AgentMemory {
     this.memorize({ kind: "farm", farm });
   }
 
-  async savePen(pen: KnownPen | null): Promise<boolean> {
-    this.penSaves += 1;
-    const saved = await savePenNote(this.body, this.options.log, pen).finally(() => { this.penSaves -= 1; });
-    if (saved) this.pen = pen;
-    return saved;
+  /** The pen the bot works at: the nearest ready pen of its dimension to where it was last seen, else the first pen kept (what the readers of one pen still see, plan 2026-12-21-several-pens "Left out"). */
+  get pen(): KnownPen | null {
+    return nearestReadyPen(this.pens, this.lastPosition) ?? this.pens[0] ?? null;
   }
 
-  saveCensus(pen: KnownPen): void { queuePenCensus(this.body, this.options.log, pen); }
+  /** Keeps a pen a read saw, with no note (see {@link keepSeenPen}). */
+  keepSeen(pen: KnownPen): void { keepSeenPen(this, pen); }
+
+  /** Saves the pen into the list (null: the pen the bot works at is taken out). True when the note was seen to succeed. */
+  async savePen(pen: KnownPen | null): Promise<boolean> {
+    if (pen !== null) return writePens(this, this.body, this.options.log, withPen(this.pens, pen));
+    const gone = this.pen;
+    return gone === null ? true : this.dropPen(gone);
+  }
+
+  /** Takes a pen out of the list and saves the list (see {@link dropPen}); a pen not kept answers true with no note. */
+  dropPen(pen: KnownPen): Promise<boolean> {
+    return dropPen(this, this.body, this.options.log, pen);
+  }
+
+  saveCensus(pen: KnownPen): void { saveCensusPen(this, this.body, this.options.log, pen); }
 
   /** A use that gave items (the skill tells only those): the newest per (animal, item) replaces the older and is saved as a note. */
   learnAnimalUse(use: AnimalUse): void {
@@ -518,7 +510,7 @@ export class AgentMemory {
       const rows = await this.options.runtime.queryBotData(recallQuery(this.options.persona.username, limits));
       const recalled = recall(rows.map((row) => String(row[1] ?? "")), limits);
       this.places.push(...recalled.places);
-      [this.home, this.pen] = [recalled.home, recalled.pen];
+      [this.home, this.pens] = [recalled.home, recalled.pens];
       this.lately.push(...recalled.lately);
       this.farms.push(...recalled.farms);
       for (const use of recalled.animalUses) this.keepAnimalUse(use);

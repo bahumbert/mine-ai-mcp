@@ -4,7 +4,7 @@ import test from "node:test";
 import { createFakeClock, type FakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
-import { memoryNote, recall, type KnownFarm, type KnownHerd, type KnownPen } from "../memory.ts";
+import { memoryNote, recall, type KnownFarm, type KnownHerd, type KnownPen, type PenCensus } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import { findOpportunities } from "../opportunities.ts";
 import type { KnownContainer, Position } from "../runtime-client.ts";
@@ -12,7 +12,8 @@ import { runStep } from "../skills.ts";
 import { FakeRuntime, SMALL_MEDIEVAL_HOUSE, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 import { herdsOf, learnHerd } from "./herd-store.ts";
-import { FENCED } from "./pen-census-fixtures.test.ts";
+import { FENCED, cowsRead, fencedRuntime, holdQueue, penMemory } from "./pen-census-fixtures.test.ts";
+import { censusNow } from "./pen-census.ts";
 import { say, agentFor, journaledAgent, clockedAgentFor, clockedJournaledAgent, clockUntil } from "./agent-fixtures.test.ts";
 
 /** Moves the installed clock on to `ms` of monotonic time (the clock only goes forward: a case that starts again makes its own clock). */
@@ -778,7 +779,7 @@ test("the agent keeps the pen once its note is saved, keeps the older one when t
   assert.equal(memory.pen, null);
   assert.equal(await memory.savePen(pen), true);
   assert.deepEqual(memory.pen, pen);
-  assert.deepEqual(runtime.notes.map((note) => note.context.startsWith("brain memory: pen ")), [true]);
+  assert.deepEqual(runtime.notes.map((note) => note.context.startsWith("brain memory: pens ")), [true], "the pens note is the one kind written");
   runtime.failures.note_save = "[NOTE_FAILED] disk full";
   assert.equal(await memory.savePen(ready), false);
   assert.deepEqual(memory.pen, pen, "the unsaved pen is not kept");
@@ -847,4 +848,90 @@ test("the census and the one before it read back after a restart (plan 2026-12-1
   const restarted = new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING));
   await restarted.recallMemory();
   assert.deepEqual(restarted.pen, withCensus);
+});
+
+const PEN_CELL = { x: 0, y: 64, z: -1 };
+const PEN_B: KnownPen = { ...FENCED, gate: { x: 20, y: 64, z: -1 }, animal: "cow" };
+const CENSUS_LIMITS = { places: 0, lately: 0, farms: 0, times: 0 };
+const CENSUS: PenCensus = { seenAt: "t1", changedAt: "t1", animals: [{ name: "cow", adults: 2, young: 0 }], gateOpen: true, gateMissing: 0, gone: 0 };
+
+test("a pen note saved while a census of another pen is read: the read is refused, and both pens are kept on disk (plan 2026-12-21-several-pens D1 row h)", async () => {
+  const runtime = fencedRuntime();
+  runtime.animalsRead = cowsRead(2);
+  const { memory, body } = penMemory(runtime);
+  assert.equal(await memory.savePen(FENCED), true);
+  const release = await holdQueue(runtime, body);
+  const saving = memory.savePen(PEN_B);
+  const notesBefore = runtime.notes.length;
+  const read = await censusNow(memory, runtime, () => undefined);
+  assert.deepEqual(read, { kind: "failed", error: "the pen note is being saved" });
+  assert.equal(runtime.notes.length, notesBefore, "nothing queued by the refused read");
+  await release();
+  assert.equal(await saving, true);
+  assert.deepEqual(memory.pens, [FENCED, PEN_B]);
+  assert.deepEqual(recall([runtime.notes.at(-1)!.context], CENSUS_LIMITS).pens, [FENCED, PEN_B]);
+});
+
+test("a pen note saved while another pen note is being saved is refused and logged; the first save keeps its pens (plan 2026-12-21-several-pens D1 row i)", async () => {
+  const runtime = fencedRuntime();
+  const { memory, logs, body } = penMemory(runtime);
+  assert.equal(await memory.savePen(FENCED), true);
+  const release = await holdQueue(runtime, body);
+  const first = memory.savePen(PEN_B);
+  const second = await memory.savePen({ ...PEN_B, gate: { x: 40, y: 64, z: -1 } });
+  assert.equal(second, false);
+  assert.ok(logs.some((line) => line.includes("a pen note is already being saved")), logs.join("\n"));
+  await release();
+  assert.equal(await first, true);
+  assert.deepEqual(memory.pens, [FENCED, PEN_B]);
+});
+
+test("a census of a pen changed with nothing being saved is kept at once, and its note follows when the body frees (plan 2026-12-21-several-pens D1 row j)", async () => {
+  const runtime = fencedRuntime();
+  const { memory, body } = penMemory(runtime);
+  assert.equal(await memory.savePen(FENCED), true);
+  assert.equal(await memory.savePen(PEN_B), true);
+  const release = await holdQueue(runtime, body);
+  const censused: KnownPen = { ...FENCED, census: CENSUS };
+  memory.saveCensus(censused);
+  assert.deepEqual(memory.pens, [censused, PEN_B], "kept at once, before its note is written");
+  await release();
+  await until(() => runtime.notes.length === 3);
+  assert.deepEqual(recall([runtime.notes.at(-1)!.context], CENSUS_LIMITS).pens, [censused, PEN_B]);
+});
+
+test("a pen dropped while its note fails to save stays in the list, and the failure is logged (plan 2026-12-21-several-pens D1 row k)", async () => {
+  const runtime = fencedRuntime();
+  const { memory, logs } = penMemory(runtime);
+  assert.equal(await memory.savePen(FENCED), true);
+  assert.equal(await memory.savePen(PEN_B), true);
+  runtime.failures.note_save = "[NOTE_FAILED] disk full";
+  assert.equal(await memory.dropPen(FENCED), false);
+  assert.deepEqual(memory.pens, [FENCED, PEN_B]);
+  assert.ok(logs.some((line) => line.startsWith("could not save the note of your pen")), logs.join("\n"));
+});
+
+test("dropping a pen that is not in the list answers true and writes no note (plan 2026-12-21-several-pens D1 row o)", async () => {
+  const runtime = fencedRuntime();
+  const { memory } = penMemory(runtime);
+  assert.equal(await memory.savePen(FENCED), true);
+  const before = runtime.notes.length;
+  assert.equal(await memory.dropPen(PEN_B), true);
+  assert.equal(runtime.notes.length, before, "nothing written");
+  assert.deepEqual(memory.pens, [FENCED]);
+});
+
+test("the pen the bot is at is the nearest ready pen of its dimension; with only a building one, that one (plan 2026-12-21-several-pens D1 row n)", async () => {
+  const runtime = fencedRuntime();
+  const { memory } = penMemory(runtime);
+  const far: KnownPen = { ...FENCED, gate: { x: 300, y: 64, z: -1 } };
+  const building: KnownPen = { ...FENCED, state: "building", gate: { x: 5, y: 64, z: -1 }, animal: "pig" };
+  assert.equal(await memory.savePen(far), true);
+  assert.equal(await memory.savePen(building), true);
+  memory.notePosition(PEN_CELL, "minecraft:overworld", 0);
+  assert.deepEqual(memory.pen, far, "the ready pen, the building one is nearer but not ready");
+  assert.equal(await memory.savePen(null), true, "a release drops the pen the getter names");
+  assert.deepEqual(memory.pens, [building], "only the pen the bot was at is dropped, the other stays");
+  assert.deepEqual(memory.pen, building, "only the building pen is left");
+  assert.deepEqual(recall([runtime.notes.at(-1)?.context ?? ""], CENSUS_LIMITS).pens, [building], "and the note on disk holds it alone");
 });

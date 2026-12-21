@@ -21,7 +21,7 @@ import type { KnownPen } from "./memory.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import { penBill } from "./building/pen-parts.ts";
 import type { PreferenceInput } from "./persona.ts";
-import type { BotSnapshot, ProtectedArea } from "./runtime-client.ts";
+import type { BotSnapshot, Position, ProtectedArea } from "./runtime-client.ts";
 import { FakeRuntime, testPersona } from "./testing.ts";
 
 /**
@@ -467,12 +467,35 @@ const farmHints = () => Array.from({ length: 4 }, (_, index) => ({ activities: [
 export function penWorst(): Opportunity[] {
   const snapshot = goalP50().snapshot;
   const { x, y, z } = snapshot.position;
-  const near = { x: x + 300, y, z: z + 300 };
-  const animals = Array.from({ length: 4 }, (_, index) => ({ name: filler(20, `kind${index}`), adults: 5 - index, young: index }));
-  const census = { seenAt: "2026-12-19T10:00:00.000Z", changedAt: "2026-12-19T10:00:00.000Z", animals, gateOpen: true, gateMissing: 2, gone: 3 };
+  return ranchingHints(snapshot, [worstPen({ x: x + 300, y, z: z + 300 })]);
+}
+
+/** The census the worst pen line is made of: four 20-character kinds, adults and young, gate open, two gates and three fences missing, one fewer per kind, seen at {@link WORST_PEN_SEEN}. */
+const WORST_PEN_SEEN = "2026-12-19T10:00:00.000Z";
+
+/** A ready pen at `gate` whose census has every clause of the pen line, for the kinds numbered `kinds` (four by default); `animal` makes it a pen for one kind. */
+function worstPen(gate: Position, animal?: string, kinds: readonly number[] = [0, 1, 2, 3]): KnownPen {
+  const animals = kinds.map((index) => ({ name: filler(20, `kind${index}`), adults: 5 - (index % 4), young: index % 4 }));
+  const census = { seenAt: WORST_PEN_SEEN, changedAt: WORST_PEN_SEEN, animals, gateOpen: true, gateMissing: 2, gone: 3 };
   const previous = { ...census, animals: animals.map((kind) => ({ ...kind, adults: kind.adults + 1 })) };
-  const pen: KnownPen = { state: "ready", box: { min: near, max: near }, gate: near, facing: "north", size: 5, dimension: "overworld", madeAt: census.seenAt, homeDoor: near, gates: 2, census, previous };
-  return findOpportunities({ now: Date.parse(census.seenAt) + 3 * 60_000, snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, penNote: pen }, [], []).filter((hint) => hint.activities.includes("ranching"));
+  return { state: "ready", box: { min: gate, max: gate }, gate, facing: "north", size: 5, dimension: "overworld", madeAt: WORST_PEN_SEEN, homeDoor: gate, gates: 2, census, previous, ...(animal !== undefined && { animal }) };
+}
+
+/** The ranching hints the real finder makes for these pens, three minutes after their census: what the goal prompt gets. */
+function ranchingHints(snapshot: GoalInput["snapshot"], pens: readonly KnownPen[]): Opportunity[] {
+  return findOpportunities({ now: Date.parse(WORST_PEN_SEEN) + 3 * 60_000, snapshot, farms: [], unfinished: null, ownHome: true, houseShortfall: [], smallHouse: [], carriedBlocks: [], temporaryHouse: null, penNotes: pens }, [], []).filter((hint) => hint.activities.includes("ranching"));
+}
+
+/**
+ * The several-pens line at its longest (plan 2026-12-21-several-pens Task 2): four pens, each for a kind with a
+ * 20-character name and two kinds of 20-character names (the most a part names, the next pen sharing one), with every
+ * clause, so the line has the head with four kinds summed and one more, three parts and the `1 more pen` tail, the gates
+ * 424 blocks off on the diagonal.
+ */
+export function pensWorst(): Opportunity[] {
+  const snapshot = goalP50().snapshot;
+  const { x, y, z } = snapshot.position;
+  return ranchingHints(snapshot, Array.from({ length: 4 }, (_, index) => worstPen({ x: x + 300 + index, y, z: z + 300 + index }, filler(20, `pen${index}`), [index, index + 1])));
 }
 
 /** The goal prompt at its worst: the house line (bed, chest and inside light) as one hint, the armour and craftable hints, four drawn hints. */

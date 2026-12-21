@@ -123,6 +123,8 @@ export interface KnownPen {
   readonly madeAt: string;
   readonly homeDoor: Position;
   readonly regionId?: number;
+  /** The kind of animal the pen keeps (game name); absent for a pen made before a pen was told its kind. */
+  readonly animal?: string;
   /** The gates of the pen: 2 for a pen built since the two-gate change, absent for an older note (one gate). */
   readonly gates?: 1 | 2;
   readonly census?: PenCensus;
@@ -149,6 +151,8 @@ export type Memory =
   | { readonly kind: "place"; readonly place: KnownPlace }
   /** The pen it keeps, or null once released: the newest note wins. */
   | { readonly kind: "pen"; readonly pen: KnownPen | null }
+  /** Every pen the bot keeps, saved whole: the newest `pens` or `pen` note is the list (plan 2026-12-21-several-pens D1). Only `pens` is written now. */
+  | { readonly kind: "pens"; readonly pens: readonly KnownPen[] }
   /** What a `use_on` step gave, as observed: the newest note per (animal, item) is what the bot knows of that use. */
   | ({ readonly kind: "animal_use" } & AnimalUse)
   /** Where it bred a kind: the newest note per spot is what the bot knows of that herd. */
@@ -183,8 +187,8 @@ export interface Recalled {
   readonly animalUses: readonly AnimalUse[];
   /** Oldest first, one per spot ({@link sameHerdSpot}): the latest note of a spot wins. */
   readonly herds: readonly KnownHerd[];
-  /** The latest pen note's pen, or null when none was noted or the latest says it was released. */
-  readonly pen: KnownPen | null;
+  /** The pens of the newest `pens` or `pen` note (a released `pen` note: none); empty when none was noted. */
+  readonly pens: readonly KnownPen[];
 }
 
 /** How many of each kind are read back; the agent keeps no more than this in its prompts anyway. */
@@ -201,7 +205,7 @@ export interface RecallLimits {
 }
 
 const PREFIX = "brain memory";
-const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "combat_stance", "home", "animal_use", "pen", "herd"] as const; // not "shelter": the monitor reads those notes
+const KINDS = ["place", "own_objective", "unfinished_house", "farm", "activity_time", "combat_stance", "home", "animal_use", "pen", "pens", "herd"] as const; // not "shelter": the monitor reads those notes
 
 const position = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const facing = z.enum(["north", "south", "east", "west"]);
@@ -212,6 +216,22 @@ const penCensus = z.object({
   gateOpen: z.boolean().nullable(),
   gateMissing: z.number().int().min(0),
   gone: z.number().int().min(0),
+});
+const penSchema = z.object({
+  state: z.enum(["building", "ready"]),
+  box: z.object({ min: position, max: position }),
+  gate: position,
+  facing,
+  size: z.number().int().positive(),
+  dimension: z.string().min(1),
+  madeAt: z.string(),
+  homeDoor: position,
+  regionId: z.number().int().optional(),
+  animal: z.string().min(1).optional(),
+  gates: z.union([z.literal(1), z.literal(2)]).optional(),
+  census: penCensus.optional(),
+  previous: penCensus.optional(),
+  lastBrought: z.object({ animal: z.string().min(1), inside: z.number().int().min(0), lost: z.number().int().min(0), at: z.string() }).optional(),
 });
 const materials = z.partialRecord(z.enum(BUILD_ROLES), z.string().min(1));
 const shapes = z.partialRecord(z.enum(BUILD_ROLES), z.partialRecord(z.enum(SHAPES), z.string().min(1)));
@@ -290,33 +310,22 @@ const memorySchema = z.discriminatedUnion("kind", [
     kind: z.literal("home"),
     home: z.object({ name: z.string().min(1), door: position, facing, dimension: z.string().min(1), min: position, max: position, house: houseSchema }),
   }),
-  z.object({
-    kind: z.literal("pen"),
-    pen: z.object({
-      state: z.enum(["building", "ready"]),
-      box: z.object({ min: position, max: position }),
-      gate: position,
-      facing,
-      size: z.number().int().positive(),
-      dimension: z.string().min(1),
-      madeAt: z.string(),
-      homeDoor: position,
-      regionId: z.number().int().optional(),
-      gates: z.union([z.literal(1), z.literal(2)]).optional(),
-      census: penCensus.optional(),
-      previous: penCensus.optional(),
-      lastBrought: z.object({ animal: z.string().min(1), inside: z.number().int().min(0), lost: z.number().int().min(0), at: z.string() }).optional(),
-    }).nullable(),
-  }),
+  z.object({ kind: z.literal("pen"), pen: penSchema.nullable() }),
+  z.object({ kind: z.literal("pens"), pens: z.array(penSchema) }),
 ]);
 
+/** A pen's key on the map: its dimension and gate cell (two pens with one gate are one pen). */
+export function penKey(pen: KnownPen): string {
+  return `${pen.dimension} ${pen.gate.x} ${pen.gate.y} ${pen.gate.z}`;
+}
+
 /**
- * Saves the pen note (null: the pen was released) on the step's own body and waits for the answer: the `pen` skill runs
+ * Saves every pen the bot keeps (the `pens` note) on the step's own body and waits for the answer: the `pen` skill runs
  * on that body, so a note it was told about is a note on disk. True only when `note_save` succeeded; a failure is logged.
  */
-export async function savePenNote(body: Body, log: (line: string) => void, pen: KnownPen | null): Promise<boolean> {
+export async function savePensNote(body: Body, log: (line: string) => void, pens: readonly KnownPen[]): Promise<boolean> {
   try {
-    const outcome = await body.act("note_save", memoryNote({ kind: "pen", pen }), "Remember my pen across restarts.");
+    const outcome = await body.act("note_save", memoryNote({ kind: "pens", pens }), "Remember my pens across restarts.");
     if (outcome.status === "succeeded") return true;
     log(`could not save the note of your pen (${outcome.status}): ${outcome.error ?? ""}`);
   } catch (error) {
@@ -326,11 +335,11 @@ export async function savePenNote(body: Body, log: (line: string) => void, pen: 
 }
 
 /**
- * Queues the census of a changed pen on the body beside its note, without waiting for the answer (plan 2026-12-21-ranching-r4-prep
- * Task 3, C4): the read answers at once, and the note follows when the running action ends. A failed save is logged as a pen note's.
+ * Queues the pens note on the body without waiting for the answer (plan 2026-12-21-ranching-r4-prep Task 3, C4): a read
+ * of a changed census answers at once, and the note follows when the running action ends. A failed save is logged as a pen note's.
  */
-export function queuePenCensus(body: Body, log: (line: string) => void, pen: KnownPen): void {
-  void savePenNote(body, log, pen);
+export function queuePensNote(body: Body, log: (line: string) => void, pens: readonly KnownPen[]): void {
+  void savePensNote(body, log, pens);
 }
 
 /** The note and context `note_save` stores for one memory. */
@@ -362,13 +371,15 @@ function describe(memory: Memory): string {
       const { home } = memory;
       return `My home is ${home.name}, door ${home.door.x} ${home.door.y} ${home.door.z} facing ${home.facing} in ${home.dimension}.`;
     }
-    case "pen": {
-      const { pen } = memory;
-      return pen === null
-        ? "I have no pen any more."
-        : `My size ${pen.size} pen, ${pen.gates === 2 ? "two gates from" : "gate"} ${pen.gate.x} ${pen.gate.y} ${pen.gate.z} facing ${pen.facing}, is ${pen.state === "ready" ? "built" : "being built"} (${pen.madeAt}).`;
-    }
+    case "pen": return memory.pen === null ? "I have no pen any more." : describePen(memory.pen);
+    case "pens": return memory.pens.length === 0 ? "I have no pen any more." : memory.pens.map(describePen).join(" ");
   }
+}
+
+/** One pen as a sentence: its size, its animal when it has one, its gate and whether it is built. */
+function describePen(pen: KnownPen): string {
+  const kind = pen.animal === undefined ? "" : `${pen.animal} `;
+  return `My size ${pen.size} ${kind}pen, ${pen.gates === 2 ? "two gates from" : "gate"} ${pen.gate.x} ${pen.gate.y} ${pen.gate.z} facing ${pen.facing}, is ${pen.state === "ready" ? "built" : "being built"} (${pen.madeAt}).`;
 }
 
 /**
@@ -382,7 +393,7 @@ export function recallQuery(username: string, limits: RecallLimits): string {
       `AND substr(context, 1, ${prefix.length}) = '${prefix}' ORDER BY note_id DESC LIMIT ${limit})`;
   };
   // A farm is noted at every tend: read enough notes to find the latest of each of the farms kept.
-  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("combat_stance", 1), latest("home", 1), latest("pen", 1), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])].join(" UNION ALL ")} ORDER BY note_id DESC`;
+  return `${[latest("place", limits.places), latest("own_objective", limits.lately), latest("unfinished_house", 1), latest("farm", limits.farms * 8), latest("activity_time", limits.times), latest("combat_stance", 1), latest("home", 1), latest("pen", 1), latest("pens", 2), ...(limits.animalUses === undefined ? [] : [latest("animal_use", limits.animalUses * 8)]), ...(limits.herds === undefined ? [] : [latest("herd", limits.herds * 8)])].join(" UNION ALL ")} ORDER BY note_id DESC`;
 }
 
 /** Rebuilds the memory from note contexts, newest first; anything that does not parse is skipped. */
@@ -396,11 +407,12 @@ export function recall(contexts: readonly string[], limits: RecallLimits): Recal
   let home: HomeRecord | undefined;
   const animalUses = new Map<string, AnimalUse>();
   const herds: KnownHerd[] = [];
-  let pen: KnownPen | null | undefined;
+  let pens: readonly KnownPen[] | undefined;
   for (const context of contexts) {
     const memory = parse(context);
     if (memory === null) continue;
-    if (memory.kind === "pen" && pen === undefined) pen = memory.pen;
+    if (memory.kind === "pens" && pens === undefined) pens = memory.pens;
+    if (memory.kind === "pen" && pens === undefined) pens = memory.pen === null ? [] : [memory.pen];
     if (memory.kind === "combat_stance" && combatStance === undefined) combatStance = memory.name;
     if (memory.kind === "home" && home === undefined) home = memory.home;
     if (memory.kind === "place" && !places.has(memory.place.name) && places.size < limits.places) places.set(memory.place.name, memory.place);
@@ -420,7 +432,7 @@ export function recall(contexts: readonly string[], limits: RecallLimits): Recal
       if (!animalUses.has(key) && animalUses.size < (limits.animalUses ?? 0)) animalUses.set(key, { animal: memory.animal, item: memory.item, gained: memory.gained });
     }
   }
-  return { places: [...places.values()].reverse(), home: home ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, farms: [...farms.values()].reverse(), times: times.reverse(), combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pen: pen ?? null };
+  return { places: [...places.values()].reverse(), home: home ?? null, lately: lately.reverse(), unfinished: unfinished ?? null, farms: [...farms.values()].reverse(), times: times.reverse(), combatStance: combatStance ?? null, animalUses: [...animalUses.values()].reverse(), herds: herds.reverse(), pens: pens ?? [] };
 }
 
 function parse(context: string): Memory | null {

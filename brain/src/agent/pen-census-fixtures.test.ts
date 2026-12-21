@@ -18,16 +18,19 @@ import { AgentMemory } from "./agent-memory.ts";
  */
 export class PenReadRuntime extends FakeRuntime {
   animalsRead: AnimalsRead = { loaded: true, groups: [] };
+  /** The animals of one box, by the `x y z` of its minimum corner: a test with two pens gives each its own; a box not listed gets `animalsRead`. */
+  animalsAt = new Map<string, AnimalsRead>();
   animalCalls: { readonly min: Position; readonly max: Position; readonly margin: number }[] = [];
   failAnimals: string | null = null;
 
   async viewAnimals(min: Position, max: Position, margin: number): Promise<AnimalsRead> {
     this.animalCalls.push({ min, max, margin });
     if (this.failAnimals !== null) throw new Error(this.failAnimals);
+    const read = this.animalsAt.get(`${min.x} ${min.y} ${min.z}`) ?? this.animalsRead;
     const feet = this.snapshot.position;
     const farthest = (axis: "x" | "y" | "z") => Math.max(Math.abs(min[axis] - margin - feet[axis]), Math.abs(max[axis] + margin + 1 - feet[axis]));
     const reach = farthest("x") ** 2 + farthest("y") ** 2 + farthest("z") ** 2;
-    return { ...this.animalsRead, loaded: this.animalsRead.loaded && reach <= VIEW_ANIMALS_REACH ** 2 };
+    return { ...read, loaded: read.loaded && reach <= VIEW_ANIMALS_REACH ** 2 };
   }
 }
 
@@ -45,6 +48,31 @@ export function fencedRuntime(open = false): PenReadRuntime {
     runtime.openCells.set(areaKey(gate.x, gate.y, gate.z), open);
   }
   return runtime;
+}
+
+/** A second size-3 pen, 10 blocks east of the first, for the tests of several pens: its ring stands once `withSecondRing` ran. */
+export const SECOND_GATE: Position = { x: 10, y: 64, z: -1 };
+export const SECOND_PLAN = planPen(SECOND_GATE, "north", 3, 1);
+export const SECOND_PEN: KnownPen = { ...FENCED, box: SECOND_PLAN.box, gate: SECOND_GATE, regionId: 8, madeAt: "t1" };
+
+/** Puts the second pen's ring and gate into the runtime's world, as `fencedRuntime` does for the first. */
+export function withSecondRing(runtime: PenReadRuntime): PenReadRuntime {
+  for (const cell of SECOND_PLAN.ring) runtime.world.set(areaKey(cell.x, cell.y, cell.z), "oak_fence");
+  for (const gate of SECOND_PLAN.gates) {
+    runtime.world.set(areaKey(gate.x, gate.y, gate.z), "oak_fence_gate");
+    runtime.openCells.set(areaKey(gate.x, gate.y, gate.z), false);
+  }
+  return runtime;
+}
+
+/** A runtime with two fenced pens, the nearer holding `near` cows and the other `far` cows, kept in the memory with the farther one first (so the list order is not the distance order). */
+export async function twoPens(near: number, far: number) {
+  const runtime = withSecondRing(fencedRuntime());
+  runtime.animalsAt.set(`${PEN_PLAN.inside.min.x} ${PEN_PLAN.inside.min.y} ${PEN_PLAN.inside.min.z}`, cowsRead(near));
+  runtime.animalsAt.set(`${SECOND_PLAN.inside.min.x} ${SECOND_PLAN.inside.min.y} ${SECOND_PLAN.inside.min.z}`, cowsRead(far));
+  const made = penMemory(runtime);
+  if (!await made.memory.savePen(SECOND_PEN) || !await made.memory.savePen(FENCED)) throw new Error("the two pens were not saved");
+  return { runtime, ...made };
 }
 
 /** Adult cows and young ones inside the pen, as `view_animals` reports them. */

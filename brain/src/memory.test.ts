@@ -292,28 +292,57 @@ const PEN: KnownPen = { state: "ready", box: { min: { x: -2, y: 63, z: -5 }, max
 
 test("the pen note round trips: the newest note of a restart is the pen, a null note is none (plan 2026-12-14-animal-farm-pen a6)", () => {
   const note = (pen: KnownPen | null) => memoryNote({ kind: "pen", pen }).context;
-  assert.deepEqual(recall([note(PEN), note({ ...PEN, state: "building" })], LIMITS).pen, PEN);
-  assert.equal(recall([note(null), note(PEN)], LIMITS).pen, null);
-  assert.equal(recall([], LIMITS).pen, null);
-  assert.equal(recall(["brain memory: pen {\"kind\":\"pen\",\"pen\":{\"state\":\"half\"}}"], LIMITS).pen, null, "a note that does not parse is skipped");
+  const censused: KnownPen = { ...PEN, census: { seenAt: "t1", changedAt: "t1", animals: [{ name: "cow", adults: 2, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 } };
+  assert.deepEqual(recall([note(censused)], LIMITS).pens, [censused]);
+  assert.deepEqual(recall([note(PEN), note({ ...PEN, state: "building" })], LIMITS).pens, [PEN]);
+  assert.deepEqual(recall([note(null), note(PEN)], LIMITS).pens, [], "a released pen note: no pen");
+  assert.deepEqual(recall([], LIMITS).pens, []);
+  assert.deepEqual(recall(["brain memory: pen {\"kind\":\"pen\",\"pen\":{\"state\":\"half\"}}"], LIMITS).pens, [], "a note that does not parse is skipped");
   assert.ok(recallQuery("Ayla", LIMITS).includes("brain memory: pen "));
   assert.match(memoryNote({ kind: "pen", pen: PEN }).note, /size 3 pen, gate 0 64 -1.*built/u);
+});
+
+const COW: KnownPen = { ...PEN, gate: { x: 6, y: 64, z: -1 }, animal: "cow" };
+
+test("a pens note holds every pen; the first pens or pen note of a restart sets them, a pens note that does not parse is skipped (plan 2026-12-21-several-pens D1)", () => {
+  const one = memoryNote({ kind: "pen", pen: PEN }).context;
+  const two = memoryNote({ kind: "pens", pens: [PEN, COW] }).context;
+  assert.deepEqual(recall([two, one], LIMITS).pens, [PEN, COW], "the pens note is newer");
+  assert.deepEqual(recall([memoryNote({ kind: "pen", pen: COW }).context, two], LIMITS).pens, [COW], "a pen note newer than a pens note: that one pen");
+  assert.deepEqual(recall([memoryNote({ kind: "pens", pens: [] }).context, one], LIMITS).pens, [], "a pens note of none is newer: no pen");
+  const broken = 'brain memory: pens {"kind":"pens","pens":[{"state":"half"}]}';
+  assert.deepEqual(recall([broken, two, one], LIMITS).pens, [PEN, COW], "a pens note that does not parse is skipped");
+  assert.ok(recallQuery("Ayla", LIMITS).includes("= 'brain memory: pens ' ORDER BY note_id DESC LIMIT 2)"));
+  assert.ok(recallQuery("Ayla", LIMITS).includes("= 'brain memory: pen ' ORDER BY note_id DESC LIMIT 1)"));
+});
+
+test("a pens note keeps each pen's animal, and a pen without one has no animal key (plan 2026-12-21-several-pens D1)", () => {
+  const pens = [PEN, COW];
+  const read = recall([memoryNote({ kind: "pens", pens }).context], LIMITS).pens;
+  assert.deepEqual(read, pens);
+  assert.equal("animal" in read[0]!, false);
+  assert.equal(read[1]?.animal, "cow");
+});
+
+test("the text of a pens note names each pen, and none for an empty list (plan 2026-12-21-several-pens D1)", () => {
+  assert.equal(memoryNote({ kind: "pens", pens: [PEN, COW] }).note, "My size 3 pen, gate 0 64 -1 facing north, is built (t0). My size 3 cow pen, gate 6 64 -1 facing north, is built (t0).");
+  assert.equal(memoryNote({ kind: "pens", pens: [] }).note, "I have no pen any more.");
 });
 
 test("the last bring reads back with the note, an older note has none, and a note whose bring does not parse is skipped (plan 2026-12-14-animal-farm-capture b6)", () => {
   const brought: KnownPen = { ...PEN, gates: 2, lastBrought: { animal: "cow", inside: 2, lost: 1, at: "2026-12-19T10:00:00.000Z" } };
   const note = (pen: KnownPen | null) => memoryNote({ kind: "pen", pen }).context;
-  assert.deepEqual(recall([note(brought)], LIMITS).pen, brought);
-  assert.equal(recall([note(PEN)], LIMITS).pen?.lastBrought, undefined, "an older note has no lastBrought");
+  assert.deepEqual(recall([note(brought)], LIMITS).pens, [brought]);
+  assert.equal(recall([note(PEN)], LIMITS).pens[0]?.lastBrought, undefined, "an older note has no lastBrought");
   const broken = note(brought).replace('"inside":2', '"inside":-1');
-  assert.deepEqual(recall([broken, note(PEN)], LIMITS).pen, PEN, "a negative count is not a note: the newest note that parses wins");
+  assert.deepEqual(recall([broken, note(PEN)], LIMITS).pens, [PEN], "a negative count is not a note: the newest note that parses wins");
 });
 
 test("a two-gate pen note reads back with gates 2, an old note reads gates absent, and the text says two gates (plan 2026-12-19 animal-farm-capture-a2 b0)", () => {
   const TWO: KnownPen = { ...PEN, gates: 2 };
   const note = (pen: KnownPen | null) => memoryNote({ kind: "pen", pen }).context;
-  assert.deepEqual(recall([note(TWO)], LIMITS).pen, TWO);
-  assert.equal(recall([note(PEN)], LIMITS).pen?.gates, undefined, "an old note has no gates");
+  assert.deepEqual(recall([note(TWO)], LIMITS).pens, [TWO]);
+  assert.equal(recall([note(PEN)], LIMITS).pens[0]?.gates, undefined, "an old note has no gates");
   assert.match(memoryNote({ kind: "pen", pen: TWO }).note, /size 3 pen, two gates from 0 64 -1 facing north, is built/u);
   assert.match(memoryNote({ kind: "pen", pen: { ...TWO, state: "building" } }).note, /is being built/u);
 });

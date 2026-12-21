@@ -9,26 +9,28 @@ import type { ChatDecision, ChatLine, HomeRecord, KnownPlace } from "../mind.ts"
 import { bodyAway } from "../runtime-errors.ts";
 import type { BotSnapshot, PlayerMessage, ProtectedArea } from "../runtime-client.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
-import { penLine } from "../caring-finders.ts";
+import { pensLine } from "../caring-finders.ts";
 import type { AgentMemory } from "./agent-memory.ts";
-import { refreshPen, type RefreshAnswer } from "./pen-census.ts";
+import { refreshPen } from "./pen-census.ts";
 
 /** How long a chat line waits for the pen's census read before it is answered without waiting for the read. */
 const CHAT_PEN_WAIT_MS = 2_000;
 
 /**
- * Her pen's census line for a chat reply: the pen is read first, but no longer than CHAT_PEN_WAIT_MS, and a stop (`signal`)
- * ends the wait at once. The read goes on in the background when it loses the race; a read that wins releases the bound's
- * timer. Each read of a pen note logs `chat pen read: <census|not_loaded|failed|skipped|late> <ms>` (a stop logs nothing:
- * it is no lost race), so a run's `brain.log` counts them. Undefined without a pen note, or when the line cannot be made.
+ * Her pens' census line for a chat reply: the pens are read first, but no longer than CHAT_PEN_WAIT_MS for all of them, and
+ * a stop (`signal`) ends the wait at once. The read goes on in the background when it loses the race; a read that wins
+ * releases the bound's timer. Each chat read logs `chat pen read: <census|not_loaded|failed|skipped|late> <ms>`: the kind is
+ * the nearest pen's read, `skipped` when no pen was due (a stop logs nothing: it is no lost race), so a run's `brain.log`
+ * counts them. Undefined without a pen note, or when the line cannot be made.
  */
 export async function chatPenLine(memory: AgentMemory, options: Pick<AgentOptions, "runtime" | "log">, snapshot: BotSnapshot, signal: AbortSignal): Promise<string | undefined> {
-  if (memory.pen === null) return undefined;
+  if (memory.pens.length === 0) return undefined;
   const startedAt = monotonicNow();
   const read = refreshPen(memory, options.runtime, snapshot, options.log)
-    .catch((error: unknown): RefreshAnswer => {
+    .then((answers) => ({ kind: answers[0]?.answer.kind ?? "skipped" }) as const)
+    .catch((error: unknown) => {
       options.log(`could not read her pen for chat: ${String(error)}`);
-      return { kind: "failed", error: String(error) };
+      return { kind: "failed" } as const;
     });
   const bound = new AbortController();
   const wait = sleepMs(CHAT_PEN_WAIT_MS, AbortSignal.any([signal, bound.signal])).then(() => ({ kind: signal.aborted ? "stopped" : "late" }) as const, () => ({ kind: "stopped" }) as const);
@@ -38,9 +40,8 @@ export async function chatPenLine(memory: AgentMemory, options: Pick<AgentOption
   } finally {
     bound.abort();
   }
-  if (memory.pen === null) return undefined;
   try {
-    return penLine(memory.pen, snapshot.position, Date.now(), snapshot.dimension);
+    return pensLine(memory.pens, snapshot.position, Date.now(), snapshot.dimension) ?? undefined;
   } catch {
     return undefined;
   }

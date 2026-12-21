@@ -242,7 +242,7 @@ const penNote = (census: KnownPen["census"], previous?: KnownPen["previous"]): K
   dimension: "minecraft:overworld", madeAt: minutesAgo(300), homeDoor: { x: 0, y: 64, z: 2 }, census, ...(previous && { previous }),
 });
 const censusOf = (overrides: Partial<PenCensus> = {}): PenCensus => ({ seenAt: minutesAgo(3), changedAt: minutesAgo(3), animals: [], gateOpen: null, gateMissing: 0, gone: 0, ...overrides });
-const penTexts = (penNoteFact: KnownPen | null | undefined) => texts(settled({ penNote: penNoteFact })).filter((line) => line.includes("your pen"));
+const penTexts = (penNoteFact: KnownPen | null | undefined) => texts(settled(penNoteFact === undefined ? {} : { penNotes: penNoteFact === null ? [] : [penNoteFact] })).filter((line) => line.includes("your pen"));
 
 test("pen line with two kinds and young: adults in the count, the young in brackets, most animals first (plan 2026-12-14-animal-farm-herd e4)", () => {
   const census = censusOf({ animals: [{ name: "sheep", adults: 1, young: 0 }, { name: "cow", adults: 2, young: 1 }] });
@@ -293,4 +293,67 @@ test("pen line for a pen in another dimension names it, no distance (plan 2026-1
   const inNether = { ...penNote(census), dimension: "minecraft:the_nether" };
   assert.deepEqual(penTexts(inNether), ["(ranching) your pen is in minecraft:the_nether: 2 cow; 3 min ago"]);
   assert.deepEqual(penTexts(penNote(census)), ["(ranching) your pen 50 blocks away: 2 cow; 3 min ago"]);
+});
+
+/** A ready pen whose gate is `blocks` east of the settled bot, with `animal` when it is for one kind, and its census: `cows`/`sheep` adults seen `minutes` ago. */
+function penAt(blocks: number, census: { cows?: number; sheep?: number; pigs?: number; minutes: number; gateOpen?: boolean }, animal?: string): KnownPen {
+  const animals = Object.entries({ cow: census.cows, sheep: census.sheep, pig: census.pigs }).flatMap(([name, adults]) => (adults === undefined ? [] : [{ name, adults, young: 0 }]));
+  const gate = { x: blocks, y: 64, z: 0 };
+  return {
+    state: "ready", box: { min: { x: blocks - 2, y: 64, z: -6 }, max: { x: blocks + 2, y: 67, z: 0 } }, gate, facing: "north", size: 5,
+    dimension: "minecraft:overworld", madeAt: minutesAgo(300 - blocks), homeDoor: { x: 0, y: 64, z: 2 }, ...(animal !== undefined && { animal }),
+    census: censusOf({ animals, seenAt: minutesAgo(census.minutes), changedAt: minutesAgo(census.minutes), gateOpen: census.gateOpen ?? null }),
+  };
+}
+const pensHints = (pens: readonly KnownPen[]) => texts(settled({ penNotes: pens, pen: { made: true, animalNear: true, home: true } })).filter((line) => line.startsWith("(ranching)"));
+
+test("one pen for one kind: the head names the kind and nothing else changes (plan 2026-12-21-several-pens Task 2, row h)", () => {
+  assert.deepEqual(pensHints([penAt(12, { cows: 4, minutes: 3 }, "cow")]), ["(ranching) your cow pen 12 blocks away: 4 cow; 3 min ago"]);
+});
+
+test("two pens: one line with the kinds of both summed, then one part per pen, the nearer first (plan 2026-12-21-several-pens Task 2, row i, spec D2's 132 characters)", () => {
+  const line = "your 2 pens hold 6 cow, 2 sheep: cow pen 12 blocks away: 4 cow; 3 min ago | pen 30 blocks away: 2 cow, 2 sheep; 5 min ago; gate open";
+  assert.equal(line.length, 132);
+  const pens = [penAt(30, { cows: 2, sheep: 2, minutes: 5, gateOpen: true }), penAt(12, { cows: 4, minutes: 3 }, "cow")];
+  assert.deepEqual(pensHints(pens), [`(ranching) ${line}`], "one hint for both pens, whatever the list's order");
+});
+
+test("three pens give three parts and no tail, four give three parts and ' | 1 more pen' with the head summing all four (plan 2026-12-21-several-pens Task 2, row j)", () => {
+  const pens = [10, 20, 30, 40].map((blocks) => penAt(blocks, { cows: 1, minutes: 3 }));
+  const three = pensHints(pens.slice(0, 3))[0] ?? "";
+  assert.equal(three.split(" | ").length, 3, three);
+  assert.doesNotMatch(three, /more pen/u);
+  assert.match(three, /^\(ranching\) your 3 pens hold 3 cow: /u);
+  const four = pensHints(pens)[0] ?? "";
+  assert.equal(four.split(" | ").length, 4, four);
+  assert.match(four, /^\(ranching\) your 4 pens hold 4 cow: .* \| 1 more pen$/u);
+  assert.match(four, /pen 10 blocks away.*pen 20 blocks away.*pen 30 blocks away/u, "the three nearest are shown");
+  assert.doesNotMatch(four, /pen 40 blocks away/u);
+});
+
+test("five pens say '2 more pens', a part names at most 2 kinds and counts the rest, and the head of pens not all seen says no more than is known (plan 2026-12-21-several-pens Task 2, task review B1, T10)", () => {
+  const five = pensHints([10, 20, 30, 40, 50].map((blocks) => penAt(blocks, { cows: 1, minutes: 3 })))[0] ?? "";
+  assert.match(five, /^\(ranching\) your 5 pens hold 5 cow: .* \| 2 more pens$/u);
+  const kinds = penAt(12, { cows: 3, sheep: 2, pigs: 1, minutes: 3 });
+  assert.match(pensHints([kinds, penAt(30, { cows: 1, minutes: 3 })])[0] ?? "", /^\(ranching\) your 2 pens hold 4 cow, 2 sheep, 1 pig: pen 12 blocks away: 3 cow, 2 sheep, 1 more kinds; 3 min ago \| pen 30 blocks away: 1 cow; 3 min ago$/u);
+  const empty = (blocks: number) => penAt(blocks, { minutes: 3 });
+  const { census: _census, ...unseen } = empty(30);
+  assert.match(pensHints([empty(12), empty(20)])[0] ?? "", /^\(ranching\) your 2 pens hold nothing: pen 12 blocks away: empty, 3 min ago \| pen 20 blocks away: empty, 3 min ago$/u);
+  assert.match(pensHints([empty(12), unseen])[0] ?? "", /^\(ranching\) your 2 pens: pen 12 blocks away: empty, 3 min ago \| pen 30 blocks away: not seen yet$/u, "an empty pen beside one not seen yet: no 'hold nothing'");
+  assert.match(pensHints([unseen, { ...unseen, gate: { x: 40, y: 64, z: 0 } }])[0] ?? "", /^\(ranching\) your 2 pens: pen 30 blocks away: not seen yet \| pen 40 blocks away: not seen yet$/u, "no pen seen: no kinds clause");
+});
+
+test("the goal hints with two pens give one ranching hint, the line, and the no-pen hint stays silent (plan 2026-12-21-several-pens Task 2, row l)", () => {
+  const pens = [penAt(12, { cows: 4, minutes: 3 }, "cow"), penAt(30, { cows: 2, minutes: 5 })];
+  const found = texts(settled({ penNotes: pens, pen: { made: true, animalNear: true, home: true } }));
+  assert.equal(found.filter((line) => line.startsWith("(ranching)")).length, 1);
+  assert.equal(found.some((line) => line.includes(NO_PEN)), false);
+});
+
+test("a pen being built, a pen of another dimension and one not seen yet are parts of the line, the other dimension last (plan 2026-12-21-several-pens Task 2)", () => {
+  const building: KnownPen = { ...penAt(20, { minutes: 3 }), state: "building" };
+  const { census: _census, ...unseen } = penAt(30, { minutes: 3 });
+  const nether: KnownPen = { ...penAt(5, { cows: 2, minutes: 3 }, "cow"), dimension: "minecraft:the_nether" };
+  const line = pensHints([nether, unseen, building])[0] ?? "";
+  assert.match(line, /^\(ranching\) your 3 pens hold 2 cow: pen 20 blocks away: being built \| pen 30 blocks away: not seen yet \| cow pen is in minecraft:the_nether: 2 cow; 3 min ago$/u, line);
 });

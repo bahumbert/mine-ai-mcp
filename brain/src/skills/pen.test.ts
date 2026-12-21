@@ -76,7 +76,8 @@ function rig(inventory: CarriedStack[] = [FENCES(23), GATE(2)], options: { home?
   };
   // The agent's memory as the census reader sees it: the note read and written through the same `kept` and `rememberPen` the skill uses.
   // A census is kept in memory at once and its note is queued: this holder keeps it in `kept` and takes no note (no body here).
-  const holder = { get pen() { return kept.pen; }, set pen(value: KnownPen | null) { kept.pen = value; }, penSaves: 0, savePen: rememberPen, saveCensus: () => undefined };
+  const keepSeen = (pen: KnownPen): void => { kept.pen = pen; };
+  const holder = { get pens() { return kept.pen === null ? [] : [kept.pen]; }, penSaves: 0, saveCensus: keepSeen, keepSeen };
   const penCensus = () => censusNow(holder, runtime, () => undefined);
   return {
     runtime, controller, kept, saves, failSave,

@@ -1,6 +1,6 @@
 import { describeActivity, type Activity } from "./activities.ts";
 import { caringHints, type WeightedNeed } from "./caring.ts";
-import { FIRST_TOOL_FAMILIES, penLine } from "./caring-finders.ts";
+import { FIRST_TOOL_FAMILIES, pensLine } from "./caring-finders.ts";
 import type { BlockRole } from "./building/blueprint.ts";
 import { PEN_SIZES } from "./building/pen.ts";
 import { penBillCounts } from "./building/pen-parts.ts";
@@ -62,8 +62,8 @@ export interface OpportunityFacts {
   } | null;
   /** Whether she has a pen made, whether an animal is listed near, and whether she has a home record (the pen skill needs it); absent for a caller that does not look it up. */
   readonly pen?: { readonly made: boolean; readonly animalNear: boolean; readonly home: boolean };
-  /** Her pen note with its last census (plan 2026-12-14-animal-farm-herd e4): null or absent, no pen line. */
-  readonly penNote?: KnownPen | null;
+  /** Her pen notes with their last census (plan 2026-12-14-animal-farm-herd e4, 2026-12-21-several-pens D2): none or absent, no pen line; one line for all. */
+  readonly penNotes?: readonly KnownPen[];
 }
 
 /** Shown to the goal tier at most: more is a list to read, not a hint (the one cap on hints, `prompt-budget.ts`). */
@@ -145,11 +145,10 @@ function noPen(facts: OpportunityFacts): Opportunity[] {
   return [{ activities: ["ranching"], text: `you have no pen: pen size ${PEN_HINT_SIZE} needs ${bill.fences} fences and ${bill.gates} fence gates` }];
 }
 
-/** Her pen and its last census, read from her note (plan 2026-12-14-animal-farm-herd e4): none before a census is taken. */
+/** Her pens and their last census, read from her notes (plan 2026-12-14-animal-farm-herd e4): one hint for all of them, none with no pen note. */
 function penCensus(facts: OpportunityFacts): Opportunity[] {
-  const pen = facts.penNote;
-  if (pen === undefined || pen === null) return [];
-  return [{ activities: ["ranching"], text: penLine(pen, facts.snapshot.position, facts.now, facts.snapshot.dimension) }];
+  const text = pensLine(facts.penNotes ?? [], facts.snapshot.position, facts.now, facts.snapshot.dimension);
+  return text === null ? [] : [{ activities: ["ranching"], text }];
 }
 
 function unfinishedHouse(facts: OpportunityFacts): Opportunity[] {
