@@ -1,0 +1,90 @@
+template: ../../templates/flat-single-action.yaml
+
+name: lead-into-pen-blocked-next-run
+tags: [regression]
+description: >-
+  Spec 2026-12-21 D4 (ranching-r3-fixes Task 5): a bring stopped inside its pen shuts the gates it opened, and the next walk
+  finds them shut. The pen of the lead-into-pen scene (5x5, two shut gates on its west side, two grown cows 6 blocks west of
+  it, 8 wheat) gets a stone block on its floor at x 18, so the walk in stops near x 17 and lead_animals fails
+  [LEAD_PEN_BLOCKED] with both gates left open (the food still in the hand, so the cows follow). Then the bot equips dirt
+  (the cows stop following) and navigates 6 blocks west of the gates. Witnesses, each latched on the one before it: A both
+  gates read open at some tick (the bring opened them); B after A, both gates read shut (the stopped bring shut them, or the
+  navigate after it did). The goal also needs both gates shut at completion. Red on the code before plan
+  2026-12-21-ranching-r3-fixes Task 4 (witness B: the gates read open after step 3).
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  - "kill @e[type=!minecraft:player]"
+  # The pen's ring and floor row are built by setup: this clears the row a previous run left (y -60).
+  - "fill 13 -60 -1 19 -60 5 air"
+
+setup:
+  # The pen of lead-into-pen: inside x 14-18, z 0-4 at y -60; ring one cell out (x 13 and 19, z -1 and 5); two shut gates on its
+  # west side at z 2 and 3.
+  - "fill 13 -60 -1 13 -60 5 oak_fence"
+  - "fill 19 -60 -1 19 -60 5 oak_fence"
+  - "fill 14 -60 -1 18 -60 -1 oak_fence"
+  - "fill 14 -60 5 18 -60 5 oak_fence"
+  - "setblock 13 -60 2 oak_fence_gate[facing=west,open=false]"
+  - "setblock 13 -60 3 oak_fence_gate[facing=west,open=false]"
+  # The stop: a stone block on the pen's floor at x 18 (and one on it), across the far row the walk in takes. The walk stops near
+  # x 17, the target cell x 16 stays free, and the cows following the bot stand clear of the gate cell x 13 (at x 17 a cow stood in
+  # the doorway in 3 of 3 runs at 20 tps: navigate then stopped "Arrived with an unrestored doorway"; at x 18 none in 18 runs). The
+  # animal-in-the-gate-cell case on the next walk is not run on the real server at x 18: the unit test of Task 4 row 6 covers it on a fake.
+  - "setblock 18 -60 2 stone"
+  - "setblock 18 -59 2 stone"
+
+entities:
+  - { type: cow, pos: [-3.5, -60, 1.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_a"]}' }
+  - { type: cow, pos: [-3.5, -60, 3.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_b"]}' }
+
+players:
+  - name: Actor
+    op: true
+    pos: [2.5, -60, 2.5]
+    inventory:
+      - { item: wheat, count: 8 }
+      - { item: dirt, count: 2 }
+
+tick:
+  # Marker A (lapis) latches on the first tick both gates read open: the bring opened them. Marker B (redstone) latches after A on the
+  # first tick both gates read shut again. Both sit in air the reset clears.
+  - "execute unless block 8 -50 7 lapis_block if block 13 -60 2 oak_fence_gate[open=true] if block 13 -60 3 oak_fence_gate[open=true] run setblock 8 -50 7 lapis_block"
+  - "execute if block 8 -50 7 lapis_block if block 13 -60 2 oak_fence_gate[open=false] if block 13 -60 3 oak_fence_gate[open=false] unless block 8 -50 8 redstone_block run setblock 8 -50 8 redstone_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: lead_animals
+      input:
+        animal: cow
+        to: { x: 16, y: -60, z: 2 }
+        gates: [{ x: 13, y: -60, z: 2 }, { x: 13, y: -60, z: 3 }]
+        box: { min: { x: 14, y: -60, z: 0 }, max: { x: 18, y: -60, z: 4 } }
+      expect: failed
+      errorContains: ["[LEAD_PEN_BLOCKED]"]
+    - action: equip
+      input:
+        items: [{ item_name: "dirt" }]
+    - action: navigate
+      input: { x: 7, y: -60, z: 2 }
+
+# Measured on the code with Task 4 (shared daemon, world age ticks): 20 tps runs of 309 to 317 ticks, the longest gap without goal
+# progress 76 to 86 ticks (6 runs); 10 tps runs of 246 to 264 ticks, gaps 71 to 86 (6 runs in two batches). stillTicks 180 is 2 x the
+# longest gap (86 = 172) rounded up to 20. timeout 32 game seconds (640 ticks) is 2 x the longest run (317 = 634) rounded up to a second.
+goal:
+  kind: all
+  timeout: 32
+  stillTicks: 180
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: redstone_block }
+    - { kind: blockAt, who: Actor, pos: [13, -60, 2], block: "oak_fence_gate[open=false]" }
+    - { kind: blockAt, who: Actor, pos: [13, -60, 3], block: "oak_fence_gate[open=false]" }
+    - { kind: completion, who: Actor }
