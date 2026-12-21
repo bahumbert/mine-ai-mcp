@@ -2,7 +2,10 @@ import type { Bot } from "mineflayer";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { recordContainerObservation, recordPlacedContainer } from "../../bot-data/index.js";
+import { recordContainerOp } from "../../bot-data/operations/places.js";
+import { holdBotDataRuns } from "../../test-support/bot-data.js";
 import { type ContainerStack, stackText } from "../../test-support/fake-bot/index.js";
+import { captureStderr } from "../../test-support/stderr.js";
 import { CELL, scene } from "../../test-support/use-container-scene.js";
 import { familyIndexOf } from "../../world/item-families.js";
 import { parseUseContainerRequest } from "./contract.js";
@@ -422,6 +425,21 @@ test("organize rejects an order that does not name the observed items exactly on
   assert.equal(result.status, "failed");
   assert.match(result.error, /CONTAINER_ITEM_ORDER_MISMATCH/);
   assert.equal(container.moves, 0);
+});
+
+test("a deposit still reports what the game did when the store refuses the container's memory, and the refusal is logged once", async (t) => {
+  const lines = captureStderr(t);
+  const { data, container, use } = scene(t, { contents: [{ slot: 0, name: "cobblestone", count: 5 }], carried: { cobblestone: 3 } });
+  holdBotDataRuns(data, recordContainerOp, { fail: new Error("disk full") }).release();
+
+  const result = await use({ operation: "deposit", x: 1, y: 64, z: 1, items: [{ itemName: "cobblestone", count: 3 }] });
+
+  assert.equal(result.status, "succeeded");
+  if (result.container.operation !== "deposit") assert.fail("expected deposit evidence");
+  assert.deepEqual(result.container.transfers.map(({ status, transferred }) => ({ status, transferred })), [{ status: "succeeded", transferred: 3 }]);
+  assert.equal(container.contents.find((stack) => stack.name === "cobblestone")?.count, 8, "the chest holds what the game moved into it");
+  assert.equal(data.read("SELECT COUNT(*) AS count FROM observed_containers")[0]?.count, 0, "the memory write was lost");
+  assert.deepEqual(lines.filter((line) => line.includes("recordContainer")), ["[minecraft-bot-data] recordContainer failed: disk full\n"]);
 });
 
 test("a loaded non-container removes stale memory for that exact location", async (t) => {

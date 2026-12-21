@@ -56,7 +56,7 @@ test("a bad lines array is refused and logged, not thrown", (t) => {
   assert.match(lines[0]!, /^\[observed-signs\]/u);
 });
 
-test("repeated failures are suppressed per store and reset after success", (t) => {
+test("repeated failures are suppressed per store and reset after success", async (t) => {
   const lines = captureStderr(t);
   const first = temporaryBotData({ closeAfter: t });
   const second = temporaryBotData({ closeAfter: t });
@@ -67,16 +67,21 @@ test("repeated failures are suppressed per store and reset after success", (t) =
   observeSign(second, bad);
   assert.equal(lines.length, 2);
   observeSign(first, sign);
+  await new Promise((resolve) => setImmediate(resolve)); // a settled store write is the success that resets the guard
   observeSign(first, bad);
   assert.equal(lines.length, 3);
 });
 
-test("a closed store never throws from any writer", (t) => {
+test("a closed store never throws from any writer and logs its failure once across turns", async (t) => {
   const lines = captureStderr(t);
   const data = temporaryBotData();
   data.close();
   assert.doesNotThrow(() => recordOwnSign(data, "Builder", sign));
   assert.doesNotThrow(() => observeSign(data, sign));
   assert.doesNotThrow(() => forgetSign(data, sign.dimension, sign.position));
-  assert.ok(lines.length >= 1);
+  await new Promise((resolve) => setImmediate(resolve)); // the store's refusals are logged once their runs settle
+  observeSign(data, sign);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(lines.length, 1, lines.join(""));
+  assert.match(lines[0]!, /^\[observed-signs\] /u);
 });

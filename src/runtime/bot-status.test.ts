@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createRequire } from "node:module";
 import type { WindowsExports } from "prismarine-windows";
-import { temporaryBotData } from "../test-support/bot-data.js";
+import { updateBotStatusOp } from "../bot-data/operations/places.js";
+import { holdBotDataRuns, temporaryBotData } from "../test-support/bot-data.js";
 import { createFakeBot, createFakeClock, itemOf, listenerCounts } from "../test-support/fake-bot/index.js";
 import { captureStderr } from "../test-support/stderr.js";
 import { observeBotStatus } from "./bot-status.js";
@@ -75,19 +76,36 @@ test("heartbeat refreshes idle status, and disconnect cancels queued work before
   assert.deepEqual(stderr, [], "no queued write reached the closed store");
 });
 
+test("a snapshot that throws is logged once and never escapes the timer", async t => {
+  const data = temporaryBotData({ closeAfter: t });
+  const stderr = captureStderr(t);
+  const { bot, clock } = fixture();
+  using _timers = clock.install();
+  Object.defineProperty(bot, "food", { get() { throw new Error("food unreadable"); }, configurable: true });
+  const stop = observeBotStatus(bot, data);
+  t.after(stop);
+  await clock.advance(300);
+  await clock.advance(1_050);
+  assert.deepEqual(stderr, ["[bot-status] food unreadable\n"]);
+});
+
 test("a failing status refresh logs each distinct error once and the next heartbeat recovers", async t => {
   const data = temporaryBotData({ closeAfter: t });
   const stderr = captureStderr(t);
   const { bot, clock } = fixture();
   using _timers = clock.install();
-  const failing = t.mock.method(data, "transaction", () => { throw new Error("database is locked"); });
+  // The refresh is a posted operation: the failure is injected where the store runs it, and the store logs it.
+  const realRun = data.run;
+  const failing = holdBotDataRuns(data, updateBotStatusOp, { fail: new Error("database is locked") });
+  failing.release();
   const stop = observeBotStatus(bot, data);
   t.after(stop);
   await clock.advance(300);
   await clock.advance(1_050);
-  assert.ok(failing.mock.callCount() >= 2, "the heartbeat retried");
-  assert.deepEqual(stderr, ["[bot-status] database is locked\n"]);
-  failing.mock.restore();
+  await clock.advance(1_050);
+  assert.ok(failing.calls >= 3, `the heartbeat retried (${failing.calls} runs)`);
+  assert.deepEqual(stderr, ["[minecraft-bot-data] updateBotStatus failed: database is locked\n"]);
+  data.run = realRun;
   await clock.advance(1_050);
   assert.equal(data.read("SELECT bot_id FROM bot_status")[0]?.bot_id, "StreamBot");
 });

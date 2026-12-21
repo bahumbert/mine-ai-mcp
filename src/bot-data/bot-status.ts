@@ -2,6 +2,7 @@ import type { Bot } from "mineflayer";
 import type { Item } from "prismarine-item";
 import { chunkPosition } from "../world/chunks.js";
 import type { SqlBotData } from "./sql-bot-data.js";
+import { updateBotStatusOp } from "./operations/places.js";
 import { snapshotTools, type ToolSnapshot } from "../world/tool-tiers.js";
 import { familyIndexOf, type FamilySource } from "../world/item-families.js";
 import { EQUIPMENT_SLOTS, type EquipmentSlot } from "../world/equipment-slots.js";
@@ -136,54 +137,10 @@ export function carriedStacks(inventory: readonly InventoryStack[]): InventorySt
   return inventory.filter((stack) => stack.location === "main" || stack.location === "hotbar");
 }
 
-/** Replace this bot's queryable live-status row and inventory rows in one transaction. */
+/**
+ * Replace this bot's queryable live-status row and inventory rows in one operation, posted: the refresh is queued
+ * behind the store's earlier calls and a query after it sees it.
+ */
 export function updateBotStatus(data: SqlBotData, status: BotStatusSnapshot): void {
-  const updatedAt = status.updatedAt ?? new Date().toISOString();
-  data.transaction((database) => {
-    database
-      .prepare(
-        `INSERT OR REPLACE INTO bot_status (
-           bot_id, dimension, game_mode, x, y, z, chunk_x, chunk_z, yaw, pitch, on_ground, in_water,
-           health, food, saturation, time_of_day, is_sleeping, is_raining, item_families_json, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        status.botId,
-        status.dimension,
-        status.gameMode,
-        status.x,
-        status.y,
-        status.z,
-        status.chunkX,
-        status.chunkZ,
-        status.yaw,
-        status.pitch,
-        Number(status.onGround),
-        Number(status.inWater),
-        status.health,
-        status.food,
-        status.saturation,
-        status.timeOfDay,
-        Number(status.isSleeping),
-        Number(status.isRaining),
-        status.itemFamilies ? JSON.stringify(status.itemFamilies) : null,
-        updatedAt,
-      );
-    database.prepare("DELETE FROM bot_inventory WHERE bot_id = ?").run(status.botId);
-    const insert = database.prepare(
-      "INSERT INTO bot_inventory (bot_id, slot, location, item_name, count, held, families) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    );
-    for (const stack of status.inventory) {
-      insert.run(status.botId, stack.slot, stack.location, stack.name, stack.count, Number(stack.held), JSON.stringify(stack.families));
-    }
-    database.prepare("DELETE FROM bot_tools WHERE bot_id = ?").run(status.botId);
-    const insertTool = database.prepare(
-      "INSERT INTO bot_tools (bot_id, class, category, rank, item_name, slot, durability_left, maximum_durability, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    );
-    const tools = status.tools ?? { tools: [], armour: [] };
-    for (const tool of [...tools.tools, ...tools.armour]) {
-      insertTool.run(status.botId, tool.class, tools.tools.includes(tool) ? "tool" : "armour", tool.rank,
-        tool.item, tool.slot, tool.durabilityLeft, tool.maximumDurability, updatedAt);
-    }
-  }, { name: "updateBotStatus" });
+  data.post(updateBotStatusOp, status);
 }

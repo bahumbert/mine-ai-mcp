@@ -8,6 +8,9 @@ import { Vec3 } from "vec3";
 import { SqlBotData, botEventSchema } from "../../bot-data/index.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import { type FakeClock, type FakeHarness, createFakeBot, createFakeClock, itemOf } from "../../test-support/fake-bot/index.js";
+import { beginThrowOp, observeThrowOp } from "../../bot-data/operations/places.js";
+import { holdBotDataRuns } from "../../test-support/bot-data.js";
+import { captureStderr } from "../../test-support/stderr.js";
 import { createLocateStrongholdAction, loadedStrongholdFrame } from "./locate-stronghold.js";
 import { locateStrongholdInputSchema, locateStrongholdResultSchema } from "./contract.js";
 import { StrongholdEyeFlights, awaitFlight } from "./throw-eye.js";
@@ -31,13 +34,14 @@ const OTHER_EYE_ID = 99;
  * `loadedColumns` lists the chunks a test names (none by default). Recovering a spent eye
  * waits on the global timers: a test that reaches it passes a mocked clock and installs it.
  */
-function fixture(clock?: FakeClock, loadedColumns: readonly (readonly [number, number])[] = []) {
+function fixture(clock?: FakeClock, loadedColumns: readonly (readonly [number, number])[] = [], carried?: Readonly<Record<string, number>>) {
   let activations = 0;
   const harness = createFakeBot({
     clock,
     username: "Locator",
     position: new Vec3(0, 70, 0),
     loadedColumns,
+    carried,
     overrides: {
       activateItem: () => {
         activations++;
@@ -78,7 +82,7 @@ test("refuses parallel, backwards, sub-block and poorly conditioned bearings", (
   );
   assert.equal(triangulate(bearing(0, 0, 1e6, 0), bearing(0, 32, 1e6, 0)), null);
 });
-test("SQLite survives reopen and isolates search, bot, dimension and world", () => {
+test("SQLite survives reopen and isolates search, bot, dimension and world", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "stronghold-"));
   const options = {
     storage: { kind: "persistent" as const, root },
@@ -86,21 +90,21 @@ test("SQLite survives reopen and isolates search, bot, dimension and world", () 
   };
   let data = SqlBotData.create(options);
   try {
-    const store = new StrongholdThrows(data, "Locator", "overworld", "trip");
+    const store = await StrongholdThrows.open(data, "Locator", "overworld", "trip");
     const id = store.begin({ x: 1, y: 70, z: 1 });
     const b = bearing(0, 0, 0, -500);
     store.observe(id, "uuid", b.start, b.end);
     store.finish(id, "observed");
     data.close();
     data = SqlBotData.create(options);
-    assert.equal(new StrongholdThrows(data, "Locator", "overworld", "trip").read()[0]?.throw_id, id);
+    assert.equal((await StrongholdThrows.open(data, "Locator", "overworld", "trip")).read()[0]?.throw_id, id);
     assert.equal(data.read("SELECT bearing_degrees FROM stronghold_throws")[0]?.bearing_degrees, 0);
     for (const args of [
       ["Other", "overworld", "trip"],
       ["Locator", "the_nether", "trip"],
       ["Locator", "overworld", "another"],
     ])
-      assert.equal(new StrongholdThrows(data, args[0]!, args[1]!, args[2]!).read().length, 0);
+      assert.equal((await StrongholdThrows.open(data, args[0]!, args[1]!, args[2]!)).read().length, 0);
     using other = SqlBotData.create({ ...options, identity: { ...options.identity, worldId: "two" } });
     assert.equal(other.read("SELECT * FROM stronghold_throws").length, 0);
   } finally {
@@ -108,11 +112,132 @@ test("SQLite survives reopen and isolates search, bot, dimension and world", () 
     rmSync(root, { recursive: true, force: true });
   }
 });
+test("a search's throws are read once", async (t) => {
+  using data = makeData();
+  const syncReads = t.mock.method(data, "read");
+  const operationRuns = t.mock.method(data, "run");
+  const store = await StrongholdThrows.open(data, "Locator", "overworld", "trip");
+  const id = store.begin({ x: 1, y: 70, z: 1 });
+  const b = bearing(0, 0, 0, -500);
+  store.observe(id, "uuid", b.start, b.end);
+  store.finish(id, "observed");
+  for (let i = 0; i < 5; i++) assert.equal(store.read()[0]?.state, "observed");
+  // Writes post through `run` too: only the read operations count as reads of the store.
+  const reads = operationRuns.mock.calls.filter((call) => call.arguments[0].kind === "read").length;
+  assert.equal(syncReads.mock.callCount() + reads, 1);
+});
+test("a throw kept in memory after its write is refused stays in the search's list, the refusal is logged once and settled rejects with it", async (t) => {
+  const lines = captureStderr(t);
+  const data = makeData();
+  const store = await StrongholdThrows.open(data, "Locator", "overworld", "trip");
+  data.close();
+  const id = store.begin({ x: 1, y: 70, z: 1 });
+  const b = bearing(0, 0, 0, -500);
+  store.observe(id, "uuid", b.start, b.end);
+  assert.equal(store.read()[0]?.state, "tracking");
+  await assert.rejects(store.settled(), /could not be saved: SqlBotData is closed/u);
+  assert.deepEqual(lines, ["[stronghold-throws] SqlBotData is closed.\n"], "both refusals have one message: logged once");
+  await store.settled(); // what was refused is reported once
+});
+test("opening a search on a closed store rejects instead of reading an empty list", async () => {
+  const data = makeData();
+  data.close();
+  await assert.rejects(StrongholdThrows.open(data, "Locator", "overworld", "trip"));
+});
+test("a throw whose observation the store refused ends the locate with that error, and the next locate reads only what the store holds", async (t) => {
+  const lines = captureStderr(t);
+  using data = makeData();
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const f = fixture(clock, [], { ender_eye: 2 });
+  using flights = new StrongholdEyeFlights(f.bot);
+  const navigation = { navigate: async () => ({ status: "completed", elapsedMs: 1 }) } as unknown as NavigationRuntime;
+  const action = createLocateStrongholdAction(f.bot, navigation, data, flights);
+  const locate = () => action.begin(action.parse({ search_id: "trip" }), new AbortController().signal, () => {})({});
+  const realRun = data.run;
+  holdBotDataRuns(data, observeThrowOp, { fail: new Error("disk full") }).release();
+
+  const running = locate();
+  await clock.advance(10); // the eye is thrown and its flight observed
+  const entity = f.eye();
+  entity.position = new Vec3(0, 74, -3);
+  f.bot.emit("entityMoved", entity);
+  f.harness.entities.remove(entity.id);
+  const refused = await clock.settle(running, 20_000);
+
+  assert.equal(refused.status, "partial", JSON.stringify(refused));
+  assert.match("error" in refused ? refused.error : "", /could not be saved.*disk full/u);
+  assert.equal(f.activations(), 1);
+  // Memory was ahead of the store: the throw row is there, its observation is not.
+  assert.deepEqual(data.read("SELECT state, start_json FROM stronghold_throws"), [{ state: "observed", start_json: null }]);
+  assert.match(lines.join(""), /\[stronghold-throws\] disk full/u);
+  data.run = realRun;
+  // The next locate reads the store: the throw has no bearing, so it spends a new eye instead of reporting an estimate.
+  const next = locate();
+  await clock.advance(10);
+  assert.equal(f.activations(), 2, "the next locate threw another eye: the lost observation is not an estimate");
+  f.bot.emit("end", "test over");
+  await clock.settle(next, 20_000);
+});
+
+test("a throw whose start the store refused is not listed as saved, and the error says what to do next", async (t) => {
+  const lines = captureStderr(t);
+  using data = makeData();
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const f = fixture(clock, [], { ender_eye: 2 });
+  using flights = new StrongholdEyeFlights(f.bot);
+  const navigation = { navigate: async () => ({ status: "completed", elapsedMs: 1 }) } as unknown as NavigationRuntime;
+  const action = createLocateStrongholdAction(f.bot, navigation, data, flights);
+  holdBotDataRuns(data, beginThrowOp, { fail: new Error("disk full") }).release();
+
+  const running = action.begin(action.parse({ search_id: "trip" }), new AbortController().signal, () => {})({});
+  await clock.advance(10);
+  const entity = f.eye();
+  f.harness.entities.remove(entity.id);
+  const refused = await clock.settle(running, 20_000);
+
+  assert.equal(refused.status, "failed", JSON.stringify(refused));
+  assert.match("error" in refused ? refused.error : "", /could not be saved: disk full.*call locate_stronghold again/su);
+  const held = Number(data.read("SELECT COUNT(*) AS n FROM stronghold_throws")[0]?.n);
+  assert.equal(refused.throwIds.length, held, "the result lists only the throws the store holds");
+  assert.match(lines.join(""), /\[stronghold-throws\] disk full/u);
+});
+
+test("a locate started while a cancelled flight is still in the air uses that flight's final bearing, not a new eye", async () => {
+  using data = makeData();
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const f = fixture(clock, [], { ender_eye: 2 });
+  using flights = new StrongholdEyeFlights(f.bot);
+  const navigation = { navigate: async () => ({ status: "completed", elapsedMs: 1 }) } as unknown as NavigationRuntime;
+  // An earlier east-bound bearing is saved; the cancelled locate's flight adds a north-bound one that is still in the air.
+  const earlier = await StrongholdThrows.open(data, "Locator", "overworld", "trip");
+  const seed = bearing(-50, -40, 500, -40);
+  const seedId = earlier.begin(seed.start);
+  earlier.observe(seedId, seedId, seed.start, seed.end);
+  earlier.finish(seedId, "observed");
+  const cancelled = await StrongholdThrows.open(data, "Locator", "overworld", "trip");
+  flights.start(cancelled); // its throw is tracking, its start equals its end
+  const entity = f.eye();
+  const action = createLocateStrongholdAction(f.bot, navigation, data, flights);
+  const running = action.begin(action.parse({ search_id: "trip", phase: "estimate" }), new AbortController().signal, () => {})({});
+  await clock.advance(10); // the new locate has opened its store and waits for the flight
+  entity.position = new Vec3(0, 74, -3);
+  f.bot.emit("entityMoved", entity);
+  f.harness.entities.remove(entity.id); // the flight ends: observed, heading north
+  const result = await clock.settle(running, 20_000);
+
+  assert.equal(result.status, "succeeded", JSON.stringify(result));
+  assert.ok(result.estimate && Math.abs(result.estimate.x) < 1e-6 && Math.abs(result.estimate.z + 40) < 1e-6, "the two bearings cross at 0,-40");
+  assert.equal(f.activations(), 1, "only the cancelled locate's eye was thrown: no second eye");
+});
+
 test("cancelling the wait preserves later airborne measurements and removes flight listeners at disappearance", async () => {
   using data = makeData();
   const f = fixture();
   using flights = new StrongholdEyeFlights(f.bot);
-  const store = new StrongholdThrows(data, "Locator", "overworld", "trip");
+  const store = await StrongholdThrows.open(data, "Locator", "overworld", "trip");
   flights.start(store);
   assert.equal(store.read()[0]?.state, "pending");
   const entity = f.eye();
@@ -138,7 +263,7 @@ test("unrelated eyes are ignored and runtime disposal persists an incomplete obs
   using data = makeData();
   const f = fixture();
   const flights = new StrongholdEyeFlights(f.bot);
-  const store = new StrongholdThrows(data, "Locator", "overworld", "trip");
+  const store = await StrongholdThrows.open(data, "Locator", "overworld", "trip");
   flights.start(store);
   f.eye(OTHER_EYE_ID, new Vec3(50, 70, 0));
   assert.equal(store.read()[0]?.entity_uuid, null);
@@ -177,7 +302,7 @@ test("masonry alone is not confirmation; a loaded frame produces a typed durable
   const missing = await action.begin(action.parse({}), new AbortController().signal, () => {})({});
   assert.equal(missing.status, "failed");
   assert.match("error" in missing ? missing.error : "", /No carried Eyes/);
-  const store = new StrongholdThrows(data, "Locator", "overworld", "stronghold");
+  const store = await StrongholdThrows.open(data, "Locator", "overworld", "stronghold");
   const id = store.begin({ x: 0, y: 70, z: 0 });
   store.observe(id, id, { x: 0, y: 71, z: 0 }, { x: 0, y: 65, z: 0 });
   store.finish(id, "observed");
@@ -208,7 +333,7 @@ test("saved bearings resume navigation without requiring or spending another eye
   using data = makeData();
   const f = fixture();
   using flights = new StrongholdEyeFlights(f.bot);
-  const store = new StrongholdThrows(data, "Locator", "overworld", "trip");
+  const store = await StrongholdThrows.open(data, "Locator", "overworld", "trip");
   for (const b of [bearing(0, 0, 500, 0), bearing(0, 32, 500, 0)]) {
     const id = store.begin(b.start);
     store.observe(id, id, b.start, b.end);
@@ -329,7 +454,7 @@ test("a descending vertical eye leads to local survey, without another throw", a
   using _installed = clock.install();
   const f = fixture(clock);
   using flights = new StrongholdEyeFlights(f.bot);
-  const store = new StrongholdThrows(data, "Locator", "overworld", "trip");
+  const store = await StrongholdThrows.open(data, "Locator", "overworld", "trip");
   const id = store.begin({ x: 0, y: 70, z: 0 });
   store.observe(id, id, { x: 0, y: 71, z: 0 }, { x: 0, y: 65, z: 0 });
   store.finish(id, "observed");
@@ -361,7 +486,7 @@ test("a cancelled body can move before the spent eye's spawn packet arrives", as
   using data = makeData();
   const f = fixture();
   using flights = new StrongholdEyeFlights(f.bot);
-  const store = new StrongholdThrows(data, "Locator", "overworld", "trip");
+  const store = await StrongholdThrows.open(data, "Locator", "overworld", "trip");
   flights.start(store);
   f.bot.entity.position = new Vec3(20, 70, 0);
   const entity = f.eye();

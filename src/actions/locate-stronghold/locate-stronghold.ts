@@ -102,7 +102,7 @@ async function locate(
   context: ActionContext,
 ): Promise<LocateStrongholdResult> {
   const dimension = bot.game.dimension;
-  const store = new StrongholdThrows(data, bot.username, dimension, request.search_id);
+  const store = await StrongholdThrows.open(data, bot.username, dimension, request.search_id);
   let estimate: { x: number; z: number } | null = null;
   let confirmation: LocateStrongholdResult["confirmation"] = null;
   const evidence = () => ({
@@ -168,7 +168,7 @@ async function locate(
     flights.start(store);
     await flights.wait(context.signal);
     assertActive();
-    const latest = store.read().at(-1);
+    const latest = (await store.readSettled()).at(-1);
     if (!latest?.start_json || !latest.end_json)
       throw new Error("No Eye of Ender flight was observed for the saved throw attempt.");
     if (
@@ -192,7 +192,7 @@ async function locate(
     }
     // A cancelled flight keeps its bearing. On resume, recover a still-loaded
     // local drop before departing or returning the saved estimate.
-    const resumed = store.read().at(-1);
+    const resumed = (await store.reload()).at(-1); // the flight waited for above wrote through another store
     if (resumed?.state === "observed" && resumed.end_json) {
       await recoverEyeDrop(bot, navigation, resumed.end_json, context.signal);
       assertActive();
