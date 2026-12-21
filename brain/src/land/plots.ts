@@ -8,7 +8,10 @@ import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { noteArea } from "../skills/protected-areas.ts";
 
-export type PlotSide = "north" | "north-east" | "east" | "south-east" | "south" | "south-west" | "west" | "north-west";
+/** The eight sectors, clockwise from north (north is -z): the one list of side words; `PlotSide` and the step schemas take it. */
+export const PLOT_SIDES = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"] as const;
+
+export type PlotSide = (typeof PLOT_SIDES)[number];
 
 export interface Plot {
   readonly regionId: number;
@@ -38,9 +41,6 @@ export interface PlotWish {
   readonly beside?: string;
   readonly side?: PlotSide;
 }
-
-/** The eight sectors, clockwise from north (north is -z). */
-const SIDES: readonly PlotSide[] = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
 
 /** The Minecraft dimension without its `minecraft:` prefix (the store keeps `overworld`, the snapshot says `minecraft:overworld`). */
 export function bareDimension(dimension: string): string {
@@ -149,7 +149,7 @@ export function sideOf(plot: Plot, at: Position): PlotSide {
   // Northward (-z) is the centre minus `at`: a zero difference is +0, so the centre itself reads north (atan2(0, -0) is south).
   const northward = plot.centre.z - at.z;
   const angle = (((Math.atan2(dx, northward) * 180) / Math.PI) + 360) % 360;
-  return SIDES[Math.round(angle / 45) % 8] ?? "north";
+  return PLOT_SIDES[Math.round(angle / 45) % 8] ?? "north";
 }
 
 /** "home", "farm", "pen"; numbered by region id when the land has several of the kind: "pen 1", "pen 2". */
@@ -191,7 +191,7 @@ export function plotPlaces(kind: PlotKind, land: readonly Plot[], areas: readonl
       const side = sideOf(plot, centre);
       groups.set(side, [...(groups.get(side) ?? []), centre]);
     }
-    for (const side of SIDES) {
+    for (const side of PLOT_SIDES) {
       const spots = groups.get(side);
       if (spots !== undefined) places.push({ beside: plot, side, spots: nearestFirst(spots, standing) });
     }

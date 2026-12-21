@@ -1265,15 +1265,15 @@ test("only this objective's failed steps are shown; another objective's still re
 
 test("an area order around you, given with the requester's name, goes back once; with place \"speaker\" or \"home\" the same step stands (A3)", async () => {
   // Live 2026-10-11, L7: the chat tier read place "you", the work tier sent protect_area for "Tester" anyway.
-  const protect = { skill: "protect_area", player: "Steve", radius: 5, label: "my place" } as const;
+  const protect = { skill: "protect_area", player: "Steve", label: "my place" } as const;
   const level = { skill: "level_area", around: "Steve", radius: 5 } as const;
   const around = (place: "you" | "speaker" | "home") => workInput("protect the area around you", { objective: { text: "protect the area around you", requester: "Steve", purpose: null, place } });
-  const fixed = { skill: "protect_area", radius: 5, label: "my place" } as const;
+  const fixed = { skill: "protect_area", player: "Ayla", label: "my place" } as const;
   const sentBack = scriptedMind();
   sentBack.action.reply({ thought: "Protect.", step: protect }, { thought: "Protect.", step: fixed });
   assert.deepEqual(await sentBack.mind.next(around("you"), signal), { kind: "step", step: fixed, thought: "Protect." });
   assert.equal(sentBack.action.requests.length, 2);
-  assert.match(sentBack.action.requests[1]?.at(-1)?.content ?? "", /the order is around you \(at 0 64 0, where you stand\): omit "player" \(or give your own name\)/u);
+  assert.match(sentBack.action.requests[1]?.at(-1)?.content ?? "", /the order is around you \(at 0 64 0, where you stand\): give "player" as your own name/u);
   const once = scriptedMind();
   once.action.reply({ thought: "Protect.", step: protect }, { thought: "Protect.", step: protect });
   assert.deepEqual(await once.mind.next(around("you"), signal), { kind: "step", step: protect, thought: "Protect." });
@@ -1302,8 +1302,8 @@ test("the chat prompt gives examples for the routes and places the 2026-10-11 re
 test("the around-you send-back is once per step, not once per objective (live L7: step 1 spent it, step 2 'protect Tester's area' went through)", async () => {
   const input = workInput("protect the area around you", { objective: { text: "protect the area around you", requester: "Steve", purpose: null, place: "you" } });
   const level = { skill: "level_area", around: "Steve", radius: 5 } as const;
-  const protect = { skill: "protect_area", player: "Steve", radius: 5, label: "my place" } as const;
-  const fixed = { skill: "protect_area", radius: 5, label: "my place" } as const;
+  const protect = { skill: "protect_area", player: "Steve", label: "my place" } as const;
+  const fixed = { skill: "protect_area", player: "Ayla", label: "my place" } as const;
   const { action, mind } = scriptedMind();
   action.reply({ thought: "Level.", step: level }, { thought: "Level.", step: level });
   assert.equal((await mind.next(input, signal)).kind, "step");
@@ -1316,8 +1316,8 @@ test("the around-you send-back is once per step, not once per objective (live L7
 
 test("content checks have their own budget: two send-backs and a malformed reply are not a bad reply (C21)", async () => {
   const input = workInput("protect the area around you", { objective: { text: "protect the area around you", requester: "Steve", purpose: null, place: "you" } });
-  const protect = { skill: "protect_area", player: "Steve", radius: 5, label: "my place" } as const;
-  const fixed = { skill: "protect_area", radius: 5, label: "my place" } as const;
+  const protect = { skill: "protect_area", player: "Steve", label: "my place" } as const;
+  const fixed = { skill: "protect_area", player: "Ayla", label: "my place" } as const;
   const give = { skill: "give_item", player: "Steve", item: "oak_log", count: 4 } as const;
   const { action, mind } = scriptedMind();
   // Sent back as a repeat of the step that just succeeded, then around-you, with one reply that is not JSON between.
@@ -1364,7 +1364,7 @@ test("the chat and goal lists never name the pen skill: its line is the work tie
   for (const prompt of [capabilities(persona), goalSystemPrompt(persona, []), chatSystemPrompt(persona)]) {
     assert.doesNotMatch(prompt, /"skill":"pen"|\bpen\b/u);
   }
-  assert.match(skillUsage("pen", styleOrDefault(persona.style)), /^\{"skill":"pen","do":"build","size":<5-9>\}  build \(or mend and shut\) your pen by your home/u);
+  assert.match(skillUsage("pen", styleOrDefault(persona.style)), /^\{"skill":"pen","do":"build","size":<5-9>,"beside":"<plot>","side":"<direction>"\}  build \(or mend and shut\) your pen touching your land/u);
 });
 
 /** A model that answers its replies in order, each with the wait the model queue would have reported for it. */

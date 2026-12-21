@@ -135,8 +135,7 @@ function horizontal(a: Position, b: Position): number {
  */
 export async function farm(context: SkillContext, step: Extract<Step, { skill: "farm" }>): Promise<SkillResult> {
   const snapshot = await context.runtime.status();
-  const at = step.x !== undefined && step.y !== undefined && step.z !== undefined ? { x: step.x, y: step.y, z: step.z } : null;
-  const centre = at ?? snapshot.position;
+  const centre = snapshot.position;
   const known = await farmOnSoil(context, (context.farms ?? []).filter((candidate) =>
     (candidate.dimension === undefined || sameDimension(candidate.dimension, snapshot.dimension)) && horizontal(candidate.centre, centre) <= FARM_RANGE));
   if (known !== undefined) return tendKnown(context, snapshot, known, step.crop);
@@ -151,7 +150,7 @@ export async function farm(context: SkillContext, step: Extract<Step, { skill: "
   const crop = step.crop;
   if (crop === undefined) return { status: "failed", detail: "a new farm needs a crop to plant: say which item (wheat_seeds, carrot, potato, beetroot_seeds)" };
   const toward = context.requester === undefined ? null : findPlayer(snapshot, context.requester)?.position ?? null;
-  const plot = at === null ? plotBehind(snapshot.position, toward, step.size) : farmPlot({ x: at.x, y: at.y - 1, z: at.z }, step.size);
+  const plot = plotBehind(snapshot.position, toward, step.size);
   // The ground there must be tillable under the open sky; if not, the nearest plot that is, else a refusal that says why.
   // By the home, the home's own region does not block (owner 2026-12-20): every other one does.
   const regions = await context.runtime.protectedRegions();
@@ -175,7 +174,7 @@ function byHome(home: HomeRecord): (box: { readonly min: Position; readonly max:
 
 /** The refusal when no plot the home holds is within {@link SITE_RADIUS} of the asked middle `water` (both limits named, review S4). */
 function homeRefusal(home: HomeRecord, water: Position): string {
-  return `${FARM_WORKS}: no plot within ${SITE_RADIUS} blocks of ${water.x} ${water.y + 1} ${water.z} is on ground to farm, within ${HOME_AREA_REACH} blocks of your house and ${MAX_ZONE_SIDE / 2} of its door (door ${cellText(home.door)}); farm nearer your house, or give "x","y","z" by it`;
+  return `${FARM_WORKS}: no plot within ${SITE_RADIUS} blocks of ${water.x} ${water.y + 1} ${water.z} is on ground to farm, within ${HOME_AREA_REACH} blocks of your house and ${MAX_ZONE_SIDE / 2} of its door (door ${cellText(home.door)}); walk nearer your house with go_to and farm again (the plot is laid out a few blocks behind where you stand)`;
 }
 
 /**
@@ -191,7 +190,7 @@ function overlapRefusal(context: SkillContext, snapshot: BotSnapshot, plot: Farm
     ? rule === undefined
       ? `no plot clear of protected areas within ${SITE_SEARCH} blocks: ask whoever asked you, or farm somewhere else`
       : `no plot clear of protected areas within ${SITE_SEARCH} blocks close to your home: ask whoever asked you`
-    : `the nearest plot clear of them has its middle ${describeWay(snapshot.position, clear)}, at ${clear.x} ${clear.y + 1} ${clear.z} (clear of protected areas; its ground is checked when you farm there): farm there with those coordinates, or if that fails for its ground, farm somewhere else`;
+    : `the nearest plot clear of them lies ${describeWay(snapshot.position, clear)} (clear of protected areas; its ground is checked when you farm there): walk elsewhere with go_to and farm again (the plot is laid out a few blocks behind where you stand), or ask whoever asked you`;
   return `the site of ${what} (middle at ${water.x} ${water.y + 1} ${water.z}) ${describeOverlaps(context, blocked)}; ${where}`;
 }
 

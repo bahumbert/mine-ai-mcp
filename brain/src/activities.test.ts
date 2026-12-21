@@ -44,7 +44,7 @@ test("each skill has its activity, hunting by the mob's category, errands none",
   for (const step of [
     { skill: "give_item", player: "Tom", item: "bread", count: 1 },
     { skill: "drop_item", item: "dirt" },
-    { skill: "protect_area", radius: 8, label: "farm" },
+    { skill: "protect_area", player: "Tom", label: "farm" },
     { skill: "release_area", area: 1 },
     { skill: "combat_stance", stance: "balanced" },
     { skill: "recover_items" },

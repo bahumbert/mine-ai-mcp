@@ -238,7 +238,8 @@ export class LlmMind implements Mind {
         if (input.objective.place === "you" && input.objective.requester !== null && aroundRequester?.toLowerCase() === input.objective.requester.toLowerCase() && !this.resent(input).has(aroundKey)) {
           this.resent(input).add(aroundKey);
           const { x, y, z } = input.snapshot.position;
-          throw new SendBack(`the order is around you (at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}, where you stand): omit "${step.data.skill === "protect_area" ? "player" : "around"}" (or give your own name)`, "order-around-you");
+          const fix = step.data.skill === "protect_area" ? `give "player" as your own name` : `omit "around" (or give your own name)`;
+          throw new SendBack(`the order is around you (at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}, where you stand): ${fix}`, "order-around-you");
         }
         // A step that failed twice lately, for any objective, is refused every time (live 2026-10-10, run 6: sent back
         // once, "craft cooked_beef" and "get 7 spruce_log" still came 18 and 22 times): one retry, then another step.

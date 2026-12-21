@@ -16,6 +16,48 @@ test("the get_items line names the word food and is no longer than it was before
   assert.ok(usage.length <= 638, `${usage.length} characters, 638 before the food clause: ${usage}`);
 });
 
+test("farm takes a place and no coordinates (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+  const coordinates = { skill: "farm", crop: "wheat_seeds", x: 1 };
+  assert.equal(stepSchema.safeParse(coordinates).success, false);
+  assert.match(describeStepError(coordinates, stepSchema.safeParse(coordinates).error!), /farm takes only: "crop", "size", "beside", "side"/u);
+  assert.deepEqual(stepSchema.parse({ skill: "farm", crop: "wheat_seeds", beside: "home", side: "east" }), { skill: "farm", crop: "wheat_seeds", size: 9, beside: "home", side: "east" });
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "pen 1" }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "farm", side: "south" }).success, true);
+  assert.equal(describeStep({ skill: "farm", crop: "wheat_seeds", size: 5, beside: "home", side: "east" }), "farm wheat_seeds (5x5) beside home east");
+});
+
+test("pen build takes beside and side; pen release with beside is refused naming it (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+  assert.deepEqual(stepSchema.parse({ skill: "pen", do: "build", size: 5, beside: "home", side: "south" }), { skill: "pen", do: "build", size: 5, beside: "home", side: "south" });
+  assert.equal(describeStep({ skill: "pen", do: "build", size: 5, beside: "home", side: "south" }), "pen build size 5 beside home south");
+  const release = stepSchema.safeParse({ skill: "pen", do: "release", beside: "home" });
+  assert.equal(release.success, false);
+  assert.match(release.error?.issues.map((issue) => issue.message).join("; ") ?? "", /remove beside/u);
+});
+
+test("a direction that is no plot side is refused naming the 8 (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+  const behind = stepSchema.safeParse({ skill: "farm", side: "behind" });
+  assert.equal(behind.success, false);
+  const message = behind.error?.issues.map((issue) => issue.message).join(" ") ?? "";
+  for (const side of ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]) assert.match(message, new RegExp(side, "u"));
+  assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, side: "behind" }).success, false);
+});
+
+test("a beside name is 1 to 24 characters (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(25) }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x".repeat(24) }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "x" }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "farm", beside: "home\nfront" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, beside: "pen\t1" }).success, false);
+});
+
+test("protect_area needs a player and takes no coordinates (plan 2026-12-21-land-plots-w2 Task 7)", () => {
+  assert.equal(stepSchema.safeParse({ skill: "protect_area", label: "home" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "protect_area", player: "Ayla", label: "home" }).success, true);
+  assert.equal(stepSchema.safeParse({ skill: "protect_area", player: "Ayla", label: "home", x: 1, y: 64, z: 2 }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "protect_area", player: "Ayla", label: "home", radius: 8 }).success, false);
+});
+
 test("recover_items accepts no arguments beyond the skill", () => {
   assert.deepEqual(stepSchema.parse({ skill: "recover_items" }), { skill: "recover_items" });
   for (const extra of [{ x: 1, y: 64, z: 2 }, { item: "dirt" }, { recover_death_items: true }]) {
@@ -126,7 +168,7 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("level_area").includes("(it fetches the tools and fill it needs)"), usage("level_area"));
   assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
   // The size is a choice, never a literal the model copies (set 55 B1: 142 of 142 farm steps asked 9x9 from `"size":9`).
-  assert.ok(usage("farm").includes('"size":<3|5|7|9>}'), usage("farm"));
+  assert.ok(usage("farm").includes('"size":<3|5|7|9>,"beside":"<plot>","side":"<direction>"}'), usage("farm"));
   assert.doesNotMatch(usage("farm"), /"size":\d/u);
   // What each size needs, from size x size - 1 cells (the middle is water), so the model picks by what it carries.
   assert.ok(usage("farm").includes("(size 3, 5, 7 or 9, plants up to 8, 24, 48 or 80 of the crop item you carry, one per cell)"), usage("farm"));
@@ -252,14 +294,14 @@ test("the farm line has no item names and no ripening clause (the room the breed
   for (const gone of ["wheat_seeds", "carrot", "potato", "beetroot_seeds", "ripen"]) assert.ok(!usage.includes(gone), `${gone} is still in: ${usage}`);
   assert.ok(usage.endsWith("harvests what is ripe and replants it"), usage);
   // Plan 2026-12-20-farm-by-home Task t2: the farm line says a farm goes by your home, within the home area's reach.
-  assert.ok(usage.includes("by your home (within 16 blocks of your house): right behind you"), usage);
+  assert.ok(usage.includes("on a 13 x 13 plot touching your land, at a place of the room line (\"beside\" its plot, \"side\" its direction; none: its first)"), usage);
 });
 
 test("the pen line is the plan's exact words and shows in the work prompt only when the work call offers it (lines.pen) (plan 2026-12-14-animal-farm-pen a8)", () => {
   const usage = skillUsage("pen", STYLES.get(DEFAULT_STYLE)!);
   // Plan 2026-12-19-animal-farm-pen-a4 f2: one form per `do` (the line was 255 characters, plan 2026-12-14-animal-farm-herd e5 with `bring`).
-  assert.equal(usage, '{"skill":"pen","do":"build","size":<5-9>}  build (or mend and shut) your pen by your home from fences and 2 gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep');
-  assert.equal(`- ${usage}`.length, 316);
+  assert.equal(usage, '{"skill":"pen","do":"build","size":<5-9>,"beside":"<plot>","side":"<direction>"}  build (or mend and shut) your pen touching your land, at a place of the room line ("beside" its plot, "side" its direction; none: its first), from fences and 2 gates you carry; {"skill":"pen","do":"bring","animal":"<id>"}  bring leads in that kind near you, its food held; {"skill":"pen","do":"cull","animal":"<id>","keep":<n>}  cull kills its grown ones beyond keep');
+  assert.equal(`- ${usage}`.length, 450);
   for (const [step, told] of [
     [{ skill: "pen", do: "bring", animal: "cow" }, "pen bring cow"],
     [{ skill: "pen", do: "cull", animal: "cow", keep: 2 }, "pen cull cow keep 2"],
@@ -280,8 +322,8 @@ test("the pen line names the gates a new pen takes (plan 2026-12-19-l6-review-b-
 
 test("a refused pen step names the fields to drop or the field it needs (plan 2026-12-19-animal-farm-pen-a4 f1)", () => {
   const cases: readonly (readonly [Record<string, unknown>, string])[] = [
-    [{ skill: "pen", do: "build", animal: "cow", size: 3, keep: 0 }, "pen build takes size (5-9) only: remove animal, keep"],
-    [{ skill: "pen", do: "build", animal: "cow", size: 3 }, "pen build takes size (5-9) only: remove animal"],
+    [{ skill: "pen", do: "build", animal: "cow", size: 3, keep: 0 }, "pen build takes size (5-9), beside, side only: remove animal, keep"],
+    [{ skill: "pen", do: "build", animal: "cow", size: 3 }, "pen build takes size (5-9), beside, side only: remove animal"],
     [{ skill: "pen", do: "bring", animal: "cow", size: 3 }, "pen bring takes animal only: remove size"],
     [{ skill: "pen", do: "cull", animal: "cow", size: 3 }, "pen cull takes animal, keep only: remove size"],
     [{ skill: "pen", do: "release", animal: "cow" }, "pen release takes no field: remove animal"],

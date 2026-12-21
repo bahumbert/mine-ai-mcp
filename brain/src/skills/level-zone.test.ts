@@ -19,22 +19,13 @@ test("protect_area keeps a radius around a seen player, owned by that player, an
   runtime.snapshot = { ...runtime.snapshot, players: [{ username: "Tom", position: { x: 10.4, y: 64, z: -3.6 } }] };
   const areas: ProtectedArea[] = [];
   const context = contextFor(runtime, { areas });
-  const kept = await runStep(stepSchema.parse({ skill: "protect_area", player: "tom", radius: 5, label: "Tom's place" }), context);
-  assert.deepEqual(kept, { status: "done", detail: "protected area #1 'Tom's place' (11 blocks across around 10 64 -4): I will not dig or place blocks there" });
-  assert.deepEqual(areas, [{ regionId: 1, label: "Tom's place", owner: "tom", min: { x: 5, y: 59, z: -9 }, max: { x: 15, y: 69, z: 1 } }]);
+  const kept = await runStep(stepSchema.parse({ skill: "protect_area", player: "tom", label: "Tom's place" }), context);
+  assert.deepEqual(kept, { status: "done", detail: "protected area #1 'Tom's place' (21 blocks across around 10 64 -4): I will not dig or place blocks there" });
+  assert.deepEqual(areas, [{ regionId: 1, label: "Tom's place", owner: "tom", min: { x: 0, y: 54, z: -14 }, max: { x: 20, y: 74, z: 6 } }]);
 
   assert.deepEqual(await runStep({ skill: "release_area", area: 1 }, context), { status: "done", detail: "released area #1: I may dig and place blocks there again" });
   assert.deepEqual(areas, []);
   assert.equal((await runStep({ skill: "release_area", area: 1 }, context)).status, "failed");
-});
-
-test("protect_area needs a player in sight or coordinates", async () => {
-  const runtime = new FakeRuntime();
-  const context = contextFor(runtime);
-  assert.deepEqual(await runStep(stepSchema.parse({ skill: "protect_area", player: "Tom", label: "x" }), context), { status: "failed", detail: "cannot see Tom to protect the area around them: Tom is not online now" });
-  assert.equal((await runStep(stepSchema.parse({ skill: "protect_area", x: 1, y: 64, z: 1, radius: 2, label: "spot" }), context)).status, "done");
-  assert.equal(runtime.areas[0]?.owner, "self", "coordinates alone protect the character's own area");
-  assert.equal(stepSchema.safeParse({ skill: "protect_area", player: "Tom", radius: 32, label: "x" }).success, false);
 });
 
 test("level_area flattens the zone between two marker blocks at their level, keeping the markers", async () => {
@@ -290,21 +281,10 @@ test("level_area refuses a platform in the air with no ground within reach, befo
 test("her own name in a step is where she stands: protecting the area around herself works", async () => {
   const runtime = new FakeRuntime();
   runtime.snapshot = { ...runtime.snapshot, position: { x: 10.5, y: 64, z: -3.5 } };
-  const result = await runStep({ skill: "protect_area", player: "ayla", radius: 4, label: "camp" }, contextFor(runtime, { self: "Ayla" }));
+  const result = await runStep({ skill: "protect_area", player: "ayla", label: "camp" }, contextFor(runtime, { self: "Ayla" }));
   assert.equal(result.status, "done");
-  assert.deepEqual(runtime.areas[0]?.min, { x: 6, y: 60, z: -8 });
-  const other = await runStep({ skill: "protect_area", player: "Bob", radius: 4, label: "camp" }, contextFor(runtime, { self: "Ayla" }));
+  assert.deepEqual(runtime.areas[0]?.min, { x: 0, y: 54, z: -14 });
+  const other = await runStep({ skill: "protect_area", player: "Bob", label: "camp" }, contextFor(runtime, { self: "Ayla" }));
   assert.deepEqual(other, { status: "failed", detail: "cannot see Bob to protect the area around them: Bob is not online now" });
-});
-
-test("protect_area with no player and no coordinates protects around herself, owned as her own (live 2026-10-11: 'around you' came as the speaker's name)", async () => {
-  const runtime = new FakeRuntime();
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 10.5, y: 64, z: -3.5 } };
-  const bare = await runStep({ skill: "protect_area", radius: 4, label: "camp" }, contextFor(runtime, { self: "Ayla" }));
-  assert.equal(bare.status, "done");
-  assert.deepEqual(runtime.areas[0]?.min, { x: 6, y: 60, z: -8 });
-  runtime.snapshot = { ...runtime.snapshot, position: { x: 30.5, y: 64, z: -3.5 } };
-  const named = await runStep({ skill: "protect_area", player: "ayla", radius: 4, label: "camp two" }, contextFor(runtime, { self: "Ayla" }));
-  assert.equal(named.status, "done");
-  assert.deepEqual([runtime.areas[0]?.owner, runtime.areas[1]?.owner], ["self", "self"], "her own name is no other owner");
+  assert.deepEqual(runtime.areas.map((area) => area.owner), ["self"], "her own name is no other owner");
 });

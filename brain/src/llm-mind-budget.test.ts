@@ -95,7 +95,7 @@ test("a persona's own skill list without use_on never sees the line, and the goa
   assert.ok(!goalSystemPrompt(persona, DRAWABLE_ACTIVITIES).includes("use on"));
 });
 
-const PEN_LINE = '{"skill":"pen","do":"build","size":<5-9>}';
+const PEN_LINE = '{"skill":"pen","do":"build","size":<5-9>,"beside":"<plot>","side":"<direction>"}';
 
 test("the pen line is in the work call only with a home and no situation event (plan 2026-12-14-animal-farm-pen a8; the reach clause goes in plan 2026-12-19-animal-farm-pen-a4 f4)", async () => {
   const base = workWorst();
@@ -382,7 +382,9 @@ test("the worst work prompts with eight preferences fit and the respawn retains 
 // to 9346 (a scan in steps of 1 from 9000); the ordinary worst's estimate went from 9248 to 9262.
 // The farm line's seed clause (plan 2026-12-20-farm-by-home-a2 T3) moved the edge up 27 tokens, from 9346 to 9373 (a scan in steps of 1
 // from 9000); the work budget rose 9358 -> 9378 for it (master decision 2026-12-20).
-const DEATH_TRIP_FACTS_EDGE = 9373;
+// The protect_area and farm usage lines changed in plan 2026-12-21-land-plots-w2 Task 7 and moved the edge down 40
+// tokens, from 9373 to 9333 (a bisection over the token target, the first target that keeps the facts line).
+const DEATH_TRIP_FACTS_EDGE = 9333;
 test("the death-trip facts line is whole from its edge at the work budget and shed one token under the edge", () => {
   assert.equal(PROMPT_BUDGET.work, 9378);
   const worst = workWorst();
