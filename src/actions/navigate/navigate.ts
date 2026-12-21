@@ -28,7 +28,7 @@ import { describeBoatLeft } from "./boat-take-back.js";
 import { describeEscape, describeRefusedDrop } from "./describe-escape.js";
 import { destinationGoal } from "./destination-goal.js";
 import { startFromSeat } from "./seated-leg.js";
-import { digCounterOf, walkLegDistance, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
+import { digCounterOf, takeWalkBaseline, walkWindowOf, withWalkLeg, withoutWalkWindow, type DigFacts } from "./slow-walk.js";
 import { standsAtSea, watchSwim } from "./swim-watch.js";
 import { describeToolsLost, settleToolsLost } from "./tool-lost.js";
 import { groundBelow, highestFloor, targetSupported } from "./target-ground.js";
@@ -218,7 +218,7 @@ function startLeg(
     destination: request.y === null ? null : { x: request.x, y: request.y, z: request.z },
     swimFree: options.unbudgeted ?? false,
   };
-  walkWindowOf(leg).resetLeg(walkLegDistance(leg), request.range);
+  takeWalkBaseline(leg);
   return leg;
 }
 
