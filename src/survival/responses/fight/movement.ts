@@ -187,6 +187,7 @@ export class FightMovement {
       try {
         watch();
         const route = await this.scene.navigation.navigate({
+          closeLeftOpen: false,
           // Sprint only between threats; active shield use owns the guarded walk.
           movements: createMovements(this.scene.bot, {
             allowSprinting: !guarded,
@@ -246,6 +247,7 @@ export class FightMovement {
         watch();
         if (stop.signal.aborted) return null;
         const route = await scene.navigation.navigate({
+          closeLeftOpen: false,
           movements: createMovements(scene.bot, { allowSprinting: false, allowDigging: false, scaffolding: false, allowDoors: false }),
           goal: supportedBowStepGoal(scene.bot, scene.target.id, (yaw) => weapons.obstructedBowWalkRefusal(yaw) === null),
           signal,

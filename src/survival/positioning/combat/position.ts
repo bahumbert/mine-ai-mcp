@@ -565,7 +565,7 @@ export class CombatPosition {
     if (this.at(cell)) return null;
     await footing.stop();
     try {
-      const result = await this.navigation.navigate({
+      const result = await this.navigation.navigate({ closeLeftOpen: false,
         movements: createMovements(this.bot, {
           allowDigging: false,
           scaffolding: false,
@@ -620,7 +620,7 @@ export class CombatPosition {
         goal,
         signal,
         stopSignal,
-        stepField: null, darkCost: false,
+        stepField: null, darkCost: false, closeLeftOpen: false,
         searchLimits: { maximumRadius: COMBAT_APPROACH_RADIUS },
       });
       signal.throwIfAborted();
