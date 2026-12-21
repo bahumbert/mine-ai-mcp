@@ -18,9 +18,9 @@ import { huntSources, type Knowledge } from "./how-to-get.ts";
  * the round: the other items are hunted, and the answer names what was got and every refused item (`refused`, plan 2026-12-21-meat-asks Task 1).
  */
 export async function huntAll(context: GatherContext, hunts: ReadonlyMap<string, { readonly mob: string; readonly count: number }>, purpose: string, knowledge: Knowledge): Promise<GatherResult> {
-  const done: string[] = [];
+  const done: Hunted[] = [];
   const refusals: { readonly item: string; readonly failure: FailedGather }[] = [];
-  // A mob that refused in this call is not hunted again for the next item: the same game fact, so its refusal stands for that item too.
+  // A mob that refused its source in this call is not hunted again for the next item: the same game fact (`isMobRefusal`).
   const refusedMobs = new Map<string, FailedGather>();
   // No hostile mob spawns on a peaceful server (run 12: rotten_flesh and bone hunts ended in HUNT_TARGET_NOT_LOADED): refuse before walking.
   const hostile = [...hunts].find(([item]) => knowledge.mob.get(item)?.hostile === true);
@@ -44,29 +44,41 @@ export async function huntAll(context: GatherContext, hunts: ReadonlyMap<string,
     if (failure !== null) {
       if (failure.status !== "failed" || !isHuntSourceFailure(failure.detail)) return failure;
       knowledge.huntFailed.set(item, failure);
-      refusedMobs.set(mob, failure);
+      if (isMobRefusal(failure.detail)) refusedMobs.set(mob, failure);
       refusals.push({ item, failure });
       continue;
     }
     const source = (await huntSources(context.runtime, item)).find((source) => source.mob === mob);
     if (source !== undefined) knowledge.mob.set(item, source);
-    done.push(`got ${count} ${item} from ${mob}`);
+    done.push({ count, item, mob });
     // A hunt that succeeded answers with its stop when it was the last one; a stop before the last hunt is stopped (plan 2026-12-20-goal-met-reads-done Task 6b).
-    if (context.signal.aborted) return done.length === hunts.size ? { status: "done", detail: done.join(", ") } : { status: "stopped" };
+    if (context.signal.aborted) return done.length === hunts.size ? { status: "done", detail: gotAnswer(done) } : { status: "stopped" };
   }
-  return refusals.length === 0 ? { status: "done", detail: done.join(", ") } : refusedAnswer(done, refusals);
+  return refusals.length === 0 ? { status: "done", detail: gotAnswer(done) } : refusedAnswer(done, refusals);
+}
+
+/** One item hunted in a round: its count, item and the mob it was hunted from. */
+interface Hunted {
+  readonly count: number;
+  readonly item: string;
+  readonly mob: string;
+}
+
+/** The done answer of a round: `got <n> <item> from <mob>` for each hunt, in order (read by the farm metrics: its words stay). */
+function gotAnswer(done: readonly Hunted[]): string {
+  return done.map(({ count, item, mob }) => `got ${count} ${item} from ${mob}`).join(", ");
 }
 
 /**
- * The answer of a round with source refusals: `refused` names the items in order, and the detail leads with what was got (the prompt
+ * The answer of a round with source refusals: `refused` names the items in order, and the detail leads with what was hunted (the prompt
  * cuts a failure's detail to a few hundred characters), then each distinct refusal in order. One refusal and nothing got is that
  * refusal alone, unchanged (a single-item answer keeps its old object: `refused` is only for a round that hunted several).
  */
-function refusedAnswer(done: readonly string[], refusals: readonly { readonly item: string; readonly failure: FailedGather }[]): FailedGather {
+function refusedAnswer(done: readonly Hunted[], refusals: readonly { readonly item: string; readonly failure: FailedGather }[]): FailedGather {
   const first = refusals[0]!.failure;
   if (refusals.length === 1 && done.length === 0) return first;
   const refused = refusals.map(({ item }) => item);
-  const got = done.length === 0 ? "" : `${done.join(", ")}; `;
+  const got = done.length === 0 ? "" : `${done.map(({ count, item, mob }) => `hunted ${count} ${item} from ${mob}`).join(", ")}; `;
   const details = [...new Set(refusals.map(({ failure }) => failure.detail))];
   return { ...first, refused, detail: `${got}${details.join("; ")}` };
 }
@@ -83,6 +95,11 @@ export function isHuntSourceFailure(detail: string): boolean {
   const code = errorCode(detail);
   return code === "HUNT_TARGET_NOT_LOADED" || code === "HUNT_NO_SHIELD" || code === "HUNT_OUTMATCHED"
     || code === "HUNT_DROP_NOT_GIVEN" || code === "HUNT_APPROACH_STOPPED";
+}
+
+/** A source refusal that is a fact of the mob, so it stands for the mob's other items too: every one but `HUNT_DROP_NOT_GIVEN`, which is about the one drop its kills did not give (plan 2026-12-21-level6-c-review-fixes Task 9). */
+function isMobRefusal(detail: string): boolean {
+  return isHuntSourceFailure(detail) && errorCode(detail) !== "HUNT_DROP_NOT_GIVEN";
 }
 
 /**

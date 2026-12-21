@@ -800,7 +800,7 @@ for (const porkchop of [3, 0]) {
     const result = await fetchFood(context, ["cooked_beef", 5], ["cooked_porkchop", 3]);
     assert.equal(result.status, "failed", JSON.stringify(result));
     // The pig is hunted in the cow's round (plan 2026-12-21-meat-asks Task 1), so its got lead heads the refusal (was: the pig hunted in a later round, the plain refusal).
-    assert.match(result.status === "failed" ? result.detail : "", porkchop > 0 ? /still missing 1 cooked_beef: \[HUNT_TARGET_NOT_LOADED\]/u : /still missing 1 cooked_beef: got 3 porkchop from pig; \[HUNT_TARGET_NOT_LOADED\]/u);
+    assert.match(result.status === "failed" ? result.detail : "", porkchop > 0 ? /still missing 1 cooked_beef: \[HUNT_TARGET_NOT_LOADED\]/u : /still missing 1 cooked_beef: hunted 3 porkchop from pig; \[HUNT_TARGET_NOT_LOADED\]/u);
     assert.deepEqual(hunted(runtime), porkchop > 0 ? ["beef"] : ["beef", "porkchop"]);
     assert.deepEqual(smeltCalls(runtime).map(({ item_name, count }) => `${String(item_name)}:${String(count)}`).sort(), ["beef:4", "porkchop:3"]);
     assert.equal(carried(runtime.snapshot.inventory, "cooked_beef"), 4);
@@ -833,7 +833,7 @@ for (const { beef, smelts, cookedBeef } of [
     assert.equal(carried(runtime.snapshot.inventory, "cooked_beef"), cookedBeef);
     assert.equal(carried(runtime.snapshot.inventory, "cooked_porkchop"), 4);
     const detail = result.status === "failed" ? result.detail : "";
-    assert.match(detail, new RegExp(`still missing ${4 - cookedBeef} cooked_beef: got 4 porkchop from pig; \\[HUNT_TARGET_NOT_LOADED\\]`, "u"));
+    assert.match(detail, new RegExp(`still missing ${4 - cookedBeef} cooked_beef: hunted 4 porkchop from pig; \\[HUNT_TARGET_NOT_LOADED\\]`, "u"));
     assert.equal(detail.match(/HUNT_TARGET_NOT_LOADED/gu)?.length, 1, detail);
   });
 }
@@ -852,7 +852,7 @@ for (const { why, beef, porkchop, refused, kept } of [
     const { inventory } = await runtime.status();
     const plan = await planRound(runtime, wanted, inventory, knowledge);
     assert.ok(typeof plan !== "string");
-    const step = { status: "failed", detail: `got 4 porkchop from pig; ${NO_COW}`, sourceFailure: true, refused: [refused] } as const;
+    const step = { status: "failed", detail: `hunted 4 porkchop from pig; ${NO_COW}`, sourceFailure: true, refused: [refused] } as const;
     const context = { ...contextFor(runtime), hostileInterruptions: new HostileInterruptions(() => 0) };
     const outcome = { context, step, plan, state: { wanted, usedOwn: [], actions: [] }, bill: wanted, keep: [], missing: wanted, knowledge, lossesBefore: 0, replacementStep: undefined };
     const now = porkchop > 0 ? [...inventory, { name: "porkchop", count: porkchop }] : inventory;
@@ -2273,7 +2273,7 @@ test("a cow refused in a round of beef and porkchop: the pig is hunted, the answ
   assert.ok(aloneDetail.startsWith(COW_REFUSED), aloneDetail);
   const runtime = refusing(COW_REFUSED);
   const result = await huntAll(huntContext(runtime), BEEF_AND_PORK(), "food", newKnowledge());
-  assert.deepEqual(result, { ...alone, refused: ["beef"], detail: `got 4 porkchop from pig; ${aloneDetail}` });
+  assert.deepEqual(result, { ...alone, refused: ["beef"], detail: `hunted 4 porkchop from pig; ${aloneDetail}` });
   assert.deepEqual(runtime.submitted.map(({ tool, input }) => [tool, input.mob_name]), [["collect_mob_drop", "cow"], ["collect_mob_drop", "pig"]]);
 });
 
@@ -2296,7 +2296,7 @@ test("a refusal kept from an earlier round is answered at its item, and the next
   const knowledge = newKnowledge();
   knowledge.huntFailed.set("beef", { status: "failed", sourceFailure: true, detail: COW_REFUSED });
   const result = await huntAll(huntContext(runtime), BEEF_AND_PORK(), "food", knowledge);
-  assert.deepEqual(result, { status: "failed", sourceFailure: true, refused: ["beef"], detail: `got 4 porkchop from pig; ${COW_REFUSED}` });
+  assert.deepEqual(result, { status: "failed", sourceFailure: true, refused: ["beef"], detail: `hunted 4 porkchop from pig; ${COW_REFUSED}` });
   assert.deepEqual(runtime.submitted.map(({ tool, input }) => [tool, input.mob_name]), [["collect_mob_drop", "pig"]]);
 });
 

@@ -130,9 +130,29 @@ test("a combined refusal keeps the got lead and the refused mob inside the failu
   runtime.failNext.collect_mob_drop = { error: "[HUNT_TARGET_NOT_LOADED] No loaded cow remained after observing beef 0/4." };
   const result = await huntAll(withHostiles(runtime), new Map([["beef", { mob: "cow", count: 4 }], ["porkchop", { mob: "pig", count: 4 }]]), "food", newKnowledge());
   const detail = result.status === "failed" ? result.detail : "";
-  assert.ok(cut(detail, FAILURE_DETAIL_CHARS[2]!).includes("got 4 porkchop from pig"), detail);
+  assert.ok(cut(detail, FAILURE_DETAIL_CHARS[2]!).includes("hunted 4 porkchop from pig;"), detail);
   assert.ok(cut(detail, FAILURE_DETAIL_CHARS[2]!).includes("cow"), detail);
 });
+
+// Plan 2026-12-21-level6-c-review-fixes Task 9 (s10 S2): a source refusal is shared by its mob, except HUNT_DROP_NOT_GIVEN, the refusal of
+// one drop. Red on the old code: the DROP_NOT_GIVEN row (the old code shared every refusal by mob, so mutton was never hunted); the other rows are guards.
+for (const { code, error, calls, refused } of [
+  { code: "HUNT_DROP_NOT_GIVEN", error: "[HUNT_DROP_NOT_GIVEN] 2 sheep killed and none gave white_wool: a sheep always drops it, so the drops were not picked up (out of reach, despawned or taken). Look for them where the sheep died, or check the inventory is not full.", calls: ["white_wool", "mutton"], refused: ["white_wool"] },
+  { code: "HUNT_TARGET_NOT_LOADED", error: "[HUNT_TARGET_NOT_LOADED] No loaded sheep remained.", calls: ["white_wool"], refused: ["white_wool", "mutton"] },
+  { code: "HUNT_NO_SHIELD", error: "[HUNT_NO_SHIELD] Refused to go on: no shield remains after the hunt began; 0 of 4 carried.", calls: ["white_wool"], refused: ["white_wool", "mutton"] },
+  { code: "HUNT_OUTMATCHED", error: "[HUNT_OUTMATCHED] Refused to go on: the selected sheep leaves a melee margin of unknown, under fight_margin 1; 0 of 4 carried.", calls: ["white_wool"], refused: ["white_wool", "mutton"] },
+  { code: "HUNT_APPROACH_STOPPED", error: "[HUNT_APPROACH_STOPPED] Could not complete an engagement with the selected sheep: the path was lost.", calls: ["white_wool"], refused: ["white_wool", "mutton"] },
+] satisfies { code: string; error: string; calls: string[]; refused: string[] }[]) {
+  test(`a ${code} refusal of white_wool from sheep: mutton from the same sheep ${calls.length === 2 ? "is still hunted" : "is refused with no second hunt"}`, async () => {
+    const runtime = new FakeRuntime();
+    const sheep = [{ mob: "sheep", chance: 1, hostile: false, loaded: 1 }];
+    runtime.mobDrops = { mutton: sheep, white_wool: sheep };
+    runtime.failNext.collect_mob_drop = { error };
+    const result = await huntAll(withHostiles(runtime), new Map([["white_wool", { mob: "sheep", count: 4 }], ["mutton", { mob: "sheep", count: 4 }]]), "food", newKnowledge());
+    assert.deepEqual(runtime.submitted.filter((call) => call.tool === "collect_mob_drop").map(({ input }) => input.drop_name), calls);
+    assert.deepEqual(result.status === "failed" ? result.refused : null, refused);
+  });
+}
 
 test("other sources stay inside the 300 cut", async () => {
   const cowBiomes = ["bamboo_jungle", "birch_forest", "cherry_grove", ...Array.from({ length: 18 }, (_, index) => `made_up_biome_${index}`)];
