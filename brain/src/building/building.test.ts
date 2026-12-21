@@ -4,6 +4,7 @@ import minecraftData from "minecraft-data";
 import { batchCells, billOfMaterials, buildBatches, FACING_VECTOR, MAX_BATCH_CELLS, placeBlueprint, shortfall, type Blueprint, type Facing, type WorldCell } from "./blueprint.ts";
 import { house, HOUSE_SIZES, type HouseSize } from "./house.ts";
 import { chooseSite, planHouse } from "./plan.ts";
+import { houseBox } from "../skills/build-house.ts";
 import { STYLES } from "./styles.ts";
 
 const FACINGS: readonly Facing[] = ["north", "south", "east", "west"];
@@ -219,4 +220,23 @@ test("a gable roof's slopes face each other and a one-cell ridge row is a slab",
   assert.ok(ridge.length > 0 && ridge.every((cell) => cell.shape === "slab"), "the top row is slab");
   const facings = new Set(blueprint.cells.filter((cell) => cell.shape === "stairs").map((cell) => cell.facing));
   assert.deepEqual([...facings].sort(), ["east", "west"], "5x5 slopes across x");
+});
+
+test("every house fits its home plot: no cell of it, nor of its box, reaches more than 9 blocks from the door or 4 below it", () => {
+  const door = { x: 0, y: 64, z: 0 };
+  for (const style of STYLES.values()) {
+    for (const size of SIZES) {
+      for (const facing of FACINGS) {
+        const label = `${style.id} ${size} ${facing}`;
+        const plan = planHouse(style, size, { door, facing });
+        const box = houseBox(plan.batches.flat());
+        const cells: { x: number; y: number; z: number }[] = [...plan.cells];
+        for (let x = box.min.x; x <= box.max.x; x += 1) for (let y = box.min.y; y <= box.max.y; y += 1) for (let z = box.min.z; z <= box.max.z; z += 1) cells.push({ x, y, z });
+        for (const cell of cells) {
+          const reach = { x: Math.abs(cell.x - door.x), z: Math.abs(cell.z - door.z), up: cell.y - door.y, down: door.y - cell.y };
+          assert.ok(reach.x <= 9 && reach.z <= 9 && reach.up <= 9 && reach.down <= 4, `${label}: cell ${key(cell)} is out of the home plot (reach ${JSON.stringify(reach)})`);
+        }
+      }
+    }
+  }
 });
