@@ -6,7 +6,11 @@ import { plugin as toolPlugin } from "mineflayer-tool";
 import { scenarioDefinitionSchema } from "mine-labs";
 import { Vec3 } from "vec3";
 import { createFakeBot, createFakeClock, itemOf, listenersAddedSince, type FakeClock } from "../../src/test-support/fake-bot/index.ts";
-import { prepareScenarioBot } from "./scenario-bot.ts";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
+import type { NodeClientSession } from "mine-labs/client";
+import { heightHint } from "../../src/world/height-hints.ts";
+import { closeScenarioBot, createScenarioBot, prepareScenarioBot } from "./scenario-bot.ts";
 
 const FEET = new Vec3(0, 0, 0);
 
@@ -378,4 +382,22 @@ test("a stopped server fails the slot wait at the stall bound, 20 s, and never r
   for (const event of ["spawn", "health", "physicsTick"] as const) assert.equal(added(event), 0, `${event} listener leaked`);
   await clock.advance(120_000);
   assert.equal(clock.pendingGlobalTimers(), baseline, "no timer left behind");
+});
+
+test("the scenario's own bot keeps the height a map_chunk packet gives after its creation, as the product's bot does", async () => {
+  // A socket that accepts and says nothing: the bot is created and connecting, no Minecraft server runs (port from the system, T8).
+  const idle = createServer((socket) => { socket.on("error", () => {}); });
+  await new Promise<void>((done) => idle.listen(0, "127.0.0.1", done));
+  const session = { host: "127.0.0.1", port: (idle.address() as AddressInfo).port, username: "Actor", version: "1.21.4", signal: new AbortController().signal, log: () => {}, chat: () => {} } as unknown as NodeClientSession;
+  const bot = createScenarioBot(session);
+  try {
+    Object.assign(bot, { game: { minY: -64 } }); // what the join packet gives; the bot has none before it
+    const words = Array.from({ length: 37 }, () => [16810048, 537921540]);
+    assert.equal(heightHint(bot)(0, 0), null, "no packet yet");
+    bot._client.emit("map_chunk", { x: 0, z: 0, heightmaps: { type: "compound", value: { WORLD_SURFACE: { type: "longArray", value: words } } } });
+    assert.equal(heightHint(bot)(0, 0), -60, "the hint of the packet: a surface read answers its column");
+  } finally {
+    closeScenarioBot(bot);
+    await new Promise<void>((done) => idle.close(() => done()));
+  }
 });

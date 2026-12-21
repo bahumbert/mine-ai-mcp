@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadScenario, scenarioDefinitionSchema } from "mine-labs";
+import { Vec3 } from "vec3";
 import { navigateInputSchema } from "../../../src/actions/navigate/contract.ts";
 import { HORIZONTAL_TICKS_PER_BLOCK, nearXzGoal } from "../../../src/navigation/goals/index.ts";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../../src/test-support/fake-bot/index.ts";
@@ -26,11 +27,13 @@ const SCENES = {
   "open-floor-day": "day", "open-floor-night": "night", "cave-only-way-kept": "day",
   "dark-cost-day": "day", "dark-cost-night": "night", "dark-cost-hunt": "day", "dark-cost-torch-placed": "night", "dark-cost-dark-start": "night",
   "walk-up-from-cave-shallow": "day", "walk-up-from-cave-deep": "day",
-  "house-floor-day": "day", "house-floor-closed-day": "day", "house-chest-day": "day",
+  "house-floor-day": "day", "house-floor-closed-day": "day", "house-chest-day": "day", "chest-through-door": "day",
 } as const;
+/** The scenario folder of each scene that is not under `navigation/`. */
+const SCENE_FOLDER: Readonly<Record<string, string>> = { "chest-through-door": "store" };
 /** A lane's offset and an x offset no lane has: a driver that forgets or doubles either axis is seen. */
 const SIDEWAYS = arenaFrame({ x: 64, z: 1536 });
-const file = (name: string) => path.join(MINECRAFT_DIR, `scenarios/navigation/${name}.yaml`);
+const file = (name: string) => path.join(MINECRAFT_DIR, `scenarios/${SCENE_FOLDER[name] ?? "navigation"}/${name}.yaml`);
 
 async function sceneOf(name: string, arena = arenaFrame(ZERO_ARENA)) {
   const scenario = await loadScenario(file(name));
@@ -198,6 +201,50 @@ for (const ticksPerSecond of [20, 10]) {
     }
   });
 }
+
+/** The scene's own after-call rule on a leg that sends no walk: its state rule is the only thing the leg's verdict reads. */
+const DOOR_SHUT: NavScene["states"][number] = { at: [4, -60, -1], name: "open", value: "false" };
+async function afterRig(ticksPerSecond: number) {
+  const rig = await legRig("chest-through-door", { ticksPerSecond });
+  const expect = { ...rig.leg.expect, endWithin: undefined, way: undefined, solidAfter: [], statesAfter: [DOOR_SHUT] };
+  return { ...rig, leg: { ...rig.leg, expect } };
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`a state the leg must leave and the world never shows is reported after the scene's settle ticks of server time at ${ticksPerSecond} tps, and a held rule ends the wait at once`, async () => {
+    const unmet = await afterRig(ticksPerSecond);
+    using _timers = unmet.clock.install();
+    const age = unmet.context.bot.time.age;
+    const outcome = await unmet.clock.settle(runLeg(unmet.context, unmet.params, unmet.leg), 31_000);
+    assert.equal(outcome.ok, false);
+    assert.match(JSON.stringify(outcome.detail), /4,-60,-1 has no open state/u);
+    assert.ok(unmet.context.bot.time.age - age >= unmet.params.settleTicks, "the wait lasted the scene's settle ticks of server time");
+    assert.equal(unmet.added("physicsTick"), 0);
+    assert.equal(unmet.clock.pendingGlobalTimers(), 0);
+
+    const held = await afterRig(ticksPerSecond);
+    held.harness.world.setCell(new Vec3(...DOOR_SHUT.at), { name: "oak_door", properties: { open: false } });
+    const heldAge = held.context.bot.time.age;
+    const passed = await held.clock.settle(runLeg(held.context, held.params, held.leg), 31_000);
+    assert.equal(passed.ok, true, JSON.stringify(passed.detail));
+    assert.equal(held.context.bot.time.age, heldAge, "a rule that holds waits for no server tick");
+    assert.equal(held.added("physicsTick"), 0);
+    assert.equal(held.clock.pendingGlobalTimers(), 0);
+  });
+}
+
+test("a stopped server ends the after-call wait on its clock with CLOCK_STOPPED, and leaves no listener or timer", async () => {
+  const rig = await afterRig(20);
+  using _timers = rig.clock.install();
+  rig.harness.server.stop();
+  const age = rig.context.bot.time.age;
+  const outcome = await rig.clock.settle(runLeg(rig.context, rig.params, rig.leg), 31_000);
+  assert.equal(outcome.ok, false);
+  assert.match(JSON.stringify(outcome.detail), /the server's clock stood still/u);
+  assert.equal(rig.context.bot.time.age, age, "the stopped server's age never moved");
+  assert.equal(rig.added("physicsTick"), 0);
+  assert.equal(rig.clock.pendingGlobalTimers(), 0);
+});
 
 test("a block state the scene expects is read as the game's property, whatever type the reader gives it, and a missing one is named", () => {
   const rule: NavScene["states"][number] = { at: [4, -60, -1], name: "open", value: "true" };

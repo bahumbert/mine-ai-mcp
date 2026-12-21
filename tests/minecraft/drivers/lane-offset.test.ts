@@ -119,6 +119,7 @@ const OWN_TEST = new Set([
   "passing-body.ts", // passing-body.test.ts runs it in a lane: framed input, body, witness, expected and next cells; the stand-in has no tagged body to hold a cell.
   "open-floor-day.ts", "open-floor-night.ts", "cave-only-way-kept.ts", "dark-cost-day.ts", "dark-cost-night.ts", "dark-cost-hunt.ts", "dark-cost-torch-placed.ts", "dark-cost-dark-start.ts",
   "house-floor-day.ts", "house-floor-closed-day.ts", "house-chest-day.ts",
+  "chest-through-door.ts", // re-exports nav-scene-run.ts like house-chest-day.ts: navSceneParams frames every coordinate, the after-call cells included; nav-scene.test.ts checks the scene's params in a lane.
   "walk-up-from-cave-shallow.ts", "walk-up-from-cave-deep.ts", // nav-scene-run.ts reads every cell through the arena frame; nav-scene.test.ts checks each scene's params in a lane (the stand-in has no stone to assert on).
   "bamboo-offset-stance.ts", // its cell follows the lane's absolute coordinates, so no zero run shifts into it; bamboo-offset-stance.test.ts runs it in a lane.
   "footing-cooldown-fight.ts", // takes no coordinate: the pedestal, the landing and the zombie are `~`-relative to the actor (@s) and its params hold none; the stand-in actor holds no starting weapon, which the driver asserts before its first chat.

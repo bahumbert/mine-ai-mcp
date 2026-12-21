@@ -1,6 +1,7 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { ActionOutput } from "../action.js";
+import { BLOCK_USE_REACH } from "../block-in-sight.js";
 import { registryNameSchema } from "../registry-name.js";
 
 export const USE_CONTAINER = "use_container" as const;
@@ -233,12 +234,19 @@ function itemList(items: readonly string[]): string {
   return items.join(", ");
 }
 
+/** A block or a standing cell, printed as whole numbers in the outcome texts. */
+type Coordinates = { readonly x: number; readonly y: number; readonly z: number };
+
 export const useContainerOutcomes = {
   unknownItems: (items: readonly string[]) =>
     `[UNKNOWN_CONTAINER_ITEMS] Minecraft has no item registry entries named: ${itemList(items)}.`,
   unavailable: (operation: "deposit" | "withdraw", item: string, available: number, requested: number) =>
     `[CONTAINER_${operation === "deposit" ? "DEPOSIT" : "WITHDRAW"}_SHORTAGE] Only ${item} x${available} was available; requested x${requested}.`,
   routeStopped: (reason: string) => `[CONTAINER_UNREACHABLE] Pathfinder could not reach the container: ${reason}.`,
+  notInSight: (at: Coordinates, from: Coordinates) =>
+    `[CONTAINER_NOT_IN_SIGHT] No place within ${BLOCK_USE_REACH} blocks of the container at ${at.x} ${at.y} ${at.z} that the bot can stand on (a doorway does not count) has a clear line to one of its faces: a wall, a closed door or another block covers them (the bot stands at ${from.x} ${from.y} ${from.z}). Walk to it through a door, dig a block beside it, or use another container.`,
+  sightWalkFailed: (at: Coordinates, from: Coordinates, route: string) =>
+    `[CONTAINER_NOT_IN_SIGHT] A place that sees the container at ${at.x} ${at.y} ${at.z} exists, but the walk there, from ${from.x} ${from.y} ${from.z}, ended without sight: ${route}. Try again, open the way, or use another container.`,
   blockUnloaded: "[CONTAINER_BLOCK_UNLOADED] The target block was not loaded after navigation; stored memory was retained.",
   unsupportedBlock: (blockName: string) =>
     `[CONTAINER_NOT_PRESENT] The loaded target block is ${blockName}, not a supported location-owned container.`,

@@ -114,6 +114,14 @@ function legVerdict(context: ScenarioContext, scene: NavScene, leg: NavLeg, stat
   return wrong;
 }
 
+/** The leg's after-call rules that do not hold yet: the solid cells it must keep and the states it must leave. */
+function afterProblems(context: ScenarioContext, leg: NavLeg): string[] {
+  return [
+    ...leg.expect.solidAfter.filter((cell) => !solidAtCell(context, cell)).map((cell) => `${cell.join(",")} is not solid after the call`),
+    ...leg.expect.statesAfter.flatMap((rule) => stateProblem(context.bot.blockAt(vec(rule.at))?.getProperties(), rule) ?? []),
+  ];
+}
+
 export async function runLeg(context: ScenarioContext, scene: NavScene, leg: NavLeg): Promise<LegOutcome> {
   const built = await buildLegBlocks(context, scene, leg);
   if (built.length > 0) return { ok: false, detail: { leg: leg.name, precondition: built } };
@@ -122,7 +130,10 @@ export async function runLeg(context: ScenarioContext, scene: NavScene, leg: Nav
   const unsubscribe = context.onNavigationEvent?.((event) => searches.observe(event));
   let output: Awaited<ReturnType<ScenarioContext["call"]>>;
   try { output = await context.call(leg.call.action, callInput(leg)); } finally { sampler.stop(); unsubscribe?.(); }
-  const wrong = legVerdict(context, scene, leg, output.result.status, sampler.samples);
+  const settledAfter = leg.expect.solidAfter.length + leg.expect.statesAfter.length > 0
+    ? await settled(context, scene.settleTicks, () => afterProblems(context, leg))
+    : [];
+  const wrong = [...legVerdict(context, scene, leg, output.result.status, sampler.samples), ...settledAfter];
   const touched = wayTouched(sampler.samples, scene.ways);
   return { ok: wrong.length === 0, detail: { leg: leg.name, status: output.result.status, wrong, touched, searches: searches.records(), sent: callInput(leg),
     end: context.bot.entity.position.toArray().map((v) => Number(v.toFixed(2))), summary: wrong.length > 0 ? output.summary : undefined } };

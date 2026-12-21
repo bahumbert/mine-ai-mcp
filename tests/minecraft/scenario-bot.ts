@@ -9,6 +9,7 @@ import { observeScenarioPlayerPreparation } from "./player-preparation.ts";
 import { watchServerTags } from "../../src/world/server-tags.ts";
 import { watchAirHistory } from "../../src/world/air-supply.ts";
 import { watchPlacedLights } from "../../src/world/placed-lights.ts";
+import { watchHeightHints } from "../../src/world/height-hints.ts";
 
 type PreparationSession = Pick<NodeClientSession, "scenario" | "signal" | "ready" | "arranged">;
 
@@ -81,6 +82,8 @@ export function createScenarioBot(session: NodeClientSession): Bot {
   watchServerTags(bot);
   watchAirHistory(bot);
   watchPlacedLights(bot);
+  // The product installs it at the bot's creation (`runtime-host.ts` `attachBotWatchers`), before any `map_chunk`: without it no height is kept and a surface read answers null.
+  watchHeightHints(bot);
   // Match the MCP host's allowance for runtime observers.
   bot.setMaxListeners(40);
   bot.on("error", (error) => session.log(`bot error: ${error.message}`));
