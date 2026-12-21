@@ -48,6 +48,11 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
   const chosen = resumed === null ? await newHouseMaterials(context, style, step, snapshot.inventory) : { materials: resumed.materials ?? {}, shapes: resumed.shapes ?? {}, plainRoles: resumed.plainRoles ?? [] };
   if (typeof chosen === "string") return { status: "failed", detail: `cannot build ${what} with those materials: ${chosen}` };
   const plan = planHouse(style, step.size, resumed?.site ?? (at === null ? chooseSite(snapshot.position, toward) : siteAt(at, toward)), chosen.materials, chosen.shapes, chosen.plainRoles);
+  // A resumed house's result says what it resumed (spec D5); a stopped result has no detail and stays as it is.
+  const said = (result: SkillResult): SkillResult => {
+    if (resumed === null || result.status === "stopped" || result.detail === undefined) return result;
+    return { ...result, detail: `${result.detail}${resumedClause(resumed, kind, step)}` };
+  };
   if (resumed === null) {
     // A new site clear of every protected area before anything is protected or dug, and if not, where the nearest
     // clear one is (live 2026-10-03: told only "choose another zone clear of it", she stepped one block at a time,
@@ -78,14 +83,21 @@ export async function build(context: SkillContext, step: Extract<Step, { skill: 
     context.progress?.(`walking to the site of ${what} at ${at.x} ${at.y} ${at.z}`);
     const there = await context.body.act("navigate", navigateInput(stand, 1), `Walk to the site of ${what}.`, { signal: context.signal });
     if (context.signal.aborted) return { status: "stopped" };
-    if (there.status !== "succeeded") return { status: "failed", detail: `could not reach the site of ${what} at ${at.x} ${at.y} ${at.z}: ${there.error ?? there.status}` };
+    if (there.status !== "succeeded") return said({ status: "failed", detail: `could not reach the site of ${what} at ${at.x} ${at.y} ${at.z}: ${there.error ?? there.status}` });
   }
   // The bill is not scaffolding while the house is built: the walks of the site's leveling used the very blocks it needs
   // (live 2026-10-04: 16 of 36 cobblestone).
   const identity = resumed === null
     ? { ...(own ? context.self !== undefined && { owner: context.self } : { owner: context.requester }), dimension: snapshot.dimension }
     : { ...(resumed.owner !== undefined && { owner: resumed.owner }), ...(resumed.dimension !== undefined && { dimension: resumed.dimension }) };
-  return withMaterialsKept(context.runtime, plan.bill.map((entry) => entry.item), () => buildOnSite(context, { step, kind, what, style, own, resumed, plan, identity }));
+  return withMaterialsKept(context.runtime, plan.bill.map((entry) => entry.item), () => buildOnSite(context, { step, kind, what, style, own, resumed, plan, identity })).then(said);
+}
+
+/** The clause a resumed house's result ends with: what it resumed, its saved materials, and that the step's were not used. */
+function resumedClause(resumed: UnfinishedHouse, kind: string, step: Extract<Step, { skill: "build" }>): string {
+  const saved = Object.entries(resumed.materials ?? {}).map(([role, block]) => `${role} ${block}`);
+  const withSaved = saved.length === 0 ? "" : ` with its saved materials (${saved.join(", ")})`;
+  return `; resumed your unfinished ${kind}${withSaved}${step.materials === undefined ? "" : ", not the step's materials"}`;
 }
 
 /** What a new house is made of: the step's role map or its list of full blocks filled into the structural roles; else the sentence that refuses them. */

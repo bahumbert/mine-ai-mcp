@@ -88,6 +88,67 @@ test("a pre-a3 unfinished house resumes with full blocks", async () => {
   assert.ok(blocks.every((cell) => !["oak_stairs", "oak_slab", "spruce_stairs", "spruce_slab"].includes(cell.block_name)));
 });
 
+// A resumed house says what it resumed (spec D5): the saved materials, and that the step's were not used.
+const RESUMED_SITE = { kind: "small medieval house", site: { door: { x: 0, y: 64, z: 2 }, facing: "north" as const }, part: 2, prepared: true };
+const SAVED_CLAUSE = "; resumed your unfinished small medieval house with its saved materials (foundation dirt, wall oak_log)";
+
+function resumingContext(runtime: FakeRuntime, materials: Record<string, string> | undefined): SkillContext {
+  const building = { unfinished: { ...RESUMED_SITE, ...(materials !== undefined && { materials }) } as UnfinishedHouse };
+  return contextFor(runtime, { style: "medieval", building });
+}
+
+test("a resumed house with saved materials says so, and that the step's materials were not used", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
+  const saved = { foundation: "dirt", wall: "oak_log" };
+  const map = await runStep({ skill: "build", structure: "house", size: "small", materials: { foundation: "cobblestone" } }, resumingContext(runtime, saved));
+  assert.equal(map.status, "done", JSON.stringify(map));
+  assert.ok(map.detail?.endsWith(`${SAVED_CLAUSE}, not the step's materials`), map.detail);
+  const bare = await runStep({ skill: "build", structure: "house", size: "small" }, resumingContext(runtime, saved));
+  assert.equal(bare.status, "done", JSON.stringify(bare));
+  assert.ok(bare.detail?.endsWith(SAVED_CLAUSE), bare.detail);
+  assert.doesNotMatch(bare.detail ?? "", /not the step's materials/u);
+  const list = await runStep({ skill: "build", structure: "house", size: "small", materials: ["cobblestone"] }, resumingContext(runtime, saved));
+  assert.equal(list.status, "done", JSON.stringify(list));
+  assert.ok(list.detail?.endsWith(`${SAVED_CLAUSE}, not the step's materials`), list.detail);
+});
+
+test("a resumed house with no saved materials says it resumed, without naming materials", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, resumingContext(runtime, undefined));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.ok(result.detail?.endsWith("; resumed your unfinished small medieval house"), result.detail);
+});
+
+test("a resumed house whose part fails says it resumed in the failed detail", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
+  runtime.failNext.build_structure = { error: "[BUILD_INCOMPLETE] 1 cell still wrong" };
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, resumingContext(runtime, { foundation: "dirt", wall: "oak_log" }));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.ok(failedDetail(result).endsWith(SAVED_CLAUSE), failedDetail(result));
+});
+
+test("a resumed house given coordinates whose site walk fails says it resumed in the failed detail", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
+  runtime.failNext.navigate = { error: "[NAVIGATION_NO_PATH] no path to 0 64 2" };
+  const step = stepSchema.parse({ skill: "build", structure: "house", size: "small", x: 0, y: 64, z: 2 });
+  const result = await runStep(step, resumingContext(runtime, { foundation: "dirt", wall: "oak_log" }));
+  assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.match(failedDetail(result), /^could not reach the site of a small medieval house at 0 64 2: \[NAVIGATION_NO_PATH\] no path to 0 64 2; resumed your unfinished/u);
+  assert.ok(failedDetail(result).endsWith(SAVED_CLAUSE), failedDetail(result));
+});
+
+test("a new house says nothing about resuming", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
+  const result = await runStep({ skill: "build", structure: "house", size: "small" }, contextFor(runtime, { style: "medieval", building: { unfinished: null } }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.doesNotMatch(result.detail ?? "", /resumed/u);
+});
+
 test("a build names only its missing style or substitute items and the fetch step before touching the world", async () => {
   for (const row of [
     { inventory: [{ name: "oak_planks", count: 30 }, { name: "cobblestone", count: 64 }], materials: undefined, missing: "42 spruce_stairs, 6 oak_planks, 24 oak_log, 7 spruce_slab, 3 glass_pane, 1 oak_door" },
@@ -228,7 +289,9 @@ test("the same entity in the cell twice keeps the house; the same policy refusal
   for (const _ of [1, 2]) {
     runtime.failNext.build_structure = cow;
     const detail = await runStep({ skill: "build", structure: "house", size: "small" }, context).then((result) => (result.status === "failed" ? result.detail : ""));
-    assert.match(detail, /resumes it there$/u);
+    // The first build starts the house (no resumed clause); the second resumes it, so its detail ends with the clause (spec D5).
+    const tail = _ === 1 ? "" : "; resumed your unfinished small medieval house";
+    assert.ok(detail.endsWith(`resumes it there${tail}`), detail);
     assert.ok(building.unfinished !== null, "kept after the entity refusal");
   }
   for (const cause of ["route", "placement"]) {
