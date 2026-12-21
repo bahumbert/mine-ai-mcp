@@ -200,9 +200,13 @@ test("a farm whose water is gone reads part done, naming its middle, and stores 
   const { runtime, farms, remembered } = grownFarm({ crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 8, ripeAge: { wheat: 7 }, water: 0 });
   runtime.tendSkipped = { "not tillable (air)": [{ x: 4, z: 6 }] };
   runtime.tendSkippedStatus = "failed";
+  // The middle-left answer is a part-done one: a tend that harvested nothing says so, never "nothing was ripe" (Task 19).
+  runtime.tendHarvest = { harvested: 0, gained: {}, dropsLeft: [] };
   const result = await runStep({ skill: "farm", size: 3 }, contextFor(runtime, { farms, rememberFarm: (farm) => remembered.push(farm) }));
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.equal(result.status === "done" ? result.partly : undefined, true);
+  assert.match(result.status === "done" ? result.detail : "", /, partly: nothing harvested; now 8 planted/u);
+  assert.doesNotMatch(result.status === "done" ? result.detail : "", /nothing was ripe/u);
   assert.match(result.status === "done" ? result.detail : "", /; its middle at 4 63 6 has no water \(it is gone\): farm it again carrying a water_bucket to pour it back$/u);
   assert.equal(remembered[0]?.firstRipeIn, firstRipeIn(3, false, 0, 7));
 });
@@ -424,6 +428,20 @@ test("a known farm's tend that harvested nothing says nothing was ripe", async (
   assert.match(result.status === "done" ? result.detail : "", /^tended your wheat_seeds farm around 4 63 6: nothing was ripe; now 8 planted, 0 ripe, 0 farmland empty$/u);
 });
 
+test("a part-done tend that harvested nothing says nothing harvested, never nothing was ripe", async () => {
+  // Plan 2026-12-21-level6-c-review-fixes-part2 Task 19 (s6 S4): the review's probe, 8 cells unreachable, 0 harvested.
+  const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
+  runtime.tendAfter = { crops: { "wheat age 7 ripe": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  runtime.tendHarvest = { harvested: 0, gained: {}, dropsLeft: [] };
+  runtime.tendSkipped = { "unreachable: no path": Array.from({ length: 8 }, (_, index) => ({ x: index % 3, z: Math.floor(index / 3) })) };
+  runtime.tendSkippedStatus = "partial";
+  const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { farms: ripeKnownFarm }));
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.equal(result.status === "done" ? result.partly : undefined, true);
+  assert.match(result.status === "done" ? result.detail : "", /, partly: nothing harvested; now 8 planted, 8 ripe, 0 farmland empty/u);
+  assert.doesNotMatch(result.status === "done" ? result.detail : "", /nothing was ripe/u);
+});
+
 test("a known farm's tend from a runtime that reports no harvest keeps the text it had", async () => {
   const runtime = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
   runtime.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
@@ -460,6 +478,13 @@ test("a known farm's harvest counts only what was gained above zero, and says no
   none.tendHarvest = { harvested: 8, gained: { wheat_seeds: -2, carrot: 0 }, dropsLeft: [] };
   const bare = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(none, { farms: ripeKnownFarm }));
   assert.match(bare.status === "done" ? bare.detail : "", /^tended your wheat_seeds farm around 4 63 6: harvested 8 ripe crops; now 8 planted, 0 ripe, 0 farmland empty$/u);
+
+  // One harvested crop is singular (plan 2026-12-21-level6-c-review-fixes-part2 Task 19, N1); 8 above stays plural.
+  const one = farmRuntime([{ name: "wooden_hoe", count: 1 }, { name: "wheat_seeds", count: 8 }]);
+  one.tendAfter = { crops: { "wheat age 0": 8 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
+  one.tendHarvest = { harvested: 1, gained: { wheat: 1 }, dropsLeft: [] };
+  const single = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(one, { farms: ripeKnownFarm }));
+  assert.match(single.status === "done" ? single.detail : "", /: harvested 1 ripe crop \(got 1 wheat\); now 8 planted/u);
 });
 
 test("a known farm's harvest lists what it gained most first, then by name, and names what was left on the ground after it", async () => {

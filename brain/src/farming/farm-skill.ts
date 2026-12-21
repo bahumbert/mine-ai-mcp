@@ -88,11 +88,12 @@ export async function plantingItem(runtime: SkillContext["runtime"], crop: strin
 /**
  * What a known farm's tend harvested, as its answer leads with it (plan 2026-12-20-ranching-r1-fixes Task R5): the
  * count, what the harvest gave (most first), what it left on the ground. Empty for a new farm or a runtime that reports
- * no harvest: the answer then reads as it did.
+ * no harvest: the answer then reads as it did. A part-done tend that harvested nothing says so: "nothing was ripe" would
+ * claim the whole plot was checked (plan 2026-12-21-level6-c-review-fixes-part2 Task 19).
  */
-function harvestedText(tended: z.infer<typeof tendedSchema>["tended"] | undefined, known: boolean): string {
+function harvestedText(tended: z.infer<typeof tendedSchema>["tended"] | undefined, known: boolean, partial: boolean): string {
   if (!known || tended?.harvested === undefined) return "";
-  if (tended.harvested === 0) return "nothing was ripe; now ";
+  if (tended.harvested === 0) return partial ? "nothing harvested; now " : "nothing was ripe; now ";
   const got = Object.entries(tended.gained ?? {})
     .filter(([, count]) => count > 0)
     .sort(([nameA, countA], [nameB, countB]) => countB - countA || nameA.localeCompare(nameB))
@@ -102,7 +103,8 @@ function harvestedText(tended: z.infer<typeof tendedSchema>["tended"] | undefine
     ...(got.length > 0 ? [`got ${got.join(", ")}`] : []),
     ...(left.length > 0 ? [`left on the ground: ${left.join(", ")}`] : []),
   ];
-  return `harvested ${tended.harvested} ripe crops${parts.length > 0 ? ` (${parts.join("; ")})` : ""}; now `;
+  const count = tended.harvested === 1 ? "1 ripe crop" : `${tended.harvested} ripe crops`;
+  return `harvested ${count}${parts.length > 0 ? ` (${parts.join("; ")})` : ""}; now `;
 }
 
 /** A done result with a note appended to its detail; other results as they are. */
@@ -399,11 +401,11 @@ async function tend(context: SkillContext, plot: FarmPlot, crop: string, plant: 
     : `${state.empty} farmland empty`;
   const growing = describeStage(state);
   const summary = `${state.planted} planted, ${state.ripe} ripe, ${empty}${growing === "" ? "" : `, ${growing}`}`;
-  const harvest = harvestedText(tended, made.previous !== undefined);
-  if (outcome.status === "succeeded") return { status: "done", detail: `${doneDetail}: ${harvest}${summary}` };
-  if (outcome.status === "partial") return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvest}${summary}; ${left ?? outcome.error ?? ""}` };
+  const known = made.previous !== undefined;
+  if (outcome.status === "succeeded") return { status: "done", detail: `${doneDetail}: ${harvestedText(tended, known, false)}${summary}` };
+  if (outcome.status === "partial") return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvestedText(tended, known, true)}${summary}; ${left ?? outcome.error ?? ""}` };
   // The rest of the farm was tended and only its middle is dry: part done, the fix named (plan 2026-12-20-farm-by-home-a2 T4).
-  if (onlyMiddleLeft(outcome.error, tended?.skipped, plot.water)) return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvest}${summary}; its middle at ${plot.water.x} ${plot.water.y} ${plot.water.z} has no water (it is gone): farm it again carrying a water_bucket to pour it back` };
+  if (onlyMiddleLeft(outcome.error, tended?.skipped, plot.water)) return { status: "done", partly: true, detail: `${doneDetail}, partly: ${harvestedText(tended, known, true)}${summary}; its middle at ${plot.water.x} ${plot.water.y} ${plot.water.z} has no water (it is gone): farm it again carrying a water_bucket to pour it back` };
   // Ground of air: the plot hangs in a cave or over a pit (live 2026-10-09: Ayla, in a cave at y 10, farmed "near my
   // current position" 20 times, each "25 not tillable (air)").
   const noGround = (tended?.skipped?.["not tillable (air)"]?.length ?? 0) >= plot.size * plot.size
