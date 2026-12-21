@@ -26,17 +26,23 @@ export interface Walked {
   readonly biomeIn?: BiomePlace;
 }
 
+/** The pen's bring for a living animal in sight with a ready pen, when its kind has food (one `mobWhereabouts` read); "" otherwise. */
+async function penBringText(context: SkillContext, mob: NearbyMob): Promise<string> {
+  if (animalMobs([mob]).length !== 1 || context.pen?.()?.state !== "ready") return "";
+  const eats = (await readWhereabouts(context, new Set([mob.name])))[mob.name]?.eats;
+  if (!eats || eats.length === 0) return "";
+  return `pen do:"bring" leads a living one into your pen (it within ${TEMPT_RANGE} blocks of you, you within ${PEN_READ_RANGE} of the gate); `;
+}
+
 /**
  * What explore says after a creature it found: the way to what it drops. For the `drop` she explored for, `get_items` is
  * offered only when it would take it from this mob (it hunts no hostile or unlikely source, and may craft or smelt it
  * instead); else the `hunt` step is named. With no drop, a hostile mob is named for a hunt step: `get_items` does not
- * hunt it (spec D5). A living animal with a ready pen is first named for the pen's bring (`pen do:"bring"`, R7).
+ * hunt it (spec D5). A living animal with a ready pen is first named for the pen's bring (`pen do:"bring"`, R7), when its
+ * kind has food (`eats`, the food tag `lead_animals` reads); a failed read names none.
  */
 export async function creatureTail(context: SkillContext, mob: NearbyMob, drop: string | undefined): Promise<string> {
-  // A living animal with a ready pen is first named for the pen's bring (spec: the pen's own lead, R7); its limits are the lead's.
-  const bring = animalMobs([mob]).length === 1 && context.pen?.()?.state === "ready"
-    ? `pen do:"bring" leads a living one into your pen (it within ${TEMPT_RANGE} blocks of you, you within ${PEN_READ_RANGE} of the gate); `
-    : "";
+  const bring = await penBringText(context, mob);
   if (drop === undefined) {
     return mob.hostile
       ? `hunt ${mob.name} with a hunt step if it drops what you want (get_items does not hunt a hostile mob; a hunt step needs a carried shield)`
