@@ -85,7 +85,7 @@ async function startHunt(h: Alcove, quarry: Vec3, neutral: boolean, asynchronous
   const action = runtime.actions.find(candidate => candidate.name === "collect_mob_drop")!;
   // Exercise the intended kit below the hunt's admission margin (T2 merge repair, 2026-11-28).
   const input = { mob_name: "enderman", drop_name: "ender_pearl", allow_below_margin: true };
-  const admission = asynchronous ? runtime.asyncActions.submit(action, input, { submission_id: "alcove" }, 1) : null;
+  const admission = asynchronous ? await runtime.asyncActions.submit(action, input, { submission_id: "alcove" }, 1) : null;
   if (admission) assert.equal(admission.state, "accepted");
   const running = admission?.state === "accepted"
     ? runtime.asyncActions.wait(admission.actionId, 120_000).then(result => { assert.equal(result.state, "settled"); return result.state === "settled" ? result.output : null; })
@@ -198,7 +198,7 @@ async function cancelUnderReflex(h: Alcove, hunt: Hunt) {
   h.combat.burn.igniteFor(100);
   h.combat.setHealth(2);
   await witness(h, () => hunt.runtime.status().survival.owner.current === "fire_reflex", "survival body claim");
-  hunt.runtime.asyncActions.cancel(hunt.actionId!, "cancel while survival holds");
+  await hunt.runtime.asyncActions.cancel(hunt.actionId!, "cancel while survival holds");
   assert.equal(hunt.runtime.status().survival.owner.current, "fire_reflex");
   assert.equal(hunt.runtime.status().activeAction?.action, "fire_reflex");
   h.combat.burn.extinguish();
@@ -211,7 +211,7 @@ async function stimulate(h: Alcove, hunt: Hunt, stage: string, exit: Exit) {
   if (exit === "hidden" || exit === "contact") await assertHoldReleased(h, hunt, exit);
   if (exit === "recovery") await assertRecoveryEndsHold(h, hunt);
   if (exit === "caller" || holdOnlyExits.some(only => only === exit)) hunt.cancel.abort();
-  if (exit === "active") hunt.runtime.asyncActions.cancel(hunt.actionId!, "test cancellation");
+  if (exit === "active") await hunt.runtime.asyncActions.cancel(hunt.actionId!, "test cancellation");
   if (exit === "completion") h.combat.kill(hunt.target.id);
   if (exit === "death") h.combat.hurtBot(100, null);
   if (exit === "stopped") h.server.stop();
@@ -288,7 +288,7 @@ for (const rate of [20, 10]) for (const { stage, exit } of cases) {
       await assertEndedAndReleased(h, hunt, stage, exit, age);
     } finally {
       hunt.cancel.abort();
-      if (hunt.actionId) hunt.runtime.asyncActions.cancel(hunt.actionId, "test cleanup");
+      if (hunt.actionId) await hunt.runtime.asyncActions.cancel(hunt.actionId, "test cleanup");
       await h.clock.settle(hunt.runtime.close(), 120_000);
     }
     assert.equal(h.clock.pendingGlobalTimers(), 0, "no deadline outlives the close");

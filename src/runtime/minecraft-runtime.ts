@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Action, ActionOutput, ActionResult } from "../actions/index.js";
 import { actionSqlQueries, createActions, StrongholdEyeFlights } from "../actions/index.js";
-import { AsyncActions, ExecutionStore } from "../session/async-actions.js";
+import { AsyncActions, ExecutionStore, openExecutionRecords, type ExecutionRecord } from "../session/async-actions.js";
 import {
   readRequestIncidents,
   recordIncident,
@@ -174,6 +174,7 @@ interface RuntimeParts {
   readonly combat: CombatController;
   readonly survival: SurvivalObserver;
   readonly chatCommands: ChatCommandRing | null;
+  readonly openExecutions: readonly ExecutionRecord[];
 }
 
 class AttachedMinecraftRuntime implements MinecraftRuntime {
@@ -237,7 +238,7 @@ class AttachedMinecraftRuntime implements MinecraftRuntime {
         survival: { ...status, request: output.request ?? status.request },
       };
     };
-    this.asyncActions = new AsyncActions(runner, this.run, new ExecutionStore(botData, bot.username));
+    this.asyncActions = new AsyncActions(runner, this.run, new ExecutionStore(botData, bot.username), parts.openExecutions);
   }
 
   readRequestIncidents(requestId: number): Promise<IncidentReference[]> {
@@ -441,6 +442,8 @@ function notifySurvivalReceipt(observer: MinecraftRuntimeOptions["onSurvivalRece
 export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntimeOptions): Promise<MinecraftRuntime> {
   await using resources = createRuntimeResources(bot);
   const botData = resources.use(SqlBotData.create(options.botData));
+  // Read before anything attaches: a failed read leaves no listener or timer behind.
+  const openExecutions = await openExecutionRecords(botData, bot.username);
   // One list per bot: routes read it through the provider, the region tools write it (ADR-012).
   const protectedRegions = await ProtectedRegionStore.open(botData);
   setProtectedRegionsProvider(bot, () => protectedRegions.list());
@@ -586,14 +589,8 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   resources.use(attachHungerReflex(bot, reflexes, combat, combat.policy));
 
   return new AttachedMinecraftRuntime(
-    bot,
-    botData,
-    options.botData.identity.scope.kind,
-    frontier,
-    runner,
-    actions,
-    navigation,
-    resources.move(),
-    { incidents, policy: combat.policy, connectionLost, combat, survival, chatCommands },
+    bot, botData, options.botData.identity.scope.kind, frontier, runner,
+    actions, navigation, resources.move(),
+    { incidents, policy: combat.policy, connectionLost, combat, survival, chatCommands, openExecutions },
   );
 }

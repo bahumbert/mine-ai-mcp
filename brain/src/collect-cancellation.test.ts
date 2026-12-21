@@ -37,10 +37,10 @@ function collectionBodyFixture(clock: FakeClock, ticksPerSecond: number) {
     let data: unknown;
     if (name === "collect_block") {
       const { submission_id, wait_timeout_ms, rationale: _rationale, response_format: _format, ...input } = args;
-      const accepted = service.submit(action, input, { submission_id: String(submission_id) }, 1);
+      const accepted = await service.submit(action, input, { submission_id: String(submission_id) }, 1);
       data = accepted.state === "accepted" ? await service.wait(accepted.actionId, Number(wait_timeout_ms)) : accepted;
     } else if (name === "wait_for_action") data = await service.wait(String(args.action_id), Number(args.timeout_ms));
-    else if (name === "cancel_foreground_action") data = service.cancel(String(args.action_id), String(args.reason));
+    else if (name === "cancel_foreground_action") data = await service.cancel(String(args.action_id), String(args.reason));
     else throw new Error(`unexpected tool ${name}`);
     if (typeof data === "object" && data !== null && "state" in data && data.state === "settled" && "output" in data) receipts.push(data.output);
     return { structuredContent: { response: { format: "json", data } } };

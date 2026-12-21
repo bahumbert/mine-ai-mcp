@@ -134,7 +134,7 @@ export function registerAsyncTools(server: McpServer, runtime: Runtime, render: 
     async (args, requestId, signal, rationale) => {
       const metadata = submissionMetadataSchema.parse(args);
       const { submission_id: _id, wait_timeout_ms, ...input } = args;
-      const submitted = runtime.asyncActions.submit(action, input, metadata, requestId, rationale);
+      const submitted = await runtime.asyncActions.submit(action, input, metadata, requestId, rationale);
       if (submitted.state !== "accepted" || wait_timeout_ms === undefined) return submitted;
       return wait(submitted.actionId, Number(wait_timeout_ms), signal);
     }, false, action.annotations);

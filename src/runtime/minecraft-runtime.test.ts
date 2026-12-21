@@ -21,7 +21,8 @@ import { serverPacedWallMs } from "../world/world-age.js";
 import { createMinecraftRuntime } from "./minecraft-runtime.js";
 import { persistentBotData } from "../test-support/bot-data.js";
 import { captureStderr } from "../test-support/stderr.js";
-import { readSqlQuery } from "../bot-data/index.js";
+import { SqlBotData, readSqlQuery } from "../bot-data/index.js";
+import { loadOpenExecutionsOp } from "../bot-data/operations/executions.js";
 import { unreadEventsPageQuery } from "../actions/read-recent-events/read-recent-events.js";
 import { caveReader } from "../world/cave.js";
 
@@ -200,6 +201,26 @@ for (const ending of ["close", "disconnect", "end"] as const) {
     assert.equal(stderr.some(line => line.includes("cave-watch")), false, "no writes attempted through the closed runtime store");
   });
 }
+
+test("a failed open-record read attaches no listener and schedules no timer", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { bot } = createFakeBot({ clock, groundY: 63 });
+  bot.setMaxListeners(40);
+  const added = listenersAddedSince(bot);
+  const timers = clock.pendingGlobalTimers();
+  const run = SqlBotData.prototype.run;
+  t.mock.method(SqlBotData.prototype, "run", function (this: SqlBotData, operation: Parameters<typeof run>[0], args: Parameters<typeof run>[1]) {
+    if (operation.name === loadOpenExecutionsOp.name) throw new Error("open read failed");
+    return run.call(this, operation, args);
+  });
+  await assert.rejects(createMinecraftRuntime(bot, {
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "open-read-failed", scope: { kind: "bot", botId: "bot" } } },
+    createCombatController: () => combatController,
+  }), /open read failed/);
+  for (const event of ["end", "physicsTick", "chat", "death"]) assert.equal(added(event), 0, event);
+  assert.equal(clock.pendingGlobalTimers(), timers);
+});
 
 test("temporary incident folders are removed after close without affecting another runtime", async () => {
   const options = {
