@@ -43,7 +43,7 @@ function surveyFor(source: OpportunitySource): HomeSurvey {
 export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot, weight: number, foodReserve?: number): Promise<{ readonly needs: WeightedNeed[]; readonly houseFacts: HouseFacts }> {
   const { memory } = source;
   await memory.refreshHome(source.runtime, snapshot, monotonicNow());
-  await refreshPen(memory, source.runtime, snapshot, monotonicNow(), source.log);
+  await refreshPen(memory, source.runtime, snapshot, source.log);
   const ownHome = memory.hasOwnHome();
   const unfinished = memory.building.unfinished;
   let houseShortfallFacts: Shortfall[] = [];

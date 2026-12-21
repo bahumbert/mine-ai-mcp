@@ -159,9 +159,9 @@ function readerOf(holder: PenHolder, log: (line: string) => void): PenReader {
  * The pen read before a goal call (`caringFor`) and before a chat line: when the bot has a pen in its dimension within 48
  * blocks of its gate, reads it unless the census on the note was seen under 30 s ago, and saves a changed census on the
  * note. An attempt that loaded nothing or failed does not hide the next read. A runtime with no `viewAnimals` reads
- * nothing and logs nothing. `_now` stays for the callers (monotonic): the window reads the note's own stamp.
+ * nothing and logs nothing.
  */
-export async function refreshPen(holder: PenHolder, runtime: BotRuntime, snapshot: BotSnapshot, _now: number, log: (line: string) => void): Promise<RefreshAnswer> {
+export async function refreshPen(holder: PenHolder, runtime: BotRuntime, snapshot: BotSnapshot, log: (line: string) => void): Promise<RefreshAnswer> {
   if (!readsAnimals(runtime)) return { kind: "skipped" };
   return readerOf(holder, log).refresh(runtime, snapshot);
 }

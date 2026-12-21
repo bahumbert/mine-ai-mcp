@@ -24,7 +24,7 @@ const CHAT_PEN_WAIT_MS = 2_000;
 export async function chatPenLine(memory: AgentMemory, options: Pick<AgentOptions, "runtime" | "log">, snapshot: BotSnapshot, signal: AbortSignal): Promise<string | undefined> {
   if (memory.pen === null) return undefined;
   const startedAt = monotonicNow();
-  const read = refreshPen(memory, options.runtime, snapshot, startedAt, options.log)
+  const read = refreshPen(memory, options.runtime, snapshot, options.log)
     .catch((error: unknown): RefreshAnswer => {
       options.log(`could not read her pen for chat: ${String(error)}`);
       return { kind: "failed", error: String(error) };

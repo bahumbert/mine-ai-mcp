@@ -12,7 +12,6 @@ import { cowsRead, FENCED, fencedRuntime, PenReadRuntime, standAt } from "./pen-
 import { chatPenLine, decideChat } from "./chat-routing.ts";
 import { refreshPen } from "./pen-census.ts";
 import type { AgentMemory } from "./agent-memory.ts";
-import { monotonicNow } from "../monotonic-clock.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { say, agentFor, others, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
 
@@ -283,6 +282,90 @@ test("a reply whose speaker said something since is dropped unspoken; the newest
   assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla build a house", true], ["Ayla no wait, stop", false]]);
 });
 
+test("a nameless line right after a line to Ayla supersedes her pending reply", async (t) => {
+  const runtime = new FakeRuntime();
+  const { chat, events } = journaledAgent(t, runtime, {}, { otherAgents: others("Tom") });
+  const release = chat.hold();
+  chat.reply(
+    { spoken_to: ["Ayla"], say: "On it!", route: "act", request: "breed the cows in your pen" },
+    { spoken_to: ["Ayla"], say: "Yes.", route: "talk", request: "" },
+  );
+  runtime.inbox.push(say("Steve", "Ayla, breed the cows in your pen"));
+  await until(() => chat.requests.length === 1);
+  runtime.inbox.push(say("Steve", "and feed them", false));
+  await until(() => runtime.inbox.length === 0);
+  release();
+  await until(() => runtime.said.length === 1);
+  assert.deepEqual(runtime.said, ["Yes."]);
+  assert.equal(chat.requests.length, 2);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["and feed them", false]]);
+});
+
+test("a nameless line with no naming line in 60 s supersedes her pending reply", async (t) => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { chat, events } = journaledAgent(t, runtime, {}, { otherAgents: others("Tom") });
+  chat.reply(
+    { spoken_to: ["Tom"], say: "", route: "ignore", request: "" },
+    { spoken_to: ["Ayla"], say: "On it!", route: "talk", request: "" },
+    { spoken_to: ["Ayla"], say: "Yes.", route: "talk", request: "" },
+  );
+  // A line to Tom, then 61 s of nothing: the next nameless line follows no line to another character.
+  runtime.inbox.push(say("Steve", "Tom, how are you", false));
+  await clock.settle(until(() => chat.requests.length === 1), 10_000);
+  await clock.settle(until(() => runtime.inbox.length === 0), 10_000);
+  await clock.advance(61_000);
+  const release = chat.hold();
+  runtime.inbox.push(say("Steve", "Ayla, breed the cows in your pen"));
+  await clock.settle(until(() => chat.requests.length === 2), 10_000);
+  runtime.inbox.push(say("Steve", "and feed them", false));
+  await clock.settle(until(() => runtime.inbox.length === 0), 10_000);
+  release();
+  await clock.settle(until(() => runtime.said.length === 1), 10_000);
+  assert.deepEqual(runtime.said, ["Yes."]);
+  assert.equal(chat.requests.length, 3);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").slice(1).map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["and feed them", false]]);
+});
+
+test("a line naming Tom and Ayla together supersedes her pending reply", async (t) => {
+  const runtime = new FakeRuntime();
+  const { chat, events } = journaledAgent(t, runtime, {}, { otherAgents: others("Tom") });
+  const release = chat.hold();
+  chat.reply(
+    { spoken_to: ["Ayla"], say: "On it!", route: "act", request: "breed the cows in your pen" },
+    { spoken_to: ["Ayla"], say: "Stopping.", route: "stop", request: "" },
+  );
+  runtime.inbox.push(say("Steve", "Ayla, breed the cows in your pen"));
+  await until(() => chat.requests.length === 1);
+  runtime.inbox.push(say("Steve", "Tom and Ayla, stop"));
+  await until(() => runtime.inbox.length === 0);
+  release();
+  await until(() => runtime.said.length === 1);
+  assert.deepEqual(runtime.said, ["Stopping."]);
+  assert.equal(chat.requests.length, 2);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Tom and Ayla, stop", false]]);
+});
+
+test("a whisper from Steve naming Tom supersedes Ayla's pending reply", async (t) => {
+  const runtime = new FakeRuntime();
+  const { chat, events } = journaledAgent(t, runtime, {}, { otherAgents: others("Tom") });
+  const release = chat.hold();
+  chat.reply(
+    { spoken_to: ["Ayla"], say: "On it!", route: "act", request: "breed the cows in your pen" },
+    { spoken_to: ["Ayla"], say: "Yes.", route: "talk", request: "" },
+  );
+  runtime.inbox.push(say("Steve", "Ayla, breed the cows in your pen"));
+  await until(() => chat.requests.length === 1);
+  runtime.inbox.push({ username: "Steve", channel: "whisper", message: "Tom, breed the cows in your pen", addressed: false });
+  await until(() => runtime.inbox.length === 0);
+  release();
+  await until(() => runtime.said.length === 1);
+  assert.deepEqual(runtime.said, ["Yes."]);
+  assert.equal(chat.requests.length, 2);
+  assert.deepEqual(events.filter((event) => event.kind === "chat").map((event) => [event.text, event.superseded]), [["Ayla, breed the cows in your pen", true], ["Tom, breed the cows in your pen", false]]);
+});
+
 test("a follow-up after a line to Tom, within 60 s, is read as Tom's and does not supersede Ayla's order", async (t) => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
@@ -293,8 +376,7 @@ test("a follow-up after a line to Tom, within 60 s, is read as Tom's and does no
     { spoken_to: ["Ayla"], say: "On it!", route: "act", request: "breed the cows in your pen" },
     { spoken_to: ["Tom"], say: "", route: "ignore", request: "" },
     { spoken_to: ["Tom"], say: "", route: "ignore", request: "" },
-    // Answer 4 is the chat call after the breed order's failed step: agent.ts:471 "could not work out what to do next after this"
-    // (the order is failed at once in this test: no cows in the test world (unverified)); it says nothing.
+    // Answer 4 is consumed by the chat call after the breed order's failed step (agent.ts:471 "could not work out what to do next after this"); it says nothing.
     { spoken_to: [], say: "", route: "ignore", request: "" },
     { spoken_to: ["Ayla"], say: "Yes, come here.", route: "act", request: "come to Steve" },
   );
@@ -697,7 +779,7 @@ test("an earlier goal-tier attempt that loaded nothing does not hide the chat ti
   using _timers = clock.install();
   const { runtime, memory, logs, snapshot } = penChatSetup(5, emptyCensusSeen(13));
   runtime.animalsRead = { loaded: false, groups: [] };
-  await refreshPen(memory, runtime, snapshot, monotonicNow(), () => {});
+  await refreshPen(memory, runtime, snapshot, () => {});
   await clock.advance(10_000);
   runtime.animalsRead = cowsRead(2);
   const line = await chatPenLine(memory, { runtime, log: (text) => logs.push(text) }, snapshot, new AbortController().signal);
