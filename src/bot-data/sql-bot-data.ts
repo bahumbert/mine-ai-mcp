@@ -1,40 +1,17 @@
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from "node:sqlite";
-import { inSection } from "../diagnostics/freeze-watch.js";
+import type { DatabaseSync, SQLInputValue, SQLOutputValue } from "node:sqlite";
+import { BotDataConnection, type BotDataCommitHold } from "./bot-data-connection.js";
 import { resolveBotDataIdentity, type BotDataIdentity, type BotDataScope } from "./bot-data-identity.js";
+import { type BotDataOperation, rows, sqlRead } from "./bot-data-operations.js";
 import { BOT_DATA_SCHEMA } from "./bot-data-schema.js";
-import {
-  BotDataLockError,
-  sqliteLock,
-  storageConnection,
-  type StorageLockFailure,
-  type StorageOperation,
-  type StoragePhase,
-} from "./storage-diagnostics.js";
-import { startWalCheckpointer, WAL_JOURNAL_SIZE_LIMIT_BYTES } from "./wal-checkpointer.js";
+import type { StorageOperation } from "./storage-diagnostics.js";
+import { startWalCheckpointer } from "./wal-checkpointer.js";
 
 export { BOT_DATA_SCHEMA };
+export { closeSqlDatabase } from "./bot-data-connection.js";
 export const SQL_BOT_DATA_SCHEMA_VERSION = 1;
-
-/** Extend call statuses without rewriting any historical response payload. */
-function migrateActionResponses(database: DatabaseSync): void {
-  const row = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'action_responses'").get() as { sql: string } | undefined;
-  if (!row || row.sql.includes("'accepted'")) return;
-  database.exec(`BEGIN IMMEDIATE;
-    CREATE TABLE action_responses_async (
-      request_id INTEGER PRIMARY KEY, responded_at TEXT NOT NULL,
-      duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
-      status TEXT NOT NULL CHECK(status IN ('succeeded','partial','failed','cancelled','accepted','refused','pending','storage_failed','cancellation_requested')),
-      response_json TEXT NOT NULL CHECK(json_valid(response_json)),
-      FOREIGN KEY(request_id) REFERENCES action_requests(request_id) ON DELETE CASCADE
-    ) STRICT;
-    INSERT INTO action_responses_async SELECT * FROM action_responses;
-    DROP TABLE action_responses;
-    ALTER TABLE action_responses_async RENAME TO action_responses;
-    COMMIT;`);
-}
 
 export type SqlBotDataRow = Record<string, SQLOutputValue>;
 
@@ -59,7 +36,7 @@ export interface SqlBotDataOptions {
    * Test seam: before each COMMIT, stores 1 in `flag[1]` and notifies it, then waits while `flag[0]` is 1, at most
    * `maxMs` (wall clock). A releaser stores 0 in `flag[0]`, then `Atomics.notify(flag, 0)`.
    */
-  readonly commitHold?: { readonly flag: Int32Array; readonly maxMs: number };
+  readonly commitHold?: BotDataCommitHold;
 }
 
 /** Owns the SQLite representation and connection for one bot-data identity. */
@@ -67,48 +44,20 @@ export class SqlBotData {
   readonly location: SqlBotDataLocation;
 
   private closed = false;
-  private readonly database: DatabaseSync;
-  private readonly connection;
-  private lockFailures = 0;
-  private lastLockFailure: StorageLockFailure | null = null;
+  private readonly connection: BotDataConnection;
   private walCheckpointer: Disposable | null = null;
+  /** The last failure message each `post`ed operation wrote, so one failure is written once until a success. */
+  private readonly postFailures = new Map<string, string>();
 
   private constructor(
     location: SqlBotDataLocation,
     metadata: ReadonlyMap<string, string>,
     startCheckpointer: typeof startWalCheckpointer,
-    private readonly commitHold: SqlBotDataOptions["commitHold"],
+    commitHold: BotDataCommitHold | undefined,
   ) {
     this.location = location;
-    this.connection = storageConnection(location.kind === "persistent" ? location.file : ":memory:");
+    this.connection = BotDataConnection.open(location, metadata, { commitHold });
 
-    const database = new DatabaseSync(location.kind === "persistent" ? location.file : ":memory:", {
-      allowExtension: false,
-      defensive: true,
-      enableDoubleQuotedStringLiterals: false,
-    });
-    this.database = database;
-
-    try {
-      this.at({ name: "open-bot-data" }, "configure", () => {
-        configureDatabase(database, location.kind);
-        validateExistingMetadata(database, metadata);
-        migrateEventReadState(database);
-        migrateBotStatus(database);
-        addColumnWhenMissing(database, "frontier_chunk_materials", "sky", "TEXT CHECK (sky IS NULL OR sky IN ('open', 'under_water', 'roofed'))");
-        migrateActionResponses(database);
-        database.exec(BOT_DATA_SCHEMA);
-        installAndValidateMetadata(database, metadata);
-        // Startup may wait for a transient migration/journal lock. Once attached
-        // to the bot, a synchronous five-second wait would starve physics and
-        // trip the runtime watchdog. Report contention to the caller immediately.
-        database.exec("PRAGMA busy_timeout = 0");
-        database.exec("PRAGMA query_only = ON");
-      });
-    } catch (error) {
-      closeSqlDatabase(database);
-      throw error;
-    }
     if (location.kind === "persistent") {
       this.walCheckpointer = startCheckpointer(location.file, { fellBack: (cause) => this.restoreAutomaticCheckpoints(cause) });
     }
@@ -116,7 +65,7 @@ export class SqlBotData {
     // Lifecycle records let operators correlate other runtime connections to this exact file.
     if (location.kind === "persistent")
       process.stderr.write(
-        `[minecraft-bot-data] ${JSON.stringify({ event: "opened", ...this.connection, observedAt: new Date().toISOString() })}\n`,
+        `[minecraft-bot-data] ${JSON.stringify({ event: "opened", ...this.connection.info, observedAt: new Date().toISOString() })}\n`,
       );
   }
 
@@ -128,10 +77,45 @@ export class SqlBotData {
     return new SqlBotData(location, metadata, options.startWalCheckpointer ?? startWalCheckpointer, options.commitHold);
   }
 
+  /**
+   * Runs a registered operation and resolves with its result after its commit. The args and the result are cloned,
+   * so a caller never shares an object with the store.
+   */
+  run<A, R>(operation: BotDataOperation<A, R>, args: A): Promise<R> {
+    try {
+      this.assertOpen();
+      const input = structuredClone(args);
+      const value = this.connection.execute(operation.name, input) as R;
+      return Promise.resolve(structuredClone(value));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  /**
+   * Runs an operation without waiting for it. It runs in call order with the store's other calls. Never throws: a
+   * failure is written to stderr once per operation and message, and a success lets the same failure be written again.
+   */
+  post<A, R>(operation: BotDataOperation<A, R>, args: A): void {
+    void this.run(operation, args).then(
+      () => {
+        this.postFailures.delete(operation.name);
+      },
+      (error: unknown) => {
+        this.reportPostFailure(operation.name, error);
+      },
+    );
+  }
+
+  /** A plain SQL read, in call order with the store's other calls. */
+  query(sql: string, ...parameters: SQLInputValue[]): Promise<SqlBotDataRow[]> {
+    return this.run(sqlRead, { sql, parameters });
+  }
+
   /** Runs a trusted, synchronous read on the host thread. */
   read(sql: string, ...parameters: SQLInputValue[]): SqlBotDataRow[] {
     this.assertOpen();
-    return this.readOnly(() => rows(this.database, sql, parameters), { name: "read-bot-data" });
+    return this.connection.readOnly({ name: "read-bot-data" }, (database) => rows(database, sql, parameters));
   }
 
   /** Give trusted setup code synchronous writable access without imposing a transaction. */
@@ -140,22 +124,7 @@ export class SqlBotData {
     context: StorageOperation = { name: "writable-setup" },
   ): T {
     this.assertOpen();
-    return inSection(`sql ${context.name}`, () => {
-      if (this.database.isTransaction) {
-        throw new Error("SqlBotData cannot enter writable setup while a transaction is active.");
-      }
-
-      using _cleanup = this.writeCleanup(context);
-      this.at(context, "enable-write", () => this.database.exec("PRAGMA query_only = OFF"));
-      const result = this.at(context, "operation", () => operation(this.database));
-      if (isThenable(result)) {
-        throw new TypeError("SqlBotData writable setup must be synchronous.");
-      }
-      if (this.database.isTransaction) {
-        throw new Error("SqlBotData writable setup must settle its transaction before returning.");
-      }
-      return result;
-    });
+    return this.connection.withWritableDatabase(context, operation);
   }
 
   /** Gives trusted package code temporary read-only access to the underlying connection. */
@@ -164,28 +133,16 @@ export class SqlBotData {
     context: StorageOperation = { name: "read-bot-data" },
   ): T {
     this.assertOpen();
-    return this.readOnly(() => operation(this.database), context);
+    return this.connection.readOnly(context, operation);
   }
 
   /** Runs one trusted host write atomically. Nested and asynchronous work is rejected. */
-  transaction<T>(operation: (database: DatabaseSync) => T, context: StorageOperation = { name: "transaction" }): T {
+  transaction<T>(
+    operation: (database: DatabaseSync) => T,
+    context: StorageOperation = { name: "transaction" },
+  ): T {
     this.assertOpen();
-    return inSection(`sql ${context.name}`, () => {
-      if (this.database.isTransaction) {
-        throw new Error("SqlBotData transactions cannot be nested.");
-      }
-
-      using _cleanup = this.writeCleanup(context);
-      this.at(context, "enable-write", () => this.database.exec("PRAGMA query_only = OFF"));
-      this.at(context, "begin", () => this.database.exec("BEGIN IMMEDIATE"));
-      const result = this.at(context, "operation", () => operation(this.database));
-      if (isThenable(result)) {
-        throw new TypeError("SqlBotData transactions must be synchronous.");
-      }
-      this.holdBeforeCommit();
-      this.at(context, "commit", () => this.database.exec("COMMIT"));
-      return result;
-    });
+    return this.connection.transaction(context, operation);
   }
 
   close(): void {
@@ -193,10 +150,10 @@ export class SqlBotData {
     this.closed = true;
     this.walCheckpointer?.[Symbol.dispose]();
     this.walCheckpointer = null;
-    closeSqlDatabase(this.database);
+    this.connection.close();
     if (this.location.kind === "persistent")
       process.stderr.write(
-        `[minecraft-bot-data] ${JSON.stringify({ event: "closed", ...this.connection, observedAt: new Date().toISOString() })}\n`,
+        `[minecraft-bot-data] ${JSON.stringify({ event: "closed", ...this.connection.info, observedAt: new Date().toISOString() })}\n`,
       );
   }
 
@@ -204,13 +161,23 @@ export class SqlBotData {
     this.close();
   }
 
-  /** The checkpoint worker died: SQLite checkpoints inside commits again (stalls are back, the WAL stays bounded). */
+  /** No SQLite reads: health stays available during contention, and retains evidence after recovery. */
+  diagnostics() {
+    return this.connection.lockDiagnostics();
+  }
+
+  /** The checkpoint worker died: automatic checkpoints come back once, and only while the store is open. */
   private restoreAutomaticCheckpoints(cause: string): void {
     if (this.closed || this.walCheckpointer === null) return;
     this.walCheckpointer = null;
-    this.database.exec("PRAGMA wal_autocheckpoint = 1000");
-    process.stderr.write(`[minecraft-bot-data] WAL checkpointer stopped (${cause}); automatic checkpoints restored
-`);
+    this.connection.restoreAutomaticCheckpoints(cause);
+  }
+
+  private reportPostFailure(operationName: string, error: unknown): void {
+    const message = failureText(error);
+    if (this.postFailures.get(operationName) !== message)
+      process.stderr.write(`[minecraft-bot-data] ${operationName} failed: ${message}\n`);
+    this.postFailures.set(operationName, message);
   }
 
   private assertOpen(): void {
@@ -218,128 +185,13 @@ export class SqlBotData {
       throw new Error("SqlBotData is closed.");
     }
   }
-
-  /** No SQLite reads: health stays available during contention, and retains evidence after recovery. */
-  diagnostics() {
-    return { ...this.connection, lockFailures: this.lockFailures, lastLockFailure: this.lastLockFailure };
-  }
-
-  /** The test seam `commitHold`: the commit waits until another thread releases the hold (or `maxMs` passes). */
-  private holdBeforeCommit(): void {
-    if (this.commitHold === undefined) return;
-    const { flag, maxMs } = this.commitHold;
-    Atomics.store(flag, 1, 1);
-    Atomics.notify(flag, 1);
-    Atomics.wait(flag, 0, 1, maxMs);
-  }
-
-  private at<T>(operation: StorageOperation, phase: StoragePhase, work: () => T): T {
-    const started = performance.now();
-    try {
-      return inSection(`sql ${phase}`, work);
-    } catch (cause) {
-      const native = sqliteLock(cause);
-      if (!native) throw cause;
-      const details: StorageLockFailure = Object.freeze({
-        ...this.connection,
-        ...native,
-        operation: Object.freeze({ ...operation }),
-        phase,
-        observedAt: new Date().toISOString(),
-        elapsedMs: performance.now() - started,
-        transactionActive: this.database.isTransaction,
-      });
-      this.lockFailures += 1;
-      this.lastLockFailure = details;
-      // The database itself is unavailable. Do not try to persist this through events or receipts.
-      process.stderr.write(`[minecraft-bot-data] ${JSON.stringify(details)}\n`);
-      throw new BotDataLockError(details, cause);
-    }
-  }
-
-  /** Dispose in reverse order; SuppressedError preserves both the original and any cleanup failure. */
-  private writeCleanup(context: StorageOperation): DisposableStack {
-    const cleanup = new DisposableStack();
-    cleanup.defer(() => this.at(context, "restore-read-only", () => this.database.exec("PRAGMA query_only = ON")));
-    cleanup.defer(() => {
-      if (this.database.isTransaction) this.at(context, "rollback", () => this.database.exec("ROLLBACK"));
-    });
-    return cleanup;
-  }
-
-  private readOnly<T>(operation: () => T, context: StorageOperation): T {
-    return inSection(`sql ${context.name}`, () => {
-      if (this.database.isTransaction) {
-        throw new Error("SqlBotData cannot read while a transaction is active.");
-      }
-
-      this.database.exec("PRAGMA query_only = ON");
-      try {
-        return this.at(context, "operation", operation);
-      } finally {
-        this.database.exec("PRAGMA query_only = ON");
-      }
-    });
-  }
 }
 
-/**
- * Closes a connection and releases the underlying file before returning.
- *
- * Bun's `node:sqlite` leaves a closed database's outstanding statements unfinalised, so the
- * native connection — and, on Windows, the lock on the database file — survives until the
- * orphaned statement wrappers are collected. Node finalises them during `close`, so the
- * collection below only runs under Bun.
- */
-export function closeSqlDatabase(database: DatabaseSync): void {
-  database.close();
-  collectOrphanedStatements?.(true);
-}
-
-const collectOrphanedStatements = (globalThis as { Bun?: { gc: (synchronous: boolean) => void } }).Bun?.gc;
-
-/** Preserve the cursor created before event reading was separated from notification policy. */
-function migrateEventReadState(database: DatabaseSync): void {
-  const oldTable = database
-    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'notification_state'")
-    .get();
-  const currentTable = database
-    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'event_read_state'")
-    .get();
-  if (oldTable !== undefined && currentTable === undefined) {
-    database.exec("ALTER TABLE notification_state RENAME TO event_read_state");
-  }
-}
-
-/**
- * The live-status and inventory rows are rewritten on every refresh, so an outdated shape is dropped rather than
- * altered: bot_status without `time_of_day` or `item_families_json`, bot_inventory without `families`, bot_tools without
- * `rank` (it had `tier`, a material label read from the item name). The schema script
- * that follows re-creates them; the runtime rewrites them within a second (status heartbeat), so nothing is lost.
- */
-function migrateBotStatus(database: DatabaseSync): void {
-  dropWhenMissingColumn(database, "bot_status", "time_of_day");
-  dropWhenMissingColumn(database, "bot_status", "item_families_json");
-  dropWhenMissingColumn(database, "bot_inventory", "families");
-  dropWhenMissingColumn(database, "bot_tools", "rank");
-}
-
-function dropWhenMissingColumn(database: DatabaseSync, table: string, column: string): void {
-  if (tableMissingColumn(database, table, column)) database.exec(`DROP TABLE ${table}`);
-}
-
-/**
- * Adds a column an older database lacks, keeping every row: the column is nullable with no default, so the rows read NULL
- * ("not known") until the runtime writes them again. A fresh database has no such table yet: the schema script creates it.
- */
-function addColumnWhenMissing(database: DatabaseSync, table: string, column: string, definition: string): void {
-  if (tableMissingColumn(database, table, column)) database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-}
-
-/** Whether the table exists and lacks the column. */
-function tableMissingColumn(database: DatabaseSync, table: string, column: string): boolean {
-  const columns = database.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[];
-  return columns.length > 0 && !columns.some((existing) => existing.name === column);
+/** The name and message of a failure as one line; a plain `Error` is its message alone. */
+function failureText(error: unknown): string {
+  if (typeof error !== "object" || error === null) return String(error);
+  const { name, message } = error as { name?: unknown; message?: unknown };
+  return name === undefined || name === "Error" ? String(message) : `${String(name)}: ${String(message)}`;
 }
 
 function resolveSqlBotDataLocation(storage: BotDataStorage, identity: BotDataIdentity): SqlBotDataLocation {
@@ -366,62 +218,6 @@ function identitySegment(fallback: string, identity: string): string {
   return `${readable || fallback}-${digest}`;
 }
 
-function configureDatabase(database: DatabaseSync, location: SqlBotDataLocation["kind"]): void {
-  // Journal initialization can also meet a reader's transient lock during restart.
-  database.exec("PRAGMA busy_timeout = 5000");
-  if (location === "persistent") {
-    database.exec("PRAGMA journal_mode = WAL");
-    // A worker thread checkpoints (wal-checkpointer.ts): SQLite's own checkpoint would run inside this connection's COMMIT.
-    database.exec("PRAGMA wal_autocheckpoint = 0");
-    database.exec(`PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT_BYTES}`);
-  }
-  database.exec("PRAGMA synchronous = NORMAL");
-  database.exec("PRAGMA foreign_keys = ON");
-}
-
-/** Reject incompatible files before schema installation can modify them. */
-function validateExistingMetadata(database: DatabaseSync, expected: ReadonlyMap<string, string>): void {
-  const metadataTable = database
-    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sql_bot_data_metadata'")
-    .get();
-  if (metadataTable === undefined) return;
-
-  const find = database.prepare("SELECT value FROM sql_bot_data_metadata WHERE key = ?");
-  for (const [key, expectedValue] of expected) {
-    const existing = find.get(key) as { value: string } | undefined;
-    if (existing !== undefined && existing.value !== expectedValue) {
-      throw metadataMismatch(key, expectedValue, existing.value);
-    }
-  }
-}
-
-function installAndValidateMetadata(database: DatabaseSync, expected: ReadonlyMap<string, string>): void {
-  const find = database.prepare("SELECT value FROM sql_bot_data_metadata WHERE key = ?");
-  const insert = database.prepare("INSERT INTO sql_bot_data_metadata (key, value) VALUES (?, ?)");
-
-  database.exec("BEGIN IMMEDIATE");
-  try {
-    for (const [key, expectedValue] of expected) {
-      const existing = find.get(key) as { value: string } | undefined;
-      if (existing === undefined) {
-        insert.run(key, expectedValue);
-      } else if (existing.value !== expectedValue) {
-        throw metadataMismatch(key, expectedValue, existing.value);
-      }
-    }
-    database.exec("COMMIT");
-  } catch (error) {
-    if (database.isTransaction) database.exec("ROLLBACK");
-    throw error;
-  }
-}
-
-function metadataMismatch(key: string, expected: string, actual: string): Error {
-  return new Error(
-    `SQL bot data identity mismatch for ${key}: expected ${JSON.stringify(expected)}, found ${JSON.stringify(actual)}.`,
-  );
-}
-
 function metadataFor(worldId: string, scope: BotDataScope): ReadonlyMap<string, string> {
   return new Map([
     ["schema_version", String(SQL_BOT_DATA_SCHEMA_VERSION)],
@@ -429,15 +225,4 @@ function metadataFor(worldId: string, scope: BotDataScope): ReadonlyMap<string, 
     ["scope_kind", scope.kind],
     ["bot_id", scope.kind === "bot" ? scope.botId : ""],
   ]);
-}
-
-function rows(database: DatabaseSync, sql: string, parameters: SQLInputValue[]): SqlBotDataRow[] {
-  return database
-    .prepare(sql)
-    .all(...parameters)
-    .map((row) => ({ ...row }));
-}
-
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return ((typeof value === "object" && value !== null) || typeof value === "function") && "then" in value;
 }

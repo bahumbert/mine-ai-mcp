@@ -60,6 +60,12 @@ export function readSqlQuery<Row>(data: SqlBotData, query: BoundSqlQuery<Row>): 
   return data.read(query.definition.sql, ...query.values).map(query.definition.parseRow);
 }
 
+/** Execute one bound recipe through the store's read operation; the rows are parsed on the caller's side. */
+export async function querySqlQuery<Row>(data: SqlBotData, query: BoundSqlQuery<Row>): Promise<Row[]> {
+  const rows = await data.query(query.definition.sql, ...query.values);
+  return rows.map(query.definition.parseRow);
+}
+
 /** Execute one bound recipe on a connection already owned by a transaction. */
 export function allSqlQuery<Row>(database: DatabaseSync, query: BoundSqlQuery<Row>): Row[] {
   return database.prepare(query.definition.sql).all(...query.values).map(query.definition.parseRow);
