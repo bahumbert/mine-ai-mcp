@@ -10,7 +10,7 @@ import { BREED_RANGE, PAIR_RANGE } from "./breed-pair.js";
 
 export const BREED_ANIMALS = "breed_animals" as const;
 export const BREED_ANIMALS_DESCRIPTION =
-  `Feed two grown animals of one kind near you the food the game says they eat, so they make a young. Picks the two nearest grown ones of that kind (within ${BREED_RANGE} blocks of you, within ${PAIR_RANGE} blocks of each other) that have not just bred, walks to each, holds the food and feeds it, then watches for the young for up to 30 seconds. The food is an item of the kind's food tag from your inventory; name \`food\` for a kind with no tag, or to choose one of several. Needs 2 of the food. A fed animal is in love for 30 seconds, so both feeds must come inside that span; each parent then rests about 5 minutes and takes no food. A young is seen near the pair, not proven theirs. Feeding is not killing: collect_mob_drop does that and spares young ones. Cancelled or taken over by a reflex it ends with what it has fed so far, and a new call picks the pair again.`;
+  `Feed two grown animals of one kind near you the food the game says they eat, so they make a young. Picks the two nearest grown ones of that kind (within ${BREED_RANGE} blocks of you, within ${PAIR_RANGE} blocks of each other) that have not just bred, nor been refused or fed in the last 30 seconds, walks to each, holds the food and feeds it, then watches for the young for up to 30 seconds. The food is an item of the kind's food tag from your inventory; name \`food\` for a kind with no tag, or to choose one of several. Needs 2 of the food. A fed animal is in love for 30 seconds, so both feeds must come inside that span; each parent then rests about 5 minutes and takes no food. A young is seen near the pair, not proven theirs. Feeding is not killing: collect_mob_drop does that and spares young ones. Cancelled or taken over by a reflex it ends with what it has fed so far, and a new call picks the pair again.`;
 
 export { BREED_RANGE };
 /** The food a pair takes: one feed each. */
@@ -100,8 +100,8 @@ export const breedAnimalsOutcomes = {
   /** `nearest` is given only when no grown one is in range: the clause then names the nearest grown one the call may use. */
   noPair: (animal: string, adults: number, young: number, within?: BreedWithin, nearest?: NearestGrownAnimal) =>
     (within === undefined
-      ? `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} within ${BREED_RANGE} blocks; two grown ones within ${PAIR_RANGE} blocks of each other that have not just bred are needed`
-      : `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} inside the box ${whereOf(within.min)} to ${whereOf(within.max)}, within ${BREED_RANGE} blocks of you; two grown ones inside it within ${PAIR_RANGE} blocks of each other that have not just bred are needed`)
+      ? `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} within ${BREED_RANGE} blocks; two grown ones within ${PAIR_RANGE} blocks of each other that have not just bred or been fed are needed`
+      : `[BREED_NO_PAIR] ${adults} grown and ${young} young ${animal} inside the box ${whereOf(within.min)} to ${whereOf(within.max)}, within ${BREED_RANGE} blocks of you; two grown ones inside it within ${PAIR_RANGE} blocks of each other that have not just bred or been fed are needed`)
     + (nearest === undefined ? "" : nearestGrownClause(animal, nearest, within !== undefined)),
   unreachable: (animal: string, at: BreedPosition, reason: string, fed: number) =>
     `[BREED_UNREACHABLE] could not reach the ${animal} at ${whereOf(at)}: ${reason}; fed ${fed}`,

@@ -12,7 +12,7 @@ import { waitForServerPaced } from "../../world/server-paced.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { aimAtEntity } from "../barter/barter.js";
 import { insideBox, pickPair, type BreedCandidate } from "./breed-pair.js";
-import { type HeartsWatch, type Run, type Stop, type Tally, newTally, positionOf, restKeyOf, restMapOf } from "./breed-run.js";
+import { type Run, type Stop, type Tally, markFedInLove, newTally, positionOf, restAtLeast, restKeyOf, restMapOf, watchHearts } from "./breed-run.js";
 import { recordYoung, unsend, waitForYoung } from "./breed-young.js";
 import {
   BREED_ANIMALS,
@@ -36,8 +36,6 @@ import {
   type BreedWithin,
 } from "./contract.js";
 
-/** Entity status of the hearts the server sends a fed animal. */
-const HEARTS_STATUS = 18;
 /** How many times the food is put back in the hand and the aim redone when something changed them under the call. */
 const HOLD_ATTEMPTS = 2;
 /** Slots on the hotbar (`bot.inventory.hotbarStart` is the first). */
@@ -93,16 +91,6 @@ function chooseFood(bot: Bot, request: BreedAnimalsRequest): { readonly food: st
   // One item carried: the refusal names every food of the kind, not the one item.
   const foods = carriedFood(request.animal, [], registryItems, tagsOfItem, request.food);
   return { food: carried.item, error: breedAnimalsOutcomes.noFood(request.animal, foods.kind === "none_carried" ? foods.foods : [carried.item]) };
-}
-
-/** Record the world age of each heart status the server sends; disposing removes the listener. */
-function watchHearts(bot: Bot): HeartsWatch {
-  const ages = new Map<number, number | null>();
-  const onStatus = (packet: { entityId: number; entityStatus: number }) => {
-    if (packet.entityStatus === HEARTS_STATUS && !ages.has(packet.entityId)) ages.set(packet.entityId, bot.time?.age ?? null);
-  };
-  bot._client.on("entity_status", onStatus);
-  return { ages, [Symbol.dispose]: () => void bot._client.off("entity_status", onStatus) };
 }
 
 /** The loaded, valid, grown animal of that id, wherever it stands; null otherwise. */
@@ -228,8 +216,10 @@ async function sendAndObserve(run: Run, animal: Entity): Promise<Stop | null> {
   const end = await waitForServerPaced(bot, BREED_ANSWER_TICKS, { signal, until: () => hearts.ages.has(animal.id) && spent() });
   const heart = hearts.ages.has(animal.id);
   if (!heart && !spent()) {
+    // Only a server that ran the 40 ticks has refused; a stopped one has said nothing. A refusing animal is in love or resting, the game does not say which: it is left out for the shorter of the two, the love span.
+    const age = bot.time?.age;
+    if (end === "ticks" && age !== undefined) restAtLeast(bot, restKeyOf(animal), age + BREED_LOVE_TICKS);
     unsend(tally);
-    // Only a server that ran the 40 ticks has refused; a stopped one has said nothing.
     return { error: end === "ticks" ? breedAnimalsOutcomes.notAccepted(request.animal, food, where, tally.fed) : breedAnimalsOutcomes.noAnswer(request.animal, food, tally.fed) };
   }
   if (!(heart && spent())) tally.foodUnconfirmed += 1;
@@ -316,6 +306,7 @@ export async function breedAnimals(
     pair: picked.pair, dimension: bot.game.dimension, startSlot: bot.quickBarSlot,
   };
   const ending = await runPair(run);
+  if (ending.status !== "succeeded") markFedInLove(run);
   // The one place the hand is put right, whatever the ending was: a cancel or a reflex takeover ends the call here as an abort (a death is not tested: **(unverified)** that it reaches here as one).
   const foodHeld = request.within === undefined ? undefined : stowFood(run);
   const receipt = receiptOf(bot, request, chosen.food, tally, foodHeld);

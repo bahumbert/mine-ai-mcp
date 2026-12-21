@@ -3,7 +3,7 @@ import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import type { NavigationRuntime } from "../../navigation/index.js";
 import type { BreedCandidate } from "./breed-pair.js";
-import type { BreedAnimalsRequest, BreedPosition } from "./contract.js";
+import { BREED_LOVE_TICKS, type BreedAnimalsRequest, type BreedPosition } from "./contract.js";
 
 /** Per bot: the world tick each fed parent rests until, by `restKeyOf`. Lost on restart; kept across a death. */
 const restMaps = new WeakMap<Bot, Map<string, number>>();
@@ -17,6 +17,33 @@ export function restMapOf(bot: Bot): Map<string, number> {
   let rest = restMaps.get(bot);
   if (rest === undefined) restMaps.set(bot, (rest = new Map()));
   return rest;
+}
+
+/** Mark the animal `key` resting until the world tick `until`; a longer rest already marked stays (a mark never shortens one). */
+export function restAtLeast(bot: Bot, key: string, until: number): void {
+  const rest = restMapOf(bot);
+  rest.set(key, Math.max(rest.get(key) ?? until, until));
+}
+
+/** Entity status of the hearts the server sends a fed animal. */
+const HEARTS_STATUS = 18;
+
+/** Record the world age of each heart status the server sends; disposing removes the listener. */
+export function watchHearts(bot: Bot): HeartsWatch {
+  const ages = new Map<number, number | null>();
+  const onStatus = (packet: { entityId: number; entityStatus: number }) => {
+    if (packet.entityStatus === HEARTS_STATUS && !ages.has(packet.entityId)) ages.set(packet.entityId, bot.time?.age ?? null);
+  };
+  bot._client.on("entity_status", onStatus);
+  return { ages, [Symbol.dispose]: () => void bot._client.off("entity_status", onStatus) };
+}
+
+/** A call that ends without a young: each parent it fed with hearts rests as an animal in love, until its hearts + the love span. */
+export function markFedInLove(run: Run): void {
+  for (const { id, key } of run.tally.fedAnimals) {
+    const age = run.hearts.ages.get(id);
+    if (age !== null && age !== undefined) restAtLeast(run.bot, key, age + BREED_LOVE_TICKS);
+  }
 }
 
 /** The rest map's key of an animal: its uuid (an entity id when the server sent none: ids are unique for a session). */

@@ -6,165 +6,48 @@
  * switched off for cows (`temptFoods`), except in the test that names it. Every `farm()` checks, when its test ends, that no listener of the
  * call is left on the bot, its client or its inventory and that no timer is pending (test-writing T6).
  */
-import minecraftData from "minecraft-data";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
-import { carriedCount } from "../../world/inventory-count.js";
+import type { FakeBotOptions } from "../../test-support/fake-bot/index.js";
 import { observeMobAge } from "../../world/mob-age.js";
 import { SERVER_CLOCK_STOPPED_MS, serverPacedWallMs } from "../../world/world-age.js";
-import {
-  type FakeBotOptions,
-  type FakeHarness,
-  createFakeBot,
-  createFakeClock,
-  itemOf,
-  listenersAddedSince,
-} from "../../test-support/fake-bot/index.js";
+import { itemOf } from "../../test-support/fake-bot/index.js";
 import { huntMob } from "../hunt-mob/hunt-mob.js";
 import { dependencies, died, huntOf } from "../hunt-mob/hunt-mob-fixtures.test.js";
-import { breedAnimalsResultSchema, parseBreedAnimalsRequest, type BreedAnimalsResult } from "./contract.js";
-import { breedRestOf, createBreedAnimalsAction, breedAnimals } from "./breed-animals.js";
+import { breedAnimalsResultSchema, parseBreedAnimalsRequest } from "./contract.js";
+import { breedRestOf, createBreedAnimalsAction } from "./breed-animals.js";
+import { restKeyOf } from "./breed-run.js";
+import {
+  ANSWER_TICKS,
+  BESIDE_B,
+  COW_A,
+  COW_B,
+  COW_C,
+  COW_TYPE,
+  FAR_COWS,
+  HOME,
+  LOOK_SLACK_MS,
+  LOVE_TICKS,
+  TICK_MS_AT_20,
+  TWO_COWS,
+  at,
+  cowAt,
+  entityOf,
+  farm,
+  feedByHand,
+  heartsAtBotAge,
+  listenHearts,
+  nowMs,
+  routeEndingWith,
+  waitForAge,
+  wheatOf,
+  youngCows,
+  type Farm,
+} from "./breed-fixtures.test.js";
 
-const COW_TYPE = minecraftData("1.21.4").entitiesByName.cow!.id;
-const COW_A = 10;
-const COW_B = 11;
-const COW_C = 12;
-const HOME = new Vec3(0.5, 64, 0.5);
-/** Every call is settled within this much fake time: 600 ticks of love at 10 tps is 60 s, with the feeds and the stall bound on top. */
-const SETTLE_MS = 400_000;
-const LOVE_TICKS = 600;
-/** Fake-clock milliseconds of one server tick at 20 tps. */
-const TICK_MS_AT_20 = 1_000 / 20;
-/** Server ticks the answer to a feed is waited for. */
-const ANSWER_TICKS = 40;
-/** Where a walk to the second cow ends: 2 blocks from it. */
-const BESIDE_B = new Vec3(4.5, 64, 2.5);
-/** A fake-clock look takes slack past a stall or wall bound. */
-const LOOK_SLACK_MS = 200;
 const LOVE_ENDED = "[BREED_LOVE_ENDED] the first cow was no longer in love when the second could be fed; fed 1";
 const B_IN_LOVE = "[BREED_NOT_ACCEPTED] the cow at 4 64 0 took no wheat: it rests after breeding, is in love already, or does not take it; fed";
-
-/** A cow `x` blocks from the origin; its type id and kind are what a hunt reads (`hunt-mob.ts` `loadedTargets`). */
-const cowAt = (x: number, extra: Record<string, unknown> = {}) => ({ name: "cow", entityType: COW_TYPE, kind: "Passive mobs", position: new Vec3(x, 64, 0.5), ...extra });
-
-/** Two grown cows, the first within reach of the bot and the second 4 blocks off. */
-const TWO_COWS: NonNullable<FakeBotOptions["entities"]> = { [COW_A]: cowAt(2.5), [COW_B]: cowAt(4.5) };
-/** Two cows 6.5 and 8.5 blocks off: both need a walk. */
-const FAR_COWS: NonNullable<FakeBotOptions["entities"]> = { [COW_A]: cowAt(6.5), [COW_B]: cowAt(8.5) };
-
-interface Farm extends Disposable {
-  readonly harness: FakeHarness;
-  readonly navigation: NavigationRuntime;
-  /** Where each walk ends (a position, or "stuck" for a route that stops), in order; none left: the bot stays. */
-  readonly stances: (Vec3 | "stuck")[];
-  walks(): number;
-  /** The `use_entity` targets the client sent, in order. */
-  sent(): number[];
-  advance(ticks: number): Promise<void>;
-  run(input: Record<string, unknown>, signal?: AbortSignal): Promise<BreedAnimalsResult & { readonly error: string }>;
-}
-
-interface FarmOptions extends FakeBotOptions {
-  readonly tps?: number;
-  /** Replace the walk (a route that waits for its abort, or takes game time). */
-  readonly navigate?: (farm: Farm, options: Parameters<NavigationRuntime["navigate"]>[0]) => ReturnType<NavigationRuntime["navigate"]>;
-}
-
-/** `using f = farm(...)`: the fake clock is installed until the test body ends, then nothing of the calls may be left. */
-function farm(options: FarmOptions = {}): Farm {
-  const { tps = 20, navigate, ...botOptions } = options;
-  const clock = createFakeClock({ mode: "mocked" });
-  const installed = clock.install();
-  const harness = createFakeBot({
-    clock,
-    position: HOME,
-    carried: { wheat: 4 },
-    entities: TWO_COWS,
-    temptFoods: { cow: [] },
-    server: { ticksPerSecond: tps },
-    ...botOptions,
-  });
-  // The navigation's movement policy keeps one `updateSlot` listener for good: it is made before the baseline.
-  createMovements(harness.bot);
-  const addedOnBot = listenersAddedSince(harness.bot);
-  const addedOnClient = listenersAddedSince(harness.bot._client);
-  const addedOnInventory = listenersAddedSince(harness.bot.inventory);
-  const stances: (Vec3 | "stuck")[] = [];
-  let walks = 0;
-  const walk: NavigationRuntime["navigate"] = async (walkOptions) => {
-    walks += 1;
-    if (navigate !== undefined) return navigate(self, walkOptions);
-    const stance = stances.shift();
-    if (stance === "stuck") return { status: "stopped", reason: "no path", elapsedMs: 0 };
-    if (stance) harness.bot.entity.position.set(stance.x, stance.y, stance.z);
-    return { status: "completed", elapsedMs: 0 };
-  };
-  const navigation = { navigate: walk } as unknown as NavigationRuntime;
-  const self: Farm = {
-    harness, navigation, stances,
-    [Symbol.dispose]: () => {
-      try {
-        for (const event of ["entitySpawn", "entityUpdate", "entityGone", "physicsTick", "time"]) assert.equal(addedOnBot(event), 0, `${event} listeners left`);
-        assert.equal(addedOnClient("entity_status"), 0, "entity_status listeners left");
-        assert.equal(addedOnInventory("updateSlot"), 0, "updateSlot listeners left");
-        assert.equal(clock.pendingGlobalTimers(), 0, "timers left");
-      } finally {
-        installed[Symbol.dispose]();
-      }
-    },
-    walks: () => walks,
-    sent: () => harness.server.packets.filter(({ name }) => name === "use_entity").map(({ data }) => (data as { target: number }).target),
-    advance: (ticks) => clock.advance((ticks * 1_000) / tps),
-    run: async (input, signal) => {
-      const settled: BreedAnimalsResult = await clock.settle(breedAnimals(harness.bot, navigation, parseBreedAnimalsRequest(harness.bot, input), { signal }), SETTLE_MS);
-      return { ...settled, error: "error" in settled ? settled.error : "" };
-    },
-  };
-  return self;
-}
-
-const entityOf = (f: Farm, id: number) => f.harness.bot.entities[id]!;
-const wheatOf = (f: Farm) => carriedCount(f.harness.bot, "wheat");
-const youngCows = (f: Farm) => Object.values(f.harness.bot.entities).filter((entity) => entity.name === "cow" && observeMobAge(f.harness.bot, entity) === "baby");
-/** The fake clock's now: the walk and stall bounds are measured on it. */
-const nowMs = (f: Farm) => f.harness.clock.now();
-
-/** The raw `use_entity` of the food held in the hotbar, with no look first: how a test feeds an animal without the action. */
-async function feedByHand(f: Farm, id: number): Promise<void> {
-  const { bot } = f.harness;
-  const slot = bot.inventory.slots.findIndex((item, index) => index >= bot.inventory.hotbarStart && item?.name === "wheat");
-  assert.ok(slot >= 0, "no wheat in the hotbar");
-  bot.setQuickBarSlot(slot - bot.inventory.hotbarStart);
-  bot._client.write("use_entity", { target: id, mouse: 0, sneaking: false, hand: 0, location: new Vec3(0, 0, 0) });
-  await f.advance(2);
-}
-
-/** The world ages of the hearts the client was told of (status 18), by entity id. */
-function listenHearts(f: Farm): { readonly ages: Map<number, number>; stop(): void } {
-  const ages = new Map<number, number>();
-  const onStatus = (data: { entityId: number; entityStatus: number }) => {
-    if (data.entityStatus === 18 && !ages.has(data.entityId)) ages.set(data.entityId, f.harness.server.gameTime);
-  };
-  f.harness.bot._client.on("entity_status", onStatus as never);
-  return { ages, stop: () => f.harness.bot._client.off("entity_status", onStatus as never) };
-}
-
-/** A route that ends, stopped, when its signal aborts (at once when it already has). */
-function routeEndingWith(signal: AbortSignal | undefined): ReturnType<NavigationRuntime["navigate"]> {
-  const stopped = { status: "stopped", reason: "cancelled", elapsedMs: 0 } as const;
-  if (signal?.aborted) return Promise.resolve(stopped);
-  return new Promise((resolve) => signal?.addEventListener("abort", () => resolve(stopped), { once: true }));
-}
-
-/** Wait on the fake clock, one server tick of 20 tps a look, until the world age reaches `age`. */
-async function waitForAge(f: Farm, age: number): Promise<void> {
-  while (f.harness.server.gameTime < age) await new Promise<void>((resolve) => setTimeout(resolve, TICK_MS_AT_20));
-}
-
-/** A cow's feet, as the result and the notes read a position. */
-const at = (x: number, y = 64, z = 0.5) => ({ x, y, z });
 
 for (const tps of [20, 10]) {
   const rate = `at ${tps} tps`;
@@ -195,9 +78,11 @@ for (const tps of [20, 10]) {
   test(`the young wait ends at the first age packet past the first hearts + ${LOVE_TICKS}, and says so ${rate}`, async () => {
     using f = farm({ tps, animalYoungAfterTicks: null });
     const hearts = listenHearts(f);
+    const botHearts = heartsAtBotAge(f);
     f.stances.push(BESIDE_B);
     const result = await f.run({ animal: "cow" });
     hearts.stop();
+    botHearts.stop();
     assert.equal(result.status, "failed");
     assert.equal(result.error, "[BREED_NO_YOUNG_SEEN] fed 2 cow, no young seen near them within 30 s; they rest up to 5 min");
     const first = hearts.ages.get(COW_A)!;
@@ -205,7 +90,11 @@ for (const tps of [20, 10]) {
     // The budget ends 20 server ticks past its ticks (the packet origin) and the age packets come every 20 ticks: at most 40 past.
     assert.ok(ended >= first + LOVE_TICKS && ended <= first + LOVE_TICKS + 40, `ended at ${ended}, first hearts at ${first}`);
     assert.equal(result.fed, 2);
-    assert.equal(breedRestOf(f.harness.bot).size, 0, "a pair with no young seen was kept resting");
+    // A pair with no young seen rests, each parent until its own hearts + the love span (D2).
+    const rest = breedRestOf(f.harness.bot);
+    assert.equal(rest.size, 2, "a pair with no young seen rests, each parent");
+    assert.equal(rest.get(restKeyOf(entityOf(f, COW_A))), botHearts.ages.get(COW_A)! + LOVE_TICKS);
+    assert.equal(rest.get(restKeyOf(entityOf(f, COW_B))), botHearts.ages.get(COW_B)! + LOVE_TICKS);
   });
 
   test(`a stopped server ends the young wait on the stall bound of ${SERVER_CLOCK_STOPPED_MS} ms, the world age still ${rate}`, async () => {
@@ -296,7 +185,7 @@ test("no pair: the grown and young counts within 16 blocks, and the pair rule in
   assert.equal(result.status, "failed");
   assert.equal(
     result.error,
-    "[BREED_NO_PAIR] 2 grown and 1 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred are needed",
+    "[BREED_NO_PAIR] 2 grown and 1 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred or been fed are needed",
   );
   assert.deepEqual(f.sent(), []);
   assert.equal(f.walks(), 0);
@@ -527,11 +416,15 @@ test("no rest without a young: the second call picks the same pair again", async
   assert.match(first.error, /^\[BREED_NO_YOUNG_SEEN\]/u);
   f.stances.push(BESIDE_B);
   const second = await f.run({ animal: "cow" });
-  // The same pair is picked (no rest was kept); the bot now stands by the second cow, so that one is fed first, and its love, which began
-  // later than the first's, is still on: the game's own refusal answers (`BREED_NOT_ACCEPTED`), nothing is spent.
+  // `markFedInLove` sets each fed parent's mark to its hearts age + 600, but the first call waited out the love span, so the marks
+  // have ended with the loves: the pair is picked again. The bot now stands by the second cow, which is fed first: the game's
+  // own refusal answers (`BREED_NOT_ACCEPTED`, that cow's love has about 4 ticks left), nothing is spent.
   assert.equal(second.error, `${B_IN_LOVE} 0`);
   assert.deepEqual(f.sent(), [COW_A, COW_B, COW_B]);
   assert.equal(wheatOf(f), 6);
+  // The refusal marked the cow again, from its answer's world age: the rest it holds is above the bot's age, so a third call skips it.
+  const again = breedRestOf(f.harness.bot).get(restKeyOf(entityOf(f, COW_B)));
+  assert.ok(again !== undefined && again > f.harness.bot.time.age!, "the refused second cow holds no mark above the bot's age");
 });
 
 test("a feed the stopped server never answers is not counted: no answer, said so, within the wall bound of the 40 ticks", async () => {
@@ -623,7 +516,7 @@ test("cancel during the walk: nothing fed, no packet, the body free, nothing lef
   assert.equal(next.status, "succeeded", next.error);
 });
 
-test("a reflex takes the body during the walk to the second cow: fed 1 in the receipt, no second use_entity, and the next call picks the pair again", async () => {
+test("a reflex takes the body during the walk to the second cow: fed 1 in the receipt, no second use_entity, the cow fed rests, and the next call finds no pair", async () => {
   const stop = new AbortController();
   let routes = 0;
   using f = farm({
@@ -636,17 +529,20 @@ test("a reflex takes the body during the walk to the second cow: fed 1 in the re
       return Promise.resolve({ status: "completed", elapsedMs: 0 });
     },
   });
+  const botHearts = heartsAtBotAge(f);
   const result = await f.run({ animal: "cow" }, stop.signal);
+  botHearts.stop();
   assert.equal(result.status, "cancelled");
   assert.equal(result.fed, 1);
   assert.deepEqual(result.parents, [at(2.5)]);
   assert.match(result.error, /reflex takeover; fed 1/u);
   assert.deepEqual(f.sent(), [COW_A]);
   assert.equal(wheatOf(f), 3);
-  assert.equal(breedRestOf(f.harness.bot).size, 0);
-  // The next call: the cow fed first is still in love, the game refuses it, nothing is spent, the call ends at its answer bound.
+  // The cow fed first rests until its hearts + the love span (D2); the other cow is alone, so the next call finds no pair and spends nothing.
+  assert.equal(breedRestOf(f.harness.bot).size, 1);
+  assert.equal(breedRestOf(f.harness.bot).get(restKeyOf(entityOf(f, COW_A))), botHearts.ages.get(COW_A)! + LOVE_TICKS);
   const next = await f.run({ animal: "cow" });
-  assert.match(next.error, /^\[BREED_NOT_ACCEPTED\] the cow at 2 64 0 took no wheat/u);
+  assert.match(next.error, /^\[BREED_NO_PAIR\]/u);
   assert.equal(wheatOf(f), 3);
 });
 
@@ -686,7 +582,7 @@ test("a stopped server does not hold a cancel: the abort ends the answer wait at
   assert.equal(result.status, "cancelled");
 });
 
-test("a cancel during the young wait: both fed, no young, no rest kept, and the next call picks the pair again", async () => {
+test("a cancel during the young wait: both fed, no young, both rest kept, and the next call finds no pair", async () => {
   const stop = new AbortController();
   using f = farm({ animalYoungAfterTicks: null });
   let sends = 0;
@@ -694,14 +590,20 @@ test("a cancel during the young wait: both fed, no young, no rest kept, and the 
     sends += 1;
     if (sends === 2) setTimeout(() => stop.abort(new Error("reflex takeover")), 100 * TICK_MS_AT_20);
   });
+  const botHearts = heartsAtBotAge(f);
   f.stances.push(BESIDE_B);
   const result = await f.run({ animal: "cow" }, stop.signal);
+  botHearts.stop();
   assert.equal(result.status, "cancelled");
   assert.equal(result.fed, 2);
   assert.equal(result.young, null);
-  assert.equal(breedRestOf(f.harness.bot).size, 0);
+  // Both fed cows rest until their hearts + the love span (D2).
+  const rest = breedRestOf(f.harness.bot);
+  assert.equal(rest.size, 2);
+  assert.equal(rest.get(restKeyOf(entityOf(f, COW_A))), botHearts.ages.get(COW_A)! + LOVE_TICKS);
+  assert.equal(rest.get(restKeyOf(entityOf(f, COW_B))), botHearts.ages.get(COW_B)! + LOVE_TICKS);
   const next = await f.run({ animal: "cow" });
-  assert.match(next.error, /^\[BREED_NOT_ACCEPTED\]/u);
+  assert.match(next.error, /^\[BREED_NO_PAIR\]/u);
 });
 
 test("unknown input is refused before the body: an unknown key, an unknown animal, an unknown food, a non-animal", () => {
@@ -764,14 +666,14 @@ test("within counts the box: the grown and young counts and the pair rule name i
   assert.equal(result.status, "failed");
   assert.equal(
     result.error,
-    "[BREED_NO_PAIR] 1 grown and 1 young cow inside the box 3 64 -2 to 6 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred are needed",
+    "[BREED_NO_PAIR] 1 grown and 1 young cow inside the box 3 64 -2 to 6 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred or been fed are needed",
   );
   assert.deepEqual(f.sent(), []);
 });
 
 // Plan 2026-12-19-pf1-live-fixes Task 4: a refusal with no grown animal within 16 blocks names the nearest grown one loaded.
-const NO_PAIR_HEAD = "[BREED_NO_PAIR] 0 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred are needed";
-const NO_PAIR_BOX_HEAD = "[BREED_NO_PAIR] 0 grown and 0 young cow inside the box 3 64 -2 to 6 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred are needed";
+const NO_PAIR_HEAD = "[BREED_NO_PAIR] 0 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred or been fed are needed";
+const NO_PAIR_BOX_HEAD = "[BREED_NO_PAIR] 0 grown and 0 young cow inside the box 3 64 -2 to 6 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred or been fed are needed";
 
 test("no grown cow within 16: the nearest grown one loaded is named by its distance and cell", async () => {
   using f = farm({ entities: { [COW_A]: cowAt(40.5) } });
@@ -793,7 +695,7 @@ test("one grown cow in range with no partner: today's text, no clause", async ()
   const result = await f.run({ animal: "cow" });
   assert.equal(
     result.error,
-    "[BREED_NO_PAIR] 1 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred are needed",
+    "[BREED_NO_PAIR] 1 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred or been fed are needed",
   );
 });
 
@@ -809,7 +711,7 @@ test("within: a grown cow inside the box beyond 16 blocks is named as inside the
   const result = await f.run({ animal: "cow", within: { min: { x: 30, y: 64, z: -2 }, max: { x: 45, y: 65, z: 2 } } });
   assert.equal(
     result.error,
-    "[BREED_NO_PAIR] 0 grown and 0 young cow inside the box 30 64 -2 to 45 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred are needed; the nearest grown cow loaded inside the box is 40 blocks away at 40 64 0",
+    "[BREED_NO_PAIR] 0 grown and 0 young cow inside the box 30 64 -2 to 45 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred or been fed are needed; the nearest grown cow loaded inside the box is 40 blocks away at 40 64 0",
   );
 });
 

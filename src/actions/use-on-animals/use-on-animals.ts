@@ -20,6 +20,8 @@ import { inventoryCounts } from "../collect-block/collection-facts.js";
 import { waitForServerPaced } from "../../world/server-paced.js";
 import { defineAction, type ActionContext } from "../action.js";
 import { aimAtEntity } from "../barter/barter.js";
+import { restAtLeast, restKeyOf, watchHearts } from "../breed-animals/breed-run.js";
+import { BREED_LOVE_TICKS } from "../breed-animals/contract.js";
 import {
   DROP_RADIUS,
   USE_ANSWER_TICKS,
@@ -272,6 +274,7 @@ async function sendAndObserve(run: Run, animal: Entity): Promise<AnimalOutcome> 
   const { bot, request, tally, signal } = run;
   const baseline = baselineOf(bot, animal);
   using watch = watchUseDrops(bot, animal, baseline);
+  using hearts = watchHearts(bot);
   // Counted before the send: an abort from here on cannot tell whether the packet went out.
   tally.used += 1;
   tally.unknown += 1;
@@ -285,6 +288,9 @@ async function sendAndObserve(run: Run, animal: Entity): Promise<AnimalOutcome> 
   const end = await waitForServerPaced(bot, USE_ANSWER_TICKS, { signal });
   if (end === "stalled" || end === "wall") return { kind: "stop", error: useOnAnimalsOutcomes.noAnswer(request.item, request.animal, USE_ANSWER_TICKS) };
   tally.unknown -= 1;
+  // Hearts mean the animal is in love: it rests as a breed's fed parent does, until its hearts + the love span.
+  const heartsAge = hearts.ages.get(animal.id);
+  if (heartsAge !== null && heartsAge !== undefined) restAtLeast(bot, restKeyOf(animal), heartsAge + BREED_LOVE_TICKS);
   const drops = [...watch.drops.values()];
   let itemLeft = true;
   try {

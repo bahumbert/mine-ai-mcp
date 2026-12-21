@@ -46,9 +46,9 @@ test("a named food goes to the runtime; a food use not confirmed is said, as the
 
 test("a refused breed returns the runtime's text untouched and no receipt", async () => {
   const runtime = new FakeRuntime();
-  runtime.failures.breed_animals = "[BREED_NO_PAIR] 1 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred are needed";
+  runtime.failures.breed_animals = "[BREED_NO_PAIR] 1 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred or been fed are needed";
   const result = await runStep(breedCows, contextFor(runtime));
-  assert.deepEqual(result, { status: "failed", detail: "[BREED_NO_PAIR] 1 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred are needed" });
+  assert.deepEqual(result, { status: "failed", detail: "[BREED_NO_PAIR] 1 grown and 0 young cow within 16 blocks; two grown ones within 8 blocks of each other that have not just bred or been fed are needed" });
 });
 
 test("an older runtime without breed_animals: the client's own error reaches the caller, text untouched; the agent's step runner makes it a failed step (step-lifetime.test.ts, a thrown skill)", async () => {

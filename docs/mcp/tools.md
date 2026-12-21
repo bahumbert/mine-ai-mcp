@@ -1060,7 +1060,8 @@ they eat, so they make a young. Arguments are `animal` (a registry name) and an
 optional `food` (a carried item: the kind's food tag items are used when it is
 left out, and a kind with no tag, such as the mooshroom, needs it). The bot picks
 the two nearest grown animals of that kind within 16 blocks that stand within 8
-blocks of each other and have not just bred, walks to within 2 blocks of each,
+blocks of each other and have not just bred, nor been refused or fed in the last
+30 seconds, walks to within 2 blocks of each,
 holds the food, aims, feeds it, and waits 40 world ticks for the server's answer:
 hearts and one food less. Both feeds must come inside the first one's 30 seconds
 of love. It then watches until that span ends for a new baby of the kind near

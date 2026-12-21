@@ -18,9 +18,10 @@ export function withBreedable(bot: Bot, origin: Position3, group: MobGroup): Mob
 
 /**
  * The `breedable` fact of one animal kind: 2 or more of its food carried (the first food stack in inventory order, counted over
- * all its stacks), and 2 or more grown ones within BREED_RANGE that are not resting after a breed. The food and the rest read the
- * breed action's own sources (`breedRestOf`; `carriedFood`); the rest key is the one `restKeyOf` (`breed-run.ts`) gives, which the breed
- * action writes (its uuid, else `entity:<id>`).
+ * all its stacks), and 2 or more grown ones within BREED_RANGE that hold no rest mark: not resting after a breed, nor refused, nor fed
+ * in love with no young (`breed-run.ts` `restAtLeast`, `markFedInLove`). The food and the rest read the breed action's own sources
+ * (`breedRestOf`; `carriedFood`); the rest key is the one `restKeyOf` (`breed-run.ts`) gives, which the breed action writes (its uuid,
+ * else `entity:<id>`). A mark that holds can leave the breed skill line out of the prompt.
  */
 function breedableOf(bot: Bot, origin: Position3, name: string): MobGroup["breedable"] {
   const stacks = bot.inventory.items().map(({ name: item, count }) => ({ name: item, count }));
