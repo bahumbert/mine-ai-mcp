@@ -11,8 +11,8 @@ description: >-
   <a cell inside the box> is 13.4 and 16.4 blocks round"). Witnesses, each latched on the one before it: A both cows stand inside the pen at
   some tick; C after A, the bot stands south of the ring (the selector's volume is z 6..14, the outside of the gates; the bot started on the north side); B after
   C, both gates read shut; V after B, a cow is outside the pen (it must stay air).
-  Not proven: that a cow crosses a gate on its own choice (the bot's food leads them); the goal bounds are provisional (the scene is red on
-  the code before Task B1, so no run length is measured: B1 measures them).
+  Not proven: that a cow crosses a gate on its own choice (the bot's food leads them); that the real planner's route is the shortest.
+  Goal bounds measured by Task B1 (see the comment above `goal`).
 
 reset:
   # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
@@ -67,12 +67,15 @@ params:
         gates: [{ x: 16, y: -60, z: 5 }, { x: 17, y: -60, z: 5 }]
         box: { min: { x: 14, y: -60, z: 0 }, max: { x: 18, y: -60, z: 4 } }
 
-# Provisional bounds (Task B0: no green run exists before Task B1, so none is measured): the timeout and the stall bound of `lead-into-pen`
-# (49 game seconds, 380 ticks) with room for the longer way round; B1 replaces them by 2 x the measured longest run and gap, at 20 and 10 tps.
+# Measured (Task B1, plan 2026-12-20-ranching-r1-fixes-a2, shared daemon, 2026-12-21): 15 runs at 20 tps and 15 at 10, all 30 green. The spans are server ticks
+# (world age: the client log's `goal progress at tick`, first progress to completion): 577 to 621 at 20 tps, 510 to 542 at 10; the longest gap without goal progress 203 ticks
+# at 20 tps and 183 at 10. stillTicks 420 is 2 x the longest gap (203 = 406) rounded up to 20; timeout 63 game seconds (1260 ticks) is 2 x the longest span (621 = 1242) rounded up to
+# a second. Before the call waited for its followers before the first leg, this scene was red 13 of 15 at 10 tps (a cow lost on the way round: 11 times "led 1 cow into the pen (1 lost)",
+# twice `[LEAD_ALL_LOST]`) and 1 of 15 at 20 tps (marker V: a cow outside after the gates shut).
 goal:
   kind: all
-  timeout: 100
-  stillTicks: 380
+  timeout: 63
+  stillTicks: 420
   goals:
     - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
     - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: redstone_block }

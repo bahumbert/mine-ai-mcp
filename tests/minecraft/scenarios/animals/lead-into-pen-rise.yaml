@@ -13,7 +13,7 @@ description: >-
   which includes the rise: it latches only after A, when the bot walks out of the pen); B after C, both gates read shut; V after B, a cow
   outside the pen (it must stay air).
   Not proven: that cows follow up two steps on any route (a control: a red with the cows left behind on the rise is a finding for Task B1, not
-  this scene's cause); the goal bounds are provisional (the scene is red on the code before Task B1: B1 measures them).
+  this scene's cause); the goal bounds are those Task B1 measured (see the comment above `goal`).
 
 reset:
   # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
@@ -73,12 +73,14 @@ params:
         gates: [{ x: 13, y: -60, z: 2 }, { x: 13, y: -60, z: 3 }]
         box: { min: { x: 14, y: -60, z: 0 }, max: { x: 18, y: -60, z: 4 } }
 
-# Provisional bounds (Task B0: no green run exists before Task B1, so none is measured): the timeout and the stall bound of `lead-into-pen`
-# (49 game seconds, 380 ticks) with room for the climb; B1 replaces them by 2 x the measured longest run and gap, at 20 and 10 tps.
+# Measured (Task B1, plan 2026-12-20-ranching-r1-fixes-a2, shared daemon, 2026-12-21): 15 runs at 20 tps and 15 at 10, all 30 green (the cows climb the two steps). The spans are
+# server ticks (world age: the client log's `goal progress at tick`, first progress to completion): 505 to 557 at 20 tps, 457 to 478 at 10; the longest gap without goal progress
+# 203 ticks at 20 tps and 184 at 10. stillTicks 420 is 2 x the longest gap (203 = 406) rounded up to 20; timeout 56 game seconds (1120 ticks) is 2 x the longest span (557 = 1114)
+# rounded up to a second.
 goal:
   kind: all
-  timeout: 100
-  stillTicks: 380
+  timeout: 56
+  stillTicks: 420
   goals:
     - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
     - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: redstone_block }

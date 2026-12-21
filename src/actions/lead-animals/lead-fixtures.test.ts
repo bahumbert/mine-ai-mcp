@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
-import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
+import { createMovements, type NavigationRuntime, type PlannedStep } from "../../navigation/index.js";
 import { AGE_PACKET_TICKS } from "../../world/world-age.js";
 import { type FakeBotOptions, type FakeHarness, createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import type { ActionContext } from "../action.js";
@@ -50,13 +50,41 @@ export interface Leg {
   /** The item in the main hand when the leg started. */
   readonly heldAtStart: string | null;
   readonly movements: { readonly allowSprinting: boolean; readonly allowDigging: boolean };
-  readonly admission: Parameters<NavigationRuntime["navigate"]>[0]["routeAdmission"];
 }
+
+/** A cell of a scripted route. */
+export interface RouteCell {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+/** The planned steps a route of cells makes (as the admission reads them: `from` and `to` of each). */
+export const stepsThrough = (cells: readonly RouteCell[]): PlannedStep[] => cells.slice(1).map((to, index) => ({ from: cells[index]!, to }) as unknown as PlannedStep);
+
+/** The cells of a polyline of corner cells, one block apart (a leg of the route is a cell a step ends on: the planner's steps are about a block long). */
+export function cellsAlong(corners: readonly RouteCell[]): RouteCell[] {
+  const cells: RouteCell[] = [corners[0]!];
+  for (const corner of corners.slice(1)) {
+    const from = cells[cells.length - 1]!;
+    const count = Math.max(Math.abs(corner.x - from.x), Math.abs(corner.y - from.y), Math.abs(corner.z - from.z));
+    for (let i = 1; i <= count; i += 1) cells.push({ x: Math.round(from.x + ((corner.x - from.x) * i) / count), y: Math.round(from.y + ((corner.y - from.y) * i) / count), z: Math.round(from.z + ((corner.z - from.z) * i) / count) });
+  }
+  return cells;
+}
+
+/** The route the navigation double plans from a cell to a cell: by default the straight line, in steps of a block. */
+export type PlanRoute = (from: RouteCell, to: RouteCell) => PlannedStep[];
 
 export interface Lead extends Disposable {
   readonly harness: FakeHarness;
   readonly navigation: NavigationRuntime;
   readonly legs: Leg[];
+  /**
+   * The route the double plans. A stopgap that waits for the Mine Labs scenes of plan 2026-12-20-ranching-r1-fixes-a2 (task B0: the real planner's route): the
+   * double answers only a straight line by itself, so a test that needs a route round an obstacle scripts it here.
+   */
+  readonly planner: { route: PlanRoute };
   /** Replace the walk of the nth leg (from 0): a route that stops, or one that takes no time. */
   readonly routes: Map<number, (options: Parameters<NavigationRuntime["navigate"]>[0]) => ReturnType<NavigationRuntime["navigate"]>>;
   /** The double's own walk, for a scripted route that goes on after its own step. */
@@ -67,6 +95,24 @@ export interface Lead extends Disposable {
   run(input: Record<string, unknown>, signal?: AbortSignal): Promise<LeadAnimalsResult & { readonly error: string }>;
   /** A call of another body on the same bot, navigation and clock (the pen's lead, whose input `parse` still refuses): the request is already parsed. */
   runWith(body: LeadCall, request: LeadAnimalsRequest, signal?: AbortSignal): Promise<LeadAnimalsResult & { readonly error: string }>;
+}
+
+/**
+ * How a navigation to `target` (a cell centre) ends before any walk, or null when the body walks: a goal the body already satisfies arrives with no plan (`nearGoal`: the cell within its
+ * range of 1; no route is read, no admission asked: `navigation-run.ts:430`, `#resolveArrival`); a solid cell has no path; otherwise the caller's route admission reads the planned steps
+ * before the body moves, and a refusal ends the run with its words (`navigation-run.ts` `#executePlan`).
+ * The solid cell: run 2's legs that ended in rock were `[LEAD_UNREACHABLE]` (Tom, plan 2026-12-20-ranching-r1-fixes-a2 cause C3: the closest node a dead end; the Mine Labs scene
+ * `lead-into-pen-rise`: 15 of 15 at both rates on the code before task B1). **(unverified)** where a neighbour of the cell within the goal's range stands: the real goal would reach it, so a
+ * unit row that needs this rule proves where the legs end, and the scene is the proof against the real planner.
+ */
+function routeEnd(harness: FakeHarness, planner: PlanRoute, walkOptions: Parameters<NavigationRuntime["navigate"]>[0], target: Vec3): Awaited<ReturnType<NavigationRuntime["navigate"]>> | null {
+  const { x, y, z } = harness.bot.entity.position;
+  const feet = { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) };
+  const cell = { x: Math.floor(target.x), y: target.y, z: Math.floor(target.z) };
+  if (Math.hypot(feet.x - cell.x, feet.y - cell.y, feet.z - cell.z) <= 1) return { status: "completed", elapsedMs: 0 };
+  if (harness.bot.blockAt(new Vec3(cell.x, cell.y, cell.z))?.boundingBox === "block") return { status: "stopped", reason: "no path", elapsedMs: 0 };
+  const refusal = walkOptions.routeAdmission?.()?.check({ start: feet, steps: planner(feet, cell) }, undefined as never) ?? null;
+  return refusal === null ? null : { status: "stopped", reason: `route_refused: ${refusal}`, routeRefused: true, elapsedMs: 0 };
 }
 
 /** A lead call: `leadAnimals`, or the pen's lead of `lead-pen.ts`. */
@@ -105,10 +151,14 @@ export function lead(options: LeadOptions = {}): Lead {
     assert.ok(x !== undefined, `a near goal of range 1, not ${revision}`);
     return new Vec3(Number(x) + 0.5, Number(y), Number(z) + 0.5);
   };
+  const planner = { route: ((from, to) => stepsThrough(cellsAlong([from, to]))) as PlanRoute };
   const walkOn: NavigationRuntime["navigate"] = async (walkOptions) => {
+    walkOptions.signal?.throwIfAborted();
     const target = targetOf(walkOptions.goal);
+    const ended = routeEnd(harness, planner.route, walkOptions, target);
+    if (ended !== null) return ended;
     const policy = walkOptions.movements as unknown as Leg["movements"];
-    legs.push({ target, startAge: harness.server.gameTime, startedBeside: cowsGaps(), followedAtStart: progress()?.checkpoint.followed ?? null, heldAtStart: harness.bot.heldItem?.name ?? null, movements: { allowSprinting: policy.allowSprinting, allowDigging: policy.allowDigging }, admission: walkOptions.routeAdmission });
+    legs.push({ target, startAge: harness.server.gameTime, startedBeside: cowsGaps(), followedAtStart: progress()?.checkpoint.followed ?? null, heldAtStart: harness.bot.heldItem?.name ?? null, movements: { allowSprinting: policy.allowSprinting, allowDigging: policy.allowDigging } });
     const scripted = routes.get(legs.length - 1);
     if (scripted !== undefined) return scripted(walkOptions);
     if (still) return { status: "completed", elapsedMs: 0 };
@@ -128,7 +178,7 @@ export function lead(options: LeadOptions = {}): Lead {
   };
   const navigation = { navigate: walkOn } as unknown as NavigationRuntime;
   const self: Lead = {
-    harness, navigation, legs, routes,
+    harness, navigation, legs, routes, planner,
     walkOn: (walkOptions) => walkTo(walkOptions, targetOf(walkOptions.goal)),
     progress: () => progress(),
     [Symbol.dispose]: () => {

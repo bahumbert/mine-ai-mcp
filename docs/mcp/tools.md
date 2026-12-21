@@ -1089,15 +1089,17 @@ Use `lead_animals` to lead farm animals of one kind to a cell by the food they
 eat. Arguments are `animal` (a registry name), `to` (the cell, whole numbers) and
 an optional `food` (a carried item of the kind's food tag; the first carried one
 is used when it is left out). The bot holds the food and walks to `to` in legs of
-5 blocks with sprint off. After each leg it waits until every follower is within
-3.11 blocks of it or 60 world ticks pass. Followers are the loaded animals of that
+5 blocks with sprint off. Before the first leg and after each leg it waits until every
+follower is within 3.11 blocks of it or 60 world ticks pass (no wait when they are near). Followers are the loaded animals of that
 kind within 10.05 blocks of the bot at the start, except animals inside a
 protected region. A follower that is gone, farther than 10.05 blocks after a
 wait, or has come less than 1 block nearer over two waits in a row (and is not
 within 3.11) is dropped and counted in `lost`; at the point, a follower that has not
-closed in over its last wait is counted lost too. A route to a leg's point more than
-twice its straight way is refused (`LEAD_DETOUR`): the animals cannot follow so
-far. The result carries `animal`, `food`, `followed` (still following at the end),
+closed in over its last wait is counted lost too. The legs follow the route the
+navigation plans to `to` (a leg ends on a cell of it, about 5 blocks of route on, so
+a pen's wall or a rise never makes a leg's point a cell the bot cannot stand on). A
+whole route more than twice its straight way is refused (`LEAD_DETOUR`) before the bot
+moves: the animals cannot follow so far. The result carries `animal`, `food`, `followed` (still following at the end),
 `lost`, `at` (where the bot stands), and `inside` and `gateOpen`: they belong to
 leading into a pen (0 and null without one). Without a pen the call ends holding the
 food, so the animals keep coming until the bot holds something else.

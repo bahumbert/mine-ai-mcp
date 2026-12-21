@@ -9,12 +9,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { type NavigationRuntime, type PlannedStep } from "../../navigation/index.js";
+import { type NavigationRuntime } from "../../navigation/index.js";
 import { createEquipAction } from "../equip/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 import { AGE_PACKET_TICKS, SERVER_CLOCK_STOPPED_MS, serverPacedWallMs } from "../../world/world-age.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
-import { createLeadAnimalsAction, formatLeadAnimalsResult, followsAfterWait, legTarget, waitForFollowers } from "./lead-animals.js";
+import { createLeadAnimalsAction, formatLeadAnimalsResult, followsAfterWait, waitForFollowers } from "./lead-animals.js";
 import { FOLLOW_NEAR, FOLLOW_PROGRESS, FOLLOW_WAIT, LEAD_LEG, TEMPT_RANGE } from "./lead-constants.js";
 import { leadAnimalsResultSchema, parseLeadAnimalsRequest } from "./contract.js";
 import { COW_A, COW_B, COW_C, LOOK_SLACK_MS, RATES, SETTLE_MS, TO, WAIT_END_TICKS, WALK_SPEED, cow, cowAt, fenceRing, gapOf, here, lead } from "./lead-fixtures.test.js";
@@ -107,15 +107,7 @@ test("with a pen `to` is a cell inside the box: one inside is admitted, one outs
 
 // ---- the walk, its legs and its wait --------------------------------------------------------------------------------------------------------
 
-test("a walk of 5 blocks is one leg, 5.01 two: the leg's end is the point LEAD_LEG along the way", () => {
-  assert.deepEqual(legTarget(new Vec3(0.5, 64, 0.5), { x: 5, y: 64, z: 0 }), { cell: { x: 5, y: 64, z: 0 }, last: true });
-  const farther = legTarget(new Vec3(0.49, 64, 0.5), { x: 5, y: 64, z: 0 });
-  assert.equal(farther.last, false);
-  assert.deepEqual(farther.cell, { x: 5, y: 64, z: 0 });
-  assert.deepEqual(legTarget(new Vec3(0.5, 64, 0.5), { x: 12, y: 64, z: 0 }), { cell: { x: 5, y: 64, z: 0 }, last: false });
-  assert.deepEqual(legTarget(new Vec3(5.5, 64, 0.5), { x: 12, y: 64, z: 0 }), { cell: { x: 10, y: 64, z: 0 }, last: false });
-  assert.deepEqual(legTarget(new Vec3(10.5, 64, 0.5), { x: 12, y: 64, z: 0 }), { cell: { x: 12, y: 64, z: 0 }, last: true });
-});
+// The legs' cells are read from the planned route (rows in `lead-route.test.ts`, plan 2026-12-20-ranching-r1-fixes-a2 task B1).
 
 test("followsAfterWait: near counts, progress of FOLLOW_PROGRESS counts, less does not", () => {
   assert.equal(followsAfterWait(FOLLOW_NEAR, FOLLOW_NEAR), true);
@@ -332,6 +324,9 @@ for (const tps of RATES) {
       f.routes.set(leg, async () => {
         await f.harness.bot.equip(dirt, "hand");
         if (leg === 0) {
+          // The cows came near during the wait before the first leg (the food was in hand); they stand 8 blocks off again, as the row's premise has them at the first wait.
+          cow(f, COW_A).position.set(-8, 64, 0);
+          cow(f, COW_B).position.set(-8, 64, 0);
           // 5 server ticks into the first wait: A comes 1 block nearer (8 - 7 = FOLLOW_PROGRESS), B 0.99.
           setTimeout(() => {
             cow(f, COW_A).position.set(-8 + FOLLOW_PROGRESS, 64, 0);
@@ -446,20 +441,7 @@ for (const [what, leg, reason, goal] of [["a route that stops", 1, "no path", "1
 
 // ---- the detour limit -----------------------------------------------------------------------------------------------------------------------
 
-/** A route of `blocks` blocks east from the cell (x 0), as the admission reads its steps. */
-const stepsOf = (blocks: number): PlannedStep[] => [{ from: { x: 0, y: 64, z: 0 }, to: { x: blocks, y: 64, z: 0 } } as unknown as PlannedStep];
-
-test("a detour longer than twice the straight way is refused with the text, at the boundary", async () => {
-  using f = lead();
-  f.routes.set(0, async () => ({ status: "completed", elapsedMs: 0 }));
-  await f.run({ animal: "cow", to: { x: 5, y: 64, z: 0 } });
-  const admission = f.legs[0]!.admission!()!;
-  const world = undefined as never;
-  const start = { x: 0, y: 64, z: 0 };
-  assert.equal(admission.check({ start, steps: stepsOf(10) }, world), null, "twice the straight way is admitted");
-  assert.equal(admission.check({ start, steps: stepsOf(10.01) }, world), "[LEAD_DETOUR] the way to 5 64 0 is 10.0 blocks round; the animals cannot follow so far");
-  assert.equal(admission.check({ start, steps: stepsOf(5) }, world), null);
-});
+// The 2x rule is measured once on the whole route read before the first leg: its boundary rows are in `lead-route.test.ts`.
 
 test("a refused detour ends the call with the admission's own text", async () => {
   using f = lead();

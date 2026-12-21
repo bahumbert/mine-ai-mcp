@@ -2,13 +2,13 @@
  * `lead_animals`: farm animals of one kind led to a cell by the food held in the main hand, in legs with a wait for the followers after each
  * (plan 2026-12-14-animal-farm-capture task b4; facts `animal-farm.md` "Tempt and follow"). The bot's client walks at its own pace whatever the server
  * rate, so at 10 tps a follower falls farther behind per server tick: a walk in one go past about 8 blocks leaves it near the 10-block edge and it stops.
- * The legs and their waits keep it under half of that. A follower counts as following when it is near, or came nearer over the last wait; a leg's route
- * longer than twice its straight way is refused through the navigation's route admission.
+ * The legs and their waits keep it under half of that. A follower counts as following when it is near, or came nearer over the last wait. A leg is `LEAD_LEG` blocks of
+ * the route the navigation plans (read through its route admission, before the walk), ending on a cell of it: never a point of the straight line, which a pen's wall or a
+ * rise can make a cell the bot cannot stand on (plan 2026-12-20-ranching-r1-fixes-a2 task B1). A whole route longer than twice its straight way is refused the same way.
  */
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
-import { Vec3 } from "vec3";
-import { createMovements, nearGoal, type NavigationRuntime, type PlannedStep, type RouteAdmission } from "../../navigation/index.js";
+import { createMovements, nearGoal, type BlockPosition, type NavigationRuntime, type PlannedStep } from "../../navigation/index.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import { carriedFood, tagsOfItemFor } from "../../world/animal-food.js";
 import { isProtectedAnimal } from "../../world/protected-animals.js";
@@ -80,29 +80,54 @@ export function followsAfterWait(gapBefore: number, gapAfter: number): boolean {
   return gapAfter <= FOLLOW_NEAR || gapBefore - gapAfter >= FOLLOW_PROGRESS;
 }
 
-/** The cell the next leg walks to: the point `LEAD_LEG` blocks along the straight way to `to`, or `to` itself when it is within that (`last`). */
-export function legTarget(from: Vec3, to: LeadCell): { readonly cell: LeadCell; readonly last: boolean } {
-  const centre = new Vec3(to.x + 0.5, to.y, to.z + 0.5);
-  const remaining = centre.minus(from);
-  const distance = remaining.norm();
-  if (distance <= LEAD_LEG) return { cell: { x: to.x, y: to.y, z: to.z }, last: true };
-  const point = from.plus(remaining.scaled(LEAD_LEG / distance));
-  return { cell: { x: Math.floor(point.x), y: Math.floor(point.y), z: Math.floor(point.z) }, last: false };
+/** The length of one planned step. */
+const stepLength = ({ from, to }: PlannedStep): number => Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+
+/** The route the navigation planned from the bot to the point: its steps, and the length of the whole way in blocks. */
+export interface PlannedWay {
+  readonly steps: readonly PlannedStep[];
+  readonly blocks: number;
 }
 
-/** The length of a planned route, step by step. */
-const routeLength = (steps: readonly PlannedStep[]): number => steps.reduce((sum, { from, to }) => sum + Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z), 0);
-
-/** The route admission of one leg: a route longer than `LEAD_DETOUR_FACTOR` times its straight way is refused with the text the model reads. */
-function detourAdmission(goal: LeadCell): RouteAdmission {
-  return {
-    check({ start, steps }) {
-      const straight = Math.hypot(goal.x - start.x, goal.y - start.y, goal.z - start.z);
-      const blocks = routeLength(steps);
-      return blocks > LEAD_DETOUR_FACTOR * straight ? leadAnimalsOutcomes.detour(goal, blocks) : null;
-    },
-  };
+/**
+ * The planned way to `to` from `start`. The navigation may plan only a segment of a long route; the straight way left from the last step's end (less the goal's own range) is
+ * added, so the length is never more than the route's own: a way that is too long on that count is too long whole.
+ */
+export function wayOf(start: BlockPosition, steps: readonly PlannedStep[], to: LeadCell): PlannedWay {
+  const end = steps.length === 0 ? start : steps[steps.length - 1]!.to;
+  const left = Math.max(0, Math.hypot(to.x - end.x, to.y - end.y, to.z - end.z) - LEAD_GOAL_RANGE);
+  return { steps, blocks: steps.reduce((sum, step) => sum + stepLength(step), 0) + left };
 }
+
+/**
+ * The cell the next leg walks to, a cell of the planned route: the end of the last step within `LEAD_LEG` blocks of route (the first step's end when that step alone is longer, so a leg
+ * always moves), or `to` itself when the whole way is within `LEAD_LEG` (`last`). Null when the way is longer and has no step to walk.
+ */
+export function legTarget(way: PlannedWay, to: LeadCell): { readonly cell: LeadCell; readonly last: boolean } | null {
+  if (way.blocks <= LEAD_LEG) return { cell: { x: to.x, y: to.y, z: to.z }, last: true };
+  let walked = 0;
+  let cell: LeadCell | null = null;
+  for (const step of way.steps) {
+    walked += stepLength(step);
+    if (cell !== null && walked > LEAD_LEG) break;
+    cell = { x: step.to.x, y: step.to.y, z: step.to.z };
+  }
+  return cell === null ? null : { cell, last: false };
+}
+
+/** What the route admission of `planWay` refuses a planned route with when it only reads it: the navigation stops before the first step and the call never says it. */
+const ROUTE_READ = "route read, not walked";
+
+/** The text a way longer than `LEAD_DETOUR_FACTOR` times its straight way is refused with, or null. */
+function detourOf(start: BlockPosition, way: PlannedWay, to: LeadCell): string | null {
+  const straight = Math.hypot(to.x - start.x, to.y - start.y, to.z - start.z);
+  return way.blocks > LEAD_DETOUR_FACTOR * straight ? leadAnimalsOutcomes.detour(to, way.blocks) : null;
+}
+
+/** The words a refused route carries as the whole answer, without the navigation's `route_refused: ` prefix. */
+const refusalWords = (reason: string): string => (reason.startsWith(ROUTE_REFUSED_PREFIX) ? reason.slice(ROUTE_REFUSED_PREFIX.length) : reason);
+
+const leadMovements = (bot: Bot) => createMovements(bot, { allowSprinting: false, allowDigging: false, scaffolding: false });
 
 /** One follower the call counts. `stalls` is the waits in a row it closed less than `FOLLOW_PROGRESS` in. */
 export interface Follower {
@@ -241,6 +266,35 @@ export function dropGoneFollowers(bot: Bot, tally: Tally): void {
   }
 }
 
+/**
+ * Read the route from the bot to `request.to` without walking it: the navigation plans it and hands the steps to a route admission, which refuses it with a text of its own
+ * (the one read the navigation offers before the first step: `RouteAdmission.check`). With `refuseDetour` the admission refuses a way longer than `LEAD_DETOUR_FACTOR` times the
+ * straight way with `leadAnimalsOutcomes.detour`, the one measure of the call, on the whole route. The way, or the stop.
+ */
+async function planWay(run: Run, refuseDetour: boolean): Promise<PlannedWay | Stop> {
+  const { bot, navigation, request, signal, tally } = run;
+  const read: { way: PlannedWay | null; detour: string | null } = { way: null, detour: null };
+  tally.phase = "walking";
+  const route = await navigation.navigate({
+    movements: leadMovements(bot),
+    goal: nearGoal(request.to, LEAD_GOAL_RANGE),
+    routeAdmission: () => ({
+      check({ start, steps }) {
+        read.way = wayOf(start, steps, request.to);
+        read.detour = refuseDetour ? detourOf(start, read.way, request.to) : null;
+        return read.detour ?? ROUTE_READ;
+      },
+    }),
+    signal,
+  });
+  signal?.throwIfAborted();
+  // The bot already stands at the point: the navigation arrives without planning a step.
+  if (route.status === "completed") return { steps: [], blocks: 0 };
+  if (read.detour !== null) return { error: read.detour };
+  if (route.routeRefused === true) return read.way !== null ? read.way : { error: refusalWords(route.reason) };
+  return { error: leadAnimalsOutcomes.unreachable(request.to, route.reason, followedOf(tally), lostOf(tally)) };
+}
+
 /** One leg: walk to its point, then wait for the followers and assess them. The stop, or null when the leg went on. */
 async function walkLeg(run: Run, cell: LeadCell): Promise<Stop | null> {
   const { bot, navigation, signal, tally } = run;
@@ -248,19 +302,23 @@ async function walkLeg(run: Run, cell: LeadCell): Promise<Stop | null> {
   if (held !== null) return held;
   tally.phase = "walking";
   const route = await navigation.navigate({
-    movements: createMovements(bot, { allowSprinting: false, allowDigging: false, scaffolding: false }),
+    movements: leadMovements(bot),
     goal: nearGoal(cell, LEAD_GOAL_RANGE),
-    routeAdmission: () => detourAdmission(cell),
     signal,
   });
   signal?.throwIfAborted();
   if (route.status === "stopped") {
-    // A refusal of the leg's own route admission carries its words as the whole answer, without the navigation's `route_refused: ` prefix.
-    if (route.routeRefused === true) return { error: route.reason.startsWith(ROUTE_REFUSED_PREFIX) ? route.reason.slice(ROUTE_REFUSED_PREFIX.length) : route.reason };
+    // A refusal of another owner's route admission (the session's) carries its words as the whole answer.
+    if (route.routeRefused === true) return { error: refusalWords(route.reason) };
     return { error: leadAnimalsOutcomes.unreachable(cell, route.reason, followedOf(tally), lostOf(tally)) };
   }
+  return await waitForLeg(run);
+}
+
+/** The wait for the followers and their assessment: the stop when the server's clock stopped in it, or null. */
+async function waitForLeg(run: Run): Promise<Stop | null> {
   const waited = await waitAndAssess(run, "waiting");
-  return waited.end === "stalled" || waited.end === "wall" ? { error: leadAnimalsOutcomes.stalled(whereOf(bot), followedOf(tally)) } : null;
+  return waited.end === "stalled" || waited.end === "wall" ? { error: leadAnimalsOutcomes.stalled(whereOf(run.bot), followedOf(run.tally)) } : null;
 }
 
 /**
@@ -283,14 +341,30 @@ export async function waitAndAssess(run: Run, phase: string): Promise<FollowerWa
   return waited;
 }
 
-/** The legs from here to `to`: the stop, or null when the bot stands at it with a follower left. */
+/**
+ * The legs from here to `to`: the stop, or null when the bot stands at it with a follower left. Before each leg the route is read again (`planWay`) and the leg ends on a cell of
+ * it: the legs go where the bot can walk, round a wall or over a rise, never on the straight line. The first read measures the detour of the whole way and the legs the call may
+ * walk, from that route's length; the reads after it are of the rest of the way and refuse nothing (the animals have followed so far).
+ * The call starts with the food in hand and the wait for the followers, so a leg starts with them near: followers 8 blocks off (run 2's brings: Ayla, Sana) would be 13 off after
+ * a first leg of 5 blocks the route takes away from them, past the 10.05 they are tempted from, and lost at 10 tps, where the bot's client walks twice as far in a server tick.
+ * The wait ends at once when they are near, and the legs after the first start from the wait of the leg before.
+ */
 export async function walkLegs(run: Run): Promise<Stop | null> {
   const { bot, request, signal, tally } = run;
-  const first = bot.entity.position.distanceTo(new Vec3(request.to.x + 0.5, request.to.y, request.to.z + 0.5));
-  const legs = Math.ceil(first / (LEAD_LEG - LEAD_GOAL_RANGE)) + EXTRA_LEGS;
+  const held = await holdFood(run);
+  if (held !== null) return held;
+  const gathered = await waitForLeg(run);
+  if (gathered !== null) return gathered;
+  if (followedOf(tally) === 0) return { error: leadAnimalsOutcomes.allLost(request.animal, whereOf(bot), lostOf(tally)) };
+  let legs = 1;
   for (tally.leg = 0; tally.leg < legs; tally.leg += 1) {
     signal?.throwIfAborted();
-    const { cell, last } = legTarget(bot.entity.position, request.to);
+    const way = await planWay(run, tally.leg === 0);
+    if ("error" in way) return way;
+    if (tally.leg === 0) legs = Math.ceil(way.blocks / (LEAD_LEG - LEAD_GOAL_RANGE)) + EXTRA_LEGS;
+    const next = legTarget(way, request.to);
+    if (next === null) return { error: leadAnimalsOutcomes.unreachable(request.to, "the route has no step", followedOf(tally), lostOf(tally)) };
+    const { cell, last } = next;
     const stopped = await walkLeg(run, cell);
     if (stopped !== null) return stopped;
     // At the point a follower that has not closed in over its last wait is no follower: the receipt says who came, so it is counted lost.

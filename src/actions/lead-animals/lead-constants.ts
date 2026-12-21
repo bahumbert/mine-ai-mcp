@@ -32,7 +32,7 @@ export const FOLLOW_PROGRESS = 1;
 /** Waits in a row a follower may close less than `FOLLOW_PROGRESS` in before it is dropped as no longer following (parent plan, review 2026-12-14: two). */
 export const FOLLOW_STALLS = 2;
 
-/** A leg's route may be this many times its straight way (parent plan, review 2026-12-14: twice); a longer one is refused, the animals cannot follow so far. */
+/** The whole route to the point may be this many times its straight way (parent plan, review 2026-12-14: twice; measured once on the route read before the first leg, plan 2026-12-20-ranching-r1-fixes-a2 task B1); a longer one is refused, the animals cannot follow so far. */
 export const LEAD_DETOUR_FACTOR = 2;
 
 /** Blocks from a leg's point the walk may end within (a near goal, as the plan says: 1). */

@@ -7,6 +7,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Vec3 } from "vec3";
 import { createNavigationRuntime } from "../../navigation/index.js";
 import { ActionRunner } from "../../session/action-runner.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
@@ -18,8 +19,8 @@ import { FOLLOW_WAIT, LEAD_LEG, LEAD_PEN_MAX_INSIDE } from "./lead-constants.js"
 import { PEN_MIN_INSIDE, parseLeadAnimalsRequest, penAdmission, penReach } from "./contract.js";
 import { PEN_CORNER_WAIT, PEN_INSIDE_WAIT, PEN_LANE_WAIT, leadIntoPen } from "./lead-pen.js";
 import { PEN_STOP_SHORT, penWalk } from "./pen-walk.js";
-import { COW_A, COW_B, RATES, SETTLE_MS, WAIT_END_TICKS, cow, cowAt, fenceRing, here, lead } from "./lead-fixtures.test.js";
-import { BOX, GATES, PEN_INPUT, gateOpen, insideBox, penCells, penRequest, penYard } from "./lead-pen-fixtures.test.js";
+import { COW_A, COW_B, RATES, SETTLE_MS, WAIT_END_TICKS, cellsAlong, cow, cowAt, fenceRing, here, lead, stepsThrough, type PlanRoute } from "./lead-fixtures.test.js";
+import { BOX, GATES, PEN_INPUT, SIDES, gateOpen, insideBox, penCells, penRequest, penYard } from "./lead-pen-fixtures.test.js";
 import type { NavigationRuntime } from "../../navigation/index.js";
 
 // ---- the pen of the scene (lead-pen-fixtures.test.ts) ----------------------------------------------------------------------------------------
@@ -398,5 +399,62 @@ for (const tps of RATES) {
       for (let step = 0; step < 400 && [COW_A, COW_B].every((id) => insideBox(f, id)); step += 1) await f.advance(1);
       assert.ok([COW_A, COW_B].some((id) => !insideBox(f, id)), `the walk out with the wheat in hand took at least one follower out of the pen: ${JSON.stringify([COW_A, COW_B].map((id) => cow(f, id).position))} bot ${here(f)}`);
     }
+  });
+}
+
+// ---- the bring's legs follow the route (plan 2026-12-20-ranching-r1-fixes-a2 task B1) ---------------------------------------------------------------
+// Run 2 of the ranching live orders: 10 of 56 brings died at a leg point the straight line chose, inside the pen's own box (Ayla: the bot behind the pen, the gate on the
+// far side; Sana: the bot south of a pen with its gates on the north side). The legs end on a cell of the planned route instead.
+
+/**
+ * The planner of the pen scene: a way that touches the pen's ring (x -1 to 5, z 9 to 15) or its inside goes down the column x -3, west of it. A stopgap that waits for the Mine Labs
+ * scenes of the plan (task B0: the real planner's route round a pen): the fake navigation plans only a straight line by itself.
+ */
+const aroundRing: PlanRoute = (from, to) => {
+  const straight = cellsAlong([from, to]);
+  const touches = straight.some((cell) => cell.x >= -1 && cell.x <= 5 && cell.z >= 9 && cell.z <= 15);
+  return stepsThrough(touches ? cellsAlong([from, { x: -3, y: from.y, z: from.z }, { x: -3, y: to.y, z: to.z }, to]) : straight);
+};
+const inRing = (cell: { x: number; z: number }) => cell.x >= -1 && cell.x <= 5 && cell.z >= 9 && cell.z <= 15;
+
+/** The two scenes of run 2: Ayla's (the bot north of the box, the gates on the south side) and Sana's (the bot south of it, the gates on the north side), the cows 8 blocks behind the bot. */
+const BEHIND = {
+  "Ayla: behind the pen, the gates on the far side": { options: { position: new Vec3(2.5, 64, 24.5), entities: { [COW_A]: cowAt(0.5, 32.5), [COW_B]: cowAt(4.5, 32.5) } }, input: {} },
+  "Sana: south of a pen whose gates are on its north side": {
+    options: { cells: penCells(SIDES.north.gates, SIDES.north.facing), position: new Vec3(2.5, 64, 0.5), entities: { [COW_A]: cowAt(0.5, -7.5), [COW_B]: cowAt(4.5, -7.5) } },
+    input: { gates: SIDES.north.gates },
+  },
+} as const;
+
+for (const tps of RATES) {
+  const rate = `at ${tps} tps`;
+  for (const [scene, { options, input }] of Object.entries(BEHIND)) {
+    test(`${scene}: the legs go round the pen along the route and the bring ends with both cows in, the gates shut ${rate}`, async () => {
+      using f = penYard(tps, options);
+      f.planner.route = aroundRing;
+      const result = await f.runWith(leadIntoPen, penRequest(input));
+      assert.equal(result.status, "succeeded", result.error);
+      assert.deepEqual([result.followed, result.lost, result.inside, result.gateOpen], [2, 0, 2, false]);
+      for (const leg of f.legs.slice(0, -1)) assert.ok(!inRing({ x: Math.floor(leg.target.x), z: Math.floor(leg.target.z) }), `a leg ends in the pen's ring: ${leg.target.x} ${leg.target.z}`);
+    });
+  }
+
+  test(`a cancel during a leg of the way round: the receipt has the gates as read, and the next call from there ends with both cows in ${rate}`, async () => {
+    using f = penYard(tps, BEHIND["Ayla: behind the pen, the gates on the far side"].options);
+    f.planner.route = aroundRing;
+    const cancel = new AbortController();
+    f.routes.set(1, async (walkOptions) => {
+      setTimeout(() => cancel.abort(new Error("cancelled by the model")), (5 * 1_000) / tps);
+      return await f.walkOn(walkOptions);
+    });
+    const cancelled = await f.runWith(leadIntoPen, penRequest(), cancel.signal);
+    assert.equal(cancelled.status, "cancelled", cancelled.error);
+    assert.match(cancelled.error, /^cancelled by the model; 2 following/u);
+    assert.deepEqual([cancelled.gateOpen, cancelled.inside], [false, 0], "the gates read shut, no cow inside");
+    assert.ok(here(f).x < 0 && here(f).z > 9, `the bot stopped on the way round: ${here(f)}`);
+    // The next action from there: the same call from where the bot stands, within the settle bound of the fixture.
+    const next = await f.runWith(leadIntoPen, penRequest());
+    assert.equal(next.status, "succeeded", next.error);
+    assert.deepEqual([next.followed, next.inside, next.gateOpen], [2, 2, false]);
   });
 }
