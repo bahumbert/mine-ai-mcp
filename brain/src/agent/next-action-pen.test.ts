@@ -65,10 +65,46 @@ test("a work call at a home beside a pen of two grown cows carrying wheat shows 
   try {
     await h.start();
     await reaches(clock, () => work.steps.length > 0);
-    assert.match(h.action.requests[0]?.at(-1)?.content ?? "", /- Breeding: 2 grown cow in your pen breed on wheat \(you carry 4; 2 feed a pair\): get_items wheat, then breed "in":"pen"\./u, "the first work prompt shows the breed line");
+    assert.match(h.action.requests[0]?.at(-1)?.content ?? "", /- Breeding: 2 grown cow in your pen breed on wheat \(you carry 4; 2 feed a pair\): breed "in":"pen"\./u, "the first work prompt shows the breed line with the food carried: no fetch");
     const [first] = work.steps;
     assert.equal(first!.step, "breed cow with wheat in the pen", "the breed step ran");
     assert.equal(first!.outcome, "done", `the breed finished: ${first!.detail}`);
+  } finally { await h.stop(); }
+});
+
+test("a work call beside a pen of two grown cows with no wheat fetches it, then the breed line without a fetch runs the breed step to its outcome within a bound (plan 2026-12-21-level6-c-review-fixes Task 7)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const plan = planPen(PEN_GATE, "north", 5, 1);
+  const runtime = new PenReadRuntime();
+  runtime.blockTags = { ...runtime.blockTags, oak_fence: ["fences"], oak_fence_gate: ["fence_gates"] };
+  for (const cell of plan.ring) runtime.world.set(areaKey(cell.x, cell.y, cell.z), "oak_fence");
+  for (const gate of plan.gates) { runtime.world.set(areaKey(gate.x, gate.y, gate.z), "oak_fence_gate"); runtime.openCells.set(areaKey(gate.x, gate.y, gate.z), false); }
+  runtime.animalsRead = cowsRead(2);
+  runtime.whereabouts = { cow: { mob: "cow", hostile: false, drops: [], eats: ["wheat"], loaded: 1 } };
+  const h = setup(clock, {}, runtime);
+  h.agent["memory"].setHome(HOME_AT_DOOR);
+  await h.agent["memory"].savePen({ ...FENCED, size: 5, box: plan.box, census: { seenAt: "t0", changedAt: "t0", animals: [{ name: "cow", adults: 2, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 } });
+  h.runtime.snapshot = { ...h.runtime.snapshot, inventory: [{ name: "stick", count: 1 }] };
+  // STOPGAP for the fetch (test-writing: a fake answers only what the game was measured to answer): the fake's `collect_block`
+  // of wheat adds wheat (`testing.ts`, no drop entry), but live wheat is crop-only and `get_items wheat` is refused
+  // (`gathering/how-to-get.ts`, `cropOnly`). So this case proves the prompt switch once the food is carried, not the fetch.
+  // It waits for a contract check of the crop-only refusal, then the fake's refusal. The gather settles after a short wait
+  // (the fake's default is past the 20 s bound); the breed then gets its receipt.
+  runtime.durations.collect_block = 100;
+  h.runtime.succeedNext.breed_animals = { result: BREED_RECEIPT };
+  const work = ordinary(h);
+  h.action.reply({ step: { skill: "get_items" as const, items: [{ item: "wheat", count: 2 }] } }, { step: { skill: "breed" as const, animal: "cow", food: "wheat", in: "pen" as const } }, { done: "carry on" });
+  try {
+    await h.start();
+    await reaches(clock, () => h.action.requests.length > 0);
+    assert.match(h.action.requests[0]?.at(-1)?.content ?? "", /- Breeding: 2 grown cow in your pen breed on wheat \(you carry 0; 2 feed a pair\): get_items wheat, then breed "in":"pen"\./u, "the first work prompt fetches the food it lacks");
+    await reaches(clock, () => work.steps.length > 1);
+    // After the fetch the bot carries the 2 wheat: the next work prompt reads the pen line with no fetch.
+    assert.match(h.action.requests[1]?.at(-1)?.content ?? "", /- Breeding: 2 grown cow in your pen breed on wheat \(you carry 2; 2 feed a pair\): breed "in":"pen"\./u, "the next work prompt shows the breed line with the food carried");
+    assert.equal(work.steps[0]!.outcome, "done", `the fetch finished: ${work.steps[0]!.detail}`);
+    assert.equal(work.steps[1]!.step, "breed cow with wheat in the pen", "the breed step ran");
+    assert.equal(work.steps[1]!.outcome, "done", `the breed finished: ${work.steps[1]!.detail}`);
   } finally { await h.stop(); }
 });
 

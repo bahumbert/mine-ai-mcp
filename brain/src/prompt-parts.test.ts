@@ -20,6 +20,7 @@ import type { MobKind } from "#src/actions/view-status/contract.js";
 import { StayWatch } from "./agent/stay.ts";
 import type { BreedFood } from "./agent/game-facts.ts";
 import type { PenBill } from "./building/pen-parts.ts";
+import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 
 const golden = (name: string) => readFileSync(new URL(`./fixtures/prompts-before/${name}.txt`, import.meta.url), "utf8").replace(/\r?\n$/u, "");
 const part = (parts: readonly PromptPart[], key: string): PromptPart => {
@@ -338,6 +339,14 @@ test("the pen part's level 0 is the bill then one breed line per kind; level 1 k
   assert.equal(penText(withPen(workP50()), 0), [BILL_TEXT, COW_TEXT, SHEEP_TEXT].join("\n"));
   assert.equal(penText(withPen(workP50()), 1), [SHORT_BILL_TEXT, COW_TEXT].join("\n"));
   assert.equal(part(workParts(withPen(workP50())), "pen").maxLevel, 1);
+});
+
+test("the pen form's breed line fetches the food only when it is short: BREED_FOOD_MIN - 1 carried says get_items, BREED_FOOD_MIN and 16 say breed \"in\":\"pen\" alone", () => {
+  const cowCarrying = (carried: number): BreedFood => ({ ...COW_BREED, carried });
+  const lineWith = (carried: number): string => penText({ ...withPen(workP50()), breedFood: [cowCarrying(carried)] }, 0).split("\n").at(-1) ?? "";
+  assert.match(lineWith(BREED_FOOD_MIN - 1), /\(you carry 1; 2 feed a pair\): get_items wheat, then breed "in":"pen"\.$/u, "one short: fetch, then breed");
+  assert.match(lineWith(BREED_FOOD_MIN), /\(you carry 2; 2 feed a pair\): breed "in":"pen"\.$/u, "the feed a pair carried: no fetch");
+  assert.match(lineWith(16), /\(you carry 16; 2 feed a pair\): breed "in":"pen"\.$/u, "16 carried: no fetch");
 });
 
 test("the pen part with no bill (a pen stands, or the kinds are unread) shows the breed lines only; no breed line and no bill: no part", () => {

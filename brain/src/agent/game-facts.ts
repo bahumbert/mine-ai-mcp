@@ -1,6 +1,6 @@
 // Static block facts and foods kept for the session, with fresh material activities and finished-step classifications.
 import type { Step } from "../actions.ts";
-import { BREED_RANGE } from "#src/actions/breed-animals/contract.js";
+import { BREED_FOOD_MIN, BREED_RANGE } from "#src/actions/breed-animals/contract.js";
 import { activityOf, activityTimes, gatheringActivity, type Activity, type ActionTime, type ActivityPhase, type ActivitySpan } from "../activities.ts";
 import type { MaterialCount } from "../building/blueprint.ts";
 import { PEN_SIZES } from "../building/pen.ts";
@@ -116,9 +116,10 @@ export class GameFacts {
   /**
    * The food each kind breeds with, for the work prompt's breed line (Task 3b): `[]` unless a pen a bring can use stands within
    * reach. Candidates: a kind the pen holds 2 or more grown of (`where` "pen"); a kind in sight, not in the census, with 2 or more
-   * grown while the bot stands within `BREED_RANGE` of the pen's box (`where` "near"). A kind whose animals in sight carry the
-   * `breedable` fact is left to the breed line; a kind with no food list (or none kept, read when not kept) is left out. Most
-   * grown first, then by name; at most 2. Its read keeps no huntable answer (`penUses` and `animalUses` read that themselves).
+   * grown while the bot stands within `BREED_RANGE` of the pen's box (`where` "near", left out when the bot carries `BREED_FOOD_MIN`
+   * of its food). A kind whose animals in sight carry the `breedable` fact is left to the breed line; a kind with no food list
+   * (or none kept, read when not kept) is left out. Most grown first, then by name; at most 2. Its read keeps no huntable answer
+   * (`penUses` and `animalUses` read that themselves).
    */
   async breedFood(snapshot: BotSnapshot): Promise<readonly BreedFood[]> {
     const ranch = this.inReach(snapshot);
@@ -135,7 +136,10 @@ export class GameFacts {
     const fed = candidates.flatMap((kind): BreedFood[] => {
       const eats = this.eats.get(kind.name);
       if (eats === undefined || eats === null || eats.length === 0) return [];
-      return [{ animal: kind.name, adults: kind.adults, where: kind.where, ...foodFor(eats, snapshot.inventory) }];
+      const food = foodFor(eats, snapshot.inventory);
+      // A near kind with the feed a pair already carried gets no line: its near form would say `get_items`, for food the bot has.
+      if (kind.where === "near" && food.carried >= BREED_FOOD_MIN) return [];
+      return [{ animal: kind.name, adults: kind.adults, where: kind.where, ...food }];
     });
     return fed.sort((a, b) => b.adults - a.adults || (a.animal < b.animal ? -1 : 1)).slice(0, 2);
   }

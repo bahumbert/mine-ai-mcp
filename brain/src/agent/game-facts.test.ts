@@ -1,6 +1,7 @@
 // Material activities track live sources while static block tags stay cached.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { BREED_FOOD_MIN } from "#src/actions/breed-animals/contract.js";
 import type { MobSource, MobWhereabouts } from "../gathering/mob-source.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
@@ -429,6 +430,16 @@ test("breedFood: a kind in sight and not in the pen, 2 grown: a near entry withi
   assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 0, y: 64, z: -28 })), [near], "16 blocks from the box's near edge (z -12): inside");
   assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 0, y: 64, z: -29 })), [], "17 blocks: outside");
   assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 0, y: 64, z: -42 })), [], "30 blocks: outside");
+});
+
+test("breedFood: a near kind with the food carried (BREED_FOOD_MIN or more) gets no entry, with less carried it keeps one (the pen kind is kept either way)", async () => {
+  const { facts } = penFacts(READY);
+  const withWheat = (count: number): BotSnapshot => ({ ...GROWN_AT({ x: 0, y: 64, z: -28 }), inventory: [{ name: "wheat", count, families: [] }] });
+  assert.equal((await facts.breedFood(withWheat(BREED_FOOD_MIN - 1))).length, 1, "one short of the feed a pair: the near entry stays");
+  assert.deepEqual(await facts.breedFood(withWheat(BREED_FOOD_MIN)), [], "the feed a pair carried: no near entry");
+  assert.deepEqual(await facts.breedFood(withWheat(16)), [], "16 carried: no near entry");
+  const penned = penFacts({ ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(2) }) }).facts;
+  assert.deepEqual(await penned.breedFood({ ...NOBODY_AT(), inventory: [{ name: "wheat", count: 16, families: [] }] }), [{ ...WHEAT_SHEEP, adults: 2, carried: 16 }], "a pen kind with 16 carried is kept");
 });
 
 test("breedFood: the food named is the first carried, the others are counted and the count carried is given", async () => {

@@ -430,7 +430,8 @@ function usesWithPen(input: WorkInput): Readonly<Record<string, string>> | undef
 function breedLineText(entry: BreedFood): string {
   const others = entry.others > 0 ? ` or ${entry.others} other foods` : "";
   const where = entry.where === "pen" ? "in your pen" : "near your pen";
-  const then = entry.where === "pen" ? `get_items ${entry.food}, then breed "in":"pen".` : `get_items ${entry.food}, then breed.`;
+  const fed = entry.carried >= BREED_FOOD_MIN;
+  const then = entry.where === "pen" ? (fed ? `breed "in":"pen".` : `get_items ${entry.food}, then breed "in":"pen".`) : `get_items ${entry.food}, then breed.`;
   return `- Breeding: ${entry.adults} grown ${entry.animal} ${where} breed on ${entry.food}${others} (you carry ${entry.carried}; ${BREED_FOOD_MIN} feed a pair): ${then}`;
 }
 
