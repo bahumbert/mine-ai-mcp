@@ -7,7 +7,7 @@ description: >-
   and asks build_structure for the whole ring (14 fences, 2 gates). The far row and the far side cells are missing. The
   old code makes the gate cell read as a wall (the bot's own cell is judged solid), so the far row is never placed.
   Walls 4 thick keep every outside stance more than 4 from the far row (z 0), so the far row can only be placed from
-  inside the ring, from the gate cell. The far side cells (0,1) and (4,1) are within 4 of the south stances (0,5) and
+  inside the ring (the gate cell or the pen). 3 of 3 at 20 tps and 3 of 3 at --tick-rate 10 (run 2026-12-21, shared daemon, 6 of 6 passed). The far side cells (0,1) and (4,1) are within 4 of the south stances (0,5) and
   (4,5), so they may be placed from outside.
   Proven: the far row (5 cells) is placed from inside the ring, the build ends and the bot then walks out through the gate
   (step 2, a navigate to the south). Not proven: the brain's pen skill (the request is scripted).

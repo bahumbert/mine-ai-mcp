@@ -7,7 +7,7 @@ description: >-
   The request is the 14 fence cells only, so the gate cells are the bot's own cells on a retry, and the old code reads
   them as walls (the isSolid branch of build-enclosure). The far row (5 cells) must be placed from inside the ring; the
   far side cells (0,1) and (4,1) may be placed from the south stances (0,5) and (4,5), within 4 of them. The bot then walks
-  out through the gate (step 2, a navigate to the south).
+  out through the gate (step 2, a navigate to the south). 3 of 3 at 20 tps and 3 of 3 at --tick-rate 10 (run 2026-12-21, shared daemon, 6 of 6 passed).
   Proven: the far row is placed on a retry whose gates stand, the build ends, the bot walks out. Not proven: the brain's
   pen skill (the request is scripted).
   Red on the old code (6 of 6 at 20 tps, 6 of 6 at --tick-rate 10): step 1 does not end before the timeout, oak_fence
