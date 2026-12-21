@@ -129,7 +129,8 @@ export class GameFacts {
    * The food each kind breeds with, for the work prompt's breed line (Task 3b): `[]` unless a pen a bring can use stands within
    * reach. Candidates: a kind the pen holds 2 or more grown of (`where` "pen"); a kind in sight, not in the census, with 2 or more
    * grown while the bot stands within `BREED_RANGE` of the pen's box (`where` "near", left out when the bot carries `BREED_FOOD_MIN`
-   * of its food). A kind whose animals in sight carry the `breedable` fact is left to the breed line; a kind with no food list
+   * of its food). A `near` kind whose animals in sight carry the `breedable` fact is left to the breed line; a `pen` kind keeps its
+   * line (spec 2026-12-21-ranching-r3-fixes D1). A kind with no food list
    * (or none kept, read when not kept) is left out. Most grown first, then by name; at most 2. Its read keeps no huntable answer
    * (`penUses` and `animalUses` read that themselves).
    */
@@ -143,7 +144,7 @@ export class GameFacts {
     const candidates = [
       ...census.filter((kind) => kind.adults >= 2).map((kind) => ({ name: kind.name, adults: kind.adults, where: "pen" as const })),
       ...(nearPen ? [...sight.values()].filter((mob) => !census.some((kind) => kind.name === mob.name) && grownOf(mob) >= 2).map((mob) => ({ name: mob.name, adults: grownOf(mob), where: "near" as const })) : []),
-    ].filter((kind) => sight.get(kind.name)?.breedable === undefined);
+    ].filter((kind) => kind.where === "pen" || sight.get(kind.name)?.breedable === undefined);
     await this.readSpecies(candidates.map((kind) => kind.name).filter((name) => !this.eats.has(name)), false);
     const fed: BreedFood[] = [];
     for (const kind of candidates) {

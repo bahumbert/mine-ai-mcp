@@ -436,12 +436,18 @@ test("breedFood: a pen holding 3 grown of a kind whose food is not carried gives
   assert.deepEqual(await facts.breedFood(GROWN_AT(DOOR, "sheep", 3)), [{ ...WHEAT_SHEEP, adults: 3 }], "the same kind in the census and in sight: one pen entry");
 });
 
-test("breedFood: a kind whose animals in sight carry the breedable fact is left to the breed line; no food tag or an empty food list leaves a kind out", async () => {
+test("breedFood: a pen kind keeps its line when its animals in sight carry the breedable fact; no food tag or an empty food list leaves a kind out", async () => {
   const penned = { ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(3) }) };
-  const breedable = { ...NOBODY_AT(), mobs: [{ ...animal("sheep"), breedable: { food: "wheat", carried: 2, adults: 2 } }] };
-  assert.deepEqual(await penFacts(penned).facts.breedFood(breedable), []);
+  const breedable = { ...NOBODY_AT(), mobs: [{ ...animal("sheep"), breedable: { food: "wheat", carried: 2, adults: 2 } }], inventory: [{ name: "wheat", count: 2, families: [] }] };
+  assert.deepEqual(await penFacts(penned).facts.breedFood(breedable), [{ ...WHEAT_SHEEP, adults: 3, carried: 2 }]);
   assert.deepEqual(await penFacts(penned, eatingAnswer("sheep", null)).facts.breedFood(NOBODY_AT()), [], "eats null: the game has no food tag");
   assert.deepEqual(await penFacts(penned, eatingAnswer("sheep", [])).facts.breedFood(NOBODY_AT()), [], "eats empty");
+});
+
+test("breedFood: a near kind that is breedable gets no line, beside a pen kind", async () => {
+  const { facts } = penFacts({ ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(2) }) });
+  const beside = { ...NOBODY_AT(DOOR), mobs: [{ ...animal("sheep", 2) }, { ...animal("cow", 2), breedable: { food: "wheat", carried: 2, adults: 2 } }], inventory: [{ name: "wheat", count: 2, families: [] }] };
+  assert.deepEqual(await facts.breedFood(beside), [{ ...WHEAT_SHEEP, adults: 2, carried: 2 }], "the cow is left to the breed line: no cow entry");
 });
 
 test("breedFood: a kind in sight and not in the pen, 2 grown: a near entry within BREED_RANGE (16) of the pen's box, not at 17 or 30 blocks", async () => {
