@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { BotDataScope } from "../bot-data/bot-data-identity.js";
+import type { BotDataOperation } from "../bot-data/bot-data-operations.js";
 import { SqlBotData } from "../bot-data/sql-bot-data.js";
 
 export interface TemporaryBotDataOptions {
@@ -43,4 +44,35 @@ export function persistentBotData(t: { after(fn: () => void): void }) {
       return data;
     },
   };
+}
+
+/**
+ * Holds the store's runs of one operation until `release`, so a test can see what waits on its commit. `committed`
+ * settles after a held run has committed (or failed). `options.fail` makes the held run throw instead of writing.
+ * It replaces the instance's `run`, which `post` calls too, so a posted write is held as an awaited one is. It sees
+ * only the runs of this instance: another store opened on the same file is not held.
+ */
+export function holdBotDataRuns<A, R>(
+  data: SqlBotData,
+  operation: BotDataOperation<A, R>,
+  options: { readonly fail?: Error } = {},
+) {
+  const run = data.run.bind(data);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let committedNow!: () => void;
+  const committed = new Promise<void>((resolve) => (committedNow = resolve));
+  const hold = { calls: 0, release, committed };
+  data.run = (async (held: BotDataOperation<unknown, unknown>, args: unknown) => {
+    if (held.name !== operation.name) return run(held, args);
+    hold.calls += 1;
+    await gate;
+    try {
+      if (options.fail) throw options.fail;
+      return await run(held, args);
+    } finally {
+      committedNow();
+    }
+  }) as SqlBotData["run"];
+  return hold;
 }

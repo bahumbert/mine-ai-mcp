@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
-import { persistentBotData, temporaryBotData } from "../../test-support/bot-data.js";
+import { holdBotDataRuns, persistentBotData, temporaryBotData } from "../../test-support/bot-data.js";
+import { watch } from "../../test-support/pending.js";
+import { saveNoteOp } from "../../bot-data/operations/notes.js";
 import { createNoteReadAction, parseNoteReadRequest } from "../note-read/index.js";
 import { createNoteSaveAction, parseNoteSaveRequest } from "./index.js";
 
@@ -109,5 +111,22 @@ test("an unavailable world clock stays unknown and a cancelled save writes nothi
   const saved = await save.execute(request, {});
   assert.equal(saved.note.worldAgeTicks, null);
   await assert.rejects(save.execute(request, { signal: AbortSignal.abort() }));
+  assert.equal(data.read("SELECT * FROM notes").length, 1);
+});
+
+test("note_save answers after its note committed", async () => {
+  using data = temporaryBotData({ botId: "NoteBot" });
+  const hold = holdBotDataRuns(data, saveNoteOp);
+  const save = createNoteSaveAction(noteBot().bot, data);
+  const pending = save.execute(request, {});
+  const answered = watch(pending);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(hold.calls, 1, "the note is written by the store's note-save operation");
+  assert.equal(answered.over, false, "the answer waits for the commit");
+  hold.release();
+  const saved = await pending;
+  assert.equal(saved.status, "succeeded");
+  assert.equal(saved.note.note, request.note);
+  assert.equal(saved.note.noteId, 1);
   assert.equal(data.read("SELECT * FROM notes").length, 1);
 });

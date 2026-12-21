@@ -1,4 +1,5 @@
 import { executionCheckpointSchema } from "../checkpoint-schemas.js";
+import { deleteNoteOp } from "../../bot-data/operations/notes.js";
 import type { SqlBotData } from "../../bot-data/sql-bot-data.js";
 import { defineAction } from "../action.js";
 import {
@@ -25,10 +26,7 @@ export function createNoteDeleteAction(data: SqlBotData, botId: string) {
     execute: async (request, context) => {
       context.signal?.throwIfAborted();
       const ids = [...new Set(request.note_ids)];
-      const deleted = data.transaction((database) => {
-        const remove = database.prepare("DELETE FROM notes WHERE bot_id = ? AND note_id = ? RETURNING note_id");
-        return ids.filter((id) => (remove.get(botId, id) ?? null) !== null);
-      }, { name: "createNoteDeleteAction" });
+      const deleted = await data.run(deleteNoteOp, { botId, ids });
       return { status: "succeeded", deleted, notDeleted: ids.filter((id) => !deleted.includes(id)) };
     },
   });

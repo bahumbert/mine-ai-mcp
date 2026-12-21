@@ -6,7 +6,7 @@
  */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { saveBotNote } from "../actions/note-save/note-save.js";
+import { postBotNote } from "../actions/note-save/note-save.js";
 import type { SqlBotData } from "../bot-data/sql-bot-data.js";
 import { bodyDependsOnBlock, createMovements, customGoal, DIG_REACH, liveBlockReader, watchServerChange, type Navigate } from "../navigation/index.js";
 import { monotonicNow } from "../utils/monotonic-clock.js";
@@ -214,8 +214,8 @@ async function settlePlacement(bot: Bot, entry: LifeSavingPlacement, signal: Abo
     const data = contexts.get(bot)?.data;
     if (!data) throw new Error(`${why} No bot note store is configured.`);
     if (notedFailures.get(entry) !== why) {
-      saveBotNote(data, bot, why, "A life-saving placement could not be removed after the reflex ended.");
       notedFailures.set(entry, why);
+      postBotNote(data, bot, why, "A life-saving placement could not be removed after the reflex ended.");
     }
     attempt = { kind: "left", why };
   }

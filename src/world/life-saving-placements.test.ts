@@ -7,7 +7,8 @@ import type { Goal } from "../navigation/goals/goal.js";
 import { MemoryWorld } from "../navigation/world/memory-world.js";
 import { observation } from "../test-support/navigation.js";
 import { footprintStandsOnCell } from "./player-physics.js";
-import { temporaryBotData } from "../test-support/bot-data.js";
+import { holdBotDataRuns, temporaryBotData } from "../test-support/bot-data.js";
+import { saveNoteOp } from "../bot-data/operations/notes.js";
 import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
 import { confirmFakeDigs } from "../test-support/life-saving-placements.js";
 import * as placements from "./life-saving-placements.js";
@@ -34,6 +35,7 @@ function scene(simulatePhysics = false, confirmsDigs = true) {
 function remove(bot: ReturnType<typeof scene>["bot"], signal = new AbortController().signal) {
   return placements.removeLifeSavingPlacements(bot, signal);
 }
+
 
 test("a recorded block is removed in reach, and only that cell is admitted by the dig guard", async () => {
   const { bot, world, clock } = scene();
@@ -108,6 +110,61 @@ for (const failure of ["distance", "no route", "deadline", "dig rejected", "unlo
     assert.equal(world.blockAt(CELL)?.name, "air");
   });
 }
+
+test("a left placement's note does not hold the removal", async () => {
+  const { bot, clock } = scene();
+  using data = temporaryBotData();
+  using _timers = clock.install();
+  const hold = holdBotDataRuns(data, saveNoteOp);
+  placements.setLifeSavingRemovalContext(bot, {
+    data,
+    navigate: async () => ({ status: "stopped", reason: "No route", elapsedMs: 0 }),
+  });
+  bot.entity.position.x = -4;
+  placements.recordLifeSavingPlacement(bot, CELL, "block");
+  const result = await clock.settle(remove(bot), 32_000, 1_000);
+  assert.equal(result.left.length, 1, "the removal is left with its note");
+  assert.equal(hold.calls, 1, "the note is posted to the store's note-save operation");
+  assert.equal(data.read("SELECT * FROM notes").length, 0, "the note is not written yet: its commit is held");
+  hold.release();
+  await hold.committed;
+  assert.equal(data.read("SELECT note FROM notes")[0]?.note, result.left[0]!.why);
+  assert.equal(data.read("SELECT * FROM notes").length, 1, "the note is written once");
+});
+
+test("a note that fails to write does not throw out of the removal: the attempt stays left and stderr names the failure", async () => {
+  const { bot, clock } = scene();
+  using data = temporaryBotData();
+  using _timers = clock.install();
+  const hold = holdBotDataRuns(data, saveNoteOp, { fail: new Error("disk full") });
+  placements.setLifeSavingRemovalContext(bot, {
+    data,
+    navigate: async () => ({ status: "stopped", reason: "No route", elapsedMs: 0 }),
+  });
+  bot.entity.position.x = -4;
+  placements.recordLifeSavingPlacement(bot, CELL, "block");
+  const written: string[] = [];
+  const stderrWrite = process.stderr.write;
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    written.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    const result = await clock.settle(remove(bot), 32_000, 1_000);
+    assert.equal(result.removed.length, 0);
+    assert.equal(result.left.length, 1, "the failed note leaves the attempt left; the removal does not throw");
+    hold.release();
+    await hold.committed;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(
+      written.filter((line) => line.includes("[minecraft-bot-data]")),
+      ["[minecraft-bot-data] note-save failed: disk full\n"],
+    );
+    assert.equal(data.read("SELECT * FROM notes").length, 0);
+  } finally {
+    process.stderr.write = stderrWrite;
+  }
+});
 
 test("a changed block or dimension is never dug, and one bot cannot consume another bot's ledger", async () => {
   const { bot, world, clock, server } = scene();
