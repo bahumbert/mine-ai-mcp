@@ -100,9 +100,13 @@ A promise rejection nobody handled, in the runtime or in the supervising host,
 does not end that process. It is written to stderr (the first of each distinct
 message in full, then a count at most once a minute) and the host saves an
 incident with the trigger `process_fault` in the same directory, naming the
-request the runtime was serving. If the host cannot start the runtime again
-after a failure, `/health` and later MCP calls report `RUNTIME_RESTART_FAILED`
-with the cause; restart the host.
+request the runtime was serving. A runtime that stops answering is started
+again, up to 3 restarts in any 10 minutes; one that exits or goes silent while
+it is starting is started again 30 s later, up to 3 times in a row. Past a
+limit, or when the host cannot start the runtime again, the runtime stays down:
+`/health` and later MCP calls report its failure code with `[RUNTIME_STOPPED]`
+(a failed restart reports `RUNTIME_RESTART_FAILED`); restart the host.
+`/diagnostics/runtime` reports the restarts used.
 
 After storage initialization, a conflicting SQLite writer produces an immediate
 database error. Runtime writes do not wait synchronously for a lock and block

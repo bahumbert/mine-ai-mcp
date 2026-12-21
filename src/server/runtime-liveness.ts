@@ -13,10 +13,20 @@ export const RUNTIME_UNRESPONSIVE_MS = 5_000;
  */
 export const RUNTIME_STARTUP_MS = 30_000;
 /**
- * A killed runtime is started again once per this window: a second failure inside it stays down, so a crash loop is
- * not hidden behind restarts (a frozen runtime costs its bot a few seconds out of the world, not the whole session).
+ * A stalled runtime (the watchdog killed it) is started again while fewer than {@link RUNTIME_RESTARTS_PER_WINDOW} of
+ * its restarts fall in this window; the next failure stays down with `[RUNTIME_STOPPED]`, so a crash loop is not hidden
+ * behind restarts (a frozen runtime costs its bot a few seconds out of the world, not the whole session).
  */
 export const RUNTIME_RESTART_WINDOW_MS = 10 * 60_000;
+/** Stall restarts allowed inside {@link RUNTIME_RESTART_WINDOW_MS} (spec host-restart-window, open choice O1 a). */
+export const RUNTIME_RESTARTS_PER_WINDOW = 3;
+/**
+ * A runtime that dies before `ready` (a start-up failure, not a stall) is started again after this delay, so a
+ * crash at start does not spin the host. The delay is long enough for a failing dependency to come back.
+ */
+export const RUNTIME_START_RETRY_MS = 30_000;
+/** Start-ups that may fail in a row before the supervisor stays down; a `ready` resets the count. */
+export const RUNTIME_START_RETRIES = 3;
 
 const ownerSchema = z.object({
   bot: z.string(),

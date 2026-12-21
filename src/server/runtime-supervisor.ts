@@ -14,10 +14,12 @@ import {
   RUNTIME_HEARTBEAT_MS,
   RUNTIME_UNRESPONSIVE_MS,
   RUNTIME_RESTART_WINDOW_MS,
+  RUNTIME_RESTARTS_PER_WINDOW,
   RUNTIME_STARTUP_MS,
   runtimeMessageSchema,
   type RuntimeActivity,
 } from "./runtime-liveness.js";
+import { decideRestart, recentRestarts, restartSentence } from "./runtime-restart.js";
 
 const envelopeSchema = z.object({
   id: z.union([z.string(), z.number()]).optional(),
@@ -35,6 +37,18 @@ interface PendingRequest {
 }
 /** What the watchdog or the child's exit observed; a failed restart has a code of its own. */
 type ObservedFailureCode = "RUNTIME_UNRESPONSIVE" | "RUNTIME_EXITED";
+/**
+ * The supervisor's decision after one failure. A `stall` restart counts against the window (`windowMs`); a `startup`
+ * retry counts failed start-ups in a row (`windowMs` 0) and waits `delayMs` before it spawns.
+ */
+export interface RestartDecision {
+  readonly next: "starting" | "none";
+  readonly after: "stall" | "start-up";
+  readonly used: number;
+  readonly budget: number;
+  readonly windowMs: number;
+  readonly delayMs: number;
+}
 interface RuntimeFailure {
   readonly actionId?: string;
   readonly code: ObservedFailureCode | "RUNTIME_RESTART_FAILED";
@@ -42,6 +56,7 @@ interface RuntimeFailure {
   readonly message: string;
   readonly incident: IncidentReference;
   readonly activity: RuntimeActivity | null;
+  readonly restart: RestartDecision;
 }
 type RuntimeState =
   | { kind: "starting" }
@@ -100,8 +115,14 @@ export interface McpSupervisorOptions {
     readonly heartbeatMs?: number;
     readonly killGraceMs?: number;
   };
-  /** One restart of a killed runtime per this window (default {@link RUNTIME_RESTART_WINDOW_MS}); 0 never restarts. For tests. */
+  /** The window of stall restarts (default {@link RUNTIME_RESTART_WINDOW_MS}); 0 never restarts. For tests. */
   readonly restartWindowMs?: number;
+  /** Stall restarts allowed inside the window (default {@link RUNTIME_RESTARTS_PER_WINDOW}). For tests. */
+  readonly restartsPerWindow?: number;
+  /** The wait before a start-up retry (default {@link RUNTIME_START_RETRY_MS}). For tests. */
+  readonly startRetryMs?: number;
+  /** Start-ups that may fail in a row before the supervisor stays down (default {@link RUNTIME_START_RETRIES}). For tests. */
+  readonly startRetries?: number;
   /** How far back the supervisor's incident ring keeps rows (default {@link INCIDENT_HISTORY_MS}); a test shortens it to see rows age out. */
   readonly incidentHistoryMs?: number;
 }
@@ -126,7 +147,12 @@ interface SupervisorState {
   watchdogDelayMs: number;
   stopping: boolean;
   child: RuntimeChild | null;
-  lastRestartAt: number | null;
+  /** When each stall restart was spawned: the window counts them. */
+  restartTimes: number[];
+  /** Start-ups that failed in a row (a `ready` resets it). */
+  startFailures: number;
+  /** The cancel of a start-up retry that has not spawned yet; the watchdog waits while it is set. */
+  pendingStart: (() => void) | null;
   activity: RuntimeActivity | null;
   heartbeat: HeartbeatMessage | null;
 }
@@ -150,6 +176,47 @@ const supervisorIncidentRecorder = (options: McpSupervisorOptions) =>
     options.wallClock,
   );
 
+/** Answers one pending MCP call (or a probe) with the failure: a JSON-RPC error, or the SSE stream's last event. */
+function answerFailure(response: ServerResponse, id: string | number | null, failure: RuntimeFailure) {
+  if (response.writableEnded || response.destroyed) return;
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    id,
+    error: { code: -32603, message: `[${failure.code}] ${failure.message}`, data: failure },
+  });
+  if (response.headersSent) {
+    if (String(response.getHeader("content-type")).includes("text/event-stream"))
+      response.end(`\n\nevent: message\ndata: ${body}\n\n`);
+    else response.destroy(new Error(failure.message));
+    // A completed JSON-RPC exchange uses HTTP 200 even when its result is an
+    // error. HTTP 503 makes the SDK discard the structured MCP error as a
+    // transport failure. Observational HTTP requests still receive 503.
+  } else response.writeHead(id === null ? 503 : 200, { "content-type": "application/json" }).end(body);
+}
+
+/** The body of `GET /diagnostics/runtime`: the state, the heartbeat age and the restarts used. */
+function runtimeDiagnostics(sup: SupervisorState) {
+  const windowMs = sup.options.restartWindowMs ?? RUNTIME_RESTART_WINDOW_MS;
+  return {
+    state: sup.runtime.kind,
+    heartbeatAgeMs: sup.clock.now() - sup.lastHeartbeat,
+    activity: sup.activity,
+    heartbeat: sup.heartbeat,
+    restarts: {
+      used: recentRestarts(sup, windowMs).length,
+      budget: sup.options.restartsPerWindow ?? RUNTIME_RESTARTS_PER_WINDOW,
+      windowMs,
+      startRetries: sup.startFailures,
+    },
+  };
+}
+
+/** Cancels a start-up retry that has not spawned yet: a closed supervisor spawns nothing. */
+function cancelStartRetry(sup: SupervisorState): void {
+  sup.pendingStart?.();
+  sup.pendingStart = null;
+}
+
 /** Public HTTP stays outside the bot's event loop, including pending MCP SSE replies. */
 export async function startMcpSupervisor(options: McpSupervisorOptions) {
   // Docker binds all container interfaces; Compose restricts the published port to host loopback.
@@ -170,31 +237,22 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
     watchdogDelayMs: 0,
     stopping: false,
     child: null,
-    lastRestartAt: null,
+    restartTimes: [],
+    startFailures: 0,
+    pendingStart: null,
     activity: null,
     heartbeat: null,
   };
 
-  const answerFailure = (response: ServerResponse, id: string | number | null, failure: RuntimeFailure) => {
-    if (response.writableEnded || response.destroyed) return;
-    const body = JSON.stringify({
-      jsonrpc: "2.0",
-      id,
-      error: { code: -32603, message: `[${failure.code}] ${failure.message}`, data: failure },
-    });
-    if (response.headersSent) {
-      if (String(response.getHeader("content-type")).includes("text/event-stream"))
-        response.end(`\n\nevent: message\ndata: ${body}\n\n`);
-      else response.destroy(new Error(failure.message));
-      // A completed JSON-RPC exchange uses HTTP 200 even when its result is an
-      // error. HTTP 503 makes the SDK discard the structured MCP error as a
-      // transport failure. Observational HTTP requests still receive 503.
-    } else response.writeHead(id === null ? 503 : 200, { "content-type": "application/json" }).end(body);
-  };
   const fail = async (code: ObservedFailureCode, message: string) => {
-    if (sup.stopping || sup.runtime.kind === "failed" || sup.runtime.kind === "failing") return;
+    // While a start-up retry waits, an exit of the killed child (its event can come late) is not a new failure.
+    if (sup.stopping || sup.runtime.kind === "failed" || sup.runtime.kind === "failing" || sup.pendingStart !== null) return;
+    const wasStarting = sup.runtime.kind === "starting";
     sup.runtime = { kind: "failing" };
     const observedAt = new Date().toISOString();
+    // A child that never reached `ready` counts as a failed start-up; the decision is taken before anything is recorded.
+    if (wasStarting) sup.startFailures += 1;
+    const restart = decideRestart(sup, wasStarting);
     const { requestId, precedingRequestId } = requestContextOf(sup.activity);
     recorder.record("runtime_failure", {
       code,
@@ -205,6 +263,7 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
       activity: sup.activity,
       activityAgeMs: sup.activity === null ? null : Date.now() - sup.activity.observedAt,
       pending: [...pending].map(({ id, method, tool, path, httpMethod }) => ({ id, method, tool, path, httpMethod })),
+      restart,
     });
     // Stop only the child we spawned. SIGKILL also covers an event loop that
     // cannot process SIGTERM; it never asks that loop to perform its own rescue.
@@ -229,9 +288,10 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
         ? { actionId: sup.activity.active.find((scope) => scope.owner.actionId)!.owner.actionId! } : {}),
       code,
       observedAt,
-      message: `${message} Failure observed at ${observedAt}; this runtime has been stopped and requires a restart.`,
+      message: `${message} Failure observed at ${observedAt}; ${restartSentence(restart)}`,
       incident,
       activity: sup.activity,
+      restart,
     };
     for (const entry of pending) {
       pending.delete(entry); // Its upstream error below is ours, not a second failure of the restarted runtime.
@@ -239,13 +299,13 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
       answerFailure(entry.response, entry.id, failure);
     }
     console.error(`[minecraft-supervisor] ${JSON.stringify(failure)}`);
-    restartOrStayFailed(sup, code, failure, startChild);
+    restartOrStayFailed(sup, failure, startChild);
   };
 
   const app = createMcpExpressApp({ host: options.host, allowedHosts: ["127.0.0.1", "localhost", "[::1]"] });
   app.use((request, response) => {
     if (request.method === "GET" && request.path === "/diagnostics/runtime") {
-      response.json({ state: sup.runtime.kind, heartbeatAgeMs: clock.now() - sup.lastHeartbeat, activity: sup.activity, heartbeat: sup.heartbeat });
+      response.json(runtimeDiagnostics(sup));
       return;
     }
     const parsed = envelopeSchema.safeParse(request.body);
@@ -331,6 +391,8 @@ export async function startMcpSupervisor(options: McpSupervisorOptions) {
   const stop = async () => {
     sup.stopping = true;
     watchdog();
+    // A start-up retry that has not spawned yet is cancelled: a closed supervisor spawns nothing.
+    cancelStartRetry(sup);
     if (sup.child?.pid !== undefined && sup.child.exitCode === null && sup.child.signalCode === null) {
       const stopped = new Promise<void>((resolve) => sup.child!.once("exit", () => resolve()));
       sup.child.kill("SIGTERM");
@@ -384,6 +446,8 @@ function startWatchdog(sup: SupervisorState, fail: (code: ObservedFailureCode, m
         heartbeatAgeMs: now - sup.lastHeartbeat,
       });
     }
+    // A start-up retry waits for its spawn: the child that died has no heartbeat to judge.
+    if (sup.pendingStart !== null) return;
     const age = now - Math.max(sup.lastHeartbeat, sup.observationResumedAt);
     if (age >= deadlineMs)
       void fail(
@@ -410,26 +474,36 @@ function handleRuntimeMessage(sup: SupervisorState, from: RuntimeChild, raw: unk
   }
   if (event.kind === "ready") {
     sup.runtime = { kind: "ready", port: event.port };
+    sup.startFailures = 0;
     // Ready shows a live loop; the shorter deadline counts from here, not from the last start-up heartbeat.
     sup.lastHeartbeat = sup.clock.now();
   }
 }
 
-/** After a failure: starts the runtime once per restart window, else the supervisor stays failed with that failure. */
-function restartOrStayFailed(
-  sup: SupervisorState,
-  code: ObservedFailureCode,
-  failure: RuntimeFailure,
-  startChild: () => void,
-): void {
-  const now = sup.clock.now();
-  const window = sup.options.restartWindowMs ?? RUNTIME_RESTART_WINDOW_MS;
-  if (sup.stopping || window <= 0 || (sup.lastRestartAt !== null && now - sup.lastRestartAt < window)) {
+/** After a failure: a restart is spawned now, after its start-up delay, or the supervisor stays failed with that failure. */
+function restartOrStayFailed(sup: SupervisorState, failure: RuntimeFailure, startChild: () => void): void {
+  const { restart } = failure;
+  if (sup.stopping || restart.next === "none") {
     sup.runtime = { kind: "failed", failure };
     return;
   }
-  sup.lastRestartAt = now;
-  sup.recorder.record("runtime_restarted", { after: code, previousPid: sup.child?.pid });
+  if (restart.delayMs > 0) {
+    // The dead child stays as `sup.child` until the retry spawns; the watchdog waits (see `pendingStart`).
+    sup.runtime = { kind: "starting" };
+    sup.pendingStart = sup.clock.after(restart.delayMs, () => {
+      sup.pendingStart = null;
+      if (!sup.stopping) startAgain(sup, failure, startChild);
+    });
+    return;
+  }
+  startAgain(sup, failure, startChild);
+}
+
+/** Spawns the runtime again for a decided restart; a spawn that throws leaves the supervisor failed, not `failing`. */
+function startAgain(sup: SupervisorState, failure: RuntimeFailure, startChild: () => void): void {
+  const now = sup.clock.now();
+  if (failure.restart.after === "stall") sup.restartTimes.push(now);
+  sup.recorder.record("runtime_restarted", { after: failure.code, previousPid: sup.child?.pid, restart: failure.restart });
   sup.runtime = { kind: "starting" };
   sup.lastHeartbeat = now;
   sup.observationResumedAt = now;
@@ -451,7 +525,8 @@ function stayFailedAfterRestartFailed(sup: SupervisorState, failure: RuntimeFail
     ...failure,
     code: "RUNTIME_RESTART_FAILED",
     observedAt,
-    message: `Starting the runtime again after ${failure.code} failed: ${reason}. Failure observed at ${observedAt}; this runtime has been stopped and requires a restart of the host.`,
+    message: `Starting the runtime again after ${failure.code} failed: ${reason}. Failure observed at ${observedAt}; [RUNTIME_STOPPED] the runtime will not be started again. Restart the host.`,
+    restart: { ...failure.restart, next: "none" },
   };
   sup.recorder.record("runtime_restart_failed", { after: failure.code, reason });
   sup.runtime = { kind: "failed", failure: restartFailure };
