@@ -2,7 +2,6 @@
 import { sameDimension } from "../bot-data-sql.ts";
 import { penState, planPen } from "../building/pen.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
-import { monotonicNow } from "../monotonic-clock.ts";
 import type { AnimalsRead, BotRuntime, BotSnapshot, McpBotRuntime } from "../runtime-client.ts";
 
 /** What a pen read needs of the runtime: the ring's blocks, the gate's `open` and the animals in the box (`view_animals`). */
@@ -24,7 +23,10 @@ export type CensusAnswer =
   | { readonly kind: "failed"; readonly error: string }
   | { readonly kind: "no_pen" };
 
-/** How often the pen is read before a goal call while the bot is near its gate. */
+/** What `refresh` answers: the answer of the read it made, or `skipped` when it made none (no pen, another dimension, too far, or a census seen under 30 s ago). */
+export type RefreshAnswer = CensusAnswer | { readonly kind: "skipped" };
+
+/** How old the census on the note must be before the pen is read again at a goal call or a chat line: an attempt that loaded nothing does not count. */
 const PEN_READ_MS = 30_000;
 /** How far from the gate the pen is read, horizontally (the spec's 48 blocks; the tool counts a box loaded only within its own 32). */
 export const PEN_READ_RANGE = 48;
@@ -76,55 +78,68 @@ function keptCensus(pen: KnownPen, read: PenReading, stamp: string): { readonly 
   return { pen: { ...pen, census: { ...read, seenAt: stamp, changedAt: stamp }, ...(last !== undefined && { previous: last }) }, changed: true };
 }
 
-/** The pen read of one agent: its last read time and failure streak. */
+/** The pen read of one agent: its failure streak and the read under way. */
 interface PenReader {
-  /** The read before a goal call: only near the gate, in the pen's dimension, at most once per 30 000 ms of `now`. */
-  refresh(runtime: PenRuntime, snapshot: BotSnapshot, now: number): Promise<void>;
-  /** A read at once, whatever the last read time; restarts the 30 s timer. */
-  census(runtime: PenRuntime, now: number): Promise<CensusAnswer>;
+  /** The read before a goal call or a chat line: only near the gate, in the pen's dimension, unless the census on the note was seen under 30 s ago. */
+  refresh(runtime: PenRuntime, snapshot: BotSnapshot): Promise<RefreshAnswer>;
+  /** A read at once, whatever the age of the census on the note. */
+  census(runtime: PenRuntime): Promise<CensusAnswer>;
 }
 
 /**
  * The reader of one agent's pen. A read that does not load the whole pen, or leaves a ring cell unread, keeps the last
  * census. A whole read refreshes `seenAt` in memory; the note is saved only when a count changed. A failed read keeps the
- * last census and is logged once per failure streak. A pen saved while the read awaits is newer: the read is dropped.
+ * last census and is logged once per failure streak, whatever made it fail. A pen saved while the read awaits is newer:
+ * the read is dropped. `stamp` is the wall clock of `seenAt`: the 30 s window compares it to the note's own `seenAt`, so
+ * only a whole read opens it (an attempt that loaded nothing leaves no mark, plan 2026-12-20-ranching-r1-fixes-a2 B3).
  */
 export function penReader(holder: PenHolder, log: (line: string) => void, stamp: () => string = () => new Date().toISOString()): PenReader {
-  let readAt = Number.NEGATIVE_INFINITY;
   let failing = false;
   let inFlight: Promise<CensusAnswer> | null = null;
   /** A read already under way answers a second ask: two reads of one pen at once would judge each other's save as a changed pen. */
-  function census(runtime: PenRuntime, now: number): Promise<CensusAnswer> {
+  function census(runtime: PenRuntime): Promise<CensusAnswer> {
     if (inFlight !== null) return inFlight;
-    const reading = readNow(runtime, now).finally(() => { inFlight = null; });
+    const reading = readNow(runtime).finally(() => { inFlight = null; });
     inFlight = reading;
     return reading;
   }
-  async function readNow(runtime: PenRuntime, now: number): Promise<CensusAnswer> {
+  /** A read that failed: the last census stays, and the first failure of a streak says why. */
+  function failed(reason: string): CensusAnswer {
+    if (!failing) log(`could not read the animals of your pen: ${reason}`);
+    failing = true;
+    return { kind: "failed", error: reason };
+  }
+  async function readNow(runtime: PenRuntime): Promise<CensusAnswer> {
     const pen = holder.pen;
     if (pen === null) return { kind: "no_pen" };
-    readAt = now;
     try {
       const read = await readPen(runtime, pen);
-      failing = false;
-      if (read === null) return { kind: "not_loaded" };
-      if (holder.pen !== pen) return { kind: "failed", error: "the pen note changed while its animals were read" };
+      if (read === null) {
+        failing = false;
+        return { kind: "not_loaded" };
+      }
+      if (holder.pen !== pen) return failed("the pen note changed while its animals were read");
       const kept = keptCensus(pen, read, stamp());
       if (!kept.changed) holder.pen = kept.pen;
-      else if (!await holder.savePen(kept.pen)) return { kind: "failed", error: "the census could not be saved on the pen note" };
+      else if (!await holder.savePen(kept.pen)) return failed("the census could not be saved on the pen note");
+      failing = false;
       return { kind: "census", census: kept.pen.census! };
     } catch (error) {
-      if (!failing) log(`could not read the animals of your pen: ${String(error)}`);
-      failing = true;
-      return { kind: "failed", error: String(error) };
+      return failed(String(error));
     }
   }
-  async function refresh(runtime: PenRuntime, snapshot: BotSnapshot, now: number): Promise<void> {
+  /** Whether the census on the note was seen under 30 s ago by `stamp`'s clock (a stamp ahead of the clock does not count). */
+  function seenRecently(pen: KnownPen): boolean {
+    if (pen.census === undefined) return false;
+    const age = Date.parse(stamp()) - Date.parse(pen.census.seenAt);
+    return age >= 0 && age < PEN_READ_MS;
+  }
+  async function refresh(runtime: PenRuntime, snapshot: BotSnapshot): Promise<RefreshAnswer> {
     const pen = holder.pen;
-    if (pen === null || !sameDimension(snapshot.dimension, pen.dimension)) return;
-    if (Math.hypot(snapshot.position.x - pen.gate.x, snapshot.position.z - pen.gate.z) > PEN_READ_RANGE) return;
-    if (now - readAt < PEN_READ_MS) return;
-    await census(runtime, now);
+    if (pen === null || !sameDimension(snapshot.dimension, pen.dimension)) return { kind: "skipped" };
+    if (Math.hypot(snapshot.position.x - pen.gate.x, snapshot.position.z - pen.gate.z) > PEN_READ_RANGE) return { kind: "skipped" };
+    if (seenRecently(pen)) return { kind: "skipped" };
+    return census(runtime);
   }
   return { refresh, census };
 }
@@ -141,17 +156,18 @@ function readerOf(holder: PenHolder, log: (line: string) => void): PenReader {
 }
 
 /**
- * The pen read before a goal call (`caringFor`): when the bot has a pen in its dimension within 48 blocks of its gate,
- * reads it at most once per 30 000 ms of `now` and saves a changed census on the note. A runtime with no `viewAnimals`
- * reads nothing and logs nothing.
+ * The pen read before a goal call (`caringFor`) and before a chat line: when the bot has a pen in its dimension within 48
+ * blocks of its gate, reads it unless the census on the note was seen under 30 s ago, and saves a changed census on the
+ * note. An attempt that loaded nothing or failed does not hide the next read. A runtime with no `viewAnimals` reads
+ * nothing and logs nothing. `_now` stays for the callers (monotonic): the window reads the note's own stamp.
  */
-export async function refreshPen(holder: PenHolder, runtime: BotRuntime, snapshot: BotSnapshot, now: number, log: (line: string) => void): Promise<void> {
-  if (!readsAnimals(runtime)) return;
-  await readerOf(holder, log).refresh(runtime, snapshot, now);
+export async function refreshPen(holder: PenHolder, runtime: BotRuntime, snapshot: BotSnapshot, _now: number, log: (line: string) => void): Promise<RefreshAnswer> {
+  if (!readsAnimals(runtime)) return { kind: "skipped" };
+  return readerOf(holder, log).refresh(runtime, snapshot);
 }
 
 /** A read of the pen at once, through the same reader: what a caller needing a fresh census (plan e5) asks for. */
 export async function censusNow(holder: PenHolder, runtime: BotRuntime, log: (line: string) => void): Promise<CensusAnswer> {
   if (!readsAnimals(runtime)) return { kind: "failed", error: "this runtime cannot read the animals of a pen" };
-  return readerOf(holder, log).census(runtime, monotonicNow());
+  return readerOf(holder, log).census(runtime);
 }

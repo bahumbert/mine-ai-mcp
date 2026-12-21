@@ -10,6 +10,9 @@ import type { KnownPen, PenCensus } from "../memory.ts";
 import type { AnimalsRead } from "../runtime-client.ts";
 import { cowsRead, FENCED, fencedRuntime, PenReadRuntime, standAt } from "./pen-census-fixtures.test.ts";
 import { chatPenLine, decideChat } from "./chat-routing.ts";
+import { refreshPen } from "./pen-census.ts";
+import type { AgentMemory } from "./agent-memory.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
 import { FakeRuntime, scriptedMind, testPersona, until } from "../testing.ts";
 import { say, agentFor, others, steveAt, journaledAgent } from "./agent-fixtures.test.ts";
 
@@ -546,9 +549,9 @@ test("a plain stop from one player ends her work and the character's own goals, 
   assert.deepEqual(stacks.filter((stack) => stack.length > 0 && !stack.includes("collect 16 oak_log")).at(0), ["mine stone"], "Steve's logs ended, Alex's queued order stayed");
 });
 
-/** A pen note with a census of `cows` adult cows (plan 2026-12-20-ranching-r1-fixes R6). */
-function penNoteWithCows(cows: number): KnownPen {
-  const stamp = new Date().toISOString();
+/** A pen note with a census of `cows` adult cows seen `seenMsAgo` ms ago (plan 2026-12-20-ranching-r1-fixes R6); a read is made only for a census seen 30 s ago or more (B3). */
+function penNoteWithCows(cows: number, seenMsAgo = 0): KnownPen {
+  const stamp = new Date(Date.now() - seenMsAgo).toISOString();
   const census = { seenAt: stamp, changedAt: stamp, animals: [{ name: "cow", adults: cows, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 };
   return { ...FENCED, census };
 }
@@ -635,7 +638,7 @@ test("a stop during the pen wait ends it at once, and the chat line goes on", as
   const runtime = new PenReadRuntime();
   runtime.viewAnimals = () => new Promise<AnimalsRead>(() => undefined);
   const { agent } = recordingAgent(runtime);
-  agent["memory"].pen = penNoteWithCows(2);
+  agent["memory"].pen = penNoteWithCows(2, 45_000);
   const stop = new AbortController();
   const pending = chatPenLine(agent["memory"], { runtime, log: () => {} }, runtime.snapshot, stop.signal);
   stop.abort();
@@ -665,7 +668,7 @@ test("a pen read that never answers is waited for 2 000 ms, then the chat reques
   const mind = scriptedMind().mind;
   mind.chat = async (input) => { seen.push(input); return { route: "talk", say: "Two.", request: "" }; };
   const agent = new Agent({ persona: testPersona(), runtime, mind, otherAgents: others(), log: () => {} });
-  agent["memory"].pen = penNoteWithCows(2);
+  agent["memory"].pen = penNoteWithCows(2, 45_000);
   const pending = decideChat(agent["chatHost"], say("Steve", "Ayla, how many cows in your pen?"), undefined, 0, undefined);
   await clock.advance(1_999);
   assert.equal(seen.length, 0, "the chat request waits for the pen read's bound");
@@ -673,4 +676,101 @@ test("a pen read that never answers is waited for 2 000 ms, then the chat reques
   await pending;
   assert.equal(seen.length, 1);
   assert.match(seen[0]?.pen ?? "", /2 cow/u);
+});
+
+/** An agent standing `x` blocks east of its pen, with the lines its pen reads log collected (plan 2026-12-20-ranching-r1-fixes-a2 B3). */
+function penChatSetup(x: number, census: PenCensus | undefined): { runtime: PenReadRuntime; memory: AgentMemory; logs: string[]; snapshot: ReturnType<typeof standAt> } {
+  const runtime = fencedRuntime();
+  const { agent } = recordingAgent(runtime);
+  agent["memory"].pen = { ...FENCED, ...(census !== undefined && { census }) };
+  return { runtime, memory: agent["memory"], logs: [], snapshot: standAt(runtime, x, -1) };
+}
+
+/** A census of no animals, seen `minutesAgo` minutes before the fake clock's now. */
+function emptyCensusSeen(minutesAgo: number): PenCensus {
+  const seen = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  return { seenAt: seen, changedAt: seen, animals: [], gateOpen: false, gateMissing: 0, gone: 0 };
+}
+
+test("an earlier goal-tier attempt that loaded nothing does not hide the chat tier's read: a bot 5 blocks from its pen says 2 cows now, not 'empty, 13 min ago' (plan 2026-12-20-ranching-r1-fixes-a2 B3, cause A)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, memory, logs, snapshot } = penChatSetup(5, emptyCensusSeen(13));
+  runtime.animalsRead = { loaded: false, groups: [] };
+  await refreshPen(memory, runtime, snapshot, monotonicNow(), () => {});
+  await clock.advance(10_000);
+  runtime.animalsRead = cowsRead(2);
+  const line = await chatPenLine(memory, { runtime, log: (text) => logs.push(text) }, snapshot, new AbortController().signal);
+  assert.equal(line, "your pen 5 blocks away: 2 cow; 0 min ago");
+  assert.deepEqual(logs, ["chat pen read: census 0"]);
+});
+
+test("each way the chat tier's read ends is logged with its milliseconds: census, not_loaded, skipped (plan 2026-12-20-ranching-r1-fixes-a2 B3)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, memory, logs, snapshot } = penChatSetup(5, undefined);
+  const log = (text: string): void => { logs.push(text); };
+  const stop = new AbortController().signal;
+  runtime.animalsRead = { loaded: false, groups: [] };
+  await chatPenLine(memory, { runtime, log }, snapshot, stop);
+  runtime.animalsRead = cowsRead(1);
+  const answerAfter120 = runtime.viewAnimals.bind(runtime);
+  runtime.viewAnimals = async (min, max, margin) => { await clock.advance(120); return answerAfter120(min, max, margin); };
+  await chatPenLine(memory, { runtime, log }, snapshot, stop);
+  await chatPenLine(memory, { runtime, log }, snapshot, stop);
+  assert.deepEqual(logs, ["chat pen read: not_loaded 0", "chat pen read: census 120", "chat pen read: skipped 0"]);
+});
+
+test("a chat tier with no pen note reads nothing and logs nothing (plan 2026-12-20-ranching-r1-fixes-a2 B3)", async () => {
+  const runtime = new FakeRuntime();
+  const { agent } = recordingAgent(runtime);
+  const logs: string[] = [];
+  assert.equal(await chatPenLine(agent["memory"], { runtime, log: (text) => logs.push(text) }, runtime.snapshot, new AbortController().signal), undefined);
+  assert.deepEqual(logs, []);
+});
+
+test("a read that loses the 2 000 ms race is logged 'late': the chat goes on at 2 001 ms and not at 1 999 (plan 2026-12-20-ranching-r1-fixes-a2 B3, cause B)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, memory, logs, snapshot } = penChatSetup(5, emptyCensusSeen(13));
+  runtime.viewAnimals = () => new Promise<AnimalsRead>(() => undefined);
+  let line: string | undefined;
+  let settled = false;
+  void chatPenLine(memory, { runtime, log: (text) => logs.push(text) }, snapshot, new AbortController().signal).then((value) => { line = value; settled = true; });
+  await clock.advance(1_999);
+  assert.equal(settled, false, "1 999 ms: still waiting for the read");
+  assert.deepEqual(logs, []);
+  await clock.advance(2);
+  assert.equal(settled, true, "2 001 ms: the chat goes on with the note's line");
+  assert.equal(line, "your pen 5 blocks away: empty, 13 min ago");
+  assert.equal(logs.length, 1);
+  assert.match(logs[0] ?? "", /^chat pen read: late 200[0-2]$/u);
+  assert.equal(clock.pendingGlobalTimers(), 0, "the lost race leaves no bound timer");
+});
+
+test("a read that ends 'failed' (the pen note changed while its animals were read) is logged by the chat tier, and its reason once per streak (plan 2026-12-20-ranching-r1-fixes-a2 B3, cause C)", async () => {
+  const { runtime, memory, logs, snapshot } = penChatSetup(5, emptyCensusSeen(13));
+  let regionId = 8;
+  runtime.viewAnimals = async () => {
+    memory.pen = { ...FENCED, regionId: regionId++, census: emptyCensusSeen(13) };
+    return cowsRead(2);
+  };
+  const options = { runtime, log: (text: string) => logs.push(text) };
+  const line = await chatPenLine(memory, options, snapshot, new AbortController().signal);
+  await chatPenLine(memory, options, snapshot, new AbortController().signal);
+  assert.equal(line, "your pen 5 blocks away: empty, 13 min ago");
+  assert.equal(logs.filter((text) => text.startsWith("chat pen read: failed ")).length, 2, "each chat read says it failed (the reader's once-per-streak reason: pen-census.test.ts)");
+});
+
+test("a stop during the pen wait is no lost race: nothing is logged (plan 2026-12-20-ranching-r1-fixes-a2 B3)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const { runtime, memory, logs, snapshot } = penChatSetup(5, emptyCensusSeen(1));
+  runtime.viewAnimals = () => new Promise<AnimalsRead>(() => undefined);
+  const stop = new AbortController();
+  const pending = chatPenLine(memory, { runtime, log: (text) => logs.push(text) }, snapshot, stop.signal);
+  stop.abort();
+  await clock.settle(pending, 100);
+  assert.deepEqual(logs, []);
+  assert.equal(clock.pendingGlobalTimers(), 0, "the stop leaves no bound timer");
 });

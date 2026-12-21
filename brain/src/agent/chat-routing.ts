@@ -10,7 +10,7 @@ import type { BotSnapshot, PlayerMessage, ProtectedArea } from "../runtime-clien
 import type { CombatStanceView } from "../combat-stances.ts";
 import { penLine } from "../caring-finders.ts";
 import type { AgentMemory } from "./agent-memory.ts";
-import { refreshPen } from "./pen-census.ts";
+import { refreshPen, type RefreshAnswer } from "./pen-census.ts";
 
 /** How long a chat line waits for the pen's census read before it is answered without waiting for the read. */
 const CHAT_PEN_WAIT_MS = 2_000;
@@ -18,15 +18,22 @@ const CHAT_PEN_WAIT_MS = 2_000;
 /**
  * Her pen's census line for a chat reply: the pen is read first, but no longer than CHAT_PEN_WAIT_MS, and a stop (`signal`)
  * ends the wait at once. The read goes on in the background when it loses the race; a read that wins releases the bound's
- * timer. Undefined without a pen note, or when the line cannot be made.
+ * timer. Each read of a pen note logs `chat pen read: <census|not_loaded|failed|skipped|late> <ms>` (a stop logs nothing:
+ * it is no lost race), so a run's `brain.log` counts them. Undefined without a pen note, or when the line cannot be made.
  */
 export async function chatPenLine(memory: AgentMemory, options: Pick<AgentOptions, "runtime" | "log">, snapshot: BotSnapshot, signal: AbortSignal): Promise<string | undefined> {
-  const read = refreshPen(memory, options.runtime, snapshot, monotonicNow(), options.log)
-    .catch((error: unknown) => options.log(`could not read her pen for chat: ${String(error)}`));
+  if (memory.pen === null) return undefined;
+  const startedAt = monotonicNow();
+  const read = refreshPen(memory, options.runtime, snapshot, startedAt, options.log)
+    .catch((error: unknown): RefreshAnswer => {
+      options.log(`could not read her pen for chat: ${String(error)}`);
+      return { kind: "failed", error: String(error) };
+    });
   const bound = new AbortController();
-  const wait = sleepMs(CHAT_PEN_WAIT_MS, AbortSignal.any([signal, bound.signal])).catch(() => undefined);
+  const wait = sleepMs(CHAT_PEN_WAIT_MS, AbortSignal.any([signal, bound.signal])).then(() => ({ kind: signal.aborted ? "stopped" : "late" }) as const, () => ({ kind: "stopped" }) as const);
   try {
-    await Promise.race([read, wait]);
+    const ended = await Promise.race([read, wait]);
+    if (ended.kind !== "stopped") options.log(`chat pen read: ${ended.kind} ${Math.round(monotonicNow() - startedAt)}`);
   } finally {
     bound.abort();
   }
