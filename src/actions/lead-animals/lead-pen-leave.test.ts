@@ -146,6 +146,7 @@ for (const tps of RATES) {
     assert.deepEqual([gateOpen(f, GATES[0]!), gateOpen(f, GATES[1]!)], [false, false]);
     assert.notEqual(f.harness.bot.heldItem?.name, "wheat", "the food is away");
     assert.ok(here(f).z < 9, `the bot stands outside the pen: ${here(f)}`);
+    assert.deepEqual(f.leftOpen, [], "a bring that ends with its gates shut hands nothing");
     assert.equal(formatLeadAnimalsResult(result), `led 2 cow into the pen (0 lost); the gates read shut`);
     assert.equal(f.harness.bot.controlState.forward, false);
   });
@@ -247,6 +248,7 @@ for (const tps of RATES) {
       assert.equal(result.error, "[LEAD_GATE_OPEN] the gate at 2 64 9 is open: you could not step clear of it; step out of its cell, then shut it with use_gate");
       assert.equal(result.gateOpen, true);
       assert.equal(watched.whats().filter((what) => what === "gate 2,9 shut").length, 1, "only the inside shut: nothing was sent to shut the gate with the body in it");
+      assert.deepEqual(f.leftOpen, [[GATES[0]]], "the gate with the body in its cell is not shut at the stop: the navigator gets it");
     });
   }
 

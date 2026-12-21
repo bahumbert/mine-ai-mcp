@@ -281,6 +281,19 @@ test("the waits are the facts row's values (animal-pen-exit.md \"For lead-pen.ts
   assert.equal(LEAD_LEG, 5);
 });
 
+/**
+ * The gate uses the server hears (`block_place`), in order, each as `x,z` and the state the gate was in before it: `shut` is an open use, `open` a shut use. Disposed with
+ * the test.
+ */
+function gateUses(f: ReturnType<typeof penYard>) {
+  const heard: string[] = [];
+  const unsubscribe = f.harness.server.onPacket("block_place", (data) => {
+    const { location } = data as { location: Vec3 };
+    heard.push(`${location.x},${location.z} ${f.harness.bot.blockAt(location)?.getProperties().open === true ? "open" : "shut"}`);
+  });
+  return { heard, [Symbol.dispose]: () => unsubscribe() };
+}
+
 for (const tps of RATES) {
   const rate = `at ${tps} tps`;
 
@@ -301,22 +314,59 @@ for (const tps of RATES) {
 
   test(`a gate that cannot open stops the call with the gate's own text, before any walk in ${rate}`, async () => {
     using f = penYard(tps, { blockUses: false, cells: { ...penCells(), "2,64,9": "oak_fence" } });
+    using uses = gateUses(f);
     const result = await f.runWith(leadIntoPen, penRequest());
     assert.equal(result.status, "failed");
     assert.match(result.error, /^\[GATE_NOT_A_GATE\] the block at 2 64 9 is oak_fence, not a fence gate/u);
     assert.deepEqual([result.inside, result.gateOpen], [0, null], "no gate was read as open");
+    assert.deepEqual(f.leftOpen, [], "no gate was opened, so none is handed");
+    assert.ok(!uses.heard.some((use) => use.endsWith(" open")), "no shut use was sent");
   });
 
   test(`a walk in that a wall stops ends with the feet and what the call holds, and says the gates are open ${rate}`, async () => {
     using f = penYard(tps, { cells: { ...penCells(), "2,64,12": "stone", "2,65,12": "stone" } });
+    using uses = gateUses(f);
     const result = await f.runWith(leadIntoPen, penRequest());
     assert.equal(result.status, "failed");
-    assert.equal(result.error, "[LEAD_PEN_BLOCKED] the walk into the pen stopped at 2 64 11, short of 2 64 14; 2 following, 0 lost; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen");
-    assert.equal(result.gateOpen, true, "the gates were opened before the walk");
+    // The stop shuts the gates the call opened (the bot inside, the body clear of both): the text says what the gates read after that shut.
+    assert.equal(result.error, "[LEAD_PEN_BLOCKED] the walk into the pen stopped at 2 64 11, short of 2 64 14; 2 following, 0 lost; you are inside your pen with the gates shut and the food still in your hand, so the animals follow: put it away or equip another item, then walk out (it opens a gate)");
+    assert.equal(result.gateOpen, false, "the stop shut both gates");
+    assert.deepEqual(GATES.map((gate) => gateOpen(f, gate)), [false, false]);
+    assert.deepEqual(uses.heard, ["2,9 shut", "3,9 shut", "2,9 open", "3,9 open"], "both gates opened, then both shut at the stop");
+    assert.deepEqual(f.leftOpen, [], "the gates are shut, so none is handed");
+  });
+
+  test(`a stop with the body past one gate: the shut the server refuses leaves that gate open and handed, the other shuts, the stop keeps its text ${rate}`, async () => {
+    using f = penYard(tps, { cells: { ...penCells(), "2,64,12": "stone", "2,65,12": "stone" } });
+    using uses = gateUses(f);
+    const pending = f.runWith(leadIntoPen, penRequest());
+    for (let step = 0; step < 4_000 && here(f).z <= 10.5; step += 1) await f.advance(1);
+    assert.ok(here(f).z > 10.5, `the body is past the gate at z 9: ${here(f)}`);
+    // The gate the body left stops answering shut (the server refuses it: not a gate); the stop's own text must still come back.
+    f.harness.world.setCell(new Vec3(2, 64, 9), "stone");
+    const result = await pending;
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.match(result.error, /^\[LEAD_PEN_BLOCKED\] the walk into the pen stopped at 2 64 11, short of 2 64 14/u, JSON.stringify(result));
+    assert.ok(uses.heard.includes("3,9 shut"), `the other gate shut: ${uses.heard}`);
+    assert.deepEqual(f.leftOpen, [[GATES[0]]], "the refused gate is handed to the navigator, the shut one is not");
+  });
+
+  test(`a gate open before the call is neither shut nor handed by a stop the call makes, though the gate it did open is shut ${rate}`, async () => {
+    const open = { name: "oak_fence_gate", properties: { facing: "south", open: true, powered: false, in_wall: false } } as const;
+    using f = penYard(tps, { cells: { ...penCells(), "2,64,12": "stone", "2,65,12": "stone", "3,64,9": open } });
+    using uses = gateUses(f);
+    const result = await f.runWith(leadIntoPen, penRequest());
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.match(result.error, /^\[LEAD_PEN_BLOCKED\] /u, JSON.stringify(result));
+    assert.ok(uses.heard.includes("2,9 shut"), `the gate the call opened is shut: ${uses.heard}`);
+    // No use at all reaches the gate open before the call: a later step that took it for its own would send one (`3,9 open`, seen with the guard removed).
+    assert.ok(!uses.heard.some((use) => use.startsWith("3,9 ")), `the gate open before the call gets no use: ${uses.heard}`);
+    assert.deepEqual(f.leftOpen, [], "the gate the call opened is shut and the gate before the call is not the call's to hand");
   });
 
   test(`cancel during a leg wait in the pen: the receipt says the food is held and who is inside as read, nothing is left ${rate}`, async () => {
     using f = penYard(tps, { entities: { [COW_A]: cowAt(-1.5, 0.5), [COW_B]: cowAt(-1.5, 2.5) } });
+    using uses = gateUses(f);
     const cancel = new AbortController();
     const pending = f.runWith(leadIntoPen, penRequest(), cancel.signal);
     for (let step = 0; step < 4_000 && f.progress()?.checkpoint.phase !== "waiting in the pen"; step += 1) await f.advance(1);
@@ -329,6 +379,8 @@ for (const tps of RATES) {
     assert.equal(result.gateOpen, true);
     assert.equal(result.inside, [COW_A, COW_B].filter((id) => insideBox(f, id)).length, "inside is what the cows' positions read now");
     assert.equal(f.harness.bot.controlState.forward, false, "the key is lifted");
+    assert.deepEqual(f.leftOpen, [GATES], "the abort hands both open gates to the navigator");
+    assert.deepEqual(uses.heard, ["2,9 shut", "3,9 shut"], "an abort sends no shut use: the hand-off only");
   });
 
   test(`cancel while the gates open: the call ends cancelled, not failed, with the food held and the gates as read ${rate}`, async () => {
@@ -344,6 +396,11 @@ for (const tps of RATES) {
     assert.match(result.error, /^cancelled at the gates; 2 following/u);
     assert.equal(result.food, "wheat");
     assert.equal(result.gateOpen, true, "the first gate is open: the receipt says so");
+    // The first gate is open and the call cut it: the navigator must get it, or nothing closes it (the use's own answer may come after the cancel).
+    assert.deepEqual(GATES.map((gate) => gateOpen(f, gate)), [true, false], "the first gate reads open, the second never opened");
+    // A gate whose use the cut met in flight is handed too (sent, no answer yet): at 10 tps the cut reaches the second gate's use.
+    const handed = f.leftOpen.flat();
+    assert.ok(handed.some((gate) => gate.x === GATES[0]!.x && gate.z === GATES[0]!.z), `the gate the cancel found open is handed: ${JSON.stringify(handed)}`);
   });
 
   test(`a lead that ends a block beside the gate's column: the walk in is lined up with the gate first and the call goes through to the end ${rate}`, async () => {
@@ -369,6 +426,112 @@ for (const tps of RATES) {
     assert.equal(result.status, "succeeded", JSON.stringify(result));
     assert.deepEqual([result.inside, result.gateOpen], [2, false], "both cows came in and the gates are shut behind the bot, which stands outside");
     assert.ok(here(f).z < 9, `the bot stands outside the pen: ${here(f)}`);
+  });
+
+  // Measured in this unit test on the fake (a probe at each close, 20 and 10 tps), not on the real server: the plain walk starts at (2.5, 64, 7.5) with both gates inside reach and free, and closes the first;
+  // the followers of the food in the hand stand with their box (centre in the first gate's cell) over the second gate's cell, and the navigator closes no gate with an entity in it (`nextToClose`
+  // filters it by `#obstruction`). With another item in the hand the followers stay where they are and both gates shut.
+  for (const row of [
+    { hand: "another item in the hand", equip: true, open: [false, false] },
+    { hand: "the food still in the hand", equip: false, open: [false, true] },
+  ]) {
+    test(`a reflex takeover in the corner wait hands both open gates to the navigator: a walk that keeps them leaves them open, the next plain walk shuts them, ${row.hand} ${rate}`, async () => {
+      const forward: { navigation?: NavigationRuntime } = {};
+      using f = penYard(tps, { leftOpen: (gates: readonly { x: number; y: number; z: number }[]) => forward.navigation!.keepLeftOpen(gates) });
+      await using navigation = createNavigationRuntime(f.harness.bot);
+      forward.navigation = navigation;
+      using uses = gateUses(f);
+      const reflex = new AbortController();
+      const pending = f.runWith(leadIntoPen, penRequest(), reflex.signal);
+      for (let step = 0; step < 4_000 && f.progress()?.checkpoint.phase !== "waiting at the corner"; step += 1) await f.advance(1);
+      assert.equal(f.progress()?.checkpoint.phase, "waiting at the corner");
+      reflex.abort(new Error("reflex takeover"));
+      const result = await pending;
+      assert.equal(result.status, "cancelled", JSON.stringify(result));
+      assert.deepEqual(f.leftOpen, [GATES], "both gates are handed");
+      assert.deepEqual(uses.heard, ["2,9 shut", "3,9 shut"], "a reflex sends no shut use");
+      // The walk out keeps the gates open (closeLeftOpen false, as the flee and fight runs), then a plain walk closes them before its first step.
+      // The action takes the runtime both as its navigate and as its events (`onEvent`): a proxy that only changes `navigate` keeps every other member.
+      const keeping = new Proxy(navigation, {
+        get: (target, key) => key === "navigate"
+          ? (...[options, ...rest]: Parameters<NavigationRuntime["navigate"]>) => target.navigate({ ...options, closeLeftOpen: false }, ...rest)
+          : Reflect.get(target, key, target),
+      }) as NavigationRuntime;
+      const walkedOut = await f.harness.clock.settle(new ActionRunner().run(createNavigateAction(f.harness.bot, keeping), { x: 2, y: 64, z: 6 }), 120_000);
+      assert.equal(walkedOut.result.status, "succeeded", JSON.stringify(walkedOut.result));
+      assert.deepEqual(GATES.map((gate) => gateOpen(f, gate)), [true, true], "the walk that keeps them left both open");
+      // Another item goes into the hand: the animals stop following it, which the fake does by convention (not measured).
+      if (row.equip) await f.harness.bot.equip(f.harness.bot.inventory.items().find(({ name }) => name === "dirt")!, "hand");
+      // A tick sees a follower's box (a cow is 0.9 wide: it overlaps a 1-wide cell within 0.95 of its centre, as `#occupies`) over the second gate's cell while that gate is open: the one case the navigator leaves a gate open within reach.
+      let followerInSecondGate = false;
+      const sample = () => {
+        if (gateOpen(f, GATES[1]!) === true && [COW_A, COW_B].some((id) => Math.abs(cow(f, id).position.x - GATES[1]!.x - 0.5) < 0.95 && Math.abs(cow(f, id).position.z - GATES[1]!.z - 0.5) < 0.95)) followerInSecondGate = true;
+      };
+      f.harness.bot.on("physicsTick", sample);
+      const walked = await f.harness.clock.settle(new ActionRunner().run(createNavigateAction(f.harness.bot, navigation), { x: 2, y: 64, z: 2 }), 120_000);
+      f.harness.bot.off("physicsTick", sample);
+      assert.equal(walked.result.status, "succeeded", JSON.stringify(walked.result));
+      assert.deepEqual(GATES.map((gate) => gateOpen(f, gate)), row.open, `the next plain walk with ${row.hand}`);
+      assert.equal(followerInSecondGate, !row.equip, "a follower's box stands over the open second gate exactly when the food is in the hand: the navigator closes no gate with an entity in it");
+    });
+  }
+
+  test(`a stopped server during the walk in ends on the stall bound, sends no shut and hands both open gates ${rate}`, async () => {
+    using f = penYard(tps);
+    using uses = gateUses(f);
+    const pending = f.runWith(leadIntoPen, penRequest());
+    for (let step = 0; step < 4_000 && f.progress()?.checkpoint.phase !== "walking in"; step += 1) await f.advance(1);
+    assert.equal(f.progress()?.checkpoint.phase, "walking in");
+    f.harness.server.stop();
+    const result = await pending;
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at .*; 2 following; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen$/u);
+    assert.ok(!uses.heard.some((use) => use.endsWith(" open")), "no shut use: no answer would come from a stopped server");
+    assert.deepEqual(f.leftOpen, [GATES], "both gates the call opened are handed");
+  });
+
+  // Measured (probe at each close, 20 and 10 tps): both followers stand in the doorway cell of the first gate (z 9.59) when the walk in stops, and the stop shuts the gates on them (the server allows it:
+  // animal-pen-gate-measures.md). The walk out opens the first gate itself, passes it and cannot close it with an entity in the cell: the one failure of this state, "An entity occupies the doorway", with the bot outside.
+  // That gate is then the registry's: the next run skips a gate with an entity in its cell (`nextToClose` filters it by `#obstruction`, no close is tried, `forget` does not run), leaves it open and hands it back,
+  // so the refusal does not repeat while the followers stand there; it shuts the gate once they have left. Measured on the fake only (unverified on the real server).
+  for (const row of [
+    { followers: "still stand in the doorway cell", left: false, open: [true, false] },
+    { followers: "have left the doorway cell", left: true, open: [false, false] },
+  ]) {
+    test(`next action after a walk in stopped by a wall: the walk out fails at the doorway, then a plain walk ends within its bound when the followers ${row.followers} ${rate}`, async () => {
+      using f = penYard(tps, { cells: { ...penCells(), "2,64,12": "stone", "2,65,12": "stone" } });
+      await using navigation = createNavigationRuntime(f.harness.bot);
+      const result = await f.runWith(leadIntoPen, penRequest());
+      assert.equal(result.status, "failed", JSON.stringify(result));
+      const dirt = f.harness.bot.inventory.items().find(({ name }) => name === "dirt")!;
+      await f.harness.bot.equip(dirt, "hand");
+      const walkOut = { x: 2, y: 64, z: 6 };
+      const walked = await f.harness.clock.settle(new ActionRunner().run(createNavigateAction(f.harness.bot, navigation), walkOut), 120_000);
+      assert.equal(walked.result.status, "failed", JSON.stringify(walked.result));
+      assert.match(walked.result.error ?? "", /An entity occupies the doorway/u, JSON.stringify(walked.result));
+      assert.ok(here(f).z < 8, `the bot is through the doorway: ${here(f)}`);
+      assert.deepEqual(GATES.map((gate) => gateOpen(f, gate)), [true, false], "the gate whose cell holds the followers stays open, the other is shut");
+      assert.ok([COW_A, COW_B].every((id) => Math.floor(cow(f, id).position.z) === GATES[0]!.z), "both followers stand in the first gate's row");
+      // The fake's cows do not wander: "left" puts them back inside the pen, away from every doorway.
+      if (row.left) for (const id of [COW_A, COW_B]) cow(f, id).position.set(2.5, 64, 12.5);
+      const since = f.harness.clock.now();
+      const next = await f.harness.clock.settle(new ActionRunner().run(createNavigateAction(f.harness.bot, navigation), { x: 2, y: 64, z: 2 }), 120_000);
+      assert.equal(next.result.status, "succeeded", JSON.stringify(next.result));
+      // Measured 900 ms (followers stay) and 2000 ms (they left: the walk also shuts the gate), the same at 20 and 10 tps; the bound is 2.5 times the worst.
+      assert.ok(f.harness.clock.now() - since < 5_000, `the plain walk took ${f.harness.clock.now() - since} ms of the fake clock: the bot is never held in place`);
+      assert.ok(here(f).z < 4, `the bot stands at its goal: ${here(f)}`);
+      assert.deepEqual(GATES.map((gate) => gateOpen(f, gate)), row.open, `the first gate after the plain walk, followers ${row.followers}`);
+    });
+  }
+
+  test(`a gate open before the call is not handed, and a stop before any gate opens hands nothing and sends no shut ${rate}`, async () => {
+    using f = penYard(tps, { blockUses: false, cells: { ...penCells(), "3,64,9": { name: "oak_fence_gate", properties: { facing: "south", open: true, powered: false, in_wall: false } } } });
+    using uses = gateUses(f);
+    f.routes.set(0, async () => ({ status: "stopped", reason: "no path", elapsedMs: 0 }));
+    const result = await f.runWith(leadIntoPen, penRequest());
+    assert.equal(result.status, "failed", JSON.stringify(result));
+    assert.deepEqual(f.leftOpen, [], "no gate was opened by the call");
+    assert.ok(!uses.heard.some((use) => use.endsWith(" open")), "no shut use was sent");
   });
 
   // The next action after a cancel at the corner: the food still in the hand (the animals follow through the open gate, and the walk out takes them out) or another item in the hand (the walk out ends outside the pen only).

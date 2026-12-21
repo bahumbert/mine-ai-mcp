@@ -10,7 +10,7 @@ import { ExpectedMutationLedger } from "../execution/mutations.js";
 import type { Goal } from "../goals/goal.js";
 import { FailedEdges } from "./failed-edges.js";
 import { LeftOpenPassages } from "../execution/left-open-passages.js";
-import { OpenedPassages } from "../execution/opened-passages.js";
+import { OpenedPassages, openPassageAt } from "../execution/opened-passages.js";
 import { createMovementCatalogue, type MovementCatalogue } from "../movements/catalogue.js";
 import type { MovementPolicy } from "../movements/policy.js";
 import type { SearchLimits } from "../search/search-result.js";
@@ -130,6 +130,11 @@ export interface Navigator {
    * ends outside navigation, and a run never learns who holds it.
    */
   setRouteAdmissionProvider(provider: RouteAdmissionProvider | null): void;
+  /**
+   * Gates opened outside navigation that the caller leaves open: the next run closes them as it closes a gate a run left open.
+   * A cell that is not a loaded open openable block is not kept. Returns how many were kept.
+   */
+  keepLeftOpen(gates: readonly BlockPosition[]): number;
   readonly active: NavigationStatus | null;
   cancelActive(reason?: string): void;
   terminateActive(reason: string): void;
@@ -205,6 +210,18 @@ type ActiveRun = {
   readonly passages: OpenedPassages;
 };
 
+/** Keeps the gates a caller left open, as the navigator's own leftover doors: a cell with no loaded open passage is skipped. */
+function keepLeftOpenGates(
+  dependencies: { readonly world: WorldView; readonly bot: NavigationBot },
+  leftOpen: LeftOpenPassages,
+  gates: readonly BlockPosition[],
+): number {
+  const kept = gates.flatMap((gate) => openPassageAt(dependencies.world, gate) ?? []);
+  const dimension = dependencies.bot.observe().dimension;
+  leftOpen.keep(kept.map((passage) => ({ passage, dimension, state: "open" as const })));
+  return kept.length;
+}
+
 export function createNavigator(dependencies: {
   readonly world: WorldView;
   readonly bot: NavigationBot;
@@ -238,6 +255,7 @@ export function createNavigator(dependencies: {
     setRouteAdmissionProvider(provider) {
       routeAdmissionProvider = provider;
     },
+    keepLeftOpen: (gates) => keepLeftOpenGates(dependencies, leftOpen, gates),
     startRun(request: NavigationRequest): NavigationAdmission {
       if (active) return { kind: "busy", activeRunId: active.run.context.runId };
       const runId = createId();

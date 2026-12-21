@@ -56,13 +56,18 @@ test("a short real navigation reaches the recorded block without editing the pro
   using data = temporaryBotData();
   using _timers = clock.install();
   await using navigation = createNavigationRuntime(bot);
-  placements.setLifeSavingRemovalContext(bot, { data, navigate: navigation.navigate });
+  const requests: { readonly closeLeftOpen?: false }[] = [];
+  placements.setLifeSavingRemovalContext(bot, { data, navigate: (request) => {
+    requests.push(request);
+    return navigation.navigate(request);
+  } });
   world.setCell(CELL, "air");
   const cell = new Vec3(7, 64, 0);
   world.setCell(cell, "cobblestone");
   placements.recordLifeSavingPlacement(bot, cell, "block");
   const result = await clock.settle(remove(bot), 10_000);
   assert.deepEqual(result, { removed: [cell], left: [] });
+  assert.deepEqual(requests.map((request) => request.closeLeftOpen), [false], "the cleanup walk is a reflex-owned run: it leaves the gates it opened");
   assert.ok(bot.entity.position.distanceTo(new Vec3(0.5, 64, 0.5)) <= 8);
   assert.equal(world.blockAt(new Vec3(3, 63, 0))?.name, "stone");
 });

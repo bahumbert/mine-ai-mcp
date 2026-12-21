@@ -3,7 +3,7 @@ import test from "node:test";
 import { flatWorld, observation } from "../../test-support/navigation.js";
 import { MemoryWorld } from "../world/memory-world.js";
 import { LeftOpenPassages } from "./left-open-passages.js";
-import { OpenedPassages, type OpenedPassage } from "./opened-passages.js";
+import { OpenedPassages, openPassageAt, type OpenedPassage } from "./opened-passages.js";
 
 function fixture() {
   const world = flatWorld();
@@ -249,4 +249,19 @@ test("inheritedClosed counts a confirmed close of an inherited gate, and an own 
   setDoor(false);
   own.pending(observation(3));
   assert.equal(own.inheritedClosed, 0);
+});
+
+test("openPassageAt: an open gate is one cell, an open door two; a shut, unloaded or plain block is none", () => {
+  const { world, position, setDoor } = fixture();
+  const gate = { x: 3, y: 63, z: 0 };
+  world.load(gate, { stateId: 4, traits: { activationGroup: "oak_fence_gate", openable: true, open: true } });
+  assert.deepEqual(openPassageAt(world, gate), { group: "oak_fence_gate:3,63,0", position: gate, cells: [gate] });
+  setDoor(true);
+  const door = { group: "oak_door:1,63,0", position, cells: [position, { ...position, y: position.y + 1 }] };
+  assert.deepEqual(openPassageAt(world, position), door);
+  assert.deepEqual(openPassageAt(world, { ...position, y: position.y + 1 }), door, "either half names the door");
+  setDoor(false);
+  assert.equal(openPassageAt(world, position), null, "a shut door is not an open passage");
+  assert.equal(openPassageAt(new MemoryWorld(), position), null, "an unloaded cell is none");
+  assert.equal(openPassageAt(world, { x: 0, y: 62, z: 0 }), null, "stone is none");
 });

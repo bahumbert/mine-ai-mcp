@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
-import { createMovements, type NavigationRuntime, type PlannedStep } from "../../navigation/index.js";
+import { createMovements, type BlockPosition, type NavigationRuntime, type PlannedStep } from "../../navigation/index.js";
 import { AGE_PACKET_TICKS } from "../../world/world-age.js";
 import { type FakeBotOptions, type FakeHarness, createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import type { ActionContext } from "../action.js";
@@ -89,6 +89,8 @@ export interface Lead extends Disposable {
   readonly routes: Map<number, (options: Parameters<NavigationRuntime["navigate"]>[0]) => ReturnType<NavigationRuntime["navigate"]>>;
   /** The double's own walk, for a scripted route that goes on after its own step. */
   walkOn(options: Parameters<NavigationRuntime["navigate"]>[0]): ReturnType<NavigationRuntime["navigate"]>;
+  /** The gates of each `keepLeftOpen` call of the navigation double, in order. */
+  readonly leftOpen: BlockPosition[][];
   /** What the running call last said of itself. */
   progress(): { readonly checkpoint: { readonly phase: string; readonly followed: number; readonly lost: number } } | null;
   advance(ticks: number): Promise<void>;
@@ -127,11 +129,14 @@ export interface LeadOptions extends FakeBotOptions {
    * its own `entity_status` listener for the bot's life. Exactly that one is left, never one of the call's.
    */
   readonly blockUses?: boolean;
+  /** What the navigation double's `keepLeftOpen` answers for the gates it is handed (default: all of them kept). */
+  readonly leftOpen?: (gates: readonly BlockPosition[]) => number;
 }
 
 /** `using f = lead(...)`: the fake clock is installed until the test body ends, then nothing of the call may be left. */
 export function lead(options: LeadOptions = {}): Lead {
-  const { tps = 20, still = false, blockUses = false, ...botOptions } = options;
+  const { tps = 20, still = false, blockUses = false, leftOpen: answerLeftOpen, ...botOptions } = options;
+  const leftOpen: BlockPosition[][] = [];
   const clock = createFakeClock({ mode: "mocked" });
   const installed = clock.install();
   const harness = createFakeBot({ clock, position: HOME, carried: { wheat: 4, dirt: 2 }, entities: TWO_COWS, server: { ticksPerSecond: tps }, ...botOptions });
@@ -176,9 +181,13 @@ export function lead(options: LeadOptions = {}): Lead {
     }
     return { status: "completed", elapsedMs: 0 };
   };
-  const navigation = { navigate: walkOn } as unknown as NavigationRuntime;
+  const keepLeftOpen = (gates: readonly BlockPosition[]): number => {
+    leftOpen.push([...gates]);
+    return answerLeftOpen?.(gates) ?? gates.length;
+  };
+  const navigation = { navigate: walkOn, keepLeftOpen } as unknown as NavigationRuntime;
   const self: Lead = {
-    harness, navigation, legs, routes, planner,
+    harness, navigation, legs, routes, planner, leftOpen,
     walkOn: (walkOptions) => walkTo(walkOptions, targetOf(walkOptions.goal)),
     progress: () => progress(),
     [Symbol.dispose]: () => {

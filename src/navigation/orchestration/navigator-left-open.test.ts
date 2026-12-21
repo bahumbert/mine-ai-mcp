@@ -63,7 +63,50 @@ function startDoorNavigation(rate: number) {
   return { clock, fake, world, bot, navigator, events, policy };
 }
 
+/** The effects the bot is sent from now on, in order: the closing of a gate is one of them (`startEffect` is the only way a run acts on a door). */
+function recordEffects(bot: DoorBot): Array<Parameters<DoorBot["startEffect"]>[0]> {
+  const sent: Array<Parameters<DoorBot["startEffect"]>[0]> = [];
+  const startEffect = bot.startEffect.bind(bot);
+  bot.startEffect = (operation) => {
+    sent.push(operation);
+    return startEffect(operation);
+  };
+  return sent;
+}
+
 for (const rate of [20, 10]) {
+  test(`a gate handed with keepLeftOpen is closed by the next run before its first step, at ${rate} tps`, async () => {
+    const { clock, world, bot, navigator, policy } = startDoorNavigation(rate);
+    using _timers = clock.install();
+    setDoor(world, true);
+    assert.equal(navigator.keepLeftOpen([{ x: 1, y: 63, z: 0 }]), 1, "an open gate is kept");
+    const sent = recordEffects(bot);
+    bot.current = observation(-1, 63, 0);
+    const second = navigator.startRun({ goal: exactBlockGoal({ x: -2, y: 63, z: 0 }), policy });
+    if (second.kind !== "started") assert.fail("busy");
+    const outcome = await clock.settle(second.handle.outcome, 60_000);
+    assert.equal(outcome.kind, "completed");
+    assert.equal(outcome.evidence.inheritedClosed, 1, "the next run closed the gate handed to the navigator");
+    assert.equal(doorOpen(world), false, "the gate is closed in the world");
+    const first = sent[0];
+    assert.equal(first?.kind, "activate", "the first effect of the run is the close");
+    assert.deepEqual(first?.kind === "activate" ? first.position : null, { x: 1, y: 63, z: 0 });
+  });
+
+  test(`keepLeftOpen keeps only open gates, and the next run sends no use, at ${rate} tps`, async () => {
+    const { clock, bot, navigator, policy } = startDoorNavigation(rate);
+    using _timers = clock.install();
+    assert.equal(navigator.keepLeftOpen([{ x: 1, y: 63, z: 0 }, { x: 0, y: 62, z: 0 }]), 0, "a shut gate and stone are not kept");
+    const sent = recordEffects(bot);
+    bot.current = observation(-1, 63, 0);
+    const second = navigator.startRun({ goal: exactBlockGoal({ x: -2, y: 63, z: 0 }), policy });
+    if (second.kind !== "started") assert.fail("busy");
+    const outcome = await clock.settle(second.handle.outcome, 60_000);
+    assert.equal(outcome.kind, "completed");
+    assert.equal(outcome.evidence.inheritedClosed, 0);
+    assert.deepEqual(sent.filter(({ kind }) => kind === "activate"), [], "no gate was handed, so no use is sent");
+  });
+
   test(`a gate one run leaves open is closed by the next run before its first step, at ${rate} tps`, async () => {
     const { clock, world, bot, navigator, policy } = startDoorNavigation(rate);
     using _timers = clock.install();

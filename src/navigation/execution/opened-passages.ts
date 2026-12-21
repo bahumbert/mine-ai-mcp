@@ -22,6 +22,26 @@ export interface UnrestoredPassage {
 }
 
 /**
+ * The doorway at `position` when its loaded block is an openable one in the given state (either half of a door names the whole
+ * door; a gate is one cell), else null. `closedAt` and `openPassageAt` are this with `open` false and true.
+ */
+function passageAt(world: WorldView, position: BlockPosition, open: boolean): OpenedPassage | null {
+  const block = world.blockAt(position.x, position.y, position.z);
+  const group = activationGroupAt(block, position);
+  if (block.kind !== "loaded" || !block.traits.openable || Boolean(block.traits.open) !== open || group === null) return null;
+  const lower = { ...position, y: position.y - (block.traits.upperHalf ? 1 : 0) };
+  const upper = { ...lower, y: lower.y + 1 };
+  const cells = [lower];
+  if (activationGroupAt(world.blockAt(upper.x, upper.y, upper.z), upper) === group) cells.push(upper);
+  return { group, position: lower, cells };
+}
+
+/** The open doorway at `position` (`passageAt`, open): what a caller that opened a gate itself hands the navigator (`Navigator.keepLeftOpen`). */
+export function openPassageAt(world: WorldView, position: BlockPosition): OpenedPassage | null {
+  return passageAt(world, position, true);
+}
+
+/**
  * Doors opened by one navigation run, retained across route invalidation and replanning. A run also
  * inherits the gates the previous run of its navigator left open (`leftOpen`): it closes them, but owes
  * none of them, and hands back the ones it did not close at its end.
@@ -87,14 +107,7 @@ export class OpenedPassages {
   }
 
   closedAt(position: BlockPosition): OpenedPassage | null {
-    const block = this.world.blockAt(position.x, position.y, position.z);
-    const group = activationGroupAt(block, position);
-    if (block.kind !== "loaded" || !block.traits.openable || block.traits.open || group === null) return null;
-    const lower = { ...position, y: position.y - (block.traits.upperHalf ? 1 : 0) };
-    const upper = { ...lower, y: lower.y + 1 };
-    const cells = [lower];
-    if (activationGroupAt(this.world.blockAt(upper.x, upper.y, upper.z), upper) === group) cells.push(upper);
-    return { group, position: lower, cells };
+    return passageAt(this.world, position, false);
   }
 
   /** Called only after the activation was issued, including an acknowledgement arriving after cancellation. */

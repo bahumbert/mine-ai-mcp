@@ -21,7 +21,7 @@ import { createMineflayerMovementPolicy, type MineflayerMovementPolicyOptions } 
 import { MineflayerWorldView } from "./mineflayer/world.js";
 import { isWater } from "./world/block-geometry.js";
 import { openWaterSurface } from "./world/swimming.js";
-import { blockPosition, type WorldView } from "./world/world.js";
+import { blockPosition, type BlockPosition, type WorldView } from "./world/world.js";
 import type { MovementPolicy } from "./movements/policy.js";
 import { NavigationCancelledError, type Navigate, type NavigateOptions, type NavigationResult } from "./navigate.js";
 import { navigateAroundDragonBreath } from "./navigate-around-dragon-breath.js";
@@ -69,6 +69,11 @@ export interface NavigationRuntime extends AsyncDisposable {
    * returns null when no obligation holds.
    */
   setRouteAdmissionProvider(provider: RouteAdmissionProvider | null): void;
+  /**
+   * Gates a caller opened outside navigation and leaves open: the next run of this bot closes each within reach once nobody stands in it (the
+   * `closeLeftOpen` rule), and forgets one it cannot close. Returns how many were kept (`Navigator.keepLeftOpen`).
+   */
+  keepLeftOpen(gates: readonly BlockPosition[]): number;
   /** Whether a route currently owns the bot. */
   readonly active: boolean;
   /** Whether navigation steers the body: a route, process or dive owns it, or a water stance is held (mining under water keeps its depth). */
@@ -309,6 +314,7 @@ export function createNavigationRuntime(bot: Bot, options: NavigationRuntimeOpti
     breakBlockInPlace: (options) => breakInPlaceWithinDive({ bot, world, navigationBot, diving, requireOpen }, options),
     setStepFieldProvider: (provider) => navigator.setStepFieldProvider(provider),
     setRouteAdmissionProvider: (provider) => navigator.setRouteAdmissionProvider(provider),
+    keepLeftOpen: (gates) => navigator.keepLeftOpen(gates),
     get active() {
       return requests.guarded || diving.active || navigator.active !== null;
     },
