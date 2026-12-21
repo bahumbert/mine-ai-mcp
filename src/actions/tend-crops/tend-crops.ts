@@ -58,7 +58,7 @@ export function beginTendCrops(
   const plotState = () => {
     const parts: string[] = [];
     for (let x = request.min.x; x <= request.max.x; x += 1) for (let z = request.min.z; z <= request.max.z; z += 1) {
-      parts.push(`${bot.blockAt(new Vec3(x, request.y, z))?.stateId}:${bot.blockAt(new Vec3(x, request.y + 1, z))?.stateId}`);
+      parts.push(`${bot.blockAt(new Vec3(x, request.y - 1, z))?.stateId}:${bot.blockAt(new Vec3(x, request.y, z))?.stateId}:${bot.blockAt(new Vec3(x, request.y + 1, z))?.stateId}`);
     }
     return parts.join(",");
   };

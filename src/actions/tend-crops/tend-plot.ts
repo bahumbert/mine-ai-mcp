@@ -4,6 +4,7 @@
  * planted. The physical gestures belong to a `FarmBody`; this file decides which gesture each cell gets and keeps
  * the evidence, so it is the same whether the body is a live bot or a test's fake.
  */
+import { soilRowOf, type SoilRowBlock } from "../../world/farm-soil-row.js";
 import type { TendCell, TendCropsRequest, TendEvidence } from "./contract.js";
 
 /** One block as the decisions need it. */
@@ -29,6 +30,8 @@ export interface PlotFacts {
   isGroundCover(name: string): boolean;
   /** Whether the soil is already tilled (its state holds moisture). */
   isTilledSoil(block: CellBlock): boolean;
+  /** Whether a block is soil a farm cell may be (a2 D3): its state holds moisture, or the game tags it `dirt`. */
+  isSoilName(name: string): boolean;
 }
 
 export interface FarmCell {
@@ -151,10 +154,31 @@ interface TendAttempt {
 }
 
 const cellKey = (cell: TendCell) => `${cell.x},${cell.z}`;
-const soilOf = (state: TendState, cell: TendCell): FarmCell => ({ x: cell.x, y: state.request.y, z: cell.z });
-const aboveOf = (state: TendState, cell: TendCell): FarmCell => ({ x: cell.x, y: state.request.y + 1, z: cell.z });
-const decide = (a: TendAttempt, cell: TendCell) =>
-  decideCell(a.body.read(cell.x, a.state.request.y, cell.z), a.body.read(cell.x, a.state.request.y + 1, cell.z), a.state.facts);
+const toSoilRowBlock = (block: CellBlock | null): SoilRowBlock | null => (block === null ? null : { name: block.name, open: block.empty, liquid: block.liquid });
+
+/**
+ * The row of a cell's soil now (amendment a2 D2, `soilRowOf`): the water's row for the water cell and its side cells,
+ * one row lower for a cell open at the water's row over soil. Read again at each use, so a resumed attempt finds the same
+ * row. Null when a block the rule reads is not loaded. Without a water cell no cell is a side cell.
+ */
+function soilRowOfCell(body: FarmBody, request: TendCropsRequest, facts: PlotFacts, cell: TendCell): number | null {
+  const water = request.water ?? { x: Number.NaN, z: Number.NaN };
+  return soilRowOf(cell, { x: water.x, y: request.y, z: water.z }, (y) => toSoilRowBlock(body.read(cell.x, y, cell.z)), (name) => facts.isSoilName(name));
+}
+
+const rowOf = (a: TendAttempt, cell: TendCell) => soilRowOfCell(a.body, a.state.request, a.state.facts, cell);
+/** The soil row of a cell the caller has just decided on: that decision read the row as loaded, so null here is a broken invariant. */
+function loadedRow(a: TendAttempt, cell: TendCell): number {
+  const row = rowOf(a, cell);
+  if (row === null) throw new Error(`soil row of ${cellKey(cell)} is not loaded`);
+  return row;
+}
+const soilAt = (cell: TendCell, y: number): FarmCell => ({ x: cell.x, y, z: cell.z });
+const decide = (a: TendAttempt, cell: TendCell): CellDecision => {
+  const row = rowOf(a, cell);
+  if (row === null) return decideCell(null, null, a.state.facts);
+  return decideCell(a.body.read(cell.x, row, cell.z), a.body.read(cell.x, row + 1, cell.z), a.state.facts);
+};
 
 function report(state: TendState, next: TendProgress["phase"] = state.phase): void {
   state.phase = next;
@@ -199,7 +223,7 @@ export function beginTendPlot(
     request, facts, observe, cells,
     counts: { harvested: 0, cleared: 0, tilled: 0, planted: 0 },
     hoeCarriedAtStart: body.hasHoe(),
-    before: { crops: cropsOf(request, cells, body, facts).crops },
+    before: { crops: cropsOf(request, cells, body, facts).crops, untilled: untilledOf(request, cells, body, facts) },
     tilledSoil: {},
     till: { hoeGone: false, untillable: {} },
     inventoryBefore: new Map(),
@@ -282,7 +306,7 @@ function recordBreak(a: TendAttempt, cell: TendCell, decision: "clear" | "harves
 /** Break what stands on the soil. An abort that lands after the crop came off still counts it (progress is kept before an abort can throw). */
 async function clearCell(a: TendAttempt, cell: TendCell, decision: "clear" | "harvest"): Promise<void> {
   const { state, body } = a;
-  const above = aboveOf(state, cell);
+  const above = soilAt(cell, loadedRow(a, cell) + 1);
   const crop = body.read(above.x, above.y, above.z)!.name;
   const unreachable = await body.reach(above);
   let failed: string | null = null;
@@ -339,7 +363,8 @@ function plantSucceeded(state: TendState, item: string, seq: number): void {
 function reconcilePending(a: TendAttempt): void {
   const { state, body } = a;
   for (const [key, { item, seq, cell }] of state.pendingPlants) {
-    const above = body.read(cell.x, state.request.y + 1, cell.z);
+    const row = rowOf(a, cell);
+    const above = row === null ? null : body.read(cell.x, row + 1, cell.z);
     if (above === null || state.facts.isRipe(above) === null) continue;
     plantSucceeded(state, item, seq);
     state.pendingPlants.delete(key);
@@ -381,29 +406,30 @@ async function plantCells(a: TendAttempt): Promise<string | null> {
 /** Till (when the cell needs it) and plant one cell. */
 async function tendCell(a: TendAttempt, cell: TendCell, decision: "till" | "plant"): Promise<void> {
   const { state, body } = a;
-  const unreachable = await body.reach(soilOf(state, cell));
+  const row = loadedRow(a, cell);
+  const unreachable = await body.reach(soilAt(cell, row));
   if (unreachable !== null) {
     skip(state, cell, `unreachable: ${unreachable}`);
     return;
   }
-  if (decision === "till" && !(await tillOne(a, cell))) return;
-  const why = await plantOne(a, cell);
+  if (decision === "till" && !(await tillOne(a, cell, row))) return;
+  const why = await plantOne(a, cell, row);
   if (why !== null) skip(state, cell, why);
 }
 
 /** Till one cell and count it; false (with the cell skipped) when it did not take. An abort after the soil turned still counts it. */
-async function tillOne(a: TendAttempt, cell: TendCell): Promise<boolean> {
+async function tillOne(a: TendAttempt, cell: TendCell, row: number): Promise<boolean> {
   const { state, body } = a;
-  const soil = body.read(cell.x, state.request.y, cell.z)!.name;
+  const soil = body.read(cell.x, row, cell.z)!.name;
   const countTilled = () => {
     state.counts.tilled += 1;
     state.tilledSoil[soil] = (state.tilledSoil[soil] ?? 0) + 1;
   };
   let failure: TillFailure | null;
   try {
-    failure = await tillCell(body, soilOf(state, cell), () => decide(a, cell) === "till");
+    failure = await tillCell(body, soilAt(cell, row), () => decide(a, cell) === "till");
   } catch (error) {
-    const now = body.read(cell.x, state.request.y, cell.z);
+    const now = body.read(cell.x, row, cell.z);
     if (now !== null && state.facts.isTilledSoil(now)) countTilled();
     throw error;
   }
@@ -417,7 +443,7 @@ async function tillOne(a: TendAttempt, cell: TendCell): Promise<boolean> {
 }
 
 /** Plant one cell from what it may be planted with; null when planted, else why not. An abort after the crop stood still counts it. */
-async function plantOne(a: TendAttempt, cell: TendCell): Promise<string | null> {
+async function plantOne(a: TendAttempt, cell: TendCell, row: number): Promise<string | null> {
   const { state, body } = a;
   let why: string | null = null;
   for (const item of plantChoices(state, cell)) {
@@ -429,9 +455,9 @@ async function plantOne(a: TendAttempt, cell: TendCell): Promise<string | null> 
     state.pendingPlants.delete(cellKey(cell));
     let failed: PlantFailure | null;
     try {
-      failed = await body.plant(soilOf(state, cell), item);
+      failed = await body.plant(soilAt(cell, row), item);
     } catch (error) {
-      const above = body.read(cell.x, state.request.y + 1, cell.z);
+      const above = body.read(cell.x, row + 1, cell.z);
       if (above !== null && state.facts.isRipe(above) !== null) plantSucceeded(state, item, seq);
       throw error;
     }
@@ -498,8 +524,10 @@ async function tillCell(body: FarmBody, soil: FarmCell, needsTill: () => boolean
 function cropsOf(request: TendCropsRequest, cells: readonly TendCell[], body: FarmBody, facts: PlotFacts): { crops: Record<string, number>; ripeAge: Record<string, number> } {
   const standing = { crops: {} as Record<string, number>, ripeAge: {} as Record<string, number> };
   for (const cell of cells) {
-    const soil = body.read(cell.x, request.y, cell.z);
-    const above = body.read(cell.x, request.y + 1, cell.z);
+    const row = soilRowOfCell(body, request, facts, cell);
+    if (row === null) continue;
+    const soil = body.read(cell.x, row, cell.z);
+    const above = body.read(cell.x, row + 1, cell.z);
     if (soil === null || above === null || !facts.isTilledSoil(soil)) continue;
     const ripe = facts.isRipe(above);
     if (ripe === null) continue;
@@ -511,15 +539,29 @@ function cropsOf(request: TendCropsRequest, cells: readonly TendCell[], body: Fa
   return standing;
 }
 
-/** The plot as it stands now: crops by block and age with their ripe ages, empty and dry farmland, water. */
-function plotAfter(request: TendCropsRequest, cells: readonly TendCell[], body: FarmBody, facts: PlotFacts): TendEvidence["after"] {
-  const after = { ...cropsOf(request, cells, body, facts), emptyFarmland: 0, dryFarmland: 0, water: 0 };
+/** The soil cells a hoe has not turned yet: their block is soil (`isSoilName`) and not farmland. */
+function untilledOf(request: TendCropsRequest, cells: readonly TendCell[], body: FarmBody, facts: PlotFacts): number {
+  let untilled = 0;
   for (const cell of cells) {
-    const soil = body.read(cell.x, request.y, cell.z);
-    const above = body.read(cell.x, request.y + 1, cell.z);
+    const row = soilRowOfCell(body, request, facts, cell);
+    const soil = row === null ? null : body.read(cell.x, row, cell.z);
+    if (soil !== null && facts.isSoilName(soil.name) && !facts.isTilledSoil(soil)) untilled += 1;
+  }
+  return untilled;
+}
+
+/** The plot as it stands now: crops by block and age with their ripe ages, empty and dry farmland, water, and the farmland one row under the water's row. */
+function plotAfter(request: TendCropsRequest, cells: readonly TendCell[], body: FarmBody, facts: PlotFacts): TendEvidence["after"] {
+  const after = { ...cropsOf(request, cells, body, facts), emptyFarmland: 0, dryFarmland: 0, water: 0, lower: 0 };
+  for (const cell of cells) {
+    const row = soilRowOfCell(body, request, facts, cell);
+    if (row === null) continue;
+    const soil = body.read(cell.x, row, cell.z);
+    const above = body.read(cell.x, row + 1, cell.z);
     if (soil === null || above === null) continue;
     if (soil.liquid) after.water += 1;
     if (!facts.isTilledSoil(soil)) continue;
+    if (row === request.y - 1) after.lower += 1;
     if (Number(soil.properties.moisture ?? 7) < 7) after.dryFarmland += 1;
     if (facts.isRipe(above) === null && !above.breakable) after.emptyFarmland += 1;
   }

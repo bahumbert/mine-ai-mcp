@@ -51,6 +51,22 @@ export function tilledSoilNames(bot: Pick<Bot, "registry">): string[] {
   return bot.registry.blocksArray.filter((entry) => entry.states?.some((state) => state.name === "moisture")).map((entry) => entry.name);
 }
 
+/** The version's tag for plain soil a hoe turns (a2 D3); one game tag, named once, as `BEDS_TAG` in bed-placement.ts. */
+const SOIL_TAG = "dirt";
+
+/**
+ * Soil a farm cell may be (a2 D3): a block whose states hold moisture (farmland), or one the version tags `dirt`. The
+ * till itself decides whether a hoe turns it; a soil a hoe refuses is reported when tilled, as today.
+ */
+export function isSoilName(name: string, registry: SoilRegistry, version: string): boolean {
+  return registry.blocksByName[name]?.states?.some((state) => state.name === "moisture") === true || tagsOf(name, version).includes(SOIL_TAG);
+}
+
+/** The part of a version's registry that names each block's states (the live bot's and the shared fake's both fit). */
+export interface SoilRegistry {
+  readonly blocksByName: Readonly<Record<string, { readonly states?: readonly { readonly name: string }[] } | undefined>>;
+}
+
 /** The plot as the game data describes it: crops ripe in the state their crop drops in and planted from their unripe drop, ground cover by tag, tilled soil by state. */
 export function plotFacts(bot: Pick<Bot, "registry" | "version">): PlotFacts {
   /** The loot table's `age` condition when it names one, else (nether wart drops the same at any age) the block's last age state; null with no age state. */
@@ -72,6 +88,7 @@ export function plotFacts(bot: Pick<Bot, "registry" | "version">): PlotFacts {
     seedOf: (name) => seedOf(name, bot.version),
     isGroundCover: (name) => isGroundCover(name, bot.version),
     isTilledSoil,
+    isSoilName: (name) => isSoilName(name, bot.registry, bot.version),
   };
 }
 

@@ -19,7 +19,8 @@ export const tendCropsInputSchema = z.strictObject({
   z1: coordinate("Z"),
   x2: coordinate("X"),
   z2: coordinate("Z"),
-  y: z.number().int().safe().describe("The soil level: the Y of the dirt or farmland, crops grow at y + 1."),
+  y: z.number().int().safe().describe("The water's row: each cell's soil is at y, or at y - 1 when the block at y is open and the one under it is soil. Crops grow one above their soil."),
+  water: z.strictObject({ x: z.number().int().safe().describe("Absolute world x of the water cell."), z: z.number().int().safe().describe("Absolute world z of the water cell.") }).optional().describe("The plot's water cell, at y: it and its four side cells keep their soil at y. Without it no cell is a side cell."),
   plant: registryNameSchema.optional().describe("Item to plant on empty farmland, such as wheat_seeds, carrot or potato."),
   harvest: z.boolean().default(true).describe("Harvest ripe crops (false leaves them standing)."),
   till: z.boolean().default(true).describe("Till soil into farmland with a carried hoe."),
@@ -33,7 +34,10 @@ export interface TendCell {
 export interface TendCropsRequest {
   readonly min: TendCell;
   readonly max: TendCell;
+  /** The water's row: the soil of each cell is here, or one row under it (`soilRowOf`). */
   readonly y: number;
+  /** The water cell of the plot, when the caller names it: its four side cells keep their soil at `y`. */
+  readonly water?: TendCell;
   readonly plant: string | null;
   readonly harvest: boolean;
   readonly till: boolean;
@@ -46,7 +50,10 @@ export function parseTendCropsRequest(input: unknown): TendCropsRequest {
   const width = max.x - min.x + 1;
   const depth = max.z - min.z + 1;
   if (width > MAX_TEND_SIDE || depth > MAX_TEND_SIDE) throw new Error(tendCropsOutcomes.tooLarge(width, depth));
-  return { min, max, y: value.y, plant: value.plant ?? null, harvest: value.harvest, till: value.till };
+  return {
+    min, max, y: value.y, ...(value.water === undefined ? {} : { water: value.water }),
+    plant: value.plant ?? null, harvest: value.harvest, till: value.till,
+  };
 }
 
 const cellSchema = z.strictObject({ x: z.number().int(), z: z.number().int() });
@@ -71,6 +78,8 @@ export const tendEvidenceSchema = z.strictObject({
   before: z.strictObject({
     /** Crops standing then, keyed as `after.crops`. */
     crops: z.record(z.string(), z.number().int().nonnegative()),
+    /** Cells whose soil held tillable soil (`isSoilName`) that was not farmland then: the dirt a hoe has yet to turn. */
+    untilled: z.number().int().nonnegative(),
   }),
   after: z.strictObject({
     /** Crops standing on the plot, by `<block> age <n>` (`ripe` appended when ripe). */
@@ -78,6 +87,8 @@ export const tendEvidenceSchema = z.strictObject({
     /** The age each standing crop block is ripe at, by block name (the loot table's age, else the last age); `{}` with no crop. */
     ripeAge: z.record(z.string(), z.number().int().nonnegative()),
     emptyFarmland: z.number().int().nonnegative(),
+    /** Farmland on the lower row (one under the water's row, a2 D2): the cells the walk-in rule reaches. */
+    lower: z.number().int().nonnegative(),
     /** Farmland not hydrated (moisture below 7): crops on it grow slowly and bare farmland turns back to dirt. */
     dryFarmland: z.number().int().nonnegative(),
     water: z.number().int().nonnegative(),
