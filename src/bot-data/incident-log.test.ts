@@ -31,10 +31,10 @@ test("retention removes expired and oldest artifacts, preserves other files, and
   assert.equal(oversized.artifact.kind, "failed");
 });
 
-test("incident references join responses regardless of write order without unread events", () => {
+test("incident references join responses regardless of write order without unread events", async () => {
   using data = temporaryBotData();
   for (const early of [true, false]) {
-    const requestId = recordActionRequest(data, "bot", {
+    const requestId = await recordActionRequest(data, "bot", {
       actionName: "navigate",
       requestedAt: "now",
       rationale: "test",
@@ -48,7 +48,7 @@ test("incident references join responses regardless of write order without unrea
       artifact: { kind: "failed", error: "disk unavailable" },
     };
     if (early) recordIncident(data, incident);
-    recordActionResponse(data, {
+    await recordActionResponse(data, {
       requestId,
       respondedAt: "later",
       durationMs: 1,

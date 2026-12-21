@@ -1,12 +1,17 @@
 import { DEFAULT_NAVIGATION_POLICY } from "../../survival/policy/contract.js";
 import {
-  allSqlQuery,
   botEventSchema,
   defineSqlQuery,
-  getSqlQuery,
   type BotEvent,
   type SqlBotData,
 } from "../../bot-data/index.js";
+import {
+  advanceEventCursorOp,
+  EVENT_CURSOR_SQL,
+  readRecentEventsOp,
+  REMAINING_EVENTS_SQL,
+  UNREAD_EVENTS_PAGE_SQL,
+} from "../../bot-data/operations/calls.js";
 import { describeDeathContext } from "../../bot-data/death-context-text.js";
 import { formatSurvivalStatus } from "../../survival/evidence/format.js";
 import { markdownCodeBlock } from "../markdown.js";
@@ -26,7 +31,7 @@ export const eventCursorQuery = defineSqlQuery({
   id: "event-read-cursor",
   produces: "The event id through which one bot has already read.",
   parameterNames: ["botId"] as const,
-  sql: "SELECT read_through_event_id FROM main.event_read_state WHERE bot_id = ?",
+  sql: EVENT_CURSOR_SQL,
   parseRow: (row) => Number(row.read_through_event_id),
 });
 
@@ -34,13 +39,7 @@ export const unreadEventsPageQuery = defineSqlQuery({
   id: "unread-events-page",
   produces: "One oldest-first page of events after a bot's current read cursor.",
   parameterNames: ["botId", "readThroughEventId", "limit"] as const,
-  sql: `
-    SELECT event_id, bot_id, event_type, observed_at, summary, payload_json
-    FROM main.events
-    WHERE bot_id = ? AND event_id > ?
-    ORDER BY event_id
-    LIMIT ?
-  `,
+  sql: UNREAD_EVENTS_PAGE_SQL,
   parseRow: (row) => {
     const payload: unknown = withRecordedCombatDefaults(withNavigationDefaults(JSON.parse(String(row.payload_json))), String(row.event_type));
     return botEventSchema.parse({
@@ -102,7 +101,7 @@ export const remainingEventsQuery = defineSqlQuery({
   id: "remaining-events-count",
   produces: "The number of events remaining after one bot's supplied event cursor.",
   parameterNames: ["botId", "readThroughEventId"] as const,
-  sql: "SELECT count(*) AS count FROM main.events WHERE bot_id = ? AND event_id > ?",
+  sql: REMAINING_EVENTS_SQL,
   parseRow: (row) => Number(row.count),
 });
 
@@ -114,44 +113,41 @@ export interface ReadEventsPage {
   readonly remainingEventCount: number;
 }
 
-/** Return the oldest unread events and atomically advance this bot's cursor through them. */
-export function readRecentEvents(data: SqlBotData, botId: string, limit: number): ReadEventsPage {
+/**
+ * Return the oldest unread events and advance this bot's cursor through them. The page is read and parsed first: a page
+ * that fails to parse moves nothing. The advance holds only while the cursor still equals the one the page was read at;
+ * another read that moved it first makes this one read the page again.
+ */
+export async function readRecentEvents(data: SqlBotData, botId: string, limit: number): Promise<ReadEventsPage> {
   if (botId.trim().length === 0) throw new TypeError("Event botId must not be empty.");
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
     throw new RangeError("Event limit must be an integer from 1 to 100.");
   }
 
-  return data.transaction((database) => {
-    const readThrough = getSqlQuery(database, eventCursorQuery.bind({ botId })) ?? 0;
-    const events = allSqlQuery(database, unreadEventsPageQuery.bind({ botId, readThroughEventId: readThrough, limit }));
-    const readThroughEventId = events.at(-1)?.eventId ?? readThrough;
-
-    if (readThroughEventId > readThrough) {
-      database
-        .prepare(
-          `INSERT INTO event_read_state (bot_id, read_through_event_id, updated_at)
-           VALUES (?, ?, ?)
-           ON CONFLICT (bot_id) DO UPDATE SET
-             read_through_event_id = max(event_read_state.read_through_event_id, excluded.read_through_event_id),
-             updated_at = excluded.updated_at`,
-        )
-        .run(botId, readThroughEventId, new Date().toISOString());
-    }
-
-    const remainingEventCount = allSqlQuery(database, remainingEventsQuery.bind({ botId, readThroughEventId }))[0];
-    return { events, readThroughEventId, remainingEventCount };
-  }, { name: "readRecentEvents" });
+  // Each lap that loses the race means another read moved the cursor, so the loop ends at the first lap that wins.
+  for (;;) {
+    const snapshot = await data.run(readRecentEventsOp, { botId, limit });
+    const events = snapshot.rows.map((row) => unreadEventsPageQuery.parseRow(row));
+    const readThroughEventId = events.at(-1)?.eventId ?? snapshot.readThroughEventId;
+    const advance = await data.run(advanceEventCursorOp, {
+      botId,
+      expectedReadThroughEventId: snapshot.readThroughEventId,
+      readThroughEventId,
+      updatedAt: new Date().toISOString(),
+    });
+    if (advance.advanced) return { events, readThroughEventId, remainingEventCount: advance.remainingEventCount };
+  }
 }
 
 /** Read and advance through one oldest-first page of this bot's event stream. */
-export function readRecentBotEvents(
+export async function readRecentBotEvents(
   data: SqlBotData,
   botId: string,
   request: ReadRecentEventsRequest,
-): ReadRecentEventsResult {
+): Promise<ReadRecentEventsResult> {
   return {
     status: "succeeded",
-    ...readRecentEvents(data, botId, request.limit),
+    ...(await readRecentEvents(data, botId, request.limit)),
     source: sqlActionSource(READ_RECENT_EVENTS_QUERIES),
   };
 }

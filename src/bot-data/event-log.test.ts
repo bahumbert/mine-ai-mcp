@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { botEventInputSchema, botEventSchema } from "./event-log.js";
+import { botEventInputSchema, botEventSchema, recordEvent } from "./event-log.js";
+import { temporaryBotData } from "../test-support/bot-data.js";
+
+test("recordEvent posts; a query after it sees the event", async (t) => {
+  const data = temporaryBotData({ botId: "a", closeAfter: t });
+  recordEvent(data, "a", {
+    type: "cave_entered",
+    observedAt: "2026-11-27T10:00:00Z",
+    summary: "Cave entered",
+    payload: { position: { x: 1, y: 2, z: 3 }, dimension: "overworld" },
+  });
+  assert.deepEqual(await data.query("SELECT event_type FROM events WHERE bot_id = ?", "a"), [{ event_type: "cave_entered" }]);
+});
 
 test("cave transitions accept the same position and dimension when written and read", () => {
   for (const type of ["cave_entered", "cave_left"]) {

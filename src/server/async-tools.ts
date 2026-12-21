@@ -28,10 +28,10 @@ const metaSchema = z.object({
 interface Runtime {
   actions: readonly Action[];
   asyncActions: AsyncActions;
-  notificationSummary(): NotificationSummary;
+  notificationSummary(): Promise<NotificationSummary>;
   survivalStatus?(): SurvivalStatus | undefined;
-  recordActionRequest(input: ActionRequestInput): number;
-  recordActionResponse(input: ActionResponseInput): void;
+  recordActionRequest(input: ActionRequestInput): Promise<number>;
+  recordActionResponse(input: ActionResponseInput): Promise<void>;
 }
 type Output = ActionOutput<string, ActionResult>;
 type Render = (action: Action, output: Output) => string;
@@ -99,11 +99,11 @@ export function registerAsyncTools(server: McpServer, runtime: Runtime, render: 
       const { rationale, response_format } = metaSchema.parse(args);
       const { rationale: _rationale, response_format: _format, ...input } = args;
       const started = performance.now();
-      const requestId = runtime.recordActionRequest({ actionName: name, rationale, requestedAt: new Date().toISOString(), request: args });
+      const requestId = await runtime.recordActionRequest({ actionName: name, rationale, requestedAt: new Date().toISOString(), request: args });
       const data = output.parse(await invoke(input, requestId, extra.signal, rationale)) as Record<string, unknown>;
       const result = data.output as Output | undefined;
       const isError = data.state === "refused" || data.state === "storage_failed" || result?.result.status === "failed" || result?.result.status === "cancelled";
-      const notifications = runtime.notificationSummary();
+      const notifications = await runtime.notificationSummary();
       const action = result ? runtime.actions.find((entry) => entry.name === result.action) : undefined;
       const policyReminder = result?.progress ? formatPolicyReminder(data.survival as SurvivalStatus | undefined, result.progress.reflexActivity) : null;
       const markdown = result && action
@@ -117,7 +117,7 @@ export function registerAsyncTools(server: McpServer, runtime: Runtime, render: 
         : { content: [{ type: "text" as const, text: markdown + notice }],
           structuredContent: { response: { format: "markdown" as const, markdown: markdown + notice } }, isError };
       try {
-        runtime.recordActionResponse({ requestId, respondedAt: new Date().toISOString(), durationMs: Math.round(performance.now() - started),
+        await runtime.recordActionResponse({ requestId, respondedAt: new Date().toISOString(), durationMs: Math.round(performance.now() - started),
           status: (result?.result.status ?? (data.state === "settled" ? "succeeded" : data.state)) as ActionCallStatus,
           response: { ...reply, execution: data },
         });

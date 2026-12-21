@@ -93,7 +93,7 @@ test("death and disconnection remain explicit", () => {
   assert.ok(formatSurvivalStatus(status).includes("Minecraft is disconnected"));
 });
 
-test("reflex notifications preserve observed interruption and eating evidence without phase chatter", (t) => {
+test("reflex notifications preserve observed interruption and eating evidence without phase chatter", async (t) => {
   const data = temporaryBotData({ botId: "TestBot", closeAfter: t });
   const status = snapshot();
   const receipts: SurvivalReceipt[] = [
@@ -112,15 +112,15 @@ test("reflex notifications preserve observed interruption and eating evidence wi
     type: "survival_outcome", observedAt: new Date().toISOString(),
     summary: formatSurvivalOutcome(receipt), payload: receipt,
   });
-  const summary = readNotificationSummary(data, "TestBot");
+  const summary = await readNotificationSummary(data, "TestBot");
   assert.equal(summary.unreadCount, 2);
   assert.deepEqual(summary.recentPreview, [
     "hostile: target died; interrupted collect_block; health 20 → 14/20",
     "hunger: ate; cooked porkchop; hunger 16 → 20/20",
   ]);
-  assert.deepEqual(readNotificationSummary(data, "TestBot"), summary, "Previews do not consume the unread cursor");
-  assert.equal(readRecentEvents(data, "TestBot", 100).events.length, 2);
-  assert.equal(readNotificationSummary(data, "TestBot").unreadCount, 0);
+  assert.deepEqual(await readNotificationSummary(data, "TestBot"), summary, "Previews do not consume the unread cursor");
+  assert.equal((await readRecentEvents(data, "TestBot", 100)).events.length, 2);
+  assert.equal((await readNotificationSummary(data, "TestBot")).unreadCount, 0);
   assert.match(formatSurvivalOutcome({ ...receipts[1]!, evidence: {
     outcome: { kind: "eating_failed", food: "bread", error: "Consumption not observed" },
   } }), /eating failed; bread; Consumption not observed/);

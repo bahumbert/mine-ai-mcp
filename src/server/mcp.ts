@@ -65,9 +65,9 @@ interface ActionRuntime {
   readonly asyncActions?: AsyncActions;
   readonly actions: readonly Action[];
   readonly run: ActionRunner["run"];
-  readonly notificationSummary: () => NotificationSummary;
-  readonly recordActionRequest: (request: ActionRequestInput) => number;
-  readonly recordActionResponse: (response: ActionResponseInput) => void;
+  readonly notificationSummary: () => Promise<NotificationSummary>;
+  readonly recordActionRequest: (request: ActionRequestInput) => Promise<number>;
+  readonly recordActionResponse: (response: ActionResponseInput) => Promise<void>;
 }
 
 function isRuntimeFailure(result: ActionResult | RuntimeFailure): result is RuntimeFailure {
@@ -204,14 +204,14 @@ export function createMinecraftMcpServer(runtime: ActionRuntime, username: strin
         const format = parseResponseFormat(response_format);
         // Persist before admission so another connection can observe the action
         // as pending for its entire execution.
-        const requestId = runtime.recordActionRequest({
+        const requestId = await runtime.recordActionRequest({
           actionName: action.name,
           rationale: acceptedRationale,
           requestedAt,
           request: { ...input, rationale: acceptedRationale, response_format: format },
         });
         const output = await runtime.run(action, input, extra.signal, requestId);
-        const rendered = response(action, output, format, runtime.notificationSummary());
+        const rendered = response(action, output, format, await runtime.notificationSummary());
         const foreground = action.name === VIEW_STATUS ? runtime.asyncActions?.status() : undefined;
         const reply = (() => {
           if (!foreground) return rendered;
@@ -222,7 +222,7 @@ export function createMinecraftMcpServer(runtime: ActionRuntime, username: strin
           return { ...rendered, structuredContent: { ...rendered.structuredContent, foreground } };
         })();
         try {
-          runtime.recordActionResponse({
+          await runtime.recordActionResponse({
             requestId,
             respondedAt: new Date().toISOString(),
             durationMs: output.durationMs,

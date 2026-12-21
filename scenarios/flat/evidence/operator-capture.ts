@@ -25,7 +25,7 @@ export const run: MineAiScenario = async (context) => {
     const action = runtime.actions.find((action) => action.name === "navigate");
     if (!action) throw new Error("Missing navigation action.");
     const request = { x: 20, y: -60, z: 0, range: 0, dig: false, scaffold: false };
-    const requestId = runtime.recordActionRequest({
+    const requestId = await runtime.recordActionRequest({
       actionName: action.name,
       request,
       requestedAt: new Date().toISOString(),
@@ -36,9 +36,9 @@ export const run: MineAiScenario = async (context) => {
       context.signal.throwIfAborted();
       await context.bot.waitForTicks(1);
     }
-    const before = JSON.stringify(runtime.notificationSummary());
+    const before = JSON.stringify(await runtime.notificationSummary());
     const first = await capture();
-    const unchanged = before === JSON.stringify(runtime.notificationSummary());
+    const unchanged = before === JSON.stringify(await runtime.notificationSummary());
     const result = await running;
     const second = await capture();
     if (first.artifact.kind !== "written") throw new Error("Missing captured artifact.");

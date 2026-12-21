@@ -8,6 +8,7 @@ import { DEBUG_EXECUTE_JAVASCRIPT } from "../actions/debug-execute-javascript/co
 import type { ActionRequestInput, ActionResponseInput } from "../bot-data/action-call-log.js";
 import { NOTIFICATION_HINT, notificationSummarySchema, type NotificationSummary } from "../bot-data/event-log.js";
 import { ActionRunner } from "../session/action-runner.js";
+import { captureStderr } from "../test-support/stderr.js";
 import { createMinecraftMcpServer } from "./mcp.js";
 
 const inputSchema = z.strictObject({
@@ -52,9 +53,9 @@ const jsonStructuredContentSchema = z.strictObject({
 
 interface ConnectedClientOptions {
   readonly actions?: readonly Action[];
-  readonly notificationSummary?: () => NotificationSummary;
-  readonly recordActionRequest?: (request: ActionRequestInput) => number;
-  readonly recordActionResponse?: (response: ActionResponseInput) => void;
+  readonly notificationSummary?: () => Promise<NotificationSummary>;
+  readonly recordActionRequest?: (request: ActionRequestInput) => Promise<number>;
+  readonly recordActionResponse?: (response: ActionResponseInput) => Promise<void>;
   readonly beforeRun?: () => void;
 }
 
@@ -68,9 +69,9 @@ async function connectedClient(t: TestContext, options: ConnectedClientOptions =
     {
       actions: options.actions ?? [action],
       run,
-      notificationSummary: options.notificationSummary ?? (() => ({ unreadCount: 0 })),
-      recordActionRequest: options.recordActionRequest ?? (() => 1),
-      recordActionResponse: options.recordActionResponse ?? (() => undefined),
+      notificationSummary: options.notificationSummary ?? (async () => ({ unreadCount: 0 })),
+      recordActionRequest: options.recordActionRequest ?? (async () => 1),
+      recordActionResponse: options.recordActionResponse ?? (async () => undefined),
     },
     "TestBot",
   );
@@ -99,15 +100,70 @@ test("publishes usage instructions, naming the debug action only where it is pub
   assert.match(withDebug, /explain in its rationale why debug access is required/);
 });
 
+test("the reply waits for the response row", async (t) => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let written = false;
+  let entered!: () => void;
+  const writeEntered = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const client = await connectedClient(t, {
+    recordActionResponse: () => {
+      entered();
+      return held.then(() => {
+        written = true;
+      });
+    },
+  });
+  let settled = false;
+  const call = client.callTool({
+    name: action.name,
+    arguments: { rationale: "Hold the reply until its response row is written." },
+  }).then(() => {
+    settled = true;
+  });
+
+  await writeEntered;
+  // The write is held: one macrotask flushes every pending promise step, so an early reply would have gone out by now.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, "the reply went out before its response row was written");
+  release();
+  await call;
+  assert.equal(written, true);
+});
+
+test("a response row that fails to write leaves the reply standing and logs one line", async (t) => {
+  const stderr = captureStderr(t);
+  const client = await connectedClient(t, {
+    recordActionResponse: async () => {
+      throw new Error("store closed");
+    },
+  });
+  const reply = await client.callTool({
+    name: action.name,
+    arguments: { rationale: "Keep the reply when its row fails." },
+  });
+
+  assert.notEqual(reply.isError, true, "a failed row must not turn the observed result into an error");
+  assert.match(JSON.stringify(reply.content), /Value: \*\*2\*\*/);
+  assert.equal(stderr.length, 1);
+  assert.match(stderr[0] ?? "", /^\[mine-ai-mcp\] Could not record response for request 1 \(test_action\): /);
+});
+
 test("records the request before execution and its exact MCP response afterward", async (t) => {
   const requests: ActionRequestInput[] = [];
   const responses: ActionResponseInput[] = [];
   const client = await connectedClient(t, {
-    recordActionRequest: (request) => {
+    recordActionRequest: async (request) => {
       requests.push(request);
       return 17;
     },
-    recordActionResponse: (response) => responses.push(response),
+    recordActionResponse: async (response) => {
+      responses.push(response);
+    },
     beforeRun: () => {
       assert.equal(requests.length, 1);
       assert.equal(responses.length, 0);
@@ -255,7 +311,7 @@ test("adds unread notification awareness to both MCP response formats", async (t
     recentPreview: ["Alex: hello", "Sam: bring wood"],
     hint: NOTIFICATION_HINT,
   } satisfies NotificationSummary;
-  const client = await connectedClient(t, { notificationSummary: () => notifications });
+  const client = await connectedClient(t, { notificationSummary: async () => notifications });
 
   const markdown = await client.callTool({
     name: action.name,

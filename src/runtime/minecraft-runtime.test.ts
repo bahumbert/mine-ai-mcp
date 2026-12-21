@@ -475,7 +475,7 @@ test("Mineflayer end captures the foreground request and still fails a nonsettli
     const query = runtime.actions.find((action) => action.name === "query_bot_data");
     assert.ok(query);
     assert.equal(query.begin, undefined);
-    const requestId = runtime.recordActionRequest({
+    const requestId = await runtime.recordActionRequest({
       actionName: query.name,
       rationale: "Prove disconnect correlation",
       requestedAt: new Date().toISOString(),
@@ -500,21 +500,21 @@ test("Mineflayer end captures the foreground request and still fails a nonsettli
     );
     await entered;
     // An information call can overlap the foreground request without owning its incident.
-    const informationId = runtime.recordActionRequest({
+    const informationId = await runtime.recordActionRequest({
       actionName: query.name,
       rationale: "Observe during work",
       requestedAt: new Date().toISOString(),
       request: {},
     });
     assert.equal((await runtime.run(query, { sql: "SELECT 1" }, undefined, informationId)).result.status, "succeeded");
-    assert.deepEqual(runtime.readRequestIncidents(informationId), []);
+    assert.deepEqual(await runtime.readRequestIncidents(informationId), []);
     bot.emit("physicsTick");
     bot.emit("end", "socketClosed");
     const output = await pending;
     assert.equal(output.result.status, "failed");
     assert.match(output.result.error ?? "", /MINECRAFT_DISCONNECTED.*socketClosed/);
     await runtime.flushIncidents();
-    const incidents = runtime.readRequestIncidents(requestId);
+    const incidents = await runtime.readRequestIncidents(requestId);
     assert.equal(incidents[0]?.requestId, requestId);
     assert.equal(incidents[0]?.trigger, "disconnect");
     assert.equal(incidents[0]?.artifact.kind, "written");
@@ -549,7 +549,7 @@ test("an artifact write failure remains evidence and does not turn successful ga
   const query = runtime.actions.find((action) => action.name === "query_bot_data");
   assert.ok(query);
   assert.equal(query.begin, undefined);
-  const requestId = runtime.recordActionRequest({
+  const requestId = await runtime.recordActionRequest({
     actionName: query.name,
     rationale: "Check persistence failure",
     requestedAt: new Date().toISOString(),
@@ -570,7 +570,7 @@ test("an artifact write failure remains evidence and does not turn successful ga
   );
   assert.equal(output.result.status, "succeeded");
   await runtime.flushIncidents();
-  const incidents = runtime.readRequestIncidents(requestId);
+  const incidents = await runtime.readRequestIncidents(requestId);
   assert.equal(incidents.length, 1);
   assert.equal(incidents[0]?.artifact.kind, "failed");
   const reader = runtime.actions.find((action) => action.name === "read_recent_events");
@@ -684,7 +684,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
     },
     botData: { persistence: "temporary", scope: "bot", file: null, diagnostics: runtime.status().botData.diagnostics },
   });
-  assert.deepEqual(runtime.notificationSummary(), { unreadCount: 0 });
+  assert.deepEqual(await runtime.notificationSummary(), { unreadCount: 0 });
 
   const queryAction = runtime.actions.find((action) => action.name === "query_bot_data");
   assert.ok(queryAction);
@@ -713,7 +713,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
   });
 
   bot.emit("chat", "Alex", "Hello RuntimeBot", null, {} as never, null);
-  assert.deepEqual(runtime.notificationSummary(), {
+  assert.deepEqual(await runtime.notificationSummary(), {
     unreadCount: 1,
     recentPreview: ["Alex: Hello RuntimeBot"],
     hint: "Use read_recent_events to read and advance through recent events.",
@@ -723,7 +723,7 @@ test("the Minecraft runtime owns frontier attachment and its action catalog", as
   assert.ok(sendMessageAction);
   const sent = await runtime.run(sendMessageAction, { message: "Hello Alex" });
   assert.deepEqual(sent.result, { status: "succeeded", message: "Hello Alex" });
-  assert.deepEqual(runtime.notificationSummary(), {
+  assert.deepEqual(await runtime.notificationSummary(), {
     unreadCount: 1,
     recentPreview: ["Alex: Hello RuntimeBot"],
     hint: "Use read_recent_events to read and advance through recent events.",
@@ -901,7 +901,7 @@ test("recent calls are published with their own arguments and rationale, then th
   });
   t.after(() => runtime.close());
   assert.deepEqual(runtime.recentCalls(), []);
-  const requestId = runtime.recordActionRequest({
+  const requestId = await runtime.recordActionRequest({
     actionName: "navigate",
     rationale: "Walk to the village",
     requestedAt: "2026-09-08T12:00:00.000Z",
@@ -917,7 +917,7 @@ test("recent calls are published with their own arguments and rationale, then th
     respondedAt: null,
     durationMs: null,
   }]);
-  runtime.recordActionResponse({
+  await runtime.recordActionResponse({
     requestId,
     respondedAt: "2026-09-08T12:00:05.000Z",
     durationMs: 5000,
@@ -938,7 +938,7 @@ test("recent calls keep the newest first and stay bounded", async (t) => {
   });
   t.after(() => runtime.close());
   for (let call = 0; call < 12; call++) {
-    runtime.recordActionRequest({
+    await runtime.recordActionRequest({
       actionName: `navigate_${call}`,
       rationale: "Keep walking",
       requestedAt: "2026-09-08T12:00:00.000Z",

@@ -126,7 +126,7 @@ export interface MinecraftRuntime extends AsyncDisposable {
   readonly asyncActions: AsyncActions;
   readonly actions: ReturnType<typeof createActions>;
   readonly run: RuntimeRun;
-  readRequestIncidents(requestId: number): IncidentReference[];
+  readRequestIncidents(requestId: number): Promise<IncidentReference[]>;
   captureIncident(): ReturnType<ReturnType<typeof observeIncidents>["capture"]>;
   /** Developer/scenario synchronization; normal MCP replies never wait on diagnostic I/O. */
   flushIncidents(): Promise<void>;
@@ -134,9 +134,11 @@ export interface MinecraftRuntime extends AsyncDisposable {
   readonly navigation: Pick<NavigationRuntime, "onEvent">;
   /** The command lines kept out of the event log; null when the host has no chat command prefix. */
   readonly chatCommands: ChatCommandRing | null;
-  notificationSummary(): NotificationSummary;
-  recordActionRequest(request: ActionRequestInput): number;
-  recordActionResponse(response: ActionResponseInput): void;
+  notificationSummary(): Promise<NotificationSummary>;
+  /** Resolves once the request row is written: the caller's reply carries the id. */
+  recordActionRequest(request: ActionRequestInput): Promise<number>;
+  /** Resolves once the response row is written; the reply waits for it. */
+  recordActionResponse(response: ActionResponseInput): Promise<void>;
   /** The newest MCP calls, newest first, so an observer polling /health can show what the bot was asked and why. */
   recentCalls(): ActionCall[];
   status(): MinecraftRuntimeStatus;
@@ -238,7 +240,7 @@ class AttachedMinecraftRuntime implements MinecraftRuntime {
     this.asyncActions = new AsyncActions(runner, this.run, new ExecutionStore(botData, bot.username));
   }
 
-  readRequestIncidents(requestId: number): IncidentReference[] {
+  readRequestIncidents(requestId: number): Promise<IncidentReference[]> {
     return readRequestIncidents(this.#botData, requestId);
   }
 
@@ -251,12 +253,12 @@ class AttachedMinecraftRuntime implements MinecraftRuntime {
     return this.parts.incidents.recorder.flush();
   }
 
-  notificationSummary(): NotificationSummary {
+  notificationSummary(): Promise<NotificationSummary> {
     return readNotificationSummary(this.#botData, this.#bot.username);
   }
 
-  recordActionRequest(request: ActionRequestInput): number {
-    const requestId = recordActionRequest(this.#botData, this.#bot.username, request);
+  async recordActionRequest(request: ActionRequestInput): Promise<number> {
+    const requestId = await recordActionRequest(this.#botData, this.#bot.username, request);
     const raw = typeof request.request === "object" && request.request !== null ? request.request : {};
     const callArguments = Object.fromEntries(
       Object.entries(raw).filter(([key]) => key !== "rationale" && key !== "response_format"),
@@ -275,8 +277,8 @@ class AttachedMinecraftRuntime implements MinecraftRuntime {
     return requestId;
   }
 
-  recordActionResponse(response: ActionResponseInput): void {
-    recordActionResponse(this.#botData, response);
+  async recordActionResponse(response: ActionResponseInput): Promise<void> {
+    await recordActionResponse(this.#botData, response);
     const index = this.#recentCalls.findIndex((call) => call.requestId === response.requestId);
     if (index === -1) return;
     this.#recentCalls[index] = {

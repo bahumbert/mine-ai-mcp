@@ -10,7 +10,7 @@ import { persistentBotData } from "../test-support/bot-data.js";
 import { personalRespawnObservation, recordPersonalRespawn } from "../actions/portal-entry/respawn-knowledge.js";
 import { Vec3 } from "vec3";
 import { type FakeBot, type FakeBotOptions, createFakeBot, createFakeClock, itemOf, listenersAddedSince } from "../test-support/fake-bot/index.js";
-import { captureStderr } from "../test-support/stderr.js";
+import { captureStderr, settleWrites } from "../test-support/stderr.js";
 import { ChatCommandRing } from "./chat-commands.js";
 import { observePlayerEvents } from "./player-events.js";
 
@@ -47,7 +47,7 @@ test("closing the last player observer releases lazy respawn knowledge and reuse
   } finally { first(); second(); data.close(); }
 });
 
-test("records incoming and outgoing player messages while notifying only for incoming ones", (t) => {
+test("records incoming and outgoing player messages while notifying only for incoming ones", async (t) => {
   const { bot, added } = playerBot();
   const data = SqlBotData.create({
     storage: { kind: "temporary" },
@@ -63,13 +63,13 @@ test("records incoming and outgoing player messages while notifying only for inc
   bot.emit("chat", "MineAI", "Yes, I can.", null, {} as never, null);
   bot.emit("whisper", "Steve", "meet me at spawn", null, {} as never, null);
 
-  assert.deepEqual(readNotificationSummary(data, bot.username), {
+  assert.deepEqual(await readNotificationSummary(data, bot.username), {
     unreadCount: 2,
     recentPreview: ["Alex: MineAI, can you bring wood?", "Steve: meet me at spawn"],
     hint: "Use read_recent_events to read and advance through recent events.",
   });
 
-  const result = readRecentEvents(data, bot.username, 50);
+  const result = await readRecentEvents(data, bot.username, 50);
   assert.deepEqual(
     result.events.map(({ summary, payload }) => ({ summary, payload })),
     [
@@ -105,7 +105,7 @@ test("records incoming and outgoing player messages while notifying only for inc
       },
     ],
   );
-  assert.deepEqual(readNotificationSummary(data, bot.username), { unreadCount: 0 });
+  assert.deepEqual(await readNotificationSummary(data, bot.username), { unreadCount: 0 });
 
   stopObserving();
   stopObserving();
@@ -113,7 +113,7 @@ test("records incoming and outgoing player messages while notifying only for inc
   assert.equal(added("whisper"), 0);
   assert.equal(added("death"), 0);
   bot.emit("chat", "Alex", "after close", null, {} as never, null);
-  assert.equal(readRecentEvents(data, bot.username, 50).events.length, 0);
+  assert.equal((await readRecentEvents(data, bot.username, 50)).events.length, 0);
 });
 
 test("the player death event requires a finite exact position", () => {
@@ -135,7 +135,7 @@ test("the player death event requires a finite exact position", () => {
   }
 });
 
-test("death requests cancellation once, records one event, and detaches without touching other listeners", (t) => {
+test("death requests cancellation once, records one event, and detaches without touching other listeners", async (t) => {
   const { bot, added } = playerBot("RuntimeBot");
   const data = SqlBotData.create({
     storage: { kind: "temporary" },
@@ -161,12 +161,12 @@ test("death requests cancellation once, records one event, and detaches without 
 
   assert.deepEqual(cancellations, ["RuntimeBot died."]);
   assert.equal(unrelatedDeaths, 1);
-  assert.deepEqual(readNotificationSummary(data, bot.username), {
+  assert.deepEqual(await readNotificationSummary(data, bot.username), {
     unreadCount: 1,
     recentPreview: ["RuntimeBot died at 12.5, 64, -3.25 in ov..."],
     hint: "Use read_recent_events to read and advance through recent events.",
   });
-  const page = readRecentEvents(data, bot.username, 50);
+  const page = await readRecentEvents(data, bot.username, 50);
   assert.equal(page.events.length, 1);
   assert.deepEqual(page.events[0]?.payload, {
     dimension: "overworld",
@@ -199,7 +199,7 @@ test("death requests cancellation once, records one event, and detaches without 
   bot.emit("death");
   assert.equal(unrelatedDeaths, 2);
   assert.deepEqual(cancellations, ["RuntimeBot died."]);
-  assert.equal(readRecentEvents(data, bot.username, 50).events.length, 0);
+  assert.equal((await readRecentEvents(data, bot.username, 50)).events.length, 0);
 });
 
 /** A bot with a sword in hand and a helmet on, observed; `deathContext()` reads the context of the one death it records. */
@@ -218,8 +218,8 @@ function armedBot(username: string, options: Partial<FakeBotOptions> = {}, whenC
   return {
     ...harness,
     data,
-    deathContext() {
-      const events = readRecentEvents(data, username, 50).events.filter((event) => event.type === "player_death");
+    async deathContext() {
+      const events = (await readRecentEvents(data, username, 50)).events.filter((event) => event.type === "player_death");
       assert.equal(events.length, 1, "one death event");
       const event = events[0];
       return event?.type === "player_death" ? event.payload.context : undefined;
@@ -242,8 +242,8 @@ test("records the last alive vitals and the gear at death", async (t) => {
   f.combat.setHealth(0, 9);
 
   // Review 2026-11-07 S4: the event's summary carries the state line; the notification preview stays on the first line.
-  assert.deepEqual(readNotificationSummary(f.data, "Gear").recentPreview, ["Gear died at 1, 64, 1 in overworld."]);
-  const [event] = readRecentEvents(f.data, "Gear", 50).events;
+  assert.deepEqual((await readNotificationSummary(f.data, "Gear")).recentPreview, ["Gear died at 1, 64, 1 in overworld."]);
+  const [event] = (await readRecentEvents(f.data, "Gear", 50)).events;
   assert.equal(
     event?.summary,
     "Gear died at 1, 64, 1 in overworld.\n" +
@@ -265,7 +265,7 @@ test("records the last alive vitals and the gear at death", async (t) => {
   assert.equal(f.bot.heldItem, null, "the server cleared the hands after the cause packet, as measured");
 });
 
-test("a death with no cause packet reads what it finds, before the cancel empties the hands", (t) => {
+test("a death with no cause packet reads what it finds, before the cancel empties the hands", async (t) => {
   let emptied = false;
   const f = armedBot("NoPacket", {}, () => {
     emptied = true;
@@ -276,7 +276,7 @@ test("a death with no cause packet reads what it finds, before the cancel emptie
   f.bot.emit("death");
 
   assert.equal(emptied, true);
-  const context = f.deathContext();
+  const context = await f.deathContext();
   assert.equal(context?.lastAlive, null, "no health reading came before");
   assert.equal(context?.held, "iron_sword");
   assert.equal(context?.armour.head, "iron_helmet");
@@ -293,7 +293,7 @@ test("a second life starts with its own last alive reading and the gear it has t
   await clock.advance(300);
   f.combat.setHealth(0, 20);
 
-  const deaths = readRecentEvents(f.data, "Twice", 50).events.flatMap((event) => (event.type === "player_death" ? [event.payload.context] : []));
+  const deaths = (await readRecentEvents(f.data, "Twice", 50)).events.flatMap((event) => (event.type === "player_death" ? [event.payload.context] : []));
   assert.deepEqual(deaths.map((context) => context?.lastAlive), [null, { health: 20, food: 20, saturation: 5, msBefore: 300 }]);
   assert.deepEqual(deaths.map((context) => context?.held), ["iron_sword", null], "the first death cleared the hands");
 });
@@ -308,7 +308,7 @@ test("the second death's context carries the first wake", async (t) => {
   await clock.advance(2_000);
   f.bot.entity.position.x += 12;
   f.combat.setHealth(0, 20);
-  const deaths = readRecentEvents(f.data, "WakeTwice", 50).events.filter((event) => event.type === "player_death");
+  const deaths = (await readRecentEvents(f.data, "WakeTwice", 50)).events.filter((event) => event.type === "player_death");
   const second = deaths[1];
   assert.equal(second?.type, "player_death");
   if (second?.type === "player_death") {
@@ -325,7 +325,7 @@ test("death records the cause packet's world age and carried inventory", async (
   f.bot._client.emit("death_combat_event", { playerId: f.bot.entity.id });
   await clock.advance(1_000);
   f.bot.emit("death");
-  const event = readRecentEvents(f.data, "Age", 50).events[0];
+  const event = (await readRecentEvents(f.data, "Age", 50)).events[0];
   assert.equal(event?.type, "player_death");
   if (event?.type !== "player_death") return;
   assert.equal(Reflect.get(event.payload, "worldAge"), 24_000);
@@ -344,22 +344,22 @@ test("death without a cause reads the current age and stale cause age is cleared
   f.inventory.clearAll();
   await clock.advance(1_000);
   f.bot.emit("death");
-  const event = readRecentEvents(f.data, "AgeReset", 50).events[0];
+  const event = (await readRecentEvents(f.data, "AgeReset", 50)).events[0];
   assert.equal(event?.type === "player_death" && Reflect.get(event.payload, "worldAge"), 24_020);
   assert.equal(event?.type === "player_death" && event.payload.context?.held, null);
 });
 
-test("death before the first time packet is still recorded without an age", (t) => {
+test("death before the first time packet is still recorded without an age", async (t) => {
   const f = armedBot("NoTime", { server: { timePacketYet: false } });
   t.after(() => f.close());
   f.bot._client.emit("death_combat_event", { playerId: f.bot.entity.id });
   f.bot.emit("death");
-  const event = readRecentEvents(f.data, "NoTime", 50).events[0];
+  const event = (await readRecentEvents(f.data, "NoTime", 50)).events[0];
   assert.equal(event?.type, "player_death");
   if (event?.type === "player_death") assert.equal("worldAge" in event.payload, false);
 });
 
-test("death census reads chest player slots, equipment and summed stacks", (t) => {
+test("death census reads chest player slots, equipment and summed stacks", async (t) => {
   for (const [name, slots, expected] of [
     ["Chest", { 5: { name: "iron_helmet" }, 45: { name: "shield" } }, [{ item: "bread", count: 7 }, { item: "iron_helmet", count: 1 }, { item: "shield", count: 1 }]],
     ["EquipmentOnly", { 5: { name: "iron_helmet" }, 45: { name: "shield" } }, [{ item: "iron_helmet", count: 1 }, { item: "shield", count: 1 }]],
@@ -375,7 +375,7 @@ test("death census reads chest player slots, equipment and summed stacks", (t) =
       f.bot._client.emit("death_combat_event", { playerId: f.bot.entity.id });
     }
     f.bot.emit("death");
-    assert.deepEqual(f.deathContext()?.carried, expected, name);
+    assert.deepEqual((await f.deathContext())?.carried, expected, name);
   }
 });
 
@@ -403,14 +403,14 @@ for (const [name, options, setUp, expected] of [
     { kind: "bed", dimension: "overworld", ...BED, distance: null },
   ],
 ] as const) {
-  test(`the respawn of a death is ${name}`, (t) => {
+  test(`the respawn of a death is ${name}`, async (t) => {
     const f = armedBot("Spawns", options);
     t.after(() => f.close());
     setUp(f.bot);
 
     f.combat.setHealth(0, 20);
 
-    assert.deepEqual(f.deathContext()?.respawn, expected);
+    assert.deepEqual((await f.deathContext())?.respawn, expected);
   });
 }
 
@@ -430,11 +430,11 @@ test("two bots keep their own last alive readings", async (t) => {
   first.combat.setHealth(0, 4);
   second.combat.setHealth(0, 20);
 
-  assert.deepEqual(first.deathContext()?.lastAlive, { health: 7, food: 4, saturation: 5, msBefore: 500 });
-  assert.deepEqual(second.deathContext()?.lastAlive, { health: 18, food: 20, saturation: 5, msBefore: 500 });
+  assert.deepEqual((await first.deathContext())?.lastAlive, { health: 7, food: 4, saturation: 5, msBefore: 500 });
+  assert.deepEqual((await second.deathContext())?.lastAlive, { health: 18, food: 20, saturation: 5, msBefore: 500 });
 });
 
-test("a respawn into another dimension records one event; a respawn in the same dimension records none", () => {
+test("a respawn into another dimension records one event; a respawn in the same dimension records none", async () => {
   const { bot, added } = playerBot("RuntimeBot");
   const data = SqlBotData.create({
     storage: { kind: "temporary" },
@@ -443,14 +443,14 @@ test("a respawn into another dimension records one event; a respawn in the same 
   const stopObserving = observePlayerEvents(bot, data, () => undefined);
 
   bot.emit("respawn");
-  assert.equal(readRecentEvents(data, bot.username, 50).events.length, 0);
+  assert.equal((await readRecentEvents(data, bot.username, 50)).events.length, 0);
 
   bot.game.dimension = "the_nether";
   bot.emit("respawn");
-  assert.equal(readRecentEvents(data, bot.username, 50).events.length, 0, "respawn still has departure coordinates");
+  assert.equal((await readRecentEvents(data, bot.username, 50)).events.length, 0, "respawn still has departure coordinates");
   Object.assign(bot.entity.position, { x: 18.5, y: 56, z: 26.5 });
   bot.emit("forcedMove");
-  const events = readRecentEvents(data, bot.username, 50).events;
+  const events = (await readRecentEvents(data, bot.username, 50)).events;
   assert.equal(events.length, 1);
   assert.equal(events[0]?.type, "player_dimension_change");
   assert.equal(events[0]?.summary, "RuntimeBot arrived in the_nether from overworld.");
@@ -480,7 +480,7 @@ function lockedStore(t: TestContext, botId: string) {
   return { data, lock: () => writer.exec("BEGIN IMMEDIATE"), release: () => writer.exec("ROLLBACK") };
 }
 
-test("a chat message during a database lock does not throw out of the listener", (t) => {
+test("a chat message during a database lock does not throw out of the listener", async (t) => {
   const { bot } = playerBot("LockedBot");
   const { data, lock, release } = lockedStore(t, bot.username);
   const stderr = captureStderr(t);
@@ -489,11 +489,12 @@ test("a chat message during a database lock does not throw out of the listener",
 
   lock();
   assert.doesNotThrow(() => bot.emit("chat", "Alex", "first, during the lock", null, {} as never, null));
-  assert.ok(stderr.some((line) => line.startsWith("[player-events] ")), "the lost event leaves a line naming the observer");
+  await settleWrites();
+  assert.ok(stderr.some((line) => line.startsWith("[minecraft-bot-data] recordEvent failed: ")), "the lost event leaves a line naming the failed write");
   release();
   bot.emit("chat", "Alex", "second, after the lock", null, {} as never, null);
 
-  assert.deepEqual(readRecentEvents(data, bot.username, 50).events.map((event) => event.summary), ["Alex: second, after the lock"]);
+  assert.deepEqual((await readRecentEvents(data, bot.username, 50)).events.map((event) => event.summary), ["Alex: second, after the lock"]);
 });
 
 test("death still cancels the foreground action when the event write fails", (t) => {
@@ -523,7 +524,7 @@ test("a dimension arrival whose write fails does not throw out of the forcedMove
   assert.doesNotThrow(() => bot.emit("forcedMove"));
 });
 
-test("a chat message after the store closed does not throw", (t) => {
+test("a chat message after the store closed does not throw", async (t) => {
   const { bot } = playerBot("ClosedBot");
   const data = SqlBotData.create({
     storage: { kind: "temporary" },
@@ -536,7 +537,9 @@ test("a chat message after the store closed does not throw", (t) => {
   data.close();
 
   assert.doesNotThrow(() => bot.emit("chat", "Alex", "after the shutdown", null, {} as never, null));
-  assert.deepEqual(stderr, ["[player-events] SqlBotData is closed.\n"]);
+  await settleWrites();
+  assert.equal(stderr.length, 1, "the closed store leaves one line");
+  assert.match(stderr[0] ?? "", /^\[minecraft-bot-data\] recordEvent failed: /);
 });
 
 /** A bot observed with command lines on (`commands`), or off; `events()` is what `read_recent_events` would give. */
@@ -556,12 +559,12 @@ function commandBot(t: TestContext, commands: boolean) {
     bot,
     data,
     ring,
-    events: () => readRecentEvents(data, bot.username, 50).events.map(({ summary }) => summary),
+    events: async () => (await readRecentEvents(data, bot.username, 50)).events.map(({ summary }) => summary),
     ringed: () => ring.after(undefined).commands.map(({ username, channel, message }) => `${channel}:${username}:${message}`),
   };
 }
 
-test("an incoming command line goes to the ring and is not recorded, so no brain reads it; the bot's own line is", (t) => {
+test("an incoming command line goes to the ring and is not recorded, so no brain reads it; the bot's own line is", async (t) => {
   const { bot, data, events, ringed } = commandBot(t, true);
 
   bot.emit("chat", "Tom", "!bots", null, {} as never, null);
@@ -571,25 +574,25 @@ test("an incoming command line goes to the ring and is not recorded, so no brain
   bot.emit("chat", "MineAI", "!bots", null, {} as never, null);
 
   assert.deepEqual(ringed(), ["chat:Tom:!bots", "whisper:Tom:!bot stop ayla", "chat:Tom:  !BOT stop x", "chat:Ayla:!bot"]);
-  assert.deepEqual(events(), ["MineAI: !bots"]);
-  assert.deepEqual(readNotificationSummary(data, bot.username), { unreadCount: 0 });
+  assert.deepEqual(await events(), ["MineAI: !bots"]);
+  assert.deepEqual(await readNotificationSummary(data, bot.username), { unreadCount: 0 });
 });
 
-test("a line that only holds or resembles a command is ordinary chat", (t) => {
+test("a line that only holds or resembles a command is ordinary chat", async (t) => {
   const { bot, events, ringed } = commandBot(t, true);
 
   bot.emit("chat", "Tom", "hello !bots", null, {} as never, null);
   bot.emit("chat", "Tom", "!botany", null, {} as never, null);
 
   assert.deepEqual(ringed(), []);
-  assert.deepEqual(events(), ["Tom: hello !bots", "Tom: !botany"]);
+  assert.deepEqual(await events(), ["Tom: hello !bots", "Tom: !botany"]);
 });
 
-test("without command lines on, !bots is recorded as it always was", (t) => {
+test("without command lines on, !bots is recorded as it always was", async (t) => {
   const { bot, events, ringed } = commandBot(t, false);
 
   bot.emit("chat", "Tom", "!bots", null, {} as never, null);
 
-  assert.deepEqual(events(), ["Tom: !bots"]);
+  assert.deepEqual(await events(), ["Tom: !bots"]);
   assert.deepEqual(ringed(), []);
 });

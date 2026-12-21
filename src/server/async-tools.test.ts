@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { z } from "zod";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { defineAction, actionResultSchema } from "../actions/action.js";
+import { captureStderr } from "../test-support/stderr.js";
 import { ActionRunner } from "../session/action-runner.js";
 import { AsyncActions } from "../session/async-actions.js";
 import type { SurvivalStatus } from "../survival/evidence/contract.js";
@@ -47,8 +48,8 @@ test("MCP accepts immediately, retains work across client reconnect, and deliver
   }
   const runtime = { actions: [action, statusAction], run: runner.run, asyncActions: service,
     status: () => ({ survival: survival() }),
-    notificationSummary: () => notifications, recordActionRequest: () => records.length + 1,
-    recordActionResponse: (reply: unknown) => { records.push(reply); },
+    notificationSummary: async () => notifications, recordActionRequest: async () => records.length + 1,
+    recordActionResponse: async (reply: unknown) => { records.push(reply); },
   };
   async function connect() {
     const server = createMinecraftMcpServer(runtime, "TestBot");
@@ -118,6 +119,60 @@ test("MCP accepts immediately, retains work across client reconnect, and deliver
 });
 
 
+/** A server with one foreground task whose response row is written by `recordActionResponse`. */
+async function connectQuickTask(t: TestContext, recordActionResponse: (reply: unknown) => Promise<void>): Promise<Client> {
+  const runner = new ActionRunner();
+  const quick = defineAction({
+    name: "test_quick", description: "Test work", inputSchema: z.object({}),
+    resultSchema: actionResultSchema({ collected: z.number() }), formatResult: (result) => `Collected ${result.collected}`,
+    execution: { kind: "task" }, parse: () => ({}),
+    execute: async () => ({ status: "succeeded", collected: 3 }),
+  });
+  const server = createMinecraftMcpServer({
+    actions: [quick], run: runner.run, asyncActions: new AsyncActions(runner, runner.run),
+    notificationSummary: async () => ({ unreadCount: 0 }), recordActionRequest: async () => 1, recordActionResponse,
+  }, "TestBot");
+  const client = new Client({ name: "async-response", version: "1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  t.after(async () => { await client.close(); await server.close(); });
+  return client;
+}
+
+test("a foreground reply waits for its response row", async (t) => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let entered!: () => void;
+  const writeEntered = new Promise<void>((resolve) => { entered = resolve; });
+  const client = await connectQuickTask(t, () => {
+    entered();
+    return held;
+  });
+  let settled = false;
+  const call = client.callTool({
+    name: "test_quick", arguments: { submission_id: "held", rationale: "Hold the reply until its response row is written." },
+  }).then(() => { settled = true; });
+
+  await writeEntered;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, "the reply went out before its response row was written");
+  release();
+  await call;
+});
+
+test("a foreground response row that fails to write leaves the reply standing and logs one line", async (t) => {
+  const stderr = captureStderr(t);
+  const client = await connectQuickTask(t, async () => { throw new Error("store closed"); });
+  const reply = await client.callTool({
+    name: "test_quick", arguments: { submission_id: "failed", response_format: "json", rationale: "Keep the reply when its row fails." },
+  });
+
+  assert.equal((reply.structuredContent as { response: { data: { state: string } } }).response.data.state, "accepted");
+  assert.equal(stderr.length, 1);
+  assert.match(stderr[0] ?? "", /^\[mine-ai-mcp\] Call 1 log failed after response: /);
+});
+
 test("initial waits return typed results or progress, deduplicate retries, and cancellation stops only the wait", async (t) => {
   let release!: () => void;
   let started!: () => void;
@@ -139,7 +194,7 @@ test("initial waits return typed results or progress, deduplicate retries, and c
   const service = new AsyncActions(runner, runner.run);
   let calls = 0;
   const server = createMinecraftMcpServer({ actions: [action], asyncActions: service, run: runner.run,
-    notificationSummary: () => ({ unreadCount: 0 }), recordActionRequest: () => ++calls, recordActionResponse: () => {},
+    notificationSummary: async () => ({ unreadCount: 0 }), recordActionRequest: async () => ++calls, recordActionResponse: async () => {},
   }, "TestBot");
   const client = new Client({ name: "initial-wait", version: "1" });
   const [c, s] = InMemoryTransport.createLinkedPair();

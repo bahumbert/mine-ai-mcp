@@ -25,7 +25,7 @@ function historicalEvent(data: SqlBotData, event: {
   );
 }
 
-test("old combat policies and new survival policies share a readable advancing event cursor", () => {
+test("old combat policies and new survival policies share a readable advancing event cursor", async () => {
   using data = temporaryBotData();
   const override = { changes: { bow: false }, lifetime: { kind: "session" as const } };
   for (const legacyOverride of [null, override]) {
@@ -41,17 +41,17 @@ test("old combat policies and new survival policies share a readable advancing e
   }
   const policy = new SurvivalPolicyState(createFakeBot().bot).snapshot();
   historicalEvent(data, { type: "survival_policy", observedAt: "2026-09-12T00:00:00.000Z", summary: "Current policy", payload: policy });
-  const first = readRecentBotEvents(data, "MineAI", { limit: 2 });
+  const first = await readRecentBotEvents(data, "MineAI", { limit: 2 });
   assert.deepEqual(first.events.map((event) => event.type), ["combat_policy", "combat_policy"]);
   assert.equal(first.remainingEventCount, 1);
   assert.match(formatReadRecentEventsResult(first), /combat policy \(historical\)/);
   assert.match(formatReadRecentEventsResult(first), /"bow":false/);
-  const second = readRecentBotEvents(data, "MineAI", { limit: 2 });
+  const second = await readRecentBotEvents(data, "MineAI", { limit: 2 });
   assert.deepEqual(second.events.map((event) => event.type), ["survival_policy"]);
   assert.equal(second.readThroughEventId, 3);
   assert.equal(second.remainingEventCount, 0);
   assert.match(formatReadRecentEventsResult(second), /survival policy/);
-  assert.equal(readRecentBotEvents(data, "MineAI", { limit: 2 }).events.length, 0);
+  assert.equal((await readRecentBotEvents(data, "MineAI", { limit: 2 })).events.length, 0);
 });
 
 /**
@@ -93,11 +93,11 @@ const reflexRows: ReadonlyArray<{
   },
 ];
 
-test("a reflex that did not recover is reported as an attempt, never as a rescue", () => {
+test("a reflex that did not recover is reported as an attempt, never as a rescue", async () => {
   for (const row of reflexRows) {
     using data = temporaryBotData();
     historicalEvent(data, row.event);
-    const markdown = formatReadRecentEventsResult(readRecentBotEvents(data, "MineAI", { limit: 50 }));
+    const markdown = formatReadRecentEventsResult(await readRecentBotEvents(data, "MineAI", { limit: 50 }));
     for (const pattern of row.matches) assert.match(markdown, pattern, row.name);
     for (const pattern of row.doesNotMatch) assert.doesNotMatch(markdown, pattern, row.name);
   }
@@ -113,7 +113,7 @@ function messageEvent(message: string, direction: "incoming" | "outgoing" = "inc
   };
 }
 
-test("cave transitions render their observation and advance mixed event pages", () => {
+test("cave transitions render their observation and advance mixed event pages", async () => {
   using data = temporaryBotData();
   recordEvent(data, "MineAI", messageEvent("before"));
   for (const type of ["cave_entered", "cave_left"] as const) {
@@ -121,7 +121,7 @@ test("cave transitions render their observation and advance mixed event pages", 
       payload: { position: { x: 12, y: -4, z: 3 }, dimension: "overworld" } });
   }
   recordEvent(data, "MineAI", messageEvent("after"));
-  const first = readRecentBotEvents(data, "MineAI", { limit: 2 });
+  const first = await readRecentBotEvents(data, "MineAI", { limit: 2 });
   assert.deepEqual(first.events.map((event) => event.type), ["player_message", "cave_entered"]);
   assert.equal(first.readThroughEventId, 2);
   assert.equal(first.remainingEventCount, 2);
@@ -130,7 +130,7 @@ test("cave transitions render their observation and advance mixed event pages", 
   assert.match(entered, /Observed: 2026-11-27T10:00:00Z/);
   assert.match(entered, /Dimension: `overworld`/);
   assert.match(entered, /Position: `12, -4, 3`/);
-  const second = readRecentBotEvents(data, "MineAI", { limit: 2 });
+  const second = await readRecentBotEvents(data, "MineAI", { limit: 2 });
   assert.deepEqual(second.events.map((event) => event.type), ["cave_left", "player_message"]);
   assert.equal(second.readThroughEventId, 4);
   assert.equal(second.remainingEventCount, 0);
@@ -139,7 +139,7 @@ test("cave transitions render their observation and advance mixed event pages", 
   assert.match(left, /Observed: 2026-11-27T10:00:00Z/);
   assert.match(left, /Dimension: `overworld`/);
   assert.match(left, /Position: `12, -4, 3`/);
-  assert.equal(readRecentBotEvents(data, "MineAI", { limit: 2 }).events.length, 0);
+  assert.equal((await readRecentBotEvents(data, "MineAI", { limit: 2 })).events.length, 0);
 });
 
 /** Flat combat policies, grouped policies and embedded status all held combat snapshots in old event rows. */
@@ -160,7 +160,7 @@ function recordedPolicyRows(combat: Readonly<Record<string, unknown>>) {
   ];
 }
 
-test("historical policy fields keep their old defaults without blocking later messages", () => {
+test("historical policy fields keep their old defaults without blocking later messages", async () => {
   // A literal pre-preference payload must not silently inherit newly required fields (R2a B1, 2026-11-27).
   const legacyCombat = {
     engagement: "respond_to_threats", hide: "when_recovery_possible", recover: "when_possible",
@@ -180,11 +180,11 @@ test("historical policy fields keep their old defaults without blocking later me
     using data = temporaryBotData();
     historicalEvent(data, { ...row, observedAt: "2026-09-11T00:00:00Z", summary: "old" });
     recordEvent(data, "MineAI", messageEvent("next"));
-    const result = readRecentBotEvents(data, "MineAI", { limit: 50 });
+    const result = await readRecentBotEvents(data, "MineAI", { limit: 50 });
     assert.deepEqual(result.events.map((event) => event.type), [row.type, "player_message"]);
     assert.equal(result.readThroughEventId, 2);
     assert.equal(result.remainingEventCount, 0);
-    assert.equal(readRecentBotEvents(data, "MineAI", { limit: 50 }).events.length, 0);
+    assert.equal((await readRecentBotEvents(data, "MineAI", { limit: 50 })).events.length, 0);
     const event = result.events[0]!;
     const defaults = event.type === "combat_policy" ? event.payload.defaults : event.type === "survival_policy"
       ? event.payload.defaults.combat : event.type === "survival_outcome" ? event.payload.status.policy.defaults.combat : null;
@@ -211,11 +211,11 @@ test("historical policy fields keep their old defaults without blocking later me
   ]) for (const row of recordedPolicyRows(combat)) {
     using invalid = temporaryBotData();
     historicalEvent(invalid, { ...row, observedAt: "2026-09-11T00:00:00Z", summary: "invalid" });
-    assert.throws(() => readRecentBotEvents(invalid, "MineAI", { limit: 50 }));
+    await assert.rejects(readRecentBotEvents(invalid, "MineAI", { limit: 50 }));
   }
 });
 
-test("returns incoming and outgoing events, advances the cursor, and formats their evidence", (t) => {
+test("returns incoming and outgoing events, advances the cursor, and formats their evidence", async (t) => {
   assert.deepEqual(parseReadRecentEventsRequest(undefined), { limit: 50 });
   assert.deepEqual(parseReadRecentEventsRequest({ limit: 2 }), { limit: 2 });
   assert.throws(() => parseReadRecentEventsRequest({ limit: 0 }));
@@ -225,7 +225,7 @@ test("returns incoming and outgoing events, advances the cursor, and formats the
   recordEvent(data, "MineAI", messageEvent("Can you bring wood?"));
   recordEvent(data, "MineAI", messageEvent("Yes, I can.", "outgoing"));
 
-  const result = readRecentBotEvents(data, "MineAI", { limit: 50 });
+  const result = await readRecentBotEvents(data, "MineAI", { limit: 50 });
   assert.equal(result.status, "succeeded");
   assert.deepEqual(
     result.events.map((event) => (event.type === "player_message" ? event.payload.direction : event.type)),
@@ -239,10 +239,10 @@ test("returns incoming and outgoing events, advances the cursor, and formats the
   assert.match(markdown, /Can you bring wood\?/);
   assert.match(markdown, /Direction: outgoing/);
   assert.match(markdown, /Remaining events:\*\* 0/);
-  assert.deepEqual(readNotificationSummary(data, "MineAI"), { unreadCount: 0 });
+  assert.deepEqual(await readNotificationSummary(data, "MineAI"), { unreadCount: 0 });
 });
 
-test("returns and formats a player death lifecycle event through the existing event page", (t) => {
+test("returns and formats a player death lifecycle event through the existing event page", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   recordEvent(data, "MineAI", {
     type: "player_death",
@@ -251,7 +251,7 @@ test("returns and formats a player death lifecycle event through the existing ev
     payload: { dimension: "overworld", position: { x: 12.5, y: 64, z: -3.25 }, cause: null },
   });
 
-  const result = readRecentBotEvents(data, "MineAI", { limit: 50 });
+  const result = await readRecentBotEvents(data, "MineAI", { limit: 50 });
   assert.equal(result.events[0]?.type, "player_death");
   const markdown = formatReadRecentEventsResult(result);
   assert.match(markdown, /Event 1: player death/);
@@ -260,7 +260,7 @@ test("returns and formats a player death lifecycle event through the existing ev
   assert.match(markdown, /Position: `12.5, 64, -3.25`/);
 });
 
-test("a death event with its context tells the model what the bot held, wore and where it would wake", (t) => {
+test("a death event with its context tells the model what the bot held, wore and where it would wake", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   recordEvent(data, "MineAI", {
     type: "player_death",
@@ -317,7 +317,7 @@ test("a death event with its context tells the model what the bot held, wore and
     } },
   });
 
-  const markdown = formatReadRecentEventsResult(readRecentBotEvents(data, "MineAI", { limit: 50 }));
+  const markdown = formatReadRecentEventsResult(await readRecentBotEvents(data, "MineAI", { limit: 50 }));
 
   assert.match(
     markdown,
@@ -342,19 +342,19 @@ test("a status recorded before dig_straight_down existed reads back with its def
   assert.deepEqual(withNavigationDefaults({ kind: "message" }), { kind: "message" });
 });
 
-test("a recovery visit is never unread news, whatever its outcome", (t) => {
+test("a recovery visit is never unread news, whatever its outcome", async (t) => {
   const data = temporaryBotData({ botId: "A", closeAfter: t });
   for (const outcome of ["empty", "collected"] as const) {
     recordEvent(data, "A", { type: "death_pile_checked", observedAt: "v", summary: "looked",
       payload: { deathObservedAt: "died", outcome } });
   }
-  assert.equal(readNotificationSummary(data, "A").unreadCount, 0);
+  assert.equal((await readNotificationSummary(data, "A")).unreadCount, 0);
 });
 
-test("a recovery visit reads back and renders what the site held", (t) => {
+test("a recovery visit reads back and renders what the site held", async (t) => {
   const data = temporaryBotData({ botId: "A", closeAfter: t });
   recordEvent(data, "A", { type: "death_pile_checked", observedAt: "v", summary: "looked",
     payload: { deathObservedAt: "died", outcome: "collected" } });
-  const text = formatReadRecentEventsResult(readRecentBotEvents(data, "A", { limit: 10 }));
+  const text = formatReadRecentEventsResult(await readRecentBotEvents(data, "A", { limit: 10 }));
   assert.match(text, /death site checked[\s\S]*Outcome: collected/);
 });

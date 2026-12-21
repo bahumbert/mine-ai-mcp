@@ -6,7 +6,7 @@ import { unreadEventsPageQuery } from "../actions/read-recent-events/read-recent
 import { readSqlQuery } from "../bot-data/index.js";
 import { temporaryBotData } from "../test-support/bot-data.js";
 import { createFakeBot, createFakeClock, listenersAddedSince, type FakeBotOptions } from "../test-support/fake-bot/index.js";
-import { captureStderr } from "../test-support/stderr.js";
+import { captureStderr, settleWrites } from "../test-support/stderr.js";
 import { caveReader } from "../world/cave.js";
 import { watchCaves } from "./cave-watch.js";
 
@@ -203,17 +203,19 @@ test("a failed sample is lost without retry, later transitions recover and failu
   const stderr = captureStderr(t);
   let fail = true;
   let attempts = 0;
-  const transaction = f.data.transaction.bind(f.data);
-  t.mock.method(f.data, "transaction", (...args: Parameters<typeof transaction>) => {
+  // A post runs through the store's `run`; a failed write rejects there and the store writes its line.
+  const run = f.data.run.bind(f.data);
+  t.mock.method(f.data, "run", (...args: Parameters<typeof run>) => {
+    if (args[0].name !== "recordEvent") return run(...args);
     attempts++;
-    if (fail) throw new Error("cave test storage unavailable");
-    return transaction(...args);
+    if (fail) return Promise.reject(new Error("cave test storage unavailable"));
+    return run(...args);
   });
   const watched = f.watcher();
   f.world.setCell(new Vec3(0, 70, 0), "stone");
   await f.clock.advance(5000);
   assert.equal(stderr.length, 1);
-  assert.match(stderr[0]!, /^\[cave-watch\]/);
+  assert.match(stderr[0]!, /^\[minecraft-bot-data\] recordEvent failed: cave test storage unavailable/);
   fail = false;
   await f.clock.advance(5000);
   assert.equal(attempts, 2, "failed transitions advance observed state");
@@ -237,7 +239,12 @@ test("failed closing write and throwing remover still finish cleanup once", asyn
   const stderr = captureStderr(t);
   const watched = f.watcher();
   let closingWrites = 0;
-  t.mock.method(f.data, "transaction", () => { closingWrites++; throw new Error("closing write failed"); });
+  const run = f.data.run.bind(f.data);
+  t.mock.method(f.data, "run", (...args: Parameters<typeof run>) => {
+    if (args[0].name !== "recordEvent") return run(...args);
+    closingWrites++;
+    return Promise.reject(new Error("closing write failed"));
+  });
   const off = f.bot.off.bind(f.bot);
   t.mock.method(f.bot, "off", (event, listener) => {
     off(event, listener);
@@ -247,6 +254,7 @@ test("failed closing write and throwing remover still finish cleanup once", asyn
   assert.throws(() => watched.stop(), /remover failed/);
   assert.doesNotThrow(() => watched.stop());
   assert.equal(closingWrites, 1);
+  await settleWrites();
   assert.equal(stderr.length, 1);
   for (const event of ownedEvents) assert.equal(f.added(event), 0, event);
   assert.equal(f.clock.pendingGlobalTimers(), timers);
