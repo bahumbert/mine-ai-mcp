@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const FACTS = join(here, "../../.agent/knowledge/facts/call-budget.md");
+const NO_FACTS = existsSync(FACTS) ? false : ".agent is not in this checkout (the public repository has none)";
 const read = (name: string): string => readFileSync(join(here, name), "utf8");
 
 /** The index just past the quoted text that starts at `i` (a template's `${...}` is skipped whole). */
@@ -74,7 +75,6 @@ function sendBackReasons(src: string): string[] {
 
 /** The anchor ids of the facts table: the first cell of each row, backticks removed. */
 function factRows(): string[] {
-  if (!existsSync(FACTS)) return [];
   return readFileSync(FACTS, "utf8")
     .split("\n")
     .filter((line) => line.startsWith("|"))
@@ -100,13 +100,13 @@ const SOURCES: string[] = [
   ...(/const REPAIR_ROUNDS\b/.test(llmMind) ? ["REPAIR_ROUNDS"] : []),
 ];
 
-test("every call source has a budget row", () => {
+test("every call source has a budget row", { skip: NO_FACTS }, () => {
   const rows = new Set(factRows());
   const missing = SOURCES.filter((source) => !rows.has(source));
   assert.deepEqual(missing, [], `${missing.length} of ${SOURCES.length} call sources have no row in call-budget.md`);
 });
 
-test("a row names a source that exists", () => {
+test("a row names a source that exists", { skip: NO_FACTS }, () => {
   const sources = new Set(SOURCES);
   const orphans = factRows().filter((row) => !sources.has(row));
   assert.deepEqual(orphans, [], "rows with no call source in the code");
