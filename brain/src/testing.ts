@@ -1,5 +1,6 @@
 import { sleepMs } from "./wall-timers.ts";
-import type { KnowledgeRead } from "./runtime-client.ts";
+import { type KnowledgeRead } from "./runtime-client.ts";
+import { BodyStopped } from "./runtime-stopped.ts";
 import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, Position, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading } from "./runtime-client.ts";
 import type { MobWhereabouts, NameFacts } from "./gathering/mob-source.ts";
 import { chunksAlong, firstUnseen } from "./bot-data-sql.ts";
@@ -39,6 +40,9 @@ export const SMALL_MEDIEVAL_HOUSE: BotSnapshot["inventory"] = [
   { name: "glass_pane", count: 3 },
   { name: "oak_door", count: 1 },
 ];
+
+/** The supervisor's final answer as the runtime gives it once the host must be restarted (`stopBody`'s default text). */
+const STOPPED_TEXT = "[RUNTIME_STOPPED] the runtime will not be started again: 3 restarts in the last 600 s. Restart the host.";
 
 /** Test double for one bot: scripted durations, recorded calls, no Minecraft. */
 export class FakeRuntime implements BotRuntime {
@@ -171,12 +175,52 @@ export class FakeRuntime implements BotRuntime {
   private nextId = 1;
   private readonly heldStatusReads: { readonly started: () => void; readonly released: Promise<void> }[] = [];
 
+  /** The text of a body the supervisor gave up on (`[RUNTIME_STOPPED]`) while `stopBody` holds; null while the body runs. */
+  private stoppedText: string | null = null;
+  /** The stop the body met (a call threw it), until a call is answered. */
+  private stopMet: BodyStopped | null = null;
+  /** The tools whose next submit stops the body first (`stopBodyOn`). */
+  private readonly stopOnSubmit = new Set<ForegroundTool>();
+  /** Called once when a call is answered after a stop the body met (the agent says the body is back). */
+  onBodyBack?: () => void;
+
+  bodyStopped(): BodyStopped | null {
+    return this.stopMet;
+  }
+
+  /** Every call throws `BodyStopped` with this text, until `restoreBody`. */
+  stopBody(text = STOPPED_TEXT): void {
+    this.stoppedText = text;
+  }
+
+  restoreBody(): void {
+    this.stoppedText = null;
+  }
+
+  /** The next `submit` of `tool` stops the body first: that call throws and the body stays stopped. */
+  stopBodyOn(tool: ForegroundTool): void {
+    this.stopOnSubmit.add(tool);
+  }
+
+  /** A call of the body: a stopped body throws; the first answer after a stop the body met says the body is back. */
+  private answer(): void {
+    if (this.stoppedText !== null) {
+      this.stopMet = new BodyStopped(this.stoppedText);
+      throw this.stopMet;
+    }
+    if (this.stopMet !== null) {
+      this.stopMet = null;
+      this.onBodyBack?.();
+    }
+  }
+
   get said(): string[] {
     return this.submitted.filter((call) => call.tool === "send_message").map((call) => String(call.input.message));
   }
 
   /** Like the real runtime, every stack comes with its families; a stack the test labelled itself (even with `[]`) keeps its own. */
   async status(): Promise<BotSnapshot> {
+    this.answer();
     const inventory = this.snapshot.inventory.map((stack) => stack.families === undefined ? { ...stack, families: vanillaItemFamilies(stack.name) } : stack);
     const snapshot = { ...this.snapshot, inventory };
     const held = this.heldStatusReads.shift();
@@ -280,6 +324,7 @@ export class FakeRuntime implements BotRuntime {
   }
 
   async blockSources(items: readonly string[]): Promise<Readonly<Record<string, readonly DropSource[]>>> {
+    this.answer();
     return Object.fromEntries(items.map((item) => [item, this.dropSources[item] ?? (this.notDropped.has(item) ? [] : [{ block: item, chance: 1, planted: false }])]));
   }
 
@@ -542,11 +587,14 @@ export class FakeRuntime implements BotRuntime {
 
   /** Answers any query with every saved note as `[note_id, context]`, newest first (the SQL is not run). */
   async queryBotData(sql: string): Promise<readonly (readonly (string | number | null)[])[]> {
+    this.answer();
     this.queries.push(sql);
     return this.notes.map((note, index) => [index + 1, note.context]).reverse();
   }
 
   async submit(tool: ForegroundTool, input: Readonly<Record<string, unknown>>): Promise<ForegroundState> {
+    if (this.stopOnSubmit.delete(tool)) this.stopBody();
+    this.answer();
     if (this.refuseNext !== null) {
       const refusal = this.refuseNext;
       this.refuseNext = null;

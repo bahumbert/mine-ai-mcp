@@ -11,6 +11,7 @@ import type { CarriedStack } from "./carried-stack.ts";
 import { combatCallError, parseCombatEdit, type CombatEditOutcome } from "./combat-policy.ts";
 import { readEventPage } from "./event-page.ts";
 import { isLostSession } from "./runtime-errors.ts";
+import { BodyStopped, STOPPED_MARK, stoppedBody } from "./runtime-stopped.ts";
 export { errorCode } from "./runtime-errors.ts";
 import { FightHistory, type FightRecord } from "./fight-record.ts";
 export { readStartupFights } from "./event-page.ts";
@@ -19,161 +20,31 @@ import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
 import { type BlockCell, type BlockKind } from "./runtime-blocks.ts";
 import { craftingRequirementsSchema, foregroundDataSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
 export { parsePlaceSign, type AnimalGroup, type AnimalsRead, type PlaceSignOutcome, type SignReading } from "./runtime-schemas.ts";
+import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, Position, ProtectedArea, SmeltingKnowledge, WaterShare } from "./runtime-types.ts";
+import { areaKey } from "./runtime-types.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 export type { MobSource } from "./gathering/mob-source.ts";
 import { blockDropsSchema, createFoodsReader, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
 
-export interface Position {
-  readonly x: number;
-  readonly y: number;
-  readonly z: number;
-}
-
-/** A box this bot never digs or scaffolds in (ADR-012), as the runtime reports it. */
-export interface ProtectedArea {
-  readonly regionId: number;
-  readonly label: string;
-  readonly owner: string;
-  readonly min: Position;
-  readonly max: Position;
-}
-
-export interface AreaRequest {
-  readonly min: Position;
-  readonly max: Position;
-  /** Omitted: the bot's own. */
-  readonly owner?: string;
-  readonly label: string;
-  readonly reason: string;
-}
-
-export type AreaOutcome =
-  | { readonly status: "succeeded"; readonly area: ProtectedArea }
-  | { readonly status: "failed"; readonly error: string };
-
-export interface NearbyPlayer {
-  readonly username: string;
-  /** Null when the player is online but not loaded around the bot. */
-  readonly position: Position | null;
-}
-
+export type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool, ItemCount, NearbyPlayer, PlayerMessage, Position, ProtectedArea, SmeltingKnowledge, SmeltingRecipe, WaterShare } from "./runtime-types.ts";
+export { areaKey } from "./runtime-types.ts";
 export type { CarriedStack };
 
 export type { BotSnapshot } from "./runtime-status.ts";
-
-export interface PlayerMessage {
-  readonly username: string;
-  readonly channel: "chat" | "whisper";
-  readonly message: string;
-  /** The runtime's own check: the message names the bot's username as a word. */
-  readonly addressed: boolean;
-}
-
-export type ActionStatus = "succeeded" | "partial" | "failed" | "cancelled";
-
-/** Foreground tools the brain drives (all are body-locking tasks in the runtime). */
-export type ForegroundTool =
-  | "navigate" | "collect_block" | "drop_item" | "pick_up_items" | "place_block"
-  | "use_container" | "craft_item" | "smelt_item" | "eat_food" | "equip" | "sleep" | "collect_mob_drop" | "build_structure" | "note_save" | "note_delete"
-  | "tend_crops" | "use_bucket" | "raw_action" | "place_sign" | "use_on_animals" | "breed_animals" | "lead_animals" | "use_gate";
-
-export type ForegroundState =
-  | { readonly state: "pending"; readonly actionId: string }
-  | {
-    readonly state: "settled";
-    readonly actionId: string;
-    readonly status: ActionStatus;
-    readonly error: string | null;
-    /** The action's whole `result` (e.g. `build_structure`'s `structure` audit), when the runtime returned one. */
-    readonly result?: Readonly<Record<string, unknown>>;
-  }
-  | {
-    readonly state: "refused";
-    readonly code: string;
-    readonly error: string;
-    readonly activeActionId: string | null;
-    readonly unretrievedActionId: string | null;
-  };
-
-export interface ItemCount {
-  readonly item: string;
-  readonly count: number;
-}
-
-/** The runtime's recursive crafting plan for a batch (`view_crafting_requirements`), reduced to what the brain uses. */
-export interface CraftingNeeds {
-  /** `unknown`: Minecraft has no such item. `uncraftable`: no recipe (gathered, not crafted). */
-  readonly status: "ready" | "missing_materials" | "uncraftable" | "planner_failed" | "unknown";
-  /** Leaf materials the bot lacks, including a crafting table's own when none is carried or in reach. */
-  readonly missing: readonly ItemCount[];
-  /** Why there is no plan, in the runtime's words (an unknown name comes with the registry names close to it). */
-  readonly error?: string;
-  /** Every item the plan consumes, carried or not: the raw leaves and what the intermediate steps take (what a craft must never drop to make room). */
-  readonly inputs?: readonly string[];
-  /** Chosen recipe edges, when the runtime provided complete provenance. */
-  readonly recipes?: readonly { readonly result: string; readonly ingredients: readonly ItemCount[] }[];
-  /** With `planner_failed` or `uncraftable`: the ingredients of the recipes it could not plan, what to get first. */ readonly ingredients?: readonly string[];
-}
-
-/** One furnace recipe: any one of `inputs` cooks into `count` of `output`. */
-export interface SmeltingRecipe {
-  readonly output: string;
-  readonly count: number;
-  readonly inputs: readonly string[];
-}
-
-/** One block an item drops from by an ordinary break (`view_block_drops`). */
-export interface DropSource {
-  readonly block: string;
-  /** How often one break yields it. */
-  readonly chance: number;
-  /** A crop the item grows into (wheat for wheat seeds): breaking it takes from a farm. */
-  readonly planted: boolean;
-  /** For a planted source, the item the crop is planted from (wheat_seeds for wheat). */
-  readonly seed?: string;
-}
-
-/** Furnace knowledge for some items: the recipes making each (none: not smeltable) and how far each fuel goes. */
-export interface SmeltingKnowledge {
-  /** `unknown`: Minecraft has no such item (or no smelting data ships for this version). */
-  readonly status: "known" | "unknown";
-  readonly recipes: Readonly<Record<string, readonly SmeltingRecipe[]>>;
-  /** Items one of each fuel smelts. */
-  readonly fuels: Readonly<Record<string, number>>;
-}
 
 export type { BlockCell, BlockKind, ToolClass } from "./runtime-blocks.ts";
 
 /** The name `view_blocks` gives a cell in a chunk that is not loaded (`src/actions/view-blocks/view-blocks.ts`). */
 const UNLOADED_CELL = "unloaded";
 
-/** A block found by name or selector: where, and which block it is. */
-export interface FoundBlock extends Position {
-  readonly name: string;
-  readonly situation?: "under_water" | "roofed";
-}
-
-/** The blocks of a box as read by the runtime: name by position, and what each name is. */
-export interface BlockArea {
-  /** Block name at `x,y,z` (keys from {@link areaKey}). */
-  readonly blocks: ReadonlyMap<string, string>;
-  readonly kinds: Readonly<Record<string, BlockKind>>;
-}
-
-export function areaKey(x: number, y: number, z: number): string {
-  return `${x},${y},${z}`;
-}
-
 /** What a brain needs from one bot. Implemented over MCP ({@link McpBotRuntime}) and by fakes in tests. */
-/** How much of the ground along a line is water, from the chunks of it the bot explored. */
-export interface WaterShare {
-  readonly chunks: number;
-  readonly share: number;
-}
-
 export interface BotRuntime extends WorldReadsRuntime {
   setCombatPolicy(changes: Readonly<Record<string, unknown>>, revision: string, reason: string): Promise<CombatEditOutcome>;
   status(): Promise<BotSnapshot>;
+  /** The stop the body met (a call threw it), until a call is answered; null while the body runs. */
+  bodyStopped(): BodyStopped | null;
+  /** Called once when a call is answered after the body was stopped (the agent says the body is back). */
+  onBodyBack?: () => void;
   /** Registry members of an item family, in registry order. */
   itemFamily(family: string): Promise<readonly string[]>;
   /** Read a sign at one loaded cell. */
@@ -316,6 +187,10 @@ export class McpBotRuntime implements BotRuntime {
   private readonly fights = new FightHistory();
   /** The failure that made the client stale, until a new session is open. */
   private lost: Error | null = null;
+  /** The stop the body met, until a call is answered: `bodyStopped()` reads it, `onBodyBack` follows the answer. */
+  private stopped: BodyStopped | null = null;
+  /** Called once, when a call is answered after the body was stopped. */
+  onBodyBack?: () => void;
 
   private constructor(private client: ToolClient, private readonly reopen: () => Promise<ToolClient>) {}
 
@@ -607,17 +482,37 @@ export class McpBotRuntime implements BotRuntime {
     await this.client.close();
   }
 
+  /** The stop the body met, or null while it has not met one (or a call has been answered since). */
+  bodyStopped(): BodyStopped | null {
+    return this.stopped;
+  }
+
   /** Calls a tool in JSON mode and returns `response.data`; refused and failed results are data, not exceptions. */
   private async call(name: string, args: Readonly<Record<string, unknown>>, rationale: string): Promise<unknown> {
-    if (this.lost !== null && !(await this.reconnect())) throw this.lost;
+    if (this.lost !== null && !(await this.reconnect())) throw this.noSession(this.lost);
     try {
-      return await this.callOnce(name, args, rationale);
+      const data = await this.callOnce(name, args, rationale);
+      if (this.stopped !== null) {
+        this.stopped = null;
+        this.onBodyBack?.();
+      }
+      return data;
     } catch (error) {
+      if (error instanceof BodyStopped) {
+        this.lost = error;
+        throw this.noSession(error);
+      }
       if (!(error instanceof LostSession)) throw error;
       this.lost = error.cause;
       if (await this.reconnect()) throw new Error(`[BODY_RESTARTED] the body restarted: ${name} was not done`);
       throw error.cause;
     }
+  }
+
+  /** The error a call throws while the session is lost; a stopped body is also what `bodyStopped()` reports. */
+  private noSession(error: Error): Error {
+    if (error instanceof BodyStopped) this.stopped = error;
+    return error;
   }
 
   /** Opens a new session after a lost one (the runtime was restarted); false while it is not reachable. */
@@ -629,7 +524,10 @@ export class McpBotRuntime implements BotRuntime {
       this.toolSchemas = null;
       this.lost = null;
       return true;
-    } catch {
+    } catch (error) {
+      // The supervisor's final answer: the body is stopped for good; the next call reopens again and throws it while it stays so.
+      const stopped = stoppedBody(error);
+      if (stopped !== null) this.lost = stopped;
       return false;
     }
   }
@@ -639,6 +537,9 @@ export class McpBotRuntime implements BotRuntime {
     try {
       reply = await this.client.callTool({ name, arguments: { ...args, rationale: rationale.slice(0, MAX_RATIONALE), response_format: "json" } });
     } catch (error) {
+      // Checked before a lost session: the final answer also names the unresponsive runtime that it gave up on.
+      const stopped = stoppedBody(error);
+      if (stopped !== null) throw stopped;
       if (error instanceof Error && isLostSession(error)) throw new LostSession(error);
       throw error;
     }
@@ -646,6 +547,7 @@ export class McpBotRuntime implements BotRuntime {
     if (parsed.success) return parsed.data.response.data;
     // Input validation and transport errors come back without structured content, only as text.
     const text = Array.isArray(reply.content) ? reply.content.map((part) => ("text" in part ? String(part.text) : "")).join(" ") : "";
+    if (text.includes(STOPPED_MARK)) throw new BodyStopped(text);
     const failure = new Error(`[MCP_CALL_FAILED] ${name}: ${text || "no structured response"}`);
     if (/\[RUNTIME_(?:UNRESPONSIVE|EXITED)\]/u.test(text)) throw new LostSession(failure);
     throw failure;

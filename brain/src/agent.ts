@@ -11,11 +11,14 @@ import { monotonicNow } from "./monotonic-clock.ts";
 import { sameWords, type ChatLine, type Mind, type Objective, type ObjectiveEnd, type WorkDecision } from "./mind.ts";
 import { journalPreferences, type Persona } from "./persona.ts";
 import { readStartupFights, type BotRuntime, type BotSnapshot, type PlayerMessage } from "./runtime-client.ts";
+import { BodyStopped } from "./runtime-stopped.ts";
+import { BodyWait } from "./agent/body-wait.ts";
 import { summariseFights } from "./fight-record.ts";
 import { TillFacts } from "./farming/site.ts";
 import { loopVerdict } from "./step-loop-rules.ts";
 import { WhoWasNamed, supersedesFor } from "./who-was-named.ts";
 import { AgentMemory } from "./agent/agent-memory.ts";
+import { ChatPoll } from "./agent/chat-poll.ts";
 import { chatPenLine, decideChat, listensTo, type ChatRoutingHost } from "./agent/chat-routing.ts";
 import { FailedSteps } from "./agent/failed-steps.ts";
 import { GameFacts } from "./agent/game-facts.ts";
@@ -108,10 +111,13 @@ export class Agent {
   private runSignal: AbortSignal = new AbortController().signal;
   private readonly workCalls = new WorkCalls(); // the work-tier call in flight, stopped by a night or bedtime question (`situation-host.ts` `raise`)
   private readonly modelFailures: ModelFailures;
-  /** Wakes the chat loop when a line arrives (it sleeps until the burst window of the last one ends). */
-  private wakeChat: (() => void) | null = null;
+  private readonly chatPoll: ChatPoll;
+  /** The wait while the body is stopped (logged once, a minute per try, said back once it answers). */
+  private readonly bodyWait: BodyWait;
 
   constructor(private readonly options: AgentOptions) {
+    this.bodyWait = new BodyWait(options.log, (step) => this.journalState(step), (ms) => this.idle(ms));
+    options.runtime.onBodyBack = () => this.bodyWait.back();
     this.modelFailures = new ModelFailures(options.log, options.pollMs ?? DEFAULT_POLL_MS, options.random ?? Math.random);
     this.soil = options.soil ?? new TillFacts();
     this.body = new Body(options.runtime, options.log, options.typing ?? HUMAN_TYPING);
@@ -132,6 +138,7 @@ export class Agent {
       interrupted: () => this.stack.at(-1)?.situation != null,
     });
     this.inbox = new Inbox(options.persona.settings.chatBurstMs, monotonicNow, supersedesFor(options.persona.username, () => options.otherAgents.names()));
+    this.chatPoll = new ChatPoll({ runtime: options.runtime, log: options.log, pollMs: options.pollMs ?? DEFAULT_POLL_MS, inbox: this.inbox, lastHeard: this.lastHeard, handle: (message, heard) => this.handle(message, heard) });
     this.whoWasNamed = new WhoWasNamed(options.persona.username, () => options.otherAgents.names());
     this.chatHost = {
       options,
@@ -208,66 +215,30 @@ export class Agent {
         break;
       } catch (error) {
         if (signal.aborted) return;
+        if (error instanceof BodyStopped) {
+          await this.bodyWait.enter(error);
+          continue;
+        }
         this.options.log(`status unreadable, retrying: ${String(error)}`);
         await sleepMs(STARTUP_RETRY_MS, signal).catch(() => undefined);
       }
     }
     this.options.log(`listening as ${this.options.persona.username} (${this.options.persona.stance})`);
     const working = this.workLoop(signal);
-    const chatting = this.chatLoop(signal);
+    const chatting = this.chatPoll.loop(signal);
     // Logged once while the runtime stays down, and again only after a read worked (review R17).
     let unreadable = false;
     try {
       while (!signal.aborted) {
-        unreadable = await this.readChat(unreadable);
+        unreadable = await this.chatPoll.read(unreadable);
         void this.situations.poll().catch(() => undefined);
         await sleepMs(this.options.pollMs ?? DEFAULT_POLL_MS, signal).catch(() => undefined);
       }
     } finally {
       this.stopAll();
-      this.wakeChat?.();
+      this.chatPoll.wake();
       await working;
       await chatting;
-    }
-  }
-
-  /**
-   * One poll of the chat. Reading never waits for the chat tier: lines that come while it thinks are heard at once (and
-   * may supersede its reply), so a "stop" is not stuck behind a queue of calls. A runtime restarting under a poll fails
-   * the read: the next poll tries again (review B5). `unreadable`: the last poll failed; returns whether this one did.
-   */
-  private async readChat(unreadable: boolean): Promise<boolean> {
-    try {
-      for (const message of await this.options.runtime.readMessages()) {
-        this.lastHeard.set(message.username.toLowerCase(), monotonicNow());
-        this.inbox.push(message);
-        this.wakeChat?.();
-      }
-      return false;
-    } catch (error) {
-      if (!unreadable) this.options.log(`chat unreadable, retrying at the next poll (not logged again until a read works): ${String(error)}`);
-      return true;
-    }
-  }
-
-  /** The chat loop: one message at a time to the chat tier, once its speaker has paused for the burst window. */
-  private async chatLoop(signal: AbortSignal): Promise<void> {
-    while (!signal.aborted) {
-      const heard = this.inbox.next();
-      if (heard === null) {
-        const wait = Math.min(this.options.pollMs ?? DEFAULT_POLL_MS, this.inbox.readyIn() ?? Number.POSITIVE_INFINITY);
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(done, wait);
-          function done() {
-            clearTimeout(timer);
-            resolve();
-          }
-          this.wakeChat = done;
-        });
-        this.wakeChat = null;
-        continue;
-      }
-      await this.handle(heard.message, heard).catch((error: unknown) => this.options.log(`could not handle "${heard.message.message}": ${String(error)}`));
     }
   }
 
@@ -376,6 +347,10 @@ export class Agent {
         repeated = { error: "", count: 0 };
       } catch (error) {
         if (signal.aborted) break;
+        if (error instanceof BodyStopped) {
+          await this.bodyWait.enter(error);
+          continue;
+        }
         if (error instanceof ModelUnavailable) {
           await this.waitForModel(error);
           continue;
@@ -458,6 +433,9 @@ export class Agent {
       validation.commit();
       // The model server is away: no reply was given, so none is bad. The work loop waits and asks again.
       if (error instanceof ModelUnavailable) throw error;
+      // The body was stopped while it thought (a call threw the stop): no reply was given, so none is bad; the stop is waited for.
+      const stopped = error instanceof BodyStopped ? error : this.options.runtime.bodyStopped();
+      if (stopped !== null) throw stopped;
       const sentBack = String(error).includes("[LLM_SENT_BACK]");
       if (sentBack) work.sentBacks += 1;
       else work.badReplies += 1;

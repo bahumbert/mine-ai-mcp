@@ -163,6 +163,9 @@ export class StepRunner {
     }
     await death.settled();
     sealed = true;
+    // The body was stopped during the step: it is no failed step and nothing is recorded; the work loop waits for the host.
+    const stopped = options.runtime.bodyStopped();
+    if (stopped !== null) throw stopped;
     // The end of a pile trip is kept now, where the death is joined: no wait for the step's record (`FailedSteps.endPileTrip`).
     if (decision.step.skill === "recover_items") this.host.failedSteps.endPileTrip(result, death.died() !== null);
     const caves = evidence.snapshot();

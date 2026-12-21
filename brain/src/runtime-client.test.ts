@@ -9,6 +9,7 @@ import { sameDimensionSql, seenPlacesSql } from "./bot-data-sql.ts";
 import { temporaryBotData } from "../../src/test-support/bot-data.js";
 import { conditionLine } from "./condition.ts";
 import { McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
+import { BodyStopped } from "./runtime-stopped.ts";
 import { FakeRuntime } from "./testing.ts";
 import { viewCraftingRequirementsResultSchema } from "../../src/actions/view-crafting-requirements/contract.js";
 import { botDataQueryResultSchema } from "../../src/actions/query-bot-data/contract.js";
@@ -437,6 +438,46 @@ test("a reply that names an unresponsive or exited runtime is a lost body too", 
   const text = "[RUNTIME_UNRESPONSIVE] Runtime event-loop heartbeat absent";
   const runtime = McpBotRuntime.over(sessionClient([async () => ({ isError: true, content: [{ type: "text", text }] })]), async () => sessionClient([]));
   await assert.rejects(runtime.blockSources(["wheat"]), /\[BODY_RESTARTED\]/u);
+});
+
+// The supervisor's final answer (src/server/runtime-supervisor.ts): a JSON-RPC error, or a reply text naming the stop.
+const STOPPED_TEXT = "[RUNTIME_UNRESPONSIVE] Runtime event-loop heartbeat absent for 5233 ms. Failure observed at 2026-12-21T05:28:30.699Z; [RUNTIME_STOPPED] the runtime will not be started again: 3 restarts in the last 600 s. Restart the host.";
+const RESTART_FAILED_TEXT = "[RUNTIME_RESTART_FAILED] Starting the runtime again after exit 1 failed: spawn EACCES. Failure observed at 2026-12-21T05:28:30.699Z; [RUNTIME_STOPPED] the runtime will not be started again. Restart the host.";
+
+test("an McpError marked [RUNTIME_STOPPED] rejects with BodyStopped and keeps the body stopped", async () => {
+  for (const text of [STOPPED_TEXT, RESTART_FAILED_TEXT]) {
+    const runtime = McpBotRuntime.over(sessionClient([() => Promise.reject(new McpError(ErrorCode.InternalError, text))]), async () => sessionClient([]));
+    await assert.rejects(runtime.blockSources(["wheat"]), (thrown: unknown) => thrown instanceof BodyStopped && thrown.message.startsWith("[RUNTIME_"));
+    assert.ok(runtime.bodyStopped() instanceof BodyStopped);
+  }
+});
+
+test("a reply text marked [RUNTIME_STOPPED] rejects with BodyStopped", async () => {
+  const runtime = McpBotRuntime.over(sessionClient([async () => ({ isError: true, content: [{ type: "text", text: STOPPED_TEXT }] })]), async () => sessionClient([]));
+  await assert.rejects(runtime.blockSources(["wheat"]), BodyStopped);
+  assert.ok(runtime.bodyStopped() instanceof BodyStopped);
+});
+
+test("a client already reconnecting meets a stopped host and throws BodyStopped; the first answer after it says the body is back", async () => {
+  const old = sessionClient([() => Promise.reject(new McpError(ErrorCode.InternalError, "[RUNTIME_EXITED] Runtime exited with code 1. The runtime is being started again."))]);
+  const fresh = sessionClient([async () => dropsReply(), async () => dropsReply()]);
+  let reopenAnswer: "stopped" | "back" = "stopped";
+  const runtime = McpBotRuntime.over(old, async () => {
+    if (reopenAnswer === "stopped") throw new McpError(ErrorCode.InternalError, STOPPED_TEXT);
+    return fresh;
+  });
+  let backs = 0;
+  runtime.onBodyBack = () => { backs += 1; };
+  await assert.rejects(runtime.blockSources(["wheat"]), /\[RUNTIME_EXITED\]/u);
+  assert.equal(runtime.bodyStopped(), null, "the first failure is not the stop: the reconnect has not met it yet");
+  await assert.rejects(runtime.blockSources(["wheat"]), BodyStopped);
+  assert.ok(runtime.bodyStopped() instanceof BodyStopped);
+  reopenAnswer = "back";
+  assert.deepEqual(await runtime.blockSources(["wheat"]), { wheat: [] });
+  assert.equal(runtime.bodyStopped(), null);
+  assert.equal(backs, 1, "the body is back once");
+  assert.deepEqual(await runtime.blockSources(["wheat"]), { wheat: [] });
+  assert.equal(backs, 1, "a call answered while the body was never stopped says nothing");
 });
 
 test("a tool failure the runtime answered never reconnects", async () => {
