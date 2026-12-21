@@ -4,7 +4,7 @@ import { planPen } from "../building/pen.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import { areaKey, type AnimalsRead, type Position } from "../runtime-client.ts";
-import { FakeRuntime, testPersona } from "../testing.ts";
+import { FakeRuntime, testPersona, until } from "../testing.ts";
 import { AgentMemory } from "./agent-memory.ts";
 
 /**
@@ -61,10 +61,33 @@ export function shape(census: PenCensus | undefined): Omit<PenCensus, "seenAt" |
   return { animals: census.animals, gateOpen: census.gateOpen, gateMissing: census.gateMissing, gone: census.gone };
 }
 
-export function penMemory(runtime: PenReadRuntime): { memory: AgentMemory; logs: string[] } {
+export function penMemory(runtime: PenReadRuntime): { memory: AgentMemory; logs: string[]; body: Body } {
   const logs: string[] = [];
   const log = (line: string): void => { logs.push(line); };
-  return { memory: new AgentMemory({ runtime, log, persona: testPersona() }, new Body(runtime, log, INSTANT_TYPING)), logs };
+  const body = new Body(runtime, log, INSTANT_TYPING);
+  return { memory: new AgentMemory({ runtime, log, persona: testPersona() }, body), logs, body };
+}
+
+/**
+ * Holds the body's queue: a running action (a collect that lasts 100 000 waits) takes the body until the returned `release`
+ * stops it, so a note saved now waits behind it. Resolves once the action is on the runtime (an awaited state).
+ */
+export async function holdQueue(runtime: PenReadRuntime, body: Body): Promise<() => Promise<void>> {
+  runtime.durations.collect_block = 100_000;
+  const controller = new AbortController();
+  const held = body.act("collect_block", { block_name: "oak_log", count: 10 }, "hold the body's queue", { signal: controller.signal });
+  await until(() => runtime.submitted.some((call) => call.tool === "collect_block"));
+  return async () => {
+    controller.abort();
+    await held;
+  };
+}
+
+/** Starts `work` and returns a getter of its answer: undefined until it answers, so a test waits for the answer by state. */
+export function started<T>(work: Promise<T>): () => T | undefined {
+  let value: T | undefined;
+  void work.then((answer) => { value = answer; });
+  return () => value;
 }
 
 /** The runtime's snapshot with the bot standing at (x, z) on the pen's level; the fake's `view_animals` reach reads it. */

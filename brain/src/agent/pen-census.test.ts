@@ -4,7 +4,8 @@ import test from "node:test";
 import { fewerSince, type KnownPen } from "../memory.ts";
 import { areaKey } from "../runtime-client.ts";
 import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
-import { FENCED, PEN_GATE, PEN_PLAN, cowsRead, fencedRuntime, penMemory, shape, standAt } from "./pen-census-fixtures.test.ts";
+import { until } from "../testing.ts";
+import { FENCED, PEN_GATE, PEN_PLAN, cowsRead, fencedRuntime, holdQueue, penMemory, shape, standAt, started } from "./pen-census-fixtures.test.ts";
 import { censusNow, penReader, refreshPen } from "./pen-census.ts";
 
 const NOTHING = (): void => undefined;
@@ -306,7 +307,7 @@ for (const loaded of [true, false]) {
   });
 }
 
-test("censusNow answers failed when a newer pen was saved during the read or the census cannot be saved, the pen stays as it was, and the reason is logged once per streak (plan 2026-12-14-animal-farm-herd e3; 2026-12-20-ranching-r1-fixes-a2 B3, cause C)", async () => {
+test("censusNow answers failed when a newer pen was saved during the read, the pen stays as it was, and the reason is logged once per streak (plan 2026-12-14-animal-farm-herd e3; 2026-12-20-ranching-r1-fixes-a2 B3, cause C)", async () => {
   const stale = fencedRuntime();
   const { memory: staleMemory, logs: staleLogs } = penMemory(stale);
   await staleMemory.savePen(FENCED);
@@ -321,15 +322,6 @@ test("censusNow answers failed when a newer pen was saved during the read or the
   assert.equal(staleMemory.pen, newer, "the newer pen stays untouched");
   assert.equal((await censusNow(staleMemory, stale, logTo(staleLogs))).kind, "failed", "another newer pen");
   assert.equal(staleLogs.filter((line) => /the pen note changed while its animals were read/u.test(line)).length, 1, "two answers in a row: one line, saying why");
-  const unsaved = fencedRuntime();
-  unsaved.animalsRead = cowsRead(2);
-  const { memory: unsavedMemory, logs: unsavedLogs } = penMemory(unsaved);
-  await unsavedMemory.savePen(FENCED);
-  const before = unsavedMemory.pen;
-  unsavedMemory.savePen = async () => false;
-  assert.equal((await censusNow(unsavedMemory, unsaved, logTo(unsavedLogs))).kind, "failed", "a refused save");
-  assert.equal(unsavedMemory.pen, before, "no census kept that was not saved");
-  assert.equal(unsavedLogs.filter((line) => /the census could not be saved on the pen note/u.test(line)).length, 1, "the refused save names itself");
 });
 
 test("a failure of refreshPen and one of censusNow are one streak: one log line (plan 2026-12-14-animal-farm-herd e3)", async () => {
@@ -370,4 +362,144 @@ test("censusNow with no pen says so and reads nothing (plan 2026-12-14-animal-fa
   const { memory } = penMemory(runtime);
   assert.deepEqual(await censusNow(memory, runtime, NOTHING), { kind: "no_pen" });
   assert.equal(runtime.animalCalls.length, 0);
+});
+
+test("a changed census whose queued save fails is logged, the memory keeps it, and the next changed count saves (plan 2026-12-21-ranching-r4-prep Task 3, row c)", async () => {
+  const runtime = fencedRuntime();
+  runtime.animalsRead = cowsRead(2);
+  const { memory, logs } = penMemory(runtime);
+  await memory.savePen(FENCED);
+  let wall = Date.parse("2026-12-21T10:00:00.000Z");
+  const reader = penReader(memory, (line) => { logs.push(line); }, () => new Date(wall).toISOString());
+  runtime.failNext.note_save = { error: "disk full" };
+  assert.equal((await reader.refresh(runtime, runtime.snapshot)).kind, "census");
+  await until(() => logs.some((line) => line.startsWith("could not save the note of your pen")));
+  assert.deepEqual(shape(memory.pen?.census)?.animals, [{ name: "cow", adults: 2, young: 0 }], "the census kept in memory");
+  runtime.animalsRead = cowsRead(1);
+  wall += 30_000;
+  assert.equal((await reader.refresh(runtime, runtime.snapshot)).kind, "census");
+  await until(() => runtime.notes.some((note) => /"adults":1/.test(note.context)));
+  assert.match(runtime.notes.at(-1)?.context ?? "", /"adults":1/, "the next changed count is saved");
+});
+
+const SAVES_WAITING: [string, KnownPen | null, RegExp][] = [
+  ["a newer pen is saved", { ...FENCED, regionId: 9 }, /"regionId":9/],
+  ["a release is saved", null, /"pen":null/],
+];
+for (const [label, next, disk] of SAVES_WAITING) {
+  test(`a read while ${label} behind a running action keeps nothing and queues no census; the pen saved is in memory and on disk (plan 2026-12-21-ranching-r4-prep Task 3, rows d and e)`, async () => {
+    const runtime = fencedRuntime();
+    runtime.animalsRead = cowsRead(2);
+    const { memory, body } = penMemory(runtime);
+    await memory.savePen(FENCED);
+    const release = await holdQueue(runtime, body);
+    const saving = memory.savePen(next);
+    try {
+      const answer = started(refreshPen(memory, runtime, runtime.snapshot, NOTHING));
+      await until(() => answer() !== undefined);
+      assert.equal(answer()?.kind, "failed", "a pen note is being saved: the read answers failed");
+      assert.equal(memory.pen?.census, undefined, "nothing kept");
+    } finally {
+      await release();
+    }
+    assert.equal(await saving, true);
+    assert.equal(memory.pen, next, "the pen saved is in memory");
+    assert.equal(runtime.notes.length, 2, "the pen note and no census note");
+    assert.match(runtime.notes[1]?.context ?? "", disk);
+    assert.doesNotMatch(runtime.notes[1]?.context ?? "", /"census"/);
+  });
+}
+
+test("two changed censuses read while the queue is held are both answered at once, and the disk ends with the later one (plan 2026-12-21-ranching-r4-prep Task 3, row f)", async () => {
+  const runtime = fencedRuntime();
+  runtime.animalsRead = cowsRead(2);
+  const { memory, body } = penMemory(runtime);
+  await memory.savePen(FENCED);
+  const release = await holdQueue(runtime, body);
+  try {
+    const first = started(censusNow(memory, runtime, NOTHING));
+    await until(() => first() !== undefined);
+    assert.equal(first()?.kind, "census", "the first census answered while held");
+    runtime.animalsRead = cowsRead(1);
+    const second = started(censusNow(memory, runtime, NOTHING));
+    await until(() => second() !== undefined);
+    assert.equal(second()?.kind, "census", "the second census answered while held");
+    assert.deepEqual(shape(memory.pen?.census)?.animals, [{ name: "cow", adults: 1, young: 0 }]);
+  } finally {
+    await release();
+  }
+  await until(() => runtime.notes.length === 3);
+  assert.match(runtime.notes[2]?.context ?? "", /"adults":1/, "the disk ends with the later census");
+  assert.deepEqual(shape(memory.pen?.census)?.animals, [{ name: "cow", adults: 1, young: 0 }], "the first census's save did not bring the older count back in memory");
+});
+
+test("a pen save that starts while the animals are read makes the read answer failed and keep nothing (plan 2026-12-21-ranching-r4-prep Task 3, row i)", async () => {
+  const runtime = fencedRuntime();
+  const { memory } = penMemory(runtime);
+  await memory.savePen(FENCED);
+  const newer: KnownPen = { ...FENCED, regionId: 9 };
+  const saves: Promise<boolean>[] = [];
+  runtime.viewAnimals = async () => {
+    saves.push(memory.savePen(newer));
+    return cowsRead(2);
+  };
+  const answer = await refreshPen(memory, runtime, runtime.snapshot, NOTHING);
+  assert.equal(answer.kind, "failed", "the pen note was being saved while the animals were read");
+  assert.equal(memory.pen?.census, undefined, "nothing kept");
+  assert.deepEqual(await Promise.all(saves), [true]);
+  assert.equal(memory.pen?.regionId, 9);
+});
+
+for (const how of ["stopped", "died"] as const) {
+  test(`a census queued behind a running action is saved when that action is ${how}, and the next read works (plan 2026-12-21-ranching-r4-prep Task 3, row j)`, async () => {
+    const runtime = fencedRuntime();
+    runtime.animalsRead = cowsRead(2);
+    const { memory, body } = penMemory(runtime);
+    await memory.savePen(FENCED);
+    const release = await holdQueue(runtime, body);
+    const answer = started(refreshPen(memory, runtime, runtime.snapshot, NOTHING));
+    try {
+      await until(() => answer() !== undefined);
+      assert.equal(answer()?.kind, "census", "answered while the queue is held");
+      assert.deepEqual(shape(memory.pen?.census)?.animals, [{ name: "cow", adults: 2, young: 0 }], "kept in memory at once");
+      if (how === "died") runtime.die("test");
+    } finally {
+      await release();
+    }
+    await until(() => runtime.notes.length === 2);
+    assert.match(runtime.notes[1]?.context ?? "", /"adults":2/, "the census of the step that ended is saved");
+    runtime.animalsRead = cowsRead(1);
+    assert.equal((await censusNow(memory, runtime, NOTHING)).kind, "census", "the next read works");
+    await until(() => runtime.notes.length === 3);
+    assert.match(runtime.notes[2]?.context ?? "", /"adults":1/);
+  });
+}
+
+test("a pen save that is refused or thrown still leaves penSaves at 0, so a read after it is not held at failed (plan 2026-12-21-ranching-r4-prep Task 3, row k, T6)", async () => {
+  for (const outcome of ["succeeds", "is refused", "throws"] as const) {
+    const runtime = fencedRuntime();
+    runtime.animalsRead = cowsRead(2);
+    const { memory } = penMemory(runtime);
+    if (outcome === "is refused") runtime.failNext.note_save = { error: "disk full" };
+    if (outcome === "throws") runtime.throwNext.note_save = "disk gone";
+    await memory.savePen(FENCED);
+    assert.equal(memory.penSaves, 0, `${outcome}: no save pending once it answers`);
+    // A pen not saved is not in memory, so the read skips; it must not answer "failed" for a save still pending.
+    assert.equal((await refreshPen(memory, runtime, runtime.snapshot, NOTHING)).kind, outcome === "succeeds" ? "census" : "skipped", `${outcome}: the read is not held by a save`);
+  }
+});
+
+test("two pen saves at once: penSaves counts both while queued and is 0 once both answered, so a read after them answers census (plan 2026-12-21-ranching-r4-prep Task 3, row k, step 3)", async () => {
+  const runtime = fencedRuntime();
+  runtime.animalsRead = cowsRead(2);
+  const { memory, body } = penMemory(runtime);
+  await memory.savePen(FENCED);
+  const release = await holdQueue(runtime, body);
+  const first = memory.savePen({ ...FENCED, regionId: 8 });
+  const second = memory.savePen({ ...FENCED, regionId: 9 });
+  assert.equal(memory.penSaves, 2, "both saves counted while queued");
+  await release();
+  assert.deepEqual(await Promise.all([first, second]), [true, true]);
+  assert.equal(memory.penSaves, 0, "both answered");
+  assert.equal((await refreshPen(memory, runtime, runtime.snapshot, NOTHING)).kind, "census", "a read after both answered");
 });

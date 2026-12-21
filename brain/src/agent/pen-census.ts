@@ -10,10 +10,15 @@ type PenRuntime = Pick<BotRuntime, "blocksIn" | "cellsAt"> & Pick<McpBotRuntime,
 /** A whole read of a pen: its census without the stamps. */
 type PenReading = Omit<PenCensus, "seenAt" | "changedAt">;
 
-/** The part of an agent memory the pen read needs: its pen and the save of a changed one. */
+/**
+ * The part of an agent memory the pen read needs: its pen, the pen notes being saved now (a count), the save of a pen note
+ * (awaited) and of a changed census (queued, never writing `pen`).
+ */
 export interface PenHolder {
   pen: KnownPen | null;
+  readonly penSaves: number;
   savePen(pen: KnownPen | null): Promise<boolean>;
+  saveCensus(pen: KnownPen): void;
 }
 
 /** What a read at once answers (see {@link censusNow}). */
@@ -88,8 +93,9 @@ interface PenReader {
 
 /**
  * The reader of one agent's pen. A read that does not load the whole pen, or leaves a ring cell unread, keeps the last
- * census. A whole read refreshes `seenAt` in memory; the note is saved only when a count changed. A failed read keeps the
- * last census and is logged once per failure streak, whatever made it fail. A pen saved while the read awaits is newer:
+ * census. A whole read refreshes `seenAt` in memory; a changed count is kept in memory at once and its note queued without
+ * waiting (plan 2026-12-21-ranching-r4-prep Task 3). A failed read keeps the last census and is logged once per failure
+ * streak, whatever made it fail. A pen saved while the read awaits is newer, and so is one still being saved when it ends:
  * the read is dropped. `stamp` is the wall clock of `seenAt`: the 30 s window compares it to the note's own `seenAt`, so
  * only a whole read opens it (an attempt that loaded nothing leaves no mark, plan 2026-12-20-ranching-r1-fixes-a2 B3).
  */
@@ -119,9 +125,10 @@ export function penReader(holder: PenHolder, log: (line: string) => void, stamp:
         return { kind: "not_loaded" };
       }
       if (holder.pen !== pen) return failed("the pen note changed while its animals were read");
+      if (holder.penSaves > 0) return failed("the pen note is being saved");
       const kept = keptCensus(pen, read, stamp());
-      if (!kept.changed) holder.pen = kept.pen;
-      else if (!await holder.savePen(kept.pen)) return failed("the census could not be saved on the pen note");
+      holder.pen = kept.pen;
+      if (kept.changed) holder.saveCensus(kept.pen);
       failing = false;
       return { kind: "census", census: kept.pen.census! };
     } catch (error) {

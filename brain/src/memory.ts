@@ -325,6 +325,14 @@ export async function savePenNote(body: Body, log: (line: string) => void, pen: 
   return false;
 }
 
+/**
+ * Queues the census of a changed pen on the body beside its note, without waiting for the answer (plan 2026-12-21-ranching-r4-prep
+ * Task 3, C4): the read answers at once, and the note follows when the running action ends. A failed save is logged as a pen note's.
+ */
+export function queuePenCensus(body: Body, log: (line: string) => void, pen: KnownPen): void {
+  void savePenNote(body, log, pen);
+}
+
 /** The note and context `note_save` stores for one memory. */
 export function memoryNote(memory: Memory): { readonly note: string; readonly context: string } {
   return { note: describe(memory), context: `${PREFIX}: ${memory.kind} ${JSON.stringify(memory)}` };

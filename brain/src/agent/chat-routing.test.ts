@@ -8,7 +8,7 @@ import type { BrainEvent } from "../brain-log.ts";
 import type { ChatInput, HomeRecord } from "../mind.ts";
 import type { KnownPen, PenCensus } from "../memory.ts";
 import type { AnimalsRead } from "../runtime-client.ts";
-import { cowsRead, FENCED, fencedRuntime, PenReadRuntime, standAt } from "./pen-census-fixtures.test.ts";
+import { cowsRead, FENCED, fencedRuntime, holdQueue, penMemory, PenReadRuntime, standAt } from "./pen-census-fixtures.test.ts";
 import { chatPenLine, decideChat } from "./chat-routing.ts";
 import { refreshPen } from "./pen-census.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -758,6 +758,22 @@ test("a pen read that never answers is waited for 2 000 ms, then the chat reques
   await pending;
   assert.equal(seen.length, 1);
   assert.match(seen[0]?.pen ?? "", /2 cow/u);
+});
+
+test("a chat line's pen read whose save would queue behind a running action still wins the 2 000 ms race: the line says the new census (plan 2026-12-21-ranching-r4-prep Task 3, row b, C4)", async () => {
+  const runtime = fencedRuntime();
+  runtime.animalsRead = cowsRead(2);
+  const { memory, body, logs } = penMemory(runtime);
+  await memory.savePen(FENCED);
+  const release = await holdQueue(runtime, body);
+  let line: string | undefined;
+  try {
+    line = await chatPenLine(memory, { runtime, log: (text) => logs.push(text) }, runtime.snapshot, new AbortController().signal);
+  } finally {
+    await release();
+  }
+  assert.match(line ?? "", /2 cow/u, "the census read at once, not the empty pen");
+  assert.equal(logs.some((text) => text.startsWith("chat pen read: census ")), true, "the read won the race, not the 2 000 ms bound");
 });
 
 /** An agent standing `x` blocks east of its pen, with the lines its pen reads log collected (plan 2026-12-20-ranching-r1-fixes-a2 B3). */
