@@ -37,7 +37,7 @@ export function createProtectRegionAction(bot: Bot, regions: ProtectedRegionStor
     formatResult: formatProtectRegionResult,
     execute: async (request, context): Promise<ProtectRegionResult> => {
       context.signal?.throwIfAborted();
-      const outcome = regions.protect({
+      const outcome = await regions.protect({
         dimension: bot.game.dimension,
         min: request.min,
         max: request.max,

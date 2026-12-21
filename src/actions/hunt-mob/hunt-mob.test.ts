@@ -37,7 +37,7 @@ for (const row of [
   const type = minecraftData("1.21.4").entitiesByName[row.mobName]!.id;
   const inside = mob(7, type, row.mobName, row.inside, row.kind);
   const bot = huntBot(row.outside === null ? [inside] : [inside, mob(8, type, row.mobName, row.outside, row.kind)], inventory, 20, { dropName: row.dropName });
-  protectedStore(bot, t).box(PEN.min, PEN.max);
+  await (await protectedStore(bot, t)).box(PEN.min, PEN.max);
   const engaged: number[] = [];
   const result = await huntMob(bot, huntOf(row.mobName, row.dropName, { unarmed: row.kind === "Hostile mobs" }), {},
     { ...dependencies(bot, inventory, []), engageTarget: async (target) => { engaged.push(target.id); return died(1, target.position.x); } });
@@ -59,7 +59,7 @@ for (const row of [
   const inventory = { count: 0 };
   const cow = { ...mob(7, minecraftData("1.21.4").entitiesByName.cow!.id, "cow", 0), position: row.at };
   const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
-  protectedStore(bot, t).box(PEN.min, PEN.max);
+  await (await protectedStore(bot, t)).box(PEN.min, PEN.max);
   const engaged: number[] = [];
   const result = await huntMob(bot, huntOf("cow", "beef"), {},
     { ...dependencies(bot, inventory, []), engageTarget: async (target) => { engaged.push(target.id); return died(1, 2); } });
@@ -77,7 +77,7 @@ for (const row of [
   const inventory = { count: 0 };
   const cowType = minecraftData("1.21.4").entitiesByName.cow!.id;
   const bot = huntBot(Array.from({ length: row.cowsInside }, (_, index) => mob(7 + index, cowType, "cow", 2 + index)), inventory, 20, { dropName: "beef" });
-  protectedStore(bot, t).box(PEN.min, { ...PEN.max, x: 4 });
+  await (await protectedStore(bot, t)).box(PEN.min, { ...PEN.max, x: 4 });
   const result = await huntMob(bot, huntOf("cow", "beef"), {}, dependencies(bot, inventory, []));
 
   assert.equal(result.termination, "no_loaded_targets");
@@ -95,7 +95,7 @@ test("a spawner camp that ends its wait with only protected cows loaded counts t
   const inventory = { count: 0 };
   const cow = mob(7, minecraftData("1.21.4").entitiesByName.cow!.id, "cow", 2);
   const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
-  protectedStore(bot, t).around(cow);
+  await (await protectedStore(bot, t)).around(cow);
   const camp = new SpawnerCamp(bot, null, 0, async () => { throw new Error("no return trip"); });
   camp.unavailable = () => null;
   camp.waitForQuarry = async () => ({ termination: "observation_exhausted", reason: "[HUNT_OBSERVATION_EXHAUSTED] The camp's wait ended without quarry." });
@@ -109,13 +109,13 @@ test("a region written during a hunt is read at the next target choice", async (
   const registry = minecraftData("1.21.4");
   const cow = mob(7, registry.entitiesByName.cow.id, "cow", 2);
   const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
-  const pens = protectedStore(bot, t);
+  const pens = await protectedStore(bot, t);
   const result = await huntMob(bot, huntOf("cow", "beef"), {},
     {
       ...dependencies(bot, inventory, []),
       pursue: async (request) => {
         assert.equal(request.matches(bot.entities[cow.id]!), true, "the first choice sees the old region list");
-        pens.around(cow);
+        await pens.around(cow);
         assert.equal(request.matches(bot.entities[cow.id]!), false, "the next choice reads the new region list");
         return { status: "no_targets", reason: null };
       },
@@ -130,11 +130,11 @@ test("a cow is hunted again once its region is removed", async (t) => {
   const inventory = { count: 0 };
   const cow = mob(7, minecraftData("1.21.4").entitiesByName.cow!.id, "cow", 2);
   const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
-  const pens = protectedStore(bot, t);
-  pens.around(cow);
+  const pens = await protectedStore(bot, t);
+  await pens.around(cow);
   const first = await huntMob(bot, huntOf("cow", "beef"), {}, dependencies(bot, inventory, []));
   assert.equal(first.termination, "no_loaded_targets");
-  pens.store.unprotect(pens.store.list()[0]!.regionId);
+  await pens.store.unprotect(pens.store.list()[0]!.regionId);
   const second = await huntMob(bot, huntOf("cow", "beef"), {}, dependencies(bot, inventory, [died(1, 2)]));
   assert.equal(second.status, "succeeded");
 });
@@ -144,7 +144,7 @@ test("a cow protected during the final pickup read is not engaged", async (t) =>
   const registry = minecraftData("1.21.4");
   const cow = mob(7, registry.entitiesByName.cow.id, "cow", 2);
   const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
-  const pens = protectedStore(bot, t);
+  const pens = await protectedStore(bot, t);
   const effects = dependencies(bot, inventory, []);
   const engaged: number[] = [];
   let gathers = 0;
@@ -160,7 +160,7 @@ test("a cow protected during the final pickup read is not engaged", async (t) =>
       },
       gatherLoadedDrops: async () => {
         gathers += 1;
-        if (gathers === 2) pens.around(cow);
+        if (gathers === 2) await pens.around(cow);
         return 0;
       },
       engageTarget: async (target) => { engaged.push(target.id); return died(1, 2); },
@@ -177,8 +177,8 @@ test("a cow that walks into a protected region during the fight ends the engagem
   const inventory = { count: 0 };
   const cow = mob(7, minecraftData("1.21.4").entitiesByName.cow!.id, "cow", 6);
   const bot = huntBot([cow], inventory, 20, { dropName: "beef" });
-  const pens = protectedStore(bot, t);
-  pens.box(PEN.min, PEN.max);
+  const pens = await protectedStore(bot, t);
+  await pens.box(PEN.min, PEN.max);
   const asked: boolean[] = [];
   const result = await huntMob(bot, huntOf("cow", "beef"), {},
     {
@@ -785,10 +785,10 @@ function observing(clock: FakeClock, ticksPerSecond: number, server: FakeServerO
     bot.emit("entitySpawn", quarry);
   };
   /** The sheep is loaded from the start, but stands in a protected region: no quarry, so the window waits as for none. */
-  const pen = (t: { after(fn: () => void): void }) => {
+  const pen = async (t: { after(fn: () => void): void }) => {
     bot.entities[SHEEP_ID] = quarry;
-    const pens = protectedStore(bot, t);
-    pens.around(quarry);
+    const pens = await protectedStore(bot, t);
+    await pens.around(quarry);
     return pens;
   };
   return { bot, inventory, run, appear, pen, server: harnesses.get(bot)!.server, startAge: bot.time.age };
@@ -829,7 +829,7 @@ for (const { ticksPerSecond, msPerTick } of WINDOW_RATES) {
     const clock = createFakeClock({ mode: "mocked" });
     using _installed = clock.install();
     const f = observing(clock, ticksPerSecond, {}, { youngLoaded: row.youngLoaded });
-    if (row.penned) f.pen(t);
+    if (row.penned) await f.pen(t);
     const added = listenersAddedSince(f.bot);
     const pending = f.run(2_000);
     const over = { yet: false };
@@ -863,10 +863,10 @@ for (const { ticksPerSecond, msPerTick } of WINDOW_RATES) {
     const clock = createFakeClock({ mode: "mocked" });
     using _installed = clock.install();
     const f = observing(clock, ticksPerSecond);
-    const pens = f.pen(t);
+    const pens = await f.pen(t);
     const pending = f.run(2_000);
     await clock.advance(20 * msPerTick + SLICE_MS);
-    pens.store.unprotect(pens.store.list()[0]!.regionId);
+    await pens.store.unprotect(pens.store.list()[0]!.regionId);
     const result = await clock.settle(pending, 10_000, SLICE_MS);
     assert.equal(result.termination, "quantity_collected");
     assert.equal(result.status, "succeeded");
@@ -978,7 +978,7 @@ for (const row of [
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();
   const f = observing(clock, row.ticksPerSecond);
-  if (row.penned) f.pen(t);
+  if (row.penned) await f.pen(t);
   const added = listenersAddedSince(f.bot);
   const cancel = new AbortController();
   const pending = f.run(row.observeForMs, cancel.signal);
@@ -999,7 +999,7 @@ for (const { ticksPerSecond, msPerTick } of WINDOW_RATES) for (const penned of [
     const clock = createFakeClock({ mode: "mocked" });
     using _installed = clock.install();
     const f = observing(clock, ticksPerSecond);
-    if (penned) f.pen(t);
+    if (penned) await f.pen(t);
     const budgets = new Budgets();
     const action = createCollectMobDropAction(f.bot, fakeNavigation, fakeCombat, createDiscardedItems(), dependencies(f.bot, f.inventory, []), budgets);
     const runner = new ActionRunner();

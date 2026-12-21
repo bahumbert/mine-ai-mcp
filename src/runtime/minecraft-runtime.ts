@@ -442,7 +442,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   await using resources = createRuntimeResources(bot);
   const botData = resources.use(SqlBotData.create(options.botData));
   // One list per bot: routes read it through the provider, the region tools write it (ADR-012).
-  const protectedRegions = new ProtectedRegionStore(botData);
+  const protectedRegions = await ProtectedRegionStore.open(botData);
   setProtectedRegionsProvider(bot, () => protectedRegions.list());
   const strongholdEyeFlights = resources.use(new StrongholdEyeFlights(bot));
   // Set once the incident observer exists: no action, so no stall, comes before the runtime is built.

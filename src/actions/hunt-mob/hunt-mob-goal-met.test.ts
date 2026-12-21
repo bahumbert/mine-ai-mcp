@@ -161,7 +161,7 @@ test("a hunt that gained a part of its count and found no more answers partial",
 test("a cull that met max_kills answers succeeded after an unsafe handoff, with the code in afterGoal", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const result = await huntMob(bot, cullOf(id, 1), {}, { ...dependencies(bot, inventory, []), engageTarget: killing(bot, []), finish: async () => UNSAFE });
   assert.equal(result.status, "succeeded");
   assert.match(result.status === "succeeded" ? (result.afterGoal ?? "") : "", /^\[HUNT_UNSAFE_HANDOFF\] No withdrawal route\./u);
@@ -178,7 +178,7 @@ test("a cull that met max_kills answers succeeded after an unsafe handoff, with 
 test("a cull short of max_kills stays partial after an unsafe handoff", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const result = await huntMob(bot, cullOf(id, 2), {}, { ...dependencies(bot, inventory, []), engageTarget: killing(bot, []), finish: async () => UNSAFE });
   assert.equal(result.status, "partial");
   assert.equal(result.hunt.kills, 1);
@@ -188,7 +188,7 @@ test("a cull short of max_kills stays partial after an unsafe handoff", async (t
 test("a cull that ended on a full inventory and is aborted during its handoff answers succeeded", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const controller = new AbortController();
   const added = listenersAddedSince(bot);
   const result = await huntMob(bot, cullOf(id, 3, 0), { signal: controller.signal }, {
@@ -209,7 +209,7 @@ test("a cull aborted right after its kill bound was met answers succeeded; abort
   for (const [max, status] of [[1, "succeeded"], [2, "partial"]] as const) {
     const inventory = { count: 0 };
     const bot = huntBot(cows([2]), inventory, 20, { dropName: "beef" });
-    const { id } = ownPen(bot, t);
+    const { id } = await ownPen(bot, t);
     const controller = new AbortController();
     const result = await huntMob(bot, cullOf(id, max), { signal: controller.signal }, {
       ...dependencies(bot, inventory, []),
@@ -225,7 +225,7 @@ test("a cull aborted right after its kill bound was met answers succeeded; abort
 for (const abortsDuringFight of [true, false]) test(`a cull that attacked and killed nothing answers failed (aborted: ${abortsDuringFight})`, async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const controller = new AbortController();
   const result = await huntMob(bot, cullOf(id, 1), { signal: controller.signal }, {
     ...dependencies(bot, inventory, []),

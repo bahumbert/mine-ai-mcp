@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { sameOwner, type BlockCorner, type ProtectedRegion } from "../world/protected-regions.js";
+import type { BlockCorner, ProtectedRegion } from "../world/protected-regions.js";
+import { listRegionsOp, protectRegionOp, unprotectRegionOp } from "./operations/setup.js";
 import type { SqlBotData, SqlBotDataRow } from "./sql-bot-data.js";
 
 /** The route check walks every region for each break it prices, so the list stays short. */
@@ -47,72 +48,64 @@ function parseRegion(row: SqlBotDataRow): ProtectedRegion {
   });
 }
 
-const sameCorner = (left: BlockCorner, right: BlockCorner) => left.x === right.x && left.y === right.y && left.z === right.z;
+function parseRegions(rows: readonly SqlBotDataRow[]): readonly ProtectedRegion[] {
+  return Object.freeze(rows.map(parseRegion));
+}
 
 /**
  * The bot's protected regions, kept in memory: navigation asks about them for every break it prices, far too often
- * for a query. With the default per-bot data scope each database has one writer (its host), so reloading after each
- * write keeps the copy exact; hosts sharing one database (`--bot-data-scope shared`) see each other's regions only
- * after a restart (regions shared between bots wait for the Phase 5 store).
+ * for a query. Each protect and unprotect is one store operation that returns the list it left, so the copy is exact
+ * after every write; `reload()` reads the list again after the store starts over. Hosts sharing one database
+ * (`--bot-data-scope shared`) see each other's regions only after a restart (regions shared between bots wait for
+ * the Phase 5 store).
  */
 export class ProtectedRegionStore {
   readonly #data: SqlBotData;
   #regions: readonly ProtectedRegion[];
 
-  constructor(data: SqlBotData) {
+  private constructor(data: SqlBotData, regions: readonly ProtectedRegion[]) {
     this.#data = data;
-    this.#regions = this.#load();
+    this.#regions = regions;
+  }
+
+  /** Reads the stored regions once; the start-up block awaits it before the first listener. */
+  static async open(data: SqlBotData): Promise<ProtectedRegionStore> {
+    return new ProtectedRegionStore(data, parseRegions(await data.run(listRegionsOp, undefined)));
   }
 
   list(): readonly ProtectedRegion[] {
     return this.#regions;
   }
 
-  protect(request: RegionRequest, now: Date = new Date()): ProtectOutcome {
-    const side = Math.max(request.max.x - request.min.x, request.max.y - request.min.y, request.max.z - request.min.z) + 1;
-    if (side > MAX_REGION_SIDE) return { kind: "too_large", side };
-    // Protecting a house again on resume, after a restart or twice by mistake changes nothing.
-    const existing = this.#regions.find((region) =>
-      region.dimension === request.dimension && sameOwner(region.owner, request.owner) &&
-      sameCorner(region.min, request.min) && sameCorner(region.max, request.max));
-    if (existing !== undefined) return { kind: "existing", region: existing };
-    if (this.#regions.length >= MAX_PROTECTED_REGIONS) return { kind: "limit_reached" };
-    const regionId = this.#data.transaction((database) => {
-      const row = database.prepare(`
-        INSERT INTO protected_regions
-          (dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label, reason, created_by_bot_id, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        RETURNING region_id
-      `).get(
-        request.dimension,
-        request.min.x, request.min.y, request.min.z,
-        request.max.x, request.max.y, request.max.z,
-        request.owner, request.label, request.reason, request.createdBy, now.toISOString(),
-      );
-      if (!row) throw new Error("Protected region insert returned no stored row.");
-      return Number(row.region_id);
-    }, { name: "protectRegion" });
-    this.#regions = this.#load();
-    const region = this.#regions.find((stored) => stored.regionId === regionId);
-    if (region === undefined) throw new Error(`Protected region ${regionId} was not read back.`);
-    return { kind: "created", region };
+  async protect(request: RegionRequest, now: Date = new Date()): Promise<ProtectOutcome> {
+    const { decision, regions } = await this.#data.run(protectRegionOp, {
+      request,
+      createdAt: now.toISOString(),
+      limits: { maxRegions: MAX_PROTECTED_REGIONS, maxSide: MAX_REGION_SIDE },
+    });
+    this.#regions = parseRegions(regions);
+    switch (decision.kind) {
+      case "too_large":
+      case "limit_reached":
+        return decision;
+      case "created":
+      case "existing": {
+        const region = this.#regions.find((stored) => stored.regionId === decision.regionId);
+        if (region === undefined) throw new Error(`Protected region ${decision.regionId} was not read back.`);
+        return { kind: decision.kind, region };
+      }
+    }
   }
 
   /** Removes one region; null when there is no such region. */
-  unprotect(regionId: number): ProtectedRegion | null {
-    const region = this.#regions.find((stored) => stored.regionId === regionId) ?? null;
-    if (region === null) return null;
-    this.#data.transaction((database) => {
-      database.prepare("DELETE FROM protected_regions WHERE region_id = ?").run(regionId);
-    }, { name: "unprotectRegion" });
-    this.#regions = this.#load();
-    return region;
+  async unprotect(regionId: number): Promise<ProtectedRegion | null> {
+    const { region, regions } = await this.#data.run(unprotectRegionOp, { regionId });
+    this.#regions = parseRegions(regions);
+    return region === null ? null : parseRegion(region);
   }
 
-  #load(): readonly ProtectedRegion[] {
-    return Object.freeze(this.#data.read(`
-      SELECT region_id, dimension, min_x, min_y, min_z, max_x, max_y, max_z, owner, label
-      FROM protected_regions ORDER BY region_id
-    `).map(parseRegion));
+  /** Reads the stored regions again: the death path of the store, once a store worker starts over (Task B9a). */
+  async reload(): Promise<void> {
+    this.#regions = parseRegions(await this.#data.run(listRegionsOp, undefined));
   }
 }

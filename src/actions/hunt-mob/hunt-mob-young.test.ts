@@ -45,7 +45,7 @@ test("only young loaded, one grown cow inside a protected region: both facts are
   const inventory = { count: 0 };
   const penned = mob(7, COW_TYPE, "cow", 2);
   const bot = huntBot([penned, young(mob(8, COW_TYPE, "cow", 6))], inventory, 20, { dropName: "beef" });
-  protectedStore(bot, t).around(penned);
+  await (await protectedStore(bot, t)).around(penned);
   const result = await huntMob(bot, huntOf("cow", "beef"), {}, dependencies(bot, inventory, []));
   assert.equal(result.status, "failed");
   assert.match(result.error, /^\[HUNT_TARGET_NOT_LOADED\] Only young cow loaded \(they drop nothing\) after observing beef 0\/1 \(1 more inside protected areas\)\. They are never hunted/u);

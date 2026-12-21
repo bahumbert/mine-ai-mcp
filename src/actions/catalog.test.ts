@@ -72,14 +72,14 @@ const DEBUG_ONLY = [
   ["debug_execute_javascript", "task", false, true],
 ] as const;
 
-function catalog(t: { after(fn: () => void): void }, options: ActionCatalogOptions = {}) {
+async function catalog(t: { after(fn: () => void): void }, options: ActionCatalogOptions = {}) {
   // Every factory only stores what it is given; nothing here is exercised.
   const botData = temporaryBotData({ closeAfter: t });
   return createActions(
     {
       bot: createFakeBot().bot,
       botData,
-      protectedRegions: new ProtectedRegionStore(botData),
+      protectedRegions: await ProtectedRegionStore.open(botData),
       budgets: {} as never,
       frontier: {} as never,
       navigation: {} as never,
@@ -92,8 +92,8 @@ function catalog(t: { after(fn: () => void): void }, options: ActionCatalogOptio
   );
 }
 
-function published(t: { after(fn: () => void): void }, options: ActionCatalogOptions = {}) {
-  return catalog(t, options).map((action) => {
+async function published(t: { after(fn: () => void): void }, options: ActionCatalogOptions = {}) {
+  return (await catalog(t, options)).map((action) => {
     if (action.execution.kind === "task" || action.execution.kind === "resumable_task") {
       assert.ok(action.checkpointSchema, `${action.name} must declare its typed progress checkpoint`);
     }
@@ -106,13 +106,13 @@ function published(t: { after(fn: () => void): void }, options: ActionCatalogOpt
   });
 }
 
-test("every action publishes its name, execution, and read-only and destructive hints", (t) => {
-  assert.deepEqual(published(t), PUBLISHED);
-  assert.deepEqual(published(t, { debugExecuteJavaScript: true }), [...PUBLISHED, ...DEBUG_ONLY]);
+test("every action publishes its name, execution, and read-only and destructive hints", async (t) => {
+  assert.deepEqual(await published(t), PUBLISHED);
+  assert.deepEqual(await published(t, { debugExecuteJavaScript: true }), [...PUBLISHED, ...DEBUG_ONLY]);
 });
 
-test("collect_block publishes the optional item drop contract", (t) => {
-  const action = catalog(t).find((entry) => entry.name === "collect_block")!;
+test("collect_block publishes the optional item drop contract", async (t) => {
+  const action = (await catalog(t)).find((entry) => entry.name === "collect_block")!;
   assert.equal(action.inputSchema.safeParse({ block_name: "gravel", drop: "flint", count: 2 }).success, true);
   for (const drop of ["", "Flint", "minecraft:flint"]) {
     assert.equal(action.inputSchema.safeParse({ block_name: "gravel", drop }).success, false);
@@ -120,8 +120,8 @@ test("collect_block publishes the optional item drop contract", (t) => {
   assert.equal(action.inputSchema.safeParse({ block_name: "gravel" }).success, true);
 });
 
-test("collect_block preserves optional routing refusal evidence and rejects invalid search counts", (t) => {
-  const action = catalog(t).find((entry) => entry.name === "collect_block")!;
+test("collect_block preserves optional routing refusal evidence and rejects invalid search counts", async (t) => {
+  const action = (await catalog(t)).find((entry) => entry.name === "collect_block")!;
   const collected = { requested: 4, gained: 0, gainedByItem: {}, blocksBroken: 0, brokenAt: [] };
   const receipt = { status: "failed", error: "[NO_REACHABLE_MATCHING_TARGETS]", collected };
   for (const routingRefusal of [null, { unproductiveSearches: 0, limit: 1 }, { unproductiveSearches: 4, limit: 4 }]) {
@@ -140,7 +140,7 @@ test("collect_block preserves optional routing refusal evidence and rejects inva
 
 test("catalog collection randomness reaches each invocation without becoming an MCP input", async (t) => {
   let draws = 0;
-  const action = catalog(t, { collectionRandom: () => [0, 0.99][draws++]! }).find((action) => action.name === "collect_block")!;
+  const action = (await catalog(t, { collectionRandom: () => [0, 0.99][draws++]! })).find((action) => action.name === "collect_block")!;
   assert.equal("collectionRandom" in action.inputSchema.shape, false);
   const lifetime = new AbortController();
   try {

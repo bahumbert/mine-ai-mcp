@@ -30,18 +30,18 @@ export const huntOf = (mobName: string, dropName: string, { observeForMs = 0, un
   ({ campSpawner: false, allowBelowMargin: unarmed, allowWithoutShield: unarmed, observeForMs, mobName, dropName, count: 1 });
 
 /** The bot's own protected-region store, read by the hunt through the provider the runtime sets. */
-export function protectedStore(bot: Bot, t: { after(fn: () => void): void }) {
-  const store = new ProtectedRegionStore(temporaryBotData({ closeAfter: t }));
+export async function protectedStore(bot: Bot, t: { after(fn: () => void): void }) {
+  const store = await ProtectedRegionStore.open(temporaryBotData({ closeAfter: t }));
   setProtectedRegionsProvider(bot, () => store.list());
   return {
     store,
-    box: (min: { x: number; y: number; z: number }, max: { x: number; y: number; z: number }, label = "pen") => {
-      assert.equal(store.protect({ dimension: bot.game.dimension, min, max, owner: bot.username, label, reason: "test", createdBy: bot.username }).kind, "created");
+    box: async (min: { x: number; y: number; z: number }, max: { x: number; y: number; z: number }, label = "pen") => {
+      assert.equal((await store.protect({ dimension: bot.game.dimension, min, max, owner: bot.username, label, reason: "test", createdBy: bot.username })).kind, "created");
     },
     /** One cell: the one the entity's feet stand in. */
-    around: (entity: { position: Vec3 }, label = "new pen") => {
+    around: async (entity: { position: Vec3 }, label = "new pen") => {
       const feet = entity.position.floored();
-      assert.equal(store.protect({ dimension: bot.game.dimension, min: feet, max: feet, owner: bot.username, label, reason: "test", createdBy: bot.username }).kind, "created");
+      assert.equal((await store.protect({ dimension: bot.game.dimension, min: feet, max: feet, owner: bot.username, label, reason: "test", createdBy: bot.username })).kind, "created");
     },
   };
 }
@@ -232,9 +232,9 @@ export const cullOf = (regionId: number | undefined, maxKills: number, keepAdult
 });
 
 /** The bot's own pen region, `label` its name; the id the brain would send. */
-export function ownPen(bot: Bot, t: { after(fn: () => void): void }, label = "pen") {
-  const pens = protectedStore(bot, t);
-  pens.box(PEN.min, PEN.max, label);
+export async function ownPen(bot: Bot, t: { after(fn: () => void): void }, label = "pen") {
+  const pens = await protectedStore(bot, t);
+  await pens.box(PEN.min, PEN.max, label);
   return { pens, id: pens.store.list()[0]!.regionId };
 }
 
@@ -242,11 +242,11 @@ export function ownPen(bot: Bot, t: { after(fn: () => void): void }, label = "pe
  * An engagement that kills its target the way the server does (the fake's `combat.kill`: `entity_status` 3, `entityDead`, the
  * entity still listed and valid for 19 ticks of death animation, then `entityGone`; contract check `attack-hurts-and-kills`).
  */
-export function killing(bot: Bot, killed: number[], after: (target: { id: number }) => void = () => {}): HuntMobDependencies["engageTarget"] {
+export function killing(bot: Bot, killed: number[], after: (target: { id: number }) => void | Promise<void> = () => {}): HuntMobDependencies["engageTarget"] {
   return async (target) => {
     killed.push(target.id);
     harnesses.get(bot)!.combat.kill(target.id);
-    after(target);
+    await after(target);
     return died(1, target.position.x);
   };
 }

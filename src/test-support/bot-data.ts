@@ -40,9 +40,10 @@ export function seedLastDeath(data: SqlBotData, death: LastDeath): void {
  * A temp root for persistent stores, removed when the test ends. Every store
  * opened here, and anything registered with `alsoClose`, is closed first:
  * Windows refuses to remove a directory while a database still holds a file.
+ * `directory` picks the parent folder (a test whose subject is not durability passes tmpfs: test-writing T3).
  */
-export function persistentBotData(t: { after(fn: () => void): void }) {
-  const root = mkdtempSync(path.join(tmpdir(), "mine-ai-bot-data-"));
+export function persistentBotData(t: { after(fn: () => void): void }, { directory = tmpdir() }: { directory?: string } = {}) {
+  const root = mkdtempSync(path.join(directory, "mine-ai-bot-data-"));
   const closers: (() => void)[] = [];
   t.after(() => {
     for (const close of closers) close();

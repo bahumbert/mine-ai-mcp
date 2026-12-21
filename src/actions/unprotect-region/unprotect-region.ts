@@ -32,7 +32,7 @@ export function createUnprotectRegionAction(regions: ProtectedRegionStore) {
     formatResult: formatUnprotectRegionResult,
     execute: async (request, context): Promise<UnprotectRegionResult> => {
       context.signal?.throwIfAborted();
-      const region = regions.unprotect(request.regionId);
+      const region = await regions.unprotect(request.regionId);
       return region === null
         ? { status: "failed", error: unprotectRegionOutcomes.notFound(request.regionId), region: null }
         : { status: "succeeded", region };

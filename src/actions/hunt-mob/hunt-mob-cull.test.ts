@@ -53,7 +53,7 @@ for (const row of cullRows) test(`a cull: ${row.name}`, async (t) => {
   const inventory = { count: 0 };
   const youngCows = row.young.map((x, index) => young(mob(20 + index, COW, "cow", x)));
   const bot = huntBot([...cows(row.grown), ...youngCows], inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const killed: number[] = [];
   const result = await huntMob(bot, cullOf(id, row.max, row.keep), {}, { ...dependencies(bot, inventory, []), engageTarget: killing(bot, killed) });
 
@@ -75,7 +75,7 @@ for (const row of cullRows) test(`a cull: ${row.name}`, async (t) => {
 test("a cull that begins with one grown cow's corpse (health 0) and one live cow: the live one is the quarry", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   // The corpse as the server sends it after a kill: health metadata 0, still in `bot.entities` (STOPGAP: the fake's `updateEntityHealth`, as in hunt-mob-corpse.test.ts).
   harnesses.get(bot)!.combat.updateEntityHealth(10, 0);
   const killed: number[] = [];
@@ -89,7 +89,7 @@ test("a cull that begins with one grown cow's corpse (health 0) and one live cow
 test("an animal with no health metadata beside a corpse is not dead: it is the quarry the cull takes", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   // The corpse at 2 (health 0, STOPGAP as above). The cow at 3 has no health key (`entityHealth` null): it is not in the dead set, so
   // it is the nearest quarry; a mark of "no health" as dead would pass it by and cull the cow at 4.
   harnesses.get(bot)!.combat.updateEntityHealth(10, 0);
@@ -105,7 +105,7 @@ test("an animal with no health metadata beside a corpse is not dead: it is the q
 test("two cows leave during the approach: kills stop at the floor", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4, 5, 6]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const killed: number[] = [];
   const result = await huntMob(bot, cullOf(id, 4, 2), {}, {
     ...dependencies(bot, inventory, []),
@@ -121,7 +121,7 @@ test("two cows leave during the approach: kills stop at the floor", async (t) =>
 test("another actor kills one mid-cull: the floor holds", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4, 5, 6]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const killed: number[] = [];
   const result = await huntMob(bot, cullOf(id, 3, 2), {}, {
     ...dependencies(bot, inventory, []),
@@ -136,7 +136,7 @@ test("another actor kills one mid-cull: the floor holds", async (t) => {
 test("a cow the bot killed that still stands in the entity list is not counted as grown", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4, 5, 6]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const killed: number[] = [];
   // The server removes the entity a second after the death: until then it is in `bot.entities`, valid.
   const lingering: HuntMobDependencies["engageTarget"] = async (target) => { killed.push(target.id); return died(1, target.position.x); };
@@ -149,7 +149,7 @@ test("a cow the bot killed that still stands in the entity list is not counted a
 test("an animal that dies while the bot fights another (entityDead) is not counted as grown", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4, 5]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const killed: number[] = [];
   const result = await huntMob(bot, cullOf(id, 4, 2), {}, {
     ...dependencies(bot, inventory, []),
@@ -167,7 +167,7 @@ test("an animal that dies while the bot fights another (entityDead) is not count
 test("a cow walking out of the region is not attacked", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const engaged: number[] = [];
   const outcomes: string[] = [];
   const result = await huntMob(bot, cullOf(id, 2, 0), {}, {
@@ -189,7 +189,7 @@ test("a cow walking out of the region is not attacked", async (t) => {
 test("a cow that leaves the region during the fight ends the engagement at combat's next boundary", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const reads: boolean[] = [];
   await huntMob(bot, cullOf(id, 2, 0), {}, {
     ...dependencies(bot, inventory, []),
@@ -211,7 +211,7 @@ test("a cow that leaves the region during the fight ends the engagement at comba
 test("the fight's end predicate reads the floor: grown at keep_adults ends the engagement, a dead target does not", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const reads: boolean[] = [];
   await huntMob(bot, cullOf(id, 3, 2), {}, {
     ...dependencies(bot, inventory, []),
@@ -233,8 +233,8 @@ test("the fight's end predicate reads the floor: grown at keep_adults ends the e
 test("a foreign region_id is refused before the body", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3]), inventory, 20, { dropName: "beef" });
-  const pens = protectedStore(bot, t);
-  const created = pens.store.protect({ dimension: bot.game.dimension, min: PEN.min, max: PEN.max, owner: "Other", label: "their pen", reason: "test", createdBy: "Other" });
+  const pens = await protectedStore(bot, t);
+  const created = await pens.store.protect({ dimension: bot.game.dimension, min: PEN.min, max: PEN.max, owner: "Other", label: "their pen", reason: "test", createdBy: "Other" });
   assert.equal(created.kind, "created");
   const regionId = created.kind === "created" ? created.region.regionId : -1;
   const engaged: number[] = [];
@@ -249,8 +249,8 @@ test("a foreign region_id is refused before the body", async (t) => {
 test("a released region_id and an id that never existed are refused", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3]), inventory, 20, { dropName: "beef" });
-  const { pens, id } = ownPen(bot, t);
-  pens.store.unprotect(id);
+  const { pens, id } = await ownPen(bot, t);
+  await pens.store.unprotect(id);
   for (const regionId of [id, 999]) {
     const result = await huntMob(bot, cullOf(regionId, 2, 0), {}, dependencies(bot, inventory, []));
     assert.equal(result.status, "failed");
@@ -261,8 +261,8 @@ test("a released region_id and an id that never existed are refused", async (t) 
 test("a region in another dimension is not an own region here", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3]), inventory, 20, { dropName: "beef" });
-  const pens = protectedStore(bot, t);
-  const created = pens.store.protect({ dimension: "minecraft:the_nether", min: PEN.min, max: PEN.max, owner: bot.username, label: "far pen", reason: "test", createdBy: bot.username });
+  const pens = await protectedStore(bot, t);
+  const created = await pens.store.protect({ dimension: "minecraft:the_nether", min: PEN.min, max: PEN.max, owner: bot.username, label: "far pen", reason: "test", createdBy: bot.username });
   assert.equal(created.kind, "created");
   const result = await huntMob(bot, cullOf(created.kind === "created" ? created.region.regionId : -1, 2, 0), {}, dependencies(bot, inventory, []));
   assert.match(result.status === "succeeded" ? "" : result.error, /^\[HUNT_REGION_NOT_OWN\]/u);
@@ -271,7 +271,7 @@ test("a region in another dimension is not an own region here", async (t) => {
 test("a non-pen own region (the house) works the same: the runtime knows no pen", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t, "house");
+  const { id } = await ownPen(bot, t, "house");
   const killed: number[] = [];
   const result = await huntMob(bot, cullOf(id, 3, 1), {}, { ...dependencies(bot, inventory, []), engageTarget: killing(bot, killed) });
 
@@ -282,8 +282,8 @@ test("a non-pen own region (the house) works the same: the runtime knows no pen"
 test("a foreign pen beside the own is never a target, and its animals are counted as skipped", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot([...cows([2, 3]), mob(30, COW, "cow", 9), mob(31, COW, "cow", 10)], inventory, 20, { dropName: "beef" });
-  const { pens, id } = ownPen(bot, t);
-  assert.equal(pens.store.protect({ dimension: bot.game.dimension, min: { x: 8, y: 64, z: -1 }, max: { x: 11, y: 65, z: 1 }, owner: "Other", label: "their pen", reason: "test", createdBy: "Other" }).kind, "created");
+  const { pens, id } = await ownPen(bot, t);
+  assert.equal((await pens.store.protect({ dimension: bot.game.dimension, min: { x: 8, y: 64, z: -1 }, max: { x: 11, y: 65, z: 1 }, owner: "Other", label: "their pen", reason: "test", createdBy: "Other" })).kind, "created");
   const killed: number[] = [];
   const result = await huntMob(bot, cullOf(id, 5, 0), {}, { ...dependencies(bot, inventory, []), engageTarget: killing(bot, killed) });
 
@@ -294,7 +294,7 @@ test("a foreign pen beside the own is never a target, and its animals are counte
 test("an own pen cow is never a target of the ordinary hunt, and the answer counts it as skipped", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot([mob(7, COW, "cow", 3), mob(8, COW, "cow", 8)], inventory, 20, { dropName: "beef" });
-  protectedStore(bot, t).box(PEN.min, PEN.max);
+  await (await protectedStore(bot, t)).box(PEN.min, PEN.max);
   const engaged: number[] = [];
   const result = await huntMob(bot, huntOf("cow", "beef"), {}, { ...dependencies(bot, inventory, []), engageTarget: async (target) => { engaged.push(target.id); return died(1, 8); } });
 
@@ -306,7 +306,7 @@ test("an own pen cow is never a target of the ordinary hunt, and the answer coun
 test("max_kills without region_id hunts the unprotected cows only", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot([mob(7, COW, "cow", 3), mob(8, COW, "cow", 8), mob(9, COW, "cow", 9)], inventory, 20, { dropName: "beef" });
-  protectedStore(bot, t).box(PEN.min, PEN.max);
+  await (await protectedStore(bot, t)).box(PEN.min, PEN.max);
   const killed: number[] = [];
   const result = await huntMob(bot, cullOf(undefined, 2), {}, { ...dependencies(bot, inventory, []), engageTarget: killing(bot, killed) });
 
@@ -318,7 +318,7 @@ test("max_kills without region_id hunts the unprotected cows only", async (t) =>
 test("loot already lying there is gained, not counted as kills", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const killed: number[] = [];
   const result = await huntMob(bot, cullOf(id, 1, 0), {}, {
     ...dependencies(bot, inventory, []),
@@ -334,7 +334,7 @@ test("loot already lying there is gained, not counted as kills", async (t) => {
 test("a kill with no pickup still counts", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const killed: number[] = [];
   const result = await huntMob(bot, cullOf(id, 2, 0), {}, { ...dependencies(bot, inventory, []), engageTarget: killing(bot, killed), sweepDropsAfterDeath: async () => 0 });
 
@@ -346,7 +346,7 @@ test("a kill with no pickup still counts", async (t) => {
 test("a full inventory at the start ends with the kills so far, none: failed, nothing was done", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   fillInventory(bot);
   const killed: number[] = [];
   const result = await huntMob(bot, cullOf(id, 3, 0), {}, { ...dependencies(bot, inventory, []), engageTarget: killing(bot, killed) });
@@ -360,7 +360,7 @@ test("a full inventory at the start ends with the kills so far, none: failed, no
 test("a full inventory after some kills ends done: the kills are the result", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4, 5]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const killed: number[] = [];
   const result = await huntMob(bot, cullOf(id, 4, 0), {}, {
     ...dependencies(bot, inventory, []),
@@ -378,7 +378,7 @@ test("a full inventory after some kills ends done: the kills are the result", as
 test("cancel mid-cull: the kills so far are in the result", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const stop = new AbortController();
   const killed: number[] = [];
   const kill = killing(bot, killed);
@@ -406,7 +406,7 @@ for (const row of [
 ] as const) test(`no entityDead listener is left after ${row.exit}`, async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const added = listenersAddedSince(bot);
   const stop = new AbortController();
   const kill = killing(bot, []);
@@ -420,9 +420,9 @@ for (const row of [
   assert.equal(added("entityDead"), 0);
 });
 
-test("no entityDead listener is left when the lifetime was already over at begin", (t) => {
+test("no entityDead listener is left when the lifetime was already over at begin", async (t) => {
   const bot = huntBot(cows([2]), { count: 0 }, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const added = listenersAddedSince(bot);
   const lifetime = new AbortController();
   lifetime.abort();
@@ -436,7 +436,7 @@ test("no entityDead listener is left when the lifetime was already over at begin
 test("the kill that reaches the floor is a kill: satisfied is read after entityDead and before combat says died", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   let swept = 0;
   const result = await huntMob(bot, cullOf(id, 5, 2), {}, {
     ...dependencies(bot, inventory, []),
@@ -456,7 +456,7 @@ test("the kill that reaches the floor is a kill: satisfied is read after entityD
 test("corpses still listed are not animals left alone", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const result = await huntMob(bot, cullOf(id, 3, 0), {}, { ...dependencies(bot, inventory, []), engageTarget: killing(bot, []) });
 
   assert.equal(result.hunt.kills, 3);
@@ -467,7 +467,7 @@ test("corpses still listed are not animals left alone", async (t) => {
 test("only young left in the area: the answer says what is left and never sends the model elsewhere", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot([...cows([2]), young(mob(20, COW, "cow", 5))], inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const result = await huntMob(bot, cullOf(id, 3), {}, { ...dependencies(bot, inventory, []), engageTarget: killing(bot, []) });
 
   assert.equal(result.status, "partial");
@@ -479,11 +479,11 @@ test("only young left in the area: the answer says what is left and never sends 
 test("the region is released during the hunt: the kills so far stand and the text says the area is gone", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { pens, id } = ownPen(bot, t);
+  const { pens, id } = await ownPen(bot, t);
   const killed: number[] = [];
   const result = await huntMob(bot, cullOf(id, 3, 0), {}, {
     ...dependencies(bot, inventory, []),
-    engageTarget: killing(bot, killed, () => { pens.store.unprotect(id); }),
+    engageTarget: killing(bot, killed, async () => { await pens.store.unprotect(id); }),
   });
 
   assert.deepEqual(killed, [10]);
@@ -519,7 +519,7 @@ for (const row of [
 test("through the action: the cull form parses, runs and publishes a checkpoint the hunt schema accepts", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const killed: number[] = [];
   const action = createCollectMobDropAction(bot, fakeNavigation, fakeCombat, createDiscardedItems(),
     { ...dependencies(bot, inventory, []), engageTarget: killing(bot, killed) });
@@ -538,7 +538,7 @@ test("through the action: the cull form parses, runs and publishes a checkpoint 
 test("a reflex takes the body mid-cull and the same run is called again: the kills so far carry over", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const killed: number[] = [];
   const kill = killing(bot, killed);
   const stop = new AbortController();
@@ -568,7 +568,7 @@ test("a reflex takes the body mid-cull and the same run is called again: the kil
 test("a full inventory ends a cull done and its checkpoint says the goal is met", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
-  const { id } = ownPen(bot, t);
+  const { id } = await ownPen(bot, t);
   const action = createCollectMobDropAction(bot, fakeNavigation, fakeCombat, createDiscardedItems(), {
     ...dependencies(bot, inventory, []),
     engageTarget: killing(bot, []),
