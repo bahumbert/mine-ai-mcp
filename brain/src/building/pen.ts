@@ -7,7 +7,7 @@ import { FACING_VECTOR, type Facing, type Position } from "./blueprint.ts";
 /** The sizes offered: the smallest and largest inside a bring into a pen is admitted for (`lead_animals`); a pen built before is kept whatever its size. */
 export const PEN_SIZES = { min: PEN_MIN_INSIDE, max: LEAD_PEN_MAX_INSIDE } as const;
 /** The sizes a pen can have: 3 is the smallest ring with two gates side by side that are not corners (at size 2 the second gate lands on a corner); pens built before plan a6 are size 3 or 4 and are still mended, culled and counted. */
-export const PEN_PLAN_SIZES = { min: 3, max: PEN_SIZES.max } as const;
+const PEN_PLAN_SIZES = { min: 3, max: PEN_SIZES.max } as const;
 
 export interface PenPlan {
   readonly inside: { readonly min: Position; readonly max: Position };

@@ -39,7 +39,7 @@ export const HOLE_LEFT_REASONS = [
 
 export type HoleLeft = (typeof HOLE_LEFT_REASONS)[number];
 
-export interface RefillSelection {
+interface RefillSelection {
   /** Digs to fill, each with the block chosen for it. */
   readonly cells: readonly BuildCell[];
   /** Digs already holding the block the pass gave them, on an earlier attempt. */
@@ -132,7 +132,7 @@ function refillBlock(
  * Chooses what the refill pass fills: each route dig of the build, lowest first. A dig holding the block the pass gave it
  * on an earlier attempt is filled already; any other is left with its reason, or given a block.
  */
-export function selectRefill(bot: Bot, request: BuildRequest, progress: BuildProgress): RefillSelection {
+function selectRefill(bot: Bot, request: BuildRequest, progress: BuildProgress): RefillSelection {
   const bounds = boundsOf(request.cells);
   const carried = carriedCounts(bot);
   const cells: BuildCell[] = [];
