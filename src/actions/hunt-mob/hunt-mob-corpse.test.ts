@@ -63,6 +63,21 @@ for (const [label, n] of [["before the pursuit selects it (the gather of `collec
   });
 }
 
+// The reflex killed the blaze before the hunt began: its corpse is in the entity list with health 0 when `huntMob` starts (s5 S1).
+for (const rate of [20, 10]) {
+  test(`a blaze the reflex killed before the hunt began is no quarry at ${rate} tps: no_loaded_targets, no engagement`, async () => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const s = scene([blaze(CORPSE, 3)], { rate, clock });
+    reflexKills(s.bot, CORPSE);
+    const result = await clock.settle(huntMob(s.bot, REQUEST, {}, s.base), 30_000);
+    assert.equal(result.termination, "no_loaded_targets", JSON.stringify(result));
+    assert.match("error" in result ? result.error : "", /HUNT_TARGET_NOT_LOADED/);
+    assert.deepEqual(s.engaged, [], "no engagement of a corpse");
+    assert.deepEqual(result.hunt.targets, [], "the census lists no corpse");
+  });
+}
+
 test("a corpse nearer than a live blaze does not shadow it: the hunt engages the live one", async () => {
   const s = scene([blaze(CORPSE, 3), blaze(LIVE, 5)]);
   const engaged: number[] = [];

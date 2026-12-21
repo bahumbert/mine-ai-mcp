@@ -1,6 +1,7 @@
 // What a collection hunt observed so far and the evidence it answers with (moved out of hunt-mob.ts: over its size limit).
 import type { Bot } from "mineflayer";
 import type { CombatStyle } from "../../survival/index.js";
+import { entityHealth } from "../../world/end-fight.js";
 import { hasItemFamily } from "../../world/item-families.js";
 import { isHuntQuarry, protectedAnimalCount } from "../../world/protected-animals.js";
 import type { HuntEvidence, HuntMobRequest, HuntTargetSighting, HuntTermination } from "./contract.js";
@@ -87,10 +88,11 @@ export function startHuntObservation(
 
 /**
  * The ids this bot saw die, whoever killed them (its own hunt or the hostile reflex), until `lifetime` ends; a corpse stays in `bot.entities`
- * until the server removes it (as in `cull-hunt.ts` `dead`).
+ * until the server removes it (as in `cull-hunt.ts` `dead`). A corpse that was already there when the watch began is seeded from its health
+ * metadata 0 (a death before the request, s5 S1); an entity with no health metadata is not dead.
  */
 export function watchDeaths(bot: Bot, lifetime: AbortSignal): Set<number> {
-  const dead = new Set<number>();
+  const dead = new Set<number>(Object.values(bot.entities ?? {}).filter((entity) => entityHealth(bot, entity) === 0).map((entity) => entity.id));
   const onDead = (entity: Bot["entities"][number]) => { dead.add(entity.id); };
   bot.on("entityDead", onDead);
   const release = () => bot.removeListener("entityDead", onDead);

@@ -72,6 +72,36 @@ for (const row of cullRows) test(`a cull: ${row.name}`, async (t) => {
   }
 });
 
+test("a cull that begins with one grown cow's corpse (health 0) and one live cow: the live one is the quarry", async (t) => {
+  const inventory = { count: 0 };
+  const bot = huntBot(cows([2, 3]), inventory, 20, { dropName: "beef" });
+  const { id } = ownPen(bot, t);
+  // The corpse as the server sends it after a kill: health metadata 0, still in `bot.entities` (STOPGAP: the fake's `updateEntityHealth`, as in hunt-mob-corpse.test.ts).
+  harnesses.get(bot)!.combat.updateEntityHealth(10, 0);
+  const killed: number[] = [];
+  const result = await huntMob(bot, cullOf(id, 1, undefined), {}, { ...dependencies(bot, inventory, []), engageTarget: killing(bot, killed) });
+
+  assert.deepEqual(killed, [11], "the corpse at 2 is no quarry; the live cow at 3 is the one culled");
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.hunt.kills, 1);
+});
+
+test("an animal with no health metadata beside a corpse is not dead: it is the quarry the cull takes", async (t) => {
+  const inventory = { count: 0 };
+  const bot = huntBot(cows([2, 3, 4]), inventory, 20, { dropName: "beef" });
+  const { id } = ownPen(bot, t);
+  // The corpse at 2 (health 0, STOPGAP as above). The cow at 3 has no health key (`entityHealth` null): it is not in the dead set, so
+  // it is the nearest quarry; a mark of "no health" as dead would pass it by and cull the cow at 4.
+  harnesses.get(bot)!.combat.updateEntityHealth(10, 0);
+  Reflect.deleteProperty(bot.entities[11]!.metadata, bot.registry.entitiesByName.cow!.metadataKeys!.indexOf("health"));
+  const killed: number[] = [];
+  const result = await huntMob(bot, cullOf(id, 1, undefined), {}, { ...dependencies(bot, inventory, []), engageTarget: killing(bot, killed) });
+
+  assert.deepEqual(killed, [11], "the corpse at 2 is no quarry; the cow with no health key at 3 is not dead, so it is culled, not the one at 4");
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.hunt.kills, 1);
+});
+
 test("two cows leave during the approach: kills stop at the floor", async (t) => {
   const inventory = { count: 0 };
   const bot = huntBot(cows([2, 3, 4, 5, 6]), inventory, 20, { dropName: "beef" });
