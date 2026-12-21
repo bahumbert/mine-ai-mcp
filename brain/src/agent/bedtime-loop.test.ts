@@ -335,8 +335,8 @@ for (const taken of [false, true]) test(`a bedtime stop of a sheep hunt reads do
   const h = setup(clock, { mind });
   h.runtime.snapshot = { ...h.runtime.snapshot, inventory: [...h.runtime.snapshot.inventory, { name: "arbitrary", count: 1, families: ["bed"] }] };
   h.runtime.durations.collect_mob_drop = 100_000;
-  // (unverified) The game answers a bare caller cancel of a met hunt succeeded; `hunt-mob-goal-met.test.ts` shows the met-count answer only for an abort with a reason. Open: a contract check of a bare cancel.
-  h.runtime.answerOnCancel.collect_mob_drop = { result: {} };
+  // A cancelled met hunt answers succeeded with the goal's count and the interruption as `afterGoal` / `handoff` (hunt-mob.ts:699-702).
+  h.runtime.answerOnCancel.collect_mob_drop = { result: { afterGoal: "[HUNT_HANDOFF_INTERRUPTED] cancelled by caller", handoff: { kind: "interrupted", reason: "cancelled by caller" } } };
   const work = ordinary(h);
   try {
     await h.start();
@@ -351,7 +351,7 @@ for (const taken of [false, true]) test(`a bedtime stop of a sheep hunt reads do
     await reaches(clock, () => work.steps.some((step) => step.step.startsWith("hunt sheep")));
     const hunt = work.steps.find((step) => step.step.startsWith("hunt sheep"));
     assert.equal(hunt?.outcome, "done", "the hunt reads done, not interrupted");
-    assert.equal(hunt?.detail, "got 1 white_wool from sheep");
+    assert.match(hunt?.detail ?? "", /^got 1 white_wool from sheep; after it: \[HUNT_HANDOFF_INTERRUPTED\]/);
     assert.equal(work.steps.filter((step) => step.outcome === "failed").length, 0, "no failed step remembered");
   } finally { answer.release(); await h.stop(); }
   assert.equal(clock.pendingGlobalTimers(), 0, "no deadline left after the stop");

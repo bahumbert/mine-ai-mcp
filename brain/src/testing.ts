@@ -127,8 +127,8 @@ export class FakeRuntime implements BotRuntime {
   succeedNext: Partial<Record<ForegroundTool, { readonly result: Readonly<Record<string, unknown>>; readonly effect?: () => void }>> = {};
   /**
    * What a call of a tool settles as when the caller cancels it: none queued, `cancelled` (the game's answer to a bare cancel).
-   * A tool whose cancelled call keeps its goal settles `succeeded` with this result. Assumed, unverified for a bare cancel:
-   * `src/actions/hunt-mob/hunt-mob-goal-met.test.ts` shows the met-count answer for an abort with a reason only.
+   * A tool whose cancelled call keeps its goal settles `succeeded` with this result. A kept answer of a met hunt carries
+   * the runtime's `afterGoal` / `handoff` shape (`src/actions/hunt-mob/hunt-mob.ts:695-702`).
    */
   answerOnCancel: Partial<Record<ForegroundTool, { readonly result: Readonly<Record<string, unknown>> }>> = {};
   /** What a tool does to the fake world when a call of it settles as succeeded (a shelter test moves the bot down on each dig). */
