@@ -112,6 +112,7 @@ export interface CraftingNeeds {
   readonly inputs?: readonly string[];
   /** Chosen recipe edges, when the runtime provided complete provenance. */
   readonly recipes?: readonly { readonly result: string; readonly ingredients: readonly ItemCount[] }[];
+  /** With `planner_failed` or `uncraftable`: the ingredients of the recipes it could not plan, what to get first. */ readonly ingredients?: readonly string[];
 }
 
 /** One furnace recipe: any one of `inputs` cooks into `count` of `output`. */
@@ -395,10 +396,9 @@ export class McpBotRuntime implements BotRuntime {
     if (plan === undefined) return { status: "unknown", missing: [], ...(result.error !== undefined && { error: result.error }) };
     const steps = plan.steps ?? [];
     const inputs = new Set([...plan.requiredMaterials, ...steps.flatMap(({ ingredients }) => ingredients ?? [])].map(({ item }) => item));
-    const recipes = steps.flatMap(({ item, ingredients }) => item !== undefined && ingredients !== undefined && ingredients.every((entry) => entry.count !== undefined)
-      ? [{ result: item, ingredients: ingredients.map(({ item: name, count }) => ({ item: name, count: count! })) }] : []);
+    const recipes = steps.flatMap(({ item, ingredients }) => item !== undefined && ingredients !== undefined && ingredients.every((entry) => entry.count !== undefined) ? [{ result: item, ingredients: ingredients.map(({ item: name, count }) => ({ item: name, count: count! })) }] : []);
     const complete = plan.steps !== undefined && recipes.length === steps.length && (plan.status === "ready" || plan.status === "missing_materials");
-    return { status: plan.status, missing: plan.missingMaterials.map(({ item, count }) => ({ item, count })), inputs: [...inputs], ...(complete && { recipes }) };
+    return { status: plan.status, missing: plan.missingMaterials.map(({ item, count }) => ({ item, count })), inputs: [...inputs], ...(complete && { recipes }), ...(plan.ingredients !== undefined && { ingredients: plan.ingredients }) };
   }
 
   async smeltingRecipes(items: readonly string[]): Promise<SmeltingKnowledge> {

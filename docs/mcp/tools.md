@@ -324,7 +324,8 @@ checked whether a crafting table is needed, without modifying inventory.
 The optional `avoid` array softly penalizes missing leaf units before seen evidence
 and `prefer`; it does not assert that a material is absent. Carried units remain
 usable, and when all alternatives need avoided leaves the best concrete unmet plan
-is still returned. Defined in
+is still returned. A `planner_failed` or `uncraftable` plan names `ingredients`: the ingredients
+of the recipes it could not plan, in recipe order (absent when there are none). Defined in
 [src/actions/view-crafting-requirements/contract.ts](../../src/actions/view-crafting-requirements/contract.ts).
 
 ### `view_smelting_recipes`

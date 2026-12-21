@@ -14,6 +14,7 @@ export const craftingRequirementsSchema = z.object({ result: z.object({
     requirements: z.object({ plan: z.object({
         status: z.enum(["ready", "missing_materials", "uncraftable", "planner_failed"]), missingMaterials: z.array(z.object({ item: z.string(), count: z.number() })),
         requiredMaterials: z.array(z.object({ item: z.string() })).default([]),
+        ingredients: z.array(z.string()).optional(),
         steps: z.array(z.object({ item: z.string().optional(), ingredients: z.array(z.object({ item: z.string(), count: z.number().optional() })).optional() })).optional(),
       }).optional() }).optional(),
   }) });

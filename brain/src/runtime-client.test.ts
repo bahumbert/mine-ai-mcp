@@ -9,6 +9,7 @@ import { sameDimensionSql, seenPlacesSql } from "./bot-data-sql.ts";
 import { temporaryBotData } from "../../src/test-support/bot-data.js";
 import { conditionLine } from "./condition.ts";
 import { McpBotRuntime, newToolClient, parsePlaceSign, type ToolClient } from "./runtime-client.js";
+import { FakeRuntime } from "./testing.ts";
 import { viewCraftingRequirementsResultSchema } from "../../src/actions/view-crafting-requirements/contract.js";
 import { botDataQueryResultSchema } from "../../src/actions/query-bot-data/contract.js";
 
@@ -112,6 +113,25 @@ test("crafting needs forwards optional avoided materials", async () => {
     await runtime.craftingNeeds(items, [], avoid);
     assert.deepEqual(request?.arguments, { items: [{ item_name: "stone_pickaxe", count: 1 }], rationale: "Work out what crafting these would take.", response_format: "json" });
   }
+});
+
+test("crafting needs carries the ingredients a planner failure names, and none when the answer names none", async () => {
+  const plan = { status: "planner_failed", missingMaterials: [], requiredMaterials: [], carriedMaterials: [], steps: [], requiresCraftingTable: false, tree: "hay_block x1" };
+  const answers = [
+    viewCraftingRequirementsResultSchema.parse({ status: "failed", error: "[CRAFT_PLAN_UNAVAILABLE]", requirements: { items: [{ item: "hay_block", count: 1 }], plan: { ...plan, ingredients: ["wheat"] } } }),
+    viewCraftingRequirementsResultSchema.parse({ status: "succeeded", requirements: { items: [{ item: "hay_block", count: 1 }], plan: { ...plan, status: "uncraftable", tree: "hay_block x1" } } }),
+  ];
+  const replies = [...answers];
+  const client: ToolClient = { close: async () => {}, callTool: async () => ({ structuredContent: { response: { format: "json", data: { result: replies.shift() } } } }) };
+  const runtime = McpBotRuntime.over(client);
+  const named = await runtime.craftingNeeds([{ item: "hay_block", count: 1 }]);
+  assert.equal(named.status, "planner_failed");
+  assert.deepEqual(named.ingredients, ["wheat"]);
+  assert.equal("ingredients" in (await runtime.craftingNeeds([{ item: "hay_block", count: 1 }])), false);
+  const fake = new FakeRuntime();
+  fake.recipes = { hay_block: { makes: 1, needs: [{ item: "wheat", count: 9 }] }, wheat: { makes: 9, needs: [{ item: "hay_block", count: 1 }] } };
+  fake.unplannable = ["hay_block"];
+  assert.deepEqual((await fake.craftingNeeds([{ item: "hay_block", count: 1 }])).ingredients, ["wheat"]);
 });
 import { stanceErrorKind } from "./combat-policy.ts";
 import { DatabaseSync } from "node:sqlite";

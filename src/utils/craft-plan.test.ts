@@ -120,6 +120,35 @@ test("a requested item that only crafts back out of itself still cannot be plann
   assert.equal(planCraftingFromInventory(bot, [{ ...registry.itemsByName.coal, count: 1 }]).kind, "planner_failed");
 });
 
+test("a planner failure names the ingredients of the recipes it could not plan", () => {
+  // Hay bale needs 9 wheat and wheat is made only from the bale: with no wheat carried the plan loops, so wheat is what to get.
+  const { bot } = craftingBot({}, true, HAY_RECIPES);
+  const preparation = planCraftingFromInventory(bot, [{ ...registry.itemsByName.hay_block, count: 1 }]);
+  assert.equal(preparation.kind, "planner_failed");
+  assert.deepEqual(preparation.plan.ingredients, ["wheat"]);
+});
+
+test("a plan with what it needs carried, or with an item that has no recipe, names no ingredients", () => {
+  const carried = planCraftingFromInventory(craftingBot({ wheat: 9 }, true, HAY_RECIPES).bot, [{ ...registry.itemsByName.hay_block, count: 1 }]);
+  assert.equal(carried.kind, "ready");
+  assert.equal("ingredients" in carried.plan, false);
+  const uncraftable = planCraftingFromInventory(craftingBot({}).bot, [{ ...registry.itemsByName.apple, count: 1 }]);
+  assert.equal(uncraftable.kind, "uncraftable");
+  assert.equal("ingredients" in uncraftable.plan, false);
+});
+
+test("a request with an item that has no recipe and a looping target names the looping target's ingredients", () => {
+  // The answer is uncraftable (the item with no recipe comes first); the ingredients still name what the bale's loop needs.
+  const { bot } = craftingBot({}, true, HAY_RECIPES);
+  const preparation = planCraftingFromInventory(bot, [
+    { ...registry.itemsByName.apple, count: 1 },
+    { ...registry.itemsByName.hay_block, count: 1 },
+  ]);
+  assert.equal(preparation.kind, "uncraftable");
+  assert.deepEqual(preparation.items, ["apple"]);
+  assert.deepEqual(preparation.plan.ingredients, ["wheat"]);
+});
+
 test("distinguishes an item with no crafting recipe", () => {
   const { bot } = craftingBot({});
 

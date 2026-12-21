@@ -30,6 +30,11 @@ export interface CraftPlanEvidence {
   readonly missingMaterials: CraftMaterial[];
   readonly requiresCraftingTable: boolean;
   readonly tree: string;
+  /**
+   * With a `planner_failed` or `uncraftable` status: the ingredients of the recipes the planner could not plan, in recipe
+   * order, each once (what to get to unblock the plan). Absent when there are none.
+   */
+  readonly ingredients?: readonly string[];
 }
 
 type MineflayerRecipe = ReturnType<Bot["recipesAll"]>[number];
@@ -363,6 +368,16 @@ function evidence(
   };
 }
 
+/** Adds the names of the items the recipes take, in recipe order; a name already in the set keeps its place. */
+function addIngredientNames(bot: Bot, recipes: readonly MineflayerRecipe[], into: Set<string>): void {
+  for (const recipe of recipes) for (const ingredient of recipeInputs(recipe)) into.add(itemName(bot, ingredient.id));
+}
+
+/** Adds the ingredients a blocked plan names to its evidence, when there are any. */
+function withIngredients(plan: CraftPlanEvidence, ingredients: ReadonlySet<string>): CraftPlanEvidence {
+  return ingredients.size === 0 ? plan : { ...plan, ingredients: [...ingredients] };
+}
+
 /**
  * Plan an all-or-nothing crafting batch without mutating the bot.
  * Earlier targets reserve their requested output while intermediate surplus
@@ -403,9 +418,11 @@ export function planCraftingFromInventory(bot: Bot, targets: readonly CraftTarge
   const plannedTargets: PlannedTarget[] = [];
   const uncraftable: string[] = [];
   const plannerFailures: string[] = [];
+  const blockedIngredients = new Set<string>();
 
   for (const target of targets) {
-    if (state.recipes(target.id).length === 0) {
+    const recipes = state.recipes(target.id);
+    if (recipes.length === 0) {
       uncraftable.push(target.name);
       plannedTargets.push({ target });
       continue;
@@ -414,6 +431,7 @@ export function planCraftingFromInventory(bot: Bot, targets: readonly CraftTarge
     const planned = planNeededItem(bot, state, target.id, target.count, new Set(), false);
     if ("cycle" in planned) {
       plannerFailures.push(target.name);
+      addIngredientNames(bot, recipes, blockedIngredients);
       plannedTargets.push({ target });
       continue;
     }
@@ -425,14 +443,14 @@ export function planCraftingFromInventory(bot: Bot, targets: readonly CraftTarge
     return {
       kind: "uncraftable",
       items: uncraftable,
-      plan: evidence(bot, "uncraftable", state, plannedTargets),
+      plan: withIngredients(evidence(bot, "uncraftable", state, plannedTargets), blockedIngredients),
     };
   }
   if (plannerFailures.length > 0) {
     return {
       kind: "planner_failed",
       items: plannerFailures,
-      plan: evidence(bot, "planner_failed", state, plannedTargets),
+      plan: withIngredients(evidence(bot, "planner_failed", state, plannedTargets), blockedIngredients),
     };
   }
   if (state.missing.size > 0) {

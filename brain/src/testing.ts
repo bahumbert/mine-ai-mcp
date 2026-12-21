@@ -260,7 +260,8 @@ export class FakeRuntime implements BotRuntime {
     this.preferences.push(prefer);
     const unknown = items.filter(({ item }) => this.notItems.has(item)).map(({ item }) => item);
     if (unknown.length > 0) return { status: "unknown", missing: [], error: `[UNKNOWN_CRAFT_ITEMS] Minecraft has no registry items named: ${unknown.join(", ")}.` };
-    if (items.some(({ item }) => this.unplannable.includes(item))) return { status: "planner_failed", missing: [] };
+    const blocked = this.blockingIngredients(items);
+    if (items.some(({ item }) => this.unplannable.includes(item))) return { status: "planner_failed", missing: [], ...(blocked.length > 0 && { ingredients: blocked }) };
     if (items.some(({ item }) => this.recipes[item] === undefined)) return { status: "uncraftable", missing: [] };
     const leaves = new Map<string, number>();
     const recipes: NonNullable<CraftingNeeds["recipes"]>[number][] = [];
@@ -579,6 +580,15 @@ export class FakeRuntime implements BotRuntime {
 
   private carried(item: string): number {
     return this.snapshot.inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
+  }
+
+  /** The direct ingredients of the unplannable items' recipes, in order, each once (what the real planner names; `unplannable` items have recipes). */
+  private blockingIngredients(items: readonly ItemCount[]): string[] {
+    const names = new Set<string>();
+    for (const { item } of items) {
+      if (this.unplannable.includes(item)) for (const need of this.recipes[item]?.needs ?? []) names.add(need.item);
+    }
+    return [...names];
   }
 
   /** Every item the recipe tree of `item` takes, the intermediate ones included. */

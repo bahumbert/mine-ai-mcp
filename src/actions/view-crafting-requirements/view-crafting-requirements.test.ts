@@ -162,6 +162,14 @@ test("the action plans wheat from a seen hay bale", async () => {
   assert.equal((await ask()).status, "failed", "with no seen provider a hay bale is not known: the loop stays");
 });
 
+test("a planner failure answer names the ingredients the failed plan needs", async () => {
+  const recipes = [craftingRecipe("hay_block", 1, { wheat: 9 }, true), craftingRecipe("wheat", 9, { hay_block: 1 })];
+  const result = await viewCraftingRequirements(craftingBot({}, true, recipes).bot, { items: [{ itemName: "hay_block", count: 1 }] }, {});
+  assert.equal(result.status, "failed");
+  assert.equal(result.requirements.plan?.status, "planner_failed");
+  assert.deepEqual(viewCraftingRequirementsResultSchema.parse(result).requirements.plan?.ingredients, ["wheat"]);
+});
+
 test("an unknown item that is a mob is answered with what the mob drops; other unknown names with closest ids", async () => {
   const { bot } = craftingBot({}, false);
   const result = await viewCraftingRequirements(bot, { items: [{ itemName: "cow", count: 1 }, { itemName: "sticks", count: 1 }] }, {});
