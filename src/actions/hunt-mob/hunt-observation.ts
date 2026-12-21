@@ -89,7 +89,7 @@ export function startHuntObservation(
  * The ids this bot saw die, whoever killed them (its own hunt or the hostile reflex), until `lifetime` ends; a corpse stays in `bot.entities`
  * until the server removes it (as in `cull-hunt.ts` `dead`).
  */
-export function watchDeaths(bot: Bot, lifetime: AbortSignal): ReadonlySet<number> {
+export function watchDeaths(bot: Bot, lifetime: AbortSignal): Set<number> {
   const dead = new Set<number>();
   const onDead = (entity: Bot["entities"][number]) => { dead.add(entity.id); };
   bot.on("entityDead", onDead);

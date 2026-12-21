@@ -27,6 +27,7 @@ import { fightStop, pursuitStop, withProtectedAreasAnswer } from "./hunt-stops.j
 import { huntAdmissionChecks, type HuntRefusal } from "./margin-gate.js";
 import { positionOf } from "./engage-target.js";
 import { compareCollectionTargets } from "./target-selection.js";
+import { watchDeaths } from "./hunt-observation.js";
 
 type CullEnd = NonNullable<NonNullable<HuntEvidence["cull"]>["end"]>;
 type CullAttempt =
@@ -46,7 +47,7 @@ class CullCollection {
   private readonly waterPursuit;
   private readonly before: ReadonlyMap<string, number>;
   /** Animals this bot saw die (its own kills and anyone else's): a corpse stays in `bot.entities` until the server removes it. */
-  private readonly dead = new Set<number>();
+  private readonly dead: Set<number>;
   private kills = 0;
   private targetsEngaged = 0;
   private attacks = 0;
@@ -71,6 +72,7 @@ class CullCollection {
     observe: ObserveRequest,
   ) {
     this.cull = request.cull!;
+    this.dead = watchDeaths(bot, lifetime);
     this.mob = bot.registry.entitiesByName[request.mobName];
     this.before = carriedByName(bot);
     this.waterPursuit = new WaterPursuitAllowance(bot, {
@@ -78,11 +80,6 @@ class CullCollection {
       requestedGain: () => this.kills,
       signal: lifetime,
     });
-    const onDead = (entity: Entity) => { this.dead.add(entity.id); };
-    bot.on("entityDead", onDead);
-    const release = () => bot.removeListener("entityDead", onDead);
-    if (lifetime.aborted) release();
-    else lifetime.addEventListener("abort", release, { once: true });
     observe(() => ({
       baseline: { item: "kills", count: 0 },
       goalMet: this.done(),
