@@ -1,6 +1,10 @@
 // The sky walk: for each material of a chunk, whether it lies open to the sky, under water or roofed (spec 2026-12-11-l5-log-targets D1).
-import { cellHoldsWater, isPassable, type LoadedBlock } from "../navigation/index.js";
+import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
+import { cellHoldsWater, isPassable, stateObservation, type LoadedBlock } from "../navigation/index.js";
 import { CHUNK_WIDTH } from "./chunks.js";
+import { heightHint } from "./height-hints.js";
+import { treePartTest } from "./target-situation.js";
 
 /**
  * Where a material of a chunk lies (spec 2026-12-11-l5-log-targets D1): `open` when a block of it is reached from the
@@ -60,13 +64,53 @@ interface SkyWalk {
   readonly tree: Uint8Array;
   readonly stopped: Uint8Array;
   readonly groundY: Int32Array;
+  /** Whether a liquid cell (water or lava) came before the stop, and the world y just above the highest one. */
+  readonly surfaced: Uint8Array;
+  readonly surfaceY: Int32Array;
   openColumns: number;
+}
+
+/** A walk over `columns` columns, all open to the sky. */
+function newSkyWalk(columns: number): SkyWalk {
+  return {
+    wet: new Uint8Array(columns),
+    lava: new Uint8Array(columns),
+    tree: new Uint8Array(columns),
+    stopped: new Uint8Array(columns),
+    groundY: new Int32Array(columns),
+    surfaced: new Uint8Array(columns),
+    surfaceY: new Int32Array(columns),
+    openColumns: columns,
+  };
+}
+
+/** Clears a walk for its next column: every column open again, no flag set (the stop and surface levels are read only when their flag is set). */
+function resetSkyWalk(walk: SkyWalk): void {
+  walk.wet.fill(0);
+  walk.lava.fill(0);
+  walk.tree.fill(0);
+  walk.stopped.fill(0);
+  walk.surfaced.fill(0);
+  walk.openColumns = walk.wet.length;
 }
 
 const SKY_RANK: Record<SkyMark, number> = { roofed: 0, under_water: 1, open: 2 };
 const SKY_SECTION_HEIGHT = 16;
 /** A chunk column: one cell per horizontal index of a section. */
 const SKY_COLUMNS = CHUNK_WIDTH * CHUNK_WIDTH;
+
+/** One column's ground read (`columnGround`): feet levels, and what its walk passed above the ground. */
+export interface ColumnGround {
+  /** The ground's feet level: the solid cell that stops the walk, + 1; the world floor when no cell stops it. */
+  readonly groundY: number;
+  /** The feet level above the highest water or lava cell over the ground; `groundY` when the column is dry. */
+  readonly surfaceY: number;
+  /** The column's top cell: the packet's first-air height - 1 (the top of a tree, a roof); the walk starts here. */
+  readonly topY: number;
+  readonly wet: boolean;
+  readonly lava: boolean;
+  readonly tree: boolean;
+}
 
 /**
  * Where each of `materials` lies in the chunk (spec 2026-12-11-l5-log-targets D1): one walk per column, sections from the
@@ -102,14 +146,7 @@ export function materialSkyMarks(
     const known = best.get(state.name);
     if (known === undefined || SKY_RANK[sky] > SKY_RANK[known]) best.set(state.name, sky);
   };
-  const walk: SkyWalk = {
-    wet: new Uint8Array(SKY_COLUMNS),
-    lava: new Uint8Array(SKY_COLUMNS),
-    tree: new Uint8Array(SKY_COLUMNS),
-    stopped: new Uint8Array(SKY_COLUMNS),
-    groundY: new Int32Array(SKY_COLUMNS),
-    openColumns: SKY_COLUMNS,
-  };
+  const walk = newSkyWalk(SKY_COLUMNS);
 
   for (let sectionIndex = sections.length - 1; sectionIndex >= 0 && walk.openColumns > 0; sectionIndex -= 1) {
     const data = sections[sectionIndex]!.data;
@@ -187,6 +224,11 @@ function walkSkySection(
 function walkSkyCell(state: StateSky, column: number, record: (state: StateSky, sky: SkyMark) => void, walk: SkyWalk, cellY: number): void {
   if (state.kind === "wet") walk.wet[column] = 1;
   if (state.kind === "tree") walk.tree[column] = 1;
+  // The walk meets the column's top first, so the first liquid cell is the highest one.
+  if ((state.kind === "wet" || state.kind === "liquid") && !walk.surfaced[column]) {
+    walk.surfaced[column] = 1;
+    walk.surfaceY[column] = cellY + 1;
+  }
   if (state.kind === "liquid") {
     walk.lava[column] = 1;
     return;
@@ -198,6 +240,71 @@ function walkSkyCell(state: StateSky, column: number, record: (state: StateSky, 
     walk.groundY[column] = cellY;
     walk.openColumns -= 1;
   }
+}
+
+/** A column's first-air height from the packet heightmap (`heightHint`): null when no packet covers the column. */
+export type HeightHint = (x: number, z: number) => number | null;
+
+/** The part of a Prismarine chunk column the column reader reads: a cell's state id, the cell in the column's own x and z. */
+interface ChunkColumnStates {
+  getBlockStateId(position: Vec3): number;
+}
+
+/** The record of a column walk that keeps nothing (one column's ground keeps no material marks). */
+const NO_RECORD = (): void => undefined;
+
+/**
+ * `columnGround` for many columns: the tree reader, the walk and the cell-kind cache are built once. The walk starts at the column's top, the cell under its
+ * first-air height (the packet's heightmap: no cell above it holds water, lava or a tree part), so the empty sky is never
+ * read. A column with no height hint answers null and walks nothing; so does a column whose chunk is not loaded.
+ */
+export function columnGroundReader(bot: Bot, hint: HeightHint = heightHint(bot)): (x: number, z: number) => ColumnGround | null {
+  const isTreePart = treePartTest(bot);
+  // Mineflayer's typings leave the dimension's floor off `game` (`game.js:70-82`).
+  const floorY = (bot.game as typeof bot.game & { minY: number }).minY;
+  // The sync world's column, as `world.ts` reads it: Prismarine answers a cell's state id from it with no Block object.
+  const world = bot.world as unknown as { getColumn(chunkX: number, chunkZ: number): ChunkColumnStates | null | undefined };
+  // One walk, one cursor and one state cache for the reader: a column resets the walk instead of making one.
+  const walk = newSkyWalk(1);
+  const cursor = new Vec3(0, 0, 0);
+  const states = new Map<number, StateSky>();
+  const stateSky = (stateId: number): StateSky => {
+    let known = states.get(stateId);
+    if (known === undefined) {
+      known = { kind: skyCellKind(stateObservation(bot, stateId), isTreePart), name: undefined };
+      states.set(stateId, known);
+    }
+    return known;
+  };
+  return (x, z) => {
+    const firstAir = hint(x, z);
+    if (firstAir === null) return null;
+    const chunk = world.getColumn(x >> 4, z >> 4);
+    if (!chunk) return null;
+    const topY = firstAir - 1;
+    resetSkyWalk(walk);
+    cursor.x = x & 15;
+    cursor.z = z & 15;
+    for (let y = topY; y >= floorY && walk.openColumns > 0; y -= 1) {
+      cursor.y = y;
+      walkSkyCell(stateSky(chunk.getBlockStateId(cursor)), 0, NO_RECORD, walk, y);
+    }
+    const stopped = walk.stopped[0] === 1;
+    const groundY = stopped ? walk.groundY[0]! + 1 : floorY;
+    return {
+      groundY,
+      surfaceY: walk.surfaced[0] === 1 ? walk.surfaceY[0]! : groundY,
+      topY,
+      wet: walk.wet[0] === 1,
+      lava: walk.lava[0] === 1,
+      tree: walk.tree[0] === 1,
+    };
+  };
+}
+
+/** One column's ground (`columnGroundReader`), read once; the walk of the frontier's chunk scan, column by column. */
+export function columnGround(bot: Bot, x: number, z: number, hint: HeightHint = heightHint(bot)): ColumnGround | null {
+  return columnGroundReader(bot, hint)(x, z);
 }
 
 /** The sky walk's kind of a cell: wet is water or waterlogged; a liquid that is not wet is lava (the only other liquid). */

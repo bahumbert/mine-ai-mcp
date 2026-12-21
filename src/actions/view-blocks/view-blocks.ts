@@ -15,6 +15,7 @@ import { Vec3 } from "vec3";
 import { observeMineflayerBlock } from "../../navigation/index.js";
 import { tagsOf } from "../../world/block-tags.js";
 import { findLoadedBlockPositions, isLiquid } from "../../world/index.js";
+import { columnGroundReader, type ColumnGround } from "../../world/chunk-sky.js";
 import { situationReader } from "../../world/target-situation.js";
 import { holdsWater } from "../../navigation/world/deep-water.js";
 import { harvestToolsOf, toolClassOf } from "../../world/block-kind.js";
@@ -35,9 +36,11 @@ import {
   type NamedBlockKind,
   type FoundBlock,
   type ObservedBlock,
+  type SurfaceFlag,
   type ViewBlocksRequest,
   type ViewBlocksResult,
   type ViewBlocksReport,
+  type ViewSurface,
 } from "./contract.js";
 
 function observe(bot: Bot, position: Vec3): ObservedBlock {
@@ -164,6 +167,30 @@ function box(bot: Bot, request: NonNullable<ViewBlocksRequest["box"]>): NonNulla
   };
 }
 
+/** The flags a column holds, in the order the reply names them. */
+function surfaceFlags(ground: ColumnGround): SurfaceFlag[] {
+  const flags: SurfaceFlag[] = [];
+  if (ground.wet) flags.push("wet");
+  if (ground.lava) flags.push("lava");
+  if (ground.tree) flags.push("tree");
+  return flags;
+}
+
+/** Every column of the area, row by row (z), each `[groundY, surfaceY, topY, flags]` or null when its chunk or height hint is missing. */
+function surface(bot: Bot, area: NonNullable<ViewBlocksRequest["surface"]>): ViewSurface {
+  const readColumn = columnGroundReader(bot);
+  const rows: ViewSurface["rows"] = [];
+  for (let z = area.min.z; z <= area.max.z; z += 1) {
+    const columns: ViewSurface["rows"][number]["columns"] = [];
+    for (let x = area.min.x; x <= area.max.x; x += 1) {
+      const ground = readColumn(x, z);
+      columns.push(ground === null ? null : [ground.groundY, ground.surfaceY, ground.topY, surfaceFlags(ground)]);
+    }
+    rows.push({ z, columns });
+  }
+  return { min: { ...area.min }, max: { ...area.max }, rows };
+}
+
 export function viewBlocks(bot: Bot, request: ViewBlocksRequest): ViewBlocksResult {
   const feet = bot.entity.position.floored();
   const report: ViewBlocksReport = {
@@ -174,6 +201,7 @@ export function viewBlocks(bot: Bot, request: ViewBlocksRequest): ViewBlocksResu
     box: request.box ? box(bot, request.box) : null,
     cells: request.cells.map((cell) => observe(bot, new Vec3(cell.x, cell.y, cell.z))),
   };
+  if (request.surface) report.surface = surface(bot, request.surface);
   if (request.kinds !== undefined && request.kinds.length > 0) {
     const kinds: Record<string, NamedBlockKind> = {};
     for (const name of request.kinds) {
@@ -252,6 +280,23 @@ function drawBox(report: NonNullable<ViewBlocksReport["box"]>): string[] {
   return lines;
 }
 
+/** One row per z, each column `ground/surface/top` then its flags; `?` for a column with no chunk or no height hint. */
+function drawSurface(surface: ViewSurface): string[] {
+  const lines = [
+    `### Surface, x ${surface.min.x}..${surface.max.x} across, z ${surface.min.z}..${surface.max.z} down (ground/surface/top flags per column; ? = chunk not loaded or no height hint)`,
+  ];
+  for (const row of surface.rows) {
+    const columns = row.columns.map((column) => {
+      if (column === null) return "?";
+      const [groundY, surfaceY, topY, flags] = column;
+      const heights = `${groundY}/${surfaceY}/${topY}`;
+      return flags.length === 0 ? heights : `${heights} ${flags.join(" ")}`;
+    });
+    lines.push(`- z=${row.z}: ${columns.join(", ")}`);
+  }
+  return lines;
+}
+
 export function formatViewBlocksResult(result: ViewBlocksResult): string {
   const { blocks } = result;
   const lines = [
@@ -273,6 +318,7 @@ export function formatViewBlocksResult(result: ViewBlocksResult): string {
     for (const cell of blocks.cells)
       lines.push(`- ${cell.x}, ${cell.y}, ${cell.z}: ${cell.name} (${shapeWords(cell)})`);
   }
+  if (blocks.surface) lines.push("", ...drawSurface(blocks.surface));
   if (blocks.kinds !== undefined) {
     lines.push("", "### Kinds");
     for (const [name, kind] of Object.entries(blocks.kinds)) {

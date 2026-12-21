@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
+import { emitHeightHints } from "../../test-support/fake-bot/heightmap-packet.js";
 import { parseViewBlocksRequest, viewBlocksReportSchema } from "./contract.js";
 import { formatViewBlocksResult, viewBlocks } from "./view-blocks.js";
 
@@ -27,7 +28,7 @@ function fakeBot(placed: Record<string, Placed>, options: { readonly version?: s
 }
 
 test("a view needs at least one of find, box, or cells, dedupes names, and defaults the limit", () => {
-  assert.throws(() => parseViewBlocksRequest({}), /needs find, box, cells, or kinds/);
+  assert.throws(() => parseViewBlocksRequest({}), /needs find, box, cells, kinds, or surface/);
   const parsed = parseViewBlocksRequest({ find: { block_names: ["Obsidian", "minecraft:obsidian", "lava"] } });
   assert.deepEqual(parsed.find, { blockNames: ["obsidian", "lava"], limit: 12 });
   assert.equal(parsed.box, null);
@@ -310,4 +311,77 @@ test("a kinds read gives the registry hardness, and a fluid is told apart by `fl
   // The 1.21.4 registry lists water as diggable at hardness 100: not a null hardness.
   assert.equal(kinds.water!.hardness, 100);
   assert.equal(kinds.water!.fluid, true);
+});
+
+/** The first-air height of each column that is not dry ground: the ground's air is 61 (stone at 60). */
+const SURFACE_FIRST_AIR: Record<string, number> = { "1,0": 63, "2,0": 62, "3,0": 63 };
+const surfaceFirstAir = (x: number, z: number) => SURFACE_FIRST_AIR[`${x},${z}`] ?? 61;
+
+/** A loaded chunk column at the origin with solid ground up to y 60 (feet at 61) and the named cells over it; `hinted` emits its heightmap. */
+function groundedBot(placed: Record<string, Placed>, loaded: [number, number][] = [[0, 0]], hinted = true) {
+  const bot = createFakeBot({
+    position: new Vec3(0.5, 64, 0.5),
+    groundY: 60,
+    loadedColumns: loaded,
+    cells: Object.fromEntries(
+      Object.entries(placed).map(([cell, block]) => [cell, block.properties ? { name: block.name, properties: block.properties } : block.name]),
+    ),
+  }).bot;
+  if (hinted) emitHeightHints(bot, loaded, surfaceFirstAir);
+  return bot;
+}
+
+/** Four columns on the ground at z 0: dry, a pond (water to y 62), a lava cell at y 61, and a tree (log and leaves). */
+const SURFACE_CELLS: Record<string, Placed> = {
+  [key(1, 61, 0)]: { name: "water", properties: { level: "0" } },
+  [key(1, 62, 0)]: { name: "water", properties: { level: "0" } },
+  [key(2, 61, 0)]: { name: "lava", properties: { level: "0" } },
+  [key(3, 61, 0)]: { name: "oak_log" },
+  [key(3, 62, 0)]: { name: "oak_leaves" },
+};
+
+test("a surface read gives each column's ground and the top of its liquid, with the flags wet, lava and tree", () => {
+  const result = viewBlocks(groundedBot(SURFACE_CELLS), parseViewBlocksRequest({ surface: { min: { x: 0, z: 0 }, max: { x: 3, z: 0 } } }));
+  assert.equal(result.status, "succeeded");
+  assert.deepEqual(result.blocks.surface, {
+    min: { x: 0, z: 0 },
+    max: { x: 3, z: 0 },
+    rows: [{ z: 0, columns: [[61, 61, 60, []], [61, 63, 62, ["wet"]], [61, 62, 61, ["lava"]], [61, 61, 62, ["tree"]]] }],
+  });
+  assert.equal(viewBlocksReportSchema.safeParse(result.blocks).success, true);
+});
+
+test("a surface column of a chunk the bot has not loaded reads null, and a loaded column beside it reads", () => {
+  const result = viewBlocks(groundedBot({}), parseViewBlocksRequest({ surface: { min: { x: 15, z: 0 }, max: { x: 16, z: 0 } } }));
+  assert.deepEqual(result.blocks.surface!.rows, [{ z: 0, columns: [[61, 61, 60, []], null] }]);
+});
+
+test("a column with no height hint is null: its chunk's heightmap was never captured", () => {
+  const result = viewBlocks(groundedBot({}, [[0, 0]], false), parseViewBlocksRequest({ surface: { min: { x: 0, z: 0 }, max: { x: 1, z: 0 } } }));
+  assert.deepEqual(result.blocks.surface!.rows, [{ z: 0, columns: [null, null] }]);
+});
+
+test("a surface read 64 columns wide is answered with 64 columns", () => {
+  const loaded: [number, number][] = [[0, 0], [1, 0], [2, 0], [3, 0]];
+  const result = viewBlocks(groundedBot({}, loaded), parseViewBlocksRequest({ surface: { min: { x: 0, z: 0 }, max: { x: 63, z: 0 } } }));
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.blocks.surface!.rows[0]!.columns.length, 64);
+  assert.deepEqual(result.blocks.surface!.rows[0]!.columns[63], [61, 61, 60, []]);
+});
+
+test("a surface read takes at most 64 columns a side: 64 is taken, 65 and a min above max are refused", () => {
+  const area = (width: number) => ({ surface: { min: { x: 0, z: 0 }, max: { x: width - 1, z: 63 } } });
+  assert.notEqual(parseViewBlocksRequest(area(64)).surface, null);
+  assert.throws(() => parseViewBlocksRequest(area(65)));
+  assert.throws(() => parseViewBlocksRequest({ surface: { min: { x: 0, z: 0 }, max: { x: 0, z: 64 } } }));
+  assert.throws(() => parseViewBlocksRequest({ surface: { min: { x: 1, z: 0 }, max: { x: 0, z: 0 } } }));
+});
+
+test("the surface read is written per column as ground/surface/top and flags, and an unloaded or unhinted column as ?", () => {
+  const result = viewBlocks(groundedBot(SURFACE_CELLS), parseViewBlocksRequest({ surface: { min: { x: 1, z: 0 }, max: { x: 16, z: 0 } } }));
+  const text = formatViewBlocksResult(result);
+  assert.match(text, /61\/63\/62 wet/);
+  assert.match(text, /61\/62\/61 lava/);
+  assert.match(text, /61\/61\/62 tree/);
+  assert.match(text, /\?$/m);
 });
