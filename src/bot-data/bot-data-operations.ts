@@ -3,18 +3,21 @@ import type { DatabaseSync, SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type { SqlBotDataRow } from "./sql-bot-data.js";
 
 /**
- * A named body of bot-data work. It runs on one connection inside a transaction (`write`) or a read-only boundary
- * (`read`); its `args` and result are structured-clone data, so the same body can run on a store worker later.
+ * A named body of bot-data work. It runs on one connection inside a transaction (`write`), a read-only boundary
+ * (`read`), or synchronous writable setup with no transaction around it (`setup`, for a body that must not be wrapped in
+ * one: the knowledge install opens its own); its `args` and result are structured-clone data, so it can run on a store worker.
  */
 export interface BotDataOperation<A, R> {
   readonly name: string;
-  readonly kind: "write" | "read";
+  readonly kind: BotDataOperationKind;
   readonly replayOnReopen: boolean;
   readonly body: (database: DatabaseSync, args: A) => R;
 }
 
+export type BotDataOperationKind = "write" | "read" | "setup";
+
 export interface BotDataOperationOptions {
-  readonly kind?: "write" | "read";
+  readonly kind?: BotDataOperationKind;
   /** A store worker that starts again runs this operation once more (the action catalog, for one). */
   readonly replayOnReopen?: boolean;
 }

@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import { defineBotDataOperation } from "./bot-data-operations.js";
 import { installDataDictionary } from "./minecraft-knowledge.js";
 import type { SqlBotData, SqlBotDataRow } from "./sql-bot-data.js";
 
@@ -77,10 +78,19 @@ export function getSqlQuery<Row>(database: DatabaseSync, query: BoundSqlQuery<Ro
   return row && query.definition.parseRow(row);
 }
 
-/** Publish every SQL action's canonical read recipes in disposable runtime knowledge. */
-export function installActionQueryCatalog(data: SqlBotData, actions: readonly ActionSqlQueries[]): void {
-  const entries = catalogRows(actions);
-  data.withWritableDatabase((database) => {
+/** One catalog row as plain data: it crosses to a store worker as an operation's args, so no functions. */
+export interface ActionCatalogRow {
+  readonly actionName: string;
+  readonly queryId: string;
+  readonly produces: string;
+  readonly parameterNames: readonly string[];
+  readonly sql: string;
+}
+
+/** Publishes every SQL action's canonical read recipes; a replacement worker publishes them again. */
+export const installActionQueryCatalogOp = defineBotDataOperation<readonly ActionCatalogRow[], void>(
+  "install-action-query-catalog",
+  (database, rows) => {
     database.exec(`
       CREATE TABLE knowledge.action_queries (
         action_name TEXT NOT NULL,
@@ -95,26 +105,20 @@ export function installActionQueryCatalog(data: SqlBotData, actions: readonly Ac
     const insert = database.prepare(
       "INSERT INTO knowledge.action_queries (action_name, query_id, produces, parameter_names, sql) VALUES (?, ?, ?, ?, ?)",
     );
-    for (const entry of entries) {
-      insert.run(
-        entry.actionName,
-        entry.query.id,
-        entry.query.produces,
-        JSON.stringify(entry.query.parameterNames),
-        entry.query.sql.trim(),
-      );
+    for (const row of rows) {
+      insert.run(row.actionName, row.queryId, row.produces, JSON.stringify(row.parameterNames), row.sql);
     }
 
     installDataDictionary(database);
     describeActionQueryCatalog(database);
-  }, { name: "installActionQueryCatalog" });
-}
+  },
+  { kind: "setup", replayOnReopen: true },
+);
 
-function catalogRows(
-  actions: readonly ActionSqlQueries[],
-): { readonly actionName: string; readonly query: SqlQueryCatalogEntry }[] {
+/** The catalog rows of the actions, with a query id defined twice only when both definitions are the same. */
+export function actionCatalogRows(actions: readonly ActionSqlQueries[]): ActionCatalogRow[] {
   const definitions = new Map<string, SqlQueryCatalogEntry>();
-  const rows: { readonly actionName: string; readonly query: SqlQueryCatalogEntry }[] = [];
+  const rows: ActionCatalogRow[] = [];
   for (const action of actions) {
     for (const query of action.queries) {
       const existing = definitions.get(query.id);
@@ -122,7 +126,13 @@ function catalogRows(
         throw new TypeError(`SQL query id ${query.id} has conflicting definitions.`);
       }
       definitions.set(query.id, query);
-      rows.push({ actionName: action.actionName, query });
+      rows.push({
+        actionName: action.actionName,
+        queryId: query.id,
+        produces: query.produces,
+        parameterNames: [...query.parameterNames],
+        sql: query.sql.trim(),
+      });
     }
   }
   return rows;

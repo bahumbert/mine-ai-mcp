@@ -143,12 +143,16 @@ export class BotDataConnection {
     });
   }
 
-  /** Runs a registered operation by name: a `read` operation in `readOnly`, a `write` one in `transaction`. */
+  /**
+   * Runs a registered operation by name: a `read` operation in `readOnly`, a `write` one in `transaction`, a `setup` one
+   * in `withWritableDatabase` (no transaction, so it may ATTACH).
+   */
   execute(name: string, args: unknown): unknown {
     const operation = findBotDataOperation(name);
     if (operation === undefined) throw new TypeError(`unknown bot-data operation ${name}`);
     const context = { name };
     if (operation.kind === "read") return this.readOnly(context, (database) => operation.body(database, args));
+    if (operation.kind === "setup") return this.withWritableDatabase(context, (database) => operation.body(database, args));
     return this.transaction(context, (database) => operation.body(database, args));
   }
 

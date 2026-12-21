@@ -13,7 +13,7 @@ const REGISTRY = createFakeBot().bot.registry;
 
 test("queries bot data and Minecraft knowledge on one connection", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
-  installMinecraftKnowledge(data, REGISTRY);
+  await installMinecraftKnowledge(data, REGISTRY);
 
   // The query connection is the writing connection: no snapshot sits between them.
   assert.deepEqual((await queryBotData(data, { sql: "SELECT COUNT(*) FROM main.frontier_chunks" })).rows, [[0]]);
@@ -60,7 +60,7 @@ test("queries bot data and Minecraft knowledge on one connection", async (t) => 
 
 test("a model read runs as one store operation", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
-  installMinecraftKnowledge(data, REGISTRY);
+  await installMinecraftKnowledge(data, REGISTRY);
   const runs: string[] = [];
   const run = data.run.bind(data) as SqlBotData["run"];
   data.run = ((operation, args) => {
@@ -74,7 +74,7 @@ test("a model read runs as one store operation", async (t) => {
 
 test("persistent queries use the same SqlBotData connection", async (t) => {
   const data = persistentBotData(t).open("world");
-  installMinecraftKnowledge(data, REGISTRY);
+  await installMinecraftKnowledge(data, REGISTRY);
   recordChunk(data, "oak_log");
 
   assert.deepEqual((await queryBotData(data, { sql: "SELECT material FROM main.frontier_chunk_materials" })).rows, [
@@ -84,7 +84,7 @@ test("persistent queries use the same SqlBotData connection", async (t) => {
 
 test("enforces statement, result, read-only, and pre-execution cancellation boundaries", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
-  installMinecraftKnowledge(data, REGISTRY);
+  await installMinecraftKnowledge(data, REGISTRY);
 
   for (const invalidNumber of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     assert.throws(() => queryBotDataCellSchema.parse(invalidNumber), String(invalidNumber));

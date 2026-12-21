@@ -1,11 +1,14 @@
 /** Bot-data stores for tests: in memory by default, or persistent under a temp root that outlives a reopen. */
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { TestContext } from "node:test";
+import type { Worker } from "node:worker_threads";
 import type { BotDataScope } from "../bot-data/bot-data-identity.js";
 import type { BotDataOperation } from "../bot-data/bot-data-operations.js";
 import type { LastDeath } from "../bot-data/last-death.js";
 import { SqlBotData } from "../bot-data/sql-bot-data.js";
+import { captureStderr } from "./stderr.js";
 
 export interface TemporaryBotDataOptions {
   readonly botId?: string;
@@ -58,6 +61,34 @@ export function persistentBotData(t: { after(fn: () => void): void }, { director
       const data = SqlBotData.create({ storage: { kind: "persistent", root }, identity: { worldId, scope } });
       closers.push(() => data.close());
       return data;
+    },
+  };
+}
+
+/**
+ * A store on its own worker thread, for a test of what a replacement worker runs again. `replaceWorker` kills the
+ * running worker and settles once the store has started its replacement. The files are on tmpfs when there is one
+ * (test-writing T3): the subject is the replay, not durability. Stderr is captured: the store writes the worker's loss.
+ */
+export async function openReplayableBotData(t: TestContext, worldId: string) {
+  captureStderr(t);
+  let opened: SqlBotData | undefined;
+  // Registered before the temp root's own hook: the store has closed, and written its lifecycle line, before the folder goes.
+  t.after(() => opened?.close());
+  const storage = persistentBotData(t, { directory: existsSync("/dev/shm") ? "/dev/shm" : tmpdir() });
+  const workers: Worker[] = [];
+  const data = await SqlBotData.open({
+    storage: { kind: "persistent", root: storage.root },
+    identity: { worldId, scope: { kind: "shared" } },
+    onWorker: (worker) => workers.push(worker),
+  });
+  opened = data;
+  return {
+    data,
+    async replaceWorker(): Promise<void> {
+      const restarted = new Promise<void>((resolve) => data.on("restarted", resolve));
+      await workers[workers.length - 1].terminate();
+      await restarted;
     },
   };
 }

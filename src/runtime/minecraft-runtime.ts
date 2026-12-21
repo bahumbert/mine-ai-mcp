@@ -16,7 +16,8 @@ import {
   type IncidentRetention,
 } from "../bot-data/incident-log.js";
 import {
-  installActionQueryCatalog,
+  actionCatalogRows,
+  installActionQueryCatalogOp,
   installMinecraftKnowledge,
   readNotificationSummary,
   recordActionRequest,
@@ -442,10 +443,10 @@ function notifySurvivalReceipt(observer: MinecraftRuntimeOptions["onSurvivalRece
 export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntimeOptions): Promise<MinecraftRuntime> {
   await using resources = createRuntimeResources(bot);
   const botData = resources.use(SqlBotData.create(options.botData));
-  // Read before anything attaches: a failed read leaves no listener or timer behind.
-  const openExecutions = await openExecutionRecords(botData, bot.username);
-  // One list per bot: routes read it through the provider, the region tools write it (ADR-012).
-  const protectedRegions = await ProtectedRegionStore.open(botData);
+  // Read or written before anything attaches: a failed read or install leaves no listener or timer behind. The region list is
+  // one per bot: routes read it through the provider, the region tools write it (ADR-012).
+  const [openExecutions, protectedRegions] = await Promise.all([openExecutionRecords(botData, bot.username),
+    ProtectedRegionStore.open(botData), installMinecraftKnowledge(botData, bot.registry)]);
   setProtectedRegionsProvider(bot, () => protectedRegions.list());
   const strongholdEyeFlights = resources.use(new StrongholdEyeFlights(bot));
   // Set once the incident observer exists: no action, so no stall, comes before the runtime is built.
@@ -454,7 +455,6 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   const { runner, routes } = createBodyRunner(bot, () => navigation.routesAsEscape(), options, resources, bodyIncidents);
   const reflexes = resources.use(new ReflexDriver(bot, runner, { lifeSaving: { data: botData, navigate: (route) => navigation.navigate(route) } }));
   const navigation = createForegroundNavigation(bot, runner, routes, resources, () => combat.activeEngagement() !== null);
-  installMinecraftKnowledge(botData, bot.registry);
   const frontier = resources.use(attachSessionFrontier(bot, botData));
   const perception = resources.use(new CombatPerception(bot));
   const footingRecovery = resources.use(new FootingRecovery(bot, navigation.world));
@@ -574,7 +574,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
     },
     { debugExecuteJavaScript: options.debugExecuteJavaScript, collectionRandom: options.collectionRandom },
   );
-  installActionQueryCatalog(botData, actionSqlQueries(actions));
+  botData.post(installActionQueryCatalogOp, actionCatalogRows(actionSqlQueries(actions)));
   resources.use(attachBreathReflex(bot, reflexes, () => navigation.diveBackstop?.() ?? null));
   resources.use(attachIdleWaterControl(bot, navigation, runner));
   resources.use(attachFireReflex(bot, reflexes, navigation.world, footingRecovery));
@@ -587,6 +587,7 @@ export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntime
   // can join them: prices and vetoes (`hostile-routing.ts`).
   routeAroundHostiles(bot, navigation, hostiles, combat, options.stepFieldProvider);
   resources.use(attachHungerReflex(bot, reflexes, combat, combat.policy));
+  await frontier.started();
 
   return new AttachedMinecraftRuntime(
     bot, botData, options.botData.identity.scope.kind, frontier, runner,

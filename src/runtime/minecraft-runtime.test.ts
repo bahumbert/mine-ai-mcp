@@ -4,7 +4,7 @@ import * as fs from "node:fs/promises";
 import { z } from "zod";
 import type { CombatDecision } from "../survival/control/combat/contract.js";
 
-import type { Bot } from "mineflayer";
+import type { Bot, BotEvents } from "mineflayer";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -23,6 +23,8 @@ import { persistentBotData } from "../test-support/bot-data.js";
 import { captureStderr } from "../test-support/stderr.js";
 import { SqlBotData, readSqlQuery } from "../bot-data/index.js";
 import { loadOpenExecutionsOp } from "../bot-data/operations/executions.js";
+import { chunkScannedAtOperation, frontierRecheckOperation, frontierStartOperation } from "../bot-data/operations/frontier.js";
+import { installMinecraftKnowledgeOp } from "../bot-data/minecraft-knowledge.js";
 import { unreadEventsPageQuery } from "../actions/read-recent-events/read-recent-events.js";
 import { caveReader } from "../world/cave.js";
 
@@ -202,24 +204,68 @@ for (const ending of ["close", "disconnect", "end"] as const) {
   });
 }
 
-test("a failed open-record read attaches no listener and schedules no timer", async (t) => {
+for (const failing of [
+  { name: "open-record read", operation: loadOpenExecutionsOp.name, message: "open read failed" },
+  { name: "knowledge install", operation: installMinecraftKnowledgeOp.name, message: "knowledge install failed" },
+]) {
+  test(`a failed ${failing.name} attaches no listener and schedules no timer`, async (t) => {
+    const clock = createFakeClock({ mode: "mocked" });
+    using _timers = clock.install();
+    const { bot } = createFakeBot({ clock, groundY: 63 });
+    bot.setMaxListeners(40);
+    const added = listenersAddedSince(bot);
+    const timers = clock.pendingGlobalTimers();
+    const run = SqlBotData.prototype.run;
+    t.mock.method(SqlBotData.prototype, "run", function (this: SqlBotData, operation: Parameters<typeof run>[0], args: Parameters<typeof run>[1]) {
+      if (operation.name === failing.operation) return Promise.reject(new Error(failing.message));
+      return run.call(this, operation, args);
+    });
+    await assert.rejects(createMinecraftRuntime(bot, {
+      botData: { storage: { kind: "temporary" }, identity: { worldId: "start-read-failed", scope: { kind: "bot", botId: "bot" } } },
+      createCombatController: () => combatController,
+    }), new RegExp(failing.message));
+    for (const event of ["end", "physicsTick", "chat", "death"]) assert.equal(added(event), 0, event);
+    assert.equal(clock.pendingGlobalTimers(), timers);
+  });
+}
+
+test("no store call is awaited after the first listener, except the frontier's start", async (t) => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const { bot } = createFakeBot({ clock, groundY: 63 });
   bot.setMaxListeners(40);
-  const added = listenersAddedSince(bot);
-  const timers = clock.pendingGlobalTimers();
+  const order: string[] = [];
+  const on = bot.on.bind(bot);
+  bot.on = ((eventName: keyof BotEvents, listener: (...args: never[]) => void) => {
+    order.push("listener");
+    return on(eventName, listener);
+  }) as typeof bot.on;
   const run = SqlBotData.prototype.run;
+  const post = SqlBotData.prototype.post;
+  let posting = false;
   t.mock.method(SqlBotData.prototype, "run", function (this: SqlBotData, operation: Parameters<typeof run>[0], args: Parameters<typeof run>[1]) {
-    if (operation.name === loadOpenExecutionsOp.name) throw new Error("open read failed");
+    if (!posting) order.push(`store ${operation.name}`);
     return run.call(this, operation, args);
   });
-  await assert.rejects(createMinecraftRuntime(bot, {
-    botData: { storage: { kind: "temporary" }, identity: { worldId: "open-read-failed", scope: { kind: "bot", botId: "bot" } } },
+  // A posted call is not awaited: its run is not a store call the start waits for.
+  t.mock.method(SqlBotData.prototype, "post", function (this: SqlBotData, operation: Parameters<typeof post>[0], args: Parameters<typeof post>[1]) {
+    posting = true;
+    try { post.call(this, operation, args); } finally { posting = false; }
+  });
+  const runtime = await createMinecraftRuntime(bot, {
+    botData: { storage: { kind: "temporary" }, identity: { worldId: "store-order", scope: { kind: "bot", botId: "bot" } } },
     createCombatController: () => combatController,
-  }), /open read failed/);
-  for (const event of ["end", "physicsTick", "chat", "death"]) assert.equal(added(event), 0, event);
-  assert.equal(clock.pendingGlobalTimers(), timers);
+  });
+  t.after(() => runtime.close());
+  const firstListener = order.indexOf("listener");
+  assert.ok(order.indexOf(`store ${installMinecraftKnowledgeOp.name}`) >= 0, "the knowledge install is a store call");
+  assert.ok(order.indexOf(`store ${installMinecraftKnowledgeOp.name}`) < firstListener, "before the first listener");
+  // The frontier's start, and the chunk recorder's read of a chunk's last scan: `ChunkRecorder.remember` issues that read
+  // synchronously, not awaited, both from chunk-load listeners and from the spawn-ring loop in `attachSessionFrontier`, so it
+  // is not a start-up await. Every other store call after the first listener fails this test.
+  const allowed = new Set([frontierStartOperation.name, frontierRecheckOperation.name, chunkScannedAtOperation.name]);
+  const lateAwaited = order.slice(firstListener).filter((entry) => entry.startsWith("store ") && !allowed.has(entry.slice("store ".length)));
+  assert.deepEqual(lateAwaited, []);
 });
 
 test("temporary incident folders are removed after close without affecting another runtime", async () => {

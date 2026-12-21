@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { Bot } from "mineflayer";
-import { attachMinecraftKnowledge } from "./minecraft-knowledge.js";
+import { openReplayableBotData } from "../test-support/bot-data.js";
+import {
+  attachKnowledgeTables,
+  buildMinecraftKnowledge,
+  installMinecraftKnowledgeOp,
+} from "./minecraft-knowledge.js";
 
 function connectedRegistryFixture(): Bot["registry"] {
   return {
@@ -33,7 +38,7 @@ function connectedRegistryFixture(): Bot["registry"] {
 test("attaches all derived data as queryable strict tables", (t) => {
   const database = new DatabaseSync(":memory:");
   t.after(() => database.close());
-  attachMinecraftKnowledge(database, connectedRegistryFixture());
+  attachKnowledgeTables(database, buildMinecraftKnowledge(connectedRegistryFixture()));
 
   assert.deepEqual(
     database
@@ -69,23 +74,44 @@ test("attaches all derived data as queryable strict tables", (t) => {
   );
 });
 
-test("rolls back and detaches a knowledge database that cannot be populated", (t) => {
-  const unusableRegistry = new DatabaseSync(":memory:");
+test("a registry with a table that has no column cannot be built", () => {
+  const registry = { ...connectedRegistryFixture(), brokenArray: [{}] };
+  assert.throws(() => buildMinecraftKnowledge(registry), /must have at least one column/i);
+});
+
+test("detaches a knowledge database that cannot be written", (t) => {
   const unwritableDatabase = new DatabaseSync(":memory:");
-  t.after(() => {
-    unusableRegistry.close();
-    unwritableDatabase.close();
-  });
+  t.after(() => unwritableDatabase.close());
   unwritableDatabase.exec("PRAGMA query_only = ON");
 
+  assert.throws(() => attachKnowledgeTables(unwritableDatabase, buildMinecraftKnowledge(connectedRegistryFixture())), /readonly|read-only/i);
+  // A half-built attachment would leave later queries reading missing tables, here when the write fails before its transaction began.
+  assert.equal(unwritableDatabase.prepare("SELECT 1 FROM pragma_database_list WHERE name = 'knowledge'").get(), undefined);
+});
+
+test("a table that fails inside the transaction rolls it back and detaches the knowledge database", (t) => {
+  const database = new DatabaseSync(":memory:");
+  t.after(() => database.close());
+
+  // The first table is valid and written; the second has no columns, so its CREATE TABLE fails after BEGIN.
   assert.throws(
-    () => attachMinecraftKnowledge(unusableRegistry, { brokenArray: [{}] } as unknown as Bot["registry"]),
-    /must have at least one column/i,
+    () =>
+      attachKnowledgeTables(database, [
+        { name: "good", columns: [{ name: "id", type: "INTEGER" }], rows: [[1]] },
+        { name: "bad", columns: [], rows: [] },
+      ]),
+    /syntax error/i,
   );
-  assert.throws(() => attachMinecraftKnowledge(unwritableDatabase, connectedRegistryFixture()), /readonly|read-only/i);
-  // A half-built attachment would leave later queries reading missing tables,
-  // whether population failed on the registry or before its transaction began.
-  for (const database of [unusableRegistry, unwritableDatabase]) {
-    assert.equal(database.prepare("SELECT 1 FROM pragma_database_list WHERE name = 'knowledge'").get(), undefined);
-  }
+  assert.equal(database.isTransaction, false);
+  assert.equal(database.prepare("SELECT 1 FROM pragma_database_list WHERE name = 'knowledge'").get(), undefined);
+});
+
+test("a replacement worker runs the knowledge install again", async (t) => {
+  const { data, replaceWorker } = await openReplayableBotData(t, "knowledge-replay");
+  const tables = buildMinecraftKnowledge(connectedRegistryFixture());
+  await data.run(installMinecraftKnowledgeOp, tables);
+  await replaceWorker();
+  // The `knowledge` schema lives in memory per connection: only the replay can have filled it on the replacement.
+  const blocks = tables.find((table) => table.name === "blocks");
+  assert.deepEqual(await data.query("SELECT count(*) AS n FROM knowledge.blocks"), [{ n: blocks?.rows.length }]);
 });
