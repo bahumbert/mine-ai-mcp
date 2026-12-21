@@ -1,0 +1,159 @@
+// The step's pen in the step runner: the pick at the step's start, its save and drop by key, its log and its census (spec D3, plan 2026-12-21-several-pens Task 3).
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createFakeClock } from "../../../src/test-support/fake-bot/fake-clock.ts";
+import type { Step } from "../actions.ts";
+import { Body, INSTANT_TYPING } from "../body.ts";
+import { penKey, type KnownPen } from "../memory.ts";
+import { monotonicNow } from "../monotonic-clock.ts";
+import type { BotSnapshot } from "../runtime-client.ts";
+import type { SkillContext } from "../skills.ts";
+import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
+import { FENCED, PEN_PLAN, SECOND_PEN, SECOND_PLAN, cowsRead, fencedRuntime, withSecondRing } from "./pen-census-fixtures.test.ts";
+import { AgentMemory } from "./agent-memory.ts";
+import { FailedSteps } from "./failed-steps.ts";
+import { GameFacts } from "./game-facts.ts";
+import { StepRunner } from "./step-runner.ts";
+import { newWork, type StepDecision } from "./work.ts";
+import { TillFacts } from "../farming/site.ts";
+
+/** A ready pen of the overworld whose gate is `x` blocks east of the origin; `animal` absent: a pen for any kind. */
+function readyPen(x: number, animal: string | undefined, madeAt = "2026-10-01T00:00:00.000Z"): KnownPen {
+  return { state: "ready", box: { min: { x: x - 2, y: 63, z: -2 }, max: { x: x + 2, y: 68, z: 2 } }, gate: { x, y: 64, z: 0 }, gates: 2,
+    facing: "north", size: 5, dimension: "minecraft:overworld", madeAt, homeDoor: { x: 0, y: 64, z: 10 }, ...(animal !== undefined && { animal }) };
+}
+
+/** A step runner whose log lines are kept in `lines` (the step pen's log is read from them). */
+function penRunner(runtime: FakeRuntime, lines: string[]) {
+  const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: (line: string) => { lines.push(line); } };
+  const body = new Body(runtime, options.log, INSTANT_TYPING);
+  const memory = new AgentMemory(options, body);
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  return { runner, memory, body };
+}
+
+function decision(step: Step): StepDecision { return { kind: "step", thought: "", step }; }
+
+/** Runs one step and keeps the skill context it was given, so the test can ask the pen the step means after the step. */
+async function runKeepingContext(clock: ReturnType<typeof createFakeClock>, runner: StepRunner, runtime: FakeRuntime, step: Step, snapshot?: BotSnapshot): Promise<SkillContext> {
+  let context: SkillContext | undefined;
+  const stepContext = runner["stepContext"].bind(runner);
+  runner["stepContext"] = (...args) => (context = stepContext(...args));
+  const work = newWork({ text: "do the step", requester: null, purpose: null });
+  await clock.settle(runner.runChosenStep(work, decision(step), snapshot ?? await runtime.status()), 1_000);
+  assert.ok(context !== undefined, "the step ran with a skill context");
+  return context;
+}
+
+test("a step's pen is the one picked at its start: after the bot moved and the pen's census changed, pen() answers that pen's current note", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const lines: string[] = [];
+  const { runner, memory } = penRunner(runtime, lines);
+  const cow = readyPen(4, "cow");
+  const pig = readyPen(30, "pig");
+  memory.keepSeen(cow);
+  memory.keepSeen(pig);
+  const context = await runKeepingContext(clock, runner, runtime, { skill: "collect_block", block: "oak_log", count: 1 });
+  // The bot walks to the pig's pen; the census of the cow's pen changes after the pick.
+  memory.notePosition({ x: 30, y: 64, z: 0 }, "minecraft:overworld", monotonicNow());
+  memory.saveCensus({ ...cow, census: { seenAt: "t1", changedAt: "t1", animals: [{ name: "cow", adults: 3, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 } });
+  assert.equal(context.pen?.()?.census?.animals[0]?.adults, 3, "pen() is the cow's pen with its changed census");
+  assert.equal(context.pen?.()?.animal, "cow");
+});
+
+test("a fresh build that fails drops only its own building pen: the ready pen of the step stays", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { runner, memory } = penRunner(runtime, []);
+  const ready = readyPen(4, "pig");
+  memory.keepSeen(ready);
+  const context = await runKeepingContext(clock, runner, runtime, { skill: "collect_block", block: "oak_log", count: 1 });
+  // pen build: the first note of the new pen is saved (building), the ring fails, and the build drops its note (pen-note save null).
+  const building = { ...readyPen(20, "cow"), state: "building" as const };
+  assert.equal(await context.rememberPen?.(building), true);
+  assert.equal(context.pen?.()?.state, "building", "the first save makes the building pen the step's");
+  assert.equal(await context.rememberPen?.(null), true);
+  assert.deepEqual(memory.pens, [ready], "the ready pen stays and the building one goes");
+});
+
+test("a release that moves the bot releases the step's pen, not the pen nearest to where the bot went", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { runner, memory } = penRunner(runtime, []);
+  const cow = readyPen(4, "cow");
+  const pig = readyPen(30, "pig");
+  memory.keepSeen(cow);
+  memory.keepSeen(pig);
+  // The bot walks to the pig's pen while the release frees the cow's region (no region here: the read is where it moves).
+  runtime.protectedRegions = async () => { memory.notePosition({ x: 30, y: 64, z: 0 }, "minecraft:overworld", monotonicNow()); return []; };
+  const work = newWork({ text: "release my cow pen", requester: null, purpose: null });
+  const run = await clock.settle(runner.runChosenStep(work, decision({ skill: "pen", do: "release", animal: "cow" } as Step), await runtime.status()), 1_000);
+  assert.deepEqual(run.result, { status: "done", detail: "released your pen at gate 4 64 0: its fences stay where they are, and you may build another pen" });
+  assert.deepEqual(memory.pens, [pig], "the cow's pen is released; the pig's pen stays");
+});
+
+test("the step's pen is picked from the status read at the step's start, not from the model call's snapshot", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const lines: string[] = [];
+  const { runner, memory } = penRunner(runtime, lines);
+  const cow = readyPen(4, "cow");
+  const pig = readyPen(30, "pig");
+  memory.keepSeen(cow);
+  memory.keepSeen(pig);
+  // The model call saw the bot 30 blocks east, beside the pig's pen; the bot is at the origin when the step starts.
+  const modelSnapshot = { ...(await runtime.status()), position: { x: 30.5, y: 64, z: 0.5 } };
+  await clock.settle(runner.runChosenStep(newWork({ text: "gather wood", requester: null, purpose: null }), decision({ skill: "collect_block", block: "oak_log", count: 1 }), modelSnapshot), 1_000);
+  assert.deepEqual(lines.filter((line) => line.startsWith("step pen: ")), [`step pen: ${penKey(cow)} (cow)`]);
+});
+
+const logCases: { name: string; pens: KnownPen[]; logged: string }[] = [
+  { name: "a step logs its pen once: the key and the kind of the pen it means", pens: [readyPen(4, "cow")], logged: "step pen: minecraft:overworld 4 64 0 (cow)" },
+  { name: "a step with no pen logs `step pen: none` once", pens: [], logged: "step pen: none" },
+];
+for (const { name, pens, logged } of logCases) test(name, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const lines: string[] = [];
+  const { runner, memory } = penRunner(runtime, lines);
+  for (const pen of pens) memory.keepSeen(pen);
+  await clock.settle(runner.runChosenStep(newWork({ text: "gather wood", requester: null, purpose: null }), decision({ skill: "collect_block", block: "oak_log", count: 1 }), await runtime.status()), 1_000);
+  assert.deepEqual(lines.filter((line) => line.startsWith("step pen: ")), [logged]);
+});
+
+test("rememberPen(null) with no picked pen writes no note and drops no pen: the pen of another dimension stays", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = new FakeRuntime();
+  const { runner, memory } = penRunner(runtime, []);
+  // The step is in the overworld, so the kept pen of the nether is not its pen: the step picks none.
+  const nether = { ...readyPen(4, "cow"), dimension: "minecraft:the_nether" };
+  memory.keepSeen(nether);
+  const context = await runKeepingContext(clock, runner, runtime, { skill: "collect_block", block: "oak_log", count: 1 });
+  const notes = runtime.notes.length;
+  assert.equal(await context.rememberPen?.(null), true);
+  assert.equal(runtime.notes.length, notes, "no note is written");
+  assert.deepEqual(memory.pens, [nether], "the nether pen is not the step's, so it stays");
+});
+
+test("the step's pen census reads the pen the step means, not the first pen of the list", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = withSecondRing(fencedRuntime());
+  runtime.animalsAt.set(`${PEN_PLAN.inside.min.x} ${PEN_PLAN.inside.min.y} ${PEN_PLAN.inside.min.z}`, cowsRead(2));
+  runtime.animalsAt.set(`${SECOND_PLAN.inside.min.x} ${SECOND_PLAN.inside.min.y} ${SECOND_PLAN.inside.min.z}`, cowsRead(5));
+  const { runner, memory } = penRunner(runtime, []);
+  // The far pen is first in the list; the step (collect_block) means the nearer one, the first pen's census must not answer.
+  memory.keepSeen(SECOND_PEN);
+  memory.keepSeen(FENCED);
+  const context = await runKeepingContext(clock, runner, runtime, { skill: "collect_block", block: "oak_log", count: 1 });
+  const answer = await context.penCensus?.();
+  assert.equal(answer?.kind, "census");
+  assert.deepEqual(answer?.kind === "census" ? answer.census.animals : [], [{ name: "cow", adults: 2, young: 0 }]);
+});

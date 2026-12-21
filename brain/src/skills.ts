@@ -102,13 +102,13 @@ export interface SkillContext {
   readonly nearMinutes?: (farm: KnownFarm) => Near | null;
   /** Told about a farm made or tended, to remember it. */
   readonly rememberFarm?: (farm: KnownFarm) => void;
-  /** Its pen as the last saved note has it, null with none (`AgentMemory.pen`). Absent: it knows of none. */
+  /** The step's pen, picked at its start (`penForStep`): the current note of its key, null with none. Absent: it knows of none. */
   readonly pen?: () => KnownPen | null;
   /** The herds it bred, as the saved notes have them (`herdsOf(memory)`): a refused hunt names the nearest of the hunted kind. Absent: it knows of none. */
   readonly herds?: () => readonly KnownHerd[];
-  /** Saves the pen note (null: released) and says whether the save was seen to succeed (`AgentMemory.savePen`); the pen above changes only when it did. Absent: nothing is saved and every save counts as failed. */
+  /** Saves the step's pen, or with null drops the step's pen by its key, and says whether the save was seen to succeed; the pen above changes only when it did. Absent: nothing is saved and every save counts as failed. */
   readonly rememberPen?: (pen: KnownPen | null) => Promise<boolean>;
-  /** A read of its pen at once, through the agent's own pen reader (`censusNow`): what a cull counts from. Absent: the pen cannot be read. */
+  /** A read of the step's pen at once, through the agent's own pen reader (`censusNow`): what a cull counts from. Absent: the pen cannot be read. */
   readonly penCensus?: () => Promise<CensusAnswer>;
   /** Told about the hole after its roof step, so the memory and monitor keep the newest shelter. */
   readonly rememberShelter?: (hole: ShelterHole) => void;

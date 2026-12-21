@@ -1,5 +1,5 @@
 // Runs the step the model chose under a no-gain watch, gives the skill what it needs, and keeps what the step did.
-import { describeStep, SKILL_TRAITS, stepKey, targetItems } from "../actions.ts";
+import { describeStep, SKILL_TRAITS, stepKey, targetItems, type Step } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
 import { OWN_PURPOSE, type ActionTime, type ActivityPhase } from "../activities.ts";
 import { MEMORY_TOOLS, type Body } from "../body.ts";
@@ -23,6 +23,8 @@ import type { AgentMemory } from "./agent-memory.ts";
 import { failureWindowOf, type FailedSteps } from "./failed-steps.ts";
 import { herdsOf, learnFromStep } from "./herd-store.ts";
 import { censusNow } from "./pen-census.ts";
+import { penKey, type KnownPen } from "../memory.ts";
+import { penForStep } from "../skills/pen-choice.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
 import { noteDone, observe } from "./made-so-far.ts";
@@ -34,6 +36,11 @@ const BODY_RESTARTED = "[BODY_RESTARTED]";
 const STEP_MEMORY = 20;
 /** A step shorter than this is not worth a memory note (it still counts until the brain stops). */
 const MIN_RECORDED_MS = 5_000;
+
+/** The step's pen, picked at its start (spec D3): the key of the pen, null with none. A pen the step saves becomes its pen. */
+interface PenPick {
+  key: string | null;
+}
 
 /** What the step runner reads from the agent it belongs to. `runSignal` is a getter: `Agent.run` replaces the signal at start. */
 interface StepRunnerHost {
@@ -125,6 +132,8 @@ export class StepRunner {
     // A death during the model call is not "during this step": the baseline is read now, not taken from the decision.
     const fresh = await options.runtime.status().then((current) => this.recordReading(current), () => null);
     const baseline = fresh === null ? snapshot.lastDeath : fresh.lastDeath;
+    // The step's pen is picked from the status at its start, not from the snapshot the model answered with (spec D3).
+    const pick = this.pickPen(decision.step, fresh ?? snapshot);
     const life = this.host.memory.stay.life;
     const death = watchDeath({ baseline, controller, status: () => options.runtime.status().then((current) => this.recordReading(current)), log: options.log });
     const gain = watchGain(decision.step, snapshot, controller, { runtime: options.runtime, log: options.log, ...(options.noGain ?? { minutes: NO_GAIN_MINUTES, sampleMs: GAIN_SAMPLE_MS }), onSnapshot: [death.sample, (s) => this.host.observe?.(s), (s) => this.recordReading(s)] });
@@ -135,7 +144,7 @@ export class StepRunner {
     let sealed = false;
     let result: SkillResult;
     let after: BotSnapshot | null = null;
-    const context = this.stepContext(work, controller, gain, started, phases, choice, (receipt) => {
+    const context = this.stepContext(work, controller, gain, started, phases, { caves: choice, pick }, (receipt) => {
       if (!sealed) evidence.record(receipt);
     });
     Object.assign(context, shelter);
@@ -175,6 +184,28 @@ export class StepRunner {
     return run;
   }
 
+  /** The step's pen, picked from the status at its start (spec D3), logged once: `step pen: <key> (<kind>)` or `step pen: none`. */
+  private pickPen(step: Step, place: BotSnapshot): PenPick {
+    const pen = penForStep(this.host.memory.pens, step, { position: place.position, dimension: place.dimension });
+    this.host.options.log(pen === null ? "step pen: none" : `step pen: ${penKey(pen)} (${pen.animal ?? "any kind"})`);
+    return { key: pen === null ? null : penKey(pen) };
+  }
+
+  /** The step's pen as the agent keeps it now: the note of the pen its key names, null with none. */
+  private penOf(pick: PenPick): KnownPen | null {
+    return pick.key === null ? null : this.host.memory.pens.find((kept) => penKey(kept) === pick.key) ?? null;
+  }
+
+  /** Saves the step's pen (a pen given becomes the step's from now on), or drops the step's pen by its key when none is given. */
+  private async rememberPen(pick: PenPick, kept: KnownPen | null): Promise<boolean> {
+    if (kept !== null) {
+      pick.key = penKey(kept);
+      return this.host.memory.savePen(kept);
+    }
+    const picked = this.penOf(pick);
+    return picked === null ? true : this.host.memory.dropPen(picked);
+  }
+
   /** Claim trouble belongs in the log, never in the result of the chosen step. */
   private async checkVisit(context: SkillContext, after: BotSnapshot): Promise<void> {
     try {
@@ -186,7 +217,8 @@ export class StepRunner {
   }
 
   /** What a skill gets to run `work`'s step: the runtime, the body, what the agent knows and keeps, and the signals it reports back through. */
-  private stepContext(work: Work, controller: AbortController, gain: GainWatch, started: number, phases: ActivityPhase[], choice: "avoid" | "accept" | undefined, onCollectEvidence: (result: unknown) => void): SkillContext {
+  private stepContext(work: Work, controller: AbortController, gain: GainWatch, started: number, phases: ActivityPhase[], chosen: { caves: "avoid" | "accept" | undefined; pick: PenPick }, onCollectEvidence: (result: unknown) => void): SkillContext {
+    const { caves, pick } = chosen;
     const { options, body, memory } = this.host;
     const { persona, runtime } = options;
     const { requester } = work.objective;
@@ -195,8 +227,8 @@ export class StepRunner {
       pileTrips: this.host.failedSteps,
       runtime,
       body,
-      cavePolicy: resolveCavePolicy(persona.boldness, choice),
-      accepted: choice === "accept",
+      cavePolicy: resolveCavePolicy(persona.boldness, caves),
+      accepted: caves === "accept",
       onCollectEvidence,
       signal: AbortSignal.any([controller.signal, this.host.runSignal()]),
       requester: requester ?? undefined,
@@ -217,10 +249,10 @@ export class StepRunner {
       farms: memory.farms,
       nearMinutes: (farm) => memory.nearMinutes(farm),
       rememberFarm: (farm) => memory.learnFarm(farm),
-      pen: () => memory.pen,
+      pen: () => this.penOf(pick),
       herds: () => herdsOf(memory),
-      rememberPen: (kept) => memory.savePen(kept),
-      penCensus: () => censusNow(memory, runtime, options.log),
+      rememberPen: (kept) => this.rememberPen(pick, kept),
+      penCensus: () => censusNow(memory, runtime, options.log, this.penOf(pick)),
       rememberAnimalUse: (use) => memory.learnAnimalUse(use),
       animalUseNotes: () => memory.animalUses,
       rememberShelter: (hole) => memory.rememberShelter(hole),
