@@ -180,20 +180,22 @@ export async function finishBuild(bot: Bot, request: BuildRequest, built: BuildR
     removeWrongBlocks: false,
     cells: [...correct, ...selection.cells],
   };
+  const holding = (cell: BuildCell): boolean => {
+    const block = bot.blockAt(asVec3(cell.position));
+    return block !== null && holdsCell(block, cell);
+  };
   if (selection.cells.length > 0) {
     try {
       await build(bot, pass, "refill", progress.refill);
-      await takeScaffoldDown(bot, { ...pass, movements: request.movements, routeMovements: request.routeMovements }, scaffolded, progress.refill.scaffold);
+      // The take-down rebuilds the cells it is given: only the digs the pass filled, never one it left unfilled (the refill never digs).
+      const filled = selection.cells.filter(holding);
+      await takeScaffoldDown(bot, { ...pass, cells: [...correct, ...filled], movements: request.movements, routeMovements: request.routeMovements }, scaffolded, progress.refill.scaffold);
     } catch (error) {
       request.signal?.throwIfAborted();
       void error;
     }
   }
 
-  const holding = (cell: BuildCell): boolean => {
-    const block = bot.blockAt(asVec3(cell.position));
-    return block !== null && holdsCell(block, cell);
-  };
   const notFilled = selection.cells.filter((cell) => !holding(cell)).map(({ position }) => ({ position, reason: "not_filled" as const }));
   return {
     ...scaffolded,

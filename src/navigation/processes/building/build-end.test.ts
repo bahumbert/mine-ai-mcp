@@ -5,7 +5,12 @@ import { Vec3 } from "vec3";
 import { packKey, type MovementPolicy } from "../../index.js";
 import { structureWorld } from "../../../test-support/structure-world.js";
 import { cells } from "../../../test-support/build-cells.js";
+import { createFakeBot, createFakeClock, listenerCounts } from "../../../test-support/fake-bot/index.js";
 import { setProtectedRegionsProvider } from "../../../world/protected-regions.js";
+import { placeBlock } from "../../../world/index.js";
+import { SERVER_CLOCK_STOPPED_MS } from "../../../world/world-age.js";
+import { nearGoal } from "../../goals/index.js";
+import { createMovements, createNavigationRuntime } from "../../runtime.js";
 import { build, BuildProgress, type BuildRequest } from "./build-process.js";
 
 // Refill (spec 2026-12-20-holes-around-homes, T1b): once a build is done, the ground its routes dug is put back from what
@@ -253,4 +258,118 @@ test("no refillMovements, no refill: the digs stay as the routes left them", asy
   assert.deepEqual(result.holes, { dug: 2, filled: 0, left: [] });
   assert.equal(world.bot.blockAt(new Vec3(13, 63, 2))?.name, "air");
   assert.equal(world.bot.blockAt(new Vec3(13, 64, 2))?.name, "air");
+});
+
+/** The dug floor cell the refill puts back, and the bot beside it: its feet one step west and up, on the floor. */
+const DUG = new Vec3(13, 63, 2);
+const BESIDE_DUG = new Vec3(12.5, 64, 2.5);
+/** The next route's goal: twelve blocks east of the bot's feet cell (12, 64, 2). */
+const WALK_GOAL = new Vec3(24, 64, 2);
+// limit: the walk's server ticks measured 3 runs each: 20 tps 46, 46, 46 (max 46, x2 = 92); 10 tps 23, 23, 23 (max 23, x2 = 46).
+const WALK_TICK_LIMIT: Record<number, number> = { 20: 92, 10: 46 };
+/** Clock one build may take in a test: two stall bounds and room (`build-body-look.test.ts`). */
+const BUILD_BOUND_MS = 60_000;
+
+/**
+ * A build's last step on the shared fake: the bot beside a dug floor cell on a server of `ticksPerSecond`, with real
+ * navigation and real placements. The dig is recorded as the build's route recorded it, so the refill pass puts it back.
+ */
+async function besideRefilledDig(ticksPerSecond: number) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const harness = createFakeBot({ clock, simulatePhysics: true, server: { ticksPerSecond }, position: BESIDE_DUG, carried: { cobblestone: 4 } });
+  const { bot, world } = harness;
+  const timers = clock.install();
+  const idle = listenerCounts(bot);
+  const navigation = createNavigationRuntime(bot);
+  world.setCell(DUG, 0);
+  const progress = new BuildProgress();
+  progress.routeDigs.set(packKey(DUG.x, DUG.y, DUG.z), { position: { x: DUG.x, y: DUG.y, z: DUG.z }, stateId: STONE });
+  const request: BuildRequest = {
+    cells: [{ position: new Vec3(10, 64, 0), blockName: "cobblestone" }],
+    removeWrongBlocks: false,
+    movements: (protectedCells) => createMovements(bot, { protectedCells }),
+    refillMovements: (protectedCells) => createMovements(bot, { protectedCells, allowDigging: false }),
+    route: navigation.navigate,
+    breakInPlace: navigation.breakBlockInPlace,
+    canSeeDig: () => true,
+    place: (placement) => placeBlock(bot, placement),
+  };
+  let closed = false;
+  /**
+   * The navigator closed once, then no deadline left on the clock and no listener left on the bot (T6). The one listener
+   * pair left is the break planner's per-bot cache, registered on its first dig and kept for the bot's life
+   * (`movement-policy.ts` `breakPlanner`, the `entityEffect` and `entityEffectEnd` listeners).
+   */
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await navigation[Symbol.asyncDispose]();
+    assert.equal(clock.pendingGlobalTimers(), 0, "no deadline left once the navigator is closed");
+    assert.deepEqual(listenerCounts(bot), { ...idle, entityEffect: 1, entityEffectEnd: 1 }, "no listener left once the navigator is closed");
+  };
+  return {
+    ...harness,
+    clock,
+    navigation,
+    /** The build with the refill, its server answers waited on the clock; the bot's next route is asked after it. */
+    build: () => clock.settle(build(bot, request, false, progress), BUILD_BOUND_MS),
+    /** One route to the walk's goal, through the navigator, its answer waited on the clock. */
+    walk: (maxMs: number) => clock.settle(navigation.navigate({ movements: createMovements(bot), goal: nearGoal(WALK_GOAL, 0) }), maxMs),
+    close,
+    async [Symbol.asyncDispose]() {
+      try {
+        await close();
+      } finally {
+        timers[Symbol.dispose]();
+      }
+    },
+  };
+}
+
+for (const ticksPerSecond of [20, 10]) {
+  test(`after a refill the next route walks away, at ${ticksPerSecond} tps (s12 S2)`, async () => {
+    await using scene = await besideRefilledDig(ticksPerSecond);
+    const built = await scene.build();
+    assert.equal(built.status, "complete", built.reason ?? "");
+    assert.deepEqual(built.holes, { dug: 1, filled: 1, left: [] });
+    assert.equal(scene.world.blockAt(DUG)?.name, "cobblestone", "the refill put the dug cell back");
+    const started = scene.server.gameTime;
+    const walk = await scene.walk(SERVER_CLOCK_STOPPED_MS * 2);
+    assert.equal(walk.status, "completed", walk.status === "stopped" ? walk.reason : "");
+    const ticks = scene.server.gameTime - started;
+    assert.ok(ticks <= WALK_TICK_LIMIT[ticksPerSecond]!, `${ticks} server ticks for the walk at ${ticksPerSecond} tps`);
+    await scene.close();
+  });
+}
+
+test("with the server stopped the next route after a refill walks away without waiting on the server, not a hang (s12 S2)", async () => {
+  await using scene = await besideRefilledDig(20);
+  const built = await scene.build();
+  assert.equal(built.status, "complete", built.reason ?? "");
+  scene.server.stop();
+  const frozen = scene.server.gameTime;
+  const walk = await scene.walk(SERVER_CLOCK_STOPPED_MS * 2);
+  assert.equal(walk.status, "completed", walk.status === "stopped" ? walk.reason : "");
+  assert.ok(walk.elapsedMs < SERVER_CLOCK_STOPPED_MS, `${walk.elapsedMs} ms of clock for twelve blocks, under the stall bound`);
+  assert.equal(scene.server.gameTime, frozen, "the frozen server moved no tick under the walk");
+  await scene.close();
+});
+
+test("the take-down after a refill places no dig the refill left unfilled: it stays a hole, not_filled (s12 S1)", async () => {
+  let refused = false;
+  const world = refillWorld({
+    digs: [{ at: [13, 63, 2], stateId: STONE }],
+    refillScaffold: [[8, 66, 2]],
+    // The first placement of the dig is refused: the refill pass leaves it unfilled, and the take-down must not place it.
+    place: async (cell, real) => {
+      if (cell === "13,63,2" && !refused) {
+        refused = true;
+        return { kind: "failed", error: "refused" };
+      }
+      return real();
+    },
+  });
+  const result = await build(world.bot, { ...world.physics, cells: cells([[10, 64, 0]]), removeWrongBlocks: false }, false, new BuildProgress());
+  assert.equal(world.bot.blockAt(new Vec3(13, 63, 2))?.name, "air", "the dig is not placed after the pass");
+  assert.deepEqual(result.holes.left, [{ position: { x: 13, y: 63, z: 2 }, reason: "not_filled" }]);
 });
