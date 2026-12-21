@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { SqlBotData } from "../bot-data/index.js";
+import type { BotDataOperation } from "../bot-data/bot-data-operations.js";
+import { frontierStartOperation } from "../bot-data/operations/frontier.js";
 import { observeExecution } from "../execution/execution-scope.js";
+import { holdBotDataRuns } from "../test-support/bot-data.js";
 import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
 import { stateObservation } from "../navigation/index.js";
 import { blockClass } from "../navigation/mineflayer/world.js";
@@ -99,9 +102,9 @@ test("records useful materials and counted biomes once for each loaded chunk", a
     { dimension: "overworld", chunkX: -2, chunkZ: 4 },
     { dimension: "overworld", chunkX: 3, chunkZ: -2 },
   ]);
-  assert.equal(frontier.boundary("overworld", { x: 1, z: 0 }), 3);
-  assert.equal(frontier.boundary("overworld", { x: 0, z: -1 }), 2);
-  assert.equal(frontier.boundary("the_nether", { x: 1, z: 0 }), null);
+  assert.equal(await frontier.boundary("overworld", { x: 1, z: 0 }), 3);
+  assert.equal(await frontier.boundary("overworld", { x: 0, z: -1 }), 2);
+  assert.equal(await frontier.boundary("the_nether", { x: 1, z: 0 }), null);
   assert.deepEqual(data.read("SELECT DISTINCT material FROM frontier_chunk_materials ORDER BY material"), [
     { material: "ancient_debris" },
     { material: "diamond_ore" },
@@ -199,7 +202,7 @@ test("reports only chunks committed by this session observer", async (t) => {
   });
 
   assert.deepEqual(recorded, []);
-  assert.equal(frontier.boundary("overworld", { x: 1, z: 0 }), 20);
+  assert.equal(await frontier.boundary("overworld", { x: 1, z: 0 }), 20);
   unsubscribe();
 });
 
@@ -395,6 +398,185 @@ test("coalesces repeated chunk loads before scanning", async (t) => {
   await frontier.idle();
 
   assert.equal(directPaletteReads, 4096 * 2);
+});
+
+/**
+ * Holds each call of the store's named operation (those `matches` accepts) until its release is called. `next()`
+ * resolves with the release of the next call not yet handed out; `unclaimed()` counts the held calls no `next()` took.
+ * It holds one chunk's calls and releases them one by one, which `holdBotDataRuns` (one release for every run of an
+ * operation, `src/test-support/bot-data.ts`) does not: the tests that need no more use that one.
+ */
+function holdStoreCalls(data: SqlBotData, name: string, matches: (args: unknown) => boolean = () => true) {
+  const unclaimed: Array<() => void> = [];
+  const waiting: Array<(release: () => void) => void> = [];
+  const run = data.run.bind(data);
+  Object.assign(data, {
+    run: <A, R>(operation: BotDataOperation<A, R>, args: A): Promise<R> => {
+      if (operation.name !== name || !matches(args)) return run(operation, args);
+      return new Promise<void>((open) => {
+        const release = () => open();
+        const taker = waiting.shift();
+        if (taker) taker(release);
+        else unclaimed.push(release);
+      }).then(() => run(operation, args));
+    },
+  });
+  return {
+    next: () =>
+      new Promise<() => void>((resolve) => {
+        const release = unclaimed.shift();
+        if (release) resolve(release);
+        else waiting.push(resolve);
+      }),
+    unclaimed: () => unclaimed.length,
+    /** Releases every held call no `next()` took, so a test's teardown never waits on a held call. */
+    releaseAll: () => {
+      for (const release of unclaimed.splice(0)) release();
+    },
+  };
+}
+
+const CHUNK_3_M2 = "overworld|3|-2";
+
+test("a recorded chunk is told after its write's reply", async (t) => {
+  const { events, bot, data } = fixture();
+  const writes = holdStoreCalls(data, "frontier-record-chunk", (args) => (args as { key: string }).key === CHUNK_3_M2);
+  const frontier = attachSessionFrontier(bot, data);
+  // The fixture's spawn ring (chunk -2, 4) is written unheld and told at once: only the chunk (3, -2) is followed here.
+  const recorded: Array<{ chunkX: number; chunkZ: number }> = [];
+  frontier.onRecorded((chunk) => recorded.push(chunk));
+  const told = () => recorded.filter((chunk) => chunk.chunkX === 3 && chunk.chunkZ === -2);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+
+  events.emit("chunkColumnLoad", new Vec3(48, 0, -32));
+  // The write is asked of the store; idle waits for it, so the race ends with the write's release.
+  const release = await Promise.race([writes.next(), frontier.idle().then(() => null)]);
+  assert.ok(release, "the new chunk's write is asked of the store");
+  assert.deepEqual(told(), [], "nothing is told before the write's reply");
+
+  release();
+  await frontier.idle();
+  assert.deepEqual(told(), [{ dimension: "overworld", chunkX: 3, chunkZ: -2 }]);
+});
+
+test("a chunk loaded twice while its check is in flight is scanned once", async (t) => {
+  const { events, bot, data } = fixture();
+  const checks = holdStoreCalls(data, "frontier-chunk-scanned-at", (args) => (args as { key: string }).key === CHUNK_3_M2);
+  const phases: Array<[string, string]> = [];
+  const stopCollecting = frontierPhasesOf(CHUNK_3_M2, phases);
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    stopCollecting();
+    checks.releaseAll();
+    frontier.close();
+    data.close();
+  });
+
+  events.emit("chunkColumnLoad", new Vec3(48, 0, -32));
+  const releaseFirst = await Promise.race([checks.next(), frontier.idle().then(() => null)]);
+  assert.ok(releaseFirst, "the first check is asked of the store");
+  events.emit("chunkColumnLoad", new Vec3(48, 0, -32));
+  // Asserted before any await: with the in-check guard dropped, the second check is held here and nothing releases it.
+  assert.equal(checks.unclaimed(), 0, "a chunk in check is not asked again");
+  releaseFirst();
+  await frontier.idle();
+
+  assert.equal(phases.filter(([kind, phase]) => kind === "entered" && phase === `scan:${CHUNK_3_M2}`).length, 1);
+});
+
+test("the material count follows a rescan: a chunk that lost its material counts none", async (t) => {
+  const { events, bot, column, data } = fixture();
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  await frontier.idle();
+  assert.equal(frontier.chunksWithMaterial("oak_log"), 1);
+
+  data.transaction((database) => database.prepare("UPDATE frontier_chunks SET scanned_at = ?").run(new Date(Date.now() - RESCAN_AFTER_MS - 1000).toISOString()), { name: "age" });
+  const section = column.sections[0]!.data;
+  section.palette = section.palette!.filter((id) => id !== stateOf("oak_log") && id !== stateOf("oak_log", true));
+  events.emit("chunkColumnLoad", new Vec3(-32, 0, 64));
+  await frontier.idle();
+
+  assert.equal(frontier.chunksWithMaterial("oak_log"), 0);
+});
+
+test("seenInWorld does not keep a count read before the store started: the next question reads the recorded chunks", async (t) => {
+  const { events, bot, data } = fixture();
+  const first = attachSessionFrontier(bot, data);
+  await first.idle();
+  events.emit("chunkColumnLoad", new Vec3(48, 0, -32));
+  await first.idle();
+  first.close();
+
+  // A second session on the same store: its start is held until released.
+  const start = holdBotDataRuns(data, frontierStartOperation);
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  const seen = seenInWorld(bot, frontier);
+  assert.equal(seen("oak_log").count, 0, "before the start's reply no count is known");
+
+  start.release();
+  await frontier.started();
+  assert.equal(seen("oak_log").count, 2);
+});
+
+test("after a failed start the counts cover the chunks recorded since, seenInWorld keeps its answers, and health says the counts were not read", async (t) => {
+  const { events, bot, data } = fixture();
+  const start = holdBotDataRuns(data, frontierStartOperation, { fail: new Error("store gone") });
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  start.release();
+  await frontier.idle();
+
+  assert.match(String(frontier.status().error), /Frontier material counts were not read.*recorded since.*a restart reads them again.*store gone/);
+  // The spawn ring is written after the failed start and counted: a count from memory, a lower bound of what the store holds.
+  assert.equal(frontier.chunksWithMaterial("oak_log"), 1);
+  events.emit("chunkColumnLoad", new Vec3(48, 0, -32));
+  await frontier.idle();
+  assert.equal(frontier.chunksWithMaterial("oak_log"), 2);
+
+  let asked = 0;
+  const seen = seenInWorld(bot, { chunksWithMaterial: (material) => (asked += 1, frontier.chunksWithMaterial(material)) });
+  assert.equal(seen("oak_log").count, 2);
+  const askedAfterFirst = asked;
+  seen("oak_log");
+  assert.ok(askedAfterFirst > 0, "the first question reads the counts");
+  assert.equal(asked, askedAfterFirst, "the second question is answered from its kept answer, no scan again");
+});
+
+test("after a failed start a rescan that loses a material never takes its count below none", async (t) => {
+  const { bot, column, data } = fixture();
+  const first = attachSessionFrontier(bot, data);
+  await first.idle();
+  first.close();
+  data.transaction((database) => database.prepare("UPDATE frontier_chunks SET scanned_at = ?").run(new Date(Date.now() - RESCAN_AFTER_MS - 1000).toISOString()), { name: "age" });
+  const section = column.sections[0]!.data;
+  section.palette = section.palette!.filter((id) => id !== stateOf("oak_log") && id !== stateOf("oak_log", true));
+
+  // The second session starts on a store whose start fails: the aged spawn-ring chunk is rescanned without its oak_log.
+  const start = holdBotDataRuns(data, frontierStartOperation, { fail: new Error("store gone") });
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  start.release();
+  await frontier.idle();
+
+  assert.equal(frontier.chunksWithMaterial("oak_log"), 0);
+  assert.equal(data.read("SELECT COUNT(*) AS count FROM frontier_chunk_materials WHERE material = 'oak_log'")[0]?.count, 0, "the store lost it too");
 });
 
 /** The readers a recorder builds once: a state's observation and its tree-part test, on the fake bot's registry. */
@@ -907,7 +1089,9 @@ test("the attach recheck clears 2 000 flagged chunks in a 10 000 chunk grid", as
   });
   await frontier.idle();
 
-  assert.equal(prepares, 3, "attach uses a bounded number of statements regardless of flagged rows");
+  // The start's statements: the flagged read, the recheck, the chunk count and the material counts. A bound, not a count
+  // per flagged row: 4 at 2 000 flagged chunks (with none flagged the recheck is skipped, so 3).
+  assert.equal(prepares, 4, "attach uses a bounded number of statements regardless of flagged rows");
   assert.equal(data.read("SELECT COUNT(*) AS count FROM frontier_chunks WHERE is_frontier = 1")[0]?.count, 0);
 });
 
@@ -936,12 +1120,19 @@ test("a rescan clears the stuck flag of its own chunk and of the neighbours it c
 test("a failed attach recheck and a failed spawn-ring read are both reported in health, and a chunk loaded later is still recorded", async (t) => {
   const { events, bot, data } = fixture();
   seedChunks(data, "overworld", PLUS([5, 5]), () => true);
-  // Stopgap on the data object: a real database fails a recheck only when its disk does, so the one transaction is made to throw.
-  const transaction = data.transaction.bind(data);
-  Object.assign(data, { transaction: ((work, options) => {
-    if (options?.name === "recheckFrontier") throw new Error("disk is full");
-    return transaction(work, options);
-  }) satisfies typeof data.transaction });
+  // Stopgap on the store's database: a real database fails the recheck only when its disk does, so the recheck's first
+  // statement is made to throw, once (the start reads the flags with it; a later write's recheck is not made to fail).
+  let failRecheck = true;
+  data.withWritableDatabase((database) => {
+    const prepare = database.prepare.bind(database);
+    database.prepare = (...args) => {
+      if (failRecheck && String(args[0]).includes("WITH direction")) {
+        failRecheck = false;
+        throw new Error("disk is full");
+      }
+      return prepare(...args);
+    };
+  });
   Object.assign(bot.world, { getColumns: () => [{ chunkX: "1.5", chunkZ: "0", column: {} }] });
   const frontier = attachSessionFrontier(bot, data);
   t.after(() => {
@@ -955,6 +1146,21 @@ test("a failed attach recheck and a failed spawn-ring read are both reported in 
   events.emit("chunkColumnLoad", new Vec3(48, 0, -32));
   await frontier.idle();
   assert.equal(data.read("SELECT COUNT(*) AS count FROM frontier_chunks WHERE chunk_key = 'overworld|3|-2'")[0]?.count, 1);
+});
+
+test("a recheck that makes SQLite roll the whole start back is reported, and the counts are still read", async (t) => {
+  const { frontier } = attachToSeeded(t, (seeded) => {
+    seedChunks(seeded, "overworld", PLUS([5, 5]), () => true);
+    // A real database rolls its transaction back by itself on a full disk or an I/O error; RAISE(ROLLBACK) does the same here.
+    seeded.transaction((database) => {
+      database.exec("CREATE TRIGGER recheck_rolls_back BEFORE UPDATE ON frontier_chunks BEGIN SELECT RAISE(ROLLBACK, 'disk is full'); END");
+    }, { name: "plantRollback" });
+  });
+  await frontier.idle();
+
+  assert.match(String(frontier.status().error), /Frontier flags were not rechecked.*disk is full/);
+  assert.equal(frontier.status().observedChunks, 5, "the chunk count is read");
+  assert.equal(frontier.chunksWithMaterial("oak_log"), 0, "the counts are read, not unknown");
 });
 
 // Plan 2026-10-27-p1-monotonic-clock T5: the scan's TTL is a duration, so the default clock is monotonic.

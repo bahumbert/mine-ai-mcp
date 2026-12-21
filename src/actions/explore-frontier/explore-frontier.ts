@@ -83,6 +83,8 @@ export function beginExploreFrontier(
   const vector = unitVectorForHeading(request.heading);
   let recorded: RecordedExpansion | null = null;
   let enteredBiome: { x: number; y: number; z: number } | null = null;
+  const settle = (error: string | null, expansion: RecordedExpansion = recorded ?? freshExpansion(0)) =>
+    settleExploration({ bot, request, vector, dimension, recorded: expansion, start, enteredBiome, error, botData });
   return async (context) => {
     context.observeProgress?.(() => ({ baseline: { start: position(start), dimension },
       checkpoint: { phase: "exploring", expandedChunks: recorded?.expandedChunks ?? 0, requested: request.chunks,
@@ -107,31 +109,11 @@ export function beginExploreFrontier(
       context.signal?.throwIfAborted();
       if (request.biome) {
         if (!bot.registry.biomesArray.some((biome) => biome.name === request.biome)) {
-          return settleExploration({
-            bot,
-            request,
-            vector,
-            dimension,
-            recorded: recorded ?? freshExpansion(0),
-            start,
-            enteredBiome,
-            error: exploreOutcomes.unknownBiome(request.biome),
-            botData,
-          });
+          return await settle(exploreOutcomes.unknownBiome(request.biome));
         }
         observeBiome();
         if (enteredBiome !== null && bot.game.dimension === dimension) {
-          return settleExploration({
-            bot,
-            request,
-            vector,
-            dimension,
-            recorded: recorded ?? freshExpansion(0),
-            start,
-            enteredBiome,
-            error: null,
-            botData,
-          });
+          return await settle(null);
         }
         bot.on("physicsTick", observeBiome);
       }
@@ -140,62 +122,46 @@ export function beginExploreFrontier(
 
       const frontierError = frontier.status().error;
       if (frontierError) {
-        return settleExploration({
-          bot,
-          request,
-          vector,
-          dimension,
-          recorded: recorded ?? freshExpansion(0),
-          start,
-          enteredBiome,
-          error: exploreOutcomes.frontierError(frontierError),
-          botData,
-        });
+        return await settle(exploreOutcomes.frontierError(frontierError));
       }
 
       if (bot.game.dimension !== dimension) {
-        return settleExploration({
-          bot,
-          request,
-          vector,
-          dimension,
-          recorded: recorded ?? freshExpansion(0),
-          start,
-          enteredBiome,
-          error: exploreOutcomes.dimensionChanged(dimension, bot.game.dimension),
-          botData,
-        });
+        return await settle(exploreOutcomes.dimensionChanged(dimension, bot.game.dimension));
       }
 
+      // Subscribe before the baseline read, so a chunk written after the read
+      // is not lost in a gap. A chunk announced before the reply is kept apart
+      // and counts only when it is beyond the baseline (the farthest chunk the
+      // read found): one at or short of it may be in the baseline, which the
+      // store answers in the order it ran. RULE for the store's executor (plan
+      // 2026-12-21-bot-data-off-main-thread B9): each reply is handled, with its
+      // continuations, before the next one. Two replies handled in one turn of
+      // the event loop could announce a chunk written after the read, short of
+      // the baseline, before this continuation runs: it would not be counted.
+      // A resumed attempt has its baseline and counts at once.
+      // Only records observed during exploration count, as before. A resumed
+      // attempt adds to the same evidence without accepting shared writes or
+      // retaining a listener while another response owns the bot.
+      const toldBeforeBaseline: FrontierChunk[] = [];
+      unsubscribe = frontier.onRecorded((chunk) => {
+        if (recorded) rememberRecordedChunk(recorded, chunk, dimension, vector);
+        else toldBeforeBaseline.push(chunk);
+      });
+
       if (recorded === null) {
-        const baseline = frontier.boundary(dimension, vector);
+        const baseline = await frontier.boundary(dimension, vector);
         if (baseline === null) {
-          return settleExploration({
-            bot,
-            request,
-            vector,
-            dimension,
-            recorded: freshExpansion(0),
-            start,
-            enteredBiome,
-            error: exploreOutcomes.emptyFrontier(dimension),
-            botData,
-          });
+          return await settle(exploreOutcomes.emptyFrontier(dimension), freshExpansion(0));
         }
 
         recorded = freshExpansion(baseline);
+        rememberChunksBeyondBaseline(recorded, toldBeforeBaseline, dimension, vector);
       }
       const expansion = recorded;
       const currentExpansion = () => {
         expansion.expandedChunks = eligibleExpandedChunks(expansion, start, bot.entity.position, vector);
         return expansion.expandedChunks;
       };
-      // There is no await between the baseline read and this subscription, so a
-      // chunk event cannot slip into an unobserved gap on the JavaScript thread.
-      // Only records observed during exploration count, as before. A resumed
-      // attempt adds to the same evidence without accepting shared writes or
-      // retaining a listener while another response owns the bot.
-      unsubscribe = frontier.onRecorded((chunk) => rememberRecordedChunk(expansion, chunk, dimension, vector));
 
       // Standard bot movements with digging and scaffolding enabled allow
       // the bot to navigate natural uneven terrain, scale hills/cliffs, break
@@ -251,17 +217,7 @@ export function beginExploreFrontier(
         }
       }
 
-      return settleExploration({
-        bot,
-        request,
-        vector,
-        dimension,
-        recorded,
-        start,
-        enteredBiome,
-        error: stopError,
-        botData,
-      });
+      return await settle(stopError, recorded);
     } finally {
       // Preserve columns already corroborated by this attempt's movement even
       // when a takeover aborts navigation before its result can be inspected.
@@ -287,6 +243,18 @@ function rememberRecordedChunk(
   if (chunk.dimension !== dimension) return;
   expansion.chunkKeys.add(`${chunk.dimension}|${chunk.chunkX}|${chunk.chunkZ}`);
   expansion.furthestBoundary = Math.max(expansion.furthestBoundary, chunkProjection(chunk, vector));
+}
+
+/** The chunks told before the baseline's reply that lie beyond it: the farthest chunk the read found bounds the ones it holds. */
+function rememberChunksBeyondBaseline(
+  expansion: RecordedExpansion,
+  told: readonly FrontierChunk[],
+  dimension: string,
+  vector: UnitVector,
+): void {
+  for (const chunk of told) {
+    if (chunkProjection(chunk, vector) > expansion.baseline) rememberRecordedChunk(expansion, chunk, dimension, vector);
+  }
 }
 
 function chunkProjection(chunk: Pick<FrontierChunk, "chunkX" | "chunkZ">, vector: UnitVector): number {
@@ -316,10 +284,10 @@ function position(position: Vec3): { x: number; y: number; z: number } {
   return { x: cell.x, y: cell.y, z: cell.z };
 }
 
-function bestEffortNearestFrontier(botData: SqlBotData | undefined, bot: Bot): NearestFrontierTarget | null {
+async function bestEffortNearestFrontier(botData: SqlBotData | undefined, bot: Bot): Promise<NearestFrontierTarget | null> {
   if (!botData) return null;
   try {
-    return refreshNearestFrontier(botData, snapshotBotStatus(bot));
+    return await refreshNearestFrontier(botData, snapshotBotStatus(bot));
   } catch {
     return null;
   }
@@ -337,12 +305,12 @@ interface SettleInput {
   readonly botData?: SqlBotData;
 }
 
-function settleExploration(input: SettleInput): ExploreFrontierResult {
+async function settleExploration(input: SettleInput): Promise<ExploreFrontierResult> {
   const expanded =
     input.bot.game.dimension === input.dimension
       ? eligibleExpandedChunks(input.recorded, input.start, input.bot.entity.position, input.vector)
       : input.recorded.expandedChunks;
-  const nearestFrontier = bestEffortNearestFrontier(input.botData, input.bot);
+  const nearestFrontier = await bestEffortNearestFrontier(input.botData, input.bot);
   const explored = {
     dimension: input.dimension,
     heading: input.request.heading,

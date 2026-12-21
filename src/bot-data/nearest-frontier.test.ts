@@ -28,10 +28,10 @@ const status: BotStatusSnapshot = {
   updatedAt: "2026-08-21T08:00:00.000Z",
 };
 
-test("refreshes the real bot status even when no frontier is known", (t) => {
+test("refreshes the real bot status even when no frontier is known", async (t) => {
   const data = temporaryBotData({ botId: "navigator", closeAfter: t });
 
-  assert.equal(refreshNearestFrontier(data, status), null);
+  assert.equal(await refreshNearestFrontier(data, status), null);
   assert.deepEqual(data.read("SELECT bot_id, x, y, z, yaw, pitch, health, food, updated_at FROM bot_status"), [
     {
       bot_id: "navigator",
@@ -47,7 +47,7 @@ test("refreshes the real bot status even when no frontier is known", (t) => {
   ]);
 });
 
-test("returns one typed nearest target from the canonical frontier view", (t) => {
+test("returns one typed nearest target from the canonical frontier view", async (t) => {
   const data = temporaryBotData({ botId: "navigator", closeAfter: t });
   data.transaction((database) => {
     database
@@ -70,7 +70,7 @@ test("returns one typed nearest target from the canonical frontier view", (t) =>
 
   // The other bot is standing at the frontier centre. The result must still
   // use navigator's status rather than choosing the globally shortest row.
-  assert.deepEqual(refreshNearestFrontier(data, status), {
+  assert.deepEqual(await refreshNearestFrontier(data, status), {
     chunkX: 1,
     chunkZ: 0,
     distanceBlocks: 25.3,

@@ -1,5 +1,5 @@
 import { updateBotStatus, type BotStatusSnapshot } from "./bot-status.js";
-import { defineSqlQuery, readSqlQuery } from "./sql-query.js";
+import { defineSqlQuery, querySqlQuery } from "./sql-query.js";
 import type { SqlBotData, SqlBotDataRow } from "./sql-bot-data.js";
 
 export const FRONTIER_NAVIGATION_VIEW = "main.frontier_navigation" as const;
@@ -31,11 +31,13 @@ export const nearestFrontierQuery = defineSqlQuery({
 });
 
 /** Refresh the real bot status, then read its nearest boundary from the canonical navigation view. */
-export function refreshNearestFrontier(data: SqlBotData, status: BotStatusSnapshot): NearestFrontierTarget | null {
+export async function refreshNearestFrontier(
+  data: SqlBotData,
+  status: BotStatusSnapshot,
+): Promise<NearestFrontierTarget | null> {
   updateBotStatus(data, status);
-  const row = readSqlQuery(
-    data,
-    nearestFrontierQuery.bind({ botId: status.botId, dimension: status.dimension }),
+  const row = (
+    await querySqlQuery(data, nearestFrontierQuery.bind({ botId: status.botId, dimension: status.dimension }))
   )[0];
 
   return row ?? null;

@@ -21,18 +21,33 @@ interface TestFrontier extends SessionFrontier {
   setBoundary(boundary: number): void;
   setError(error: string | null): void;
   listenerCount(): number;
+  /** Holds the baseline's reply until `release` is called; `asked` settles once the action has asked for the baseline. */
+  holdBaseline(): { asked: Promise<void>; release: () => void };
 }
 
 function frontierFixture(initialBoundary = 0): TestFrontier {
   let currentBoundary = initialBoundary;
+  let baselineGate: Promise<void> | null = null;
+  let baselineAsked = () => {};
   let error: string | null = null;
   let observedChunks = 1;
   const listeners = new Set<(chunk: FrontierChunk) => void>();
   const close = () => listeners.clear();
   return {
     status: () => ({ observedChunks, pendingChunks: 0, error }),
+    started: async () => {},
     idle: async () => {},
-    boundary: () => currentBoundary,
+    boundary: async () => {
+      baselineAsked();
+      await baselineGate;
+      return currentBoundary;
+    },
+    holdBaseline: () => {
+      let release!: () => void;
+      baselineGate = new Promise<void>((resolve) => (release = resolve));
+      const asked = new Promise<void>((resolve) => (baselineAsked = resolve));
+      return { asked, release };
+    },
     chunksWithMaterial: () => 0,
     onRecorded: (listener) => {
       listeners.add(listener);
@@ -431,6 +446,55 @@ test("side chunks are recorded without manufacturing directional progress", asyn
   assert.equal(result.explored.expandedChunks, 0);
   assert.equal(result.explored.newChunksRecorded, 2);
   assert.match("error" in result ? result.error : "", /EXPLORATION_ROUTE_STOPPED/);
+});
+
+test("a chunk told while the baseline is read counts only when it is beyond the baseline; one told right after its reply counts", async () => {
+  const frontier = frontierFixture(3);
+  const baseline = frontier.holdBaseline();
+  const { bot } = explorerBot();
+  const runRoute: ExploreFrontierDependencies["navigate"] = async () => {
+    // The leg starts as soon as the baseline's reply is handled: this chunk is told right behind it.
+    frontier.record({ dimension: "overworld", chunkX: 4, chunkZ: 0 });
+    return stoppedNavigation();
+  };
+  const { dependencies } = testDependencies(runRoute);
+  const running = exploreFrontier(bot, parseExploreFrontierRequest({ heading: 90, chunks: 1 }), {}, frontier, dependencies);
+  await baseline.asked;
+
+  // The baseline is the farthest chunk the read found (3): a chunk at it was written before the read; one beyond it, after.
+  frontier.record({ dimension: "overworld", chunkX: 3, chunkZ: 0 });
+  frontier.record({ dimension: "overworld", chunkX: 5, chunkZ: 0 });
+  baseline.release();
+  const result = await running;
+
+  assert.equal(result.explored.newChunksRecorded, 2, "the chunk beyond the baseline and the one told after the reply count; the one at the baseline does not");
+});
+
+test("a cancel during the baseline read ends the action without a leg and frees its listener; the next attempt runs", async () => {
+  const frontier = frontierFixture(3);
+  const baseline = frontier.holdBaseline();
+  const { bot } = explorerBot();
+  let legs = 0;
+  const { dependencies } = testDependencies(async () => {
+    legs += 1;
+    return stoppedNavigation();
+  });
+  const action = createExploreFrontierAction(bot, fakeNavigation, frontier, undefined, dependencies);
+  const controller = new AbortController();
+  const running = new ActionRunner().run(action, { heading: 90, chunks: 1 }, controller.signal);
+  await baseline.asked;
+
+  controller.abort("cancel during the baseline");
+  baseline.release();
+  const output = await running;
+
+  assert.equal(output.result.status, "cancelled");
+  assert.equal(legs, 0, "no leg starts after the cancel");
+  assert.equal(frontier.listenerCount(), 0);
+
+  const next = await new ActionRunner().run(action, { heading: 90, chunks: 1 }, new AbortController().signal);
+  assert.equal(legs, 1, "the next attempt walks its leg");
+  assert.notEqual(next.result.status, "cancelled");
 });
 
 test("another bot's shared write cannot settle this action", async () => {
