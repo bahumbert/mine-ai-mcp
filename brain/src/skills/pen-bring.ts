@@ -28,13 +28,19 @@ function nearestPart(result: unknown, gate: Position): readonly string[] {
   return [blocks <= reach ? `${stands}: a bring needs them within ${TEMPT_RANGE} blocks of you and you within ${PEN_READ_RANGE} of the gate` : `${stands}, beyond the ${Math.floor(reach)} a bring from this pen reaches`];
 }
 
+/** The followers that stayed outside the pen: followed, not inside. */
+const outsideOf = (receipt: LeadAnimalsReceipt): number => Math.max(0, receipt.followed - receipt.inside);
+
+/** The gates clause of a bring that brought nothing in, in the words `broughtText` and `donePen` use. */
+const gatesText = (gateOpen: boolean | null): string => (gateOpen === null ? "the gates were not read" : gateOpen ? "a gate of the pen reads open" : "the gates read shut");
+
 /**
  * What a bring ended with, as facts: the followers inside the pen, the ones that stayed outside, the lost ones, and what the
  * gates read at the end. No cell: the model acts on the pen, not on a coordinate. The runtime's pen line serves a read gate;
  * a gate not read (rare) is said here, since the runtime has no form for it.
  */
 function broughtText(receipt: LeadAnimalsReceipt): string {
-  const outside = Math.max(0, receipt.followed - receipt.inside);
+  const outside = outsideOf(receipt);
   if (receipt.gateOpen === null) return `led ${receipt.inside} ${receipt.animal} into the pen (${receipt.lost} lost${outside > 0 ? `, ${outside} outside` : ""}); the gates were not read`;
   return leadAnimalsOutcomes.donePen(receipt.animal, receipt.inside, outside, receipt.lost, receipt.gateOpen);
 }
@@ -61,6 +67,8 @@ export async function bringPen(context: SkillContext, step: PenStep): Promise<Sk
   const after = afterGoalOf(outcome.result);
   const afterText = after === null ? "" : `; after it: ${after}`;
   if (receipt === null) return { status: "done", detail: `led ${step.animal}; the runtime gave no counts${afterText}` };
+  // A lead that brought no animal into the pen did nothing the pen needs: failed, the note kept as it was (plan 2026-12-21-ranching-r1-fixes-a2 Task B2).
+  if (receipt.inside === 0) return fail(`none of the ${receipt.followed} ${receipt.animal} came into the pen (${outsideOf(receipt)} outside, ${receipt.lost} lost); ${gatesText(receipt.gateOpen)}`);
   const detail = `${broughtText(receipt)}${afterText}`;
   const now = context.pen?.() ?? null;
   if (now === null) return { status: "done", detail };

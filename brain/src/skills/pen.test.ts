@@ -1484,6 +1484,44 @@ test("bring: the followers still outside are counted in the text; a note that ca
   assert.ok(result.status === "done" && result.detail.endsWith("; the note of your pen could not be saved"), JSON.stringify(result));
 });
 
+/** What a lead that brought nothing in settles with: one sheep followed, none inside (plan 2026-12-21-ranching-r1-fixes-a2 Task B2). */
+const NONE_IN = { animal: "sheep", food: "wheat", followed: 1, inside: 0, lost: 0, gateOpen: false, at: at(0, 64, -4) };
+
+test("bring: a lead with no animal inside is failed, not done (the gates read shut)", async () => {
+  const rigged = bringing();
+  rigged.runtime.succeedNext.lead_animals = { result: NONE_IN };
+  assert.deepEqual(await rigged.run(bringStep("sheep")), { status: "failed", detail: "none of the 1 sheep came into the pen (1 outside, 0 lost); the gates read shut" });
+  assert.equal(rigged.saves.length, 0, "a failed bring saves no lastBrought");
+});
+
+test("bring: a lead with no animal inside and the gates not read is failed too", async () => {
+  const rigged = bringing();
+  rigged.runtime.succeedNext.lead_animals = { result: { ...NONE_IN, gateOpen: null } };
+  assert.deepEqual(await rigged.run(bringStep("sheep")), { status: "failed", detail: "none of the 1 sheep came into the pen (1 outside, 0 lost); the gates were not read" });
+});
+
+test("bring: one animal inside of three followed is done, the two outside counted", async () => {
+  const rigged = bringing();
+  rigged.runtime.succeedNext.lead_animals = { result: { ...THREE_LED, followed: 3, inside: 1, lost: 0 } };
+  assert.deepEqual(await rigged.run(bringStep()), { status: "done", detail: "led 1 cow into the pen (0 lost, 2 outside); the gates read shut" });
+});
+
+test("bring: two of two inside is done and lastBrought is saved", async () => {
+  const rigged = bringing();
+  rigged.runtime.succeedNext.lead_animals = { result: { ...THREE_LED, followed: 2, inside: 2, lost: 0 } };
+  assert.deepEqual(await rigged.run(bringStep()), { status: "done", detail: "led 2 cow into the pen (0 lost); the gates read shut" });
+  assert.deepEqual({ ...lastSave(rigged)!.lastBrought, at: undefined }, { animal: "cow", inside: 2, lost: 0, at: undefined });
+});
+
+test("next action after a bring that put nothing in: the note stays ready and the next bring ends done", async () => {
+  const rigged = bringing();
+  rigged.runtime.succeedNext.lead_animals = { result: NONE_IN };
+  assert.equal((await rigged.run(bringStep("sheep"))).status, "failed");
+  assert.equal(rigged.kept.pen?.state, "ready");
+  rigged.runtime.succeedNext.lead_animals = { result: { ...NONE_IN, inside: 1, lost: 0, followed: 1, gateOpen: false } };
+  assert.deepEqual(await rigged.run(bringStep("sheep")), { status: "done", detail: "led 1 sheep into the pen (0 lost); the gates read shut" });
+});
+
 /** A size 5 two-gate pen (PAIR), its ring standing and its note saved as ready (plan 2026-12-20-ranching-r1-fixes Task R4). */
 function bringing5(): Rig {
   const rigged = rig();
