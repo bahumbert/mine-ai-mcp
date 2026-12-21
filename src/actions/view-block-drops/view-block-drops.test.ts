@@ -230,10 +230,10 @@ test("frontier lookup chooses the nearest matching biome, resolving ties and ign
     }
     biome.run("overworld|1|0", "forest");
   });
-  assert.deepEqual(nearestExploredBiome(data, "overworld", ["mushroom_fields"], { x: 15, z: 8 }), { biome: "mushroom_fields", x: 24, z: 8, distance: 9 });
-  assert.deepEqual(nearestExploredBiome(data, "overworld", ["mushroom_fields", "forest"], { x: 15, z: 8 }), { biome: "forest", x: 24, z: 8, distance: 9 });
-  assert.deepEqual(nearestExploredBiome(data, "overworld", ["mushroom_fields", "forest"], { x: 8, z: 8 }), { biome: "mushroom_fields", x: -8, z: 8, distance: 16 });
-  assert.equal(nearestExploredBiome(data, "the_end", ["mushroom_fields"], { x: 15, z: 8 }), null);
+  assert.deepEqual(await nearestExploredBiome(data, "overworld", ["mushroom_fields"], { x: 15, z: 8 }), { biome: "mushroom_fields", x: 24, z: 8, distance: 9 });
+  assert.deepEqual(await nearestExploredBiome(data, "overworld", ["mushroom_fields", "forest"], { x: 15, z: 8 }), { biome: "forest", x: 24, z: 8, distance: 9 });
+  assert.deepEqual(await nearestExploredBiome(data, "overworld", ["mushroom_fields", "forest"], { x: 8, z: 8 }), { biome: "mushroom_fields", x: -8, z: 8, distance: 16 });
+  assert.equal(await nearestExploredBiome(data, "the_end", ["mushroom_fields"], { x: 15, z: 8 }), null);
   const result = await readDrops(b, request, {}, data, 1.5);
   assert.deepEqual(result.drops.items[0]!.mobs.find((source) => source.mob === "mooshroom")!.explored, { biome: "mushroom_fields", x: 24, z: 8, distance: 9 });
   assert.match(formatViewBlockDropsResult(result), /explored mushroom_fields within 16 blocks of you/u);

@@ -40,14 +40,14 @@ const MAX_NAMED_DROPS = 5;
 type MobWhereabouts = Omit<RankedMobSource, "chance">;
 
 /** Add the remembered location and fresh-species melee assessment to one mob's whereabouts. */
-function assessMobSource(bot: Bot, data: SqlBotData, fightMargin: number, source: MobWhereabouts) {
+async function assessMobSource(bot: Bot, data: SqlBotData, fightMargin: number, source: MobWhereabouts) {
   const dimension = bot.game.dimension;
   const biomes = spawnBiomesIn(source.mob, dimension, bot.version);
   const elsewhere = spawnDimensionsOf(source.mob, bot.version).filter((name) => name !== dimension?.replace(/^minecraft:/u, ""));
   const fight = speciesFight(assessSpecies(bot, source.mob), fightMargin);
   return { ...source, hostile: isHostileSpecies(bot, source.mob), spawnData: hasSpawnData(bot.version),
     ...(source.loaded === 0 && mobSightingsOf(bot) ? { sightings: [...mobSightingsOf(bot)!.places(source.mob, bot.time.age)] } : {}),
-    biomes: [...biomes], elsewhere, explored: nearestExploredBiome(data, dimension, biomes, bot.entity.position),
+    biomes: [...biomes], elsewhere, explored: await nearestExploredBiome(data, dimension, biomes, bot.entity.position),
     ...(fight === undefined ? {} : { fight }) };
 }
 
@@ -137,22 +137,22 @@ export async function viewBlockDrops(
   const drops = {
     version: bot.version,
     dataVersion: data?.version ?? null,
-    items: request.items
+    items: await Promise.all(request.items
       .filter((item) => !unknown.includes(item))
-      .map((item) => ({
+      .map(async (item) => ({
         item,
         sources: data === null ? [] : sourcesOf(item, data.version).map((source) => ({ ...source })),
-        mobs: rankedMobSources(item, bot.version, dimension, loaded).map(({ chance, ...source }) => ({
+        mobs: await Promise.all(rankedMobSources(item, bot.version, dimension, loaded).map(async ({ chance, ...source }) => ({
           chance,
-          ...assessMobSource(bot, botData, fightMargin, source),
-        })),
-      })),
+          ...(await assessMobSource(bot, botData, fightMargin, source)),
+        }))),
+      }))),
     blocks: request.blocks
       .filter((block) => !unknown.includes(block))
       .map((block) => ({ block, drops: (data?.blocks[block] ?? []).map((drop) => ({ ...drop, ...(drop.state && { state: { ...drop.state } }) })) })),
-    mobs: request.mobs
+    mobs: await Promise.all(request.mobs
       .filter((mob) => registered(bot.registry.entitiesByName, mob))
-      .map((mob) => ({ ...assessMobSource(bot, botData, fightMargin, whereabouts(mob)), drops: mobDrops(bot, mob), eats: mobFoods(bot, mob), tempts: mobTempts(bot, mob) })),
+      .map(async (mob) => ({ ...(await assessMobSource(bot, botData, fightMargin, whereabouts(mob))), drops: mobDrops(bot, mob), eats: mobFoods(bot, mob), tempts: mobTempts(bot, mob) }))),
     names: request.names.map((name) => nameFacts(bot, name, registryNames)),
     ...(request.foods ? { foods: foodFacts(bot) } : {}),
   };

@@ -58,6 +58,20 @@ test("queries bot data and Minecraft knowledge on one connection", async (t) => 
   assert.deepEqual(largeInteger.rows, [["9007199254740993"]]);
 });
 
+test("a model read runs as one store operation", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  installMinecraftKnowledge(data, REGISTRY);
+  const runs: string[] = [];
+  const run = data.run.bind(data) as SqlBotData["run"];
+  data.run = ((operation, args) => {
+    runs.push(operation.name);
+    return run(operation, args);
+  }) as SqlBotData["run"];
+
+  assert.deepEqual((await queryBotData(data, { sql: "SELECT 1 AS one" })).rows, [[1]]);
+  assert.deepEqual(runs, ["query-bot-data"]);
+});
+
 test("persistent queries use the same SqlBotData connection", async (t) => {
   const data = persistentBotData(t).open("world");
   installMinecraftKnowledge(data, REGISTRY);

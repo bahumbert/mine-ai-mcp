@@ -1,5 +1,5 @@
 // The nearest remembered chunk whose sampled biome can spawn a mob.
-import { defineSqlQuery, readSqlQuery, type SqlBotData } from "../../bot-data/index.js";
+import { defineSqlQuery, querySqlQuery, type SqlBotData } from "../../bot-data/index.js";
 
 export const exploredBiomeQuery = defineSqlQuery({
   id: "nearest-explored-biome",
@@ -13,11 +13,11 @@ export const exploredBiomeQuery = defineSqlQuery({
   parseRow: (row) => ({ biome: String(row.biome), x: Number(row.x), z: Number(row.z) }),
 });
 
-/** Read the nearest sampled biome and its block distance from the bot. */
-export function nearestExploredBiome(data: SqlBotData, dimension: string | undefined, biomes: readonly string[],
-  from: { readonly x: number; readonly z: number }): { biome: string; x: number; z: number; distance: number } | null {
+/** Read the nearest sampled biome and its block distance from the bot, through the store's read operation. */
+export async function nearestExploredBiome(data: SqlBotData, dimension: string | undefined, biomes: readonly string[],
+  from: { readonly x: number; readonly z: number }): Promise<{ biome: string; x: number; z: number; distance: number } | null> {
   if (dimension === undefined || biomes.length === 0) return null;
-  const row = readSqlQuery(data, exploredBiomeQuery.bind({ dimension, biomes: JSON.stringify(biomes),
-    x1: from.x, x2: from.x, z1: from.z, z2: from.z }))[0];
+  const row = (await querySqlQuery(data, exploredBiomeQuery.bind({ dimension, biomes: JSON.stringify(biomes),
+    x1: from.x, x2: from.x, z1: from.z, z2: from.z })))[0];
   return row ? { ...row, distance: Math.round(Math.hypot(row.x - from.x, row.z - from.z)) } : null;
 }
