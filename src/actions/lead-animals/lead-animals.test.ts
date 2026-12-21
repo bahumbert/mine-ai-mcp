@@ -410,6 +410,17 @@ test("an animal inside a protected region is not led; when only those are near t
   assert.equal(none.error, `[LEAD_NONE_NEAR] no cow within ${TEMPT_RANGE} blocks; none loaded (2 inside protected areas)`);
 });
 
+test("a cow on the bot's own home plot is led (the plot is free ground for its animals)", async () => {
+  using f = lead({ entities: { [COW_A]: cowAt(-1.5) } });
+  const { bot } = f.harness;
+  setProtectedRegionsProvider(bot, () => [{
+    regionId: 1, dimension: bot.game.dimension, min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 74, z: 10 }, owner: bot.username, label: "home",
+    plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } }, landId: null,
+  }]);
+  const result = await f.run({ animal: "cow", to: { x: 3, y: 64, z: 0 } });
+  assert.equal(result.followed, 1);
+});
+
 test("food named by the call is the one held; the first carried food of the tag otherwise", async () => {
   using f = lead({ carried: { wheat: 2, dirt: 1 }, entities: { [COW_A]: cowAt(-1.5) } });
   const result = await f.run({ animal: "cow", to: { x: 3, y: 64, z: 0 }, food: "wheat" });

@@ -571,6 +571,22 @@ test("an animal in another player's region is never used on; one in the bot's ow
   assert.deepEqual(f.sent(), [SHEEP_B]);
 });
 
+test("an animal on the bot's own home plot is used; one under the bot's own built box on that plot is not", async () => {
+  using f = farm({ entities: { [SHEEP_A]: DEFAULT_ENTITIES[SHEEP_A]!, [SHEEP_B]: DEFAULT_ENTITIES[SHEEP_B]! } });
+  const username = f.harness.bot.username;
+  const dimension = f.harness.bot.game.dimension;
+  const home: ProtectedRegion = {
+    regionId: 1, dimension, min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 74, z: 10 }, owner: username, label: "home",
+    plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } }, landId: null,
+  };
+  // SHEEP_A (x 2.5) stands under the house box; SHEEP_B (x 0.5, z 2.5) on the plot's open ground.
+  const house: ProtectedRegion = { regionId: 2, dimension, min: { x: 2, y: 60, z: 0 }, max: { x: 3, y: 70, z: 1 }, owner: username, label: "house", landId: 1 };
+  setProtectedRegionsProvider(f.harness.bot, () => [home, house]);
+  const result = await f.run({ animal: "sheep", item: "shears" });
+  assert.equal(result.used, 1);
+  assert.deepEqual(f.sent(), [SHEEP_B]);
+});
+
 test("a walk cancelled before the use ends with the receipt so far, no packet, nothing left; the next call works", async () => {
   // The first route waits for its abort; the next call's walk arrives at once.
   let routes = 0;

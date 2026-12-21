@@ -127,10 +127,22 @@ export function protectedRegionAt(
   z: number,
   exemptOwner?: string,
 ): ProtectedRegion | null {
+  return firstRegionAt(regions, dimension, x, y, z, (region) => exempt(region, exemptOwner));
+}
+
+/** The first region of this dimension holding the cell that `skip` does not skip: the one walk behind every reader. */
+function firstRegionAt(
+  regions: readonly ProtectedRegion[],
+  dimension: string,
+  x: number,
+  y: number,
+  z: number,
+  skip: (region: ProtectedRegion) => boolean,
+): ProtectedRegion | null {
   if (regions.length > REGION_INDEX_THRESHOLD) {
     const entry = indexOf(regions).get(dimension);
     if (entry === undefined) return null;
-    const matches = (position: number) => !exempt(regions[position]!, exemptOwner) && holds(regions[position]!, x, y, z);
+    const matches = (position: number) => !skip(regions[position]!) && holds(regions[position]!, x, y, z);
     const inColumn = (entry.columns.get(chunkKey(chunkOf(x), chunkOf(z))) ?? []).find(matches);
     // The first in array order, as the linear walk: a large region counts only when it comes before the column's match.
     const before = entry.large.find((position) => (inColumn === undefined || position < inColumn) && matches(position));
@@ -138,7 +150,7 @@ export function protectedRegionAt(
     return found === undefined ? null : regions[found]!;
   }
   for (const region of regions) {
-    if (region.dimension !== dimension || exempt(region, exemptOwner)) continue;
+    if (region.dimension !== dimension || skip(region)) continue;
     if (holds(region, x, y, z)) return region;
   }
   return null;
@@ -156,6 +168,22 @@ export function foreignRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | 
 /** Any region (own included) holding the cell: for choosers that prefer cells outside every region. */
 export function anyRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
   return protectedRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z);
+}
+
+/**
+ * The first row holding the cell that blocks the bot there: another owner's row of any kind, or the bot's own row with
+ * no plot (a built box). The bot's own plot never blocks, so its animals and its water are free on its own land.
+ */
+export function blockingRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
+  return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
+    (region) => sameOwner(region.owner, bot.username) && region.plot !== undefined);
+}
+
+/** The bot's own home plot holding the cell, or null. */
+export function homePlotAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
+  return readProtectedRegions(bot).find((region) => region.plot?.kind === "home"
+    && sameOwner(region.owner, bot.username) && region.dimension === bot.game.dimension
+    && holds(region, cell.x, cell.y, cell.z)) ?? null;
 }
 
 /** Why a placement or dig was refused here, without the action's own words around it. */

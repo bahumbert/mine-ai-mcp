@@ -3,7 +3,9 @@ import test from "node:test";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
 import {
   anyRegionAt,
+  blockingRegionAt,
   cellsOutsideRegionsFirst,
+  homePlotAt,
   describeProtectedRegion,
   foreignRegionAt,
   protectedRegionAt,
@@ -184,4 +186,73 @@ test("a large region before the column's match wins, a large region after it doe
 test("the index starts above 16 rows, none at 16", () => {
   assert.equal(regionIndexSize(landRows().slice(0, 16)), null);
   assert.notEqual(regionIndexSize(landRows().slice(0, 17)), null);
+});
+
+test("blockingRegionAt past 16 rows is the linear walk's answer, the bot's own plots skipped", () => {
+  const rows: ProtectedRegion[] = landRows().map((row, index) => (index % 4 === 0
+    ? { ...row, plot: { kind: "home", centre: { x: row.min.x + 10, y: 64, z: row.min.z + 10 } } }
+    : row));
+  const { bot } = createFakeBot({ username: "Ann" });
+  const dimension = bot.game.dimension;
+  setProtectedRegionsProvider(bot, () => rows);
+  assert.notEqual(regionIndexSize(rows), null);
+  const holdsCell = (row: ProtectedRegion, cell: { x: number; y: number; z: number }) =>
+    cell.x >= row.min.x && cell.x <= row.max.x && cell.y >= row.min.y && cell.y <= row.max.y
+    && cell.z >= row.min.z && cell.z <= row.max.z;
+  const cells = [...seededCells(5_000, 11), ...edgeCells(rows)];
+  let blocked = 0;
+  for (const cell of cells) {
+    const expected = rows.find((row) => row.dimension === dimension && holdsCell(row, cell)
+      && (row.owner.toLowerCase() !== "ann" || row.plot === undefined)) ?? null;
+    assert.equal(blockingRegionAt(bot, cell), expected);
+    if (expected !== null) blocked += 1;
+  }
+  assert.ok(blocked > 0, "the probe cells must hit some blocking rows, or the comparison proves nothing");
+});
+
+// A home plot, a farm plot and a built box (no plot) of the store's shape: the plot rows carry their kind and centre,
+// the first plot of a land has no land id (`landId` null).
+const homePlot = (owner: string, dimension: string, regionId = 2): ProtectedRegion => ({
+  regionId, dimension, min: { x: -10, y: 60, z: -10 }, max: { x: 10, y: 74, z: 10 }, owner, label: "home",
+  plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } }, landId: null,
+});
+const farmPlot = (owner: string, dimension: string): ProtectedRegion => ({
+  regionId: 5, dimension, min: { x: 14, y: 58, z: -6 }, max: { x: 26, y: 72, z: 6 }, owner, label: "farm",
+  plot: { kind: "farm", centre: { x: 20, y: 62, z: 0 } }, landId: 2,
+});
+const houseBox = (owner: string, dimension: string, regionId = 3): ProtectedRegion => ({
+  regionId, dimension, min: { x: 0, y: 64, z: 0 }, max: { x: 6, y: 70, z: 4 }, owner, label: "house", landId: 2,
+});
+
+test("blockingRegionAt: the bot's own plot blocks nothing, but its own built box inside that plot does", () => {
+  const { bot } = createFakeBot({ username: "Actor" });
+  const dimension = bot.game.dimension;
+  setProtectedRegionsProvider(bot, () => [homePlot("Actor", dimension), houseBox("Actor", dimension)]);
+  assert.equal(blockingRegionAt(bot, { x: -5, y: 64, z: -5 }), null);
+  assert.equal(blockingRegionAt(bot, { x: 2, y: 64, z: 2 })?.regionId, 3);
+});
+
+test("blockingRegionAt: another owner's box blocks even over the bot's own plot, and another owner's plot blocks", () => {
+  const { bot } = createFakeBot({ username: "Actor" });
+  const dimension = bot.game.dimension;
+  const tomsBox: ProtectedRegion = {
+    regionId: 4, dimension, min: { x: 0, y: 60, z: 0 }, max: { x: 4, y: 70, z: 4 }, owner: "Tom", label: "Tom's box", landId: null,
+  };
+  setProtectedRegionsProvider(bot, () => [homePlot("Actor", dimension), tomsBox]);
+  assert.equal(blockingRegionAt(bot, { x: 2, y: 64, z: 2 })?.regionId, 4);
+  assert.equal(blockingRegionAt(bot, { x: -5, y: 64, z: -5 }), null);
+  setProtectedRegionsProvider(bot, () => [farmPlot("Tom", dimension)]);
+  assert.equal(blockingRegionAt(bot, { x: 20, y: 64, z: 0 })?.regionId, 5);
+});
+
+test("homePlotAt: only the bot's own home plot, not a farm plot, a built box or another owner's home plot", () => {
+  const { bot } = createFakeBot({ username: "Actor" });
+  const dimension = bot.game.dimension;
+  setProtectedRegionsProvider(bot, () => [homePlot("Tom", dimension, 2), farmPlot("Actor", dimension), houseBox("Actor", dimension)]);
+  assert.equal(homePlotAt(bot, { x: 2, y: 64, z: 2 }), null);
+  assert.equal(homePlotAt(bot, { x: 20, y: 64, z: 0 }), null);
+  setProtectedRegionsProvider(bot, () => [homePlot("Actor", dimension, 4), houseBox("Actor", dimension)]);
+  assert.equal(homePlotAt(bot, { x: 2, y: 64, z: 2 })?.regionId, 4);
+  assert.equal(homePlotAt(bot, { x: -5, y: 64, z: -5 })?.regionId, 4);
+  assert.equal(homePlotAt(bot, { x: 30, y: 64, z: 30 }), null);
 });

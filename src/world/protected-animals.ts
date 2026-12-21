@@ -4,7 +4,7 @@ import type { Entity } from "prismarine-entity";
 import { isHostileSpecies } from "../survival/perception/combat/threats.js";
 import { foodTagOf, tagsOfItemFor } from "./animal-food.js";
 import { observeMobAge } from "./mob-age.js";
-import { anyRegionAt } from "./protected-regions.js";
+import { blockingRegionAt } from "./protected-regions.js";
 
 /** Whether this registry name is a farm animal kind: registry type `animal`, and never a hostile one (a hoglin is registry `animal`). */
 export function isFarmAnimalName(bot: Bot, name: string): boolean {
@@ -30,7 +30,7 @@ export function isProtectedAnimal(bot: Bot, entity: Entity): boolean {
   const registered = bot.registry.entities[entity.entityType ?? -1];
   return registered !== undefined
     && isFarmAnimalName(bot, registered.name)
-    && anyRegionAt(bot, entity.position.floored()) !== null;
+    && blockingRegionAt(bot, entity.position.floored()) !== null;
 }
 
 /** Whether this loaded entity is counted as loaded quarry now, including the latest protected-region list; age is not read (a hunt selects with `isHuntQuarry`, which also leaves young animals). */

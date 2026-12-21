@@ -6,7 +6,7 @@ import { observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 import { setCarriedCount } from "../../test-support/carried-counts.js";
 import { createFakeBot, itemOf, type FakeBotOptions, type FakeCell, type FakeClock } from "../../test-support/fake-bot/index.js";
 import { useItemAt } from "../../world/index.js";
-import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { setProtectedRegionsProvider, type ProtectedRegion } from "../../world/protected-regions.js";
 import { parseUseBucketRequest, useBucketResultSchema } from "./contract.js";
 import { beginUseBucket, formatUseBucketResult, useBucket, type UseBucketDependencies } from "./use-bucket.js";
 import * as bucketHelpers from "./use-bucket.js";
@@ -499,6 +499,37 @@ test("pour reports the missing bucket", async () => {
   );
   if (missing.status === "succeeded") assert.fail("no lava bucket is carried");
   assert.match(missing.error, /BUCKET_MISSING\] Bot inventory holds no lava_bucket/);
+});
+
+test("a fill takes the water of the bot's own farm plot", async () => {
+  const { bot, dependencies, drive } = poolWorld("bucket");
+  bot.entity.position.set(STANCE_IN_FILL_REACH.x, STANCE_IN_FILL_REACH.y, STANCE_IN_FILL_REACH.z);
+  const dimension = bot.game.dimension;
+  const farmPlot: ProtectedRegion = {
+    regionId: 3, dimension, min: { x: -4, y: 58, z: -6 }, max: { x: 10, y: 72, z: 6 }, owner: bot.username, label: "farm",
+    plot: { kind: "farm", centre: { x: 3, y: 62, z: 0 } }, landId: null,
+  };
+  setProtectedRegionsProvider(bot, () => [farmPlot]);
+  const filled = await drive(useBucket(bot, { action: "fill", liquid: "water", cell: null }, {}, dependencies));
+  assert.equal(filled.status, "succeeded");
+  assert.equal(filled.bucket.target?.x, 4);
+});
+
+test("the same water under the bot's own built box is refused as a protected region", async () => {
+  const { bot, dependencies, drive } = poolWorld("bucket");
+  bot.entity.position.set(STANCE_IN_FILL_REACH.x, STANCE_IN_FILL_REACH.y, STANCE_IN_FILL_REACH.z);
+  const dimension = bot.game.dimension;
+  const farmPlot: ProtectedRegion = {
+    regionId: 3, dimension, min: { x: -4, y: 58, z: -6 }, max: { x: 10, y: 72, z: 6 }, owner: bot.username, label: "farm",
+    plot: { kind: "farm", centre: { x: 3, y: 62, z: 0 } }, landId: null,
+  };
+  const pond: ProtectedRegion = {
+    regionId: 4, dimension, min: { x: 4, y: 63, z: 0 }, max: { x: 4, y: 63, z: 0 }, owner: bot.username, label: "pump house", landId: 3,
+  };
+  setProtectedRegionsProvider(bot, () => [farmPlot, pond]);
+  const refused = await drive(useBucket(bot, { action: "fill", liquid: "water", cell: null }, {}, dependencies));
+  assert.equal(refused.status, "failed");
+  assert.match(refused.error, /protected region #4 'pump house'/);
 });
 
 /** A farm's water hole: one cell dug into the plot's soil, its floor one block lower. */

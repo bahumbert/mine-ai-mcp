@@ -29,7 +29,7 @@ import {
 } from "../../navigation/index.js";
 import { exploreForBlocks } from "../../navigation/processes/mining/block-exploration.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
-import { anyRegionAt, describeProtectedRegion } from "../../world/protected-regions.js";
+import { blockingRegionAt, describeProtectedRegion } from "../../world/protected-regions.js";
 import {
   HORIZONTAL,
   bucketItem,
@@ -297,7 +297,7 @@ function fillableSources(
 ): { readonly sources: readonly Vec3[] } | { readonly error: string } {
   const checked = search.sources.map((source) => ({
     source,
-    region: anyRegionAt(bot, source),
+    region: blockingRegionAt(bot, source),
     farm: feedsFarmland(liquid) && sourceFeedsFarmland(bot, source),
   }));
   const sources = checked.filter(({ region, farm }) => region === null && !farm).map(({ source }) => source);
@@ -440,7 +440,7 @@ function refused(error: string): BucketRefusal {
 
 /** Name only the chosen source: an unchecked alternative may still be available. */
 function protectedSourceRefusal(bot: Bot, target: Vec3, liquid: BucketLiquid): string | null {
-  const region = anyRegionAt(bot, target);
+  const region = blockingRegionAt(bot, target);
   return region ? useBucketOutcomes.chosenSourceProtected(liquid, describeProtectedRegion(region)) : null;
 }
 

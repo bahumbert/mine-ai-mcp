@@ -15,7 +15,7 @@ import {
 import { isGrownAnimal, nearestGrownAnimal } from "../../world/nearest-grown-animal.js";
 import { insideFenceLine } from "../../world/pen-inside.js";
 import { isFarmAnimalName } from "../../world/protected-animals.js";
-import { anyRegionAt, foreignRegionAt, readProtectedRegions, sameOwner, type ProtectedRegion } from "../../world/protected-regions.js";
+import { blockingRegionAt, foreignRegionAt, readProtectedRegions, sameOwner, type ProtectedRegion } from "../../world/protected-regions.js";
 import { inventoryCounts } from "../collect-block/collection-facts.js";
 import { waitForServerPaced } from "../../world/server-paced.js";
 import { defineAction, type ActionContext } from "../action.js";
@@ -112,7 +112,7 @@ function allowedHere(run: Run, entity: Entity): boolean {
   const position = entity.position.floored();
   return (request.within === undefined || insideFenceLine(entity.position, request.within))
     && foreignRegionAt(bot, position) === null
-    && (withinIsOwnRegion(bot, request.within) || anyRegionAt(bot, position) === null);
+    && (withinIsOwnRegion(bot, request.within) || blockingRegionAt(bot, position) === null);
 }
 
 /** The grown animals of the kind this call may use the item on, nearest first (in range and allowed here). */

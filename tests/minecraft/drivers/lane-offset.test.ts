@@ -150,6 +150,9 @@ const CENSUS_BOUNDARIES: Readonly<Record<string, string>> = {
   // The stand-in stops a driver before it answers its boundary call. cull-keeps stops at its protect_region (the hunt's input holds
   // no coordinate). hunt-skips-pen takes the stand-in's default success for protect_region and stops at collect_mob_drop, whose evidence it cannot give.
   "cull-keeps.ts": "protect_region", "hunt-skips-pen.ts": "collect_mob_drop",
+  // bring-across-land stops at its first protect_region (the home plot, moved into the lane): the stand-in's default answer has no
+  // region, so the driver's parse fails there; its later calls (the pen plot, the fence box, lead_animals) are not census-checked.
+  "bring-across-land.ts": "protect_region",
 };
 const CHAT_BOUNDARIES = new Set(["death-is-read.ts", "zombie-at-night.ts", "unreachable-shooter-ledge.ts", "killed-mid-action.ts", "flint-from-gravel.ts", "contact-fight-health.ts"]);
 const CENSUS_STOP = Symbol("stand-in has no answer");
