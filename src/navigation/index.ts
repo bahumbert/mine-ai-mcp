@@ -106,6 +106,7 @@ export type { NavigationEvent } from "./telemetry/index.js";
 export { canOccupyWater } from "./mineflayer/water.js";
 
 export { canAccessLiquid, liquidAccessGoal } from "./goals/liquid-access.js";
+export { blockInSightGoal, seesBlockFrom, standingSpotSees } from "./goals/block-in-sight.js";
 export { dryLandGoal } from "./goals/dry-land.js";
 export { DIG_REACH } from "./movements/excavation.js";
 export { watchServerChange } from "./mineflayer/server-block-changes.js";
