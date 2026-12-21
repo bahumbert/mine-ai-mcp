@@ -1,6 +1,8 @@
 // Runtime transport errors, lost-session detection and the runtime's outcome code.
 import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { ModelUnavailable } from "./chat-model.ts";
+import { BodyStopped } from "./runtime-stopped.ts";
 
 /** Identify structured transport errors that permit retrying a combat policy call. */
 export function isTransientTransportError(error: unknown): boolean {
@@ -16,6 +18,19 @@ export function isLostSession(error: Error): boolean {
   if (/\[RUNTIME_(?:UNRESPONSIVE|EXITED)\]|session not found|\b404\b|fetch failed|ECONNREFUSED|ECONNRESET/iu.test(error.message)) return true;
   const code = (error.cause as { code?: unknown } | undefined)?.code;
   return code === "ECONNREFUSED" || code === "ECONNRESET";
+}
+
+/**
+ * Whether the body is away (stopped, its session lost, or restarted by the host), so a line waits for it as for a model
+ * server. Never a model error: a model outage's text can hold `fetch failed` or a 404, and a bad reply (`[LLM_BAD_REPLY]`)
+ * quotes the model's words, which can hold a 404 too; a code starting `LLM_` is never the body.
+ */
+export function bodyAway(error: unknown): boolean {
+  if (error instanceof ModelUnavailable) return false;
+  if (error instanceof BodyStopped) return true;
+  if (!(error instanceof Error)) return false;
+  if (errorCode(error.message)?.startsWith("LLM_") === true) return false;
+  return isLostSession(error) || error.message.includes("[BODY_RESTARTED]");
 }
 
 /** The runtime's outcome code: the bracketed prefix its errors start with, e.g. `HOSTILE_CONTACT`. */

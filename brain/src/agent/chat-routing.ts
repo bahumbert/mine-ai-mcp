@@ -6,6 +6,7 @@ import type { Heard, Inbox } from "../inbox.ts";
 import { CHAT_RETRY_MS } from "../model-wait.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { ChatDecision, ChatLine, HomeRecord, KnownPlace } from "../mind.ts";
+import { bodyAway } from "../runtime-errors.ts";
 import type { BotSnapshot, PlayerMessage, ProtectedArea } from "../runtime-client.ts";
 import type { CombatStanceView } from "../combat-stances.ts";
 import { penLine } from "../caring-finders.ts";
@@ -66,13 +67,51 @@ export interface ChatRoutingHost {
   penLine?(snapshot: BotSnapshot, signal: AbortSignal): Promise<string | undefined>;
 }
 
+/** Wall time between tries of a chat line while the body is away: a restart is a host process, not server-paced (restarts took 12-30 s in run 3). */
+export const CHAT_BODY_WAIT_MS = 5_000;
+
+/** Why a line that failed to be answered is dropped now (its speaker spoke since, or it is older than CHAT_RETRY_MS), else null: it is asked again. */
+function staleReason(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, heardAt: number): string | null {
+  if (heard !== undefined && host.inbox.superseded(message.username, heard.seq)) return "its speaker said something since";
+  return monotonicNow() - heardAt >= CHAT_RETRY_MS ? "no answer in time" : null;
+}
+
+/**
+ * Waits out one failure the chat tier asks again: a model outage (its wait is `modelFailed`'s), or a body that is away
+ * (a try each CHAT_BODY_WAIT_MS, its wait logged once per line through `bodyWait`). True to ask the line again; false
+ * when it is dropped (logged here).
+ */
+async function waitToAskAgain(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, heardAt: number, error: unknown, bodyWait: { logged: boolean }): Promise<boolean> {
+  const reason = staleReason(host, message, heard, heardAt);
+  if (error instanceof ModelUnavailable) {
+    const delay = host.modelFailed(error);
+    if (reason !== null) {
+      host.options.log(`chat tier unavailable, "${message.message}" dropped (${reason}): ${error.message}`);
+      return false;
+    }
+    await sleepMs(delay, host.runSignal()).catch(() => undefined);
+    return !host.runSignal().aborted;
+  }
+  if (reason !== null) {
+    host.options.log(`body away, "${message.message}" dropped (${reason})`);
+    return false;
+  }
+  if (!bodyWait.logged) host.options.log(`chat line "${message.message}" waits for the body: ${String(error)}`);
+  bodyWait.logged = true;
+  await sleepMs(CHAT_BODY_WAIT_MS, host.runSignal()).catch(() => undefined);
+  return !host.runSignal().aborted;
+}
+
 /**
  * The chat tier's decision about `message`, or null when there is none to act on. A model server that does not
  * answer is waited for and asked again while the line is under {@link CHAT_RETRY_MS} old and its speaker has said
- * nothing since (a stale reply is dropped unspoken anyway); any other failure drops the line, as it always did.
+ * nothing since (a stale reply is dropped unspoken anyway). A body that is away (stopped, its session lost, or
+ * restarted: {@link bodyAway}) is waited for the same way, a try each {@link CHAT_BODY_WAIT_MS}, and logged once when
+ * the wait starts; a stop of the agent ends either wait at once. Any other failure drops the line, as it always did.
  */
 export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, heard: Heard | undefined, heardAt: number, talkedTo: { name: string; secondsAgo: number } | undefined): Promise<ChatDecision | null> {
   const { persona, mind, log } = host.options;
+  const bodyWait = { logged: false };
   for (;;) {
     try {
       const snapshot = await host.options.runtime.status();
@@ -82,17 +121,11 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       return decision;
     } catch (error) {
       if (host.runSignal().aborted) return null;
-      if (!(error instanceof ModelUnavailable)) {
+      if (!(error instanceof ModelUnavailable) && !bodyAway(error)) {
         log(`chat tier failed on "${message.message}": ${String(error)}`);
         return null;
       }
-      const delay = host.modelFailed(error);
-      const superseded = heard !== undefined && host.inbox.superseded(message.username, heard.seq);
-      if (superseded || monotonicNow() - heardAt >= CHAT_RETRY_MS) {
-        log(`chat tier unavailable, "${message.message}" dropped (${superseded ? "its speaker said something since" : "no answer in time"}): ${error.message}`);
-        return null;
-      }
-      await sleepMs(delay, host.runSignal()).catch(() => undefined);
+      if (!(await waitToAskAgain(host, message, heard, heardAt, error, bodyWait))) return null;
     }
   }
 }
