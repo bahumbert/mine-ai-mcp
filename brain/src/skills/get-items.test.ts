@@ -1448,6 +1448,46 @@ test("a crop planted from a seed is answered with the farm step that plants it, 
   }
 });
 
+test("hay_block with none in reach is refused as crafted from wheat, which grows as a crop: the refusal names the farm, not a hay bale to find", async () => {
+  // Spec D3 (plan 2026-12-21 Task 4): the refusal said "no hay_block within 64 blocks" with wheat only planted.
+  const runtime = new FakeRuntime();
+  runtime.simulateInventory = true;
+  runtime.recipes = { hay_block: { makes: 1, needs: [{ item: "wheat", count: 9 }] } };
+  runtime.unplannable = ["hay_block"];
+  runtime.dropSources = { ...runtime.dropSources, wheat: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }] };
+  runtime.failures.collect_block = "[NO_TARGET_IN_RANGE] No hay_block block left within 64 blocks of you.";
+  const result = await runStep({ skill: "get_items", items: [{ item: "hay_block", count: 1 }] }, contextFor(runtime));
+  assert.equal(result.status, "failed");
+  assert.match(result.status === "failed" ? result.detail : "", /^hay_block is crafted from wheat: wheat grows as a crop planted from wheat_seeds: get_items never gathers it;/u);
+});
+
+test("crafted-from-crop refusal rows that must not change: 9 wheat carried crafts, a hay_block in reach is broken, an oak_log none in reach keeps its text", async () => {
+  // Guard rows: they pass on the old code too (no red proof needed); they fix the three behaviours the new refusal must leave alone.
+  const crafted = new FakeRuntime();
+  crafted.simulateInventory = true;
+  crafted.recipes = { hay_block: { makes: 1, needs: [{ item: "wheat", count: 9 }] } };
+  crafted.dropSources = { ...crafted.dropSources, wheat: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }] };
+  crafted.addItem("wheat", 9);
+  crafted.addItem("crafting_table", 1);
+  const made = await runStep({ skill: "get_items", items: [{ item: "hay_block", count: 1 }] }, contextFor(crafted));
+  assert.equal(made.status, "done", JSON.stringify(made));
+
+  const broken = new FakeRuntime();
+  broken.simulateInventory = true;
+  broken.recipes = { hay_block: { makes: 1, needs: [{ item: "wheat", count: 9 }] } };
+  broken.unplannable = ["hay_block"];
+  broken.dropSources = { ...broken.dropSources, wheat: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }] };
+  const gathered = await runStep({ skill: "get_items", items: [{ item: "hay_block", count: 1 }] }, contextFor(broken));
+  assert.equal(gathered.status, "done", JSON.stringify(gathered));
+
+  const oak = new FakeRuntime();
+  oak.simulateInventory = true;
+  oak.failures.collect_block = "[NO_TARGET_IN_RANGE] No oak_log block left within 64 blocks of you.";
+  const refused = await runStep({ skill: "get_items", items: [{ item: "oak_log", count: 1 }] }, contextFor(oak));
+  assert.equal(refused.status, "failed");
+  assert.match(refused.status === "failed" ? refused.detail : "", /^no oak_log within 64 blocks/u);
+});
+
 test("what get_items fetches is not scaffolding meanwhile; the scaffold list is put back after", async () => {
   // Live 2026-10-04: walking out of a cave, Tom's routes used 16 of the 36 cobblestone fetched for his house.
   const runtime = new FakeRuntime();

@@ -8,7 +8,7 @@ import { errorCode, type BotRuntime, type BotSnapshot, type KnowledgeRead, type 
 import { boatToMake } from "./boat-wood.ts";
 import { act, blocksBroken } from "./gather-action.ts";
 import type { FailedGather, GatherContext, GatherResult } from "./gather-materials.ts";
-import { nearbyWoods, RARE_DROP_BREAKS, type Knowledge } from "./how-to-get.ts";
+import { craftedFromCrop, nearbyWoods, newKnowledge, RARE_DROP_BREAKS, type Knowledge } from "./how-to-get.ts";
 import { FAR_TRIES, FETCH_RANGE } from "./limits.ts";
 import { needsTable, TABLE, type CollectEntry } from "./plan-round.ts";
 
@@ -236,8 +236,10 @@ async function fetchFarther(context: GatherContext, block: string, count: number
   const places = [...read.values.filter((place) => !notOpen(place)), ...read.values.filter((place) => notOpen(place))];
   if (places.length === 0) {
     const why = failed.status === "failed" ? ` (${failed.detail})` : "";
+    const detail = (await craftedFromCrop(context.runtime, block, newKnowledge())) ?? `no ${block} within ${FETCH_RANGE} blocks that you may take, and you know of none farther away outside protected areas: explore for it (toward land you have not seen), use another material, or say so${why}`;
+    // The live state is read after the reads above: exhaustedSource decides on it (a death during them must be seen).
     snapshot = await context.runtime.status();
-    return { status: "failed", unavailable: block, ...exhaustedSource(context, block, failed, complete, snapshot, initial), detail: `no ${block} within ${FETCH_RANGE} blocks that you may take, and you know of none farther away outside protected areas: explore for it (toward land you have not seen), use another material, or say so${why}` };
+    return { status: "failed", unavailable: block, ...exhaustedSource(context, block, failed, complete, snapshot, initial), detail };
   }
   let last = failed;
   // The hints name the nearest place of each kind, by distance from where she stood (the walk visits open places first).
@@ -346,7 +348,8 @@ export async function notNear(context: Pick<GatherContext, "runtime">, block: st
   const places = await knownPlaces(context.runtime, block, here);
   const seen = places[0] ?? (elsewhere !== null && sameDimension(elsewhere.dimension, dimension) ? null : elsewhere);
   const near = `no ${block} within ${FETCH_RANGE} blocks`;
-  if (seen === null) return `${near}, and you know of none farther away: explore for it (toward land you have not seen), use another material, or say so (${detail})`;
+  // A crop-crafted item is refused by its crop (spec D3): that sentence is the whole detail when it applies.
+  if (seen === null) return (await craftedFromCrop(context.runtime, block, newKnowledge())) ?? `${near}, and you know of none farther away: explore for it (toward land you have not seen), use another material, or say so (${detail})`;
   if (!sameDimension(seen.dimension, dimension)) return `${near}; you saw some in ${seen.dimension.replaceAll("_", " ")} around ${seen.x} ${seen.z} (${detail})`;
   if (!notOpen(seen)) {
     if (isWet(seen)) return `${near}; ${wetPlaceWords(block, 1, seen)} (${detail})`;

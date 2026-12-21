@@ -130,6 +130,18 @@ test("notNear words a failure as a near miss when its tool is out of reach", asy
     `no oak_log within 64 blocks, and you know of none farther away: explore for it (toward land you have not seen), use another material, or say so (${refusal})`);
 });
 
+test("notNear refuses a crop-crafted item with its crop's words when none is seen, and keeps the old words for an item with no crop ingredient", async () => {
+  // Spec D3 second refusal (`notNear`, seen === null): plan 2026-12-21-ranching-food-and-gates Task 4; the refusal comes from collect_block, which has no earlier planner read.
+  const runtime = new FakeRuntime();
+  runtime.recipes = { hay_block: { makes: 1, needs: [{ item: "wheat", count: 9 }] } };
+  runtime.unplannable = ["hay_block"];
+  runtime.dropSources = { ...runtime.dropSources, wheat: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }] };
+  const refusal = collectRefusal("routing refusal", "hay_block").error;
+  assert.match(await notNear(gathering(runtime), "hay_block", refusal, true), /^hay_block is crafted from wheat: wheat grows as a crop planted from wheat_seeds: get_items never gathers it;/u);
+  assert.equal(await notNear(gathering(new FakeRuntime()), "oak_log", refusal, true),
+    `no oak_log within 64 blocks, and you know of none farther away: explore for it (toward land you have not seen), use another material, or say so (${refusal})`);
+});
+
 const CHEAPEST_TOOLS = ["wooden_pickaxe", "stone_pickaxe"];
 const CIRCULAR = collectRefusal("routing refusal", "oak_log");
 

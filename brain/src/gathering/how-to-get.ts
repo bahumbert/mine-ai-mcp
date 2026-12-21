@@ -311,6 +311,22 @@ export async function notDropped(runtime: BotRuntime, item: string, knowledge: K
   return `no block or mob drops ${item}, and it is not crafted or smelted`;
 }
 
+/**
+ * `item` is crafted from a crop (its planner names an ingredient that `obtainedBy` says a farm gives): the refusal says so,
+ * in the crop's own words (`notDropped`); null when no ingredient is a crop. Its one write is `knowledge.cropOnly`, which
+ * the refusal reads; both callers pass a throwaway `newKnowledge()`, so that mark never outlives the refusal.
+ */
+export async function craftedFromCrop(runtime: BotRuntime, item: string, knowledge: Knowledge): Promise<string | null> {
+  const needs = await runtime.craftingNeeds([{ item, count: 1 }]);
+  for (const ingredient of needs.ingredients ?? []) {
+    if ((await obtainedBy(runtime, ingredient)).way !== "farm") continue;
+    // The mark `gatherFrom` leaves for a crop only (`notDropped` reads it): set here too, as `obtainedBy` keeps its own.
+    knowledge.cropOnly.add(ingredient);
+    return `${item} is crafted from ${ingredient}: ${await notDropped(runtime, ingredient, knowledge)}`;
+  }
+  return null;
+}
+
 /** A drop this likely, or more, makes a mob a source to hunt (cod drop bone meal 5% of the time: no source). */
 export const HUNT_CHANCE = 0.5;
 
