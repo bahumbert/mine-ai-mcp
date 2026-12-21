@@ -1,133 +1,27 @@
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
 import test, { type TestContext } from "node:test";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import os from "node:os";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { RUNTIME_RESTART_WINDOW_MS } from "./runtime-liveness.js";
 import { INCIDENT_HISTORY_MS } from "../diagnostics/incident-recorder.js";
-import { startMcpSupervisor, type McpSupervisorOptions } from "./runtime-supervisor.js";
 import { createFakeRuntimeChild } from "../test-support/fake-runtime-child.js";
 import { createFakeClock } from "../test-support/fake-bot/fake-clock.js";
+import {
+  errorMessageOf,
+  executable,
+  fakeSupervised,
+  fastDeadlines,
+  hangNewest,
+  mcpCall,
+  stateOf,
+  supervised,
+  whenFailed,
+  whenHealthy,
+  whenReported,
+  type FakeSupervised,
+} from "../test-support/supervised-runtime.js";
 import { setImmediate as nextTurn } from "node:timers/promises";
-
-const executable = process.execPath;
-const args = [...process.execArgv, fileURLToPath(new URL("../test-support/wedged-runtime.ts", import.meta.url))];
-
-/**
- * A supervisor over the wedged-runtime fixture, with its own incident
- * directory, closed and removed when the test finishes. `launch` replaces the
- * child command, for the case where the runtime cannot start at all.
- */
-async function supervised(
-  t: TestContext,
-  instanceId: string,
-  launch?: (directory: string) => { executable: string; args: string[] },
-  deadlines?: McpSupervisorOptions["deadlines"],
-  restartWindowMs = 0, // The older tests look at the failed state, so they run without a restart.
-  incidentHistoryMs?: number,
-  seams: Partial<Pick<McpSupervisorOptions, "clock" | "spawnRuntime" | "wallClock" | "restartsPerWindow" | "startRetryMs" | "startRetries">> = {},
-) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), `mcp-watchdog-${instanceId}-`));
-  const child = launch?.(directory) ?? { executable, args };
-  // The child's own property descriptors, so a launch with a getter is read again at every start, as a real option is.
-  const options = Object.defineProperties(
-    {
-      host: "127.0.0.1",
-      port: 0,
-      instanceId,
-      source: { kind: "unavailable", reason: "test fixture" },
-      incidents: { directory, retention: { days: 1, maxBytes: 1024 * 1024 } },
-      deadlines,
-      restartWindowMs,
-      incidentHistoryMs,
-      ...seams,
-    },
-    Object.getOwnPropertyDescriptors(child),
-  ) as McpSupervisorOptions;
-  const supervisor = await startMcpSupervisor(options);
-  t.after(async () => {
-    await supervisor.close();
-    await rm(directory, { recursive: true, force: true });
-  });
-  const address = supervisor.server.address();
-  assert.ok(address && typeof address !== "string");
-  return { supervisor, url: `http://127.0.0.1:${address.port}`, directory };
-}
-
-/** Deadlines short enough for a test: a hang is declared after one second of silence instead of five. */
-const fastDeadlines = { startupMs: 10_000, unresponsiveMs: 1_000 };
-
-/** Real HTTP and incident writes, but explicit child liveness, watchdog time and incident-ring ageing, all on one manual clock. */
-async function fakeSupervised(
-  t: TestContext,
-  instanceId: string,
-  options: {
-    deadlines?: McpSupervisorOptions["deadlines"];
-    restartWindowMs?: number;
-    restartsPerWindow?: number;
-    startRetryMs?: number;
-    startRetries?: number;
-    historyMs?: number;
-    slowMs?: number;
-    startReady?: boolean;
-    /** Whether a restarted child reports `ready` on its own (default); `false` leaves it to the test. */
-    autoReady?: boolean;
-  } = {},
-) {
-  const clock = createFakeClock({ mode: "manual" });
-  const children: ReturnType<typeof createFakeRuntimeChild>[] = [];
-  const spawnRuntime = () => {
-    const child = createFakeRuntimeChild({ ...options, clock });
-    children.push(child);
-    if (children.length > 1 && options.autoReady !== false) setImmediate(() => { void child.ready(); });
-    return child;
-  };
-  const result = await supervised(t, instanceId, undefined, options.deadlines ?? fastDeadlines,
-    options.restartWindowMs ?? 0, options.historyMs, {
-      clock,
-      wallClock: clock.now,
-      spawnRuntime,
-      restartsPerWindow: options.restartsPerWindow,
-      startRetryMs: options.startRetryMs,
-      startRetries: options.startRetries,
-    });
-  t.after(async () => { await Promise.all(children.map((child) => child.close())); });
-  const fake = children[0]!;
-  if (options.startReady !== false) await fake.ready();
-  return { ...result, clock, fake, children };
-}
-
-/** Every test acts only once the runtime is answering for itself. */
-async function whenHealthy(url: string): Promise<void> {
-  while (!(await fetch(`${url}/health`)).ok) await nextTurn();
-}
-
-/**
- * Waits for the supervisor's `failed` state and returns its `/health` answer. A 503 alone is not enough: it also covers
- * `failing`, where the failure and its incident are not saved yet. The wait is bounded by the test's own timeout.
- */
-async function whenFailed(url: string) {
-  while (true) {
-    const response = await fetch(`${url}/health`);
-    const status = await response.json();
-    if (status.runtime?.state === "failed") return { httpStatus: response.status, status };
-    await nextTurn();
-  }
-}
-
-/**
- * The diagnostics once the runtime has reported an active scope and a heartbeat: it sends them on its own timers (the
- * heartbeat every 250 ms), so a fixed wait can read them too early. Bounded by the test's own timeout.
- */
-async function whenReported(url: string) {
-  while (true) {
-    const diagnostics = await (await fetch(`${url}/diagnostics/runtime`)).json();
-    if (diagnostics.heartbeat && diagnostics.activity?.active.length) return diagnostics;
-    await nextTurn();
-  }
-}
 
 /** The original shared-pause case's 2.5 s blind gap and 100 ms offset, now advanced explicitly. */
 const SUPERVISOR_PAUSE_MS = 2_500;
@@ -397,14 +291,6 @@ test("a ready runtime's heartbeat deadline counts from ready, not from the silen
   assert.equal(clock.pendingTimers(), 0);
 });
 
-const mcpCall = (url: string, id: number, tool: string) =>
-  fetch(`${url}/${tool}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: tool } }),
-  });
-const stateOf = async (url: string): Promise<string> => (await (await fetch(`${url}/diagnostics/runtime`)).json()).state;
-
 test("a heartbeat at 900 ms resets the window", async (t) => {
   const clock = createFakeClock({ mode: "manual" });
   const fake = createFakeRuntimeChild();
@@ -425,26 +311,14 @@ test("a runtime killed as unresponsive is started again and answers", { timeout:
   assert.equal(await stateOf(url), "ready");
 });
 
-type FakeSupervised = Awaited<ReturnType<typeof fakeSupervised>>;
 const mcpListCall = (url: string, id: number) =>
   fetch(`${url}/mcp`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" }),
   });
-const errorMessageOf = async (response: Response): Promise<string> => JSON.parse(await response.text()).error.message;
 const whenState = async (url: string, state: string) => { while ((await stateOf(url)) !== state) await nextTurn(); };
 const restartsOf = async (url: string) => (await (await fetch(`${url}/diagnostics/runtime`)).json()).restarts;
-
-/** Hangs the newest child with one call and advances past its deadline; returns that call's error message. */
-async function hangNewest(runtime: Pick<FakeSupervised, "url" | "clock" | "children">, id: number): Promise<string> {
-  const request = mcpCall(runtime.url, id, "hang");
-  await runtime.children.at(-1)!.arrived("/hang");
-  await runtime.clock.advance(1_250);
-  const message = await errorMessageOf(await request);
-  if (!message.includes("[RUNTIME_STOPPED]")) await whenHealthy(runtime.url);
-  return message;
-}
 
 test("failures 2 and 3 inside the window are restarted; the fourth stays down with [RUNTIME_STOPPED]", async (t) => {
   const runtime = await fakeSupervised(t, "restart-budget", { restartWindowMs: RUNTIME_RESTART_WINDOW_MS });

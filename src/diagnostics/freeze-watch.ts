@@ -41,12 +41,16 @@ export interface FreezeWatchWorkerData {
   readonly stallMs: number;
   /** The main thread's `wallMinusFreezeClockMs()` when it started the worker. */
   readonly mainWallMinusClockMs: number;
+  /** The runtime's freeze pipe descriptor, written first; null when the runtime has none. */
+  readonly pipeFd: number | null;
 }
 
 export interface FreezeWatchOptions {
   readonly dir: string;
   readonly botName: string;
   readonly stallMs?: number;
+  /** The freeze pipe's descriptor in this process (fd 4 of a runtime child); omitted or null: the file alone. */
+  readonly pipeFd?: number | null;
 }
 
 export interface FreezeWatch extends Disposable {
@@ -197,7 +201,7 @@ export function leaveSection(depth: number): void {
   if (Atomics.load(counters, SECTION_DEPTH_INDEX) > depth) Atomics.store(counters, SECTION_DEPTH_INDEX, depth);
 }
 
-export function startFreezeWatch({ dir, botName, stallMs = 3000 }: FreezeWatchOptions): FreezeWatch {
+export function startFreezeWatch({ dir, botName, stallMs = 3000, pipeFd = null }: FreezeWatchOptions): FreezeWatch {
   const shared = new SharedArrayBuffer(FREEZE_SHARED_BYTES);
   const views = freezeViews(shared);
   active = views;
@@ -209,7 +213,7 @@ export function startFreezeWatch({ dir, botName, stallMs = 3000 }: FreezeWatchOp
     import.meta.url.endsWith(".ts") ? "./freeze-watch-worker.ts" : "./freeze-watch-worker.js",
     import.meta.url,
   );
-  const data: FreezeWatchWorkerData = { shared, dir, botName, stallMs, mainWallMinusClockMs: wallMinusFreezeClockMs() };
+  const data: FreezeWatchWorkerData = { shared, dir, botName, stallMs, mainWallMinusClockMs: wallMinusFreezeClockMs(), pipeFd };
   const worker = new Worker(fileURLToPath(workerFile), { workerData: data });
   let last: string | null = null;
   worker.on("message", (message: { file: string }) => {

@@ -1,6 +1,5 @@
-import fs from "node:fs";
-import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
+import { writeFreezeRecord } from "./freeze-record.js";
 import { createFreezeCheck, readMarkers, readOpenSections } from "./freeze-watch-check.js";
 import {
   freezeClockMs,
@@ -11,7 +10,7 @@ import {
   type FreezeWatchWorkerData,
 } from "./freeze-watch.js";
 
-const { shared, dir, botName, stallMs, mainWallMinusClockMs }: FreezeWatchWorkerData = workerData;
+const { shared, dir, botName, stallMs, mainWallMinusClockMs, pipeFd }: FreezeWatchWorkerData = workerData;
 const toMainClock = offsetToMainClockMs(mainWallMinusClockMs);
 const views = freezeViews(shared);
 const shouldRecord = createFreezeCheck(stallMs);
@@ -47,7 +46,8 @@ async function mainThreadStack(budgetMs: number): Promise<string | string[]> {
   }
 }
 
-async function record(stalled: number): Promise<void> {
+/** Builds the record, then `writeFreezeRecord` sends it down the freeze pipe before the file (see that function). */
+async function record(stalled: number, crossedAtMs: number): Promise<void> {
   const stallStart = wallTimeOf(views.bump[0]!);
   const snapshot = readMarkers(views, wallTimeOf);
   // The sections hold main-thread stamps: read them on the main clock, as the stall is measured.
@@ -55,26 +55,16 @@ async function record(stalled: number): Promise<void> {
   const sectionOverflow = Atomics.load(views.sections.counters, SECTION_OVERFLOW_INDEX);
   const stack = await mainThreadStack(500);
   const memory = process.memoryUsage();
-  const file = path.join(dir, `freeze-${stallStart.replace(/[:.]/g, "-")}.json`);
-  fs.mkdirSync(dir, { recursive: true });
-  const fd = fs.openSync(file, "w");
-  try {
-    fs.writeSync(
-      fd,
-      JSON.stringify(
-        { bot: botName, stallStart, stalledForMs: stalled, stallMs, markers: snapshot, openSections, sectionOverflow, memory, stack },
-        null,
-        2,
-      ),
-    );
-  } finally {
-    fs.closeSync(fd);
-  }
+  const file = writeFreezeRecord(
+    { bot: botName, stallStart, stalledForMs: stalled, stallMs, markers: snapshot, openSections, sectionOverflow, memory, stack },
+    { dir, pipeFd, startedAtMs: crossedAtMs, nowMs: freezeClockMs },
+  );
   parentPort?.postMessage({ file });
 }
 
 setInterval(() => {
+  const crossedAtMs = freezeClockMs();
   const stalled = stalledForMs(views.bump[0]!, toMainClock);
   if (!shouldRecord(stalled)) return;
-  void record(stalled).catch((cause) => process.stderr.write(`[mine-ai-mcp] freeze record failed: ${cause}\n`));
+  void record(stalled, crossedAtMs).catch((cause) => process.stderr.write(`[mine-ai-mcp] freeze record failed: ${cause}\n`));
 }, 100);
