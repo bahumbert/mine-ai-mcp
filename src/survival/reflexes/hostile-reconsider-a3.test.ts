@@ -26,7 +26,7 @@ async function fixture(rate: number) {
   const clock = createFakeClock({ mode: "mocked" });
   const installed = clock.install();
   const h = createFakeBot({ clock, server: { ticksPerSecond: rate, startAge: 1_000 }, groundY: 63,
-    position: new Vec3(0.5, 64, 0.5), carried: { diamond_sword: 1, cobblestone: 32 } }); // cap blocks: the hide's shell closes (P4-26 part 3); 32 as the occupied-shelter fixture of hostile.test.ts, over WALL_IN_BLOCKS so the ring closes too
+    position: new Vec3(0.5, 64, 0.5), carried: { diamond_sword: 1, cobblestone: 32 } }); // cap blocks: the hide's shell closes (P4-26 part 3); 32 as the occupied-shelter fixture of src/test-support/hostile-fixtures.ts, over WALL_IN_BLOCKS so the ring closes too
   const { bot } = h;
   bot.food = 6; // below the regeneration hunger and no food carried: no recovery source, so no healing hide
   const navigation = createNavigationRuntime(bot);

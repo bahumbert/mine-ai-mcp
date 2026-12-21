@@ -87,7 +87,7 @@ test("2 and 3: the shell closes, or a capture has no `shelter`: cover as before,
 });
 
 // The failed hide's memory is keyed on the shelter permissions: the one that changes with `place` (a refused `place` is a
-// hide the estimate no longer starts, so `hostile.test.ts` retries on `dig`) is pinned here.
+// hide the estimate no longer starts, so `hostile-session.test.ts` retries on `dig`) is pinned here.
 test("a hide's answered scope changes with `terrain.place`, `terrain.dig`, not with an unrelated bow edit", () => {
   const before = facts().policy;
   assert.equal(responsePolicyChanged(before, { ...before, terrain: { ...before.terrain, place: !before.terrain.place } }, "hide"), true);

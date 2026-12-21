@@ -620,7 +620,7 @@ for (const rate of [20, 10]) test(`a reflex fight whose request meets its goal a
   const settlement = await fixture.respond();
   const endedAfter = fixture.bot.time.age - startAge;
   assert.ok(endedAfter >= 300 && endedAfter <= 300 + FIGHT_READ_TICKS, `ended ${endedAfter} ticks after its start`);
-  // The continuation and the unremembered failure of a released settlement: settlement.test.ts; the next decision: hostile.test.ts.
+  // The continuation and the unremembered failure of a released settlement: settlement.test.ts; the next decision: hostile-engagement.test.ts.
   assert.deepEqual([settlement.kind, fightResult(settlement), settlement.released, settlement.stall?.limit ?? null],
     ["completed", "target_lost", "goal_met", null]);
   fixture.assertNoListenersLeft();
@@ -824,7 +824,7 @@ for (const rate of [20, 10]) test(`a second fight whose journey is cancelled at 
 });
 
 // A response's evidence names the policy revision it was admitted under, whatever it settles as; the next response names the revision then current (plan 2026-11-08-p4-06d 2d0).
-// The stance change that cancels a live response runs through the policy watcher in hostile.test.ts (a reflex-owned fight).
+// The stance change that cancels a live response runs through the policy watcher in hostile-engagement.test.ts (a reflex-owned fight).
 const ENDINGS = [
   { name: "completed", kind: "completed" },
   { name: "failed", kind: "failed" },
