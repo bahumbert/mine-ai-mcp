@@ -8,6 +8,7 @@ import {
   foreignRegionAt,
   protectedRegionAt,
   regionChangeRefusal,
+  regionIndexSize,
   regionRefusalText,
   setProtectedRegionsProvider,
   type ProtectedRegion,
@@ -72,4 +73,115 @@ test("cells outside every region come first, the bot's own region's next, a fore
   const bot = botWith([own, foreign]);
   const cells = [{ x: 20, y: 65, z: 1 }, { x: 11, y: 65, z: 1 }, { x: 0, y: 65, z: 1 }, { x: 1, y: 65, z: 1 }];
   assert.deepEqual(cellsOutsideRegionsFirst(bot, cells).map((cell) => cell.x), [0, 1, 11, 20]);
+});
+
+/** A reference walk: the first region in array order that holds the cell, skipping the exempt owner's. */
+function linearRegionAt(regions: readonly ProtectedRegion[], dimension: string, x: number, y: number, z: number, exemptOwner?: string) {
+  for (const region of regions) {
+    if (region.dimension !== dimension) continue;
+    if (exemptOwner !== undefined && region.owner.toLowerCase() === exemptOwner.toLowerCase()) continue;
+    const { min, max } = region;
+    if (x >= min.x && x <= max.x && y >= min.y && y <= max.y && z >= min.z && z <= max.z) return region;
+  }
+  return null;
+}
+
+/**
+ * 64 lands of 4 plots (21 x 15 x 21), each with a built box inside it: 512 rows, owners alternating. The lands start at
+ * -800 and cross 0, so both signs (and the chunk edges of both) are covered. Every 8th row is in the nether, sharing its
+ * columns with the overworld rows, so the dimension filter is exercised.
+ */
+function landRows(): ProtectedRegion[] {
+  const rows: ProtectedRegion[] = [];
+  for (let land = 0; land < 64; land += 1) {
+    for (let plot = 0; plot < 4; plot += 1) {
+      const x = -800 + (land % 8) * 200 + plot * 22;
+      const z = -800 + Math.floor(land / 8) * 200;
+      const owner = (land + plot) % 2 === 0 ? "Ann" : "Bob";
+      rows.push({
+        regionId: rows.length + 1, dimension: "overworld", min: { x, y: 60, z }, max: { x: x + 20, y: 74, z: z + 20 },
+        owner, label: `plot ${land}.${plot}`,
+      });
+      rows.push({
+        regionId: rows.length + 1, dimension: "overworld", min: { x: x + 3, y: 60, z: z + 3 }, max: { x: x + 17, y: 66, z: z + 17 },
+        owner, label: `built ${land}.${plot}`,
+      });
+    }
+  }
+  return rows.map((row, index) => (index % 8 === 7 ? { ...row, dimension: "the_nether" } : row));
+}
+
+/** A seeded generator, so the probe cells are the same on every run: x and z from -800 to 899, across zero. */
+function seededCells(count: number, seed: number): Array<{ x: number; y: number; z: number }> {
+  let state = seed;
+  const next = () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+  return Array.from({ length: count }, () => ({
+    x: -800 + Math.floor(next() * 1700), y: 56 + Math.floor(next() * 24), z: -800 + Math.floor(next() * 1700),
+  }));
+}
+
+/** Each row's corners and the cells one block outside them: the chunk edges the seeded cells may miss. */
+function edgeCells(rows: readonly ProtectedRegion[]): Array<{ x: number; y: number; z: number }> {
+  return rows.flatMap(({ min, max }) => {
+    const xs = [min.x - 1, min.x, max.x, max.x + 1];
+    const zs = [min.z - 1, min.z, max.z, max.z + 1];
+    return xs.flatMap((x) => zs.map((z) => ({ x, y: min.y, z })));
+  });
+}
+
+test("past 16 rows the answer is the linear walk's", () => {
+  const rows = landRows();
+  assert.equal(rows.length, 512);
+  assert.equal(regionIndexSize(rows) !== null, true);
+  const cells = [...seededCells(10_000, 7), ...edgeCells(rows)];
+  let found = 0;
+  for (const owner of [undefined, "Ann", "bob"]) {
+    for (const cell of cells) {
+      const answer = protectedRegionAt(rows, "overworld", cell.x, cell.y, cell.z, owner);
+      assert.equal(answer, linearRegionAt(rows, "overworld", cell.x, cell.y, cell.z, owner));
+      if (answer !== null) found += 1;
+    }
+  }
+  assert.ok(found > 0, "the probe cells must hit some regions, or the comparison proves nothing");
+  assert.equal(protectedRegionAt(rows, "the_end", -790, 64, -790), null);
+});
+
+test("a negative block sits in its floor chunk: a box from -800 to -780 indexes four columns", () => {
+  const padding: ProtectedRegion[] = Array.from({ length: 16 }, (_, index) => ({
+    regionId: index + 1, dimension: "overworld", min: { x: 1000 + index * 16, y: 0, z: 0 }, max: { x: 1000 + index * 16, y: 1, z: 0 },
+    owner: "Ann", label: `pad ${index}`,
+  }));
+  const box: ProtectedRegion = {
+    regionId: 99, dimension: "overworld", min: { x: -800, y: 0, z: -800 }, max: { x: -780, y: 70, z: -780 }, owner: "Ann", label: "negative box",
+  };
+  assert.equal(regionIndexSize([...padding, box]), 16 + 4);
+});
+
+test("a region over 64 columns is still found past 16 rows", () => {
+  const huge: ProtectedRegion = {
+    regionId: 900, dimension: "overworld", min: { x: 2000, y: 0, z: 2000 }, max: { x: 2400, y: 120, z: 2400 }, owner: "Tom", label: "huge",
+  };
+  const rows = [...landRows(), huge];
+  assert.equal(protectedRegionAt(rows, "overworld", 2200, 64, 2200), huge);
+  assert.equal(protectedRegionAt(rows, "overworld", 2200, 64, 2200, "Tom"), null);
+});
+
+test("a large region before the column's match wins, a large region after it does not", () => {
+  const huge: ProtectedRegion = {
+    regionId: 900, dimension: "overworld", min: { x: -800, y: 0, z: -800 }, max: { x: -600, y: 120, z: -600 }, owner: "Tom", label: "huge",
+  };
+  const small = { ...landRows()[0]!, regionId: 901, label: "small" };
+  const before = [huge, ...landRows(), small];
+  assert.equal(protectedRegionAt(before, "overworld", -790, 64, -790), huge);
+  const rows = landRows();
+  const after = [...rows, small, huge];
+  assert.equal(protectedRegionAt(after, "overworld", -790, 64, -790), rows[0]);
+});
+
+test("the index starts above 16 rows, none at 16", () => {
+  assert.equal(regionIndexSize(landRows().slice(0, 16)), null);
+  assert.notEqual(regionIndexSize(landRows().slice(0, 17)), null);
 });
