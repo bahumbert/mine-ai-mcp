@@ -1,0 +1,115 @@
+template: ../../templates/flat-single-action.yaml
+
+name: lead-into-pen-cow-in-gateway
+tags: [regression]
+description: >-
+  Spec 2026-12-21 D4 (ranching-r3-fixes Task 5b): a gate left open because a cow stands in its cell is shut by the bot's later
+  walk once the cow has left. The pen of lead-into-pen (5x5, two shut gates on its west side, two grown cows west of the
+  bot's start, 8 wheat) gets a stone block on its floor at x 17, so the walk in stops near x 16 and lead_animals fails
+  [LEAD_PEN_BLOCKED] with the food still in the hand, so the cows follow. The bot then equips dirt and navigates 6 blocks west
+  of the gates; a cow standing in a gate cell keeps that gate open (the walk out fails on "unrestored doorway": the gate is still open, its cell occupied or out of reach). The cow in the
+  cell is set by a tick command, not left to chance (the cows reached it in 25 of 30 runs on their own, and a run where none did
+  failed on step 3 succeeding). A second tick command then moves both cows west, as a cow that wandered off, and a last navigate
+  toward the gates shuts the gate left open. Witnesses, each latched on the one before it: A both gates read open at some tick;
+  P after A, the bot stands in the pen; W after P, a cow overlaps the cell of a gate that reads open while the bot is west of the
+  gates (else the run did not test the case: it fails); M after W, the bot is out of reach of the gates and the cows are moved
+  west (one tick); D after M, both gates read shut. The goal needs all five and both gates shut at completion.
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  - "kill @e[type=!minecraft:player]"
+  # The pen's ring and floor row are built by setup: this clears the row a previous run left (y -60).
+  - "fill 13 -60 -1 19 -60 5 air"
+
+setup:
+  # The pen of lead-into-pen: inside x 14-18, z 0-4 at y -60; ring one cell out (x 13 and 19, z -1 and 5); two shut gates on its
+  # west side at z 2 and 3.
+  - "fill 13 -60 -1 13 -60 5 oak_fence"
+  - "fill 19 -60 -1 19 -60 5 oak_fence"
+  - "fill 14 -60 -1 18 -60 -1 oak_fence"
+  - "fill 14 -60 5 18 -60 5 oak_fence"
+  - "setblock 13 -60 2 oak_fence_gate[facing=west,open=false]"
+  - "setblock 13 -60 3 oak_fence_gate[facing=west,open=false]"
+  # The stop, one column nearer the gates than lead-into-pen-blocked-next-run (x 18): a stone block on the floor at x 17 (and one on
+  # it) across the far row the walk in takes. At x 17 a cow stood in the gate cell at the walk out in 3 of 3 runs at 20 tps (facts
+  # animal-farm-scenes.md); this scene is that case, so no layout that clears the cell is allowed.
+  - "setblock 17 -60 2 stone"
+  - "setblock 17 -59 2 stone"
+
+entities:
+  - { type: cow, pos: [-3.5, -60, 1.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_a"]}' }
+  - { type: cow, pos: [-3.5, -60, 3.5], nbt: '{PersistenceRequired:1b,Tags:["grown","cow_b"]}' }
+
+players:
+  - name: Actor
+    op: true
+    pos: [2.5, -60, 2.5]
+    inventory:
+      - { item: wheat, count: 8 }
+      - { item: dirt, count: 2 }
+
+tick:
+  # Markers sit in air the reset clears. A (lapis, 8 -50 7): both gates read open. P (iron, 8 -50 11): after A, the bot stands in the pen
+  # (x 15 and east). The tick that sees the bot west of the first gate (x under 13.3, the doorway not yet cleared at 12.7) while that
+  # gate reads open moves cow_a into its cell, once: W latches the same tick. W (gold, 8 -50 8): after P, a cow overlaps the cell
+  # of a gate that reads open (the box is the cell, a cow's hitbox counts as the doorway check of the code does) while the bot is west
+  # of the gates. M (emerald, 8 -50 9): after W, the bot is 4.6 blocks or more from the first gate cell's middle (out of the 4.5 reach of a
+  # close), and the same tick moves the cows west; the tp runs before the marker is set, so it runs once. D (redstone, 8 -50 10): after
+  # M, both gates read shut.
+  - "execute unless block 8 -50 7 lapis_block if block 13 -60 2 oak_fence_gate[open=true] if block 13 -60 3 oak_fence_gate[open=true] run setblock 8 -50 7 lapis_block"
+  - "execute if block 8 -50 7 lapis_block unless block 8 -50 11 iron_block if entity @a[name=Actor,x=15,y=-70,z=-30,dx=3,dy=30,dz=60] run setblock 8 -50 11 iron_block"
+  - "execute if block 8 -50 11 iron_block unless block 8 -50 8 gold_block if block 13 -60 2 oak_fence_gate[open=true] if entity @a[name=Actor,x=-100,y=-70,z=-30,dx=112,dy=30,dz=60] run tp @e[type=cow,tag=cow_a,x=-30,y=-70,z=-30,dx=80,dy=30,dz=60] 13.5 -60 2.5"
+  - "execute if block 8 -50 11 iron_block unless block 8 -50 8 gold_block if block 13 -60 2 oak_fence_gate[open=true] if entity @e[type=cow,x=13,y=-60,z=2,dx=0,dy=0,dz=0] if entity @a[name=Actor,x=-100,y=-70,z=-30,dx=112,dy=30,dz=60] run setblock 8 -50 8 gold_block"
+  - "execute if block 8 -50 11 iron_block unless block 8 -50 8 gold_block if block 13 -60 3 oak_fence_gate[open=true] if entity @e[type=cow,x=13,y=-60,z=3,dx=0,dy=0,dz=0] if entity @a[name=Actor,x=-100,y=-70,z=-30,dx=112,dy=30,dz=60] run setblock 8 -50 8 gold_block"
+  - "execute if block 8 -50 8 gold_block unless block 8 -50 9 emerald_block positioned 13.5 -60 2.5 if entity @a[name=Actor,distance=4.6..30] run tp @e[type=cow,tag=cow_a,x=-30,y=-70,z=-30,dx=80,dy=30,dz=60] -3.5 -60 1.5"
+  - "execute if block 8 -50 8 gold_block unless block 8 -50 9 emerald_block positioned 13.5 -60 2.5 if entity @a[name=Actor,distance=4.6..30] run tp @e[type=cow,tag=cow_b,x=-30,y=-70,z=-30,dx=80,dy=30,dz=60] -3.5 -60 3.5"
+  - "execute if block 8 -50 8 gold_block unless block 8 -50 9 emerald_block positioned 13.5 -60 2.5 if entity @a[name=Actor,distance=4.6..30] run setblock 8 -50 9 emerald_block"
+  - "execute if block 8 -50 9 emerald_block unless block 8 -50 10 redstone_block if block 13 -60 2 oak_fence_gate[open=false] if block 13 -60 3 oak_fence_gate[open=false] run setblock 8 -50 10 redstone_block"
+  - "gamemode spectator @a[name=!Actor,gamemode=!spectator]"
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/action-sequence.ts]
+
+params:
+  actions:
+    - action: lead_animals
+      input:
+        animal: cow
+        to: { x: 16, y: -60, z: 2 }
+        gates: [{ x: 13, y: -60, z: 2 }, { x: 13, y: -60, z: 3 }]
+        box: { min: { x: 14, y: -60, z: 0 }, max: { x: 18, y: -60, z: 4 } }
+      expect: failed
+      errorContains: ["[LEAD_PEN_BLOCKED]"]
+    - action: equip
+      input:
+        items: [{ item_name: "dirt" }]
+    - action: navigate
+      input: { x: 7, y: -60, z: 2 }
+      expect: failed
+      errorContains: ["[NAVIGATION_STOPPED]", "unrestored doorway"]
+    # The cows are moved in the server tick that latches M; a margin of server ticks lets the move and the cows' state settle first.
+    - action: navigate
+      input: { x: 11, y: -60, z: 2 }
+      waitServerTicks: 40
+
+# Measured with the cow set in the gateway (shared daemon, world age ticks, `goal progress at tick` of each client.log): 32 runs, 16 at 20 tps
+# and 16 at 10 tps, 4 lanes. The longest gap without goal progress 86 to 107 ticks (both rates); from its first progress line to its last a run
+# lasts 340 to 359 ticks at 20 tps and 284 to 305 at 10 tps. stillTicks 220 is 2 x the longest gap (107 = 214) rounded up to 20. timeout 46 game
+# seconds (920 ticks) is 2 x 459 rounded up to a second: 459 is the last progress tick, counted from the trial's start, of the longest of 3 runs
+# at 20 tps of the same steps with the cow left to chance (436, 436, 459); the runs above start their counts later in the world's age.
+goal:
+  kind: all
+  timeout: 46
+  stillTicks: 220
+  goals:
+    - { kind: blockAt, who: Actor, pos: [8, -50, 7], block: lapis_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 11], block: iron_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 8], block: gold_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 9], block: emerald_block }
+    - { kind: blockAt, who: Actor, pos: [8, -50, 10], block: redstone_block }
+    - { kind: blockAt, who: Actor, pos: [13, -60, 2], block: "oak_fence_gate[open=false]" }
+    - { kind: blockAt, who: Actor, pos: [13, -60, 3], block: "oak_fence_gate[open=false]" }
+    - { kind: completion, who: Actor }
