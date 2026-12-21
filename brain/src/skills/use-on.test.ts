@@ -102,27 +102,28 @@ test("a stop while the use runs is a stopped step and tells nothing", async () =
   assert.deepEqual(told, []);
 });
 
-test("within the pen only when the bot is within 16 blocks of its gate and the last census counts the kind inside", async () => {
-  const cases: [string, KnownPen, Position, boolean][] = [
-    ["16 blocks on z", penOf(TWO_SHEEP), { x: 0, y: 64, z: -6 }, true],
-    ["17 blocks on z", penOf(TWO_SHEEP), { x: 0, y: 64, z: -7 }, false],
-    ["16 blocks on x", penOf(TWO_SHEEP), { x: 16, y: 64, z: 10 }, true],
-    ["17 blocks on x", penOf(TWO_SHEEP), { x: 17, y: 64, z: 10 }, false],
-    ["the census counts young sheep only", penOf(census([{ name: "sheep", adults: 0, young: 2 }])), { x: 0, y: 64, z: 0 }, true],
-    ["no census yet", penOf(), { x: 0, y: 64, z: 0 }, false],
-    ["the census counts only cows", penOf(census([{ name: "cow", adults: 3, young: 0 }])), { x: 0, y: 64, z: 0 }, false],
-    ["the census counts sheep, none grown or young", penOf(census([{ name: "sheep", adults: 0, young: 0 }])), { x: 0, y: 64, z: 0 }, false],
-    ["a pen of the nether, the bot in the overworld", penOf(TWO_SHEEP, { dimension: "nether" }), { x: 0, y: 64, z: 0 }, false],
+test("within the pen only when the bot is within 16 blocks of its gate and the kind is counted inside, the note's census without a fresh read", async () => {
+  // The last column is the census reads: near the gate one fresh read before the use (two with `within`, the visit reads after it), away none.
+  const cases: [string, KnownPen, Position, boolean, number][] = [
+    ["16 blocks on z", penOf(TWO_SHEEP), { x: 0, y: 64, z: -6 }, true, 2],
+    ["17 blocks on z", penOf(TWO_SHEEP), { x: 0, y: 64, z: -7 }, false, 0],
+    ["16 blocks on x", penOf(TWO_SHEEP), { x: 16, y: 64, z: 10 }, true, 2],
+    ["17 blocks on x", penOf(TWO_SHEEP), { x: 17, y: 64, z: 10 }, false, 0],
+    ["the census counts young sheep only", penOf(census([{ name: "sheep", adults: 0, young: 2 }])), { x: 0, y: 64, z: 0 }, true, 2],
+    ["no census yet", penOf(), { x: 0, y: 64, z: 0 }, false, 1],
+    ["the census counts only cows", penOf(census([{ name: "cow", adults: 3, young: 0 }])), { x: 0, y: 64, z: 0 }, false, 1],
+    ["the census counts sheep, none grown or young", penOf(census([{ name: "sheep", adults: 0, young: 0 }])), { x: 0, y: 64, z: 0 }, false, 1],
+    ["a pen of the nether, the bot in the overworld", penOf(TWO_SHEEP, { dimension: "nether" }), { x: 0, y: 64, z: 0 }, false, 0],
   ];
-  for (const [name, pen, position, inside] of cases) {
+  for (const [name, pen, position, inside, reads] of cases) {
     const runtime = runtimeAnswering(twoSheared);
     runtime.snapshot = { ...runtime.snapshot, position };
     let censusReads = 0;
     const result = await runStep(shearSheep, contextFor(runtime, { pen: () => pen, penCensus: async () => { censusReads += 1; return { kind: "not_loaded" }; } }));
     assert.deepEqual(runtime.submitted[0]?.input, inside ? { animal: "sheep", item: "shears", within: INSIDE } : { animal: "sheep", item: "shears" }, name);
+    assert.equal(censusReads, reads, `${name}: census reads`);
     if (inside) continue;
-    // Outside the pen's rule: no census and no gate read, no walk, and the text is the use's own.
-    assert.equal(censusReads, 0, `${name}: no census read`);
+    // Outside the pen's rule: no gate read, no walk, and the text is the use's own.
     assert.deepEqual(runtime.cellsRead, [], `${name}: no gate read`);
     assert.deepEqual(submittedTools(runtime), ["use_on_animals"], name);
     assert.deepEqual(result, { status: "done", detail: SHEARED }, name);
@@ -137,6 +138,31 @@ const GATES_SHUT = "the gates of your pen read shut";
 const SHEARED = "used shears on 2 sheep: got 3 white_wool";
 /** The census the context's reader answers with: `adults` sheep inside. */
 const sheepRead = (adults: number): CensusAnswer => ({ kind: "census", census: census([{ name: "sheep", adults, young: 0 }])! });
+
+test("within the pen on a fresh read: the note counts no sheep, the pen read counts 2", async () => {
+  const runtime = runtimeAnswering(twoSheared);
+  // The submitted count at each census read: the read before the call is taken with no use made yet.
+  const readsAt: number[] = [];
+  const result = await runStep(shearSheep, contextFor(runtime, {
+    pen: () => penOf(census([{ name: "cow", adults: 3, young: 0 }])),
+    penCensus: async () => { readsAt.push(runtime.submitted.length); return sheepRead(2); },
+  }));
+  assert.deepEqual(runtime.submitted[0]?.input, { animal: "sheep", item: "shears", within: INSIDE });
+  assert.equal(readsAt[0], 0, "the first census read is before the call");
+  assert.equal(readsAt.length, 2, "one read before the call, one after the visit");
+  assert.equal(result.status, "done");
+});
+
+test("no within when the fresh read counts no sheep, even with a note that does", async () => {
+  const runtime = runtimeAnswering(twoSheared);
+  const result = await runStep(shearSheep, contextFor(runtime, {
+    pen: () => penOf(TWO_SHEEP),
+    penCensus: async () => ({ kind: "census", census: census([{ name: "cow", adults: 3, young: 0 }])! }),
+  }));
+  assert.deepEqual(runtime.submitted[0]?.input, { animal: "sheep", item: "shears" });
+  assert.deepEqual(runtime.cellsRead, [], "no gate read after: the use was not in the pen");
+  assert.equal(result.status, "done");
+});
 
 /**
  * A `use_on` of the bot at its pen (the bot at the origin, 10 blocks from the gate, the kind counted inside) whose use leaves `open` of the pen's two gates open
@@ -203,6 +229,13 @@ test("use_on in the pen: a stop during the count after the gates is stopped with
   const rigged = usingInPen(PEN_GATES, [sheepRead(2), sheepRead(2)], (readNumber) => { if (readNumber === 2) rigged.controller.abort(); });
   assert.deepEqual(await rigged.run(), { status: "stopped" });
   assert.deepEqual(rigged.openNow(), [false, false], "the gates were shut before the stop landed");
+});
+
+test("use_on near the pen: a stop during the census read before the call is stopped and the call is never made", async () => {
+  const rigged = usingInPen([], [sheepRead(2), sheepRead(2)], (readNumber) => { if (readNumber === 1) rigged.controller.abort(); });
+  assert.deepEqual(await rigged.run(), { status: "stopped" });
+  assert.deepEqual(submittedTools(rigged.runtime), [], "no use_on_animals after a stop");
+  assert.equal(rigged.censusReads(), 1, "the read that was stopped is the only one");
 });
 
 test("a stop after the use answered is a done step: the gains are told and kept whatever the agent did next", async () => {

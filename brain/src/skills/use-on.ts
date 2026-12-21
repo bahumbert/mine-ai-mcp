@@ -8,19 +8,28 @@ import { fewerClause, gatesAfterVisit, visitBefore } from "./pen-visit.ts";
 import { receiptOf, resultOf } from "./single-action.ts";
 import { answered } from "./step-outcome.ts";
 
-/** Whether the pen's last census counts grown or young animals of the kind inside it. */
+/** Whether a census counts grown or young animals of the kind inside the pen. */
+function counts(census: PenCensus, animal: string): boolean {
+  return census.animals.some((kind) => kind.name === animal && kind.adults + kind.young > 0);
+}
+
+/** Whether the pen's saved note counts grown or young animals of the kind inside it (the fallback when no fresh read is made). */
 function countedInside(pen: KnownPen, animal: string): boolean {
-  return pen.census?.animals.some((kind) => kind.name === animal && kind.adults + kind.young > 0) ?? false;
+  return pen.census ? counts(pen.census, animal) : false;
 }
 
 /**
- * The pen and its inside box, when the bot is near its gate ({@link penInsideNear}) and the last census counts the kind inside:
- * `use_on_animals` then reaches the animals of its own pen (a protected region it otherwise leaves alone), and the step
- * reads and shuts the pen's gates after it. Null otherwise.
+ * The pen, its inside box and the census read before the use, when the bot is near its gate ({@link penInsideNear}) and the kind is
+ * counted inside: `use_on_animals` then reaches the animals of its own pen (a protected region it otherwise leaves alone), and the
+ * step reads and shuts the pen's gates after it. Near the gate the pen is read fresh first: that read decides, and the saved note
+ * decides only when the read did not load. Null otherwise.
  */
-async function insideOwnPen(context: SkillContext, animal: string): Promise<{ readonly pen: KnownPen; readonly box: PenBox } | null> {
+async function insideOwnPen(context: SkillContext, animal: string): Promise<{ readonly pen: KnownPen; readonly box: PenBox; readonly before: PenCensus | null } | null> {
   const near = await penInsideNear(context);
-  return "box" in near && countedInside(near.pen, animal) ? near : null;
+  if (!("box" in near)) return null;
+  const fresh = await visitBefore(context);
+  if (fresh !== null) return counts(fresh, animal) ? { ...near, before: fresh } : null;
+  return countedInside(near.pen, animal) ? { ...near, before: null } : null;
 }
 
 /**
@@ -51,15 +60,13 @@ function describeReceipt(receipt: UseOnAnimalsReceipt): string {
 /**
  * Runs `use_on_animals` for the step's animal and item; the runtime's refusals pass through as the step's failure. A done
  * use that gained items is told to the agent (`rememberAnimalUse`), from the runtime's confirmed `gained` only: a use that
- * gave nothing, a failed one and a stopped one tell nothing, so an older note stays. Near its pen with the kind counted
- * inside, the call takes the pen's inside box as `within` ({@link insideOwnPen}), reads the pen's census before, and after
- * the call (done or failed, its status stays its own) shuts the pen's gates and says so, with the animals gone ({@link penAfterUse}).
+ * gave nothing, a failed one and a stopped one tell nothing, so an older note stays. Near its pen the step reads the pen's
+ * census first; when that read (or, if it did not load, the pen's note) counts the kind inside, the call takes the pen's
+ * inside box as `within` ({@link insideOwnPen}), and after the call (done or failed, its status stays its own) shuts the
+ * pen's gates and says so, with the animals gone ({@link penAfterUse}).
  */
 export async function useOn(context: SkillContext, step: Extract<Step, { skill: "use_on" }>, why: string): Promise<SkillResult> {
   const own = await insideOwnPen(context, step.animal);
-  if (context.signal.aborted) return { status: "stopped" };
-  const before = own === null ? null : await visitBefore(context);
-  if (context.signal.aborted) return { status: "stopped" };
   const outcome = await context.body.act("use_on_animals", { animal: step.animal, item: step.item, ...(own !== null && { within: own.box }) }, why, { signal: context.signal });
   // A stop after the call answered is read after the answer (plan 2026-12-20-goal-met-reads-done Task 6a): the uses were made and their gains are told; only the pen visit is not run.
   if (context.signal.aborted && !answered(outcome)) return { status: "stopped" };
@@ -68,6 +75,6 @@ export async function useOn(context: SkillContext, step: Extract<Step, { skill: 
   const result = resultOf("use_on_animals", outcome, receipt === null ? `used ${step.item} on ${step.animal}` : describeReceipt(receipt));
   if (own === null || result.status === "stopped") return result; // `resultOf` answers done or failed only; its declared type also holds `stopped`, which narrows the detail below
   if (context.signal.aborted) return { ...result, detail: `${result.detail}; the pen was not checked after: stopped; pen build checks and shuts its gates` };
-  const visit = await penAfterUse(context, own.pen, before);
+  const visit = await penAfterUse(context, own.pen, own.before);
   return visit === null ? { status: "stopped" } : { ...result, detail: `${result.detail}${visit}` };
 }
