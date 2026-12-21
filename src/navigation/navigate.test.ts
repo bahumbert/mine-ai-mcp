@@ -14,7 +14,8 @@ import { exactBlockGoal } from "./goals/index.js";
 import { MineflayerBot, mineflayerBotSurface } from "./mineflayer/bot.js";
 import { createMovementCatalogue } from "./movements/catalogue.js";
 import { createMovementPolicy } from "./movements/policy.js";
-import { runNavigation, type NavigateOptions } from "./navigate.js";
+import { NavigationCancelledError, runNavigation, type NavigateOptions } from "./navigate.js";
+import { describeAbort } from "./orchestration/describe-abort.js";
 import { createNavigator, type NavigationRequest, type Navigator } from "./orchestration/navigator.js";
 import type { NavigationEvidence, NavigationFailure, NavigationOutcome } from "./orchestration/outcome.js";
 import type { NavigationEvent } from "./telemetry/index.js";
@@ -197,9 +198,32 @@ test("a settled outcome becomes one result: failures in their own words, doorway
       }).navigator,
       { ...request, signal: cancelled.signal },
     ),
-    /Navigation cancelled\. Doorway at 1,63,2: still open/,
+    (error) => error instanceof NavigationCancelledError && /Navigation cancelled\. Doorway at 1,63,2: still open/.test(error.message),
   );
 
+});
+
+/** A stopped route whose caller cancelled it with a door still open: the rejection is a NavigationCancelledError that names the door, after the cancel's own words. */
+const doorwayCancels: { name: string; abort: unknown; message: string }[] = [
+  { name: "a stopped route cancelled by its caller with a door still open rejects as NavigationCancelledError naming the door",
+    abort: "fixture stopped in the doorway", message: "fixture stopped in the doorway Doorway at 1,63,2: still open" },
+  { name: "a reflex that takes the body while a door is open keeps the preemption's own words first, then the door",
+    abort: new Error("[RUNTIME_PHYSICS_STALLED] navigate owned the body"), message: "[RUNTIME_PHYSICS_STALLED] navigate owned the body Doorway at 1,63,2: still open" },
+];
+
+for (const row of doorwayCancels) test(row.name, async () => {
+  const doorway = [{ position: { x: 1, y: 63, z: 2 }, observation: "still open" }];
+  const cancelled = new AbortController();
+  await assert.rejects(
+    runNavigation(
+      fakeNavigator((run) => {
+        cancelled.abort(row.abort);
+        return { kind: "stopped", reason: describeAbort(run.signal!.reason), evidence: evidence(doorway) };
+      }).navigator,
+      { ...request, signal: cancelled.signal },
+    ),
+    (error) => error instanceof NavigationCancelledError && error.message === row.message,
+  );
 });
 
 test("a route ended by a failed break names the block, and only a break is named", async () => {

@@ -23,7 +23,7 @@ import { isWater } from "./world/block-geometry.js";
 import { openWaterSurface } from "./world/swimming.js";
 import { blockPosition, type WorldView } from "./world/world.js";
 import type { MovementPolicy } from "./movements/policy.js";
-import type { Navigate, NavigateOptions, NavigationResult } from "./navigate.js";
+import { NavigationCancelledError, type Navigate, type NavigateOptions, type NavigationResult } from "./navigate.js";
 import { navigateAroundDragonBreath } from "./navigate-around-dragon-breath.js";
 import { createNavigator, type Navigator } from "./orchestration/navigator.js";
 import { waterStancesHeld } from "./steering/hold-water-position.js";
@@ -172,7 +172,7 @@ async function settledWithin(pending: Promise<unknown>, ms: number): Promise<boo
 }
 
 /** The dive owns its preflight and swim-back controls. A guarded request can only own a supported walk. */
-async function runGuardedNavigation(bot: Bot, surface: MineflayerBotSurface, world: WorldView, navigate: Navigate, request: NavigateOptions,
+export async function runGuardedNavigation(bot: Bot, surface: MineflayerBotSurface, world: WorldView, navigate: Navigate, request: NavigateOptions,
   cancelled: AbortSignal): Promise<NavigationResult> {
   const started = monotonicNow();
   request.signal?.throwIfAborted();
@@ -188,6 +188,8 @@ async function runGuardedNavigation(bot: Bot, surface: MineflayerBotSurface, wor
   try {
     return await navigate({ ...request, stopSignal });
   } catch (error) {
+    // The caller's cancel reason would replace the door's name, which a caller that asked for it needs to see.
+    if (request.signal?.aborted && request.reportOpenDoorway && error instanceof NavigationCancelledError) throw error;
     request.signal?.throwIfAborted();
     if (cancelled.aborted) return { status: "stopped", reason: String(cancelled.reason), elapsedMs: elapsedSince(started) };
     throw error;

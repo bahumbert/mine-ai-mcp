@@ -8,7 +8,7 @@ import { serverPacedSignal, type ServerPacedSignal } from "../world/server-paced
 import { SERVER_ANSWER_TICKS, serverPacedWallMs, waitForWorldAge } from "../world/world-age.js";
 import { FirstDiveAir } from "./diving-first-air.js";
 import { exactBlockGoal } from "./goals/index.js";
-import type { Navigate, NavigateOptions, NavigationResult } from "./navigate.js";
+import { NavigationCancelledError, type Navigate, type NavigateOptions, type NavigationResult } from "./navigate.js";
 import type { MovementPolicy } from "./movements/policy.js";
 import { type BlockPosition, type WorldView, blockKey, samePosition } from "./world/world.js";
 import { DIVE_BACKSTOP_TICKS, DIVE_RESERVE_TICKS, SWIM_DOWN_TICKS, SWIM_EXIT_RADIUS, SWIM_HORIZONTAL_TICKS,
@@ -360,6 +360,8 @@ export class Diving {
         if (!continuingDive) return this.#finished(session, result);
       }
     } catch (error) {
+      // The caller's cancel reason would replace the door's name, which a caller that asked for it needs to see.
+      if (options.signal?.aborted && options.reportOpenDoorway && error instanceof NavigationCancelledError) throw error;
       options.signal?.throwIfAborted();
       if (session.cancelled.signal.aborted) return { status: "stopped" as const,
         reason: String(session.cancelled.signal.reason), elapsedMs: elapsedSince(started) };

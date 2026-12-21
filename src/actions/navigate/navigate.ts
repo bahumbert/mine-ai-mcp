@@ -436,7 +436,7 @@ function attemptRoute(
       ...(scaffoldFallback && { scaffoldFallback }),
     }),
     goal,
-    signal: context.signal,
+    signal: context.signal, reportOpenDoorway: true,
     ...(stopSignal && { stopSignal }),
     ...(!scaffoldFallback && request.scaffold
       && { hurtingDropRetry: () => !(preferredScaffoldItem(bot) === null && fallbackScaffoldItem(bot) !== null) }),

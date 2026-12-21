@@ -93,6 +93,12 @@ export interface NavigateOptions {
   readonly stopSignal?: AbortSignal;
   /** `false` leaves the doors an earlier run left open where they are, for a caller that closes them itself. Absent, the run closes them. */
   readonly closeLeftOpen?: false;
+  /**
+   * A caller that reports what its cancel left behind: a cancel by `signal` while a door this run opened is still open rejects with
+   * `NavigationCancelledError` (its message names the door), where without it the rejection is the abort reason. Set by the `navigate`
+   * action only: callers that tell a cancel from a failure by the reason (survival) keep the reason.
+   */
+  readonly reportOpenDoorway?: true;
   /** Observe the selected tool only when an owned route break is about to execute. */
   readonly onToolSelected?: (itemType: number | null) => void;
   /** Optional search qualification owned by a caller with a more volatile goal. */
@@ -160,6 +166,11 @@ function isRouteFailure(failure: NavigationFailure): boolean {
   return failure.kind === "no_path" || failure.kind === "search_limit" || failure.kind === "no_progress" || failure.kind === "movement_failed";
 }
 
+/** A route its caller cancelled while a door it opened is still open: the message names the door (`reportOpenDoorway`). */
+export class NavigationCancelledError extends Error {
+  override readonly name = "NavigationCancelledError";
+}
+
 /** Plan, execute, and settle one route through the package-local navigator. */
 export async function runNavigation(navigator: Navigator, options: NavigateOptions): Promise<NavigationResult> {
   options.signal?.throwIfAborted();
@@ -208,7 +219,7 @@ export async function runNavigation(navigator: Navigator, options: NavigateOptio
   // The action's own cancellation is not a route result; it is rethrown so
   // the action runner sees it. A stop signal or a timeout is.
   if (options.signal?.aborted && pending) {
-    throw new Error(`${outcome.kind === "completed" ? "Navigation cancelled." : outcomeReason(outcome)} ${pending}`);
+    throw new NavigationCancelledError(`${outcome.kind === "completed" ? "Navigation cancelled." : outcomeReason(outcome)} ${pending}`);
   }
   options.signal?.throwIfAborted();
   const elapsedMs = elapsedSince(startedAt);

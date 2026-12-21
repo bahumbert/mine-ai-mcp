@@ -5,6 +5,7 @@ import type { NavigationRuntime } from "../../navigation/index.js";
 import type { Bot } from "mineflayer";
 import { createMovements, createNavigationRuntime, reportNavigationDig, type NavigationResult } from "../../navigation/index.js";
 import { createMovementPolicy } from "../../navigation/movements/policy.js";
+import { NavigationCancelledError } from "../../navigation/navigate.js";
 import { preferredScaffoldItem } from "../../navigation/mineflayer/movement-policy.js";
 import { DEFAULT_SCAFFOLD_BLOCKS } from "../../survival/policy/contract.js";
 import { ActionRunner } from "../../session/action-runner.js";
@@ -1168,6 +1169,32 @@ test("a route swimming more than the swim budget through deep open water with no
   const error = "error" in output.result ? String(output.result.error) : "";
   assert.match(error, /^\[NAVIGATION_DEEP_WATER\] The way to 80, 0 crosses deep open water from about \d+, 0 \(33\+ blocks of it seen\)/u);
   assert.ok(walk.stoppedAt !== null && walk.stoppedAt < 36, `stopped at ${walk.stoppedAt}`);
+});
+
+test("every route call of a navigate action asks for the doorway report", async () => {
+  const { bot } = flatGroundBot(64);
+  const calls: { reportOpenDoorway?: true }[] = [];
+  const navigate: NavigateDependencies["navigate"] = async (request) => {
+    calls.push(request);
+    bot.entity.position.set(10.5, 64, 0.5);
+    return { status: "completed", elapsedMs: 1 };
+  };
+  const output = await new ActionRunner().run(createNavigateAction(bot, fakeNavigation, dependencies(navigate)), { x: 10, y: 64, z: 0 });
+  assert.equal(output.result.status, "succeeded", "error" in output.result ? String(output.result.error) : "");
+  assert.ok(calls.length > 0);
+  assert.deepEqual(calls.map((call) => call.reportOpenDoorway), calls.map(() => true));
+});
+
+test("a navigate cancelled by its caller in a doorway is cancelled with the doorway's words, not the abort reason", async () => {
+  const { bot } = flatGroundBot(64);
+  const controller = new AbortController();
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async () => {
+    controller.abort("fixture stopped in the doorway");
+    throw new NavigationCancelledError("fixture stopped in the doorway Doorway at 10,64,0: still open");
+  }));
+  const output = await new ActionRunner().run(action, { x: 10, y: 64, z: 0 }, controller.signal);
+  assert.equal(output.result.status, "cancelled");
+  assert.equal("error" in output.result ? String(output.result.error) : "", "fixture stopped in the doorway Doorway at 10,64,0: still open");
 });
 
 test("a swim of 20 blocks through deep water is within the budget", async () => {

@@ -4,12 +4,15 @@ import type { Goal } from "./goals/goal.js";
 import type { BlockPosition } from "./world/world.js";
 import { createMovementPolicy } from "./movements/policy.js";
 import { RouteOutcomes } from "./route-outcomes.js";
-import { createNavigationRuntime } from "./runtime.js";
+import { createNavigationRuntime, runGuardedNavigation } from "./runtime.js";
+import { MineflayerWorldView } from "./mineflayer/world.js";
+import { mineflayerBotSurface } from "./mineflayer/bot.js";
+import { NavigationCancelledError, type Navigate, type NavigateOptions } from "./navigate.js";
 import { installNativeDigClock } from "./mineflayer/native-dig-clock.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import { type FakeClock, createFakeBot, createFakeClock, flush, listenerCounts } from "../test-support/fake-bot/index.js";
+import { type FakeClock, createFakeBot, createFakeClock, flush, listenerCounts, listenersAddedSince } from "../test-support/fake-bot/index.js";
 import { useNativeDigging } from "../test-support/fake-bot/native-digging.js";
 import { DEFAULT_NAVIGATION_POLICY } from "../survival/policy/contract.js";
 import { setNavigationPolicyProvider } from "../survival/state/navigation-policy.js";
@@ -105,6 +108,53 @@ function clearedTargetGoal(target: BlockPosition): Goal {
     } };
   } };
 }
+
+/** A dry bot on the fake ground, with the world view and surface `createNavigationRuntime` builds over it, and the listeners they add counted. */
+function guardedRoute() {
+  const { bot } = createFakeBot({ groundY: 63 });
+  return { bot, surface: mineflayerBotSurface(bot), world: new MineflayerWorldView(bot), added: listenersAddedSince(bot) };
+}
+
+const guardedDoorway = "fixture stopped in the doorway Doorway at 3,64,0: still open";
+
+/** Every listener the route left on the bot, beyond the fake's own, is gone once its world view is closed. */
+function assertNothingLeft(bot: { eventNames(): (string | symbol)[] }, added: (event: string) => number): void {
+  for (const event of bot.eventNames()) assert.equal(added(String(event)), 0, String(event));
+}
+
+const guardedCancelReason = "fixture stopped in the doorway";
+
+/** One guarded navigate per row: whether the caller cancels, whether the route's own cancel fires, and whether the request asks for the doorway. */
+const guardedRows: { name: string; asked: boolean; callerAborts: boolean; ownAborts: boolean; throws: () => unknown; expects: (outcome: unknown) => boolean }[] = [
+  { name: "a guarded navigate cancelled by its caller in a doorway it opened rethrows the doorway error when its request asked", asked: true, callerAborts: true, ownAborts: false,
+    throws: () => new NavigationCancelledError(guardedDoorway), expects: (o) => o instanceof NavigationCancelledError && o.message === guardedDoorway },
+  { name: "a guarded navigate whose failure is not the doorway keeps the abort reason as its rejection", asked: true, callerAborts: true, ownAborts: false,
+    throws: () => new Error("boom"), expects: (o) => o === guardedCancelReason },
+  { name: "a guarded navigate whose own cancel fires inside it resolves stopped with that cancel's reason, the caller's signal never aborted", asked: true, callerAborts: false, ownAborts: true,
+    throws: () => new NavigationCancelledError(guardedDoorway), expects: (o) => typeof o === "object" && o !== null && "status" in o && o.status === "stopped" && "reason" in o && o.reason === "takeover" },
+  { name: "a guarded navigate that was not asked for the doorway rethrows the abort reason, not the doorway error", asked: false, callerAborts: true, ownAborts: false,
+    throws: () => new NavigationCancelledError(guardedDoorway), expects: (o) => o === guardedCancelReason },
+];
+
+for (const row of guardedRows) test(row.name, async () => {
+  const { bot, surface, world, added } = guardedRoute();
+  const cancel = new AbortController();
+  const own = new AbortController();
+  const request: NavigateOptions = { movements: createMovementPolicy(), goal: exactBlockGoal({ x: 6, y: 64, z: 0 }), signal: cancel.signal,
+    ...(row.asked ? { reportOpenDoorway: true as const } : {}) };
+  const navigate: Navigate = async () => {
+    if (row.callerAborts) cancel.abort(guardedCancelReason);
+    if (row.ownAborts) own.abort("takeover");
+    throw row.throws();
+  };
+  try {
+    const outcome = await runGuardedNavigation(bot, surface, world, navigate, request, own.signal).catch((error: unknown) => error);
+    assert.ok(row.expects(outcome), String(outcome));
+  } finally {
+    world.close();
+  }
+  assertNothingLeft(bot, added);
+});
 
 test("stationary non-floor excavation leaves an edge pose from which the next safe navigate completes", async () => {
   const clock = createFakeClock({ mode: "mocked" });
