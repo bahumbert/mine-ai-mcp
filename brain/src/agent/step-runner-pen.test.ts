@@ -6,7 +6,7 @@ import type { Step } from "../actions.ts";
 import { Body, INSTANT_TYPING } from "../body.ts";
 import { penKey, type KnownPen } from "../memory.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
-import type { BotSnapshot } from "../runtime-client.ts";
+import { areaKey, type BotSnapshot } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { FakeRuntime, scriptedMind, testPersona } from "../testing.ts";
 import { FENCED, PEN_PLAN, SECOND_PEN, SECOND_PLAN, cowsRead, fencedRuntime, withSecondRing } from "./pen-census-fixtures.test.ts";
@@ -14,8 +14,9 @@ import { AgentMemory } from "./agent-memory.ts";
 import { FailedSteps } from "./failed-steps.ts";
 import { GameFacts } from "./game-facts.ts";
 import { StepRunner } from "./step-runner.ts";
-import { newWork, type StepDecision } from "./work.ts";
+import { newWork, type SituationState, type StepDecision } from "./work.ts";
 import { TillFacts } from "../farming/site.ts";
+import { BodyStopped } from "../runtime-stopped.ts";
 
 /** A ready pen of the overworld whose gate is `x` blocks east of the origin; `animal` absent: a pen for any kind. */
 function readyPen(x: number, animal: string | undefined, madeAt = "2026-10-01T00:00:00.000Z"): KnownPen {
@@ -24,11 +25,11 @@ function readyPen(x: number, animal: string | undefined, madeAt = "2026-10-01T00
 }
 
 /** A step runner whose log lines are kept in `lines` (the step pen's log is read from them). */
-function penRunner(runtime: FakeRuntime, lines: string[]) {
+function penRunner(runtime: FakeRuntime, lines: string[], runSignal: AbortSignal = new AbortController().signal) {
   const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: (line: string) => { lines.push(line); } };
   const body = new Body(runtime, options.log, INSTANT_TYPING);
   const memory = new AgentMemory(options, body);
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => runSignal, neededWork: (work) => work });
   return { runner, memory, body };
 }
 
@@ -156,4 +157,80 @@ test("the step's pen census reads the pen the step means, not the first pen of t
   const answer = await context.penCensus?.();
   assert.equal(answer?.kind, "census");
   assert.deepEqual(answer?.kind === "census" ? answer.census.animals : [], [{ name: "cow", adults: 2, young: 0 }]);
+});
+
+/** A collect_block step run with the bot on the cell behind FENCED's gate (its gate open or shut): the step's record and the runtime. */
+async function stepBesideGate(open: boolean, options: { runSignal?: AbortSignal; situation?: SituationState; stopOn?: "use_gate"; onCollect?: (runtime: FakeRuntime) => void } = {}) {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = fencedRuntime(open);
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+  runtime.succeedEffects.use_gate = (input) => { runtime.openCells.set(areaKey(Number(input.x), Number(input.y), Number(input.z)), false); };
+  if (options.onCollect !== undefined) runtime.succeedEffects.collect_block = () => options.onCollect?.(runtime);
+  if (options.stopOn !== undefined) runtime.stopBodyOn(options.stopOn);
+  const { runner, memory } = penRunner(runtime, [], options.runSignal);
+  memory.keepSeen(FENCED);
+  const work = newWork({ text: "gather wood", requester: null, purpose: null }, null, options.situation ?? null);
+  const run = await clock.settle(runner.runChosenStep(work, decision({ skill: "collect_block", block: "oak_log", count: 1 }), await runtime.status()), 1_000);
+  return { run, runtime };
+}
+
+const gateKey = areaKey(FENCED.gate.x, FENCED.gate.y, FENCED.gate.z);
+const gateCalls = (runtime: FakeRuntime) => runtime.submitted.filter((call) => call.tool === "navigate" || call.tool === "use_gate");
+
+test("a step that ends beside its pen with the gate open shuts the gate: the watch's walk and use are the step's recorded actions, and the step's result does not change", async () => {
+  const shut = await stepBesideGate(true);
+  const plain = await stepBesideGate(false);
+  assert.deepEqual(shut.run.result, plain.run.result, "the step's result is the same as with the gate shut");
+  // Open choice O3: the watch's walk counts in run.actions as `navigate`, then the use as `use_gate`.
+  assert.deepEqual(shut.run.actions.slice(-2).map((action) => action.tool), ["navigate", "use_gate"]);
+  assert.equal(shut.runtime.openCells.get(gateKey), false, "the gate is shut");
+});
+
+// The step's end is not a step's end (the guards of the watch's call): no walk, no use, the gate stays open.
+const NO_WATCH: ReadonlyArray<readonly [string, () => Promise<{ runtime: FakeRuntime }>]> = [
+  ["its run was stopped before the step's end", () => {
+    const stopped = new AbortController();
+    stopped.abort();
+    return stepBesideGate(true, { runSignal: stopped.signal });
+  }],
+  ["its run is aborted during the step", () => {
+    const aborting = new AbortController();
+    return stepBesideGate(true, { runSignal: aborting.signal, onCollect: () => aborting.abort() });
+  }],
+  ["the bot dies during the step", () => stepBesideGate(true, {
+    onCollect: (runtime) => { runtime.snapshot = { ...runtime.snapshot, lastDeath: { dimension: "minecraft:overworld", position: { x: 0.5, y: 64, z: 0.5 }, observedAt: "t-death", cause: null, minutesAgo: 0, worldTicksAgo: 0, carried: [] } }; },
+  })],
+  ["a situation is on the stack", () => stepBesideGate(true, { situation: { info: { kind: "night", cause: "dusk", raisedAt: 0 }, order: null, told: false } })],
+];
+for (const [name, run] of NO_WATCH) {
+  test(`a step's end with ${name} runs no gate watch: no walk and no use, the gate stays open`, async () => {
+    const { runtime } = await run();
+    assert.deepEqual(gateCalls(runtime), []);
+    assert.equal(runtime.openCells.get(gateKey), true);
+  });
+}
+
+test("a step beside its pen that walks the bot to the cell behind the gate: the next step runs from there, with the gate read shut and no new call", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = fencedRuntime(true);
+  // The bot stands 6 blocks from the gate: the watch walks it to the cell behind the gate (the fake's walk stands it there).
+  runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 5.5 } };
+  runtime.walkOnNavigate = true;
+  runtime.succeedEffects.use_gate = (input) => { runtime.openCells.set(areaKey(Number(input.x), Number(input.y), Number(input.z)), false); };
+  const { runner, memory } = penRunner(runtime, []);
+  memory.keepSeen(FENCED);
+  const collect: Step = { skill: "collect_block", block: "oak_log", count: 1 };
+  const first = await clock.settle(runner.runChosenStep(newWork({ text: "gather wood", requester: null, purpose: null }, null, null), decision(collect), await runtime.status()), 1_000);
+  assert.deepEqual(first.after?.position, { x: 0, y: 64, z: 0 }, "the step's end is the cell behind the gate: the watch's walk is kept in the reading");
+  assert.deepEqual(gateCalls(runtime).map((call) => call.tool), ["navigate", "use_gate"]);
+  const callsAfterFirst = gateCalls(runtime).length;
+  const second = await clock.settle(runner.runChosenStep(newWork({ text: "gather wood", requester: null, purpose: null }, null, null), decision(collect), await runtime.status()), 1_000);
+  assert.notEqual(second.result.status, "failed", "the next step finishes from the cell behind the gate");
+  assert.equal(gateCalls(runtime).length, callsAfterFirst, "the gate reads shut: the watch makes no call at the second step's end");
+});
+
+test("a body stop during the watch's use ends the step with the stop: the step rejects with BodyStopped", async () => {
+  await assert.rejects(stepBesideGate(true, { stopOn: "use_gate" }), BodyStopped);
 });

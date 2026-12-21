@@ -27,6 +27,7 @@ import { penKey, type KnownPen } from "../memory.ts";
 import { penForStep } from "../skills/pen-choice.ts";
 import type { GameFacts } from "./game-facts.ts";
 import { ClaimVisits, visitHouses } from "./claim-visit.ts";
+import { PenGateWatch } from "./pen-gate-watch.ts";
 import { noteDone, observe } from "./made-so-far.ts";
 import { carriedOf, ENDS, getsAnimalUses, type StepDecision, type StepRun, type Work } from "./work.ts";
 
@@ -100,6 +101,7 @@ export class StepRunner {
   private readonly lives = new WeakMap<StepRun, number>();
   private readonly hostileInterruptions = new HostileInterruptions(monotonicNow);
   private readonly visits = new ClaimVisits();
+  private readonly gates = new PenGateWatch();
 
   constructor(private readonly host: StepRunnerHost) {}
 
@@ -158,6 +160,11 @@ export class StepRunner {
         await this.checkVisit(context, after);
         // The visit's own awaits (a sign read, a model call, a placement) can change the snapshot: read it again once.
         after = await options.runtime.status().then((current) => this.recordReading(current), () => after);
+        // A step's end with no situation on the stack: an open gate of a pen the bot stands next to is shut from outside.
+        // A walk to the gate moved the bot: its place is read again, so the step's end is where the bot stands.
+        if (work.situation === null && after !== null && await this.gates.shut(context, this.host.memory.pens, after, options.log) === "walked") {
+          after = await options.runtime.status().then((current) => this.recordReading(current), () => after);
+        }
       }
     } catch (error) {
       result = { status: "failed", detail: error instanceof Error ? error.message : String(error) };

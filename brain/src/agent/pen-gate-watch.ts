@@ -1,0 +1,112 @@
+// The gate watch: at a step's end the bot shuts an open gate of a pen it stands next to, from outside (plan 2026-12-21-ranching-r3-fixes-a2 Task a2-2).
+import { GATE_REACH } from "#src/actions/use-gate/contract.ts";
+import { sameDimension } from "../bot-data-sql.ts";
+import { penKey, type KnownPen } from "../memory.ts";
+import type { BotSnapshot, Position } from "../runtime-client.ts";
+import type { SkillContext } from "../skills.ts";
+import { shutGates } from "../skills/pen-gates.ts";
+import { cellText, planOf } from "../skills/pen-note.ts";
+
+/** A gate is read from this far (horizontal, to the middle of the gate cell): the use's reach plus 2 blocks for the bot's own step. */
+const WATCH_RANGE = GATE_REACH + 2;
+
+/**
+ * What the watch did: "walked" when it walked to a gate (the bot moved, also when a stop came after the walk), "stopped" when a stop came before any
+ * walk, else "done". The runner reads the bot's place again after "walked" only: the reading is the step's end.
+ */
+export type WatchEnd = "done" | "stopped" | "walked";
+
+/** What one pen's check leaves to the loop: "next", or "stop" when a stop came after a walk. */
+type PenOutcome = "next" | "stop";
+
+/** Set once a walk to a gate starts (before it, so a throw after the walk still reads "walked"). */
+type WalkTrace = { walked: boolean };
+
+/** Whether the position is inside the box in x and z (its edges count; y is not checked). */
+function insideBox(box: { readonly min: Position; readonly max: Position }, at: Position): boolean {
+  return at.x >= box.min.x && at.x <= box.max.x && at.z >= box.min.z && at.z <= box.max.z;
+}
+
+/** Whether the position is inside the box of any pen of its dimension, in any state. */
+function insideAnyPen(pens: readonly KnownPen[], after: BotSnapshot): boolean {
+  return pens.some((pen) => sameDimension(pen.dimension, after.dimension) && insideBox(planOf(pen).box, after.position));
+}
+
+/** Horizontal distance from the position to the middle of the pen's first gate cell. */
+function gateDistance(pen: KnownPen, at: Position): number {
+  return Math.hypot(pen.gate.x + 0.5 - at.x, pen.gate.z + 0.5 - at.z);
+}
+
+/** The bot's signal is aborted or its body is stopped. */
+function stopped(context: SkillContext): boolean {
+  return context.signal.aborted || context.runtime.bodyStopped() !== null;
+}
+
+/** The step-end watch of the pens' gates. Per pen (`penKey`), it keeps the gate cells (`cellText`) whose shut failed and that have not read shut since. */
+export class PenGateWatch {
+  private readonly failed = new Map<string, Set<string>>();
+
+  /**
+   * Shuts the open gates of each ready pen that the bot stands within the watch range of, unless the bot stands inside a pen's box (then nothing is done at all).
+   * A pen out of range, of another dimension or not ready forgets its failed shuts. A runtime error is logged once and does not throw.
+   */
+  async shut(context: SkillContext, pens: readonly KnownPen[], after: BotSnapshot, log: (line: string) => void): Promise<WatchEnd> {
+    const trace: WalkTrace = { walked: false };
+    const finish = (stop: boolean): WatchEnd => (trace.walked ? "walked" : stop ? "stopped" : "done");
+    try {
+      if (insideAnyPen(pens, after)) return finish(false);
+      for (const pen of pens) {
+        if (stopped(context)) return finish(true);
+        if ((await this.shutPen(context, pen, after, log, trace)) === "stop") return finish(true);
+      }
+      return finish(false);
+    } catch (error) {
+      if (stopped(context)) return finish(true);
+      log(`could not check the gates of your pen: ${error instanceof Error ? error.message : String(error)}`);
+      return finish(false);
+    }
+  }
+
+  /** Checks one pen: out of range or not ready forgets its failed shuts; in range, the open gates not yet failed are shut. */
+  private async shutPen(context: SkillContext, pen: KnownPen, after: BotSnapshot, log: (line: string) => void, trace: WalkTrace): Promise<PenOutcome> {
+    const key = penKey(pen);
+    const checked = pen.state === "ready" && sameDimension(pen.dimension, after.dimension) && gateDistance(pen, after.position) <= WATCH_RANGE;
+    if (!checked) {
+      this.failed.delete(key);
+      return "next";
+    }
+    const gates = planOf(pen).gates;
+    const cells = await context.runtime.cellsAt(gates);
+    const failed = this.failed.get(key) ?? new Set<string>();
+    gates.forEach((gate, index) => {
+      if (cells[index]?.open === false) failed.delete(cellText(gate));
+    });
+    const open = gates.filter((_, index) => cells[index]?.open === true);
+    // A gate whose shut failed is not tried again while it reads open. A pen with a gate not yet tried is shut by `shutGates`, which goes through each open gate.
+    if (open.length === 0 || open.every((gate) => failed.has(cellText(gate)))) {
+      this.keep(key, failed);
+      return "next";
+    }
+    trace.walked = true;
+    const result = await shutGates(context, pen);
+    // A shut that landed is logged even when a stop came with it; a failure after a stop is not (the stop is the answer).
+    if (result.kind === "shut") {
+      this.failed.delete(key);
+      log(`shut a gate of your pen at ${cellText(pen.gate)} after the step`);
+    } else {
+      if (result.kind === "failed" && !stopped(context)) {
+        for (const gate of open) failed.add(cellText(gate));
+        log(`could not shut a gate of your pen at ${cellText(pen.gate)} after the step: ${result.text}`);
+      }
+      this.keep(key, failed);
+    }
+    // "unread": not claimed shut and not logged; the next step's end reads it again.
+    return result.kind === "stopped" || stopped(context) ? "stop" : "next";
+  }
+
+  /** Keeps a pen's failed gates, or forgets the pen when none is left. */
+  private keep(key: string, failed: Set<string>): void {
+    if (failed.size === 0) this.failed.delete(key);
+    else this.failed.set(key, failed);
+  }
+}
