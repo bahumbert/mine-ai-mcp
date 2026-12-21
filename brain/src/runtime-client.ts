@@ -20,13 +20,14 @@ import { parseStatus, type BotSnapshot } from "./runtime-status.ts";
 import { type BlockCell, type BlockKind } from "./runtime-blocks.ts";
 import { craftingRequirementsSchema, foregroundDataSchema, itemFamilySchema, jsonReplySchema, policyEditSchema, readSignsSchema, regionResultSchema, sayResultSchema, smeltingRecipesSchema, toolSchemaSchema, viewAnimalsSchema, viewBoxSchema, type AnimalsRead, type SignReading } from "./runtime-schemas.ts";
 export { parsePlaceSign, type AnimalGroup, type AnimalsRead, type PlaceSignOutcome, type SignReading } from "./runtime-schemas.ts";
-import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, Position, ProtectedArea, SmeltingKnowledge, WaterShare } from "./runtime-types.ts";
+import type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, PlotRequest, Position, ProtectedArea, SmeltingKnowledge, WaterShare } from "./runtime-types.ts";
 import { areaKey } from "./runtime-types.ts";
+import { regionOutcome } from "./runtime-regions.ts";
 import { type MobSource } from "./gathering/mob-source.ts";
 export type { MobSource } from "./gathering/mob-source.ts";
 import { blockDropsSchema, createFoodsReader, readBiomesSeen, readMobWhereabouts, readNameFacts, readNearestBiome, type WorldReadsRuntime } from "./world-reads.ts";
 
-export type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool, ItemCount, NearbyPlayer, PlayerMessage, Position, ProtectedArea, SmeltingKnowledge, SmeltingRecipe, WaterShare } from "./runtime-types.ts";
+export type { ActionStatus, AreaOutcome, AreaRequest, BlockArea, CraftingNeeds, DropSource, FoundBlock, ForegroundState, ForegroundTool, ItemCount, NearbyPlayer, PlayerMessage, PlotRequest, Position, ProtectedArea, SmeltingKnowledge, SmeltingRecipe, WaterShare } from "./runtime-types.ts";
 export { areaKey } from "./runtime-types.ts";
 export type { CarriedStack };
 
@@ -136,6 +137,8 @@ export interface BotRuntime extends WorldReadsRuntime {
   cancel(actionId: string, reason: string): Promise<void>;
   /** Protects a box (`protect_region`, ADR-012); runs beside the foreground action. */
   protectRegion(request: AreaRequest): Promise<AreaOutcome>;
+  /** Reserves a plot on a centre (`protect_region` with `plot`, ADR-035): the runtime runs the plot rule. */
+  protectPlot(request: PlotRequest): Promise<AreaOutcome>;
   /** Removes one protected box (`unprotect_region`). */
   unprotectRegion(regionId: number): Promise<{ readonly status: "succeeded" } | { readonly status: "failed"; readonly error: string }>;
   /** Every protected box in this bot's data, oldest first. */
@@ -442,17 +445,13 @@ export class McpBotRuntime implements BotRuntime {
   }
 
   async protectRegion(request: AreaRequest): Promise<AreaOutcome> {
-    const input = {
-      corner_a: request.min,
-      corner_b: request.max,
-      label: request.label,
-      reason: request.reason,
-      ...(request.owner !== undefined && { owner: request.owner }),
-    };
-    const { result } = regionResultSchema.parse(await this.call("protect_region", input, request.reason));
-    if (result.status !== "succeeded" || !result.region) return { status: "failed", error: result.error ?? result.status };
-    const { regionId, label, owner, min, max } = result.region;
-    return { status: "succeeded", area: { regionId, label, owner, min, max } };
+    const input = { corner_a: request.min, corner_b: request.max, label: request.label, reason: request.reason, ...(request.owner !== undefined && { owner: request.owner }), ...(request.land !== undefined && { land: request.land }) };
+    return regionOutcome(this.call("protect_region", input, request.reason));
+  }
+
+  async protectPlot(request: PlotRequest): Promise<AreaOutcome> {
+    const input = { plot: { kind: request.kind, center: request.centre }, label: request.label, reason: request.reason, ...(request.owner !== undefined && { owner: request.owner }) };
+    return regionOutcome(this.call("protect_region", input, request.reason));
   }
 
   async unprotectRegion(regionId: number): Promise<{ readonly status: "succeeded" } | { readonly status: "failed"; readonly error: string }> {

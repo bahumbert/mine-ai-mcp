@@ -43,9 +43,25 @@ export const viewBoxSchema = z.object({
   }),
 });
 
-const areaSchema = z.object({ regionId: z.number(), label: z.string(), owner: z.string(), min: positionSchema, max: positionSchema });
+/** A protected row as the store answers it; `plot`, `landId` and `dimension` are absent on an old row (ADR-035). */
+const areaSchema = z.object({
+  regionId: z.number(),
+  label: z.string(),
+  owner: z.string(),
+  min: positionSchema,
+  max: positionSchema,
+  dimension: z.string().optional(),
+  plot: z.object({ kind: z.enum(["home", "farm", "pen"]), centre: positionSchema }).optional(),
+  landId: z.number().nullish(),
+});
 export const regionResultSchema = z.object({
-  result: z.object({ status: z.string(), error: z.string().optional(), region: areaSchema.nullable().optional() }),
+  result: z.object({
+    status: z.string(),
+    error: z.string().optional(),
+    region: areaSchema.nullable().optional(),
+    /** False when the same plot or box was already protected for the same owner. */
+    created: z.boolean().optional(),
+  }),
 });
 
 export const sayResultSchema = z.object({

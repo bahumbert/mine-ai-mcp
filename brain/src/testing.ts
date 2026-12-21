@@ -1,7 +1,9 @@
 import { sleepMs } from "./wall-timers.ts";
 import { type KnowledgeRead } from "./runtime-client.ts";
 import { BodyStopped } from "./runtime-stopped.ts";
-import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, Position, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading } from "./runtime-client.ts";
+import type { AreaOutcome, AreaRequest, BotRuntime, BotSnapshot, CraftingNeeds, ForegroundState, ForegroundTool, ItemCount, PlayerMessage, PlotRequest, Position, ProtectedArea, SmeltingKnowledge, BlockArea, BlockCell, DropSource, KnownContainer, MobSource, BlockKind, ToolClass, FoundBlock, SeenBlock, WaterShare, SignReading } from "./runtime-client.ts";
+import { bareDimension } from "./land/plots.ts";
+import { afterRemoval, builtBoxLand, existingBox, plotAnswer, refusalText, seededLand, type PlotRefusal, type SeededPlot } from "./testing-land.ts";
 import type { MobWhereabouts, NameFacts } from "./gathering/mob-source.ts";
 import { chunksAlong, firstUnseen } from "./bot-data-sql.ts";
 import { nearestLandOf, seenBeyond, seenPlacesBeyond, waterShareAlong } from "./testing-places.ts";
@@ -10,6 +12,7 @@ import { vanillaItemFamilies } from "./testing-item-families.ts";
 import type { FightRecord } from "./fight-record.ts";
 
 export { vanillaItemFamilies };
+export type { PlotRefusal, SeededPlot };
 export { testPersona, ScriptedModel, scriptedMind, until, steppedClocks, type ReplyCounts } from "./testing-model.ts";
 
 /** A one-level recipe for the fake crafting planner: `makes` items per application. */
@@ -530,24 +533,71 @@ export class FakeRuntime implements BotRuntime {
 
   /** Protected areas, oldest first; a test may seed them to stand for an earlier run. Own areas are owned by "self". */
   areas: ProtectedArea[] = [];
+  /** Every `protectPlot` call, refused or not, oldest first: what the brain asked for. */
+  plotRequests: PlotRequest[] = [];
   private nextRegionId = 1;
+  private refusePlot: PlotRefusal | null = null;
 
+  /** The next `protectPlot` answers this refusal's text once and stores nothing. */
+  refuseNextPlot(code: PlotRefusal): void {
+    this.refusePlot = code;
+  }
+
+  /**
+   * One land as an earlier run left it: the home's plot first (no land id), then its farms and pens on that land. The
+   * rows are stored as they are; the plot rule does not run on them. Returns the plots stored, in that order.
+   */
+  seedLand(land: { readonly home: Position; readonly farms?: readonly Position[]; readonly pens?: readonly Position[]; readonly owner?: string; readonly dimension?: string }): SeededPlot[] {
+    const seeded = seededLand(land, land.owner ?? "self", bareDimension(land.dimension ?? this.snapshot.dimension), this.nextRegionId);
+    this.areas.push(...seeded.rows);
+    this.nextRegionId += seeded.rows.length;
+    return seeded.plots;
+  }
+
+  /**
+   * The store's `protect_region` for a box: the same box again is the row already stored (`created: false`), `land` joins a
+   * plot's land. Not modelled (no test relies on them): `[REGION_TOO_LARGE]`, `[LAND_LIMIT_REACHED]` for a plain box, and a
+   * plain box's `landId: null`.
+   */
   async protectRegion(request: AreaRequest): Promise<AreaOutcome> {
     this.submitted.push({ tool: "protect_region", input: { ...request } });
     const owner = request.owner ?? "self";
-    const same = (a: Position, b: Position) => a.x === b.x && a.y === b.y && a.z === b.z;
-    const existing = this.areas.find((area) => area.owner === owner && same(area.min, request.min) && same(area.max, request.max));
-    if (existing !== undefined) return { status: "succeeded", area: existing };
-    const area = { regionId: this.nextRegionId++, label: request.label, owner, min: request.min, max: request.max };
+    const dimension = bareDimension(this.snapshot.dimension);
+    const existing = existingBox(this.areas, request, owner, dimension);
+    if (existing !== undefined) return { status: "succeeded", area: existing, created: false };
+    let landId: number | undefined;
+    if (request.land !== undefined) {
+      const joined = builtBoxLand(this.areas, { ...request, land: request.land }, owner, dimension);
+      if ("error" in joined) return { status: "failed", error: joined.error };
+      landId = joined.landId;
+    }
+    const area: ProtectedArea = { regionId: this.nextRegionId++, label: request.label, owner, min: request.min, max: request.max, ...(landId !== undefined && { landId }) };
     this.areas.push(area);
     return { status: "succeeded", area };
+  }
+
+  async protectPlot(request: PlotRequest): Promise<AreaOutcome> {
+    this.submitted.push({ tool: "protect_region", input: { ...request } });
+    this.plotRequests.push(request);
+    if (this.refusePlot !== null) {
+      const code = this.refusePlot;
+      this.refusePlot = null;
+      return { status: "failed", error: refusalText(code, request.kind) };
+    }
+    const answer = plotAnswer(this.areas, request, request.owner ?? "self", bareDimension(this.snapshot.dimension), this.nextRegionId);
+    if (answer.status === "succeeded" && answer.created === true) {
+      this.nextRegionId += 1;
+      this.areas.push(answer.area);
+    }
+    return answer;
   }
 
   async unprotectRegion(regionId: number): Promise<{ readonly status: "succeeded" } | { readonly status: "failed"; readonly error: string }> {
     this.submitted.push({ tool: "unprotect_region", input: { region_id: regionId } });
     const index = this.areas.findIndex((area) => area.regionId === regionId);
     if (index === -1) return { status: "failed", error: `[REGION_NOT_FOUND] There is no protected region #${regionId}.` };
-    this.areas.splice(index, 1);
+    const [removed] = this.areas.splice(index, 1);
+    if (removed !== undefined) this.areas = [...afterRemoval(this.areas, removed)];
     return { status: "succeeded" };
   }
 

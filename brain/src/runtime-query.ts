@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { botDataQueryResultSchema, type QueryBotDataCell } from "#src/actions/query-bot-data/contract.ts";
 import { seenPlacesSql } from "./bot-data-sql.ts";
+import type { PlotKind } from "../../src/world/plots.ts";
 import type { Position, ProtectedArea } from "./runtime-client.ts";
 
 /** Values from one knowledge query, with explicit evidence that its page was complete. */
@@ -60,16 +61,27 @@ export async function readSeenPlaces(query: ReadQuery, block: string, from: Posi
   };
 }
 
-/** Map protected boxes while preserving whether every box was returned. */
+/**
+ * Map protected boxes while preserving whether every box was returned. The columns after the first nine are the plot
+ * (ADR-035) and the land; a row without them (an older store) keeps its five fields and its own id as the land.
+ */
 export async function readProtectedRegions(query: ReadQuery): Promise<KnowledgeRead<ProtectedArea>> {
   const read = await query(
-    "SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z FROM protected_regions ORDER BY region_id",
+    "SELECT region_id, label, owner, min_x, min_y, min_z, max_x, max_y, max_z, dimension, plot_kind, centre_x, centre_y, centre_z, land_id FROM protected_regions ORDER BY region_id",
   );
-  return { complete: read.complete, values: read.values.map((row) => ({
-    regionId: Number(row[0]),
-    label: String(row[1]),
-    owner: String(row[2]),
-    min: { x: Number(row[3]), y: Number(row[4]), z: Number(row[5]) },
-    max: { x: Number(row[6]), y: Number(row[7]), z: Number(row[8]) },
-  })) };
+  return { complete: read.complete, values: read.values.map((row) => {
+    const area: ProtectedArea = {
+      regionId: Number(row[0]),
+      label: String(row[1]),
+      owner: String(row[2]),
+      min: { x: Number(row[3]), y: Number(row[4]), z: Number(row[5]) },
+      max: { x: Number(row[6]), y: Number(row[7]), z: Number(row[8]) },
+      ...(row[9] !== undefined && { dimension: String(row[9]) }),
+      ...(row[10] !== null && row[10] !== undefined && {
+        plot: { kind: String(row[10]) as PlotKind, centre: { x: Number(row[11]), y: Number(row[12]), z: Number(row[13]) } },
+      }),
+      ...(row[14] !== undefined && { landId: row[14] === null ? null : Number(row[14]) }),
+    };
+    return area;
+  }) };
 }

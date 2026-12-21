@@ -1,5 +1,6 @@
 // The shapes the runtime's replies are reduced to for the brain (positions, areas, messages, foreground actions, crafting and smelting knowledge, block reads); `runtime-client.ts` re-exports them.
 import type { BlockKind } from "./runtime-blocks.ts";
+import type { PlotKind } from "../../src/world/plots.ts";
 
 export interface Position {
   readonly x: number;
@@ -14,6 +15,12 @@ export interface ProtectedArea {
   readonly owner: string;
   readonly min: Position;
   readonly max: Position;
+  /** The plot this row is (ADR-035: its kind and centre); absent on a box and on an old row. */
+  readonly plot?: { readonly kind: PlotKind; readonly centre: Position };
+  /** The land the row counts in: the id of its first plot; null for a row that is its own land; absent on an old row. */
+  readonly landId?: number | null;
+  /** The dimension the row is in, as the store keeps it; absent on an old row. */
+  readonly dimension?: string;
 }
 
 export interface AreaRequest {
@@ -23,10 +30,23 @@ export interface AreaRequest {
   readonly owner?: string;
   readonly label: string;
   readonly reason: string;
+  /** A built box that joins the land of this plot (its region id): the box must lie inside the plot. */
+  readonly land?: number;
+}
+
+/** A plot to reserve on a centre (`protect_region` with `plot`, ADR-035); the runtime runs the plot rule. */
+export interface PlotRequest {
+  readonly kind: PlotKind;
+  readonly centre: Position;
+  /** Omitted: the bot's own. */
+  readonly owner?: string;
+  readonly label: string;
+  readonly reason: string;
 }
 
 export type AreaOutcome =
-  | { readonly status: "succeeded"; readonly area: ProtectedArea }
+  /** `created`: the runtime stored a new row (false: the same row was already there). */
+  | { readonly status: "succeeded"; readonly area: ProtectedArea; readonly created?: boolean }
   | { readonly status: "failed"; readonly error: string };
 
 export interface NearbyPlayer {

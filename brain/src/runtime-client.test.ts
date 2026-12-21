@@ -1112,3 +1112,97 @@ test("listing the tools compiles nothing", async (t) => {
   const withDefault = await connectedTo(t, defaultClient(), uncompilable, { content: [] });
   await assert.rejects(withDefault.listTools(), /can't resolve reference #\/nowhere/u, "AJV refuses the schema at listing, so the first half proves the switch");
 });
+
+test("protectPlot sends the plot form and reads the plot, land and created flag back (plan 2026-12-21-land-plots Task 4)", async () => {
+  const requests: Parameters<ToolClient["callTool"]>[0][] = [];
+  const region = { regionId: 5, label: "farm", owner: "Ayla", min: { x: 11, y: 60, z: -6 }, max: { x: 23, y: 74, z: 6 }, dimension: "overworld", plot: { kind: "farm", centre: { x: 17, y: 64, z: 0 } }, landId: 1 };
+  const client: ToolClient = { close: async () => {}, callTool: async (input) => {
+    requests.push(input);
+    return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", created: true, region } } } } };
+  } };
+  const outcome = await McpBotRuntime.over(client).protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 0 }, label: "farm", reason: "Plant wheat." });
+  const sent = requests[0]!.arguments as Record<string, unknown>;
+  assert.deepEqual(sent.plot, { kind: "farm", center: { x: 17, y: 64, z: 0 } });
+  assert.equal("land" in sent, false);
+  assert.deepEqual(outcome, {
+    status: "succeeded",
+    area: { regionId: 5, label: "farm", owner: "Ayla", min: region.min, max: region.max, dimension: "overworld", plot: { kind: "farm", centre: { x: 17, y: 64, z: 0 } }, landId: 1 },
+    created: true,
+  });
+});
+
+test("protectRegion sends the land of a built box, and a region without plot keys parses to its five fields", async () => {
+  const requests: Parameters<ToolClient["callTool"]>[0][] = [];
+  const client: ToolClient = { close: async () => {}, callTool: async (input) => {
+    requests.push(input);
+    return { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", region: { regionId: 6, label: "house", owner: "Ayla", min: { x: 0, y: 64, z: 0 }, max: { x: 3, y: 67, z: 3 } } } } } } };
+  } };
+  const min = { x: 0, y: 64, z: 0 };
+  const max = { x: 3, y: 67, z: 3 };
+  const outcome = await McpBotRuntime.over(client).protectRegion({ min, max, label: "house", reason: "Build my house.", land: 1 });
+  assert.equal((requests[0]!.arguments as Record<string, unknown>).land, 1);
+  assert.deepEqual(outcome, { status: "succeeded", area: { regionId: 6, label: "house", owner: "Ayla", min, max } });
+});
+
+test("protected rows read their dimension, plot and land; a row without them keeps its five fields", async () => {
+  const rows: (readonly (string | number | null)[])[] = [
+    [1, "farm", "Ayla", 11, 60, -6, 23, 74, 6, "overworld", "farm", 17, 64, 0, 1],
+    [2, "chest", "Ayla", 0, 64, 0, 1, 65, 1, "overworld", null, null, null, null, null],
+  ];
+  const client: ToolClient = { close: async () => {}, callTool: async () => ({ structuredContent: { response: { format: "json", data: { result: { status: "succeeded", query: { columns: [], rows, returnedRows: rows.length, truncated: false } } } } } }) };
+  const read = await McpBotRuntime.over(client).readProtectedRegions();
+  assert.deepEqual(read.values, [
+    { regionId: 1, label: "farm", owner: "Ayla", min: { x: 11, y: 60, z: -6 }, max: { x: 23, y: 74, z: 6 }, dimension: "overworld", plot: { kind: "farm", centre: { x: 17, y: 64, z: 0 } }, landId: 1 },
+    { regionId: 2, label: "chest", owner: "Ayla", min: { x: 0, y: 64, z: 0 }, max: { x: 1, y: 65, z: 1 }, dimension: "overworld", landId: null },
+  ]);
+});
+
+test("FakeRuntime.seedLand builds one land: the home first with no land id, its farm on the home's land", async () => {
+  const runtime = new FakeRuntime();
+  const plots = runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: [{ x: 17, y: 64, z: 0 }] });
+  assert.deepEqual(runtime.areas.map((area) => [area.regionId, area.plot?.kind, area.landId ?? null]), [[1, "home", null], [2, "farm", 1]]);
+  assert.deepEqual(plots.map((plot) => plot.landId), [1, 1]);
+  const withPen = new FakeRuntime();
+  withPen.seedLand({ home: { x: 0, y: 64, z: 0 }, pens: [{ x: 0, y: 64, z: 18 }] });
+  assert.deepEqual(withPen.areas.map((area) => [area.regionId, area.plot?.kind, area.landId ?? null]), [[1, "home", null], [2, "pen", 1]]);
+});
+
+test("FakeRuntime.protectPlot gives each stored plot its own id and the land of the plot it touches; a built box on a farm plot takes that land", async () => {
+  const runtime = new FakeRuntime();
+  const home = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home." });
+  const farm = await runtime.protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 0 }, label: "farm", reason: "Plant wheat." });
+  if (home.status !== "succeeded" || farm.status !== "succeeded") assert.fail("both plots are stored");
+  assert.deepEqual([home.area.regionId, farm.area.regionId], [1, 2]);
+  assert.deepEqual([home.area.landId, farm.area.landId], [null, 1]);
+  const shed = await runtime.protectRegion({ min: { x: 15, y: 64, z: -2 }, max: { x: 19, y: 67, z: 2 }, label: "shed", reason: "Keep my shed.", land: 2 });
+  if (shed.status !== "succeeded") assert.fail(shed.error);
+  assert.equal(shed.area.landId, 1, "a built box of the farm is on the home's land, not on a land of its own");
+});
+
+test("FakeRuntime.refuseNextPlot answers its text once, then the plot is stored", async () => {
+  const runtime = new FakeRuntime();
+  runtime.refuseNextPlot("LAND_LIMIT_REACHED");
+  const refused = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home." });
+  assert.deepEqual(refused, { status: "failed", error: "[LAND_LIMIT_REACHED] 64 lands are already protected; unprotect one first." });
+  assert.equal(runtime.areas.length, 0);
+  const stored = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home." });
+  assert.equal(stored.status, "succeeded");
+  assert.equal(runtime.areas.length, 1);
+});
+
+test("FakeRuntime.unprotectRegion re-points the land to its smallest id left when its first plot goes", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 }, farms: [{ x: 17, y: 64, z: 0 }, { x: 0, y: 64, z: 17 }] });
+  await runtime.unprotectRegion(1);
+  assert.deepEqual(runtime.areas.map((area) => [area.regionId, area.landId ?? null]), [[2, null], [3, 2]]);
+});
+
+test("FakeRuntime.unprotectRegion gives the land to a plot before a built box, as the store does", async () => {
+  const runtime = new FakeRuntime();
+  runtime.seedLand({ home: { x: 0, y: 64, z: 0 } });
+  const box = await runtime.protectRegion({ min: { x: -3, y: 64, z: -3 }, max: { x: 3, y: 67, z: 3 }, label: "house", reason: "Build my house.", land: 1 });
+  assert.equal(box.status, "succeeded");
+  await runtime.protectPlot({ kind: "farm", centre: { x: 17, y: 64, z: 0 }, label: "farm", reason: "Plant wheat." });
+  await runtime.unprotectRegion(1);
+  assert.deepEqual(runtime.areas.map((area) => [area.regionId, area.plot?.kind ?? null, area.landId ?? null]), [[2, null, 3], [3, "farm", null]]);
+});
