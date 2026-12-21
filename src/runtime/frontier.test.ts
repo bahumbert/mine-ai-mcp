@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
 import { SqlBotData } from "../bot-data/index.js";
+import { observeExecution } from "../execution/execution-scope.js";
 import { createFakeBot, createFakeClock } from "../test-support/fake-bot/index.js";
 import { stateObservation } from "../navigation/index.js";
 import { blockClass } from "../navigation/mineflayer/world.js";
@@ -314,6 +315,65 @@ test("a chunk loaded again after the rescan time is scanned again: its materials
 
   assert.ok(data.read("SELECT material FROM frontier_chunk_materials WHERE chunk_key = 'overworld|-2|4'").some((row) => row.material === "birch_log"));
   assert.equal(frontier.status().observedChunks, before, "a rescan is no new chunk");
+  assert.deepEqual(recorded, []);
+});
+
+/** The (kind, phase) pairs of the frontier's execution events for the chunk `key`, in order. */
+function frontierPhasesOf(key: string, collect: Array<[string, string]>) {
+  return observeExecution((event) => {
+    if (event.owner.operation === "frontier" && event.phase.endsWith(key)) collect.push([event.kind, event.phase]);
+  });
+}
+
+test("a chunk's scan and its write are two execution phases", async (t) => {
+  const { events, bot, data } = fixture();
+  const phases: Array<[string, string]> = [];
+  const stopCollecting = frontierPhasesOf("overworld|3|-2", phases);
+  const frontier = attachSessionFrontier(bot, data);
+  t.after(() => {
+    stopCollecting();
+    frontier.close();
+    data.close();
+  });
+  await frontier.idle();
+  phases.length = 0;
+
+  events.emit("chunkColumnLoad", new Vec3(48, 0, -32));
+  await frontier.idle();
+
+  assert.deepEqual(phases, [
+    ["entered", "scan:overworld|3|-2"],
+    ["returned", "scan:overworld|3|-2"],
+    ["entered", "write:overworld|3|-2"],
+    ["returned", "write:overworld|3|-2"],
+  ]);
+});
+
+test("a rescan's scan and write are two execution phases, and it notifies nothing", async (t) => {
+  const { events, bot, data } = fixture();
+  const frontier = attachSessionFrontier(bot, data);
+  const recorded: unknown[] = [];
+  frontier.onRecorded((chunk) => recorded.push(chunk));
+  const phases: Array<[string, string]> = [];
+  t.after(() => {
+    frontier.close();
+    data.close();
+  });
+  await frontier.idle();
+  data.transaction((database) => database.prepare("UPDATE frontier_chunks SET scanned_at = ?").run(new Date(Date.now() - RESCAN_AFTER_MS - 1000).toISOString()), { name: "age" });
+  recorded.length = 0;
+  const stopCollecting = frontierPhasesOf("overworld|-2|4", phases);
+  t.after(stopCollecting);
+
+  events.emit("chunkColumnLoad", new Vec3(-32, 0, 64));
+  await frontier.idle();
+
+  assert.deepEqual(phases, [
+    ["entered", "scan:overworld|-2|4"],
+    ["returned", "scan:overworld|-2|4"],
+    ["entered", "write:overworld|-2|4"],
+    ["returned", "write:overworld|-2|4"],
+  ]);
   assert.deepEqual(recorded, []);
 });
 

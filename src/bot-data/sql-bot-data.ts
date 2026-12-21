@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from "node:sqlite";
+import { inSection } from "../diagnostics/freeze-watch.js";
 import { resolveBotDataIdentity, type BotDataIdentity, type BotDataScope } from "./bot-data-identity.js";
 import { BOT_DATA_SCHEMA } from "./bot-data-schema.js";
 import {
@@ -54,6 +55,11 @@ export interface SqlBotDataOptions {
   readonly identity: BotDataIdentity;
   /** Replaces the checkpoint worker, for tests that need to see it started, fall back or be disposed. */
   readonly startWalCheckpointer?: typeof startWalCheckpointer;
+  /**
+   * Test seam: before each COMMIT, stores 1 in `flag[1]` and notifies it, then waits while `flag[0]` is 1, at most
+   * `maxMs` (wall clock). A releaser stores 0 in `flag[0]`, then `Atomics.notify(flag, 0)`.
+   */
+  readonly commitHold?: { readonly flag: Int32Array; readonly maxMs: number };
 }
 
 /** Owns the SQLite representation and connection for one bot-data identity. */
@@ -71,6 +77,7 @@ export class SqlBotData {
     location: SqlBotDataLocation,
     metadata: ReadonlyMap<string, string>,
     startCheckpointer: typeof startWalCheckpointer,
+    private readonly commitHold: SqlBotDataOptions["commitHold"],
   ) {
     this.location = location;
     this.connection = storageConnection(location.kind === "persistent" ? location.file : ":memory:");
@@ -118,7 +125,7 @@ export class SqlBotData {
     const identity = resolveBotDataIdentity(options.identity);
     const metadata = metadataFor(identity.worldId, identity.scope);
     const location = resolveSqlBotDataLocation(options.storage, identity);
-    return new SqlBotData(location, metadata, options.startWalCheckpointer ?? startWalCheckpointer);
+    return new SqlBotData(location, metadata, options.startWalCheckpointer ?? startWalCheckpointer, options.commitHold);
   }
 
   /** Runs a trusted, synchronous read on the host thread. */
@@ -133,20 +140,22 @@ export class SqlBotData {
     context: StorageOperation = { name: "writable-setup" },
   ): T {
     this.assertOpen();
-    if (this.database.isTransaction) {
-      throw new Error("SqlBotData cannot enter writable setup while a transaction is active.");
-    }
+    return inSection(`sql ${context.name}`, () => {
+      if (this.database.isTransaction) {
+        throw new Error("SqlBotData cannot enter writable setup while a transaction is active.");
+      }
 
-    using _cleanup = this.writeCleanup(context);
-    this.at(context, "enable-write", () => this.database.exec("PRAGMA query_only = OFF"));
-    const result = this.at(context, "operation", () => operation(this.database));
-    if (isThenable(result)) {
-      throw new TypeError("SqlBotData writable setup must be synchronous.");
-    }
-    if (this.database.isTransaction) {
-      throw new Error("SqlBotData writable setup must settle its transaction before returning.");
-    }
-    return result;
+      using _cleanup = this.writeCleanup(context);
+      this.at(context, "enable-write", () => this.database.exec("PRAGMA query_only = OFF"));
+      const result = this.at(context, "operation", () => operation(this.database));
+      if (isThenable(result)) {
+        throw new TypeError("SqlBotData writable setup must be synchronous.");
+      }
+      if (this.database.isTransaction) {
+        throw new Error("SqlBotData writable setup must settle its transaction before returning.");
+      }
+      return result;
+    });
   }
 
   /** Gives trusted package code temporary read-only access to the underlying connection. */
@@ -161,19 +170,22 @@ export class SqlBotData {
   /** Runs one trusted host write atomically. Nested and asynchronous work is rejected. */
   transaction<T>(operation: (database: DatabaseSync) => T, context: StorageOperation = { name: "transaction" }): T {
     this.assertOpen();
-    if (this.database.isTransaction) {
-      throw new Error("SqlBotData transactions cannot be nested.");
-    }
+    return inSection(`sql ${context.name}`, () => {
+      if (this.database.isTransaction) {
+        throw new Error("SqlBotData transactions cannot be nested.");
+      }
 
-    using _cleanup = this.writeCleanup(context);
-    this.at(context, "enable-write", () => this.database.exec("PRAGMA query_only = OFF"));
-    this.at(context, "begin", () => this.database.exec("BEGIN IMMEDIATE"));
-    const result = this.at(context, "operation", () => operation(this.database));
-    if (isThenable(result)) {
-      throw new TypeError("SqlBotData transactions must be synchronous.");
-    }
-    this.at(context, "commit", () => this.database.exec("COMMIT"));
-    return result;
+      using _cleanup = this.writeCleanup(context);
+      this.at(context, "enable-write", () => this.database.exec("PRAGMA query_only = OFF"));
+      this.at(context, "begin", () => this.database.exec("BEGIN IMMEDIATE"));
+      const result = this.at(context, "operation", () => operation(this.database));
+      if (isThenable(result)) {
+        throw new TypeError("SqlBotData transactions must be synchronous.");
+      }
+      this.holdBeforeCommit();
+      this.at(context, "commit", () => this.database.exec("COMMIT"));
+      return result;
+    });
   }
 
   close(): void {
@@ -212,10 +224,19 @@ export class SqlBotData {
     return { ...this.connection, lockFailures: this.lockFailures, lastLockFailure: this.lastLockFailure };
   }
 
+  /** The test seam `commitHold`: the commit waits until another thread releases the hold (or `maxMs` passes). */
+  private holdBeforeCommit(): void {
+    if (this.commitHold === undefined) return;
+    const { flag, maxMs } = this.commitHold;
+    Atomics.store(flag, 1, 1);
+    Atomics.notify(flag, 1);
+    Atomics.wait(flag, 0, 1, maxMs);
+  }
+
   private at<T>(operation: StorageOperation, phase: StoragePhase, work: () => T): T {
     const started = performance.now();
     try {
-      return work();
+      return inSection(`sql ${phase}`, work);
     } catch (cause) {
       const native = sqliteLock(cause);
       if (!native) throw cause;
@@ -247,16 +268,18 @@ export class SqlBotData {
   }
 
   private readOnly<T>(operation: () => T, context: StorageOperation): T {
-    if (this.database.isTransaction) {
-      throw new Error("SqlBotData cannot read while a transaction is active.");
-    }
+    return inSection(`sql ${context.name}`, () => {
+      if (this.database.isTransaction) {
+        throw new Error("SqlBotData cannot read while a transaction is active.");
+      }
 
-    this.database.exec("PRAGMA query_only = ON");
-    try {
-      return this.at(context, "operation", operation);
-    } finally {
       this.database.exec("PRAGMA query_only = ON");
-    }
+      try {
+        return this.at(context, "operation", operation);
+      } finally {
+        this.database.exec("PRAGMA query_only = ON");
+      }
+    });
   }
 }
 

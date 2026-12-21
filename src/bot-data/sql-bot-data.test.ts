@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
+import { readOpenSections } from "../diagnostics/freeze-watch-check.js";
+import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../diagnostics/freeze-watch.js";
 import type { BotDataScope } from "./bot-data-identity.js";
 import { closeSqlDatabase, SqlBotData } from "./sql-bot-data.js";
 import { persistentBotData } from "../test-support/bot-data.js";
@@ -227,6 +232,111 @@ test("an old frontier_chunk_materials table gains sky and keeps its rows", (t) =
     db.exec("INSERT INTO frontier_chunk_materials VALUES ('overworld|-2|5', 'stone', 'open')");
   });
   assert.throws(() => migrated.transaction((db) => db.exec("INSERT INTO frontier_chunk_materials VALUES ('overworld|-2|6', 'stone', 'sideways')")));
+});
+
+/** A freeze watch on this thread (its stall limit is far away: no record is written), disposed when the test ends. */
+function freezeWatchHere(t: TestContext): void {
+  const dir = mkdtempSync(path.join(tmpdir(), "sql-sections-"));
+  const watch = startFreezeWatch({ dir, botName: "Test", stallMs: 60_000 });
+  t.after(() => {
+    watch[Symbol.dispose]();
+    rmSync(dir, { recursive: true, force: true });
+  });
+}
+
+/** The names of the sync sections open on this thread now, outermost first. */
+function openSectionNames(): string[] {
+  return readOpenSections(activeFreezeViews()!, freezeClockMs()).map((section) => section.name);
+}
+
+test("a transaction's operation, a read and writable setup run in sync sections named by their operation", (t) => {
+  freezeWatchHere(t);
+  const data = temporarySqlBotData(t);
+  let seen: string[] = [];
+  data.transaction(
+    () => {
+      seen = openSectionNames();
+    },
+    { name: "probe-write" },
+  );
+  assert.deepEqual(seen, ["sql probe-write", "sql operation"]);
+  data.withReadOnlyDatabase(
+    () => {
+      seen = openSectionNames();
+    },
+    { name: "read-bot-data" },
+  );
+  assert.deepEqual(seen, ["sql read-bot-data", "sql operation"]);
+  data.withWritableDatabase(
+    () => {
+      seen = openSectionNames();
+    },
+    { name: "write-probe" },
+  );
+  assert.deepEqual(seen, ["sql write-probe", "sql operation"]);
+  assert.deepEqual(openSectionNames(), []);
+});
+
+test("a transaction whose operation throws leaves no sync section open", (t) => {
+  freezeWatchHere(t);
+  const data = temporarySqlBotData(t);
+  assert.throws(
+    () =>
+      data.transaction(() => {
+        throw new Error("probe failed");
+      }, { name: "probe-write" }),
+    /probe failed/,
+  );
+  assert.deepEqual(openSectionNames(), []);
+});
+
+test("a held commit holds this thread until another thread releases it", async (t) => {
+  // tmpfs: the subject is what a second connection sees, not durability (test-writing T3).
+  const root = mkdtempSync(path.join(existsSync("/dev/shm") ? "/dev/shm" : tmpdir(), "sql-hold-"));
+  // Word 0: the hold (the releaser clears it); word 1: "in hold" (the store sets it before it waits).
+  const flag = new Int32Array(new SharedArrayBuffer(8));
+  const data = SqlBotData.create({
+    storage: { kind: "persistent", root },
+    identity: { worldId: "held-commit", scope: { kind: "shared" } },
+    commitHold: { flag, maxMs: 10_000 },
+  });
+  t.after(() => {
+    data.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const reader = new Worker(
+    `
+    const { DatabaseSync } = require("node:sqlite");
+    const { parentPort, workerData } = require("node:worker_threads");
+    const flag = new Int32Array(workerData.flag);
+    if (Atomics.wait(flag, 1, 0, 10000) === "timed-out") {
+      parentPort.postMessage(["hold not seen"]);
+    } else {
+      const log = ["hold seen"];
+      const database = new DatabaseSync(workerData.file);
+      const held = database.prepare("SELECT COUNT(*) AS n FROM notes WHERE note = 'held'").get();
+      database.close();
+      log.push(held.n === 0 ? "row absent" : "row present");
+      Atomics.store(flag, 0, 0);
+      Atomics.notify(flag, 0);
+      log.push("released");
+      parentPort.postMessage(log);
+    }
+  `,
+    { eval: true, workerData: { flag: flag.buffer, file: persistentFile(data) } },
+  );
+  t.after(() => void reader.terminate());
+  const reported = once(reader, "message");
+
+  flag[0] = 1;
+  data.transaction(
+    (database) => database.exec("INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z) VALUES ('b', 'held', '', '2026-10-20T00:00:00Z', 'overworld', 0, 0, 0)"),
+    { name: "held-write" },
+  );
+
+  const [log] = await reported;
+  assert.deepEqual(log, ["hold seen", "row absent", "released"]);
+  assert.deepEqual(data.read("SELECT COUNT(*) AS n FROM notes WHERE note = 'held'"), [{ n: 1 }]);
 });
 
 test("a fresh database has the sky column on frontier_chunk_materials", (t) => {

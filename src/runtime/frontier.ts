@@ -9,7 +9,7 @@ import { ExecutionScope } from "../execution/execution-scope.js";
 import { sourcesOf } from "../world/block-drops.js";
 import { CHUNK_WIDTH, chunkPosition, loadedColumns, ownColumnReady } from "../world/chunks.js";
 import { stateObservation, type LoadedBlock } from "../navigation/index.js";
-import { materialSkyMarks, type WindowGround } from "../world/chunk-sky.js";
+import { materialSkyMarks, type SkyMark, type WindowGround } from "../world/chunk-sky.js";
 import { treePartTest } from "../world/target-situation.js";
 
 export interface SessionFrontierStatus {
@@ -258,7 +258,8 @@ class ChunkRecorder {
       this.pending.delete(key);
       using execution = new ExecutionScope({ bot: this.bot.username, operation: "frontier", targetId: null });
       try {
-        if (execution.runSync(`scan_and_record:${key}`, () => scanAndRecord(this.bot, this.data, chunk, this.sky))) {
+        const scanned = execution.runSync(`scan:${key}`, () => scanChunk(this.bot, chunk, this.sky));
+        if (execution.runSync(`write:${key}`, () => recordChunk(this.data, scanned))) {
           this.observedChunks += 1;
           this.notifyRecorded({ dimension: chunk.dimension, chunkX: chunk.chunkX, chunkZ: chunk.chunkZ });
         }
@@ -369,71 +370,64 @@ export function attachSessionFrontier(bot: Bot, data: SqlBotData): SessionFronti
   };
 }
 
-function scanAndRecord(bot: Bot, data: SqlBotData, chunk: PendingChunk, readers: SkyReaders): boolean {
-  const key = chunkKey(chunk);
+/** What one scan of a loaded chunk found: plain data, so it can be written later (`recordChunk`) or sent elsewhere. */
+interface ScannedChunk extends FrontierChunk {
+  readonly key: string;
+  readonly firstObservedAt: string;
+  /** Already recorded: its rows are replaced, and it is no new chunk. */
+  readonly rescan: boolean;
+  readonly materials: string[];
+  readonly skyMarks: Array<[string, SkyMark]>;
+  readonly biomes: Array<readonly [name: string, count: number]>;
+  readonly ground: WindowGround | null;
+  readonly surfaceWaterFraction: number;
+  readonly scannedAt: string;
+}
+
+/** The CPU part of a chunk's record: reads the loaded column, writes nothing. */
+function scanChunk(bot: Bot, chunk: PendingChunk, readers: SkyReaders): ScannedChunk {
   const blockNameFor = (stateId: number) => bot.registry.blocksByStateId[stateId]?.name;
   const materials = namesFromPalettes(chunk.column.sections, 4096, blockNameFor, ROUTINE_MATERIALS);
   // The game plugin supplies the world's floor; Mineflayer's type omits it (as target-ground.ts reads it).
   const worldFloor = (bot.game as typeof bot.game & { minY: number }).minY;
   const sky = materialSkyMarks(chunk.column.sections, blockNameFor, readers.observe, readers.isTreePart, materials, worldFloor);
-  const skyMarks = sky.marks;
-  const biomes = countNamesFromPalettes(chunk.column.biomes, 64, (biomeId) => bot.registry.biomes[biomeId]?.name);
-  const surfaceWaterFraction = measureSurfaceWaterFraction(chunk.column.sections, blockNameFor);
-  const scannedAt = new Date().toISOString();
+  return {
+    key: chunkKey(chunk), dimension: chunk.dimension, chunkX: chunk.chunkX, chunkZ: chunk.chunkZ,
+    firstObservedAt: chunk.firstObservedAt, rescan: chunk.rescan === true,
+    materials, skyMarks: [...sky.marks], ground: sky.ground,
+    biomes: countNamesFromPalettes(chunk.column.biomes, 64, (biomeId) => bot.registry.biomes[biomeId]?.name),
+    surfaceWaterFraction: measureSurfaceWaterFraction(chunk.column.sections, blockNameFor),
+    scannedAt: new Date().toISOString(),
+  };
+}
 
-  if (chunk.rescan) {
-    data.transaction((database) => {
+/** The write part of a chunk's record: one transaction. True when a new chunk was inserted (a rescan is no new chunk). */
+function recordChunk(data: SqlBotData, scanned: ScannedChunk): boolean {
+  const { key, rescan, materials, biomes, ground, scannedAt, surfaceWaterFraction } = scanned;
+  const skyMarks = new Map(scanned.skyMarks);
+  return data.transaction((database) => {
+    if (rescan) {
       database.prepare("UPDATE frontier_chunks SET scanned_at = ?, surface_water_fraction = ? WHERE chunk_key = ?").run(scannedAt, surfaceWaterFraction, key);
       database.prepare("DELETE FROM frontier_chunk_materials WHERE chunk_key = ?").run(key);
       database.prepare("DELETE FROM frontier_chunk_biomes WHERE chunk_key = ?").run(key);
-      const insertMaterial = database.prepare("INSERT INTO frontier_chunk_materials (chunk_key, material, sky) VALUES (?, ?, ?)");
-      for (const material of materials) insertMaterial.run(key, material, skyMarks.get(material)!);
-      const insertBiome = database.prepare("INSERT INTO frontier_chunk_biomes (chunk_key, biome, sample_count) VALUES (?, ?, ?)");
-      for (const [biome, sampleCount] of biomes) insertBiome.run(key, biome, sampleCount);
-      recordWindowGround(database, key, sky.ground);
-      updateFrontierFlags(database, chunk);
-    }, { name: "rescanChunk" });
-    // Not a new chunk: no count, no listener. Its flags are rechecked anyway: a flag a past bug left stuck clears at the next scan.
-    return false;
-  }
-
-  return data.transaction((database) => {
-    const inserted = database
-      .prepare(
-        `
-        INSERT INTO frontier_chunks (
-          chunk_key, dimension, chunk_x, chunk_z,
-          first_observed_at, scanned_at, surface_water_fraction
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (chunk_key) DO NOTHING
-      `,
-      )
-      .run(
-        key,
-        chunk.dimension,
-        chunk.chunkX,
-        chunk.chunkZ,
-        chunk.firstObservedAt,
-        scannedAt,
-        surfaceWaterFraction,
-      ).changes;
-    if (!inserted) return false;
-
-    updateFrontierFlags(database, chunk);
-
-    const insertMaterial = database.prepare(`
-      INSERT INTO frontier_chunk_materials (chunk_key, material, sky)
-      VALUES (?, ?, ?)
-    `);
+    } else {
+      const inserted = database
+        .prepare(
+          `INSERT INTO frontier_chunks (chunk_key, dimension, chunk_x, chunk_z, first_observed_at, scanned_at, surface_water_fraction)
+           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (chunk_key) DO NOTHING`,
+        )
+        .run(key, scanned.dimension, scanned.chunkX, scanned.chunkZ, scanned.firstObservedAt, scannedAt, surfaceWaterFraction).changes;
+      if (!inserted) return false;
+    }
+    updateFrontierFlags(database, scanned);
+    const insertMaterial = database.prepare("INSERT INTO frontier_chunk_materials (chunk_key, material, sky) VALUES (?, ?, ?)");
     for (const material of materials) insertMaterial.run(key, material, skyMarks.get(material)!);
-    const insertBiome = database.prepare(`
-      INSERT INTO frontier_chunk_biomes (chunk_key, biome, sample_count)
-      VALUES (?, ?, ?)
-    `);
+    const insertBiome = database.prepare("INSERT INTO frontier_chunk_biomes (chunk_key, biome, sample_count) VALUES (?, ?, ?)");
     for (const [biome, sampleCount] of biomes) insertBiome.run(key, biome, sampleCount);
-    recordWindowGround(database, key, sky.ground);
-    return true;
-  }, { name: "scanAndRecord" });
+    recordWindowGround(database, key, ground);
+    // A rescan is no new chunk: no count, no listener. Its flags are rechecked anyway: a flag a past bug left stuck clears at the next scan.
+    return !rescan;
+  }, { name: rescan ? "rescanChunk" : "scanAndRecord" });
 }
 
 /** Replaces the chunk's window ground row (spec 2026-12-11-l5-home-record D5); a chunk with no window ground keeps no row. */
