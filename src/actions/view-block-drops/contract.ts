@@ -97,7 +97,8 @@ const mobSourceSchema = z.strictObject({
 /** A mob's whereabouts: its mob source without the drop chance (a `mobs` lookup has none), with what the mob drops. */
 const mobWhereaboutsSchema = mobSourceSchema.omit({ chance: true }).extend({
   drops: z.array(z.strictObject({ item: z.string(), chance: z.number().positive().max(1), food: z.number().nullable() })),
-  eats: z.array(z.string()).nullable().describe("The items of the game's food tag of this kind, in registry order: what it follows when held and eats to breed; null when the game has no food tag for it."),
+  eats: z.array(z.string()).nullable().describe("The items of the game's food tag of this kind, in registry order: what it eats to breed; null when the game has no food tag for it."),
+  tempts: z.array(z.string()).nullable().describe("The items that make this kind follow when held: the game's `<kind>_tempt_items` tag when it ships one, else its food tag; null when neither."),
 });
 
 /** A food the automatic eaters may choose: its food points and the cooked form it smelts into, null when none is worth cooking. */

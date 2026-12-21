@@ -69,6 +69,8 @@ export class GameFacts {
   private readonly huntable = new Map<string, boolean>();
   /** What each species eats, as its last read said (`view_block_drops` `eats`; null: the game has no food tag); kept with the drops, and an answer with none keeps nothing. */
   private readonly eats = new Map<string, readonly string[] | null>();
+  /** What makes each species follow when held, as its last read said (`view_block_drops` `tempts`; the pen clause's list); kept like `eats`. */
+  private readonly tempts = new Map<string, readonly string[] | null>();
   /** The bed recipe's mob-made ingredients, by bed item (what the brain needs of it, the item and its count, does not change). */
   private readonly beds = new Map<string, BedSources>();
 
@@ -77,8 +79,9 @@ export class GameFacts {
   /**
    * The pen's clause of each animal in sight (plan 2026-12-20-ranching-sooner Task 3a): `could be penned` with no pen, the
    * count in a pen a bring can use. Only for an own objective or a hungry question's work, and only while the home is in
-   * reach: `{}` otherwise, when the pen is being built, or when the read fails. A species' food comes from its kept `eats`;
-   * its huntable answer is read as `animalUses` reads it (at a prompt: species not yet read; at a leg's end `"stop"`: all).
+   * reach: `{}` otherwise, when the pen is being built, or when the read fails. A species follows what its kept `tempts` names
+   * (its tempt tag's items; a read with no `tempts` falls back to its kept `eats`, its foods); its huntable answer is read as
+   * `animalUses` reads it (at a prompt: species not yet read; at a leg's end `"stop"`: all).
    */
   async penUses(work: Pick<Work, "objective" | "situation">, snapshot: BotSnapshot, at: "prompt" | "stop" = "prompt"): Promise<Readonly<Record<string, string>>> {
     if (!getsAnimalUses(work) || isHungrySituation(work)) return {};
@@ -91,10 +94,10 @@ export class GameFacts {
     const answered = await this.readSpecies(at === "stop" ? species : species.filter((name) => !this.huntable.has(name)));
     const bringable = pen !== null && bringsInto(pen, home, snapshot.dimension);
     return Object.fromEntries(species.flatMap((name) => {
-      const eats = this.eats.get(name);
+      const follows = this.tempts.get(name) ?? this.eats.get(name);
       const huntable = this.huntable.get(name) === true && (at === "prompt" || answered.has(name));
-      if (!huntable || !eats || eats.length === 0) return [];
-      const clause = penClause(name, eats, snapshot.inventory, pen, bringable);
+      if (!huntable || !follows || follows.length === 0) return [];
+      const clause = penClause(name, follows, snapshot.inventory, pen, bringable);
       return clause === "" ? [] : [[name, clause] as const];
     }));
   }
@@ -234,6 +237,7 @@ export class GameFacts {
     for (const [name, answer] of Object.entries(answers)) {
       if (answer.drops === undefined) continue;
       if (answer.eats !== undefined) this.eats.set(name, answer.eats);
+      if (answer.tempts !== undefined) this.tempts.set(name, answer.tempts);
       this.animalDrops.set(name, answer.drops);
       if (keepHuntable) this.huntable.set(name, (answer.loaded ?? 0) > 0);
       answered.add(name);

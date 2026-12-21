@@ -47,11 +47,12 @@ export function foodFor(eats: readonly string[], inventory: BotSnapshot["invento
 /**
  * What a pen does with one kind in sight, in the animals line's words (plan 2026-12-20-ranching-sooner Task 3a): with no pen,
  * `could be penned: they follow <food>`; with a pen a bring can use (`bringable`) that holds fewer than 2 grown of the kind,
- * `your pen holds <n>: pen bring leads them in, <food> held`; else "". `<food>` is `foodFor`'s food, then
- * ` or <k> other foods` when the kind eats more than one.
+ * `your pen holds <n>: pen bring leads them in, <food> held`; else "". `follows` is the list of items that make the kind follow
+ * when held: its tempt tag's items (a horse's golden apple, carrot), or its foods when the game has no tempt tag. `<food>` is
+ * `foodFor`'s food, then ` or <k> other foods` when the kind takes more than one.
  */
-export function penClause(species: string, eats: readonly string[], inventory: BotSnapshot["inventory"], pen: KnownPen | null, bringable: boolean): string {
-  const { food: first, others } = foodFor(eats, inventory);
+export function penClause(species: string, follows: readonly string[], inventory: BotSnapshot["inventory"], pen: KnownPen | null, bringable: boolean): string {
+  const { food: first, others } = foodFor(follows, inventory);
   const food = `${first}${others > 0 ? ` or ${others} other foods` : ""}`;
   if (pen === null) return `could be penned: they follow ${food}`;
   if (!bringable) return "";

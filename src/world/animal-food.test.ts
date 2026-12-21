@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeBot } from "../test-support/fake-bot/index.js";
-import { type CarriedFood, carriedFood, foodTagOf, isFoodOf, tagsOfItemFor } from "./animal-food.js";
+import minecraftData from "minecraft-data";
+import { type CarriedFood, carriedFood, foodsOfAnimal, foodTagOf, isFoodOf, tagsOfItemFor, temptsOfAnimal, temptTagOf } from "./animal-food.js";
 import { itemTagsOf } from "./item-tags.js";
 import { watchServerTags } from "./server-tags.js";
 
@@ -12,6 +13,8 @@ const ITEMS = [
   "beetroot", "beetroot_seeds", "carrot", "dirt", "melon_seeds", "pitcher_pod", "potato",
   "pumpkin_seeds", "torchflower_seeds", "wheat", "wheat_seeds",
 ];
+/** Every item of the 1.21.4 registry, in registry order (the lists `view_block_drops` passes). */
+const REGISTRY_ITEMS = Object.keys(minecraftData(VERSION).itemsByName);
 
 test("carriedFood: the first carried food counted over its stacks; a named food replaces the tag; none carried lists the foods", () => {
   const cases: readonly { what: string; animal: string; carried: readonly { name: string; count: number }[]; named?: string; expected: CarriedFood }[] = [
@@ -53,4 +56,24 @@ test("tagsOfItemFor reads the shipped tags until the server sends its own, then 
   assert.deepEqual(tagsOfItem("beetroot_seeds"), []);
   assert.equal(isFoodOf("cow", "wheat_seeds", ITEMS, tagsOfItem), true);
   assert.deepEqual(carriedFood("mooshroom", [{ name: "wheat", count: 2 }], ITEMS, tagsOfItem), { kind: "food", item: "wheat", count: 2 });
+});
+
+test("temptTagOf names the kind's tempt tag when a registry item carries it, else null", () => {
+  assert.equal(temptTagOf("horse", REGISTRY_ITEMS, tagsOf), "horse_tempt_items");
+  assert.equal(temptTagOf("cow", REGISTRY_ITEMS, tagsOf), null, "the game ships no cow tempt tag");
+  assert.equal(temptTagOf("horse", ITEMS, tagsOf), null, "no registry item of this list carries the horse's tag");
+});
+
+test("temptsOfAnimal: a kind with a tempt tag follows that tag's items, which are not its food list; without one, its food list; neither, null", () => {
+  const tempts = temptsOfAnimal("horse", REGISTRY_ITEMS, tagsOf);
+  assert.deepEqual(tempts, REGISTRY_ITEMS.filter((item) => tagsOf(item).includes("horse_tempt_items")), "the items the tag data gives, in registry order");
+  assert.notDeepEqual(tempts, foodsOfAnimal("horse", REGISTRY_ITEMS, tagsOf), "a horse follows fewer items than it eats");
+  assert.deepEqual(temptsOfAnimal("cow", REGISTRY_ITEMS, tagsOf), foodsOfAnimal("cow", REGISTRY_ITEMS, tagsOf), "no tempt tag: the food list");
+  assert.equal(temptsOfAnimal("mooshroom", REGISTRY_ITEMS, tagsOf), null, "no tempt tag and no food tag");
+});
+
+test("temptsOfAnimal: a tempt tag with no food tag still gives its items, and foods are null", () => {
+  const tagsWithTempt = (item: string): readonly string[] => (item === "wheat" ? ["pig_tempt_items"] : []);
+  assert.deepEqual(temptsOfAnimal("pig", ["wheat", "dirt"], tagsWithTempt), ["wheat"]);
+  assert.equal(foodsOfAnimal("pig", ["wheat", "dirt"], tagsWithTempt), null);
 });

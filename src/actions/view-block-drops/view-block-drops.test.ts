@@ -7,6 +7,7 @@ import { temporaryBotData } from "../../test-support/bot-data.js";
 import { formatViewBlockDropsResult, parseViewBlockDropsRequest, viewBlockDrops as readDrops } from "./index.js";
 import { nearestExploredBiome } from "./explored-biome.js";
 import { createMinecraftRuntime } from "../../runtime/minecraft-runtime.js";
+import { foodsOfAnimal, tagsOfItemFor, temptsOfAnimal } from "../../world/animal-food.js";
 import { mobSightingsOf } from "../../world/mob-sightings.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
 
@@ -126,13 +127,21 @@ test("the text names a mob's drops food first, at most 5, then the count of the 
   assert.doesNotMatch(text.find((line) => line.startsWith("- armor_stand:"))!, /, drops/u);
 });
 
-test("mobs says what each kind eats: the items of its food tag in registry order, null for a kind with no food tag", async () => {
-  const result = await viewBlockDrops(bot("1.21.4"), parseViewBlockDropsRequest({ mobs: ["sheep", "pig", "zombie"] }), {});
-  const eatsOf = (mob: string) => result.drops.mobs.find((source) => source.mob === mob)!.eats;
-  assert.deepEqual(eatsOf("sheep"), ["wheat"]);
-  // pig_food is beetroot, carrot, potato in the shipped tag; registry order puts carrot, potato, beetroot first.
-  assert.deepEqual(eatsOf("pig"), ["carrot", "potato", "beetroot"]);
-  assert.equal(eatsOf("zombie"), null);
+test("mobs says what each kind eats (its food tag) and what makes it follow when held (its tempt tag, else its food tag), null when none", async () => {
+  const subject = bot("1.21.4");
+  const result = await viewBlockDrops(subject, parseViewBlockDropsRequest({ mobs: ["sheep", "pig", "zombie", "horse"] }), {});
+  const entry = (mob: string) => result.drops.mobs.find((source) => source.mob === mob)!;
+  const items = Object.keys(subject.registry.itemsByName);
+  const tagsOf = tagsOfItemFor(subject);
+  assert.deepEqual(entry("sheep").eats, foodsOfAnimal("sheep", items, tagsOf));
+  assert.deepEqual(entry("pig").eats, foodsOfAnimal("pig", items, tagsOf));
+  assert.equal(entry("zombie").eats, null);
+  assert.deepEqual(entry("horse").eats, foodsOfAnimal("horse", items, tagsOf));
+  // The horse's tempt tag is shipped: it follows those items, a few of the many it eats; the sheep has none, so it follows its food.
+  assert.deepEqual(entry("horse").tempts, temptsOfAnimal("horse", items, tagsOf));
+  assert.ok(entry("horse").tempts!.length > 0, "the farm kind follows some items");
+  assert.deepEqual(entry("sheep").tempts, temptsOfAnimal("sheep", items, tagsOf));
+  assert.equal(entry("zombie").tempts, null);
 });
 
 test("mob sources are ordered by loaded, then spawning in the bot's dimension, with hostile from the hunt category", async () => {

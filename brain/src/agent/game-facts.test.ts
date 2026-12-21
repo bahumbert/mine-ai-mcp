@@ -344,6 +344,18 @@ test("penUses: the food named is the first one carried, and the others are count
   assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: null }, eatingAnswer("sheep", foods)).facts), { sheep: "could be penned: they follow wheat or 2 other foods" }, "none carried: the first of the list");
 });
 
+test("penUses: a horse follows its tempt items, not its food list; a read with no tempt list follows its foods", async () => {
+  const HORSE_FOODS = ["hay_block", "apple", "wheat", "golden_apple", "enchanted_golden_apple", "sugar", "golden_carrot"];
+  const horseAt = { ...mobsIn(animal("horse")), position: DOOR, dimension: "minecraft:overworld" };
+  const factsWith = (horse: MobWhereabouts): GameFacts => {
+    const runtime = new FakeRuntime();
+    runtime.whereabouts = { horse };
+    return new GameFacts(runtime, () => {}, () => ({ ...READY, pen: null }));
+  };
+  assert.deepEqual(await penPrompt(factsWith({ ...eatingAnswer("horse", HORSE_FOODS), tempts: ["golden_apple", "enchanted_golden_apple", "golden_carrot"] }), horseAt), { horse: "could be penned: they follow golden_apple or 2 other foods" });
+  assert.deepEqual(await penPrompt(factsWith(eatingAnswer("horse", HORSE_FOODS)), horseAt), { horse: "could be penned: they follow hay_block or 6 other foods" }, "an older runtime with no tempt list: its foods");
+});
+
 test("penUses: a ready pen that holds fewer than 2 grown of the kind says how many it holds and the food; 2 or more: nothing", async () => {
   assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(1) }) }).facts), { sheep: "your pen holds 1: pen bring leads them in, wheat held" });
   assert.deepEqual(await penPrompt(penFacts({ ...READY, pen: penNote({ census: CENSUS_OF_SHEEP(2) }) }).facts), {});

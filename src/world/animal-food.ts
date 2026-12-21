@@ -17,16 +17,36 @@ export function tagsOfItemFor(bot: Bot): TagsOfItem {
   return (item) => serverTagsOf(bot)?.tagsOf("item", item) ?? itemTagsOf(item, bot.version);
 }
 
+/** The item tag `<animal><suffix>` when some registry item carries it, else null. */
+function kindTagOf(animal: string, suffix: string, registryItems: readonly string[], tagsOfItem: TagsOfItem): string | null {
+  const tag = `${animal}${suffix}`;
+  return registryItems.some((item) => tagsOfItem(item).includes(tag)) ? tag : null;
+}
+
 /** The `<animal>_food` item tag when some registry item carries it, else null. */
 export function foodTagOf(animal: string, registryItems: readonly string[], tagsOfItem: TagsOfItem): string | null {
-  const tag = `${animal}_food`;
-  return registryItems.some((item) => tagsOfItem(item).includes(tag)) ? tag : null;
+  return kindTagOf(animal, "_food", registryItems, tagsOfItem);
 }
 
 /** The items the animal's food tag holds, in registry order; null when the animal has no food tag. */
 export function foodsOfAnimal(animal: string, registryItems: readonly string[], tagsOfItem: TagsOfItem): readonly string[] | null {
   const tag = foodTagOf(animal, registryItems, tagsOfItem);
   return tag === null ? null : registryItems.filter((item) => tagsOfItem(item).includes(tag));
+}
+
+/** The `<animal>_tempt_items` item tag when some registry item carries it, else null: the game's tag of the items that make the kind follow when held. */
+export function temptTagOf(animal: string, registryItems: readonly string[], tagsOfItem: TagsOfItem): string | null {
+  return kindTagOf(animal, "_tempt_items", registryItems, tagsOfItem);
+}
+
+/**
+ * The items that make the animal follow when held: its tempt tag's items in registry order when the game ships one (a horse
+ * follows fewer items than it eats), else its food list (`foodsOfAnimal`); null when it has neither.
+ */
+export function temptsOfAnimal(animal: string, registryItems: readonly string[], tagsOfItem: TagsOfItem): readonly string[] | null {
+  const tag = temptTagOf(animal, registryItems, tagsOfItem);
+  if (tag === null) return foodsOfAnimal(animal, registryItems, tagsOfItem);
+  return registryItems.filter((item) => tagsOfItem(item).includes(tag));
 }
 
 /**

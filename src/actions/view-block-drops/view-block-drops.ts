@@ -1,7 +1,7 @@
 import type { Bot } from "mineflayer";
 import minecraftData from "minecraft-data";
 import type { SqlBotData } from "../../bot-data/index.js";
-import { foodsOfAnimal, tagsOfItemFor } from "../../world/animal-food.js";
+import { foodsOfAnimal, tagsOfItemFor, temptsOfAnimal } from "../../world/animal-food.js";
 import { blockDropsData, sourcesOf } from "../../world/block-drops.js";
 import { biomeDimension, hasSpawnData, spawnBiomesIn, spawnDimensionsOf, spawnsIn } from "../../world/mob-spawns.js";
 import { livingWaysOf } from "../../world/protected-animals.js";
@@ -64,6 +64,12 @@ function mobDrops(bot: Bot, mob: string) {
 function mobFoods(bot: Bot, mob: string): string[] | null {
   const foods = foodsOfAnimal(mob, Object.keys(bot.registry.itemsByName), tagsOfItemFor(bot));
   return foods === null ? null : [...foods];
+}
+
+/** What makes `mob` follow when held: its tempt tag's items for the bot's version, else its food list; null when neither. */
+function mobTempts(bot: Bot, mob: string): string[] | null {
+  const tempts = temptsOfAnimal(mob, Object.keys(bot.registry.itemsByName), tagsOfItemFor(bot));
+  return tempts === null ? null : [...tempts];
 }
 
 /** Whether a registry table names `name` (own keys only: `constructor` is no block). */
@@ -146,7 +152,7 @@ export async function viewBlockDrops(
       .map((block) => ({ block, drops: (data?.blocks[block] ?? []).map((drop) => ({ ...drop, ...(drop.state && { state: { ...drop.state } }) })) })),
     mobs: request.mobs
       .filter((mob) => registered(bot.registry.entitiesByName, mob))
-      .map((mob) => ({ ...assessMobSource(bot, botData, fightMargin, whereabouts(mob)), drops: mobDrops(bot, mob), eats: mobFoods(bot, mob) })),
+      .map((mob) => ({ ...assessMobSource(bot, botData, fightMargin, whereabouts(mob)), drops: mobDrops(bot, mob), eats: mobFoods(bot, mob), tempts: mobTempts(bot, mob) })),
     names: request.names.map((name) => nameFacts(bot, name, registryNames)),
     ...(request.foods ? { foods: foodFacts(bot) } : {}),
   };
@@ -165,7 +171,7 @@ function describeChance(chance: number): string {
 
 type MobEntry = ViewBlockDropsResult["drops"]["mobs"][number];
 /** A mob's place and fight facts: a mob entry without its drops and foods (an item's mob source has neither). */
-type MobPlace = Omit<MobEntry, "drops" | "eats">;
+type MobPlace = Omit<MobEntry, "drops" | "eats" | "tempts">;
 
 /** Whether a mob source spawns naturally here: the spawn data gap, the biomes, the other dimensions, or none. */
 function describeSpawn(source: MobPlace): string {

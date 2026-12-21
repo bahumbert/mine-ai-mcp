@@ -98,3 +98,4 @@ test("penClause: a bringable pen says how many grown of the kind it holds (0 wit
 test("penClause: a pen that a bring cannot use says nothing", () => {
   assert.equal(penClause("sheep", ["wheat"], NOTHING_CARRIED, PEN_AT_HOME, false), "");
 });
+
