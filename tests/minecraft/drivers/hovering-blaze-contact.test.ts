@@ -22,8 +22,8 @@ type Ending = "ok" | "zero-rod" | "reflex-kill" | "reflex-zero-rod" | "succeeded
   "abort-appearance" | "abort-hold" | "abort-descent" | "abort-result" | "stop-appearance" | "stop-hold" | "stop-descent" | "stop-result";
 
 /** A valid hunt result; the zero-rod kill is a real permitted outcome and answers `failed` (a blaze drops 0 or 1 rod). A `reflex-` ending is the
- * hostile reflex killing the probe before the hunt engages: native runs show `attacks` 0 and `deaths` 0. `failed-hunt` is a failed `outmatched` answer with no death counted. */
-/** `succeeded-no-rod`, `succeeded-observed`, `failed-rod` and `failed-collected` each break one atom of the driver's `carried` clause (T10). */
+ * hostile reflex killing the probe before the hunt engages: native runs show `attacks` 0 and `deaths` 0. `failed-hunt` is a failed `outmatched` answer with no death counted.
+ * `succeeded-no-rod`, `succeeded-observed`, `failed-rod` and `failed-collected` each break one atom of the driver's `carried` clause (T10). */
 function huntResult(ending: Ending) {
   const reflex = ending.startsWith("reflex-");
   const status = ["zero-rod", "reflex-zero-rod", "failed-hunt", "early-failure", "failed-rod", "failed-collected"].includes(ending) ? "failed" : "succeeded";

@@ -44,7 +44,8 @@ code gives basic functions, settings and safety checks, the models decide.
 6. **Settings the runtime keeps**: `settings.digStraightDown` (default false: routes descend by staircase), set on the
    runtime's survival policy at start and again whenever a snapshot shows it reset (death, dimension change).
    `settings.chatSafety` (default true: the chat, narrate, sign and goal prompts carry the shared family-safe rule of
-   `src/persona-texts/family-safe.txt`; `false` in the persona file removes it).
+   `src/persona-texts/family-safe.txt`, and the chat prompt's `request` bullet the clause of
+   `src/persona-texts/family-safe-request.txt`; `false` in the persona file removes both).
 7. **Time per activity** (`src/activities.ts`, `src/time-spent.ts`): every finished step has a kind of work
    (building, farming, mining, woodcutting, digging, foraging, hunting, mob combat, exploring, crafting, cooking…),
    from its skill and game data: what `collect_block` breaks by the game's block tags (`logs`, `mineable/pickaxe`,
