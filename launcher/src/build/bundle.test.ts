@@ -54,7 +54,7 @@ test("every entry point and worker is bundled to its source path with a .js name
 });
 
 test("the workers sit beside the runtime bundle that starts them, whichever module asks", () => {
-  for (const sibling of ["wal-checkpoint-worker.js", "freeze-watch-worker.js", "runtime-process.js", "host.js"]) {
+  for (const sibling of ["wal-checkpoint-worker.js", "bot-data-worker-thread.js", "freeze-watch-worker.js", "runtime-process.js", "host.js"]) {
     assert.ok(existsSync(join(appDir, "src", "server", sibling)), `src/server/${sibling} is missing`);
   }
 });

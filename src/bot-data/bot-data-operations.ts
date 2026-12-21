@@ -60,6 +60,23 @@ export const sqlRead = defineBotDataOperation<SqlReadArgs, SqlBotDataRow[]>(
   { kind: "read" },
 );
 
+export interface SqlWriteArgs {
+  readonly sql: string;
+  readonly parameters: SQLInputValue[];
+}
+
+/**
+ * Plain-SQL write in one transaction, the built-in operation behind `SqlBotData.post`'s tests and setup. Named
+ * domain writes come with their own operations.
+ */
+export const sqlWrite = defineBotDataOperation<SqlWriteArgs, void>(
+  "sql-write",
+  (database, args) => {
+    database.prepare(args.sql).run(...args.parameters);
+  },
+  { kind: "write" },
+);
+
 /** Every row as a plain object, so a caller never holds a live statement's row. */
 export function rows(database: DatabaseSync, sql: string, parameters: SQLInputValue[]): SqlBotDataRow[] {
   return database
@@ -67,3 +84,4 @@ export function rows(database: DatabaseSync, sql: string, parameters: SQLInputVa
     .all(...parameters)
     .map((row) => ({ ...row }) as Record<string, SQLOutputValue>);
 }
+

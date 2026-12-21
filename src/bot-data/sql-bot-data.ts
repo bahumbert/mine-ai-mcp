@@ -2,15 +2,35 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync, SQLInputValue, SQLOutputValue } from "node:sqlite";
+import type { Worker } from "node:worker_threads";
 import { BotDataConnection, type BotDataCommitHold } from "./bot-data-connection.js";
 import { resolveBotDataIdentity, type BotDataIdentity, type BotDataScope } from "./bot-data-identity.js";
-import { type BotDataOperation, rows, sqlRead } from "./bot-data-operations.js";
+import { type BotDataOperation, botDataOperationNames, rows, sqlRead } from "./bot-data-operations.js";
+import "./operations/index.js";
 import { BOT_DATA_SCHEMA } from "./bot-data-schema.js";
+import { BotDataWorkerClient } from "./bot-data-worker.js";
+import {
+  BOT_DATA_CLOSE_WAIT_MS,
+  BOT_DATA_REPLACEMENT_WAIT_MS,
+  defaultBotDataTimers,
+  type BotDataTimers,
+} from "./bot-data-timers.js";
 import type { StorageOperation } from "./storage-diagnostics.js";
 import { startWalCheckpointer } from "./wal-checkpointer.js";
 
+/**
+ * The operations a store's worker must also define: those registered once the domain groups have loaded (the import of
+ * `operations/index.js` above runs first). A worker that lacks one is refused at open. Operations registered later (a
+ * test's, a module's loaded after this one) are not required there; a call to one the worker lacks fails on that call.
+ */
+const STORE_OPERATION_NAMES: readonly string[] = Object.freeze(botDataOperationNames());
+
 export { BOT_DATA_SCHEMA };
 export { closeSqlDatabase } from "./bot-data-connection.js";
+export { sqlWrite, type SqlWriteArgs } from "./bot-data-operations.js";
+export { nextQueueAlarm } from "./bot-data-queue-alarm.js";
+export { BOT_DATA_CLOSE_WAIT_MS } from "./bot-data-timers.js";
+export { BotDataWorkerLost } from "./bot-data-worker.js";
 export const SQL_BOT_DATA_SCHEMA_VERSION = 1;
 
 export type SqlBotDataRow = Record<string, SQLOutputValue>;
@@ -39,42 +59,80 @@ export interface SqlBotDataOptions {
   readonly commitHold?: BotDataCommitHold;
 }
 
+export interface SqlBotDataOpenOptions extends SqlBotDataOptions {
+  /** Persistent storage runs on a store worker by default; `inline` keeps the connection on the calling thread. */
+  readonly executor?: "worker" | "inline";
+  /** How long `close()` waits for the worker's answer before it stops the thread. */
+  readonly closeWaitMs?: number;
+  /** How long a replacement worker may take to open (real time) before the store stops. */
+  readonly replacementWaitMs?: number;
+  /** The timers `close()` waits with; read at each call from the globals by default. */
+  readonly timers?: BotDataTimers;
+  /** The timers of the replacement's bound: real time by default, never the fake clock's. */
+  readonly replacementTimers?: BotDataTimers;
+  /** Test seam: receives each worker as it starts (a test ends one to exercise a death). */
+  readonly onWorker?: (worker: Worker) => void;
+}
+
+type Backing =
+  | { readonly kind: "inline"; readonly connection: BotDataConnection }
+  | { readonly kind: "worker"; readonly remote: BotDataWorkerClient };
+
 /** Owns the SQLite representation and connection for one bot-data identity. */
 export class SqlBotData {
   readonly location: SqlBotDataLocation;
 
   private closed = false;
-  private readonly connection: BotDataConnection;
+  /** The first close's promise, returned by every later close. */
+  private closing: Promise<void> | null = null;
+  private readonly backing: Backing;
   private walCheckpointer: Disposable | null = null;
   /** The last failure message each `post`ed operation wrote, so one failure is written once until a success. */
   private readonly postFailures = new Map<string, string>();
 
   private constructor(
     location: SqlBotDataLocation,
-    metadata: ReadonlyMap<string, string>,
+    backing: Backing,
     startCheckpointer: typeof startWalCheckpointer,
-    commitHold: BotDataCommitHold | undefined,
   ) {
     this.location = location;
-    this.connection = BotDataConnection.open(location, metadata, { commitHold });
+    this.backing = backing;
 
     if (location.kind === "persistent") {
       this.walCheckpointer = startCheckpointer(location.file, { fellBack: (cause) => this.restoreAutomaticCheckpoints(cause) });
     }
-    // Cross-process contention cannot be attributed from the victim's SQLite error alone.
-    // Lifecycle records let operators correlate other runtime connections to this exact file.
-    if (location.kind === "persistent")
-      process.stderr.write(
-        `[minecraft-bot-data] ${JSON.stringify({ event: "opened", ...this.connection.info, observedAt: new Date().toISOString() })}\n`,
-      );
+    this.writeLifecycleLine("opened");
+    // A replacement worker opens a connection of its own: it gets its own `opened` record.
+    if (backing.kind === "worker") backing.remote.on("restarted", () => this.writeLifecycleLine("opened"));
   }
 
-  /** Creates the selected durable or session-only representation of one bot-data identity. */
+  /** Creates the selected durable or session-only representation of one bot-data identity, on this thread. */
   static create(options: SqlBotDataOptions): SqlBotData {
-    const identity = resolveBotDataIdentity(options.identity);
-    const metadata = metadataFor(identity.worldId, identity.scope);
-    const location = resolveSqlBotDataLocation(options.storage, identity);
-    return new SqlBotData(location, metadata, options.startWalCheckpointer ?? startWalCheckpointer, options.commitHold);
+    const { metadata, location } = resolveStore(options);
+    const connection = BotDataConnection.open(location, metadata, { commitHold: options.commitHold });
+    return new SqlBotData(location, { kind: "inline", connection }, options.startWalCheckpointer ?? startWalCheckpointer);
+  }
+
+  /**
+   * Creates the store. Persistent storage runs on a store worker (`executor` defaults to `worker`), which opens its
+   * connection before this resolves; temporary storage has no file another thread could share, so it stays inline.
+   */
+  static async open(options: SqlBotDataOpenOptions): Promise<SqlBotData> {
+    if (options.executor === "inline" || options.storage.kind === "temporary") return SqlBotData.create(options);
+    const { metadata, location } = resolveStore(options);
+    if (location.kind !== "persistent") return SqlBotData.create(options);
+    const remote = await BotDataWorkerClient.open({
+      file: location.file,
+      metadata,
+      commitHold: options.commitHold,
+      closeWaitMs: options.closeWaitMs ?? BOT_DATA_CLOSE_WAIT_MS,
+      replacementWaitMs: options.replacementWaitMs ?? BOT_DATA_REPLACEMENT_WAIT_MS,
+      timers: options.timers ?? defaultBotDataTimers,
+      replacementTimers: options.replacementTimers,
+      onWorker: options.onWorker,
+      operationNames: STORE_OPERATION_NAMES,
+    });
+    return new SqlBotData(location, { kind: "worker", remote }, options.startWalCheckpointer ?? startWalCheckpointer);
   }
 
   /**
@@ -85,7 +143,11 @@ export class SqlBotData {
     try {
       this.assertOpen();
       const input = structuredClone(args);
-      const value = this.connection.execute(operation.name, input) as R;
+      if (this.backing.kind === "worker") {
+        // The worker's reply is already a copy made by the message: cloning it again would only cost this thread.
+        return this.backing.remote.call(operation.name, input) as Promise<R>;
+      }
+      const value = this.backing.connection.execute(operation.name, input) as R;
       return Promise.resolve(structuredClone(value));
     } catch (error) {
       return Promise.reject(error);
@@ -112,65 +174,101 @@ export class SqlBotData {
     return this.run(sqlRead, { sql, parameters });
   }
 
-  /** Runs a trusted, synchronous read on the host thread. */
+  /** Runs a trusted, synchronous read on the host thread. An inline store only. */
   read(sql: string, ...parameters: SQLInputValue[]): SqlBotDataRow[] {
-    this.assertOpen();
-    return this.connection.readOnly({ name: "read-bot-data" }, (database) => rows(database, sql, parameters));
+    return this.inlineConnection().readOnly({ name: "read-bot-data" }, (database) => rows(database, sql, parameters));
   }
 
-  /** Give trusted setup code synchronous writable access without imposing a transaction. */
+  /** Give trusted setup code synchronous writable access without imposing a transaction. An inline store only. */
   withWritableDatabase<T>(
     operation: (database: DatabaseSync) => T,
     context: StorageOperation = { name: "writable-setup" },
   ): T {
-    this.assertOpen();
-    return this.connection.withWritableDatabase(context, operation);
+    return this.inlineConnection().withWritableDatabase(context, operation);
   }
 
-  /** Gives trusted package code temporary read-only access to the underlying connection. */
+  /** Gives trusted package code temporary read-only access to the underlying connection. An inline store only. */
   withReadOnlyDatabase<T>(
     operation: (database: DatabaseSync) => T,
     context: StorageOperation = { name: "read-bot-data" },
   ): T {
-    this.assertOpen();
-    return this.connection.readOnly(context, operation);
+    return this.inlineConnection().readOnly(context, operation);
   }
 
-  /** Runs one trusted host write atomically. Nested and asynchronous work is rejected. */
+  /** Runs one trusted host write atomically. Nested and asynchronous work is rejected. An inline store only. */
   transaction<T>(
     operation: (database: DatabaseSync) => T,
     context: StorageOperation = { name: "transaction" },
   ): T {
-    this.assertOpen();
-    return this.connection.transaction(context, operation);
+    return this.inlineConnection().transaction(context, operation);
   }
 
-  close(): void {
-    if (this.closed) return;
+  /** Lifecycle events of a worker store: `restarted` after one replacement, `stopped` when it stops for good. */
+  on(event: "restarted" | "stopped", listener: () => void): void {
+    if (this.backing.kind === "worker") this.backing.remote.on(event, listener);
+  }
+
+  /**
+   * Closes the store. A worker store posts its close, waits for the worker's answer for a bounded time, then stops the
+   * thread without waiting for it. The inline store's effects are immediate; its promise is already resolved.
+   */
+  close(): Promise<void> {
+    // A later close returns the first one's promise: it resolves only when the worker is gone, never while it still closes.
+    if (this.closing !== null) return this.closing;
     this.closed = true;
     this.walCheckpointer?.[Symbol.dispose]();
     this.walCheckpointer = null;
-    this.connection.close();
-    if (this.location.kind === "persistent")
-      process.stderr.write(
-        `[minecraft-bot-data] ${JSON.stringify({ event: "closed", ...this.connection.info, observedAt: new Date().toISOString() })}\n`,
-      );
+    if (this.backing.kind === "worker") {
+      this.closing = this.backing.remote.close().then(() => this.writeLifecycleLine("closed"));
+      return this.closing;
+    }
+    this.backing.connection.close();
+    this.writeLifecycleLine("closed");
+    this.closing = Promise.resolve();
+    return this.closing;
   }
 
   [Symbol.dispose](): void {
-    this.close();
+    void this.close();
   }
 
   /** No SQLite reads: health stays available during contention, and retains evidence after recovery. */
   diagnostics() {
-    return this.connection.lockDiagnostics();
+    if (this.backing.kind === "worker") return this.backing.remote.diagnostics();
+    return {
+      ...this.backing.connection.lockDiagnostics(),
+      executor: "inline" as const,
+      queue: { pending: 0, oldestAgeMs: 0 },
+    };
+  }
+
+  private inlineConnection(): BotDataConnection {
+    this.assertOpen();
+    if (this.backing.kind === "worker") throw new Error("SqlBotData sync access is inline-only");
+    return this.backing.connection;
+  }
+
+  private connectionInfo() {
+    return this.backing.kind === "worker" ? this.backing.remote.connectionInfo : this.backing.connection.info;
+  }
+
+  /**
+   * Cross-process contention cannot be attributed from the victim's SQLite error alone: lifecycle records let operators
+   * correlate other runtime connections to this exact file.
+   */
+  private writeLifecycleLine(event: "opened" | "closed"): void {
+    if (this.location.kind === "persistent")
+      process.stderr.write(
+        `[minecraft-bot-data] ${JSON.stringify({ event, ...this.connectionInfo(), observedAt: new Date().toISOString() })}\n`,
+      );
   }
 
   /** The checkpoint worker died: automatic checkpoints come back once, and only while the store is open. */
   private restoreAutomaticCheckpoints(cause: string): void {
     if (this.closed || this.walCheckpointer === null) return;
     this.walCheckpointer = null;
-    this.connection.restoreAutomaticCheckpoints(cause);
+    if (this.backing.kind === "worker") this.backing.remote.restoreAutomaticCheckpoints(cause);
+    else this.backing.connection.restoreAutomaticCheckpoints(cause);
   }
 
   private reportPostFailure(operationName: string, error: unknown): void {
@@ -192,6 +290,14 @@ function failureText(error: unknown): string {
   if (typeof error !== "object" || error === null) return String(error);
   const { name, message } = error as { name?: unknown; message?: unknown };
   return name === undefined || name === "Error" ? String(message) : `${String(name)}: ${String(message)}`;
+}
+
+function resolveStore(options: SqlBotDataOptions) {
+  const identity = resolveBotDataIdentity(options.identity);
+  return {
+    metadata: metadataFor(identity.worldId, identity.scope),
+    location: resolveSqlBotDataLocation(options.storage, identity),
+  };
 }
 
 function resolveSqlBotDataLocation(storage: BotDataStorage, identity: BotDataIdentity): SqlBotDataLocation {

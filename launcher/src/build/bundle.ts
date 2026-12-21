@@ -23,7 +23,11 @@ export const ENTRY_POINTS = [
  * `import.meta.url` is its entry file's, so both are built into the folder of `runtime-process.js` and `host.js`, which
  * bundle the modules that start them (measured 2026-10-31 in `.agent/knowledge/facts/packaging.md`).
  */
-export const WORKER_ENTRY_POINTS = ["src/bot-data/wal-checkpoint-worker.ts", "src/diagnostics/freeze-watch-worker.ts"] as const;
+export const WORKER_ENTRY_POINTS = [
+  "src/bot-data/wal-checkpoint-worker.ts",
+  "src/bot-data/bot-data-worker-thread.ts",
+  "src/diagnostics/freeze-watch-worker.ts",
+] as const;
 export const WORKER_FOLDER = "src/server";
 
 /** Copied as they are from the stage: read at run time by path (`manifest.ts`, `styles.ts`, `install/server.ts` and `stack-state.ts` for the Paper settings), run (`bun.exe`) or given to the player. */

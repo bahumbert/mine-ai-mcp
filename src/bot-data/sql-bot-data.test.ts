@@ -9,7 +9,7 @@ import { Worker } from "node:worker_threads";
 import { readOpenSections } from "../diagnostics/freeze-watch-check.js";
 import { activeFreezeViews, freezeClockMs, startFreezeWatch } from "../diagnostics/freeze-watch.js";
 import type { BotDataScope } from "./bot-data-identity.js";
-import { closeSqlDatabase, SqlBotData } from "./sql-bot-data.js";
+import { closeSqlDatabase, SqlBotData, sqlWrite } from "./sql-bot-data.js";
 import { persistentBotData } from "../test-support/bot-data.js";
 import { BotDataLockError } from "./storage-diagnostics.js";
 import { queryBotData } from "../actions/query-bot-data/query-bot-data.js";
@@ -337,6 +337,37 @@ test("a held commit holds this thread until another thread releases it", async (
   const [log] = await reported;
   assert.deepEqual(log, ["hold seen", "row absent", "released"]);
   assert.deepEqual(data.read("SELECT COUNT(*) AS n FROM notes WHERE note = 'held'"), [{ n: 1 }]);
+});
+
+/** `Atomics.waitAsync` (ES2024) is not in the project's lib; this is its standard signature, used as is. */
+const waitAsync = (Atomics as unknown as {
+  waitAsync(array: Int32Array, index: number, value: number, timeout: number): { value: Promise<string> | string };
+}).waitAsync;
+
+test("a held commit does not hold this thread", async (t) => {
+  // tmpfs: the subject is what the thread does while a commit waits, not durability (test-writing T3).
+  const root = mkdtempSync(path.join(existsSync("/dev/shm") ? "/dev/shm" : tmpdir(), "sql-worker-hold-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // Word 0: the hold (the releaser clears it); word 1: "in hold" (the commit sets it before it waits).
+  const flag = new Int32Array(new SharedArrayBuffer(8));
+  const data = await SqlBotData.open({
+    storage: { kind: "persistent", root },
+    identity: { worldId: "worker-hold", scope: { kind: "shared" } },
+    commitHold: { flag, maxMs: 10_000 },
+  });
+  t.after(() => data.close());
+  const marks: string[] = [];
+  flag[0] = 1;
+  setTimeout(async () => {
+    marks.push(`timer ${await waitAsync(flag, 1, 0, 10_000).value}`);
+    Atomics.store(flag, 0, 0);
+    Atomics.notify(flag, 0);
+  }, 0);
+  await data.run(sqlWrite, {
+    sql: "INSERT INTO notes (bot_id, note, context, remembered_at, dimension, x, y, z) VALUES ('b', 'held', '', '2026-12-21T00:00:00Z', 'overworld', 0, 0, 0)",
+    parameters: [],
+  }).then(() => marks.push("committed"));
+  assert.deepEqual(marks, ["timer ok", "committed"]);
 });
 
 test("a fresh database has the sky column on frontier_chunk_materials", (t) => {
