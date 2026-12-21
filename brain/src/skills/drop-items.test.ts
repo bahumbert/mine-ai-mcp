@@ -495,16 +495,26 @@ test("an abort after the deposit answered reads the store text and buries nothin
   await nextDropFinishes(runtime);
 });
 
-test("a partial deposit answered before the abort reads part done and says what was not buried; the next drop runs", async () => {
-  // use_container answers `partial` when some items moved (`src/actions/use-container/`); the step says the chest got a part, never the asked counts.
-  const runtime = carryingBoth([{ ...OWN_CHEST, items: [] }]);
-  const controller = new AbortController();
-  runtime.dropOutcomes.length = 0;
-  runtime.failNext.use_container = { status: "partial", error: "[CONTAINER_PARTIAL] 5 of 12 dirt moved; the chest is full.", effect: () => controller.abort() };
-  const result = await droppedStep(runtime, { signal: controller.signal });
-  assert.deepEqual(result, { status: "done", partly: true, detail: "part of the deposit reached your chest at 6 64 0 ([CONTAINER_PARTIAL] 5 of 12 dirt moved; the chest is full.); the inventory has room again: 34 of 36 slots free; the burial of cobblestone, dirt was stopped: drop them again to bury them" });
-  assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"]);
-  await nextDropFinishes(runtime);
+// A partial deposit then a stop: the burial owed is what the inventory still carries after the deposit (`storeInChest`'s `after` read).
+// `left` replaces the inventory the deposit left (null: nothing changed); `detail` is the whole result. A partial with nothing left comes only
+// from a race: a carried count fell between the brain's read and the transfer (`src/actions/use-container/use-container.ts` `unavailable`).
+const PARTIAL_THEN_STOP: readonly { name: string; error: string; left: CarriedStack[] | null; detail: string }[] = [
+  { name: "both kinds still carried", error: "[CONTAINER_PARTIAL] 5 of 12 dirt moved; the chest is full.", left: null, detail: "part of the deposit reached your chest at 6 64 0 ([CONTAINER_PARTIAL] 5 of 12 dirt moved; the chest is full.); the inventory has room again: 34 of 36 slots free; the burial of cobblestone, dirt was stopped: drop them again to bury them" },
+  { name: "one kind moved, one still carried", error: "[CONTAINER_BATCH_INCOMPLETE] 64 of 76 moved", left: [{ name: "dirt", count: 12 }], detail: "part of the deposit reached your chest at 6 64 0 ([CONTAINER_BATCH_INCOMPLETE] 64 of 76 moved); the inventory has room again: 35 of 36 slots free; the burial of dirt was stopped: drop it again to bury it" },
+  { name: "nothing left carried", error: "[CONTAINER_BATCH_INCOMPLETE] the carried stacks fell away before the transfer", left: [], detail: "part of the deposit reached your chest at 6 64 0 ([CONTAINER_BATCH_INCOMPLETE] the carried stacks fell away before the transfer); the inventory has room again: 36 of 36 slots free" },
+];
+
+test("a partial deposit answered before a stop reads part done and names only the burial still owed; the next drop runs", async () => {
+  for (const row of PARTIAL_THEN_STOP) {
+    const runtime = carryingBoth([{ ...OWN_CHEST, items: [] }]);
+    const controller = new AbortController();
+    runtime.dropOutcomes.length = 0;
+    runtime.failNext.use_container = { status: "partial", error: row.error, effect: () => { if (row.left !== null) runtime.snapshot = { ...runtime.snapshot, inventory: row.left }; controller.abort(); } };
+    const result = await droppedStep(runtime, { signal: controller.signal });
+    assert.deepEqual(result, { status: "done", partly: true, detail: row.detail }, row.name);
+    assert.deepEqual(runtime.submitted.map((call) => call.tool), ["use_container"], row.name);
+    await nextDropFinishes(runtime);
+  }
 });
 
 test("an abort after the burial answered reads the deposit and the burial; an abort before either answer stays stopped; the next drop runs", async () => {

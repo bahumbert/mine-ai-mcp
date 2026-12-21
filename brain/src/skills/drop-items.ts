@@ -84,11 +84,15 @@ async function storeInChest(context: SkillContext, entries: readonly { item: str
   if (context.signal.aborted && !answered(outcome)) return "stopped";
   const partAbort = context.signal.aborted && outcome.status === "partial";
   if (outcome.status !== "succeeded" && !partAbort) return null;
-  const free = Math.max(0, INVENTORY_SLOTS - (await context.runtime.status()).inventory.length);
+  const after = await context.runtime.status();
+  const free = Math.max(0, INVENTORY_SLOTS - after.inventory.length);
   const room = free === 0 ? "the inventory is still full" : `the inventory has room again: ${free} of ${INVENTORY_SLOTS} slots free`;
   const where = `in your chest at ${chest.x} ${chest.y} ${chest.z}`;
-  // A partial deposit does not say which items moved: the step names no count, and every kind still carried is owed a drop.
-  if (partAbort) return { head: `part of the deposit reached your chest at ${chest.x} ${chest.y} ${chest.z} (${outcome.error ?? "use_container partial"})`, room, rest: entries.filter((entry) => carried(entry.item) > 0), partly: true };
+  // A partial deposit does not say which items moved: the step names no count, and every kind still carried after it is owed a drop.
+  if (partAbort) {
+    const carriedAfter = (item: string) => after.inventory.filter((stack) => stack.name === item).reduce((sum, stack) => sum + stack.count, 0);
+    return { head: `part of the deposit reached your chest at ${chest.x} ${chest.y} ${chest.z} (${outcome.error ?? "use_container partial"})`, room, rest: entries.filter((entry) => carriedAfter(entry.item) > 0), partly: true };
+  }
   return { head: `stored ${items.map((entry) => `${entry.count} ${entry.item_name}`).join(", ")} ${where}`, room, rest: entries.filter((entry) => held.has(entry.item) && carried(entry.item) > 0) };
 }
 
@@ -137,8 +141,9 @@ export async function dropItems(context: SkillContext, step: Extract<Step, { ski
   if (stored === null) return bury(context, entries, kept, why);
   // A kind a chest already holds a full stack of is buried (the deposit above took the others): one detail for both.
   if (stored.rest.length === 0 && stored.partly !== true) return { status: "done", detail: `${stored.head}; ${stored.room}` };
-  // A stop after the deposit: its text is the result, the burial that did not run is said and the step is part done (resending it buries the rest).
+  // A stop after the deposit: its text is the result; a burial that did not run is said when one is left, and the step is part done (resending it buries the rest).
   if (context.signal.aborted) {
+    if (stored.rest.length === 0) return { status: "done", partly: true, detail: `${stored.head}; ${stored.room}` };
     const left = stored.rest.map((entry) => entry.item).join(", ");
     return { status: "done", partly: true, detail: `${stored.head}; ${stored.room}; the burial of ${left} was stopped: drop ${stored.rest.length === 1 ? "it" : "them"} again to bury ${stored.rest.length === 1 ? "it" : "them"}` };
   }
