@@ -43,6 +43,8 @@ export interface Knowledge {
   readonly huntFailed: Map<string, GatherResult>;
   /** Furnace inputs whose source refused while some was carried: the rest of the gathering smelts only what is carried. */
   readonly inputRefused: Map<string, FailedGather>;
+  /** Asked items whose source refused this gathering and that no furnace takes: no hunt is planned for them again here, so the round's smelts go on. */
+  readonly refusedItems: Set<string>;
   /** Items that only come from crops someone grows (wheat): a farm, not gathering, gets them. */
   readonly cropOnly: Set<string>;
   /** Nearby woods, open logs first then other hits, nearest within each group; looked up once for any-wood recipes. */
@@ -80,7 +82,7 @@ export async function dropSourcesNote(runtime: BotRuntime, item: string): Promis
 
 /** `lost`: the tool classes broken earlier in the objective, shared with the next gathering of it. */
 export function newKnowledge(lost: Set<string> = new Set()): Knowledge {
-  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), sealedBy: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), inputRefused: new Map(), cropOnly: new Set(), woods: null, rare: new Map() };
+  return { avoid: new Set(), craftable: new Map(), smelted: new Map(), fuels: {}, harvest: new Map(), toolClass: new Map(), sealedBy: new Map(), lost, lostItems: new Map(), losses: new Map(), source: new Map(), mob: new Map(), huntFailed: new Map(), inputRefused: new Map(), refusedItems: new Set(), cropOnly: new Set(), woods: null, rare: new Map() };
 }
 
 /** How a player gets an item, as `get_items` would: crafted, smelted, grown on a farm, broken from `block`, or hunted. */

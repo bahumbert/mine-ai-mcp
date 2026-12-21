@@ -174,7 +174,8 @@ export async function planRound(runtime: BotRuntime, missing: readonly ItemCount
     collect: tally.collect,
     forItems: tally.forItems,
     recipeLeaves: tally.recipeLeaves,
-    hunt: tally.hunt,
+    // An item whose source refused this gathering is not hunted again (review s10 S1): the rest of the round goes on.
+    hunt: new Map([...tally.hunt].filter(([item]) => !knowledge.refusedItems.has(item))),
     tableFirst,
     toolFirst,
     toolFirstKind,

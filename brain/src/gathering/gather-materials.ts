@@ -10,6 +10,7 @@ import { collectAll } from "./fetch-farther.ts";
 import { huntAll } from "./hunt-drops.ts";
 import { SAME_HOSTILE_LIMIT, type HostileInterruptions } from "./hostile-interruptions.ts";
 import { howToGet, huntSources, newKnowledge, RARE_DROP_BREAKS, rareNote, type Knowledge } from "./how-to-get.ts";
+import { keepInputRefusal, setback } from "./input-refusal.ts";
 import { itemsNeeding } from "./made-from.ts";
 import { planRound, readyCrafts, requiresTool, smeltGap, smeltReady, TABLE, type Round } from "./plan-round.ts";
 import { carried, type Stacks } from "./stacks.ts";
@@ -300,7 +301,7 @@ async function stoppedRound(context: GatherContext, state: RoundState, knowledge
 }
 
 /** What the rounds of one gathering have settled so far. */
-interface RoundState {
+export interface RoundState {
   /** What the gathering still has to reach: the bill, raised back by what crafting used of the kept items. */
   wanted: ItemCount[];
   /** Her own items a craft used and that were not replaced, none being near. */
@@ -314,12 +315,6 @@ interface RoundState {
 
 /** A fight or a broken tool tier is survival as usual: at the generic setback, not why a source is refused. */
 const SURVIVAL_SETBACKS: readonly string[] = ["HOSTILE_CONTACT", "TOOL_TIER_LOST"];
-
-/** Notes a failed round the gathering goes on from; its refusal heads a later failure, a hostile contact's never does. */
-function setback(state: RoundState, step: FailedGather, push = true, refused = errorCode(step.detail) !== "HOSTILE_CONTACT"): void {
-  if (push) state.actions.push(`setback (${step.detail})`);
-  if (refused) state.lastRefusal = step;
-}
 
 /**
  * What planning reads that a round can change: carried stacks, what is wanted, the tools lost. Not where she stands: a
@@ -415,7 +410,7 @@ async function fillBucketRound(context: GatherContext, liquid: string, state: Ro
 }
 
 /** What {@link afterFailedRound} judges: the round's step and what it ran on. */
-interface RoundOutcome {
+export interface RoundOutcome {
   readonly context: GatherContext;
   readonly step: Exclude<GatherResult, { readonly status: "stopped" }>;
   readonly plan: Round;
@@ -496,33 +491,6 @@ async function afterFailedRound(outcome: RoundOutcome): Promise<"continue" | Gat
   return "continue";
 }
 
-/**
- * A planned furnace input's source refused while some of that input is carried: the refusal is kept for the gathering
- * and the round is a setback, so the next rounds smelt what is carried (live 2026-12-09: 4 raw beef, no cow for a
- * fifth, none cooked). Never for an input the gathering itself asks for, nor twice for one input. A round of several hunts
- * (`step.refused`, plan 2026-12-21-meat-asks Task 2) keeps each refused input and goes on when any furnace input is carried.
- */
-export function keepInputRefusal({ step, plan, state, knowledge }: RoundOutcome, inventory: Stacks): boolean {
-  if (step.status !== "failed") return false;
-  const refusedJobs = plan.smelt.filter(({ input }) => refusedSourceOf(input, step, plan, knowledge)
-    && !knowledge.inputRefused.has(input) && !state.wanted.some(({ item }) => item === input));
-  const kept = step.refused === undefined ? refusedJobs.filter(({ input }) => carried(inventory, input) > 0).slice(0, 1)
-    : plan.smelt.some(({ input }) => carried(inventory, input) > 0) ? refusedJobs : [];
-  if (kept.length === 0) return false;
-  for (const { input } of kept) knowledge.inputRefused.set(input, step);
-  setback(state, step);
-  return true;
-}
-
-/** Whether `step` is the refusal of `input`'s own source: its hunt's (listed in `refused`, or equal to the stored one), or its block proved exhausted. */
-function refusedSourceOf(input: string, step: FailedGather, plan: Round, knowledge: Knowledge): boolean {
-  if (step.refused?.includes(input) === true) return true;
-  const hunted = knowledge.huntFailed.get(input);
-  if (hunted?.status === "failed" && hunted.detail === step.detail) return true;
-  return step.sourceExhausted !== undefined && step.sourceExhausted === step.unavailable
-    && [...plan.collect.values()].some(({ block, drop }) => block === step.unavailable && (drop ?? block) === input);
-}
-
 /** Only complete current-search evidence and this round's recipe provenance may grow avoidance. */
 function replanUnavailableSource({ step, plan, state, knowledge }: RoundOutcome): boolean {
   if (step.status !== "failed" || step.unavailable === undefined || step.sourceExhausted !== step.unavailable) return false;
@@ -534,8 +502,22 @@ function replanUnavailableSource({ step, plan, state, knowledge }: RoundOutcome)
   return true;
 }
 
+/**
+ * A failure that ends a gathering which went on without asked items their source refused (`refusedItems`): their refusals
+ * lead the detail, and `refused` lists them, unless the failure already names its own refused items.
+ */
+function withRefusedItems(step: GatherResult & { readonly status: "failed" }, knowledge: Knowledge): GatherResult & { readonly status: "failed" } {
+  if (knowledge.refusedItems.size === 0 || step.refused !== undefined) return step;
+  const refusals = [...knowledge.refusedItems].map((item) => {
+    const failed = knowledge.huntFailed.get(item);
+    return `${item}: ${failed?.status === "failed" ? failed.detail : "refused"}`;
+  });
+  return { ...step, detail: `${refusals.join("; ")}; then ${step.detail}`, refused: [...knowledge.refusedItems] };
+}
+
 /** Keeps the items already carried visible when a later round ends the gathering (live 2026-10-10). */
-async function failedWithProgress(context: GatherContext, state: RoundState, bill: readonly ItemCount[], step: GatherResult & { readonly status: "failed" }, knowledge: Knowledge): Promise<GatherResult> {
+async function failedWithProgress(context: GatherContext, state: RoundState, bill: readonly ItemCount[], given: GatherResult & { readonly status: "failed" }, knowledge: Knowledge): Promise<GatherResult> {
+  const step = withRefusedItems(given, knowledge);
   const detail = `${step.detail}${unavailableItemsNote(step.unavailable, bill, knowledge)}`;
   if (state.actions.length === 0) return { ...step, detail };
   const now = (await context.runtime.status()).inventory;
