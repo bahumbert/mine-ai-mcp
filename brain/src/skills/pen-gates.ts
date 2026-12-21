@@ -1,14 +1,18 @@
 // pen-gates: shuts a pen's gates from outside it (plan 2026-12-19 l6-review-b-fixes Task 1; the walk of plan 2026-12-19 animal-farm-capture-a2 b0).
 import { FACING_VECTOR } from "../building/blueprint.ts";
+import type { PenPlan } from "../building/pen.ts";
 import type { KnownPen } from "../memory.ts";
 import type { Position } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { navigateInput } from "./positions.ts";
 import { planOf } from "./pen-note.ts";
 
-/** How the gates of a pen stood after `shutGates`: shut, not all read (one unknown, never claimed shut), stopped by the signal, or failed with the words to say. */
+/**
+ * How the gates of a pen stood after `shutGates`: shut, not all read (one unknown, never claimed shut), stopped by the signal, or failed with the words to say.
+ * `shut` carries `stillInside` (the walk's words) when the walk out was refused and the bot still stands inside the pen's box: its gates are shut and it is not out.
+ */
 export type ShutResult =
-  | { readonly kind: "shut" }
+  | { readonly kind: "shut"; readonly stillInside?: string }
   | { readonly kind: "unread" }
   | { readonly kind: "stopped" }
   | { readonly kind: "failed"; readonly text: string };
@@ -18,6 +22,17 @@ async function standsInside(context: SkillContext, box: { readonly min: Position
   const { position } = await context.runtime.status();
   if (position === null) return false;
   return position.x >= box.min.x && position.x <= box.max.x && position.z >= box.min.z && position.z <= box.max.z;
+}
+
+/**
+ * A walk out that was refused: the gates are read again, and when every gate reads shut the pen is shut (`shut`, said as still inside when the bot
+ * stands in the box after the refusal). A gate open or not read after the refusal keeps the walk's words as `failed`.
+ */
+async function afterRefusedWalk(context: SkillContext, plan: PenPlan, text: string): Promise<ShutResult> {
+  const cells = await context.runtime.cellsAt(plan.gates);
+  if (context.signal.aborted) return { kind: "stopped" };
+  if (!cells.every((cell) => cell?.open === false)) return { kind: "failed", text };
+  return await standsInside(context, plan.box) ? { kind: "shut", stillInside: text } : { kind: "shut" };
 }
 
 /**
@@ -36,7 +51,7 @@ export async function shutGates(context: SkillContext, pen: KnownPen): Promise<S
     const outside = { x: first.x - dx, y: first.y, z: first.z - dz };
     const there = await context.body.act("navigate", navigateInput(outside, 0), "Walk out of my pen to shut its gates.", { signal: context.signal });
     if (context.signal.aborted) return { kind: "stopped" };
-    if (there.status !== "succeeded") return { kind: "failed", text: there.error ?? `walking out of your pen ${there.status}` };
+    if (there.status !== "succeeded") return afterRefusedWalk(context, plan, there.error ?? `walking out of your pen ${there.status}`);
     cells = await context.runtime.cellsAt(plan.gates);
   }
   let allShut = true;

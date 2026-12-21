@@ -1,7 +1,7 @@
 // pen-visit: the words and reads a step that went into the pen ends on (plan 2026-12-19 l6-review-b-fixes Task 2).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PEN_PLAN, FENCED, fencedRuntime } from "../agent/pen-census-fixtures.test.ts";
+import { PEN_PLAN, FENCED, fencedRuntime, standAt } from "../agent/pen-census-fixtures.test.ts";
 import type { CensusAnswer } from "../agent/pen-census.ts";
 import type { PenCensus } from "../memory.ts";
 import { areaKey } from "../runtime-client.ts";
@@ -48,6 +48,13 @@ test("visitBefore: the census read at once, or null when the pen cannot be read 
     assert.equal(await visitBefore(contextFor(fencedRuntime(), { penCensus: async () => answer })), null, answer.kind);
   }
   assert.equal(await visitBefore(contextFor(fencedRuntime())), null, "no reader in the context");
+});
+
+test("gatesAfterVisit: a walk out refused from inside a pen whose gates both read shut says they read shut and the bot is still inside, with the walk's error", async () => {
+  const runtime = fencedRuntime(false);
+  standAt(runtime, 0.5, -3.5);
+  runtime.failNext.navigate = { error: "[NAVIGATION_STOPPED] An entity occupies the doorway" };
+  assert.deepEqual(await gatesAfterVisit(contextFor(runtime), FENCED), { clause: "the gates of your pen read shut; you are still inside your pen: [NAVIGATION_STOPPED] An entity occupies the doorway" });
 });
 
 test("gatesAfterVisit: each way the gates read after a visit gives its clause, or stopped (the cull tests hold the walk and the use_gate calls)", async () => {

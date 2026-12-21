@@ -13,6 +13,7 @@ import { PEN_LABEL, cellText, fail, planOf, regionOf, save, sameCell, type PenSt
 import { bringPen } from "./pen-bring.ts";
 import { cullPen } from "./pen-cull.ts";
 import { shutGates, type ShutResult } from "./pen-gates.ts";
+import { notShutClause, stillInsideClause } from "./pen-visit.ts";
 import { releaseArea } from "./protect-area.ts";
 import { noteArea } from "./protected-areas.ts";
 
@@ -198,7 +199,8 @@ async function readyPen(context: SkillContext, pen: KnownPen, regionId: number, 
 /**
  * The pen's gates, each shut from outside it when it reads open or when the bot stands inside its box: one walk to the
  * cell behind the first gate (plan 2026-12-19 animal-farm-capture-a2 b0), then `use_gate` on each gate that reads open.
- * Answer: a gate not read gives `<detail>; the gates were not read`; every gate read shut gives `<detail>; gate shut`. The gates are read again after the
+ * Answer: a gate not read gives `<detail>; the gates were not read`; every gate read shut gives `<detail>; gate shut` (with `; you are still inside your
+ * pen: <walk error>` when the walk out was refused from inside); a shut that failed gives failed `<detail>; the gates of your pen could not be shut: <words>`. The gates are read again after the
  * walk: a route opens a gate it passes and does not walk back to close it out of reach (`opened-passages.ts`), so the read
  * taken before the walk can be stale for a gate it read shut. A gate that reads shut is left as it is; one not read (`open`
  * absent: unknown, never open) is left as it is and not claimed shut, so "gate shut" is said only when every gate of the pen
@@ -207,8 +209,9 @@ async function readyPen(context: SkillContext, pen: KnownPen, regionId: number, 
 async function shutGate(context: SkillContext, pen: KnownPen, detail: string): Promise<SkillResult> {
   const shut: ShutResult = await shutGates(context, pen);
   if (shut.kind === "stopped") return { status: "stopped" };
-  if (shut.kind === "failed") return fail(shut.text);
-  return shut.kind === "shut" ? { status: "done", detail: `${detail}; gate shut` } : { status: "done", detail: `${detail}; the gates were not read` };
+  if (shut.kind === "failed") return fail(`${detail}; ${notShutClause(shut.text)}`);
+  if (shut.kind === "unread") return { status: "done", detail: `${detail}; the gates were not read` };
+  return { status: "done", detail: `${detail}; gate shut${shut.stillInside === undefined ? "" : `; ${stillInsideClause(shut.stillInside)}`}` };
 }
 
 /**

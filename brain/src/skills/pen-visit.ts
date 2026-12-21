@@ -10,14 +10,20 @@ export async function visitBefore(context: SkillContext): Promise<PenCensus | nu
   return answer?.kind === "census" ? answer.census : null;
 }
 
+/** The clause of a gate that could not be shut, with the words of why (shared by the pen's step and a visit's clause). */
+export const notShutClause = (text: string): string => `the gates of your pen could not be shut: ${text}`;
+
+/** The clause of a bot that is still inside its pen after the walk out was refused (shared by the pen's step and a visit's clause). */
+export const stillInsideClause = (text: string): string => `you are still inside your pen: ${text}`;
+
 /** The pen's gates after a visit, as the clause the step's answer takes, or `stopped` when the signal aborted while they were shut. */
 export async function gatesAfterVisit(context: SkillContext, pen: KnownPen): Promise<{ readonly stopped: true } | { readonly clause: string }> {
   const shut = await shutGates(context, pen);
   switch (shut.kind) {
     case "stopped": return { stopped: true };
-    case "shut": return { clause: "the gates of your pen read shut" };
+    case "shut": return { clause: shut.stillInside === undefined ? "the gates of your pen read shut" : `the gates of your pen read shut; ${stillInsideClause(shut.stillInside)}` };
     case "unread": return { clause: "a gate of your pen could not be read: pen build checks and shuts it" };
-    case "failed": return { clause: `the gates of your pen could not be shut: ${shut.text}` };
+    case "failed": return { clause: notShutClause(shut.text) };
   }
 }
 

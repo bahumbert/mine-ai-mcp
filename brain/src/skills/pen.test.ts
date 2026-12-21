@@ -213,14 +213,22 @@ for (const row of FRESH_BUILD_ROWS) {
   });
 }
 
-test("a new pen whose use_gate is refused is failed with the refusal, and its ready note is shut by the next pen step", async () => {
+test("a new pen whose use_gate is refused is failed with the built detail and the refusal, and its ready note is shut by the next pen step", async () => {
   const rigged = rig([FENCES(30), GATE(2)]);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), true);
   const refusal = useGateOutcomes.outOfReach(PAIR.gate, 1);
   rigged.runtime.failNext.use_gate = { error: refusal };
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: refusal });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `${SIZE_5_BUILT}; the gates of your pen could not be shut: ${refusal}` });
   assert.equal(lastSave(rigged)?.state, "ready");
   assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: "pen whole; gate shut" });
+});
+
+test("a new pen built with the bot inside its box, both gates shut, whose walk out is refused: done, the gates shut and the bot still inside, with the walk's error", async () => {
+  const rigged = rig([FENCES(30), GATE(2)], { position: at(0, 64, -4) });
+  for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), false);
+  rigged.runtime.failNext.navigate = { error: "[NAVIGATION_STOPPED] An entity occupies the doorway" };
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${SIZE_5_BUILT}; gate shut; you are still inside your pen: [NAVIGATION_STOPPED] An entity occupies the doorway` });
+  assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), [...SIZE_5_TOOLS, "navigate"]);
 });
 
 test("a new pen whose gate walk is stopped is stopped with its ready note, and the next pen step shuts the gates", async () => {
@@ -301,6 +309,23 @@ test("a size 9 refusal stays under the 160-character prompt cut: the measured re
   assert.equal(refused.status, "failed");
   assert.ok(refused.detail!.length <= 160, `refusal is ${refused.detail!.length} characters`);
   assert.equal(refused.detail!.length, 26 + GROUND_CAUSE.length + "; sizes that fit: 5, 6, 7, 8".length);
+});
+
+test("a size 9 refusal of an overlap cause (other owners' regions cover every 9 site on each side, none of the 5 to 8 sites) names the sizes that fit, 5 to 8, and is 138 characters", async () => {
+  const rigged = rig([FENCES(40), GATE(2)]);
+  // Each band ends where a size 9 pen's box reaches past it and a size 8 pen's box does not (north z -11, south z 15, east x 13, west x -13).
+  const bands: [number, Position, Position][] = [
+    [1, at(-40, 0, -40), at(40, 120, -11)],
+    [2, at(-40, 0, 15), at(40, 120, 40)],
+    [3, at(13, 0, -40), at(40, 120, 40)],
+    [4, at(-40, 0, -40), at(-13, 120, 40)],
+  ];
+  for (const [regionId, min, max] of bands) rigged.runtime.areas.push({ regionId, label: "someone's field", owner: "Tom", min, max });
+  const refused = await rigged.run(penStep(9));
+  assert.deepEqual(refused, { status: "failed", detail: `size 9 does not fit here: ${OVERLAP_CAUSE}; sizes that fit: 5, 6, 7, 8` });
+  assert.equal(refused.detail!.length, 138);
+  assert.ok(refused.detail!.length <= 160, `refusal is ${refused.detail!.length} characters`);
+  assert.deepEqual(rigged.runtime.submitted, []);
 });
 
 /** An own protected cube around the home (plan 2026-12-14 animal-farm-pen-a6 Task p3): it contains the home box and covers every site within 16 blocks. */
@@ -608,7 +633,7 @@ test("a refused use_gate fails the step with its text, and is not retried", asyn
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
   const refusal = useGateOutcomes.outOfReach(SIZE_5.gate, 7);
   rigged.runtime.failNext.use_gate = { error: refusal };
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: refusal });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `pen whole; the gates of your pen could not be shut: ${refusal}` });
   assert.equal(calls(rigged.runtime, "use_gate").length, 1, "no retry");
 });
 
@@ -958,16 +983,16 @@ test("a pen whose gates all read shut walks nowhere and reads the gates once", a
   assert.equal(gateReads(rigged.runtime), 1, "the second read is for after a walk only");
 });
 
-test("a walk out of the pen that is refused fails the step with its text: no second read, no use_gate", async () => {
+test("a walk out of the pen that is refused fails the step with its text: one read after the refusal, no use_gate", async () => {
   const rigged = rig();
   standRing(rigged.runtime, PAIR);
   rigged.runtime.areas.push(ownRegion(7, PAIR));
   rigged.kept.pen = pairOf("ready", 7);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), true);
   rigged.runtime.failNext.navigate = { error: "no route to the cell behind the gate" };
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: "no route to the cell behind the gate" });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: "pen whole; the gates of your pen could not be shut: no route to the cell behind the gate" });
   assert.deepEqual(calls(rigged.runtime, "use_gate"), []);
-  assert.equal(gateReads(rigged.runtime), 1, "no read after a walk that did not happen");
+  assert.equal(gateReads(rigged.runtime), 2, "one read after the refused walk: the gates say whether the pen is shut (plan 2026-12-21-level6-c-review-fixes Task 3, S1)");
 });
 
 test("a gate that reads unknown after the walk is left as it is and the pen is not said shut", async () => {
@@ -1001,7 +1026,7 @@ test("a second gate that refuses the shut is named by its refusal, and the step 
   rigged.runtime.openCells.set(keyOf(PAIR.gates[1]!), true);
   const refusal = useGateOutcomes.outOfReach(PAIR.gates[1]!, 7);
   rigged.runtime.failNext.use_gate = { error: refusal };
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: refusal });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "failed", detail: `pen whole; the gates of your pen could not be shut: ${refusal}` });
   assert.equal(calls(rigged.runtime, "use_gate").length, 1, "no retry");
 });
 
@@ -1484,7 +1509,7 @@ test("bring: the followers still outside are counted in the text; a note that ca
   assert.ok(result.status === "done" && result.detail.endsWith("; the note of your pen could not be saved"), JSON.stringify(result));
 });
 
-/** What a lead that brought nothing in settles with: one sheep followed, none inside (plan 2026-12-21-ranching-r1-fixes-a2 Task B2). */
+/** What a lead that brought nothing in settles with: one sheep followed, none inside (plan 2026-12-20-ranching-r1-fixes-a2 Task B2). */
 const NONE_IN = { animal: "sheep", food: "wheat", followed: 1, inside: 0, lost: 0, gateOpen: false, at: at(0, 64, -4) };
 
 test("bring: a lead with no animal inside is failed, not done (the gates read shut)", async () => {
