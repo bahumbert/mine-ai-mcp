@@ -573,20 +573,23 @@ shapes, door hinges and double slabs are left to Minecraft. `keep` lists up to
 2048 more cells routes may not dig while the call works: what earlier calls of
 the same structure built (a house built part by part passes its finished parts,
 so a route to the roof never digs through a wall). The call's own correct cells
-are always kept. `refill_route_digs: true` adds a `holes` audit: the cells its routes dug outside its own cells, how many
-a refill put back (`filled`), and up to four of those left. The audit has no `holes` when no route dug a cell. The action is
-a thin contract over the navigation library's build process, which is
-Baritone's builder loop: it places and digs what is in reach from where the
-bot stands, lowest first, and otherwise routes under one goal of every
-workable cell that is re-evaluated as cells are placed, with the cells already
-right protected from the route and never spent as scaffold. It never places a
-block into its own cells or one that would seal it in; standing inside a
-structure it is asked to close, it steps out first. A wooden door or fence gate of the structure that stands, open or shut, counts as a way out. `remove_wrong_blocks` digs
-a cell holding the wrong block first. The result is an audit of cells placed,
-dug, and still wrong, with the wrong cells grouped by why they were left —
-holding another block, nothing to place against, block not carried, would seal
-the bot in, or refused — and the materials short. Sending the same structure
-again resumes or audits it. Defined in
+are always kept. `refill_route_digs: true` fills back, when the build ends,
+the ground cells its own routes dug near it, and adds a `holes` audit:
+the cells its routes dug outside its own cells, how many a refill put back
+(`filled`), and up to four of those left. The audit has no `holes` when no
+route dug a cell. The action is a thin contract over the navigation library's
+build process, which is Baritone's builder loop: it places and digs what is in
+reach from where the bot stands, lowest first, and otherwise routes under one
+goal of every workable cell that is re-evaluated as cells are placed, with the
+cells already right protected from the route and never spent as scaffold. It
+never places a block into its own cells or one that would seal it in; standing
+inside a structure it is asked to close, it steps out first. A wooden door or
+fence gate of the structure that stands, open or shut, counts as a way out.
+`remove_wrong_blocks` digs a cell holding the wrong block first. The result is
+an audit of cells placed, dug, and still wrong, with the wrong cells grouped
+by why they were left — holding another block, nothing to place against,
+block not carried, would seal the bot in, or refused — and the materials
+short. Sending the same structure again resumes or audits it. Defined in
 [src/actions/build-structure/contract.ts](../../src/actions/build-structure/contract.ts).
 
 ### `activate_portal`

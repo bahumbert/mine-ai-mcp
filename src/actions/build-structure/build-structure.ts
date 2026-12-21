@@ -222,6 +222,13 @@ const REASON_WORDS: Record<LeftReason, string> = {
   not_reached: "were still to do when the build stopped",
 };
 
+/** A hole's reason for the model: a missing carried block is named with what fills it. */
+function holeLeftText(reason: string): string {
+  return reason === "block_not_carried"
+    ? "block_not_carried (carry the dug block, its drop or a block of the build to fill it)"
+    : reason;
+}
+
 function describeLeft(group: StructureAudit["left"][number]): string {
   const named = group.named
     .map((cell) => {
@@ -371,7 +378,7 @@ export function formatBuildStructureResult(result: BuildStructureResult): string
     const { dug, filled, left, leftCount } = structure.holes;
     lines.push(
       `- Holes the routes dug: ${dug}, refilled ${filled}` +
-        (leftCount > 0 ? `, ${leftCount} left (${left.map(({ x, y, z, reason }) => `${x} ${y} ${z}: ${reason}`).join("; ")}${leftCount > left.length ? "; ..." : ""})` : ""),
+        (leftCount > 0 ? `, ${leftCount} left (${left.map(({ x, y, z, reason }) => `${x} ${y} ${z}: ${holeLeftText(reason)}`).join("; ")}${leftCount > left.length ? "; ..." : ""})` : ""),
     );
   }
   if (result.status !== "succeeded") lines.push("", `**Observed stop:** ${result.error}`);

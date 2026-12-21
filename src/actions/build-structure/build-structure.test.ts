@@ -256,6 +256,18 @@ test("refill_route_digs: the audit reports the holes the routes dug, and only wh
   assert.doesNotMatch(formatBuildStructureResult(notAsked), /Holes the routes dug/);
 });
 
+test("refill_route_digs: a hole left for want of a carried block says what fills it", () => {
+  const structure = {
+    dimension: "overworld", cells: 1, correct: 1, placed: 1, dug: 0, wrong: 0, left: [], missing: [], passes: 1, complete: true,
+    holes: { dug: 2, filled: 1, left: [{ x: 9, y: 63, z: 2, reason: "block_not_carried" }], leftCount: 1 },
+  };
+  const markdown = formatBuildStructureResult({ status: "succeeded", structure } as never);
+  assert.match(
+    markdown,
+    /- Holes the routes dug: 2, refilled 1, 1 left \(9 63 2: block_not_carried \(carry the dug block, its drop or a block of the build to fill it\)\)/,
+  );
+});
+
 test("production refill movements: the refill pass refuses a dig and a scaffold cell in the bot's own region and never reopens it", () => {
   const { bot } = createFakeBot({ username: "Ayla", carried: { dirt: 10 } });
   setProtectedRegionsProvider(bot, () => [{ regionId: 1, dimension: "overworld", min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Ayla", label: "small medieval house" }]);

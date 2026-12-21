@@ -77,7 +77,7 @@ export const buildStructureInputSchema = z.strictObject({
   refill_route_digs: z
     .boolean()
     .optional()
-    .describe("Report the cells the build's routes dug outside its cells (the holes they leave), so the caller can put them back. Off by default."),
+    .describe("Fill back, when the build ends, the ground cells the build's own routes dug near it. Off by default."),
 });
 
 export interface StructureCell {
@@ -103,7 +103,7 @@ export interface BuildStructureRequest {
   readonly onToolLoss?: "stop" | "continue";
   /** Cells routes must not dig: earlier parts of the structure. */
   readonly keep?: readonly { readonly x: number; readonly y: number; readonly z: number }[];
-  /** Report the holes the build's routes dug outside its cells (`holes` of the audit). */
+  /** Fill back, when the build ends, the ground cells the build's own routes dug near it (`holes` of the audit). */
   readonly refillRouteDigs?: boolean;
 }
 
