@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
+import { exploreForBlocks } from "../../navigation/processes/mining/block-exploration.js";
 import { observeMineflayerBlock } from "../../navigation/mineflayer/world.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { useItemAt } from "../../world/item-use.js";
@@ -110,7 +111,7 @@ for (const explored of [false, true]) {
     assert.equal(result.status, "failed");
     assert.equal(
       result.error,
-      `[BUCKET_SOURCE_PROTECTED] Every water source found ${explored ? "on the way" : "loaded around you"} is inside a protected region (nearest: protected region #7 'garden' (owner TestBot)).`,
+      `[BUCKET_SOURCE_PROTECTED] Every water source found ${explored ? "on the way" : "loaded around you"} is inside a protected region (nearest: protected region #7 'garden' (owner TestBot)): walk more than 64 blocks away from them and fill again, or ask the region's owner.`,
     );
     assert.equal(routes, 0);
     assert.equal(bucketUses(), 0);
@@ -307,7 +308,7 @@ test("farmland beside a lava source does not make it a farm's water: the lava fi
 
 /** The refusal when the dropped sources are of both kinds: each nearest is of its own kind. */
 function protectedOrFarmText(region: string, farmNearest: string, explored: boolean): string {
-  return `[BUCKET_SOURCE_PROTECTED_OR_FARM] Every water source found ${explored ? "on the way" : "loaded around you"} is inside a protected region (nearest: ${region}) or waters farmland (a farm's water; nearest: ${farmNearest}): fill at another source, or name its cell if that farm or region is yours`;
+  return `[BUCKET_SOURCE_PROTECTED_OR_FARM] Every water source found ${explored ? "on the way" : "loaded around you"} is inside a protected region (nearest: ${region}) or waters farmland (a farm's water; nearest: ${farmNearest}): walk more than 64 blocks away from these sources and fill again, or name its cell if that farm or region is yours`;
 }
 
 for (const explored of [false, true]) {
@@ -374,18 +375,19 @@ test("a source both protected and beside farmland, with no other source, is refu
   assert.equal(result.status, "failed");
   assert.equal(
     result.error,
-    "[BUCKET_SOURCE_FARM] Every water source found loaded around you waters farmland (a farm's water; nearest: 4 63 0): fill at another source, or name its cell if that farm is yours",
+    "[BUCKET_SOURCE_FARM] Every water source found loaded around you waters farmland (a farm's water; nearest: 4 63 0): walk more than 64 blocks away from these sources and fill again, or name its cell if that farm is yours",
   );
   assert.equal(bucketUses(), 0);
 });
 
-test("after the farm refusal the next automatic fill takes the farther pond", async () => {
-  const { bot, fill, arrive, bucketUses } = shoreWithSources([NEAR_SOURCE, FAR_SOURCE], SHORE, [FARM_BESIDE_NEAR]);
+test("after the farm refusal a walk out of the loaded scan lets the next fill take the farther pond", async () => {
+  const FAR_POND = new Vec3(74, 63, 0);
+  const WALK_END = new Vec3(73.5, 64, 0.5);
+  const { bot, fill, arrive, bucketUses } = shoreWithSources([NEAR_SOURCE, FAR_POND], SHORE, [FARM_BESIDE_NEAR]);
   let routes = 0;
 
-  // The first search loads only the farm's water, so the refusal is the one under test.
   const refused = await fill(null, {
-    explore: async () => ({ kind: "found", positions: [NEAR_SOURCE], explored: false }),
+    explore: exploreForBlocks,
     navigate: async () => {
       routes += 1;
       return APPROACH_COMPLETE;
@@ -395,19 +397,22 @@ test("after the farm refusal the next automatic fill takes the farther pond", as
   assert.equal(refused.status, "failed");
   assert.equal(
     refused.error,
-    "[BUCKET_SOURCE_FARM] Every water source found loaded around you waters farmland (a farm's water; nearest: 4 63 0): fill at another source, or name its cell if that farm is yours",
+    "[BUCKET_SOURCE_FARM] Every water source found loaded around you waters farmland (a farm's water; nearest: 4 63 0): walk more than 64 blocks away from these sources and fill again, or name its cell if that farm is yours",
   );
   assert.equal(routes, 0);
   assert.equal(bucketUses(), 0);
   assert.equal(bot.heldItem?.name, "bucket");
   assert.equal(bot.blockAt(NEAR_SOURCE)?.name, "water");
 
-  const next = await fill(null, { navigate: async () => arrive(new Vec3(7.5, 64, 0.5)) });
+  // The model's walk (a go_to): the bot ends more than LOADED_SEARCH_RADIUS blocks from the farm's water.
+  arrive(WALK_END);
+
+  const next = await fill(null, { explore: exploreForBlocks, navigate: async () => arrive(WALK_END) });
 
   assert.equal(next.status, "succeeded", "error" in next ? next.error : "");
-  assert.deepEqual(next.bucket.target, { x: 9, y: 63, z: 0 });
+  assert.deepEqual(next.bucket.target, { x: 74, y: 63, z: 0 });
   assert.equal(bucketUses(), 1);
   assert.equal(bot.heldItem?.name, "water_bucket");
-  assert.equal(bot.blockAt(FAR_SOURCE)?.name, "air");
+  assert.equal(bot.blockAt(FAR_POND)?.name, "air");
   assert.equal(bot.blockAt(NEAR_SOURCE)?.name, "water");
 });

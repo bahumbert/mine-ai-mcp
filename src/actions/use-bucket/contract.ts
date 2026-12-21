@@ -1,6 +1,7 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Vec3 } from "vec3";
+import { LOADED_SEARCH_RADIUS } from "../../navigation/processes/mining/block-exploration.js";
 import { LIQUIDS, type LiquidName } from "../../world/liquid.js";
 import { actionResultSchema, type ActionOutput } from "../action.js";
 
@@ -104,11 +105,11 @@ export const useBucketOutcomes = {
     `[BUCKET_POUR_PROTECTED_REGION] The pour could reach ${region}; pour elsewhere or ask its owner.`,
   noBucket: (name: string) => `[BUCKET_MISSING] Bot inventory holds no ${name}.`,
   onlyProtectedSources: (liquid: string, region: string, explored: boolean) =>
-    `[BUCKET_SOURCE_PROTECTED] Every ${liquid} source found ${explored ? "on the way" : "loaded around you"} is inside a protected region (nearest: ${region}).`,
+    `[BUCKET_SOURCE_PROTECTED] Every ${liquid} source found ${explored ? "on the way" : "loaded around you"} is inside a protected region (nearest: ${region}): walk more than ${LOADED_SEARCH_RADIUS} blocks away from them and fill again, or ask the region's owner.`,
   onlyFarmSources: (liquid: string, nearest: Vec3, explored: boolean) =>
-    `[BUCKET_SOURCE_FARM] Every ${liquid} source found ${explored ? "on the way" : "loaded around you"} waters farmland (a farm's water; nearest: ${nearest.x} ${nearest.y} ${nearest.z}): fill at another source, or name its cell if that farm is yours`,
+    `[BUCKET_SOURCE_FARM] Every ${liquid} source found ${explored ? "on the way" : "loaded around you"} waters farmland (a farm's water; nearest: ${nearest.x} ${nearest.y} ${nearest.z}): walk more than ${LOADED_SEARCH_RADIUS} blocks away from these sources and fill again, or name its cell if that farm is yours`,
   protectedOrFarmSources: (liquid: string, region: string, farm: Vec3, explored: boolean) =>
-    `[BUCKET_SOURCE_PROTECTED_OR_FARM] Every ${liquid} source found ${explored ? "on the way" : "loaded around you"} is inside a protected region (nearest: ${region}) or waters farmland (a farm's water; nearest: ${farm.x} ${farm.y} ${farm.z}): fill at another source, or name its cell if that farm or region is yours`,
+    `[BUCKET_SOURCE_PROTECTED_OR_FARM] Every ${liquid} source found ${explored ? "on the way" : "loaded around you"} is inside a protected region (nearest: ${region}) or waters farmland (a farm's water; nearest: ${farm.x} ${farm.y} ${farm.z}): walk more than ${LOADED_SEARCH_RADIUS} blocks away from these sources and fill again, or name its cell if that farm or region is yours`,
   chosenSourceProtected: (liquid: string, region: string) =>
     `[BUCKET_SOURCE_PROTECTED] The ${liquid} source chosen is now inside a protected region (${region}); nothing was scooped. Fill again to look for another.`,
   noSource: (liquid: string, explored: string | null) =>
