@@ -3,7 +3,7 @@ import type { Activity } from "../activities.ts";
 import { MAX_LISTED_BLOCKS } from "../actions.ts";
 import { animalMobs } from "../animals-nearby.ts";
 import { shortfall } from "../building/blueprint.ts";
-import { HomeSurvey, type HomeSite } from "../building/site-survey.ts";
+import { HomeSurvey, type HomeSurveyRead } from "../building/site-survey.ts";
 import { cheapHouseBlocks, improvement, roleCells, temporaryRoles } from "../building/materials.ts";
 import { chooseSite, planHouse, styleOrDefault } from "../building/plan.ts";
 import { bedSources, caringNeeds, rangedSources, type WeightedNeed } from "../caring.ts";
@@ -51,7 +51,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   let carriedBlockFacts: OpportunityFacts["carriedBlocks"] = [];
   let cheapHouse: OpportunityFacts["cheapHouse"];
   let temporaryHouse: OpportunityFacts["temporaryHouse"] = null;
-  let homeSites: readonly HomeSite[] = [];
+  let homeRead: HomeSurveyRead = { sites: [], here: null };
   try {
     if (!ownHome && unfinished === null) {
       houseShortfallFacts = await houseShortfall(source, snapshot);
@@ -59,7 +59,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
       carriedBlockFacts = await carriedBlocks(source, snapshot);
       cheapHouse = await cheapHouseFacts(source, snapshot);
       // Read only while the home hint can fire (a house of her own or an unfinished one has none).
-      homeSites = await surveyFor(source).sites(source.runtime, snapshot, styleOrDefault(source.style));
+      homeRead = await surveyFor(source).sites(source.runtime, snapshot, styleOrDefault(source.style));
     }
     temporaryHouse = await temporaryHouseFacts(source);
   } catch (error) {
@@ -70,7 +70,7 @@ export async function caringFor(source: OpportunitySource, snapshot: BotSnapshot
   const ranged = rangedNeedFires(snapshot, rangedPreference) ? await rangedSources(source.runtime, snapshot) : null;
   const bed = await bedFor(source, snapshot);
   const chest = await chestFor(source, snapshot);
-  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites, chest, homeLight: memory.homeLight() }, weight), houseFacts };
+  return { needs: caringNeeds({ snapshot, ownHome, unfinished: unfinished !== null, smallHouse, carriedBlocks: carriedBlockFacts, cheapHouse, ranged, prefersRanged: rangedPreference, foodReserve, bed, homeSites: homeRead.sites, homeHere: homeRead.here, chest, homeLight: memory.homeLight() }, weight), houseFacts };
 }
 
 /** The chest need's fact, read only while the need can fire: an own home with no chest in its box, no storage container carried, and a chest item from the status. Null (no need) when the craft lookup fails. */

@@ -8,7 +8,7 @@ import { siteBox } from "../skills/build-house.ts";
 import { FakeRuntime } from "../testing.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { planHouse, siteAt, styleOrDefault } from "./plan.ts";
-import { HomeSurvey, SURVEY_CACHE_MS, homeSites, type HomeSite } from "./site-survey.ts";
+import { HomeSurvey, SURVEY_CACHE_MS, homeHere, homeSites, type HomeSite } from "./site-survey.ts";
 
 interface Ground { readonly groundY?: number; readonly spread?: number; readonly wet?: number; readonly lava?: number; readonly trees?: number }
 
@@ -34,7 +34,7 @@ function surveyRuntime(data: SqlBotData, position: Position = { x: 8, y: 64, z: 
 const style = styleOrDefault(undefined);
 const doorOf = (site: HomeSite) => [site.door.x, site.door.y, site.door.z];
 
-test("sites come dry, flat, open, near", async (t) => {
+test("sites rank by explored bad neighbours, then flatness, trees and distance; a wet site is last", async (t) => {
   const data = temporaryBotData({ closeAfter: t });
   seedChunk(data, { x: 1, z: 0, wet: 5 });
   seedChunk(data, { x: 1, z: 1, spread: 2 });
@@ -42,7 +42,9 @@ test("sites come dry, flat, open, near", async (t) => {
   seedChunk(data, { x: 9, z: 0 });
   const runtime = surveyRuntime(data);
   const sites = await homeSites(runtime, runtime.snapshot, [], style, 4);
-  // Dry first, then flat, then fewest trees, then nearest: the far open one, the treed one, the sloped one, the wet one.
+  // Explored bad neighbours (known minus room): the far open chunk has no explored neighbour (0); the sloped chunk (1, 1) and the
+  // treed chunk (2, 0) each have the wet chunk (1, 0) as a bad one (1). Then the flatter one first (spread 0 before 2), then fewest
+  // trees; the wet chunk ranks last whatever its room.
   assert.deepEqual(sites.map(doorOf), [[9 * 16 + 8, 64, 5], [2 * 16 + 8, 64, 5], [1 * 16 + 8, 64, 1 * 16 + 5], [1 * 16 + 8, 64, 5]]);
   assert.deepEqual(sites.map((site) => [site.spread, site.wet, site.trees]), [[0, 0, 0], [0, 0, 9], [2, 0, 0], [0, 5, 0]]);
 });
@@ -96,16 +98,17 @@ test("the limit keeps the best few; one read holds at most 64 rows", async (t) =
   const data = temporaryBotData({ closeAfter: t });
   for (let x = 1; x <= 5; x += 1) seedChunk(data, { x, z: 0 });
   const runtime = surveyRuntime(data);
+  // Every chunk here has no explored bad neighbour (0), so the nearer comes first: chunk 1 is the bot's neighbour.
   assert.deepEqual((await homeSites(runtime, runtime.snapshot, [], style, 4)).map(doorOf), [[24, 64, 5], [40, 64, 5], [56, 64, 5], [72, 64, 5]]);
-  assert.deepEqual((await homeSites(runtime, runtime.snapshot, [], style)).map(doorOf), [[24, 64, 5], [40, 64, 5], [56, 64, 5]]);
+  assert.deepEqual((await homeSites(runtime, runtime.snapshot, [], style)).map(doorOf), [[24, 64, 5], [40, 64, 5], [56, 64, 5]], "the default limit is 3");
 
-  // A 9 x 9 grid of chunks, all inside the radius: the read takes 64 rows, so the farthest chunk, (8, 8), is never returned.
+  // A 9 x 9 grid of chunks, all inside the radius: the read takes the 64 nearest, so the farthest chunk, (8, 8), is past it.
   const grid = temporaryBotData({ closeAfter: t });
   for (let x = 0; x <= 8; x += 1) for (let z = 0; z <= 8; z += 1) seedChunk(grid, { x, z });
   const gridRuntime = surveyRuntime(grid);
   const many = await homeSites(gridRuntime, gridRuntime.snapshot, [], style, 100);
   assert.equal(many.length, 64);
-  assert.equal(many.some((site) => site.door.x === 8 * 16 + 8 && site.door.z === 8 * 16 + 5), false, "chunk (8, 8) is the 81st row, past the read");
+  assert.equal(many.some((site) => site.door.x === 8 * 16 + 8 && site.door.z === 8 * 16 + 5), false, "corner chunk (8, 8), the farthest, is past the read");
 });
 
 test("no site in another dimension or with lava", async (t) => {
@@ -135,8 +138,9 @@ test("the site cache keeps one read for under 60 s and under 16 blocks of walkin
   using _timers = clock.install();
   let reads = 0;
   const runtime = surveyRuntime(temporaryBotData({ closeAfter: t }));
-  runtime.queryBotData = async () => {
-    reads += 1;
+  runtime.queryBotData = async (sql) => {
+    // One survey read runs a sites query (ORDER BY) and a here query: count the sites query, once per read.
+    if (sql.includes("ORDER BY")) reads += 1;
     return [];
   };
   const at = (x: number) => ({ ...runtime.snapshot, position: { x, y: 64, z: 8 } });
@@ -163,9 +167,9 @@ test("a throwing survey read gives no sites and is logged once for a streak of f
     throw new Error("database is locked");
   };
   const survey = new HomeSurvey((line) => logs.push(line));
-  assert.deepEqual(await survey.sites(runtime, runtime.snapshot, style), []);
+  assert.deepEqual(await survey.sites(runtime, runtime.snapshot, style), { sites: [], here: null });
   await clock.advance(SURVEY_CACHE_MS);
-  assert.deepEqual(await survey.sites(runtime, runtime.snapshot, style), []);
+  assert.deepEqual(await survey.sites(runtime, runtime.snapshot, style), { sites: [], here: null });
   assert.equal(logs.length, 1, logs.join("\n"));
 });
 
@@ -177,8 +181,94 @@ test("the cache re-reads when the bot changes dimension within 60 s", async (t) 
   seedChunk(data, { x: 2, z: 0, dimension: "the_nether" });
   const runtime = surveyRuntime(data);
   const survey = new HomeSurvey(() => {});
-  assert.deepEqual((await survey.sites(runtime, runtime.snapshot, style)).map(doorOf), [[24, 64, 5]]);
+  assert.deepEqual((await survey.sites(runtime, runtime.snapshot, style)).sites.map(doorOf), [[24, 64, 5]]);
   await clock.advance(1);
   const nether = { ...runtime.snapshot, dimension: "minecraft:the_nether" };
-  assert.deepEqual((await survey.sites(runtime, nether, style)).map(doorOf), [[40, 64, 5]], "the Nether bot gets Nether sites, not the overworld's");
+  assert.deepEqual((await survey.sites(runtime, nether, style)).sites.map(doorOf), [[40, 64, 5]], "the Nether bot gets Nether sites, not the overworld's");
 });
+
+// Room to grow: the dry explored neighbours whose ground lies within 4 blocks of the site's (a plains neighbour counts,
+// a slope's does not). Unexplored neighbours are unknown, not bad.
+const neighbours = (x: number, z: number): [number, number][] =>
+  [[x - 1, z - 1], [x, z - 1], [x + 1, z - 1], [x - 1, z], [x + 1, z], [x - 1, z + 1], [x, z + 1], [x + 1, z + 1]];
+const siteAtChunk = (sites: readonly HomeSite[], x: number, z: number) => sites.find((site) => site.door.x === x * 16 + 8 && site.door.z === z * 16 + 5);
+
+test("a flat site at a mountain's foot ranks after a flat site in a plain", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  // The foot, nearer to the bot: flat and dry, two flat neighbours, six on the slope 26 blocks up.
+  seedChunk(data, { x: 1, z: 0 });
+  seedChunk(data, { x: 2, z: 0 });
+  seedChunk(data, { x: 1, z: 1 });
+  for (const [x, z] of neighbours(1, 0).filter(([nx, nz]) => !(nx === 2 && nz === 0) && !(nx === 1 && nz === 1))) seedChunk(data, { x, z, groundY: 90 });
+  // The plain, farther away: flat and dry with eight flat neighbours.
+  seedChunk(data, { x: 9, z: 0 });
+  for (const [x, z] of neighbours(9, 0)) seedChunk(data, { x, z });
+  const runtime = surveyRuntime(data);
+  const sites = await homeSites(runtime, runtime.snapshot, [], style, 100);
+  const foot = siteAtChunk(sites, 1, 0)!;
+  const plain = siteAtChunk(sites, 9, 0)!;
+  assert.equal(foot.room, 2, "two flat dry neighbours on the foot");
+  assert.equal(plain.room, 8, "eight flat dry neighbours in the plain");
+  assert.ok(sites.indexOf(plain) < sites.indexOf(foot), "the plain ranks before the foot, though the foot is nearer");
+});
+
+test("a wet site still ranks after a dry one, whatever its room (regression guard: passes on the old order too)", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  seedChunk(data, { x: 1, z: 0 });
+  seedChunk(data, { x: 9, z: 0, wet: 5 });
+  for (const [x, z] of neighbours(9, 0)) seedChunk(data, { x, z });
+  const runtime = surveyRuntime(data);
+  const sites = await homeSites(runtime, runtime.snapshot, [], style, 100);
+  assert.ok(sites.indexOf(siteAtChunk(sites, 1, 0)!) < sites.indexOf(siteAtChunk(sites, 9, 0)!), "the dry site first");
+});
+
+test("an unexplored neighbour counts as unknown, not as bad: 5 dry neighbours explored, 3 unexplored", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  seedChunk(data, { x: 5, z: 0 });
+  for (const [x, z] of neighbours(5, 0).slice(3, 8)) seedChunk(data, { x, z });
+  const runtime = surveyRuntime(data);
+  const site = siteAtChunk(await homeSites(runtime, runtime.snapshot, [], style, 100), 5, 0)!;
+  assert.equal(site.room, 5, "the five explored dry neighbours are room");
+  assert.equal(site.known, 5, "the three unexplored neighbours are not known");
+});
+
+test("here is judged the same way: room and known around the bot's own chunk", async (t) => {
+  const data = temporaryBotData({ closeAfter: t });
+  seedChunk(data, { x: 0, z: 0 });
+  seedChunk(data, { x: 1, z: 0 });
+  seedChunk(data, { x: 0, z: 1 });
+  seedChunk(data, { x: -1, z: 0 });
+  seedChunk(data, { x: 1, z: 1, wet: 3 });
+  const runtime = surveyRuntime(data);
+  assert.deepEqual(await homeHere(runtime, runtime.snapshot), { room: 3, known: 4 });
+  const bare = surveyRuntime(data, { x: 200, y: 64, z: 200 });
+  assert.equal(await homeHere(bare, bare.snapshot), null, "an unexplored own chunk has no here");
+});
+
+// The room bounds, each on both sides: a neighbour counts when it is dry, lava-free, in the overworld, its spread at most 4
+// and its ground within 4 blocks of the site's. Each row: the neighbour east of the site; the site is room 1 or 0 by the row.
+const BOUND_ROWS: readonly { readonly name: string; readonly neighbour: Ground & { readonly dimension?: string }; readonly room: number; readonly known: number }[] = [
+  { name: "a ground 4 blocks up counts", neighbour: { groundY: 68 }, room: 1, known: 1 },
+  { name: "a ground 5 blocks up does not", neighbour: { groundY: 69 }, room: 0, known: 1 },
+  { name: "a ground 4 blocks down counts", neighbour: { groundY: 60 }, room: 1, known: 1 },
+  { name: "a ground 5 blocks down does not", neighbour: { groundY: 59 }, room: 0, known: 1 },
+  { name: "a spread of 4 counts", neighbour: { spread: 4 }, room: 1, known: 1 },
+  { name: "a spread of 5 does not", neighbour: { spread: 5 }, room: 0, known: 1 },
+  { name: "a wet column does not", neighbour: { wet: 1 }, room: 0, known: 1 },
+  { name: "a lava column does not", neighbour: { lava: 1 }, room: 0, known: 1 },
+  { name: "a neighbour in another dimension is not a neighbour", neighbour: { dimension: "the_nether" }, room: 0, known: 0 },
+];
+for (const [cx, cz] of [[5, 5], [-5, -5]] as const) {
+  for (const row of BOUND_ROWS) {
+    test(`room bounds at chunk (${cx}, ${cz}): ${row.name}`, async (t) => {
+      const data = temporaryBotData({ closeAfter: t });
+      seedChunk(data, { x: cx, z: cz });
+      seedChunk(data, { x: cx + 1, z: cz, ...row.neighbour });
+      const runtime = surveyRuntime(data, { x: cx * 16 + 8, y: 64, z: cz * 16 + 8 });
+      const site = siteAtChunk(await homeSites(runtime, runtime.snapshot, [], style, 100), cx, cz);
+      assert.ok(site, "the site is listed");
+      assert.equal(site.room, row.room, "room");
+      assert.equal(site.known, row.known, "known");
+    });
+  }
+}

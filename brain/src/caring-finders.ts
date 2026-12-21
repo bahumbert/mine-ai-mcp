@@ -2,7 +2,7 @@
 import { describePlaces } from "#src/world/sighting-words.js";
 import { animalsNearby } from "./animals-nearby.ts";
 import { sameDimension } from "./bot-data-sql.ts";
-import { sitesClause, type HomeSite } from "./building/site-survey.ts";
+import { hereClause, sitesClause, type HomeSite, type Surroundings } from "./building/site-survey.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import { carried as carriedCount } from "./gathering/stacks.ts";
 import { STORAGE_FAMILY, carriesFamily } from "./inventory-room.ts";
@@ -70,6 +70,8 @@ export interface CaringFacts {
   readonly bed?: BedSources | null;
   /** The best known house sites, best first (the survey; absent or empty: the home hint names none). */
   readonly homeSites?: readonly HomeSite[];
+  /** The room the bot's own chunk gives to grow on (absent or null: the home hint names no here). */
+  readonly homeHere?: Surroundings | null;
   /** The chest need's fact (null or absent: no need). */
   readonly chest?: ChestFacts | null;
   /** The home's light read (null or absent: no home or no read yet, no need). */
@@ -203,7 +205,7 @@ const home: CaringFinder = (facts) => {
   const takes = facts.smallHouse.length ? `; a small house takes ${facts.smallHouse.map((entry) => `${entry.count} ${entry.role}`).join(", ")} blocks` : "";
   const carries = facts.carriedBlocks.length ? `; build can use other blocks per role: you carry ${facts.carriedBlocks.map((entry) => `${entry.count} ${entry.name}`).join(", ")}` : "";
   const sites = facts.homeSites ?? [];
-  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}${cheapHouseClause(facts.cheapHouse, sites[0])}${sitesClause(sites, facts.snapshot.position)}` }];
+  return [{ kind: "home", urgency: URGENCY.home, basic: false, text: `you have no house of your own yet${takes}${carries}${cheapHouseClause(facts.cheapHouse, sites[0])}${sitesClause(sites, facts.snapshot.position)}${hereClause(facts.homeHere ?? null)}` }];
 };
 
 /** The home hint's offer of a house from carried blocks: the ready step when they cover it, else the part they cannot. */

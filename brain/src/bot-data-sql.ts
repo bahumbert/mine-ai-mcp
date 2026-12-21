@@ -131,19 +131,59 @@ export function seenPlacesSql(block: string, from: Position, beyond: number, lim
     `WHERE m.material = '${block}' AND ${here} AND ${squared} > ${far * far} ORDER BY ${squared} LIMIT ${Math.max(1, Math.floor(limit))}`;
 }
 
+/** A neighbour of a home plot gives room to grow only when its ground rises or falls at most this many rows from the site's. */
+export const NEIGHBOUR_RISE = 4;
+
+/** A neighbour gives room to grow only when its ground spread is at most this many rows (a plain, not a slope). */
+export const NEIGHBOUR_SPREAD = 4;
+
+/**
+ * The room around a chunk (alias `c`, ground `g`): its 8 neighbours that are explored (`known`) and, of those, the dry
+ * ones with no lava, a ground spread within {@link NEIGHBOUR_SPREAD} and a ground height within {@link NEIGHBOUR_RISE}
+ * of the chunk's ground (`room`). An unexplored neighbour is neither; a neighbour of another dimension is neither.
+ */
+const roomAroundSql = () => {
+  // The 8 neighbour keys, looked up on the PRIMARY KEY (chunk_key = dimension|x|z, CHECKed by the table): a range on chunk_x
+  // only seeks the unique index's first column and scans every chunk_z in the strip (142 ms per read on 10 000 chunks)
+  const neighbours = "FROM frontier_chunks n JOIN frontier_chunk_ground ng ON ng.chunk_key = n.chunk_key WHERE n.dimension = c.dimension " +
+    "AND n.chunk_x IN (c.chunk_x - 1, c.chunk_x, c.chunk_x + 1) AND n.chunk_z BETWEEN c.chunk_z - 1 AND c.chunk_z + 1 AND NOT (n.chunk_x = c.chunk_x AND n.chunk_z = c.chunk_z)";
+  const room = `(SELECT COUNT(*) ${neighbours} AND ng.wet_columns = 0 AND ng.lava_columns = 0 AND ng.ground_spread <= ${NEIGHBOUR_SPREAD} AND ABS(ng.ground_y - g.ground_y) <= ${NEIGHBOUR_RISE})`;
+  const known = `(SELECT COUNT(*) ${neighbours})`;
+  return { room, known };
+};
+
 /**
  * The explored chunks of `dimension` within `radius` blocks of `from` whose ground rows (`frontier_chunk_ground`) have no
- * lava, best first: dry before wet, then the flattest ground, the fewest trees, the nearest. Rows: `chunk_x, chunk_z,
- * ground_y, ground_spread, wet_columns, tree_columns`. Null for a dimension that could break the literal.
+ * lava, best first: dry before wet, then the fewest known bad neighbours (`known - room`; an unexplored neighbour is not
+ * bad), the flattest ground, the fewest trees, the nearest. Rows: `chunk_x, chunk_z, ground_y, ground_spread, wet_columns,
+ * tree_columns, room, known`. Null for a dimension that could break the literal.
  */
 export function homeSitesSql(from: Position, radius: number, dimension: string, limit: number): string | null {
   const here = sameDimensionSql("c.dimension", dimension);
   if (here === null) return null;
   const squared = chunkDistanceSql("c.", from.x, from.z);
   const reach = Math.floor(radius);
-  return "SELECT c.chunk_x, c.chunk_z, g.ground_y, g.ground_spread, g.wet_columns, g.tree_columns FROM frontier_chunk_ground g JOIN frontier_chunks c ON c.chunk_key = g.chunk_key " +
-    `WHERE ${here} AND g.lava_columns = 0 AND ${squared} <= ${reach * reach} ` +
-    `ORDER BY (g.wet_columns > 0), g.ground_spread, g.tree_columns, ${squared} LIMIT ${Math.max(1, Math.floor(limit))}`;
+  const { room, known } = roomAroundSql();
+  // The chunks are read first, inside a box of chunks around `from` (a superset of the circle), so the ground rows are looked
+  // up only for those; the room and known subqueries run once per chunk in the inner select; the outer ORDER BY reads their columns
+  const box = (coordinate: number) => `${Math.floor((coordinate - reach) / 16) - 1} AND ${Math.floor((coordinate + reach) / 16) + 1}`;
+  return "SELECT chunk_x, chunk_z, ground_y, ground_spread, wet_columns, tree_columns, room, known FROM (" +
+    `SELECT c.chunk_x, c.chunk_z, g.ground_y, g.ground_spread, g.wet_columns, g.tree_columns, ${room} AS room, ${known} AS known, ${squared} AS dist ` +
+    "FROM frontier_chunks c CROSS JOIN frontier_chunk_ground g ON g.chunk_key = c.chunk_key " +
+    `WHERE ${here} AND c.chunk_x BETWEEN ${box(from.x)} AND c.chunk_z BETWEEN ${box(from.z)} AND g.lava_columns = 0 AND ${squared} <= ${reach * reach}) ` +
+    `ORDER BY (wet_columns > 0), (known - room), ground_spread, tree_columns, dist LIMIT ${Math.max(1, Math.floor(limit))}`;
+}
+
+/**
+ * The room around the explored chunk of `dimension` that holds `from`: `room, known` (see {@link roomAroundSql}); no row
+ * when that chunk is not explored. Null for a dimension that could break the literal.
+ */
+export function homeHereSql(from: Position, dimension: string): string | null {
+  const here = sameDimensionSql("c.dimension", dimension);
+  if (here === null) return null;
+  const { room, known } = roomAroundSql();
+  return `SELECT ${room} AS room, ${known} AS known FROM frontier_chunk_ground g JOIN frontier_chunks c ON c.chunk_key = g.chunk_key ` +
+    `WHERE ${here} AND c.chunk_x = ${Math.floor(from.x / 16)} AND c.chunk_z = ${Math.floor(from.z / 16)} LIMIT 1`;
 }
 
 const chunkListSql = (chunks: readonly (readonly [number, number])[]) => chunks.map(([x, z]) => `(chunk_x = ${Math.floor(x)} AND chunk_z = ${Math.floor(z)})`).join(" OR ");

@@ -260,15 +260,22 @@ test("the home hint offers the list step only when it covers every role", () => 
 
 test("the home hint names the best known sites, and its list step carries the first one's coordinates", () => {
   const sites: HomeSite[] = [
-    { door: { x: 120, y: 70, z: -44 }, spread: 1, wet: 0, trees: 3 },
-    { door: { x: 8, y: 64, z: 5 }, spread: 0, wet: 4, trees: 0 },
+    { door: { x: 120, y: 70, z: -44 }, spread: 1, wet: 0, trees: 3, room: 3, known: 8 },
+    { door: { x: 8, y: 64, z: 5 }, spread: 0, wet: 4, trees: 0, room: 1, known: 2 },
   ];
   const snapshot = { ...snapshotWith([]), position: { x: 0, y: 64, z: 0 } };
   const text = need({ ...facts(snapshot), cheapHouse: { blocks: ["cobblestone", "dirt"], door: true, styleDoor: "oak_door" }, homeSites: sites }, "home")[0]?.text;
   const step = JSON.stringify({ skill: "build", structure: "house", size: "small", own: true, materials: ["cobblestone", "dirt"], x: 120, y: 70, z: -44 });
   assert.equal(text, `${HOME_HEAD}; a temporary house from what you carry: ${step} (improve_house swaps in your style's blocks later); best known sites: `
-    + "128 blocks east at 120 70 -44 (flat within 1, dry, 3 of 100 columns under trees); "
-    + "9 blocks south-east at 8 64 5 (flat within 0, water in 4 of 100 columns, 0 of 100 columns under trees)");
+    + "128 blocks east at 120 70 -44 (flat within 1, dry, 3 of 100 columns under trees, room to grow on 3 of 8 sides, 0 unexplored); "
+    + "9 blocks south-east at 8 64 5 (flat within 0, water in 4 of 100 columns, 0 of 100 columns under trees, room to grow on 1 of 8 sides, 6 unexplored)");
+});
+
+test("the home hint names the room around the bot's own chunk, after the sites", () => {
+  const snapshot = { ...snapshotWith([]), position: { x: 0, y: 64, z: 0 } };
+  const text = need({ ...facts(snapshot), homeHere: { room: 3, known: 4 } }, "home")[0]?.text;
+  assert.ok(text?.endsWith("; here: room to grow on 3 of 8 sides, 4 unexplored"), String(text));
+  assert.equal(need({ ...facts(snapshot), homeHere: null }, "home")[0]?.text.includes("here:"), false, "no here without an explored own chunk");
 });
 
 /** The home hint the goal tier builds for a bot carrying `inventory` (the shared fake: sand and gravel fall). */
@@ -295,13 +302,17 @@ test("caringFor hands the home hint the shortest list of carried full blocks tha
   assert.ok(falling?.endsWith("the roof alone takes 49 (you carry no full block)"), String(falling));
 });
 
-/** A shared fake runtime whose bot-data reads answer the site survey's row shape (`homeSitesSql`: x, z, ground y, spread, wet, trees) and count the reads. */
+/** A shared fake runtime whose bot-data reads answer the survey's two shapes and count the survey reads: the sites (`homeSitesSql`: x, z, ground y, spread, wet, trees, room, known) and the here row (`homeHereSql`: room, known). */
 function surveyedHome(): { readonly runtime: FakeRuntime; readonly memory: AgentMemory; readonly reads: () => number } {
   const runtime = new FakeRuntime();
   let reads = 0;
-  runtime.queryBotData = async () => {
-    reads += 1;
-    return [[3, 2, 70, 1, 0, 4]];
+  runtime.queryBotData = async (sql) => {
+    // The sites query is the only one ordered; one survey read runs it once.
+    if (sql.includes("ORDER BY")) {
+      reads += 1;
+      return [[3, 2, 70, 1, 0, 4, 5, 6]];
+    }
+    return [[2, 5]];
   };
   const memory = new AgentMemory({ runtime, log: () => undefined, persona: testPersona() }, new Body(runtime, () => undefined, INSTANT_TYPING));
   return { runtime, memory, reads: () => reads };
@@ -311,7 +322,8 @@ test("caringFor reads the site survey into the home hint only while the hint can
   const snapshot = { ...snapshotWith([]), position: { x: 56, y: 70, z: 17 } };
   const homeless = surveyedHome();
   const { needs } = await caringFor({ memory: homeless.memory, facts: new GameFacts(homeless.runtime, () => undefined), runtime: homeless.runtime, style: undefined, log: () => undefined }, snapshot, 1);
-  assert.ok(needs.find((entry) => entry.kind === "home")?.text.endsWith("; best known sites: 20 blocks south at 56 70 37 (flat within 1, dry, 4 of 100 columns under trees)"), String(needs.find((entry) => entry.kind === "home")?.text));
+  // The sites clause, then the here clause for the bot's own chunk (room 2, known 5).
+  assert.ok(needs.find((entry) => entry.kind === "home")?.text.endsWith("; best known sites: 20 blocks south at 56 70 37 (flat within 1, dry, 4 of 100 columns under trees, room to grow on 5 of 8 sides, 2 unexplored); here: room to grow on 2 of 8 sides, 3 unexplored"), String(needs.find((entry) => entry.kind === "home")?.text));
   assert.equal(homeless.reads(), 1);
 
   const housed = surveyedHome();

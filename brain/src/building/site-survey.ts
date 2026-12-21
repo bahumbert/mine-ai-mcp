@@ -1,5 +1,5 @@
 // The home hint's site survey: the best house sites among the chunks a bot has seen, read from its own bot data, no walk.
-import { homeSitesSql } from "../bot-data-sql.ts";
+import { homeHereSql, homeSitesSql } from "../bot-data-sql.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
@@ -20,8 +20,14 @@ export const SURVEY_MOVE_BLOCKS = 16;
 /** Rows read from the bot data before the ones whose house box overlaps a protected area are dropped. */
 const SITE_ROWS = 64;
 
+/** Of the 8 chunks around a known one: how many are explored, and how many of those give room to grow (`known`, `room`). */
+export interface Surroundings {
+  readonly room: number;
+  readonly known: number;
+}
+
 /** A known chunk's site: its door (the house's north-facing door at the ground's height) and what its window showed. */
-export interface HomeSite {
+export interface HomeSite extends Surroundings {
   readonly door: Position;
   /** Max minus min of the dry columns' ground: 0 is flat. */
   readonly spread: number;
@@ -29,6 +35,12 @@ export interface HomeSite {
   readonly wet: number;
   /** Of the 100 window columns, the ones with a tree part above their ground. */
   readonly trees: number;
+}
+
+/** One survey read: the best sites, and the room around the bot's own chunk (null when that chunk is not explored). */
+export interface HomeSurveyRead {
+  readonly sites: readonly HomeSite[];
+  readonly here: Surroundings | null;
 }
 
 /**
@@ -51,20 +63,46 @@ export async function homeSites(runtime: BotRuntime, snapshot: BotSnapshot, area
 
 /** A row of `homeSitesSql` as a site; null for a row of another shape (a reply the survey does not know). */
 function siteFromRow(row: readonly (string | number | null)[]): HomeSite | null {
-  if (row.length !== 6 || !row.every((cell) => typeof cell === "number" && Number.isFinite(cell))) return null;
-  const [chunkX, chunkZ, groundY, spread, wet, trees] = row as number[];
+  if (row.length !== 8 || !row.every((cell) => typeof cell === "number" && Number.isFinite(cell))) return null;
+  const [chunkX, chunkZ, groundY, spread, wet, trees, room, known] = row as number[];
   const door = { x: chunkX! * 16 + 8, y: groundY!, z: chunkZ! * 16 + 5 };
-  return { door, spread: spread!, wet: wet!, trees: trees! };
+  return { door, spread: spread!, wet: wet!, trees: trees!, room: room!, known: known! };
+}
+
+/** The 8 chunks around a chunk: the room-to-grow count's denominator. */
+const SIDES = 8;
+
+/**
+ * The room the bot's own chunk gives to grow on (`homeHereSql`), or null when the chunk the bot stands in is not explored.
+ * Reads the bot data only, no block and no walk.
+ */
+export async function homeHere(runtime: BotRuntime, snapshot: BotSnapshot): Promise<Surroundings | null> {
+  const sql = homeHereSql(snapshot.position, snapshot.dimension);
+  if (sql === null) return null;
+  const row = (await runtime.queryBotData(sql))[0];
+  if (row === undefined || row.length !== 2 || !row.every((cell) => typeof cell === "number" && Number.isFinite(cell))) return null;
+  const [room, known] = row as number[];
+  return { room: room!, known: known! };
 }
 
 /**
- * The home hint's sites clause (spec D6): `; best known sites: 37 blocks north-east at 120 70 -44 (flat within 1, dry, 3 of
- * 100 columns under trees); ...`; empty when there are none.
+ * The home hint's sites clause (spec D6): `; best known sites: 37 blocks north-east at 120 70 -44 (flat within 1, dry, 3 of 100
+ * columns under trees, room to grow on 3 of 8 sides, 5 unexplored); ...`; empty when there are none.
  */
 export function sitesClause(sites: readonly HomeSite[], from: Position): string {
   if (sites.length === 0) return "";
-  const parts = sites.map((site) => `${describeWay(from, site.door)} at ${site.door.x} ${site.door.y} ${site.door.z} (flat within ${site.spread}, ${site.wet === 0 ? "dry" : `water in ${site.wet} of 100 columns`}, ${site.trees} of 100 columns under trees)`);
+  const parts = sites.map((site) => `${describeWay(from, site.door)} at ${site.door.x} ${site.door.y} ${site.door.z} (flat within ${site.spread}, ${site.wet === 0 ? "dry" : `water in ${site.wet} of 100 columns`}, ${site.trees} of 100 columns under trees, ${roomText(site)})`);
   return `; best known sites: ${parts.join("; ")}`;
+}
+
+/** `room to grow on R of 8 sides, U unexplored`: the room of a site, and its unexplored chunks (8 less the explored ones). */
+function roomText(surroundings: Surroundings): string {
+  return `room to grow on ${surroundings.room} of ${SIDES} sides, ${SIDES - surroundings.known} unexplored`;
+}
+
+/** The home hint's here clause, for the chunk the bot stands in: `; here: room to grow on 3 of 8 sides, 4 unexplored`; empty when none. */
+export function hereClause(here: Surroundings | null): string {
+  return here === null ? "" : `; here: ${roomText(here)}`;
 }
 
 /**
@@ -73,26 +111,28 @@ export function sitesClause(sites: readonly HomeSite[], from: Position): string 
  * failures; the next read after a success is logged again if it fails.
  */
 export class HomeSurvey {
-  private cached: { readonly at: number; readonly dimension: string; readonly from: Position; readonly sites: readonly HomeSite[] } | null = null;
+  private cached: { readonly at: number; readonly dimension: string; readonly from: Position; readonly survey: HomeSurveyRead } | null = null;
   private failing = false;
 
   constructor(private readonly log: (line: string) => void) {}
 
-  async sites(runtime: BotRuntime, snapshot: BotSnapshot, style: Style): Promise<readonly HomeSite[]> {
+  /** The sites and the room around the bot's own chunk, both from one read that the cache keeps (see the class note). */
+  async sites(runtime: BotRuntime, snapshot: BotSnapshot, style: Style): Promise<HomeSurveyRead> {
     const now = monotonicNow();
     const kept = this.cached;
     if (kept !== null && now - kept.at < SURVEY_CACHE_MS && kept.dimension === snapshot.dimension
-      && Math.hypot(snapshot.position.x - kept.from.x, snapshot.position.z - kept.from.z) < SURVEY_MOVE_BLOCKS) return kept.sites;
-    let sites: readonly HomeSite[];
+      && Math.hypot(snapshot.position.x - kept.from.x, snapshot.position.z - kept.from.z) < SURVEY_MOVE_BLOCKS) return kept.survey;
+    let survey: HomeSurveyRead;
     try {
-      sites = await homeSites(runtime, snapshot, await runtime.protectedRegions(), style);
+      const sites = await homeSites(runtime, snapshot, await runtime.protectedRegions(), style);
+      survey = { sites, here: await homeHere(runtime, snapshot) };
       this.failing = false;
     } catch (error) {
       if (!this.failing) this.log(`could not read the known house sites, so the home hint names none: ${String(error)}`);
       this.failing = true;
-      sites = [];
+      survey = { sites: [], here: null };
     }
-    this.cached = { at: now, dimension: snapshot.dimension, from: snapshot.position, sites };
-    return sites;
+    this.cached = { at: now, dimension: snapshot.dimension, from: snapshot.position, survey };
+    return survey;
   }
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { biomesSeenSql, chestStockSql, containerRow } from "./bot-data-sql.ts";
+import { biomesSeenSql, chestStockSql, containerRow, homeHereSql, homeSitesSql } from "./bot-data-sql.ts";
 
 const NEAR = { x: 0, y: 64, z: 0 };
 
@@ -60,4 +60,22 @@ test("biomesSeenSql: the biomes sampled in the explored chunks of a dimension, b
     assert.match(sql, /ORDER BY b\.biome$/u);
   }
   assert.equal(biomesSeenSql("over'world"), null);
+});
+
+test("homeSitesSql: room and known per site, dry before room before flatness; the neighbours are an IN on chunk_x and a range on chunk_z the unique index serves, the chunks read first (12-17 ms per read on 10 000 chunks, not 142); a bad dimension gives no statement", () => {
+  const sql = homeSitesSql({ x: 0, y: 64, z: 0 }, 256, "overworld", 64);
+  assert.ok(sql !== null);
+  assert.match(sql, /\) AS room, \(SELECT COUNT\(\*\) FROM frontier_chunks n .* AS known, /u);
+  assert.match(sql, /n\.chunk_x IN \(c\.chunk_x - 1, c\.chunk_x, c\.chunk_x \+ 1\) AND n\.chunk_z BETWEEN c\.chunk_z - 1 AND c\.chunk_z \+ 1/u);
+  assert.doesNotMatch(sql, /ABS\(n\./u);
+  assert.match(sql, /FROM frontier_chunks c CROSS JOIN frontier_chunk_ground g/u);
+  assert.match(sql, /ORDER BY \(wet_columns > 0\), \(known - room\), ground_spread, tree_columns, dist LIMIT 64$/u);
+  assert.equal(homeSitesSql({ x: 0, y: 64, z: 0 }, 256, "over'world", 64), null);
+});
+
+test("homeHereSql: the room of the chunk holding the position, no statement for a bad dimension", () => {
+  const sql = homeHereSql({ x: -1, y: 64, z: 17 }, "overworld");
+  assert.ok(sql !== null);
+  assert.match(sql, /c\.chunk_x = -1 AND c\.chunk_z = 1 LIMIT 1$/u);
+  assert.equal(homeHereSql({ x: 0, y: 64, z: 0 }, "over'world"), null);
 });
