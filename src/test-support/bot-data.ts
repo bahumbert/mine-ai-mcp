@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { BotDataScope } from "../bot-data/bot-data-identity.js";
 import type { BotDataOperation } from "../bot-data/bot-data-operations.js";
+import type { LastDeath } from "../bot-data/last-death.js";
 import { SqlBotData } from "../bot-data/sql-bot-data.js";
 
 export interface TemporaryBotDataOptions {
@@ -19,6 +20,20 @@ export function temporaryBotData({ botId, closeAfter }: TemporaryBotDataOptions 
   });
   closeAfter?.after(() => data.close());
   return data;
+}
+
+/**
+ * Writes the legacy last-death row a test starts from (`bot_last_death`). Production never writes this row any more:
+ * the death events are the record; only a test that needs the row seeds it.
+ */
+export function seedLastDeath(data: SqlBotData, death: LastDeath): void {
+  data.transaction(
+    (database) => database
+      .prepare(`INSERT OR REPLACE INTO bot_last_death (bot_id, dimension, x, y, z, observed_at, cause)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(death.botId, death.dimension, death.position.x, death.position.y, death.position.z, death.observedAt, death.cause),
+    { name: "seed-last-death" },
+  );
 }
 
 /**

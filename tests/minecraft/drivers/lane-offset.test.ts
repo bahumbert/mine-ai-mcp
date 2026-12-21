@@ -360,7 +360,7 @@ async function recordDriverRun(run: CensusRun, file: string, frame: ArenaFrame):
         policy = { ...policy, effective: { ...policy.effective,
           combat: { ...policy.effective.combat, ...changes.combat } } };
       }
-      if (action === "view_status") result = { status: "succeeded", situation: observeLiveSituation(bot, data, () => ({ owner: "idle", activeAction: null })) } as ActionResult;
+      if (action === "view_status") result = { status: "succeeded", situation: await observeLiveSituation(bot, data, () => ({ owner: "idle", activeAction: null })) } as ActionResult;
       return { action, durationMs: 1, result, summary: action, ...(action === "view_status" && { survivalPolicy: policy }) };
     },
   });

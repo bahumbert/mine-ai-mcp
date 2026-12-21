@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type PlayerDeathContext, readDeathStatus, recordEvent, recordLastDeath } from "../../bot-data/index.js";
+import { type PlayerDeathContext, readDeathStatus, recordEvent } from "../../bot-data/index.js";
 import { createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import { countedTurnYield } from "../../test-support/counted-turn-yield.js";
 import type { TurnYieldOptions } from "../../utils/turn-yield.js";
 import { Vec3 } from "vec3";
-import { temporaryBotData } from "../../test-support/bot-data.js";
+import { seedLastDeath, temporaryBotData } from "../../test-support/bot-data.js";
 import { createDiscardedItems } from "../../world/discarded-items.js";
 import { ITEM_GONE_SETTLE_TICKS } from "../../world/item-pickup.js";
 import { AGE_PACKET_TICKS, MS_PER_ON_TIME_TICK, SERVER_ANSWER_TICKS, SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
@@ -64,7 +64,7 @@ test("death recovery returns its named no-record refusal with schema-valid curre
 test("death recovery refuses another dimension before asking navigation to move", async (t) => {
   const { bot } = createFakeBot();
   const data = temporaryBotData({ closeAfter: t });
-  recordLastDeath(data, {
+  seedLastDeath(data, {
     botId: bot.username,
     dimension: "the_nether",
     position: { x: 30.5, y: 70, z: -4.5 },
@@ -87,6 +87,13 @@ test("death recovery refuses another dimension before asking navigation to move"
   assert.match("error" in result ? result.error : "", /DEATH_DIMENSION_MISMATCH/);
   assert.deepEqual(result.pickup.center, { x: 30.5, y: 70, z: -4.5 });
   assert.doesNotThrow(() => action.resultSchema.parse(result));
+});
+
+test("the death context a recovery reads back is the one the cause packet recorded", async (t) => {
+  // The fixture's context is the one the recovery reads back: a dropped context would make the walk guards vacuous.
+  const context = deathContext([{ item: "stone", count: 2 }]);
+  const scene = recoveryScene(t, 20, 800, false, false, undefined, { context });
+  assert.deepEqual((await readDeathStatus(scene.data, scene.bot.username, undefined)).lastDeath?.carried, context.carried);
 });
 
 /** What a recovery scene varies beyond its timing: the deaths' contexts, a held stack, a pickup race, an unreachable site. */
@@ -134,8 +141,6 @@ function recoveryScene(t: test.TestContext, rate: number, age: number | undefine
   recordEvent(data, scene.bot.username, { type: "player_death", observedAt: new Date(640_000).toISOString(), summary: "died",
     payload: { dimension: options.lastDimension ?? dimension, position: site, cause: null, ...(age !== undefined && { worldAge: age }),
       ...(options.context && { context: options.context }) } });
-  // The fixture's context is the one the recovery reads back: a dropped context would make the walk guards vacuous.
-  if (options.context) assert.deepEqual(readDeathStatus(data, scene.bot.username, undefined).lastDeath?.carried, options.context.carried);
   const discarded = createDiscardedItems();
   const added = listenersAddedSince(scene.bot);
   const arrivals: number[] = [];
@@ -238,6 +243,16 @@ for (const rate of [20, 10]) {
     assert.match("error" in result ? result.error : "", /DEATH_ITEMS_NOT_SEEN/u);
     assert.doesNotMatch("error" in result ? result.error : "", /have passed/u);
     assert.equal(result.pickup.recovery?.worldTicksAgo, null);
+    await assertNothingLeft(scene);
+  });
+
+  test(`a request aborted while its pile read is pending attaches no listener (${rate} tps)`, async t => {
+    const scene = recoveryScene(t, rate);
+    using _timers = scene.clock.install();
+    const pending = scene.start();
+    scene.lifetime.abort();
+    await scene.clock.settle(pending, 5_000);
+    for (const event of PICKUP_EVENTS) assert.equal(scene.added(event), 0, event);
     await assertNothingLeft(scene);
   });
 
@@ -349,7 +364,7 @@ for (const rate of [20, 10]) {
     const first = await scene.clock.settle(scene.start(), 5_000);
     assert.match("error" in first ? first.error : "", /DEATH_ITEMS_NOT_SEEN/u);
     assert.deepEqual(pileVisits(scene), [{ deathObservedAt: new Date(640_000).toISOString(), outcome: "empty" }]);
-    assert.equal(readDeathStatus(scene.data, scene.bot.username, scene.bot.time.age).lastDeath?.pileChecked, true);
+    assert.equal((await readDeathStatus(scene.data, scene.bot.username, scene.bot.time.age)).lastDeath?.pileChecked, true);
     const walksBefore = scene.calls.navigations;
     const second = await scene.clock.settle(scene.start(), 100);
     assert.equal("error" in second ? second.error : "", "[NOTHING_LOST] You lost nothing at your death at 0 64 0 (its site was already looked for); there is nothing to recover.");

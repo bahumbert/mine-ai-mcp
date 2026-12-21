@@ -4,7 +4,8 @@ import type { WindowsExports } from "prismarine-windows";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { readRecentEvents } from "../actions/read-recent-events/read-recent-events.js";
-import { botEventInputSchema, readLastDeath, readNotificationSummary, SqlBotData } from "../bot-data/index.js";
+import { botEventInputSchema, parseLastDeath, readNotificationSummary, SqlBotData } from "../bot-data/index.js";
+import { readDeathRowsOp } from "../bot-data/operations/deaths.js";
 import { closeSqlDatabase } from "../bot-data/sql-bot-data.js";
 import { persistentBotData } from "../test-support/bot-data.js";
 import { personalRespawnObservation, recordPersonalRespawn } from "../actions/portal-entry/respawn-knowledge.js";
@@ -186,7 +187,7 @@ test("death requests cancellation once, records one event, and detaches without 
       respawn: null,
     },
   });
-  assert.deepEqual(readLastDeath(data, bot.username), {
+  assert.deepEqual(parseLastDeath((await data.run(readDeathRowsOp, { botId: bot.username })).last), {
     botId: "RuntimeBot", dimension: "overworld",
     position: { x: 12.5, y: 64, z: -3.25 },
     observedAt: page.events[0]!.observedAt, cause: null,

@@ -67,7 +67,7 @@ const EMPTY_COMBAT_CONTEXT: HostileContext = { resolvedIds: new Set(), attackerI
 export type ObserveStatusActivity = () => LiveSituation["activity"];
 
 /** Refresh the queryable status rows, then report the same facts plus what is loaded nearby. */
-export function observeLiveSituation(
+export async function observeLiveSituation(
   bot: Bot,
   data: SqlBotData,
   observeActivity: ObserveStatusActivity,
@@ -75,7 +75,7 @@ export function observeLiveSituation(
   fightMargin: () => number = () => DEFAULT_COMBAT_POLICY.fight_margin,
   combatContext: HostileContext = EMPTY_COMBAT_CONTEXT,
   seen?: (item: string) => SeenSource,
-): LiveSituation {
+): Promise<LiveSituation> {
   const snapshot = snapshotBotStatus(bot);
   updateBotStatus(data, snapshot);
   const air = airSupplyTicks(bot);
@@ -85,7 +85,7 @@ export function observeLiveSituation(
   const ticksUntilChange =
     phase === null ? null : phase === "night" ? ticksUntilDay(snapshot.timeOfDay) : ticksUntilNight(snapshot.timeOfDay);
   const carried = carriedStacks(snapshot.inventory);
-  const { lastDeath, recentDeaths } = readDeathStatus(data, bot.username, bot.time?.age, deathHostilesNow(bot, snapshot.dimension));
+  const { lastDeath, recentDeaths } = await readDeathStatus(data, bot.username, bot.time?.age, deathHostilesNow(bot, snapshot.dimension));
   const { vitals: armourVitals, ...conditionFacts } = observeConditionFacts(bot, seen);
   const sightings = unloadedSightings(bot);
   return {
@@ -594,6 +594,6 @@ export function createViewStatusAction(bot: Bot, data: SqlBotData, observeActivi
     execution: { kind: "information" },
     annotations: viewStatusAnnotations,
     parse: parseViewStatusRequest,
-    execute: async () => ({ status: "succeeded", situation: observeLiveSituation(bot, data, observeActivity, observeCoverExit, fightMargin, combatContext, seen) }),
+    execute: async () => ({ status: "succeeded", situation: await observeLiveSituation(bot, data, observeActivity, observeCoverExit, fightMargin, combatContext, seen) }),
   });
 }

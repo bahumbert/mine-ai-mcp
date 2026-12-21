@@ -16,71 +16,71 @@ function waterBot(t: TestContext, options: { entities: Readonly<Record<number, F
   return { bot, data: temporaryBotData({ botId: "TestBot", closeAfter: t }) };
 }
 
-function groupsOf(bot: Bot, data: ReturnType<typeof temporaryBotData>, name: string) {
-  const situation = observeLiveSituation(bot, data, idleActivity);
+async function groupsOf(bot: Bot, data: ReturnType<typeof temporaryBotData>, name: string) {
+  const situation = await observeLiveSituation(bot, data, idleActivity);
   const parsed = viewStatusResultSchema.parse({ status: "succeeded", situation });
   return parsed.situation.nearby.mobs.filter((mob) => mob.name === name);
 }
 
 const sheep = (x: number, y: number, z: number, extra: Record<string, unknown> = {}) => loaded("sheep", new Vec3(x, y, z), extra);
 
-test("inWater counts the sheep whose feet stand in water and leaves the dry one out of the count", (t) => {
+test("inWater counts the sheep whose feet stand in water and leaves the dry one out of the count", async (t) => {
   const { bot, data } = waterBot(t, {
     entities: { 201: sheep(1.5, 62.6, 0.5), 202: sheep(3.5, 62.6, 0.5), 203: sheep(5.5, 64, 0.5) },
     cells: { "1,62,0": "water", "3,62,0": "water" },
   });
-  const [group] = groupsOf(bot, data, "sheep");
+  const [group] = await groupsOf(bot, data, "sheep");
   assert.ok(group);
   assert.equal(group.count, 3);
   assert.equal(group.inWater, 2);
 });
 
-test("inWater is absent when no loaded sheep stands in water", (t) => {
+test("inWater is absent when no loaded sheep stands in water", async (t) => {
   const { bot, data } = waterBot(t, { entities: { 201: sheep(1.5, 64, 0.5), 202: sheep(3.5, 64, 0.5) } });
-  const [group] = groupsOf(bot, data, "sheep");
+  const [group] = await groupsOf(bot, data, "sheep");
   assert.ok(group);
   assert.equal(Object.hasOwn(group, "inWater"), false);
 });
 
-test("inWater skips a sheep in a chunk the server has not loaded", (t) => {
+test("inWater skips a sheep in a chunk the server has not loaded", async (t) => {
   const { bot, data } = waterBot(t, {
     entities: { 201: sheep(1.5, 62.6, 0.5), 202: sheep(20.5, 62.6, 0.5) },
     cells: { "1,62,0": "water", "20,62,0": "water" },
     loadedColumns: [[0, 0]],
   });
-  const [group] = groupsOf(bot, data, "sheep");
+  const [group] = await groupsOf(bot, data, "sheep");
   assert.ok(group);
   assert.equal(group.inWater, 1);
 });
 
-test("inWater counts a waterlogged block and kelp as water", (t) => {
+test("inWater counts a waterlogged block and kelp as water", async (t) => {
   const { bot, data } = waterBot(t, {
     entities: { 201: sheep(1.5, 62.6, 0.5), 202: sheep(3.5, 62.6, 0.5) },
     cells: { "1,62,0": { name: "oak_stairs", properties: { waterlogged: true } }, "3,62,0": "kelp_plant" },
   });
-  const [group] = groupsOf(bot, data, "sheep");
+  const [group] = await groupsOf(bot, data, "sheep");
   assert.ok(group);
   assert.equal(group.inWater, 2);
 });
 
-test("inWater is never given to a hostile species, even one standing in water", (t) => {
+test("inWater is never given to a hostile species, even one standing in water", async (t) => {
   const { bot, data } = waterBot(t, {
     entities: { 201: loaded("zombie", new Vec3(1.5, 62.6, 0.5)), 202: loaded("hoglin", new Vec3(3.5, 62.6, 0.5)) },
     cells: { "1,62,0": "water", "3,62,0": "water" },
   });
   for (const name of ["zombie", "hoglin"]) {
-    const [group] = groupsOf(bot, data, name);
+    const [group] = await groupsOf(bot, data, name);
     assert.ok(group, name);
     assert.equal(Object.hasOwn(group, "inWater"), false, name);
   }
 });
 
-test("inWater counts each age group's own members in water", (t) => {
+test("inWater counts each age group's own members in water", async (t) => {
   const { bot, data } = waterBot(t, {
     entities: { 201: sheep(1.5, 62.6, 0.5), 202: sheep(3.5, 62.6, 0.5, { baby: true }) },
     cells: { "1,62,0": "water", "3,62,0": "water" },
   });
-  const groups = groupsOf(bot, data, "sheep");
+  const groups = await groupsOf(bot, data, "sheep");
   assert.equal(groups.length, 2);
   for (const group of groups) {
     assert.equal(group.count, 1);
