@@ -986,7 +986,7 @@ test("a pen whose gates all read shut walks nowhere and reads the gates once", a
 });
 
 test("a walk out of the pen that is refused fails the step with its text: one read after the refusal, no use_gate", async () => {
-  const rigged = rig();
+  const rigged = rig([FENCES(23), GATE(2)], { position: at(0, 64, -4) });
   standRing(rigged.runtime, PAIR);
   rigged.runtime.areas.push(ownRegion(7, PAIR));
   rigged.kept.pen = pairOf("ready", 7);

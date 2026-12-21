@@ -71,6 +71,7 @@ test("gatesAfterVisit: each way the gates read after a visit gives its clause, o
   assert.deepEqual(await gatesAfterVisit(contextFor(refused), FENCED), { clause: "the gates of your pen could not be shut: the gate is too far" });
 
   const lost = fencedRuntime(true);
+  standAt(lost, 0.5, -3.5);
   lost.failNext.navigate = { error: "no route out" };
   assert.deepEqual(await gatesAfterVisit(contextFor(lost), FENCED), { clause: "the gates of your pen could not be shut: no route out" });
 
