@@ -334,9 +334,21 @@ export class McpBotRuntime implements BotRuntime {
     return (read?.find?.[0]?.listed ?? []).map(({ x, y, z, name: found, situation }) => ({ x, y, z, name: found, ...(situation !== undefined && { situation }) }));
   }
 
-  /** The dimension she is in now (read fresh: a portal changes it between two steps), as the frontier map's queries need it. */
-  private async dimensionNow(): Promise<string> {
-    return (await this.status()).dimension;
+  /** The status read in flight, shared by the frontier reads started meanwhile; cleared when it settles. */
+  #dimensionRead: Promise<string> | null = null;
+
+  /**
+   * The dimension she is in now (read fresh: a portal changes it between two steps), as the frontier map's queries need it.
+   * Reads started while one status read is in flight share it; once it settles the next read asks again.
+   */
+  private dimensionNow(): Promise<string> {
+    if (this.#dimensionRead !== null) return this.#dimensionRead;
+    const read = this.status().then((snapshot) => snapshot.dimension);
+    this.#dimensionRead = read;
+    void read.finally(() => {
+      this.#dimensionRead = null;
+    }).catch(() => {});
+    return read;
   }
 
   async seenAt(block: string, from: Position, beyond: number): Promise<SeenBlock | null> {

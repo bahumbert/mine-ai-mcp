@@ -618,6 +618,73 @@ test("sameDimensionSql strips minecraft: on both sides and refuses a value that 
   assert.equal(sameDimensionSql("dimension", "custom:the_deep-1.5/x"), "replace(dimension, 'minecraft:', '') = 'custom:the_deep-1.5/x'");
 });
 
+/** A client whose `view_status` answers wait in `held` until a test settles them; `query_bot_data` answers no rows. */
+function heldStatusClient(): ToolClient & { readonly names: string[]; readonly held: { resolve(): void; reject(error: Error): void }[] } {
+  const names: string[] = [];
+  const held: { resolve(): void; reject(error: Error): void }[] = [];
+  const situation = { position: { x: 0, y: 64, z: 0 }, dimension: "the_nether", vitals: { health: 20, food: 20 }, inventory: { stacks: [] }, nearby: { players: [] } };
+  const status = { structuredContent: { response: { format: "json", data: { result: { situation } } } } };
+  const rows = { structuredContent: { response: { format: "json", data: { result: { status: "succeeded", query: { rows: [] } } } } } };
+  return {
+    names,
+    held,
+    callTool: async (call) => {
+      names.push(call.name);
+      if (call.name !== "view_status") return rows;
+      return await new Promise<typeof status>((resolve, reject) => held.push({ resolve: () => resolve(status), reject }));
+    },
+    close: async () => {},
+  };
+}
+
+/** One macrotask turn: every call started so far reaches the client (the fake answers on no timer). */
+const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** How many `view_status` calls the client has received. */
+const statusCount = (client: { readonly names: readonly string[] }) => client.names.filter((name) => name === "view_status").length;
+
+test("eight concurrent frontier reads send one view_status", async () => {
+  const client = heldStatusClient();
+  const runtime = McpBotRuntime.over(client);
+  const reads = Array.from({ length: 8 }, () => runtime.unseenAlong(ORIGIN, FAR));
+  await turn();
+  assert.equal(client.held.length, 1, "the eight reads wait on one status");
+  for (const answer of client.held) answer.resolve();
+  await Promise.all(reads);
+  assert.deepEqual(client.names, ["view_status", ...Array.from({ length: 8 }, () => "query_bot_data")]);
+});
+
+test("a frontier read after the shared one settled reads the dimension again", async () => {
+  const client = heldStatusClient();
+  const runtime = McpBotRuntime.over(client);
+  const first = [runtime.unseenAlong(ORIGIN, FAR), runtime.unseenAlong(ORIGIN, FAR)];
+  await turn();
+  for (const answer of client.held) answer.resolve();
+  await Promise.all(first);
+  const before = statusCount(client);
+  const second = runtime.unseenAlong(ORIGIN, FAR);
+  await turn();
+  assert.equal(statusCount(client), before + 1, "a portal may have changed the dimension: the next read asks again");
+  for (const answer of client.held) answer.resolve();
+  await second;
+});
+
+test("a failed shared status read fails each waiting read, and the next read tries again", async () => {
+  const client = heldStatusClient();
+  const runtime = McpBotRuntime.over(client);
+  const reads = Array.from({ length: 8 }, () => runtime.unseenAlong(ORIGIN, FAR));
+  await turn();
+  assert.equal(statusCount(client), 1, "the eight reads wait on one status");
+  for (const answer of client.held) answer.reject(new Error("status unavailable"));
+  const settled = await Promise.allSettled(reads);
+  assert.equal(settled.filter((outcome) => outcome.status === "rejected").length, 8, "every waiting read fails");
+  const next = runtime.unseenAlong(ORIGIN, FAR);
+  await turn();
+  assert.equal(statusCount(client), 2, "the next read sends a new view_status");
+  for (const answer of client.held) answer.resolve();
+  await next;
+});
+
 function statusClient(situation: Record<string, unknown>, survivalPolicy?: Record<string, unknown>): ToolClient {
   const data = { result: { situation: { position: { x: 0, y: 64, z: 0 }, vitals: { health: 20, food: 20 }, inventory: { stacks: [] }, nearby: { players: [] }, ...situation } }, ...(survivalPolicy === undefined ? {} : { survivalPolicy }) };
   return { callTool: async () => ({ structuredContent: { response: { format: "json", data } } }), close: async () => {} };
