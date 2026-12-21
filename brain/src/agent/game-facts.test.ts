@@ -120,8 +120,15 @@ const BREAD = { name: "bread", count: 5, points: 5, saturation: 1 };
 const BED = { name: "white_bed", count: 1, families: ["bed"] };
 
 /** A runtime that knows the bed recipe and where sheep and cows are; `reads` collects the mob lists `mobWhereabouts` was asked. */
+/**
+ * STOPGAP (plan 2026-12-21-ranching-food-and-gates Task 3): wheat given a wild source, so the rows that expect the fetch text
+ * (`get_items wheat`) keep it. Live wheat is crop-only (`get-items-loot-and-mobs.md`), a contract check of that is still open.
+ */
+const WILD_WHEAT_STOPGAP = { wheat: [{ block: "wheat", chance: 1, planted: false }] } as const;
+
 function animalRuntime(): { runtime: FakeRuntime; reads: (readonly string[])[] } {
   const runtime = new FakeRuntime();
+  runtime.dropSources = { ...runtime.dropSources, ...WILD_WHEAT_STOPGAP };
   runtime.whereabouts = { sheep: sheepAnswer(), cow: cowAnswer };
   runtime.craftingNeeds = async () => ({ status: "ready", missing: [], recipes: [{ result: "white_bed", ingredients: [{ item: "white_wool", count: 3 }, { item: "oak_planks", count: 3 }] }] });
   runtime.mobDrops = { white_wool: [{ mob: "sheep", chance: 1, hostile: false, loaded: 3, sightings: [] }] };
@@ -302,6 +309,7 @@ const HOLDS_NONE = "your pen holds 0: pen bring leads them in, wheat held";
 /** Facts for a pen test: `ranch` is what the home and the pen say, `sheep` the runtime's answer for sheep. */
 function penFacts(ranch: RanchFacts, sheep: MobWhereabouts = eatingAnswer("sheep", ["wheat"])): { runtime: FakeRuntime; facts: GameFacts } {
   const runtime = new FakeRuntime();
+  runtime.dropSources = { ...runtime.dropSources, ...WILD_WHEAT_STOPGAP };
   runtime.whereabouts = { sheep };
   return { runtime, facts: new GameFacts(runtime, () => {}, () => ranch) };
 }
@@ -509,4 +517,73 @@ test("breedFood: the near range is measured from the pen's box: 16 blocks east o
   assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 2, y: 64, z: 9 })), [], "17 blocks south");
   assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 11, y: 64, z: 4 })), [entry], "9 east, 12 south: 15 by the hypotenuse");
   assert.deepEqual(await facts.breedFood(GROWN_AT({ x: 14, y: 64, z: 4 })), [], "12 east, 12 south: 16.97, out");
+});
+
+// ---- the food a breed entry names when a crop feeds it (plan 2026-12-21-ranching-food-and-gates Task 3, spec D2) ----------
+
+const CENSUS_OF_COWS = (adults: number): PenCensus => ({ ...CENSUS_OF_SHEEP(adults), animals: [{ name: "cow", adults, young: 0 }] });
+const WHEAT_PLANTED = { wheat: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }] } as const;
+/** A pen of 3 grown cows that eat `eats`, the runtime's answer for them set; the fake's wild wheat seeds (from grass) are kept. */
+function cowPen(eats: string[]): { runtime: FakeRuntime; facts: GameFacts } {
+  const { runtime, facts } = penFacts({ ...READY, pen: penNote({ census: CENSUS_OF_COWS(3) }) });
+  runtime.whereabouts = { cow: eatingAnswer("cow", eats) };
+  return { runtime, facts };
+}
+/** The number of `mobSources` reads that asked for `item`: one per `foodWay` read of it, so a count that grows is a read again. */
+function countReadsOf(runtime: FakeRuntime, item: string): () => number {
+  let reads = 0;
+  const plain = runtime.mobSources.bind(runtime);
+  runtime.mobSources = async (items) => { if (items.includes(item)) reads++; return plain(items); };
+  return () => reads;
+}
+
+test("breedFood: a cow whose food only a planted crop gives, none carried, gets its entry with the farm step (grows), not a fetch", async () => {
+  const { runtime, facts } = cowPen(["wheat"]);
+  runtime.dropSources = { ...runtime.dropSources, ...WHEAT_PLANTED };
+  assert.deepEqual(await facts.breedFood(NOBODY_AT()), [{ animal: "cow", adults: 3, where: "pen", food: "wheat", others: 0, carried: 0, grows: { crop: "wheat", seed: "wheat_seeds" } }]);
+});
+
+test("breedFood: a kind whose foods are all rare or none gives no entry", async () => {
+  const { runtime, facts } = cowPen(["apple", "rotten_flesh"]);
+  runtime.dropSources = { ...runtime.dropSources, apple: [{ block: "oak_leaves", chance: 0.005, planted: false }] };
+  runtime.notDropped = new Set([...runtime.notDropped, "rotten_flesh"]);
+  assert.deepEqual(await facts.breedFood(NOBODY_AT()), []);
+});
+
+test("breedFood: a foodWay read that throws reads the food as fetched (today's entry, no grows) and is not kept: the next call reads again", async () => {
+  const { runtime, facts } = cowPen(["wheat"]);
+  runtime.dropSources = { ...runtime.dropSources, ...WHEAT_PLANTED };
+  const plain = runtime.mobSources.bind(runtime);
+  runtime.mobSources = async () => { throw new Error("no mob reads"); };
+  assert.deepEqual(await facts.breedFood(NOBODY_AT()), [{ animal: "cow", adults: 3, where: "pen", food: "wheat", others: 0, carried: 0 }], "the entry of today");
+  runtime.mobSources = plain;
+  assert.deepEqual(await facts.breedFood(NOBODY_AT()), [{ animal: "cow", adults: 3, where: "pen", food: "wheat", others: 0, carried: 0, grows: { crop: "wheat", seed: "wheat_seeds" } }], "read again, the farm way kept");
+});
+
+test("breedFood: the way of a food is read once per carried set: the same set reads nothing, a new item carried reads again", async () => {
+  const { runtime, facts } = cowPen(["wheat"]);
+  runtime.dropSources = { ...runtime.dropSources, ...WHEAT_PLANTED };
+  const wheatReads = countReadsOf(runtime, "wheat");
+  await facts.breedFood(NOBODY_AT());
+  const first = wheatReads();
+  assert.ok(first > 0, "the first call reads the way");
+  await facts.breedFood(NOBODY_AT());
+  assert.equal(wheatReads(), first, "the same carried names: kept");
+  await facts.breedFood({ ...NOBODY_AT(), inventory: [{ name: "wheat_seeds", count: 1, families: [] }] });
+  assert.ok(wheatReads() > first, "a new item carried: read again");
+});
+
+test("breedFood: the kept ways are cleared past 256 entries: 256 kept, the 257th clears them, the first key reads again", async () => {
+  const { runtime, facts } = cowPen(["wheat"]);
+  runtime.dropSources = { ...runtime.dropSources, ...WHEAT_PLANTED };
+  const wheatReads = countReadsOf(runtime, "wheat");
+  const carrying = (k: number): BotSnapshot => ({ ...NOBODY_AT(), inventory: [{ name: `junk_${k}`, count: 1, families: [] }] });
+  for (let k = 0; k < 256; k++) await facts.breedFood(carrying(k));
+  const kept = wheatReads();
+  await facts.breedFood(carrying(0));
+  assert.equal(wheatReads(), kept, "256 kept: the first is not read again");
+  await facts.breedFood(carrying(256));
+  const cleared = wheatReads();
+  await facts.breedFood(carrying(0));
+  assert.ok(wheatReads() > cleared, "the 257th key cleared the map: the first is read again");
 });

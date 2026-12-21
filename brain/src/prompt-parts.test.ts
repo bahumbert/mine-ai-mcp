@@ -355,6 +355,32 @@ test("the pen part with no bill (a pen stands, or the kinds are unread) shows th
   assert.equal(penText({ ...withPen(workP50()), penBill: null, breedFood: [] }, 0), "", "nothing to say");
 });
 
+test("the farm form of the breed line: a food a crop feeds, fewer than BREED_FOOD_MIN carried, says the farm step and never get_items (plan 2026-12-21-ranching-food-and-gates Task 3, spec D2)", () => {
+  const lastLine = (breed: BreedFood): string => penText({ ...withPen(workP50()), breedFood: [breed] }, 0).split("\n").at(-1) ?? "";
+  const WHEAT_GROWS = { crop: "wheat", seed: "wheat_seeds" };
+  assert.equal(
+    lastLine({ ...COW_BREED, grows: WHEAT_GROWS }),
+    '- Breeding: 2 grown cow in your pen breed on wheat (you carry 0; 2 feed a pair): wheat is farmed, never fetched: the farm step ("crop":"wheat_seeds") or a farm of yours, then breed "in":"pen".',
+    "the crop is the food: farmed, in the pen",
+  );
+  assert.equal(
+    lastLine({ ...SHEEP_BREED, carried: 0, grows: { crop: "wheat", seed: "wheat_seeds" }, food: "hay_block", others: 0 }),
+    '- Breeding: 3 grown sheep near your pen breed on hay_block (you carry 0; 2 feed a pair): hay_block is crafted from farmed wheat, never fetched: the farm step ("crop":"wheat_seeds") or a farm of yours, craft hay_block, then breed.',
+    "the crop is not the food, near: crafted from the crop, no in:pen",
+  );
+  assert.equal(
+    lastLine({ ...COW_BREED, food: "hay_block", grows: WHEAT_GROWS }),
+    '- Breeding: 2 grown cow in your pen breed on hay_block (you carry 0; 2 feed a pair): hay_block is crafted from farmed wheat, never fetched: the farm step ("crop":"wheat_seeds") or a farm of yours, craft hay_block, then breed "in":"pen".',
+    "the crop is not the food, in the pen: the pen's breed in",
+  );
+  assert.doesNotMatch(lastLine({ ...COW_BREED, grows: WHEAT_GROWS }), /get_items/u, "a farm line never says get_items");
+});
+
+test("the farm form's food is kept when BREED_FOOD_MIN or more is carried: the breed line is the unchanged one (plan 2026-12-21-ranching-food-and-gates Task 3, spec D2)", () => {
+  const fed = penText({ ...withPen(workP50()), breedFood: [{ ...COW_BREED, carried: BREED_FOOD_MIN, grows: { crop: "wheat", seed: "wheat_seeds" } }] }, 0).split("\n").at(-1) ?? "";
+  assert.equal(fed, '- Breeding: 2 grown cow in your pen breed on wheat (you carry 2; 2 feed a pair): breed "in":"pen".');
+});
+
 test("the pen part sits after the animals part and the work shrink order sheds it right after paused", () => {
   const keys = workParts(withPen(workP50())).map((candidate) => candidate.key);
   assert.equal(keys[keys.indexOf("animals") + 1], "pen");

@@ -72,7 +72,7 @@ test("a work call at a home beside a pen of two grown cows carrying wheat shows 
   } finally { await h.stop(); }
 });
 
-test("a work call beside a pen of two grown cows with no wheat fetches it, then the breed line without a fetch runs the breed step to its outcome within a bound (plan 2026-12-21-level6-c-review-fixes Task 7)", async () => {
+test("a work call beside a pen of two grown cows with no wheat fetches it (wheat given a wild source: stopgap), then the breed line without a fetch runs the breed step to its outcome within a bound (plan 2026-12-21-level6-c-review-fixes Task 7)", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();
   const plan = planPen(PEN_GATE, "north", 5, 1);
@@ -82,6 +82,9 @@ test("a work call beside a pen of two grown cows with no wheat fetches it, then 
   for (const gate of plan.gates) { runtime.world.set(areaKey(gate.x, gate.y, gate.z), "oak_fence_gate"); runtime.openCells.set(areaKey(gate.x, gate.y, gate.z), false); }
   runtime.animalsRead = cowsRead(2);
   runtime.whereabouts = { cow: { mob: "cow", hostile: false, drops: [], eats: ["wheat"], loaded: 1 } };
+  // STOPGAP: wheat has a wild source here (the wild `wheat` block, as the fake's default), so the fetch text stays; live wheat is
+  // crop-only (plan 2026-12-21-ranching-food-and-gates Task 3).
+  runtime.dropSources = { ...runtime.dropSources, wheat: [{ block: "wheat", chance: 1, planted: false }] };
   const h = setup(clock, {}, runtime);
   h.agent["memory"].setHome(HOME_AT_DOOR);
   await h.agent["memory"].savePen({ ...FENCED, size: 5, box: plan.box, census: { seenAt: "t0", changedAt: "t0", animals: [{ name: "cow", adults: 2, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 } });
@@ -105,6 +108,35 @@ test("a work call beside a pen of two grown cows with no wheat fetches it, then 
     assert.equal(work.steps[0]!.outcome, "done", `the fetch finished: ${work.steps[0]!.detail}`);
     assert.equal(work.steps[1]!.step, "breed cow with wheat in the pen", "the breed step ran");
     assert.equal(work.steps[1]!.outcome, "done", `the breed finished: ${work.steps[1]!.detail}`);
+  } finally { await h.stop(); }
+});
+
+test("a work call beside a pen of two grown cows with wheat only farmed (no wild wheat, no wheat carried) shows the farm form of the breed line and runs the farm step it names to an outcome within a bound (plan 2026-12-21-ranching-food-and-gates Task 3)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const plan = planPen(PEN_GATE, "north", 5, 1);
+  const runtime = new PenReadRuntime();
+  runtime.blockTags = { ...runtime.blockTags, oak_fence: ["fences"], oak_fence_gate: ["fence_gates"] };
+  for (const cell of plan.ring) runtime.world.set(areaKey(cell.x, cell.y, cell.z), "oak_fence");
+  for (const gate of plan.gates) { runtime.world.set(areaKey(gate.x, gate.y, gate.z), "oak_fence_gate"); runtime.openCells.set(areaKey(gate.x, gate.y, gate.z), false); }
+  runtime.animalsRead = cowsRead(2);
+  runtime.whereabouts = { cow: { mob: "cow", hostile: false, drops: [], eats: ["wheat"], loaded: 1 } };
+  // Wheat comes only from a planted crop (its seed, `wheat_seeds`, is fetched from short grass): the food is farmed, not fetched.
+  runtime.dropSources = { ...runtime.dropSources, wheat: [{ block: "wheat", chance: 1, planted: true, seed: "wheat_seeds" }] };
+  const h = setup(clock, {}, runtime);
+  h.agent["memory"].setHome(HOME_AT_DOOR);
+  await h.agent["memory"].savePen({ ...FENCED, size: 5, box: plan.box, census: { seenAt: "t0", changedAt: "t0", animals: [{ name: "cow", adults: 2, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 } });
+  h.runtime.snapshot = { ...h.runtime.snapshot, inventory: [{ name: "stick", count: 1 }] };
+  const work = ordinary(h);
+  h.action.reply({ step: { skill: "farm" as const, crop: "wheat_seeds", size: 3 } }, { done: "carry on" });
+  try {
+    await h.start();
+    await reaches(clock, () => work.steps.length > 0);
+    assert.match(h.action.requests[0]?.at(-1)?.content ?? "", /- Breeding: 2 grown cow in your pen breed on wheat \(you carry 0; 2 feed a pair\): wheat is farmed, never fetched: the farm step \("crop":"wheat_seeds"\) or a farm of yours, then breed "in":"pen"\./u, "the first work prompt names the farm step, not a fetch");
+    // The next action from the farm form is the farm step it names, and it ends (done or failed) within the bound: never left running.
+    const [first] = work.steps;
+    assert.equal(first!.step, "farm wheat_seeds (3x3)", "the step reached is the farm step the breed line names");
+    assert.ok(first!.outcome === "done" || first!.outcome === "failed", `the farm step ended: ${first!.outcome} ${first!.detail}`);
   } finally { await h.stop(); }
 });
 

@@ -1,8 +1,9 @@
 // What a bot lacks (food, a bed's wool) and what an animal drops that fills it (plan 2026-12-16-l6-explore-enough Task 8).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { openNeeds, penClause, usesOf, type OpenNeeds } from "./animal-uses.ts";
+import { breedChoice, openNeeds, penClause, usesOf, type OpenNeeds } from "./animal-uses.ts";
 import type { BedSources } from "./caring-finders.ts";
+import type { FoodWay } from "./gathering/how-to-get.ts";
 import type { MobSource } from "./gathering/mob-source.ts";
 import type { KnownPen } from "./memory.ts";
 import { snapshotWith } from "./prompt-fixtures.ts";
@@ -97,5 +98,48 @@ test("penClause: a bringable pen says how many grown of the kind it holds (0 wit
 
 test("penClause: a pen that a bring cannot use says nothing", () => {
   assert.equal(penClause("sheep", ["wheat"], NOTHING_CARRIED, PEN_AT_HOME, false), "");
+});
+
+// ---- the food a breed line names (plan 2026-12-21-ranching-food-and-gates Task 3, spec D2) ----------------------------
+
+const FETCH: FoodWay = { way: "fetch" };
+const RARE: FoodWay = { way: "rare" };
+const WHEAT_FARM: FoodWay = { way: "farm", crop: "wheat", seed: "wheat_seeds", seedFetch: true };
+const HAY_VIA_WHEAT: FoodWay = { way: "farm", crop: "wheat", seed: "wheat_seeds", seedFetch: true, via: "hay_block" };
+const OWN_SEED_CARROT: FoodWay = { way: "farm", crop: "carrot", seed: "carrot", seedFetch: false };
+const OWN_SEED_POTATO: FoodWay = { way: "farm", crop: "potato", seed: "potato", seedFetch: false };
+const carriedOf = (...names: string[]) => snapshotWith(names.map((name) => ({ name, count: 1, families: [] }))).inventory;
+
+test("breedChoice: a carried food first, then the first fetched one: the crafted food and its crop wait", () => {
+  const ways = new Map<string, FoodWay>([["hay_block", HAY_VIA_WHEAT], ["wheat", WHEAT_FARM], ["sugar", FETCH]]);
+  assert.deepEqual(breedChoice(["hay_block", "wheat", "sugar"], NOTHING_CARRIED, ways), { food: "sugar", others: 2, carried: 0 }, "a fetched food, no grows");
+  assert.deepEqual(breedChoice(["wheat"], carriedOf("wheat"), new Map<string, FoodWay>([["wheat", WHEAT_FARM]])), { food: "wheat", others: 0, carried: 1, grows: { crop: "wheat", seed: "wheat_seeds" } }, "only wheat eaten and 1 carried: named with its farm way kept");
+});
+
+test("breedChoice: with no fetched food, the crop itself is farmed before a crafted food of its crop", () => {
+  const ways = new Map<string, FoodWay>([["hay_block", HAY_VIA_WHEAT], ["wheat", WHEAT_FARM], ["sugar", { way: "none" }]]);
+  assert.deepEqual(breedChoice(["hay_block", "wheat", "sugar"], NOTHING_CARRIED, ways), { food: "wheat", others: 2, carried: 0, grows: { crop: "wheat", seed: "wheat_seeds" } });
+});
+
+test("breedChoice: a farm food whose seed is not fetched and not carried is no choice; the crafted food with a usable seed is", () => {
+  const wheatNoSeed: FoodWay = { way: "farm", crop: "wheat", seed: "wheat_seeds", seedFetch: false };
+  const ways = new Map<string, FoodWay>([["hay_block", HAY_VIA_WHEAT], ["wheat", wheatNoSeed]]);
+  assert.deepEqual(breedChoice(["wheat", "hay_block"], NOTHING_CARRIED, ways), { food: "hay_block", others: 1, carried: 0, grows: { crop: "wheat", seed: "wheat_seeds" } });
+  assert.deepEqual(breedChoice(["wheat", "hay_block"], carriedOf("wheat_seeds"), ways), { food: "wheat", others: 1, carried: 0, grows: { crop: "wheat", seed: "wheat_seeds" } }, "its seed carried: usable, the crop itself first");
+});
+
+test("breedChoice: a pig whose foods are all own-seed farms with none carried is no line; a carrot carried is the choice", () => {
+  const ways = new Map<string, FoodWay>([["carrot", OWN_SEED_CARROT], ["potato", OWN_SEED_POTATO]]);
+  assert.equal(breedChoice(["carrot", "potato"], NOTHING_CARRIED, ways), null);
+  assert.deepEqual(breedChoice(["carrot", "potato"], carriedOf("carrot"), ways), { food: "carrot", others: 1, carried: 1, grows: { crop: "carrot", seed: "carrot" } });
+});
+
+test("breedChoice: rare or none foods give no line, and a food missing from the ways (its read failed) is read as fetched", () => {
+  const rows: readonly { readonly eats: string[]; readonly ways: [string, FoodWay][]; readonly want: unknown }[] = [
+    { eats: ["apple"], ways: [["apple", RARE]], want: null },
+    { eats: ["apple", "rotten_flesh"], ways: [["apple", RARE], ["rotten_flesh", { way: "none" }]], want: null },
+    { eats: ["apple", "sugar"], ways: [["apple", RARE]], want: { food: "sugar", others: 1, carried: 0 } },
+  ];
+  for (const row of rows) assert.deepEqual(breedChoice(row.eats, NOTHING_CARRIED, new Map<string, FoodWay>(row.ways)), row.want, `eats ${row.eats.join(", ")}`);
 });
 

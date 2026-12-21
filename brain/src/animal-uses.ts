@@ -1,5 +1,6 @@
 // What the bot lacks that an animal drops (food, a bed's wool) and the words that tell it (plan 2026-12-16-l6-explore-enough Task 8, spec D6).
 import { bedNeedFires, findCaringNeeds, type BedSources } from "./caring-finders.ts";
+import type { FoodWay } from "./gathering/how-to-get.ts";
 import { carried } from "./gathering/stacks.ts";
 import type { MobWhereabouts } from "./gathering/mob-source.ts";
 import type { KnownPen } from "./memory.ts";
@@ -42,6 +43,27 @@ export function openNeeds(snapshot: BotSnapshot, bed: BedSources | null, foodRes
 export function foodFor(eats: readonly string[], inventory: BotSnapshot["inventory"]): { food: string; others: number; carried: number } {
   const food = eats.find((item) => carried(inventory, item) > 0) ?? eats[0];
   return { food, others: eats.length - 1, carried: carried(inventory, food) };
+}
+
+/**
+ * The food a breed line names for a kind (plan 2026-12-21-ranching-food-and-gates Task 3, spec D2): the first carried food
+ * of `eats`, else the first fetched one, else the first usable farmed one whose crop is the food itself, then any usable
+ * farmed one. A farmed food is usable when its seed is fetched or carried. A `rare` or `none` food is never named, and a food
+ * with no way in `ways` reads as fetched. `grows` is set when the named food is farmed. Null: no food to name, so no breed entry.
+ */
+export function breedChoice(eats: readonly string[], inventory: BotSnapshot["inventory"], ways: ReadonlyMap<string, FoodWay>): { food: string; others: number; carried: number; grows?: { crop: string; seed: string } } | null {
+  const wayOf = (item: string): FoodWay => ways.get(item) ?? { way: "fetch" };
+  const usableFarm = (item: string) => {
+    const way = wayOf(item);
+    return way.way === "farm" && (way.seedFetch || carried(inventory, way.seed) > 0) ? way : null;
+  };
+  const food = eats.find((item) => carried(inventory, item) > 0 && wayOf(item).way !== "rare" && wayOf(item).way !== "none")
+    ?? eats.find((item) => wayOf(item).way === "fetch")
+    ?? eats.find((item) => usableFarm(item)?.crop === item)
+    ?? eats.find((item) => usableFarm(item) !== null);
+  if (food === undefined) return null;
+  const way = wayOf(food);
+  return { food, others: eats.length - 1, carried: carried(inventory, food), ...(way.way === "farm" ? { grows: { crop: way.crop, seed: way.seed } } : {}) };
 }
 
 /**

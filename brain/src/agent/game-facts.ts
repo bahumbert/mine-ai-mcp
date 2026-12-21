@@ -6,11 +6,11 @@ import type { MaterialCount } from "../building/blueprint.ts";
 import { PEN_SIZES } from "../building/pen.ts";
 import { penBill, carriedParts, type PenBill } from "../building/pen-parts.ts";
 import { animalMobs } from "../animals-nearby.ts";
-import { foodFor, openNeeds, penClause, usesOf, type MobDrops } from "../animal-uses.ts";
+import { breedChoice, openNeeds, penClause, usesOf, type MobDrops } from "../animal-uses.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { bedNeedFires, type BedSources } from "../caring-finders.ts";
 import { bedSources } from "../caring.ts";
-import { obtainedBy } from "../gathering/how-to-get.ts";
+import { foodWay, obtainedBy, type FoodWay } from "../gathering/how-to-get.ts";
 import type { MobWhereabouts } from "../gathering/mob-source.ts";
 import type { KnownPen } from "../memory.ts";
 import type { HomeRecord, KnownPlace } from "../mind.ts";
@@ -29,7 +29,13 @@ export interface RanchFacts {
   readonly places: readonly KnownPlace[];
 }
 
-/** A pen of the bot's home that a bring can use holds these grown of a kind: the food they breed with (`breedFood`). */
+/** The farmed food kept per carried set before the ways are cleared (`waysOf`). */
+const FOOD_WAYS_KEPT = 256;
+
+/**
+ * A pen of the bot's home that a bring can use holds these grown of a kind: the food they breed with (`breedFood`). `grows` is set
+ * when that food is farmed (plan 2026-12-21-ranching-food-and-gates Task 3): the crop it is, and the seed that plants it.
+ */
 export interface BreedFood {
   readonly animal: string;
   readonly adults: number;
@@ -37,6 +43,7 @@ export interface BreedFood {
   readonly food: string;
   readonly others: number;
   readonly carried: number;
+  readonly grows?: { readonly crop: string; readonly seed: string };
 }
 
 /** Whether a bring can lead animals into this pen from the home: ready, in the bot's dimension, built for the home's door, size 5 or more (`lead_animals` refuses 3 and 4). */
@@ -73,6 +80,8 @@ export class GameFacts {
   private readonly tempts = new Map<string, readonly string[] | null>();
   /** The bed recipe's mob-made ingredients, by bed item (what the brain needs of it, the item and its count, does not change). */
   private readonly beds = new Map<string, BedSources>();
+  /** `foodWay` answers by food and the sorted names of the carried items (a new item carried reads again); a failed read is not kept. */
+  private readonly foodWays = new Map<string, FoodWay>();
 
   constructor(private readonly runtime: BotRuntime, private readonly log: (line: string) => void, private readonly ranch: () => RanchFacts = () => ({ home: null, pen: null, places: [] })) {}
 
@@ -136,15 +145,44 @@ export class GameFacts {
       ...(nearPen ? [...sight.values()].filter((mob) => !census.some((kind) => kind.name === mob.name) && grownOf(mob) >= 2).map((mob) => ({ name: mob.name, adults: grownOf(mob), where: "near" as const })) : []),
     ].filter((kind) => sight.get(kind.name)?.breedable === undefined);
     await this.readSpecies(candidates.map((kind) => kind.name).filter((name) => !this.eats.has(name)), false);
-    const fed = candidates.flatMap((kind): BreedFood[] => {
+    const fed: BreedFood[] = [];
+    for (const kind of candidates) {
       const eats = this.eats.get(kind.name);
-      if (eats === undefined || eats === null || eats.length === 0) return [];
-      const food = foodFor(eats, snapshot.inventory);
+      if (eats === undefined || eats === null || eats.length === 0) continue;
+      const choice = breedChoice(eats, snapshot.inventory, await this.waysOf(eats, snapshot.inventory));
+      if (choice === null) continue;
       // A near kind with the feed a pair already carried gets no line: its near form would say `get_items`, for food the bot has.
-      if (kind.where === "near" && food.carried >= BREED_FOOD_MIN) return [];
-      return [{ animal: kind.name, adults: kind.adults, where: kind.where, ...food }];
-    });
+      if (kind.where === "near" && choice.carried >= BREED_FOOD_MIN) continue;
+      fed.push({ animal: kind.name, adults: kind.adults, where: kind.where, ...choice });
+    }
     return fed.sort((a, b) => b.adults - a.adults || (a.animal < b.animal ? -1 : 1)).slice(0, 2);
+  }
+
+  /**
+   * The way of each of these foods (`foodWay`), read once per food and carried set (plan 2026-12-21-ranching-food-and-gates Task 3):
+   * a read that throws keeps nothing and its food reads as fetched (the breed line of today). The kept ways are cleared past
+   * `FOOD_WAYS_KEPT` entries.
+   */
+  private async waysOf(foods: readonly string[], inventory: BotSnapshot["inventory"]): Promise<ReadonlyMap<string, FoodWay>> {
+    const carriedNames = inventory.map((stack) => stack.name).sort().join(",");
+    const ways = new Map<string, FoodWay>();
+    for (const food of foods) {
+      const key = `${food}|${carriedNames}`;
+      const kept = this.foodWays.get(key);
+      if (kept !== undefined) {
+        ways.set(food, kept);
+        continue;
+      }
+      const read = await foodWay(this.runtime, food).catch((): null => null);
+      if (read === null) {
+        ways.set(food, { way: "fetch" });
+        continue;
+      }
+      this.foodWays.set(key, read);
+      if (this.foodWays.size > FOOD_WAYS_KEPT) this.foodWays.clear();
+      ways.set(food, read);
+    }
+    return ways;
   }
 
   /** The home and the pen when the bot stands within reach of the home's door (`homeOutOfReach`) and owns a house; else null. */

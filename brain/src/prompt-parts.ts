@@ -426,13 +426,26 @@ function usesWithPen(input: WorkInput): Readonly<Record<string, string>> | undef
   return Object.fromEntries([...names].map((name) => [name, [input.animalUses?.[name], input.animalPen?.[name]].filter(Boolean).join("; ")] as const).filter(([, text]) => text !== ""));
 }
 
-/** One breed line: the grown of a kind the food feeds, and the pen (`in`) or near it; the food it is fetched as, and the others it eats. */
+/**
+ * One breed line: the grown of a kind the food feeds, and the pen (`in`) or near it; the food it is fetched as, and the others it eats.
+ * A farmed food the bot does not carry enough of is named as farmed, never fetched: the farm step (its seed), or a crafted food
+ * made from the farmed crop (spec D2 of plan 2026-12-21-ranching-food-and-gates).
+ */
 function breedLineText(entry: BreedFood): string {
   const others = entry.others > 0 ? ` or ${entry.others} other foods` : "";
   const where = entry.where === "pen" ? "in your pen" : "near your pen";
   const fed = entry.carried >= BREED_FOOD_MIN;
-  const then = entry.where === "pen" ? (fed ? `breed "in":"pen".` : `get_items ${entry.food}, then breed "in":"pen".`) : `get_items ${entry.food}, then breed.`;
-  return `- Breeding: ${entry.adults} grown ${entry.animal} ${where} breed on ${entry.food}${others} (you carry ${entry.carried}; ${BREED_FOOD_MIN} feed a pair): ${then}`;
+  const breedAt = entry.where === "pen" ? `breed "in":"pen".` : `breed.`;
+  return `- Breeding: ${entry.adults} grown ${entry.animal} ${where} breed on ${entry.food}${others} (you carry ${entry.carried}; ${BREED_FOOD_MIN} feed a pair): ${fed ? breedAt : breedText(entry, breedAt)}`;
+}
+
+/** The part of a breed line that gets the food when the bot carries too little of it: fetched, or farmed (`grows`), then the breed. */
+function breedText(entry: BreedFood, breedAt: string): string {
+  const grows = entry.grows;
+  if (grows === undefined) return `get_items ${entry.food}, then ${breedAt}`;
+  const farm = `the farm step ("crop":"${grows.seed}") or a farm of yours`;
+  if (grows.crop === entry.food) return `${entry.food} is farmed, never fetched: ${farm}, then ${breedAt}`;
+  return `${entry.food} is crafted from farmed ${grows.crop}, never fetched: ${farm}, craft ${entry.food}, then ${breedAt}`;
 }
 
 /** The breed lines kept at a level: all at level 0, the first at level 1. */

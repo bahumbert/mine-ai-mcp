@@ -387,12 +387,13 @@ export function workWorst(): WorkInput {
     animalUses: animalUsesWorst(),
     animalLearned: animalLearnedWorst(),
     // The pen clauses at their longest (a pen holding fewer than 2 grown, a 30-character food and 5 other foods), the bill with nothing carried,
-    // and two breed lines (a kind in the pen, a kind near it): the pen part's room in the ordinary worst.
+    // and two breed lines (a kind in the pen, a kind near it) in the crafted farm form (the food made from a farmed crop, 30 characters
+    // each): the pen part's room in the ordinary worst.
     animalPen: Object.fromEntries(animalsWorst().map((mob, index) => [mob.name, `your pen holds 0: pen bring leads them in, ${filler(30, `penfood${index}`).replaceAll(" ", "_")} or 5 other foods held`])),
     penBill: penBill({ fence: null, gate: null }),
     breedFood: [
-      { animal: animalsWorst()[0]!.name, adults: 12, where: "pen", food: filler(30, "breedpen").replaceAll(" ", "_"), others: 5, carried: 0 },
-      { animal: animalsWorst()[1]!.name, adults: 12, where: "near", food: filler(30, "breednear").replaceAll(" ", "_"), others: 5, carried: 0 },
+      { animal: animalsWorst()[0]!.name, adults: 12, where: "pen", food: filler(30, "breedpen").replaceAll(" ", "_"), others: 5, carried: 0, grows: { crop: filler(30, "breedcrop").replaceAll(" ", "_"), seed: filler(30, "breedseed").replaceAll(" ", "_") } },
+      { animal: animalsWorst()[1]!.name, adults: 12, where: "near", food: filler(30, "breednear").replaceAll(" ", "_"), others: 5, carried: 0, grows: { crop: filler(30, "breedcrop2").replaceAll(" ", "_"), seed: filler(30, "breedseed2").replaceAll(" ", "_") } },
     ] satisfies BreedFood[],
     steps: [...stepRecords(9, 700), fullInventoryStep()],
     made: {
