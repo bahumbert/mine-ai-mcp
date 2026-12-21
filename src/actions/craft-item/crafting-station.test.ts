@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Vec3 } from "vec3";
-import type { NavigationRuntime } from "../../navigation/index.js";
+import type { Goal, NavigationRuntime } from "../../navigation/index.js";
 import { craftingBot } from "../../test-support/crafting.js";
-import { type FakeClock, createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
+import { type FakeClock, createFakeClock } from "../../test-support/fake-bot/index.js";
+import { observation } from "../../test-support/navigation.js";
 import type { WorldBlock } from "../../world/placement.js";
 import { placeCarriedBlockNearby } from "../../world/index.js";
 import { placedTableAt, prepareCraftingStation, reachCraftingTable, startTableHold } from "./crafting-station.js";
@@ -12,8 +13,8 @@ import { recordPlacementSent } from "../../world/own-placement.js";
 const position = new Vec3(3, 64, 1);
 const table = { name: "crafting_table", position } as WorldBlock;
 
-function stationFixture(carried: Record<string, number>, clock?: FakeClock) {
-  const fixture = craftingBot(carried, false, [], { clock });
+function stationFixture(carried: Record<string, number>, clock?: FakeClock, cells?: Record<string, string>) {
+  const fixture = craftingBot(carried, false, [], { clock, cells });
   const id = fixture.bot.registry.itemsByName.crafting_table!.id;
   const placed: string[] = [];
   const place: typeof placeCarriedBlockNearby = async (_bot, _name, options) => {
@@ -67,21 +68,89 @@ test("a fresh request with no table in reach places the carried one and keeps wh
 
 test("a table beyond reach is walked back to, and one in reach is not", async () => {
   const walks: string[] = [];
+  const walkGoals: string[] = [];
+  const { bot } = craftingBot({}, false, [], { cells: { "3,64,1": "crafting_table" } });
   const walking = {
-    navigate: async () => {
+    navigate: async ({ goal }: { goal: Goal }) => {
       walks.push("walk");
+      const resolved = goal.resolve(observation());
+      walkGoals.push(resolved.kind === "active" ? resolved.revision : resolved.kind);
+      // The walk ends near the table, where it is in sight.
+      bot.entity.position = new Vec3(0.5, 64, 0.5);
       return { status: "completed", elapsedMs: 0 };
     },
   } as unknown as NavigationRuntime;
-  const { bot } = createFakeBot({ position: new Vec3(0.5, 64, 0.5) });
 
-  await reachCraftingTable(bot, walking, table, undefined);
-  assert.deepEqual(walks, [], "3 blocks away is within reach");
+  bot.entity.position = new Vec3(0.5, 64, 0.5);
+  const near = await reachCraftingTable(bot, walking, table, undefined);
+  assert.equal(near.kind, "in_sight");
+  assert.deepEqual(walks, [], "3 blocks away and in sight: no walk");
 
   bot.entity.position = new Vec3(30.5, 64, 0.5);
-  await reachCraftingTable(bot, walking, table, undefined);
-  assert.deepEqual(walks, ["walk"]);
+  const far = await reachCraftingTable(bot, walking, table, undefined);
+  assert.equal(far.kind, "in_sight");
+  assert.deepEqual(walks, ["walk"], "30 blocks away: one walk brings it in sight");
+  // A far table's first walk is the near one (`approachInSight`); the sight walk is the walled case below.
+  assert.deepEqual(walkGoals, ["near:3,64,1:2"], "30 blocks away: the walk first goes near the table");
 });
+
+/** A table at 3,64,1 with a stone wall between it and the bot's usual place at 0,64,0. */
+function walledTable(): Record<string, string> {
+  const cells: Record<string, string> = { "3,64,1": "crafting_table" };
+  for (let z = -1; z <= 3; z += 1) for (const y of [64, 65]) cells[`2,${y},${z}`] = "stone";
+  return cells;
+}
+
+test("a table in reach behind a wall: the walk asked for is the block-in-sight goal of that table", async () => {
+  const goals: string[] = [];
+  const { bot } = craftingBot({}, false, [], { cells: walledTable() });
+  bot.entity.position = new Vec3(0.5, 64, 0.5);
+  const walking = {
+    navigate: async ({ goal }: { goal: Goal }) => {
+      const resolved = goal.resolve(observation());
+      goals.push(resolved.kind === "active" ? resolved.revision : resolved.kind);
+      bot.entity.position = new Vec3(5.5, 64, 1.5); // east of the table, with no wall between
+      return { status: "completed", elapsedMs: 0 };
+    },
+  } as unknown as NavigationRuntime;
+
+  const found = await reachCraftingTable(bot, walking, table, undefined);
+
+  assert.equal(found.kind, "in_sight");
+  assert.deepEqual(goals, ["block-in-sight:3,64,1:4.5"], "one sight walk to a place that sees the table, with the sight reach");
+});
+
+// A table in reach that only a wall hides: it is walked to once when a walk is offered; the carried table is placed when
+// the walk does not see it, or when no walk is offered at all (an unseen table is then not used).
+for (const row of [
+  { name: "the walk to it sees it", walked: true },
+  { name: "the walk to it fails", walked: false },
+  { name: "no walk is offered", walked: undefined },
+]) {
+  test(`a table in reach seen only through a wall, ${row.name}`, async () => {
+    const f = stationFixture({ crafting_table: 1 }, undefined, walledTable());
+    f.bot.entity.position = new Vec3(0.5, 64, 0.5);
+    const asked: Vec3[] = [];
+    const walk = row.walked === undefined ? {} : {
+      approach: async (found: WorldBlock) => {
+        asked.push(found.position);
+        return row.walked!;
+      },
+    };
+
+    const station = await prepareCraftingStation(f.bot, noItems, true, { hold: f.hold, place: f.place, ...walk });
+
+    assert.equal(station.kind, "ready");
+    if (row.walked === undefined) {
+      assert.deepEqual(asked, []);
+      assert.deepEqual(f.placed, ["place"], "an unseen table is not used without a walk: the carried one is placed");
+      return;
+    }
+    assert.deepEqual(asked, [position], "the table in reach is walked to once, since no clear line reaches it");
+    assert.deepEqual(f.placed, row.walked ? [] : ["place"], row.walked ? "the walk reached it: no table is placed" : "the walk failed: the carried table is placed");
+    if (!row.walked) assert.deepEqual(placedTableAt(f.hold), { x: 3, y: 64, z: 1 });
+  });
+}
 
 test("an abort after the table landed but before the placement answered: the next attempt uses that table", async () => {
   const f = stationFixture({ crafting_table: 1 });
@@ -126,6 +195,16 @@ test("an abort before the table landed: the next attempt finds the cell empty an
 
   assert.equal(station.kind, "ready");
   assert.deepEqual(f.placed, ["place"]);
+});
+
+test("no table in reach, seen or walkable, and the carried one cannot be placed: the refusal states the sight rule and the 4.5-block reach", async () => {
+  const f = stationFixture({ crafting_table: 1 });
+  const noPlace = (async () => ({ kind: "failed", error: "no free cell" })) as unknown as typeof placeCarriedBlockNearby;
+
+  const station = await prepareCraftingStation(f.bot, noItems, true, { hold: f.hold, place: noPlace });
+
+  assert.equal(station.kind, "failed");
+  assert.match(station.kind === "failed" ? station.error : "", /\[CRAFTING_TABLE_REQUIRED\][\s\S]*4\.5 blocks[\s\S]*clear line from the eye/);
 });
 
 test("a table made for the batch is reported as crafted and counted as put down, so a table target is not under-credited", async () => {

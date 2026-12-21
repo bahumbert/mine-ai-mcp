@@ -9,6 +9,7 @@ import type { WorkstationOperations } from "../temporary-workstation.js";
 import { CarriedCounts } from "../../test-support/carried-counts.js";
 import { type FakeClock, createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { ANSWERED_ATTEMPT_MS, answeredAttemptMs, furnaceWindow, observedFurnace } from "../../test-support/furnace.js";
+import { observation } from "../../test-support/navigation.js";
 import { watch } from "../../test-support/pending.js";
 import { SERVER_CLOCK_STOPPED_MS } from "../../world/world-age.js";
 import { beginSmeltItem, createSmeltItemAction, parseSmeltItemRequest, smeltItem, smeltItemResultSchema, type SmeltItemDependencies } from "./index.js";
@@ -71,9 +72,9 @@ test("a non-smeltable input is refused before any insert and an output names its
 /** A mocked clock the test installs: the smelt's waits for the server (world age, wall bound) run on it. */
 const mockedClock = () => createFakeClock({ mode: "mocked" });
 
-/** `clock`: a mocked one the test installs, for a test whose waits run on it. */
-function smeltingBot({ clock, ticksPerSecond = 20 }: { readonly clock?: FakeClock; readonly ticksPerSecond?: number } = {}) {
-  const harness = createFakeBot({ clock, server: { ticksPerSecond }, version: "1.21.4", carried: { raw_iron: 3, coal: 1 }, cells: { "2,64,0": "furnace" } });
+/** `clock`: a mocked one the test installs, for a test whose waits run on it. `cells`: the world's blocks, the furnace at 2,64,0 by default. */
+function smeltingBot({ clock, ticksPerSecond = 20, cells = { "2,64,0": "furnace" } }: { readonly clock?: FakeClock; readonly ticksPerSecond?: number; readonly cells?: Record<string, string> } = {}) {
+  const harness = createFakeBot({ clock, server: { ticksPerSecond }, version: "1.21.4", carried: { raw_iron: 3, coal: 1 }, cells });
   const counts = new CarriedCounts(harness.inventory, harness.bot.registry);
   /** A furnace transfer's change to what the bot carries, as the server's slot updates make it. */
   const adjust = (name: string, delta: number) => {
@@ -119,7 +120,7 @@ function smeltingBot({ clock, ticksPerSecond = 20 }: { readonly clock?: FakeCloc
     now: () => performance.now(),
     pause: async () => undefined,
   };
-  return { bot, dependencies, adjust, server: harness.server };
+  return { bot, dependencies, adjust, server: harness.server, world: harness.world };
 }
 
 for (const stopped of [false, true]) {
@@ -172,6 +173,130 @@ for (const stopped of [false, true]) {
   });
 }
 
+
+test("a furnace in reach behind a wall: the bot walks to see it before opening", async () => {
+  const clock = mockedClock();
+  using _installed = clock.install();
+  const cells: Record<string, string> = { "0,64,3": "furnace" };
+  for (let x = -1; x <= 2; x += 1) for (const y of [64, 65]) cells[`${x},${y},1`] = "stone";
+  const { bot, dependencies } = smeltingBot({ clock, cells });
+  bot.entity.position = new Vec3(0.5, 64, 0.5);
+  let walks = 0;
+  let opened = 0;
+  const movementOptions: unknown[] = [];
+  const walkGoals: string[] = [];
+  const walkingDependencies: SmeltItemDependencies = {
+    ...dependencies,
+    createMovements: (_bot, options) => {
+      movementOptions.push(options);
+      return {} as never;
+    },
+    navigate: async ({ goal }) => {
+      walks += 1;
+      const resolved = goal.resolve(observation());
+      walkGoals.push(resolved.kind === "active" ? resolved.revision : resolved.kind);
+      // The walk ends on the far side of the wall, where the furnace is in sight.
+      bot.entity.position = new Vec3(0.5, 64, 5.5);
+      return { status: "completed", elapsedMs: 0 };
+    },
+    openFurnace: async (...args) => {
+      opened += 1;
+      return dependencies.openFurnace(...args);
+    },
+  };
+
+  const result = await clock.settle(smeltItem(bot, navigation,
+    { itemName: "raw_iron", count: 3, fuelItemName: "coal", x: 0, y: 64, z: 3 }, {}, walkingDependencies), 60_000);
+
+  assert.equal(walks, 1, "the wall hides the furnace from where the bot stands: one walk to a place that sees it");
+  assert.deepEqual(movementOptions, [{ allowDigging: false }], "the sight walk does not dig through the wall");
+  assert.deepEqual(walkGoals, ["block-in-sight:0,64,3:4.5"], "the walk goes to a place that sees this furnace, with the sight reach");
+  assert.equal(opened, 1);
+  assert.equal(result.status, "succeeded");
+});
+
+// The furnace at 0,64,3 seen from the bot at 0.5,64,0.5. Rows: a sealed 3x3x3 shell of stone no walk can see into (no
+// standing place sees it, so no walk runs), or the S1 wall where a sight walk runs but does not bring the bot to a place
+// that sees the furnace (the walk fails).
+const FURNACE_SEALED_SHELL = (): Record<string, string> => {
+  const cells: Record<string, string> = { "0,64,3": "furnace" };
+  for (let x = -1; x <= 1; x += 1) for (let y = 63; y <= 65; y += 1) for (let z = 2; z <= 4; z += 1) {
+    if (x === 0 && y === 64 && z === 3) continue;
+    cells[`${x},${y},${z}`] = "stone";
+  }
+  return cells;
+};
+const FURNACE_WALL_BETWEEN = (): Record<string, string> => {
+  const cells: Record<string, string> = { "0,64,3": "furnace" };
+  for (let x = -1; x <= 2; x += 1) for (const y of [64, 65]) cells[`${x},${y},1`] = "stone";
+  return cells;
+};
+
+for (const row of [
+  { name: "a sealed shell", cells: FURNACE_SEALED_SHELL(), refusal: /^\[FURNACE_NOT_IN_SIGHT\] No clear line/, walks: 0, reopens: true },
+  { name: "a wall whose sight walk does not bring the bot in sight", cells: FURNACE_WALL_BETWEEN(), refusal: /^\[FURNACE_NOT_IN_SIGHT\] The walk to a place that sees the furnace/, walks: 1, reopens: false },
+]) {
+  test(`a furnace no place sees (${row.name}) is refused, nothing is opened, and the walks are ${row.walks}`, async () => {
+    const clock = mockedClock();
+    using _installed = clock.install();
+    const { bot, dependencies, world } = smeltingBot({ clock, cells: row.cells });
+    bot.entity.position = new Vec3(0.5, 64, 0.5);
+    let opened = 0;
+    let walks = 0;
+    const refusingDependencies: SmeltItemDependencies = {
+      ...dependencies,
+      navigate: async (...args) => {
+        walks += 1;
+        return dependencies.navigate(...args);
+      },
+      openFurnace: async (...args) => {
+        opened += 1;
+        return dependencies.openFurnace(...args);
+      },
+    };
+    const request = { itemName: "raw_iron", count: 3, fuelItemName: "coal", x: 0, y: 64, z: 3 };
+
+    const refused = await clock.settle(smeltItem(bot, navigation, request, {}, refusingDependencies), 60_000);
+    assert.equal(refused.status, "failed");
+    assert.match(refused.error ?? "", row.refusal);
+    assert.equal(walks, row.walks, "a furnace no standing place sees is refused before any walk");
+    assert.equal(opened, 0);
+    if (!row.reopens) return;
+
+    // The cells on the north face open: the line from the bot's eye to the furnace is clear now.
+    for (let x = -1; x <= 1; x += 1) for (let y = 64; y <= 65; y += 1) world.setCell(new Vec3(x, y, 2), "air");
+    const result = await clock.settle(smeltItem(bot, navigation, request, {}, refusingDependencies), 60_000);
+
+    assert.equal(result.status, "succeeded");
+    assert.equal(opened, 1);
+  });
+}
+
+test("a furnace gone from its cell: FURNACE_NOT_PRESENT as before, and no walk", async () => {
+  const { bot, dependencies } = smeltingBot({ cells: {} });
+  bot.entity.position = new Vec3(0.5, 64, 0.5);
+  let walks = 0;
+  let opened = 0;
+  const guardDependencies: SmeltItemDependencies = {
+    ...dependencies,
+    navigate: async () => {
+      walks += 1;
+      return { status: "completed", elapsedMs: 0 };
+    },
+    openFurnace: async (...args) => {
+      opened += 1;
+      return dependencies.openFurnace(...args);
+    },
+  };
+
+  const result = await smeltItem(bot, navigation,
+    { itemName: "raw_iron", count: 3, fuelItemName: "coal", x: 0, y: 64, z: 3 }, {}, guardDependencies);
+
+  assert.equal(result.status, "failed");
+  assert.match(result.error ?? "", /FURNACE_NOT_PRESENT/);
+  assert.equal(walks, 0);
+  assert.equal(opened, 0);
+});
 
 test("does not insert anything into a furnace that already owns contents", async () => {
   let readProgress: (() => import("../../session/request.js").RequestEvidence) | undefined;

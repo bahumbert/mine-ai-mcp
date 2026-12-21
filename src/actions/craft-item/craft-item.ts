@@ -315,6 +315,15 @@ async function stationForBatch(
         planOptions,
         onCrafted: recordCrafted(progress),
         pending: progress.pending,
+        approach: async (table) => {
+          try {
+            return (await reachCraftingTable(bot, navigation, table, context.signal)).kind === "in_sight";
+          } catch {
+            // A walk that throws did not bring the table into sight; an abort still ends the craft.
+            context.signal?.throwIfAborted();
+            return false;
+          }
+        },
       });
   // A reflex may have moved the bot away from a table that is still ours (also the temporary one).
   if (station.kind === "ready" && station.craftingTable && (providedTable || placedTableAt(progress.table))) {

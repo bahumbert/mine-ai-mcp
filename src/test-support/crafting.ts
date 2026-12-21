@@ -4,9 +4,8 @@ import minecraftData from "minecraft-data";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
 import type { WorkstationOperations } from "../actions/temporary-workstation.js";
-import type { WorldBlock } from "../world/placement.js";
 import { CarriedCounts } from "./carried-counts.js";
-import { type FakeBotOptions, type FakeClock, createFakeBot } from "./fake-bot/index.js";
+import { type FakeBotOptions, type FakeClock, type FakeWorld, createFakeBot } from "./fake-bot/index.js";
 import { registryNameOf } from "./fake-bot/item-variants.js";
 
 export const craftingRegistry = minecraftData("1.21.4");
@@ -94,28 +93,25 @@ export function reflexAfterCrafts(bot: Bot, crafts: readonly number[]) {
 /** Where a temporary table stands in `tableOperations`. */
 export const TEMPORARY_TABLE_POSITION = new Vec3(1, 64, 0);
 
-/** A temporary table that stands between attempts, with the operations a bot has for it (`calls` hears each one). */
-export function tableOperations(bot: Bot, counts: Map<number, number>, calls: string[]): WorkstationOperations {
+/**
+ * A temporary table that stands between attempts, with the operations a bot has for it (`calls` hears each one). The
+ * table is a cell of the shared fake world (`world`): a placement sets it, a collect takes it back to air.
+ */
+export function tableOperations(bot: Bot, world: FakeWorld, counts: Map<number, number>, calls: string[]): WorkstationOperations {
   const position = TEMPORARY_TABLE_POSITION;
-  const table = { name: "crafting_table", position } as WorldBlock;
   const id = bot.registry.itemsByName.crafting_table!.id;
-  let standing = false;
-  Object.assign(bot, {
-    entity: { position: new Vec3(0.5, 64, 0.5) },
-    blockAt: () => (standing ? table : ({ name: "air", position } as WorldBlock)),
-  });
   return {
     place: async (_name, _signal, onPlacementSent) => {
       calls.push("place");
       onPlacementSent?.([position]); // the real placement calls it right before the packet
-      standing = true;
+      world.setCell(position, "crafting_table");
       counts.set(id, (counts.get(id) ?? 0) - 1);
-      return { kind: "placed", block: table, position };
+      return { kind: "placed", block: bot.blockAt(position)!, position };
     },
     moveToOpenGround: async () => false,
     collect: async () => {
       calls.push("collect");
-      standing = false;
+      world.setCell(position, "air");
       counts.set(id, (counts.get(id) ?? 0) + 1);
       return { status: "succeeded" };
     },
@@ -129,7 +125,7 @@ const TABLE = new Vec3(1, 64, 0);
  * A bot on the shared fake (`harness`) carrying `carried` in its inventory window, with the recipes above and a
  * `craft` that applies a recipe's delta to that window, as the server's slot updates would. `counts` is the window's
  * totals by item id (`CarriedCounts`: a test's `counts.set` rewrites the stacks). `tableAvailable` stands a crafting
- * table next to the bot and `findBlock` answers it. `recipes`: extra recipes offered before the fixture's own, as
+ * table next to the bot, which the fake's `findBlocks` search finds. `recipes`: extra recipes offered before the fixture's own, as
  * Mineflayer lists other wood families first. `clock`: the harness's (a mocked one the test drives); the world age is
  * the server's own, which only the harness clock moves.
  * `groundY`: the fake world's ground, as `createFakeBot` takes it (`null`: open air, for a test that reads what blocks
@@ -139,11 +135,13 @@ export function craftingBot(
   carried: Readonly<Record<string, number>>,
   tableAvailable = false,
   recipes: readonly Recipe[] = [],
-  { clock, groundY, server, loadedColumns }: {
+  { clock, groundY, server, loadedColumns, cells }: {
     readonly clock?: FakeClock;
     readonly groundY?: FakeBotOptions["groundY"];
     readonly server?: FakeBotOptions["server"];
     readonly loadedColumns?: FakeBotOptions["loadedColumns"];
+    /** Extra cells of the fake world (a wall beside a table, say); the table `tableAvailable` stands is one of them. */
+    readonly cells?: FakeBotOptions["cells"];
   } = {},
 ) {
   const known = [...recipes, ...RECIPES];
@@ -156,10 +154,10 @@ export function craftingBot(
     loadedColumns,
     version: craftingRegistry.version.minecraftVersion,
     carried,
-    cells: tableAvailable ? { [`${TABLE.x},${TABLE.y},${TABLE.z}`]: "crafting_table" } : {},
+    // `findBlocks` is the fake's own search over these cells (`fake-bot-find-blocks.ts`), as Mineflayer runs it.
+    cells: { ...(tableAvailable ? { [`${TABLE.x},${TABLE.y},${TABLE.z}`]: "crafting_table" } : {}), ...cells },
     overrides: {
       closeWindow: async () => undefined,
-      findBlock: () => (tableAvailable ? harness.world.blockAt(TABLE) : null),
       recipesAll: (itemType, _metadata, craftingTable) =>
         known.filter((candidate) => candidate.result.id === itemType && (!candidate.requiresTable || Boolean(craftingTable))),
       craft: async (selected, applications = 1) => {

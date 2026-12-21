@@ -1,6 +1,6 @@
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { createMovements, nearGoal, type NavigationRuntime } from "../../navigation/index.js";
+import { createMovements, type NavigationRuntime } from "../../navigation/index.js";
 import { planCraftingFromInventory, type CraftPlanOptions, type CraftPreparation, type CraftTarget } from "../../utils/craft-plan.js";
 import type { Position3 } from "../../utils/index.js";
 import {
@@ -16,6 +16,7 @@ import {
 } from "../../world/index.js";
 import { executeCraftPlan } from "../../world/crafting.js";
 import { CRAFTING_STATION } from "../../world/workstations.js";
+import { BLOCK_USE_REACH, approachInSight, seenFromHere, type SightApproach, type SightWalk } from "../block-in-sight.js";
 import { craftItemOutcomes } from "./contract.js";
 
 type CraftingStation =
@@ -41,6 +42,11 @@ interface StationOptions {
   readonly pending?: Parameters<typeof executeCraftPlan>[5];
   /** Replaced in tests: setting a block down needs a world. */
   readonly place?: typeof placeCarriedBlockNearby;
+  /**
+   * Walks the bot to a place that sees a table in reach that no clear line reaches; true when it is in sight then. Without
+   * it such a table is not used, and a carried one is placed instead.
+   */
+  readonly approach?: (table: WorldBlock) => Promise<boolean>;
 }
 
 /** The table a craft request sets down and the temporary workstation holds: the item the request credits and recovers. */
@@ -56,18 +62,30 @@ export function placedTableAt(hold: TableHold): Position3 | undefined {
   return cell && { x: cell.x, y: cell.y, z: cell.z };
 }
 
-/** Within this many blocks of a table a craft opens it (the same bound `findBlock` uses to look for one). */
-const TABLE_REACH = 4;
-
-/** Walk back within reach of a table a reflex moved the bot away from; a table already in reach costs nothing. */
-export async function reachCraftingTable(
+/**
+ * Walk the bot to see a table a reflex moved it away from, when no clear line reaches it now; a table already in sight
+ * costs nothing. The answer says how the bot stands: `in_sight` is the only one a craft opens the table on.
+ */
+export function reachCraftingTable(
   bot: Bot,
   navigation: NavigationRuntime,
   table: WorldBlock,
   signal?: AbortSignal,
-): Promise<void> {
-  if (bot.entity.position.distanceTo(table.position) <= TABLE_REACH) return;
-  await navigation.navigate({ movements: createMovements(bot), goal: nearGoal(table.position, 2), signal });
+): Promise<SightApproach> {
+  const walk: SightWalk = (goal, { allowDigging }) =>
+    navigation.navigate({ movements: createMovements(bot, allowDigging ? undefined : { allowDigging: false }), goal, signal });
+  return approachInSight(bot, table.position, walk);
+}
+
+/** The crafting tables within a block use's reach, nearest first. */
+function tablesInReach(bot: Bot): WorldBlock[] {
+  const origin = bot.entity.position;
+  const tables: WorldBlock[] = [];
+  for (const position of bot.findBlocks({ matching: bot.registry.blocksByName[CRAFTING_TABLE_ITEM]!.id, maxDistance: BLOCK_USE_REACH, count: 4 })) {
+    const block = bot.blockAt(position);
+    if (block) tables.push(block);
+  }
+  return tables.sort((a, b) => a.position.distanceTo(origin) - b.position.distanceTo(origin));
 }
 
 /**
@@ -94,13 +112,17 @@ export async function prepareCraftingStation(
   bot: Bot,
   items: readonly CraftTarget[],
   required: boolean,
-  { hold, signal, planOptions = {}, onCrafted, pending, place = placeCarriedBlockNearby }: StationOptions,
+  { hold, signal, planOptions = {}, onCrafted, pending, place = placeCarriedBlockNearby, approach }: StationOptions,
 ): Promise<CraftingStation> {
   if (!required) return { kind: "ready", craftingTable: null };
   const kept = await keptTable(bot, hold, signal);
   if (kept) return kept;
-  const nearby = bot.findBlock({ matching: bot.registry.blocksByName[CRAFTING_TABLE_ITEM]!.id, maxDistance: TABLE_REACH });
-  if (nearby) return { kind: "ready", craftingTable: nearby };
+  const tables = tablesInReach(bot);
+  const sighted = tables.find((table) => seenFromHere(bot, table.position));
+  if (sighted) return { kind: "ready", craftingTable: sighted };
+  // A table in reach that a wall hides is walked to; one the walk does not bring into sight is not used.
+  const [nearest] = tables;
+  if (nearest && approach && (await approach(nearest))) return { kind: "ready", craftingTable: nearest };
   const carriedBefore = carriedCount(bot, CRAFTING_TABLE_ITEM);
   if (carriedBefore === 0) {
     const definition = bot.registry.itemsByName[CRAFTING_TABLE_ITEM]!;

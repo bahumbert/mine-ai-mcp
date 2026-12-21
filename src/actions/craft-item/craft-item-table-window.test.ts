@@ -10,7 +10,6 @@ import {
   tableOperations,
 } from "../../test-support/crafting.js";
 import { createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
-import type { WorldBlock } from "../../world/placement.js";
 import type { WorkstationOperations } from "../temporary-workstation.js";
 import { beginCraftItem, type CraftItemRequest } from "./index.js";
 
@@ -76,7 +75,7 @@ const endings: readonly {
     error: /No crafting table is in reach or carried[\s\S]*CRAFT_MATERIALS_MISSING/,
     scene: () => craftingBot({ cobblestone: 6, stick: 4 }, true),
     arrange: ({ bot }) => {
-      bot.findBlock = () => null;
+      bot.findBlocks = () => [];
     },
   },
   {
@@ -85,7 +84,7 @@ const endings: readonly {
     error: /CRAFT_EXECUTION_FAILED[\s\S]*boom/,
     scene: () => craftingBot({ cobblestone: 6, stick: 4, oak_planks: 4 }, true),
     arrange: ({ bot }) => {
-      bot.findBlock = () => null;
+      bot.findBlocks = () => [];
       const original = bot.craft.bind(bot);
       bot.craft = async (recipe, ...rest) => {
         if (bot.registry.items[recipe.result.id]?.name === "crafting_table") throw new Error("boom");
@@ -99,12 +98,13 @@ const endings: readonly {
     error: /CRAFT_MATERIALS_MISSING/,
     scene: () => craftingBot({ cobblestone: 6, stick: 4 }, true),
     arrange: ({ bot, counts }) => {
-      const original = bot.findBlock.bind(bot);
+      // The station looks for its table with `findBlocks`, and that search counts.
+      const originalFindBlocks = bot.findBlocks.bind(bot);
       let looks = 0;
-      bot.findBlock = (...argumentsValue) => {
+      bot.findBlocks = (...argumentsValue) => {
         looks += 1;
         counts.set(bot.registry.itemsByName.cobblestone!.id, 0);
-        return original(...argumentsValue);
+        return originalFindBlocks(...argumentsValue);
       };
       // The station looks for its table only once the first plan was ready: a short first plan would never get here.
       return () => assert.equal(looks, 1, "the station looked for the table, so the second plan is the one that failed");
@@ -135,15 +135,16 @@ for (const ticksPerSecond of [20, 10]) {
     const clock = createFakeClock({ mode: "mocked" });
     using _installed = clock.install();
     const scene = craftingBot({ crafting_table: 1, cobblestone: 6, stick: 4 }, false, [], { clock, server: { ticksPerSecond } });
-    const { bot, counts } = scene;
+    const { bot, counts, harness } = scene;
     const calls: string[] = [];
-    const operations = tableOperations(bot, counts, calls);
+    const operations = tableOperations(bot, harness.world, counts, calls);
 
     const { result, windowListeners } = await secondAttemptAfter(
       scene,
       { ...TWO_PICKAXES, temporaryWorkstation: true },
       () => {
-        Object.assign(bot, { blockAt: () => ({ name: "air", position: TEMPORARY_TABLE_POSITION }) as WorldBlock });
+        // The server shows the table gone: the cell the placement set is air again.
+        harness.world.setCell(TEMPORARY_TABLE_POSITION, "air");
       },
       operations,
       (attempt) => clock.settle(attempt, 10_000),

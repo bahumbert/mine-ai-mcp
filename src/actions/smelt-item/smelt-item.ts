@@ -1,7 +1,7 @@
 import { smeltCheckpointSchema } from "../checkpoint-schemas.js";
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
-import { createMovements, nearGoal, type Navigate, type NavigationRuntime } from "../../navigation/index.js";
+import { createMovements, type Navigate, type NavigationRuntime } from "../../navigation/index.js";
 import { prepareBotForMovement } from "../../session/prepare-body.js";
 import type { ObserveRequest, RequestEvidence } from "../../session/request.js";
 import { carriedCount, settledNow, settleInventoryCount, settleInventoryMinimum } from "../../world/inventory-count.js";
@@ -9,7 +9,7 @@ import { startOwnPlacement } from "../../world/own-placement.js";
 import { cookingTicksOf, fuelCapacity, recipesFor, smeltingData, STANDARD_COOK_TICKS } from "../../world/smelting.js";
 import { SMELTING_STATION } from "../../world/workstations.js";
 import { defineAction, type ActionContext } from "../action.js";
-import { describeNavigation } from "../navigation-result.js";
+import { approachInSight, type SightApproach, type SightWalk } from "../block-in-sight.js";
 import {
   abortReasonText,
   formatWorkstation,
@@ -43,8 +43,6 @@ import {
   type SmeltItemResult,
   type SmeltEvidence,
 } from "./contract.js";
-
-const FURNACE_REACH = 4.5;
 
 type FurnaceBlock = NonNullable<ReturnType<Bot["blockAt"]>>;
 
@@ -117,21 +115,14 @@ function evidence(
   };
 }
 
-async function approach(
-  bot: Bot,
-  request: ExistingFurnaceRequest,
-  context: ActionContext,
-  dependencies: SmeltItemDependencies,
-): Promise<string | null> {
-  const target = new Vec3(request.x, request.y, request.z);
-  if (bot.entity.position.distanceTo(target) <= FURNACE_REACH) return null;
-  const route = await dependencies.navigate({
-    movements: dependencies.createMovements(bot),
-    goal: nearGoal(target, 2),
-    signal: context.signal,
-  });
-  return bot.entity.position.distanceTo(target) <= FURNACE_REACH ? null : describeNavigation(route);
+/** Walks the bot to see the furnace when no clear line reaches it from where it stands (a wall on the line). */
+function approach(bot: Bot, request: ExistingFurnaceRequest, context: ActionContext, dependencies: SmeltItemDependencies): Promise<SightApproach> {
+  const walk: SightWalk = (goal, { allowDigging }) =>
+    dependencies.navigate({ movements: dependencies.createMovements(bot, allowDigging ? undefined : { allowDigging: false }), goal, signal: context.signal });
+  return approachInSight(bot, new Vec3(request.x, request.y, request.z), walk);
 }
+
+const cellText = (cell: { readonly x: number; readonly y: number; readonly z: number }) => `(${cell.x}, ${cell.y}, ${cell.z})`;
 
 /** What one smelt request has done so far, kept across the attempts a reflex splits it into. */
 interface SmeltProgress {
@@ -275,14 +266,14 @@ async function openRequestedFurnace(
   dependencies: SmeltItemDependencies,
 ): Promise<OpenedFurnace> {
   const stop = (error: string): OpenedFurnace => ({ kind: "stopped", result: stoppedAttempt(bot, request, progress, error) });
-  let routeFailure: string | null;
-  try {
-    routeFailure = await approach(bot, request, context, dependencies);
-  } catch (cause) {
+  const sight = await approach(bot, request, context, dependencies).catch((cause: unknown) => {
     context.signal?.throwIfAborted();
-    routeFailure = cause instanceof Error ? cause.message : String(cause);
-  }
-  if (routeFailure !== null) return stop(smeltItemOutcomes.routeStopped(routeFailure));
+    return { kind: "route_stopped" as const, route: cause instanceof Error ? cause.message : String(cause) };
+  });
+  const furnace = cellText(request);
+  if (sight.kind === "route_stopped") return stop(smeltItemOutcomes.routeStopped(sight.route));
+  if (sight.kind === "not_in_sight") return stop(smeltItemOutcomes.notInSight(furnace, cellText(sight.from)));
+  if (sight.kind === "walk_failed") return stop(smeltItemOutcomes.sightWalkFailed(furnace, cellText(sight.from), sight.route));
   const block = bot.blockAt(new Vec3(request.x, request.y, request.z));
   if (!block) return stop(smeltItemOutcomes.blockUnloaded);
   if (block.name !== SMELTING_STATION) return stop(smeltItemOutcomes.furnaceMissing(block.name));

@@ -123,9 +123,9 @@ test("a request resumed after an abort sums the table windows of both attempts",
 });
 
 test("a temporary table placed by an aborted attempt is reused, never placed twice, and recovered once", async () => {
-  const { bot, counts, craftCalls } = craftingBot({ crafting_table: 1, oak_log: 1, cobblestone: 3 });
+  const { bot, counts, craftCalls, harness } = craftingBot({ crafting_table: 1, oak_log: 1, cobblestone: 3 });
   const calls: string[] = [];
-  const operations = tableOperations(bot, counts, calls);
+  const operations = tableOperations(bot, harness.world, counts, calls);
   const [first] = reflexAfterCrafts(bot, [1]);
   const request: CraftItemRequest = { items: [{ itemName: "stone_pickaxe", count: 1 }], temporaryWorkstation: true };
   const run = beginCraftItem(bot, navigation, request, () => {}, undefined, operations);
@@ -199,6 +199,96 @@ test("an abort right after a craft call resolved still credits that craft to the
   assert.equal(count(counts, bot, "oak_planks"), 8);
 });
 
+test("a resume after a reflex walks back to the table it kept, and places no second one", async () => {
+  const { bot, counts, craftCalls, harness } = craftingBot({ crafting_table: 1, oak_log: 1, cobblestone: 3 });
+  const calls: string[] = [];
+  const operations = tableOperations(bot, harness.world, counts, calls);
+  const [first] = reflexAfterCrafts(bot, [1]);
+  const walks: unknown[] = [];
+  const walking = {
+    navigate: async (request: { goal: unknown }) => {
+      walks.push(request.goal);
+      bot.entity.position = new Vec3(0.5, 64, 0.5);
+      return { status: "completed", elapsedMs: 0 };
+    },
+  } as unknown as NavigationRuntime;
+  const request: CraftItemRequest = { items: [{ itemName: "stone_pickaxe", count: 1 }], temporaryWorkstation: true };
+  const run = beginCraftItem(bot, walking, request, () => {}, undefined, operations);
+
+  await assert.rejects(run(first!), /reflex took the body/);
+  bot.entity.position = new Vec3(30.5, 64, 0.5); // the reflex moved the bot away from the table it kept
+  const result = await run(freshAttempt());
+
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.ok(walks.length >= 1, "the resume walks back to the kept table");
+  assert.deepEqual(calls, ["place", "collect"], "the kept table is reused, never placed twice");
+  assert.deepEqual(craftCalls, ["oak_planks", "stick", "stone_pickaxe"]);
+  assert.equal(count(counts, bot, "stone_pickaxe"), 1);
+});
+
+test("a table walled off from the bot at the start of a batch is walked to, and nothing is placed when the walk sees it", async () => {
+  const cells: Record<string, string> = { "3,64,1": "crafting_table" };
+  for (let z = -1; z <= 3; z += 1) for (const y of [64, 65]) cells[`2,${y},${z}`] = "stone";
+  const { bot, counts, craftCalls, harness } = craftingBot({ cobblestone: 3, stick: 2 }, false, [], { cells });
+  bot.entity.position = new Vec3(0.5, 64, 0.5);
+  const calls: string[] = [];
+  const operations = tableOperations(bot, harness.world, counts, calls);
+  const walking = {
+    navigate: async () => {
+      bot.entity.position = new Vec3(5.5, 64, 1.5); // east of the table, with no wall between: a clear line to it
+      return { status: "completed", elapsedMs: 0 };
+    },
+  } as unknown as NavigationRuntime;
+  const run = beginCraftItem(bot, walking, { items: [{ itemName: "stone_pickaxe", count: 1 }] }, () => {}, undefined, operations);
+
+  const result = await run(freshAttempt());
+
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.deepEqual(calls, [], "the table in reach is used: no placement");
+  assert.deepEqual(craftCalls, ["stone_pickaxe"]);
+});
+
+test("a walk to a walled table that throws (not an abort) is not a sight: the carried table is placed and the craft succeeds", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const cells: Record<string, string> = { "3,64,1": "crafting_table" };
+  for (let z = -1; z <= 3; z += 1) for (const y of [64, 65]) cells[`2,${y},${z}`] = "stone";
+  const { bot, counts, craftCalls } = craftingBot({ cobblestone: 3, stick: 2, crafting_table: 1 }, false, [], { cells, clock });
+  bot.entity.position = new Vec3(0.5, 64, 0.5);
+  const failingWalk = {
+    navigate: async () => {
+      throw new Error("path broke");
+    },
+  } as unknown as NavigationRuntime;
+  const run = beginCraftItem(bot, failingWalk, { items: [{ itemName: "stone_pickaxe", count: 1 }] }, () => {});
+
+  // "The server answered": the placed table is its answer once the clock moved the world age 40 ticks (2 s) past the send.
+  const result = await clock.settle(run(freshAttempt()), 6_000);
+
+  assert.equal(result.status, "succeeded", result.status === "succeeded" ? "" : result.error);
+  assert.equal(count(counts, bot, "crafting_table"), 0, "the walk did not bring the table into sight: the carried one was placed");
+  assert.deepEqual(craftCalls, ["stone_pickaxe"]);
+});
+
+test("an abort raised by the walk to a walled table still ends the craft", async () => {
+  const cells: Record<string, string> = { "3,64,1": "crafting_table" };
+  for (let z = -1; z <= 3; z += 1) for (const y of [64, 65]) cells[`2,${y},${z}`] = "stone";
+  const { bot, counts, craftCalls, harness } = craftingBot({ cobblestone: 3, stick: 2, crafting_table: 1 }, false, [], { cells });
+  bot.entity.position = new Vec3(0.5, 64, 0.5);
+  const operations = tableOperations(bot, harness.world, counts, []);
+  const controller = new AbortController();
+  const abortingWalk = {
+    navigate: async () => {
+      controller.abort(new Error("reflex took the body"));
+      throw controller.signal.reason;
+    },
+  } as unknown as NavigationRuntime;
+  const run = beginCraftItem(bot, abortingWalk, { items: [{ itemName: "stone_pickaxe", count: 1 }] }, () => {}, undefined, operations);
+
+  await assert.rejects(run({ signal: controller.signal }), /reflex took the body/);
+  assert.deepEqual(craftCalls, [], "the abort ends the craft before any recipe");
+});
+
 test("sticks picked up between attempts are not gained: gained is what the request crafted", async () => {
   // 8 sticks = two applications; the first made 4, then 4 lay on the ground and were picked up (carried 8 = the target).
   const { bot, counts, craftCalls } = craftingBot({ oak_planks: 4 });
@@ -255,9 +345,9 @@ test("two craft requests on two bots keep their own credit", async () => {
 test("a resume whose temporary table is gone after earlier crafts is partial, with the table's own refusal", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _installed = clock.install();
-  const { bot, counts, craftCalls } = craftingBot({ crafting_table: 1, oak_log: 2, cobblestone: 3 }, false, [], { clock });
+  const { bot, counts, craftCalls, harness } = craftingBot({ crafting_table: 1, oak_log: 2, cobblestone: 3 }, false, [], { clock });
   const calls: string[] = [];
-  const operations = tableOperations(bot, counts, calls);
+  const operations = tableOperations(bot, harness.world, counts, calls);
   const [first] = reflexAfterCrafts(bot, [1]);
   const request: CraftItemRequest = {
     items: [{ itemName: "oak_planks", count: 4 }, { itemName: "stone_pickaxe", count: 1 }],
