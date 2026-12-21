@@ -622,6 +622,26 @@ mockedTest("the chat block keeps the id of the offer the speaker made me", (time
   assert.equal(h.relations.chatBlock("Bruno", [], around({ Bruno: 2 })).seenOfferId, "Bruno-Ayla-1");
 });
 
+mockedTest("the chat block states the speaker's open offer from my side, who goes first, and that an accept takes it", (timers) => {
+  const board = new TradeBoard();
+  const h = relationsRating(timers, 0, [], { board });
+  const read = (planks = 12) => h.relations.chatBlock("Bruno", [], { ...around({ Bruno: 2 }), inventory: [{ name: "oak_planks", count: planks }] }).block;
+  assert.doesNotMatch(read(), /offers you/u);
+  const offer = { id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "oak_log", count: 10 }], get: [{ item: "oak_planks", count: 12 }], first: "me" as const, postedAt: 1 };
+  board.post(offer);
+  assert.match(read(), /Bruno offers you a trade that waits for your answer: you give 12 oak_planks, you get 10 oak_log, Bruno first\./u);
+  assert.match(read(), /"accept"/u);
+  assert.doesNotMatch(read(), /You carry only/u);
+  assert.match(read(11), /You carry only 11 oak_planks: you cannot accept these terms now\./u, "one short");
+  board.post({ ...offer, get: [], first: "them" });
+  assert.match(read(), /you give nothing, you get 10 oak_log, Bruno first\./u, "a gift has one giver, whoever the offer says goes first");
+  board.post({ ...offer, first: "them" });
+  assert.match(read(), /you first\./u);
+  assert.doesNotMatch(h.relations.chatBlock("Theo", ["Bruno"], around({ Bruno: 2, Theo: 2 })).block, /offers you/u, "an accept answers the speaker's offer only");
+  board.withdraw(offer.id);
+  assert.doesNotMatch(read(), /offers you/u);
+});
+
 mockedTest("tradeOpenWith names my open trade, else a board offer either way, else null", async (timers) => {
   const board = new TradeBoard();
   const h = relationsRating(timers,0, [], { board });

@@ -1,7 +1,11 @@
 // What the model is told about relations and trades, and how its answers are read; the code states facts, the model decides.
 import { z } from "zod";
 import type { ChatDecision, ChatInput, GistPartner, TradeDecision } from "../mind.ts";
+import type { BotSnapshot } from "../runtime-client.ts";
+import type { BoardOffer } from "./board.ts";
+import { carriedOf, sideText } from "./items.ts";
 import { describeRelation } from "./record.ts";
+import { giverFirst } from "./trade.ts";
 import type { Relation, Scoring } from "./types.ts";
 
 const MAX_SIDE_ENTRIES = 4;
@@ -23,6 +27,17 @@ export function relationsBlock(summaries: readonly string[], lacks: readonly str
   if (summaries.length === 0 && lacks.length === 0) return "";
   const lacking = lacks.length === 0 ? [] : [`Your current objective lacks: ${lacks.join(", ")}.`];
   return [...(summaries.length === 0 ? [] : ["Your relations:", FEELING_SHOWS, ...summaries]), ...lacking].join("\n");
+}
+
+/**
+ * The speaker's offer that is open on the board, from my side: without this line the model only has their words, answers
+ * yes in words, and the trade is never agreed (run 49 set, 2026-11-25). It states how each answer is given, not which one.
+ */
+export function openOfferLine(speaker: string, offer: Pick<BoardOffer, "give" | "get" | "first">, inventory: BotSnapshot["inventory"]): string {
+  const first = giverFirst(offer.give, offer.get, offer.first) === "me" ? speaker : "you";
+  const short = offer.get.filter((g) => carriedOf(inventory, g.item) < g.count).map((g) => `${carriedOf(inventory, g.item)} ${g.item}`);
+  const lacking = short.length === 0 ? "" : ` You carry only ${short.join(", ")}: you cannot accept these terms now.`;
+  return `${speaker} offers you a trade that waits for your answer: you give ${sideText(offer.get) || "nothing"}, you get ${sideText(offer.give) || "nothing"}, ${first} first.${lacking} A yes in words alone agrees nothing: if your line says yes, "trade" must be an "accept" of these terms; if it says no, a "decline"; if you want other terms, a "propose" with yours.`;
 }
 
 /** The chat input's line for a speaker who is another agent out of trading reach: the model must not offer to walk to them. */

@@ -40,6 +40,15 @@ const dealKey = (items: readonly ItemCount[]): string => JSON.stringify([...item
 export const sameDealTerms = (a: Pick<TradeDecision, "give" | "get">, b: Pick<TradeDecision, "give" | "get">): boolean => dealKey(a.give) === dealKey(b.give) && dealKey(a.get) === dealKey(b.get);
 
 /**
+ * Whether a propose says the swap of the partner's open `offer` (its terms in the partner's words): the same items both
+ * ways, and it does not ask the partner to go first when they asked me to. Such a propose is a yes, not a counter-offer.
+ */
+export function agreesToOffer(d: TradeDecision, offer: Pick<TradeDecision, "give" | "get" | "first">): boolean {
+  if (d.action !== "propose" || !sameDealTerms(d, { give: offer.get, get: offer.give })) return false;
+  return giverFirst(d.give, d.get, d.first) === "me" || giverFirst(offer.give, offer.get, offer.first) === "me";
+}
+
+/**
  * The trade with the speaker that ended `done` within the repeat window on the same terms, if any: a chat reply written while it was open lands after it.
  * `heardAt` (wall time of the line answered): a line heard after the end is a new ask, no repeat (spec 2026-11-07-gift-asked-for D5).
  */

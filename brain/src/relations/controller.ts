@@ -20,7 +20,7 @@ import { relationsBlock } from "./prompts.ts";
 import { heldAwaits, heldOwed } from "./held.ts";
 import { heldWindow } from "./record.ts";
 import { recordTrade, settleOpenTrades } from "./trade-writes.ts";
-import { AGREED_STATES, agreeTrade, cancelTrade, closedBeforeGiven, endedWhileWaiting, flipped, giverFirst, type HeldWindow, isOpen, newestTrade, owedItems, partnerPosition, repeatOfDone, restatedTrade, sameTerms } from "./trade.ts";
+import { AGREED_STATES, agreesToOffer, agreeTrade, cancelTrade, closedBeforeGiven, endedWhileWaiting, flipped, giverFirst, type HeldWindow, isOpen, newestTrade, owedItems, partnerPosition, repeatOfDone, restatedTrade, sameTerms } from "./trade.ts";
 import { type Clocks, type GiveProgress, type ItemCount, MINUTE_MS, type Trade, type TradeState } from "./types.ts";
 import { awaitsTheirSide, collectViewOf, creditHostOf, leftToGive, owedBy, payBackLeftMs, type TradeEventName } from "./views.ts";
 
@@ -122,7 +122,7 @@ export class TradeController implements BoardPeer {
    * The chat decision's trade: a proposal, an agreement (the give starts when I go first) or an end. Answers the id of the trade it proposed or agreed, else null.
    * `seen`: what the model read when it decided: the time of the line it answers, and the id of the speaker's offer on the board then.
    */
-  onDecision(d: TradeDecision, speaker: string, snapshot: BotSnapshot, seen?: DecisionSeen): Promise<string | null> {
+  onDecision(decided: TradeDecision, speaker: string, snapshot: BotSnapshot, seen?: DecisionSeen): Promise<string | null> {
     return this.exclusive(async () => {
       const at = this.clocks();
       const now = at.wallNow;
@@ -131,7 +131,11 @@ export class TradeController implements BoardPeer {
       const mine = this.openWith(speaker);
       const local = this.deps.board?.isLocal(speaker) === true;
       const theirOffer = this.offerFromPartner(speaker);
-      if (d.action === "accept" && seen !== undefined && theirOffer?.id !== seen.seenOfferId) {
+      // My propose of the very swap they offer is my yes to it, also when the two crossed: the terms are the same.
+      const agrees = theirOffer !== undefined && agreesToOffer(decided, theirOffer);
+      const d: TradeDecision = agrees ? { ...decided, action: "accept" } : decided;
+      if (agrees) this.deps.log(`trade: my proposal to ${speaker} is the swap they offer (${theirOffer.id}): taken as an accept`);
+      if (d.action === "accept" && !agrees && seen !== undefined && theirOffer?.id !== seen.seenOfferId) {
         return this.note(null, `trade: ${speaker}'s offer changed since I read it (${seen.seenOfferId ?? "none"} -> ${theirOffer?.id ?? "none"}); my accept is not applied`);
       }
       const offer = d.action === "accept" ? theirOffer : undefined;

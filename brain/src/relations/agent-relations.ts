@@ -17,7 +17,7 @@ import { TradeController } from "./controller.ts";
 import { awaitTheirSide, GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness, runHandoff, type Handoff, type HandoffEnd } from "./handoff.ts";
 import { ObeyMoods, type ObeyMood } from "./obey.ts";
 import { GIVE_OUTSIDE_TRADE } from "./order-refusal.ts";
-import { notObeyingLine, openingRelationLines, tooFarLine } from "./prompts.ts";
+import { notObeyingLine, openingRelationLines, openOfferLine, tooFarLine } from "./prompts.ts";
 import { expireRequests, heardFrom, openRequest, answerRequest, requestLines, withExpiredRequests } from "./requests.ts";
 import type { DecisionSeen } from "./checks.ts";
 import { newRelation } from "./record.ts";
@@ -111,12 +111,13 @@ export class AgentRelations {
     // A name the persona lists in `authority` is never rolled (owner 2026-12-22): `obeys` has nothing for it, so its order is taken.
     const rolled = this.deps.persona.authority.some((name) => same(name, speaker)) ? null : this.rollFor(speaker);
     const refusing = rolled === null || rolled.mood.obeys ? "" : notObeyingLine(speaker, rolled.current);
-    const seenOfferId = this.deps.board?.offerFrom(speaker, this.deps.persona.username)?.id;
+    const offer = this.deps.board?.offerFrom(speaker, this.deps.persona.username);
+    const theirOffer = offer === undefined ? "" : openOfferLine(speaker, offer, snapshot.inventory);
     // The conversation lists the speaker too: each name once (any case), so the speaker's summary is not printed twice.
     const partners = [speaker, ...others].filter((name, i, all) => all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === i);
     return {
-      block: [this.trades.block(partners, this.deps.lacks(snapshot.inventory)), tooFar, refusing].filter((part) => part !== "").join("\n"),
-      tradeOn: true, requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(seenOfferId !== undefined && { seenOfferId }),
+      block: [this.trades.block(partners, this.deps.lacks(snapshot.inventory)), theirOffer, tooFar, refusing].filter((part) => part !== "").join("\n"),
+      tradeOn: true, requests: mine === null ? [] : requestLines(mine, speaker, this.now()), ...(offer !== undefined && { seenOfferId: offer.id }),
     };
   }
 
