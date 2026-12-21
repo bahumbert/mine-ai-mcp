@@ -26,6 +26,8 @@ export interface ControllerDeps {
   readonly persona: Persona;
   readonly mind: Mind;
   readonly budget: ConversationBudget;
+  /** Whether a name is another bot's: only a bot's answer to her goodbye opens no new talk. Absent: every speaker is a player. */
+  readonly isAgent?: (name: string) => boolean;
   /** Whether the model queue has a free slot: openings and gists are skipped, never queued. */
   readonly modelFree: () => boolean;
   /** Resolves true once a model slot is free within `ms`, false on time-out or abort; absent: a gist does not wait. */

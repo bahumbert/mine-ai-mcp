@@ -40,6 +40,8 @@ export class ConversationController {
   private lastOwnKept: ChatLine | null = null;
   private lastCheckAt: number | null = null;
   private readonly cooldownFrom = new Map<string, number>();
+  /** The bots (lower case) whose answer to her goodbye is still to come, with when she said it: see {@link isLastWord}. */
+  private readonly goodbyeTo = new Map<string, number>();
   /** The latest talk with each partner (lower case), at most {@link PARTNERS_KEPT} partners. */
   private readonly talks = new Map<string, Talk>();
   private readonly pending = new Set<Promise<void>>();
@@ -250,7 +252,7 @@ export class ConversationController {
     const c = this.record;
     const namesHer = named.some((name) => same(name, self));
     if (c === null) {
-      if (!namesHer) return;
+      if (!namesHer || this.isLastWord(speaker, now)) return;
       const opened = openConversation({ self, opener: speaker, kind: "chance", members: named, topic: "", planned: null, whisper: channel === "whisper", now, wallNow });
       this.begin(opened, false);
       this.keep(speaker, text, wallNow);
@@ -281,6 +283,19 @@ export class ConversationController {
     }
   }
 
+  /**
+   * Whether `speaker`'s line is another bot's answer to her goodbye: their first line while the ended talk would still
+   * have been open (`silenceSeconds`). It opens no talk, else two bots answer each other's goodbye without end (run 49
+   * set, 2026-11-25: up to 15 min). Taken once: their next line is heard as any other.
+   */
+  private isLastWord(speaker: string, now: number): boolean {
+    const saidAt = this.goodbyeTo.get(speaker.toLowerCase());
+    this.goodbyeTo.delete(speaker.toLowerCase());
+    if (saidAt === undefined || now - saidAt >= this.limits.silenceSeconds * 1_000) return false;
+    this.deps.log(`conversation: ${speaker} answered my goodbye, no new talk`);
+    return true;
+  }
+
   /** Her own line in the conversation: a goodbye ends it, and so does a line after the cap told her to say goodbye. */
   said(close: boolean, answering?: string | null, signal?: AbortSignal): void {
     const c = this.record;
@@ -293,6 +308,8 @@ export class ConversationController {
     if (asked?.shown === true && toPartner) this.askedAt.set(asked.partner.toLowerCase(), now);
     this.keepOwnLine(c);
     lineSaid(c, now);
+    // Only a goodbye she said aloud is answered by one: a talk she leaves without a word keeps nobody's next line back.
+    if (close || afterCap) for (const name of c.members) if (this.deps.isAgent?.(name) === true) this.goodbyeTo.set(name.toLowerCase(), now);
     if (close) this.end("goodbye", signal);
     else if (afterCap) this.end("cap", signal);
   }
@@ -370,6 +387,7 @@ export class ConversationController {
     this.lines = [];
     this.holdsBudget = own;
     this.touched = new Set(c.members);
+    for (const name of c.members) this.goodbyeTo.delete(name.toLowerCase());
   }
 
   private journal(event: ConversationEvent["event"], c: Conversation, more: Partial<Omit<ConversationEvent, "kind" | "event" | "id" | "members">>): void {
