@@ -823,8 +823,8 @@ for (const { ticksPerSecond, msPerTick } of WINDOW_RATES) {
 
   // A sheep no hunt takes (inside a protected region, or a young one beside the unseen grown one) is no quarry: the window waits as for none.
   for (const row of [
-    { name: "stands in a protected region and is counted", penned: true, youngLoaded: false, answer: /HUNT_OBSERVATION_EXHAUSTED.*\(1 more inside protected areas\)\. They are never hunted; look for sheep elsewhere\.$/u },
-    { name: "is a young one beside no grown one", penned: false, youngLoaded: true, answer: /^\[HUNT_OBSERVATION_EXHAUSTED\] No loaded quarry or requested inventory gain was observed before the requested observation window ended\.$/u },
+    { name: "stands in a protected region and is counted", penned: true, youngLoaded: false, answer: /HUNT_OBSERVATION_EXHAUSTED.*observation window ended \(1 more inside protected areas\)\. They are never hunted; look for sheep elsewhere\.$/u },
+    { name: "is a young one beside no grown one", penned: false, youngLoaded: true, answer: /^\[HUNT_OBSERVATION_EXHAUSTED\] No loaded quarry or requested inventory gain was observed before the requested observation window ended\. Hunt somewhere else, or wait and hunt again\.$/u },
   ]) test(`a window whose only sheep ${row.name} waits as for none, ends at +60 ticks: ${60 * msPerTick} ms (${ticksPerSecond} tps)`, async (t) => {
     const clock = createFakeClock({ mode: "mocked" });
     using _installed = clock.install();

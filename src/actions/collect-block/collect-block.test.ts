@@ -169,7 +169,7 @@ const MINE_ENDS: ReadonlyArray<{ readonly name: string; readonly end: MineResult
   { name: "a stop with its reason (a hostile contact)", end: { status: "stopped", broken: [], reason: "[HOSTILE_CONTACT] A zombie reached the bot." }, after: /^\[HOSTILE_CONTACT\] A zombie reached the bot\.$/u, shortError: /HOSTILE_CONTACT/u },
   // A stop with no reason says nothing false: the gain WAS observed, so the text must not call the collection incomplete.
   { name: "a stop with no reason", end: { status: "stopped", broken: [], reason: null }, after: /^The mine run ended \(stopped\) after the requested count was carried\.$/u, shortError: /COLLECTION_INCOMPLETE/u },
-  { name: "drop attempts exhausted", end: { status: "exhausted", broken: [], reason: null }, after: /^The mine run ended \(exhausted\) after the requested count was carried\.$/u, shortError: /DROP_RECOVERY_EXHAUSTED/u },
+  { name: "drop attempts exhausted", end: { status: "exhausted", broken: [], reason: null }, after: /^The mine run ended \(exhausted\) after the requested count was carried\.$/u, shortError: /DROP_RECOVERY_EXHAUSTED.*Collect again from another place for the rest\. Broke /u },
   { name: "no targets left", end: { status: "no_targets", broken: [], reason: null }, after: /^The mine run ended \(no_targets\) after the requested count was carried\.$/u, shortError: /NO_LOADED|loaded/iu },
 ];
 
