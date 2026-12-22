@@ -61,6 +61,34 @@ const feelingFixed = (name: keyof EngineSettings["feelingMultipliers"]) => repea
 
 const MODELS_GONE = "models is not a persona setting now: delete the line, and set MINE_AI_LLM_<TIER>_MODEL (or --<tier>-model) for every bot";
 
+/** Chance, at each check with someone near, that the character opens a conversation. */
+const sociabilitySchema = z.number().min(0).max(1);
+/** How this character takes what happens with someone (spec 2026-10-28-relationships-step1-design). */
+const temperamentSchema = z.strictObject({
+  /** The score of someone new, and what a score drifts back to. */
+  firstImpression: z.number().int().min(-30).max(30).default(0),
+  /** Multiplies the amount of every score event. */
+  sensitivity: z.number().min(0.2).max(3).default(1),
+  /** Score points per hour the score drifts back towards the first impression. */
+  forgiveness: z.number().min(0).max(50).default(5),
+});
+/** Names trusted; absent: its authority without `*` and without the other bots; `*`: everybody (no check). */
+const trustedSchema = z.array(z.string().min(1).max(16)).max(16);
+/** The block `light_zone` places when the step names none, and the block the caring hint offers to craft. */
+const lightBlockSchema = z.string().min(1);
+
+/** A value a file may give at the top level or at its old nested place, never both: the old place is named in the refusal. */
+const FLAT_PAIRS = [
+  { key: "sociability", place: "settings.conversation.sociability" },
+  { key: "temperament", place: "settings.relations.temperament" },
+  { key: "trusted", place: "settings.safety.trusted" },
+  { key: "lightBlock", place: "settings.light.block" },
+] as const;
+
+/** The value at a path of the parsed file, or undefined where the path is absent. */
+const valueAt = (file: unknown, path: readonly string[]): unknown =>
+  path.reduce<unknown>((node, key) => (typeof node === "object" && node !== null ? (node as Record<string, unknown>)[key] : undefined), file);
+
 /**
  * A character, as data (ADR-004). The Minecraft username must match the `--username` of the bot's host, because
  * that is the account the character speaks and acts through.
@@ -100,6 +128,15 @@ export const personaSchema = z.strictObject({
   goal: z.string().trim().min(1).max(600).optional(),
   /** Skills this character's body can use at all; default: the whole catalog. */
   skills: z.array(z.enum(SKILL_NAMES)).min(1).optional(),
+  // The four values of the flat layout: a file needs no `settings` object. Each one's old place is under `settings`.
+  /** Chance, at each check with someone near, that the character opens a conversation (default 0.3). */
+  sociability: sociabilitySchema.optional(),
+  /** How this character takes what happens with someone. */
+  temperament: temperamentSchema.optional(),
+  /** Names trusted; absent: its authority without `*` and without the other bots; `*`: everybody (no check). */
+  trusted: trustedSchema.optional(),
+  /** The block `light_zone` places when the step names none, and the block the caring hint offers to craft (default `torch`). */
+  lightBlock: lightBlockSchema.optional(),
   /** Preferences as settings, not code paths (ADR-011). */
   settings: z.strictObject({
     /** Fixed for every character (`engine-settings.ts`): the stance it starts on is `balanced`; a file that names one is refused with the reason. */
@@ -125,8 +162,8 @@ export const personaSchema = z.strictObject({
      * The share and the window are fixed (`engine-settings.ts`).
      */
     safety: z.strictObject({
-      /** Names trusted; absent: its authority without `*` and without the other bots; `*`: everybody (no check). */
-      trusted: z.array(z.string().min(1).max(16)).max(16).optional(),
+      /** The old place of `trusted`: parses with the same meaning. */
+      trusted: trustedSchema.optional(),
     }).prefault({}),
     /** Fixed for every character (`engine-settings.ts`): a file may repeat `false`, not set it to `true`. */
     digStraightDown: repeatedOnly(ENGINE_SETTINGS.digStraightDown, "digStraightDown is fixed at false for every character now: delete the line"),
@@ -144,31 +181,33 @@ export const personaSchema = z.strictObject({
     }, { error: "feelingMultipliers is fixed for every character now: delete the line" }).optional(),
     /** Conversations with those in talk range (spec 2026-10-18-conversations-design): only the chance to open one is the character's own; the rest is fixed (`engine-settings.ts`). */
     conversation: z.strictObject({
-      /** Chance, at each check with someone near, that the character opens a conversation. */
-      sociability: z.number().min(0).max(1).default(0.3),
+      /** The old place of `sociability`: parses with the same meaning. */
+      sociability: sociabilitySchema.optional(),
     }).prefault({}),
     /** Relationships (spec 2026-10-19-relations-trading-design): only the temperament is the character's own; the rest is fixed (`engine-settings.ts`). */
     relations: z.strictObject({
-      /** How this character takes what happens with someone (spec 2026-10-28-relationships-step1-design). */
-      temperament: z.strictObject({
-        /** The score of someone new, and what a score drifts back to. */
-        firstImpression: z.number().int().min(-30).max(30).default(0),
-        /** Multiplies the amount of every score event. */
-        sensitivity: z.number().min(0.2).max(3).default(1),
-        /** Score points per hour the score drifts back towards the first impression. */
-        forgiveness: z.number().min(0).max(50).default(5),
-      }).prefault({}),
+      /** The old place of `temperament`: parses with the same meaning. */
+      temperament: temperamentSchema.optional(),
     }).prefault({}),
     /**
-     * Lighting its home (plan 2026-12-11-l6-light-at-home). The owner asked for torches; `block` is the one choice the
-     * plan needs: the block `light_zone` places when the step names none, and the block the caring hint offers to craft.
-     * No spacing key: the owner will parameterise the spacing later (O2, 2026-12-11), so the strict object refuses one.
+     * Lighting its home (plan 2026-12-11-l6-light-at-home). The owner asked for torches. No spacing key: the owner will
+     * parameterise the spacing later (O2, 2026-12-11), so the strict object refuses one.
      */
-    light: z.strictObject({ block: z.string().min(1).default("torch") }).prefault({}),
+    light: z.strictObject({
+      /** The old place of `lightBlock`: parses with the same meaning. */
+      block: lightBlockSchema.optional(),
+    }).prefault({}),
   }).prefault({}),
   /** Removed (owner 2026-12-22): models are the process's. An empty object parses, and the parsed persona holds one; anything else is refused. */
   models: z.record(z.string(), z.unknown(), { error: MODELS_GONE }).refine((models) => Object.keys(models).length === 0, { error: MODELS_GONE }).optional(),
 }).superRefine((file, ctx) => {
+  // A value given both at the top level and at its old place: refused, with the old place named (any username).
+  for (const { key, place } of FLAT_PAIRS) {
+    const oldPath = place.split(".");
+    if (valueAt(file, [key]) !== undefined && valueAt(file, oldPath) !== undefined) {
+      ctx.addIssue({ code: "custom", path: oldPath, message: `${key} is set twice: delete ${place}` });
+    }
+  }
   // Only once the username is valid: an issue about id would otherwise name a value the file cannot have.
   if (typeof file.username !== "string" || !USERNAME_PATTERN.test(file.username)) return;
   // A name the chat reading or the console already uses for something else: refused (any case; the readers compare without case).
@@ -187,10 +226,12 @@ export const personaSchema = z.strictObject({
   if (shown !== undefined && (!shown.success || shown.data.trim() !== file.username)) {
     ctx.addIssue({ code: "custom", path: ["displayName"], message: `displayName is the username ("${file.username}") now: delete the line` });
   }
-}).transform(({ listensTo: _gone, id: _id, displayName: _name, foodReserve: _food, ...persona }) => {
+}).transform(({ listensTo: _gone, id: _id, displayName: _name, foodReserve: _food, sociability, temperament, trusted, lightBlock, ...persona }) => {
   // The fixed values join the persona here, so the parsed persona keeps its shape; each parse gets its own copy.
   const { safety, conversation, relations, ...fixed } = structuredClone(ENGINE_SETTINGS);
   const { settings } = persona;
+  // The flat value, else the old nested one, else the default: the parsed persona keeps the nested shape the readers use.
+  const trustedNow = trusted ?? settings.safety.trusted;
   return {
     ...persona,
     // The file's food reserve is dropped: the parsed type keeps `foodReserve?: number` for the readers, never set by a parse.
@@ -201,9 +242,10 @@ export const personaSchema = z.strictObject({
     settings: {
       ...settings,
       ...fixed,
-      safety: { ...safety, ...settings.safety },
-      conversation: { ...conversation, ...settings.conversation },
-      relations: { ...relations, ...settings.relations },
+      safety: { ...safety, ...settings.safety, ...(trustedNow !== undefined && { trusted: trustedNow }) },
+      conversation: { ...conversation, ...settings.conversation, sociability: sociability ?? settings.conversation.sociability ?? 0.3 },
+      relations: { ...relations, ...settings.relations, temperament: temperament ?? settings.relations.temperament ?? temperamentSchema.parse({}) },
+      light: { block: lightBlock ?? settings.light.block ?? "torch" },
     },
   };
 });
