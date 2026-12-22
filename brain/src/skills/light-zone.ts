@@ -7,7 +7,8 @@ import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BotRuntime, BotSnapshot, CarriedStack, Position } from "../runtime-client.ts";
 import type { LightOutcome, SkillContext, SkillResult } from "../skills.ts";
-import { areaGrid, AREA_ROWS_BELOW, boxCells, footprintOf, HOME_LIGHT_RANGE, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots, type LightBox, type LightPlan, type LightZone } from "./light-plan.ts";
+import { areaGrid, AREA_ROWS_BELOW, boxCells, footprintOf, lightSpacing, planLight, roomBox, roomCells, zoneLights, zoneSpots, type LightBox, type LightPlan, type LightZone } from "./light-plan.ts";
+import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 
 /** The most cells one `cellsAt` read answers (src/actions/view-blocks/contract.ts). */
 const CELLS_PER_READ = 32;

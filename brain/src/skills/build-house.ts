@@ -8,7 +8,8 @@ import { builderStand, chooseSite, planHouse, siteAt, styleOrDefault, type House
 import type { Style } from "../building/styles.ts";
 import type { HouseSize } from "../building/house.ts";
 import { levelBox } from "../building/terrain.ts";
-import { homePlotClash, protectHouseBox, protectPlot, releasePlot, type Plot } from "../land/plots.ts";
+import { homePlotClash, type Plot } from "../land/plots.ts";
+import { protectHouseBox, protectPlot, releasePlot } from "../land/reserve.ts";
 import { describeWay } from "../gathering/fetch-farther.ts";
 import { withMaterialsKept, type Release } from "../gathering/gather-materials.ts";
 import { areaKey, type BotRuntime, type BotSnapshot, type Position, type ProtectedArea } from "../runtime-client.ts";

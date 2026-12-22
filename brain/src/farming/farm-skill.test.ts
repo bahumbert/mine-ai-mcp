@@ -139,7 +139,7 @@ test("a new farm with no size is 3x3: one tend over its 3 cells, 8 planted (spec
   assert.equal(result.status, "done", JSON.stringify(result));
   assert.deepEqual(runtime.submitted.find((call) => call.tool === "tend_crops")!.input, { x1: -1, z1: 3, x2: 1, z2: 5, y: 63, water: { x: 0, z: 4 }, plant: "wheat_seeds" });
   assert.deepEqual([remembered[0]!.size, remembered[0]!.centre], [3, { x: 0, y: 63, z: 4 }]);
-  assert.match(result.status === "done" ? result.detail : "", /made a 3x3 wheat_seeds farm around 0 63 4: 8 planted/u);
+  assert.match(result.status === "done" ? result.detail : "", /made a 3x3 wheat_seeds farm around 0 63 4, on your own land, the only ground a farm goes on: 8 planted/u);
 });
 
 test("a new farm the step sizes at 9 is 9x9 with the seeds it carries: a size given is kept (spec D6)", async () => {
@@ -252,7 +252,7 @@ test("a farm whose water is gone reads part done, naming its middle, and stores 
   assert.equal(result.status === "done" ? result.partly : undefined, true);
   assert.match(result.status === "done" ? result.detail : "", /, partly: nothing harvested; now 8 planted/u);
   assert.doesNotMatch(result.status === "done" ? result.detail : "", /nothing was ripe/u);
-  assert.match(result.status === "done" ? result.detail : "", /; its middle at 4 63 6 has no water \(it is gone\): farm it again carrying a water_bucket to pour it back$/u);
+  assert.match(result.status === "done" ? result.detail : "", /; its middle at 4 63 6 has no water \(it is gone\): farm with "beside":"4 63 6" and no "side" carrying a water_bucket to pour it back$/u);
   assert.equal(remembered[0]?.firstRipeIn, firstRipeIn(3, false, 0, 7));
 });
 
@@ -412,7 +412,7 @@ test("farmland left empty for want of seeds says so, naming the get_items step",
   const farms: KnownFarm[] = [{ crop: "wheat_seeds", size: 5, centre: { x: 4, y: 63, z: 6 }, madeAt: "t0", tendedAt: "t0", state: { planted: 20, ripe: 0, empty: 4 } }];
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 5 }, contextFor(runtime, { farms }));
   assert.equal(result.status, "done");
-  assert.match(result.status === "done" ? result.detail : "", /4 farmland empty because you carry no wheat_seeds: get_items wheat_seeds 4, then farm again to plant them/u);
+  assert.match(result.status === "done" ? result.detail : "", /4 farmland empty because you carry no wheat_seeds: get_items wheat_seeds 4, then farm with "beside":"-?\d+ -?\d+ -?\d+" and no "side" to plant them/u);
 });
 
 test("cells a tend left as they were are counted by reason, not left as a list she never sees", async () => {
@@ -503,7 +503,7 @@ test("a new farm that reports a harvest keeps the old text: the harvest is named
   const result = await runStep({ skill: "farm", crop: "wheat_seeds", size: 3 }, contextFor(runtime, { ownHouses: () => ownHousesOf([house], null) }));
   assert.equal(result.status, "done", JSON.stringify(result));
   const detail = result.status === "done" ? result.detail : "";
-  assert.match(detail, /^made a 3x3 wheat_seeds farm around \d+ 63 \d+: 8 planted, 0 ripe, 0 farmland empty$/u);
+  assert.match(detail, /^made a 3x3 wheat_seeds farm around \d+ 63 \d+, on your own land, the only ground a farm goes on: 8 planted, 0 ripe, 0 farmland empty$/u);
   assert.doesNotMatch(detail, /harvested|nothing was ripe/u);
 });
 

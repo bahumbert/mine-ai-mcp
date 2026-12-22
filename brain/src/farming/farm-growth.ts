@@ -9,7 +9,9 @@
 import { sameOwner } from "../../../src/world/protected-regions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { LEVEL_LIMITS } from "../building/terrain.ts";
-import { buildLevel, farmSoilTest, ownPlots, protectBuilt, sameCentre, type Plot } from "../land/plots.ts";
+import { buildLevel, farmSoilTest } from "../land/build-level.ts";
+import { protectBuilt } from "../land/reserve.ts";
+import { ownPlots, sameCentre, type Plot } from "../land/plots.ts";
 import type { KnownFarm } from "../memory.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
@@ -18,7 +20,7 @@ import type { SkillContext } from "../skills.ts";
 import { levelZone } from "../skills/level-zone.ts";
 import { releaseArea } from "../skills/protect-area.ts";
 import { carried, newFarm, ownRegionsOf, tendPlot } from "./farm-skill.ts";
-import { keptFarmsText } from "./farm-take-up.ts";
+import { keptFarmsText, tendHow } from "./farm-take-up.ts";
 import { farmBox, farmPlot, FARM_SIZES, growSize, type FarmSize } from "./plot.ts";
 import { farmStandsOnSoil, growthSite, SITE_RADIUS } from "./site.ts";
 
@@ -101,7 +103,7 @@ async function farmWithRoom(context: SkillContext, dimension: string, known: Kno
 /** The pointer to a farm with room: go there now, or once the seeds its next ring takes are carried. */
 function roomText({ farm, needs }: FarmRoom): string {
   const where = `your ${farm.crop} farm around ${farm.centre.x} ${farm.centre.y} ${farm.centre.z}`;
-  return needs === 0 ? `${where} has room: go_to it, then farm` : `${where} grows with ${needs} ${farm.crop}: go_to it with that many, then farm`;
+  return needs === 0 ? `${where} has room: ${tendHow(farm.centre)}` : `${where} grows with ${needs} ${farm.crop}: with that many, ${tendHow(farm.centre)}`;
 }
 
 /**

@@ -6,7 +6,7 @@ import { builderStand, styleOrDefault, type HousePlan, type Materials } from "..
 import { withMaterialsKept, type Release } from "../gathering/gather-materials.ts";
 import type { KnownPlace } from "../mind.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
-import { protectHouseBox, protectPlot, releasePlot } from "../land/plots.ts";
+import { protectHouseBox, protectPlot, releasePlot } from "../land/reserve.ts";
 import { houseBox } from "./build-house.ts";
 import { buildParts, spareCells } from "./house-parts.ts";
 import { navigateInput } from "./positions.ts";

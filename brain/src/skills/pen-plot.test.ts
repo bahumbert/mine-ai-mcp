@@ -4,7 +4,7 @@ import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { PenReadRuntime } from "../agent/pen-census-fixtures.test.ts";
 import { planPen, type PenPlan } from "../building/pen.ts";
-import { buildLevel } from "../land/plots.ts";
+import { buildLevel } from "../land/build-level.ts";
 import { LandSurvey } from "../land/survey.ts";
 import type { KnownPen } from "../memory.ts";
 import type { HomeRecord } from "../mind.ts";

@@ -7,7 +7,8 @@ import type { Step } from "../actions.ts";
 import { REFUSAL_HOLD_MS } from "../farming/site.ts";
 import { monotonicNow } from "../monotonic-clock.ts";
 import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
-import { lineOrder, ROOM_PLACES, sameCentre, sideOf, spotKey, type PlaceWork, type Plot, type PlotPlace } from "./plots.ts";
+import { lineOrder, ROOM_PLACES, sideOf } from "./places.ts";
+import { sameCentre, spotKey, type PlaceWork, type Plot, type PlotPlace } from "./plots.ts";
 import { candidatesOf, countedOf, horizontalFrom, measureRecord, placeKey, refusedOf, roundsOrder, type Asked, type JudgeOptions, type KindRecord, type Place } from "./survey-counts.ts";
 import type { SurveyKind } from "./spot-work.ts";
 

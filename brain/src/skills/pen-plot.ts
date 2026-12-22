@@ -1,7 +1,10 @@
 // pen-plot: a pen's plot (plan 2026-12-21-land-plots-w2 Task 10): its place on the land, the reservation, the levelling, the give-back.
 import { PEN_SIZES, type PenPlan } from "../building/pen.ts";
 import { choosePenSite, isFlatSite, penPlanBeside, penSitesBox, penSpotsReadBox, type IsJudged } from "../building/pen-site.ts";
-import { buildLevel, findPlot, protectBuilt, protectPlot, releasePlot, type Plot, type PlotWish } from "../land/plots.ts";
+import { buildLevel } from "../land/build-level.ts";
+import { findPlot, type PlotWish } from "../land/places.ts";
+import type { Plot } from "../land/plots.ts";
+import { protectBuilt, protectPlot, releasePlot } from "../land/reserve.ts";
 import type { KnownPen } from "../memory.ts";
 import type { BlockArea, BotRuntime, Position } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";

@@ -168,8 +168,8 @@ test("skill lines say what the code does, with the code's numbers", () => {
   assert.ok(usage("level_area").includes("(it fetches the tools and fill it needs)"), usage("level_area"));
   assert.ok(usage("level_area").includes("at most 32 by 32"), usage("level_area"));
   // No size in the line (spec D6-D7): the model never copies one, a new farm is 3x3 and a farm it knows grows by its seeds.
-  // The line is 689 characters, 23 shorter than the 712 of land Task 7's line (17 for the size key, 111 for the size clause, 105 added for the growth and the new farm).
-  assert.equal(usage("farm").length, 689, usage("farm"));
+  // The line is 681 characters (plan 2026-12-22-one-farm-per-order Task 1 step 5: "13 x 13 " -8, "; none: its first" -17, the tend clause's new words +17).
+  assert.equal(usage("farm").length, 681, usage("farm"));
   assert.doesNotMatch(usage("farm"), /"size"|size 3, 5, 7 or 9|a size x size plot/u);
   assert.ok(usage("farm").includes('"beside":"<plot>","side":"<direction>"}'), usage("farm"));
   assert.ok(usage("farm").endsWith('harvests what is ripe and replants it, then grows it with the crop item left, then makes a new one close by (add "grow":false to only tend it)'), usage("farm"));
@@ -308,7 +308,26 @@ test("the farm line has no item names and no ripening clause (the room the breed
   assert.ok(usage.includes("needs a hoe, one or more of the crop item (a harvest is planted from its seed: no harvest needed) and a bucket"), usage);
   for (const gone of ["wheat_seeds", "carrot", "potato", "beetroot_seeds", "ripen"]) assert.ok(!usage.includes(gone), `${gone} is still in: ${usage}`);
   // Plan 2026-12-20-farm-by-home Task t2: the farm line says a farm goes by your home, within the home area's reach.
-  assert.ok(usage.includes("on a 13 x 13 plot touching your land, at a place of the room line (\"beside\" its plot, \"side\" its direction; none: its first)"), usage);
+  assert.ok(usage.includes("on a plot touching your land, at a place of the room line (\"beside\" its plot, \"side\" its direction)"), usage);
+  // Plan 2026-12-22-one-farm-per-order Task 1 step 5: the tend clause names the farm, and no line offers "none" (the schema reads it as not given).
+  assert.ok(usage.includes('(no "beside" or "side" within 8 blocks of it, or "beside" it with no "side")'), usage);
+  assert.doesNotMatch(usage, /13 x 13|none/u);
+});
+
+test("\"none\" in beside or side of farm and pen reads as not given; any other side is still refused (plan 2026-12-22-one-farm-per-order Task 1 step 1)", () => {
+  const farm = stepSchema.parse({ skill: "farm", crop: "wheat_seeds", beside: "farm 1", side: "none" });
+  assert.ok(farm.skill === "farm");
+  assert.equal(farm.beside, "farm 1");
+  assert.equal(farm.side, undefined);
+  const bare = stepSchema.parse({ skill: "farm", crop: "wheat_seeds", beside: "none" });
+  assert.ok(bare.skill === "farm");
+  assert.equal(bare.beside, undefined);
+  const pen = stepSchema.parse({ skill: "pen", do: "build", size: 5, beside: "none", side: "north" });
+  assert.ok(pen.skill === "pen");
+  assert.equal(pen.beside, undefined);
+  assert.equal(pen.side, "north");
+  assert.equal(stepSchema.safeParse({ skill: "farm", side: "up" }).success, false);
+  assert.equal(stepSchema.safeParse({ skill: "pen", do: "build", size: 5, side: "up" }).success, false);
 });
 
 test("the pen line is the plan's exact words and shows in the work prompt only when the work call offers it (lines.pen) (plan 2026-12-14-animal-farm-pen a8)", () => {

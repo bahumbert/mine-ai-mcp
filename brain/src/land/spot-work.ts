@@ -7,7 +7,7 @@ import type { TillFacts } from "../farming/site.ts";
 import type { BotRuntime, Position } from "../runtime-client.ts";
 import { areaKey, columnKey, type BlockArea, type SurfaceArea, type SurfaceColumn } from "../runtime-types.ts";
 import { planLevelFor } from "../skills/level-zone.ts";
-import { buildLevel, farmSoilTest } from "./plots.ts";
+import { buildLevel, farmSoilTest } from "./build-level.ts";
 
 export type SurveyKind = Exclude<PlotKind, "home">;
 
@@ -65,16 +65,16 @@ export function levelWorkAt(kind: SurveyKind, centre: Position, columns: Surface
   }, 0);
 }
 
-/**
- * The estimate of a spot: the feet row is one over the lower median of the dry columns' solid tops; a farm also tries one
- * row higher (its water on the next row, a2 D4) and keeps the less work, the lower row on a tie. Null when a column is not
- * read or none is dry.
- */
 /** Whether every column of the spot's zone is read: an unloaded column is not unfit ground, it is unknown. */
 export function zoneRead(kind: SurveyKind, centre: Position, columns: SurfaceArea): boolean {
   return columnsOf(zoneOf(kind, centre), columns) !== null;
 }
 
+/**
+ * The estimate of a spot: the feet row is one over the lower median of the dry columns' solid tops; a farm also tries one
+ * row higher (its water on the next row, a2 D4) and keeps the less work, the lower row on a tie. Null when a column is not
+ * read or none is dry.
+ */
 export function estimateSpot(kind: SurveyKind, centre: Position, columns: SurfaceArea): { readonly level: number; readonly work: number } | null {
   const zone = columnsOf(zoneOf(kind, centre), columns);
   if (zone === null) return null;

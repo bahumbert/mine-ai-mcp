@@ -5,7 +5,7 @@ import type { BotRuntime, Position, ProtectedArea } from "../runtime-client.ts";
 import { areaKey, type BlockArea } from "../runtime-client.ts";
 import { overlapsOf } from "../skills/protected-areas.ts";
 import { isFree } from "../building/pen-site.ts";
-import { buildLevel, farmSoilTest } from "../land/plots.ts";
+import { buildLevel, farmSoilTest } from "../land/build-level.ts";
 import { farmBox, farmPlot, type FarmPlot } from "./plot.ts";
 
 /** How far (blocks, per axis) from the first spot a new farm's middle may be moved to find tillable ground. */

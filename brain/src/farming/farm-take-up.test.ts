@@ -66,7 +66,7 @@ test("with four farms kept in mind no fifth is made, by a step with no place or 
     const runtime = land(FOUR);
     const { result } = await step(runtime, FOUR.map((centre) => note(centre)), place);
     assert.equal(result.status, "failed", JSON.stringify(place));
-    assert.match(detail(result), /^you keep 4 farms in mind: tend those: wheat_seeds farm around 17 63 0, wheat_seeds farm around -17 63 0, wheat_seeds farm around 0 63 17, wheat_seeds farm around 30 63 0; go_to one, then farm$/u);
+    assert.match(detail(result), /^you keep 4 farms in mind: tend those: wheat_seeds farm around 17 63 0, wheat_seeds farm around -17 63 0, wheat_seeds farm around 0 63 17, wheat_seeds farm around 30 63 0; farm with "beside" one's position and no "side" to tend it$/u);
     assert.deepEqual([runtime.plotRequests, runtime.submitted], [[], []]);
   }
 });

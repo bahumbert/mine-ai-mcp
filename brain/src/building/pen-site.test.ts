@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { plotBox, type PlotKind } from "../../../src/world/plots.ts";
-import { plotPlaces, type Plot } from "../land/plots.ts";
+import { plotPlaces } from "../land/places.ts";
+import type { Plot } from "../land/plots.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import { FACING_VECTOR, type Facing } from "./blueprint.ts";

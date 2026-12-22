@@ -170,10 +170,10 @@ interface RoomRow {
 
 // Each row is a farm the full one names: nothing is made.
 const HAS_ROOM: readonly RoomRow[] = [
-  { title: "n4 a 5x5 whose next ring fits", farms: [other(13, 0, 5)], told: /; your wheat_seeds farm around 13 63 0 has room: go_to it, then farm$/u },
-  { title: "n4e a full farm with empty farmland", farms: [other(13, 0, 9, EMPTY_CELLS)], told: /; your wheat_seeds farm around 13 63 0 has room: go_to it, then farm$/u },
-  { title: "n13c a farm with empty farmland, before one that waits for more seeds", farms: [other(13, 0, 7), other(0, 13, 9, EMPTY_CELLS)], inventory: FEW_SEEDS, told: /; your wheat_seeds farm around 0 63 13 has room: go_to it, then farm$/u },
-  { title: "n14 a farm 16 blocks away, still near", farms: [other(16, 0, 5)], told: /; your wheat_seeds farm around 16 63 0 has room: go_to it, then farm$/u },
+  { title: "n4 a 5x5 whose next ring fits", farms: [other(13, 0, 5)], told: /; your wheat_seeds farm around 13 63 0 has room: farm with "beside":"13 63 0" and no "side"$/u },
+  { title: "n4e a full farm with empty farmland", farms: [other(13, 0, 9, EMPTY_CELLS)], told: /; your wheat_seeds farm around 13 63 0 has room: farm with "beside":"13 63 0" and no "side"$/u },
+  { title: "n13c a farm with empty farmland, before one that waits for more seeds", farms: [other(13, 0, 7), other(0, 13, 9, EMPTY_CELLS)], inventory: FEW_SEEDS, told: /; your wheat_seeds farm around 0 63 13 has room: farm with "beside":"0 63 13" and no "side"$/u },
+  { title: "n14 a farm 16 blocks away, still near", farms: [other(16, 0, 5)], told: /; your wheat_seeds farm around 16 63 0 has room: farm with "beside":"16 63 0" and no "side"$/u },
 ];
 
 for (const row of HAS_ROOM) {
@@ -191,7 +191,7 @@ test("n13 a farm whose next ring the seeds cannot fill is named with the seeds i
   const waiting = other(13, 0, 7);
   const runtime = await fullScene(FEW_SEEDS, [waiting]);
   const { result } = await fullStep(runtime, [FULL, waiting]);
-  assert.match(detailOf(result), /; your wheat_seeds farm around 13 63 0 grows with 32 wheat_seeds: go_to it with that many, then farm$/u);
+  assert.match(detailOf(result), /; your wheat_seeds farm around 13 63 0 grows with 32 wheat_seeds: with that many, farm with "beside":"13 63 0" and no "side"$/u);
   assert.equal(runtime.plotRequests.length, 0);
   runtime.snapshot = { ...runtime.snapshot, position: { x: 13.5, y: 64, z: 2.5 }, inventory: [STONE_HOE, { name: "wheat_seeds", count: 32 }] };
   runtime.tendAfter = { crops: { "wheat age 0": 48 }, emptyFarmland: 0, dryFarmland: 0, water: 1 };
@@ -278,7 +278,7 @@ test("n10 with four farms in mind no new one is made and none is pointed at for 
   const runtime = await fullScene(undefined, farms);
   const { result } = await fullStep(runtime, [FULL, ...farms]);
   assert.equal(result.status, "done", JSON.stringify(result));
-  assert.match(detailOf(result), /; you keep 4 farms in mind: tend those: wheat_seeds farm around 0 63 0, wheat_seeds farm around 13 63 0, wheat_seeds farm around 0 63 13, wheat_seeds farm around 13 63 13; go_to one, then farm$/u);
+  assert.match(detailOf(result), /; you keep 4 farms in mind: tend those: wheat_seeds farm around 0 63 0, wheat_seeds farm around 13 63 0, wheat_seeds farm around 0 63 13, wheat_seeds farm around 13 63 13; farm with "beside" one's position and no "side" to tend it$/u);
   assert.equal(runtime.submitted.length, 1);
   // The next step, at one of them, tends that one.
   runtime.snapshot = { ...runtime.snapshot, position: { x: 13.5, y: 64, z: 2.5 } };

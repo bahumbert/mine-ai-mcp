@@ -3,7 +3,7 @@
 import { planHouse, styleOrDefault } from "../building/plan.ts";
 import type { HomeRecord } from "../mind.ts";
 import { areaKey, type BlockArea, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { sameDimension } from "../bot-data-sql.ts";
+import { homeLand, insideColumns, ownPlots, sameDimension, type Plot } from "../land/plots.ts";
 import { sameOwner } from "../../../src/world/protected-regions.ts";
 import { isLevelingMargin } from "./protected-areas.ts";
 import { FARM_SIZES } from "../farming/plot.ts";
@@ -37,8 +37,6 @@ export const AREA_READ_BUDGET = 72;
 export const HOME_AREA_HEIGHT = 6;
 /** The rows below each area box that its read takes: the block under the lowest cell is read too (`light-zone.ts` `readBoxes`). */
 export const AREA_ROWS_BELOW = 1;
-/** How far (blocks, horizontal) from the door the bot reads or lights its home. */
-export const HOME_LIGHT_RANGE = 48;
 
 /** The game tags of a cell a block can be placed in; the game's own judgement of what a placed block replaces (as `claim-sign.ts`). */
 const FREE_CELL_TAGS: readonly string[] = ["air", "replaceable"];
@@ -107,27 +105,16 @@ function rowsAround(box: LightBox, centreY: number): LightBox | null {
   });
 }
 
-const boxOf = (area: ProtectedArea): LightBox => ({ min: area.min, max: area.max });
-
-/** Whether a plot row is the home plot of `home`: a home plot whose columns hold the door. */
-function isHomePlotOf(home: HomeRecord, area: ProtectedArea): boolean {
-  const { door } = home;
-  return area.plot?.kind === "home" && area.min.x <= door.x && door.x <= area.max.x && area.min.z <= door.z && door.z <= area.max.z;
-}
-
-/** A row's dimension as the store keeps it: an absent one is the home's own. */
-function inDimension(area: ProtectedArea, dimension: string): boolean {
-  return sameDimension(area.dimension ?? dimension, dimension);
-}
+const boxOf = (box: { readonly min: Position; readonly max: Position }): LightBox => ({ min: box.min, max: box.max });
 
 /**
  * The 9 x 9 field of a farm plot (its largest size in `FARM_SIZES`, centred on the plot) over the rows of `cut`; no field for
  * the other plot kinds. Its ground is grown in, so no torch stands in it (review s11 S2).
  */
-function fieldOf(area: ProtectedArea, cut: LightBox): LightBox | undefined {
-  if (area.plot?.kind !== "farm") return undefined;
+function fieldOf(plot: Plot, cut: LightBox): LightBox | undefined {
+  if (plot.kind !== "farm") return undefined;
   const half = (Math.max(...FARM_SIZES) - 1) / 2;
-  const { x, z } = area.plot.centre;
+  const { x, z } = plot.centre;
   return { min: { x: x - half, y: cut.min.y, z: z - half }, max: { x: x + half, y: cut.max.y, z: z + half } };
 }
 
@@ -140,9 +127,9 @@ function fieldOf(area: ProtectedArea, cut: LightBox): LightBox | undefined {
  * plot has only its ring, {@link NO_PLOT_HOME_RING} blocks around its box on x and z, at the door's row.
  */
 export function areaGrid(home: HomeRecord, areas: readonly ProtectedArea[], self: string, standing: Position): LightBox[] {
-  const own = areas.filter((area) => sameOwner(area.owner, self) && inDimension(area, home.dimension));
-  const plots = own.filter((area) => area.plot !== undefined);
-  const homePlot = plots.find((area) => isHomePlotOf(home, area));
+  const own = areas.filter((area) => sameOwner(area.owner, self) && sameDimension(area, home.dimension));
+  const land = homeLand(ownPlots(areas, self, home.dimension), home.door);
+  const homePlot = land.find((plot) => plot.kind === "home" && insideColumns({ min: home.door, max: home.door }, plot));
   if (homePlot === undefined) {
     return [{
       min: { x: home.min.x - NO_PLOT_HOME_RING, y: home.min.y, z: home.min.z - NO_PLOT_HOME_RING },
@@ -150,24 +137,22 @@ export function areaGrid(home: HomeRecord, areas: readonly ProtectedArea[], self
       height: home.door.y,
     }];
   }
-  const landOf = (area: ProtectedArea) => area.landId ?? area.regionId;
-  const land = plots.filter((area) => landOf(area) === landOf(homePlot));
-  const others = land.filter((area) => area !== homePlot).sort((left, right) => {
-    const distance = (area: ProtectedArea) => Math.hypot(area.plot!.centre.x - standing.x, area.plot!.centre.z - standing.z);
+  const others = land.filter((plot) => plot !== homePlot).sort((left, right) => {
+    const distance = (plot: Plot) => Math.hypot(plot.centre.x - standing.x, plot.centre.z - standing.z);
     return distance(left) - distance(right) || left.regionId - right.regionId;
   });
   const boxes: LightBox[] = [];
   let reads = 0;
-  const take = (cut: LightBox | null, height: number, area?: ProtectedArea): boolean => {
+  const take = (cut: LightBox | null, height: number, plot?: Plot): boolean => {
     if (cut === null) return true;
     if (reads + readsOf(cut) > AREA_READ_BUDGET) return false;
     reads += readsOf(cut);
-    const field = area === undefined ? undefined : fieldOf(area, cut);
+    const field = plot === undefined ? undefined : fieldOf(plot, cut);
     boxes.push({ min: cut.min, max: cut.max, height, ...(field === undefined ? {} : { field }) });
     return true;
   };
-  for (const area of [homePlot, ...others]) {
-    if (!take(rowsAround(boxOf(area), area.plot!.centre.y), area.plot!.centre.y, area)) break;
+  for (const plot of [homePlot, ...others]) {
+    if (!take(rowsAround(boxOf(plot), plot.centre.y), plot.centre.y, plot)) break;
   }
   const oldBoxes = own.filter((area) => area.plot === undefined && !isLevelingMargin(area)
     && land.some((plot) => gapOf({ min: area.min.x, max: area.max.x }, { min: plot.min.x, max: plot.max.x }) <= OLD_BOX_LIGHT_REACH

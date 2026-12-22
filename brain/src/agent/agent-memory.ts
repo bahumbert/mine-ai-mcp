@@ -22,7 +22,8 @@ import { sameDimension } from "../bot-data-sql.ts";
 import { STORAGE_FAMILY, carriesFamily } from "../inventory-room.ts";
 import { CARING_SHOW_AT, homeLightUrgency, type HomeLightFacts } from "../caring-finders.ts";
 import { carried as carriedCount } from "../gathering/stacks.ts";
-import { HOME_LIGHT_RANGE, lightSpacing, type LightZone } from "../skills/light-plan.ts";
+import { lightSpacing, type LightZone } from "../skills/light-plan.ts";
+import { HOME_LIGHT_RANGE } from "../land/light-range.ts";
 import { readZone } from "../skills/light-zone.ts";
 
 /** Known places shown to the models; the oldest is forgotten first. */
