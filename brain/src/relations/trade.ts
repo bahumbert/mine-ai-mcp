@@ -51,10 +51,15 @@ export function agreesToOffer(d: TradeDecision, offer: Pick<TradeDecision, "give
 /**
  * The trade with the speaker that ended `done` within the repeat window on the same terms, if any: a chat reply written while it was open lands after it.
  * `heardAt` (wall time of the line answered): a line heard after the end is a new ask, no repeat (spec 2026-11-07-gift-asked-for D5).
+ * `lateTalk` (`TradeController.isLateTalk`): the line is about the done trade whenever it was heard, and any amounts of its items count.
  */
-export function repeatOfDone(trades: readonly Trade[], speaker: string, terms: TradeDecision, now: number, heardAt?: number): Trade | undefined {
-  return trades.find((t) => t.state === "done" && t.partner.toLowerCase() === speaker.toLowerCase() && t.endedAt !== null && now - t.endedAt <= REPEAT_AFTER_DONE_MS && (heardAt === undefined || heardAt <= t.endedAt) && sameDealTerms(t, terms));
+export function repeatOfDone(trades: readonly Trade[], speaker: string, terms: TradeDecision, now: number, heardAt?: number, lateTalk = false): Trade | undefined {
+  return trades.find((t) => t.state === "done" && t.partner.toLowerCase() === speaker.toLowerCase() && t.endedAt !== null && now - t.endedAt <= REPEAT_AFTER_DONE_MS
+    && (lateTalk ? itemsWithin(terms.give, t.give) && itemsWithin(terms.get, t.get) : (heardAt === undefined || heardAt <= t.endedAt) && sameDealTerms(t, terms)));
 }
+
+/** Whether every item of `some` is one of `all`, whatever the amounts. */
+const itemsWithin = (some: readonly ItemCount[], all: readonly ItemCount[]): boolean => some.every((s) => all.some((a) => a.item === s.item));
 
 export interface RestatedOptions {
   /** A trade of another partner counts too (the speaker has nothing open with me). */
@@ -65,6 +70,8 @@ export interface RestatedOptions {
   readonly now: number;
   /** When the line answered was heard (wall time): a line heard after a done trade's end is a new ask. */
   readonly heardAt?: number;
+  /** The reply accepts what a bot has no offer of: talk about the trade just done (`repeatOfDone`). */
+  readonly lateTalk?: boolean;
 }
 
 const PAID_STATES: ReadonlySet<TradeState> = new Set(["agreed", "i_gave", "they_gave"]);
@@ -79,7 +86,7 @@ export function restatedTrade(trades: readonly Trade[], d: TradeDecision, speake
   const paid = trades.filter((t) => PAID_STATES.has(t.state) && sameDealTerms(t, d));
   return paid.find((t) => t.partner.toLowerCase() === speaker.toLowerCase())
     ?? (o.others ? paid[0] : undefined)
-    ?? (o.done ? repeatOfDone(trades, speaker, d, o.now, o.heardAt) : undefined);
+    ?? (o.done ? repeatOfDone(trades, speaker, d, o.now, o.heardAt, o.lateTalk) : undefined);
 }
 
 /** The newest trade the filter keeps; on equal `createdAt` the later one in the list wins. */

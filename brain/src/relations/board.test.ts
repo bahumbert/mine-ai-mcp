@@ -179,22 +179,26 @@ test("F9: Ayla's late accept of the swap that was just done is no counter-offer:
   state.now = t0;
 });
 
-// Live t27a-t27e (2026-12-22): "I'm handing over the bread now!", said by the partner bot 7-17 s after the trade was done, was answered with an accept: all 12 repeats.
-test("an accept of a line a bot said after the trade was done, with no offer of it on the board, is no counter-offer", async () => {
-  state.now = t0;
-  const { board, finn, ayla } = pair();
-  const id = await ayla8LogsDone(finn, ayla);
-  state.now += 10_000;
-  const late = { heardAt: state.now - 3_000 };
-  assert.equal(ayla.c.restatement(accept(logs(8), bread(8), "them"), "Finn", { afterRefusal: false, ...late })?.id, id, "the reply loses its trade, and its order is no new one");
-  assert.equal(await ayla.c.onDecision(accept(logs(8), bread(8), "them"), "Finn", ayla.snapshot(), late), null);
-  assert.equal(ayla.book.get("Finn")!.trades.length, 1);
-  assert.equal(board.offerFrom("Ayla", "Finn"), undefined);
-  state.now = t0;
-});
+// Live t27a-t27f (2026-12-22): "I'm handing over the bread now!", said by the partner bot after the trade was done, was answered with an accept:
+// all 16 counter-offers within 2 min of a done trade, 4 of them with the amounts wrong ("3 bread" for the 1 bread agreed).
+for (const [name, terms] of [["the same terms", accept(logs(8), bread(8), "them")], ["other amounts of the same items", accept(logs(7), bread(3), "them")]] as const) {
+  test(`an accept of a line a bot said after the trade was done, with no offer of it on the board, is no counter-offer: ${name}`, async () => {
+    state.now = t0;
+    const { board, finn, ayla } = pair();
+    const id = await ayla8LogsDone(finn, ayla);
+    state.now += 10_000;
+    const late = { heardAt: state.now - 3_000 };
+    assert.equal(ayla.c.restatement(terms, "Finn", { afterRefusal: false, ...late })?.id, id, "the reply loses its trade, and its order is no new one");
+    assert.equal(await ayla.c.onDecision(terms, "Finn", ayla.snapshot(), late), null);
+    assert.equal(ayla.book.get("Finn")!.trades.length, 1);
+    assert.equal(board.offerFrom("Ayla", "Finn"), undefined);
+    state.now = t0;
+  });
+}
 
-test("after a done trade a new swap still opens: other terms, my own proposal, or an offer of the partner on the board", async () => {
-  for (const [name, decision, offered] of [["other terms", accept(logs(7), bread(8), "them"), false], ["my proposal", propose(logs(8), bread(8), "them"), false], ["their offer", accept(logs(8), bread(8), "them"), true]] as const) {
+test("after a done trade a new swap still opens: another item, the items the other way round, my own proposal, or an offer of the partner on the board", async () => {
+  const coal: ItemCount[] = [{ item: "coal", count: 1 }];
+  for (const [name, decision, offered] of [["another item", accept(logs(8), [...bread(8), ...coal], "them"), false], ["the other way round", accept(bread(8), logs(8), "them"), false], ["my proposal, other amounts", propose(logs(7), bread(8), "them"), false], ["my proposal", propose(logs(8), bread(8), "them"), false], ["their offer", accept(logs(8), bread(8), "them"), true]] as const) {
     state.now = t0;
     const { board, finn, ayla } = pair();
     await ayla8LogsDone(finn, ayla);
