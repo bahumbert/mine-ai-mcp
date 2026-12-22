@@ -4,6 +4,7 @@ import type { Bot } from "mineflayer";
 import { z } from "zod";
 import { carriedFood, foodTagOf, isFoodOf, tagsOfItemFor } from "../../world/animal-food.js";
 import { STANDING_EYE_HEIGHT } from "../../world/block-visibility.js";
+import { placeText } from "../../world/place-text.js";
 import { isFarmAnimalName } from "../../world/protected-animals.js";
 import { actionResultSchema } from "../action.js";
 import { registryNameSchema } from "../registry-name.js";
@@ -35,8 +36,6 @@ export const leadAnimalsInputSchema = z.strictObject({
   food: registryNameSchema.optional().describe("Carried item to hold, a registry name of the kind's food tag. Optional: the first carried item of the tag."),
 });
 export type LeadAnimalsRequest = z.output<typeof leadAnimalsInputSchema>;
-
-const at = ({ x, y, z }: LeadCell): string => `${x} ${y} ${z}`;
 
 /** Where a cell sits on the box's ring (one cell outside each side): off the ring, on a corner of it, or on a side. */
 function ringPlaceOf(box: NonNullable<LeadAnimalsRequest["box"]>, gate: LeadCell): "off" | "corner" | "side" {
@@ -135,16 +134,16 @@ function checkPen(request: LeadAnimalsRequest): void {
   const { gates, box, to } = request;
   if ((gates === undefined) !== (box === undefined)) throw new Error("[LEAD_BAD_PEN] gates and box go together: name both or neither");
   if (gates === undefined || box === undefined) return;
-  if (box.min.x > box.max.x || box.min.y > box.max.y || box.min.z > box.max.z) throw new Error(`[LEAD_BAD_PEN] box min ${at(box.min)} exceeds its max ${at(box.max)} on an axis`);
+  if (box.min.x > box.max.x || box.min.y > box.max.y || box.min.z > box.max.z) throw new Error(`[LEAD_BAD_PEN] box min ${placeText(box.min)} exceeds its max ${placeText(box.max)} on an axis`);
   for (const gate of gates) {
     const place = ringPlaceOf(box, gate);
-    if (place === "off") throw new Error(`[LEAD_BAD_PEN] the gate at ${at(gate)} is not on the box's ring (the cells one outside each side of the box)`);
-    if (place === "corner") throw new Error(`[LEAD_BAD_PEN] the gate at ${at(gate)} is on a corner of the box's ring: a gate stands on a side`);
+    if (place === "off") throw new Error(`[LEAD_BAD_PEN] the gate at ${placeText(gate)} is not on the box's ring (the cells one outside each side of the box)`);
+    if (place === "corner") throw new Error(`[LEAD_BAD_PEN] the gate at ${placeText(gate)} is on a corner of the box's ring: a gate stands on a side`);
   }
   if (gates.length === 2 && !sideBySide(gates[0]!, gates[1]!)) {
-    throw new Error(`[LEAD_BAD_PEN] two gates must be side by side on one side of the box's ring; ${at(gates[0]!)} and ${at(gates[1]!)} are not`);
+    throw new Error(`[LEAD_BAD_PEN] two gates must be side by side on one side of the box's ring; ${placeText(gates[0]!)} and ${placeText(gates[1]!)} are not`);
   }
-  if (!insideLeadBox(box, to)) throw new Error(`[LEAD_BAD_PEN] to ${at(to)} is outside the box: with a pen the walk ends inside it, lead them to a cell inside the box`);
+  if (!insideLeadBox(box, to)) throw new Error(`[LEAD_BAD_PEN] to ${placeText(to)} is outside the box: with a pen the walk ends inside it, lead them to a cell inside the box`);
   const admitted = penAdmission(box, gates);
   if ("error" in admitted) throw new Error(admitted.error);
 }
@@ -211,20 +210,20 @@ export const leadAnimalsOutcomes = {
   foodGone: (food: string, followed: number, lost: number) => `[LEAD_NO_FOOD] the ${food} left your inventory; ${followed} following, ${lost} lost`,
   noneNear: (animal: string, nearest: { readonly distance: number; readonly at: LeadCell } | null, protectedCount: number) =>
     `[LEAD_NONE_NEAR] no ${animal} within ${TEMPT_RANGE} blocks; ${
-      nearest === null ? "none loaded" : `the nearest is ${nearest.distance.toFixed(1)} away at ${at(nearest.at)}: walk within ${TEMPT_RANGE} blocks of it, then call again`
+      nearest === null ? "none loaded" : `the nearest is ${nearest.distance.toFixed(1)} away at ${placeText(nearest.at)}: walk within ${TEMPT_RANGE} blocks of it, then call again`
     }${protectedCount > 0 ? ` (${protectedCount} inside protected areas)` : ""}`,
-  allLost: (animal: string, where: LeadCell, lost: number) => `[LEAD_ALL_LOST] the ${animal} stopped following at ${at(where)}; ${lost} lost`,
-  unreachable: (goal: LeadCell, reason: string, followed: number, lost: number) => `[LEAD_UNREACHABLE] could not walk to ${at(goal)}: ${reason}; ${followed} following, ${lost} lost`,
-  detour: (goal: LeadCell, blocks: number) => `[LEAD_DETOUR] the way to ${at(goal)} is ${blocks.toFixed(1)} blocks round; the animals cannot follow so far`,
-  stalled: (where: LeadCell, followed: number) => `[LEAD_SERVER_STALLED] the server's clock stopped at ${at(where)}; ${followed} following`,
+  allLost: (animal: string, where: LeadCell, lost: number) => `[LEAD_ALL_LOST] the ${animal} stopped following at ${placeText(where)}; ${lost} lost`,
+  unreachable: (goal: LeadCell, reason: string, followed: number, lost: number) => `[LEAD_UNREACHABLE] could not walk to ${placeText(goal)}: ${reason}; ${followed} following, ${lost} lost`,
+  detour: (goal: LeadCell, blocks: number) => `[LEAD_DETOUR] the way to ${placeText(goal)} is ${blocks.toFixed(1)} blocks round; the animals cannot follow so far`,
+  stalled: (where: LeadCell, followed: number) => `[LEAD_SERVER_STALLED] the server's clock stopped at ${placeText(where)}; ${followed} following`,
   penTooSmall: (width: number, depth: number) =>
     `[LEAD_PEN_TOO_SMALL] the pen's inside is ${width} by ${depth}; leading animals in and out of a pen needs at least ${PEN_MIN_INSIDE} by ${PEN_MIN_INSIDE} with the gate in the middle of a side (in a narrower one the way out passes the animals)`,
   penTooLarge: (width: number, depth: number) =>
     `[LEAD_PEN_TOO_LARGE] the pen's inside is ${width} by ${depth}; leading animals into a pen is measured up to ${LEAD_PEN_MAX_INSIDE} by ${LEAD_PEN_MAX_INSIDE}`,
   penBlocked: (where: LeadCell, target: LeadCell, followed: number, lost: number) =>
-    `[LEAD_PEN_BLOCKED] the walk into the pen stopped at ${at(where)}, short of ${at(target)}; ${followed} following, ${lost} lost`,
+    `[LEAD_PEN_BLOCKED] the walk into the pen stopped at ${placeText(where)}, short of ${placeText(target)}; ${followed} following, ${lost} lost`,
   penRowBlocked: (where: LeadCell, target: LeadCell, followed: number, lost: number) =>
-    `[LEAD_PEN_BLOCKED] the walk along the pen's row to its gate stopped at ${at(where)}, short of ${at(target)}; ${followed} following, ${lost} lost`,
+    `[LEAD_PEN_BLOCKED] the walk along the pen's row to its gate stopped at ${placeText(where)}, short of ${placeText(target)}; ${followed} following, ${lost} lost`,
   /** A stop or a cancel with the gates read open, the bot not yet out (the pen's steps leave them open until the way out). */
   gatesOpen: "the gates read open: shut each with use_gate once you stand outside the pen",
   /** The same with the food still in the hand: the animals follow through the open gates while it is (a stop or a cancel between the gates' opening and the food away). */
@@ -235,9 +234,9 @@ export const leadAnimalsOutcomes = {
   insideShutFoodHeld: "you are inside your pen with the gates shut and the food still in your hand, so the animals follow: put it away or equip another item, then walk out (it opens a gate)",
   foodHeld: (food: string) =>
     `[LEAD_FOOD_HELD] you are inside your pen with the gates shut and the ${food} still in your hand: no slot is free and none holds another item; free a slot, then walk out (it opens a gate)`,
-  gateStuck: (gate: LeadCell) => `[LEAD_GATE_OPEN] the gate at ${at(gate)} is open: you could not step clear of it; step out of its cell, then shut it with use_gate`,
+  gateStuck: (gate: LeadCell) => `[LEAD_GATE_OPEN] the gate at ${placeText(gate)} is open: you could not step clear of it; step out of its cell, then shut it with use_gate`,
   cancelled: (reason: string, followed: number) => `${reason}; ${followed} following`,
-  done: (animal: string, followed: number, where: LeadCell, lost: number) => `led ${followed} ${animal} to ${at(where)} (${lost} lost)`,
+  done: (animal: string, followed: number, where: LeadCell, lost: number) => `led ${followed} ${animal} to ${placeText(where)} (${lost} lost)`,
   /** A bring into a pen that ran to its end: the followers inside, the ones that stayed outside, and what the gates read. */
   donePen: (animal: string, inside: number, outside: number, lost: number, gateOpen: boolean) =>
     `led ${inside} ${animal} into the pen (${lost} lost${outside > 0 ? `, ${outside} outside` : ""}); ${gateOpen ? "a gate of the pen reads open: shut it with use_gate" : "the gates read shut"}`,

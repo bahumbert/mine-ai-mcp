@@ -67,10 +67,10 @@ test("the spot is the cell of the animal: a sheep floating at y 62.6, x -3.5 is 
 
 test("the clause names the nearest with its distance and cell; the box word when boxed", () => {
   const spot = { distance: 38, at: { x: 38, y: 64, z: 0 } };
-  assert.equal(nearestGrownClause("sheep", { nearest: spot, skipped: 0 }, false), "; the nearest grown sheep loaded is 38 blocks away at 38 64 0");
+  assert.equal(nearestGrownClause("sheep", { nearest: spot, skipped: 0 }, false), "; the nearest grown sheep loaded is 38 blocks away at x=38 y=64 z=0");
   assert.equal(
     nearestGrownClause("sheep", { nearest: spot, skipped: 2 }, true),
-    "; the nearest grown sheep loaded inside the box is 38 blocks away at 38 64 0",
+    "; the nearest grown sheep loaded inside the box is 38 blocks away at x=38 y=64 z=0",
   );
 });
 

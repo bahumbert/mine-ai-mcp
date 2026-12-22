@@ -245,7 +245,7 @@ for (const tps of RATES) {
       way.block(f, watched);
       const result = await drive(f, watched, f.runWith(leadIntoPen, penRequest()));
       assert.equal(result.status, "failed", JSON.stringify(result));
-      assert.equal(result.error, "[LEAD_GATE_OPEN] the gate at 2 64 9 is open: you could not step clear of it; step out of its cell, then shut it with use_gate");
+      assert.equal(result.error, "[LEAD_GATE_OPEN] the gate at x=2 y=64 z=9 is open: you could not step clear of it; step out of its cell, then shut it with use_gate");
       assert.equal(result.gateOpen, true);
       assert.equal(watched.whats().filter((what) => what === "gate 2,9 shut").length, 1, "only the inside shut: nothing was sent to shut the gate with the body in it");
       assert.deepEqual(f.leftOpen, [[GATES[0]]], "the gate with the body in its cell is not shut at the stop: the navigator gets it");
@@ -444,7 +444,7 @@ for (const tps of RATES) {
     f.harness.server.stop();
     const result = await pending;
     assert.equal(result.status, "failed");
-    assert.equal(result.error, `[LEAD_SERVER_STALLED] the server's clock stopped at 4 64 10; 2 following; ${INSIDE_SHUT}`);
+    assert.equal(result.error, `[LEAD_SERVER_STALLED] the server's clock stopped at x=4 y=64 z=10; 2 following; ${INSIDE_SHUT}`);
     assert.equal(f.harness.server.gameTime, age, "the world age did not move");
     const waited = f.harness.clock.now() - stoppedAt;
     const bound = serverPacedWallMs(PEN_LEAVE_SETTLE + AGE_PACKET_TICKS);

@@ -307,7 +307,7 @@ for (const tps of RATES) {
     const result = await pending;
     assert.equal(result.status, "failed");
     // The food is still in the hand here (the stop comes before the walk out), so the text is the food form of the gates-open clause.
-    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at 4 64 14; 2 following; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen$/u);
+    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=4 y=64 z=14; 2 following; the gates read open and the food is still in your hand, so the animals follow: put it away or equip another item, shut each gate with use_gate once you stand outside the pen$/u);
     assert.equal(f.harness.server.gameTime, age, "the world age did not move");
     assert.equal(result.food, "wheat");
   });
@@ -329,7 +329,7 @@ for (const tps of RATES) {
     const result = await f.runWith(leadIntoPen, penRequest());
     assert.equal(result.status, "failed");
     // The stop shuts the gates the call opened (the bot inside, the body clear of both): the text says what the gates read after that shut.
-    assert.equal(result.error, "[LEAD_PEN_BLOCKED] the walk into the pen stopped at 2 64 11, short of 2 64 14; 2 following, 0 lost; you are inside your pen with the gates shut and the food still in your hand, so the animals follow: put it away or equip another item, then walk out (it opens a gate)");
+    assert.equal(result.error, "[LEAD_PEN_BLOCKED] the walk into the pen stopped at x=2 y=64 z=11, short of x=2 y=64 z=14; 2 following, 0 lost; you are inside your pen with the gates shut and the food still in your hand, so the animals follow: put it away or equip another item, then walk out (it opens a gate)");
     assert.equal(result.gateOpen, false, "the stop shut both gates");
     assert.deepEqual(GATES.map((gate) => gateOpen(f, gate)), [false, false]);
     assert.deepEqual(uses.heard, ["2,9 shut", "3,9 shut", "2,9 open", "3,9 open"], "both gates opened, then both shut at the stop");
@@ -346,7 +346,7 @@ for (const tps of RATES) {
     f.harness.world.setCell(new Vec3(2, 64, 9), "stone");
     const result = await pending;
     assert.equal(result.status, "failed", JSON.stringify(result));
-    assert.match(result.error, /^\[LEAD_PEN_BLOCKED\] the walk into the pen stopped at 2 64 11, short of 2 64 14/u, JSON.stringify(result));
+    assert.match(result.error, /^\[LEAD_PEN_BLOCKED\] the walk into the pen stopped at x=2 y=64 z=11, short of x=2 y=64 z=14/u, JSON.stringify(result));
     assert.ok(uses.heard.includes("3,9 shut"), `the other gate shut: ${uses.heard}`);
     assert.deepEqual(f.leftOpen, [[GATES[0]]], "the refused gate is handed to the navigator, the shut one is not");
   });

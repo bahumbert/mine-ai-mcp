@@ -679,7 +679,7 @@ test("no grown cow within 16: the nearest grown one loaded is named by its dista
   using f = farm({ entities: { [COW_A]: cowAt(40.5) } });
   const result = await f.run({ animal: "cow" });
   assert.equal(result.status, "failed");
-  assert.equal(result.error, `${NO_PAIR_HEAD}; the nearest grown cow loaded is 40 blocks away at 40 64 0`);
+  assert.equal(result.error, `${NO_PAIR_HEAD}; the nearest grown cow loaded is 40 blocks away at x=40 y=64 z=0`);
   assert.deepEqual(f.sent(), []);
   assert.equal(f.walks(), 0);
 });
@@ -711,14 +711,14 @@ test("within: a grown cow inside the box beyond 16 blocks is named as inside the
   const result = await f.run({ animal: "cow", within: { min: { x: 30, y: 64, z: -2 }, max: { x: 45, y: 65, z: 2 } } });
   assert.equal(
     result.error,
-    "[BREED_NO_PAIR] 0 grown and 0 young cow inside the box 30 64 -2 to 45 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred or been fed are needed; the nearest grown cow loaded inside the box is 40 blocks away at 40 64 0",
+    "[BREED_NO_PAIR] 0 grown and 0 young cow inside the box 30 64 -2 to 45 65 2, within 16 blocks of you; two grown ones inside it within 8 blocks of each other that have not just bred or been fed are needed; the nearest grown cow loaded inside the box is 40 blocks away at x=40 y=64 z=0",
   );
 });
 
 test("the named cell: the bot moved to the named cow's cell beside a second grown cow, the next call breeds", async () => {
   using f = farm({ entities: { [COW_A]: cowAt(40.5), [COW_B]: cowAt(41.5) } });
   const first = await f.run({ animal: "cow" });
-  assert.match(first.error, /the nearest grown cow loaded is 40 blocks away at 40 64 0$/u);
+  assert.match(first.error, /the nearest grown cow loaded is 40 blocks away at x=40 y=64 z=0$/u);
   f.harness.bot.entity.position.set(38.5, 64, 0.5);
   f.stances.push(new Vec3(40.5, 64, 0.5)); // the walk to the named cell 40 64 0
   const walksBefore = f.walks();

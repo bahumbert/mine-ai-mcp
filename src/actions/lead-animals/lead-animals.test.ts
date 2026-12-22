@@ -16,6 +16,7 @@ import { AGE_PACKET_TICKS, SERVER_CLOCK_STOPPED_MS, serverPacedWallMs } from "..
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { createLeadAnimalsAction, formatLeadAnimalsResult, followsAfterWait, waitForFollowers } from "./lead-animals.js";
 import { FOLLOW_NEAR, FOLLOW_PROGRESS, FOLLOW_WAIT, LEAD_LEG, TEMPT_RANGE } from "./lead-constants.js";
+import { placeText } from "../../world/place-text.js";
 import { leadAnimalsResultSchema, parseLeadAnimalsRequest } from "./contract.js";
 import { COW_A, COW_B, COW_C, LOOK_SLACK_MS, RATES, SETTLE_MS, TO, WAIT_END_TICKS, WALK_SPEED, cow, cowAt, fenceRing, gapOf, here, lead } from "./lead-fixtures.test.js";
 
@@ -67,27 +68,27 @@ test("gates and box come together or not at all", () => {
 });
 
 test("malformed box refused before the body", () => {
-  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 9)], box: { min: { x: 4, y: 64, z: 10 }, max: { x: 0, y: 64, z: 14 } } }), /box min .* exceeds its max/u);
+  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 9)], box: { min: { x: 4, y: 64, z: 10 }, max: { x: 0, y: 64, z: 14 } } }), { message: "[LEAD_BAD_PEN] box min x=4 y=64 z=10 exceeds its max x=0 y=64 z=14 on an axis" });
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 9)], box: { min: { x: 0.5, y: 64, z: 10 }, max: { x: 4, y: 64, z: 14 } } }));
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [], box: BOX }));
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 9), gateAt(3, 9), gateAt(4, 9)], box: BOX }));
 });
 
 test("a gate off the ring refused, a gate on the ring accepted up to the pen's own answer", () => {
-  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 11)], box: BOX }), /gate at 2 64 11 is not on the box's ring/u);
-  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 8)], box: BOX }), /gate at 2 64 8 is not on the box's ring/u);
+  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 11)], box: BOX }), { message: "[LEAD_BAD_PEN] the gate at x=2 y=64 z=11 is not on the box's ring (the cells one outside each side of the box)" });
+  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 8)], box: BOX }), { message: "[LEAD_BAD_PEN] the gate at x=2 y=64 z=8 is not on the box's ring (the cells one outside each side of the box)" });
   admitted({ animal: "cow", to: INSIDE, gates: [gateAt(2, 9)], box: BOX });
 });
 
 test("a gate on a corner refused, the cell beside the corner accepted", () => {
-  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(-1, 9)], box: BOX }), /gate at -1 64 9 is on a corner of the box's ring/u);
+  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(-1, 9)], box: BOX }), { message: "[LEAD_BAD_PEN] the gate at x=-1 y=64 z=9 is on a corner of the box's ring: a gate stands on a side" });
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(5, 15)], box: BOX }), /is on a corner/u);
   admitted({ animal: "cow", to: INSIDE, gates: [gateAt(0, 9)], box: BOX });
   admitted({ animal: "cow", to: INSIDE, gates: [gateAt(5, 14)], box: BOX });
 });
 
 test("two gates not side by side refused: apart, on two sides, or the same cell", () => {
-  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(1, 9), gateAt(3, 9)], box: BOX }), /two gates must be side by side on one side/u);
+  assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(1, 9), gateAt(3, 9)], box: BOX }), { message: "[LEAD_BAD_PEN] two gates must be side by side on one side of the box's ring; x=1 y=64 z=9 and x=3 y=64 z=9 are not" });
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 9), gateAt(5, 12)], box: BOX }), /two gates must be side by side on one side/u);
   assert.throws(() => parse({ animal: "cow", to: TO, gates: [gateAt(2, 9), gateAt(2, 9)], box: BOX }), /two gates must be side by side on one side/u);
   admitted({ animal: "cow", to: INSIDE, gates: [gateAt(2, 9), gateAt(3, 9)], box: BOX });
@@ -99,7 +100,7 @@ test("with a pen `to` is a cell inside the box: one inside is admitted, one outs
   for (const outside of [{ x: 2, y: 64, z: 8 }, { x: 5, y: 64, z: 12 }, { x: -1, y: 64, z: 12 }, { x: 2, y: 64, z: 15 }, { x: 2, y: 65, z: 12 }, TO]) {
     assert.throws(
       () => parse({ animal: "cow", to: outside, gates: [gateAt(2, 9)], box: BOX }),
-      { message: `[LEAD_BAD_PEN] to ${outside.x} ${outside.y} ${outside.z} is outside the box: with a pen the walk ends inside it, lead them to a cell inside the box` },
+      { message: `[LEAD_BAD_PEN] to ${placeText(outside)} is outside the box: with a pen the walk ends inside it, lead them to a cell inside the box` },
     );
   }
   assert.equal(parse({ animal: "cow", to: TO }).to.x, TO.x, "with no pen `to` is any cell");
@@ -125,7 +126,7 @@ for (const tps of RATES) {
     const result = await f.run({ animal: "cow", to: TO });
     assert.equal(result.status, "succeeded");
     assert.deepEqual([result.followed, result.lost, result.inside, result.gateOpen, result.food], [2, 0, 0, null, "wheat"]);
-    assert.equal(formatLeadAnimalsResult(result), "led 2 cow to 12 64 0 (0 lost)");
+    assert.equal(formatLeadAnimalsResult(result), "led 2 cow to x=12 y=64 z=0 (0 lost)");
     assert.deepEqual(f.legs.map((leg) => [leg.target.x, leg.target.z]), [[5.5, 0.5], [10.5, 0.5], [12.5, 0.5]]);
     for (const leg of f.legs) assert.deepEqual(leg.movements, { allowSprinting: false, allowDigging: false }, "no sprint, no dig on every leg");
     for (const leg of f.legs.slice(1)) assert.ok(leg.startedBeside.every((gap) => gap <= FOLLOW_NEAR), `a leg started with the cows ${leg.startedBeside.map((g) => g.toFixed(2))} behind`);
@@ -154,7 +155,7 @@ for (const tps of RATES) {
     const result = await f.run({ animal: "cow", to: TO });
     assert.equal(result.status, "succeeded");
     assert.deepEqual([result.followed, result.lost], [1, 1]);
-    assert.equal(formatLeadAnimalsResult(result), "led 1 cow to 12 64 0 (1 lost)");
+    assert.equal(formatLeadAnimalsResult(result), "led 1 cow to x=12 y=64 z=0 (1 lost)");
     assert.ok(gapOf(f, COW_A) <= FOLLOW_NEAR, "the free cow came");
     assert.ok(gapOf(f, COW_B) > TEMPT_RANGE - 1, "the walled one stayed");
   });
@@ -171,7 +172,7 @@ for (const tps of RATES) {
     using f = lead({ tps, entities: { [COW_A]: cowAt(-1.5, 2.5) }, cells: fenceRing(-1.5, 2.5) });
     const result = await f.run({ animal: "cow", to: TO });
     assert.equal(result.status, "failed");
-    assert.equal(result.error, `[LEAD_ALL_LOST] the cow stopped following at ${Math.floor(here(f).x)} ${Math.floor(here(f).y)} ${Math.floor(here(f).z)}; 1 lost`);
+    assert.equal(result.error, `[LEAD_ALL_LOST] the cow stopped following at ${placeText({ x: Math.floor(here(f).x), y: Math.floor(here(f).y), z: Math.floor(here(f).z) })}; 1 lost`);
     assert.deepEqual([result.followed, result.lost], [0, 1]);
     assert.ok(here(f).x < 12, "the walk stopped short of the point");
   });
@@ -231,7 +232,7 @@ for (const tps of RATES) {
     const result = await f.run({ animal: "cow", to: TO });
     const waited = f.harness.clock.now() - started;
     assert.equal(result.status, "failed");
-    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at 5 64 0; 2 following/u);
+    assert.match(result.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=5 y=64 z=0; 2 following/u);
     assert.equal(f.harness.server.gameTime, age, "the world age did not move");
     // The wait's own backstop: 3 x (FOLLOW_WAIT + 20 ticks) at 50 ms, which is before the 20 s still-age bound (`serverPacedWallMs`).
     const bound = serverPacedWallMs(FOLLOW_WAIT);
@@ -301,7 +302,7 @@ for (const tps of RATES) {
     const result = await f.run({ animal: "cow", to: { x: 4, y: 64, z: 0 } });
     assert.equal(f.legs.length, 1);
     assert.deepEqual([result.status, result.followed, result.lost], ["succeeded", 1, 1]);
-    assert.equal(formatLeadAnimalsResult(result), "led 1 cow to 4 64 0 (1 lost)");
+    assert.equal(formatLeadAnimalsResult(result), "led 1 cow to x=4 y=64 z=0 (1 lost)");
   });
 
   test(`after a wait a cow at TEMPT_RANGE is kept and one TEMPT_RANGE + 0.01 away is lost ${rate}`, async () => {
@@ -356,7 +357,7 @@ for (const tps of RATES) {
     // 12 blocks at LEAD_LEG - LEAD_GOAL_RANGE = 4 a leg is 3 legs, and 2 more are allowed.
     assert.equal(f.legs.length, 5);
     assert.equal(result.status, "failed");
-    assert.equal(result.error, "[LEAD_UNREACHABLE] could not walk to 12 64 0: 5 legs did not bring you there; 2 following, 0 lost");
+    assert.equal(result.error, "[LEAD_UNREACHABLE] could not walk to x=12 y=64 z=0: 5 legs did not bring you there; 2 following, 0 lost");
   });
 }
 
@@ -372,9 +373,9 @@ test("no food: the call ends before any walk, naming what the kind eats", async 
 });
 
 for (const [name, entities, tail, nearest] of [
-  ["the nearest cow's distance and cell", { [COW_A]: cowAt(14.5) }, `the nearest is 14.0 away at 14 64 0: walk within ${TEMPT_RANGE} blocks of it, then call again`, { x: 14, y: 64, z: 0 }],
+  ["the nearest cow's distance and cell", { [COW_A]: cowAt(14.5) }, `the nearest is 14.0 away at x=14 y=64 z=0: walk within ${TEMPT_RANGE} blocks of it, then call again`, { x: 14, y: 64, z: 0 }],
   ["none loaded when no cow is", {}, "none loaded", null],
-  ["the gap is read in three dimensions: a cow 3 blocks off and 10 above is not near", { [COW_A]: cowAt(3.5, 0.5, { position: new Vec3(3.5, 74, 0.5) }) }, `the nearest is 10.4 away at 3 74 0: walk within ${TEMPT_RANGE} blocks of it, then call again`, { x: 3, y: 74, z: 0 }],
+  ["the gap is read in three dimensions: a cow 3 blocks off and 10 above is not near", { [COW_A]: cowAt(3.5, 0.5, { position: new Vec3(3.5, 74, 0.5) }) }, `the nearest is 10.4 away at x=3 y=74 z=0: walk within ${TEMPT_RANGE} blocks of it, then call again`, { x: 3, y: 74, z: 0 }],
 ] as const) {
   test(`none near: the text names the range and ${name}; the receipt names the nearest cell`, async () => {
     using f = lead({ entities });
@@ -440,7 +441,7 @@ test("the food leaving the inventory mid-walk ends the call with the text and th
   assert.match(result.error, /^\[LEAD_NO_FOOD\] the wheat left your inventory; 2 following, 0 lost/u);
 });
 
-for (const [what, leg, reason, goal] of [["a route that stops", 1, "no path", "10 64 0"], ["a death during a leg", 0, "bot died", "5 64 0"]] as const) {
+for (const [what, leg, reason, goal] of [["a route that stops", 1, "no path", "x=10 y=64 z=0"], ["a death during a leg", 0, "bot died", "x=5 y=64 z=0"]] as const) {
   test(`${what}: the call ends with the route's reason and the receipt`, async () => {
     using f = lead();
     f.routes.set(leg, async () => ({ status: "stopped", reason, elapsedMs: 0 }));
@@ -456,7 +457,7 @@ for (const [what, leg, reason, goal] of [["a route that stops", 1, "no path", "1
 
 test("a refused detour ends the call with the admission's own text", async () => {
   using f = lead();
-  const refusal = "[LEAD_DETOUR] the way to 5 64 0 is 14.0 blocks round; the animals cannot follow so far";
+  const refusal = "[LEAD_DETOUR] the way to x=5 y=64 z=0 is 14.0 blocks round; the animals cannot follow so far";
   // The navigation ends a refused route with `route_refused: <the admission's text>` (`navigate.ts` `describeFailure`, pinned by `navigate.test.ts:359`).
   f.routes.set(0, async () => ({ status: "stopped", reason: `route_refused: ${refusal}`, routeRefused: true, elapsedMs: 0 }));
   const result = await f.run({ animal: "cow", to: TO });

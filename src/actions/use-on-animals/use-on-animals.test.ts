@@ -434,7 +434,7 @@ test("a grown sheep 38 blocks off: the refusal names it with its distance and ce
   using f = farm({ entities: { [FAR_SHEEP]: { name: "sheep", position: new Vec3(38.5, 64, 0.5) } } });
   const refused = await f.run({ animal: "sheep", item: "shears" });
   assert.equal(refused.status, "failed");
-  assert.equal(refused.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks; the nearest grown sheep loaded is 38 blocks away at 38 64 0");
+  assert.equal(refused.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks; the nearest grown sheep loaded is 38 blocks away at x=38 y=64 z=0");
   assert.deepEqual(f.sent(), []);
   // Next action (not a walk: the test moves the bot itself): from the named cell the same call now uses the sheep.
   f.harness.bot.entity.position.set(38, 64, 0);
@@ -481,7 +481,7 @@ test("a grown sheep inside the box beyond 16 blocks: the refusal names it as ins
   const result = await f.run({ animal: "sheep", item: "shears", within: { min: { x: 20, y: 60, z: 20 }, max: { x: 24, y: 70, z: 24 } } });
   assert.equal(
     result.error,
-    "[USE_NONE_NEAR] no grown sheep within 16 blocks inside the box; the nearest grown sheep loaded inside the box is 30 blocks away at 21 64 22",
+    "[USE_NONE_NEAR] no grown sheep within 16 blocks inside the box; the nearest grown sheep loaded inside the box is 30 blocks away at x=21 y=64 z=22",
   );
   assert.deepEqual(f.sent(), []);
 });
@@ -496,7 +496,7 @@ test("a sheep 16.5 blocks off is past the range", async () => {
   using f = farm({ entities: { [FAR_SHEEP]: { name: "sheep", position: new Vec3(17, 64, 0.5) } } });
   const result = await f.run({ animal: "sheep", item: "shears" });
   assert.equal(result.status, "failed");
-  assert.equal(result.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks; the nearest grown sheep loaded is 17 blocks away at 17 64 0");
+  assert.equal(result.error, "[USE_NONE_NEAR] no grown sheep within 16 blocks; the nearest grown sheep loaded is 17 blocks away at x=17 y=64 z=0");
 });
 
 test("within the box only: the sheep outside it gets no walk and no packet", async () => {

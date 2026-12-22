@@ -3,6 +3,7 @@ import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import type { Position3 } from "../utils/index.js";
 import { observeMobAge } from "./mob-age.js";
+import { placeText } from "./place-text.js";
 
 /** The nearest grown animal: its distance from the origin and the cell it stands in. */
 export interface GrownAnimalSpot {
@@ -50,8 +51,7 @@ export function nearestGrownAnimal(
 export function nearestGrownClause(animal: string, found: NearestGrownAnimal, boxed: boolean): string {
   const { nearest, skipped } = found;
   if (nearest !== null) {
-    const { x, y, z } = nearest.at;
-    return `; the nearest grown ${animal} loaded${boxed ? " inside the box" : ""} is ${Math.round(nearest.distance)} blocks away at ${x} ${y} ${z}`;
+    return `; the nearest grown ${animal} loaded${boxed ? " inside the box" : ""} is ${Math.round(nearest.distance)} blocks away at ${placeText(nearest.at)}`;
   }
   if (skipped > 0) return `; ${skipped} grown ${animal} loaded, none that this call may use`;
   return "; none loaded";

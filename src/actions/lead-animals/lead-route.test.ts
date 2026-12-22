@@ -70,7 +70,7 @@ for (const [side, admitted] of [[99, true], [101, false]] as const) {
     }
     assert.equal(f.legs.length, 0, "refused before any leg");
     assert.equal(result.status, "failed");
-    assert.equal(result.error, "[LEAD_DETOUR] the way to 200 64 0 is 402.0 blocks round; the animals cannot follow so far");
+    assert.equal(result.error, "[LEAD_DETOUR] the way to x=200 y=64 z=0 is 402.0 blocks round; the animals cannot follow so far");
     assert.equal(here(f).x, 0.5, "the body did not move");
   });
 }
@@ -134,7 +134,7 @@ test("a plan with no step for a point 20 blocks away ends the call with the text
   f.planner.route = () => [];
   const result = await f.run({ animal: "cow", to: { x: 20, y: 64, z: 0 } });
   assert.equal(result.status, "failed");
-  assert.equal(result.error, "[LEAD_UNREACHABLE] could not walk to 20 64 0: the route has no step; 2 following, 0 lost");
+  assert.equal(result.error, "[LEAD_UNREACHABLE] could not walk to x=20 y=64 z=0: the route has no step; 2 following, 0 lost");
   assert.equal(f.legs.length, 0);
 });
 
@@ -203,7 +203,7 @@ for (const tps of RATES) {
     f.harness.server.stop();
     const stalled = await f.run({ animal: "cow", to: TO });
     assert.equal(stalled.status, "failed");
-    assert.match(stalled.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at 0 64 0; 2 following/u);
+    assert.match(stalled.error, /^\[LEAD_SERVER_STALLED\] the server's clock stopped at x=0 y=64 z=0; 2 following/u);
     assert.equal(f.legs.length, 0);
     f.harness.server.resume();
     const next = await f.run({ animal: "cow", to: TO });
@@ -217,7 +217,7 @@ for (const tps of RATES) {
       f.harness.entities.remove(COW_B);
     }, (5 * 1_000) / tps);
     const result = await f.run({ animal: "cow", to: TO });
-    assert.equal(result.error, "[LEAD_ALL_LOST] the cow stopped following at 0 64 0; 2 lost");
+    assert.equal(result.error, "[LEAD_ALL_LOST] the cow stopped following at x=0 y=64 z=0; 2 lost");
     assert.equal(f.legs.length, 0);
   });
 
