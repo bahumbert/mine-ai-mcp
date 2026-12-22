@@ -320,13 +320,13 @@ test("the young and breedable clauses shed first: level 1 keeps every animal wit
 
 // The pen part (plan 2026-12-20-ranching-sooner Task 4): the pen bill and the breed lines, shown with a home and no situation event.
 const PEN_BILL: PenBill = { size: 5, fences: 12, gates: 1, carriedFences: 0, carriedGates: 0, largest: null };
-const COW_BREED: BreedFood = { animal: "cow", adults: 2, where: "pen", food: "wheat", others: 0, carried: 0 };
-const SHEEP_BREED: BreedFood = { animal: "sheep", adults: 3, where: "near", food: "wheat", others: 5, carried: 1 };
+const COW_BREED: BreedFood = { animal: "cow", adults: 2, where: "pen", pen: "cow", food: "wheat", others: 0, carried: 0 };
+const SHEEP_BREED: BreedFood = { animal: "sheep", adults: 3, where: "near", pen: null, food: "wheat", others: 5, carried: 1 };
 const withPen = (input: WorkInput): WorkInput => ({ ...input, hasHome: true, penBill: PEN_BILL, breedFood: [COW_BREED, SHEEP_BREED] });
 const penText = (input: WorkInput, level: number): string => part(workParts(input), "pen").render(level);
 const BILL_TEXT = "- Pen: you have no pen; the smallest that takes animals, size 5, takes 12 fences and 1 fence gates (each of one kind of the game's fences and fence_gates); you carry 0 fences and 0 fence gates: get_items fetches the rest, then pen build.";
 const SHORT_BILL_TEXT = "- Pen: none; size 5 takes 12 fences and 1 fence gates; you carry 0 and 0.";
-const COW_TEXT = '- Breeding: 2 grown cow in your pen breed on wheat (you carry 0; 2 feed a pair): get_items wheat, then breed "in":"pen".';
+const COW_TEXT = '- Breeding: 2 grown cow in your cow pen breed on wheat (you carry 0; 2 feed a pair): get_items wheat, then breed "in":"pen".';
 const SHEEP_TEXT = "- Breeding: 3 grown sheep near your pen breed on wheat or 5 other foods (you carry 1; 2 feed a pair): get_items wheat, then breed.";
 
 test("the pen part shows with a home and no situation event, and never with no home or with a situation event (plan 2026-12-20-ranching-sooner Task 4)", () => {
@@ -360,7 +360,7 @@ test("the farm form of the breed line: a food a crop feeds, fewer than BREED_FOO
   const WHEAT_GROWS = { crop: "wheat", seed: "wheat_seeds" };
   assert.equal(
     lastLine({ ...COW_BREED, grows: WHEAT_GROWS }),
-    '- Breeding: 2 grown cow in your pen breed on wheat (you carry 0; 2 feed a pair): wheat is farmed, never fetched: the farm step ("crop":"wheat_seeds") or a farm of yours, then breed "in":"pen".',
+    '- Breeding: 2 grown cow in your cow pen breed on wheat (you carry 0; 2 feed a pair): wheat is farmed, never fetched: the farm step ("crop":"wheat_seeds") or a farm of yours, then breed "in":"pen".',
     "the crop is the food: farmed, in the pen",
   );
   assert.equal(
@@ -370,7 +370,7 @@ test("the farm form of the breed line: a food a crop feeds, fewer than BREED_FOO
   );
   assert.equal(
     lastLine({ ...COW_BREED, food: "hay_block", grows: WHEAT_GROWS }),
-    '- Breeding: 2 grown cow in your pen breed on hay_block (you carry 0; 2 feed a pair): hay_block is crafted from farmed wheat, never fetched: the farm step ("crop":"wheat_seeds") or a farm of yours, craft hay_block, then breed "in":"pen".',
+    '- Breeding: 2 grown cow in your cow pen breed on hay_block (you carry 0; 2 feed a pair): hay_block is crafted from farmed wheat, never fetched: the farm step ("crop":"wheat_seeds") or a farm of yours, craft hay_block, then breed "in":"pen".',
     "the crop is not the food, in the pen: the pen's breed in",
   );
   assert.doesNotMatch(lastLine({ ...COW_BREED, grows: WHEAT_GROWS }), /get_items/u, "a farm line never says get_items");
@@ -378,7 +378,10 @@ test("the farm form of the breed line: a food a crop feeds, fewer than BREED_FOO
 
 test("the farm form's food is kept when BREED_FOOD_MIN or more is carried: the breed line is the unchanged one (plan 2026-12-21-ranching-food-and-gates Task 3, spec D2)", () => {
   const fed = penText({ ...withPen(workP50()), breedFood: [{ ...COW_BREED, carried: BREED_FOOD_MIN, grows: { crop: "wheat", seed: "wheat_seeds" } }] }, 0).split("\n").at(-1) ?? "";
-  assert.equal(fed, '- Breeding: 2 grown cow in your pen breed on wheat (you carry 2; 2 feed a pair): breed "in":"pen".');
+  assert.equal(fed, '- Breeding: 2 grown cow in your cow pen breed on wheat (you carry 2; 2 feed a pair): breed "in":"pen".');
+  // A pen for any kind names no kind (plan 2026-12-21-several-pens Task 8, row d): today's words.
+  const anyKind = penText({ ...withPen(workP50()), breedFood: [{ ...COW_BREED, pen: null }] }, 0).split("\n").at(-1) ?? "";
+  assert.equal(anyKind, '- Breeding: 2 grown cow in your pen breed on wheat (you carry 0; 2 feed a pair): get_items wheat, then breed "in":"pen".');
 });
 
 test("the pen part sits after the animals part and the work shrink order sheds it right after paused", () => {

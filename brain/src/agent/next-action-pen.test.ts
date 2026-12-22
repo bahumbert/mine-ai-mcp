@@ -65,6 +65,39 @@ test("after a pen built at a named place, the next step's bring leads animals in
   } finally { await h.stop(); }
 });
 
+test("a work call at home with a sheep pen and two cows in sight, carrying fences and gates, shows the bill for cow and runs the pen build for cow to its outcome within a bound (plan 2026-12-21-several-pens Task 8, review item 4)", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  // The sheep pen is east of the home; the cow pen goes west, so the two rings do not meet.
+  const sheepGate = { x: 15, y: 64, z: 0 };
+  const sheepPlan = planPen(sheepGate, "east", 5, 1);
+  const runtime = new PenReadRuntime();
+  runtime.placesBuiltBlocks();
+  runtime.blockTags = { ...runtime.blockTags, oak_fence: ["fences"], oak_fence_gate: ["fence_gates"] };
+  for (const cell of sheepPlan.ring) runtime.world.set(areaKey(cell.x, cell.y, cell.z), "oak_fence");
+  for (const gate of sheepPlan.gates) { runtime.world.set(areaKey(gate.x, gate.y, gate.z), "oak_fence_gate"); runtime.openCells.set(areaKey(gate.x, gate.y, gate.z), false); }
+  runtime.whereabouts = { cow: { mob: "cow", hostile: false, drops: [], eats: ["wheat"], loaded: 1 } };
+  const h = setup(clock, {}, runtime);
+  h.agent["memory"].setHome(HOME_AT_DOOR);
+  await h.agent["memory"].savePen({ ...FENCED, animal: "sheep", gate: sheepGate, facing: "east", size: 5, box: sheepPlan.box, regionId: 9 });
+  h.runtime.snapshot = {
+    ...h.runtime.snapshot,
+    inventory: [{ name: "oak_fence", count: 40 }, { name: "oak_fence_gate", count: 2 }],
+    mobs: [{ name: "cow", kind: "animal", hostile: false, count: 2, distance: 3 }],
+  };
+  h.action.reply({ step: { skill: "pen" as const, do: "build" as const, size: 5, animal: "cow", beside: "home", side: "west" as const } }, { done: "carry on" });
+  const work = ordinary(h);
+  try {
+    await h.start();
+    await reaches(clock, () => work.steps.length > 0);
+    assert.match(h.action.requests[0]?.at(-1)?.content ?? "", /- Pen: you have no pen for cow; you carry the 22 fences and 2 fence gates a size 5 pen takes/u, "the first work prompt shows the bill for the kind with no pen");
+    const [first] = work.steps;
+    assert.match(first!.step, /^pen build size 5/u, "the pen build step ran");
+    assert.equal(first!.outcome, "done", `the pen build finished: ${first!.detail}`);
+    assert.deepEqual(h.agent["memory"].pens.map((pen) => pen.animal).sort(), ["cow", "sheep"], "a cow pen now stands beside the sheep pen");
+  } finally { await h.stop(); }
+});
+
 test("a work call at a home beside a pen of two grown cows carrying wheat shows the breed line and runs the breed step to its outcome within a bound (plan 2026-12-20-ranching-sooner Task 4)", async () => {
   const clock = createFakeClock({ mode: "mocked" });
   using _timers = clock.install();

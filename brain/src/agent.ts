@@ -125,7 +125,7 @@ export class Agent {
     this.modelFailures = new ModelFailures(options.log, options.pollMs ?? DEFAULT_POLL_MS, options.random ?? Math.random);
     this.soil = options.soil ?? new TillFacts();
     this.body = new Body(options.runtime, options.log, options.typing ?? HUMAN_TYPING);
-    this.facts = new GameFacts(options.runtime, options.log, () => ({ home: this.memory.home, pen: this.memory.pen, places: this.memory.places, self: options.persona.username }));
+    this.facts = new GameFacts(options.runtime, options.log, () => ({ home: this.memory.home, pens: this.memory.pens, places: this.memory.places, self: options.persona.username }));
     this.memory = new AgentMemory(options, this.body);
     this.stanceKeeper = new StanceKeeper({ runtime: options.runtime, stances: stancesOf(options.persona), log: options.log,
       journal: (entry) => { options.journal?.(entry); if (entry.by === "model") void this.publishCombatStance(); },

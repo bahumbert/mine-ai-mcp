@@ -4,6 +4,7 @@ import type { FoodWay } from "./gathering/how-to-get.ts";
 import { carried } from "./gathering/stacks.ts";
 import type { MobWhereabouts } from "./gathering/mob-source.ts";
 import type { KnownPen } from "./memory.ts";
+import { penWords } from "./skills/pen-note.ts";
 import type { BotSnapshot } from "./runtime-client.ts";
 
 /** What a mob drops, as `view_block_drops` says it (`food`: the game's food points of the item, null when it is no food). */
@@ -69,7 +70,7 @@ export function breedChoice(eats: readonly string[], inventory: BotSnapshot["inv
 /**
  * What a pen does with one kind in sight, in the animals line's words (plan 2026-12-20-ranching-sooner Task 3a): with no pen,
  * `could be penned: they follow <food>`; with a pen a bring can use (`bringable`) that holds fewer than 2 grown of the kind,
- * `your pen holds <n>: pen bring leads them in, <food> held`; else "". `follows` is the list of items that make the kind follow
+ * `your <kind> pen holds <n>: pen bring leads them in, <food> held` (`your pen` for a pen made for any kind); else "". `follows` is the list of items that make the kind follow
  * when held: its tempt tag's items (a horse's golden apple, carrot), or its foods when the game has no tempt tag. `<food>` is
  * `foodFor`'s food, then ` or <k> other foods` when the kind takes more than one.
  */
@@ -79,7 +80,7 @@ export function penClause(species: string, follows: readonly string[], inventory
   if (pen === null) return `could be penned: they follow ${food}`;
   if (!bringable) return "";
   const adults = pen.census?.animals.find((kind) => kind.name === species)?.adults ?? 0;
-  return adults < 2 ? `your pen holds ${adults}: pen bring leads them in, ${food} held` : "";
+  return adults < 2 ? `${penWords(pen)} holds ${adults}: pen bring leads them in, ${food} held` : "";
 }
 
 /**

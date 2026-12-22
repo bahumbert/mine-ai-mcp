@@ -107,7 +107,7 @@ function namedRungs(kind: string | undefined, at: StepPlace): readonly Rung[] {
 }
 
 /** The census holds the kind: adults and young together above zero. */
-function holds(pen: KnownPen, kind: string): boolean {
+export function holds(pen: KnownPen, kind: string): boolean {
   const entry = pen.census?.animals.find((animal) => animal.name === kind);
   return entry !== undefined && entry.adults + entry.young > 0;
 }

@@ -148,7 +148,7 @@ export interface SkillContext {
    * `could be penned` with no pen, or the count a ready pen holds. Set with `animalUses`; absent: no pen clause.
    */
   readonly animalPen?: (snapshot: BotSnapshot) => Promise<Readonly<Record<string, string>>>;
-  /** The pen's bill for what the bot carries (`GameFacts.penBillFor`): the stop's pen sentence, given only with a home and no pen. Absent: no sentence. */
+  /** The pen's bill for what the bot carries (`GameFacts.penBillFor`): the stop's pen sentence, given with a home when a kind in sight has no pen (`forAnimal` names it). Absent: no sentence. */
   readonly penBill?: (snapshot: BotSnapshot) => Promise<PenBill | null>;
   /** The animal species an explore of this objective already offered (stopped for, or in sight where it started), kept for the objective's life by the agent: a species is offered once. Absent: no stop. */
   readonly animalsOffered?: Set<string>;

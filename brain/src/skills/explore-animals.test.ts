@@ -279,7 +279,7 @@ function ranchAt(door: Position, pen: KnownPen | null = null): RanchFacts {
   const house = { size: "small", style: "medieval", door, facing: "north", materials: {} } as const;
   return {
     home: { name: "your home", door, facing: "north", dimension: "overworld", min: { x: door.x - 4, y: 64, z: door.z - 4 }, max: { x: door.x + 4, y: 70, z: door.z + 4 }, house },
-    pen,
+    pens: pen === null ? [] : [pen],
     places: [{ name: "the small medieval house you built", detail: `door ${door.x} ${door.y} ${door.z} facing north`, own: true, house }],
     self: "",
   };
@@ -347,6 +347,15 @@ test("an order and a far home (49 blocks off) stop for no pen: an order's sheep 
 
 /** A ready pen of the home's door, size 5, holding `adults` grown sheep (its census), as a bring reads it. */
 const readyPenHolding = (adults: number): KnownPen => ({ state: "ready", box: { min: { x: -2, y: 64, z: -12 }, max: { x: 2, y: 64, z: -8 } }, gate: { x: 0, y: 64, z: -8 }, facing: "north", size: 5, dimension: "overworld", madeAt: "2026-12-20T10:00:00Z", homeDoor: HOME_DOOR, census: { seenAt: "2026-12-20T10:00:00Z", changedAt: "2026-12-20T10:00:00Z", animals: [{ name: "sheep", adults, young: 0 }], gateOpen: false, gateMissing: 0, gone: 0 } });
+
+test("a pen made for sheep only, cows met near the home: the pen sentence names the kind it is for (plan 2026-12-21-several-pens Task 8, D6)", async () => {
+  const runtime = walkingPast(animal("cow", 2, 96, -20, 20));
+  runtime.whereabouts = { ...runtime.whereabouts, cow: { ...COW_ANSWER, eats: ["wheat"] } };
+  const sheepPen: KnownPen = { ...readyPenHolding(0), animal: "sheep" };
+  const result = await exploreFor(penContext(runtime, new Set<string>(), ranchAt(HOME_DOOR, sheepPen)), "sheep");
+  assert.equal(toldOf(result), true);
+  assert.equal(textOf(result), "stopped for 2 cow 20 blocks north, around 96 -20 (beef: you carry no food; could be penned: they follow wheat): get_items what you want from it hunts it there: a pen for cow by your home takes 22 fences and 2 fence gates, you carry 0 and 0; this explore sent again walks on");
+});
 
 test("a ready pen holding 3 grown sheep gives no pen clause: no stop with no need; a stop for the need alone has no pen sentence", async () => {
   const full = readyPenHolding(3);

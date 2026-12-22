@@ -38,6 +38,8 @@ export interface PenBill {
   readonly carriedFences: number;
   readonly carriedGates: number;
   readonly largest: number | null;
+  /** The kind the pen is for, when the bot has pens and this kind has none (`penBillFor`); absent: the bill of a bot with no pen. */
+  readonly forAnimal?: string;
 }
 
 export function penBill(parts: PenParts): PenBill {
@@ -54,9 +56,10 @@ export function penBill(parts: PenParts): PenBill {
 
 /** The pen line of the work prompt (level 0: the whole bill; level 1: the short line). */
 export function penBillText(bill: PenBill, level: 0 | 1): string {
-  if (level === 1) return `- Pen: none; size ${bill.size} takes ${bill.fences} fences and ${bill.gates} fence gates; you carry ${bill.carriedFences} and ${bill.carriedGates}.`;
+  const kind = bill.forAnimal;
+  if (level === 1) return `- Pen: none${kind === undefined ? "" : ` for ${kind}`}; size ${bill.size} takes ${bill.fences} fences and ${bill.gates} fence gates; you carry ${bill.carriedFences} and ${bill.carriedGates}.`;
   if (bill.largest === null) {
-    return `- Pen: you have no pen; the smallest that takes animals, size ${bill.size}, takes ${bill.fences} fences and ${bill.gates} fence gates (each of one kind of the game's fences and fence_gates); you carry ${bill.carriedFences} fences and ${bill.carriedGates} fence gates: get_items fetches the rest, then pen build.`;
+    return `- Pen: you have no pen${kind === undefined ? "" : ` for ${kind}`}; the smallest that takes animals, size ${bill.size}, takes ${bill.fences} fences and ${bill.gates} fence gates (each of one kind of the game's fences and fence_gates); you carry ${bill.carriedFences} fences and ${bill.carriedGates} fence gates: get_items fetches the rest, then pen build${kind === undefined ? "" : ` "animal":"${kind}"`}.`;
   }
-  return `- Pen: you have no pen; you carry the ${bill.fences} fences and ${bill.gates} fence gates a size ${bill.size} pen takes (fences for size ${bill.largest} at most).`;
+  return `- Pen: you have no pen${kind === undefined ? "" : ` for ${kind}`}; you carry the ${bill.fences} fences and ${bill.gates} fence gates a size ${bill.size} pen takes (fences for size ${bill.largest} at most).`;
 }

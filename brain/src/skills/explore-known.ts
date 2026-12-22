@@ -49,7 +49,7 @@ const noAnswer = (): Readonly<Record<string, string>> => ({});
  * The answer of an explore stopped at a leg's end for animals in sight that give what the bot lacks, or that its home's pen
  * would take (plan 2026-12-20-ranching-sooner Task 5), and were not offered yet in this objective (D6): each with its count, place
  * and what it gives and the pen clause (nearest first). `get_items` hunts it there is told when a species has a use, the pen's bill
- * when a pen clause is named and the home has no pen (`penBill`), and the same explore sent again walks on. A species with a use is
+ * when a pen clause is named and a kind in sight has no pen (`penBill`, its `forAnimal` names that kind), and the same explore sent again walks on. A species with a use is
  * offered under its name, a species with a pen clause under `pen:<species>`, so each is offered once per objective and kind. Null (the
  * walk goes on) for a context with no uses or no offered set (an order, a situation), no new animal, none with a use or a pen clause,
  * or a read that fails. The tools the walk lost (`toolsLost`) are told after it, as a report tells them. Only animals outside
@@ -76,10 +76,10 @@ export async function animalStop(context: Pick<SkillContext, "animalUses" | "ani
   }
   const named = useful.map(({ mob, use, pen }) => `${mob.count} ${mob.name} ${creatureWhere(here, mob)} (${[use, pen].filter((part) => part !== "").join("; ")})`).join("; ");
   const hunt = useful.some(({ use }) => use !== "") ? ": get_items what you want from it hunts it there" : "";
-  // `penBill` is null when the home has a pen (`penBillFor`), so the bill sentence never follows a pen note. A pen note with a pen
-  // of the home is the bring line (`penClause`), which names the pen instead.
+  // `penBill` is null when every kind in sight has a pen (`penBillFor`); a bill with `forAnimal` names the kind that has none. A kind
+  // with a pen made for it has its own pen clause (`penClause`, in its line) instead, so the bill is asked only when one names a pen.
   const bill = penBill !== undefined && useful.some(({ pen }) => pen !== "") ? await penBill(snapshot).catch(() => null) : null;
-  const pensBill = bill === null ? "" : `: a pen by your home takes ${bill.fences} fences and ${bill.gates} fence gates, you carry ${bill.carriedFences} and ${bill.carriedGates}`;
+  const pensBill = bill === null ? "" : `: a pen${bill.forAnimal === undefined ? "" : ` for ${bill.forAnimal}`} by your home takes ${bill.fences} fences and ${bill.gates} fence gates, you carry ${bill.carriedFences} and ${bill.carriedGates}`;
   const lost = toolsLost.map((loss) => `; ${lostToolDetail(loss)}`).join("");
   return { status: "done", told: true, detail: `stopped for ${named}${hunt}${pensBill}; this explore sent again walks on${lost}` };
 }

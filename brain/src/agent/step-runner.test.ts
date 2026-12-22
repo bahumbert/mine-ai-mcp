@@ -845,7 +845,7 @@ test("the pen stop reaches the model through the step runner: an own objective's
   const options = { runtime, persona: testPersona(), mind: scriptedMind().mind, otherAgents: { names: () => [] }, log: () => {} };
   const body = new Body(runtime, () => {}, INSTANT_TYPING);
   const memory = new AgentMemory(options, body);
-  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log, () => ({ home, pen: null, places: [], self: "" })), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
+  const runner = new StepRunner({ options, body, memory, facts: new GameFacts(runtime, options.log, () => ({ home, pens: [], places: [], self: "" })), failedSteps: new FailedSteps(), soil: new TillFacts(), lastHeard: new Map(), progress: () => {}, journalState: () => {}, runSignal: () => new AbortController().signal, neededWork: (work) => work });
   const work = ownWork();
   const chosen = decision({ skill: "explore", toward: "east", chunks: 8, for: "cow" });
   const run = await clock.settle(runner.runChosenStep(work, chosen, await runtime.status()), 1_000);
