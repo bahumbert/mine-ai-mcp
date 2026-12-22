@@ -3,7 +3,6 @@ import { placeText } from "../../../src/world/place-text.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { PEN_SIZES, penState, planPen, type PenPlan } from "../building/pen.ts";
 import { isFree } from "../building/pen-site.ts";
-import { tookGround } from "../chat-place.ts";
 import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
 import { protectBuilt } from "../land/reserve.ts";
 import type { HomeRecord } from "../mind.ts";
@@ -119,8 +118,11 @@ async function newPen(context: SkillContext, home: HomeRecord, status: { dimensi
   const built = await buildOnPlot(context, pen, site, [reserved.plot.regionId, reserved.regionId]);
   if (built.status !== "done") return built;
   context.landSurvey?.clearHold("pen", site.land, site.middle);
-  return tookGround(await shutGate(context, { ...pen, state: "ready" }, built.detail));
+  return tookNewGround(await shutGate(context, { ...pen, state: "ready" }, built.detail, built.partly === true));
 }
+
+/** A new or resumed pen took ground when its build is done, part done or not (`tookGround` skips a part-done answer). */
+const tookNewGround = (result: SkillResult): SkillResult => (result.status === "done" ? { ...result, built: true } : result);
 
 /**
  * The note, the ground, then the fences of a reserved new pen. A stop or a failure before the fences (the note unsaved, the
@@ -233,7 +235,8 @@ function mendedText(mended: Mended): string {
 async function readyPen(context: SkillContext, pen: KnownPen, regionId: number, mended: Mended | null): Promise<SkillResult> {
   const detail = mended === null ? `pen of size ${pen.size} built at gate ${cellText(pen.gate)}` : mendedText(mended);
   const saved = await save(context, { ...pen, state: "ready", regionId });
-  return { status: "done", detail: saved ? detail : `${detail}; the note of ${penWords(pen)} could not be saved: send ${penStep(pen, "build")} again to save it` };
+  if (saved) return { status: "done", detail };
+  return { status: "done", partly: true, detail: `${detail}; the note of ${penWords(pen)} could not be saved: send ${penStep(pen, "build")} again to save it` };
 }
 
 /**
@@ -245,13 +248,15 @@ async function readyPen(context: SkillContext, pen: KnownPen, regionId: number, 
  * taken before the walk can be stale for a gate it read shut. A gate that reads shut is left as it is; one not read (`open`
  * absent: unknown, never open) is left as it is and not claimed shut, so "gate shut" is said only when every gate of the pen
  * reads shut after the step.
+ * Part done (`partly`): a gate not read, or the caller's `partly` (a ready note not saved, a build part done). A gate read
+ * shut keeps the caller's `partly`, so a note not saved is still sent again with the gate shut.
  */
-async function shutGate(context: SkillContext, pen: KnownPen, detail: string): Promise<SkillResult> {
+async function shutGate(context: SkillContext, pen: KnownPen, detail: string, partly: boolean): Promise<SkillResult> {
   const shut: ShutResult = await shutGates(context, pen);
   if (shut.kind === "stopped") return { status: "stopped" };
   if (shut.kind === "failed") return fail(`${detail}; ${notShutClause(shut.text, penWords(pen))}`);
-  if (shut.kind === "unread") return { status: "done", detail: `${detail}; the gates were not read` };
-  return { status: "done", detail: `${detail}; gate shut${shut.stillInside === undefined ? "" : `; ${stillInsideClause(shut.stillInside, penWords(pen))}`}` };
+  const answer = shut.kind === "unread" ? `${detail}; the gates were not read` : `${detail}; gate shut${shut.stillInside === undefined ? "" : `; ${stillInsideClause(shut.stillInside, penWords(pen))}`}`;
+  return partly || shut.kind === "unread" ? { status: "done", partly: true, detail: answer } : { status: "done", detail: answer };
 }
 
 /** The part a bare pen build's done answer at a standing pen gets: it builds no other pen, and how a pen for one kind is asked. */
@@ -274,7 +279,7 @@ async function mendPen(context: SkillContext, kept: KnownPen, placeNamed: boolea
   const todo = before.missing.filter((cell) => !before.foreign.some((other) => sameCell(other.cell, cell)));
   if (kept.state !== "building" && todo.length === 0) {
     if (before.foreign.length > 0) return fail(foreignText(before, kept));
-    const answer = await shutGate(context, kept, `pen whole: ${standingPen(kept)}${placeNamed ? ", so the place you named was not used" : ""}`);
+    const answer = await shutGate(context, kept, `pen whole: ${standingPen(kept)}${placeNamed ? ", so the place you named was not used" : ""}`, false);
     return bare && answer.status === "done" ? { ...answer, detail: `${answer.detail}${NO_OTHER_PEN}` } : answer;
   }
   // A ready pen's short bill is answered before its note turns `building`: the note stays ready, so the next step is still a mend of a ready pen.
@@ -288,9 +293,9 @@ async function mendPen(context: SkillContext, kept: KnownPen, placeNamed: boolea
   const mended: Mended | null = kept.state === "building" ? null : { fences: todo.length - gates, gates };
   const built = await finishPen(context, { ...kept, state: "building" }, mended);
   if (built.status !== "done") return built;
-  const shut = await shutGate(context, kept, `${built.detail}${placeNamed ? `; the place you named was not used: ${standingPen(kept)}` : ""}`);
+  const shut = await shutGate(context, kept, `${built.detail}${placeNamed ? `; the place you named was not used: ${standingPen(kept)}` : ""}`, built.partly === true);
   // A resumed build took ground; a mend of a ready pen did not.
-  return mended === null ? tookGround(shut) : shut;
+  return mended === null ? tookNewGround(shut) : shut;
 }
 
 /**

@@ -153,7 +153,7 @@ test("a build step of a size outside the offer, built by hand past the schema, i
 test("builds a size 5 pen with two gates: its plot and box reserved, then the note, then the ring and its two gates, then the note ready", async () => {
   const rigged = rig();
   const result = await rigged.run(penStep(5));
-  assert.deepEqual(result, { status: "done", built: true, detail: `${NEW_BUILT}; the gates were not read` });
+  assert.deepEqual(result, { status: "done", partly: true, built: true, detail: `${NEW_BUILT}; the gates were not read` });
   assert.deepEqual(boxProtects(rigged.runtime), [fenceBox(NEW_PAIR.box)]);
   const cells = builtCells(rigged.runtime);
   assert.equal(cells.length, 24);
@@ -179,7 +179,7 @@ const FRESH_BUILD_ROWS: {
   gatesRead: boolean | "unread";
   position?: ReturnType<typeof at>;
   walkOpensGate0?: boolean;
-  detail: string;
+  detail: string; partly?: true;
   tools: readonly string[];
 }[] = [
   {
@@ -197,7 +197,7 @@ const FRESH_BUILD_ROWS: {
   {
     name: "gates not read after the build: no walk, no use_gate, the answer says the gates were not read",
     gatesRead: "unread",
-    detail: `${NEW_BUILT}; the gates were not read`,
+    detail: `${NEW_BUILT}; the gates were not read`, partly: true,
     tools: SIZE_5_TOOLS,
   },
   {
@@ -230,7 +230,7 @@ for (const row of FRESH_BUILD_ROWS) {
     const rigged = row.position === undefined ? rig([FENCES(30), GATE(2)]) : rig([FENCES(30), GATE(2)], { position: row.position });
     if (row.gatesRead !== "unread") for (const gate of NEW_PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), row.gatesRead);
     if (row.walkOpensGate0) rigged.runtime.succeedEffects.navigate = () => rigged.runtime.openCells.set(keyOf(NEW_PAIR.gates[0]!), true);
-    assert.deepEqual(await rigged.run(penStep(5)), { status: "done", built: true, detail: row.detail });
+    assert.deepEqual(await rigged.run(penStep(5)), { status: "done", ...(row.partly === true && { partly: true as const }), built: true, detail: row.detail });
     assert.deepEqual(rigged.runtime.submitted.map((call) => call.tool), row.tools);
   });
 }
@@ -336,7 +336,7 @@ test("a new pen inside the bot's own home area is built and protected; the area 
   const rigged = rig();
   rigged.runtime.areas.push(OWN_CUBE);
   const result = await rigged.run(penStep(5));
-  assert.deepEqual(result, { status: "done", built: true, detail: `${NEW_BUILT}; the gates were not read` });
+  assert.deepEqual(result, { status: "done", partly: true, built: true, detail: `${NEW_BUILT}; the gates were not read` });
   assert.deepEqual(boxProtects(rigged.runtime), [fenceBox(NEW_PAIR.box)]);
   assert.equal(lastSave(rigged)?.state, "ready");
   const penArea = rigged.runtime.areas.find((area) => area.label === PEN_LABEL && area.plot === undefined)!;
@@ -445,7 +445,7 @@ test("crash after a partial build mends it: the next pen step (whatever size it 
   rigged.kept.pen = noteOf(SIZE_3_KEPT, "building");
   rigged.runtime.snapshot = { ...rigged.runtime.snapshot, inventory: [FENCES(23), GATE()] };
   const result = await rigged.run(penStep(9));
-  assert.deepEqual(result, { status: "done", built: true, detail: `pen of size 3 built at gate x=0 y=64 z=-1; the gates were not read${KEPT_SIZE_CLAUSE_3}` });
+  assert.deepEqual(result, { status: "done", partly: true, built: true, detail: `pen of size 3 built at gate x=0 y=64 z=-1; the gates were not read${KEPT_SIZE_CLAUSE_3}` });
   assert.deepEqual(calls(rigged.runtime, "protect_region"), [], "no second region");
   assert.deepEqual(builtCells(rigged.runtime).map(keyOf).sort(), gone.map(keyOf).sort());
   assert.equal(lastSave(rigged)?.state, "ready");
@@ -478,7 +478,7 @@ test("a whole ring with a note still building only saves it ready: the next step
   rigged.failSave.when = null;
   const builds = calls(rigged.runtime, "build_structure").length;
   const second = await rigged.run(penStep(5));
-  assert.deepEqual(second, { status: "done", built: true, detail: `${NEW_BUILT}; the gates were not read` });
+  assert.deepEqual(second, { status: "done", partly: true, built: true, detail: `${NEW_BUILT}; the gates were not read` });
   assert.equal(calls(rigged.runtime, "build_structure").length, builds, "no second build");
   assert.equal(boxProtects(rigged.runtime).length, 1, "no second region");
   assert.equal(rigged.kept.pen?.state, "ready");
@@ -497,7 +497,7 @@ test("a cancel in the middle of the build keeps the region and the building note
   assert.deepEqual(rigged.saves.map((save) => save.pen?.state), ["building"]);
   rigged.runtime.placesBuiltBlocks();
   const next = new AbortController();
-  assert.deepEqual(await rigged.run(penStep(5), { signal: next.signal }), { status: "done", built: true, detail: `${NEW_BUILT}; the gates were not read` });
+  assert.deepEqual(await rigged.run(penStep(5), { signal: next.signal }), { status: "done", partly: true, built: true, detail: `${NEW_BUILT}; the gates were not read` });
   assert.equal(boxProtects(rigged.runtime).length, 1, "the same region");
   assert.equal((calls(rigged.runtime, "build_structure")[1]!.blocks as unknown[]).length, 16, "only the cells that were not placed");
   assert.equal(lastSave(rigged)?.state, "ready");
@@ -550,7 +550,7 @@ test("a ready pen whose ring is gone is mended: the note says building while the
   const rigged = rig();
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen mended: 23 fences and the gate put back; the gates were not read` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", partly: true, detail: `pen mended: 23 fences and the gate put back; the gates were not read` });
   assert.deepEqual(rigged.saves.map((save) => save.pen?.state), ["building", "ready"]);
   assert.deepEqual(calls(rigged.runtime, "protect_region"), [], "the same region, no second one");
   assert.equal(builtCells(rigged.runtime).length, 24);
@@ -649,7 +649,7 @@ test("a ready pen with its gate cell empty gets the gate back and nothing else",
   standRing(rigged.runtime, SIZE_5, (cell) => keyOf(cell) === keyOf(SIZE_5.gate));
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen mended: the gate put back; the gates were not read` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", partly: true, detail: `pen mended: the gate put back; the gates were not read` });
   assert.deepEqual(builtCells(rigged.runtime), [{ x: 0, y: 64, z: -1, block_name: "oak_fence_gate", facing: "north" }]);
 });
 
@@ -730,7 +730,7 @@ test("an older runtime's ring read: no open on the gate is not shut by a guess, 
   standRing(rigged.runtime, SIZE_5);
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; the gates were not read${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", partly: true, detail: `${penWhole()}; the gates were not read${NO_OTHER_PEN}` });
   assert.deepEqual(rigged.runtime.submitted, []);
 });
 
@@ -762,7 +762,7 @@ test("a build of another size on a ready pen whose ring is gone says the size th
     const rigged = rig();
     rigged.runtime.areas.push(ownRegion(7, row.plan));
     rigged.kept.pen = noteOf(row.plan, "ready", 7);
-    assert.deepEqual(await rigged.run(penStep(row.build)), { status: "done", detail: `pen mended: ${row.fences} fences and the gate put back; the gates were not read${row.clause}` }, `size ${row.kept} kept`);
+    assert.deepEqual(await rigged.run(penStep(row.build)), { status: "done", partly: true, detail: `pen mended: ${row.fences} fences and the gate put back; the gates were not read${row.clause}` }, `size ${row.kept} kept`);
     assert.equal(lastSave(rigged)?.size, row.kept, `size ${row.kept} kept`);
     assert.equal(lastSave(rigged)?.regionId, 7, `size ${row.kept} kept`);
   }
@@ -773,7 +773,7 @@ test("a build of another size on a ready pen whose gate is unread says the size 
   standRing(rigged.runtime, SIZE_3_KEPT);
   rigged.runtime.areas.push(ownRegion(7, SIZE_3_KEPT));
   rigged.kept.pen = noteOf(SIZE_3_KEPT, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; the gates were not read${NO_OTHER_PEN}${KEPT_SIZE_CLAUSE_3}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", partly: true, detail: `${penWhole()}; the gates were not read${NO_OTHER_PEN}${KEPT_SIZE_CLAUSE_3}` });
 });
 
 test("L2: a bring from a size 3 note gets the lead rule's own refusal text, and the note keeps nothing", async () => {
@@ -809,7 +809,7 @@ test("L3: release frees a size 3 note, its old ring stays, and the next build ma
   assert.equal(rigged.kept.pen, null);
   assert.deepEqual(calls(rigged.runtime, "unprotect_region"), [{ region_id: 7 }]);
   for (const cell of OLD_WEST.ring) assert.equal(rigged.runtime.world.get(keyOf(cell)), OLD_WEST.gates.some((gate) => keyOf(gate) === keyOf(cell)) ? "oak_fence_gate" : "oak_fence", `old ring cell ${keyOf(cell)} stays`);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", built: true, detail: `pen of size 5 built at gate x=0 y=64 z=-15; the gates were not read` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", partly: true, built: true, detail: `pen of size 5 built at gate x=0 y=64 z=-15; the gates were not read` });
   assert.deepEqual(boxProtects(rigged.runtime), [fenceBox({ min: at(-3, 63, -21), max: at(3, 65, -15) })]);
   const oldRing = new Set(OLD_WEST.ring.map(keyOf));
   assert.deepEqual(builtCells(rigged.runtime).filter((cell) => oldRing.has(keyOf(cell))), [], "the new pen builds on no cell of the old ring");
@@ -835,7 +835,7 @@ test("L5: release of a size 3 pen whose old ring takes the only room: a size 5 b
   freed.runtime.areas.push(ownRegion(7, OLD_WEST));
   freed.kept.pen = noteOf(OLD_WEST, "ready", 7);
   assert.equal((await freed.run(releaseStep)).status, "done", "control: the same ground, the old ring gone");
-  assert.deepEqual(await freed.run(penStep(5)), { status: "done", built: true, detail: `${NEW_BUILT}; the gates were not read` }, "control: with no ring the size 5 site is the ground");
+  assert.deepEqual(await freed.run(penStep(5)), { status: "done", partly: true, built: true, detail: `${NEW_BUILT}; the gates were not read` }, "control: with no ring the size 5 site is the ground");
 });
 
 test("a moved home is answered, with the way out", async () => {
@@ -1010,7 +1010,7 @@ test("a gate that reads unknown after the walk is left as it is and the pen is n
   rigged.kept.pen = pairOf("ready", 7);
   for (const gate of PAIR.gates) rigged.runtime.openCells.set(keyOf(gate), true);
   rigged.runtime.succeedEffects.navigate = () => rigged.runtime.openCells.delete(keyOf(PAIR.gates[1]!));
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `${penWhole()}; the gates were not read${NO_OTHER_PEN}` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", partly: true, detail: `${penWhole()}; the gates were not read${NO_OTHER_PEN}` });
   assert.deepEqual(calls(rigged.runtime, "use_gate"), [{ x: PAIR.gates[0]!.x, y: PAIR.gates[0]!.y, z: PAIR.gates[0]!.z, open: false }]);
 });
 
@@ -1065,7 +1065,7 @@ test("a ready two-gate pen whose second gate is gone gets that gate back and not
   standRing(rigged.runtime, PAIR, (cell) => keyOf(cell) === keyOf(PAIR.gates[1]!));
   rigged.runtime.areas.push(ownRegion(7, PAIR));
   rigged.kept.pen = pairOf("ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen mended: the gate put back; the gates were not read` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", partly: true, detail: `pen mended: the gate put back; the gates were not read` });
   assert.deepEqual(builtCells(rigged.runtime), [{ ...PAIR.gates[1]!, block_name: "oak_fence_gate", facing: "north" }]);
   assert.equal(lastSave(rigged)?.state, "ready");
 });
@@ -1078,7 +1078,7 @@ test("a ready two-gate pen that lost both gates and some fences: the mend names 
   standRing(rigged.runtime, PAIR, (cell) => lost.some((other) => keyOf(other) === keyOf(cell)));
   rigged.runtime.areas.push(ownRegion(7, PAIR));
   rigged.kept.pen = pairOf("ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen mended: ${fences} fences and the gates put back; the gates were not read` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", partly: true, detail: `pen mended: ${fences} fences and the gates put back; the gates were not read` });
   assert.equal(builtCells(rigged.runtime).length, lost.length);
 });
 
@@ -1086,7 +1086,7 @@ test("an old one-gate note mends with one gate: its second gate cell gets a fenc
   const rigged = rig([FENCES(23), GATE(1)]);
   rigged.runtime.areas.push(ownRegion(7, SIZE_5));
   rigged.kept.pen = noteOf(SIZE_5, "ready", 7);
-  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", detail: `pen mended: 23 fences and the gate put back; the gates were not read` });
+  assert.deepEqual(await rigged.run(penStep(5)), { status: "done", partly: true, detail: `pen mended: 23 fences and the gate put back; the gates were not read` });
   assert.deepEqual(builtCells(rigged.runtime).filter((cell) => keyOf(cell) === keyOf(PAIR.gates[1]!)), [{ ...PAIR.gates[1]!, block_name: "oak_fence" }]);
 });
 

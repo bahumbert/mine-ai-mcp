@@ -88,7 +88,7 @@ const held = async (rigged: Rig, kind: "pen" | "farm", side: "west") => {
 
 test("a pen goes on the named place, its plot reserved there and its gate toward the land", async () => {
   const rigged = rig();
-  assert.deepEqual(await rigged.run(build(5, { beside: "home", side: "east" })), { status: "done", built: true, detail: `pen of size 5 built at gate x=15 y=64 z=0; the gates were not read` });
+  assert.deepEqual(await rigged.run(build(5, { beside: "home", side: "east" })), { status: "done", partly: true, built: true, detail: `pen of size 5 built at gate x=15 y=64 z=0; the gates were not read` });
   assert.deepEqual(pens(rigged.runtime.areas).map((area) => area.plot?.centre), [EAST]);
   const [pen] = pens(rigged.runtime.areas);
   const [box] = boxesLabelled(rigged.runtime.areas, "pen");
