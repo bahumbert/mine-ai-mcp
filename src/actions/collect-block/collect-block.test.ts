@@ -368,7 +368,7 @@ test("a stalled collection settles with what it got and how far it walked meanwh
   assert.equal(result.status, "partial");
   assert.match(
     result.error ?? "",
-    /^\[COLLECTION_STALLED\] Nothing was broken or picked up for 180 s and 3600 world ticks \(walked 881 blocks meanwhile, now 8 blocks from the start\)\. Broke 1 matching block; inventory gained 7\/32/u,
+    /^\[COLLECTION_STALLED\] Nothing was broken or picked up for 180 s and 3600 world ticks \(walked 881 blocks meanwhile, now 8 blocks from the start\)\. Walk somewhere else first \(onto dry ground when you are in water\), then ask again\. Broke 1 matching block; inventory gained 7\/32/u,
   );
 });
 

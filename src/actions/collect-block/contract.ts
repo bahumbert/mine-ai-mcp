@@ -166,7 +166,7 @@ export const outcomes = {
     `[INVENTORY_FULL] All ${totalSlots} inventory slots are occupied with no room in a stack of ${describeItems(itemNames)}; allow_full_inventory=false.`,
   incomplete: "[COLLECTION_INCOMPLETE] Collection stopped before the requested inventory gain was observed.",
   stalled: (seconds: number, ticks: number | null, walked: number, fromStart: number) =>
-    `[COLLECTION_STALLED] Nothing was broken or picked up for ${seconds} s and ${ticks ?? "unknown"} world ticks (walked ${walked} blocks meanwhile, now ${fromStart} blocks from the start).`,
+    `[COLLECTION_STALLED] Nothing was broken or picked up for ${seconds} s and ${ticks ?? "unknown"} world ticks (walked ${walked} blocks meanwhile, now ${fromStart} blocks from the start). Walk somewhere else first (onto dry ground when you are in water), then ask again.`,
   progress: (reason: string, gained: number, requested: number, blocksBroken: number) =>
     `${reason} Broke ${blocksBroken} matching block${blocksBroken === 1 ? "" : "s"}; inventory gained ${gained}/${requested} requested items.`,
 } as const;
