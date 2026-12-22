@@ -19,7 +19,7 @@ import { AGE_PACKET_TICKS, serverPacedWallMs } from "../../world/world-age.js";
 import type { ActionContext } from "../action.js";
 import { useGate, type UseGateResult } from "../use-gate/index.js";
 import { cellOf, insideLeadBox, leadAnimalsOutcomes, penAdmission, penCell, type LeadAnimalsRequest, type LeadAnimalsResult, type LeadCell, type PenFrame } from "./contract.js";
-import { dropGoneFollowers, followedOf, holdFood, liveAnimal, lostOf, runLead, waitAndAssess, walkLegs, whereOf, withPenState, type PenReading, type Run, type Stop } from "./lead-animals.js";
+import { allLostText, dropGoneFollowers, followedOf, holdFood, liveAnimal, lostOf, runLead, waitAndAssess, walkLegs, whereOf, withPenState, type PenReading, type Run, type Stop } from "./lead-animals.js";
 import { PEN_LEG_TICKS, penWalk, type PenWalkEnd } from "./pen-walk.js";
 
 /**
@@ -70,6 +70,7 @@ function penReading(bot: Bot, run: Run, frame: PenFrame): PenReading {
   const kindAnimals = (): Entity[] => Object.values(bot.entities).filter((entity) => entity !== bot.entity && entity.name === run.request.animal && entity.isValid);
   const inLine = (entity: Entity): boolean => insideFenceLine(entity.position, frame.box);
   return {
+    penned: inLine,
     inside: () => run.tally.followers.filter(({ id }) => {
       const animal = liveAnimal(bot, id);
       return animal !== null && insideLeadBox(frame.box, cellOf(animal.position));
@@ -171,7 +172,7 @@ async function walkWithFollowers(run: Run, frame: PenFrame, target: { readonly x
   };
   const stopped = stopOfWalk(run, await penWalk(bot, target, axis, PEN_LEG_TICKS, signal, afterLeg), target, frame.y);
   if (stopped !== null) return stopped;
-  return followedOf(tally) === 0 ? stopInside(leadAnimalsOutcomes.allLost(run.request.animal, whereOf(bot), lostOf(tally))) : null;
+  return followedOf(tally) === 0 ? stopInside(allLostText(run)) : null;
 }
 
 /**

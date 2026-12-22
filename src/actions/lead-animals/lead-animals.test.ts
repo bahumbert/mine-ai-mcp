@@ -12,12 +12,13 @@ import { Vec3 } from "vec3";
 import { type NavigationRuntime } from "../../navigation/index.js";
 import { createEquipAction } from "../equip/index.js";
 import { setProtectedRegionsProvider } from "../../world/protected-regions.js";
+import { isProtectedAnimal } from "../../world/protected-animals.js";
 import { AGE_PACKET_TICKS, SERVER_CLOCK_STOPPED_MS, serverPacedWallMs } from "../../world/world-age.js";
 import { createFakeBot } from "../../test-support/fake-bot/index.js";
 import { createLeadAnimalsAction, formatLeadAnimalsResult, followsAfterWait, waitForFollowers } from "./lead-animals.js";
 import { FOLLOW_NEAR, FOLLOW_PROGRESS, FOLLOW_WAIT, LEAD_LEG, TEMPT_RANGE } from "./lead-constants.js";
 import { placeText } from "../../world/place-text.js";
-import { leadAnimalsResultSchema, parseLeadAnimalsRequest } from "./contract.js";
+import { cellOf, leadAnimalsResultSchema, parseLeadAnimalsRequest } from "./contract.js";
 import { COW_A, COW_B, COW_C, LOOK_SLACK_MS, RATES, SETTLE_MS, TO, WAIT_END_TICKS, WALK_SPEED, cow, cowAt, fenceRing, gapOf, here, lead } from "./lead-fixtures.test.js";
 
 
@@ -172,9 +173,23 @@ for (const tps of RATES) {
     using f = lead({ tps, entities: { [COW_A]: cowAt(-1.5, 2.5) }, cells: fenceRing(-1.5, 2.5) });
     const result = await f.run({ animal: "cow", to: TO });
     assert.equal(result.status, "failed");
-    assert.equal(result.error, `[LEAD_ALL_LOST] the cow stopped following at ${placeText({ x: Math.floor(here(f).x), y: Math.floor(here(f).y), z: Math.floor(here(f).z) })}; 1 lost`);
+    // The text names the cow's distance and cell as they stand at the loss (the cow does not move after it) and the bot's cell.
+    assert.equal(result.error, `[LEAD_ALL_LOST] the cow did not keep following; 1 lost. You are at ${placeText(cellOf(here(f)))}; the nearest cow is ${gapOf(f, COW_A).toFixed(1)} away at ${placeText(cellOf(cow(f, COW_A).position))}: walk up to it, then call again`);
     assert.deepEqual([result.followed, result.lost], [0, 1]);
     assert.ok(here(f).x < 12, "the walk stopped short of the point");
+  });
+
+  test(`all lost: the nearest cow is protected, so the free one is named, not the protected one ${rate}`, async () => {
+    // The walled follower is lost on the way. The protected cow starts at x 14.5 inside a protected region from x 6 to 16; once the bot is within the tempt
+    // range the fake moves it toward the bot (as the game would), and it stays inside the region. At the loss it is nearer than the free one, so the census
+    // must leave it out and name the free cow.
+    using f = lead({ tps, entities: { [COW_A]: cowAt(-1.5, 2.5), [COW_B]: cowAt(14.5, 0.5) }, cells: fenceRing(-1.5, 2.5) });
+    setProtectedRegionsProvider(f.harness.bot, () => [{ regionId: 1, dimension: f.harness.bot.game.dimension, min: { x: 6, y: 60, z: -2 }, max: { x: 16, y: 70, z: 3 }, owner: "me", label: "pen" }]);
+    const result = await f.run({ animal: "cow", to: TO });
+    assert.equal(result.status, "failed");
+    assert.ok(isProtectedAnimal(f.harness.bot, cow(f, COW_B)), "the cow at 14.5 stands in the protected region");
+    assert.ok(gapOf(f, COW_B) < gapOf(f, COW_A), "the protected cow is the nearer one at the loss");
+    assert.equal(result.error, `[LEAD_ALL_LOST] the cow did not keep following; 1 lost. You are at ${placeText(cellOf(here(f)))}; the nearest cow is ${gapOf(f, COW_A).toFixed(1)} away at ${placeText(cellOf(cow(f, COW_A).position))}: walk up to it, then call again`);
   });
 
   test(`an unloaded follower is dropped, the other is led ${rate}`, async () => {

@@ -234,7 +234,13 @@ export const leadAnimalsOutcomes = {
     }
     return `[LEAD_NONE_NEAR] no ${animal} within ${TEMPT_RANGE} blocks; ${where}: walk within ${TEMPT_RANGE} blocks of it, then call again${protectedText}; ${group.size} stand within ${TEMPT_RANGE} blocks of ${placeText(group.at)}`;
   },
-  allLost: (animal: string, where: LeadCell, lost: number) => `[LEAD_ALL_LOST] the ${animal} stopped following at ${placeText(where)}; ${lost} lost`,
+  /** The stop when every follower is lost: where the bot stands, and the nearest loaded animal of the kind (`nearest`, null when none is loaded), which the next step walks to. */
+  allLost: (animal: string, where: LeadCell, lost: number, nearest: { readonly distance: number; readonly at: LeadCell } | null) => {
+    const after = `[LEAD_ALL_LOST] the ${animal} did not keep following; ${lost} lost. You are at ${placeText(where)}`;
+    return nearest === null
+      ? `${after}; no ${animal} to lead is loaded near`
+      : `${after}; the nearest ${animal} is ${nearest.distance.toFixed(1)} away at ${placeText(nearest.at)}: walk up to it, then call again`;
+  },
   unreachable: (goal: LeadCell, reason: string, followed: number, lost: number) => `[LEAD_UNREACHABLE] could not walk to ${placeText(goal)}: ${reason}; ${followed} following, ${lost} lost`,
   detour: (goal: LeadCell, blocks: number) => `[LEAD_DETOUR] the way to ${placeText(goal)} is ${blocks.toFixed(1)} blocks round; the animals cannot follow so far`,
   stalled: (where: LeadCell, followed: number) => `[LEAD_SERVER_STALLED] the server's clock stopped at ${placeText(where)}; ${followed} following`,

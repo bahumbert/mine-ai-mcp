@@ -1672,7 +1672,7 @@ test("a lead that ends partial or failed with a receipt (a reflex took the body,
   // Plan 2026-12-20-goal-met-reads-done Task 5: `resultOf` is the shared `stepOf`, so a partial lead reads part done (it read failed before); Task 6a words the bring itself.
   for (const status of ["partial", "failed"] as const) {
     const rigged = bringing();
-    const error = leadAnimalsOutcomes.allLost("cow", at(0, 64, -3), 2);
+    const error = leadAnimalsOutcomes.allLost("cow", at(0, 64, -3), 2, null);
     rigged.runtime.failNext.lead_animals = { error, status, result: { ...THREE_LED, status } };
     assert.deepEqual(await rigged.run(bringStep()), status === "partial" ? { status: "done", partly: true, detail: `part done: ${error}` } : { status: "failed", detail: error }, status);
     assert.deepEqual(rigged.saves, [], status);
