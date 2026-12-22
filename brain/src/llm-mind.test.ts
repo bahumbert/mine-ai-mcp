@@ -1273,7 +1273,7 @@ test("an area order around you, given with the requester's name, goes back once;
   sentBack.action.reply({ thought: "Protect.", step: protect }, { thought: "Protect.", step: fixed });
   assert.deepEqual(await sentBack.mind.next(around("you"), signal), { kind: "step", step: fixed, thought: "Protect." });
   assert.equal(sentBack.action.requests.length, 2);
-  assert.match(sentBack.action.requests[1]?.at(-1)?.content ?? "", /the order is around you \(at 0 64 0, where you stand\): give "player" as your own name/u);
+  assert.match(sentBack.action.requests[1]?.at(-1)?.content ?? "", /the order is around you \(at 0 64 0, where you stand\): protect_area is for another player's home only: your own land comes with what you build: a house makes your home plot, and a farm or a pen adds one beside it/u);
   const once = scriptedMind();
   once.action.reply({ thought: "Protect.", step: protect }, { thought: "Protect.", step: protect });
   assert.deepEqual(await once.mind.next(around("you"), signal), { kind: "step", step: protect, thought: "Protect." });

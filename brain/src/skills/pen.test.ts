@@ -793,6 +793,18 @@ test("L2: a bring from a size 3 note gets the lead rule's own refusal text, and 
   assert.deepEqual(rigged.saves, []);
 });
 
+test("release_area refuses the pen's own plot, and pen do:release then frees that plot (plan 2026-12-21-land-plots-w2 Task 12)", async () => {
+  const rigged = rig();
+  rigged.kept.pen = noteOf(SIZE_5, "ready", 4);
+  rigged.runtime.areas.push({ ...ownRegion(4, SIZE_5), plot: { kind: "pen", centre: { x: 0, y: 64, z: 0 } }, landId: 5 });
+  assert.deepEqual(await rigged.run(stepSchema.parse({ skill: "release_area", area: 4 })), { status: "failed", detail: 'area #4 is part of your land: it is given back with its build (a pen: pen do:"release")' });
+  assert.deepEqual(calls(rigged.runtime, "unprotect_region"), []);
+  assert.equal(rigged.runtime.areas.length, 1, "the pen's plot is still protected");
+  assert.equal((await rigged.run(releaseStep)).status, "done");
+  assert.deepEqual(calls(rigged.runtime, "unprotect_region"), [{ region_id: 4 }]);
+  assert.equal(rigged.runtime.areas.length, 0);
+});
+
 test("L3: release frees a size 3 note, its old ring stays, and the next build makes a size 5 pen at the gate the chooser picks with that ring standing", async () => {
   const rigged = rig();
   standRing(rigged.runtime, SIZE_3_KEPT);

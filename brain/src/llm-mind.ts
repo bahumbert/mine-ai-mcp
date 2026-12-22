@@ -17,6 +17,7 @@ import { ANIMAL_RULE, goalParts, hasAnimalUses, historyPart, narrateParts, narra
 import { extractJsonObject, signFlipped } from "./model-reply-checks.ts";
 import { fitSignLines, fittingSignPrefix, signLineProblems } from "./sign-lines.ts";
 import { fetchablePlace } from "./skills/explore.ts";
+import { OWN_LAND_REFUSAL } from "./skills/protect-area.ts";
 import { MINECRAFT_FACTS } from "./minecraft-facts.ts";
 export { extractJsonObject } from "./model-reply-checks.ts";
 export { describePreferences } from "./persona-feelings.ts";
@@ -238,7 +239,7 @@ export class LlmMind implements Mind {
         if (input.objective.place === "you" && input.objective.requester !== null && aroundRequester?.toLowerCase() === input.objective.requester.toLowerCase() && !this.resent(input).has(aroundKey)) {
           this.resent(input).add(aroundKey);
           const { x, y, z } = input.snapshot.position;
-          const fix = step.data.skill === "protect_area" ? `give "player" as your own name` : `omit "around" (or give your own name)`;
+          const fix = step.data.skill === "protect_area" ? `protect_area is for another player's home only: ${OWN_LAND_REFUSAL}` : `omit "around" (or give your own name)`;
           throw new SendBack(`the order is around you (at ${Math.floor(x)} ${Math.floor(y)} ${Math.floor(z)}, where you stand): ${fix}`, "order-around-you");
         }
         // A step that failed twice lately, for any objective, is refused every time (live 2026-10-10, run 6: sent back

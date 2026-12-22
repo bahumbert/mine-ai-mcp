@@ -33,7 +33,7 @@ import { breed } from "./skills/breed.ts";
 import { pen } from "./skills/pen.ts";
 import { useOn } from "./skills/use-on.ts";
 import type { Near } from "./farming/growth.ts";
-import { protectArea, releaseArea } from "./skills/protect-area.ts";
+import { protectArea, releaseAreaStep } from "./skills/protect-area.ts";
 import { collectBlock, eat, equip, goTo, hunt, recoverItems } from "./skills/single-action.ts";
 import { setHome } from "./skills/set-home.ts";
 import { sleep } from "./skills/sleep.ts";
@@ -236,7 +236,7 @@ export async function runStep(step: Step, context: SkillContext): Promise<SkillR
       case "hunt": return await withUseOnClause(context, [step.drop], await hunt(context, step, why));
       case "level_area": return await levelArea(context, step);
       case "protect_area": return await protectArea(context, step);
-      case "release_area": return await releaseArea(context, step.area);
+      case "release_area": return await releaseAreaStep(context, step.area);
       case "build": return await build(context, step);
       case "improve_house": return await improveHouse(context, step);
       case "set_home": return await setHome(context);

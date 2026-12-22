@@ -1,32 +1,47 @@
-// Protecting an area from her own digging and placing, and releasing it (protect_area, release_area).
+// Protecting another player's home from the bot's own digging and placing, and releasing protected areas (protect_area, release_area).
+import { sameOwner } from "../../../src/world/protected-regions.ts";
 import type { Step } from "../actions.ts";
+import { protectPlot, sameDimension } from "../land/plots.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { isSelf, unseenPlayer, whereIs } from "./positions.ts";
-import { noteArea } from "./protected-areas.ts";
+import { boxesOverlap } from "./protected-areas.ts";
 
-/** The half-width of a player's area: a 21 x 21 plot around where they stand (plan 2026-12-21-land-plots-w2 Task 7; Task 12 changes it). */
-export const PLAYER_AREA_RADIUS = 10;
+/** What protect_area for the bot itself answers: its own land is made by building, not by this step (plan 2026-12-21-land-plots-w2 Task 12). */
+export const OWN_LAND_REFUSAL = "your own land comes with what you build: a house makes your home plot, and a farm or a pen adds one beside it";
 
-/** Keeps another player's home out of her own digging and placing (ADR-012); its own choice, e.g. when asked. */
+/** Keeps another player's home out of the bot's own digging and placing (ADR-012); its own choice, e.g. when asked. */
 export async function protectArea(context: SkillContext, step: Extract<Step, { skill: "protect_area" }>): Promise<SkillResult> {
+  if (isSelf(step.player, context.self)) return { status: "failed", detail: OWN_LAND_REFUSAL };
   const snapshot = await context.runtime.status();
   const seen = whereIs(snapshot, step.player, context.self);
   if (seen === null) return { status: "failed", detail: `cannot see ${step.player} to protect the area around them: ${unseenPlayer(snapshot, step.player)}` };
-  const c = { x: Math.floor(seen.x), y: Math.floor(seen.y), z: Math.floor(seen.z) };
-  const r = PLAYER_AREA_RADIUS;
-  const outcome = await context.runtime.protectRegion({
-    min: { x: c.x - r, y: c.y - r, z: c.z - r },
-    max: { x: c.x + r, y: c.y + r, z: c.z + r },
-    label: step.label,
-    reason: `I chose to protect ${step.label}.`,
-    ...(!isSelf(step.player, context.self) && { owner: step.player }),
-  });
-  if (outcome.status === "failed") return { status: "failed", detail: outcome.error };
-  noteArea(context, outcome.area);
+  const cell = { x: Math.floor(seen.x), y: Math.floor(seen.y), z: Math.floor(seen.z) };
+  const areas = await context.runtime.protectedRegions();
+  const theirs = areas.find((area) => area.plot !== undefined && sameOwner(area.owner, step.player) && sameDimension(area, snapshot.dimension) && boxesOverlap(area, { min: cell, max: cell }));
+  if (theirs !== undefined) return { status: "done", detail: `${step.player}'s home is already protected as #${theirs.regionId}` };
+  const reserved = await protectPlot(context, "home", cell, step.label, `I chose to protect ${step.label}.`, step.player);
+  if ("refused" in reserved) {
+    const overlap = /protected region #(\d+)/u.exec(reserved.refused);
+    if (reserved.refused.startsWith("[PLOT_OVERLAP]") && overlap !== null) {
+      const blocking = areas.find((area) => area.regionId === Number(overlap[1]));
+      // Their own plot beside where they stand: their home is protected already; another owner's: they stand in it.
+      if (blocking !== undefined && sameOwner(blocking.owner, step.player)) return { status: "done", detail: `${step.player}'s home is already protected as #${blocking.regionId}` };
+      return { status: "failed", detail: `ask ${step.player} to stand in his home, away from #${overlap[1]}` };
+    }
+    return { status: "failed", detail: reserved.refused };
+  }
   return {
     status: "done",
-    detail: `protected area #${outcome.area.regionId} '${outcome.area.label}' (${2 * r + 1} blocks across around ${c.x} ${c.y} ${c.z}): I will not dig or place blocks there`,
+    detail: `protected ${step.player}'s home as #${reserved.plot.regionId} '${step.label}' (a plot around ${cell.x} ${cell.y} ${cell.z}): I will not dig or place blocks there`,
   };
+}
+
+/** `release_area`: a plot or a built box of the bot's own land is given back with its build, never on its own; any other area is released. */
+export async function releaseAreaStep(context: SkillContext, regionId: number): Promise<SkillResult> {
+  const area = (await context.runtime.protectedRegions()).find((known) => known.regionId === regionId);
+  const ownLand = area !== undefined && sameOwner(area.owner, context.self ?? "") && (area.plot !== undefined || (area.landId ?? null) !== null);
+  if (ownLand) return { status: "failed", detail: `area #${regionId} is part of your land: it is given back with its build (a pen: pen do:"release")` };
+  return await releaseArea(context, regionId);
 }
 
 export async function releaseArea(context: SkillContext, regionId: number): Promise<SkillResult> {

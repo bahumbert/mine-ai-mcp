@@ -141,7 +141,9 @@ export const protectRegionAnnotations = {
 
 export const protectRegionOutcomes = {
   tooLarge: (side: number) => `[REGION_TOO_LARGE] A side of ${side} blocks is over the ${MAX_REGION_SIDE}-block limit.`,
-  landLimitReached: () => `[LAND_LIMIT_REACHED] ${MAX_LANDS} lands are already protected; unprotect one first.`,
+  landLimitReached: () =>
+    `[LAND_LIMIT_REACHED] ${MAX_LANDS} lands are already protected; first release an area that is no part of your own land ` +
+    `(another player's, or a box on its own).`,
   /** `blocking` names the region it overlaps (`describeProtectedRegion`); `isPlot` tells a plot from a box. */
   plotOverlap: (plotKind: PlotKind, blocking: string, isPlot: boolean, owner: string) =>
     `[PLOT_OVERLAP] The ${plotKind} plot would overlap ${blocking}: ` +

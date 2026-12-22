@@ -1183,7 +1183,7 @@ test("FakeRuntime.refuseNextPlot answers its text once, then the plot is stored"
   const runtime = new FakeRuntime();
   runtime.refuseNextPlot("LAND_LIMIT_REACHED");
   const refused = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home." });
-  assert.deepEqual(refused, { status: "failed", error: "[LAND_LIMIT_REACHED] 64 lands are already protected; unprotect one first." });
+  assert.deepEqual(refused, { status: "failed", error: "[LAND_LIMIT_REACHED] 64 lands are already protected; first release an area that is no part of your own land (another player's, or a box on its own)." });
   assert.equal(runtime.areas.length, 0);
   const stored = await runtime.protectPlot({ kind: "home", centre: { x: 0, y: 64, z: 0 }, label: "home", reason: "Keep my home." });
   assert.equal(stored.status, "succeeded");

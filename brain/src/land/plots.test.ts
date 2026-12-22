@@ -6,6 +6,7 @@ import type { HomeRecord, KnownPlace } from "../mind.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
+import { protectRegionOutcomes } from "../../../src/actions/protect-region/contract.ts";
 import { PLOT_CONTACT, plotBox, sharedSide, type PlotKind } from "../../../src/world/plots.ts";
 import {
   buildLevel,
@@ -538,7 +539,7 @@ test("the fake answers a plot request with the store's texts: overlap with a plo
   });
   for (let land = 1; land < 63; land += 1) runtime.seedLand({ home: { x: land * 100, y: 64, z: 0 } });
   assert.equal(runtime.areas.length, 64, "the first home, 62 more homes and the hut are 64 lands");
-  assert.deepEqual(await ask("home", { x: -500, y: 64, z: 0 }), { status: "failed", error: "[LAND_LIMIT_REACHED] 64 lands are already protected; unprotect one first." });
+  assert.deepEqual(await ask("home", { x: -500, y: 64, z: 0 }), { status: "failed", error: "[LAND_LIMIT_REACHED] 64 lands are already protected; first release an area that is no part of your own land (another player's, or a box on its own)." });
 });
 
 test("the fake compares owner names without case, as the store does: a built box joins the plot of the same owner in other case", async () => {
@@ -627,13 +628,12 @@ test("a refusal from choose gets the room line of the places in the list's order
   assert.equal(result.refused, "the ground is water; room for a farm: north of your home (unread), north-east of your home (unread), east of your home (unread), south-east of your home (unread), south of your home (unread), south-west of your home (unread)");
 });
 
-test("an old home refused for the land limit says the way out: unprotect one of your lands", async () => {
+test("an old home refused for the land limit gets the store's refusal and no way-out suffix of its own", async () => {
   const runtime = new FakeRuntime();
   runtime.refuseNextPlot("LAND_LIMIT_REACHED");
   const result = await findPlot(contextFor(runtime, { home: () => homeAt(DOOR) }), "farm", {}, firstSpot);
   assert.ok("refused" in result);
-  assert.ok(result.refused.startsWith("your home has no plot: [LAND_LIMIT_REACHED] "), result.refused);
-  assert.ok(result.refused.endsWith("; unprotect one of your lands first"), result.refused);
+  assert.equal(result.refused, `your home has no plot: ${protectRegionOutcomes.landLimitReached()}`);
 });
 
 test("a home plot reserved before a farm is refused: the next find reserves no second home and still finds the land", async () => {

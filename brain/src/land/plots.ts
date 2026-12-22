@@ -50,7 +50,8 @@ export function bareDimension(dimension: string): string {
   return dimension.replace(/^minecraft:/u, "");
 }
 
-function sameDimension(area: ProtectedArea, dimension: string): boolean {
+/** Whether a stored row lies in `dimension` (the snapshot's name; an absent row dimension is the bot's own). */
+export function sameDimension(area: ProtectedArea, dimension: string): boolean {
   return sameDimensionName(area.dimension ?? dimension, dimension);
 }
 
@@ -241,13 +242,16 @@ export function unreadWork(places: readonly PlotPlace[]): PlaceWork[] {
 
 const KEEP_HOME_REASON = "Keep my own digging out of my home.";
 
-/** The way out of a refused old home plot: the row that holds it (the store's rule, `decidePlot`, run on the same rows). */
-function homeWayOut(areas: readonly ProtectedArea[], self: string, dimension: string, door: Position): string {
+/**
+ * The way out of a refused old home plot, when the store's rule names one: the row that holds the overlap (`decidePlot`, run on the same rows).
+ * Null for any other refusal: the store's text already says what gives a plot back.
+ */
+function homeWayOut(areas: readonly ProtectedArea[], self: string, dimension: string, door: Position): string | null {
   const decision = decidePlot(
     areas.filter((area) => sameDimension(area, dimension)).map((area) => ruleRow(area, dimension)),
     { dimension: bareDimension(dimension), owner: self, kind: "home", centre: door },
   );
-  if (decision.kind !== "plot_overlap") return "unprotect one of your lands first";
+  if (decision.kind !== "plot_overlap") return null;
   // Only another owner's row or a plot can block a home here: the bot has no plot in this dimension (`findPlot` asks for one).
   return `release_area #${decision.row.regionId} if it is no longer theirs`;
 }
@@ -320,7 +324,8 @@ export async function findPlot(
   if (own.length === 0 && homeHere !== null) {
     const reserved = await protectPlot(context, "home", homeHere.door, homeHere.name, KEEP_HOME_REASON);
     if ("refused" in reserved) {
-      return { refused: `your home has no plot: ${reserved.refused}; ${homeWayOut(areas, self, status.dimension, homeHere.door)}` };
+      const wayOut = homeWayOut(areas, self, status.dimension, homeHere.door);
+      return { refused: `your home has no plot: ${reserved.refused}${wayOut === null ? "" : `; ${wayOut}`}` };
     }
     areas = await context.runtime.protectedRegions();
     own = ownPlots(areas, self, status.dimension);

@@ -119,6 +119,6 @@ test("a plot refusal names what blocks it and the next step, and a built box nam
   // past the fill loop's boxes (x 1000 to 7102): a box at the same place would return the existing region
   assert.deepEqual(await run({ corner_a: { x: 50000, y: 60, z: 0 }, corner_b: { x: 50002, y: 70, z: 2 }, label: "box", reason: "one more" }), {
     status: "failed", created: false, region: null,
-    error: `[LAND_LIMIT_REACHED] ${MAX_LANDS} lands are already protected; unprotect one first.`,
+    error: `[LAND_LIMIT_REACHED] ${MAX_LANDS} lands are already protected; first release an area that is no part of your own land (another player's, or a box on its own).`,
   });
 });
