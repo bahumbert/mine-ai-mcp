@@ -1,8 +1,7 @@
 // The brain's land (ADR-035): the plots a bot keeps and the rows they are kept in: which are its own, which lie near it, and
 // which stored row a home plot's door clashes with. The plot rule itself is the store's (`src/world/plots.ts`); this file only
 // asks it. Where a plot may go is `places.ts`, its reservation `reserve.ts`, its levelling `build-level.ts`.
-import { decidePlot, plotGap, type LandRow, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
-import { sameOwner } from "../../../src/world/protected-regions.ts";
+import { decidePlot, insideColumns, plotGap, sameOwner, type LandRow, type PlotBox, type PlotKind } from "../../../src/world/plots.ts";
 import type { BotSnapshot, Position, ProtectedArea } from "../runtime-client.ts";
 import { HOME_LIGHT_RANGE } from "./light-range.ts";
 import { sameDimension as sameDimensionName } from "../bot-data-sql.ts";
@@ -142,11 +141,6 @@ export function landOutOfReach(land: readonly Plot[], status: Pick<BotSnapshot, 
   const nearest = land.reduce((best, plot) => (distanceTo(plot) < distanceTo(best) ? plot : best));
   const away = distanceTo(nearest);
   return away > HOME_LIGHT_RANGE ? `your land is ${Math.round(away)} blocks away (${placeText(nearest.centre)}): ${works}; go there and send it there` : null;
-}
-
-/** Whether `box` lies in the columns of `outer` (x and z, whatever the rows): a built box inside its plot. */
-export function insideColumns(box: { readonly min: Position; readonly max: Position }, outer: { readonly min: Position; readonly max: Position }): boolean {
-  return box.min.x >= outer.min.x && box.max.x <= outer.max.x && box.min.z >= outer.min.z && box.max.z <= outer.max.z;
 }
 
 /** Whether `inner` lies inside `outer` on all three axes. */

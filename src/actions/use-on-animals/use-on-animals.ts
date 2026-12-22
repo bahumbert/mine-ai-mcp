@@ -15,7 +15,8 @@ import {
 import { isGrownAnimal, nearestGrownAnimal } from "../../world/nearest-grown-animal.js";
 import { insideFenceLine } from "../../world/pen-inside.js";
 import { isFarmAnimalName } from "../../world/protected-animals.js";
-import { blockingRegionAt, foreignRegionAt, readProtectedRegions, sameOwner, type ProtectedRegion } from "../../world/protected-regions.js";
+import { sameOwner } from "../../world/plots.js";
+import { blockingRegionAt, foreignRegionAt, readProtectedRegions, type ProtectedRegion } from "../../world/protected-regions.js";
 import { inventoryCounts } from "../collect-block/collection-facts.js";
 import { waitForServerPaced } from "../../world/server-paced.js";
 import { defineAction, type ActionContext } from "../action.js";
@@ -105,8 +106,8 @@ function withinIsOwnRegion(bot: Bot, within: UseOnAnimalsRequest["within"]): boo
 }
 
 /**
- * Whether this call may use the item on the animal here: inside `within`, outside every region (the bot's own only when
- * `within` is the pen's inside box).
+ * Whether this call may use the item on the animal here: inside `within`, outside every other owner's region and the bot's
+ * own built boxes (one of its own built boxes only when `within` lies inside one of its own regions).
  */
 function allowedHere(run: Run, entity: Entity): boolean {
   const { bot, request } = run;

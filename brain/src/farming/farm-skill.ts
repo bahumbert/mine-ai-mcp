@@ -1,12 +1,11 @@
 import { z } from "zod";
-import { blocksPlot } from "../../../src/world/plots.ts";
-import { sameOwner } from "../../../src/world/protected-regions.ts";
+import { blocksPlot, insideColumns, sameOwner } from "../../../src/world/plots.ts";
 import { FARM_RANGE, type Step } from "../actions.ts";
 import { describeMaterials } from "../building/blueprint.ts";
 import { levelBox, LIQUIDS } from "../building/terrain.ts";
 import { buildLevel, farmSoilTest } from "../land/build-level.ts";
 import { findPlot, type PlotWish } from "../land/places.ts";
-import { horizontal, insideColumns, ownPlots, ruleRow, sameCentre, sameDimension as inDimension, spotKey, type Plot } from "../land/plots.ts";
+import { horizontal, ownPlots, ruleRow, sameCentre, sameDimension as inDimension, spotKey, type Plot } from "../land/plots.ts";
 import { protectBuilt, protectPlot, releasePlot } from "../land/reserve.ts";
 import { carriesFamily } from "../inventory-room.ts";
 import type { FarmState, KnownFarm } from "../memory.ts";

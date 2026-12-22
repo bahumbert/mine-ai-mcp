@@ -1,5 +1,5 @@
 // The protected areas a skill knows and checks: which a box overlaps, the nearest clear spot, and the agent's list of them.
-import { sameOwner } from "../../../src/world/protected-regions.ts";
+import { sameOwner } from "../../../src/world/plots.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 

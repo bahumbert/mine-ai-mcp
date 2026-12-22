@@ -131,8 +131,8 @@ Bot data is a local SQLite database owned by
 durable storage for bot status, carried inventory, container slot layouts,
 discovered chunks, and action call logs.
 
-The host runs synchronous, read-only queries against SQLite without blocking
-connection state. Storage supports both persistent disk files and temporary
+The host sends read-only queries to the store's worker thread, which runs them one
+at a time against SQLite and returns each answer to the host. A persistent store that gives no reply to a call for 60 s is stopped. Storage supports both persistent disk files and temporary
 in-memory databases.
 
 ## What is the frontier?

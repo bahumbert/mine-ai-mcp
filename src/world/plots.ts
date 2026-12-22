@@ -93,14 +93,22 @@ function overlapLength(aMin: number, aMax: number, bMin: number, bMax: number): 
   return Math.min(aMax, bMax) - Math.max(aMin, bMin) + 1;
 }
 
-/** Owner names compare without case, as Minecraft usernames do (the rule of `sameOwner` in protected-regions.ts). */
-function sameName(left: string, right: string): boolean {
+/** Minecraft usernames are case-insensitive, and players type them however they like: the one owner compare of every reader. */
+export function sameOwner(left: string, right: string): boolean {
   return left.toLowerCase() === right.toLowerCase();
+}
+
+/** Whether `box` lies in the columns (x and z, whatever the heights) of `outer`: a built box inside its plot, a door inside a home plot. */
+export function insideColumns(
+  box: { readonly min: { readonly x: number; readonly z: number }; readonly max: { readonly x: number; readonly z: number } },
+  outer: { readonly min: { readonly x: number; readonly z: number }; readonly max: { readonly x: number; readonly z: number } },
+): boolean {
+  return box.min.x >= outer.min.x && box.min.z >= outer.min.z && box.max.x <= outer.max.x && box.max.z <= outer.max.z;
 }
 
 /** Whether a row blocks a plot of `owner`: a plot of any owner, or another owner's row; never the owner's own non-plot rows. */
 export function blocksPlot(row: LandRow, owner: string): boolean {
-  return row.plot !== undefined || !sameName(row.owner, owner);
+  return row.plot !== undefined || !sameOwner(row.owner, owner);
 }
 
 /** The land count of the rows: distinct COALESCE(landId, regionId). */
@@ -118,14 +126,14 @@ function isSamePlot(row: LandRow, ask: PlotAsk): boolean {
     row.plot !== undefined &&
     row.plot.kind === ask.kind &&
     isSameCentre(row.plot.centre, ask.centre) &&
-    sameName(row.owner, ask.owner) &&
+    sameOwner(row.owner, ask.owner) &&
     row.dimension === ask.dimension
   );
 }
 
-/** An own plot of the asking bot in the same dimension (the plots a new plot may touch). */
-function isOwnPlot(row: LandRow, ask: PlotAsk): boolean {
-  return row.plot !== undefined && sameName(row.owner, ask.owner) && row.dimension === ask.dimension;
+/** A plot of the asking bot in the same dimension: the plots a new plot may touch. Not `isOwnPlot` (protected-regions.ts), which ignores the dimension. */
+function isTouchablePlot(row: LandRow, ask: PlotAsk): boolean {
+  return row.plot !== undefined && sameOwner(row.owner, ask.owner) && row.dimension === ask.dimension;
 }
 
 /** The store's rule, shared by the store and the brain's fake (one source): existing, overlap, contact, land, limit. */
@@ -138,7 +146,7 @@ export function decidePlot(rows: readonly LandRow[], ask: PlotAsk): PlotDecision
   );
   if (blocking !== undefined) return { kind: "plot_overlap", row: blocking };
   const touching = rows
-    .filter((row) => isOwnPlot(row, ask) && sharedSide(row, askBox) >= PLOT_CONTACT)
+    .filter((row) => isTouchablePlot(row, ask) && sharedSide(row, askBox) >= PLOT_CONTACT)
     .sort((left, right) => left.regionId - right.regionId);
   if (touching.length === 0 && ask.kind !== "home") return { kind: "not_touching" };
   const first = touching[0];

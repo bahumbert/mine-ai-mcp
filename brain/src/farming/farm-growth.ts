@@ -6,7 +6,7 @@
  * after a grown tend, so a stopped or refused growth keeps the crops it has (spec D3). `whenFull` says what the seeds of
  * a farm that cannot grow further do (Task G2): another farm with room, or a new farm.
  */
-import { sameOwner } from "../../../src/world/protected-regions.ts";
+import { sameOwner } from "../../../src/world/plots.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { LEVEL_LIMITS } from "../building/terrain.ts";
 import { buildLevel, farmSoilTest } from "../land/build-level.ts";

@@ -1,10 +1,10 @@
 // Reserves, protects and gives back a land's plots and the boxes built in them: the calls that ask the store (its rule is `src/world/plots.ts`).
 import type { PlotKind } from "../../../src/world/plots.ts";
-import { sameOwner } from "../../../src/world/protected-regions.ts";
+import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
 import type { AreaOutcome, Position, ProtectedArea } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { noteArea } from "../skills/protected-areas.ts";
-import { insideColumns, plotOf, type Plot } from "./plots.ts";
+import { plotOf, type Plot } from "./plots.ts";
 
 /** Reserves the plot on a chosen centre; `noteArea` on created or existing. */
 export async function protectPlot(

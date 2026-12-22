@@ -3,8 +3,9 @@
 // own (`src/world/plots.ts`, `decidePlot`).
 import { protectRegionOutcomes } from "../../src/actions/protect-region/contract.ts";
 import { decidePlot, plotBox, type PlotKind } from "../../src/world/plots.ts";
-import { describeProtectedRegion, sameOwner } from "../../src/world/protected-regions.ts";
-import { bareDimension, insideColumns, ruleRow, sameCentre, type Plot } from "./land/plots.ts";
+import { describeProtectedRegion } from "../../src/world/protected-regions.ts";
+import { insideColumns, sameOwner } from "../../src/world/plots.ts";
+import { bareDimension, ruleRow, sameCentre, type Plot } from "./land/plots.ts";
 import type { AreaOutcome, AreaRequest, PlotRequest, Position, ProtectedArea } from "./runtime-client.ts";
 
 /** A plot row `seedLand` stored: the land module's own `Plot` (the land is the home's id, or its own id for the home). */

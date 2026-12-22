@@ -3,8 +3,8 @@
 import { planHouse, styleOrDefault } from "../building/plan.ts";
 import type { HomeRecord } from "../mind.ts";
 import { areaKey, type BlockArea, type Position, type ProtectedArea } from "../runtime-client.ts";
-import { homeLand, insideColumns, ownPlots, sameDimension, type Plot } from "../land/plots.ts";
-import { sameOwner } from "../../../src/world/protected-regions.ts";
+import { homeLand, ownPlots, sameDimension, type Plot } from "../land/plots.ts";
+import { insideColumns, sameOwner } from "../../../src/world/plots.ts";
 import { isLevelingMargin } from "./protected-areas.ts";
 import { FARM_SIZES } from "../farming/plot.ts";
 
