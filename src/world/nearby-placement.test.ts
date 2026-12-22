@@ -222,13 +222,14 @@ test("at home a cell another owner's region also holds is refused: the table goe
   if (result.kind === "placed") assert.ok(result.position.x < 3, JSON.stringify(result.position));
 });
 
-test("at home the rank is: under a roof, open in the plot, outside every region, then an own region outside the plot; another block takes the nearest cell", async () => {
+test("at home the rank is: walled in (0), roofed but open to the plot, open in the plot, outside every region, then an own region outside the plot; another block takes the nearest cell", async () => {
   const { bot, clock } = homeBot(roofedFloor(4, 6, -3, 3), new Vec3(2, 62, 0), "cobblestone");
   const ownBox: ProtectedRegion = { regionId: 11, dimension: "overworld", owner: "Ayla", label: "box", min: { x: 12, y: 60, z: -3 }, max: { x: 13, y: 66, z: 3 } };
   setProtectedRegionsProvider(bot, () => [homePlot(), ownBox]);
   const ground = homeGround(bot, new Vec3(2, 62, 0))!;
   const ranks = [[5, 62, 0], [3, 62, 3], [11, 62, 0], [12, 62, 0]].map(([x, y, z]) => homeRank(bot, ground, [new Vec3(x!, y!, z!)]));
-  assert.deepEqual(ranks, [0, 1, 2, 3]);
+  // A roofed floor with no walls is roofed but not walled in: rank 1, not 0 (`nearby-placement-walls.test.ts`).
+  assert.deepEqual(ranks, [1, 2, 3, 4]);
   using _timers = clock.install();
   const result = await clock.settle(placeCarriedBlockNearby(bot, "cobblestone"), 50);
   assert.equal(result.kind, "placed");

@@ -20,7 +20,7 @@ export const CRAFT_ITEM_DESCRIPTION =
 
 /** craft_item's own text for the flag: a table is needed only when the batch needs one (`smelt_item` keeps the shared text). */
 const craftTemporaryWorkstationInputSchema = temporaryWorkstationInputSchema.describe(
-  "Use a crafting table for this call when the batch needs one. At home, a crafting table already standing on the home plot is used where it stands, and nothing is placed. Otherwise a carried one is placed for this call and collected before returning; one set down inside your home plot stays there for later use. A batch that can be crafted without a table places none. Cancellation can leave the table behind. Fails if the batch needs a table and none is standing on the home plot or carried.",
+  "Use a crafting table for this call when the batch needs one. While the bot stands in its home plot, a crafting table already standing on the home plot is used where it stands, and nothing is placed. Otherwise a carried one is placed for this call and collected before returning; one set down inside your home plot stays there for later use. A batch that can be crafted without a table places none. Cancellation can leave the table behind. Fails if the batch needs a table and none is standing on the home plot or carried.",
 );
 
 export const craftItemInputSchema = craftingRequestInputSchema.extend({

@@ -37,6 +37,7 @@ import type { ObserveRequest } from "../../session/request.js";
 import { defineAction, type ActionContext, type RequestExecution } from "../action.js";
 import { unconfirmedCount } from "../markdown.js";
 import { placingWalk } from "../placing-walk.js";
+import { isBedItem, placeCarriedBed } from "../sleep/bed-placement.js";
 import {
   parsePlaceBlockRequest,
   placeBlockAnnotations,
@@ -208,11 +209,50 @@ async function earlierPlacement(run: PlaceRun, context: ActionContext): Promise<
   }
 }
 
-/** Put one carried block on a cell chosen around the bot, without moving. */
+/**
+ * A carried bed by the bed's own rule (`placeCarriedBed` with the `place_block` options): a footprint away from home or
+ * at home, never by a door or into a room it would cut off, the same refusals as `sleep` with `place_block` named.
+ */
+async function placeBedNearby(run: PlaceRun, context: ActionContext): Promise<PlaceBlockResult> {
+  const { bot, request, dependencies } = run;
+  const result = await placeCarriedBed(bot, context.signal, recordSent(run),
+    undefined, placingWalk(bot, dependencies.navigate, context.signal, dependencies.createMovements),
+    { itemName: request.blockName, action: "place_block", awayTier: true });
+  // Read after the call: at home the bed may have walked a few steps first.
+  const feet = bot.entity.position.floored();
+  if (result.kind === "placed") return placedNearby(run, context, result.foot, result.block);
+  if (result.reason === "missing_bed") return failedPlacement(run, placeBlockOutcomes.noItem(request.blockName, 0), feet, null);
+  return failedPlacement(run, placeBlockOutcomes.failed(result.error), feet, bot.blockAt(feet)?.name ?? null);
+}
+
+/**
+ * The success of a block placed on `cell` (a bed's foot, or a block's own cell): its evidence is read from the cell
+ * under it. The block update resolved the placement; the slot that loses the block is broadcast after it.
+ */
+async function placedNearby(run: PlaceRun, context: ActionContext, cell: Vec3, block: WorldBlock): Promise<PlaceBlockResult> {
+  const { bot, request, inventoryBefore } = run;
+  run.chosen = cell;
+  return {
+    status: "succeeded",
+    placement: evidence(
+      bot,
+      request,
+      cell,
+      inventoryBefore,
+      run.beforeBlock,
+      { block: bot.blockAt(cell.offset(0, -1, 0)) ?? block, face: new Vec3(0, 1, 0) },
+      true,
+      await settledAfterSend(run, context),
+    ),
+  };
+}
+
+/** Put one carried block on a cell chosen around the bot, without moving; a bed by its own rule (`placeBedNearby`). */
 async function placeNearby(run: PlaceRun, context: ActionContext): Promise<PlaceBlockResult> {
-  const { bot, request, inventoryBefore, dependencies } = run;
+  const { bot, request, dependencies } = run;
   const earlier = await earlierPlacement(run, context);
   if (earlier !== null) return earlier;
+  if (isBedItem(bot, request.blockName)) return placeBedNearby(run, context);
   const result = await dependencies.placeNearby(bot, request.blockName, {
     signal: context.signal,
     onPlacementSent: recordSent(run),
@@ -222,22 +262,7 @@ async function placeNearby(run: PlaceRun, context: ActionContext): Promise<Place
   const feet = bot.entity.position.floored();
   switch (result.kind) {
     case "placed":
-      run.chosen = result.position;
-      return {
-        status: "succeeded",
-        placement: evidence(
-          bot,
-          request,
-          result.position,
-          inventoryBefore,
-          run.beforeBlock,
-          { block: bot.blockAt(result.position.offset(0, -1, 0)) ?? result.block, face: new Vec3(0, 1, 0) },
-          true,
-          // The block update resolved the placement; the slot that loses the
-          // block is broadcast after it.
-          await settledAfterSend(run, context),
-        ),
-      };
+      return placedNearby(run, context, result.position, result.block);
     case "failed":
       return failedPlacement(run, placeBlockOutcomes.failed(result.error), result.position, bot.blockAt(result.position)?.name ?? null);
     case "no_item":
