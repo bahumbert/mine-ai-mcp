@@ -455,7 +455,7 @@ test("a second house 15 blocks away is refused before gathering, and names the n
   assert.deepEqual(runtime.plotRequests[0]!.centre, door, "the first house's door");
   runtime.snapshot = { ...runtime.snapshot, inventory: [] };
   const before = runtime.submitted.length;
-  const result = await runStep({ skill: "build", structure: "house", size: "small", x: door.x + 15, y: door.y, z: door.z }, context);
+  const result = await runStep({ skill: "build", structure: "house", size: "small", x: door.x + 15, y: door.y, z: door.z }, { ...context, self: "ayla" });
   const detail = failedDetail(result);
   assert.equal(detail, "the site of a small medieval house (door at x=15 y=64 z=2): its home plot would overlap your home #1: build at least 21 blocks from that door, or improve that house; the nearest site clear of them has its door 21 blocks east, at x=21 y=64 z=2: build there with those coordinates, or ask whoever asked you");
   assert.doesNotMatch(detail, /missing /u, "the refusal comes before the shortfall of the bill");
@@ -1055,7 +1055,7 @@ test("resuming a house after a restart is not refused over her own earlier box: 
   await runStep({ skill: "build", structure: "house", size: "small" }, { ...contextFor(runtime, { style: "medieval", building }), self: "self" });
   const house = building.unfinished!;
   // After the restart: the site is still to be leveled, and an older box of hers (a slightly different one) is in the runtime.
-  runtime.areas.push({ regionId: 99, owner: "self", label: house.kind, min: { x: house.site.door.x - 4, y: 60, z: house.site.door.z - 4 }, max: { x: house.site.door.x + 4, y: 80, z: house.site.door.z + 4 } });
+  runtime.areas.push({ regionId: 99, owner: "Self", label: house.kind, min: { x: house.site.door.x - 4, y: 60, z: house.site.door.z - 4 }, max: { x: house.site.door.x + 4, y: 80, z: house.site.door.z + 4 } });
   const restarted = { unfinished: { ...house, part: 0, prepared: false } };
   runtime.snapshot = { ...runtime.snapshot, inventory: SMALL_MEDIEVAL };
   const result = await runStep({ skill: "build", structure: "house", size: "small" }, { ...contextFor(runtime, { style: "medieval", building: restarted }), self: "self" });

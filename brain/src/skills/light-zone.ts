@@ -3,6 +3,7 @@ import type { Step } from "../actions.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { carried } from "../gathering/stacks.ts";
 import { placeText } from "#src/world/place-text.js";
+import { sameOwner } from "../../../src/world/plots.ts";
 import { homeLand, landOutOfReach, ownPlots } from "../land/plots.ts";
 import type { HomeRecord } from "../mind.ts";
 import type { BlockArea, BotRuntime, BotSnapshot, CarriedStack, Position } from "../runtime-client.ts";
@@ -41,7 +42,7 @@ export async function readZone(runtime: BotRuntime, home: HomeRecord, zone: Ligh
   // The room's box starts at its floor row, the support of its cells; the area's boxes start at the lowest cell.
   const read = await readBoxes(runtime, boxes, zone === "interior" ? 0 : AREA_ROWS_BELOW);
   const fields = boxes.flatMap((box) => box.field === undefined ? [] : [box.field]);
-  const spots = zoneSpots(read, zone === "interior" ? roomCells(home) : boxCells(boxes), home, zone, areas.filter((area) => area.owner !== self), fields);
+  const spots = zoneSpots(read, zone === "interior" ? roomCells(home) : boxCells(boxes), home, zone, areas.filter((area) => !sameOwner(area.owner, self)), fields);
   return planLight(spots, zoneLights(read, home, zone), spacing, block.emitLight, home.door.y, boxes, zone === "interior" ? [] : [footprintOf(home)]);
 }
 

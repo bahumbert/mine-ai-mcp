@@ -1,4 +1,4 @@
-/** The one census of animals a bot may hunt: an animal inside a protected region is none of its quarry, and a hunt also leaves young ones (`isHuntQuarry`). */
+/** The one census of animals a bot may hunt: an animal inside another owner's region or one of the bot's own built boxes (its own plots do not count) is none of its quarry, and a hunt also leaves young ones (`isHuntQuarry`). */
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import { isHostileSpecies } from "../survival/perception/combat/threats.js";
@@ -25,7 +25,7 @@ export function livingWaysOf(bot: Bot): (mob: string) => LivingWays {
   };
 }
 
-/** Whether an animal (never a hostile one: a hoglin is registry `animal`) stands inside a protected region now, by the latest region list. */
+/** Whether an animal (never a hostile one: a hoglin is registry `animal`) stands inside another owner's region or one of the bot's own built boxes (its own plots do not count) now, by the latest region list. */
 export function isProtectedAnimal(bot: Bot, entity: Entity): boolean {
   const registered = bot.registry.entities[entity.entityType ?? -1];
   return registered !== undefined

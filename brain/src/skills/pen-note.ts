@@ -3,6 +3,7 @@ import type { Step } from "../actions.ts";
 import { PEN_READ_RANGE } from "../agent/pen-census.ts";
 import { sameDimension } from "../bot-data-sql.ts";
 import { planPen, type PenPlan } from "../building/pen.ts";
+import { sameOwner } from "../../../src/world/plots.ts";
 import { ownPlots, type Plot } from "../land/plots.ts";
 import type { KnownPen } from "../memory.ts";
 import type { Position, ProtectedArea } from "../runtime-client.ts";
@@ -53,7 +54,7 @@ export async function save(context: SkillContext, pen: KnownPen | null): Promise
  * after a delete, so a stale one may name another region, and `release` would free what it protects.
  */
 export function regionOf(regions: readonly ProtectedArea[], pen: KnownPen, self: string | undefined): ProtectedArea | undefined {
-  const onBox = regions.filter((region) => region.owner === self && sameCell(region.min, pen.box.min) && sameCell(region.max, pen.box.max));
+  const onBox = regions.filter((region) => self !== undefined && sameOwner(region.owner, self) && sameCell(region.min, pen.box.min) && sameCell(region.max, pen.box.max));
   return onBox.find((region) => region.regionId === pen.regionId) ?? onBox.find((region) => region.label === PEN_LABEL);
 }
 

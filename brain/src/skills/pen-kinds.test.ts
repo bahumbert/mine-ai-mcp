@@ -92,7 +92,7 @@ function rig(pens: KnownPen[] = [], surveyed = true): Rig {
 /** The pen's plot (`penPlotOf`) and fence box region (`regionOf`) as the land has them now. */
 async function plotAndRegion(rigged: Rig, pen: KnownPen): Promise<{ plot: ReturnType<typeof penPlotOf>; region: ReturnType<typeof regionOf> }> {
   const regions = await rigged.runtime.protectedRegions();
-  return { plot: penPlotOf(regions, pen, "self"), region: regionOf(regions, pen, "self") };
+  return { plot: penPlotOf(regions, pen, "self"), region: regionOf(regions, pen, "Self") };
 }
 
 /** A note of `plan` as a pen of `animal` (or of any kind), ready, with the region it has. */
