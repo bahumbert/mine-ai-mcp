@@ -205,6 +205,24 @@ export class AgentRelations {
     return withoutRepeat(decision, restated);
   }
 
+  /** The reply with the answer its line gives, in words only, to the speaker's offer it was shown (ticket #27): the line itself is the character's, and the answer goes on as a trade of the reply does. */
+  async withSpokenAnswer(decision: ChatDecision, input: ChatInput, signal: AbortSignal): Promise<ChatDecision> {
+    const { username: speaker, addressed, message: heard } = input.message;
+    const offer = this.deps.board?.offerFrom(speaker, this.deps.persona.username);
+    const unanswered = decision.trade === undefined && decision.errand === undefined && decision.tradeDropped === undefined && (decision.route === "talk" || decision.route === "act" || decision.route === "later");
+    if (!unanswered || decision.say === "" || offer === undefined || offer.id !== input.relations?.seenOfferId) return decision;
+    const terms = { give: offer.get, get: offer.give, first: offer.first === "me" ? "them" : "me" } as const;
+    try {
+      const answer = await this.deps.mind.spokenAnswer({ partner: speaker, heard, say: decision.say, give: terms.give, get: terms.get, line: { fromAgent: input.fromAgent === true, addressed: addressed === true } }, signal);
+      this.deps.log(`  my line to ${speaker} names no answer to ${offer.id}; read as: ${answer}`);
+      return answer === "yes" || answer === "no" ? { ...decision, trade: { action: answer === "yes" ? "accept" : "decline", ...terms } } : decision;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      this.deps.log(`  could not read whether my line answers ${speaker}'s offer: ${String(error)}`);
+      return decision;
+    }
+  }
+
   /** A reply that carries a trade: the trade is checked on the world as it is now, and sent back once when the checks refuse it or the character judges the swap bad for itself; the snapshot of the last check comes with it. */
   checkedTrade(first: ChatDecision, input: ChatInput, o: { readonly speaker: string; readonly heardAt: number; readonly snapshot: BotSnapshot; readonly signal: AbortSignal }): Promise<CheckedTrade> {
     const { persona, mind, lacks } = this.deps;

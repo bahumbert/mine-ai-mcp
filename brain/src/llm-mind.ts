@@ -10,7 +10,7 @@ import type { MindTier, ModelCall, PromptBudgetUse } from "./brain-log.ts";
 import { tierCall, type LineFacts } from "./model-lanes.ts";
 import { conversationBlock, describeGist, describeOpening, gistSystemPrompt, openingSystemPrompt } from "./conversation/prompts.ts";
 import { FAILED_STEP_MINUTES, MAX_REFUSALS, MAX_STEP_FAILURES, REFUSAL_LIFTS, sameWords, type ChatDecision, type ChatInput, type ChosenObjective, type Gist, type GistInput, type GoalInput, type Mind, type NarrateInput, type OpeningDecision, type OpeningInput, type Place, type SignLinesInput, type WorkDecision, type WorkInput } from "./mind.ts";
-import { askFieldsInstructions, parseAsks, parseGistPartners, readSwap, requestsBlock, swapParts, swapSystemPrompt, tradeInstructions, type SwapInput, type SwapJudgement } from "./relations/prompts.ts";
+import { askFieldsInstructions, parseAsks, parseGistPartners, readSpokenAnswer, readSwap, requestsBlock, spokenAnswerParts, spokenAnswerSystemPrompt, swapParts, swapSystemPrompt, tradeInstructions, type SpokenAnswer, type SpokenAnswerInput, type SwapInput, type SwapJudgement } from "./relations/prompts.ts";
 import { ACTIVITIES, awaitingSkill, describeActivity, parseActivity, type Activity } from "./activities.ts";
 import { DRAWABLE_ACTIVITIES } from "./activity-draw.ts";
 import { plotStepNotice } from "./land/plot-step-notice.ts";
@@ -78,9 +78,9 @@ export class LlmMind implements Mind {
     return this.ask("check", check, orderCheckSystemPrompt(personaPrompt(input.persona, true, false)), orderCheckParts(input), signal, (json) => readOrderCheck(json, input.steps));
   }
 
-  judgeSwap(input: SwapInput, signal: AbortSignal): Promise<SwapJudgement> {
-    return this.ask("chat", this.models.chat, swapSystemPrompt(personaPrompt(input.persona)), swapParts(input), signal, readSwap, { line: input.line });
-  }
+  judgeSwap(input: SwapInput, signal: AbortSignal): Promise<SwapJudgement> { return this.ask("chat", this.models.chat, swapSystemPrompt(personaPrompt(input.persona)), swapParts(input), signal, readSwap, { line: input.line }); }
+
+  spokenAnswer(input: SpokenAnswerInput, signal: AbortSignal): Promise<SpokenAnswer> { return this.ask("chat", this.models.chat, spokenAnswerSystemPrompt(input), spokenAnswerParts(input), signal, readSpokenAnswer, { line: input.line }); }
 
   async signLines(input: SignLinesInput, signal: AbortSignal): Promise<string[]> {
     const width = input.persona.settings.signLineChars;

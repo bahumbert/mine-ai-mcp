@@ -104,6 +104,43 @@ export function badSwapNote(terms: Pick<TradeDecision, "give" | "get">, judged: 
   return `Your last reply agreed to this swap: you give ${sideText(terms.give)} (${judged.handOver}), you get ${sideText(terms.get)} (${judged.receive}). Thinking it over, you judged it a bad deal for you. Nothing is agreed yet. Answer again: "decline" it, or "propose" terms where what you get is worth what you give, and say so in your line; take it as it is only if you mean to give them a present.`;
 }
 
+/** A line the character is about to say to someone whose offer waits for its answer, and that offer in the character's own terms. */
+export interface SpokenAnswerInput {
+  readonly partner: string;
+  /** The partner's line it answers: "On it." is a yes to what was asked, which need not be the swap. */
+  readonly heard: string;
+  readonly say: string;
+  readonly give: readonly ItemCount[];
+  readonly get: readonly ItemCount[];
+  /** Whose line is answered: the reading waits in the queue as that line's reply does. */
+  readonly line: LineFacts;
+}
+
+export type SpokenAnswer = "yes" | "no" | "other terms" | "none";
+const spokenAnswerSchema = z.object({ answer: z.enum(["yes", "no", "other terms", "none"]) });
+
+/**
+ * What the character's own line answers to a waiting offer, as a call of its own: the chat reply said yes in words with no
+ * "trade" (live t27w, 8 times over one offer), and sent back for it, it left it out again or accepted what its line refused.
+ * Asked this alone the model read 10 of the 11 such recorded yeses to a swap it could pay (2026-12-23, gemma4:12b, 3 times
+ * each); without the partner's line it read "On it." to another request as a yes too.
+ */
+export function spokenAnswerSystemPrompt({ partner, give, get }: SpokenAnswerInput): string {
+  return `You just said a line to ${partner}, whose offer of a swap waits for your answer: you give ${sideText(give) || "nothing"}, you get ${sideText(get) || "nothing"}. Read your own line and say which answer it gives. Reply with only a JSON object {"answer": "yes" | "no" | "other terms" | "none"}.
+- "yes": the line takes the swap, or says you are ready for it, are getting your side ready or wait for theirs.
+- "no": the line turns the swap down, or says you do not have what is asked.
+- "other terms": the line asks for something else or more.
+- "none": the line is about something else or about other items than these (another request of ${partner}'s, for one), or you have not decided yet.`;
+}
+
+/** The line to read, as it will be said, after the one it answers. */
+export function spokenAnswerParts({ partner, heard, say }: SpokenAnswerInput): PromptPart[] {
+  return [{ key: "line", maxLevel: 0, render: () => `${partner} said: ${JSON.stringify(heard)}\nYour line: ${JSON.stringify(say)}` }];
+}
+
+/** Reads the answer; another shape throws a `ZodError` (the caller asks for a repair). */
+export const readSpokenAnswer = (json: unknown): SpokenAnswer => spokenAnswerSchema.parse(json).answer;
+
 /** The chat input's line for a speaker who is another agent out of trading reach: the model must not offer to walk to them. */
 export function tooFarLine(speaker: string, away: number | null): string {
   return `${speaker} is too far away to trade with (${away === null ? "out of sight" : `${away} blocks away`}): do not offer to go to them; they can come to you.`;

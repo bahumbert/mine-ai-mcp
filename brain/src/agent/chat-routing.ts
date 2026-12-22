@@ -313,6 +313,7 @@ export async function decideChat(host: ChatRoutingHost, message: PlayerMessage, 
       call.made = true; // a call may go out (and fail) below: the speaker's token stays spent, a retry takes no second one
       let decision = await mind.chat(input, host.runSignal());
       call.made = decision.asked !== false;
+      if (host.relations !== null) decision = await host.relations.withSpokenAnswer(decision, input, host.runSignal());
       let checked: BotSnapshot | undefined;
       if (host.relations !== null && decision.trade !== undefined) ({ decision, snapshot: checked } = await host.relations.checkedTrade(decision, input, { speaker: message.username, heardAt: wallTimeOf(heardAt), snapshot, signal: host.runSignal() }));
       host.resetModelFailures();

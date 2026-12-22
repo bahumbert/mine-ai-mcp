@@ -123,8 +123,8 @@ test("an order taken during a trade ends after its refused give", async (t) => {
 
 test("a refused give is not remembered as an earlier failure: the next order's same give runs on the first try", async (t) => {
   const { agent, chat, action, runtime, board, events } = duringTrade(t);
-  // The second reply tells the requester how the first order ended.
-  chat.reply(BUILD_ORDER, { say: "I could not give it." }, { ...BUILD_ORDER, request: "build a hut" });
+  // The second reply reads her line for an answer to his waiting offer, the third tells the requester how the first order ended.
+  chat.reply(BUILD_ORDER, { answer: "none" }, { say: "I could not give it." }, { ...BUILD_ORDER, request: "build a hut" });
   action.reply(GIVE_STEPS[0], GIVE_STEPS[0], GIVE_STEPS[0]);
   await agent.handle(say("Theo", "Ayla, can you build a small shelter right here first?"));
   await until(() => finishedEvents(events).length === 1);

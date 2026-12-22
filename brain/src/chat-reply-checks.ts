@@ -98,7 +98,7 @@ export class RequestHold {
     // The model's own reading, trading, with no "trade": the order would have no terms to propose (ticket #27: 4 of 27 orders to go and trade with someone).
     if (relations?.tradeOn === true && (route === "act" || route === "later") && reply.trade === undefined && parseActivity(reply.work) === "trading" && !this.sent.has("swap without terms")) {
       this.sent.add("swap without terms");
-      throw new SendBack(`you take on a swap ("work" is trading) but give no "trade": add it with what you give, what you get and "with" the name of who you swap with; if nothing is asked back it is no swap, so "work" is another kind or "none"`);
+      throw new SendBack(`you take on a swap ("work" is trading) but give no "trade": add it with what you give, what you get and "with" the name of who you swap with; if nothing is asked back it is no swap, so "work" is another kind or "none"`, "swap-without-terms");
     }
     const atCap = this.sent.has("at the cap") ? null : orderCapSendBack(route, carriesTrade, speakerOrders, message.username);
     if (atCap === null) return false;

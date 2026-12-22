@@ -136,7 +136,8 @@ test("an order from a speaker whose offer is on the board is not taken, whatever
   const board = new TradeBoard();
   board.post(THEO_OFFER);
   const { agent, chat, action, events, logs } = moodyAgent(t, runtime, 0, 0, { preferences: PREFS }, { tradeBoard: board });
-  chat.reply({ ...GIVE_ORDER, work: "none" }, { ...GIVE_ORDER, work: "none" });
+  // With his offer waiting, her line is read for an answer to it: none here.
+  chat.reply({ ...GIVE_ORDER, work: "none" }, { answer: "none" }, { ...GIVE_ORDER, work: "none" });
   action.reply(...GIVE_STEPS);
   await agent.handle(say("Theo", "Ayla, give me 5 bread"));
   assert.deepEqual(takenObjectives(events), []);
