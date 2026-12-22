@@ -245,7 +245,7 @@ function outsideUses(
     const own = running();
     return own?.dimension === dimension ? own : new OpenedPassages(dependencies.world, dimension, leftOpen, false, () => dependencies.bot.worldAge?.());
   };
-  return { awaitsUse: (position) => passages().awaitsUse(position, "server-ticks"), settle: (position) => passages().settle(position) };
+  return { awaitsUse: (position) => passages().awaitsUse(position), settle: (position) => passages().settle(position) };
 }
 
 export function createNavigator(dependencies: {

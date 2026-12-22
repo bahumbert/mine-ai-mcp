@@ -972,7 +972,7 @@ test("a gate a previous run left open that this run cannot close is forgotten, a
     });
   const registry = new LeftOpenPassages();
   const group = activationGroupAt(world.blockAt(gate.x, gate.y, gate.z), gate)!;
-  registry.keep([{ passage: { group, position: gate, cells: [gate, top] }, dimension: "overworld", state: "open" }]);
+  registry.keep([{ passage: { group, position: gate, cells: [gate, top] }, dimension: "overworld", owed: true }]);
   const passages = new OpenedPassages(world, "overworld", registry);
   assert.equal(passages.hasOpened, true, "the inherited gate is owed to this run until it is closed or forgotten");
   const bot = new FakeNavigationBot();

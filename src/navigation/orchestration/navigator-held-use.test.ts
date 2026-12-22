@@ -19,8 +19,9 @@ function assertNothingLeft({ bot, clock }: DoorRig): void {
 }
 
 for (const rate of [20, 10]) {
-  // 30: inside the unanswered use's own 40 ticks. 80: past the deadline kept for them (79 ticks at most, one time packet late), inside
-  // the held step's confirmation deadline (100 ticks on a cached age, so 81 at least).
+  // 30: inside the unanswered use's own 60 ticks (the one rule: 40 from the send, plus the queue's 20). 80: past them with one time packet late
+  // (the one rule's 60 ticks, as the packet that shows them arrives 20 late), inside the held step's confirmation deadline (100 ticks on a
+  // cached age, so 81 at least).
   for (const answerTicks of [30, 80]) {
     test(`a walk through a gate whose OPEN is answered ${answerTicks} ticks after it sends no second use and crosses, at ${rate} tps`, async () => {
       const rig = startDoorNavigation(rate);
@@ -128,9 +129,9 @@ for (const rate of [20, 10]) {
     const outcome = await clock.settle(started.handle.outcome, 60_000);
     assert.equal(fake.bot.time.age, stoppedAge, "the stopped server did not move the world age");
     assert.equal(outcome.kind, "failed", "the walk ends on the client's clock");
-    // The held step ends expired with nothing sent; the replanned step sends the walk's one use.
+    // The held step ends expired with nothing sent; the replanned step holds for the same unanswered use and ends expired too, sending nothing.
     assert.deepEqual(stepFailures(events), ["Server confirmation deadline elapsed.", "Server confirmation deadline elapsed."]);
-    assert.equal(bot.uses, 2, "one use for the first walk and one for the held walk");
+    assert.equal(bot.uses, 1, "C1: the held walk sends nothing while the server is stopped, so only the first walk's one use is in all");
     assertNothingLeft(rig);
 
     fake.server.resume();

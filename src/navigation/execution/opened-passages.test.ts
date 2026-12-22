@@ -103,10 +103,10 @@ test("adjacent arrival can finish body clearance within its stance without walki
   assert.equal(passages.clearanceCell(observation(0)), null, "A body already clear needs no adjustment.");
 });
 
-/** A registry holding one gate, as a run that ended with it open left it. */
-function leftOpenWith(passage: OpenedPassage, state: "opening" | "open" = "open", dimension = "overworld"): LeftOpenPassages {
+/** A registry holding one gate, as a run that ended with it open left it: owed its close, no use waited for. */
+function leftOpenWith(passage: OpenedPassage, dimension = "overworld"): LeftOpenPassages {
   const registry = new LeftOpenPassages();
-  registry.keep([{ passage, dimension, state }]);
+  registry.keep([{ passage, dimension, owed: true }]);
   return registry;
 }
 
@@ -177,7 +177,7 @@ test("a registry gate of another dimension stays in the registry for a run there
   const { world, position, setDoor } = fixture();
   const gate = new OpenedPassages(world, "overworld").closedAt(position)!;
   setDoor(true);
-  const registry = leftOpenWith(gate, "open", "the_nether");
+  const registry = leftOpenWith(gate, "the_nether");
   assert.equal(new OpenedPassages(world, "overworld", registry).hasOpened, false);
   assert.equal(registry.take("the_nether").length, 1);
 });
@@ -189,7 +189,7 @@ test("a run's hand-off keeps a gate still opening, and a gate its body is over o
   run.remember(run.closedAt(position));
   setDoor(true);
   run.handOff(observation(1));
-  assert.deepEqual(registry.take("overworld").map((kept) => [kept.passage.position, kept.state]), [[position, "opening"]]);
+  assert.deepEqual(registry.take("overworld").map((kept) => [kept.passage.position, kept.use?.opens]), [[position, true]], "the opening is kept as awaited");
 
   const later = new OpenedPassages(world, "overworld", registry);
   setDoor(false);
@@ -197,7 +197,11 @@ test("a run's hand-off keeps a gate still opening, and a gate its body is over o
   setDoor(true);
   later.pending(observation(1));
   later.handOff(observation(1));
-  assert.deepEqual(registry.take("overworld").map((kept) => [kept.passage.position, kept.state]), [[position, "open"]]);
+  assert.deepEqual(
+    registry.take("overworld").map((kept) => [kept.passage.position, kept.owed, kept.use]),
+    [[position, true, undefined]],
+    "answered, the gate is owed its close and no use is kept",
+  );
 });
 
 test("a run's hand-off does not keep a gate closed by then, nor a door that was open from the start", () => {
@@ -307,7 +311,7 @@ function uses(tps: number) {
 for (const tps of [20, 10]) {
   const rate = `at ${tps} tps`;
 
-  test(`an opening with no answer outlives its run for 40 ticks; shut past them it is nobody's, so another's open is left alone ${rate}`, async () => {
+  test(`an opening with no answer outlives its run for the one rule's 60 ticks; shut past them it is nobody's, so another's open is left alone ${rate}`, async () => {
     using rig = uses(tps);
     const { world, position, setDoor, run, ticks } = rig;
     const first = run(world);
@@ -318,8 +322,8 @@ for (const tps of [20, 10]) {
     assert.equal(second.hasOpened, true, "40 ticks after the send it is still waited for");
     assert.equal(second.nextToClose(observation(3)), null, "it reads shut: nothing to close yet");
     second.handOff(observation(3));
-    await ticks(41);
-    assert.equal(run(world).hasOpened, false, "past its deadline the shut block is the truth");
+    await ticks(61);
+    assert.equal(run(world).hasOpened, false, "past the 60 ticks of the one rule the shut block is the truth");
     setDoor(true);
     assert.equal(run(world).hasOpened, false, "a gate someone opened later is not taken as the bot's");
   });
@@ -354,7 +358,7 @@ for (const tps of [20, 10]) {
     assert.deepEqual(run(world).nextToClose(observation(3))?.position, position);
   });
 
-  test(`a close with no answer gets no second use until its answer or 40 ticks; then the open block is the truth ${rate}`, async () => {
+  test(`a close with no answer gets no second use until its answer or the one rule's 60 ticks; then the open block is the truth ${rate}`, async () => {
     using rig = uses(tps);
     const { world, position, setDoor, run, ticks } = rig;
     const first = run(world);
@@ -399,7 +403,8 @@ for (const tps of [20, 10]) {
     assert.deepEqual([second.hasOpened, second.inheritedClosed], [false, 1]);
   });
 
-  test(`a server that stops leaves no use waited for: the wall backstop ends it ${rate}`, async () => {
+  // C1 (plan 2026-12-22-gate-owed Task T1): the 9 s real-time backstop is gone; the server's ticks alone end the wait.
+  test(`a server that stops keeps its unanswered use waited for while it is stopped; the ticks end the wait once it runs on ${rate}`, async () => {
     using rig = uses(tps);
     const { world, position, run, fake } = rig;
     const first = run(world);
@@ -407,6 +412,27 @@ for (const tps of [20, 10]) {
     first.handOff(observation(3));
     fake.server.stop();
     await rig.ticks(10 * tps);
-    assert.equal(run(world).hasOpened, false);
+    const held = run(world);
+    assert.equal(held.hasOpened, true, "10 s on a stopped server: the use is still waited for");
+    held.handOff(observation(3));
+    fake.server.resume();
+    await rig.ticks(61);
+    assert.equal(run(world).hasOpened, false, "past the 60 ticks the queue may hold a use: the shut block is the truth");
+  });
+
+  // R10 (plan 2026-12-22-gate-owed Task T1): a close whose confirmation expired is still reported by its obstruction, not as an unconfirmed close.
+  test(`a close whose confirmation expired, with a cow in the doorway, says the entity occupies the doorway ${rate}`, async () => {
+    using rig = uses(tps);
+    const { world, position, setDoor, run, ticks } = rig;
+    const first = run(world);
+    first.remember(first.closedAt(position));
+    setDoor(true);
+    first.useAt(position)();
+    await ticks(61);
+    const cow = {
+      ...observation(0),
+      entities: new Map([[7, { id: 7, position: { x: 1.5, y: 64, z: 0.5 }, width: 0.9, height: 1.4 }]]),
+    };
+    assert.equal(first.pending(cow)[0]?.observation, "An entity occupies the doorway.");
   });
 }

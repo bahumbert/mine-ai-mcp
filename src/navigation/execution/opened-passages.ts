@@ -10,7 +10,7 @@ import {
   type Position3,
   type WorldView,
 } from "../world/world.js";
-import { useDeadline, useMayBeQueued, type LeftOpenEntry, type LeftOpenPassages, type PassageState } from "./left-open-passages.js";
+import { useDeadline, useMayBeQueued, type LeftOpenEntry, type LeftOpenPassages, type PassageUse } from "./left-open-passages.js";
 
 export interface OpenedPassage {
   readonly group: string;
@@ -43,32 +43,35 @@ export function openPassageAt(world: WorldView, position: BlockPosition): Opened
   return passageAt(world, position, true);
 }
 
-/** A gate a caller left (`Navigator.keepLeftOpen`): `unanswered` names a use of it the server has not answered, so the gate may still turn. */
-export type LeftGate = BlockPosition & { readonly unanswered?: "opening" | "closing" };
+/**
+ * A gate a caller left (`Navigator.keepLeftOpen`): `unanswered` names a use of it the server has not answered, so the gate may still turn.
+ * `owed: false`: the caller closes it itself, so the navigator owes no close of it (an opening the caller asked for).
+ */
+export type LeftGate = BlockPosition & { readonly unanswered?: "opening" | "closing"; readonly owed?: false };
 
 /**
- * What the navigator keeps of a gate a caller left, or null: an open one; one that still reads shut whose opening use has no answer; one that
- * still reads open whose closing use has none (it gets no second use until the answer or the deadline). A cell with no loaded openable block,
- * and a shut one with no opening to wait for, is not kept.
+ * What the navigator keeps of a gate a caller left, or null:
+ * - open, and its closing use unanswered: owed, with that close awaited;
+ * - open, with no use or an unanswered opening: owed, with no use (null when `owed` is false);
+ * - shut, and its opening use unanswered: that opening awaited, owed unless `owed` is false;
+ * - shut with no such opening: null.
+ * A cell with no loaded openable block is not kept either.
  */
-export function leftPassage(world: WorldView, { unanswered, ...gate }: LeftGate, readAge: () => number | null | undefined): Omit<LeftOpenEntry, "dimension"> | null {
+export function leftPassage(world: WorldView, { unanswered, owed, ...gate }: LeftGate, readAge: () => number | null | undefined): Omit<LeftOpenEntry, "dimension"> | null {
   const open = openPassageAt(world, gate);
-  if (open) return unanswered === "closing" ? { passage: open, state: "closing", due: useDeadline(readAge) } : { passage: open, state: "open" };
+  if (open) {
+    if (unanswered === "closing") return { passage: open, owed: true, use: { opens: false, due: useDeadline(readAge) } };
+    return owed === false ? null : { passage: open, owed: true };
+  }
   const shut = unanswered === "opening" ? passageAt(world, gate, false) : null;
-  return shut && { passage: shut, state: "opening", due: useDeadline(readAge) };
+  return shut && { passage: shut, owed: owed !== false, use: { opens: true, due: useDeadline(readAge) } };
 }
 
-/**
- * When an unanswered use stops being awaited: "deadline", its ticks or the real-time backstop (a run's own hold); "server-ticks", only the world's
- * ticks (a sender outside a run, which a stalled server must not let send a second use).
- */
-export type UseExpiry = "deadline" | "server-ticks";
-
-/** A doorway a run knows: the one it opened or inherited, its state and how long its unanswered use is waited for. */
+/** A doorway a run knows: the one it opened or inherited, whether its gate is owed a close, and the use sent to it that may still be answered. */
 interface Tracked {
   readonly passage: OpenedPassage;
-  state: PassageState;
-  due?: ServerTickDeadline;
+  owed: boolean;
+  use?: PassageUse;
   readonly inherited: boolean;
 }
 
@@ -95,8 +98,8 @@ export class OpenedPassages {
   ) {
     this.#leftOpen = leftOpen;
     if (!takes) return;
-    for (const { passage, state, due } of leftOpen?.take(dimension) ?? []) {
-      const entry: Tracked = { passage, state, due, inherited: true };
+    for (const { passage, owed, use } of leftOpen?.take(dimension) ?? []) {
+      const entry: Tracked = { passage, owed, ...(use && { use }), inherited: true };
       if (!this.#gone(entry)) this.#opened.set(passage.group, entry);
     }
   }
@@ -114,9 +117,15 @@ export class OpenedPassages {
     return this.#opened.get(passage.group)?.inherited === true;
   }
 
-  /** A run that cannot close an inherited gate (its close failed) stops owing it. */
+  /**
+   * A run that cannot close an inherited gate (its close failed) stops owing it. A close it sent and still awaits stays awaited in the
+   * registry, so a later use of the gate waits for that answer instead of sending a second toggle.
+   */
   forget(passage: OpenedPassage): void {
-    if (this.isInherited(passage)) this.#opened.delete(passage.group);
+    const entry = this.#opened.get(passage.group);
+    if (entry?.inherited !== true) return;
+    if (entry.use && this.#awaited(entry)) this.#leftOpen?.keep([{ passage: entry.passage, dimension: this.dimension, owed: false, use: entry.use }]);
+    this.#opened.delete(passage.group);
   }
 
   /**
@@ -132,48 +141,71 @@ export class OpenedPassages {
     this.#leftOpen.keep(
       [...this.#opened.values()]
         .filter((entry) => !(trusted && this.#gone(entry)))
-        .map(({ passage, state, due }) => ({ passage, dimension: this.dimension, state, ...(due && { due }) })),
+        .map(({ passage, owed, use }) => ({ passage, dimension: this.dimension, owed, ...(use && { use }) })),
     );
   }
 
-  /** Some loaded cell of the gate reads closed or holds another block, and no use may still turn it: nothing of it is left to close. */
+  /** Not awaited, and either nothing is owed or some loaded cell reads shut or holds another block: nothing of it is left to close. */
   #gone(entry: Tracked): boolean {
-    return !this.#awaited(entry) && entry.passage.cells.some((position) => {
+    if (this.#awaited(entry)) return false;
+    return !entry.owed || entry.passage.cells.some((position) => {
       const block = this.world.blockAt(position.x, position.y, position.z);
       return block.kind === "loaded" && (activationGroupAt(block, position) !== entry.passage.group || !block.traits.open);
     });
   }
 
-  /** A use sent and not answered: the gate does not read what it asked, and `expiry` has not ended the wait. */
-  #awaited(entry: Tracked | LeftOpenEntry, expiry: UseExpiry = "deadline"): boolean {
-    const { due } = entry;
-    if (due === undefined || this.#answered(entry)) return false;
-    return expiry === "server-ticks" ? useMayBeQueued(due, monotonicNow()) : !due.passed(monotonicNow());
+  /**
+   * The one rule, for every reader: a use is awaited while the gate does not read what it asked and the server may still have it queued
+   * (`useMayBeQueued`: fewer than `AGE_PACKET_TICKS` past its deadline's ticks, or the real-time backstop with no world age).
+   */
+  #awaited({ passage, use }: { readonly passage: OpenedPassage; readonly use?: PassageUse }): boolean {
+    return use !== undefined && !this.#answered(passage, use.opens) && useMayBeQueued(use.due, monotonicNow());
   }
 
-  /** The gate reads what the entry's use asked. */
-  #answered({ passage, state }: Tracked | LeftOpenEntry): boolean {
-    return state === "opening" ? this.#someOpen(passage) : passage.cells.every((cell) => this.#reads(passage, cell, false));
+  /** The gate reads what a use asked: open for an opening, shut for a close. */
+  #answered(passage: OpenedPassage, opens: boolean): boolean {
+    return opens ? this.#someOpen(passage) : passage.cells.every((cell) => this.#reads(passage, cell, false));
   }
 
   /**
    * A use of the passage at `position` was sent and its answer is still waited for, by this run or one whose gate this run has not taken: nobody
    * sends a use of it meanwhile (the server toggles a door on every use, so a second one shuts what the first opened).
    */
-  awaitsUse(position: BlockPosition, expiry: UseExpiry = "deadline"): boolean {
+  awaitsUse(position: BlockPosition): boolean {
     const own = [...this.#opened.values()];
     const handed = this.#leftOpen?.peek(this.dimension) ?? [];
-    return [...own, ...handed].some((entry) => this.#required(entry.passage, [position]) && this.#awaited(entry, expiry));
+    return [...own, ...handed].some((entry) => this.#required(entry.passage, [position]) && this.#awaited(entry));
   }
 
   /**
-   * Forgets the answered uses of the passage at `position`, this run's and the registry's: somebody toggling the gate later must not make one
-   * unanswered again. A sender calls it right before a use of its own.
+   * Settles the entries at `position`, this run's and the registry's, once nothing is awaited there: an answered use is forgotten, and an
+   * entry is dropped when nothing is owed any more or every cell reads shut. Somebody toggling the gate later must not make one unanswered
+   * again. A sender calls it right before a use of its own.
    */
   settle(position: BlockPosition): void {
-    const settled = (entry: Tracked | LeftOpenEntry) => entry.due !== undefined && this.#required(entry.passage, [position]) && this.#answered(entry);
-    for (const [group, entry] of this.#opened) if (settled(entry)) this.#opened.delete(group);
-    this.#leftOpen?.drop(this.dimension, settled);
+    for (const [group, entry] of this.#opened) {
+      const next = this.#settled(entry, position);
+      if (!next) this.#opened.delete(group);
+      else {
+        entry.owed = next.owed;
+        if (next.use) entry.use = next.use;
+        else delete entry.use;
+      }
+    }
+    this.#leftOpen?.update(this.dimension, (entry) => {
+      const next = this.#settled(entry, position);
+      return next && { passage: entry.passage, dimension: entry.dimension, ...next };
+    });
+  }
+
+  /** What a settle at `position` leaves of an entry: null when it is dropped, else its owed flag and the use still unanswered (if any). */
+  #settled(
+    { passage, owed, use }: { readonly passage: OpenedPassage; readonly owed: boolean; readonly use?: PassageUse },
+    position: BlockPosition,
+  ): { owed: boolean; use?: PassageUse } | null {
+    if (!this.#required(passage, [position]) || this.#awaited({ passage, use })) return { owed, ...(use && { use }) };
+    const pending = use && !this.#answered(passage, use.opens) ? { use } : {};
+    return !owed || passage.cells.every((cell) => this.#reads(passage, cell, false)) ? null : { owed, ...pending };
   }
 
   #reads(passage: OpenedPassage, cell: BlockPosition, open: boolean): boolean {
@@ -189,22 +221,27 @@ export class OpenedPassages {
     return passageAt(this.world, position, false);
   }
 
-  /** Called only after the activation was issued, including an acknowledgement arriving after cancellation. `awaited` false: its answer is waited for no more. */
-  remember(passage: OpenedPassage | null, awaited = true): void {
-    if (passage) this.#opened.set(passage.group, { passage, state: "opening", due: awaited ? useDeadline(this.readAge) : undefined, inherited: false });
+  /**
+   * Called only after the activation was issued, including an acknowledgement arriving after cancellation. `due` is the deadline of the use
+   * (`useDeadline`, read before the send; by default read now, for a use sent just now): the opening is owed a close and awaited until then.
+   */
+  remember(passage: OpenedPassage | null, due: ServerTickDeadline = useDeadline(this.readAge)): void {
+    if (passage) this.#opened.set(passage.group, { passage, owed: true, use: { opens: true, due }, inherited: false });
   }
 
   /**
    * Read before a use at `position` is sent; the returned call notes it once it was issued: an opening the run now owes, or the close of one it
-   * knows. A use the run already waited out (an expired confirmation, far past `useDeadline`) is waited for no more: the loaded block is the truth.
+   * knows. The deadline is read here, before the send, so the use is waited for by its own server ticks; a use whose wait has ended is
+   * waited for no more (`#awaited`), and the loaded block is the truth.
    */
-  useAt(position: BlockPosition): (awaited?: boolean) => void {
+  useAt(position: BlockPosition): () => void {
     const shut = this.closedAt(position);
     const open = shut ? null : openPassageAt(this.world, position);
-    return (awaited = true) => {
-      this.remember(shut, awaited);
-      const closing = awaited && open && this.#opened.get(open.group);
-      if (closing) Object.assign(closing, { state: "closing", due: useDeadline(this.readAge) });
+    const due = useDeadline(this.readAge);
+    return () => {
+      this.remember(shut, due);
+      const closing = open && this.#opened.get(open.group);
+      if (closing) closing.use = { opens: false, due };
     };
   }
 
@@ -256,7 +293,7 @@ export class OpenedPassages {
     const cell = navigationFeet(observed.position, true);
     const center = { x: cell.x + 0.5, y: observed.position.y, z: cell.z + 0.5 };
     const passages = [...this.#opened.values()].filter(
-      (entry) => entry.state === "open" && !entry.inherited && !this.#required(entry.passage, requiredCells),
+      (entry) => entry.owed && !this.#awaited(entry) && !entry.inherited && !this.#required(entry.passage, requiredCells),
     );
     return passages.some(({ passage }) => this.#occupies(passage, observed.position, 0.6, 1.8)) &&
       passages.every(({ passage }) => !this.#occupies(passage, center, 0.6, 1.8))
@@ -264,17 +301,24 @@ export class OpenedPassages {
       : null;
   }
 
+  /**
+   * Drops what is settled: a use the gate answers is forgotten, an entry nothing is owed for is dropped, and one whose cells all read shut
+   * is dropped too. A use still waited for is left alone (`awaitsUse` reads it from a stalled server's queue).
+   */
   #refresh(observed: NavigationObservation): void {
     if (observed.dimension !== this.dimension) return;
     for (const [group, entry] of this.#opened) {
       if (this.#awaited(entry)) continue;
-      const { passage, state } = entry;
-      // A shut the run has stopped waiting for may still sit in a stalled server's queue: its deadline stays for a sender outside the run (`awaitsUse`).
-      if (this.#someOpen(passage)) Object.assign(entry, { state: "open", due: state === "opening" ? undefined : entry.due });
-      else if (passage.cells.every((cell) => this.#reads(passage, cell, false))) {
+      const { passage, use } = entry;
+      if (use && this.#answered(passage, use.opens)) delete entry.use;
+      if (!entry.owed) {
+        this.#opened.delete(group);
+        continue;
+      }
+      if (passage.cells.every((cell) => this.#reads(passage, cell, false))) {
         this.#opened.delete(group);
         // An opening that never took is nobody's close.
-        if (entry.inherited && state !== "opening") this.#inheritedClosed += 1;
+        if (entry.inherited && use?.opens !== true) this.#inheritedClosed += 1;
       }
     }
   }
@@ -289,21 +333,24 @@ export class OpenedPassages {
     this.#refresh(observed);
     return (
       [...this.#opened.values()].find(
-        ({ passage, state }) =>
-          state === "open" && !this.#required(passage, requiredCells) && this.#obstruction(passage, observed) === null,
+        (entry) =>
+          entry.owed &&
+          !this.#awaited(entry) &&
+          !this.#required(entry.passage, requiredCells) &&
+          this.#obstruction(entry.passage, observed) === null,
       )?.passage ?? null
     );
   }
 
   pending(observed: NavigationObservation): readonly UnrestoredPassage[] {
     this.#refresh(observed);
-    return [...this.#opened.values()].filter((entry) => !entry.inherited).map(({ passage, state }) => ({
+    return [...this.#opened.values()].filter((entry) => entry.owed && !entry.inherited).map(({ passage, use }) => ({
       position: passage.position,
       observation:
-        state === "opening"
-          ? "Opening was issued but has not been confirmed."
-          : state === "closing"
+        use?.opens === false && this.#awaited({ passage, use })
           ? "Closing was issued but has not been confirmed."
+          : use?.opens === true && (this.#awaited({ passage, use }) || !this.#answered(passage, true))
+          ? "Opening was issued but has not been confirmed."
           : (this.#obstruction(passage, observed) ?? "The doorway has not been confirmed closed."),
     }));
   }

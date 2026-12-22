@@ -348,7 +348,7 @@ export class RouteExecutor {
     const { result, issued } = held === "expired" ? { result: { kind: "expired" as const }, issued: false } : await executeWorldEffect({
       ...this.request.context, token, operation, targets, deadlineTicks, invalidated: this.#invalidatedResult,
     });
-    if (issued) noteUse?.(result.kind !== "expired");
+    if (issued) noteUse?.();
     if (result.kind === "cancelled" || result.kind === "invalidated") return result;
     const failed = { kind: operation.kind, position };
     if (result.kind === "effect_failed") {

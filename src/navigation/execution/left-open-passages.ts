@@ -3,16 +3,21 @@ import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { AGE_PACKET_TICKS, SERVER_ANSWER_TICKS, serverPacedWallMs, serverTickDeadline, type ServerTickDeadline } from "../../world/world-age.js";
 import type { OpenedPassage } from "./opened-passages.js";
 
-/** "opening" and "closing": a use was sent and the gate does not read what it asked yet. */
-export type PassageState = "opening" | "open" | "closing";
+/** A use sent to a gate: `opens` is what it asked, `due` how long its answer is waited for. */
+export interface PassageUse {
+  readonly opens: boolean;
+  readonly due: ServerTickDeadline;
+}
 
-/** A gate a finished run left, for the next run of the same navigator to close. */
+/**
+ * A gate a finished run left, for the next run of the same navigator. `owed`: the navigator must close it. `use`: a use sent to it that may
+ * still be answered. An entry with neither is gone.
+ */
 export interface LeftOpenEntry {
   readonly passage: OpenedPassage;
   readonly dimension: string;
-  readonly state: PassageState;
-  /** How long the unanswered use of an "opening" or "closing" gate is still waited for. */
-  readonly due?: ServerTickDeadline;
+  readonly owed: boolean;
+  readonly use?: PassageUse;
 }
 
 /**
@@ -32,12 +37,31 @@ export function useMayBeQueued(due: ServerTickDeadline, nowMs: number): boolean 
   return ticks === null ? !due.passed(nowMs) : ticks < due.ticks + AGE_PACKET_TICKS;
 }
 
+/** The use one merged entry keeps: the older one while it asks the same and may still be queued, else the newer one, else the older one. */
+function mergedUse(older: PassageUse | undefined, newer: PassageUse | undefined): { use?: PassageUse } {
+  if (!newer) return older ? { use: older } : {};
+  if (older && older.opens === newer.opens && useMayBeQueued(older.due, monotonicNow())) return { use: older };
+  return { use: newer };
+}
+
 /** The per-navigator registry of gates left open: a run takes its dimension's entries and hands its own back. */
 export class LeftOpenPassages {
   #entries: LeftOpenEntry[] = [];
 
+  /**
+   * Keeps the entries, one per gate and dimension: an entry of a gate already kept is merged into it. `owed` is OR'd. The older use stays
+   * while it asks the same and may still be queued; otherwise the newer use replaces it, and a plain entry keeps the use it has.
+   */
   keep(entries: readonly LeftOpenEntry[]): void {
-    this.#entries.push(...entries);
+    for (const entry of entries) {
+      const index = this.#entries.findIndex((kept) => kept.dimension === entry.dimension && kept.passage.group === entry.passage.group);
+      if (index === -1) {
+        this.#entries.push(entry);
+        continue;
+      }
+      const kept = this.#entries[index]!;
+      this.#entries[index] = { passage: entry.passage, dimension: entry.dimension, owed: kept.owed || entry.owed, ...mergedUse(kept.use, entry.use) };
+    }
   }
 
   /** The entries of `dimension` as they are, for a run that takes none of them but must not send a use one of them still waits for. */
@@ -45,9 +69,13 @@ export class LeftOpenPassages {
     return this.#entries.filter((entry) => entry.dimension === dimension);
   }
 
-  /** Drops the entries of `dimension` that `dropped` names. */
-  drop(dimension: string, dropped: (entry: LeftOpenEntry) => boolean): void {
-    this.#entries = this.#entries.filter((entry) => entry.dimension !== dimension || !dropped(entry));
+  /** Rewrites the entries of `dimension`: `judge` returns the entry to keep, or null to drop it. */
+  update(dimension: string, judge: (entry: LeftOpenEntry) => LeftOpenEntry | null): void {
+    this.#entries = this.#entries.flatMap((entry) => {
+      if (entry.dimension !== dimension) return [entry];
+      const kept = judge(entry);
+      return kept ? [kept] : [];
+    });
   }
 
   take(dimension: string): LeftOpenEntry[] {
