@@ -590,6 +590,22 @@ mockedTest("the score that is rolled has drifted back with forgiveness", (timers
   assert.equal(h.relations.obeys("Bruno")?.score, -5);
 });
 
+mockedTest("a name the persona lists in authority is never rolled, whatever its score; anyone else is", (timers) => {
+  let draws = 0;
+  const h = relationsWithClock(timers, { persona: testPersona({ authority: ["Server", "Tom", "*"] }), isAgent: (name) => name === "Tom", obeyRandom: () => { draws += 1; return 0.99; } });
+  h.relations.load({ relations: [newRelation("Server", h.time.at, -15)], skipped: 0 });
+  for (const speaker of ["Server", "server"]) assert.doesNotMatch(h.relations.chatBlock(speaker, [], around({})).block, /don't feel like/u);
+  assert.doesNotMatch(h.relations.chatBlock("Tom", [], around({ Tom: 2 })).block, /don't feel like/u);
+  assert.equal(h.relations.obeys("Server"), null);
+  assert.equal(h.relations.obeys("server"), null);
+  assert.equal(h.relations.obeys("Tom"), null);
+  assert.equal(draws, 0, "no roll was drawn for a listed name");
+  assert.equal(h.relations.rating("Server"), -15, "the score is kept as it is");
+  assert.match(h.relations.chatBlock("Steve", [], around({ Steve: 1 })).block, /You don't feel like doing what Steve asks right now \(you rate them 0\)\./u);
+  assert.deepEqual(h.relations.obeys("Steve"), { obeys: false, chance: obeyChance(0, -4, 4), score: 0 });
+  assert.equal(draws, 1, "a stranger is rolled once");
+});
+
 mockedTest("a speaker with no record is rolled at the first impression, a player and a bot alike", (timers) => {
   for (const isAgent of [false, true]) {
     const h = relationsWithClock(timers, { obeyRandom: () => 0.99, isAgent: () => isAgent });

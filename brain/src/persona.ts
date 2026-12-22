@@ -88,7 +88,7 @@ export const personaSchema = z.strictObject({
   listensTo: z.array(z.string()).max(0, "listensTo is gone: every player is heard; delete the line").optional(),
   /**
    * Whose orders come first, most important first (ADR-011); `*` = any other player. "Server" is the console
-   * operator. Told to the model, which decides; later derived from relationships (Phase 5).
+   * operator. Told to the model, which decides; later derived from relationships (Phase 5). A name listed here (not `*`) is never turned down by the obey roll.
    */
   authority: z.array(z.string().min(1).max(16)).min(1).default(["*"]),
   /** The character's own long-term goal, worked on when nobody gives it an order; none = it waits for orders. */

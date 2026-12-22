@@ -11,8 +11,8 @@ code gives basic functions, settings and safety checks, the models decide.
    activity it loves, one it likes, one it dislikes, one it hates, as "You love farming and like building; you dislike
    fighting monsters and hate mining…": a feeling, never a switch), voice, stance as a disposition, its
    building style, its own `goal`, and its `authority` order (e.g. `["Server", "Tom", "*"]`: whose requests come
-   first). Its own goal always gives way to any player's request; the authority order only ranks players against
-   whoever it is already working for. It decides how to do things and may say a request is unclear, impossible, or
+   first). Its own goal always gives way to any player's request; the order of the names ranks players against
+   whoever it is already working for. A name listed there (not `*`) is never turned down by the roll on whether an order is taken; the trade and consent checks still apply, and the model still decides what to say and do. It decides how to do things and may say a request is unclear, impossible, or
    that it does not know how.
    `boldness` (`cautious`, `steady` or `bold`; default `steady`; spec 2026-11-15-p4-18 D7) is not in the init prompt: the
    model reads it only as a fact in a situation event's `Weigh` line, beside its gear and whose work, and decides.
