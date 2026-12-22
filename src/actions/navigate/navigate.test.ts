@@ -110,6 +110,34 @@ test("a climb-out leg and the onward route have separate windows", async () => {
   assert.equal(calls, 3);
 });
 
+test("open_own_plots reaches the route's movement rules as openOwnPlots; without it the rules are asked for as before", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _installed = clock.install();
+  const options: unknown[] = [];
+  for (const extra of [{}, { open_own_plots: true }]) {
+    const { bot } = flatGroundBot(64, { clock });
+    const action = createNavigateAction(bot, fakeNavigation, dependencies(async () => {
+      bot.entity.position.set(4.5, 64, 0.5);
+      return { status: "completed", elapsedMs: 1 };
+    }, options));
+    const output = await clock.settle(new ActionRunner().run(action, { x: 4, y: 64, z: 0, range: 0, ...extra }), 5_000);
+    assert.equal(output.result.status, "succeeded");
+  }
+  const opened = { scaffolding: true, allowDigging: true, openOwnPlots: true };
+  assert.deepEqual(options, [{ scaffolding: true, allowDigging: true }, opened]);
+
+  // At sea with no boat the swim to land is a route of its own, then the onward walk: both ask the same.
+  const { bot } = wideSeaBot(-30, 9, { clock });
+  let calls = 0;
+  const action = createNavigateAction(bot, fakeNavigation, dependencies(async () => {
+    bot.entity.position.set(++calls === 1 ? 10.5 : 12.5, 64, 0.5);
+    bot.entity.onGround = true;
+    return { status: "completed", elapsedMs: 1 };
+  }, options));
+  await clock.settle(new ActionRunner().run(action, { x: 12, y: 64, z: 0, open_own_plots: true }), 5_000);
+  assert.deepEqual(options.slice(2), [opened, opened]);
+});
+
 /** Dependencies whose movement policy prices every break with the diamond pickaxe. */
 function toolLossDeps(bot: Bot, run: NavigateDependencies["navigate"]): NavigateDependencies {
   return { navigate: run, createMovements: (() => createMovementPolicy({

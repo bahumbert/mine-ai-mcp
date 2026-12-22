@@ -325,6 +325,26 @@ test("a protected region refuses route digging and scaffolding in it, but not wa
   assert.equal(policy.evaluateBreak(stone, inside, world).decision.kind, "penalized", "an overworld region stays in the overworld");
 });
 
+test("openOwnPlots opens the bot's own plots to a route and nothing else: its built box and another owner's plot still refuse", () => {
+  const bot = createFakeBot({ username: "Ayla" }).bot;
+  const region = (regionId: number, owner: string, minX: number, maxX: number, plot: boolean): ProtectedRegion => ({
+    regionId, dimension: "overworld", min: { x: minX, y: 60, z: 0 }, max: { x: maxX, y: 70, z: 9 }, owner, label: plot ? "home" : "house",
+    ...(plot && { plot: { kind: "home" as const, centre: { x: minX, y: 64, z: 0 } } }),
+  });
+  setProtectedRegionsProvider(bot, () => [region(1, "Ayla", 0, 9, true), region(2, "Ayla", 6, 9, false), region(3, "Tom", 20, 29, true)]);
+  const stone = observed(bot, "stone");
+  const opened = createMovements(bot, { openOwnPlots: true });
+  const refused = (policy: typeof opened, x: number) => [policy.evaluateBreak(stone, { x, y: 64, z: 1 }, world).decision.kind, policy.decidePlace(x, 64, 1, world).kind];
+  assert.deepEqual(refused(opened, 1), ["penalized", "allowed"], "its own plot");
+  assert.deepEqual(refused(opened, 7), ["prohibited", "prohibited"], "its own house box inside the plot");
+  assert.deepEqual(refused(opened, 21), ["prohibited", "prohibited"], "Tom's plot");
+  assert.deepEqual(refused(createMovements(bot), 1), ["prohibited", "prohibited"], "every other route keeps out of its own plot");
+  // After a search found no way out, the run opens every region of its own, as on any route.
+  opened.ownRegionEscape!.open();
+  assert.deepEqual(refused(opened, 7), ["penalized", "allowed"]);
+  assert.deepEqual(refused(opened, 21), ["prohibited", "prohibited"]);
+});
+
 test("a refill policy with ownRegionsShut offers no own-region escape, a route policy offers one", () => {
   const bot = createFakeBot({ username: "Ayla" }).bot;
   setProtectedRegionsProvider(bot, () => [{ regionId: 1, dimension: "overworld", min: { x: 0, y: 64, z: 0 }, max: { x: 2, y: 66, z: 2 }, owner: "Ayla", label: "small medieval house" }]);

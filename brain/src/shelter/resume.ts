@@ -109,7 +109,8 @@ async function climbOut(context: ShelterContext, act: ShelterAct, hole: Hole, ro
   const { spot, depth } = hole;
   const opened = roof.placed ? await act("raw_action", { operation: "dig", x: spot.x, y: spot.y - 1, z: spot.z }) : null;
   const roofStill = opened !== null && opened.status !== "succeeded";
-  const out = opened !== null && isBusy(opened) ? opened : await act("navigate", { x: spot.x, y: spot.y, z: spot.z, range: 1 });
+  // Her own plot refuses a route's digs, and the hole may reach its lowest row: the climb asks for it open, so it goes up.
+  const out = opened !== null && isBusy(opened) ? opened : await act("navigate", { x: spot.x, y: spot.y, z: spot.z, range: 1, open_own_plots: true });
   const floor = `${spot.x} ${spot.y - depth} ${spot.z}`;
   if (out.status !== "succeeded") {
     const roofWords = roofStill ? "; its roof is still on" : "";

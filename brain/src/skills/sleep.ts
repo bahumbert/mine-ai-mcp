@@ -1,6 +1,7 @@
 // The `sleep` skill: one runtime sleep; after an evening day use, a wait for the bed window and one more; and at night
 // where a carried bed has no safe zone, the shelter dug for it.
 import { sleepResultSchema } from "#src/actions/sleep/contract.js";
+import { withoutOwnPlots } from "#src/world/protected-regions.js";
 import { SERVER_CLOCK_STOPPED_MS } from "#src/world/world-age.js";
 import type { Step } from "../actions.ts";
 import { BEDTIME_START_TICK, bedtimeActive } from "../agent/situations.ts";
@@ -113,7 +114,7 @@ async function shelterWithBed(context: SkillContext): Promise<SkillResult> {
     runtime: context.runtime,
     body: context.body,
     signal: context.signal,
-    areas: context.areas ?? [],
+    areas: withoutOwnPlots(context.areas ?? [], context.self),
     needed: context.needed?.(snapshot),
     alive: context.alive,
     dayCame: async () => !(await shelterNight(context.runtime)),

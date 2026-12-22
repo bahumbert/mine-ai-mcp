@@ -1,5 +1,6 @@
 // Serial situation decisions beside the work loop, with captured work and detached late answers.
 import { randomUUID } from "node:crypto";
+import { withoutOwnPlots } from "../../../src/world/protected-regions.ts";
 import { CAUTION_CURVE_VERSION, NIGHT_FACTOR, OVERWORLD_CAVE_DANGER, nightCautionChance } from "../../../src/world/risk-score.ts";
 import { describeStep, SKILL_TRAITS } from "../actions.ts";
 import type { AgentOptions } from "../agent.ts";
@@ -236,9 +237,14 @@ export class SituationDecisions implements SituationHost {
     this.host.journal({ kind: "situation", event: "skipped", situation: info.kind, text: info.cause, ...this.journalEvidence(info, view), reason: "one option", hidden: view.hidden, weigh: view.weigh });
   }
 
+  /** The offer against the ground, keeping out of what the dig flow keeps out of: her own plots are hers to dig in. */
+  private checkDigOffer(offered: SituationView, signal: AbortSignal): Promise<SituationView> {
+    return checkShelterOffer(offered, { runtime: this.host.options.runtime, areas: withoutOwnPlots(this.host.areas(), this.persona.username), signal });
+  }
+
   /** The menu the model reads: the one built, without the dig when the flow's own search finds no ground now. */
   private async checkGround(pending: PendingDecision, signal: AbortSignal): Promise<void> {
-    const view = await checkShelterOffer(pending.offered, { runtime: this.host.options.runtime, areas: this.host.areas(), signal });
+    const view = await this.checkDigOffer(pending.offered, signal);
     pending.input = { ...pending.input, situation: { ...pending.input.situation!, view } };
   }
 
@@ -550,7 +556,7 @@ export class SituationDecisions implements SituationHost {
     const running = below.at(-1);
     await this.foods.read(work.situation.info, snapshot, this.host.runSignal(), new AbortController().signal);
     const offered = this.view(work.situation.info, snapshot, running, topWork(this.host.stack), true, this.host.combatStanceView?.(snapshot));
-    const view = await checkShelterOffer(offered, { runtime: this.host.options.runtime, areas: this.host.areas(), signal: this.host.runSignal() });
+    const view = await this.checkDigOffer(offered, this.host.runSignal());
     return { info: this.newestInfo(work.situation.info, snapshot), view, objective: running?.objective ?? null, running: null, deciding: false };
   }
 

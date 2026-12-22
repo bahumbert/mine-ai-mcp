@@ -9,7 +9,7 @@ import { SERVER_CLOCK_STOPPED_MS } from "../../../src/world/world-age.ts";
 import type { ShelterHole } from "../shelter/resume.ts";
 import { runStep, type SkillContext } from "../skills.ts";
 import { FakeRuntime } from "../testing.ts";
-import { shelterRuntime } from "./dig-shelter-fixture.test.ts";
+import { homePlot, shelterRuntime } from "./dig-shelter-fixture.test.ts";
 import { contextFor } from "./skill-fixtures.test.ts";
 
 /** The runtime's refusal outside every safe zone (spec 2026-12-07-l4b-shelter-bed D2; part 2 sends it). */
@@ -90,11 +90,11 @@ const tools = (runtime: FakeRuntime) => runtime.submitted.map((call) => call.too
 const raw = (runtime: FakeRuntime, operation: string) => runtime.submitted.filter((call) => call.tool === "raw_action" && call.input.operation === operation).map((call) => call.input);
 
 /** Runs a `sleep` step answered BED_NO_SAFE_ZONE and stops it at its first dig: the calls made, and the result. */
-async function untilFirstDig(runtime: FakeRuntime, server?: { end(): void }) {
+async function untilFirstDig(runtime: FakeRuntime, server?: { end(): void }, extra: Partial<SkillContext> = {}) {
   const controller = new AbortController();
   const dug = runtime.succeedEffects.raw_action!;
   runtime.succeedEffects.raw_action = (input) => { dug(input); controller.abort(); };
-  return await runSleep(runtime, { signal: controller.signal }, server);
+  return await runSleep(runtime, { ...extra, signal: controller.signal }, server);
 }
 
 // 11999 is the last day tick before the evening, 12000 its first, 13000 the game's night.
@@ -190,6 +190,12 @@ test("the bed shelter keeps out of the step's protected areas", async () => {
   assert.equal(result.status, "failed");
   assert.match(result.status === "failed" ? result.detail : "", /^no ground for a shelter with a bed: /u);
   assert.deepEqual(tools(runtime), ["sleep"]);
+});
+
+test("the bed shelter is dug on her own home plot", async () => {
+  const runtime = bedRuntime(13_000);
+  assert.deepEqual(await untilFirstDig(runtime, undefined, { self: "Ayla", areas: [homePlot("Ayla")] }), { status: "stopped" });
+  assert.deepEqual(tools(runtime), ["sleep", "raw_action"]);
 });
 
 // The evening wait (review shelter-2 S1, plan 2026-12-08-l4b-review-fixes R2): the night menu offers `sleep` from 12000,

@@ -11,7 +11,7 @@ import { runStep } from "../skills.ts";
 import { shelterNightOf } from "../agent/situations.ts";
 import { SHELTER_NO_NIGHT } from "../skills/dig-shelter.ts";
 import { FakeRuntime } from "../testing.ts";
-import { setShelterTime, shelterRuntime } from "./dig-shelter-fixture.test.ts";
+import { builtBox, homePlot, setShelterTime, shelterRuntime } from "./dig-shelter-fixture.test.ts";
 
 test("dig_shelter accepts optional whole minutes from 1 to 15 and describes both forms", () => {
   for (const minutes of [undefined, 1, 5, 15]) {
@@ -186,4 +186,46 @@ test("an older status without timeOfDay keeps sheltering at night", async () => 
   runtime.snapshot = { ...runtime.snapshot, clock: { phase: "day", minutesUntilChange: 5 } };
   assert.equal((await clock.settle(running, 15_000)).status, "done");
   assert.equal(runtime.snapshot.position.y, 63);
+});
+
+test("dig_shelter at dusk on her own home plot digs in, waits and climbs out: her own plot is no protection", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = shelterRuntime(12_100);
+  const running = runStep({ skill: "dig_shelter" }, {
+    runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: new AbortController().signal, self: "Ayla", areas: [homePlot("Ayla")],
+  });
+  await clock.advance(0);
+  setShelterTime(runtime, 23_459);
+  const result = await clock.settle(running, 15_000);
+  assert.equal(result.status, "done", JSON.stringify(result));
+  assert.match(result.detail, /climbed out/u);
+  assert.equal(runtime.snapshot.position.y, 63);
+});
+
+test("dig_shelter on her own home plot, standing in her house, digs outside the house", async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = shelterRuntime(13_000), controller = new AbortController();
+  const dug = runtime.succeedEffects.raw_action!;
+  runtime.succeedEffects.raw_action = (input) => { dug(input); controller.abort(); };
+  await clock.settle(runStep({ skill: "dig_shelter" }, {
+    runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: controller.signal, self: "Ayla", areas: [homePlot("Ayla"), builtBox(2, "house", "Ayla", -1, 1, 1)],
+  }), 15_000);
+  const cell = runtime.submitted.find((call) => call.tool === "raw_action")?.input;
+  assert.ok(cell !== undefined && (Math.abs(Number(cell.x)) > 1 || Math.abs(Number(cell.z)) > 1), JSON.stringify(cell ?? "no dig"));
+});
+
+// The plot is her land to dig in; what stands on it and what others hold is not (plan 2026-12-21-land-plots-w2 Task 13b).
+for (const [name, areas] of [
+  ["the boxes built on her plot (farm, house, pen) still protect", [homePlot("Ayla"), builtBox(2, "farm", "Ayla", -8, -3), builtBox(3, "house", "Ayla", -2, 2), builtBox(4, "pen", "Ayla", 3, 8)]],
+  ["another owner's area on her plot protects", [homePlot("Ayla"), builtBox(2, "house", "Tom", -8, 8)]],
+] as const) test(`dig_shelter digs nothing where ${name}`, async () => {
+  const clock = createFakeClock({ mode: "mocked" });
+  using _timers = clock.install();
+  const runtime = shelterRuntime(13_000);
+  const result = await clock.settle(runStep({ skill: "dig_shelter" }, { runtime, body: new Body(runtime, () => undefined, INSTANT_TYPING), signal: new AbortController().signal, self: "Ayla", areas: [...areas] }), 15_000);
+  assert.equal(result.status, "failed");
+  assert.match(result.status === "failed" ? result.detail : "", /^no ground /u);
+  assert.deepEqual(runtime.submitted, []);
 });

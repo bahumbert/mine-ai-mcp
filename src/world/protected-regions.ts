@@ -47,6 +47,19 @@ export function sameOwner(left: string, right: string): boolean {
   return left.toLowerCase() === right.toLowerCase();
 }
 
+/**
+ * A plot of the land of the bot named `self` (ADR-035): its own ground to level and to dig a shelter in. The boxes built
+ * on a plot are rows of their own, with no plot, and are not one. A bot whose name is unknown owns none.
+ */
+export function isOwnPlot(area: Pick<ProtectedRegion, "owner" | "plot">, self: string | undefined): boolean {
+  return area.plot !== undefined && self !== undefined && sameOwner(area.owner, self);
+}
+
+/** The areas that still keep the bot named `self` from levelling or digging: all but the plots of its own land. */
+export function withoutOwnPlots<Area extends Pick<ProtectedRegion, "owner" | "plot">>(areas: readonly Area[], self: string | undefined): Area[] {
+  return areas.filter((area) => !isOwnPlot(area, self));
+}
+
 /** Past this many regions the lookup goes through a chunk-column index instead of walking the array. */
 export const REGION_INDEX_THRESHOLD = 16;
 
@@ -177,7 +190,22 @@ export function anyRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null
  */
 export function blockingRegionAt(bot: Bot, cell: BlockCorner): ProtectedRegion | null {
   return firstRegionAt(readProtectedRegions(bot), bot.game.dimension, cell.x, cell.y, cell.z,
-    (region) => sameOwner(region.owner, bot.username) && region.plot !== undefined);
+    (region) => isOwnPlot(region, bot.username));
+}
+
+/**
+ * The region that refuses a route's dig or placement at the cell: the first not owned by `exemptOwner`. With
+ * `openOwnPlots` and no owner exempt, the first that blocks the bot (`blockingRegionAt`: its own plots do not).
+ */
+export function routeRefusingRegion(
+  bot: Bot,
+  regions: readonly ProtectedRegion[],
+  cell: BlockCorner,
+  exemptOwner: string | undefined,
+  openOwnPlots: boolean | undefined,
+): ProtectedRegion | null {
+  return firstRegionAt(regions, bot.game.dimension, cell.x, cell.y, cell.z, (region) =>
+    openOwnPlots && exemptOwner === undefined ? isOwnPlot(region, bot.username) : exempt(region, exemptOwner));
 }
 
 /** The bot's own home plot holding the cell, or null. */

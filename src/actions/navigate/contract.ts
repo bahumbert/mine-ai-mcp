@@ -53,6 +53,12 @@ export const navigateInputSchema = z
       .describe(
         "Accept a target with nothing to stand on and scaffold up to it deliberately, for example to build a lookout or reach a floating structure. Off by default because a mid-air y usually means the surface height was guessed; the bot can dig its way back down a pillar it built.",
       ),
+    open_own_plots: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Let the route dig and place inside this bot's own plots from the start, as the climb out of its own shelter needs. Boxes built on them stay shut as on any route (opened only when no way out is found); other owners' regions stay shut.",
+      ),
   });
 
 export interface NavigateRequest {
@@ -69,6 +75,8 @@ export interface NavigateRequest {
   readonly dig: boolean;
   /** The caller means to end on scaffolding it places: a mid-air target is accepted. */
   readonly build: boolean;
+  /** The route may dig and place in the bot's own plots from its first search; set only when asked. */
+  readonly openOwnPlots?: true;
 }
 
 export function parseNavigateRequest(input: unknown): NavigateRequest {
@@ -83,6 +91,7 @@ export function parseNavigateRequest(input: unknown): NavigateRequest {
     scaffold: value.scaffold,
     dig: value.dig,
     build: value.build,
+    ...(value.open_own_plots && { openOwnPlots: true }),
   };
 }
 

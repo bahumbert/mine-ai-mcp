@@ -27,7 +27,7 @@ test("a night bed shelter digs 3, roofs, digs the 4 pocket cells in order, waits
   const result = await run({ ...r.context, onHole: (hole) => holes.push(hole) });
   assert.deepEqual(r.order(), ["dig", "dig", "dig", "place", "dig", "dig", "dig", "dig", "sleep", "dig", "navigate"]);
   assert.deepEqual(r.digs(), [{ x: 0, y: 63, z: 0 }, { x: 0, y: 62, z: 0 }, FLOOR, ...POCKET, { x: 0, y: 63, z: 0 }]);
-  assert.deepEqual(r.calls("navigate"), [{ x: 0, y: 64, z: 0, range: 1 }]);
+  assert.deepEqual(r.calls("navigate"), [{ x: 0, y: 64, z: 0, range: 1, open_own_plots: true }]);
   assert.deepEqual(holes, [{ x: 0, y: 64, z: 0, depth: 3, roofed: true }]);
   assert.equal(result.status, "done", detailOf(result));
   assert.ok(detailOf(result).startsWith(`slept in my bed in a shelter at 0 61 0: ${TAKEN}; `), detailOf(result));

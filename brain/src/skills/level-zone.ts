@@ -3,6 +3,7 @@ import { SUPPORT_REACH, levelBox, levelPlan, type LevelOptions, type TerrainCell
 import { lostToolClass, ToolLosses, toolToMake } from "../building/tool-loss.ts";
 import type { Stacks } from "../gathering/stacks.ts";
 import { carriesFamily } from "../inventory-room.ts";
+import { withoutOwnPlots } from "../../../src/world/protected-regions.ts";
 import { areaKey, errorCode, type BotRuntime } from "../runtime-client.ts";
 import type { SkillContext, SkillResult } from "../skills.ts";
 import { getItems } from "./get-items.ts";
@@ -26,7 +27,8 @@ export async function levelZone(context: SkillContext, zone: Zone, level: number
   const { min, max } = levelBox(zone, level);
   // Leveling digs inside her own regions too (it runs as a build): never over an area she protects, her other houses
   // included, except the house being prepared (live 2026-10-02: a zone "between the oak_log markers" reached her house).
-  const overlapping = overlapsOf(await context.runtime.protectedRegions(), { min, max }, ownRegions);
+  // Her own plots are her land to level (ADR-035): the boxes built on them still refuse.
+  const overlapping = withoutOwnPlots(overlapsOf(await context.runtime.protectedRegions(), { min, max }, ownRegions), context.self);
   if (overlapping.length > 0) {
     return { status: "failed", detail: `${what} ${describeOverlaps(context, overlapping)}: choose another zone clear of ${overlapping.length === 1 ? "it" : "them"}, or ask whoever asked you` };
   }

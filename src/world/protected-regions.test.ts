@@ -13,6 +13,7 @@ import {
   regionIndexSize,
   regionRefusalText,
   setProtectedRegionsProvider,
+  withoutOwnPlots,
   type ProtectedRegion,
 } from "./protected-regions.js";
 
@@ -255,4 +256,12 @@ test("homePlotAt: only the bot's own home plot, not a farm plot, a built box or 
   assert.equal(homePlotAt(bot, { x: 2, y: 64, z: 2 })?.regionId, 4);
   assert.equal(homePlotAt(bot, { x: -5, y: 64, z: -5 })?.regionId, 4);
   assert.equal(homePlotAt(bot, { x: 30, y: 64, z: 30 }), null);
+});
+
+// The rule levelling and the shelter search share (ADR-035): only the plots of the named bot's own land open to it.
+test("the areas that keep a bot out are all but the plots of its own land, whatever its name's case", () => {
+  const plot = (regionId: number, owner: string): ProtectedRegion => ({ ...house, regionId, owner, label: "home", plot: { kind: "home", centre: { x: 3, y: 64, z: 2 } } });
+  const areas = [house, plot(2, "Ayla"), plot(3, "Tom")];
+  assert.deepEqual(withoutOwnPlots(areas, "ayla").map((area) => area.regionId), [1, 3]);
+  assert.deepEqual(withoutOwnPlots(areas, undefined), areas);
 });

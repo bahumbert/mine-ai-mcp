@@ -1,6 +1,17 @@
-// Shelter test helpers: the clock fields and the dig world the shelter tests share (no test in this file).
+// Shelter test helpers: the clock fields, the dig world and the protected areas the shelter tests share (no test in this file).
 import { dayPhase, ticksToMinutes, ticksUntilDay, ticksUntilNight } from "../../../src/world/daylight.ts";
+import { plotBox } from "../../../src/world/plots.ts";
+import type { ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
+
+/** A home plot (ADR-035) of `owner` round the fixture's bot, the box the store gives it: it covers the whole shelter search. */
+export const homePlot = (owner: string): ProtectedArea => {
+  const centre = { x: 0, y: 64, z: 0 };
+  return { regionId: 1, label: "home", owner, plot: { kind: "home", centre }, ...plotBox("home", centre) };
+};
+
+/** A built box (no plot) of `owner` over the columns `minX`..`maxX`, `-z`..`z` of that plot. */
+export const builtBox = (regionId: number, label: string, owner: string, minX: number, maxX: number, z = 8): ProtectedArea => ({ regionId, label, owner, min: { x: minX, y: 50, z: -z }, max: { x: maxX, y: 80, z } });
 
 /** The same clock fields view_status derives through world/daylight.ts. Shared by the shelter tests (not a test file). */
 export function setShelterTime(runtime: FakeRuntime, timeOfDay: number): void {

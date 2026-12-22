@@ -321,7 +321,7 @@ async function swimToLandFirst(leg: NavigateLeg, context: ActionContext): Promis
   const { bot, request, dependencies } = leg;
   if (leg.crossings !== 0 || carriesBoat(bot) || !standsAtSea(bot)) return { kind: "none" };
   const swim = await dependencies.navigate({
-    movements: dependencies.createMovements(bot, { scaffolding: request.scaffold, allowDigging: request.dig }),
+    movements: dependencies.createMovements(bot, { scaffolding: request.scaffold, allowDigging: request.dig, ...(request.openOwnPlots && { openOwnPlots: true }) }),
     goal: dryLandGoal(Math.floor(bot.entity.position.y)),
     signal: context.signal,
     ...(leg.toolLoss && { onToolSelected: leg.toolLoss.select }),
@@ -432,7 +432,7 @@ function attemptRoute(
   return dependencies.navigate({
     movements: dependencies.createMovements(bot, {
       scaffolding: request.scaffold,
-      allowDigging: request.dig,
+      allowDigging: request.dig, ...(request.openOwnPlots && { openOwnPlots: true }),
       ...(scaffoldFallback && { scaffoldFallback }),
     }),
     goal,

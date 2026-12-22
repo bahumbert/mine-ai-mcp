@@ -2,7 +2,7 @@ import { bucketAvailable } from "../../navigation/mineflayer/water-landing.js";
 import { readNavigationPolicy } from "../../survival/state/navigation-policy.js";
 import { readCriticalHealth } from "../../survival/state/combat-policy.js";
 import { bodyFallRule, fallBudget } from "../../world/fall-damage.js";
-import { protectedRegionAt, readProtectedRegions, regionRefusalText, sameOwner } from "../../world/protected-regions.js";
+import { protectedRegionAt, readProtectedRegions, regionRefusalText, routeRefusingRegion, sameOwner } from "../../world/protected-regions.js";
 import { sealedPitRefusal } from "./sealed-pit-refusal.js";
 import { createDarkStepPrice } from "./dark-step-price.js";
 /**
@@ -151,6 +151,7 @@ export interface MineflayerMovementPolicyOptions {
   readonly ignoreRegionsOwnedBy?: string;
   /** No once-per-run reopening of the bot's own regions after a no-path search started inside one. */
   readonly ownRegionsShut?: boolean;
+  readonly openOwnPlots?: boolean; // Its own plots, not the boxes on them, open from the first search (shelter climb).
   /** Lets routes swim deep open water (`deep-water.ts`); off by default: it is crossed by boat (`navigate`). */
   readonly allowDeepWater?: boolean;
   /** `"allow"`: a survival escape may land on farmland (a landing tramples the crop); absent, no route lands on it. */
@@ -488,7 +489,7 @@ export function createMineflayerMovementPolicy(
   const regionRefusal = (x: number, y: number, z: number): PolicyDecision | null => {
     const regions = readProtectedRegions(bot);
     if (regions.length === 0) return null;
-    const region = protectedRegionAt(regions, bot.game.dimension, x, y, z, options.ignoreRegionsOwnedBy ?? (ownRegionsOpen ? bot.username : undefined));
+    const region = routeRefusingRegion(bot, regions, { x, y, z }, options.ignoreRegionsOwnedBy ?? (ownRegionsOpen ? bot.username : undefined), options.openOwnPlots);
     return region === null ? null : { kind: "prohibited", reason: regionRefusalText(region) };
   };
 

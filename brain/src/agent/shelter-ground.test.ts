@@ -12,6 +12,7 @@ import { SKILL_NAMES } from "../actions.ts";
 import { situationEventPart } from "../prompt-parts.ts";
 import type { BlockArea, BotSnapshot } from "../runtime-client.ts";
 import { scriptedMind, testPersona } from "../testing.ts";
+import { homePlot, setShelterTime, shelterRuntime } from "../skills/dig-shelter-fixture.test.ts";
 import { FETCH, ordinary, reaches, setup } from "./situation-fixtures.test.ts";
 
 const DIG = '{"skill":"dig_shelter"}';
@@ -310,4 +311,29 @@ scene("searchShelter equals the flow: a water world fails dig_shelter with the s
     const ended = await clock.settle(dry, 20_000);
     assert.equal(ended.status === "failed" && ended.detail.startsWith(NO_GROUND), false, "dig_shelter on ground does not fail with no ground");
   });
+});
+
+// The night path saves her life: the menu's ground check, the pick and the step each have to know her plot is hers.
+scene("the night situation on her own home plot offers the dig, and the pick digs in, waits and climbs out", async (clock) => {
+  const runtime = shelterRuntime(11_900);
+  runtime.areas = [homePlot("Ayla")];
+  const h = setup(clock, {}, runtime);
+  runtime.durations.navigate = 0; // The walk out of the hole is not what is under test.
+  try {
+    h.action.reply({ step: { skill: "dig_shelter" } }, { done: "carry on" });
+    await h.start(); await h.night();
+    await reaches(clock, () => h.situations().some((row) => row.event === "decided" || row.event === "skipped"));
+    const asked = h.situations().find((row) => row.event === "requested");
+    assert.ok(asked?.offeredForms?.includes(DIG), JSON.stringify(h.situations().map((row) => [row.event, row.noGround])));
+    await reaches(clock, () => runtime.snapshot.position.y === 61);
+    // The menu built again for a later request (`laterInput`, a night event still on the stack) knows the plot is hers too.
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 64, z: 0.5 } };
+    const event = h.stack.find((work) => work.situation?.info.kind === "night");
+    assert.ok(event, "the night event is still on the stack");
+    const later = await h.agent["situations"].laterInput(event, runtime.snapshot);
+    assert.ok(later!.view.options.some(({ form }) => form === DIG), String(later!.view.noGround));
+    runtime.snapshot = { ...runtime.snapshot, position: { x: 0.5, y: 61, z: 0.5 } };
+    setShelterTime(runtime, 23_459);
+    await reaches(clock, () => runtime.snapshot.position.y === 63);
+  } finally { await h.stop(); }
 });

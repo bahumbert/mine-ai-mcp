@@ -1,4 +1,5 @@
 // The model-callable shelter skill supplies objective, memory and liveness context to the shelter flow.
+import { withoutOwnPlots } from "../../../src/world/protected-regions.ts";
 import type { Step } from "../actions.ts";
 import { shelterNightOf } from "../agent/situations.ts";
 import type { BotRuntime } from "../runtime-client.ts";
@@ -22,7 +23,7 @@ export async function digShelter(context: SkillContext, step: Extract<Step, { sk
     runtime: context.runtime,
     body: context.body,
     signal: context.signal,
-    areas: context.areas ?? [],
+    areas: withoutOwnPlots(context.areas ?? [], context.self),
     needed: context.needed?.(snapshot),
     alive: context.alive,
     dayCame: async () => !(await shelterNight(context.runtime)),

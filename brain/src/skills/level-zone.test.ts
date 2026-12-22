@@ -4,6 +4,7 @@ import test from "node:test";
 import { stepSchema } from "../actions.ts";
 import { runStep } from "../skills.ts";
 import { planLevelFor } from "./level-zone.ts";
+import type { ProtectedArea } from "../runtime-client.ts";
 import { FakeRuntime } from "../testing.ts";
 import { contextFor, describeCall, HOUSE_RECIPES, builds, refusedBuild } from "./skill-fixtures.test.ts";
 
@@ -171,6 +172,40 @@ test("level_area never levels over a protected area, her own houses included", a
   assert.deepEqual(result, {
     status: "failed",
     detail: "6x6 at y 64 overlaps protected areas #4 'small medieval house' (yours: leveling would dig it up), #5 'Steve's garden' (owned by Steve): choose another zone clear of them, or ask whoever asked you",
+  });
+  assert.deepEqual(builds(runtime), []);
+});
+
+/** Her home plot (ADR-035) of 21 by 21 columns, and her house's own box inside it, as the runtime's areas. */
+const ownHomePlot = (): ProtectedArea[] => [
+  { regionId: 1, label: "home", owner: "Ayla", plot: { kind: "home", centre: { x: 0, y: 64, z: 0 } }, min: { x: -10, y: 50, z: -10 }, max: { x: 10, y: 80, z: 10 } },
+  { regionId: 2, label: "house", owner: "Ayla", min: { x: 3, y: 60, z: 3 }, max: { x: 9, y: 72, z: 9 } },
+];
+
+test("levelling the yard of her home plot is done: an own plot is no protection to level in", async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }, { name: "dirt", count: 4 }] };
+  runtime.areas = ownHomePlot();
+  runtime.world.set("-2,63,-2", "air");
+  const context = contextFor(runtime, { self: "Ayla", areas: [] });
+  const result = await runStep(stepSchema.parse({ skill: "level_area", x1: -4, z1: -4, x2: -1, z2: -1, y: 64 }), context);
+  assert.deepEqual(result, { status: "done", detail: "leveled 4x4 at y 64: dug 0, filled 1" });
+  assert.deepEqual(builds(runtime).flatMap((call) => call.blocks), [{ x: -2, y: 63, z: -2, block_name: "dirt" }]);
+});
+
+const tomsFarmPlot: ProtectedArea = { regionId: 3, label: "Tom's farm", owner: "Tom", plot: { kind: "farm", centre: { x: 26, y: 64, z: 26 } }, min: { x: 20, y: 50, z: 20 }, max: { x: 30, y: 80, z: 30 } };
+
+for (const [name, zone, area] of [
+  ["her house's own box inside her plot: the house is named, the plot is not", { x1: 3, z1: 3, x2: 5, z2: 5 }, "#2 'house' (yours: leveling would dig it up)"],
+  ["another owner's plot", { x1: 22, z1: 22, x2: 24, z2: 24 }, "#3 'Tom's farm' (owned by Tom)"],
+] as const) test(`levelling is refused over ${name}`, async () => {
+  const runtime = new FakeRuntime();
+  runtime.snapshot = { ...runtime.snapshot, inventory: [{ name: "wooden_shovel", count: 1 }] };
+  runtime.areas = [...ownHomePlot(), tomsFarmPlot];
+  const result = await runStep(stepSchema.parse({ skill: "level_area", ...zone, y: 64 }), contextFor(runtime, { self: "Ayla" }));
+  assert.deepEqual(result, {
+    status: "failed",
+    detail: `3x3 at y 64 overlaps protected area ${area}: choose another zone clear of it, or ask whoever asked you`,
   });
   assert.deepEqual(builds(runtime), []);
 });
