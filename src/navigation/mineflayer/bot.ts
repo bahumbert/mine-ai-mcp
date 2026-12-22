@@ -56,6 +56,7 @@ import { longestBreakDurationMs } from "./break-duration.js";
 import { reportNavigationDig } from "./dig-observer.js";
 import { breakFallHazard, breakSupportFailure, equipDigTool, putAwayHeldTool, visibleDigAim, type BreakAim } from "./dig-preparation.js";
 import { requestCellResync } from "./cell-resync.js";
+import { activateEffect } from "./activate-effect.js";
 import { stepUpCeilings, type CeilingBlock } from "./step-up-ceiling.js";
 import { watchServerChange } from "./server-block-changes.js";
 import { clearFallingColumn } from "./falling-column.js";
@@ -138,7 +139,7 @@ export function mineflayerBotSurface(bot: Bot): MineflayerBotSurface {
     longestBreakDurationMs: (position, toolType) => longestBreakDurationMs(bot, position, toolType),
     placementObstacle: (position) => occupiedCell(bot, position),
     placeBlock: (support, face) => placeWithoutLooking(bot, support as WorldBlock, new Vec3(face.x, face.y, face.z)),
-    activateBlock: (target) => bot.activateBlock(block(target)),
+    sendBlockUse: (target) => (bot as unknown as { _sendBlockUse(block: unknown): void })._sendBlockUse(target),
     requestCellResync: (cell, signal) => requestCellResync(bot, new Vec3(cell.x, cell.y, cell.z), signal),
     watchServerChange: (cell) => watchServerChange(bot, cell),
     combatResourceReceipt: () => recordCombatResourceReceipt(bot, { kind: "scaffold_placed" }),
@@ -763,14 +764,6 @@ export class MineflayerBot implements NavigationBot {
     }
     return null;
   }
-  /** The activation half of `startEffect`. Null on success. */
-  async #activateEffect(operation: Extract<PlannedOperation, { kind: "activate" }>, markIssued: () => void): Promise<EffectFailure | null> {
-    const block = this.bot.blockAt(new Vec3(operation.position.x, operation.position.y, operation.position.z));
-    if (!block) return { kind: "failed", observation: "Activation target was not loaded." } as const;
-    markIssued();
-    await this.bot.activateBlock(block);
-    return null;
-  }
   startEffect(
     operation: Exclude<PlannedOperation, { kind: "move" }>,
     _token: AttemptToken,
@@ -791,7 +784,7 @@ export class MineflayerBot implements NavigationBot {
             ? await this.#breakEffect(operation, effectSignal, markIssued)
             : operation.kind === "place"
               ? await this.#placeEffect(operation, effectSignal, markIssued)
-              : await this.#activateEffect(operation, markIssued);
+              : await activateEffect(this.bot, operation, effectSignal, markIssued);
         if (failed) return failed;
         if (!cancelled && operation.kind === "place") this.bot.combatResourceReceipt?.();
         return cancelled

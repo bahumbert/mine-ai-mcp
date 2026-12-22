@@ -252,6 +252,10 @@ export const leadAnimalsOutcomes = {
   insideShut: "you are inside your pen with the gates shut; walking out opens a gate",
   /** The same, with the food still in the hand: the animals follow while it is (a cancel or a stop between the shut and the food away). */
   insideShutFoodHeld: "you are inside your pen with the gates shut and the food still in your hand, so the animals follow: put it away or equip another item, then walk out (it opens a gate)",
+  /** A stop or a cancel with a gate use of the call still unanswered: the server may yet turn that gate, so no gate is said to be shut. */
+  gateUnanswered: "a gate use got no answer yet, so a gate may still turn: once you stand outside the pen, shut each with use_gate",
+  /** The same, with the food still in the hand: the animals follow while it is. */
+  gateUnansweredFoodHeld: "a gate use got no answer yet, so a gate may still turn, and the food is still in your hand, so the animals follow: put it away or equip another item, and once you stand outside the pen, shut each gate with use_gate",
   foodHeld: (food: string) =>
     `[LEAD_FOOD_HELD] you are inside your pen with the gates shut and the ${food} still in your hand: no slot is free and none holds another item; free a slot, then walk out (it opens a gate)`,
   gateStuck: (gate: LeadCell) => `[LEAD_GATE_OPEN] the gate at ${placeText(gate)} is open: you could not step clear of it; step out of its cell, then shut it with use_gate`,

@@ -73,7 +73,11 @@ export interface MineflayerBotSurface {
   /** Place against a face. The port has already aimed; the surface must not re-aim. */
   placementObstacle(position: Position3): string | null;
   placeBlock(support: unknown, face: Position3): Promise<void>;
-  activateBlock(block: unknown): Promise<void>;
+  /**
+   * Send one use of the block and nothing else (Mineflayer's `_sendBlockUse`, the send half of `activateBlock`): the caller has aimed, so no wait
+   * sits between its last check and the packet.
+   */
+  sendBlockUse(block: unknown): void;
   /** Ask the server to send `cell` again; see `cell-resync.ts`. Optional so fakes need no change. */
   requestCellResync?(cell: Position3, signal: AbortSignal): Promise<CellResync>;
   /** Listen for the server's own packet about `cell`: a break is done when the server says so, not when the dig timer ends. Optional so fakes need no change (their dig is the answer). */

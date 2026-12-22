@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createFakeBot, createFakeClock } from "../../test-support/fake-bot/index.js";
 import { flatWorld, observation } from "../../test-support/navigation.js";
 import { MemoryWorld } from "../world/memory-world.js";
 import { LeftOpenPassages } from "./left-open-passages.js";
@@ -205,6 +206,8 @@ test("a run's hand-off does not keep a gate closed by then, nor a door that was 
   const run = new OpenedPassages(world, "overworld", registry);
   run.remember(run.closedAt(position));
   setDoor(true);
+  // The run read it open: the use is answered. Unread, a shut gate would still be waited for.
+  run.pending(observation(1));
   setDoor(false);
   run.handOff(observation(1));
   assert.deepEqual(registry.take("overworld"), []);
@@ -282,3 +285,128 @@ test("openPassageAt: an open gate is one cell, an open door two; a shut, unloade
   assert.equal(openPassageAt(new MemoryWorld(), position), null, "an unloaded cell is none");
   assert.equal(openPassageAt(world, { x: 0, y: 62, z: 0 }), null, "stone is none");
 });
+
+// ---- a use the server has not answered (plan 2026-12-22-level6-d-fixes-runtime Task R4) -----------------------------------------------------------
+
+/** The door, a server clock at `tps`, and runs sharing one registry: each run is one `OpenedPassages`. */
+function uses(tps: number) {
+  const clock = createFakeClock({ mode: "mocked" });
+  const installed = clock.install();
+  const fake = createFakeBot({ clock, server: { ticksPerSecond: tps } });
+  const registry = new LeftOpenPassages();
+  return {
+    ...fixture(),
+    fake,
+    registry,
+    [Symbol.dispose]: () => installed[Symbol.dispose](),
+    run: (world: MemoryWorld) => new OpenedPassages(world, "overworld", registry, true, () => fake.bot.time.age),
+    ticks: (count: number) => clock.advance((count * 1_000) / tps, 5),
+  };
+}
+
+for (const tps of [20, 10]) {
+  const rate = `at ${tps} tps`;
+
+  test(`an opening with no answer outlives its run for 40 ticks; shut past them it is nobody's, so another's open is left alone ${rate}`, async () => {
+    using rig = uses(tps);
+    const { world, position, setDoor, run, ticks } = rig;
+    const first = run(world);
+    first.useAt(position)();
+    first.handOff(observation(3));
+    await ticks(40);
+    const second = run(world);
+    assert.equal(second.hasOpened, true, "40 ticks after the send it is still waited for");
+    assert.equal(second.nextToClose(observation(3)), null, "it reads shut: nothing to close yet");
+    second.handOff(observation(3));
+    await ticks(41);
+    assert.equal(run(world).hasOpened, false, "past its deadline the shut block is the truth");
+    setDoor(true);
+    assert.equal(run(world).hasOpened, false, "a gate someone opened later is not taken as the bot's");
+  });
+
+  for (const loadsOpen of [true, false]) {
+    test(`a deadline passed with the gate unloaded keeps the entry, judged when it loads ${loadsOpen ? "open" : "shut"} ${rate}`, async () => {
+      using rig = uses(tps);
+      const { world, position, setDoor, run, ticks } = rig;
+      const first = run(world);
+      first.useAt(position)();
+      first.handOff(observation(3));
+      await ticks(100);
+      const away = run(new MemoryWorld());
+      assert.equal(away.nextToClose(observation(3)), null);
+      assert.equal(away.hasOpened, true, "not loaded: not judged");
+      away.handOff(observation(3));
+      setDoor(loadsOpen);
+      const back = run(world);
+      assert.equal(back.nextToClose(observation(3))?.group ?? null, loadsOpen ? "oak_door:1,63,0" : null);
+      assert.equal(back.hasOpened, loadsOpen);
+    });
+  }
+
+  test(`a run that ends in another dimension keeps an unanswered opening past its deadline, judged back in its own ${rate}`, async () => {
+    using rig = uses(tps);
+    const { world, position, setDoor, run, ticks } = rig;
+    const first = run(world);
+    first.useAt(position)();
+    await ticks(100);
+    first.handOff({ ...observation(3), dimension: "the_nether" });
+    setDoor(true);
+    assert.deepEqual(run(world).nextToClose(observation(3))?.position, position);
+  });
+
+  test(`a close with no answer gets no second use until its answer or 40 ticks; then the open block is the truth ${rate}`, async () => {
+    using rig = uses(tps);
+    const { world, position, setDoor, run, ticks } = rig;
+    const first = run(world);
+    first.useAt(position)();
+    setDoor(true);
+    assert.ok(first.nextToClose(observation(3)));
+    first.useAt(position)();
+    assert.equal(first.nextToClose(observation(3)), null, "the close is sent");
+    assert.match(first.pending(observation(3))[0]!.observation, /Closing was issued/);
+    first.handOff(observation(3));
+    await ticks(40);
+    const second = run(world);
+    assert.equal(second.nextToClose(observation(3)), null, "still waited for");
+    await ticks(41);
+    assert.deepEqual(second.nextToClose(observation(3))?.position, position, "unanswered and open: close it again");
+  });
+
+  test(`an inherited opening that never took, dropped during a run, counts as no close ${rate}`, async () => {
+    using rig = uses(tps);
+    const { world, position, run, ticks } = rig;
+    const first = run(world);
+    first.useAt(position)();
+    first.handOff(observation(3));
+    const second = run(world);
+    await ticks(100);
+    assert.deepEqual(second.pending(observation(3)), []);
+    assert.deepEqual([second.hasOpened, second.inheritedClosed], [false, 0]);
+  });
+
+  test(`a close answered after its run counts as the next run's inherited close ${rate}`, async () => {
+    using rig = uses(tps);
+    const { world, position, setDoor, run } = rig;
+    const first = run(world);
+    first.useAt(position)();
+    setDoor(true);
+    assert.ok(first.nextToClose(observation(3)));
+    first.useAt(position)();
+    first.handOff(observation(3));
+    const second = run(world);
+    setDoor(false);
+    assert.deepEqual(second.pending(observation(3)), []);
+    assert.deepEqual([second.hasOpened, second.inheritedClosed], [false, 1]);
+  });
+
+  test(`a server that stops leaves no use waited for: the wall backstop ends it ${rate}`, async () => {
+    using rig = uses(tps);
+    const { world, position, run, fake } = rig;
+    const first = run(world);
+    first.useAt(position)();
+    first.handOff(observation(3));
+    fake.server.stop();
+    await rig.ticks(10 * tps);
+    assert.equal(run(world).hasOpened, false);
+  });
+}

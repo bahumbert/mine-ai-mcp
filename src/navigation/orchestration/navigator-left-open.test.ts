@@ -12,21 +12,26 @@ import type { MemoryWorld } from "../world/memory-world.js";
 import { createNavigator, type NavigationAdmission } from "./navigator.js";
 
 /**
- * Answers each door activation after one server tick-pace, toggling the two-cell door it names.
- * Stopgaps (unverified on the server; `.agent/claude/rules/code-changes.md`, a fake answers only what the game was measured to answer): the answer lands after one tick-pace, whose
- * timing `animal-pen-gate-measures.md` measured for the pen gate only (6 of 6, 0 or 1 tick); the toggle moves both halves
+ * Answers each door activation `answerTicks` server ticks after it, toggling the two-cell door it names. The use is sent by `startEffect`, so a cancel
+ * after it does not call the answer off: the game toggles a use it was sent, cancelled or not.
+ * Stopgaps (unverified on the server; `.agent/claude/rules/code-changes.md`, a fake answers only what the game was measured to answer): the answer's timing,
+ * which `animal-pen-gate-measures.md` measured for the pen gate only (6 of 6, 0 or 1 tick); the toggle moving both halves
  * and the failed close's text "The gate would not close." are not measured. Each waits for a contract check of a gate's
  * use and close answers (`tests/minecraft/contract/`), run on the fake and the real 1.21.4 server, then the fake.
  */
 class DoorBot extends FakeNavigationBot {
   answer = true;
   failClose = false;
+  answerTicks = 60;
+  uses = 0;
+  /** Run once the use `n` (from 1) is sent: a test cancels a run at it. */
+  onUse: (n: number) => void = () => {};
   constructor(readonly world: MemoryWorld, readonly fake: FakeHarness, readonly rate: number) { super(); }
   worldAge() { return this.fake.bot.time.age; }
   override startEffect(operation: Exclude<PlannedOperation, { kind: "move" }>): EffectHandle {
     let finish!: (result: { kind: "accepted" } | { kind: "failed"; observation: string }) => void;
     const completion = new Promise<Parameters<typeof finish>[0]>(resolve => { finish = resolve; });
-    const clear = this.fake.clock.after(60_000 / this.rate, () => {
+    this.fake.clock.after((this.answerTicks * 1_000) / this.rate, () => {
       if (!this.answer) return;
       if (operation.kind === "activate") {
         if (this.failClose && doorOpen(this.world)) return finish({ kind: "failed", observation: "The gate would not close." });
@@ -35,7 +40,9 @@ class DoorBot extends FakeNavigationBot {
       this.current = { ...this.current, worldRevision: this.world.revision };
       finish({ kind: "accepted" });
     });
-    return { issued: true, completion, cancel: () => { clear(); finish({ kind: "failed", observation: "cancelled" }); } };
+    const n = ++this.uses;
+    queueMicrotask(() => this.onUse(n));
+    return { issued: true, completion, cancel: () => finish({ kind: "failed", observation: "cancelled" }) };
   }
 }
 
@@ -369,5 +376,122 @@ for (const rate of [20, 10]) {
     assert.equal(outcome.kind, "completed");
     assert.equal(outcome.evidence.inheritedClosed, 1, "the run after the cancel closed the gate the cancelled run left open");
     assert.equal(doorOpen(world), false, "the gate is closed in the world");
+  });
+}
+
+// ---- a use the server has not answered when its run ends (plan 2026-12-22-level6-d-fixes-runtime Task R4, review 2026-12-22-p4-level6-d s5 B1) -------
+
+type Rig = ReturnType<typeof startDoorNavigation>;
+const DOOR = { x: 1, y: 63, z: 0 };
+
+/** One run to `x` to its end, the clock moving in 5 ms steps (a coarse step would let the server answer before the next run starts). */
+async function walkTo({ clock, navigator, policy }: Rig, x: number, options: { readonly closeLeftOpen?: false } = {}, cancel?: { readonly bot: DoorBot; readonly use: number }) {
+  const started = navigator.startRun({ goal: exactBlockGoal({ x, y: 63, z: 0 }), policy, ...options });
+  if (started.kind !== "started") return assert.fail("busy");
+  if (cancel) cancel.bot.onUse = (n) => { if (n === cancel.use) started.handle.cancel("retarget"); };
+  await clock.advance(5, 5);
+  return await clock.settle(started.handle.outcome, 60_000);
+}
+
+/** The rig with a server that answers a use one tick after it, and the bot two cells before the door. */
+function promptDoorNavigation(rate: number) {
+  const rig = startDoorNavigation(rate);
+  rig.bot.answerTicks = 1;
+  rig.bot.current = observation(-1, 63, 0);
+  return rig;
+}
+
+for (const rate of [20, 10]) {
+  for (const closeLeftOpen of [undefined, false] as const) for (const gapMs of [0, 25, 200]) {
+    test(`a run stopped just after its OPEN was sent: the later walks shut the gate, the next one ${gapMs} ms later (closeLeftOpen ${closeLeftOpen}), at ${rate} tps`, async () => {
+      const rig = promptDoorNavigation(rate);
+      const { clock, world, bot } = rig;
+      using _timers = clock.install();
+      const first = await walkTo(rig, 5, {}, { bot, use: 1 });
+      assert.deepEqual([first.kind, bot.uses, doorOpen(world)], ["stopped", 1, false], "the run is stopped before the server answers");
+      await clock.advance(gapMs, 5);
+      await walkTo(rig, -2, closeLeftOpen === false ? { closeLeftOpen } : {});
+      await clock.advance(2_000, 25);
+      await walkTo(rig, -1);
+      await clock.advance(2_000, 25);
+      assert.deepEqual([doorOpen(world), bot.uses], [false, 2], "one use opened it, one shut it");
+    });
+  }
+
+  for (const gapMs of [0, 25, 200]) {
+    test(`a run stopped just after its CLOSE was sent: no later run opens the gate again, the next one ${gapMs} ms later, at ${rate} tps`, async () => {
+      const rig = promptDoorNavigation(rate);
+      const { clock, world, bot } = rig;
+      using _timers = clock.install();
+      const first = await walkTo(rig, 5, {}, { bot, use: 2 });
+      assert.deepEqual([first.kind, bot.uses, doorOpen(world)], ["stopped", 2, true], "the run is stopped before the close is answered");
+      await clock.advance(gapMs, 5);
+      await walkTo(rig, 3);
+      await clock.advance(2_000, 25);
+      await walkTo(rig, 4);
+      await clock.advance(2_000, 25);
+      assert.deepEqual([doorOpen(world), bot.uses], [false, 2], "no second close was sent for one still unanswered");
+    });
+  }
+
+  test(`a close whose confirmation expired is waited for no more: it is sent again at once, at ${rate} tps`, async () => {
+    const rig = promptDoorNavigation(rate);
+    const { clock, world, bot } = rig;
+    using _timers = clock.install();
+    // The close (use 2) is never answered: the run waits out its confirmation, far past the use's 40 ticks.
+    bot.onUse = (n) => { bot.answerTicks = n === 1 ? 100_000 : 1; };
+    await walkTo(rig, 5);
+    assert.deepEqual([doorOpen(world), bot.uses], [false, 3], "no second 40-tick wait follows the expired one");
+  });
+
+  test(`a use still unanswered through a dimension change is judged back in its dimension, and the gate is shut there, at ${rate} tps`, async () => {
+    const rig = promptDoorNavigation(rate);
+    const { clock, world, bot, navigator, policy } = rig;
+    using _timers = clock.install();
+    const started = navigator.startRun({ goal: exactBlockGoal({ x: 5, y: 63, z: 0 }), policy });
+    if (started.kind !== "started") return assert.fail("busy");
+    bot.onUse = () => {
+      bot.current = { ...bot.current, dimension: "the_nether" };
+      navigator.terminateActive("dimension changed to the_nether");
+    };
+    await clock.advance(5, 5);
+    await clock.settle(started.handle.outcome, 60_000);
+    await clock.advance(10_000, 25);
+    assert.equal(doorOpen(world), true, "the server opened it while the bot was away");
+    bot.current = observation(-1, 63, 0);
+    await walkTo(rig, -2);
+    await clock.advance(2_000, 25);
+    assert.equal(doorOpen(world), false, "the next walk in the gate's dimension shut it");
+  });
+
+  test(`a gate handed with an unanswered opening use is kept while it reads shut, and shut once it opens, at ${rate} tps`, async () => {
+    const rig = promptDoorNavigation(rate);
+    const { clock, world, bot, navigator } = rig;
+    using _timers = clock.install();
+    assert.equal(navigator.keepLeftOpen([{ ...DOOR, unanswered: "opening" }]), 1, "kept though it reads shut");
+    const sent = recordEffects(bot);
+    await walkTo(rig, -2);
+    assert.deepEqual(sent, [], "it reads shut: no use is sent for it");
+    // The caller's use is answered now.
+    setDoor(world, true);
+    const next = await walkTo(rig, -1);
+    assert.equal(next.evidence.inheritedClosed, 1);
+    assert.equal(doorOpen(world), false);
+  });
+
+  test(`a gate handed with an unanswered closing use gets no second use before the answer, at ${rate} tps`, async () => {
+    const rig = promptDoorNavigation(rate);
+    const { clock, world, bot, navigator } = rig;
+    using _timers = clock.install();
+    setDoor(world, true);
+    assert.equal(navigator.keepLeftOpen([{ ...DOOR, unanswered: "closing" }]), 1);
+    const sent = recordEffects(bot);
+    await walkTo(rig, -2);
+    assert.deepEqual(sent, [], "a second use would open it again");
+    // The caller's use is answered now.
+    setDoor(world, false);
+    await walkTo(rig, -1);
+    assert.deepEqual(sent, []);
+    assert.equal(navigator.keepLeftOpen([{ ...DOOR, unanswered: "closing" }]), 0, "it reads shut: the close was answered, nothing to keep");
   });
 }

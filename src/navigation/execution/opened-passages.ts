@@ -1,4 +1,6 @@
+import { monotonicNow } from "../../utils/monotonic-clock.js";
 import { STANDING_EYE_HEIGHT } from "../../world/block-visibility.js";
+import type { ServerTickDeadline } from "../../world/world-age.js";
 import type { PlannedOperation, PlannedStep } from "../movements/movement.js";
 import { navigationFeet } from "../world/block-geometry.js";
 import {
@@ -8,7 +10,7 @@ import {
   type Position3,
   type WorldView,
 } from "../world/world.js";
-import type { LeftOpenPassages } from "./left-open-passages.js";
+import { useDeadline, type LeftOpenEntry, type LeftOpenPassages, type PassageState } from "./left-open-passages.js";
 
 export interface OpenedPassage {
   readonly group: string;
@@ -36,9 +38,32 @@ function passageAt(world: WorldView, position: BlockPosition, open: boolean): Op
   return { group, position: lower, cells };
 }
 
-/** The open doorway at `position` (`passageAt`, open): what a caller that opened a gate itself hands the navigator (`Navigator.keepLeftOpen`). */
+/** The open doorway at `position` (`passageAt`, open). */
 export function openPassageAt(world: WorldView, position: BlockPosition): OpenedPassage | null {
   return passageAt(world, position, true);
+}
+
+/** A gate a caller left (`Navigator.keepLeftOpen`): `unanswered` names a use of it the server has not answered, so the gate may still turn. */
+export type LeftGate = BlockPosition & { readonly unanswered?: "opening" | "closing" };
+
+/**
+ * What the navigator keeps of a gate a caller left, or null: an open one; one that still reads shut whose opening use has no answer; one that
+ * still reads open whose closing use has none (it gets no second use until the answer or the deadline). A cell with no loaded openable block,
+ * and a shut one with no opening to wait for, is not kept.
+ */
+export function leftPassage(world: WorldView, { unanswered, ...gate }: LeftGate, readAge: () => number | null | undefined): Omit<LeftOpenEntry, "dimension"> | null {
+  const open = openPassageAt(world, gate);
+  if (open) return unanswered === "closing" ? { passage: open, state: "closing", due: useDeadline(readAge) } : { passage: open, state: "open" };
+  const shut = unanswered === "opening" ? passageAt(world, gate, false) : null;
+  return shut && { passage: shut, state: "opening", due: useDeadline(readAge) };
+}
+
+/** A doorway a run knows: the one it opened or inherited, its state and how long its unanswered use is waited for. */
+interface Tracked {
+  readonly passage: OpenedPassage;
+  state: PassageState;
+  due?: ServerTickDeadline;
+  readonly inherited: boolean;
 }
 
 /**
@@ -49,7 +74,7 @@ export function openPassageAt(world: WorldView, position: BlockPosition): Opened
  * hands back the gates it opened itself.
  */
 export class OpenedPassages {
-  readonly #opened = new Map<string, { passage: OpenedPassage; state: "opening" | "open"; inherited: boolean }>();
+  readonly #opened = new Map<string, Tracked>();
   readonly #leftOpen: LeftOpenPassages | undefined;
   #inheritedClosed = 0;
   #handedOff = false;
@@ -59,11 +84,14 @@ export class OpenedPassages {
     readonly dimension: string,
     leftOpen?: LeftOpenPassages,
     takes = true,
+    /** The server's world age, which an unanswered use's deadline counts on; unknown, the deadline counts real time. */
+    readonly readAge: () => number | null | undefined = () => undefined,
   ) {
     this.#leftOpen = leftOpen;
     if (!takes) return;
-    for (const { passage, state } of leftOpen?.take(dimension) ?? []) {
-      if (!this.#gone(passage)) this.#opened.set(passage.group, { passage, state, inherited: true });
+    for (const { passage, state, due } of leftOpen?.take(dimension) ?? []) {
+      const entry: Tracked = { passage, state, due, inherited: true };
+      if (!this.#gone(entry)) this.#opened.set(passage.group, entry);
     }
   }
 
@@ -87,8 +115,8 @@ export class OpenedPassages {
 
   /**
    * Called once when the run ends: its gates still open go back to the registry, except those whose loaded
-   * cells read closed or hold another block. After a dimension change the world is not this dimension's,
-   * so nothing is judged: the next run drops any gate that is closed when it reads it.
+   * cells read closed or hold another block with no use of theirs still waited for. After a dimension change
+   * the world is not this dimension's, so nothing is judged: the next run judges each when it takes it.
    */
   handOff(observed: NavigationObservation): void {
     if (this.#handedOff) return;
@@ -97,26 +125,56 @@ export class OpenedPassages {
     const trusted = observed.dimension === this.dimension;
     this.#leftOpen.keep(
       [...this.#opened.values()]
-        .filter(({ passage }) => !(trusted && this.#gone(passage)))
-        .map(({ passage, state }) => ({ passage, dimension: this.dimension, state })),
+        .filter((entry) => !(trusted && this.#gone(entry)))
+        .map(({ passage, state, due }) => ({ passage, dimension: this.dimension, state, ...(due && { due }) })),
     );
   }
 
-  /** Some loaded cell of the gate reads closed or holds another block: nothing of it is left to close. */
-  #gone(passage: OpenedPassage): boolean {
-    return passage.cells.some((position) => {
+  /** Some loaded cell of the gate reads closed or holds another block, and no use may still turn it: nothing of it is left to close. */
+  #gone(entry: Tracked): boolean {
+    return !this.#awaited(entry) && entry.passage.cells.some((position) => {
       const block = this.world.blockAt(position.x, position.y, position.z);
-      return block.kind === "loaded" && (activationGroupAt(block, position) !== passage.group || !block.traits.open);
+      return block.kind === "loaded" && (activationGroupAt(block, position) !== entry.passage.group || !block.traits.open);
     });
+  }
+
+  /** A use sent and not answered: the gate does not read what it asked, and its deadline has not passed. */
+  #awaited({ passage, state, due }: Tracked): boolean {
+    if (due === undefined) return false;
+    const answered = state === "opening" ? this.#someOpen(passage) : passage.cells.every((cell) => this.#reads(passage, cell, false));
+    return !answered && !due.passed(monotonicNow());
+  }
+
+  #reads(passage: OpenedPassage, cell: BlockPosition, open: boolean): boolean {
+    const block = this.world.blockAt(cell.x, cell.y, cell.z);
+    return block.kind === "loaded" && activationGroupAt(block, cell) === passage.group && Boolean(block.traits.open) === open;
+  }
+
+  #someOpen(passage: OpenedPassage): boolean {
+    return passage.cells.some((cell) => this.#reads(passage, cell, true));
   }
 
   closedAt(position: BlockPosition): OpenedPassage | null {
     return passageAt(this.world, position, false);
   }
 
-  /** Called only after the activation was issued, including an acknowledgement arriving after cancellation. */
-  remember(passage: OpenedPassage | null): void {
-    if (passage) this.#opened.set(passage.group, { passage, state: "opening", inherited: false });
+  /** Called only after the activation was issued, including an acknowledgement arriving after cancellation. `awaited` false: its answer is waited for no more. */
+  remember(passage: OpenedPassage | null, awaited = true): void {
+    if (passage) this.#opened.set(passage.group, { passage, state: "opening", due: awaited ? useDeadline(this.readAge) : undefined, inherited: false });
+  }
+
+  /**
+   * Read before a use at `position` is sent; the returned call notes it once it was issued: an opening the run now owes, or the close of one it
+   * knows. A use the run already waited out (an expired confirmation, far past `useDeadline`) is waited for no more: the loaded block is the truth.
+   */
+  useAt(position: BlockPosition): (awaited?: boolean) => void {
+    const shut = this.closedAt(position);
+    const open = shut ? null : openPassageAt(this.world, position);
+    return (awaited = true) => {
+      this.remember(shut, awaited);
+      const closing = awaited && open && this.#opened.get(open.group);
+      if (closing) Object.assign(closing, { state: "closing", due: useDeadline(this.readAge) });
+    };
   }
 
   #obstruction(passage: OpenedPassage, observed: NavigationObservation): string | null {
@@ -178,23 +236,13 @@ export class OpenedPassages {
   #refresh(observed: NavigationObservation): void {
     if (observed.dimension !== this.dimension) return;
     for (const [group, entry] of this.#opened) {
-      const { passage } = entry;
-      if (
-        passage.cells.some((position) => {
-          const block = this.world.blockAt(position.x, position.y, position.z);
-          return block.kind === "loaded" && activationGroupAt(block, position) === group && block.traits.open;
-        })
-      )
-        entry.state = "open";
-      if (
-        entry.state === "open" &&
-        passage.cells.every((position) => {
-          const block = this.world.blockAt(position.x, position.y, position.z);
-          return block.kind === "loaded" && activationGroupAt(block, position) === group && !block.traits.open;
-        })
-      ) {
+      if (this.#awaited(entry)) continue;
+      const { passage, state } = entry;
+      if (this.#someOpen(passage)) Object.assign(entry, { state: "open", due: undefined });
+      else if (passage.cells.every((cell) => this.#reads(passage, cell, false))) {
         this.#opened.delete(group);
-        if (entry.inherited) this.#inheritedClosed += 1;
+        // An opening that never took is nobody's close.
+        if (entry.inherited && state !== "opening") this.#inheritedClosed += 1;
       }
     }
   }
@@ -222,6 +270,8 @@ export class OpenedPassages {
       observation:
         state === "opening"
           ? "Opening was issued but has not been confirmed."
+          : state === "closing"
+          ? "Closing was issued but has not been confirmed."
           : (this.#obstruction(passage, observed) ?? "The doorway has not been confirmed closed."),
     }));
   }

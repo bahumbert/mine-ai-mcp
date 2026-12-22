@@ -333,7 +333,7 @@ export class RouteExecutor {
     const world = this.request.context.world;
     const targets = mutationTargets(world, step, operation, position, before, after);
     const { bot } = this.request.context;
-    const opened = operation.kind === "activate" ? this.request.passages.closedAt(position) : null;
+    const noteUse = operation.kind === "activate" ? this.request.passages.useAt(position) : null;
     this.request.phase(step, "confirming");
     const { result, issued } = await executeWorldEffect({
       ...this.request.context,
@@ -344,7 +344,7 @@ export class RouteExecutor {
         broughtBlocks: operation.kind === "break" ? operation.brings.length : 0 }),
       invalidated: this.#invalidatedResult,
     });
-    if (issued) this.request.passages.remember(opened);
+    if (issued) noteUse?.(result.kind !== "expired");
     if (result.kind === "cancelled" || result.kind === "invalidated") return result;
     const failed = { kind: operation.kind, position };
     if (result.kind === "effect_failed") {

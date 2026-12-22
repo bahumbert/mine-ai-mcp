@@ -1,0 +1,46 @@
+template: ../../templates/flat-single-action.yaml
+
+name: gate-use-cut
+tags: [regression]
+description: >-
+  Plan 2026-12-22-level6-d-fixes-runtime Task R4 (review 2026-12-22-p4-level6-d s5 B1): a walk through a fence gate is cancelled
+  on the tick it sends the gate's use. The server opens the gate after the run has ended; the next walk, away on the same side,
+  must shut it. Witnesses: the walk sent the use, A the server reads the gate open after the cancel, B it reads shut after run 2
+  (also the blockAt goal), C run 2 succeeds. Red on the code before Task R4 (witness B: the gate reads open after run 2).
+
+reset:
+  # A scene's reset replaces the template's reset list (the loader merges shallowly), so the template's band is repeated here.
+  - "fill -16 -59 -16 20 -40 16 air"
+  # The fence line and gate of a previous run, at y -60.
+  - "fill -8 -60 -8 8 -60 8 air"
+
+geometry:
+  - fill: { block: grass_block, from: [-8, -61, -8], to: [8, -61, 8] }
+  # A fence line across the bot's way, long enough that going round its end costs more than the gate.
+  - fill: { block: oak_fence, from: [0, -60, -8], to: [0, -60, 8] }
+  - setblock: { block: "oak_fence_gate[facing=east,open=false]", at: [0, -60, 0] }
+
+players:
+  - name: Actor
+    op: true
+    pos: [-3.5, -60, 0.5]
+
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/gate-use-cut.ts]
+
+params:
+  # Arena-local cells. Run 1 walks through the gate; run 2 walks back, within reach of the gate at its first step.
+  gate: { x: 0, y: -60, z: 0 }
+  through: { x: 4, y: -60, z: 0 }
+  away: { x: -5, y: -60, z: 0 }
+
+# The scene does not wait on purpose, so the joined 520-tick guard stays (S1); timeout 60 s is the wall hang detector (T7).
+goal:
+  kind: all
+  stillTicks: 520
+  timeout: 60
+  goals:
+    - { kind: blockAt, who: Actor, pos: [0, -60, 0], block: "oak_fence_gate[open=false]" }
+    - { kind: completion, who: Actor }

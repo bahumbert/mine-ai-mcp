@@ -17,7 +17,7 @@ import { isProtectedAnimal } from "../../world/protected-animals.js";
 import { waitForServerPaced } from "../../world/server-paced.js";
 import { AGE_PACKET_TICKS, serverPacedWallMs } from "../../world/world-age.js";
 import type { ActionContext } from "../action.js";
-import { useGate } from "../use-gate/index.js";
+import { useGate, type UseGateResult } from "../use-gate/index.js";
 import { cellOf, insideLeadBox, leadAnimalsOutcomes, penAdmission, penCell, type LeadAnimalsRequest, type LeadAnimalsResult, type LeadCell, type PenFrame } from "./contract.js";
 import { dropGoneFollowers, followedOf, holdFood, liveAnimal, lostOf, runLead, waitAndAssess, walkLegs, whereOf, withPenState, type PenReading, type Run, type Stop } from "./lead-animals.js";
 import { PEN_LEG_TICKS, penWalk, type PenWalkEnd } from "./pen-walk.js";
@@ -52,14 +52,21 @@ function gateReadsOpen(bot: Bot, gate: LeadCell): boolean | null {
   return typeof open === "boolean" ? open : null;
 }
 
+/** What a use of the call on `gate` still waits for: what it asked and the gate does not read yet, or null. */
+function awaitedUse(run: Run, gate: LeadCell): "opening" | "closing" | null {
+  const asked = run.tally.unanswered.get(gate);
+  return asked === undefined || gateReadsOpen(run.bot, gate) === (asked === "opening") ? null : asked;
+}
+
 /**
  * The followers inside the box and the gates' state, read when the receipt is made: true when any gate reads open, false when all read shut, null when one is no gate or not
  * loaded. The animals of the kind that walked in or stood outside (`joined`, `others`) are read against the ids noted inside the fence line just before the first gate opens
- * (`note`): before that call, both read as nothing.
+ * (`note`): before that call, both read as nothing. A follower the call lost is one of the `others` when it stands outside, and never one that `joined`.
  */
 function penReading(bot: Bot, run: Run, frame: PenFrame): PenReading {
   const noting: { ids: ReadonlySet<number> | null } = { ids: null };
   const followerIds = (): ReadonlySet<number> => new Set(run.tally.followers.map(({ id }) => id));
+  const countedIds = (): ReadonlySet<number> => new Set(run.tally.followers.filter(({ lost }) => !lost).map(({ id }) => id));
   const kindAnimals = (): Entity[] => Object.values(bot.entities).filter((entity) => entity !== bot.entity && entity.name === run.request.animal && entity.isValid);
   const inLine = (entity: Entity): boolean => insideFenceLine(entity.position, frame.box);
   return {
@@ -83,10 +90,11 @@ function penReading(bot: Bot, run: Run, frame: PenFrame): PenReading {
     },
     others: () => {
       if (noting.ids === null) return null;
-      const followers = followerIds();
+      const followers = countedIds();
       const cells = kindAnimals().filter((entity) => !inLine(entity) && !followers.has(entity.id) && !isProtectedAnimal(bot, entity)).map((entity) => cellOf(entity.position));
       return cells.length > 0 ? cells : null;
     },
+    useUnanswered: () => frame.gates.some((gate) => awaitedUse(run, gate) !== null),
   };
 }
 
@@ -109,20 +117,35 @@ function forget(openedGates: LeadCell[], gate: LeadCell): void {
 }
 
 /**
- * Open every gate from the outside cell, one use each: the stop with the use's own text when one does not open. A gate that was shut before the call and reads open now
- * joins `openedGates`; a gate already open before the call does not (the call did not open it). An abort ends the call (the receipt says the gates' state).
+ * One gate use of the call. A use sent with no answer (the call was cut after it, or the server is late) is noted: the gate may still turn. The signal is read first,
+ * so a cancel already in before the call never reads as a use sent.
  */
+async function useOnGate(run: Run, gate: LeadCell, open: boolean): Promise<UseGateResult> {
+  run.signal?.throwIfAborted();
+  const used = await useGate(run.bot, { x: gate.x, y: gate.y, z: gate.z, open }, { signal: run.signal });
+  if (used.status !== "failed" && used.status !== "succeeded" && used.open === null) run.tally.unanswered.set(gate, open ? "opening" : "closing");
+  else run.tally.unanswered.delete(gate);
+  return used;
+}
+
+/**
+ * Open one gate for the call: the stop with the use's own text when it does not open. With `record` it joins `openedGates` before the use is sent (a cancel after the
+ * send may leave it open), and leaves again only when the use was refused before the send (`failed`). An abort ends the call.
+ */
+async function openGate(run: Run, gate: LeadCell, openedGates: LeadCell[], record: boolean): Promise<Stop | null> {
+  if (record) openedGates.push(gate);
+  const opened = await useOnGate(run, gate, true);
+  if (opened.status === "failed") forget(openedGates, gate);
+  run.signal?.throwIfAborted();
+  return opened.status === "succeeded" ? null : { error: opened.error };
+}
+
+/** Open every gate from the outside cell, one use each. A gate already open before the call is not the call's (it did not open it) and is not recorded. */
 async function openGates(run: Run, frame: PenFrame, openedGates: LeadCell[]): Promise<Stop | null> {
   run.tally.phase = "opening the gates";
   for (const gate of frame.gates) {
-    const wasOpen = gateReadsOpen(run.bot, gate) === true;
-    // Recorded before the use is sent: a cancel after the send may leave the gate open. A use refused before the send (`failed`) forgets it; the navigator's
-    // `keepLeftOpen` keeps only the gates that read open.
-    if (!wasOpen) openedGates.push(gate);
-    const opened = await useGate(run.bot, { x: gate.x, y: gate.y, z: gate.z, open: true }, { signal: run.signal });
-    if (opened.status === "failed") forget(openedGates, gate);
-    run.signal?.throwIfAborted();
-    if (opened.status !== "succeeded") return { error: opened.error };
+    const stop = await openGate(run, gate, openedGates, gateReadsOpen(run.bot, gate) !== true);
+    if (stop !== null) return stop;
   }
   return null;
 }
@@ -213,11 +236,11 @@ export async function walkIntoPen(run: Run, frame: PenFrame, openedGates: LeadCe
  * (`useGate` answers a cancel with a receipt, never a throw). A gate shut here leaves `openedGates`.
  */
 async function shutGatesInside(run: Run, frame: PenFrame, openedGates: LeadCell[]): Promise<Stop | null> {
-  const { bot, signal, tally } = run;
+  const { signal, tally } = run;
   tally.insideShut = true;
   for (const gate of frame.gates) {
     tally.phase = "shutting the gates";
-    const shut = await useGate(bot, { x: gate.x, y: gate.y, z: gate.z, open: false }, { signal });
+    const shut = await useOnGate(run, gate, false);
     signal?.throwIfAborted();
     if (shut.status !== "succeeded") return { error: shut.error };
     forget(openedGates, gate);
@@ -249,15 +272,10 @@ async function putFoodAway(run: Run): Promise<Stop | null> {
 
 /** Open the first gate from the doorway cell, at once (the gate is the exit check's: no read of the followers and no wait before the open). The stop with the gate's text when it does not open. */
 async function openFirstGate(run: Run, frame: PenFrame, openedGates: LeadCell[]): Promise<Stop | null> {
-  const { bot, signal, tally } = run;
-  const gate = frame.gates[0]!;
-  tally.phase = "opening the gate";
-  const opened = await useGate(bot, { x: gate.x, y: gate.y, z: gate.z, open: true }, { signal });
-  signal?.throwIfAborted();
-  if (opened.status !== "succeeded") return { error: opened.error };
-  tally.insideShut = false;
-  openedGates.push(gate);
-  return null;
+  run.tally.phase = "opening the gate";
+  const stop = await openGate(run, frame.gates[0]!, openedGates, true);
+  if (stop === null) run.tally.insideShut = false;
+  return stop;
 }
 
 /**
@@ -279,7 +297,7 @@ async function walkOutAndShut(run: Run, frame: PenFrame, openedGates: LeadCell[]
     if (inTheWay()) return { error: leadAnimalsOutcomes.gateStuck(gate) };
   }
   tally.phase = "shutting the gate";
-  const shut = await useGate(bot, { x: gate.x, y: gate.y, z: gate.z, open: false }, { signal });
+  const shut = await useOnGate(run, gate, false);
   signal?.throwIfAborted();
   if (shut.status !== "succeeded") return { error: shut.error };
   forget(openedGates, gate);
@@ -318,16 +336,17 @@ async function settleStop(run: Run, frame: PenFrame, stop: Stop, openedGates: Le
 
 /**
  * Shut each gate the call opened that the body is not in. A shut the server refuses leaves its gate in `openedGates` (handed to the navigator) and the others are still
- * tried: the stop keeps its own text whatever the shuts answer. When every gate is shut and the bot stands inside the box, the gates now read as shut with the bot
+ * tried: the stop keeps its own text whatever the shuts answer. A gate whose use has no answer yet is left to the navigator too: a shut of one that still reads shut
+ * sends nothing, and a second use on one closing would open it again. When every gate is shut and the bot stands inside the box, the gates now read as shut with the bot
  * inside (`insideShut`: walking out opens a gate).
  */
 async function shutOpenedAtStop(run: Run, frame: PenFrame, openedGates: LeadCell[]): Promise<void> {
   const { bot, signal, tally } = run;
   let shutAny = false;
   for (const gate of [...openedGates]) {
-    if (cellIntersectsPlayerBody(gate, bot.entity.position)) continue;
+    if (cellIntersectsPlayerBody(gate, bot.entity.position) || awaitedUse(run, gate) !== null) continue;
     tally.phase = "shutting the gates";
-    const shut = await useGate(bot, { x: gate.x, y: gate.y, z: gate.z, open: false }, { signal });
+    const shut = await useOnGate(run, gate, false);
     signal?.throwIfAborted();
     if (shut.status !== "succeeded") continue;
     forget(openedGates, gate);
@@ -337,11 +356,15 @@ async function shutOpenedAtStop(run: Run, frame: PenFrame, openedGates: LeadCell
 }
 
 /**
- * The gates the call opened and left open (a cancel, a reflex, a death, or a stop the body is in): handed to the navigator, which keeps them open for its next run and
- * closes them then (`NavigationRuntime.keepLeftOpen`). Nothing is handed when the call opened none.
+ * The gates the call opened and left open, or whose use has no answer yet (a cancel, a reflex, a death, a late server, or a stop the body is in): handed to the
+ * navigator, which keeps them for its next run and closes them then (`NavigationRuntime.keepLeftOpen`). Nothing is handed when the call has none.
  */
-function handOpenGates(navigation: NavigationRuntime, openedGates: readonly LeadCell[]): void {
-  if (openedGates.length > 0) navigation.keepLeftOpen([...openedGates]);
+function handOpenGates(navigation: NavigationRuntime, run: Run, openedGates: readonly LeadCell[]): void {
+  if (openedGates.length === 0) return;
+  navigation.keepLeftOpen(openedGates.map((gate) => {
+    const unanswered = awaitedUse(run, gate);
+    return unanswered === null ? gate : { ...gate, unanswered };
+  }));
 }
 
 /**
@@ -350,17 +373,17 @@ function handOpenGates(navigation: NavigationRuntime, openedGates: readonly Lead
  * body is not in (a stalled one shuts none); a cancel, a reflex or a death shuts none. Every gate still open when the call ends goes to the navigator.
  */
 export async function leadIntoPen(bot: Bot, navigation: NavigationRuntime, request: LeadAnimalsRequest, context: ActionContext): Promise<LeadAnimalsResult> {
-  const openedGates: LeadCell[] = [];
-  try {
-    return await runLead(bot, navigation, request, context, async (run) => {
-      const { gates, box } = request;
-      if (gates === undefined || box === undefined) throw new Error("[LEAD_BAD_PEN] a bring into a pen needs gates and box");
-      const admitted = penAdmission(box, gates);
-      if ("error" in admitted) return { error: admitted.error };
+  return await runLead(bot, navigation, request, context, async (run) => {
+    const { gates, box } = request;
+    if (gates === undefined || box === undefined) throw new Error("[LEAD_BAD_PEN] a bring into a pen needs gates and box");
+    const admitted = penAdmission(box, gates);
+    if ("error" in admitted) return { error: admitted.error };
+    const openedGates: LeadCell[] = [];
+    try {
       const stop = (await walkIntoPen(run, admitted.frame, openedGates)) ?? await leavePen(run, admitted.frame, openedGates);
       return stop === null ? null : await settleStop(run, admitted.frame, stop, openedGates);
-    });
-  } finally {
-    handOpenGates(navigation, openedGates);
-  }
+    } finally {
+      handOpenGates(navigation, run, openedGates);
+    }
+  });
 }

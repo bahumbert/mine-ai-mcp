@@ -146,8 +146,10 @@ export interface PenReading {
   note(): void;
   /** The animals of the kind inside the fence line at the end that were not noted and are no follower. */
   joined(): number;
-  /** The cells of the animals of the kind outside the fence line at the end, no follower and not protected; null when none. */
+  /** The cells of the animals of the kind outside the fence line at the end, no follower still counted and not protected; null when none. */
   others(): LeadCell[] | null;
+  /** Whether a gate use of the call has no answer yet: the gate may still turn, so what the gates read may still change. */
+  useUnanswered(): boolean;
 }
 
 /** What the call has done so far: the receipt it returns on every exit. `pen` is set by a call into a pen, once it has one to read. */
@@ -159,12 +161,18 @@ export interface Tally {
   pen: PenReading | null;
   /** True from the moment the bot starts shutting the gates from the lane cell until the gate for the way out is open: with every gate read shut, it stands inside its pen. */
   insideShut: boolean;
+  /** The gates of the call's uses with no answer when the use returned, and what each use asked (`PenReading.useUnanswered` reads them). */
+  readonly unanswered: Map<LeadCell, "opening" | "closing">;
 }
 
-/** What a stop or a cancel of a call into a pen says of the gates, or null: open (shut each once outside), or shut with the bot still inside (walking out opens a gate). */
+/**
+ * What a stop or a cancel of a call into a pen says of the gates, or null: open (shut each once outside), a use with no answer yet (a gate may still turn, so
+ * none is said to be shut), or shut with the bot still inside (walking out opens a gate).
+ */
 export function penStateText(tally: Tally): string | null {
   const gates = tally.pen?.gateOpen() ?? null;
   if (gates === true) return tally.pen?.foodHeld() === true ? leadAnimalsOutcomes.gatesOpenFoodHeld : leadAnimalsOutcomes.gatesOpen;
+  if (tally.pen?.useUnanswered() === true) return tally.pen.foodHeld() ? leadAnimalsOutcomes.gateUnansweredFoodHeld : leadAnimalsOutcomes.gateUnanswered;
   if (gates !== false || !tally.insideShut) return null;
   return tally.pen?.foodHeld() === true ? leadAnimalsOutcomes.insideShutFoodHeld : leadAnimalsOutcomes.insideShut;
 }
@@ -419,7 +427,7 @@ export async function leadAnimals(bot: Bot, navigation: NavigationRuntime, reque
  * `body` does between. `body` returns the stop or null, and may set `tally.pen` so the receipt reads the followers inside and the gates.
  */
 export async function runLead(bot: Bot, navigation: NavigationRuntime, request: LeadAnimalsRequest, context: ActionContext, body: LeadBody): Promise<LeadAnimalsResult> {
-  const tally: Tally = { followers: [], leg: 0, phase: "starting", done: false, pen: null, insideShut: false };
+  const tally: Tally = { followers: [], leg: 0, phase: "starting", done: false, pen: null, insideShut: false, unanswered: new Map() };
   const chosen = chooseFood(bot, request);
   if ("error" in chosen) return { ...receiptOf(bot, request, null, tally), status: "failed", error: chosen.error };
   const census = censusOf(bot, request.animal);

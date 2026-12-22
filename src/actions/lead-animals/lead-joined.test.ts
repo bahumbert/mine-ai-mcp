@@ -88,6 +88,18 @@ for (const tps of RATES) {
     assert.equal(formatLeadAnimalsResult(result), "led 1 cow into the pen (0 lost); the gates read shut");
   });
 
+  // Review 2026-12-22-p4-level6-d s7 S3: a follower the lead dropped is the nearest one a second bring would take.
+  test(`a follower lost on the way that stands outside is in others, as any cow of the kind there ${rate}`, async () => {
+    using f = penYard(tps, { entities: { [COW_A]: cowAt(-1.5, 0.5), [COW_B_OUTSIDE]: cowAt(-1.5, 2.5), [COW_OUTSIDE]: cowAt(40.5, 0.5) } });
+    const pending = f.runWith(leadIntoPen, penRequest());
+    await untilPhase(f, "walking");
+    cow(f, COW_B_OUTSIDE).position.set(-13.5, 64, 2.5);
+    const result = await pending;
+    assert.equal(result.status, "succeeded", result.error);
+    assert.deepEqual([result.followed, result.inside, result.lost, result.joined], [1, 1, 1, 0]);
+    assert.deepEqual([...result.others ?? []].sort((a, b) => a.x - b.x), [{ x: -14, y: 64, z: 2 }, { x: 40, y: 64, z: 0 }]);
+  });
+
   test(`an animal that loads or walks inside before the gates open is noted as inside, not joined ${rate}`, async () => {
     using f = penYard(tps, { entities: { [COW_A]: cowAt(-1.5, 0.5), [COW_INSIDE]: cowAt(20.5, 0.5) } });
     const pending = f.runWith(leadIntoPen, penRequest());

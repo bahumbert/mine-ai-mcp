@@ -10,7 +10,7 @@ import { ExpectedMutationLedger } from "../execution/mutations.js";
 import type { Goal } from "../goals/goal.js";
 import { FailedEdges } from "./failed-edges.js";
 import { LeftOpenPassages } from "../execution/left-open-passages.js";
-import { OpenedPassages, openPassageAt } from "../execution/opened-passages.js";
+import { OpenedPassages, leftPassage, type LeftGate } from "../execution/opened-passages.js";
 import { createMovementCatalogue, type MovementCatalogue } from "../movements/catalogue.js";
 import type { MovementPolicy } from "../movements/policy.js";
 import type { SearchLimits } from "../search/search-result.js";
@@ -134,9 +134,9 @@ export interface Navigator {
   setRouteAdmissionProvider(provider: RouteAdmissionProvider | null): void;
   /**
    * Gates opened outside navigation that the caller leaves open: the next run closes them as it closes a gate a run left open.
-   * A cell that is not a loaded open openable block is not kept. Returns how many were kept.
+   * A gate whose use has no answer yet is named `unanswered` and waited for (`leftPassage` says which are kept). Returns how many were kept.
    */
-  keepLeftOpen(gates: readonly BlockPosition[]): number;
+  keepLeftOpen(gates: readonly LeftGate[]): number;
   readonly active: NavigationStatus | null;
   cancelActive(reason?: string): void;
   terminateActive(reason: string): void;
@@ -184,6 +184,7 @@ function createRunContext(
     dependencies.bot.observe().dimension,
     shared.leftOpen,
     request.closeLeftOpen !== false,
+    () => dependencies.bot.worldAge?.(),
   );
   const context: RunContext = {
     passages,
@@ -214,15 +215,15 @@ type ActiveRun = {
   readonly passages: OpenedPassages;
 };
 
-/** Keeps the gates a caller left open, as the navigator's own leftover doors: a cell with no loaded open passage is skipped. */
+/** Keeps the gates a caller left open, as the navigator's own leftover doors (`leftPassage`: which of them). */
 function keepLeftOpenGates(
   dependencies: { readonly world: WorldView; readonly bot: NavigationBot },
   leftOpen: LeftOpenPassages,
-  gates: readonly BlockPosition[],
+  gates: readonly LeftGate[],
 ): number {
-  const kept = gates.flatMap((gate) => openPassageAt(dependencies.world, gate) ?? []);
+  const kept = gates.flatMap((gate) => leftPassage(dependencies.world, gate, () => dependencies.bot.worldAge?.()) ?? []);
   const dimension = dependencies.bot.observe().dimension;
-  leftOpen.keep(kept.map((passage) => ({ passage, dimension, state: "open" as const })));
+  leftOpen.keep(kept.map((entry) => ({ ...entry, dimension })));
   return kept.length;
 }
 

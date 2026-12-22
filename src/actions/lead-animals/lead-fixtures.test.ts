@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import minecraftData from "minecraft-data";
 import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
-import { createMovements, type BlockPosition, type NavigationRuntime, type PlannedStep } from "../../navigation/index.js";
+import { createMovements, type NavigationRuntime, type PlannedStep } from "../../navigation/index.js";
 import { AGE_PACKET_TICKS } from "../../world/world-age.js";
 import { type FakeBotOptions, type FakeHarness, createFakeBot, createFakeClock, listenersAddedSince } from "../../test-support/fake-bot/index.js";
 import type { ActionContext } from "../action.js";
@@ -90,7 +90,7 @@ export interface Lead extends Disposable {
   /** The double's own walk, for a scripted route that goes on after its own step. */
   walkOn(options: Parameters<NavigationRuntime["navigate"]>[0]): ReturnType<NavigationRuntime["navigate"]>;
   /** The gates of each `keepLeftOpen` call of the navigation double, in order. */
-  readonly leftOpen: BlockPosition[][];
+  readonly leftOpen: HandedGate[][];
   /** What the running call last said of itself. */
   progress(): { readonly checkpoint: { readonly phase: string; readonly followed: number; readonly lost: number } } | null;
   advance(ticks: number): Promise<void>;
@@ -130,13 +130,16 @@ export interface LeadOptions extends FakeBotOptions {
    */
   readonly blockUses?: boolean;
   /** What the navigation double's `keepLeftOpen` answers for the gates it is handed (default: all of them kept). */
-  readonly leftOpen?: (gates: readonly BlockPosition[]) => number;
+  readonly leftOpen?: (gates: readonly HandedGate[]) => number;
 }
+
+/** A gate as a call hands it to the navigator. */
+export type HandedGate = Parameters<NavigationRuntime["keepLeftOpen"]>[0][number];
 
 /** `using f = lead(...)`: the fake clock is installed until the test body ends, then nothing of the call may be left. */
 export function lead(options: LeadOptions = {}): Lead {
   const { tps = 20, still = false, blockUses = false, leftOpen: answerLeftOpen, ...botOptions } = options;
-  const leftOpen: BlockPosition[][] = [];
+  const leftOpen: HandedGate[][] = [];
   const clock = createFakeClock({ mode: "mocked" });
   const installed = clock.install();
   const harness = createFakeBot({ clock, position: HOME, carried: { wheat: 4, dirt: 2 }, entities: TWO_COWS, server: { ticksPerSecond: tps }, ...botOptions });
@@ -181,9 +184,11 @@ export function lead(options: LeadOptions = {}): Lead {
     }
     return { status: "completed", elapsedMs: 0 };
   };
-  const keepLeftOpen = (gates: readonly BlockPosition[]): number => {
+  // As the navigator keeps them: a gate that reads open, and one whose open use has no answer yet.
+  const kept = ({ unanswered, ...gate }: HandedGate): boolean => unanswered === "opening" || harness.bot.blockAt(new Vec3(gate.x, gate.y, gate.z))?.getProperties().open === true;
+  const keepLeftOpen = (gates: readonly HandedGate[]): number => {
     leftOpen.push([...gates]);
-    return answerLeftOpen?.(gates) ?? gates.length;
+    return answerLeftOpen?.(gates) ?? gates.filter(kept).length;
   };
   const navigation = { navigate: walkOn, keepLeftOpen } as unknown as NavigationRuntime;
   const self: Lead = {
