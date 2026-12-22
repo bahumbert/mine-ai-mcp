@@ -9,7 +9,7 @@ import { Vec3 } from "vec3";
 import { chunkLightAt, lightAt } from "../../../src/world/light.ts";
 import { dayPhase } from "../../../src/world/daylight.ts";
 import type { ScenarioContext } from "../scenario.ts";
-import { callInput, countDarkCells, isDarkLight, navSceneParams, stateProblem, wayTouched, type NavLeg, type NavScene, type Point } from "./nav-scene.ts";
+import { answerProblem, callInput, countDarkCells, isDarkLight, navSceneParams, stateProblem, wayTouched, type NavLeg, type NavScene, type Point } from "./nav-scene.ts";
 import { createSearchLog, type SearchStart } from "./nav-scene-searches.ts";
 import { waitServerTicks } from "./server-ticks.ts";
 
@@ -101,9 +101,11 @@ function walkSampler(context: ScenarioContext) {
   return { samples, stop: () => context.bot.off("physicsTick", onTick) };
 }
 
-function legVerdict(context: ScenarioContext, scene: NavScene, leg: NavLeg, status: string, samples: readonly (readonly number[])[]): string[] {
+function legVerdict(context: ScenarioContext, scene: NavScene, leg: NavLeg, status: string, summary: string, samples: readonly (readonly number[])[]): string[] {
   const { expect } = leg, position = context.bot.entity.position, wrong: string[] = [];
   if (status !== expect.status) wrong.push(`the action ${status}, wanted ${expect.status}`);
+  const answer = answerProblem(summary, expect.error);
+  if (answer !== null) wrong.push(answer);
   const endY = Math.floor(position.y + 0.01);
   if (expect.endY !== undefined && endY !== expect.endY) wrong.push(`the walk ended at feet y ${endY}, wanted ${expect.endY}`);
   if (expect.endWithin && Math.hypot(position.x - (expect.endWithin.at[0] + 0.5), position.z - (expect.endWithin.at[2] + 0.5)) > expect.endWithin.radius) wrong.push(`the walk ended at ${position.x.toFixed(1)},${position.z.toFixed(1)}, over ${expect.endWithin.radius} from ${expect.endWithin.at}`);
@@ -133,10 +135,10 @@ export async function runLeg(context: ScenarioContext, scene: NavScene, leg: Nav
   const settledAfter = leg.expect.solidAfter.length + leg.expect.statesAfter.length > 0
     ? await settled(context, scene.settleTicks, () => afterProblems(context, leg))
     : [];
-  const wrong = [...legVerdict(context, scene, leg, output.result.status, sampler.samples), ...settledAfter];
+  const wrong = [...legVerdict(context, scene, leg, output.result.status, output.summary, sampler.samples), ...settledAfter];
   const touched = wayTouched(sampler.samples, scene.ways);
   return { ok: wrong.length === 0, detail: { leg: leg.name, status: output.result.status, wrong, touched, searches: searches.records(), sent: callInput(leg),
-    end: context.bot.entity.position.toArray().map((v) => Number(v.toFixed(2))), summary: wrong.length > 0 ? output.summary : undefined } };
+    end: context.bot.entity.position.toArray().map((v) => Number(v.toFixed(2))), answer: output.summary.slice(0, 300), summary: wrong.length > 0 ? output.summary : undefined, ms: output.durationMs } };
 }
 
 /** Protect the scene's region before the first leg; the problem when the action does not succeed, else null. */

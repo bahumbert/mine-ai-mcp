@@ -1,0 +1,237 @@
+template: ../../templates/flat-single-action.yaml
+name: door-over-pit
+tags: [regression]
+description: >-
+  Plan 2026-12-21-walk-hang Task 2, the live shape of run 4 (analysis 2026-12-21-walk-hang). Lena's door on the natural terrain
+  (x -442..-428, z 170..184 of the start world, shifted by x +440, y -126, z -179), a closed door over a 4-block pit, a water
+  bucket and no building block. Proves: the walk to the door ends by itself after a reflex loop, as `[NAVIGATION_SLOW]`, and the
+  next call from where it ended finishes. Leg 1's `expect.status: failed` flips if a later change makes the door reachable: then
+  leg 1 becomes `succeeded` and loses its `error` (O3).
+reset:
+  - "fill -16 -56 -16 20 -40 16 air"
+  - "fill -16 -63 -16 20 -58 16 dirt"
+  - "fill -16 -57 -16 20 -57 16 grass_block"
+setup:
+  - "difficulty peaceful"
+geometry:
+  - fill: { block: air, from: [-2, -62, -9], to: [-1, -40, -9] }
+  - fill: { block: stone, from: [-2, -63, -9], to: [-1, -63, -9] }
+  - fill: { block: air, from: [0, -58, -9], to: [0, -40, -9] }
+  - fill: { block: stone, from: [0, -63, -9], to: [0, -59, -9] }
+  - fill: { block: air, from: [1, -57, -9], to: [1, -40, -9] }
+  - fill: { block: stone, from: [1, -63, -9], to: [1, -58, -9] }
+  - fill: { block: air, from: [2, -56, -9], to: [3, -40, -9] }
+  - fill: { block: stone, from: [2, -63, -9], to: [3, -57, -9] }
+  - fill: { block: air, from: [4, -55, -9], to: [12, -40, -9] }
+  - fill: { block: stone, from: [4, -63, -9], to: [12, -56, -9] }
+  - fill: { block: air, from: [-2, -62, -8], to: [-2, -40, -8] }
+  - fill: { block: stone, from: [-2, -63, -8], to: [-2, -63, -8] }
+  - fill: { block: air, from: [-1, -61, -8], to: [0, -40, -8] }
+  - fill: { block: stone, from: [-1, -63, -8], to: [0, -62, -8] }
+  - fill: { block: air, from: [1, -57, -8], to: [2, -40, -8] }
+  - fill: { block: stone, from: [1, -63, -8], to: [2, -58, -8] }
+  - fill: { block: air, from: [3, -56, -8], to: [5, -40, -8] }
+  - fill: { block: stone, from: [3, -63, -8], to: [5, -57, -8] }
+  - fill: { block: air, from: [6, -55, -8], to: [12, -40, -8] }
+  - fill: { block: stone, from: [6, -63, -8], to: [12, -56, -8] }
+  - fill: { block: air, from: [-2, -62, -7], to: [0, -40, -7] }
+  - fill: { block: stone, from: [-2, -63, -7], to: [0, -63, -7] }
+  - fill: { block: air, from: [1, -61, -7], to: [1, -40, -7] }
+  - fill: { block: stone, from: [1, -63, -7], to: [1, -62, -7] }
+  - fill: { block: air, from: [2, -57, -7], to: [2, -40, -7] }
+  - fill: { block: stone, from: [2, -63, -7], to: [2, -58, -7] }
+  - fill: { block: air, from: [3, -56, -7], to: [12, -40, -7] }
+  - fill: { block: stone, from: [3, -63, -7], to: [12, -57, -7] }
+  - fill: { block: air, from: [-2, -62, -6], to: [0, -40, -6] }
+  - fill: { block: stone, from: [-2, -63, -6], to: [0, -63, -6] }
+  - fill: { block: air, from: [1, -61, -6], to: [1, -40, -6] }
+  - fill: { block: stone, from: [1, -63, -6], to: [1, -62, -6] }
+  - fill: { block: air, from: [2, -57, -6], to: [2, -40, -6] }
+  - fill: { block: stone, from: [2, -63, -6], to: [2, -58, -6] }
+  - fill: { block: air, from: [3, -56, -6], to: [12, -40, -6] }
+  - fill: { block: stone, from: [3, -63, -6], to: [12, -57, -6] }
+  - fill: { block: air, from: [-2, -61, -5], to: [2, -40, -5] }
+  - fill: { block: stone, from: [-2, -63, -5], to: [2, -62, -5] }
+  - fill: { block: air, from: [3, -60, -5], to: [3, -40, -5] }
+  - fill: { block: stone, from: [3, -63, -5], to: [3, -61, -5] }
+  - fill: { block: air, from: [4, -56, -5], to: [12, -40, -5] }
+  - fill: { block: stone, from: [4, -63, -5], to: [12, -57, -5] }
+  - fill: { block: air, from: [-2, -61, -4], to: [-1, -40, -4] }
+  - fill: { block: stone, from: [-2, -63, -4], to: [-1, -62, -4] }
+  - fill: { block: air, from: [0, -60, -4], to: [0, -40, -4] }
+  - fill: { block: stone, from: [0, -63, -4], to: [0, -61, -4] }
+  - fill: { block: air, from: [1, -61, -4], to: [3, -40, -4] }
+  - fill: { block: stone, from: [1, -63, -4], to: [3, -62, -4] }
+  - fill: { block: air, from: [4, -60, -4], to: [4, -40, -4] }
+  - fill: { block: stone, from: [4, -63, -4], to: [4, -61, -4] }
+  - fill: { block: air, from: [5, -56, -4], to: [12, -40, -4] }
+  - fill: { block: stone, from: [5, -63, -4], to: [12, -57, -4] }
+  - fill: { block: air, from: [-2, -61, -3], to: [-1, -40, -3] }
+  - fill: { block: stone, from: [-2, -63, -3], to: [-1, -62, -3] }
+  - fill: { block: air, from: [0, -60, -3], to: [4, -40, -3] }
+  - fill: { block: stone, from: [0, -63, -3], to: [4, -61, -3] }
+  - fill: { block: air, from: [5, -59, -3], to: [5, -40, -3] }
+  - fill: { block: stone, from: [5, -63, -3], to: [5, -60, -3] }
+  - fill: { block: air, from: [6, -58, -3], to: [6, -40, -3] }
+  - fill: { block: stone, from: [6, -63, -3], to: [6, -59, -3] }
+  - fill: { block: air, from: [7, -57, -3], to: [7, -40, -3] }
+  - fill: { block: stone, from: [7, -63, -3], to: [7, -58, -3] }
+  - fill: { block: air, from: [8, -56, -3], to: [11, -40, -3] }
+  - fill: { block: stone, from: [8, -63, -3], to: [11, -57, -3] }
+  - fill: { block: air, from: [12, -57, -3], to: [12, -40, -3] }
+  - fill: { block: stone, from: [12, -63, -3], to: [12, -58, -3] }
+  - fill: { block: air, from: [-2, -60, -2], to: [0, -40, -2] }
+  - fill: { block: stone, from: [-2, -63, -2], to: [0, -61, -2] }
+  - fill: { block: air, from: [1, -59, -2], to: [2, -40, -2] }
+  - fill: { block: stone, from: [1, -63, -2], to: [2, -60, -2] }
+  - fill: { block: air, from: [3, -60, -2], to: [4, -40, -2] }
+  - fill: { block: stone, from: [3, -63, -2], to: [4, -61, -2] }
+  - fill: { block: air, from: [5, -59, -2], to: [5, -40, -2] }
+  - fill: { block: stone, from: [5, -63, -2], to: [5, -60, -2] }
+  - fill: { block: air, from: [6, -58, -2], to: [7, -40, -2] }
+  - fill: { block: stone, from: [6, -63, -2], to: [7, -59, -2] }
+  - fill: { block: air, from: [8, -57, -2], to: [9, -40, -2] }
+  - fill: { block: stone, from: [8, -63, -2], to: [9, -58, -2] }
+  - fill: { block: air, from: [10, -56, -2], to: [11, -40, -2] }
+  - fill: { block: stone, from: [10, -63, -2], to: [11, -57, -2] }
+  - fill: { block: air, from: [12, -57, -2], to: [12, -40, -2] }
+  - fill: { block: stone, from: [12, -63, -2], to: [12, -58, -2] }
+  - fill: { block: air, from: [-2, -60, -1], to: [-2, -40, -1] }
+  - fill: { block: stone, from: [-2, -63, -1], to: [-2, -61, -1] }
+  - fill: { block: air, from: [-1, -59, -1], to: [0, -40, -1] }
+  - fill: { block: stone, from: [-1, -63, -1], to: [0, -60, -1] }
+  - fill: { block: air, from: [1, -58, -1], to: [2, -40, -1] }
+  - fill: { block: stone, from: [1, -63, -1], to: [2, -59, -1] }
+  - fill: { block: air, from: [3, -57, -1], to: [3, -40, -1] }
+  - fill: { block: stone, from: [3, -63, -1], to: [3, -58, -1] }
+  - fill: { block: air, from: [4, -59, -1], to: [5, -40, -1] }
+  - fill: { block: stone, from: [4, -63, -1], to: [5, -60, -1] }
+  - fill: { block: air, from: [6, -58, -1], to: [8, -40, -1] }
+  - fill: { block: stone, from: [6, -63, -1], to: [8, -59, -1] }
+  - fill: { block: air, from: [9, -57, -1], to: [10, -40, -1] }
+  - fill: { block: stone, from: [9, -63, -1], to: [10, -58, -1] }
+  - fill: { block: air, from: [11, -56, -1], to: [11, -40, -1] }
+  - fill: { block: stone, from: [11, -63, -1], to: [11, -57, -1] }
+  - fill: { block: air, from: [12, -57, -1], to: [12, -40, -1] }
+  - fill: { block: stone, from: [12, -63, -1], to: [12, -58, -1] }
+  - fill: { block: air, from: [-2, -59, 0], to: [0, -40, 0] }
+  - fill: { block: stone, from: [-2, -63, 0], to: [0, -60, 0] }
+  - fill: { block: air, from: [1, -58, 0], to: [2, -40, 0] }
+  - fill: { block: stone, from: [1, -63, 0], to: [2, -59, 0] }
+  - fill: { block: air, from: [3, -57, 0], to: [5, -40, 0] }
+  - fill: { block: stone, from: [3, -63, 0], to: [5, -58, 0] }
+  - fill: { block: air, from: [6, -58, 0], to: [6, -40, 0] }
+  - fill: { block: stone, from: [6, -63, 0], to: [6, -59, 0] }
+  - fill: { block: air, from: [7, -57, 0], to: [12, -40, 0] }
+  - fill: { block: stone, from: [7, -63, 0], to: [12, -58, 0] }
+  - fill: { block: air, from: [-2, -59, 1], to: [-1, -40, 1] }
+  - fill: { block: stone, from: [-2, -63, 1], to: [-1, -60, 1] }
+  - fill: { block: air, from: [0, -58, 1], to: [2, -40, 1] }
+  - fill: { block: stone, from: [0, -63, 1], to: [2, -59, 1] }
+  - fill: { block: air, from: [3, -57, 1], to: [12, -40, 1] }
+  - fill: { block: stone, from: [3, -63, 1], to: [12, -58, 1] }
+  - fill: { block: air, from: [-2, -60, 2], to: [-1, -40, 2] }
+  - fill: { block: stone, from: [-2, -63, 2], to: [-1, -61, 2] }
+  - fill: { block: air, from: [0, -59, 2], to: [1, -40, 2] }
+  - fill: { block: stone, from: [0, -63, 2], to: [1, -60, 2] }
+  - fill: { block: air, from: [2, -58, 2], to: [3, -40, 2] }
+  - fill: { block: stone, from: [2, -63, 2], to: [3, -59, 2] }
+  - fill: { block: air, from: [4, -57, 2], to: [10, -40, 2] }
+  - fill: { block: stone, from: [4, -63, 2], to: [10, -58, 2] }
+  - fill: { block: air, from: [11, -56, 2], to: [11, -40, 2] }
+  - fill: { block: stone, from: [11, -63, 2], to: [11, -57, 2] }
+  - fill: { block: air, from: [12, -57, 2], to: [12, -40, 2] }
+  - fill: { block: stone, from: [12, -63, 2], to: [12, -58, 2] }
+  - fill: { block: air, from: [-2, -62, 3], to: [-1, -40, 3] }
+  - fill: { block: stone, from: [-2, -63, 3], to: [-1, -63, 3] }
+  - fill: { block: air, from: [0, -61, 3], to: [0, -40, 3] }
+  - fill: { block: stone, from: [0, -63, 3], to: [0, -62, 3] }
+  - fill: { block: air, from: [1, -60, 3], to: [1, -40, 3] }
+  - fill: { block: stone, from: [1, -63, 3], to: [1, -61, 3] }
+  - fill: { block: air, from: [2, -59, 3], to: [2, -40, 3] }
+  - fill: { block: stone, from: [2, -63, 3], to: [2, -60, 3] }
+  - fill: { block: air, from: [3, -58, 3], to: [4, -40, 3] }
+  - fill: { block: stone, from: [3, -63, 3], to: [4, -59, 3] }
+  - fill: { block: air, from: [5, -57, 3], to: [9, -40, 3] }
+  - fill: { block: stone, from: [5, -63, 3], to: [9, -58, 3] }
+  - fill: { block: air, from: [10, -56, 3], to: [10, -40, 3] }
+  - fill: { block: stone, from: [10, -63, 3], to: [10, -57, 3] }
+  - fill: { block: air, from: [11, -57, 3], to: [12, -40, 3] }
+  - fill: { block: stone, from: [11, -63, 3], to: [12, -58, 3] }
+  - fill: { block: air, from: [-2, -63, 4], to: [-1, -40, 4] }
+  - fill: { block: stone, from: [-2, -63, 4], to: [-1, -64, 4] }
+  - fill: { block: air, from: [0, -62, 4], to: [0, -40, 4] }
+  - fill: { block: stone, from: [0, -63, 4], to: [0, -63, 4] }
+  - fill: { block: air, from: [1, -61, 4], to: [1, -40, 4] }
+  - fill: { block: stone, from: [1, -63, 4], to: [1, -62, 4] }
+  - fill: { block: air, from: [2, -60, 4], to: [2, -40, 4] }
+  - fill: { block: stone, from: [2, -63, 4], to: [2, -61, 4] }
+  - fill: { block: air, from: [3, -59, 4], to: [3, -40, 4] }
+  - fill: { block: stone, from: [3, -63, 4], to: [3, -60, 4] }
+  - fill: { block: air, from: [4, -58, 4], to: [5, -40, 4] }
+  - fill: { block: stone, from: [4, -63, 4], to: [5, -59, 4] }
+  - fill: { block: air, from: [6, -57, 4], to: [9, -40, 4] }
+  - fill: { block: stone, from: [6, -63, 4], to: [9, -58, 4] }
+  - fill: { block: air, from: [10, -56, 4], to: [11, -40, 4] }
+  - fill: { block: stone, from: [10, -63, 4], to: [11, -57, 4] }
+  - fill: { block: air, from: [12, -57, 4], to: [12, -40, 4] }
+  - fill: { block: stone, from: [12, -63, 4], to: [12, -58, 4] }
+  - fill: { block: air, from: [-2, -63, 5], to: [0, -40, 5] }
+  - fill: { block: stone, from: [-2, -63, 5], to: [0, -64, 5] }
+  - fill: { block: air, from: [1, -62, 5], to: [1, -40, 5] }
+  - fill: { block: stone, from: [1, -63, 5], to: [1, -63, 5] }
+  - fill: { block: air, from: [2, -61, 5], to: [2, -40, 5] }
+  - fill: { block: stone, from: [2, -63, 5], to: [2, -62, 5] }
+  - fill: { block: air, from: [3, -60, 5], to: [3, -40, 5] }
+  - fill: { block: stone, from: [3, -63, 5], to: [3, -61, 5] }
+  - fill: { block: air, from: [4, -59, 5], to: [4, -40, 5] }
+  - fill: { block: stone, from: [4, -63, 5], to: [4, -60, 5] }
+  - fill: { block: air, from: [5, -58, 5], to: [6, -40, 5] }
+  - fill: { block: stone, from: [5, -63, 5], to: [6, -59, 5] }
+  - fill: { block: air, from: [7, -57, 5], to: [9, -40, 5] }
+  - fill: { block: stone, from: [7, -63, 5], to: [9, -58, 5] }
+  - fill: { block: air, from: [10, -56, 5], to: [12, -40, 5] }
+  - fill: { block: stone, from: [10, -63, 5], to: [12, -57, 5] }
+  - fill: { block: cobblestone, from: [2, -62, -1], to: [6, -58, 3] }
+  - fill: { block: air, from: [2, -57, -1], to: [6, -52, 3] }
+  - fill: { block: cobblestone, from: [2, -57, -1], to: [6, -55, -1] }
+  - fill: { block: cobblestone, from: [2, -57, 3], to: [6, -55, 3] }
+  - fill: { block: cobblestone, from: [2, -57, -1], to: [2, -55, 3] }
+  - fill: { block: cobblestone, from: [6, -57, -1], to: [6, -55, 3] }
+  - fill: { block: "oak_door[half=lower,facing=south,open=false,hinge=left]", from: [4, -57, -1], to: [4, -57, -1] }
+  - fill: { block: "oak_door[half=upper,facing=south,open=false,hinge=left]", from: [4, -56, -1], to: [4, -56, -1] }
+  - fill: { block: oak_planks, from: [2, -54, -1], to: [6, -54, 3] }
+players:
+  - name: Actor
+    pos: [4.5, -59, 5.5]
+    equipment: { mainhand: water_bucket }
+client:
+  command: bun
+  cwd: ../..
+  args: [client-host.ts, drivers/door-over-pit.ts]
+params:
+  hour: day
+  start: [4, -59, 5]
+  air: [[4, -57, -2], [4, -56, -2]]
+  solid: [[4, -58, 0], [4, -58, -1]]
+  states: []
+  settleTicks: 200
+  legs:
+    - name: to-the-door
+      call: { action: navigate, input: { x: 4, z: -1, near_y: -56, range: 1, dig: true, scaffold: true } }
+      openFloor: true
+      expect:
+        status: failed
+        error: "\\[NAVIGATION_SLOW\\]"
+    - name: out-of-the-pit
+      call: { action: navigate, input: { x: 4, z: -8, near_y: -56, range: 1, dig: true, scaffold: true } }
+      openFloor: true
+      expect:
+        status: succeeded
+        endY: -56
+        endWithin: { at: [4, -56, -8], radius: 1.6 }
+goal:
+  kind: all
+  timeout: 320
+  goals:
+    - { kind: completion, who: Actor }

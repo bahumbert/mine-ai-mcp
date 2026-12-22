@@ -42,6 +42,8 @@ function sceneSchema(context: Pick<ScenarioContext, "arena">) {
       status: z.enum(["succeeded", "failed"]).default("succeeded"),
       endY: z.number().int().optional(),
       endWithin: z.strictObject({ at: point, radius: z.number().positive() }).optional(),
+      /** The text the leg's answer must match (a regular expression source): the failure the scene asks for, e.g. `\\[NAVIGATION_SLOW\\]`. */
+      error: z.string().optional(),
       /** The one way the walk must take after the change, and the one the old code takes (the model's cheapest). */
       way: z.string().optional(),
       wayBefore: z.string().optional(),
@@ -94,6 +96,12 @@ export function stateProblem(properties: Readonly<Record<string, unknown>> | und
   const actual = properties?.[rule.name];
   if (actual === undefined) return `${rule.at.join(",")} has no ${rule.name} state`;
   return String(actual) === rule.value ? null : `${rule.at.join(",")} has ${rule.name}=${String(actual)}, wanted ${rule.value}`;
+}
+
+/** What is wrong with a leg's answer against the scene's `expect.error` (a regular expression source), or null when it matches or none is expected. */
+export function answerProblem(summary: string, error: string | undefined): string | null {
+  if (error === undefined || new RegExp(error, "u").test(summary)) return null;
+  return `the answer does not match /${error}/`;
 }
 
 /** A cell's light as a reader gives it: null for a layer the client holds no data for. */
