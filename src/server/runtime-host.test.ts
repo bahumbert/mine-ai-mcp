@@ -9,6 +9,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import mineflayer from "mineflayer";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { SqlBotData } from "../bot-data/index.js";
+import { tmpfsDirectory } from "../test-support/bot-data.js";
+import { captureStderr } from "../test-support/stderr.js";
 import { plugin as toolPlugin } from "mineflayer-tool";
 import { createFakeBot, createFakeClock, type FakeBotOptions } from "../test-support/fake-bot/index.js";
 import { emitFakeTags } from "../test-support/fake-bot/fake-bot-tags.js";
@@ -67,7 +69,7 @@ test("a kick reason that is a text component is logged whole, a plain one as it 
 });
 
 async function configuration(t: TestContext) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "host-lifetime-"));
+  const directory = await mkdtemp(path.join(tmpfsDirectory(), "host-lifetime-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return { ...parseHostOptions(["--data-root", directory]), listenPort: 0 };
 }
@@ -227,6 +229,21 @@ test("the host listens for the server's tags packet on the bot it creates", asyn
   // A real server never sends an empty packet: one group with one measured tag (`fake-bot-tags.ts`).
   emitFakeTags(bot, [{ tagType: "minecraft:item", tags: [{ tagName: "minecraft:swords", entries: [bot.registry.itemsByName.diamond_sword!.id] }] }]);
   assert.notEqual(serverTagsOf(bot), null);
+});
+
+test("a kicked bot ends nothing: the host keeps answering and the store callback is not called", async (t) => {
+  captureStderr(t);
+  const options = await configuration(t);
+  const { bot } = connectedBot(t);
+  const stopped: string[] = [];
+  await using host = await startRuntimeHost(source, options, (cause) => stopped.push(cause));
+  const address = host.server.address();
+  assert.ok(address && typeof address === "object");
+  bot.emit("kicked", "Flying is not enabled", false);
+  const health = await fetch(`http://127.0.0.1:${address.port}/health`);
+  assert.equal(health.status, 503);
+  assert.equal(host.server.listening, true);
+  assert.deepEqual(stopped, []);
 });
 
 test("health publishes the bot's own slots and the calls an observer cannot otherwise see", async (t) => {

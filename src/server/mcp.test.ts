@@ -5,9 +5,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
 import { defineAction, actionResultSchema, type Action } from "../actions/index.js";
 import { DEBUG_EXECUTE_JAVASCRIPT } from "../actions/debug-execute-javascript/contract.js";
-import type { ActionRequestInput, ActionResponseInput } from "../bot-data/action-call-log.js";
+import type { Worker } from "node:worker_threads";
+import { recordActionRequest, type ActionRequestInput, type ActionResponseInput } from "../bot-data/action-call-log.js";
 import { NOTIFICATION_HINT, notificationSummarySchema, type NotificationSummary } from "../bot-data/event-log.js";
+import { SqlBotData } from "../bot-data/sql-bot-data.js";
 import { ActionRunner } from "../session/action-runner.js";
+import { AsyncActions } from "../session/async-actions.js";
+import { commitGate, persistentBotData, tmpfsDirectory } from "../test-support/bot-data.js";
 import { captureStderr } from "../test-support/stderr.js";
 import { createMinecraftMcpServer } from "./mcp.js";
 
@@ -347,6 +351,65 @@ test("adds unread notification awareness to both MCP response formats", async (t
   });
   assert.deepEqual(json.content, []);
   assert.deepEqual(jsonStructuredContentSchema.parse(json.structuredContent).notifications, notifications);
+});
+
+/** A worker store that loses the next request row it is given with its thread; a second loss stops the store. */
+async function requestLosingStore(t: TestContext) {
+  captureStderr(t);
+  const gate = commitGate();
+  const workers: Worker[] = [];
+  const storage = persistentBotData(t, { directory: tmpfsDirectory() });
+  const data = await SqlBotData.open({
+    storage: { kind: "persistent", root: storage.root },
+    identity: { worldId: "w", scope: { kind: "shared" } },
+    commitHold: gate.commitHold,
+    onWorker: (worker) => workers.push(worker),
+  });
+  storage.alsoClose(() => void data.close());
+  return (request: ActionRequestInput): Promise<number> => {
+    gate.arm();
+    const row = recordActionRequest(data, "TestBot", request);
+    void gate.killHeld(workers.at(-1)!);
+    return row;
+  };
+}
+
+test("a call whose request row is lost with the store says the action was not started", async (t) => {
+  let runs = 0;
+  const client = await connectedClient(t, { recordActionRequest: await requestLosingStore(t), beforeRun: () => { runs += 1; } });
+  const restarting = await client.callTool({ name: action.name, arguments: { rationale: "Lose the request row." } });
+  assert.equal(restarting.isError, true);
+  assert.deepEqual(restarting.content, [{ type: "text", text:
+    "bot-data worker lost: exit code 1. The store is restarting: test_action was not started; call it again." }]);
+  const stopped = await client.callTool({ name: action.name, arguments: { rationale: "Stop the store." } });
+  assert.deepEqual(stopped.content, [{ type: "text", text:
+    "bot-data store stopped: second death: exit code 1. test_action was not started: nothing can be saved or read until this bot is restarted." }]);
+  assert.equal(runs, 0);
+});
+
+test("a foreground call whose request row is lost says the action was not started", async (t) => {
+  let runs = 0;
+  const runner = new ActionRunner();
+  const task = defineAction({
+    name: "test_task", description: "Test work", inputSchema: z.object({}), resultSchema: actionResultSchema({ run: z.number() }),
+    formatResult: () => "ok", execution: { kind: "task" }, parse: () => ({}),
+    execute: async () => ({ status: "succeeded", run: ++runs }),
+  });
+  const server = createMinecraftMcpServer({
+    actions: [task], run: runner.run, asyncActions: new AsyncActions(runner, runner.run),
+    notificationSummary: async () => ({ unreadCount: 0 }),
+    recordActionRequest: await requestLosingStore(t), recordActionResponse: async () => undefined,
+  }, "TestBot");
+  const client = new Client({ name: "lost-request", version: "1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  t.after(async () => { await client.close(); await server.close(); });
+  const reply = await client.callTool({ name: task.name, arguments: { submission_id: "s", rationale: "Lose the request row." } });
+  assert.equal(reply.isError, true);
+  assert.deepEqual(reply.content, [{ type: "text", text:
+    "bot-data worker lost: exit code 1. The store is restarting: test_task was not started; call it again." }]);
+  assert.equal(runs, 0);
 });
 
 test("prints afterGoal after the status line of a succeeded answer, and only then", async (t) => {

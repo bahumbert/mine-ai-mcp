@@ -1,6 +1,6 @@
 // The store worker's main-thread client: one worker thread owns one bot-data connection and runs its named operations
 // one at a time (the thread's half is `bot-data-worker-thread.ts`). `BotDataWorkerClient` keeps the call queue, the queue
-// alarm, the death and replacement rules and close.
+// alarm, the death, replacement and no-reply rules and close.
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
@@ -8,19 +8,10 @@ import type { BotDataCommitHold } from "./bot-data-connection.js";
 import type { BotDataWorkerData, WorkerInbound, WorkerOutbound } from "./bot-data-worker-thread.js";
 import { BotDataLockError, type StorageConnection, type StorageLockFailure } from "./storage-diagnostics.js";
 import { monotonicNow } from "../utils/monotonic-clock.js";
-import { findBotDataOperation } from "./bot-data-operations.js";
+import { type BotDataOperationKind, findBotDataOperation } from "./bot-data-operations.js";
 import { nextQueueAlarm, QUEUE_ALARM_HIGH } from "./bot-data-queue-alarm.js";
-import { type BotDataTimers, realBotDataTimers } from "./bot-data-timers.js";
-
-/** A call that was in flight when its worker died, or a store that stopped: the call never ran to its answer. */
-export class BotDataWorkerLost extends Error {
-  readonly code = "BOT_DATA_WORKER_LOST";
-
-  constructor(message: string) {
-    super(message);
-    this.name = "BotDataWorkerLost";
-  }
-}
+import { type BotDataTimers, type CallLimitClock, realBotDataTimers, realCallLimitClock, StoreCallLimit, STORE_CALL_LIMIT_MS } from "./bot-data-timers.js";
+import { BotDataWorkerLost, lostCall, stoppedStore } from "./bot-data-worker-lost.js";
 
 /** What the client needs to start its worker and to call it; the worker's start data and messages are in the thread file. */
 export interface BotDataWorkerOptions {
@@ -32,6 +23,8 @@ export interface BotDataWorkerOptions {
   readonly timers: BotDataTimers;
   /** The timer of the replacement's bound: real time by default, a test's recording pair to see it cleared. */
   readonly replacementTimers?: BotDataTimers;
+  /** The time and timer of the no-reply limit: real time by default, a test's fake clock to pass it. */
+  readonly callLimitClock?: CallLimitClock;
   /** Test seam: receives each worker as it starts, so a test can end it (the death case) or watch its listeners. */
   readonly onWorker?: (worker: Worker) => void;
   /** The operation names the store was built with: a worker missing one fails the open (or the replacement). */
@@ -41,16 +34,19 @@ export interface BotDataWorkerOptions {
 interface Pending {
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: Error) => void;
+  readonly kind: BotDataOperationKind | undefined;
   readonly postedAt: number;
+  /** The post's time on the call limit's clock. */
+  readonly sentAt: number;
 }
 
 type Phase = "opening" | "running" | "restarting" | "closing" | "closed" | "stopped";
 
 /**
  * The main thread's client of one store worker. It queues named calls to the worker and answers each with its reply;
- * a death rejects the calls in flight and starts one replacement (`restarted`); a second death or a replacement not
- * ready in time stops the store (`stopped`). `close` waits its bounded time, then stops the thread without waiting for
- * a thread that may be blocked in a commit.
+ * a death rejects the calls in flight and starts one replacement (`restarted`); a second death, a replacement not
+ * ready in time or a thread that answers nothing stops the store (`stopped`, with the cause). `close` waits its bounded
+ * time, then stops the thread without waiting for a thread that may be blocked in a commit.
  */
 export class BotDataWorkerClient extends EventEmitter {
   private phase: Phase = "opening";
@@ -72,9 +68,15 @@ export class BotDataWorkerClient extends EventEmitter {
   private closing: Promise<void> | null = null;
   /** The `replayOnReopen` calls in their first order, each with its latest args: a replacement runs them before any call. */
   private readonly replays = new Map<string, unknown>();
+  private readonly callLimit: StoreCallLimit;
 
   private constructor(private readonly options: BotDataWorkerOptions) {
     super();
+    this.callLimit = new StoreCallLimit(
+      options.callLimitClock ?? realCallLimitClock,
+      () => this.pending.values().next().value?.sentAt ?? null,
+      () => this.stop(`no reply for ${STORE_CALL_LIMIT_MS / 1000} s`),
+    );
   }
 
   /** Starts the worker and resolves once it has opened its connection and has every operation the store needs. */
@@ -88,15 +90,14 @@ export class BotDataWorkerClient extends EventEmitter {
 
   /** Queues one named operation on the worker. A stopped store rejects at once; the args are cloned by the caller. */
   call(name: string, args: unknown): Promise<unknown> {
-    if (this.phase === "stopped") {
-      return Promise.reject(new BotDataWorkerLost(stoppedMessage(this.stopCause)));
-    }
+    if (this.phase === "stopped") return Promise.reject(stoppedStore(this.stopCause));
     if (this.phase === "closing" || this.phase === "closed") return Promise.reject(new Error("SqlBotData is closed."));
     const worker = this.worker;
     if (worker === null) return Promise.reject(new BotDataWorkerLost("bot-data worker is not running"));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, postedAt: monotonicNow() });
+      const operation = findBotDataOperation(name);
+      this.pending.set(id, { resolve, reject, kind: operation?.kind, postedAt: monotonicNow(), sentAt: this.callLimit.sentAt() });
       try {
         worker.postMessage({ kind: "run", id, op: name, args } satisfies WorkerInbound);
       } catch (error) {
@@ -105,8 +106,8 @@ export class BotDataWorkerClient extends EventEmitter {
         reject(error);
         return;
       }
-      if (findBotDataOperation(name)?.replayOnReopen === true) this.replays.set(name, args);
-      this.checkAlarm();
+      if (operation?.replayOnReopen === true) this.replays.set(name, args);
+      this.pendingChanged();
     });
   }
 
@@ -147,6 +148,7 @@ export class BotDataWorkerClient extends EventEmitter {
     if (this.closing !== null) return this.closing;
     // A replacement still opening is not waited for: its restart bound must not stop the store after close.
     this.clearRestartTimer();
+    this.callLimit.disarm();
     const worker = this.worker;
     const id = this.nextId++;
     this.phase = "closing";
@@ -155,7 +157,7 @@ export class BotDataWorkerClient extends EventEmitter {
         this.closeSettle = null;
         this.worker = null;
         if (worker !== null) this.detach(worker);
-        this.rejectPending(new BotDataWorkerLost("bot-data store closed before the call was answered"));
+        this.rejectPending(() => new BotDataWorkerLost("bot-data store closed before the call was answered"));
         this.phase = "closed";
         resolve();
       };
@@ -173,17 +175,9 @@ export class BotDataWorkerClient extends EventEmitter {
     return this.closing;
   }
 
-  private workerData(): BotDataWorkerData {
-    return {
-      botDataWorker: true,
-      file: this.options.file,
-      metadata: this.options.metadata,
-      commitHold: this.options.commitHold,
-    };
-  }
-
   private spawn(): Worker {
-    const worker = new Worker(botDataWorkerPath(), { workerData: this.workerData() });
+    const { file, metadata, commitHold } = this.options;
+    const worker = new Worker(botDataWorkerPath(), { workerData: { botDataWorker: true, file, metadata, commitHold } satisfies BotDataWorkerData });
     this.options.onWorker?.(worker);
     const handlers = {
       message: (message: WorkerOutbound) => this.receive(worker, message),
@@ -214,7 +208,9 @@ export class BotDataWorkerClient extends EventEmitter {
       reject: (error) => {
         if (!(error instanceof BotDataWorkerLost)) failed(error);
       },
+      kind: findBotDataOperation(name)?.kind,
       postedAt: monotonicNow(),
+      sentAt: this.callLimit.sentAt(),
     });
     try {
       worker.postMessage({ kind: "run", id, op: name, args } satisfies WorkerInbound);
@@ -223,7 +219,7 @@ export class BotDataWorkerClient extends EventEmitter {
       failed(error instanceof Error ? error : new Error(String(error)));
       return;
     }
-    this.checkAlarm();
+    this.pendingChanged();
   }
 
   private detach(worker: Worker): void {
@@ -268,6 +264,7 @@ export class BotDataWorkerClient extends EventEmitter {
     const restarting = this.phase === "restarting";
     this.info = message.info;
     this.phase = "running";
+    this.callLimit.heard();
     if (restarting) {
       this.clearRestartTimer();
       this.emit("restarted");
@@ -303,11 +300,12 @@ export class BotDataWorkerClient extends EventEmitter {
     const entry = this.pending.get(message.id);
     if (entry === undefined) return;
     this.pending.delete(message.id);
+    this.callLimit.heard();
     if (!message.ok && message.lockFailure !== undefined) {
       this.lockFailures++;
       this.lastLockFailure = message.lockFailure;
     }
-    this.checkAlarm();
+    this.pendingChanged();
     if (message.ok) entry.resolve(message.value);
     else if (message.lockFailure !== undefined) {
       entry.reject(new BotDataLockError(message.lockFailure, new Error(message.message)));
@@ -338,11 +336,8 @@ export class BotDataWorkerClient extends EventEmitter {
       return;
     }
     process.stderr.write(`[minecraft-bot-data] bot-data worker lost: ${cause}\n`);
-    // The model reads this as its call's failure: whether the write committed is unknown, and the replacement takes calls.
-    this.rejectPending(new BotDataWorkerLost(
-      `bot-data worker lost: ${cause}. The store is restarting: what this call wrote may or may not have been saved; ` +
-        "check what is already done before you call it again.",
-    ));
+    // The model reads this as its call's failure: whether a write committed is unknown, and the replacement takes calls.
+    this.rejectPending((entry) => lostCall(cause, entry.kind));
     this.restarts++;
     this.phase = "restarting";
     this.spawn();
@@ -369,30 +364,30 @@ export class BotDataWorkerClient extends EventEmitter {
       this.terminate(worker);
     }
     process.stderr.write(`[minecraft-bot-data] bot-data store stopped: ${cause}\n`);
-    this.rejectPending(new BotDataWorkerLost(stoppedMessage(cause)));
-    this.emit("stopped");
+    this.rejectPending(() => stoppedStore(cause));
+    this.emit("stopped", cause);
   }
 
-  private rejectPending(error: Error): void {
+  private rejectPending(failure: (entry: Pending) => Error): void {
     const entries = [...this.pending.values()];
     this.pending.clear();
-    this.checkAlarm();
-    for (const entry of entries) entry.reject(error);
+    this.pendingChanged();
+    for (const entry of entries) entry.reject(failure(entry));
   }
 
-  /** One line per crossing above the high mark; silent until the queue drops below the low mark. */
-  private checkAlarm(): void {
+  /**
+   * The no-reply limit runs only while a call is in flight on a store that is not closing. The queue writes one line per
+   * crossing above the high mark; silent until it drops below the low mark.
+   */
+  private pendingChanged(): void {
+    if (this.phase === "running" || this.phase === "restarting") this.callLimit.arm();
+    else this.callLimit.disarm();
     const step = nextQueueAlarm(this.alarmArmed, this.pending.size);
     this.alarmArmed = step.armed;
     if (step.write) {
       process.stderr.write(`[minecraft-bot-data] queue pending ${this.pending.size} above ${QUEUE_ALARM_HIGH}\n`);
     }
   }
-}
-
-/** A stopped store stays stopped for the life of the process, and every call says so. */
-function stoppedMessage(cause: string): string {
-  return `bot-data store stopped: ${cause}. Nothing can be saved or read until this bot is restarted.`;
 }
 
 function messageOf(error: unknown): string {

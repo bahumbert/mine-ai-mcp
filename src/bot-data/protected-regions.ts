@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { BlockCorner, ProtectedRegion } from "../world/protected-regions.js";
 import type { PlotKind } from "../world/plots.js";
 import type { BotDataOperation } from "./bot-data-operations.js";
-import { BotDataWorkerLost } from "./bot-data-worker.js";
+import { BotDataWorkerLost } from "./bot-data-worker-lost.js";
 import { listRegionsOp, protectPlotOp, protectRegionOp, unprotectRegionOp } from "./operations/setup.js";
 import type { SqlBotData, SqlBotDataRow } from "./sql-bot-data.js";
 

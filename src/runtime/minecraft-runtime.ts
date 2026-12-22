@@ -75,6 +75,8 @@ export interface MinecraftRuntimeOptions {
   readonly debugExecuteJavaScript?: boolean;
   readonly collectionRandom?: () => number;
   readonly onDisconnect?: (reason: string) => void;
+  /** The bot-data store stopped for good: nothing can be saved or read until the process starts again. */
+  readonly onStoreStopped?: (cause: string) => void;
   /** Set: incoming lines that are command lines for the launcher (`!bots`) go to `chatCommands`, not the event log. */
   readonly chatCommandPrefix?: string | null;
   /** A replacement receives the same perception, footing and budgets as every reflex. */
@@ -446,7 +448,9 @@ function watchDimension(bot: Bot, runner: ActionRunner, resources: AsyncDisposab
 /** Own every long-lived facility attached to one connected Minecraft bot. */
 export async function createMinecraftRuntime(bot: Bot, options: MinecraftRuntimeOptions): Promise<MinecraftRuntime> {
   await using resources = createRuntimeResources(bot);
-  const { botData, chatCommands, cancelOnDeath } = await openStoreListening(bot, options.botData, options.chatCommandPrefix, resources);
+  const { botData, chatCommands, cancelOnDeath } = await openStoreListening(
+    bot, options.botData, options.chatCommandPrefix, resources, options.onStoreStopped,
+  );
   // Read or written before anything that acts attaches: a failed read or install leaves no timer behind, and the stack
   // removes the listeners of `openStoreListening`. The region list is one per bot: routes read it through the provider,
   // the region tools write it (ADR-012).

@@ -108,7 +108,8 @@ export function commitGate() {
   // Word 0: a commit waits while it is 1; word 1: the store's thread sets it as it starts to wait.
   const flag = new Int32Array(new SharedArrayBuffer(8));
   const held = async (): Promise<void> => {
-    assert.equal(await waitAsyncOf(flag, 1, 0, 10_000).value, "ok", "a commit is held");
+    // "not-equal": the thread set word 1 before this asked; `arm` cleared it, so the mark is the held commit's.
+    assert.notEqual(await waitAsyncOf(flag, 1, 0, 10_000).value, "timed-out", "a commit is held");
   };
   const release = (): void => {
     Atomics.store(flag, 0, 0);
@@ -130,6 +131,12 @@ export function commitGate() {
       release();
     },
   };
+}
+
+/** A worker store's state (`running`, `stopped`...); the inline executor has none. */
+export function storeState(data: SqlBotData): string | undefined {
+  const diagnostics = data.diagnostics();
+  return diagnostics.executor === "worker" ? diagnostics.state : undefined;
 }
 
 /** The parent folder for a persistent store whose subject is not durability (test-writing T3). */

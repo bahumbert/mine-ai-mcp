@@ -21,12 +21,14 @@ export interface ListeningStore {
  * who rides what.
  * Their listeners attach before it, their writes held until the store is open, and are removed before it closes (both
  * are on `resources`, the store first). A store that does not open leaves neither.
+ * `onStoreStopped` listens from the open on: a store that stops for good is the host's to end.
  */
 export async function openStoreListening(
   bot: Bot,
   options: SqlBotDataOptions,
   chatCommandPrefix: string | null | undefined,
   resources: AsyncDisposableStack,
+  onStoreStopped?: (cause: string) => void,
 ): Promise<ListeningStore> {
   const commands = chatCommandPrefix ? { prefix: chatCommandPrefix, ring: new ChatCommandRing() } : null;
   let cancelForeground: ActionRunner["cancelActive"] | undefined;
@@ -36,6 +38,7 @@ export async function openStoreListening(
   beforeStore.defer(observeEquipmentEvents(bot, held));
   beforeStore.defer(watchVehicle(bot));
   const botData = resources.use(await SqlBotData.open(options));
+  if (onStoreStopped) botData.on("stopped", onStoreStopped);
   held.openedAs(botData);
   resources.use(beforeStore.move());
   return { botData, chatCommands: commands?.ring ?? null, cancelOnDeath: (cancel) => { cancelForeground = cancel; } };

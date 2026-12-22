@@ -9,11 +9,13 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { createFakeClock } from "../test-support/fake-bot/fake-clock.js";
 import { listenersAddedSince } from "../test-support/fake-bot/listener-counts.js";
+import { storeState as stateOf } from "../test-support/bot-data.js";
 import { captureStderr } from "../test-support/stderr.js";
 import { monotonicNow } from "../utils/monotonic-clock.js";
 import { defineBotDataOperation } from "./bot-data-operations.js";
 import { defaultBotDataTimers } from "./bot-data-timers.js";
-import { BotDataWorkerClient, BotDataWorkerLost } from "./bot-data-worker.js";
+import { BotDataWorkerLost } from "./bot-data-worker-lost.js";
+import { BotDataWorkerClient } from "./bot-data-worker.js";
 import { BotDataLockError } from "./storage-diagnostics.js";
 import { BOT_DATA_CLOSE_WAIT_MS, nextQueueAlarm, SqlBotData, sqlWrite } from "./sql-bot-data.js";
 
@@ -43,12 +45,6 @@ function insert(note: string) {
 const replayMarker = defineBotDataOperation<void, void>("worker-test-replay-marker", () => undefined, {
   replayOnReopen: true,
 });
-
-/** The store's state; the inline executor has none. */
-function stateOf(data: SqlBotData): string | undefined {
-  const diagnostics = data.diagnostics();
-  return diagnostics.executor === "worker" ? diagnostics.state : undefined;
-}
 
 /** A commit that waits until the test stores 0 in word 0 (the releaser) or the backstop passes. */
 function heldFlag(): Int32Array {

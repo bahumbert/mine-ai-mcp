@@ -14,6 +14,7 @@ import {
   BOT_DATA_REPLACEMENT_WAIT_MS,
   defaultBotDataTimers,
   type BotDataTimers,
+  type CallLimitClock,
 } from "./bot-data-timers.js";
 import type { StorageOperation } from "./storage-diagnostics.js";
 import { startWalCheckpointer } from "./wal-checkpointer.js";
@@ -30,7 +31,7 @@ export { closeSqlDatabase } from "./bot-data-connection.js";
 export { sqlWrite, type SqlWriteArgs } from "./bot-data-operations.js";
 export { nextQueueAlarm } from "./bot-data-queue-alarm.js";
 export { BOT_DATA_CLOSE_WAIT_MS } from "./bot-data-timers.js";
-export { BotDataWorkerLost } from "./bot-data-worker.js";
+export { BotDataWorkerLost } from "./bot-data-worker-lost.js";
 export const SQL_BOT_DATA_SCHEMA_VERSION = 1;
 
 export type SqlBotDataRow = Record<string, SQLOutputValue>;
@@ -70,6 +71,8 @@ export interface SqlBotDataOpenOptions extends SqlBotDataOptions {
   readonly timers?: BotDataTimers;
   /** The timers of the replacement's bound: real time by default, never the fake clock's. */
   readonly replacementTimers?: BotDataTimers;
+  /** The time and timer of the no-reply limit: real time by default, never the fake clock's. */
+  readonly callLimitClock?: CallLimitClock;
   /** Test seam: receives each worker as it starts (a test ends one to exercise a death). */
   readonly onWorker?: (worker: Worker) => void;
 }
@@ -129,6 +132,7 @@ export class SqlBotData {
       replacementWaitMs: options.replacementWaitMs ?? BOT_DATA_REPLACEMENT_WAIT_MS,
       timers: options.timers ?? defaultBotDataTimers,
       replacementTimers: options.replacementTimers,
+      callLimitClock: options.callLimitClock,
       onWorker: options.onWorker,
       operationNames: STORE_OPERATION_NAMES,
     });
@@ -203,8 +207,10 @@ export class SqlBotData {
     return this.inlineConnection().transaction(context, operation);
   }
 
-  /** Lifecycle events of a worker store: `restarted` after one replacement, `stopped` when it stops for good. */
-  on(event: "restarted" | "stopped", listener: () => void): void {
+  /** Lifecycle events of a worker store: `restarted` after one replacement, `stopped` with its cause when it stops for good. */
+  on(event: "stopped", listener: (cause: string) => void): void;
+  on(event: "restarted" | "stopped", listener: () => void): void;
+  on(event: "restarted" | "stopped", listener: (cause: string) => void): void {
     if (this.backing.kind === "worker") this.backing.remote.on(event, listener);
   }
 
