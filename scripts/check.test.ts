@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { checkRun, gitProgram, importerReport, importerTestCommand, missingGitMessage, parseCheckArgs, runAllInSlot, siblingTests, suiteTestCommand, suiteTestPaths, suiteTestRoots, typecheckPlan } from "./check.js";
+import { checkRun, gitProgram, importerReport, importerTestCommand, missingGitMessage, nothingCheckedRefusal, parseCheckArgs, runAllInSlot, siblingTests, suiteTestCommand, suiteTestPaths, suiteTestRoots, typecheckPlan } from "./check.js";
 import { dataReadReport, malformedReport, planDataReads, unmatchedReport } from "./data-readers.js";
 import { aliasesFromPackageJson, buildReverseGraph, IMPORTER_DEPTH, IMPORTER_TEST_CAP, testsReachedBy } from "./import-graph.js";
 import { DEFAULT_TEST_TIMEOUT_MS } from "./test-limit.js";
@@ -390,4 +390,60 @@ test("the default check takes no slot; --all takes it, and --no-slot is check's 
   expect(checkRun(["origin/main", "--depth", "0"])).toEqual({ mode: "quick" });
   expect(checkRun(["--all"])).toEqual({ mode: "all", slot: true, testArgs: [] });
   expect(checkRun(["--all", "--no-slot", "--coverage"])).toEqual({ mode: "all", slot: false, testArgs: ["--coverage"] });
+});
+
+// A check of nothing is not a pass: a clean tree checked against HEAD, or no change at all, must say so and fail.
+const WORD = ["check", "reads"].join("-");
+// No HOME: the developer's global git config (signing, ignore files) must not change the temp repository's answer.
+const CLEAN_ENV = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const nothingRoots: string[] = [];
+/** Runs git in a temp repository with a fixed identity; throws with git's message when it fails. */
+function gitIn(root: string, args: string[]): void {
+  const result = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: root, env: CLEAN_ENV, stdout: "pipe", stderr: "pipe" });
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`);
+}
+/** A temp repository with one committed TypeScript file; removed in afterAll even when a setup step throws. */
+function nothingCheckedRepo(): string {
+  const root = mkdtempSync(join(tmpdir(), "check-nothing-"));
+  nothingRoots.push(root);
+  mkdirSync(join(root, "src"));
+  writeFileSync(join(root, "src", "a.ts"), `export const word = "${WORD}";\n`);
+  gitIn(root, ["init", "-q"]);
+  gitIn(root, ["add", "src/a.ts"]);
+  gitIn(root, ["commit", "-q", "-m", "first"]);
+  return root;
+}
+/** Runs check.ts with the given arguments in a temp repository, with the clean environment. */
+function runCheck(root: string, args: string[]) {
+  return Bun.spawnSync([process.execPath, join(import.meta.dir, "check.ts"), ...args], { cwd: root, env: CLEAN_ENV, stdout: "pipe", stderr: "pipe" });
+}
+
+test("nothingCheckedRefusal refuses only a clean tree on a HEAD base", () => {
+  const message = nothingCheckedRefusal("a", "a", 0);
+  expect(message).toContain("NOTHING CHECKED");
+  expect(message).toContain("bun run check <base>");
+  expect(nothingCheckedRefusal("a", "a", 1)).toBeUndefined();
+  expect(nothingCheckedRefusal("b", "a", 0)).toBeUndefined();
+});
+
+afterAll(() => {
+  for (const root of nothingRoots) rmSync(root, { recursive: true, force: true });
+});
+
+test("check.ts refuses a check of nothing", () => {
+  const root = nothingCheckedRepo();
+  for (const args of [[], ["HEAD"]]) {
+    const result = runCheck(root, args);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("NOTHING CHECKED");
+  }
+  gitIn(root, ["commit", "-q", "--allow-empty", "-m", "second"]);
+  expect(runCheck(root, ["HEAD~1"]).exitCode).toBe(0);
+  writeFileSync(join(root, "note.md"), "uncommitted\n");
+  const uncommitted = runCheck(root, []);
+  expect(uncommitted.exitCode).toBe(0);
+  expect(uncommitted.stdout.toString()).toContain("among the uncommitted files");
+  const named = runCheck(root, ["HEAD"]);
+  expect(named.exitCode).toBe(0);
+  expect(named.stdout.toString()).not.toContain("among the uncommitted files");
 });

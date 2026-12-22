@@ -2,7 +2,8 @@
  * `bun run check`: the quick loop. Typechecks the projects with changed files or with files importing them (type-only
  * imports included), and runs the tests next to the changed files (`x.ts` → `x.test.ts`) plus the tests that load
  * them through up to `IMPORTER_DEPTH` importers (`--depth <n>`; `--depth 0` = next-to only): uncommitted work by
- * default, `bun run check origin/main` for the whole branch. A changed data file (a scenario YAML...) counts as a change
+ * default (a clean tree whose base is HEAD fails: a check of nothing is not a pass), `bun run check origin/main` for the whole
+ * branch. A changed data file (a scenario YAML...) counts as a change
  * of the module declaring that it reads it (`// check-reads: <glob>`, `scripts/data-readers.ts`): its importers' tests run.
  * A test that names a changed file in a string (an `--eval` probe, a spawned driver) counts as its importer too, never
  * as an import: it adds tests and never drops one the imports select.
@@ -71,6 +72,12 @@ export function parseCheckArgs(args: readonly string[]): { base: string | undefi
     depth = Number(value);
   }
   return { base, depth };
+}
+
+/** The refusal of a check of nothing: a clean tree checked against HEAD would pass with no file looked at. */
+export function nothingCheckedRefusal(baseSha: string, headSha: string, changedCount: number): string | undefined {
+  if (changedCount !== 0 || baseSha !== headSha) return undefined;
+  return "check: nothing is uncommitted and the base is HEAD: NOTHING CHECKED. Name the branch your work was cut from: bun run check <base>";
 }
 
 /** The lines `check` prints about the importer tests before running them. */
@@ -302,8 +309,14 @@ async function main(): Promise<never> {
     );
   }
   const args = parsedArgsOrExit();
-  const base = args.base === undefined ? "HEAD" : git("merge-base", "HEAD", args.base)[0] ?? "HEAD";
+  const head = git("rev-parse", "HEAD")[0] ?? "HEAD";
+  const base = args.base === undefined ? head : git("merge-base", "HEAD", args.base)[0] ?? "HEAD";
   const changedRaw = changedPaths(base);
+  const refusal = nothingCheckedRefusal(base, head, changedRaw.length);
+  if (refusal !== undefined) {
+    console.error(refusal);
+    process.exit(1);
+  }
   if (changedRaw.length === 0) {
     console.log("check: no changed TypeScript file");
     process.exit(0);
@@ -315,7 +328,11 @@ async function main(): Promise<never> {
   const present = PROJECTS.filter((project) => existsSync(project.dir)).map((project) => project.dir);
   const config = configSelection(changedRaw, present);
   if (changedAll.length === 0 && config.reasons.size === 0 && dataReads.reads.length === 0) {
-    console.log("check: no changed TypeScript file");
+    console.log(
+      args.base === undefined
+        ? "check: no changed TypeScript file among the uncommitted files (committed work: bun run check <base>)"
+        : "check: no changed TypeScript file",
+    );
     process.exit(0);
   }
   if (config.pointer !== undefined) console.log(config.pointer);
