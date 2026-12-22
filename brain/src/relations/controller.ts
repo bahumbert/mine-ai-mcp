@@ -101,7 +101,7 @@ export class TradeController implements BoardPeer {
 
   /** Null when a propose or accept can become a trade, else the reason that is sent back to the chat tier once. */
   checkDecision(d: TradeDecision, speaker: string, snapshot: BotSnapshot, stored: readonly HeldStock[] = []): string | null {
-    return checkTradeDecision({ stored, decision: this.termsOf(d, d.action === "accept" ? this.offerFromPartner(speaker) : undefined), speaker, snapshot, trades: this.deps.book.trades(), maxOpenTrades: this.deps.settings.maxOpenTrades, reach: this.deps.settings.tradeReach, givenOutside: this.creditedTo(speaker), held: heldOwed(this.deps.book.trades(), this.heldWindow()) });
+    return checkTradeDecision({ stored, decision: this.termsWith(d, speaker), speaker, snapshot, trades: this.deps.book.trades(), maxOpenTrades: this.deps.settings.maxOpenTrades, reach: this.deps.settings.tradeReach, givenOutside: this.creditedTo(speaker), held: heldOwed(this.deps.book.trades(), this.heldWindow()) });
   }
 
   /**
@@ -130,6 +130,11 @@ export class TradeController implements BoardPeer {
   /** The proposal the partner (a bot of this brain) posted to me, still open. */
   private offerFromPartner(partner: string): BoardOffer | undefined {
     return this.deps.board?.offerFrom(partner, this.deps.self);
+  }
+
+  /** The terms a propose or accept of the speaker's line would make a trade of. */
+  termsWith(d: TradeDecision, speaker: string): TradeDecision {
+    return this.termsOf(d, d.action === "accept" ? this.offerFromPartner(speaker) : undefined);
   }
 
   /** What an accept stands for: the proposer's terms, mirrored, when a bot of this brain proposed to me; else what my model wrote. */

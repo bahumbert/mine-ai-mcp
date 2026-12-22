@@ -94,6 +94,8 @@ export class ScriptedModel implements ChatModel {
   }
 
   async complete(turns: readonly ChatTurn[], _signal?: AbortSignal, options?: CompleteOptions): Promise<ChatReply> {
+    // A swap is judged in a call of its own before a yes to it counts: "fair", outside the script and the records, unless the test scripts a verdict next.
+    if (turns[0]?.content.includes('"verdict"') === true && this.replies[0]?.text.includes('"verdict"') !== true) return { text: FAIR_SWAP, ...NO_COUNTS };
     this.requests.push([...turns]);
     this.options.push(options);
     const hold = this.holds.shift();
@@ -116,6 +118,7 @@ export interface ReplyCounts {
   readonly replyTokens?: number | null;
 }
 const NO_COUNTS: ReplyCounts = { promptTokens: null, contextTokens: null };
+const FAIR_SWAP = JSON.stringify({ hand_over: "", receive: "", verdict: "fair" });
 
 /** One scripted model per tier, plus the mind using them. */
 export function scriptedMind(localizedChat?: LocalizedChat) {

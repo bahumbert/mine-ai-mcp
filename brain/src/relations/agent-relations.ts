@@ -12,7 +12,7 @@ import type { BotRuntime, BotSnapshot, HurtBy } from "../runtime-client.ts";
 import type { SkillContext } from "../skills.ts";
 import type { TradeBoard } from "./board.ts";
 import { RelationBook } from "./book.ts";
-import { resendRefusedTrade, restatedLine, withoutRepeat, type CheckedTrade } from "./chat-trade.ts";
+import { resendRefusedTrade, restatedLine, withoutRepeat, type CheckedTrade, type RefusedTrade } from "./chat-trade.ts";
 import { TradeController } from "./controller.ts";
 import { awaitTheirSide, GIVE_ALLOWANCE_MS, handoffOutcome, type PartnerWitness, runHandoff, type Handoff, type HandoffEnd } from "./handoff.ts";
 import { ObeyMoods, type ObeyMood } from "./obey.ts";
@@ -203,9 +203,12 @@ export class AgentRelations {
     return withoutRepeat(decision, restated);
   }
 
-  /** A reply that carries a trade: the trade is checked on the world as it is now, and sent back once when the checks refuse it; the snapshot of the last check comes with it. */
+  /** A reply that carries a trade: the trade is checked on the world as it is now, and sent back once when the checks refuse it or the character judges the swap bad for itself; the snapshot of the last check comes with it. */
   checkedTrade(first: ChatDecision, input: ChatInput, o: { readonly speaker: string; readonly heardAt: number; readonly snapshot: BotSnapshot; readonly signal: AbortSignal }): Promise<CheckedTrade> {
-    return resendRefusedTrade({ mind: this.deps.mind, input, first, trades: this.trades, log: this.deps.log, fresh: () => this.deps.runtime.status(), stored: async (snapshot) => (await this.ownStock(snapshot)).near, ...o });
+    const { persona, mind, lacks } = this.deps;
+    const line = { fromAgent: input.fromAgent === true, addressed: input.message.addressed === true };
+    const judge: RefusedTrade["judge"] = ({ give, get }, snapshot) => mind.judgeSwap({ persona, give, get, snapshot, lacks: lacks(snapshot.inventory), line }, o.signal);
+    return resendRefusedTrade({ mind, judge, input, first, trades: this.trades, log: this.deps.log, fresh: () => this.deps.runtime.status(), stored: async (snapshot) => (await this.ownStock(snapshot)).near, ...o });
   }
 
   /** The trade a decision carries becomes a trade (its line was spoken already); its id when one was proposed or agreed, else null. `seen` is what the answered line was read against. */

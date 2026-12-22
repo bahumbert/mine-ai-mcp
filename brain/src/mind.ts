@@ -16,6 +16,7 @@ import type { Opportunity } from "./opportunities.ts";
 import type { OrderCheckAnswer, OrderCheckInput } from "./order-end-check.ts";
 import type { Persona } from "./persona.ts";
 import type { Handoff } from "./relations/handoff.ts";
+import type { SwapInput, SwapJudgement } from "./relations/prompts.ts";
 import type { ItemCount } from "./relations/types.ts";
 import type { BotSnapshot, PlayerMessage, Position, ProtectedArea, SignClaimFact } from "./runtime-client.ts";
 import type { ActivityTotal } from "./time-spent.ts";
@@ -500,6 +501,8 @@ export interface Mind {
   signLines(input: SignLinesInput, signal: AbortSignal): Promise<string[]>;
   /** Chat tier: fast, in character; answers and routes every message it hears. */
   chat(input: ChatInput, signal: AbortSignal): Promise<ChatDecision>;
+  /** Chat tier: whether a swap the reply is about to agree to is worth it to the character. */
+  judgeSwap(input: SwapInput, signal: AbortSignal): Promise<SwapJudgement>;
   /** Work tier (action model): the next step towards an objective, seeing what the last steps did. */
   next(input: WorkInput, signal: AbortSignal): Promise<WorkDecision>;
   /** Whether a check model is set: with none, `checkOrder` is never asked (plan 2026-12-10-order-completion-a8 T37). */

@@ -709,6 +709,26 @@ mockedTest("a trade the checks refuse is dropped and the decision says so, wheth
   }
 });
 
+mockedTest("an accept is judged on the terms of the offer on the board, with what the bot carries and lacks, before it counts", async (timers) => {
+  const board = new TradeBoard();
+  const { chat, mind } = scriptedMind();
+  const snapshot = { ...around({ Bruno: 2 }), inventory: [{ name: "diamond", count: 6 }] };
+  const runtime = new FakeRuntime();
+  runtime.snapshot = snapshot;
+  const h = relationsRating(timers, 0, [], { mind, runtime, board, lacks: () => ["bread"] });
+  board.post({ id: "Bruno-Ayla-1", proposer: "Bruno", partner: "Ayla", give: [{ item: "dirt", count: 2 }], get: [{ item: "diamond", count: 6 }], first: "them", postedAt: 1 });
+  chat.reply({ hand_over: "rare", receive: "common", verdict: "bad" }, { say: "No.", route: "talk", request: "", trade: { action: "decline", give: [], get: [] } });
+  // The reply names 1 diamond; the offer it accepts asks 6.
+  const first = { say: "Deal.", route: "act" as const, request: "", trade: { action: "accept" as const, give: [{ item: "diamond", count: 1 }], get: [{ item: "dirt", count: 2 }], first: "me" as const } };
+  const input = { persona: testPersona(), message: { username: "Bruno", channel: "chat" as const, message: "Ayla, 2 dirt for 6 diamonds?", addressed: true }, history: [], snapshot, activity: "idle", places: [], areas: [], relations: { block: "", tradeOn: true } };
+  const { decision } = await h.relations.checkedTrade(first, input, { speaker: "Bruno", heardAt: Date.now(), snapshot, signal: new AbortController().signal });
+  const asked = chat.requests[0]?.map((turn) => turn.content).join("\n") ?? "";
+  assert.match(asked, /you give 6 diamond, you get 2 dirt/u);
+  assert.match(asked, /You carry: 6 diamond\./u);
+  assert.match(asked, /lacks: bread/u);
+  assert.equal(decision.trade?.action, "decline");
+});
+
 const TABLE_TRADE = { action: "accept" as const, give: [{ item: "crafting_table", count: 1 }], get: [{ item: "iron_ingot", count: 1 }], first: "me" as const };
 
 /** An agreed give of a crafting_table that is no longer carried (s3i), the planks to make it again, and a real body to run the hand-off with. */

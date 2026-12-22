@@ -2,13 +2,16 @@
 import { z } from "zod";
 import type { HeldStock } from "../gathering/chest-stock.ts";
 import type { ChatDecision, ChatInput, GistPartner, TradeDecision } from "../mind.ts";
+import type { LineFacts } from "../model-lanes.ts";
+import type { Persona } from "../persona.ts";
+import { cut, type PromptPart } from "../prompt-budget.ts";
 import type { BotSnapshot } from "../runtime-client.ts";
 import type { BoardOffer } from "./board.ts";
 import { carriedOf, sideText } from "./items.ts";
 import { storedOf } from "./own-chests.ts";
 import { describeRelation } from "./record.ts";
 import { giverFirst } from "./trade.ts";
-import type { Relation, Scoring } from "./types.ts";
+import type { ItemCount, Relation, Scoring } from "./types.ts";
 
 const MAX_SIDE_ENTRIES = 4;
 const MAX_COUNT = 64;
@@ -41,6 +44,63 @@ export function openOfferLine(speaker: string, offer: Pick<BoardOffer, "give" | 
     .map((g) => `${carriedOf(inventory, g.item)} ${g.item}${storedOf(stored, g.item) > 0 ? ` and have ${storedOf(stored, g.item)} in your own chests near` : ""}`);
   const lacking = short.length === 0 ? "" : ` You carry only ${short.join(", ")}: you cannot accept these terms now.`;
   return `${speaker} offers you a trade that waits for your answer: you give ${sideText(offer.get) || "nothing"}, you get ${sideText(offer.give) || "nothing"}, ${first} first.${lacking} A yes in words alone agrees nothing: if your line says yes, "trade" must be an "accept" of these terms; if it says no, a "decline"; if you want other terms, a "propose" with yours.`;
+}
+
+/** A swap the character is about to say yes to, and what it knows when it judges it. */
+export interface SwapInput {
+  readonly persona: Persona;
+  readonly give: readonly ItemCount[];
+  readonly get: readonly ItemCount[];
+  readonly snapshot: BotSnapshot;
+  readonly lacks: readonly string[];
+  /** Whose line is answered: the judgement waits in the queue as that line's reply does. */
+  readonly line: LineFacts;
+}
+
+/** The character's own view of a swap: what each side is to it, in its words, and whether it is worth it. */
+export interface SwapJudgement {
+  readonly handOver: string;
+  readonly receive: string;
+  readonly verdict: "good" | "fair" | "bad";
+}
+
+const JUDGEMENT_CHARS = 160;
+const swapSchema = z.object({ hand_over: z.string(), receive: z.string(), verdict: z.enum(["good", "fair", "bad"]) });
+
+/**
+ * The judging of a swap as a call of its own: asked inside the chat reply, the model took 6 diamonds for 2 dirt whatever
+ * the text told it to weigh, while asked this alone it judged 30 of 30 swaps right (ticket #27, 2026-12-22, gemma4:12b).
+ * It names no item and no price: what an item is worth is the model's knowledge of the game and the character's need.
+ */
+export function swapSystemPrompt(personaText: string): string {
+  return `${personaText}
+
+You are about to agree to a swap of items. Judge it before you do. Reply with only a JSON object {"hand_over": "...", "receive": "...", "verdict": "good" | "fair" | "bad"}.
+- "hand_over": in a few words, what you would lose: how hard that many of it are to get again in Minecraft.
+- "receive": in a few words, what you would gain: how hard that many of it are to get by yourself, and whether you need them now.
+- "verdict": for you: "good" when you gain more than you lose, "fair" when the two sides are about worth each other or you need what you get, "bad" when you give away far more than you get.`;
+}
+
+/** The swap to judge, with what the character carries and needs. */
+export function swapParts(input: SwapInput): PromptPart[] {
+  const { inventory, food } = input.snapshot;
+  const text = [
+    `You carry: ${sideText(inventory.map(({ name, count }) => ({ item: name, count }))) || "nothing"}. Food ${food}/20.`,
+    ...(input.lacks.length === 0 ? [] : [`Your current objective lacks: ${input.lacks.join(", ")}.`]),
+    `The swap: you give ${sideText(input.give)}, you get ${sideText(input.get)}.`,
+  ].join("\n");
+  return [{ key: "swap", maxLevel: 0, render: () => text }];
+}
+
+/** Reads the judgement; another shape throws a `ZodError` (the caller asks for a repair). */
+export function readSwap(json: unknown): SwapJudgement {
+  const { hand_over: handOver, receive, verdict } = swapSchema.parse(json);
+  return { handOver: cut(handOver.trim(), JUDGEMENT_CHARS), receive: cut(receive.trim(), JUDGEMENT_CHARS), verdict };
+}
+
+/** What the reply that took a bad swap is sent back with: the character's own judgement; what it does with it is its choice. */
+export function badSwapNote(terms: Pick<TradeDecision, "give" | "get">, judged: SwapJudgement): string {
+  return `Your last reply agreed to this swap: you give ${sideText(terms.give)} (${judged.handOver}), you get ${sideText(terms.get)} (${judged.receive}). Thinking it over, you judged it a bad deal for you. Nothing is agreed yet. Answer again: "decline" it, or "propose" terms where what you get is worth what you give, and say so in your line; take it as it is only if you mean to give them a present.`;
 }
 
 /** The chat input's line for a speaker who is another agent out of trading reach: the model must not offer to walk to them. */
