@@ -49,6 +49,28 @@ interface ObservedAscentStroke {
   dirty: boolean;
 }
 
+const OUT_OF_BREATH = "Dive cannot make progress within one breath: the goal lies farther under water than one breath reaches from here";
+
+/**
+ * The breathing stops since the last completed work. A stop within one block of a kept one on each axis is a repeat: a
+ * stop depth that varies by a block is still the same place (run 5: a dive every 19 s, stops at y 58.4 to 59.7).
+ */
+class BreathingStops {
+  #cells: Vec3[] = [];
+  #work = 0;
+  #repeats = 0;
+  /** Keeps a stop at `cell`; true at the second repeat in a row, so a dive gaining a block or less a breath ends at its third stop. */
+  noteStop(cell: Vec3, completedWork: number): boolean {
+    if (completedWork !== this.#work) this.#cells = [];
+    this.#work = completedWork;
+    const repeated = this.#cells.some(kept =>
+      Math.max(Math.abs(kept.x - cell.x), Math.abs(kept.y - cell.y), Math.abs(kept.z - cell.z)) <= 1);
+    this.#repeats = repeated ? this.#repeats + 1 : 0;
+    this.#cells.push(cell);
+    return this.#repeats >= 2;
+  }
+}
+
 const FULL_AIR_TICKS = 300;
 /** How long a submerged bot with no air metadata is watched before the air is taken as unchanged. */
 const AIR_OBSERVATION_TICKS = 40;
@@ -306,8 +328,7 @@ export class Diving {
     options = { ...options, stopSignal: AbortSignal.any([session.cancelled.signal,
       ...(options.stopSignal ? [options.stopSignal] : [])]) };
     const started = monotonicNow();
-    let previousStop = "";
-    let repeatedStops = 0;
+    const stops = new BreathingStops();
     this.bot.on("physicsTick", tick);
     if (this.#headInAir()) session.lastBreathable = this.bot.entity.position.floored();
     try {
@@ -339,10 +360,9 @@ export class Diving {
         if (!surface) return { status: "stopped" as const, reason: "Dive lost its verified ascent corridor", elapsedMs: elapsedSince(started) };
         // The corridor is back: the run goes on, and a later failure keeps the ordinary swim back.
         session.allowanceLostAscent = false;
-        const progress = `${this.bot.entity.position.floored()}:${session.completedWork}`;
-        repeatedStops = progress === previousStop ? repeatedStops + 1 : 0;
-        previousStop = progress;
-        if (repeatedStops >= 2) return { status: "stopped" as const, reason: "Dive cannot make progress within one breath", elapsedMs: elapsedSince(started) };
+        // Only a breathing stop counts: a route that ended under water and goes back to its process is no stop.
+        if (continuingDive && stops.noteStop(this.bot.entity.position.floored(), session.completedWork))
+          return { status: "stopped" as const, reason: OUT_OF_BREATH, oneBreath: true as const, elapsedMs: elapsedSince(started) };
         session.returning = true;
         session.ascentStroke = null;
         this.report("breathing");
